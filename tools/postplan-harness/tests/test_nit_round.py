@@ -515,6 +515,21 @@ def test_post_error_keeps_pushed_commit(tmp_path, monkeypatch):
     assert len(pushes) == 1
     assert git.head() != pre and git.head() == rec["sha"]
     assert rec["status"] == "error" and rec["reason"] == "RuntimeError"
+    assert nit_round.digest_rows(rec) == [
+        f"**Nit round (a.py:1):** nit fixed in {rec['sha'][:7]}, thread left open"]
+
+
+def test_failed_fixed_reply_still_reports_pushed_sha(tmp_path, monkeypatch):
+    git = _comment_repo(tmp_path)
+    llm = _EditLlm([(("a.py", "# old comment", "# new comment"), FIX)])
+    gh = _FakeGh(resolve_error=HarnessError("gh", "down"))
+    rec, _res, _gh, _llm, pushes = _run(monkeypatch, [_thread()], git=git, llm=llm, gh=gh)
+    assert len(pushes) == 1 and rec["status"] == "done"
+    assert rec["items"][0]["outcome"] == "open"
+    sha = rec["sha"][:7]
+    assert nit_round.summary_line(rec) == (
+        f"Nit round: 0 fixed, 0 deferred, 1 left open (fix pushed in {sha}, reply failed).")
+    assert nit_round.digest_rows(rec) == [f"**Nit round (a.py:1):** nit fixed in {sha}, thread left open"]
 
 
 # --- sticky line (row 34) -------------------------------------------------------------------

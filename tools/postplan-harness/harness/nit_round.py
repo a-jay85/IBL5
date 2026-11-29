@@ -212,6 +212,9 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
                     _mark_open(record)
                     record["status"], record["reason"] = "rejected", "push-failed"
                     return _store(res, record)  # push failed: post nothing
+                for item in record["items"]:
+                    if item["outcome"] == "fixed":
+                        item["fix_pushed"] = True  # outlives a failed thread reply
         _post(gh, pr, record, threads, log)
         record["status"] = "done"
         log("nit round: " + summary_line(record))
@@ -245,11 +248,13 @@ def summary_line(nit) -> str:
                 f"{deferred} deferred, {left} left open.")
     fixed = sum(1 for i in items if i.get("outcome") == "fixed")
     sha_part = f" ({sha[:7]})" if fixed and sha else ""
-    return f"Nit round: {fixed} fixed{sha_part}, {deferred} deferred, {left} left open."
+    unreplied = sha and any(i.get("fix_pushed") and i.get("outcome") == "open" for i in items)
+    note = f" (fix pushed in {sha[:7]}, reply failed)" if unreplied else ""
+    return f"Nit round: {fixed} fixed{sha_part}, {deferred} deferred, {left} left open{note}."
 
 
 def digest_rows(nit) -> list:
-    """One merge-digest row per fixed or deferred nit, in ``fix_round._digest_rows_one``'s row shape."""
+    """One merge-digest row per pushed fix or deferred nit, in ``fix_round._digest_rows_one``'s row shape."""
     if not nit:
         return []
     rows = []
@@ -258,6 +263,8 @@ def digest_rows(nit) -> list:
         where = f"{i.get('path')}:{i.get('line')}"
         if i.get("outcome") == "fixed":
             rows.append(f"**Nit round ({where}):** nit fixed in {sha}")
+        elif i.get("fix_pushed"):
+            rows.append(f"**Nit round ({where}):** nit fixed in {sha}, thread left open")
         elif i.get("outcome") == "deferred":
             rows.append(f"**Nit round ({where}):** nit deferred to a-jay85/IBL5-backlog#{i.get('issue')}")
     return rows

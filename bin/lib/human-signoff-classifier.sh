@@ -400,6 +400,35 @@ hs_trigger_event() {
   printf '%s\t%s\n' "$action" "${rest#*:}"
 }
 
+# hs_fetch_trigger_event <run_id> <head_sha> <run_fetch_fn> <sleep_fn> <attempts>
+# The workflow_run payload carries the PR title as display_title at `requested`
+# time, so the stub's run-name is read from the stub run by id (ADR-0062 Update
+# for backlog#2028). run_fetch_fn <id> prints GET repos/<repo>/actions/runs/<id>.
+# sleep_fn <secs> waits between polls. Only a completed, successful stub run is
+# read: an earlier title can still be the PR title, which the PR author picks.
+# Prints "<action>\t<label>" rc 0. Prints "unknown\t" rc 1 on bad args, a run from
+# another file, event or head, a run that did not succeed, a title of another
+# shape, or the poll bound.
+hs_fetch_trigger_event() {
+  local run_id="${1:-}" sha="${2:-}" fetch_run="${3:-}" nap="${4:-}" tries="${5:-}"
+  local json title i
+  case "$run_id" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
+  case "$tries" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
+  for ((i = 1; i <= tries; i++)); do
+    if json=$("$fetch_run" "$run_id"); then
+      printf '%s' "$json" | jq -e --arg p "$HS_TRIGGER_PATH" --arg s "$sha" '.path == $p and .event == "pull_request" and .head_sha == $s' > /dev/null || { printf 'unknown\t\n'; return 1; }
+      if printf '%s' "$json" | jq -e '.status == "completed"' > /dev/null; then
+        printf '%s' "$json" | jq -e '.conclusion == "success"' > /dev/null || { printf 'unknown\t\n'; return 1; }
+        title=$(printf '%s' "$json" | jq -r '.display_title // ""')
+        hs_trigger_event "$title"
+        return
+      fi
+    fi
+    if [ "$i" -lt "$tries" ]; then "$nap" 3; fi
+  done
+  printf 'unknown\t\n'; return 1  # poll bound reached: fail closed
+}
+
 # hs_trigger_trusted <run_path> <base_dir> <head_dir> [run|dispatch]
 # rc 0 trusted; rc 1 the run came from another workflow file; rc 2 the head changed the stub,
 # or (dispatch mode) has none, so that PR holds until it is updated.

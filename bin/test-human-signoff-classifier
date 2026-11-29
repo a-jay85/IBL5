@@ -1054,6 +1054,25 @@ want "wf: post-status settle step is skipped for a superseded run" "$POST_BLOCK"
 # shellcheck disable=SC2016  # literal workflow text
 want "wf: post-status re-settle warns instead of failing" "$POST_BLOCK" 'if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA"'
 want "wf: post-status re-settle failure prints a warning" "$POST_BLOCK" '::warning::Could not re-settle All checks settled'
+# A success verdict forces the merge-line dispatch: the verdict never changes
+# All checks settled, so the change test never fires (backlog#1990).
+# shellcheck disable=SC2016  # literal workflow text
+want "wf: post-status reads the gate state for the line force" "$POST_BLOCK" 'SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}'
+# shellcheck disable=SC2016  # literal workflow text
+want "wf: post-status passes the line force on its own line" "$POST_BLOCK" '"${line_force[@]}" \'
+# Run the workflow's force line under each gate state. Unset and empty are legal
+# and force nothing; only success forces.
+sig_line=$(command grep -m 1 -F 'line_force=(--line-dispatch-force)' <<< "$POST_BLOCK" | sed -E 's/^[[:space:]]+//') || sig_line=''
+sig_count() {
+    if [ "$#" -eq 0 ]; then env -u SIGNOFF_STATE bash -c "line_force=(); $sig_line; printf %s \"\${#line_force[@]}\""
+    else SIGNOFF_STATE="$1" bash -c "line_force=(); $sig_line; printf %s \"\${#line_force[@]}\""; fi
+}
+if [ -n "$sig_line" ] && [ "$(sig_count)" = 0 ] && [ "$(sig_count '')" = 0 ] \
+        && [ "$(sig_count failure)" = 0 ] && [ "$(sig_count error)" = 0 ] && [ "$(sig_count success)" = 1 ]; then
+    h_pass "wf: post-status forces the line dispatch on a success verdict only"
+else
+    h_fail "wf: post-status forces the line dispatch on a success verdict only" "line=[$sig_line] unset=$(sig_count) empty=$(sig_count '') failure=$(sig_count failure) success=$(sig_count success)"
+fi
 # The label sync writes with the same token, so each write warns on failure too.
 LABEL_SYNC_BLOCK=$(hs_job_block needs-a-human-label)
 want "wf: label add warns instead of failing" "$LABEL_SYNC_BLOCK" '::warning::Could not add needs-a-human'
@@ -1071,6 +1090,12 @@ for flag in self anchor ignore line-dispatch; do
         h_fail "wf: post-status --$flag matches all-checks-settled.yml" "agg=[$agg_v] post=[$post_v]"
     fi
 done
+# Only human-signoff.yml forces the line dispatch. The aggregator dispatches on a change.
+if ! command grep -qF -- '--line-dispatch-force' "$AGG_WF"; then
+    h_pass "wf: all-checks-settled.yml never passes --line-dispatch-force"
+else
+    h_fail "wf: all-checks-settled.yml never passes --line-dispatch-force" "found in $AGG_WF"
+fi
 # The re-settle runs master's copy of the script: a checkout with no ref: (the
 # default branch tip on workflow_run) and no persisted token.
 POST_CHECKOUT=$(awk '/^      - / { if (b ~ /actions\/checkout@/) print b; b="" } { b = b $0 "\n" } END { if (b ~ /actions\/checkout@/) print b }' <<< "$POST_BLOCK")

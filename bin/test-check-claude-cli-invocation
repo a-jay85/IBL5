@@ -308,6 +308,34 @@ mutant "[pf_m2]" pf_m2 '--max-budget-usd 5' '--max-budget-usd 5 --no-such-flag-z
 mutant "[pf_m3]" pf_m3 '2>"$HR_TMP/stderr"' '2>&1' stderr-merged-capture
 mutant "[pf_m4]" pf_m4 '${TMO[@]+"${TMO[@]}"} ' '' no-timeout
 
+# ------------------------------------------------------- default discovery
+# With no file args the checker must reach bin/automouse/ and keep its test-*
+# skip and shebang filter there (backlog#1992). It runs from a scratch tree so
+# the result does not depend on the live corpus.
+DT="$T/default_tree"
+mkdir -p "$DT/bin/lib" "$DT/bin/automouse"
+cp "$SCRIPT" "$DT/bin/check-claude-cli-invocation"
+cat > "$DT/bin/automouse/bad" <<'FIX'
+#!/usr/bin/env bash
+claude -p "$1"
+FIX
+cp "$DT/bin/automouse/bad" "$DT/bin/automouse/test-bad"
+printf '%s\n' '# notes' 'claude -p "$x"' > "$DT/bin/automouse/README.md"
+set +e; DOUT=$("$DT/bin/check-claude-cli-invocation" 2>&1); DRC=$?; set -e
+if [ "$DRC" -eq 1 ] && [[ "$DOUT" == *"bin/automouse/bad:2: no-timeout"* ]]; then
+    pass "[default_scan_automouse]"
+else
+    fail "[default_scan_automouse] (rc=$DRC; output: $DOUT)"
+fi
+case "$DOUT" in
+    *test-bad*) fail "[default_scan_automouse_skips_test] (output: $DOUT)" ;;
+    *) pass "[default_scan_automouse_skips_test]" ;;
+esac
+case "$DOUT" in
+    *README.md*) fail "[default_scan_automouse_skips_nonshell] (output: $DOUT)" ;;
+    *) pass "[default_scan_automouse_skips_nonshell]" ;;
+esac
+
 # ------------------------------------------------------------------- usage
 
 run_gate --bogus

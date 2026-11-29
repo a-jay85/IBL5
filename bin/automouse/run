@@ -2312,12 +2312,13 @@ run_manual_judge() {
       timeout "$cap" claude -p "$judge_prompt" \
           --dangerously-skip-permissions \
           --model "$JUDGE_MODEL" \
-          --disallowedTools Edit Write NotebookEdit Agent Monitor \
+          --disallowedTools "Edit Write NotebookEdit Agent Monitor" \
           --effort high \
           --output-format stream-json \
           --verbose \
           --name "automouse-judge-$(date +%Y-%m-%d-%H%M)" ) \
-      2>> "$LOG" | tee "$out_file" \
+      2>> "$LOG" | # claude-perm-ok: unattended manual-judge run in a disposable worktree with no human to answer a prompt; the deny list blocks Edit, Write, NotebookEdit, Agent and Monitor
+      tee "$out_file" \
       | bin/lib/automouse-stream-filter.sh "$NIGHTLY_DIR/.heartbeat-$$-judge" "" "$PLAN_SLUG" judge \
       >> "$LOG" || true
     rm -f "$NIGHTLY_DIR/.heartbeat-$$-judge"
@@ -3026,8 +3027,8 @@ while true; do
                 --output-format stream-json \
                 --verbose \
                 --name "automouse-impl-$(date +%Y-%m-%d-%H%M)" \
-            2> >(grep -v 'thinking.type=enabled' >> "$LOG") \
-            | bin/lib/automouse-stream-filter.sh "$HEARTBEAT_FILE" "$CMDPID_FILE" "$PLAN_SLUG" impl "$FAILSIG_FILE" \
+            2> >(grep -v 'thinking.type=enabled' >> "$LOG") | # claude-perm-ok: unattended automouse impl run in its own worktree with no human to answer a prompt; the session-args array holds only --resume or --session-id
+            bin/lib/automouse-stream-filter.sh "$HEARTBEAT_FILE" "$CMDPID_FILE" "$PLAN_SLUG" impl "$FAILSIG_FILE" \
             >> "$LOG"
         ) &
         IMPL_BG_PID=$!

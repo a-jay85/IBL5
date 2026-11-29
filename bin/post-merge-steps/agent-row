@@ -104,7 +104,9 @@ collect_changes() { # NUL-separated changed relative paths -> $TMP/changes
     while IFS= read -r -d '' f; do
         f="${f#./}"
         cmp -s "$STAGE/$f" "$TMP/base/$f" && continue
+        shopt -s nocasematch   # macOS paths ignore letter case, so .GIT is .git
         case "/$f" in */.git/*) scope_fail "the session wrote under .git: $f" ;; esac
+        shopt -u nocasematch
         case "$f" in *.md) ;; *) scope_fail "the session wrote a non-.md file: $f" ;; esac
         printf '%s\0' "$f" >> "$TMP/changes"
     done < <(cd "$STAGE" && find . -type f -print0)

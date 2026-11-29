@@ -96,6 +96,7 @@ case "$MODE" in
     repo_write) printf 'stray\n' > "$T/root/stray.txt" ;;
     stage_symlink) ln -s /etc/hosts link.md ;;
     git_path) mkdir -p .git && printf 'x\n' > .git/config.md ;;
+    git_path_case) mkdir -p .GIT && printf 'x\n' > .GIT/notes.md ;;
     nonmd) printf 'x\n' > x.txt ;;
     deleted) rm -f MEMORY.md ;;
     denial) denials='[{"tool_name":"Bash"}]' ;;
@@ -274,7 +275,11 @@ case_cli_checker() {
 
 case_repo_write() { session_case repo_write 5 "the repo checkout changed during the session"; }
 case_stage_symlink() { session_case stage_symlink 5 "the session left a symlink or special file"; }
-case_git_path() { session_case git_path 5 "the session wrote under .git"; }
+case_git_path() {
+    session_case git_path 5 "the session wrote under .git"
+    # macOS ignores letter case, so a .GIT write would land in the real .git directory.
+    session_case git_path_case 5 "the session wrote under .git"
+}
 case_nonmd() { session_case nonmd 5 "the session wrote a non-.md file"; }
 case_deleted() {
     session_case deleted 5 "the session deleted MEMORY.md"

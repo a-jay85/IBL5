@@ -222,6 +222,10 @@ jobs:
           STEP=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
             --jq '[.jobs[] | select(.name == "Build and Deploy") | .steps[] | select(.conclusion == "failure") | .name] | first // empty')
           echo "STEP_NAME=${STEP}" >> "$GITHUB_OUTPUT"
+          # A timeout or manual cancel ends the running step 'cancelled', not 'failure'.
+          CS=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
+            --jq '[.jobs[] | select(.name == "Build and Deploy") | .steps[] | select(.conclusion == "cancelled") | .name] | first // empty')
+          echo "CANCELLED_STEP=${CS}" >> "$GITHUB_OUTPUT"
           PF=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
             --jq '[.jobs[] | select(.name | startswith("Pre-flight")) | .steps[] | select(.conclusion == "failure") | .name] | first // empty')
           echo "PREFLIGHT_STEP=${PF}" >> "$GITHUB_OUTPUT"
@@ -252,6 +256,7 @@ jobs:
           PREFLIGHT_RESULT: ${{ needs.pre-flight.result }}
           DEPLOY_RESULT: ${{ needs.build-and-deploy.result }}
           GH_STEP_NAME: ${{ steps.failed.outputs.STEP_NAME }}
+          GH_CANCELLED_STEP: ${{ steps.failed.outputs.CANCELLED_STEP }}
           PREFLIGHT_STEP: ${{ steps.failed.outputs.PREFLIGHT_STEP }}
           SERVER_STEP_NAME: ${{ steps.state.outputs.STEP_NAME }}
           LAST_MIGRATION: ${{ steps.state.outputs.LAST_MIGRATION }}
@@ -293,8 +298,12 @@ jobs:
             # A job timeout or a manual cancel ends the job 'cancelled'. The running
             # step ends 'cancelled', never 'failure', so GH_STEP_NAME is empty and
             # the attempt-1 skip above cannot match (backlog#1973).
-            MSG=$(printf 'Production deploy CANCELLED for commit %s: build-and-deploy timed out or was cancelled. Last step the server recorded: %s. Prod may be partway through the deploy. Live SHA %s, last applied migration: %s.\n\nRun: %s' \
-              "$SHORT_SHA" "$STEP_NAME" "$DEPLOYED_SHA" "$LAST_MIGRATION" "$RUN_URL")
+            # Name the step from GitHub's record. The server file is never cleared
+            # between runs and the scp steps don't write it, so it can name a step
+            # from an earlier deploy.
+            CANCELLED_AT="${GH_CANCELLED_STEP:-unknown (no step was running)}"
+            MSG=$(printf 'Production deploy CANCELLED for commit %s: build-and-deploy timed out or was cancelled during step: %s. If that step runs on the server, prod may be partway through the deploy. Live SHA %s, last applied migration: %s.\n\nRun: %s' \
+              "$SHORT_SHA" "$CANCELLED_AT" "$DEPLOYED_SHA" "$LAST_MIGRATION" "$RUN_URL")
           elif [ "$STEP_NAME" = "Fetch latest code on server" ]; then
             # Step 1 only runs `git fetch`. Failing here (almost always an ssh
             # timeout) changes nothing on the server, so say so plainly.

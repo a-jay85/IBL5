@@ -48,6 +48,63 @@ def test_not_eligible_when_machine_fixable_condition_present(tmp_path):
     assert holdrepeat.rebase_only_eligible(d, "b") is False
 
 
+@pytest.mark.parametrize("state", ["SELF-GOVERNING", "ONE-WAY"])
+def test_eligible_for_merge_danger_kind(tmp_path, state):
+    d = str(tmp_path)
+    holdrepeat.observe(d, SLUG, armed=False,
+                       conditions=[_cond(18, f"state={state}")],
+                       fingerprint="fp", pr=1, now="t")
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is True
+    holdrepeat.observe(d, SLUG, armed=False,
+                       conditions=[_cond(7), _cond(18, f"state={state}")],
+                       fingerprint="fp", pr=1, now="t")
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is True
+
+
+@pytest.mark.parametrize("reason", ["state=MISSING", "state=MISSING after 1 retry",
+                                    "state=MALFORMED", "state=UNREADABLE"])
+def test_not_eligible_for_fixable_merge_danger_state(tmp_path, reason):
+    d = str(tmp_path)
+    holdrepeat.observe(d, SLUG, armed=False, conditions=[_cond(7), _cond(18, reason)],
+                       fingerprint="fp", pr=1, now="t")
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is False
+
+
+def test_merge_danger_kind_does_not_admit_other_conditions(tmp_path):
+    d = str(tmp_path)
+    holdrepeat.observe(d, SLUG, armed=False,
+                       conditions=[_cond(15), _cond(18, "state=SELF-GOVERNING")],
+                       fingerprint="fp", pr=1, now="t")
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is False
+
+
+def test_kept_scope_kind_does_not_admit_18(tmp_path):
+    d = str(tmp_path)
+    _seed(d, [7, 18])
+    rec = holdrepeat.load_record(d, SLUG)
+    rec["hold_kinds"] = [holdrepeat.KIND_KEPT_SCOPE]
+    holdrepeat._save_record(d, SLUG, rec)
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is False
+
+
+@pytest.mark.parametrize("bad", [None, "18:self-governing", ["18:bogus"], [18]])
+def test_malformed_kinds_keep_18_out(tmp_path, bad):
+    d = str(tmp_path)
+    holdrepeat.observe(d, SLUG, armed=False, conditions=[_cond(18, "state=ONE-WAY")],
+                       fingerprint="fp", pr=1, now="t")
+    rec = holdrepeat.load_record(d, SLUG)
+    rec["hold_kinds"] = bad
+    holdrepeat._save_record(d, SLUG, rec)
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is False
+
+
+def test_cli_eligible_for_merge_danger_kind(tmp_path):
+    d = str(tmp_path)
+    holdrepeat.observe(d, SLUG, armed=False, conditions=[_cond(18, "state=ONE-WAY")],
+                       fingerprint="fp", pr=1, now="t")
+    assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", SLUG]) == 10
+
+
 def test_not_eligible_for_condition_13(tmp_path):
     d = str(tmp_path)
     _seed(d, [13])

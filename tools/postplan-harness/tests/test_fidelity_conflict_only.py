@@ -62,7 +62,7 @@ PRIOR_IDS = {"a.py": "1" * 40, "b.py": "2" * 40, "c.py": "3" * 40}
 
 
 def _pure_record():
-    key = reviewcache.make_key(diff_id=PRE_ID, plan_hash=PLAN, version=VER, pr_title=TITLE,
+    key = reviewcache.make_key(diff_id=PRE_ID, plan_hash=PLAN, review_version=VER, fidelity_version=VER, pr_title=TITLE,
                                file_list=sorted(PRIOR_IDS))
     return reviewcache.build_record(
         slug="s", pr_number=7, run_id="live-prior", key=key, per_file_ids=PRIOR_IDS,
@@ -73,7 +73,7 @@ def _pure_record():
 
 
 def _pure_kwargs(**over):
-    key = reviewcache.make_key(diff_id=NEW_ID, plan_hash=PLAN, version=VER, pr_title=TITLE,
+    key = reviewcache.make_key(diff_id=NEW_ID, plan_hash=PLAN, review_version=VER, fidelity_version=VER, pr_title=TITLE,
                                file_list=sorted(PRIOR_IDS))
     kw = dict(record=_pure_record(), key=key, current_files=dict(PRIOR_IDS, **{"b.py": "9" * 40}),
               pre_patch_id=PRE_ID, manifest_paths=["b.py"], verdict_ok=True)
@@ -100,10 +100,12 @@ def test_conflict_only_true_when_all_clauses_hold():
     ({"verdict_ok": False}, "conflict-review-not-clean"),
     ({"key": _key_with(pr_title=TITLE + "x")}, "pr_title-changed"),
     ({"key": _key_with(plan_hash="q" * 64)}, "plan_hash-changed"),
-    ({"key": _key_with(version="w" * 64)}, "version-changed"),
+    ({"key": _key_with(review_version="w" * 64)}, "version-changed"),
+    ({"key": _key_with(fidelity_version="w" * 64)}, "version-changed"),
     ({"current_files": dict(PRIOR_IDS)}, "empty-delta"),
 ], ids=["pre-id-mismatch", "pre-id-empty", "delta-outside-manifest", "empty-manifest",
-        "verdict-not-ok", "title-changed", "plan-changed", "version-changed", "empty-delta"])
+        "verdict-not-ok", "title-changed", "plan-changed", "review-version-changed",
+        "fidelity-version-changed", "empty-delta"])
 def test_conflict_only_false_per_missing_clause(over, reason):
     kw = _pure_kwargs(**over)
     assert reviewcache.conflict_only_delta(**kw) is False
@@ -189,7 +191,7 @@ def _plan_hash():
 
 
 def _cache_record(pre_id):
-    key = reviewcache.make_key(diff_id=pre_id, plan_hash=_plan_hash(), version=VER, pr_title=TITLE,
+    key = reviewcache.make_key(diff_id=pre_id, plan_hash=_plan_hash(), review_version=VER, fidelity_version=VER, pr_title=TITLE,
                                file_list=sorted(PRE_FILES))
     return reviewcache.build_record(
         slug="s", pr_number=PR, run_id="live-prior", key=key, per_file_ids=PRE_FILES,
@@ -203,7 +205,7 @@ def _replay(monkeypatch, tmp_path, env, cur_diff, canned):
     where `seen` captures the arguments the runner passed to `_run_fidelity`."""
     cur_files = reviewcache.per_file_patch_ids(cur_diff)
     cur_key = reviewcache.make_key(diff_id=fidelity.diff_patch_id(cur_diff), plan_hash=_plan_hash(),
-                                   version=VER, pr_title=TITLE, file_list=sorted(cur_files))
+                                   review_version=VER, fidelity_version=VER, pr_title=TITLE, file_list=sorted(cur_files))
     monkeypatch.setattr(runner, "_review_cache_context", lambda *a, **k: (cur_key, dict(cur_files)))
     seen = {}
     real_run_fidelity = runner._run_fidelity

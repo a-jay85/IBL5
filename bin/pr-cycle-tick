@@ -37,6 +37,8 @@
 # A later tick with no live worker reads the worker's result file and settles each PR. A run
 # that reached post-plan counts as the one rescue. A holdrepeat decline is remembered per key.
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
+# A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
+# one rescue, because a rerun on the same diff fails the same tests again.
 #
 # Gate-timeout rerun: when a red PR's only failure (human-signoff aside) is the "All checks
 # green" gate, its newest gate run failed with "TIMEOUT: WAIT: anchors not reported/completed",
@@ -384,6 +386,12 @@ settle_row() {
                 kind=*|terminal=*)
                     pcw_record_attempt "$STATE" "$pr" "$key"
                     log "PR $pr: rescue ran and failed ($reason); attempt recorded (head ${sha:0:7})" ;;
+                # The pre-fire gate refused this tree (post-plan-now exit 9). A rerun on the
+                # same diff runs the same tests and fails the same way, so it takes the one
+                # rescue. A gate that could not run (prefire-env:*, exit 10) stays a strike.
+                prefire-refused:*)
+                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    log "PR $pr: pre-fire gate refused the tree ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
         fired:declined|holdrepeat:*)
@@ -537,7 +545,9 @@ gate_timeout_rescue() {   # <pr> <sha> <check-runs-json>
     return 0
 }
 
-QUALIFY=()      # "<pr>|<sha>|<key>"
+QUALIFY=()      # "<pr>|<sha>|<key>|<tip>|<kind>"
+declare -A QUALIFY_WHY=()   # pr -> why it qualifies, logged per launched PR
+GREEN=()        # PRs skipped as checks green, logged as one summary line
 while IFS=$'\t' read -r pr branch sha mstate base human; do
     [[ -n "$pr" ]] || continue
     # human-signoff is red, so a human still has to review this PR by hand. A rescue
@@ -562,12 +572,20 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
         else
             verdict=pending
         fi
+        # A green PR gets its skip note but no log line of its own: one summary line
+        # after the loop names every green PR, so they do not bury the other lines.
+        if [[ "$verdict" == "green" ]]; then
+            GREEN+=("$pr"); note "$pr" "checks green"; continue
+        fi
         if [[ "$verdict" != "red" ]]; then
             skip "$pr" "checks $verdict"; continue
         fi
         if gate_timeout_rescue "$pr" "$sha" "$cr"; then continue; fi
         kind=red
+        failed="$(ccg_dedupe '["human-signoff"]' <<< "$cr" 2>/dev/null | ccg_failed 2>/dev/null)" || failed=""
+        why="red (${failed:-failed checks unreadable})"
     fi
+    [[ "$kind" == DIRTY ]] && why="DIRTY (merge conflict with $base)"
     # Stacked (base is another open PR's head): its checks run against the parent
     # branch, so a rescue cannot fix them. Skipped before any attempt is recorded.
     if parent="$(pcw_stacked_on "$base" "$OPEN_HEADS")"; then
@@ -652,9 +670,13 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
         skip "$pr" "no-op rescue cap (head ${sha:0:7})"; continue
     fi
     QUALIFY+=("$pr|$sha|$key|$tip|$kind")
+    QUALIFY_WHY[$pr]="$why"
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not)
                 | [.number, .headRefName, .headRefOid, .mergeStateStatus, .baseRefName,
                    (if any(.labels[]?; .name == "needs-a-human") then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
+if [[ ${#GREEN[@]} -gt 0 ]]; then
+    log "skip ${#GREEN[@]} PR(s): checks green (${GREEN[*]})"
+fi
 
 # ── (d2) Stuck set ───────────────────────────────────────────────────────────
 # Open, non-draft PRs that are unarmed with a failed newest post-plan run or a conflict-hold, or armed with an open review thread.
@@ -736,6 +758,9 @@ done
 csv=""
 for entry in "${LAUNCH[@]}"; do csv="${csv:+$csv,}${entry%%|*}"; done
 count=${#LAUNCH[@]}
+for entry in "${LAUNCH[@]}"; do
+    log "PR ${entry%%|*} qualifies: ${QUALIFY_WHY[${entry%%|*}]:-unknown}"
+done
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
     log "would run: $PR_CYCLE_CMD --go --only $csv --max-ready $count"; exit 0

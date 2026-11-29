@@ -674,7 +674,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             cache_rec = None
         if live:
             res.run_id = os.path.basename(os.path.normpath(out_dir))
-        log(f"reviewcache: key diff={cache_key['diff_id'][:12] or '-'} version={cache_key['version'][:12] or '-'} "
+        log(f"reviewcache: key diff={cache_key['diff_id'][:12] or '-'} review={cache_key['review_version'][:12] or '-'} "
+            f"fidelity={cache_key['fidelity_version'][:12] or '-'} "
             f"files={len(cache_files)} prior={'hit' if cache_rec and reviewcache.key_matches(cache_rec, cache_key) else 'miss'}")
         conflict_only = False
         if cache_rec is not None and not reviewcache.key_matches(cache_rec, cache_key):
@@ -845,7 +846,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                       unresolved_conformance=res.unresolved_conformance,
                       meta_check_failures=res.meta_check_failures,
                       scored_findings=res.scored_findings,
-                      cache_rec=cache_rec, cache_version=cache_key["version"],
+                      cache_rec=cache_rec, cache_version=cache_key["fidelity_version"],
                       conflict_only=conflict_only,
                       state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                       packet_diff=_fidelity_packet_diff(git, review, review_diff),
@@ -2273,6 +2274,8 @@ _CI_FIX_MIN_ITER_SECS = 1200   # one Opus fix plus one CI cycle; less than this,
 _CI_FIX_REWATCH_FLOOR_SECS = 300   # less than this after a push: record the head, skip the watch
 _STALE_RED_FAST_WATCH_SECS = 30   # a recorded watch shorter than this saw an already-settled red
 _STALE_RED_GRACE_SECS = 90        # wait before re-reading checks; a superseding run registers in seconds
+_LOG_WAIT_SECS = _CI_FIX_REWATCH_FLOOR_SECS   # per attempt: total refetch wait for an in-progress log
+_LOG_POLL_SECS = 30                            # refetch interval; matches watch_live's settle_wait
 
 
 def _phase7_stop(log, trail: list[str], attempt: int, sha, stage: str,
@@ -2328,36 +2331,106 @@ def _stale_red_wait(secs: float) -> None:
     time.sleep(secs)
 
 
+def _read_log(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _fetch_failed_log(gh, log, run_id, job_id, dest, *, wait_left, run_started):
+    """Fetch one failed job's log into dest. gh refuses while the run ("run N") or
+    the job ("job N") is still in progress. A run refusal reads the finished job
+    through the jobs API at once; otherwise refetch every _LOG_POLL_SECS until
+    wait_left runs out or the ci-fix budget could no longer fund an attempt.
+    Returns (ok, wait_left). On a give-up dest is removed, so nothing downstream
+    reads a refusal as a log."""
+    while True:
+        gh.run_log_failed(run_id, job_id, dest)
+        kind = cifix.log_in_progress(_read_log(dest))
+        if kind is None:
+            return True, wait_left
+        if kind == "run" and gh.job_log(job_id, dest):
+            raw = _read_log(dest)
+            if cifix.log_in_progress(raw) is None:
+                try:
+                    with open(dest, "w") as fh:
+                        fh.write(cifix.trim_job_log(raw))
+                except OSError:
+                    pass
+                log(f"phase7 ci-fix: job {job_id} log read through the jobs API "
+                    f"(run {run_id} still in progress)")
+                return True, wait_left
+        remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+        if wait_left < _LOG_POLL_SECS or remaining - _LOG_POLL_SECS < _CI_FIX_MIN_ITER_SECS:
+            log(f"phase7 ci-fix: {kind} log for job {job_id} still in progress; giving up")
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+            return False, wait_left
+        log(f"phase7 ci-fix: {kind} {run_id if kind == 'run' else job_id} still in progress; "
+            f"refetching its log in {_LOG_POLL_SECS}s")
+        wait_left -= _LOG_POLL_SECS
+        _stale_red_wait(_LOG_POLL_SECS)
+
+
 def _stale_red_regrace(log, worktree, pr, sha, outcome, out_dir, run_started):
-    """Re-read checks once when the recorded red came from a watch that finished
-    within seconds. Such a watch saw a settled red that a new run may already have
-    superseded. Returns the outcome to act on; any unknown keeps the original red."""
+    """Re-read checks once when the red came from a recorded watch. A watch that
+    finished within seconds saw a settled red that a new run may already have
+    superseded, so it waits out the grace first. A slower watch acts only when a newer
+    run is pending. Returns the outcome to act on; any unknown keeps the original red."""
     took = ciwatch.watch_duration(out_dir, sha)
-    if took is None or took >= _STALE_RED_FAST_WATCH_SECS:
+    if took is None:  # unknown keeps the red
         return outcome
+    fast = took < _STALE_RED_FAST_WATCH_SECS
+    wait = _STALE_RED_GRACE_SECS if fast else 0
     remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
-    if remaining - _STALE_RED_GRACE_SECS < _CI_FIX_MIN_ITER_SECS:
+    if remaining - wait < _CI_FIX_MIN_ITER_SECS:
         log(f"phase7 ci-fix: stale-red re-probe skipped ({int(remaining)}s budget left)")
         return outcome
-    log(f"phase7 ci-fix: recorded watch took {took:.0f}s; re-probing checks in "
-        f"{_STALE_RED_GRACE_SECS}s before spending a fix attempt")
-    _stale_red_wait(_STALE_RED_GRACE_SECS)
+    if fast:
+        log(f"phase7 ci-fix: recorded watch took {took:.0f}s; re-probing checks in "
+            f"{_STALE_RED_GRACE_SECS}s before spending a fix attempt")
+        _stale_red_wait(_STALE_RED_GRACE_SECS)
     rows = ciwatch.snapshot_checks(worktree, pr)
+    if not fast and ciwatch.regrace_verdict(rows) != "pending":
+        log(f"phase7 ci-fix: recorded watch took {took}s; no newer run pending, keeping the red")
+        return outcome
+    return _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, "stale-red")
+
+
+def _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, tag):
     verdict = ciwatch.regrace_verdict(rows)
-    log(f"phase7 ci-fix stale-red re-probe: verdict={verdict} sha={str(sha)[:8]}")
-    if verdict == "green":
-        return ciwatch.CiOutcome(0, [], outcome.evidence + " (stale red: re-probe green)")
+    log(f"phase7 ci-fix {tag} re-probe: verdict={verdict} sha={str(sha)[:8]}")
+    if verdict == "green":  # live green read
+        return ciwatch.CiOutcome(0, [], outcome.evidence + f" ({tag.replace('-', ' ')}: re-probe green)")
     if verdict == "pending":
         remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
         fresh = ciwatch.watch_live(worktree, pr, timeout=max(300, int(remaining - 120)))
-        log(f"phase7 ci-fix stale-red re-watch: exit={fresh.exit_code} failed={fresh.failed}")
+        log(f"phase7 ci-fix {tag} re-watch: exit={fresh.exit_code} failed={fresh.failed}")
         return fresh if fresh.exit_code in (0, 8) else outcome
     if verdict == "red":
         failed = sorted({str(r.get("name")) for r in rows if r.get("name")
                          and str(r.get("bucket") or "").lower() in ("fail", "cancel")})
         return ciwatch.CiOutcome(8, failed or list(outcome.failed),
-                                 outcome.evidence + " (stale-red re-probe: still red)")
+                                 outcome.evidence + f" ({tag} re-probe: still red)")
     return outcome
+
+
+def _rederive_unsettled(log, worktree, pr, sha, outcome, names, run_started):
+    """A failed check restarted or reran after the red was read: wait out the grace,
+    then act on a fresh snapshot exactly as the stale-red re-probe does."""
+    remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+    if remaining - _STALE_RED_GRACE_SECS < _CI_FIX_MIN_ITER_SECS:
+        log(f"phase7 ci-fix: restarted-check re-read skipped ({int(remaining)}s budget left)")
+        return outcome
+    log(f"phase7 ci-fix: {', '.join(names)} restarted or rerunning; "
+        f"re-reading checks in {_STALE_RED_GRACE_SECS}s")
+    _stale_red_wait(_STALE_RED_GRACE_SECS)
+    return _regrace_act(log, worktree, pr, sha, outcome,
+                        ciwatch.snapshot_checks(worktree, pr), run_started, "restarted-check")
 
 
 def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
@@ -2383,9 +2456,10 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
     return outcome, sha
 
 
-def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
+def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[str] | None":
     """Phase-2 check names that explain a Meta-checks-only red, or [] to run ci-fix
-    as today. Every fetch or read failure fails open to []."""
+    as today. Every fetch or read failure fails open to [].
+    None means the Meta-checks log stayed in progress after the refetch wait; the caller skips the attempt."""
     if not cifix.meta_only(names):
         return []
     recorded = [f.get("name") for f in (res.meta_check_failures or [])]
@@ -2394,8 +2468,10 @@ def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
     skip_dir = os.path.join(out_dir, "ci-fix-meta-skip")
     dest = os.path.join(skip_dir, "Meta-checks.log")
     try:
-        ref = cifix.failed_job_refs(gh.pr_checks_json(pr),
-                                    [cifix.META_CHECK_NAME]).get(cifix.META_CHECK_NAME)
+        checks = gh.pr_checks_json(pr)
+        if cifix.unsettled_refs(checks, [cifix.META_CHECK_NAME]):
+            return []  # restarted or rerunning: the loop's state gate re-reads CI
+        ref = cifix.failed_job_refs(checks, [cifix.META_CHECK_NAME]).get(cifix.META_CHECK_NAME)
         if not ref:
             return []
         os.makedirs(skip_dir, exist_ok=True)
@@ -2403,7 +2479,9 @@ def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
             os.unlink(dest)  # never judge a stale log from an earlier iteration
         except FileNotFoundError:
             pass
-        gh.run_log_failed(ref[0], ref[1], dest)
+        ok, _ = _fetch_failed_log(gh, log, *ref, dest, wait_left=_LOG_WAIT_SECS, run_started=run_started)
+        if not ok:
+            return None
         with open(dest, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except (HarnessError, OSError, subprocess.SubprocessError):
@@ -2457,6 +2535,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     trail: list[str] = []
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
+    rederived_for = -1  # attempt slot whose restarted checks were already re-read
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2474,7 +2553,13 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         # Fails open on any doubt. `outcome` is returned unchanged, so CI stays red
         # and no arming path can fire on it.
         if kind == "actionable":
-            skipped = _meta_check_skip(gh, pr, res, names, out_dir)
+            skipped = _meta_check_skip(gh, pr, res, names, out_dir, log=log, run_started=run_started)
+            if skipped is None:
+                note = (f"ci-fix skipped - Meta checks log still in progress after "
+                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
             if skipped:
                 trail.append(cifix.meta_skip_note(skipped))
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
@@ -2608,9 +2693,24 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     f"failed={outcome.failed} sha={str(sha)[:8]}")
                 continue
 
+        # Restarted-check gate: a failed check whose job restarted or reran may no
+        # longer be red. Re-read CI once per attempt slot before paying for an attempt.
+        checks = gh.pr_checks_json(pr)
+        unsettled_names = cifix.unsettled_refs(checks, names) if mode != "replay" else []
+        if unsettled_names:
+            if rederived_for == attempt:
+                note = (f"ci-fix skipped - {', '.join(unsettled_names)} still restarted "
+                        f"or rerunning after a re-read; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
+            rederived_for = attempt
+            outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
+                                          unsettled_names, run_started)
+            continue
+
         # Fix attempt
-        attempt += 1
-        fix_dir = os.path.join(out_dir, f"ci-fix-{attempt}")
+        fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")
         os.makedirs(fix_dir, exist_ok=True)
 
         diff_path = os.path.join(fix_dir, "diff.patch")
@@ -2621,12 +2721,25 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             diff_path = ""
 
         log_paths: dict[str, str] = {}
-        refs = cifix.failed_job_refs(gh.pr_checks_json(pr), names)
+        refs = cifix.failed_job_refs(checks, names)
+        stuck: list[str] = []
+        wait_left = _LOG_WAIT_SECS
         for name, (run_id, job_id) in refs.items():
             safe_name = re.sub(r"[^A-Za-z0-9]+", "-", name)
             log_dest = os.path.join(fix_dir, f"{safe_name}.log")
-            gh.run_log_failed(run_id, job_id, log_dest)
-            log_paths[name] = log_dest
+            ok, wait_left = _fetch_failed_log(gh, log, run_id, job_id, log_dest,
+                                              wait_left=wait_left, run_started=run_started)
+            if ok:
+                log_paths[name] = log_dest
+            else:
+                stuck.append(name)
+        if stuck:
+            note = (f"ci-fix skipped - CI log still in progress for {', '.join(stuck)} "
+                    f"after {_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
+        attempt += 1
 
         stage = "llm"
         try:
@@ -4080,19 +4193,25 @@ def _master_sha(worktree: str | None) -> str:
     return proc.stdout.strip() or "origin/master"
 
 
-def _harness_version(worktree, master_sha, harness_root, log=None) -> str:
-    """reviewcache.version_hash over the procedure CONTENT at master_sha; "" when unreadable.
-    The SHA itself never enters the hash, so a master move with identical text keeps it."""
+def _harness_versions(worktree, master_sha, harness_root, log=None) -> tuple[str, str]:
+    """(review_version, fidelity_version). Each arm hashes only its reviewer's inputs.
+    Docs are read at master_sha; a doc absent there hashes as reviewcache.ABSENT.
+    The SHA itself never enters either hash. "" fails that arm closed."""
+    def _docs(paths):
+        if not master_sha:
+            return {}
+        return {rel: fidelity._git_show(worktree, f"{master_sha}:{rel}") for rel in paths}
+
+    review_v = reviewcache.review_version_hash(harness_root, _docs(reviewcache.REVIEW_DOC_PATHS))
     try:
-        texts = [fidelity._find_procedure(worktree, master_sha, fidelity.PROCEDURE_PATHS,
-                                          "fidelity-procedure"),
-                 fidelity._find_procedure(worktree, master_sha, fidelity.REMEDIATION_PATHS,
-                                          "remediation-procedure")]
+        procedure = fidelity._find_procedure(worktree, master_sha, fidelity.PROCEDURE_PATHS,
+                                             "fidelity-procedure")
     except HarnessError:
         if log:
-            log("reviewcache: procedure unreadable, version arm empty (full review)")
-        return ""
-    return reviewcache.version_hash(harness_root, texts)
+            log("reviewcache: fidelity procedure unreadable, fidelity version empty (full fidelity)")
+        return review_v, ""
+    docs = _docs(reviewcache.FIDELITY_DOC_PATHS)
+    return review_v, reviewcache.fidelity_version_hash(harness_root, procedure, docs)
 
 
 def _conflict_key(branch: str) -> str:
@@ -4150,7 +4269,7 @@ def _interdiff_eligibility(cache_rec, cache_key, cache_files, gates, cls):
     if cache_rec is None:
         return None
     stored = cache_rec.get("key") or {}
-    for f in ("plan_hash", "version"):
+    for f in ("plan_hash", "review_version"):
         if not cache_key.get(f) or stored.get(f) != cache_key.get(f):
             return None
     if not cache_key.get("diff_id") or stored.get("diff_id") == cache_key["diff_id"]:
@@ -4337,15 +4456,16 @@ def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug,
 
 def _review_cache_context(gitad, worktree, master_sha, meta, plan, harness_root, log, diff=None):
     """Key inputs for the review cache, taken AFTER Phase 4.5 (thread ingestion can move HEAD).
-    Returns (key, per_file_ids). Any failure yields a key whose diff_id or version is ""
+    Returns (key, per_file_ids). Any failure yields a key whose diff_id or arm version is ""
     so reviewcache.key_matches is False and every arm runs in full.
     diff, when given, is the review diff the reviewer will see; the key must hash that same text."""
     if diff is None:  # caller passed no review diff
         diff = gitad.diff_vs_base()
     per_file = reviewcache.per_file_patch_ids(diff)
     diff_id = fidelity.diff_patch_id(diff)
-    version = _harness_version(worktree, master_sha, harness_root, log)
-    key = reviewcache.make_key(diff_id=diff_id, plan_hash=_plan_hash(plan), version=version,
+    review_version, fidelity_version = _harness_versions(worktree, master_sha, harness_root, log)
+    key = reviewcache.make_key(diff_id=diff_id, plan_hash=_plan_hash(plan),
+                               review_version=review_version, fidelity_version=fidelity_version,
                                pr_title=(meta or {}).get("title", "") or "",
                                file_list=sorted(per_file))
     return key, per_file
@@ -4487,7 +4607,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             carried = None
             decline_reason = ("no-cache-record" if not cache_rec or not cache_rec.get("fidelity")
                               else "version-changed"
-                              if (cache_rec.get("key") or {}).get("version") != cache_version
+                              if (cache_rec.get("key") or {}).get("fidelity_version") != cache_version
                               or not cache_version
                               else "body-changed" if body_hash
                               and (cache_rec.get("fidelity") or {}).get("body_hash") != body_hash
@@ -5460,7 +5580,7 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
             return _no("no state dir")
         hr_dir = _state_dir(out_dir, live, state_dir)
         if not holdrepeat.rebase_only_eligible(hr_dir, slug):
-            return _no("last hold is not a subset of {3,7,8}")
+            return _no("last hold is not a subset of {3,7,8} (plus 18 SELF-GOVERNING or ONE-WAY)")
         staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
                                 capture_output=True, timeout=60)
         if staged.returncode != 0:
@@ -5999,7 +6119,8 @@ def main() -> int:
                                    "slug-derived variant selection")
     ap.add_argument("--rebase-only", action="store_true",
                     help="rebase-only mode (live only): when the last hold is a subset of "
-                         "{3,7,8}, rebase onto origin/master, push, and stop before review; "
+                         "{3,7,8} (plus 18 in state SELF-GOVERNING or ONE-WAY), rebase onto "
+                         "origin/master, push, and stop before review; "
                          "otherwise run normally")
     args = ap.parse_args()
     if args.live and args.mode != "isolated":

@@ -35,8 +35,14 @@ def stub_ambient_git_show(monkeypatch):
     two environments identical. Returning None for the digest script leaves `digest_lines`
     on its documented degrade instead of running an unrelated body through bash.
     """
+    from harness import reviewcache
+
     bodies = {path: "STUB PROCEDURE BODY\n"
               for path in fidelity.PROCEDURE_PATHS + fidelity.REMEDIATION_PATHS}
+    # The review-cache arm hashes read these docs at master_sha; with none readable both
+    # arms fail closed and every cache row would be a vacuous miss.
+    bodies.update({path: "STUB DOC BODY\n"
+                   for path in reviewcache.REVIEW_DOC_PATHS + reviewcache.FIDELITY_DOC_PATHS})
 
     def _show(worktree, ref_path):
         return bodies.get(ref_path.split(":", 1)[-1])

@@ -567,7 +567,7 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
     if [ -n "${TIER_OK_REASON:-}" ] && [ -n "$_fable_src" ]; then
         # Same parse as the tier gate above: first directive line, first def name.
         _fable_dir=$(grep -m1 'MUST route to' "$_fable_src" 2>/dev/null || true)
-        _fable_def=$(grep -oE 'plan-architect(-xhigh|-sonnet)?' <<< "$_fable_dir" | head -1 || true)
+        _fable_def=$(grep -oE 'plan-architect(-xhigh|-sonnet)?' <<< "$_fable_dir" | sed -n 1p) || _fable_def=''
         [ "$_fable_def" = plan-architect-xhigh ] && _fable_ok=1
     fi
     printf 'FABLE_OK=%q\n' "$_fable_ok"

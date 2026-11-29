@@ -579,6 +579,103 @@ case_fingerprint_dedupe_6h() {
     h_eq "changed ledger: fires at once" 1 "$(cnt curl)"
 }
 
+# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>.
+owner_blocker() {
+    jq -n --arg b "$1" --arg id "${2:-reopen-failed-twice:pl-0009}" \
+        '{active: {($id): {bucket: $b, fix: "reset it"}}, fixer: {}, notices: []}' \
+        > "$S/parity/state/blockers.json"
+}
+
+# add_blocker <bucket> <id>: add one more active blocker to blockers.json.
+add_blocker() {
+    jq --arg b "$1" --arg id "$2" '.active[$id] = {bucket: $b, fix: "fix it"}' \
+        "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+}
+
+# expect_timer <label>: the 6-hour timer holds at 21599 s and refires at 21600 s.
+expect_timer() {
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "$1: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21599)) run_watch
+    h_eq "$1 at 21599 s: suppressed" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "$1 at 21600 s: refires" 1 "$(cnt curl)"
+}
+
+# Only a loop run clears an id with no colon, so the watcher must keep refiring.
+case_preflight_owner_blocker_keeps_timer() {
+    sandbox preflight_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner mac-sleep-enabled
+    expect_timer "preflight owner blocker"
+}
+
+case_row_and_preflight_blockers_keep_timer() {
+    sandbox mixed_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    add_blocker retry vm-unreachable
+    expect_timer "row plus preflight blocker"
+}
+
+case_owner_blocker_no_timed_refire() {
+    sandbox owner_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "owner blocker: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
+    h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 999999)) run_watch
+    h_eq "owner blocker days later: still quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000000)) run_watch
+    h_eq "engine change: fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000060)) run_watch
+    h_eq "after the engine fire: quiet again" 0 "$(cnt curl)"
+    reset_logs
+    ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000120)) run_watch
+    h_eq "ledger change: fires" 1 "$(cnt curl)"
+    reset_logs
+    jq '.active["reopen-failed-twice:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000180)) run_watch
+    h_eq "blockers change: fires" 1 "$(cnt curl)"
+}
+
+case_non_owner_blocker_keeps_timer() {
+    sandbox fixer_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker fixer
+    expect_timer "non-owner blocker"
+}
+
+# Invocation-2-only: hand-writes a two-field cache line, the shape older runs left.
+case_owner_blocker_old_cache_line() {
+    local fp
+    sandbox old_cache
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    read -r fp _ _ < "$S/home/.cache/jsb-parity-watch.last"
+    printf '%s %s\n' "$fp" "$BASE" > "$S/home/.cache/jsb-parity-watch.last"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 30000)) run_watch
+    h_eq "old cache line, owner blocker: no fire" 0 "$(cnt curl)"
+    h_contains "old cache line: extra recorded" "$(cat "$S/home/.cache/jsb-parity-watch.last")" "engine=e1"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 30060)) run_watch
+    h_eq "old cache line, then engine change: fires" 1 "$(cnt curl)"
+}
+
 case_gh_error_no_action() {
     sandbox gh_error
     ledger "pl-0011:captured:jsb-port-pl-0011" "pl-0025:captured:jsb-port-pl-0025"

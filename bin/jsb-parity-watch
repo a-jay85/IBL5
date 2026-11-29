@@ -21,6 +21,14 @@
 #   no PR, nothing found                              STALL (DM: no trace)
 #   no row in flight                                  FIRE webhook
 #
+# An unchanged fire refires after 6 hours. It never refires on time alone while
+# every active id in blockers.json is row-scoped ("<kind>:<row>") and at least one
+# is in the owner bucket: a rerun would stop on the same blocker. It then fires
+# again only when the ledger, the recording, blockers.json, or the engine code on
+# master changes. A merged engine fix is what lets begin's replay reopen a blocked
+# row. An active id with no colon (machine, VM or checkout) keeps the 6-hour timer,
+# because only a later loop run clears it.
+#
 # One webhook POST, one automouse kick and one DM per new stall key per run.
 # A gh failure on any row aborts the run before any action. Any unexpected error
 # logs one line and exits 0, so launchd never throttles the job.
@@ -96,6 +104,8 @@ GH_ERROR=""
 FACTS=""
 ROW_LINES=""
 fp=""
+extra=""
+BLOCKERS_FILE="$PARITY_DIR/state/blockers.json"
 
 quiet_exit() { log "$1"; exit 0; }
 
@@ -118,6 +128,35 @@ sha256_of() {
     else
         shasum -a 256 "$1" | cut -d' ' -f1
     fi
+}
+
+# owner_blocked: true when every active blocker id is row-scoped (it has a colon)
+# and at least one is in the owner bucket. Only a loop run clears an id with no
+# colon, so one such id keeps the timer.
+owner_blocked() {
+    [ -f "$BLOCKERS_FILE" ] || return 1
+    jq -e '(.active // {}) as $a
+        | ($a | keys | all(contains(":")))
+          and ($a | to_entries | any(.value | type == "object" and .bucket == "owner"))' \
+        "$BLOCKERS_FILE" >/dev/null 2>&1
+}
+
+# blockers_fact: a hash of blockers.json, or "none" when it is missing.
+blockers_fact() {
+    if [ -f "$BLOCKERS_FILE" ]; then sha256_of "$BLOCKERS_FILE"; else echo none; fi
+}
+
+# engine_rev: the engine tree on master and the parity tools tree in jsb-native.
+# Both are read-only ref reads. JSB_WATCH_ENGINE_REV overrides them for tests.
+engine_rev() {
+    local eng tools
+    if [ -n "${JSB_WATCH_ENGINE_REV:-}" ]; then
+        printf '%s' "$JSB_WATCH_ENGINE_REV"
+        return 0
+    fi
+    eng=$(git -C "$MAIN_WT" rev-parse master:engine 2>/dev/null) || eng=unknown
+    tools=$(git -C "$MAIN_WT/jsb-native" rev-parse HEAD:tools/parity_loop 2>/dev/null) || tools=unknown
+    printf '%s/%s' "$eng" "$tools"
 }
 
 # match_plan <dir> <slug>: print the basename of the first plan file for the slug.
@@ -329,7 +368,7 @@ fire_webhook() {
     case "$code" in [0-9][0-9][0-9]) ;; *) code=000 ;; esac
     case "$code" in 2??) ;; *) log "webhook POST failed (HTTP $code)"; return 0 ;; esac
     mkdir -p "$CACHE_DIR"
-    printf '%s %s\n' "$fp" "$NOW" > "$LAST.tmp"
+    printf '%s %s %s\n' "$fp" "$NOW" "$extra" > "$LAST.tmp"
     mv "$LAST.tmp" "$LAST"
     for r in $reasons; do
         case "$r" in
@@ -340,7 +379,7 @@ fire_webhook() {
 }
 
 main() {
-    local lockdir ledger inflight recording id slug out verdict fact key msg when hold route last_fp="" last_at=0
+    local lockdir ledger inflight recording id slug out verdict fact key msg when hold route last_fp="" last_at=0 last_extra=""
 
     if [ "$DRY_RUN" = 1 ]; then
         echo "config: parity_dir=$PARITY_DIR bin=$JSB_BIN plannow_dir=$PLANNOW_DIR now=$NOW"
@@ -437,11 +476,23 @@ main() {
         return 0
     fi
     fp="$(sha256_of "$ledger")|${recording// /_}|$FACTS"
+    extra="$(blockers_fact)|engine=$(engine_rev)"
     if [ -f "$LAST" ]; then
-        read -r last_fp last_at < "$LAST" || true
+        read -r last_fp last_at last_extra < "$LAST" || true
     fi
     case "$last_at" in ''|*[!0-9]*) last_at=0 ;; esac
-    if [ "$fp" = "$last_fp" ] && [ $((NOW - last_at)) -lt "$REFIRE_S" ]; then
+    # A cache line written before the third field existed has no extra. Count it as
+    # unchanged and record the current one, so the upgrade itself fires nothing.
+    if [ "$fp" = "$last_fp" ] && owner_blocked \
+        && { [ -z "$last_extra" ] || [ "$extra" = "$last_extra" ]; }; then
+        if [ -z "$last_extra" ] && [ "$DRY_RUN" != 1 ]; then
+            printf '%s %s %s\n' "$fp" "$last_at" "$extra" > "$LAST.tmp"
+            mv "$LAST.tmp" "$LAST"
+        fi
+        echo "decision: fire suppressed (owner blocker active; waiting for a ledger, blocker or engine change)"
+        return 0
+    fi
+    if [ "$fp" = "$last_fp" ] && ! owner_blocked && [ $((NOW - last_at)) -lt "$REFIRE_S" ]; then
         echo "decision: fire suppressed (unchanged state, last fire $((NOW - last_at))s ago)"
         return 0
     fi

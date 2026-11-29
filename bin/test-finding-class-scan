@@ -714,6 +714,16 @@ case_forged_marker_is_defanged() {
     expect_lacks "title is cleaned of pipes" "$(cat "$STUB_DIR/gh.title.1")" '|'
 }
 
+case_title_prefix_not_doubled() {
+    new_fixture
+    set_payload '{"assignments":[{"thread_id":"T1","class_key":"prefix-class"},{"thread_id":"T2","class_key":"prefix-class"}],
+        "classes":[{"key":"prefix-class","title":"class-scan: Class-Scan:  Echoed prefix","description":"d","check_kind":"phpstan",
+                    "proposed_check":"p","artifact_path":"ibl5/phpstan-rules/BanPrefixRule.php"}]}'
+    fcs
+    expect_eq "prefix: run exits 0" 0 "$RC"
+    expect_eq "prefix: the model-echoed prefix is not doubled" "class-scan: Echoed prefix" "$(cat "$STUB_DIR/gh.title.1")"
+}
+
 case_bodies_pass_prose_gate_and_labels() {
     new_fixture
     fcs

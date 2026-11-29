@@ -1,6 +1,6 @@
 ---
 description: Local worktree sync driver — fast-forward-only, HID-idle-gated, straggler-logging.
-last_verified: 2026-09-28
+last_verified: 2026-11-28
 ---
 
 # ADR-0106: Local Worktree Sync via Fast-Forward Only
@@ -25,6 +25,10 @@ Failed fast-forward attempts (e.g., an untracked working-tree file that the inco
 
 Lock/log namespacing is `wt-sync/` under `~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/`, entirely separate from bug-pipeline's namespace, so the two launchd agents cannot deadlock.
 
+## Addendum — cloud counterpart and main-checkout guard (2026-11-28) <!-- slop-ok -->
+
+Context described `update-behind-prs.yml` pushing merge commits to each open PR branch. On 2026-11-28 it updates at most one PR per pass, the head of the merge line, and a manual `rebase-prs.yml` workflow also exists. The Decision listed gates that run before a worktree is touched. Since #3098 (2026-10-10, ADR-0193) each fleet tick also runs a read-only guard on the main checkout before the presence gate.
+
 ## Alternatives Considered
 
 - **Rebase instead of ff-only** — rejected because the cloud workflow pushes merge commits to `origin/<branch>`, so a local rebase rewrites history that is already referenced on the remote, causing divergence on the next pull. Fast-forward-only is the only operation that preserves identity with origin.
@@ -43,7 +47,7 @@ Lock/log namespacing is `wt-sync/` under `~/.claude/projects/-Users-ajaynicolas-
 
 - `bin/wt-sync-tick` — the poll-only driver
 - `bin/wt-sync-cron-setup` — launchd LaunchAgent installer (StartInterval 900 s, label `com.ibl5.wt-sync`)
-- `bin/test-wt-sync-tick` — regression harness (12 test cases)
+- `bin/test-wt-sync-tick`: regression harness (12 test cases when this ADR was written in `f8a07188f5`; 58 numbered cases on 2026-11-28)
 - `bin/lib/wt-guards.sh` — `is_worktree_in_use`, `has_uncommitted_changes`
 - `bin/lib/git-helpers.sh` — `worktrees_parent_dir`
 - `bin/wt-rebase` — sibling script (rebase-onto-master); read for worktree enumeration pattern

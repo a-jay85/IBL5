@@ -1,6 +1,6 @@
 ---
 description: Replace the JSB jumpshot.exe binary round-trip with a native Go sim engine as a pure stdin/stdout transform.
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # ADR-0035: Native Go Simulation Engine

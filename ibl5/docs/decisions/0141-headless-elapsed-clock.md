@@ -1,6 +1,6 @@
 ---
 description: A project-level PostToolUse hook appends an elapsed-clock line after every tool call in automouse impl runs, driven by two budget env vars that bin/automouse/run sets, and bin/test-headless-elapsed-hook guards the hook and its wiring.
-last_verified: 2026-09-28
+last_verified: 2026-11-28
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

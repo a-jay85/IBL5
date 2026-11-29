@@ -1,6 +1,6 @@
 ---
 description: The PHPStan baseline drift gate also compares against merge-base neon counts; the counts JSON is a growth allowance raised by PRs and lowered only by master.
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # ADR-0144: Baseline Drift Gate Compares Against the Merge-Base
@@ -15,6 +15,10 @@ last_verified: 2026-09-29
 ## Decision
 
 `ibl5/bin/check-baseline-drift` computes, per neon file and identifier, `ceiling = min(snap, baseNeon + max(0, snap - baseSnap))` and fails when the PR's count exceeds it. `snap` is the PR's counts JSON, `baseNeon` and `baseSnap` are the neon count and JSON value at the merge-base. Because `ceiling <= snap`, every input the ADR-0018 gate failed still fails: this change only tightens the gate. The counts JSON becomes a growth allowance. `--update` raises it only by what the PR's own growth needs and never lowers it, so shrink PRs leave it byte-identical. `--sync` (the old full rewrite) is called only by master's `update-baselines` job. The base comes from `--base=<ref>` in CI (with full history fetched), or locally from the branch's declared `iblBase` (else `origin/master`). An unresolvable base exits 2 in CI and warns loudly locally, where it falls back to the ADR-0018 snapshot rule. The pre-commit hook no longer regenerates or stages `codebase-map.md`. The two `[auto]` snapshot files are added to the `paths-ignore` lists of the behind-sweep and canary workflows.
+
+## Addendum — canary workflow retired (2026-11-28) <!-- slop-ok -->
+
+The Decision added the two `[auto]` snapshot files to the `paths-ignore` lists of the behind-sweep and canary workflows. Commit `ceafe63ff8` (#3457, 2026-10-23) retired the canary workflow, `pr-canary.yml` (example). On 2026-11-28 the behind-sweep, `update-behind-prs.yml`, is the one of those two workflows that remains.
 
 ## Alternatives Considered
 

@@ -1,6 +1,6 @@
 ---
 description: On-demand single-worktree sync via --only flag on bin/wt-sync-tick, bypassing idle and in-use gates.
-last_verified: 2026-09-28
+last_verified: 2026-11-28
 ---
 
 # ADR-0133: On-Demand Worktree Sync via `--only`

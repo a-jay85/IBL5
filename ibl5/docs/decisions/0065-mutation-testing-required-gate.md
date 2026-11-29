@@ -1,6 +1,6 @@
 ---
 description: The Infection per-PR diff job (`Infection PHP (per-PR diff)` / `mutation-pr`) becomes a required, green-skip-safe merge gate; the weekly full mutation run gains a Discord failure alert mirroring db-backup's notify job; the branch-protection activation is a post-merge admin API POST recorded here (not performed by this PR).
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # ADR-0065: Mutation Testing Becomes a Required Merge Gate
@@ -132,3 +132,11 @@ Those two ADRs made mutation coverage broad; this one turns that coverage into a
 ## Addendum (2026-09-29): per-PR job moved to its own workflow
 
 ADR-0145 supersedes two parts of this record. The `mutation-pr` job moved to `.github/workflows/mutation-pr.yml`, which has no `labeled` trigger. The job-level `labeled` guard re-added by PR #1136 is gone with it. The three-context PUT under `## Activation (post-merge, manual)` must never be run: protection now has four contexts, and a full-replace PUT would drop `Meta checks`. Use the append-only POST and the read-back in ADR-0145. The 2026-06-19 addendum says a skipped job counts as passing. GitHub documents that for a conditional job skip. It does not document which of two same-name check runs decides a required context, and the split removes the second run.
+
+## Addendum — current contexts, jobs and alerting (2026-11-28) <!-- slop-ok -->
+
+Context counted two required contexts and the 2026-09-29 addendum counted four. On 2026-11-28 there are six. Read the live list with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
+
+Decision 1 described seven unguarded steps ending at "Detect covered changes". In `.github/workflows/mutation-pr.yml` that step is now fourth, after checkout, the infection exclude check and PHP setup. The job has no job-level `if`, waits on `mirror-ready`, and still runs with `--min-msi=100`.
+
+Decision 3 scoped the alert to `needs: [mutation]` and sent a DM over SSH to the IBLbot endpoint. In `.github/workflows/mutation.yml` the alert now needs `mirror-ready`, `shards`, `coverage`, `mutation` and `aggregate`. It fires on a failure, and also on a cancelled scheduled run. It posts through `./.github/actions/notify-discord` to a Discord webhook, which fails the job on a delivery error by default. The full run is split into shards that use `--min-msi=0`, and `aggregate` enforces `MUTATION_MIN_MSI` of 71. The `notify-backup-failure` job in `db-backup.yml` now sets `fail-on-delivery: 'false'` and `continue-on-error`, so its delivery failures no longer turn it red.

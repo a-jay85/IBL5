@@ -1,6 +1,6 @@
 ---
 description: A workflow mirrors "armed and signoff-cleared" onto each open PR as the advisory `auto-mergeable` label, reusing the human-signoff classifier lib.
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 owner: ajaynicolas
 ---
 
@@ -17,6 +17,10 @@ A PR merges on its own only when GitHub auto-merge is armed and the human-signof
 ## Decision
 
 `.github/workflows/auto-mergeable-label.yml` keeps the `auto-mergeable` label in sync on every PR to `master`. The label is present when auto-merge is armed and `hs_pr_cleared` from `bin/lib/human-signoff-classifier.sh` passes. It is removed when either stops holding. The workflow sources the same lib the human-signoff gate uses, so the two cannot drift. The label is advisory: no gate, hook, or script reads it. The sync step carries `continue-on-error: true`, so a label API error cannot add a red check that `bin/lib/pr-armable.sh` would read as a CI failure. Labels applied with `GITHUB_TOKEN` start no new workflow runs, so the toggle cannot loop.
+
+## Addendum — label condition and job skips (2026-11-28) <!-- slop-ok -->
+
+Context described the signoff hold in terms of a `feat:` title. The gate now keys on the diff and the visual-review gallery (`bin/lib/ui-change-classifier.sh`). The Decision applies the label when auto-merge is armed and `hs_pr_cleared` passes. The workflow now calls it with an empty UI verdict, so only an armed PR with `human-approved` gets the label. An armed non-UI PR without `human-approved` still merges and gets no label. The Decision also said no script reads the label. On 2026-11-28 `bin/postplan-fix` compares labels around its fix run and removes an `auto-mergeable` label added during it. Consequences counted a run on each PR event. The job now skips label and edit events that cannot change the result (ADR-0210).
 
 ## Alternatives Considered
 

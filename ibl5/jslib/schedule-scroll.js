@@ -41,6 +41,7 @@
             ? scrollTop + rect.top - (window.innerHeight / 2) + (rect.height / 2)
             : scrollTop + rect.top - HEADER_OFFSET;
 
-        window.scrollTo({ top: targetY, behavior: 'smooth' });
+        var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({ top: targetY, behavior: reduceMotion ? 'auto' : 'smooth' });
     });
 })();

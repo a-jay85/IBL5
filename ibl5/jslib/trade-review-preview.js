@@ -83,7 +83,8 @@
 
             // Scroll preview into view on mobile
             if (window.innerWidth <= 768) {
-                state.panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                state.panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'nearest' });
             }
         }
     }

@@ -18,7 +18,9 @@ def _fc(pre: str, post: str, path: str = "x.sh", status: str = "M") -> FileChang
 
 
 def test_python_comment_edit_passes_docstring_fails():
-    pre = "def f():\n    # old wording\n    return 1\n"
+    """A docstring is a tokenize.STRING token, so it counts as code; the test fails if the
+    COMMENT check also admits tokenize.STRING."""
+    pre ="def f():\n    # old wording\n    return 1\n"
     post = "def f():\n    # new wording\n    return 1\n"
     assert comment_only([_fc(pre, post, "m.py")]) == (True, "")
     pre = 'def f():\n    """Old doc."""\n    return 1\n'
@@ -45,7 +47,8 @@ def test_shell_comment_edit_beside_heredoc_passes():
 
 
 def test_shebang_edit_is_not_comment_only():
-    pre = "#!/bin/bash\necho hi\n"
+    """Any `#!` line is a shebang; the test fails if the check narrows to startswith("#!!")."""
+    pre ="#!/bin/bash\necho hi\n"
     post = "#!/usr/bin/env bash\necho hi\n"
     ok, why = comment_only([_fc(pre, post)])
     assert ok is False and "shebang" in why

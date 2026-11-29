@@ -400,7 +400,7 @@ test('debug panel header click shows the hidden log', async ({ page }) => {
 test('no script-src violations: api keys', async ({ page }) => {
   await installCspAttrProbe(page);
   await page.goto('modules.php?name=ApiKeys');
-  await expect(page.locator('.ibl-card__title').first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Google Sheets Sync' })).toBeVisible();
   expect(await scriptCspViolations(page)).toEqual([]);
 });
 

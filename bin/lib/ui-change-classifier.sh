@@ -275,8 +275,9 @@ _ui_lock_key_names() {
 
 # _ui_lock_ok <base_root> <head_root>: rc 0 when every changed line of
 # ibl5/bun.lock is a registry entry for a package outside the gallery
-# toolchain, or a workspace devDependencies line that matches its own side's
-# ibl5/package.json. rc 1 for any other change.
+# toolchain, a workspace devDependencies line that matches its own side's
+# ibl5/package.json, or a line of only spaces and tabs (the blank line bun
+# writes between entries). rc 1 for any other change, a CR-only line included.
 _ui_lock_ok() {
     local bl="$1/ibl5/bun.lock" hl="$2/ibl5/bun.lock" changes line body side key spec kn name
     { _ui_regular_file "$bl" && _ui_regular_file "$hl"; } || return 1
@@ -284,6 +285,7 @@ _ui_lock_ok() {
     [ -n "$changes" ] || return 0
     while IFS= read -r line; do
         body="${line:2}"
+        [[ $body =~ ^[[:blank:]]*$ ]] && continue  # bun's blank separator line
         case "$line" in '<'*) side="$1" ;; *) side="$2" ;; esac
         if [[ $body =~ $UI_LOCK_WS_RE ]]; then
             key="${BASH_REMATCH[1]}"

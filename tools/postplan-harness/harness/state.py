@@ -26,7 +26,7 @@ class TerminalState(str, Enum):
     ALREADY_SHIPPED = "already-shipped"      # branch PR already MERGED: diff vs master went empty, or it merged at the lease
     HOLD_REPEAT_DECLINED = "hold-repeat-declined"  # condition-3 MISSING set equals the prior hold's; stopped before any LLM call
     REBASED_HELD = "rebased-held"            # rebase-only mode: prior hold is human-only ({3,7,8}, plus 12 or 18 with their owner-only kind)
-# and its fingerprint is unchanged; merged master, pushed, no review, never armed
+                                             # and its fingerprint is unchanged; merged master, pushed, no review, never armed
     FAILED = "failed"                        # typed failure aborted the run
 
 

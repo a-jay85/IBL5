@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-10-23
+last_verified: 2026-11-29
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -124,3 +124,9 @@ Record time and compare time use the same instrument. The harness audit's plain-
 ## Addendum 2026-10-23: gate retired
 
 The `All checks green` gate is deleted, so the 2026-10-21 rerun path above has nothing left to match. `bin/lib/pr-cycle-watch.sh` still sets `PCW_GATE_WORKFLOW` to the old workflow file name. `All checks settled` never waits, so it has no anchor timeout to rerun. Removing the dead rerun code is follow-up work.
+
+## Addendum 2026-11-29: a pre-fire refusal takes the one rescue
+
+`bin/post-plan-now` exits 9 when its pre-fire gate (`bin/lib/prefire-verify`) refuses the tree, and 10 when the gate cannot run. Until now `bin/post-plan-fleet` reported both as `reason=no-result`, so the tick struck them and relaunched once. Each relaunch on the same diff reran about 10 minutes of the same failing tests and sent another DM.
+
+The fleet now reports exit 9 as `prefire-refused:<check>` and exit 10 as `prefire-env:<check>`, where `<check>` is the first word after the gate's `FAIL` line (for example `pytest`). The tick records `prefire-refused:*` as the one rescue in `attempts/`, so the PR waits until its diff changes. `prefire-env:*` stays a strike, because a broken environment can recover on the next try. Every fleet run also copies its log to `~/.ibl5-pr-cycle-watch/fleet-logs/` and prunes copies older than 30 days, since the next run overwrites the `/tmp` log and a reboot wipes `/tmp`.

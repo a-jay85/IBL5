@@ -37,6 +37,8 @@
 # A later tick with no live worker reads the worker's result file and settles each PR. A run
 # that reached post-plan counts as the one rescue. A holdrepeat decline is remembered per key.
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
+# A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
+# one rescue, because a rerun on the same diff fails the same tests again.
 #
 # Gate-timeout rerun: when a red PR's only failure (human-signoff aside) is the "All checks
 # green" gate, its newest gate run failed with "TIMEOUT: WAIT: anchors not reported/completed",
@@ -384,6 +386,12 @@ settle_row() {
                 kind=*|terminal=*)
                     pcw_record_attempt "$STATE" "$pr" "$key"
                     log "PR $pr: rescue ran and failed ($reason); attempt recorded (head ${sha:0:7})" ;;
+                # The pre-fire gate refused this tree (post-plan-now exit 9). A rerun on the
+                # same diff runs the same tests and fails the same way, so it takes the one
+                # rescue. A gate that could not run (prefire-env:*, exit 10) stays a strike.
+                prefire-refused:*)
+                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    log "PR $pr: pre-fire gate refused the tree ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
         fired:declined|holdrepeat:*)

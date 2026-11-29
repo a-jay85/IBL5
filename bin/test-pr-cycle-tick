@@ -1119,6 +1119,38 @@ run_tick
 end_case real-run-still-red-attempt
 fi
 
+# A pre-fire gate refusal (post-plan-now exit 9) takes the one rescue: a rerun on the same diff
+# fails the same tests again, so the tick never relaunches it.
+if should_run "prefire-refused-one-attempt"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-refused:pytest"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "prefire-refused-one-attempt: attempts/101 is '$(attempt 101)'"
+no_file "$STATE_DIR/strikes/101" || fail "prefire-refused-one-attempt: a refusal was struck"
+[[ "$(launch_count)" == "1" ]] || fail "prefire-refused-one-attempt: relaunched a refused diff"
+out_has 'pre-fire gate refused the tree (prefire-refused:pytest)' \
+    || fail "prefire-refused-one-attempt: no refusal log line: $OUT"
+run_tick
+[[ "$(launch_count)" == "1" ]] || fail "prefire-refused-one-attempt: tick 3 relaunched a refused diff"
+end_case prefire-refused-one-attempt
+fi
+
+# A gate that could not run (post-plan-now exit 10, environment) keeps the strike path, so the
+# tick retries once on the same diff.
+if should_run "prefire-env-strike"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-env:DB"
+run_tick
+run_tick
+[[ "$(strikes 101)" == "$(key_of aaa1111) 1" ]] || fail "prefire-env-strike: strikes/101 is '$(strikes 101)'"
+[[ "$(attempt 101)" == "" ]] || fail "prefire-env-strike: an environment failure was charged an attempt"
+[[ "$(launch_count)" == "2" ]] || fail "prefire-env-strike: want a relaunch on tick 2, got $(launch_count) launches"
+end_case prefire-env-strike
+fi
+
 if should_run "young-pending-no-strike"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 red

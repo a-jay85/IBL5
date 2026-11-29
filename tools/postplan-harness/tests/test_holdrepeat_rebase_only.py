@@ -235,6 +235,18 @@ def test_cli_exit_codes(tmp_path):
     assert holdrepeat.main(argv + ["none"]) == 0
 
 
+def test_cli_rebase_eligible_accepts_owner_only_kinds(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(7), _cond(12)], slug="k", fidelity=KEPT_FID)
+    assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "k"]) == 10
+
+
+def test_cli_rebase_eligible_rejects_bare_12(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(7), _cond(12)], slug="bare")
+    assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "bare"]) == 0
+
+
 def test_cli_fails_open_to_not_eligible(tmp_path, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("boom")

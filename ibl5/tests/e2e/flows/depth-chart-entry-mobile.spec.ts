@@ -228,7 +228,7 @@ test.describe('Depth Chart Entry: mobile card view', () => {
 
     // Scroll down
     await page.evaluate(() => window.scrollTo(0, 1000));
-    await page.waitForFunction(() => window.scrollY >= 990);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(990);
 
     const navBox = await nav.boundingBox();
     expect(navBox).not.toBeNull();

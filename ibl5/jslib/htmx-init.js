@@ -15,6 +15,14 @@
 (function () {
     'use strict';
 
+    // The CSP has no 'unsafe-eval'. htmx 2.0.8 reads this flag on every eval
+    // site (hx-on, js: in hx-vals/hx-vars, hx-trigger [filters]) and fires
+    // htmx:evalDisallowedError instead. With eval off, a [filter] on
+    // hx-trigger matches every event, so use a JS listener for filtering.
+    if (typeof htmx !== 'undefined') {
+        htmx.config.allowEval = false;
+    }
+
     // Prevent hx-boost from intercepting links to non-PHP pages (static
     // .htm files, directory listings).  By the time htmx:beforeRequest fires
     // the original click's default action is already prevented, so we must

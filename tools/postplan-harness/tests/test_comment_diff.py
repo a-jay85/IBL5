@@ -126,6 +126,12 @@ def test_shell_parse_ignores_bash_env(tmp_path, monkeypatch):
     post = "#!/bin/bash\n# new\necho hi\n"
     assert comment_only([_fc(pre, post)]) == (True, "")
     assert not canary.exists()
+    # Under -n bash still reads BASH_ENV, and a broken one writes to stderr. With the
+    # caller's env passed through, that stderr turns a clean comment edit into "unparsed".
+    bad_env = tmp_path / "bad_env.sh"
+    bad_env.write_text("if then\n")
+    monkeypatch.setenv("BASH_ENV", str(bad_env))
+    assert comment_only([_fc(pre, post)]) == (True, "")
 
 
 def test_unparsable_shell_is_not_comment_only():

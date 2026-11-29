@@ -6294,8 +6294,12 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                 "Fix the missing files or re-run bin/post-plan-now --force.")
     if res.terminal == TerminalState.REBASED_HELD:
         ro = res.rebase_only or {}
-        what = ("already up to date with master, nothing pushed"
-                if ro.get("noop") else "rebased onto origin/master and pushed")
+        if ro.get("noop"):
+            what = "already up to date with master, nothing pushed"
+        elif ro.get("pushed") is False:  # push disabled: the branch moved only locally
+            what = "rebased onto origin/master, not pushed"
+        else:
+            what = "rebased onto origin/master and pushed"
         note = (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; "
                 f"{what}; held for a human (prior hold {_flat(ro.get('hold') or '') or 'unknown'}); "
                 "no review run, auto-merge not armed.")

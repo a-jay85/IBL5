@@ -618,6 +618,16 @@ def test_result_line_names_red_ci_rescue():
     assert runner._base_verdict_line(res, 0).endswith(" red-CI rescue: green.")
 
 
+def test_result_line_does_not_claim_a_push_that_did_not_happen():
+    res = RunResult(terminal=TerminalState.REBASED_HELD,
+                    rebase_only={"noop": False, "pushed": False, "hold": "7,8"},
+                    red_ci_rescue={"outcome": "push-failed", "ci_fix_commits": []})
+    line = runner._base_verdict_line(res, 0)
+    assert "rebased onto origin/master, not pushed;" in line
+    assert "and pushed" not in line
+    assert line.endswith(" red-CI rescue: push-failed.")
+
+
 # ---------------------------------------------------------------------------
 # CLI and budget
 # ---------------------------------------------------------------------------

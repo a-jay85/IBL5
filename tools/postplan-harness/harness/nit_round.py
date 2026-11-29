@@ -235,12 +235,15 @@ def summary_line(nit) -> str:
     items = nit.get("items") or []
     status, reason, sha = nit.get("status"), nit.get("reason") or "", nit.get("sha") or ""
     left = sum(1 for i in items if i.get("outcome") in ("open", "held"))
+    deferred = sum(1 for i in items if i.get("outcome") == "deferred")
     if status != "done" and not sha:
+        if any(i.get("posted") for i in items):  # filed and resolved threads outlive the error
+            return f"Nit round: stopped ({reason or status}); {deferred} deferred, {left} left open."
         return f"Nit round: discarded ({reason or status}); {len(items)} left open."
     if status != "done":
-        return f"Nit round: stopped after pushing {sha[:7]} ({reason or status}); {left} left open."
+        return (f"Nit round: stopped after pushing {sha[:7]} ({reason or status}); "
+                f"{deferred} deferred, {left} left open.")
     fixed = sum(1 for i in items if i.get("outcome") == "fixed")
-    deferred = sum(1 for i in items if i.get("outcome") == "deferred")
     sha_part = f" ({sha[:7]})" if fixed and sha else ""
     return f"Nit round: {fixed} fixed{sha_part}, {deferred} deferred, {left} left open."
 

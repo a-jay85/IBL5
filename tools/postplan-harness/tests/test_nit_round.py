@@ -532,3 +532,15 @@ def test_summary_line_carries_nit_line():
     assert rows == ["**Nit round (a.py:1):** nit fixed in abc1234",
                     "**Nit round (b.py:2):** nit deferred to a-jay85/IBL5-backlog#9"]
     assert fix_round.summary_line({}) == ""
+
+
+def test_summary_line_reports_posted_items_after_error():
+    posted = {"outcome": "deferred", "posted": True, "issue": 9}
+    left = {"outcome": "open", "posted": False}
+    rec = {"status": "error", "reason": "RuntimeError", "sha": "", "items": [posted, left]}
+    assert nit_round.summary_line(rec) == "Nit round: stopped (RuntimeError); 1 deferred, 1 left open."
+    pushed = {**rec, "sha": "abc1234def"}
+    assert nit_round.summary_line(pushed) == (
+        "Nit round: stopped after pushing abc1234 (RuntimeError); 1 deferred, 1 left open.")
+    nothing = {**rec, "items": [left, left]}
+    assert nit_round.summary_line(nothing) == "Nit round: discarded (RuntimeError); 2 left open."

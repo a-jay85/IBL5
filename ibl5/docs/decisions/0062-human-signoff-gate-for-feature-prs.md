@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-11-27
+last_verified: 2026-11-28
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -181,3 +181,15 @@ The owner chose this on 2026-11-27 after [PR #4261](https://github.com/a-jay85/I
 ## Update 2026-11-27: post-plan carry
 
 An owner approval now survives post-plan's own fix commits. Each fix commit made through `_commit_with_gate_fix(..., ledger=True)` records a fingerprint link in a ledger under the git common dir. After the harness posts its verdict comment, it runs `bin/owner-approve N --carry` when a dropped approval holds the PR. The script re-applies `human-approved` only under three rules: an unbroken ledger chain, a READY verdict for the head, and no gate file in the chain. The CI job still decides, since it keeps the label only on a bot record equal to the current fingerprint. A carry comment never counts as an approval. A fix-first `--finish` also records the fix's files, so a kept-unplanned note citing only those non-gate files does not ask the owner again.
+
+## Update 2026-11-28: the gate reads the trigger event from the stub run (backlog#2028)
+
+**Cause.** At `workflow_run: requested` time the payload's `display_title` is the PR title, because the stub's `run-name` has not rendered yet. Gate run 46084810698 logged the PR title for stub run 46084803620, whose API `display_title` is `hs:labeled:human-approved`. The gate runs sampled on 2026-11-27 all saw a PR title. No run classified itself as approving, its group never split, and the newest approval record found was dated 2026-11-25. The 2026-11-21 Update says the title reaches the gate as `display_title`. That claim holds only for the API.
+
+**Trigger source.** The `mark-pending` job reads the stub run by `github.event.workflow_run.id` through the API and polls (60 tries, 3 s apart) until the run is `completed`. It reads the title only when the conclusion is `success`. The run must come from the stub path and a `pull_request` event, and its `head_sha` must equal the head the gate judges. Any failure gives `unknown`, which is not approving. The job limit is 10 minutes. `hs_fetch_trigger_event` in `bin/lib/human-signoff-classifier.sh` holds this logic.
+
+**Concurrency.** A workflow-level group cannot read API data, so the group moved to the evaluate job and reads the outputs of `mark-pending`. The approving run gets an `-approve-<run id>` group. A run whose head is no longer the one open PR head gets a `-stale-<run id>` group, so a late older event cannot cancel the current head's run. Only that job has a group. The `post-status` and `needs-a-human-label` jobs skip a cancelled evaluate. If the head moves between the stale check and the group join, the PR can be left `pending`. A `workflow_dispatch` run on master clears it.
+
+**Unchanged.** Master's copy of the workflow judges and the stub decides nothing. `hs_trigger_trusted` still rejects a stub edit before the action is used. The label-time and record-time wait still applies, and a moved head still supersedes. A re-run reads the same stub run. The head check and the live label read keep it from approving a later push.
+
+**Rejected.** Switching to `types: [completed]` would leave the old `pass` live after `unlabeled` while the stub queues. Reading the newest label event from the PR timeline fails because a later label event can replace the one that started the run. Polling until the title differs from the PR title fails because a retitle during the poll defeats the comparison. Keying the group on the head SHA would let same-head events cancel the approving run.

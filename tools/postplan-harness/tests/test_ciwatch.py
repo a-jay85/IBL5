@@ -28,19 +28,19 @@ class P:
         self.stderr = stderr
 
 
-def test_probe_short_circuits_on_failed_bucket(monkeypatch):
-    """Phase 4 early return fires on a failed-bucket probe; --watch is never called."""
+def test_probe_short_circuits_on_settled_red(monkeypatch):
+    """Phase 4 early return fires on a settled red; --watch is never called."""
     calls = []
 
     def fake_run(cmd, **kwargs):
         calls.append(list(cmd))
         if "--watch" in cmd:
             return P(0, "", "")
-        # --json probe: one check already in "fail" bucket, one pending
+        # --json probe: one check in "fail" bucket, nothing pending
         return P(
             0,
             '[{"name":"build","state":"FAILURE","bucket":"fail"},'
-            '{"name":"lint","state":"PENDING","bucket":"pending"}]',
+            '{"name":"lint","state":"SUCCESS","bucket":"pass"}]',
             "",
         )
 
@@ -599,15 +599,7 @@ def test_watch_live_probe_overrides_ignored_only_parse(monkeypatch):
     monkeypatch.setattr(ciwatch.subprocess, "run", fake_run)
     monkeypatch.setattr(ciwatch.time, "sleep", lambda s: None)
 
-    # first probe call (pre-watch) must report nothing, the post-watch one must
-    calls = {"n": 0}
-    real_probe = ciwatch.probe_failed_checks
-
-    def probe(w, pr, timeout=60):
-        calls["n"] += 1
-        return [] if calls["n"] == 1 else real_probe(w, pr, timeout)
-
-    monkeypatch.setattr(ciwatch, "probe_failed_checks", probe)
+    monkeypatch.setattr(ciwatch, "settled_failures", lambda w, pr, timeout=60: [])
 
     out = ciwatch.watch_live(".", 1)
 
@@ -1138,6 +1130,45 @@ def test_settled_failures_pending_sibling_returns_empty(monkeypatch):
                _row("PHPUnit", "pass", "SUCCESS"),
                _row("human-signoff", "pending", "PENDING")]
     assert ciwatch.settled_failures(".", 1) == ["Static guards"]
+
+
+def _pending_watch(monkeypatch, rows):
+    """snapshot_checks answers `rows`; the blocking watch exits 0 and is recorded."""
+    watch_calls = []
+    monkeypatch.setattr(ciwatch, "snapshot_checks", lambda w, pr, timeout=60: rows)
+
+    def fake_run(argv, **kwargs):
+        if "--watch" in argv:
+            watch_calls.append(list(argv))
+        return P(0, "", "")
+
+    monkeypatch.setattr(ciwatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(ciwatch.time, "sleep", lambda s: None)
+    return watch_calls
+
+
+def test_watch_live_red_with_pending_sibling_waits_for_watch(monkeypatch):
+    """A fail row with a pending sibling goes to the blocking watch."""
+    watch_calls = _pending_watch(monkeypatch, [
+        _row("Static guards", "fail", "FAILURE"),
+        _row("PHPUnit", "pending", "IN_PROGRESS")])
+
+    out = ciwatch.watch_live(".", 1)
+
+    assert out.exit_code == 0
+    assert len(watch_calls) == 1
+
+
+def test_watch_live_stale_settled_rollup_with_pending_waits_for_watch(monkeypatch):
+    """A stale `All checks settled` fail with a pending check is not a verdict."""
+    watch_calls = _pending_watch(monkeypatch, [
+        _row("All checks settled", "fail", "FAILURE"),
+        _row("PHPUnit", "pending", "IN_PROGRESS")])
+
+    out = ciwatch.watch_live(".", 1)
+
+    assert out.exit_code == 0
+    assert len(watch_calls) == 1
 
 
 def test_regrace_verdict_only_rollup_pending_never_green():

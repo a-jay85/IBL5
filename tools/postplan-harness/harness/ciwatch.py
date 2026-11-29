@@ -625,6 +625,16 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
                      head_sha=sha or "")
 
 
+def _keep_red(worktree: str, pr: int, fallback: CiOutcome) -> CiOutcome:
+    """A watch that ended with no verdict still reports the red the pre-watch read
+    deferred: one probe_failed_checks read, exit 8 when it names a real failure."""
+    failed = probe_failed_checks(worktree, pr)
+    if failed:
+        return CiOutcome(8, failed, "gh pr checks --json: fail bucket on HEAD after "
+                                    "an unsettled watch: " + ", ".join(failed))
+    return fallback
+
+
 def watch_live(worktree: str, pr: int, timeout: int = 5400,
                settle_tries: int = 10, settle_wait: int = 30) -> CiOutcome:
     """Block on `gh pr checks --watch` until CI settles.
@@ -641,7 +651,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
     last_reason, last_rows = "checks never settled", None
     tries = 0
     while tries < settle_tries:
-        already_failed = probe_failed_checks(worktree, pr)
+        already_failed = settled_failures(worktree, pr)
         if already_failed:
             return CiOutcome(8, already_failed,
                              "gh pr checks --json: fail bucket on HEAD: "
@@ -651,7 +661,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
                                   cwd=worktree, capture_output=True, text=True,
                                   timeout=max(deadline - time.time(), 60))
         except subprocess.TimeoutExpired:
-            return CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s")
+            return _keep_red(worktree, pr, CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s"))
         except OSError as e:
             return CiOutcome(-1, [], f"gh unavailable: {e}")
         if proc.returncode == 0:
@@ -688,8 +698,8 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
         if tries >= settle_tries or time.time() >= deadline:
             break
         time.sleep(settle_wait)
-    return CiOutcome(-1, [], f"{last_reason} after {tries} tries; last gh exit "
-                             f"{last_rc}: {last_stderr} [{bucket_summary(last_rows)}]")
+    return _keep_red(worktree, pr, CiOutcome(-1, [], f"{last_reason} after {tries} tries; last gh exit "
+                                                     f"{last_rc}: {last_stderr} [{bucket_summary(last_rows)}]"))
 
 
 if __name__ == "__main__":             # one-shot live seam: see plan Phase 1.6

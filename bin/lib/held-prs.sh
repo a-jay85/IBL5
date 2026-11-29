@@ -188,7 +188,7 @@ hp_owner_approve_refusal() {
             | if ($b | test("(^|\n)<!-- owner-approve:refused -->")) then "refused"
               elif ($b | test("(^|\n)<!-- owner-approve(:armed -->| mode=|-carry )")) then "clear"
               else empty end;
-        ([ .[] | select((.body // "") | test("(^|\n)<!-- owner-approve mode=")) ] | length) as $approvals
+        ([ .[] | select((.body // "") | test("(^|\n)<!-- owner-approve[ ]mode=")) ] | length) as $approvals
         | ([ .[] | {b: (.body // ""), f: fam} ] | last) as $l
         | if $approvals > 0 and $l != null and $l.f == "refused" then
             ([ $l.b | split("\n")[] | select(contains("Not armed by bin/owner-approve: ")) ] | first

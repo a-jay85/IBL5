@@ -14,6 +14,7 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
+LINE_FORCE=0
 usage() {
     cat <<'EOF_USAGE'
 Usage: bin/settle-pr-status --repo=<owner/repo> (--head-sha=<40-hex> | --pr=<n>) [options]
@@ -27,6 +28,9 @@ Usage: bin/settle-pr-status --repo=<owner/repo> (--head-sha=<40-hex> | --pr=<n>)
   --line-dispatch=<file>    After a success/failure verdict that changes <context> on a PR the
                             merge line holds on, POST a workflow_dispatch of <file> (ref master,
                             inputs settle=true). Never changes the posted status or the exit code.
+  --line-dispatch-force     With --line-dispatch, dispatch even when <context> already holds this
+                            verdict. human-signoff.yml passes it on a success verdict, which never
+                            changes <context> because human-signoff is in --ignore (backlog#1990).
   --dry-run                 Print the payload and `would POST ...`; never call the statuses API
 Exit: 0 = posted, or nothing to settle (stale event, no open PR, closed PR), or dry-run printed
       2 = usage error, API read error, POST failure (the job turns red; no status is written)
@@ -75,6 +79,7 @@ for arg in "$@"; do
         --ignore-workflows=*) IGNORE_WF="${arg#--ignore-workflows=}" ;;
         --sweep-stale-minutes=*) SWEEP_MIN="${arg#--sweep-stale-minutes=}"; SWEEP_SET=1 ;;
         --line-dispatch=*)    LINE_WORKFLOW="${arg#--line-dispatch=}"; LINE_SET=1 ;;
+        --line-dispatch-force) LINE_FORCE=1 ;;
         --dry-run)            DRY_RUN=1 ;;
         --*)
             echo "unknown flag: $arg" >&2
@@ -163,6 +168,10 @@ api_get_paged() {
     printf '%s' "$out"
 }
 
+if [ "$LINE_FORCE" -eq 1 ] && [ "$LINE_SET" -eq 0 ]; then
+    echo "--line-dispatch-force requires --line-dispatch" >&2
+    exit 2
+fi
 if [ "$LINE_SET" -eq 1 ]; then
     if ! [[ "$LINE_WORKFLOW" =~ $LINE_RE ]] || [[ "$LINE_WORKFLOW" == .* ]]; then
         echo "invalid --line-dispatch: '$LINE_WORKFLOW' (want a workflow file name such as update-behind-prs.yml)" >&2
@@ -318,7 +327,10 @@ line_dispatch() {
     if ! prior_json="$(api_get "repos/$REPO/commits/$SHA/status")"; then echo "::warning::LINE: skip: prior status read failed" >&2; return 0; fi
     prior="$(jq -r --arg ctx "$CONTEXT" '([.statuses[]? | select(.context == $ctx)] | first | .state) // "none"' <<< "$prior_json" 2>/dev/null)" || prior=""
     if [ -z "$prior" ]; then echo "::warning::LINE: skip: prior status unparseable" >&2; return 0; fi
-    if [ "$prior" = "$STATE" ]; then echo "LINE: skip: already $STATE on $SHA"; return 0; fi
+    if [ "$prior" = "$STATE" ]; then
+        if [ "$LINE_FORCE" -ne 1 ]; then echo "LINE: skip: already $STATE on $SHA"; return 0; fi
+        echo "LINE: forced: $CONTEXT already $STATE on $SHA (a later human-signoff verdict)"
+    fi
     if ! [[ "$N" =~ ^[0-9]{1,7}$ ]]; then echo "LINE: skip: PR number malformed"; return 0; fi
     if ! list="$("$sel" --live --repo "$REPO" --list)"; then echo "::warning::LINE: skip: line read failed" >&2; return 0; fi
     idx="$(jq -r --argjson n "$N" '(to_entries | map(select(.value == $n)) | first | .key) // "none"' <<< "$list" 2>/dev/null)" || idx=none

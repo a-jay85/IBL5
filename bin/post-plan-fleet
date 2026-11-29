@@ -729,6 +729,13 @@ rm -f -- "$RUNNER"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:$PATH"
 cd "$ROOT" || exit 1
 RC=0
+# notify() sends the owner one DM when this runner ends, after any conflict or holdrepeat
+# autofix. So every post-plan-now run below, including a holdrepeat re-fire, skips its own
+# early failure DM (bin/post-plan-fail-dm), which would fire before the autofix starts.
+# Only when notify() can send: with --no-dm or no discord-dm, the early DM stays the alert.
+if ljob_dm_ready post-plan-fleet >/dev/null; then
+    export POSTPLAN_FAILDM_OWNER=post-plan-fleet
+fi
 # The timeout line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
 if [ -z "$HOLDREPEAT_FIX_ARG" ]; then
 POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG" 2>&1 || RC=$?

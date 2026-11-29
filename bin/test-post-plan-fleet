@@ -398,6 +398,40 @@ clean_slots
 end_case dm-seam-runner-line
 fi
 
+# The runner exports POSTPLAN_FAILDM_OWNER=post-plan-fleet only when notify() can send, so
+# bin/post-plan-fail-dm stays silent and the fleet's one end-of-run DM is the alert.
+# --no-dm or a missing discord-dm leaves it unset, so the early failure DM still goes out.
+_faildm_owner_of() {  # $1 = runner path, $2 = NOTIFY, $3 = DISCORD_DM; prints the value
+    local runner="$1" block
+    block=$(sed -n '/^if ljob_dm_ready post-plan-fleet >\/dev\/null; then$/,/^fi$/p' "$runner")
+    [ -n "$block" ] || { echo "no-block"; return; }
+    ( unset POSTPLAN_FAILDM_OWNER
+      eval "$(sed -n '/^ljob_dm_ready () $/,/^}$/p' "$runner")"
+      NOTIFY="$2" DISCORD_DM="$3"
+      eval "$block"
+      printf '%s' "${POSTPLAN_FAILDM_OWNER:-unset}" )
+}
+if should_run "runner-faildm-owner"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-1901.sh
+POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 >/dev/null 2>&1
+_fo_r=/tmp/post-plan-fleet-runner-1901.sh
+_fo_dm="$SCRATCH/faildm-owner-dm"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$_fo_dm"
+chmod +x "$_fo_dm"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$_fo_dm")
+[ "$_fo_v" = post-plan-fleet ] \
+    || fail "runner-faildm-owner: notify on: want post-plan-fleet, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 0 "$_fo_dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: --no-dm: want unset, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$SCRATCH/no-such-dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: no discord-dm: want unset, got $_fo_v"
+rm -f "$_fo_r"
+clean_slots
+end_case runner-faildm-owner
+fi
+
 # --allow-test-only bakes the flag into the runner header; the stub sees it as an argument.
 # Evaluates only the header assignment plus the timeout line, so no launchd or DM is involved.
 _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file

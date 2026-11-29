@@ -511,7 +511,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
 
 # --- format-neutral content -----------------------------------------------------
 # A line is a list of tokens: ("t", text), ("code", text), ("b", text),
-# ("a", label, url or None). Each renderer escapes the tokens its own way.
+# ("a", label, url or None), ("sub", text). A "sub" token is an indented line
+# under its list item. Each renderer escapes the tokens its own way.
 
 def text_line(text: str) -> list:
     return [("t", text)]
@@ -620,7 +621,7 @@ def card_sections(row: Row) -> List[tuple]:
     sections.append(("What undo means", "p", undo_lines(row)))
     if entry.get("risks"):
         sections.append(("Risks", "ul", [
-            text_line(f"{r['risk']} Evidence: {r['evidence']}") for r in entry["risks"]]))
+            [("t", r["risk"]), ("sub", f"Evidence: {r['evidence']}")] for r in entry["risks"]]))
     sections.append(("Live state", "ul", live_lines(row)))
     if entry.get("options"):
         sections.append(("Options", "ul", [
@@ -657,6 +658,8 @@ def html_line(line: list) -> str:
             parts.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>' if url else label)
         elif token[0] == "t":
             parts.append(esc(token[1]))
+        elif token[0] == "sub":
+            parts.append(f"<ul><li>{esc(token[1])}</li></ul>")
         else:
             parts.append(f"<{token[0]}>{esc(token[1])}</{token[0]}>")
     return "".join(parts)
@@ -728,6 +731,9 @@ def md_line(line: list) -> str:
                 parts.append(f"[{label}]({target})")
             else:
                 parts.append(label)
+            continue
+        if token[0] == "sub":
+            parts.append("\n  - " + md_cell(token[1]))
             continue
         wrap = {"t": "", "code": "`", "b": "**"}[token[0]]
         parts.append(f"{wrap}{md_cell(token[1])}{wrap}")

@@ -1115,3 +1115,53 @@ def test_watch_duration_unknown_shapes_are_none(tmp_path, seeder):
 ])
 def test_regrace_verdict_buckets(rows, expected):
     assert ciwatch.regrace_verdict(rows) == expected
+
+
+# --- settled red (backlog#2068) ---
+
+def test_regrace_verdict_real_red_with_only_rollup_pending_is_red():
+    """Pending rollup and human-signoff rows never hold a real red open."""
+    rows = [{"name": "PHPUnit", "bucket": "fail"},
+            {"name": "All checks settled", "bucket": "pending"},
+            {"name": "human-signoff", "bucket": "pending"}]
+    assert ciwatch.regrace_verdict(rows) == "red"
+
+
+def test_settled_failures_pending_sibling_returns_empty(monkeypatch):
+    """A pending real sibling defers the red; once settled the names come back."""
+    rows = [_row("Static guards", "fail", "FAILURE"),
+            _row("PHPUnit", "pending", "IN_PROGRESS")]
+    monkeypatch.setattr(ciwatch, "snapshot_checks", lambda w, pr, timeout=60: rows)
+    assert ciwatch.settled_failures(".", 1) == []
+
+    rows[:] = [_row("Static guards", "fail", "FAILURE"),
+               _row("PHPUnit", "pass", "SUCCESS"),
+               _row("human-signoff", "pending", "PENDING")]
+    assert ciwatch.settled_failures(".", 1) == ["Static guards"]
+
+
+def test_regrace_verdict_only_rollup_pending_never_green():
+    """A snapshot whose only pending row is a rollup is never read as green."""
+    rows = [{"name": "PHPUnit", "bucket": "pass"},
+            {"name": "All checks settled", "bucket": "pending"}]
+    assert ciwatch.regrace_verdict(rows) == "pending"
+
+
+def test_watch_live_timeout_keeps_deferred_red(monkeypatch):
+    """A watch that times out still reports the red the pre-watch read deferred."""
+    rows = [_row("Static guards", "fail", "FAILURE"),
+            _row("PHPUnit", "pending", "IN_PROGRESS")]
+    monkeypatch.setattr(ciwatch, "snapshot_checks", lambda w, pr, timeout=60: rows)
+
+    def fake_run(argv, **kwargs):
+        if "--watch" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return P(0, "[]", "")
+
+    monkeypatch.setattr(ciwatch.subprocess, "run", fake_run)
+    monkeypatch.setattr(ciwatch.time, "sleep", lambda s: None)
+
+    out = ciwatch.watch_live(".", 1, timeout=60)
+
+    assert out.exit_code == 8
+    assert out.failed == ["Static guards"]

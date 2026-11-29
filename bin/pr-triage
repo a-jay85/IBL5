@@ -622,7 +622,7 @@ for ctx in "${REQUIRED[@]}"; do
 done
 ROW_FMT="%-${W_PR}s  %-${W_BUCKET}s  %-${W_ACTION}s  %-${W_MSS}s  %-${W_CLEAR}s  ${CHECK_FMT}%s\n"
 
-if [ "$HELD" = "0" ]; then
+if [ "$HELD$STUCK" = "00" ]; then
     # shellcheck disable=SC2059  # ROW_FMT is built above from constants, never from input
     printf "$ROW_FMT" "PR#" "BUCKET" "NEXT-ACTION" "MSS" "CLEARANCE" \
         "${CHECK_HDRS[@]}" "HOLDS"
@@ -724,11 +724,17 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         ROWS=$((ROWS + 1))
         continue
     fi
+    if [ "$STUCK" = "1" ] && hp_is_draft "$PR"; then
+        # Counted as reported: the post-loop guard compares ROWS to PR_COUNT.
+        ROWS=$((ROWS + 1))
+        continue
+    fi
     url="$(echo "$PR" | jq -r '.url // ""')"
 
     # --- live check-runs for this PR's head SHA (dedupe: latest run per name) ---
-    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null \
-        || echo '{"check_runs":[]}')"
+    cr_status=ok
+    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" \
+        || { cr_status=failed; CR_JSON='{"check_runs":[]}'; }
     LATEST="$(echo "$CR_JSON" | jq '[.check_runs | group_by(.name) | .[]
         | sort_by(.completed_at // .started_at) | last]')"
 
@@ -825,10 +831,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     check_states=()
     blocked_check=0
     cancelled_ctx=""
+    ctx_states=""
     armable_checks_green=1
     for ctx in "${REQUIRED[@]}"; do
         st="$(state_of "$LATEST" "$ctx")"
         check_states+=("$st")
+        ctx_states+="$ctx=$st"$'\n'
         [ "$st" != "green" ] && armable_checks_green=0
         if is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
             blocked_check=1
@@ -946,6 +954,36 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     row_holds="$holds"
     if [ -n "$verdict_holds" ]; then
         if [ "$row_holds" = "-" ]; then row_holds="$verdict_holds"; else row_holds="$row_holds $verdict_holds"; fi
+    fi
+
+    if [ "$STUCK" = "1" ]; then
+        stuck_author="$(jq -r '.author.login // ""' <<< "$PR")"
+        stuck_extra=""
+        if [ "$comments_status" = "failed" ]; then
+            stuck_extra+="could not read PR comments"$'\n'
+        fi
+        if [ "$cr_status" = "failed" ]; then
+            stuck_extra+="could not read check runs"$'\n'
+        fi
+        stuck_extra+="$(hp_owner_approve_refusal "$trusted_json")"
+        if [ -z "$am_armed" ]; then  # unarmed rows always list
+            if [ "$stuck_author" != "$ME" ]; then
+                stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
+            fi
+            reasons="$(hp_sticky_reasons "$sticky"; \
+                hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+                hp_required_reasons "$ctx_states" human-signoff; \
+                printf '%s\n' "$stuck_extra")"
+            hp_format_line "$num" "${url:--}" "$title" "$reasons"
+        else
+            reasons="$(hp_armed_blockers "$mss" "${open_threads:+${thread_note:-open thread}}" "$ctx_states"; \
+                printf '%s\n' "$stuck_extra")"
+            if [ -n "${reasons//[$'\n']/}" ]; then
+                hp_format_line "$num" "${url:--}" "$title" "$reasons"
+            fi
+        fi
+        ROWS=$((ROWS + 1))
+        continue
     fi
 
     if [ "$HELD" = "1" ]; then

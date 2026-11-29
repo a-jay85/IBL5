@@ -651,6 +651,97 @@ run_triage "$FIX" --stuck
 assert_status "S-C6 no login under --stuck exit 2"  2                                "$ST"
 assert_match  "S-C6 no login names --stuck"         '[-][-]stuck needs it'           "$OUT"
 
+# --- S-E1..S-E11: bin/pr-triage --stuck end to end through the stub gh ---
+# trusted_comments <body>... — oa_json bodies posted by the repo owner.
+trusted_comments() { oa_json "$@" | jq 'map(. + {author_association: "OWNER"})'; }
+FIX_S="$(mktemp -d -p "$TMP")"
+for n in 80 81 82 83 84 85 86 87 88 89; do
+    checks_json success success success > "$FIX_S/checks-$(printf '%040d' "$n").json"
+done
+# 80, 81, 86: the human-signoff check-run fails.
+for n in 80 81 86; do
+    checks_json success success failure > "$FIX_S/checks-$(printf '%040d' "$n").json"
+done
+# 82: human-signoff arrives only as a failing commit status.
+checks_json success success success | jq -c 'del(.check_runs[] | select(.name == "human-signoff"))' \
+    > "$FIX_S/checks-$(printf '%040d' 82).json"
+status_json failure human-signoff > "$FIX_S/status-$(printf '%040d' 82).json"
+# 83: every check still pending.
+checks_json success success success \
+    | jq -c '.check_runs[] |= (.status = "in_progress" | .conclusion = null)' \
+    > "$FIX_S/checks-$(printf '%040d' 83).json"
+trusted_comments "$OA_APPROVE" "$OA_REFUSED"             > "$FIX_S/comments-80.json"
+trusted_comments "$OA_APPROVE" "$OA_REFUSED" "$OA_ARMED" > "$FIX_S/comments-85.json"
+trusted_comments "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Fidelity: PASS · auto-merge held' '' \
+    'Auto-merge held:' '- (7) auto_merge — plan sets auto_merge: false')" > "$FIX_S/comments-88.json"
+echo 1 > "$FIX_S/comments-rc-89"
+{
+    held_pr 80 BLOCKED app/dependabot false true
+    held_pr 81 BLOCKED fixture-me     false true
+    held_pr 82 BLOCKED fixture-me     false true
+    held_pr 83 BEHIND  fixture-me     false true
+    held_pr 84 BLOCKED fixture-me     false true
+    held_pr 85 BLOCKED fixture-me     false true
+    held_pr 86 CLEAN   fixture-me     true  false
+    held_pr 87 CLEAN   app/dependabot false false
+    held_pr 88 CLEAN   fixture-me     false false
+    held_pr 89 BLOCKED fixture-me     false true
+} | jq -s . > "$FIX_S/prs.json"
+
+run_triage "$FIX_S" --stuck
+assert_status "S-E1 --stuck exit 0"                0                                 "$ST"
+assert_match  "S-E1 armed dependabot PR listed"    '^#80  https://'                  "$OUT"
+assert_match  "S-E1 line names the failing signoff" '^#80  https://.*human-signoff check failing' "$OUT"
+assert_match  "S-E1 line names the refusal" \
+    '^#80  https://.*owner-approve refused: no post-plan verdict comment' "$OUT"
+assert_match  "S-E3 status-only signoff failure listed" '^#82  https://.*human-signoff check failing' "$OUT"
+assert_absent "S-E4 armed BEHIND with pending checks absent" '^#83  '                "$OUT"
+assert_absent "S-E4 armed all-green BLOCKED absent"          '^#84  '                "$OUT"
+assert_absent "S-E5 refused-then-armed PR absent"            '^#85  '                "$OUT"
+assert_absent "S-E6 draft with failing signoff absent"       '^#86  '                "$OUT"
+assert_match  "S-E7 unarmed dependabot PR listed"  '^#87  https://'                  "$OUT"
+assert_match  "S-E7 line names the author"         '^#87  https://.*opened by app/dependabot' "$OUT"
+assert_match  "S-E8 unarmed owner PR with a sticky hold listed" \
+    '^#88  https://.*\(7\) auto_merge — plan sets auto_merge: false' "$OUT"
+assert_absent "S-E8 owner PR carries no opened-by"  '^#88  .*opened by'              "$OUT"
+assert_match  "S-E9 failed comments read lists the armed PR" \
+    '^#89  https://.*could not read PR comments' "$OUT"
+assert_match  "S-E11 --stuck prints the reasons header" '^PR#  URL  TITLE  REASONS$' "$OUT"
+assert_absent "S-E11 draft counted, ROWS guard satisfied" 'ERROR: reported'          "$OUT"
+assert_absent "S-E11 read-only" 'pr merge|update-branch|-X POST|-X PATCH' "$(cat "$FIX_S/calls.log")"
+
+run_triage "$FIX_S" --held
+assert_match  "S-E2 --held still prints its header"       '^PR#  URL  TITLE  REASONS$' "$OUT"
+assert_absent "S-E2 --held drops the armed dependabot PR" '^#80  '                     "$OUT"
+assert_absent "S-E2 --held drops the armed owner PR"      '^#81  '                     "$OUT"
+
+# S-E10: an armed PR with an open review thread.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 91).json"
+jq -n '{data:{repository:{pullRequest:{reviewThreads:{nodes:[
+    {isResolved: false, comments: {nodes: [{databaseId: 9101, body: "**Nit** y",
+        author: {login: "a-jay85", __typename: "User"}}]}}]}}}}}' > "$FIX/threads.json"
+held_pr 91 BLOCKED fixture-me false true | jq -s . > "$FIX/prs.json"
+THREADS_FIXTURE="$FIX/threads.json" run_triage "$FIX" --stuck
+assert_match  "S-E10 armed PR with an open thread listed" '^#91  https://.*open review thread' "$OUT"
+
+# A failed check-runs read lists an armed PR instead of reading as nothing stuck.
+# The stub has no check-runs failure seam, so this case wraps it.
+FIX="$(mktemp -d -p "$TMP")"
+held_pr 92 BLOCKED fixture-me false true | jq -s . > "$FIX/prs.json"
+cat > "$TMP/stubs/gh-api-no-checks" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in *check-runs*) echo 'gh: HTTP 502' >&2; exit 1 ;; esac
+exec "$(dirname "$0")/gh" api "$@"
+STUB
+chmod +x "$TMP/stubs/gh-api-no-checks"
+ST=0
+OUT="$(cd "$TMP/repo" && FIX="$FIX" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh-api-no-checks" \
+    PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" PATH="$TMP/stubs:$PATH" "$TRIAGE" --stuck 2>&1)" || ST=$?
+assert_status "S-E9 failed check-runs read exit 0"  0                                "$ST"
+assert_match  "S-E9 failed check-runs read lists the armed PR" \
+    '^#92  https://.*could not read check runs' "$OUT"
+
 # H-E5: --held and --arm are exclusive, rejected before any gh call.
 FIX="$(mktemp -d -p "$TMP")"
 run_triage "$FIX" --held --arm

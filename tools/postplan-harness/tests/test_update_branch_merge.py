@@ -69,6 +69,10 @@ def _build_scenario(tmp_path):
     bare = str(tmp_path / "origin.git"); wt = str(tmp_path / "wt"); peer = str(tmp_path / "peer")
     _sh("init", "-q", "--bare", "-b", "master", bare)
     _sh("clone", "-q", bare, wt)
+    # LiveGit runs plain git in wt (no -c flags), so its rebase needs a repo-local identity.
+    # CI runners have no global git identity.
+    for key, val in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        _sh("config", key, val, cwd=wt)
     m_minus1 = _commit_file(wt, "root.txt", "root\n", "root")          # M-1
     m0 = _commit_file(wt, "m0.txt", "m0\n", "M0")                       # M0 (branch point)
     _sh("push", "-q", "origin", "master", cwd=wt)
@@ -508,3 +512,87 @@ def test_watch_or_reuse_evil_merge_still_diverged(tmp_path):
     assert outcome.head_sha == evil
     assert "diverged" in outcome.evidence
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]   # no reset on diverged
+
+
+# ---------------------------------------------------------------------------
+# backlog#2036: an Update-branch click between a local commit and its push
+# ---------------------------------------------------------------------------
+
+def _local_commit_past_old_head(s):
+    """The harness commits locally (a fix round, a re-run Phase 2, Phase 7) and has not pushed."""
+    return _commit_file(s["wt"], "fix.txt", "fix\n", "local fix")
+
+
+# Mutation: drop the local_has_nothing_unpushed gate in reconcile_remote_head.
+def test_update_branch_merge_with_local_commit_ahead_stays_diverged(tmp_path):
+    s = _build_scenario(tmp_path)
+    local = _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    r = gitutil.reconcile_remote_head(42, s["old_head"], local, "feat", s["wt"], gh_cmd=gh_cmd)
+    assert r.action == "diverged"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+
+
+def test_local_has_nothing_unpushed(tmp_path):
+    s = _build_scenario(tmp_path)
+    wt, old = s["wt"], s["old_head"]
+    assert gitutil.local_has_nothing_unpushed(old, old, wt)
+    assert gitutil.local_has_nothing_unpushed(s["m0"], old, wt)        # local older than pushed
+    local = _local_commit_past_old_head(s)
+    assert not gitutil.local_has_nothing_unpushed(local, old, wt)     # local ahead
+    assert not gitutil.local_has_nothing_unpushed("", old, wt)
+    assert not gitutil.local_has_nothing_unpushed(local, "", wt)
+
+
+def test_local_has_nothing_unpushed_git_error_is_false():
+    def _boom(args, cwd):
+        raise OSError("git missing")
+    assert not gitutil.local_has_nothing_unpushed("a" * 40, "b" * 40, "/wt", run_git=_boom)
+
+
+# Mutation: delete the local-ahead branch in runner._push_with_lease_retry. The pre-push
+# reconcile then resets the worktree to the merge and the fix never reaches the remote.
+def test_pre_push_keeps_local_commit_across_update_branch_click(tmp_path):
+    from harness.adapters.gitad import LiveGit
+    import runner
+    s = _build_scenario(tmp_path)
+    _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    logs = []
+    git = LiveGit(s["wt"], push_remote="origin")
+    # The lost-work proof runs bin/lostwork.sh from master, which this scratch repo lacks.
+    # The rebase stays real; the assertions below check the content directly.
+    git.capture_lostwork_pre = lambda key: True
+    git.prove_lostwork = lambda key: (True, "stub")
+    pushed = runner._push_with_lease_retry(git, logs.append,
+                                           "phase7", pr=42, worktree=s["wt"], gh_cmd=gh_cmd)
+    remote = _sh("ls-remote", "origin", "refs/heads/feat", cwd=s["wt"]).split()[0]
+    assert pushed == remote
+    files = _sh("ls-tree", "-r", "--name-only", remote, cwd=s["wt"]).split()
+    assert "fix.txt" in files        # the local commit reached the remote
+    assert "m1.txt" in files         # and the branch still carries the master it was updated to
+    assert any("pushing under the lease" in m for m in logs)
+
+
+# The pre-push reconcile (#2362) was the check that refused to push over a foreign commit.
+# With local commits ahead it is now skipped, so the lease path must refuse instead.
+def test_pre_push_with_local_commit_ahead_still_refuses_foreign_push(tmp_path):
+    from harness.adapters.gitad import LiveGit
+    from harness.state import HarnessError
+    import runner
+    s = _build_scenario(tmp_path)
+    _sh("fetch", "-q", "origin", cwd=s["peer"])
+    _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+    _commit_file(s["peer"], "foreign.txt", "foreign\n", "someone else's commit")
+    foreign = _force_push_peer_head(s)
+    _local_commit_past_old_head(s)
+    git = LiveGit(s["wt"], push_remote="origin")
+    git.capture_lostwork_pre = lambda key: True
+    git.prove_lostwork = lambda key: (True, "stub")
+    with pytest.raises(HarnessError) as ei:
+        runner._push_with_lease_retry(git, lambda m: None, "phase7", pr=42, worktree=s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [foreign]))
+    assert ei.value.kind == "remote-head-diverged"
+    assert _sh("ls-remote", "origin", "refs/heads/feat", cwd=s["wt"]).split()[0] == foreign

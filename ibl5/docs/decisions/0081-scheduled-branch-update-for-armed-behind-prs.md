@@ -1,6 +1,6 @@
 ---
 description: A GitHub Actions workflow that finds open PRs stuck BEHIND master and refreshes them via the update-branch API using CI_PAT. Triggered on push to master (auto-merge-armed PRs only, coalesced) and on a best-effort schedule (all open non-draft PRs, debounced on an hour of master quiet), guarded by concurrency-cancel, so PRs stay current without manual intervention and without a CI storm per merge. Amended 2026-09-29: only the head of the merge line is kept current. Amended 2026-10-04: post-plan's BEHIND cap now leaves armed PRs to this workflow. Amended 2026-10-10: bin/pr-triage --arm updates only the head of the line. Amended 2026-10-11: the merge line skips PRs labeled post-plan-running, and post-plan absorbs a stack of clean update-branch merges. Amended 2026-10-26: armed PRs labeled hotfix sort first, and a label-triggered dispatcher starts the pass at once. Amended 2026-11-03: a settled verdict on the PR the line holds on dispatches one head-of-line pass. Amended 2026-11-08: push passes no longer sleep 300 seconds before the bot-commit wait.
-last_verified: 2026-11-20
+last_verified: 2026-11-29
 ---
 
 # ADR-0081: Scheduled branch-update for armed PRs stuck BEHIND master
@@ -243,3 +243,11 @@ Push passes of `.github/workflows/update-behind-prs.yml` no longer run the `Coal
 **Why the step was removed outright.** On 8 sampled SHAs the `Tests and Analysis` run had the same `created_at` second as the `Update BEHIND PRs` run, and the bot wait counts a queued run as open. A short delay that lets GitHub list the run buys nothing. A 30 to 60 second sleep was considered and dropped for that reason.
 
 **Unchanged.** `timeout-minutes: 60`, the 45-minute bot-wait cap, the 20-attempt UNKNOWN retry window, the schedule and dispatch paths, and the one-PR-per-pass rule.
+
+## Addendum: the human-signoff re-settle forces the restart (2026-11-29)
+
+**Gap.** `human-signoff` is in the `--ignore` list, so its verdict never changes `All checks settled`. A signoff that turned green after that context was already green dispatched nothing. Backlog issue 1990 records the gap.
+
+**Change.** The re-settle step in `.github/workflows/human-signoff.yml` passes `--line-dispatch-force` to `bin/settle-pr-status` when its gate state is `success`. With the flag, a repeat of the same terminal state still dispatches. Condition 1 of the 2026-11-03 head-of-line addendum still holds for `.github/workflows/all-checks-settled.yml`, which does not pass the flag. Conditions 2 and 3 hold for both callers.
+
+**Loop freedom.** A forced dispatch needs a `human-signoff` run that ends in `success`. The dispatched pass can start a new run only by updating a BEHIND PR, which requires that master has moved. Each run adds at most one settle pass.

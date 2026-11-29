@@ -45,7 +45,10 @@ final class HeadersBootstrapTest extends TestCase
     {
         $allowed = ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'];
 
-        foreach (self::directives()['script-src'] as $token) {
+        $sources = self::directives()['script-src'];
+
+        self::assertNotContains("'wasm-unsafe-eval'", $sources);
+        foreach ($sources as $token) {
             self::assertContains($token, $allowed);
         }
     }

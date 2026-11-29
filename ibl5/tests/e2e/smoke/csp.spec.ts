@@ -247,10 +247,15 @@ test.describe('public pages', () => {
     await page.goto('index.php');
     await assertNoPhpErrors(page, 'on index.php');
 
-    await page.evaluate(() => {
+    // A loose blockedURI.includes('fonts.googleapis.com') check would drop this
+    // record too. The assert below keeps the near-miss host able to prove that.
+    const nearMissHost = 'https://fonts.googleapis.com.example.invalid/';
+    expect(nearMissHost).toContain('fonts.googleapis.com');
+
+    await page.evaluate((nearMiss) => {
       const cases = [
         { directive: 'connect-src', blockedURI: 'https://fonts.googleapis.com/css2' },
-        { directive: 'connect-src', blockedURI: 'https://fonts.googleapis.com.example.invalid/' },
+        { directive: 'connect-src', blockedURI: nearMiss },
         { directive: 'script-src-elem', blockedURI: 'https://fonts.googleapis.com/x.js' },
       ];
       for (const { directive, blockedURI } of cases) {
@@ -266,12 +271,12 @@ test.describe('public pages', () => {
           }),
         );
       }
-    });
+    }, nearMissHost);
 
     expect(await unexpectedViolations(page)).toEqual([
       {
         effectiveDirective: 'connect-src',
-        blockedURI: 'https://fonts.googleapis.com.example.invalid/',
+        blockedURI: nearMissHost,
         violatedDirective: 'connect-src',
         sourceFile: '',
       },

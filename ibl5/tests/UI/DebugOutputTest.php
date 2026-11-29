@@ -53,6 +53,29 @@ class DebugOutputTest extends TestCase
     }
 
     #[Test]
+    public function displayVersionsUiActionsScriptByItsMtime(): void
+    {
+        $script = __DIR__ . '/../../jslib/ui-actions.js';
+        clearstatcache(true, $script);
+        $originalMtime = (int) filemtime($script);
+        touch($script, 1234567890);
+        clearstatcache(true, $script);
+        try {
+            ob_start();
+            DebugOutput::display('content', 'Panel');
+            $output = (string) ob_get_clean();
+        } finally {
+            touch($script, $originalMtime);
+            clearstatcache(true, $script);
+        }
+
+        $this->assertStringContainsString(
+            '<script src="/ibl5/jslib/ui-actions.js?v=1234567890" defer></script>',
+            $output,
+        );
+    }
+
+    #[Test]
     public function nonAdminEmitsNothing(): void
     {
         $authStub = $this->createStub(\Auth\AuthService::class);

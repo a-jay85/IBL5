@@ -1,6 +1,10 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
-import { installCspAttrProbe, scriptCspViolations } from '../helpers/csp-violations';
+import {
+  fetchSubresourcesThroughNode,
+  installCspAttrProbe,
+  scriptCspViolations,
+} from '../helpers/csp-violations';
 import { gotoWithRetry } from '../helpers/navigation';
 import { triggerUpdater } from '../helpers/updater';
 import { getState, setDraftPickNotes, setState } from '../helpers/test-state';
@@ -370,6 +374,8 @@ async function toggleDebugPanel(
   // Only the updater emits DebugOutput. Serve its real response at a same-origin
   // URL so the panel can be clicked.
   const body = await triggerUpdater(page.request);
+  // The fulfilled page cannot load ui-actions.js from the app host in CI.
+  await fetchSubresourcesThroughNode(page);
   await page.route('**/csp-debug-probe.html', (route) =>
     route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', headers, body }),
   );

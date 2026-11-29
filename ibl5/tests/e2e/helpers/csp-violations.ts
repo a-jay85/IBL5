@@ -8,6 +8,14 @@
  *
  * Limit: CSP3 checks `javascript:` navigation against script-src-elem, so this
  * probe does not see those URLs. InlineScriptGateTest covers them.
+ *
+ * Chromium gives a fulfilled document no IP address, so it counts the page as
+ * public. In CI the app host (`http://php`) is a local address and the page is
+ * not a secure context, so Chromium's local network access check blocks every
+ * script, stylesheet and image the page loads from it. fetchSubresourcesThroughNode()
+ * loads those through Playwright instead, so the browser never connects to the
+ * app host from a fulfilled page. On `*.localhost` the page is a secure context,
+ * which is why local runs pass without it.
  */
 import type { Page } from '@playwright/test';
 
@@ -20,10 +28,32 @@ export interface CspViolation {
 
 type ProbeWindow = Window & { __iblCspViolations?: CspViolation[] };
 
+/**
+ * Load every same-origin request a fulfilled page makes (scripts, styles,
+ * images, htmx calls) through Playwright. Documents fall through to the next
+ * route. Routes added later still run first.
+ */
+export async function fetchSubresourcesThroughNode(page: Page): Promise<void> {
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const pageOrigin = new URL(page.url()).origin;
+    if (
+      request.resourceType() === 'document' ||
+      pageOrigin === 'null' ||
+      new URL(request.url()).origin !== pageOrigin
+    ) {
+      await route.fallback();
+      return;
+    }
+    const response = await route.fetch();
+    await route.fulfill({ response });
+  });
+}
+
 export async function installCspAttrProbe(page: Page): Promise<void> {
   await page.route('**/*', async (route) => {
     if (route.request().resourceType() !== 'document') {
-      await route.continue();
+      await route.fallback();
       return;
     }
     const response = await route.fetch({ maxRedirects: 0 });
@@ -35,6 +65,7 @@ export async function installCspAttrProbe(page: Page): Promise<void> {
         : `${policy}; script-src-attr 'none'`;
     await route.fulfill({ response, headers });
   });
+  await fetchSubresourcesThroughNode(page);
 
   await page.addInitScript(() => {
     const w = window as ProbeWindow;

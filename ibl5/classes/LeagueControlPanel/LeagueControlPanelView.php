@@ -96,7 +96,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . '    <script src="/ibl5/jslib/ui-actions.js?v='
-            . HtmlSanitizer::e((string) (int) filemtime(__DIR__ . '/../../jslib/ui-actions.js'))
+            . HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/ui-actions.js'))
             . "\" defer></script>\n"
             . "</head>\n";
     }

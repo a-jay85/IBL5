@@ -868,14 +868,25 @@ render_hotspot_body() {
     } > "$2"
 }
 
+# issue_title <action-json>: the model may echo the "class-scan: " prefix it saw
+# on existing issue titles, so strip any copies before adding exactly one.
+issue_title() {
+    local t
+    t="$(clean_inline "$(jq -r .title <<< "$1")" 200)"
+    shopt -s nocasematch
+    while [[ "$t" =~ ^[[:space:]]*class-scan:[[:space:]]*(.*)$ ]]; do t="${BASH_REMATCH[1]}"; done
+    shopt -u nocasematch
+    printf 'class-scan: %s' "${t:0:90}"
+}
+
 # render_issue <action-json> <body-file>: prints the issue title.
 render_issue() {
-    local a="$1" bodyfile="$2" kind key apath target reg rung title
+    local a="$1" bodyfile="$2" kind key apath target reg rung
     kind="$(jq -r .check_kind <<< "$a")"; key="$(jq -r .key <<< "$a")"
     apath="$(clean_inline "$(jq -r '.artifact_path // ""' <<< "$a")" 120)"
     if [ "$kind" = "hotspot" ]; then
         render_hotspot_body "$a" "$bodyfile"
-        printf 'class-scan: %s' "$(clean_inline "$(jq -r .title <<< "$a")" 90)"
+        issue_title "$a"
         return 0
     fi
     if [ "$kind" = "phpstan" ]; then
@@ -915,8 +926,7 @@ render_issue() {
         printf '<!-- finding-class-scan:threads=%s -->\n' "$(thread_ids_csv "$(jq -c .threads <<< "$a")")"
         printf '<!-- finding-class-scan:key=%s -->\n' "$key"
     } > "$bodyfile"
-    title="$(clean_inline "$(jq -r .title <<< "$a")" 90)"
-    printf 'class-scan: %s' "$title"
+    issue_title "$a"
 }
 
 # render_comment <action-json> <body-file>

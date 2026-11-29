@@ -20,6 +20,7 @@
 #        workflow_dispatch bodies in $PFIX/dispatched.jsonl.
 # S28-S39 cover settle-pr-status --line-dispatch (head-of-line restart); the shim records
 #        those dispatches in $PFIX/line-dispatched.jsonl and serves the line from $PFIX/line.json.
+# S40-S45 cover --line-dispatch-force and its rejected forms.
 #
 # Run: bin/test-ci-checks-green  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -985,7 +986,7 @@ if [ "$RC" -eq 0 ] && [[ "$(head -1 "$OUT")" == "$STUCK_PASS_PREFIX"* ]] && grep
     ok "P50 empty CCG_NOW_EPOCH falls back to the clock (2026-10-22 fixture is past grace)"
 else fail "P50 empty CCG_NOW_EPOCH falls back to the clock (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
-# --- S1-S39: bin/settle-pr-status against a URL-dispatch gh shim ---------------
+# --- S1-S45: bin/settle-pr-status against a URL-dispatch gh shim ---------------
 SETTLE="$SCRIPT_DIR/settle-pr-status"
 S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
 
@@ -1674,5 +1675,83 @@ if [ "$s39_write" = 1 ] && [ "$s39_read" = 0 ]; then ok "S39 all-checks-settled 
 else fail "S39 all-checks-settled grants actions: write (write=$s39_write read=$s39_read)"; fi
 if [ "$s39_flag" = 1 ]; then ok "S39 all-checks-settled passes --line-dispatch"
 else fail "S39 all-checks-settled passes --line-dispatch (lines=$s39_flag)"; fi
+
+# S40-S45: --line-dispatch-force (backlog#1990). A late human-signoff success leaves
+# All checks settled unchanged, so only the flag restarts the line.
+# S40: forced dispatch on an already-success settle.
+s_case s40
+sw_status "$P_SHA" success "$T0"
+ll_line_only7
+rm -f "$PFIX/calls.log"
+run_line_settle --head-sha="$P_SHA" --line-dispatch-force
+if [ "$RC" -eq 0 ] && [ "$(s_state)" = "success" ] && [ "$(line_dispatched)" = "1" ] \
+        && [ "$(jq -c . "$PFIX/line-dispatched.jsonl")" = "$LINE_WANT" ] \
+        && grep -qF 'LINE: forced: All checks settled already success on' "$OUT" \
+        && grep -qF 'LINE: dispatched update-behind-prs.yml (PR 7 settled success; head 7)' "$OUT"; then
+    ok "S40 forced dispatch on an already-success settle"
+else fail "S40 forced dispatch on an already-success settle (rc=$RC state=$(s_state) n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S41: the same fixture without the flag still skips.
+s_case s41
+sw_status "$P_SHA" success "$T0"
+ll_line_only7
+rm -f "$PFIX/calls.log"
+run_line_settle --head-sha="$P_SHA"
+if [ "$RC" -eq 0 ] && [ "$(line_dispatched)" = "0" ] \
+        && grep -qF "LINE: skip: already success on $P_SHA" "$OUT"; then
+    ok "S41 already-success settle without the flag dispatches nothing"
+else fail "S41 already-success settle without the flag dispatches nothing (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S42: force on an unarmed PR dispatches nothing.
+s_case s42
+sw_status "$P_SHA" success "$T0"
+ml_snapshot "$(ml_pr_node 9 false master "$ML_T6" BEHIND MERGEABLE "$ML_NOCTX")" > "$PFIX/line.json"
+rm -f "$PFIX/calls.log"
+run_line_settle --head-sha="$P_SHA" --line-dispatch-force
+if [ "$RC" -eq 0 ] && [ "$(line_dispatched)" = "0" ] \
+        && grep -qF 'LINE: skip: PR 7 not armed' "$OUT"; then
+    ok "S42 force on an unarmed PR dispatches nothing"
+else fail "S42 force on an unarmed PR dispatches nothing (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S43: force on a pending settle dispatches nothing.
+s_case s43
+ll_pending_verdict
+sw_status "$P_SHA" success "$T0"
+ll_line_only7
+rm -f "$PFIX/calls.log"
+run_line_settle --head-sha="$P_SHA" --line-dispatch-force
+if [ "$RC" -eq 0 ] && [ "$(s_state)" = "pending" ] && [ "$(line_dispatched)" = "0" ] \
+        && grep -qF 'LINE: skip: state pending' "$OUT"; then
+    ok "S43 force on a pending settle dispatches nothing"
+else fail "S43 force on a pending settle dispatches nothing (rc=$RC state=$(s_state) n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S44: force on a PR behind the head dispatches nothing. Line [9 then 7]: head is 9.
+s_case s44
+sw_status "$P_SHA" success "$T0"
+ml_snapshot \
+    "$(ml_pr_node 9 false master "$ML_T6" BEHIND MERGEABLE "$ML_NOCTX")" \
+    "$(ml_pr_node 7 false master "$ML_T7" BEHIND MERGEABLE "$ML_NOCTX")" > "$PFIX/line.json"
+rm -f "$PFIX/calls.log"
+run_line_settle --head-sha="$P_SHA" --line-dispatch-force
+if [ "$RC" -eq 0 ] && [ "$(line_dispatched)" = "0" ] \
+        && grep -qF 'LINE: skip: PR 7 is behind head 9' "$OUT"; then
+    ok "S44 force on a PR behind the head dispatches nothing"
+else fail "S44 force on a PR behind the head dispatches nothing (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S45: rejected --line-dispatch-force forms exit 2 and post nothing.
+s_case s45
+ll_line_only7
+s45_ok=1
+run_settle --head-sha="$P_SHA" --line-dispatch-force
+{ [ "$RC" -eq 2 ] && grep -qF -- '--line-dispatch-force requires --line-dispatch' "$ERR" && [ ! -f "$PFIX/posted.json" ]; } \
+    || { s45_ok=0; echo "  S45 without --line-dispatch -> rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR")" >&2; }
+run_line_settle --head-sha="$P_SHA" --line-dispatch-force=1
+{ [ "$RC" -eq 2 ] && grep -qF 'unknown flag: --line-dispatch-force=1' "$ERR" && [ ! -f "$PFIX/posted.json" ]; } \
+    || { s45_ok=0; echo "  S45 =1 form -> rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR")" >&2; }
+run_sweep --line-dispatch-force
+{ [ "$RC" -eq 2 ] && grep -qF 'requires --line-dispatch' "$ERR" && [ "$(dispatched)" = "0" ]; } \
+    || { s45_ok=0; echo "  S45 with sweep -> rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR")" >&2; }
+if [ "$s45_ok" -eq 1 ] && [ "$(line_dispatched)" = "0" ]; then ok "S45 rejected --line-dispatch-force forms exit 2"
+else fail "S45 rejected --line-dispatch-force forms exit 2 (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
 h_done

@@ -1,6 +1,6 @@
 ---
 description: The AI-tell sentence shapes ("Claude slop") that must not land in repo prose, PR bodies, or chat replies, plus the three clarity faults no regex can catch. Lists each tell with its fix, the on-touch policy, and the escape hatches. Enforced by bin/check-prose in CI and by two hooks.
-last_verified: 2026-11-13
+last_verified: 2026-11-29
 paths:
   - "**/README.md"
   - ".claude/rules/*.md"
@@ -78,7 +78,7 @@ These three faults sit beside the other judgment-only shapes above. The rules in
 
 ## What the scanner skips
 
-Frontmatter, fenced code, inline code, HTML comments, blockquotes, URLs, link targets, table separator rows, and text inside double quotes. Directories named `archive`, `node_modules`, `vendor`, and any `-snapshots` directory are skipped whole.
+Frontmatter, fenced code, inline code, HTML comments, blockquotes, URLs, link targets, table separator rows, and text inside double quotes. Directories named `archive`, `node_modules`, `vendor`, and any `-snapshots` directory are skipped whole. The vendored Chrome skill at `.claude/skills/modern-web-guidance/` is skipped as a repo-root prefix, so its pinned text stays byte-identical to `skills-lock.json`.
 
 Nothing here restricts what goes inside a code span. Quote a tell inside backticks when a doc needs to show one.
 

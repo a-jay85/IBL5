@@ -418,6 +418,52 @@ perm_hit perm_char_allow_quoted_model_variadic_hit '--allowedTools Read "--model
     'prompt-after-variadic'
 perm_hit perm_char_v13_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
     'prompt-after-variadic'
+# Quoted and escaped flag spellings (backlog 1998). Pass 2 reads each one unquoted.
+OFF='permission: --permission-mode bypassPermissions is off the safe mode list'
+perm_hit perm_q_v2_dquote_mode_hit '"--permission-mode=bypassPermissions"' "$OFF"
+perm_hit perm_q_v3_squote_mode_hit "'--permission-mode=bypassPermissions'" "$OFF"
+perm_hit perm_q_v4_dquote_name_hit '"--permission-mode" bypassPermissions' "$OFF"
+perm_hit perm_q_v6_quoted_eq_hit '--permission-mode"=bypassPermissions"' "$OFF"
+perm_hit perm_q_v7_quoted_name_mid_hit '--"permission-mode"=bypassPermissions' "$OFF"
+perm_hit perm_q_v8_backslash_hit '\--permission-mode=bypassPermissions' "$OFF"
+perm_hit perm_q_v9_ansi_plain_hit "\$'--permission-mode=bypassPermissions'" "$OFF"
+perm_hit perm_q_v13_perm_hit '--allowedTools Read "--permission-mode=bypassPermissions"' "$OFF"
+perm_hit perm_q_v10_skip_hit '"--dangerously-skip-permissions"' \
+    'permission: --dangerously-skip-permissions skips every permission check'
+BARE='permission: bare Bash rule grants every shell command'
+perm_hit perm_q_v11_allow_eq_hit '"--allowedTools=Bash"' "$BARE"
+perm_hit perm_q_v12_allow_name_hit '"--allowedTools" Bash' "$BARE"
+perm_hit perm_q_allow_eq_space_hit '"--allowedTools=Read Bash"' "$BARE"
+perm_hit perm_q_v14_settings_hit '"--settings=x.json"' \
+    'permission: --settings loads a file that can grant permissions'
+perm_hit perm_q_v15_dyn_value_hit '"--permission-mode=$m"' \
+    'permission: --permission-mode value is not a static literal: $m'
+perm_hit perm_q_dyn_name_hit '"--$x=bypassPermissions"' \
+    'permission: flag name is not a static literal: "--$x=bypassPermissions"'
+ANSI='permission: ANSI-C escape makes this flag word not a static literal'
+perm_hit perm_q_ansi_escape_name_hit "\$'\\x2d-permission-mode=bypassPermissions'" "$ANSI"
+perm_hit perm_q_ansi_mid_name_hit "\$'--permission\\x2dmode=bypassPermissions'" "$ANSI"
+perm_hit perm_q_ansi_value_escape_hit "\$'--allowedTools=Bash\\x20'" "$ANSI"
+perm_hit perm_q_v16_unknown_hit '"--bogus-flag"' 'unknown-flag: --bogus-flag'
+# Quoted binary name and quoted -p now open a call site.
+perm_hit_line perm_q_quoted_claude_hit 'timeout 600 "claude" -p "$p" --dangerously-skip-permissions' \
+    'permission: --dangerously-skip-permissions skips every permission check'
+perm_hit_line perm_q_squoted_claude_print_hit "timeout 600 'claude' --print \"\$p\" --dangerously-skip-permissions" \
+    'permission: --dangerously-skip-permissions skips every permission check'
+perm_hit_line perm_q_quoted_p_hit 'timeout 600 claude "-p" "$p" --dangerously-skip-permissions' \
+    'permission: --dangerously-skip-permissions skips every permission check'
+# Pass 2 must not print a finding pass 1 already printed.
+perm_fix q_dedupe '--permission-mode=bypassPermissions "--model=x"'
+run_gate "$T/perm_q_dedupe.sh"
+n_off=$(grep -c 'off the safe mode list' <<< "$OUT") || n_off=0
+if [ "$RC" -eq 1 ] && [ "$n_off" -eq 1 ]; then pass perm_q_dedupe_once; else fail "perm_q_dedupe_once (rc=$RC, lines=$n_off; output: $OUT)"; fi
+# Safe quoted forms and near-miss prompts still pass.
+perm_pass perm_q_mode_plan_pass '"--permission-mode=plan"'
+perm_pass perm_q_model_pass '"--model=sonnet"'
+perm_pass perm_q_dash_prompt_pass '"- not a flag"'
+perm_pass perm_q_dash_prompt_var_pass '"- fix $x"'
+perm_pass perm_q_ansi_newline_pass "\$'\\nline'"
+perm_pass perm_q_ansi_frontmatter_pass "\$'---\\nnotes'"
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash

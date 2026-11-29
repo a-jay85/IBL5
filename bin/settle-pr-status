@@ -9,6 +9,8 @@
 # With --line-dispatch it also restarts the armed merge line after a settled verdict on the
 # PR the line holds on (ADR-0081 addendum 2026-11-03). That step never changes the exit code.
 #
+# Sweep mode also re-runs human-signoff.yml for a stale head (backlog#1962, ADR-NNNN). That pass writes no status.
+#
 # Exit codes: 0 = posted, or nothing to settle, or dry-run printed; 2 = usage or API error.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -25,6 +27,10 @@ Usage: bin/settle-pr-status --repo=<owner/repo> (--head-sha=<40-hex> | --pr=<n>)
                             status is pending and last updated more than M minutes ago, POST a
                             workflow_dispatch of all-checks-settled.yml (ref master, pr_number=N).
                             With --dry-run prints each payload instead. Exit 2 if any dispatch fails.
+                            Also re-dispatches human-signoff.yml (ref master, pr_number=N, head_sha) for a
+                            non-draft master-base PR whose human-signoff status is missing or pending past
+                            120 min, or failure with a newer vr-gallery-json-<head> artifact; at most 2 per
+                            head, and none while one of the newest 100 human-signoff runs is unfinished.
   --line-dispatch=<file>    After a success/failure verdict that changes <context> on a PR the
                             merge line holds on, POST a workflow_dispatch of <file> (ref master,
                             inputs settle=true). Never changes the posted status or the exit code.
@@ -179,6 +185,110 @@ if [ "$LINE_SET" -eq 1 ]; then
     fi
     [ "$SWEEP_SET" -eq 0 ] || { echo "--line-dispatch and --sweep-stale-minutes are mutually exclusive" >&2; exit 2; }
 fi
+# Human-signoff re-run pass (backlog#1962, ADR-NNNN), sweep mode only. Re-dispatches master's
+# human-signoff.yml for an open PR head whose status went stale. Fail closed: an unreadable
+# read dispatches nothing for that head (for the sweep-wide run reads, for every head) and
+# turns the exit code to 2. The dispatched gate never records an approval: hs_eval_approval
+# records only on a labeled human-approved event.
+SIGNOFF_WORKFLOW="human-signoff.yml"
+SIGNOFF_CONTEXT="human-signoff"
+SIGNOFF_WAIT_S=7200       # 120 min: past the 60 min evaluate timeout plus queue time
+SIGNOFF_RERUN_MAX=2       # dispatches per head, from the run titles and the status history
+SIGNOFF_LOOKBACK_DAYS=30  # how far back the dispatch-run list reaches
+SIGNOFF_PAGE_REACH_S=5400 # 90 min: the four job timeouts sum to 75 min, plus 15 min queue
+s_cand=0; s_disp=0; s_fail=0
+SIGNOFF_LOADED=0; SIGNOFF_BLOCKED=""; SIGNOFF_RUNS="[]"
+
+# signoff_load_runs: once per sweep. Any unfinished gate run blocks every dispatch, because
+# an event-triggered run cannot be tied to a PR from the run list. It reads the unfiltered
+# newest page: a status= filter can return a total_count for runs it does not list.
+signoff_load_runs() {
+    local body idle since paged
+    SIGNOFF_LOADED=1
+    if ! body="$(api_get "repos/$REPO/actions/workflows/$SIGNOFF_WORKFLOW/runs?per_page=100")" \
+        || ! idle="$(jq -er --argjson now "$now" --argjson reach "$SIGNOFF_PAGE_REACH_S" '
+            .workflow_runs
+            | if type != "array" or length == 0 then error("no runs listed") else . end
+            | ([.[] | select(.status != "completed") | (.status // "unknown")] | first) as $active
+            | if $active != null then "a run is \($active)"
+              elif length >= 100 and ($now - ([.[] | .created_at | fromdateiso8601] | min)) <= $reach
+              then "the newest 100 runs reach back \($reach)s or less"
+              else "idle" end' <<< "$body" 2>/dev/null)"; then
+        SIGNOFF_BLOCKED="run list unreadable"; s_fail=$((s_fail + 1)); return 0
+    fi
+    if [ "$idle" != idle ]; then SIGNOFF_BLOCKED="$idle"; return 0; fi
+    since="$(jq -rn --argjson now "$now" --argjson d "$SIGNOFF_LOOKBACK_DAYS" '($now - $d * 86400) | todate | .[0:10]')"
+    if ! paged="$(api_get_paged "repos/$REPO/actions/workflows/$SIGNOFF_WORKFLOW/runs?event=workflow_dispatch&created=%3E%3D$since&per_page=100")" \
+        || ! SIGNOFF_RUNS="$(jq -ec '
+            ([.[].workflow_runs[]? | {id, title: .display_title}]) as $r
+            | if ($r | length) < (.[0].total_count // error("no total_count")) then error("short run list") else $r end' <<< "$paged" 2>/dev/null)"; then
+        SIGNOFF_RUNS="[]"; SIGNOFF_BLOCKED="dispatch run list unreadable"; s_fail=$((s_fail + 1)); return 0
+    fi
+}
+
+# signoff_rerun_pr <n> <sha> <draft> <base> <combined-status-json>
+signoff_rerun_pr() {
+    local n="$1" sha="$2" draft="$3" base="$4" combined="$5" cls arts title hist count payload
+    if [ "$draft" != false ] || [ "$base" != master ]; then
+        echo "SIGNOFF: PR $n head $sha: skip: draft or base not master"; return 0
+    fi
+    cls="$(jq -r --arg ctx "$SIGNOFF_CONTEXT" --argjson now "$now" --argjson w "$SIGNOFF_WAIT_S" '
+        def ep: if type == "string" then (try fromdateiso8601 catch null) else null end;
+        ([.statuses[]? | select(.context == $ctx)] | first) as $s
+        | if $s == null then
+            ([.statuses[]? | .updated_at | ep] | if length == 0 or any(. == null) then null else max end) as $q
+            | if $q == null then "skip: no \($ctx) status and no status to age"
+              elif ($now - $q) <= $w then "skip: no \($ctx) status, head quiet \($now - $q)s (<= \($w)s)"
+              else "candidate: no \($ctx) status, head quiet \($now - $q)s (> \($w)s)" end
+          elif $s.state == "pending" then
+            ($s.updated_at | ep) as $p
+            | if $p == null then "skip: pending with unparseable updated_at"
+              elif ($now - $p) <= $w then "skip: pending for \($now - $p)s (<= \($w)s)"
+              else "candidate: pending for \($now - $p)s (> \($w)s)" end
+          elif $s.state == "failure" then
+            ($s.updated_at | ep) as $f
+            | if $f == null then "skip: failure with unparseable updated_at" else "gallery: \($f)" end
+          else "skip: state \($s.state)" end' <<< "$combined" 2>/dev/null)" || cls="skip: combined status unparseable"
+    case "$cls" in
+        gallery:*)
+            if ! arts="$(api_get "repos/$REPO/actions/artifacts?name=vr-gallery-json-$sha&per_page=100")" \
+                || ! cls="$(jq -er --argjson st "${cls#gallery: }" --arg name "vr-gallery-json-$sha" '
+                    if (.artifacts | type) != "array" then error("no artifacts array") else . end
+                    | [.artifacts[] | select(.name == $name and .expired == false)
+                        | (.created_at | try fromdateiso8601 catch null) | select(. != null and . > $st)]
+                    | if length > 0 then "candidate: failure, \($name) created after the status"
+                      else "skip: failure, no \($name) newer than the status" end' <<< "$arts" 2>/dev/null)"; then
+                s_fail=$((s_fail + 1)); echo "SIGNOFF: PR $n head $sha: skip: gallery read failed" >&2; return 0
+            fi ;;
+    esac
+    case "$cls" in candidate:*) ;; *) echo "SIGNOFF: PR $n head $sha: $cls"; return 0 ;; esac
+    s_cand=$((s_cand + 1))
+    [ "$SIGNOFF_LOADED" -eq 1 ] || signoff_load_runs
+    if [ -n "$SIGNOFF_BLOCKED" ]; then echo "SIGNOFF: PR $n head $sha: ${cls#candidate: }: skip: $SIGNOFF_BLOCKED"; return 0; fi
+    title="human-signoff dispatch pr=$n head=$sha"
+    if ! hist="$(api_get_paged "repos/$REPO/commits/$sha/statuses?per_page=100")" \
+        || ! count="$(jq -er --argjson runs "$SIGNOFF_RUNS" --arg t "$title" --arg ctx "$SIGNOFF_CONTEXT" '
+            ([$runs[] | select(.title == $t)] | length) as $by_title
+            | ([$runs[] | .id | tostring]) as $ids
+            | ([.[][] | select(.context == $ctx) | (.target_url // "")
+                | capture("/actions/runs/(?<id>[0-9]+)")? | .id | select(IN($ids[]))] | unique | length) as $by_status
+            | [$by_title, $by_status] | max' <<< "$hist" 2>/dev/null)"; then
+        s_fail=$((s_fail + 1)); echo "SIGNOFF: PR $n head $sha: skip: status history read failed" >&2; return 0
+    fi
+    if [ "$count" -ge "$SIGNOFF_RERUN_MAX" ]; then
+        echo "SIGNOFF: PR $n head $sha: ${cls#candidate: }: skip: re-run bound reached ($count of $SIGNOFF_RERUN_MAX)"; return 0
+    fi
+    echo "SIGNOFF: PR $n head $sha: ${cls#candidate: }: dispatching $SIGNOFF_WORKFLOW (re-run $((count + 1)) of $SIGNOFF_RERUN_MAX)"
+    payload="$(jq -n --arg n "$n" --arg sha "$sha" '{ref: "master", inputs: {pr_number: $n, head_sha: $sha}}')"
+    if [ "$DRY_RUN" -eq 1 ]; then printf '%s\n' "$payload"; echo "would POST repos/$REPO/actions/workflows/$SIGNOFF_WORKFLOW/dispatches"; return 0; fi
+    if printf '%s' "$payload" | bash -c "$GH_API_CMD -X POST \"repos/$REPO/actions/workflows/$SIGNOFF_WORKFLOW/dispatches\" --input -" >/dev/null; then
+        s_disp=$((s_disp + 1))
+    else
+        s_fail=$((s_fail + 1)); echo "SIGNOFF: dispatch failed for PR $n" >&2
+    fi
+    return 0
+}
+
 if [ "$SWEEP_SET" -eq 1 ]; then
     # Stateless re-settle for a status left pending with no further workflow_run event
     # (ADR-0149 addendum 2026-10-22: the ghost run). Every open PR is read; only a pending
@@ -187,11 +297,11 @@ if [ "$SWEEP_SET" -eq 1 ]; then
     now="${CCG_NOW_EPOCH:-$(date +%s)}"
     window=$((SWEEP_MIN * 60))
     pulls="$(api_get_paged "repos/$REPO/pulls?state=open&per_page=100")"
-    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha}]' <<< "$pulls" 2>/dev/null)"; then
+    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha, draft: (.draft | tostring), base: (.base.ref // "")}]' <<< "$pulls" 2>/dev/null)"; then
         echo "API read error: repos/$REPO/pulls: unparseable page list" >&2; exit 2
     fi
     open=0; stale=0; dispatched=0; failed=0
-    while IFS=$'\t' read -r n sha; do
+    while IFS=$'\t' read -r n sha draft base; do
         [ -n "$n" ] || continue
         open=$((open + 1))
         if ! [[ "$n" =~ ^[0-9]{1,7}$ ]] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -224,9 +334,11 @@ if [ "$SWEEP_SET" -eq 1 ]; then
                 fi ;;
             *) echo "SWEEP: PR $n head $sha: $verdict" ;;
         esac
-    done < <(jq -r '.[] | [.number, .sha] | @tsv' <<< "$prs")
+        signoff_rerun_pr "$n" "$sha" "$draft" "$base" "$combined"
+    done < <(jq -r '.[] | [.number, .sha, .draft, .base] | @tsv' <<< "$prs")
     echo "SWEEP: $open open PR(s), $stale stale pending (> $SWEEP_MIN min), $dispatched dispatched, $failed failed"
-    [ "$failed" -eq 0 ] || exit 2
+    echo "SIGNOFF: $s_cand candidate(s), $s_disp dispatched, $s_fail failed (bound $SIGNOFF_RERUN_MAX per head, wait ${SIGNOFF_WAIT_S}s)"
+    [ "$failed" -eq 0 ] && [ "$s_fail" -eq 0 ] || exit 2
     exit 0
 fi
 

@@ -772,6 +772,39 @@ else
   fail "rewrap-step-dry-run-writes-nothing"
 fi
 
+# The job running the step (an ancestor pid) is wrapped now and reloaded after it
+# exits. The wrapper shell stands in for bin/pr-cycle-tick: it lists its own pid,
+# runs the step, and records the launchctl log while it is still alive.
+step_agents
+rw_plist "$TMP/agents/com.ibl5.self.plist" /abs/self
+cat > "$TMP/selfjob" <<'SELFEOF'
+printf '%s\t0\tcom.ibl5.self\n' "$$" >> "$STUB_TABLE"
+bash "$1" --pr 4242; rc=$?
+sleep 2
+cp "$STUB_LOG" "$STUB_LOG.alive"
+exit "$rc"
+SELFEOF
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+STEP_OUT="$(env HOME="$TMP/h" PATH="$TMP/stubbin:$PATH" STUB_LOG="$TMP/agents.log" STUB_TABLE="$TMP/agents.table" \
+  LSCHED_REWRAP_AGENTS_DIR="$TMP/agents" LSCHED_REWRAP_RETRY_SLEEP=0 bash "$TMP/selfjob" "$STEP" 2>&1)"
+STEP_RC=$?
+# The waiter is detached, so poll up to 10s for its last action (removing the backup).
+for _try in $(seq 1 50); do
+  [ -f "$TMP/agents/com.ibl5.self.plist.pre-rewrap" ] || break
+  sleep 0.2
+done
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.self.plist")" = ok ] \
+   && grep -qF 'reloads after this run exits' <<<"$STEP_OUT" \
+   && ! grep -qE '(bootout|bootstrap) .*com\.ibl5\.self' "$TMP/agents.log.alive" \
+   && grep -q 'bootout .*com.ibl5.self' "$TMP/agents.log" \
+   && grep -q 'bootstrap .*com.ibl5.self' "$TMP/agents.log" \
+   && [ ! -f "$TMP/agents/com.ibl5.self.plist.pre-rewrap" ]; then
+  pass "rewrap-step-reloads-own-job-after-exit"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-reloads-own-job-after-exit"
+fi
+
 # lsched_plist wraps the body function.
 sample_body() { printf '\t<key>Label</key>\n\t<string>com.x</string>\n'; }
 plist_out="$(set -euo pipefail; . "$LIB"; lsched_plist sample_body)"

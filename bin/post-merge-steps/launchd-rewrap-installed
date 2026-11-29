@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # After-merge step (ADR-0285): rewrap every installed com.ibl5 plist whose
-# executable is a repo path. Reloads only loaded, idle jobs. Idempotent.
+# executable is a repo path. Reloads loaded, idle jobs. The job that is running this
+# step (an ancestor process) is reloaded after it exits. Other running jobs are
+# deferred. Idempotent.
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/bin/lib/launchd-sched.sh"
@@ -29,6 +31,43 @@ bootstrap_retry() {
   done
   launchctl bootstrap "gui/$uid" "$1"
 }
+# reload_job <label> <plist> - reload a wrapped plist; restore <plist>.pre-rewrap on failure.
+reload_job() {
+  local label="$1" plist="$2"
+  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+  if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"; return 0; fi
+  mv -f "$plist.pre-rewrap" "$plist"
+  if bootstrap_retry "$plist"; then echo "FAILED to reload, original restored: $label" >&2
+  else echo "FAILED to reload, original restored but NOT loaded: $label (run: launchctl bootstrap gui/$uid $plist)" >&2; fi
+  return 1
+}
+# is_ancestor <pid> - true when <pid> is a parent, grandparent, ... of this shell.
+is_ancestor() {
+  local p="$$"
+  while [ "$p" -gt 1 ]; do
+    p="$(ps -o ppid= -p "$p")" || return 1
+    p="${p// /}"
+    [ -n "$p" ] || return 1
+    [ "$p" = "$1" ] && return 0
+  done
+  return 1
+}
+# reload_after <pid> <label> <plist> - wait for <pid> to exit, then reload. Nobody
+# reads this run's exit status, so a failure sends a DM.
+reload_after() {
+  local waited=0
+  while kill -0 "$1" 2>/dev/null; do
+    if [ "$waited" -ge 3600 ]; then
+      rm -f "$3.pre-rewrap"
+      echo "gave up waiting for pid $1; $2 loads the wrapped file at the next login" >&2; return 1
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+  reload_job "$2" "$3" && return 0
+  printf 'launchd-rewrap-installed: reload of %s failed. Check: launchctl list %s\n' "$2" "$2" \
+    | bash "$REPO_ROOT/bin/discord-dm" -
+  return 1
+}
 rc=0
 for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   [ -f "$plist" ] || continue
@@ -38,7 +77,12 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
     echo "launchd-rewrap-installed: launchctl list failed; stopped before $label" >&2; exit 1
   fi
   pid="$(awk -v l="$label" '$3 == l {print $1}' <<<"$table")"
-  if [ -n "$pid" ] && [ "$pid" != "-" ]; then echo "deferred (running, pid $pid): $label"; rc=1; continue; fi
+  self=0
+  if [ -n "$pid" ] && [ "$pid" != "-" ]; then
+    # The job running this step is always live here (bin/pr-cycle-tick runs the runner).
+    if is_ancestor "$pid"; then self=1
+    else echo "deferred (running, pid $pid): $label"; rc=1; continue; fi
+  fi
   if [ "$DRY_RUN" = 1 ]; then
     cp "$plist" "$plist.dry-rewrap"; echo "$(lsched_rewrap_plist "$plist.dry-rewrap"): $label"; rm -f "$plist.dry-rewrap"; continue
   fi
@@ -46,10 +90,19 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   if ! verdict="$(lsched_rewrap_plist "$plist")"; then mv -f "$plist.pre-rewrap" "$plist"; echo "FAILED to read: $label" >&2; rc=1; continue; fi
   if [ "$verdict" != wrapped ]; then rm -f "$plist.pre-rewrap"; echo "$verdict: $label"; continue; fi
   if [ -z "$pid" ]; then rm -f "$plist.pre-rewrap"; echo "wrapped (not loaded, file only): $label"; continue; fi
-  launchctl bootout "gui/$uid/$label" 2>/dev/null || true
-  if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"; continue; fi
-  mv -f "$plist.pre-rewrap" "$plist"; rc=1
-  if bootstrap_retry "$plist"; then echo "FAILED to reload, original restored: $label" >&2
-  else echo "FAILED to reload, original restored but NOT loaded: $label (run: launchctl bootstrap gui/$uid $plist)" >&2; fi
+  if [ "$self" = 1 ]; then
+    # bootout now would kill this run. set -m gives the waiter its own process
+    # group, so neither the step timeout nor launchd's job cleanup signals it.
+    log_dir="$HOME/.ibl5-post-merge-run/logs"
+    reload_log="$log_dir/rewrap-reload.$label.log"
+    if ! mkdir -p "$log_dir"; then
+      mv -f "$plist.pre-rewrap" "$plist"; echo "FAILED to create $log_dir: $label" >&2; rc=1; continue
+    fi
+    set -m
+    reload_after "$pid" "$label" "$plist" </dev/null >"$reload_log" 2>&1 &
+    set +m
+    echo "wrapped, reloads after this run exits (log: $reload_log): $label"; continue
+  fi
+  reload_job "$label" "$plist" || rc=1
 done
 exit "$rc"

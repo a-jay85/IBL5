@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-11-27
+last_verified: 2026-11-28
 ---
 
 # /pr-burndown
@@ -71,13 +71,18 @@ D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
 for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
   gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid > "$D/pr/$n.json" &
 done; wait
-bin/pr-triage --held > "$D/held.txt"
+bin/pr-triage --stuck > "$D/held.txt"
 bin/pr-triage | awk '$2=="OPEN-THREAD" && $3=="armed,"' > "$D/stalled.txt"
 ```
 
-`bin/pr-triage --held` lists each held PR with every hold reason. It skips a PR with
-auto-merge on. `stalled.txt` lists those PRs when GitHub won't merge them because a
-review thread is still open. Step 2 § Stalled armed PRs says what to do with each.
+`bin/pr-triage --stuck` lists every open non-draft PR that needs an owner or bot
+step before it can merge, with every reason. It lists each PR without auto-merge,
+whoever opened it. It lists an armed PR only for a blocker that waiting will not
+clear: a failing or cancelled required check, a merge conflict, an open review
+thread, or an `owner-approve` refusal after an approval. Pending checks and a
+BEHIND branch never list an armed PR. Step 2 § Stuck PRs routes each row.
+`stalled.txt` lists the armed PRs that GitHub won't merge because a review thread
+is still open. Step 2 § Stalled armed PRs says what to do with each.
 
 Each Bash call is a fresh shell, so `$D` is gone after this block. Print it
 (`echo "$D"`), note the path, and write that literal path into every later command and
@@ -114,6 +119,38 @@ Before you put a stale verdict's finding in Decide now, read the commits after t
 (`git -C <wt> log --oneline --since=<verdict time>`). A later commit may already have
 picked a side. On #3757 the finding offered two fixes, and the head commit had shipped
 one. A re-fire was all it needed.
+
+### Stuck PRs
+
+Each `held.txt` row names why the PR can't merge without a step. Route each reason:
+
+- `human-signoff check failing` on a Dependabot PR, or on a PR the owner already
+  approved. The run may predate a rule change, such as the Dependabot dev-bump
+  exemption. First confirm no post-plan run is live on the PR (the live-run rule
+  above). Then run `gh pr update-branch N`. It merges master and the new head
+  re-runs `human-signoff` under the current rules. An owner approval carries when
+  the PR's own changes are unchanged. When that run ends, run
+  `gh pr checks N --required`. If `human-signoff` still fails, put the PR in
+  Decide now. If it passes, the PR has an owner approval and auto-merge is off,
+  run `bin/owner-approve N --finish --detach`.
+- `human-signoff check failing` on any other PR. The check is waiting for the
+  owner, so give the PR its card in Step 3. Leave the check and the branch alone.
+- Post `@dependabot recreate` only when the owner wants a fresh version bump. It
+  can change versions and drop the owner approval. Do not post Dependabot's own rebase command.
+  Dependabot refuses it once anyone else has pushed to the branch.
+- `owner-approve refused: no post-plan verdict comment`. Fire post-plan to get a
+  verdict. `bin/pr-wt-resolve N` prints the worktree path. If the PR has no
+  worktree, make one with `bin/wt-new --existing <head branch>`. Run
+  `(cd <abs worktree path> && bin/post-plan-now --auto)`. After the verdict posts,
+  run `bin/owner-approve N --finish --detach`. Put any other refusal reason in
+  Decide now and quote it.
+- `open review thread (...)`. Follow § Stalled armed PRs below.
+- `check failing` or `check cancelled` for any check other than `human-signoff`.
+  Prep only: fix the failure or re-run the check.
+- `could not read PR comments` or `could not read check runs`. Run the Step 1
+  `--stuck` line once more. If the read still fails, list the PR in Step 7 as unread.
+- `opened by <login>` on a PR without auto-merge. Nothing merges it until someone
+  arms it, so put it in Decide now.
 
 ### Stalled armed PRs
 
@@ -181,7 +218,7 @@ Check one more thing yourself:
   example, a Docker-only change does nothing on prod, which deploys by `git pull` onto a
   plain server. Put it in the card's `risks` when the PR misses its own goal.
 
-Show the cards as one page. `bin/pr-burndown-gadget` builds it from live `bin/pr-triage --card` and `bin/pr-triage --held` data, so the layout is the same every run. It fetches each card again as it builds the page. You write only the judgment: the plain title, your call, short notes for red cells, the card text, the options and your pick.
+Show the cards as one page. `bin/pr-burndown-gadget` builds it from live `bin/pr-triage --card` and `bin/pr-triage --stuck` data, so the layout is the same every run. It fetches each card again as it builds the page. You write only the judgment: the plain title, your call, short notes for red cells, the card text, the options and your pick.
 
 Write the judgment as JSON with one entry per PR you looked at this run, in rank order:
 

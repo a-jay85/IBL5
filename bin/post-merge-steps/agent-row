@@ -17,10 +17,6 @@ CHECKLIST_MARKER='<!-- after-merge-checklist -->'
 ZWSP="$(printf '\342\200\213')"
 SESSION_TIMEOUT="${AGENT_ROW_TIMEOUT:-600}"   # the override is a test seam; launchd never sets it
 VERDICT_DONE='AGENT-ROW-VERDICT: done'
-# bin/post-merge-run marks the row done on any result, so a short miss is waited out here. Two
-# reads at 90s of waits each, plus the session, stay under the runner's 900s step timeout.
-READ_TRIES=4
-RETRY_WAIT="${AGENT_ROW_RETRY_WAIT:-30}"   # test seam too
 log() { printf 'agent-row: %s\n' "$*"; }
 usage() { log "usage: agent-row --pr <N>, with PMR_ROW=<N> in the environment"; exit 2; }
 refuse() { log "refused: $*"; exit 3; }
@@ -30,19 +26,9 @@ conflict() { log "conflict: $1 changed in the memory dir during the session; not
 apply_fail() { log "apply failed on $1; check the memory dir for a partial edit. Box left unticked"; exit 8; }
 tickfail() { log "memory applied; tick failed: $*. Do not redo the edit; tick Row ${PMR_ROW} by hand"; exit 7; }
 
-retry() {             # <cmd...>; runs a read-only check up to READ_TRIES times
-    local n=1
-    until "$@"; do
-        [ "$n" -lt "$READ_TRIES" ] || return 1
-        n=$((n + 1)); sleep "$RETRY_WAIT"
-    done
-}
-
-read_pr() { gh api "repos/$REPO/pulls/$1" > "$TMP/pr.json"; }   # <pr>; one attempt
-
 check_pr() {          # <pr>; trust checks and the one row; sets ROW_LABEL and ROW_TEXT
     local line hits=0
-    retry read_pr "$1" || refuse "gh api pulls/$1 failed"
+    gh api "repos/$REPO/pulls/$1" > "$TMP/pr.json" || refuse "gh api pulls/$1 failed"
     [ "$(jq -r '.merged' "$TMP/pr.json")" = true ] || refuse "PR #$1 is not merged"
     [ "$(jq -r '.user.login' "$TMP/pr.json")" = "$OWNER" ] || refuse "PR #$1 author is not $OWNER"
     [ "$(jq -r '.head.repo.full_name // ""' "$TMP/pr.json")" = "$REPO" ] || refuse "PR #$1 head repo is not $REPO"
@@ -58,21 +44,14 @@ check_pr() {          # <pr>; trust checks and the one row; sets ROW_LABEL and R
     pmr_agent_row_in_scope "$ROW_TEXT" || refuse "Row $PMR_ROW names no path under ~/$PMR_AGENT_ROW_SCOPE"
 }
 
-read_checklist() {    # <pr>; one attempt; fails with MISS set when a later try could succeed
-    MISS="gh api comments failed"
-    gh api --paginate "repos/$REPO/issues/$1/comments" > "$TMP/comments.raw" || return 1
+fetch_checklist() {   # <pr>; sets COMMENT_ID; writes $TMP/checklist.md without CR or ZWSP
+    local body
+    gh api --paginate "repos/$REPO/issues/$1/comments" > "$TMP/comments.raw" || refuse "gh api comments failed"
     jq -s --arg m "$CHECKLIST_MARKER" --arg a "$CHECKLIST_AUTHORS" '[add // [] | .[]
         | {id, login: .user.login, body} | select(.body | startswith($m))
         | select(.login as $l | any(($a | split(" "))[]; . == $l))]' "$TMP/comments.raw" > "$TMP/checklist.json" \
         || refuse "could not parse the comment list"
-    MISS="need exactly one checklist comment by: $CHECKLIST_AUTHORS"
-    [ "$(jq 'length' "$TMP/checklist.json")" -ge 1 ]   # a workflow posts it after the merge
-}
-
-fetch_checklist() {   # <pr>; sets COMMENT_ID; writes $TMP/checklist.md without CR or ZWSP
-    local body
-    retry read_checklist "$1" || refuse "$MISS"
-    [ "$(jq 'length' "$TMP/checklist.json")" -eq 1 ] || refuse "$MISS"
+    [ "$(jq 'length' "$TMP/checklist.json")" -eq 1 ] || refuse "need exactly one checklist comment by: $CHECKLIST_AUTHORS"
     COMMENT_ID="$(jq -r '.[0].id' "$TMP/checklist.json")"
     body="$(jq -r '.[0].body' "$TMP/checklist.json")"; body="${body//$'\r'/}"
     printf '%s\n' "${body//$ZWSP/}" > "$TMP/checklist.md"

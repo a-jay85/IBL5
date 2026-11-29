@@ -21,7 +21,7 @@ import types
 from . import fidelity, reviewcache, statefile
 from .state import HarnessError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 RECORD_SUFFIX = ".fidelity-delta.json"
 MAX_DELTA_LINES = 200          # measured knee: 200 -> 300 adds 5 of 311 pairs
 MAX_DELTA_FILES = 8
@@ -538,6 +538,19 @@ def record_outcome(state_dir, slug, fid, *, pr_number, run_id, version, diff, fi
         log(f"phase5.5 fidelity: delta record cleared (error: {exc!r})")
 
 
+def _body_only_rounds(fid) -> bool:
+    """True when a remediation round is labelled and every labelled one rewrote only the PR body.
+
+    A round with no label recorded no commit and no body change. tree-moved still runs after this."""
+    if fid.get("remediation_sha") not in (None, fidelity._BODY_ONLY_SHA):
+        return False
+    rounds = fid.get("rounds")
+    if not isinstance(rounds, list) or not all(isinstance(r, dict) for r in rounds):
+        return False
+    labels = [r["remediation_sha"] for r in rounds if r.get("remediation_sha")]
+    return bool(labels) and all(label == fidelity._BODY_ONLY_SHA for label in labels)
+
+
 def _record_outcome(state_dir, slug, fid, *, pr_number, run_id, version, diff, final_tree, log):
     if not state_dir or not slug:
         log("phase5.5 fidelity: delta record: skipped (no state dir)")
@@ -550,13 +563,14 @@ def _record_outcome(state_dir, slug, fid, *, pr_number, run_id, version, diff, f
         clear_record(state_dir, slug)
         log(f"phase5.5 fidelity: delta record: cleared ({why})")
 
+    body_only = _body_only_rounds(fid)
     checks = (
         ("verdict-unusable", fid.get("verdict_1") in ANCHOR_VERDICTS),
         ("review-error", fid.get("error_kind") is None),
-        ("remediated", fid.get("remediation_sha") is None),
-        ("rounds-completed", fid.get("rounds_completed", 0) == 0),
-        ("round-remediated", not any(r.get("remediation_sha")
-                                     for r in (fid.get("rounds") or []))),
+        ("remediated", body_only or fid.get("remediation_sha") is None),
+        ("rounds-completed", body_only or fid.get("rounds_completed", 0) == 0),
+        ("round-remediated", body_only or not any(r.get("remediation_sha")
+                                                  for r in (fid.get("rounds") or []))),
         ("tree-moved", bool(final_tree) and final_tree == fid.get("reviewed_tree")),
         ("bad-version", isinstance(version, str) and bool(version)),
         ("bad-plan-hash", _is_hex(fid.get("plan_hash"), _HEX64)),

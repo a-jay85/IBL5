@@ -262,20 +262,16 @@ _PLAN_GATE_TOKEN = re.compile(r"(?<![\w./-])bin/(?:test-)?(check-[\w-]+)")
 
 
 def gate_for_recorded(name: str, gate_paths: list[str]) -> str | None:
-    """The bin/check-* path in gate_paths that phase-2 record `name` exercises, or None.
+    """The bin/check-* path in gate_paths that phase-2 record `name` self-tests, or None.
 
-    `test-check-Y` maps only to bin/check-Y. `check-Y` maps to bin/check-Y; a
-    `check-Y-<suffix>` name (phase 2's check-prose-since) maps to the longest gate
-    stem it extends. An empty, missing or "unknown" record matches no gate."""
-    if not name:
+    Only `test-check-Y` maps, and only to bin/check-Y. A `check-Y` or
+    `check-Y-<suffix>` record (phase 2's check-prose-since) is the gate judging PR
+    content, which ci-fix may be able to fix, so it matches no gate. An empty,
+    missing or "unknown" record matches no gate."""
+    if not name or not name.startswith("test-check-"):
         return None
     by_stem = {p[len("bin/"):]: p for p in gate_paths if p.startswith(OWN_GATE_PREFIX)}
-    if name.startswith("test-check-"):
-        return by_stem.get(name[len("test-"):])
-    if name in by_stem:
-        return by_stem[name]
-    hits = [stem for stem in by_stem if name.startswith(stem + "-")]
-    return by_stem[max(hits, key=len)] if hits else None
+    return by_stem.get(name[len("test-"):])
 
 
 def plan_runs_gate(plan_text: str, gate_paths: list[str]) -> bool:

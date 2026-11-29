@@ -1471,6 +1471,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                         md_state_dir=(_state_dir(out_dir, live, state_dir)
                                                       if (live or state_dir is not None) else None),
                                         slug=slug,
+                                        diff_base=None if review.parent is None else review.ref,
                                         stacked_restarts=stacked_restarts)
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
@@ -2531,9 +2532,61 @@ def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[
     return cifix.attribute_meta_failure(text, recorded)
 
 
+def _ci_fix_plan_text(res, fixture) -> str:
+    """Plan text for the own-gate skip's Plan checks test, or "" on any doubt."""
+    if fixture and fixture.get("plan_content"):
+        return fixture["plan_content"]
+    plan = getattr(res, "plan", None)
+    if not (plan and plan.found and plan.path):
+        return ""
+    try:
+        with open(plan.path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) -> list[str]:
+    """bin/check-* files this PR changes that phase 2's record blames for the red, or
+    [] to run ci-fix as today. Fetches no CI log (backlog#2068). Every read failure
+    fails open to []."""
+    if cifix.META_CHECK_NAME not in names:
+        return []
+    recorded = [f.get("name") for f in (getattr(res, "meta_check_failures", None) or [])]
+    if not recorded:
+        return []  # nothing to attribute, so read no git state
+    if cifix.meta_only(names):
+        try:
+            with open(os.path.join(out_dir, "ci-fix-meta-skip", "Meta-checks.log"),
+                      encoding="utf-8", errors="replace") as fh:
+                if cifix.meta_log_steps(fh.read()):
+                    return []  # a parseable log already gave _meta_check_skip's verdict
+        except OSError:
+            pass
+    try:
+        changed = git.changed_files(diff_base or "origin/master")
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        return []
+    present = [p for p in changed if p.startswith(cifix.OWN_GATE_PREFIX)
+               and os.path.isfile(os.path.join(worktree or ".", p))]
+    return cifix.own_gate_attribution(names, recorded, present, plan_text)
+
+
+def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log):
+    """Post the ci-fix survivor comment; a post failure is logged, never raised."""
+    try:
+        gh.post_review_summary(
+            pr, cifix.SURVIVOR_TITLE,
+            cifix.survivor_comment(
+                survivors, trail, probed,
+                refused=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in refused]))
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        log("phase7 ci-fix: survivor comment not posted")
+
+
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
-                 stacked_restarts=0):
+                 stacked_restarts=0, diff_base=None):
     """Phase 7 CI fix loop — attempts to fix red CI with Opus.
 
     Returns (sha, outcome) where outcome reflects the post-fix CI state.
@@ -2607,15 +2660,21 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
                     f"{', '.join(skipped)} (phase 2 recorded it locally); "
                     f"{attempt} LLM attempt(s) spent")
-                try:
-                    gh.post_review_summary(
-                        pr, cifix.SURVIVOR_TITLE,
-                        cifix.survivor_comment(
-                            names, trail, probed,
-                            refused=[(a, r, cifix_ship.quote_proposal(t, _redact))
-                                     for a, r, t in refused]))
-                except (HarnessError, OSError, subprocess.SubprocessError):
-                    log("phase7 ci-fix: survivor comment not posted")
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log)
+                return sha, outcome
+            # Own-gate skip (backlog#2010): phase 2 recorded a failing gate that this PR's
+            # own diff changes, so ci-fix cannot fix it. Runs only after the log-based skip
+            # declined, reads no CI log, and returns `outcome` unchanged (CI stays red).
+            own_gates = _own_gate_skip(git, res, names, out_dir, worktree=worktree,
+                                       plan_text=_ci_fix_plan_text(res, fixture),
+                                       diff_base=diff_base)
+            if own_gates:
+                recorded = [f.get("name") for f in (res.meta_check_failures or [])]
+                trail.append(cifix.own_gate_skip_note(own_gates, recorded))
+                log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on gate "
+                    f"{', '.join(own_gates)}, a file this PR changes (phase 2 recorded "
+                    f"{', '.join(recorded)}); {attempt} LLM attempt(s) spent")
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log)
                 return sha, outcome
 
         # Probe branch: fires on rollup-only or no-change
@@ -2941,14 +3000,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     else:
         survivors = survivors or list(outcome.failed)
     if survivors:
-        try:
-            gh.post_review_summary(pr, cifix.SURVIVOR_TITLE,
-                                   cifix.survivor_comment(
-                                       survivors, trail, probed,
-                                       refused=[(a, r, cifix_ship.quote_proposal(t, _redact))
-                                                for a, r, t in refused]))
-        except (HarnessError, OSError, subprocess.SubprocessError):
-            log("phase7 ci-fix: survivor comment not posted")
+        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log)
     log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
     return sha, outcome
 

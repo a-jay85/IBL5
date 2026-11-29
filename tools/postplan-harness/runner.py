@@ -556,6 +556,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         rebase_line = f"REBASE=not run ({mode} mode)"
         if live:
             sha, rebase_line = _phase2_rebase(git, res, log)
+            if _shipped_before_rebase(res, git, gh, log):
+                return _finish(res, out_dir)
         res.meta_checks_ok = run_meta_checks_local(
             git, worktree or "", "origin/master", log, live=live,
             failures_out=res.meta_check_failures,
@@ -1779,6 +1781,34 @@ def _already_shipped(e: HarnessError, git, gh, log) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - unknown means keep the original failure
         log(f"already-shipped: probe failed ({exc!r}); keeping {e.kind}")
         return None
+
+
+def _shipped_before_rebase(res, git, gh, log) -> bool:
+    """True (terminal set) when the Phase 2 rebase left no diff vs origin/master.
+
+    master already holds this branch's work: its PR squash-merged after the run's
+    launcher checked for commits ahead and before this rebase. Pushing or opening a PR
+    could add nothing, so the run ends clean before either. ALREADY_SHIPPED names the
+    merged PR when the probe finds it; NOTHING_TO_SHIP covers a probe that finds none
+    or fails (a GitHub rate limit, say)."""
+    if git.diff_vs_base("origin/master").strip():
+        return False
+    try:
+        merged = gh.merged_pr()
+    except Exception as exc:  # noqa: BLE001 - an unknown PR still leaves nothing to ship
+        log(f"already-shipped: merged-PR probe failed ({exc!r})")
+        merged = None
+    if merged and merged.get("number"):
+        res.terminal = TerminalState.ALREADY_SHIPPED
+        res.pr_number = int(merged["number"])
+        res.final_pr_state = "MERGED"
+        log(f"already-shipped: diff vs origin/master is empty after the rebase and "
+            f"PR #{res.pr_number} is MERGED; no push, no PR")
+    else:
+        res.terminal = TerminalState.NOTHING_TO_SHIP
+        log("phase2: diff vs origin/master is empty after the rebase; master already "
+            "has this work, nothing to ship")
+    return True
 
 
 def _merge_target(git) -> str:

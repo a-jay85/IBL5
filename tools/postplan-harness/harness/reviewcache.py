@@ -3,7 +3,7 @@
 One record per slug, `<state_dir>/<slug>.reviewcache.json`, holds two
 independent reusable arms (review, fidelity) under one key: the
 patch-id of the PR diff after Phase 4.5, the plan file hash, a computed
-harness/prompt version hash, the PR title and the sorted file list.
+harness/prompt version hash per arm (review, fidelity), the PR title and the sorted file list.
 
 Every reader fails closed: a missing, unreadable, schema-mismatched or
 other-PR record is a miss, and the arm runs in full.
@@ -17,26 +17,57 @@ import sys
 
 from harness.statefile import safe_slug
 
-SCHEMA_VERSION = 2
-# Prompt-defining sources, relative to the harness root (tools/postplan-harness).
+SCHEMA_VERSION = 3
+# Prompt-defining sources per arm, relative to the harness root (tools/postplan-harness).
 # runner.py is deliberately absent: it changes on every harness PR and would void
 # the cache for edits that never touch a prompt.
-PROMPT_SOURCE_FILES = (
+REVIEW_SOURCE_FILES = (
     "harness/review.py",
-    "harness/llm_calls.py",
-    "harness/fidelity.py",
-    "harness/schemas.py",
     "harness/labels.py",
+    "harness/schemas.py",
     "harness/reviewcache.py",
+    "harness/classify.py",
+    "harness/review_depth.py",
+    "harness/gate_backtest.py",
+    "harness/verdictcache.py",
 )
-# Literal pins the hash also covers. test_model_pins_match_source greps review.py
+FIDELITY_SOURCE_FILES = (
+    "harness/fidelity.py",
+    "harness/fidelity_delta.py",
+    "harness/llm_calls.py",
+    "harness/schemas.py",
+    "harness/reviewcache.py",
+    "harness/classify.py",
+    "harness/rules_budget_carveout.py",
+)
+# Repo-relative docs each arm's reviewer reads; runner._harness_versions reads them at master_sha.
+REVIEW_DOC_PATHS = (
+    ".claude/review-shared/_review-agents.md",
+    ".claude/review-shared/_security-agents.md",
+    ".claude/review-shared/_review-rubric.md",
+)
+FIDELITY_DOC_PATHS = (
+    ".claude/agents/pr-ready-phase6.md",
+    ".claude/review-shared/_engineering-principles.md",
+    ".claude/review-shared/_prose-voice-contract.md",
+    ".claude/review-shared/scripts/4b-probe.sh",
+    ".claude/rules/prose-style.md",
+    ".claude/skills/post-plan/_pr-body-claims.md",
+)
+MODEL_MAP_SOURCE = "harness/adapters/llm.py"
+REVIEW_ARM_TAG = "arm:review"
+FIDELITY_ARM_TAG = "arm:fidelity"
+ABSENT = "<absent>"
+# Literal pins the review hash also covers. test_model_pins_match_source greps review.py
 # and runner.py so these cannot drift silently.
 MODEL_PINS = (
     "review-agent-a:sonnet", "review-agent-d:sonnet",
     "security-audit:sonnet", "verify-findings:opus",
 )
 REQUIRED_KEYS = ("schema_version", "slug", "pr_number", "run_id", "key", "per_file_ids")
-KEY_FIELDS = ("diff_id", "plan_hash", "version", "pr_title", "file_list")
+KEY_FIELDS = ("diff_id", "plan_hash", "review_version", "fidelity_version", "pr_title", "file_list")
+VERSION_FIELDS = ("review_version", "fidelity_version")
+REVIEW_KEY_FIELDS = tuple(f for f in KEY_FIELDS if f != "fidelity_version")
 
 
 def record_path(state_dir: str, slug: str) -> str:
@@ -92,51 +123,78 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def version_hash(harness_root, procedure_texts) -> str:
-    """sha256 over prompt sources, model pins, thresholds and procedure text.
-
-    Takes no master SHA: only procedure content enters the hash, so a master
-    move with identical text keeps the cache warm. Returns "" when any source
-    is missing or unreadable (fail closed).
-    """
-    from harness import review  # lazy: review.py never imports this module
-
+def _arm_hash(tag, harness_root, sources, doc_paths, doc_texts, extra_lines) -> str:
+    """sha256 over one arm's inputs; "" (fail closed) when a source is unreadable or no doc read."""
+    texts = doc_texts or {}
+    if all(texts.get(rel) is None for rel in doc_paths):
+        return ""  # no doc readable at master_sha: fail this arm closed
     h = hashlib.sha256()
+    h.update(f"{tag}\n".encode())
     try:
-        for rel in PROMPT_SOURCE_FILES:
+        for rel in sources:
             with open(os.path.join(harness_root, rel), "rb") as fh:
-                h.update(f"{rel}\0{_sha256(fh.read())}\n".encode())
+                h.update(f"src:{rel}\0{_sha256(fh.read())}\n".encode())
     except OSError:
-        return ""
-    for p in MODEL_PINS:
-        h.update(f"pin:{p}\n".encode())
-    h.update(f"threshold:code:{review.CODE_THRESHOLD}\n"
-             f"threshold:sec:{review.SEC_THRESHOLD}\n".encode())
-    for i, text in enumerate(procedure_texts):
-        h.update(f"procedure:{i}:{_sha256(text.encode())}\n".encode())
+        return ""  # missing source: fail this arm closed
+    for rel in doc_paths:
+        text = texts.get(rel)
+        digest = ABSENT if text is None else _sha256(text.encode())
+        h.update(f"doc:{rel}\0{digest}\n".encode())
+    for line in extra_lines:
+        h.update(f"{line}\n".encode())
     return h.hexdigest()
 
 
-def make_key(*, diff_id, plan_hash, version, pr_title, file_list) -> dict:
+def review_version_hash(harness_root, doc_texts) -> str:
+    """Code-review arm: review.py and its imports, the MODEL_MAP block, pins, thresholds,
+    and the three docs review.py's prompts are condensed from. Takes no master SHA."""
+    from harness import review, reviewer_eval  # lazy: review.py never imports this module
+
+    try:
+        with open(os.path.join(harness_root, MODEL_MAP_SOURCE)) as fh:
+            m = reviewer_eval.MODEL_MAP_RE.search(fh.read())
+    except OSError:
+        return ""
+    if m is None:
+        return ""
+    extra = [f"model-map:{_sha256(m.group(0).encode())}"]
+    extra += [f"pin:{p}" for p in MODEL_PINS]
+    extra += [f"threshold:code:{review.CODE_THRESHOLD}", f"threshold:sec:{review.SEC_THRESHOLD}"]
+    return _arm_hash(REVIEW_ARM_TAG, harness_root, REVIEW_SOURCE_FILES, REVIEW_DOC_PATHS,
+                     doc_texts, extra)
+
+
+def fidelity_version_hash(harness_root, procedure_text, doc_texts) -> str:
+    """Fidelity arm and delta anchor: fidelity's prompt path, the pr-ready-phase6 agent def
+    (its model pin rides with the file), the procedure text and the docs it names."""
+    if not procedure_text:
+        return ""
+    return _arm_hash(FIDELITY_ARM_TAG, harness_root, FIDELITY_SOURCE_FILES, FIDELITY_DOC_PATHS,
+                     doc_texts, [f"procedure:{_sha256(procedure_text.encode())}"])
+
+
+def make_key(*, diff_id, plan_hash, review_version, fidelity_version, pr_title, file_list) -> dict:
     return {
         "diff_id": diff_id,
         "plan_hash": plan_hash,
-        "version": version,
+        "review_version": review_version,
+        "fidelity_version": fidelity_version,
         "pr_title": pr_title,
         "file_list": sorted(set(file_list)),
     }
 
 
 def key_matches(record, key) -> bool:
+    """True when the cached REVIEW arm's key matches; fidelity_reusable compares fidelity_version."""
     if not record or not key:
         return False
-    for f in ("diff_id", "version", "plan_hash"):
+    for f in ("diff_id", "review_version", "plan_hash"):
         if not isinstance(key.get(f), str) or not key[f]:
             return False
     stored = record.get("key")
     if not isinstance(stored, dict):
         return False
-    return all(stored.get(f) == key.get(f) for f in KEY_FIELDS)
+    return all(stored.get(f) == key.get(f) for f in REVIEW_KEY_FIELDS)
 
 
 def pr_matches(record, pr_number) -> bool:
@@ -247,7 +305,7 @@ def fidelity_reusable(record, version, diff_id, plan_hash, body_hash=""):
     key = record.get("key")
     if not isinstance(arm, dict) or not isinstance(key, dict):
         return None
-    if not version or key.get("version") != version:
+    if not version or key.get("fidelity_version") != version:
         return None
     if not diff_id or not plan_hash:
         return None
@@ -273,7 +331,7 @@ def conflict_only_failure(record, key, current_files, pre_patch_id, manifest_pat
         if f == "diff_id":
             continue
         if not stored.get(f) or stored.get(f) != (key or {}).get(f):
-            return f"{f}-changed"
+            return "version-changed" if f in VERSION_FIELDS else f"{f}-changed"
     if not key.get("diff_id") or key["diff_id"] == stored.get("diff_id"):
         return "diff-unchanged"
     if not isinstance(pre_patch_id, str) or len(pre_patch_id) != 40 \

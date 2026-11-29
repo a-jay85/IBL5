@@ -365,8 +365,8 @@ def _doc_edit(edit):
 _GARBLED = {
     "non-json": lambda: b"not json{",
     "empty-list": lambda: b"[]",
-    "schema-only": lambda: json.dumps({"schema_version": 2}).encode(),
-    "schema-version-2-otherwise-valid": _doc_edit(lambda d: d.update(schema_version=2)),
+    "schema-only": lambda: json.dumps({"schema_version": 3}).encode(),
+    "schema-version-3-otherwise-valid": _doc_edit(lambda d: d.update(schema_version=3)),
     "missing-anchor": _doc_edit(lambda d: d.pop("anchor")),
     "empty-per-file-ids": _doc_edit(lambda d: d["anchor"].update(per_file_ids={})),
     "non-hex-diff-id": _doc_edit(lambda d: d["anchor"].update(diff_id="zz" * 20)),
@@ -814,7 +814,7 @@ def test_vet_fidelity_never_caches_a_delta():
 
 
 def test_fidelity_reusable_sees_no_delta_arm():
-    key = {"version": VERSION, "diff_id": "a" * 40, "plan_hash": "b" * 64}
+    key = {"fidelity_version": VERSION, "diff_id": "a" * 40, "plan_hash": "b" * 64}
     arm = reviewcache.vet_fidelity(_delta_fid(), "run")
     record = reviewcache.build_record(slug="s", pr_number=99, run_id="run", key=key,
                                       per_file_ids={}, fidelity=arm)
@@ -1238,3 +1238,146 @@ def test_match_restatements_zero_blockers():
     assert result == {}
     assert result is not None
     assert fidelity_delta.match_restatements("[B1] RESOLVED\nREADY\n", 0) is None
+
+
+# --- Phase 3: the anchor schema bumped with the per-arm version split ----------------
+
+def test_old_schema_anchor_record_misses(tmp_path):
+    state = str(tmp_path / "state")
+    os.makedirs(state)
+    doc = _record({"a.py": _fid("a")})
+    assert fidelity_delta.SCHEMA_VERSION == 2
+    doc["schema_version"] = 1
+    with open(fidelity_delta.record_path(state, "s"), "w") as fh:
+        json.dump(doc, fh)
+    assert fidelity_delta.load_record(state, "s") is None
+    doc["schema_version"] = fidelity_delta.SCHEMA_VERSION
+    with open(fidelity_delta.record_path(state, "s"), "w") as fh:
+        json.dump(doc, fh)
+    assert fidelity_delta.load_record(state, "s") is not None
+
+
+# --- Phase 4: a body-only remediation keeps the delta anchor -------------------------
+
+COMMIT_SHA = "c" * 40
+BODY_ONLY = "body-only"
+
+
+def _outcome_fid(**over):
+    """A fid dict in the shape the runner writes (runner.py top-level labels + rounds)."""
+    fid = {"verdict_1": "NOT READY", "error_kind": None, "remediation_sha": None,
+           "rounds_completed": 0, "rounds": [], "reviewed_tree": TREE,
+           "plan_hash": PLAN_HASH, "diff_id": DIFF_ID}
+    fid.update(over)
+    return fid
+
+
+def _run_outcome(tmp_path, fid, final_tree=TREE):
+    """Write verdict 1 to the verdict file, then run _record_outcome. Returns (state, logs)."""
+    with open(fidelity.verdict_path(99), "w") as fh:
+        fh.write(NOT_READY_TEXT)
+    state = _state_of(tmp_path)
+    logs = []
+    fidelity_delta._record_outcome(state, "s", fid, pr_number=99, run_id="run1",
+                                   version=VERSION, diff=DIFF, final_tree=final_tree,
+                                   log=logs.append)
+    return state, logs
+
+
+def _assert_cleared(state, logs, reason):
+    assert not os.path.exists(fidelity_delta.record_path(state, "s")), logs
+    assert any(f"delta record: cleared ({reason})" in ln for ln in logs), logs
+
+
+def _assert_anchor_saved(state, logs):
+    rec = fidelity_delta.load_record(state, "s")
+    assert rec is not None, logs
+    assert rec["anchor"]["verdict"] == "NOT READY"
+    assert rec["anchor"]["findings"]
+    return rec
+
+
+def test_commit_remediation_same_tree_clears_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=COMMIT_SHA, rounds_completed=1,
+                       rounds=[{"remediation_sha": COMMIT_SHA}])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_cleared(state, logs, "remediated")
+
+
+def test_tree_moved_clears_anchor(tmp_path):
+    state, logs = _run_outcome(tmp_path, _outcome_fid(), final_tree=TREE2)
+    _assert_cleared(state, logs, "tree-moved")
+
+
+def test_body_only_remediation_keeps_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=1, verdict_2="READY",
+                       rounds=[{"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid)
+    rec = _assert_anchor_saved(state, logs)
+    assert "phase 2 helper missing" in rec["anchor"]["findings"]
+    assert any("delta record: wrote anchor run1 (NOT READY)" in ln for ln in logs), logs
+
+
+def test_body_only_then_tree_moved_clears_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=1, verdict_2="READY",
+                       rounds=[{"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid, final_tree=TREE2)
+    _assert_cleared(state, logs, "tree-moved")
+
+
+def test_mixed_rounds_clear_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=2,
+                       rounds=[{"remediation_sha": COMMIT_SHA}, {"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_cleared(state, logs, "remediated")
+
+
+def test_body_only_without_rounds_clears_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=1, rounds=[])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_cleared(state, logs, "remediated")
+
+
+def test_body_only_then_unlabelled_round_keeps_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=1,
+                       rounds=[{"remediation_sha": BODY_ONLY}, {"remediation_sha": None}])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_anchor_saved(state, logs)
+
+
+def test_kept_scope_only_first_round_keeps_anchor(tmp_path):
+    fid = _outcome_fid(remediation_sha=None, rounds_completed=1,
+                       rounds=[{"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_anchor_saved(state, logs)
+
+
+def test_commit_top_label_clears_body_only_rounds(tmp_path):
+    fid = _outcome_fid(remediation_sha=COMMIT_SHA, rounds_completed=1,
+                       rounds=[{"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid)
+    _assert_cleared(state, logs, "remediated")
+
+
+def test_body_only_anchor_passes_eligibility(tmp_path):
+    fid = _outcome_fid(remediation_sha=BODY_ONLY, rounds_completed=1, verdict_2="READY",
+                       rounds=[{"remediation_sha": BODY_ONLY}])
+    state, logs = _run_outcome(tmp_path, fid)
+    rec = _assert_anchor_saved(state, logs)
+    assert rec["anchor"]["diff_id"] == DIFF_ID
+    terminal = fidelity.terminal_line("NOT READY", None, BODY_ONLY, "READY", TREE, 1)
+    assert "(re-review)" in terminal
+    sticky_fid = {"verdict_1": "NOT READY", "reviewed_tree": TREE, "error_kind": None}
+    sticky = fidelity.compose_sticky(
+        "rebased", "ci", sticky_fid, None, ["a", "b", "c", "d", "e"], "findings", terminal,
+        diff_id=DIFF_ID, plan_hash=PLAN_HASH)
+    anchor_ids = rec["anchor"]["per_file_ids"]
+    current_ids = {**anchor_ids, "a.py": _fid("new a.py")}
+    ctx, reason = fidelity_delta.eligibility(
+        live=True, state_dir=state, record=rec, pr_number=99, version=VERSION,
+        plan_hash=PLAN_HASH, diff_id="9" * 40, current_per_file_ids=current_ids,
+        sticky_body=sticky, plan_text="## Phase 2 — X\na.py b.py\n\n## Phase 3 — Y\nnothing\n",
+        current_diff=_world_diff({"a.py": 10, "b.py": 30}))
+    assert reason is None
+    assert ctx is not None
+    assert ctx["delta_paths"] == ["a.py"]

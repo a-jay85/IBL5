@@ -14,7 +14,7 @@
         "engine/internal/sim/transition.go"
       ],
       "test": "TestTracePinnedPl0009Opening",
-      "test_blob": "55576170fc53b7a95fa69f45809f3c63bd5ffeac"
+      "test_blob": "0d021f0e215ab27162cbe9726ebd5bd5576aedef"
     }
   ],
   "token": "trace-pinned"

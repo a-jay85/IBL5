@@ -815,7 +815,10 @@ def test_survivor_comment_without_refusals_unchanged():
 # ---------------------------------------------------------------------------
 
 def test_slow_watch_red_runs_cifix_without_regrace(monkeypatch, tmp_path):
-    """A red recorded by a 600 s watch is real: one ci-fix call, no check snapshot."""
+    """A red recorded by a 600 s watch with no newer run pending is real: one check
+    snapshot, no wait, one ci-fix call."""
+    waits: list = []
+    monkeypatch.setattr(runner, "_stale_red_wait", waits.append)
     path = runner.ciwatch.outcome_path(str(tmp_path), "a" * 40)
     with open(path, "w") as fh:
         json.dump({"sha": "a" * 40, "status": "failure",
@@ -829,7 +832,8 @@ def test_slow_watch_red_runs_cifix_without_regrace(monkeypatch, tmp_path):
              failed=["PHPUnit"], commit=("b" * 40,),
              rewatch=(CiOutcome(0, [], "green"),))
     assert len(llm.calls) == 1
-    assert snap_calls == []
+    assert len(snap_calls) == 1
+    assert waits == []
     assert r.out[1].exit_code == 0
 
 

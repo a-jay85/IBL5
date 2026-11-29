@@ -165,6 +165,7 @@ fi
 echo ""
 echo "# T10 empty-env"
 ERR="$(printf '%s' "$CREATE_JSON" | env -i PATH=/usr/bin:/bin \
+    IBL5_USAGE_GATE_STATE_DIR="${IBL5_USAGE_GATE_STATE_DIR:-}" \
     bash -c 'set -euo pipefail; python3 "$1"' _ "$GUARD" 2>&1 >/dev/null)"
 assert_eq "T10 empty-env: exit 2" "$?" "2"
 want "T10 empty-env: route line" "$ERR" "  plan-driven or fresh ad-hoc branch: (cd $IBL5_REPO && bin/post-plan-now --auto)"

@@ -1,0 +1,455 @@
+#!/usr/bin/env bash
+# test-post-merge-agent-row — contract harness for bin/post-merge-steps/agent-row.
+#
+# Usage: bin/test-post-merge-agent-row [case]
+#
+# No argument runs every case, one argument runs that case, an unknown name exits 2.
+# Each case builds a throwaway git repo at $T/root holding the step, its libs and the
+# runner. HOME, the gh and claude stubs, the fixtures and every stub log sit under $T and
+# outside $T/root, so no case touches gh, claude or the real memory dir, and a stub log
+# never trips the step's repo-state check. The checklist comment fixture comes from the
+# real bin/after-merge-checklist in dry-run mode.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/lib/harness.sh
+. "$SCRIPT_DIR/lib/harness.sh"
+# shellcheck disable=SC2034  # read by bin/lib/harness.sh
+H_FAIL_FD=2  # FAIL: lines stay on stderr, as in the sibling harnesses
+unset AGENT_ROW_TIMEOUT PMR_ROW GITHUB_OUTPUT
+
+STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
+[ -f "$STEP_SRC" ] || { echo "STOP: no step at $STEP_SRC" >&2; exit 1; }
+
+CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
+out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write repo_ff repo_rewind
+stage_symlink git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
+happy row70 runner_dm launchd_env usage_zone trailing_space trailing_text decorated"
+
+h_tmp SCRATCH
+trap 'h_cleanup' EXIT
+
+SCOPE='.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory'
+ROW7="update ~/$SCOPE/feedback_probe.md to say new line for @someone"
+REAL_CP="$(command -v cp)"
+T=""; MEMDIR=""; OUT=""; RC=0; HEAD_OID=""; XENV=()
+
+# --- fixtures -----------------------------------------------------------------------
+set_mode() { printf "T='%s'\nMODE='%s'\n" "$T" "$1" > "$T/stubs/cfg"; }
+
+# mk_fixtures <row-7-text>: PR body (CRLF), pulls/7 JSON and the checklist comment.
+mk_fixtures() {
+    printf '%s\n' '## Behavior' '' 'stuff' '' '## After merge' '' \
+        '- **Row 6** [manual] — a' \
+        "- **Row 7** [auto:mac agent-row] — $1" \
+        '- **Row 70** [manual] — b' \
+        | awk '{printf "%s\r\n", $0}' > "$T/fx/body.md"
+    jq -n --rawfile b "$T/fx/body.md" \
+        '{merged: true, user: {login: "a-jay85"}, head: {repo: {full_name: "a-jay85/IBL5"}}, body: $b}' > "$T/fx/pr.json"
+    bash "$SCRIPT_DIR/after-merge-checklist" --pr-number 7 --pr-url https://github.com/a-jay85/IBL5/pull/7 \
+        --pr-body-file "$T/fx/body.md" --comment-out "$T/fx/checklist.md" --dry-run > "$T/fx/checklist.out" 2>&1 \
+        || _h_setup_die "after-merge-checklist failed: $(cat "$T/fx/checklist.out")"
+    set_comment "github-actions[bot]"
+}
+
+# set_comment <login>: serve $T/fx/checklist.md as comment 9001 by <login>.
+set_comment() {
+    jq -n --rawfile b "$T/fx/checklist.md" --arg a "$1" \
+        '[{id: 9000, user: {login: "a-jay85"}, body: "unrelated"}, {id: 9001, user: {login: $a}, body: $b}]' > "$T/fx/comments.json"
+    jq '.[1]' "$T/fx/comments.json" > "$T/fx/comment.json"
+}
+
+# sed_checklist <sed-expr> <text-that-must-appear>: edit the comment fixture and re-serve it.
+sed_checklist() {
+    sed "$1" "$T/fx/checklist.md" > "$T/fx/checklist.new" && mv "$T/fx/checklist.new" "$T/fx/checklist.md"
+    case "$(cat "$T/fx/checklist.md")" in *"$2"*) ;; *) _h_setup_die "sed_checklist: [$2] missing after edit" ;; esac
+    set_comment "github-actions[bot]"
+}
+
+edit_pr() { jq "$1" "$T/fx/pr.json" > "$T/fx/pr.new" && mv "$T/fx/pr.new" "$T/fx/pr.json"; }
+
+write_stubs() {
+    cat > "$T/stubs/gh" <<'STUB'
+#!/bin/bash
+. "$(dirname "$0")/cfg"
+printf '%s\n' "$*" >> "$T/gh.log"
+case "$*" in
+    "api -X PATCH repos/a-jay85/IBL5/issues/comments/9001 --input -") cat > "$T/patched.json" ;;
+    "api repos/a-jay85/IBL5/pulls/7") cat "$T/fx/pr.json" ;;
+    "api --paginate repos/a-jay85/IBL5/issues/7/comments") cat "$T/fx/comments.json" ;;
+    "api repos/a-jay85/IBL5/issues/comments/9001") cat "$T/fx/comment.json" ;;
+    *) echo "gh stub: unexpected call: $*" >&2; exit 1 ;;
+esac
+STUB
+    cat > "$T/stubs/claude" <<'STUB'
+#!/bin/bash
+. "$(dirname "$0")/cfg"
+printf '%s\n' "$@" > "$T/claude.argv"
+pwd -P > "$T/claude.cwd"
+ls -A > "$T/claude.ls"
+cat > "$T/claude.stdin"
+real="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory"
+verdict=done; denials='[]'; pre=''; tail=''   # JSON-escaped text around the verdict
+case "$MODE" in refused|no_change) ;; *) printf 'new line\n' > feedback_probe.md ;; esac
+case "$MODE" in
+    decorated) pre='- **`'; tail='`**' ;;
+    trailing_space) tail='\n \r\n\n' ;;
+    trailing_text) tail='\nbut I did not finish\n' ;;
+esac
+case "$MODE" in
+    repo_write) printf 'stray\n' > "$T/root/stray.txt" ;;
+    repo_ff)   # what a pull --ff-only leaves behind: a newer HEAD and a clean status
+        printf 'pulled\n' > "$T/root/pulled.txt"
+        git -C "$T/root" add pulled.txt && git -C "$T/root" commit -q -m pulled ;;
+    repo_rewind)   # same tree and a clean status, but the old HEAD is not an ancestor
+        other="$(git -C "$T/root" commit-tree 'HEAD^{tree}' -m other)" && git -C "$T/root" reset -q --soft "$other" ;;
+    stage_symlink) ln -s /etc/hosts link.md ;;
+    git_path) mkdir -p .git && printf 'x\n' > .git/config.md ;;
+    git_path_case) mkdir -p .GIT && printf 'x\n' > .GIT/notes.md ;;
+    nonmd) printf 'x\n' > x.txt ;;
+    deleted) rm -f MEMORY.md ;;
+    denial) denials='[{"tool_name":"Bash"}]' ;;
+    refused) verdict=refused ;;
+    conflict) printf 'concurrent text\n' > "$real/feedback_probe.md" ;;
+    timeout) sleep 5 ;;
+esac
+printf '{"is_error":false,"permission_denials":%s,"result":"ok\\n%sAGENT-ROW-VERDICT: %s%s"}\n' "$denials" "$pre" "$verdict" "$tail"
+[ "$MODE" = session_error ] && exit 1
+exit 0
+STUB
+    chmod +x "$T/stubs/gh" "$T/stubs/claude"
+}
+
+# mk_case <name>: temp repo, fake HOME with a memory dir, stubs and fixtures.
+mk_case() {
+    T="$SCRATCH/$1"; XENV=(PMR_ROW=7)
+    MEMDIR="$T/home/$SCOPE"
+    mkdir -p "$MEMDIR/.git" "$T/stubs" "$T/fx"
+    printf 'index\n' > "$MEMDIR/MEMORY.md"
+    printf 'old line\n' > "$MEMDIR/feedback_probe.md"
+    printf '[core]\n' > "$MEMDIR/.git/config"
+    h_git_repo "$T/root" --no-commit
+    mkdir -p "$T/root/bin/lib" "$T/root/bin/post-merge-steps"
+    cp "$STEP_SRC" "$T/root/bin/post-merge-steps/agent-row"
+    cp "$SCRIPT_DIR/post-merge-run" "$SCRIPT_DIR/after-merge-checklist" "$T/root/bin/"
+    cp "$SCRIPT_DIR/lib/post-merge-rows.sh" "$SCRIPT_DIR/lib/claim-file.sh" "$T/root/bin/lib/"
+    printf '#!/bin/bash\ncat > /dev/null\nexit 1\n' > "$T/root/bin/discord-dm"
+    git -C "$T/root" add -A && git -C "$T/root" commit -q -m init || _h_setup_die "mk_case $1: commit"
+    HEAD_OID="$(git -C "$T/root" rev-parse HEAD)"
+    write_stubs
+    set_mode ok
+    mk_fixtures "$ROW7"
+}
+
+# run_step [step args...]: XENV holds the extra environment (default PMR_ROW=7).
+run_step() {
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" ${XENV[@]+"${XENV[@]}"} \
+        bash "$T/root/bin/post-merge-steps/agent-row" "$@" 2>&1)"; RC=$?
+}
+
+probe() { cat "$MEMDIR/feedback_probe.md" 2>/dev/null || true; }
+patched() { if [ -f "$T/patched.json" ]; then jq -r '.body' "$T/patched.json"; fi; }
+
+# expect_blocked <label> <rc> <message>: a trust check stopped the step before the session.
+expect_blocked() {
+    h_eq "$1: exit $2" "$2" "$RC"
+    h_contains "$1: says why" "$OUT" "$3"
+    h_absent "$1: claude never started" "$T/claude.argv"
+    h_absent "$1: no PATCH" "$T/patched.json"
+    h_eq "$1: real memory file unchanged" "old line" "$(probe)"
+}
+
+# expect_rejected <label> <rc> <message>: the session ran and nothing was applied.
+expect_rejected() {
+    h_eq "$1: exit $2" "$2" "$RC"
+    h_contains "$1: says why" "$OUT" "$3"
+    h_exists "$1: claude ran" "$T/claude.argv"
+    h_absent "$1: no PATCH" "$T/patched.json"
+    h_eq "$1: real memory file unchanged" "old line" "$(probe)"
+}
+
+session_case() {   # <mode> <rc> <message>
+    mk_case "$1"; set_mode "$1"; run_step --pr 7
+    expect_rejected "$1" "$2" "$3"
+}
+
+# --- trust and argument checks ------------------------------------------------------
+case_row_unset() {
+    # A default such as ${PMR_ROW-7} would let an unset PMR_ROW pass the digit check.
+    mk_case row_unset; XENV=(); run_step --pr 7
+    expect_blocked row_unset 2 "PMR_ROW must hold the row number"
+    h_absent "row_unset: no gh call" "$T/gh.log"
+    h_eq "row_unset: the step gives PMR_ROW no default row" 0 \
+        "$(grep -cF '${PMR_ROW-7}' "$T/root/bin/post-merge-steps/agent-row" || true)"
+}
+
+case_row_empty() {
+    mk_case row_empty; XENV=(PMR_ROW=); run_step --pr 7
+    expect_blocked row_empty 2 "PMR_ROW must hold the row number"
+    h_absent "row_empty: no gh call" "$T/gh.log"
+}
+
+case_bad_flags() {
+    mk_case bad_flags
+    run_step --pr=7
+    expect_blocked "bad_flags --pr=7" 2 "usage:"
+    run_step
+    expect_blocked "bad_flags no --pr" 2 "usage:"
+    run_step --pr 7 --bogus
+    expect_blocked "bad_flags --bogus" 2 "usage:"
+    h_absent "bad_flags: no gh call" "$T/gh.log"
+}
+
+case_not_owner() {
+    mk_case not_owner; edit_pr '.user.login = "someone-else"'; run_step --pr 7
+    expect_blocked not_owner 3 "author is not a-jay85"
+}
+
+case_fork() {
+    mk_case fork; edit_pr '.head.repo.full_name = "someone-else/IBL5"'; run_step --pr 7
+    expect_blocked "fork head repo" 3 "head repo is not a-jay85/IBL5"
+    edit_pr '.head.repo = null'; run_step --pr 7
+    expect_blocked "fork null head repo" 3 "head repo is not a-jay85/IBL5"
+}
+
+case_checklist_author() {
+    mk_case checklist_author; set_comment someone-else; run_step --pr 7
+    expect_blocked checklist_author 3 "need exactly one checklist comment"
+}
+
+case_row_mismatch() {
+    mk_case row_mismatch; sed_checklist 's/to say new line/to say other line/' 'to say other line'; run_step --pr 7
+    expect_blocked row_mismatch 3 "does not match the merged PR body"
+}
+
+case_out_of_scope_row() {
+    mk_case out_of_scope_row; mk_fixtures 'update ~/.claude/rules/x.md to say new line'; run_step --pr 7
+    expect_blocked out_of_scope_row 3 "names no path under"
+}
+
+case_already_ticked() {
+    mk_case already_ticked; sed_checklist 's/^- \[ \] \*\*Row 7\*\* /- [x] **Row 7** /' '- [x] **Row 7** '; run_step --pr 7
+    expect_blocked already_ticked 0 "already ticked"
+}
+
+# --- staged session and scope check -------------------------------------------------
+case_mem_symlink() {
+    mk_case mem_symlink; printf 'outside\n' > "$T/outside.md"; ln -s "$T/outside.md" "$MEMDIR/link.md"; run_step --pr 7
+    expect_blocked mem_symlink 3 "memory dir holds symlinks"
+}
+
+# argv_after <flag>: the argv line that follows <flag>.
+argv_after() { F="$1" awk 'hit {print; exit} $0 == ENVIRON["F"] {hit = 1}' "$T/claude.argv"; }
+
+case_argv() {
+    mk_case argv; run_step --pr 7
+    h_eq "argv: exit 0" 0 "$RC"
+    h_exists "argv: claude ran" "$T/claude.argv"
+    local argv flag between cwd stage
+    argv=$'\n'"$(cat "$T/claude.argv" 2>/dev/null)"$'\n'
+    for flag in -p --restricted --safe-mode --strict-mcp-config --no-session-persistence; do
+        h_contains "argv: has $flag" "$argv" $'\n'"$flag"$'\n'
+    done
+    h_eq "argv: model" "claude-sonnet-5-5" "$(argv_after --model)"
+    h_eq "argv: permission mode" "dontAsk" "$(argv_after --permission-mode)"
+    h_eq "argv: budget" "1.00" "$(argv_after --max-budget-usd)"
+    h_eq "argv: output format" "json" "$(argv_after --output-format)"
+    h_eq "argv: tools are exactly the five file tools" "Read,Edit,Write,Glob,Grep" "$(argv_after --tools)"
+    h_eq "argv: allowed tools" 'Read(./**),Edit(./**)' "$(argv_after --allowedTools)"
+    for flag in Bash WebFetch WebSearch mcp__; do
+        h_not_contains "argv: no $flag grant" "$argv" "$flag"
+    done
+    h_not_contains "argv: no row text" "$argv" "feedback_probe"
+    h_not_contains "argv: no row text tail" "$argv" "@someone"
+    between="$(awk '$0 == "ROW>>>" {f = 0} f {print} $0 == "<<<ROW" {f = 1}' "$T/claude.stdin" 2>/dev/null || true)"
+    # PMR_TEXT keeps the dash that follows the tag, so the task line starts with it.
+    h_eq "argv: stdin holds the row text between the markers, @ unescaped" "— $ROW7" "$between"
+    # The step's diff header names the staged file, so it gives the stage path.
+    stage="$(sed -n 's/^+++ \(.*\)\/feedback_probe\.md.*$/\1/p' <<< "$OUT")"
+    cwd="$(cat "$T/claude.cwd" 2>/dev/null || true)"
+    h_eq "argv: claude cwd is the stage path" "$stage" "$cwd"
+    h_contains "argv: stage is the work copy" "$cwd/" "/work/"
+    h_eq "argv: claude cwd is not the real memory dir" differs \
+        "$([ "$cwd" != "$(cd -P "$MEMDIR" && pwd -P)" ] && echo differs || echo same)"
+    h_contains "argv: stage holds the probe file" "$(cat "$T/claude.ls" 2>/dev/null)" "feedback_probe.md"
+    h_not_contains "argv: stage has no .git" $'\n'"$(cat "$T/claude.ls" 2>/dev/null)"$'\n' $'\n.git\n'
+}
+
+case_cli_checker() {
+    OUT="$(bash "$SCRIPT_DIR/check-claude-cli-invocation" --stats "$STEP_SRC" 2>&1)"; RC=$?
+    h_eq "cli_checker: checker passes the step file" 0 "$RC"
+    # A scan that found no claude call would pass without checking anything.
+    h_contains "cli_checker: the one call site was scanned" "$OUT" "1 call sites"
+}
+
+case_repo_write() { session_case repo_write 5 "the repo checkout changed during the session"; }
+case_repo_ff() {
+    mk_case repo_ff; set_mode repo_ff; run_step --pr 7
+    h_eq "repo_ff: HEAD moved during the session" moved \
+        "$([ "$(git -C "$T/root" rev-parse HEAD)" != "$HEAD_OID" ] && echo moved || echo same)"
+    h_eq "repo_ff: exit 0" 0 "$RC"
+    h_eq "repo_ff: real memory file is edited" "new line" "$(probe)"
+    h_contains "repo_ff: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+case_repo_rewind() {
+    session_case repo_rewind 5 "the repo checkout changed during the session"
+    h_eq "repo_rewind: HEAD moved during the session" moved \
+        "$([ "$(git -C "$T/root" rev-parse HEAD)" != "$HEAD_OID" ] && echo moved || echo same)"
+}
+case_stage_symlink() { session_case stage_symlink 5 "the session left a symlink or special file"; }
+case_git_path() {
+    session_case git_path 5 "the session wrote under .git"
+    # macOS ignores letter case, so a .GIT write would land in the real .git directory.
+    session_case git_path_case 5 "the session wrote under .git"
+}
+case_nonmd() { session_case nonmd 5 "the session wrote a non-.md file"; }
+case_deleted() {
+    session_case deleted 5 "the session deleted MEMORY.md"
+    h_exists "deleted: real MEMORY.md survives" "$MEMDIR/MEMORY.md"
+}
+case_denial() { session_case denial 4 "the session hit a permission denial"; }
+case_refused() { session_case refused 4 "the session did not report done"; }
+case_no_change() { session_case no_change 4 "the session changed no file"; }
+case_trailing_text() { session_case trailing_text 4 "the session did not report done"; }
+case_trailing_space() {
+    # Blank lines or CR after the verdict must not turn a done reply into a failure.
+    mk_case trailing_space; set_mode trailing_space; run_step --pr 7
+    h_eq "trailing_space: exit 0" 0 "$RC"
+    h_eq "trailing_space: real memory file is edited" "new line" "$(probe)"
+    h_contains "trailing_space: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+case_decorated() {
+    # A list marker, bold or backticks around the verdict must not turn a done reply into a failure.
+    mk_case decorated; set_mode decorated; run_step --pr 7
+    h_eq "decorated: exit 0" 0 "$RC"
+    h_eq "decorated: real memory file is edited" "new line" "$(probe)"
+    h_contains "decorated: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+case_session_error() { session_case session_error 4 "claude exited 1"; }
+
+case_conflict() {
+    mk_case conflict; set_mode conflict; run_step --pr 7
+    h_eq "conflict: exit 6" 6 "$RC"
+    h_contains "conflict: says why" "$OUT" "conflict: feedback_probe.md changed in the memory dir"
+    h_exists "conflict: claude ran" "$T/claude.argv"
+    h_absent "conflict: no PATCH" "$T/patched.json"
+    h_eq "conflict: real file keeps the concurrent text" "concurrent text" "$(probe)"
+}
+
+case_apply_fail() {
+    mk_case apply_fail
+    # Leaves a partial file before failing, so the cleanup of the part file is observable.
+    printf '#!/bin/bash\nfor last; do :; done\ncase "$last" in *.agent-row.*) printf partial > "$last"; exit 1 ;; esac\nexec "%s" "$@"\n' \
+        "$REAL_CP" > "$T/stubs/cp"
+    chmod +x "$T/stubs/cp"
+    run_step --pr 7
+    expect_rejected apply_fail 8 "apply failed"
+    h_eq "apply_fail: no leftover part file" "" "$(find "$MEMDIR" -name '*.agent-row.*')"
+}
+
+case_timeout() {
+    mk_case timeout; set_mode timeout; XENV=(PMR_ROW=7 AGENT_ROW_TIMEOUT=1); run_step --pr 7
+    expect_rejected timeout 4 "session failed: claude exited"
+}
+
+# --- tick ---------------------------------------------------------------------------
+case_happy() {
+    mk_case happy; run_step --pr 7
+    h_eq "happy: exit 0" 0 "$RC"
+    h_eq "happy: real memory file is edited" "new line" "$(probe)"
+    h_contains "happy: output holds the diff line" $'\n'"$OUT"$'\n' $'\n+new line\n'
+    h_contains "happy: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+    h_contains "happy: PATCH targets comment 9001" "$(cat "$T/gh.log")" "api -X PATCH repos/a-jay85/IBL5/issues/comments/9001"
+}
+
+row_line() { grep -F -- "**Row $1** " <<< "$2" || true; }
+
+case_row70() {
+    mk_case row70; run_step --pr 7
+    h_eq "row70: exit 0" 0 "$RC"
+    h_exists "row70: PATCH sent" "$T/patched.json"
+    local before after n
+    before="$(cat "$T/fx/checklist.md")"; after="$(patched)"
+    h_contains "row70: Row 7 ticked" "$after" '- [x] **Row 7** '
+    for n in 6 70; do
+        h_contains "row70: fixture has an open Row $n" "$(row_line "$n" "$before")" "- [ ] **Row $n** "
+        h_eq "row70: Row $n line is byte-identical" "$(row_line "$n" "$before")" "$(row_line "$n" "$after")"
+    done
+}
+
+# --- through the real runner --------------------------------------------------------
+mk_runner_case() {   # <name>
+    mk_case "$1"
+    mkdir -p "$T/home/.ibl5-post-merge-run"
+    printf '0\n' > "$T/home/.ibl5-post-merge-run/since"
+    jq -n --arg oid "$HEAD_OID" --argjson m "$(date +%s)" --rawfile body "$T/fx/body.md" \
+        '[{number: 7, mergedAt: ($m | todate), mergeCommit: {oid: $oid}, body: $body}]' > "$T/prs.json"
+}
+
+case_runner_dm() {
+    mk_runner_case runner_dm; set_mode repo_write
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE=normal \
+        bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+    h_eq "runner_dm: runner exits 0" 0 "$RC"
+    h_exists "runner_dm: claude ran" "$T/claude.argv"
+    h_eq "runner_dm: exactly one queued DM" 1 \
+        "$(find "$T/home/.ibl5-post-merge-run/pending-dm" -name '*.txt' | wc -l | tr -d ' ')"
+    h_contains "runner_dm: queued DM names exit-5" \
+        "$(cat "$T/home/.ibl5-post-merge-run/pending-dm/"*.txt 2>/dev/null || true)" "Row 7 [auto:mac agent-row]: exit-5"
+    h_absent "runner_dm: no PATCH" "$T/patched.json"
+    h_eq "runner_dm: real memory file unchanged" "old line" "$(probe)"
+}
+
+case_launchd_env() {
+    mk_runner_case launchd_env
+    local path bash_dir git_dir jq_dir
+    bash_dir="$(dirname "$(command -v bash)")"
+    git_dir="$(dirname "$(command -v git)")"
+    jq_dir="$(dirname "$(command -v jq)")"
+    path="$T/stubs:$bash_dir:$git_dir:$jq_dir:/usr/bin:/bin"
+    OUT="$(env -i HOME="$T/home" PATH="$path" PMR_USAGE_ZONE=normal bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+    h_eq "launchd_env: runner exits 0" 0 "$RC"
+    h_eq "launchd_env: done marker reads ok" $'agent-row\tok' "$(cat "$T/home/.ibl5-post-merge-run/done/7.row7" 2>/dev/null || true)"
+    h_contains "launchd_env: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+    h_eq "launchd_env: real memory file is edited" "new line" "$(probe)"
+}
+
+# An agent-row row spends Claude, so outside the normal zone (and with no zone passed) the
+# runner starts no session and writes no done marker. The row stays pending, and a later
+# sweep in the normal zone runs it.
+case_usage_zone() {
+    mk_runner_case usage_zone
+    local z st="$T/home/.ibl5-post-merge-run"
+    for z in drain stop unset; do
+        if [ "$z" = unset ]; then
+            OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT -u PMR_USAGE_ZONE HOME="$T/home" PATH="$T/stubs:$PATH" \
+                bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+        else
+            OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE="$z" \
+                bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+        fi
+        h_eq "usage_zone $z: runner exits 0" 0 "$RC"
+        h_absent "usage_zone $z: claude never started" "$T/claude.argv"
+        h_absent "usage_zone $z: no done marker" "$st/done/7.row7"
+        h_eq "usage_zone $z: no DM queued" 0 "$(find "$st/pending-dm" -name '*.txt' | wc -l | tr -d ' ')"
+        h_contains "usage_zone $z: deferred line logged" "$OUT" "PR 7 row 7 (agent-row): usage zone $z; deferred, pending"
+        h_eq "usage_zone $z: real memory file unchanged" "old line" "$(probe)"
+    done
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE=normal \
+        bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+    h_eq "usage_zone normal: runner exits 0" 0 "$RC"
+    h_exists "usage_zone normal: claude ran" "$T/claude.argv"
+    h_eq "usage_zone normal: done marker reads ok" $'agent-row\tok' "$(cat "$st/done/7.row7" 2>/dev/null || true)"
+    h_eq "usage_zone normal: real memory file is edited" "new line" "$(probe)"
+}
+
+# --- dispatch -----------------------------------------------------------------------
+[ $# -le 1 ] || { echo "usage: ${0##*/} [case]" >&2; exit 2; }
+if [ $# -eq 1 ]; then
+    declare -F "case_$1" > /dev/null || { echo "${0##*/}: unknown case: $1" >&2; exit 2; }
+    "case_$1"
+else
+    for c in $CASES; do "case_$c"; done
+fi
+h_done

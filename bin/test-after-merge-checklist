@@ -240,6 +240,29 @@ want "auto:mac row says it runs on the Mac" "$_posted" "runs automatically on th
 want "auto:ci row says nothing runs it yet" "$_posted" 'nothing runs auto:ci rows yet'
 wantnot "auto:mac row does not claim a person must do it" "$_posted" 'nothing runs auto:mac rows yet'
 
+# bin/post-merge-steps/agent-row ticks its own box, so its row renders with one while still
+# counting as automatic.
+begin_case "agent-row-gets-a-box"
+reset
+printf '## After merge\n\n- **Row 7** [auto:mac agent-row] — edit ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/note.md\n<!-- after-merge:end -->\n' > "$SCRATCH/agent-row.md"
+DRIVER="$SCRATCH/tree-mac/after-merge-checklist"
+run "$SCRATCH/agent-row.md"
+DRIVER="$REAL_DRIVER"
+eq "exit 0" "$RC" "0"
+eq "agent-row row renders with a box" "$(grep -c -- '^- \[ \] \*\*Row 7\*\*' "$SCRATCH/posted.md" || true)" "1"
+want "agent-row row is counted automatic" "$OUT" "auto_mac_count=1"
+want "agent-row row is not manual" "$OUT" "manual_count=0"
+
+begin_case "other-mac-step-has-no-box"
+reset
+printf '## After merge\n\n- **Row 8** [auto:mac other-step] — install the poller\n<!-- after-merge:end -->\n' > "$SCRATCH/other-step.md"
+DRIVER="$SCRATCH/tree-mac/after-merge-checklist"
+run "$SCRATCH/other-step.md"
+DRIVER="$REAL_DRIVER"
+eq "exit 0" "$RC" "0"
+eq "other auto:mac row renders unboxed" "$(grep -c -- '^- \*\*Row 8\*\*' "$SCRATCH/posted.md" || true)" "1"
+wantnot "other auto:mac row has no box" "$(cat "$SCRATCH/posted.md")" "- [ ] **Row 8**"
+
 # ---------------------------------------------------------------------------
 begin_case "redelivered_event_is_noop"
 reset

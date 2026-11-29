@@ -78,7 +78,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <label>Current League:</label>
     <span class="ibl-chip league-badge <?= HtmlSanitizer::e($badgeClass) ?>"><?= HtmlSanitizer::e(strtoupper($leagueConfig['short_name'])) ?></span>
     <label>Switch to:</label>
-    <select onchange="window.location.href=this.value" aria-label="Switch league" class="ibl-select ibl-select--auto">
+    <select data-ibl-change="navigate" aria-label="Switch league" class="ibl-select ibl-select--auto">
         <option value="modules.php?name=LeagueControlPanel&amp;league=ibl"<?= $currentLeague === 'ibl' ? ' selected' : '' ?>>IBL</option>
         <option value="modules.php?name=LeagueControlPanel&amp;league=olympics"<?= $currentLeague === 'olympics' ? ' selected' : '' ?>>Olympics</option>
     </select>
@@ -95,6 +95,9 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
             . "    <title>IBLv5 Control Panel</title>\n"
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
+            . '    <script src="/ibl5/jslib/ui-actions.js?v='
+            . HtmlSanitizer::e((string) (filemtime(__DIR__ . '/../../jslib/ui-actions.js') ?: 0))
+            . "\" defer></script>\n"
             . "</head>\n";
     }
 
@@ -182,7 +185,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderUpdateAllButton()) ?>
     <div class="lcp-note">Upload sim backup to <strong>backups/</strong> before running</div>
     <div class="lcp-control-row">
-        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" onkeydown="if(event.key==='Enter')event.preventDefault()" class="ibl-input ibl-input--sm w-20">
+        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" data-ibl-no-enter class="ibl-input ibl-input--sm w-20">
         <button type="submit" name="action" value="set_sim_length" class="ibl-btn ibl-btn--secondary ibl-btn--sm">Set Sim Length in Days</button>
     </div>
     <div class="lcp-note">You must click the button — pressing Enter will not work</div>
@@ -219,7 +222,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderUpdateAllButton()) ?>
     <div class="lcp-note">Upload sim backup to <strong>backups/</strong> before running</div>
     <div class="lcp-control-row">
-        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" onkeydown="if(event.key==='Enter')event.preventDefault()" class="ibl-input ibl-input--sm w-20">
+        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" data-ibl-no-enter class="ibl-input ibl-input--sm w-20">
         <button type="submit" name="action" value="set_sim_length" class="ibl-btn ibl-btn--secondary ibl-btn--sm">Set Sim Length in Days</button>
     </div>
     <div class="lcp-note">You must click the button — pressing Enter will not work</div>
@@ -240,7 +243,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderUpdateAllButton()) ?>
     <div class="lcp-note">Upload sim backup to <strong>backups/</strong> before running</div>
     <div class="lcp-control-row">
-        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" onkeydown="if(event.key==='Enter')event.preventDefault()" class="ibl-input ibl-input--sm w-20">
+        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" data-ibl-no-enter class="ibl-input ibl-input--sm w-20">
         <button type="submit" name="action" value="set_sim_length" class="ibl-btn ibl-btn--secondary ibl-btn--sm">Set Sim Length in Days</button>
     </div>
     <div class="lcp-note">You must click the button — pressing Enter will not work</div>
@@ -271,7 +274,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderUpdateAllButton()) ?>
     <div class="lcp-note">Upload sim backup to <strong>backups/</strong> before running</div>
     <div class="lcp-control-row">
-        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" onkeydown="if(event.key==='Enter')event.preventDefault()" class="ibl-input ibl-input--sm w-20">
+        <input type="number" name="SimLengthInDays" aria-label="Sim length in days" min="1" max="180" size="3" value="<?= HtmlSanitizer::e((string) $panelData['simLengthInDays']) ?>" data-ibl-no-enter class="ibl-input ibl-input--sm w-20">
         <button type="submit" name="action" value="set_sim_length" class="ibl-btn ibl-btn--secondary ibl-btn--sm">Set Sim Length in Days</button>
     </div>
     <div class="lcp-note">You must click the button — pressing Enter will not work</div>

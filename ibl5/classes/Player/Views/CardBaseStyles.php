@@ -74,7 +74,7 @@ class CardBaseStyles
             : <<<HTML
             <img src="{$imageUrl}"
                  alt="{$name}"
-                 onerror="this.style.display='none'">
+                 data-ibl-hide-on-error>
 HTML;
 
         $teamLogoHtml = '';

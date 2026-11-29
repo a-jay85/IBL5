@@ -30,7 +30,7 @@ define("_EDIT", "Edit");
 define("_DELETE", "Delete");
 define("_POSTEDBY", "Posted by");
 define("_READS", "reads");
-define("_GOBACK", "[ <a href=\"javascript:history.go(-1)\">Go Back</a> ]");
+define("_GOBACK", "[ <a href=\"index.php\" data-ibl-action=\"history-back\">Go Back</a> ]");
 define("_COMMENTS", "comments");
 define("_PASTARTICLES", "Past Articles");
 define("_OLDERARTICLES", "Older Articles");

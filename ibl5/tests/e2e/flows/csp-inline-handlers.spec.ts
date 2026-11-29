@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { installCspAttrProbe, scriptCspViolations } from '../helpers/csp-violations';
 import { gotoWithRetry } from '../helpers/navigation';
@@ -184,7 +184,7 @@ test.describe('select navigation', () => {
   });
 });
 
-test('draft pick notes cell click toggles the expanded state', async ({ page, request }) => {
+async function toggleDraftPickNotes(page: Page, request: APIRequestContext): Promise<void> {
   await page.goto('modules.php?name=DraftInfo&tab=order');
   const year = Number(
     (await page.locator('.ibl-title').first().textContent())?.match(/(\d{4})/)?.[1],
@@ -212,12 +212,13 @@ test('draft pick notes cell click toggles the expanded state', async ({ page, re
   } finally {
     await setDraftPickNotes(request, year, 1, 'Metros', previous);
   }
+}
+
+test('draft pick notes cell click toggles the expanded state', async ({ page, request }) => {
+  await toggleDraftPickNotes(page, request);
 });
 
-test('league control panel: Enter in the sim length input does not submit', async ({
-  page,
-  request,
-}) => {
+async function pressEnterInSimLength(page: Page, request: APIRequestContext): Promise<void> {
   // The LCP reads the phase from the database, so the cookie override is not enough.
   const before = await getState(request);
   await setState(request, { 'Current Season Phase': 'Regular Season' });
@@ -246,6 +247,14 @@ test('league control panel: Enter in the sim length input does not submit', asyn
   } finally {
     await setState(request, { 'Current Season Phase': before['Current Season Phase'] });
   }
+}
+
+test('league control panel: Enter in the sim length input does not submit', async ({
+  page,
+  request,
+}) => {
+  await pressEnterInSimLength(page, request);
+  await expect(page.locator('input[name="SimLengthInDays"]')).toBeVisible();
 });
 
 test('depth chart Reset asks first and only resets when accepted', async ({ page }) => {
@@ -429,4 +438,124 @@ test('confirm submit buttons arm only inside a confirm form', async ({ page }) =
 
   await expect(armed).toBeEnabled();
   await expect(bare).toBeDisabled();
+});
+
+async function expectNoScriptViolations(page: Page): Promise<void> {
+  await page.waitForLoadState('load');
+  expect(await scriptCspViolations(page)).toEqual([]);
+}
+
+test('no script-src violations: index navigation', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await page.goto('index.php');
+  await expectNoScriptViolations(page);
+  await page.locator('#desktop-league-select').evaluate((el) => {
+    (el as HTMLSelectElement).value = 'index.php?league=olympics';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(page).toHaveURL(/index\.php\?league=olympics/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: team page', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await removeHtmx(page);
+  await page.goto('modules.php?name=Team&op=team&teamID=1');
+  await expectNoScriptViolations(page);
+  await page.locator('select.ibl-view-select').first().selectOption('total_s');
+  await expect(page).toHaveURL(/display=total_s/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: draft history', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await removeHtmx(page);
+  await page.goto('modules.php?name=DraftInfo&tab=history');
+  await expectNoScriptViolations(page);
+  await page.locator('#draft-year-select').selectOption('2025');
+  await expect(page).toHaveURL(/tab=history&year=2025/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: franchise record book', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await removeHtmx(page);
+  await page.goto('modules.php?name=Records&tab=byfranchise');
+  await expectNoScriptViolations(page);
+  await page.locator('#record-book-team').selectOption('13');
+  await expect(page).toHaveURL(/tab=byfranchise&teamid=13/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: player page', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('modules.php?name=Player&pa=showpage&pid=1');
+  await expectNoScriptViolations(page);
+  await page
+    .locator('select.plr-nav__mobile-select')
+    .selectOption('modules.php?name=Player&pa=showpage&pid=1&pageView=3');
+  await expect(page).toHaveURL(/pid=1&pageView=3/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: projected draft order', async ({ page, request }) => {
+  await installCspAttrProbe(page);
+  await toggleDraftPickNotes(page, request);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: league control panel', async ({ page, request }) => {
+  await installCspAttrProbe(page);
+  await pressEnterInSimLength(page, request);
+  await expectNoScriptViolations(page);
+});
+
+test('history-back links carry no javascript: URL', async ({ page }) => {
+  // Fail every image, so the card photo takes the hide-on-error path.
+  await page.route('**/*', (route) =>
+    route.request().resourceType() === 'image'
+      ? route.fulfill({ status: 404, body: '' })
+      : route.fallback(),
+  );
+
+  await page.goto('index.php');
+  await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
+
+  await page.goto('modules.php?name=Player&pa=showpage&pid=1');
+  await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
+
+  const photos = page.locator('img[data-ibl-hide-on-error]');
+  await expect(photos.first()).toBeAttached();
+  await expect
+    .poll(() =>
+      photos.evaluateAll((nodes) =>
+        nodes
+          .filter((node) => (node as HTMLImageElement).naturalWidth === 0)
+          .map((node) => getComputedStyle(node).display)
+          .join(','),
+      ),
+    )
+    .toMatch(/^none(,none)*$/);
+});
+
+test('navigate refuses a javascript: value', async ({ page }) => {
+  await page.goto('index.php');
+  await page.waitForFunction(() => 'IBL_uiActions' in window);
+  await page.evaluate(() => {
+    const select = document.createElement('select');
+    select.id = 'csp-hostile-select';
+    select.setAttribute('data-ibl-change', 'navigate');
+    select.add(new Option('', ''));
+    select.add(new Option('x', 'javascript:window.__iblHit=1'));
+    document.querySelector('#site-content')?.appendChild(select);
+  });
+  const url = page.url();
+
+  await page.locator('#csp-hostile-select').selectOption({ index: 1 });
+  // A javascript: navigation runs in a later task.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+
+  expect(await page.evaluate(() => (window as MarkedWindow).__iblHit)).toBeUndefined();
+  expect(page.url()).toBe(url);
 });

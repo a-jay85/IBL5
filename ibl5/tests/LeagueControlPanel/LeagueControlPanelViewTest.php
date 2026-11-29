@@ -558,7 +558,7 @@ class LeagueControlPanelViewTest extends TestCase
         ]);
 
         $this->assertMatchesRegularExpression(
-            '/name="SimLengthInDays"[^>]*onkeydown="if\(event\.key===\'Enter\'\)event\.preventDefault\(\)"/',
+            '/name="SimLengthInDays"[^>]*data-ibl-no-enter/',
             $html,
         );
     }

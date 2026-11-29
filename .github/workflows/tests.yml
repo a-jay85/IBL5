@@ -723,6 +723,11 @@ jobs:
       - name: Run bin/test-check-exit-code-handling
         if: ${{ !cancelled() }}
         run: bin/test-check-exit-code-handling
+      - name: Notify jobs alert on cancelled needs
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-notify-covers-cancelled-jobs
+          bin/check-notify-covers-cancelled-jobs
       # check-adr-append-only harness: builds its own fixture repo, so it needs
       # no base sha and no history. The PR-diff run of the gate lives in
       # pr-meta-checks.yml (ADR-0272).

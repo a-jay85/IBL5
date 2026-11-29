@@ -140,6 +140,7 @@ jobs:
 
   rollback-and-notify:
     name: Auto-Rollback and Notify
+    # notify-cancelled-ok: this job reverts and pushes production, so a cancelled smoke run must never start it; the notify job alerts on cancel.
     runs-on: ubuntu-26.04
     needs: smoke
     if: >-
@@ -249,8 +250,11 @@ jobs:
     # separate — it mutates git (revert + push production).
     # always() is REQUIRED: a needs: smoke job is skipped when smoke
     # fails, so without it the scheduled-failure branch never fires.
+    # A cancelled smoke run (timeout) alerts on every trigger, because
+    # rollback-and-notify never runs on cancel (backlog#1973).
     if: >-
       always() && (
+        needs.smoke.result == 'cancelled' ||
         (needs.smoke.result == 'failure' && github.event_name != 'workflow_run') ||
         (needs.smoke.outputs.ibl5_inconclusive == 'true' && needs.smoke.result == 'success')
       )
@@ -268,9 +272,12 @@ jobs:
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # Branches are mutually exclusive under the job-level if:. Order:
+          #  0. result==cancelled        → cancelled DM (any trigger)
           #  1. result==failure          → scheduled-failure DM
           #  2. ibl5_inconclusive==true  → inconclusive DM (ssh vs waf sub-branch)
-          if [ "$SMOKE_RESULT" = "failure" ]; then
+          if [ "$SMOKE_RESULT" = "cancelled" ]; then
+            MSG=$(printf 'Production smoke test CANCELLED (%s trigger): the run timed out or was cancelled, so it gave no verdict and no auto-rollback ran. Check production and the run: %s' "$TRIGGER" "$RUN_URL")
+          elif [ "$SMOKE_RESULT" = "failure" ]; then
             MSG=$(printf 'Production smoke test FAILED (%s trigger — no auto-rollback).\n\nThis may be a transient issue. Check the run for details: %s' "$TRIGGER" "$RUN_URL")
           elif [ "$IBL5_INCONCLUSIVE" = "true" ]; then
             if [ "$INCONCLUSIVE_REASON" = "ssh-unreachable" ]; then

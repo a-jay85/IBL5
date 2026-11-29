@@ -1259,10 +1259,12 @@ printf '%s\n' '@@ 2026-11-25T11:00:00-0800 dev a' '  ✅ fine' \
     '@@ 2026-11-25T11:05:00-0800 dev f' '  ⏱ TIMED OUT' \
     '@@ 2026-11-25T11:06:00-0800 dev g' '  💥 runner exited rc=1' \
     '@@ 2026-11-25T11:07:00-0800 raw:/discordApproveDM h' '  (button note)' \
-    '@@ 2026-11-25T11:08:00-0800 route:/otherDM i' '  ✅ done' > "$TMP/r.log"
+    '@@ 2026-11-25T11:08:00-0800 route:/otherDM i' '  ✅ done' \
+    '@@ 2026-11-25T11:09:00-0800 dev j' '  ⚠️ just a warning' > "$TMP/r.log"
 r_out=$(DISCORD_DM_INBOX="$TMP/r.log" "$DEV_INBOX" --once)
 r_bells=$(tr -cd "$BEL" <<< "$r_out" | wc -c | tr -d ' ')
 [ "$r_bells" = 6 ] && ok "S2g bell rings for ❓ 🛑 ⏱ 💥, #errors and raw: only" || fail "S2g bells=$r_bells"
+grep -qF $'\033[33m⚠️ just a warning' <<< "$r_out" && ok "S2g2 a ⚠ entry prints yellow" || fail "S2g2 out=[$r_out]"
 grep -qF "2026-11-25 11:01" <<< "$r_out" && ok "S2h date and time shown" || fail "S2h out=[$r_out]"
 grep -qxF "plain" <<< "$r_out" && ok "S2i body shown without its indent" || fail "S2i out=[$r_out]"
 r_out=$(DISCORD_DM_INBOX="$TMP/r.log" "$DEV_INBOX" --once --no-bell)
@@ -1463,12 +1465,13 @@ r_bells=$(tr -cd "$BEL" <<< "$r_out" | wc -c | tr -d ' ')
 { [ "$s2_rc" = 0 ] && [ "$(grep -c 'gh pr list failed' <<< "$r_out")" = 1 ] \
     && grep -qF "trying again in 7s" <<< "$r_out" && [ "$r_bells" = 0 ]; } \
     && ok "S2ah --merged: gh failing says so once per outage" || fail "S2ah rc=$s2_rc bells=$r_bells out=[$r_out]"
-# A failure after start rings once. The failure at start is backlog, so it stays quiet.
+# A failure after start is a warning: yellow, no bell, no red.
 ghs_reset; ghs_row 1 > "$GHS/rows.1"
 r_out=$(DEV_INBOX_MAX_POLLS=4 ghs_run)
 r_bells=$(tr -cd "$BEL" <<< "$r_out" | wc -c | tr -d ' ')
-{ [ "$r_bells" = 1 ] && grep -qF "still trying" <<< "$r_out"; } \
-    && ok "S2am --merged: gh failing mid-watch rings once" || fail "S2am bells=$r_bells out=[$r_out]"
+{ [ "$r_bells" = 0 ] && grep -qF $'\033[33m⚠️ gh pr list failed; still trying' <<< "$r_out" \
+    && [[ "$r_out" != *$'\033[31m'* ]]; } \
+    && ok "S2am --merged: gh failing mid-watch prints yellow and does not ring" || fail "S2am bells=$r_bells out=[$r_out]"
 
 # PR 10's title is what @tsv prints for `path C:\temp\new`: each backslash doubled.
 ghs_reset; {

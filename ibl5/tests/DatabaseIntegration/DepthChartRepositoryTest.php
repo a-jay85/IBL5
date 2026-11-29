@@ -7,6 +7,7 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use DepthChart\DepthChartRepository;
+use JsbParser\JsbExportRepository;
 
 /**
  * Tests DepthChartRepository against real MariaDB — player roster queries,
@@ -174,5 +175,64 @@ class DepthChartRepositoryTest extends DatabaseTestCase
         ));
 
         self::assertSame([200139303, 200139301, 200139302], $pids);
+    }
+
+    // ── dc_teamid provenance ────────────────────────────────────
+
+    public function testPlrTablesCarryDcTeamidColumn(): void
+    {
+        foreach (['ibl_plr', 'ibl_olympics_plr'] as $table) {
+            $stmt = $this->db->prepare(
+                "SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'dc_teamid'"
+            );
+            self::assertNotFalse($stmt);
+            $stmt->bind_param('s', $table);
+            $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+
+            self::assertNotNull($row);
+            self::assertSame(1, $row['c'], $table . ' must carry dc_teamid');
+        }
+    }
+
+    public function testUpdatePlayerDepthChartStampsDcTeamid(): void
+    {
+        $this->insertTestPlayer(200080008, 'DC Stamp Plyr', ['teamid' => 3, 'ordinal' => 1, 'dc_teamid' => null]);
+
+        $result = $this->repo->updatePlayerDepthChart(200080008, 3, [
+            'pg' => 1, 'sg' => 0, 'sf' => 0, 'pf' => 0, 'c' => 0,
+            'canPlayInGame' => 1, 'min' => 20,
+            'of' => 0, 'df' => 0, 'oi' => 0, 'di' => 0, 'bh' => 0,
+        ]);
+
+        self::assertTrue($result);
+        $row = $this->db->query('SELECT dc_teamid FROM ibl_plr WHERE pid = 200080008')->fetch_assoc();
+        self::assertNotNull($row);
+        self::assertSame(3, $row['dc_teamid']);
+
+        $charts = (new JsbExportRepository($this->db))->getAllPlayerDepthCharts();
+        self::assertSame(3, $charts[200080008]['dc_teamid']);
+    }
+
+    public function testUpdatePlayerDepthChartForOtherTeamLeavesDcTeamidUnchanged(): void
+    {
+        $this->insertTestPlayer(
+            200080009,
+            'DC Other Team',
+            ['teamid' => 3, 'ordinal' => 1, 'dc_minutes' => 33, 'dc_teamid' => null]
+        );
+
+        $this->repo->updatePlayerDepthChart(200080009, 5, [
+            'pg' => 1, 'sg' => 0, 'sf' => 0, 'pf' => 0, 'c' => 0,
+            'canPlayInGame' => 1, 'min' => 5,
+            'of' => 0, 'df' => 0, 'oi' => 0, 'di' => 0, 'bh' => 0,
+        ]);
+
+        $row = $this->db->query('SELECT dc_teamid, dc_minutes FROM ibl_plr WHERE pid = 200080009')->fetch_assoc();
+        self::assertNotNull($row);
+        self::assertNull($row['dc_teamid']);
+        self::assertSame(33, $row['dc_minutes']);
     }
 }

@@ -46,6 +46,7 @@ class JsbExportRepositoryDepthChartTest extends DatabaseTestCase
         self::assertSame([
             'pid' => 200000080,
             'teamid' => 20,
+            'dc_teamid' => null,
             'dc_pg_depth' => 0,
             'dc_sg_depth' => 0,
             'dc_sf_depth' => 0,

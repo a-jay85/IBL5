@@ -584,6 +584,41 @@ run_triage "$FIX_A"
 assert_match  "H-E9 default mode lists #41"        '^#41 '                           "$OUT"
 assert_absent "H-E9 default mode has no held header" '^PR#  URL  TITLE  REASONS$'     "$OUT"
 
+# --- S-C1..S-C6: the --stuck argument surface ---
+FIX="$(mktemp -d -p "$TMP")"
+run_triage "$FIX" --stuck=yes
+assert_status "S-C1 --stuck=yes exit 2"             2                                "$ST"
+assert_match  "S-C1 --stuck=yes unknown flag"       'unknown flag: --stuck=yes'      "$OUT"
+
+FIX="$(mktemp -d -p "$TMP")"
+run_triage "$FIX" --stuck --arm
+assert_status "S-C2 --stuck --arm exit 2"           2                                "$ST"
+assert_match  "S-C2 --stuck --arm says why"         '[-][-]stuck and --arm are mutually exclusive' "$OUT"
+assert_absent "S-C2 --stuck --arm no gh pr list"    'pr list'                        "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+FIX="$(mktemp -d -p "$TMP")"
+run_triage "$FIX" --stuck --held
+assert_status "S-C3 --stuck --held exit 2"          2                                "$ST"
+assert_match  "S-C3 --stuck --held says why"        '[-][-]stuck and --held are mutually exclusive' "$OUT"
+assert_absent "S-C3 --stuck --held no gh pr list"   'pr list'                        "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+FIX="$(mktemp -d -p "$TMP")"
+run_triage "$FIX" --card 5 --stuck
+assert_status "S-C4 --card --stuck exit 2"          2                                "$ST"
+assert_match  "S-C4 --card --stuck says why"        '[-][-]card cannot be combined with --stuck' "$OUT"
+assert_absent "S-C4 --card --stuck no gh call"      'pr view'                        "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+ST=0; OUT="$("$TRIAGE" --help 2>&1)" || ST=$?
+assert_status "S-C5 --help exit 0"                  0                                "$ST"
+assert_match  "S-C5 --help has a --stuck entry"     '^  --stuck '                    "$OUT"
+
+FIX="$(mktemp -d -p "$TMP")"
+cp "$FIX_A/prs.json" "$FIX/prs.json"
+echo '{}' > "$FIX/viewer.json"
+run_triage "$FIX" --stuck
+assert_status "S-C6 no login under --stuck exit 2"  2                                "$ST"
+assert_match  "S-C6 no login names --stuck"         '[-][-]stuck needs it'           "$OUT"
+
 # H-E5: --held and --arm are exclusive, rejected before any gh call.
 FIX="$(mktemp -d -p "$TMP")"
 run_triage "$FIX" --held --arm

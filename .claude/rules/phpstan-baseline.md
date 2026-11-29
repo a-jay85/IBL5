@@ -3,7 +3,7 @@ description: PHPStan baseline rules — when a baseline change needs the counts 
 paths:
   - "ibl5/phpstan*.neon"
   - "ibl5/phpstan-baseline-counts.json"
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # PHPStan Baseline Rules
@@ -55,10 +55,11 @@ PR's final regen must *fix* genuine new errors, not re-baseline them.
 `grep -c "identifier: X"` counts baseline **entries** (distinct message+path blocks), not
 error occurrences. One entry can carry `count: N`, so the true occurrence total is the
 **sum of `count:` fields** for that identifier. PR bodies and burndown item counts quote
-occurrences; an identifier histogram quotes entries. They diverge hard —
-`phpunit.assertEquals`: 52 entries = 802 occurrences; `staticMethod.dynamicCall`: 218
-entries = 858; `argument.type`: 94 entries = 257. Reconcile any "plan says 805, baseline
-shows 52" gap by summing `count:` before concluding the scope changed. It usually didn't.
+occurrences; an identifier histogram quotes entries. They diverge hard. In the 2026-05-29
+test baseline (commit `19172a9365`), `phpunit.assertEquals` had 52 entries = 802
+occurrences, `staticMethod.dynamicCall` had 218 entries = 858, and `argument.type` had 94
+entries = 257. Reconcile any gap like "plan says 805, baseline shows 52" by summing
+`count:` before concluding the scope changed. It usually didn't.
 
 **`path:` comes AFTER `identifier:` inside an entry — never grep with `-B`.** An entry is
 `- / message: / identifier: / count: / path:`. To map identifier→file, capture the `path:`

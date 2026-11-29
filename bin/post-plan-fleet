@@ -1121,9 +1121,12 @@ ${cf_line}RESULT ${DM_VERDICT}${fix_block}${closes_line}
 log: $LOG"
     # Failure verdicts end with the one-command fix entry point (bin/postplan-fix).
     # READY / HELD / READY WITH NOTES: nothing failed, so no paste line.
-    local fix_cmd=""
+    # Failure verdicts also go to #errors (--error), where bin/post-plan-fail-dm's early DM
+    # used to land before this runner took that DM over.
+    local fix_cmd="" dm_error=""
     case "$DM_VERDICT" in
         "NOT READY"|STOPPED|"TIMED OUT"|"runner exited rc="*|unconfirmed*)
+            dm_error=--error
             [ -n "$PR" ] && fix_cmd="$ROOT/bin/postplan-fix $PR" ;;
     esac
     if [ -n "$fix_cmd" ]; then
@@ -1131,7 +1134,7 @@ log: $LOG"
 Or paste this to have Claude fix it:
 ${fix_cmd}"
     fi
-    ljob_dm_send post-plan-fleet "$msg"
+    ljob_dm_send post-plan-fleet "$msg" ${dm_error:+"$dm_error"}
     # The held text DM above goes first and always. A button DM that fails never suppresses it.
     local _ppf_approve
     # This code runs from a /tmp runner file, so BASH_SOURCE points at /tmp. Use $ROOT.

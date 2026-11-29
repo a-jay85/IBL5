@@ -47,7 +47,7 @@ The PR-body check `bin/check-post-merge-recipe` gains a prose check with a waive
 
 `bin/post-merge-run` runs `auto:mac` rows on the owner's Mac. The step convention is a tracked regular file at `bin/post-merge-steps/<name>` (example). It receives `--pr <N>`, runs from the main checkout with `CLAUDE_HEADLESS=1`, is idempotent, and exits 0 on success. The PR body supplies only the step name. A name that is not a tracked, non-symlink file under that directory is reported as `unknown-step`.
 
-`bin/pr-cycle-tick` triggers the sweep ahead of its usage gate, because the sweep spends no Claude. The first run records a `since` time under `$HOME/.ibl5-post-merge-run`, so earlier merges are never back-filled. A merge commit that has not reached the checkout stays pending for 24 hours, then sends one `checkout-behind` DM.
+`bin/pr-cycle-tick` triggers the sweep ahead of its usage gate, so rows that spend no Claude run in every usage zone. An `agent-row` row spends Claude, so the sweep runs it only in the normal zone and leaves it pending otherwise. The first run records a `since` time under `$HOME/.ibl5-post-merge-run`, so earlier merges are never back-filled. A merge commit that has not reached the checkout stays pending for 24 hours, then sends one `checkout-behind` DM.
 
 The merge digest runs at merge time, before the Mac has run anything, so it cannot know `auto:mac` outcomes. The executor owns them and sends one DM per failing PR. The digest's `--auto-failed-count 0` now covers `auto:ci` failures only.
 

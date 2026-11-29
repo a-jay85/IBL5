@@ -594,6 +594,20 @@ out_has 'usage zone drain' || fail "post-merge-run-gh-fails: the tick stopped be
 end_case post-merge-run-gh-fails
 fi
 
+# The tick reads the usage zone before the sweep and hands it to post-merge-run, which holds
+# agent-row rows (they spend Claude) outside the normal zone.
+if should_run "post-merge-run-zone"; then
+for z in drain stop normal; do
+reset; begin_case
+printf '#!/bin/bash\necho "pmr-zone=${PMR_USAGE_ZONE-unset}"\n' > "$REPO/bin/post-merge-run"
+E_ZONE="$z"
+run_tick
+[[ $RC -eq 0 ]] || fail "post-merge-run-zone $z: rc $RC, want 0"
+out_has "pmr-zone=$z" || fail "post-merge-run-zone $z: the sweep did not get PMR_USAGE_ZONE=$z: $OUT"
+end_case "post-merge-run-zone-$z"
+done
+fi
+
 if should_run "usage-pause"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 red

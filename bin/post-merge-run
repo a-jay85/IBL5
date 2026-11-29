@@ -16,6 +16,12 @@
 # data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
 # merge digest already lists them as manual.
 #
+# An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
+# bin/pr-cycle-tick reads the usage zone and passes it in. In any other zone, or with
+# PMR_USAGE_ZONE unset or empty, the row is logged as deferred and left pending: no step
+# runs, no done marker is written and no DM is sent, so a later sweep in the normal zone
+# runs it. Every other step kind runs in every zone.
+#
 # Usage: bin/post-merge-run --tick [--dry-run] [--prs-json <file>] [--step-timeout <seconds>]
 #
 #   --tick                  Required. Run one sweep over merged PRs.
@@ -150,6 +156,8 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
             if [ $((NOW - merged)) -lt "$PENDING_MAX" ]; then log "PR $pr row $n: merge commit not in checkout yet; pending"; continue; fi
             res=checkout-behind
         elif ! step="$(resolve_step "$PMR_NAME")"; then res=unknown-step
+        elif [ "$PMR_NAME" = agent-row ] && [ "${PMR_USAGE_ZONE:-}" != normal ]; then
+            log "PR $pr row $n (agent-row): usage zone ${PMR_USAGE_ZONE:-unset}; deferred, pending"; continue
         elif [ "$DRY_RUN" -eq 1 ]; then log "PR $pr row $n: would run $PMR_NAME"; continue
         else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n")"
         fi

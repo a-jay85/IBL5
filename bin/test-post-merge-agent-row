@@ -25,7 +25,7 @@ STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
 out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write stage_symlink
 git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
-happy row70 runner_dm launchd_env trailing_space trailing_text decorated"
+happy row70 runner_dm launchd_env usage_zone trailing_space trailing_text decorated"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -371,7 +371,7 @@ mk_runner_case() {   # <name>
 
 case_runner_dm() {
     mk_runner_case runner_dm; set_mode repo_write
-    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" \
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE=normal \
         bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
     h_eq "runner_dm: runner exits 0" 0 "$RC"
     h_exists "runner_dm: claude ran" "$T/claude.argv"
@@ -390,11 +390,40 @@ case_launchd_env() {
     git_dir="$(dirname "$(command -v git)")"
     jq_dir="$(dirname "$(command -v jq)")"
     path="$T/stubs:$bash_dir:$git_dir:$jq_dir:/usr/bin:/bin"
-    OUT="$(env -i HOME="$T/home" PATH="$path" bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+    OUT="$(env -i HOME="$T/home" PATH="$path" PMR_USAGE_ZONE=normal bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
     h_eq "launchd_env: runner exits 0" 0 "$RC"
     h_eq "launchd_env: done marker reads ok" $'agent-row\tok' "$(cat "$T/home/.ibl5-post-merge-run/done/7.row7" 2>/dev/null || true)"
     h_contains "launchd_env: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
     h_eq "launchd_env: real memory file is edited" "new line" "$(probe)"
+}
+
+# An agent-row row spends Claude, so outside the normal zone (and with no zone passed) the
+# runner starts no session and writes no done marker. The row stays pending, and a later
+# sweep in the normal zone runs it.
+case_usage_zone() {
+    mk_runner_case usage_zone
+    local z st="$T/home/.ibl5-post-merge-run"
+    for z in drain stop unset; do
+        if [ "$z" = unset ]; then
+            OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT -u PMR_USAGE_ZONE HOME="$T/home" PATH="$T/stubs:$PATH" \
+                bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+        else
+            OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE="$z" \
+                bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+        fi
+        h_eq "usage_zone $z: runner exits 0" 0 "$RC"
+        h_absent "usage_zone $z: claude never started" "$T/claude.argv"
+        h_absent "usage_zone $z: no done marker" "$st/done/7.row7"
+        h_eq "usage_zone $z: no DM queued" 0 "$(find "$st/pending-dm" -name '*.txt' | wc -l | tr -d ' ')"
+        h_contains "usage_zone $z: deferred line logged" "$OUT" "PR 7 row 7 (agent-row): usage zone $z; deferred, pending"
+        h_eq "usage_zone $z: real memory file unchanged" "old line" "$(probe)"
+    done
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" PMR_USAGE_ZONE=normal \
+        bash "$T/root/bin/post-merge-run" --tick --prs-json "$T/prs.json" 2>&1)"; RC=$?
+    h_eq "usage_zone normal: runner exits 0" 0 "$RC"
+    h_exists "usage_zone normal: claude ran" "$T/claude.argv"
+    h_eq "usage_zone normal: done marker reads ok" $'agent-row\tok' "$(cat "$st/done/7.row7" 2>/dev/null || true)"
+    h_eq "usage_zone normal: real memory file is edited" "new line" "$(probe)"
 }
 
 # --- dispatch -----------------------------------------------------------------------

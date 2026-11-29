@@ -312,7 +312,7 @@ jobs:
     name: Notify Backup Failure
     runs-on: ubuntu-26.04
     needs: [mirror-ready, backup]
-    if: ${{ always() && (needs.backup.result == 'failure' || needs.mirror-ready.result == 'failure') }}
+    if: ${{ always() && (needs.backup.result == 'failure' || needs.mirror-ready.result == 'failure' || needs.backup.result == 'cancelled' || needs.mirror-ready.result == 'cancelled') }}
     timeout-minutes: 5
 
     steps:
@@ -320,9 +320,16 @@ jobs:
 
       - name: Build Discord message
         continue-on-error: true
+        env:
+          BACKUP_RESULT: ${{ needs.backup.result }}
+          MIRROR_RESULT: ${{ needs.mirror-ready.result }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          MSG=$(printf 'Production DB backup job FAILED (%s trigger).\n\nThe dump, its restore verification (row floors and the pre-dump row-count comparison), or the boxscore duplicate invariant did not pass. Check the run: %s' "${{ github.event_name }}" "$RUN_URL")
+          VERDICT=FAILED
+          if [ "$BACKUP_RESULT" = "cancelled" ] || [ "$MIRROR_RESULT" = "cancelled" ]; then
+            VERDICT='CANCELLED (a job timed out or was cancelled)'
+          fi
+          MSG=$(printf 'Production DB backup job %s (%s trigger).\n\nThe dump, its restore verification (row floors and the pre-dump row-count comparison), or the boxscore duplicate invariant did not finish or did not pass. Check the run: %s' "$VERDICT" "${{ github.event_name }}" "$RUN_URL")
           printf '%s' "$MSG" > /tmp/discord-msg.txt
 
       - name: Send Discord DM
@@ -365,7 +372,7 @@ jobs:
     name: Notify Audit-Log Purge Failure
     runs-on: ubuntu-26.04
     needs: purge-audit-log
-    if: ${{ always() && needs.purge-audit-log.result == 'failure' }}
+    if: ${{ always() && (needs.purge-audit-log.result == 'failure' || needs.purge-audit-log.result == 'cancelled') }}
     timeout-minutes: 5
 
     steps:
@@ -373,9 +380,15 @@ jobs:
 
       - name: Build Discord message
         continue-on-error: true
+        env:
+          PURGE_RESULT: ${{ needs.purge-audit-log.result }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          printf 'Prod auth audit-log purge FAILED (%s trigger). Tonight'"'"'s verified dump is the restore point. Run: %s' "${{ github.event_name }}" "$RUN_URL" > /tmp/discord-msg.txt
+          VERDICT=FAILED
+          if [ "$PURGE_RESULT" = "cancelled" ]; then
+            VERDICT='CANCELLED (the purge job timed out or was cancelled)'
+          fi
+          printf 'Prod auth audit-log purge %s (%s trigger). Tonight'"'"'s verified dump is the restore point. Run: %s' "$VERDICT" "${{ github.event_name }}" "$RUN_URL" > /tmp/discord-msg.txt
 
       - name: Send Discord DM
         continue-on-error: true

@@ -1,0 +1,495 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-notify-covers-cancelled-jobs (backlog#1973).
+#
+# Usage: bin/test-check-notify-covers-cancelled-jobs [case-name-or-prefix]
+# With no argument every case runs. With one argument, each case whose name
+# equals it or starts with it runs.
+#
+# Each case writes its fixture workflow into a mktemp dir, runs the gate, and
+# asserts the exit code plus one grep -E on the gate's stdout or stderr.
+# Nothing is written inside the IBL5 tree.
+
+PASS=0
+FAIL=0
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-notify-covers-cancelled-jobs"
+OK_LINE='^check-notify-covers-cancelled-jobs: OK \(1 workflow files\)$'
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+NAME=""
+FIX=""
+
+pass() { echo "ok: $NAME"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $NAME: $1"; FAIL=$((FAIL + 1)); }
+
+# check <want_rc> <out|err> <ere> [gate args...]
+check() {
+    local want="$1" stream="$2" ere="$3" rc=0 why=""
+    shift 3
+    "$SCRIPT" "$@" >"$tmp/$NAME.out" 2>"$tmp/$NAME.err" || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+        why="exit $rc, wanted $want"
+    elif ! grep -qE -- "$ere" "$tmp/$NAME.$stream"; then
+        why="std$stream lacks /$ere/"
+    fi
+    if [ -z "$why" ]; then
+        pass
+    else
+        fail "$why"
+        sed 's/^/    /' "$tmp/$NAME.out" "$tmp/$NAME.err"
+    fi
+}
+
+# finding <tail>: the fixture exits 1 with a line "<path>:<line>: <tail>".
+finding() { check 1 out "^[^ ]+:[0-9]+: $1\$" "$FIX"; }
+
+# clean: the fixture exits 0.
+clean() { check 0 out "$OK_LINE" "$FIX"; }
+
+# ── PR #4029 review fixtures ─────────────────────────────────────────────────
+# Each heredoc holds the notify-mutation-failure job of mutation.yml at the named
+# commit of refs/pull/4029/head, from its header through timeout-minutes.
+
+# Commit 40ebfcf796, review comment 4596624135.
+case_pr4029_40ebfcf796() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    finding 'notify-mutation-failure: if: does not alert when these needed jobs end cancelled: shards'
+}
+
+# Commit 36b29e8abe, review comment 4605938628.
+case_pr4029_36b29e8abe() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    finding 'notify-mutation-failure: if: does not alert when these needed jobs end cancelled: shards'
+}
+
+# Commit 42ce9c9c9b, review comment 4606009906.
+case_pr4029_42ce9c9c9b() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    finding 'notify-mutation-failure: if: does not alert when these needed jobs end cancelled: shards'
+}
+
+# Commit dea5a13db4, review comment 4606788802.
+case_pr4029_dea5a13db4() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    finding 'notify-mutation-failure: if: does not alert when these needed jobs end cancelled: shards'
+}
+
+# Commit 59c2872f84, review comment 4607390569.
+case_pr4029_59c2872f84() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    finding 'notify-mutation-failure: if: does not alert when these needed jobs end cancelled: shards'
+}
+
+# ── Coverage rules ───────────────────────────────────────────────────────────
+
+# The master notify-mutation-failure job, with all five cancelled operands.
+case_master_mutation_all_listed() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-mutation-failure:
+    name: Notify Mutation Failure
+    runs-on: ubuntu-26.04
+    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
+    # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
+    # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
+    # If mirror-ready or coverage times out, later jobs end 'skipped', so the scheduled run checks each job's cancel.
+    if: >-
+      ${{ always() && (needs.mirror-ready.result == 'failure'
+          || needs.shards.result == 'failure'
+          || needs.coverage.result == 'failure'
+          || needs.mutation.result == 'failure'
+          || needs.aggregate.result == 'failure'
+          || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
+              || needs.shards.result == 'cancelled'
+              || needs.coverage.result == 'cancelled'
+              || needs.mutation.result == 'cancelled'
+              || needs.aggregate.result == 'cancelled'))) }}
+    timeout-minutes: 5
+YML
+    clean
+}
+
+case_contains_generic_covers() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-x:
+    runs-on: ubuntu-26.04
+    needs: [a, b]
+    if: ${{ always() && contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+YML
+    clean
+}
+
+case_contains_failure_only() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-x:
+    runs-on: ubuntu-26.04
+    needs: [a, b]
+    if: ${{ always() && contains(needs.*.result, 'failure') }}
+YML
+    finding 'notify-x: if: does not alert when these needed jobs end cancelled: a b'
+}
+
+case_bare_always_no_result_test() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-merge-digest:
+    runs-on: ubuntu-26.04
+    needs: [build]
+    if: ${{ always() && github.event_name == 'push' }}
+YML
+    clean
+}
+
+# ── needs: and if: forms ─────────────────────────────────────────────────────
+
+case_scalar_needs_failure_only() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-purge-failure:
+    runs-on: ubuntu-26.04
+    needs: purge-audit-log
+    if: ${{ always() && needs.purge-audit-log.result == 'failure' }}
+YML
+    finding 'notify-purge-failure: if: does not alert when these needed jobs end cancelled: purge-audit-log'
+}
+
+case_block_list_needs_partial() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-y:
+    runs-on: ubuntu-26.04
+    needs:
+      - a
+      - b
+    if: >-
+      ${{ always() && (needs.a.result == 'failure'
+          || needs.a.result == 'cancelled'
+          || needs.b.result == 'failure') }}
+YML
+    finding 'notify-y: if: does not alert when these needed jobs end cancelled: b'
+}
+
+# The master main.yml notify-deploy-failure shape: flow-list needs, inline if.
+case_flow_list_inline_if_partial() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-deploy-failure:
+    name: Notify Deploy Failure
+    runs-on: ubuntu-26.04
+    # pre-flight failure → build-and-deploy is 'skipped', not 'failure'
+    needs: [pre-flight, build-and-deploy]
+    if: ${{ always() && (needs.build-and-deploy.result == 'failure' || needs.pre-flight.result == 'failure' || needs.pre-flight.result == 'cancelled') }}
+    timeout-minutes: 10
+YML
+    finding 'notify-deploy-failure: if: does not alert when these needed jobs end cancelled: build-and-deploy'
+}
+
+# ── Opt-out marker (smoke-prod.yml rollback-and-notify shape) ────────────────
+
+case_optout_marker_with_reason() {
+    cat >"$FIX" <<'YML'
+jobs:
+  rollback-and-notify:
+    name: Auto-Rollback and Notify
+    runs-on: ubuntu-26.04
+    needs: smoke
+    # notify-cancelled-ok: reverts and pushes production
+    if: >-
+      always() &&
+      needs.smoke.result == 'failure' &&
+      github.event_name == 'workflow_run'
+    timeout-minutes: 5
+YML
+    clean
+}
+
+case_optout_marker_without_reason() {
+    cat >"$FIX" <<'YML'
+jobs:
+  rollback-and-notify:
+    name: Auto-Rollback and Notify
+    runs-on: ubuntu-26.04
+    needs: smoke
+    # notify-cancelled-ok:
+    if: >-
+      always() &&
+      needs.smoke.result == 'failure' &&
+      github.event_name == 'workflow_run'
+    timeout-minutes: 5
+YML
+    check 1 out 'notify-cancelled-ok marker has no reason' "$FIX"
+}
+
+case_rollback_without_marker() {
+    cat >"$FIX" <<'YML'
+jobs:
+  rollback-and-notify:
+    name: Auto-Rollback and Notify
+    runs-on: ubuntu-26.04
+    needs: smoke
+    if: >-
+      always() &&
+      needs.smoke.result == 'failure' &&
+      github.event_name == 'workflow_run'
+    timeout-minutes: 5
+YML
+    finding 'rollback-and-notify: if: does not alert when these needed jobs end cancelled: smoke'
+}
+
+# ── Near misses ──────────────────────────────────────────────────────────────
+
+case_near_miss_not_equal() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-z:
+    runs-on: ubuntu-26.04
+    needs: smoke
+    if: ${{ always() && needs.smoke.result == 'failure' && needs.smoke.result != 'cancelled' }}
+YML
+    finding 'notify-z: if: does not alert when these needed jobs end cancelled: smoke'
+}
+
+case_near_miss_negated_cancelled() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-z:
+    runs-on: ubuntu-26.04
+    needs: smoke
+    if: ${{ !cancelled() && needs.smoke.result == 'failure' }}
+YML
+    finding 'notify-z: if: does not alert when these needed jobs end cancelled: smoke'
+}
+
+case_step_level_if_ignored() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-w:
+    runs-on: ubuntu-26.04
+    needs: smoke
+    if: ${{ always() && needs.smoke.result == 'failure' }}
+    steps:
+      - name: Alert
+        if: needs.smoke.result == 'cancelled'
+        run: echo alert
+YML
+    finding 'notify-w: if: does not alert when these needed jobs end cancelled: smoke'
+}
+
+# ── Rule scope and job names ─────────────────────────────────────────────────
+
+case_rule_a_non_alert_partial() {
+    cat >"$FIX" <<'YML'
+jobs:
+  cleanup:
+    runs-on: ubuntu-26.04
+    needs: [a, b]
+    if: ${{ always() && needs.a.result == 'cancelled' }}
+YML
+    finding 'cleanup: if: does not alert when these needed jobs end cancelled: b'
+}
+
+case_non_alert_failure_only() {
+    cat >"$FIX" <<'YML'
+jobs:
+  report:
+    runs-on: ubuntu-26.04
+    needs: [a]
+    if: ${{ always() && needs.a.result == 'failure' }}
+YML
+    clean
+}
+
+# One needed job id is a suffix of another.
+case_prefix_job_name() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-p:
+    runs-on: ubuntu-26.04
+    needs: [pre-flight, flight]
+    if: ${{ always() && (needs.flight.result == 'failure' || needs.pre-flight.result == 'cancelled') }}
+YML
+    finding 'notify-p: if: does not alert when these needed jobs end cancelled: flight'
+}
+
+# ── Usage and parse errors ───────────────────────────────────────────────────
+
+case_unterminated_flow_needs() {
+    cat >"$FIX" <<'YML'
+jobs:
+  notify-q:
+    runs-on: ubuntu-26.04
+    needs: [a,
+      b]
+    if: ${{ always() && needs.a.result == 'failure' }}
+YML
+    check 2 out 'unparseable needs' "$FIX"
+}
+
+case_unknown_flag() {
+    check 2 err 'unknown option: --bogus' --bogus
+}
+
+case_missing_file() {
+    check 2 err 'no such file' "$tmp/absent.yml"
+}
+
+# ── Runner ───────────────────────────────────────────────────────────────────
+
+CASES=(
+    pr4029_40ebfcf796
+    pr4029_36b29e8abe
+    pr4029_42ce9c9c9b
+    pr4029_dea5a13db4
+    pr4029_59c2872f84
+    master_mutation_all_listed
+    contains_generic_covers
+    contains_failure_only
+    bare_always_no_result_test
+    scalar_needs_failure_only
+    block_list_needs_partial
+    flow_list_inline_if_partial
+    optout_marker_with_reason
+    optout_marker_without_reason
+    rollback_without_marker
+    near_miss_not_equal
+    near_miss_negated_cancelled
+    step_level_if_ignored
+    rule_a_non_alert_partial
+    non_alert_failure_only
+    prefix_job_name
+    unterminated_flow_needs
+    unknown_flag
+    missing_file
+)
+
+if [ $# -gt 1 ]; then
+    echo "usage: ${0##*/} [case-name-or-prefix]" >&2
+    exit 2
+fi
+
+for NAME in "${CASES[@]}"; do
+    if [ $# -eq 1 ] && [[ $NAME != "$1"* ]]; then continue; fi
+    FIX="$tmp/$NAME.yml"
+    "case_$NAME"
+done
+
+if [ $((PASS + FAIL)) -eq 0 ]; then
+    echo "FAIL: no case matches ${1:-}"
+    exit 1
+fi
+
+echo ""
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

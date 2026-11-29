@@ -268,13 +268,16 @@ EVIDENCE_GATED_PLAN_TRIGGERS = frozenset({"sql-equivalent"})
 # The owner-held tokens. Arming holds these the same way it holds an unknown token. They are
 # listed so the vocabulary is explicit and a test can pin that the two sets never overlap.
 # bootstrap-hazard, security-irreducible and golden-new are the must-ask shapes of gate 14(e),
-# 14(b) and 14(f); their dischargeable siblings keep the clearable tokens above.
+# 14(b) and 14(f); their dischargeable siblings keep the clearable tokens above. On a
+# jsb-port-*/jsb-capture-* branch inside the parity lane, golden-new is lifted (ADR-0292).
 OWNER_HELD_PLAN_TRIGGERS = frozenset({
     "ui", "truly-manual", "schema", "merge-rule", "gate-removal", "one-way", "unresolved-fork",
     "other", "bootstrap-hazard", "security-irreducible", "golden-new",
 })
 # The self-cleared tokens never reach the seat. trace-pinned lifts conditions (5) and (7)
-# only when harness.trace_pinned returns "ok" and it is the plan's only token.
+# only when harness.trace_pinned returns "ok" and it is the plan's only token. The JSB
+# parity lane (ADR-0292) also lifts trace-pinned, golden-snapshot and golden-new; see
+# LANE_PLAN_TOKENS below.
 SELF_CLEARED_PLAN_TRIGGERS = frozenset({"trace-pinned"})
 UI_PATH_PREFIXES = ("ibl5/design/", "ibl5/themes/", "ibl5/templates/", "ibl5/jslib/", "ibl5/modules/", "ibl5/images/")
 UI_PATH_SUFFIXES = (".css", ".js", ".html", ".twig", "View.php")
@@ -317,6 +320,33 @@ def trace_pinned_lifts(inp) -> bool:
     return (set(inp.plan_hold_triggers or ()) == SELF_CLEARED_PLAN_TRIGGERS
             and inp.trace_pinned_evidence == "ok"
             and not _golden_flags(inp)[1])
+
+
+PARITY_BRANCH_PREFIXES = ("jsb-port-", "jsb-capture-")
+# hold_trigger tokens a parity-lane PR may carry; any other token keeps condition (7) as today.
+# golden-new is here because gate 14(f) assigns it to captures and to uncaptured golden ports.
+LANE_PLAN_TOKENS = frozenset({"trace-pinned", "golden-snapshot", "golden-new"})
+PARITY_FALLBACK_REASON = "JSB parity branch outside the parity lane"
+
+
+def is_parity_branch(branch) -> bool:
+    return isinstance(branch, str) and branch.startswith(PARITY_BRANCH_PREFIXES)
+
+
+def parity_lane_lifts(inp) -> bool:
+    """True only on a parity branch whose path fence said "ok" and whose plan carries no
+    hold token outside LANE_PLAN_TOKENS (ADR-0292). An empty token set passes here so a
+    plan-blind or auto_merge: true parity PR arms; condition (7)'s auto_merge: false branch
+    also requires a non-empty token set. Fails closed."""
+    return (is_parity_branch(inp.branch) and inp.parity_lane == "ok"
+            and set(inp.plan_hold_triggers or ()) <= LANE_PLAN_TOKENS)
+
+
+def parity_lane_fallback_holds(inp) -> bool:
+    """A parity PR off the lane keeps the owner hold every port plan carried before the lane
+    (ADR-0292). An owner OK or a trace-pinned lift still clears it. Fails closed."""
+    return (is_parity_branch(inp.branch) and not parity_lane_lifts(inp)
+            and inp.owner_approval != "match" and not trace_pinned_lifts(inp))
 
 
 def second_review_candidates(inp, cs) -> dict[int, str]:
@@ -431,9 +461,10 @@ class ArmInputs:
     removed_guards_holds: Optional[list[str]] = None   # removed_guards.classify_body(body, flagged keys); None = never computed -> BLOCKS
     plan_auto_merge_value: Optional[str] = None   # raw line-1 `auto_merge:` value; None = absent
     owner_approval: str = "unchecked"   # (7) token from resolve_owner_approval
-    plan_hold_triggers: tuple = ()                # line-1 `hold_trigger:` tokens; () keeps condition (7) with the owner
+    plan_hold_triggers: tuple = ()                # line-1 `hold_trigger:` tokens; under auto_merge: false, () keeps condition (7) with the owner, even inside the JSB parity lane
     sql_equivalence_evidence: str = "unchecked"   # sql_equivalence.arm_input_value(); only "ok" lets `sql-equivalent` reach the seat
     trace_pinned_evidence: str = "unchecked"   # trace_pinned.arm_input_value(); only "ok" with hold_trigger exactly trace-pinned lifts (5) and (7)
+    parity_lane: str = "unchecked"   # parity_lane.arm_input_value(); only "ok" on a jsb-port-*/jsb-capture-* branch lifts (5) and (7) (ADR-0292)
     fidelity_gate_edit_only: bool = False         # every blocking fidelity finding is [GATE-EDIT]
     second_review_verdict: Optional[str] = None   # "CLEAN"/"REJECT"; None = the seat gave no verdict
     second_review_tree: Optional[str] = None      # tree the seat reviewed; must equal current_tree
@@ -740,7 +771,7 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
 
     golden_hit, jsb_hit = _golden_flags(inp)
     golden = golden_hit or jsb_hit
-    lifted = golden and trace_pinned_lifts(inp)
+    lifted = golden and (trace_pinned_lifts(inp) or parity_lane_lifts(inp))
     blocked = golden and inp.headless and not lifted
     # Name what actually changed, so the plain-words hold line (hold_text) can say it.
     what = " and ".join(name for name, hit in (
@@ -749,7 +780,9 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     c5 = ConditionResult(5, "golden-snapshot-headless", blocked,
                          f"{what} changed in headless mode" if blocked else "")
     if lifted:
-        c5.warning = "golden change cleared by trace-pinned evidence (harness.trace_pinned)"
+        c5.warning = ("golden or capture change cleared by the JSB parity lane (harness.parity_lane)"
+                      if parity_lane_lifts(inp)
+                      else "golden change cleared by trace-pinned evidence (harness.trace_pinned)")
     elif golden and not inp.headless:
         c5.warning = ("golden.json changed: simulation behavior changed. Confirm this was an "
                       "intentional `make -C engine golden-update`, not a masked regression")
@@ -767,17 +800,22 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     cs.append(ConditionResult(6, "depends-on-merge-order", bool(unmerged), ", ".join(unmerged)))
 
     # Condition (7), plan-time hold, four-way on the raw frontmatter value:
-    #   absent / "true"     -> no hold
+    #   absent / "true"     -> no hold, except a jsb-port-*/jsb-capture-* branch off the
+    #                          JSB parity lane holds (PARITY_FALLBACK_REASON, ADR-0292)
     #   "false"             -> hold (the bool stays authoritative
     #                          so callers that only set it keep their meaning)
-    #                          "false" clears only when owner_approval == "match"
+    #                          "false" clears when owner_approval == "match", on a
+    #                          trace-pinned lift, or on a parity-lane lift whose plan names
+    #                          a non-empty hold_trigger set inside LANE_PLAN_TOKENS
     #   DOCS_REFRESH_TOKEN  -> hold iff any docs-refresh clause fails on the REALIZED PR
     #   anything else       -> hold (unknown value, fail-closed; it armed silently before)
     val = inp.plan_auto_merge_value
     if inp.plan_auto_merge_false or val == "false":
         if inp.owner_approval == "match":
             c7_blocked, c7_reason = False, ""
-        elif trace_pinned_lifts(inp):
+        elif trace_pinned_lifts(inp) or (parity_lane_lifts(inp) and inp.plan_hold_triggers):
+            # An empty token set keeps the owner hold: a held plan whose hold_trigger
+            # line is missing or did not parse may hold for a reason written only in prose.
             c7_blocked, c7_reason = False, ""
         elif inp.owner_approval == "unchecked":
             c7_blocked, c7_reason = True, "plan declares auto_merge: false"
@@ -785,7 +823,10 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
             c7_blocked, c7_reason = True, ("plan declares auto_merge: false; "
                 + C7_APPROVAL_REASONS.get(inp.owner_approval, C7_APPROVAL_REASONS["error"]))
     elif val is None or val == "true":
-        c7_blocked, c7_reason = False, ""
+        if parity_lane_fallback_holds(inp):
+            c7_blocked, c7_reason = True, f"{PARITY_FALLBACK_REASON}: {inp.parity_lane}"
+        else:
+            c7_blocked, c7_reason = False, ""
     elif val == DOCS_REFRESH_TOKEN:
         sel7, src7 = select_fidelity_verdict(inp.fidelity_verdict, inp.fidelity_verdict_2,
                                              inp.fidelity_tree_2, inp.current_tree)

@@ -83,10 +83,23 @@ def _depends_on(reason: str) -> str:
         f": {deps}" if deps else ".")
 
 
+# Mirrors armable.PARITY_FALLBACK_REASON (this module imports nothing from armable);
+# test_fallback_hold_text_plain_bullet pins the two equal.
+PARITY_FALLBACK_PREFIX = "JSB parity branch outside the parity lane"
+
+
 def _plan_auto_merge(reason: str) -> str:
     r = reason or ""
     if r.startswith("plan declares auto_merge: false"):
         return "The plan says a person must review and merge this PR."
+    if r.startswith(PARITY_FALLBACK_PREFIX):
+        detail = r[len(PARITY_FALLBACK_PREFIX):].lstrip(": ").strip()
+        if detail.startswith("outside-lane:"):
+            path = detail[len("outside-lane:"):].strip()
+            return (f"This JSB parity PR changes {path}, which is outside the JSB parity lane, "
+                    "so it needs your OK.")
+        return ("This JSB parity PR could not be checked against the JSB parity lane"
+                + (f" ({detail})" if detail else "") + ", so it needs your OK.")
     if "failed:" in r:
         body = re.sub(r"\s*\(verdict source:[^)]*\)\s*$", "", r.split("failed:", 1)[1])
         why = _unique(_docs_refresh_clause(t.strip())
@@ -296,9 +309,9 @@ def _ui_review_floor(r: str) -> str:
 
 _GOLDEN_TEXT = ("The game simulation output changed (golden.json), and no person was "
                 "watching to confirm it was on purpose.")
-_CAPTURE_TEXT = ("This PR adds or changes a raw JSB capture under engine/testdata/jsb-captures/, "
-                 "and every capture needs your OK. Check its header line: source tool, JSB "
-                 "build, and function address.")
+_CAPTURE_TEXT = ("This PR adds or changes a raw JSB capture under engine/testdata/jsb-captures/ "
+                 "outside the JSB parity lane, so it needs your OK. Check its header line: "
+                 "source tool, JSB build, and function address.")
 
 
 def _golden_or_capture(r: str) -> str:
@@ -311,8 +324,8 @@ def _golden_or_capture(r: str) -> str:
         return _GOLDEN_TEXT
     if " and " in r:
         return ("The game simulation output changed (golden.json) and this PR adds or changes "
-                "a raw JSB capture, so both need your OK. Check the capture's header line: "
-                "source tool, JSB build, and function address.")
+                "a raw JSB capture outside the JSB parity lane, so both need your OK. Check "
+                "the capture's header line: source tool, JSB build, and function address.")
     # An older reason that did not say which one changed.
     return ("The game simulation output (golden.json) or a raw JSB capture changed, and no "
             "person was watching to confirm it was on purpose.")

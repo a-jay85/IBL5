@@ -23,9 +23,9 @@ The existing traces count events per team-game. See `engine/docs/j27-foul-volume
 
 ## Landing a capture
 
-A capture lands in its own PR, before the port PR that uses it. The owner reviews that PR.
+A capture lands in its own PR, before the port PR that uses it. On a `jsb-capture-*` branch the JSB parity lane arms that PR on green CI when every changed file is a flat `engine/testdata/jsb-captures/*.jsonl` file (ADR-0292). Any other path keeps the owner hold.
 
-The jsb-native parity loop writes its capture into an IBL5 worktree named `jsb-capture-<row>`, under `engine/testdata/jsb-captures/`. That worktree ships as an owner-held capture PR (ADR-0266). `port` refuses until the file is on IBL5 `origin/master` with the same sha256. A PR that adds a capture and its evidence together holds as `capture-in-diff`. ADR-0286 (`ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md`) records this path.
+The jsb-native parity loop writes its capture into an IBL5 worktree named `jsb-capture-<row>`, under `engine/testdata/jsb-captures/`. That worktree ships as a parity-lane capture PR (ADR-0292). `port` refuses until the file is on IBL5 `origin/master` with the same sha256. A PR that adds a capture and its evidence together holds as `capture-in-diff`. ADR-0286 (`ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md`) records this path.
 
 ## Using a capture
 
@@ -73,6 +73,17 @@ The jsb-native loop reads this tool only through the flags above, and it waits o
 - `run_day` in `diverge.py` replays one recorded day through this tool and raises when the tool exits nonzero.
 
 On the recorder side, `record_hook.js` flushes every second, well inside the 16 s idle window that ends a Sim Day in `simdays.py`. `tracehost.py` keeps only payloads that carry an `in`, `d` or `mark` key and drops the rest.
+
+## JSB parity lane
+
+The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) lets a parity PR arm on green CI with no owner step. Arming checks every changed path against the allowlist for the branch kind:
+
+- A `jsb-port-*` branch may change `.go` files under `engine/internal/sim/`, the two sim golden files, its own `engine/trace-evidence/<branch>.json`, and this runbook.
+- A `jsb-capture-*` branch may change only flat `engine/testdata/jsb-captures/*.jsonl` files. Each file must exist, hold more than 0 bytes, and stay at or under the 8 MiB capture cap.
+
+One path outside the list keeps the owner hold on condition (7). Red CI and the plan-fidelity verdict still hold a lane PR.
+
+When a replay result blocks a row, the parity loop parks that row and starts the next untraced row. The owner hears once, through the `all-parked` blocker, when no untraced row is left and no port is in flight. A new recording of a parked row lets the loop retry it.
 
 ## Rows blocked on a richer capture
 

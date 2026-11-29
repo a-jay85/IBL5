@@ -927,7 +927,7 @@ notify() {
     [ "$_hr_quiet" = 1 ] && return 0
     ljob_dm_ready post-plan-fleet || return 0
     local DM_ICON="" DM_VERDICT="" DM_NEXT="" msg stop_text=""
-    local verdict="" parsed="" terminal="" latest_unconfirmed="" holds="" warns="" sticky=""
+    local verdict="" parsed="" terminal="" latest_unconfirmed="" holds="" warns="" sticky="" closes=""
     # STOP: lines take priority (same rule as derive_status)
     local stop_line=""
     stop_line=$(grep -m1 '^[[:space:]>*_`-]*STOP:' "$LOG" 2>/dev/null || true)
@@ -977,6 +977,7 @@ print("terminal=%s" % (d.get("terminal") or ""))
 print("verdict=%s" % v)
 sticky = d.get("sticky_comment_id") or ""
 print("sticky=%s" % sticky)
+print("closes=%s" % (d.get("backlog_closes") or ""))
 pr = sys.argv[2]
 for c in (d.get("arm") or {}).get("conditions") or []:
     if not c.get("blocked"):
@@ -1009,6 +1010,7 @@ for c in (d.get("arm") or {}).get("conditions") or []:
             terminal=$(printf '%s\n' "$parsed" | sed -n 's/^terminal=//p')
             verdict=$(printf '%s\n' "$parsed" | sed -n 's/^verdict=//p')
             sticky=$(printf '%s\n' "$parsed" | sed -n 's/^sticky=//p')
+            closes=$(printf '%s\n' "$parsed" | sed -n 's/^closes=//p')
             holds=$(printf '%s\n' "$parsed" | sed -n 's/^hold=/• /p')
             warns=$(printf '%s\n' "$parsed" | sed -n 's/^warn=/⚠ /p')
             if [ "$verdict" = null ]; then
@@ -1099,8 +1101,16 @@ Fix: ${DM_NEXT}" ;;
         cf_line="Bot conflict fix gave up (${_cf_word}); worktree restored to ${_cf_restored:-unchanged}.
 "
     fi
+    local closes_line=""
+    case "$closes" in
+        "")   ;;
+        none) closes_line="
+Closes no backlog item." ;;
+        *)    closes_line="
+Closes on merge: ${closes}" ;;
+    esac
     msg="${DM_ICON} post-plan-fleet: ${head}${title_line}
-${cf_line}RESULT ${DM_VERDICT}${fix_block}
+${cf_line}RESULT ${DM_VERDICT}${fix_block}${closes_line}
 log: $LOG"
     # Failure verdicts end with the one-command fix entry point (bin/postplan-fix).
     # READY / HELD / READY WITH NOTES: nothing failed, so no paste line.

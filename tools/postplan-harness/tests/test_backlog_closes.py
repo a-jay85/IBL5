@@ -362,7 +362,7 @@ def test_check_backlog_closes_swallows_mismatch_error(monkeypatch):
     assert "backlog-closes self-check skipped (bad refs)" in logged[0]
 
 
-def test_check_backlog_closes_noop_without_closes():
+def test_check_backlog_closes_no_mismatch_log_without_closes():
     import runner
 
     class _CountingGh:
@@ -374,8 +374,79 @@ def test_check_backlog_closes_noop_without_closes():
 
     plan = PlanInfo(found=True, backlog_issues=[("refs", 11)])
     gh = _CountingGh()
-    runner._check_backlog_closes(gh, 1, plan, lambda m: None)
-    assert gh.calls == 0
+    logged = []
+    runner._check_backlog_closes(gh, 1, plan, logged.append)
+    assert gh.calls == 1          # asks GitHub even with no closes (plan-blind recording)
+    assert logged == []           # but no mismatch verdict and no res -> silent
+
+
+class _FixedGh:
+    def __init__(self, base, refs):
+        self.base, self.refs = base, refs
+
+    def pr_closing_refs(self, pr):
+        return (self.base, self.refs)
+
+
+def _closes_for(gh, plan):
+    import types
+    import runner
+    res = types.SimpleNamespace(backlog_closes=None)
+    logged = []
+    runner._check_backlog_closes(gh, 1, plan, logged.append, res=res)
+    return res, logged
+
+
+def test_check_backlog_closes_plan_blind_records_closes():
+    res, logged = _closes_for(_FixedGh("master", [("a-jay85/IBL5-backlog", 2036)]),
+                              PlanInfo(found=False))
+    assert res.backlog_closes == "backlog#2036"
+    assert any("backlog closes on merge: backlog#2036" in l for l in logged)
+
+
+def test_check_backlog_closes_plan_none_records_closes():
+    res, _ = _closes_for(_FixedGh("master", [("a-jay85/IBL5-backlog", 7), ("a-jay85/IBL5-backlog", 3)]), None)
+    assert res.backlog_closes == "backlog#3, backlog#7"
+
+
+def test_check_backlog_closes_plan_blind_none():
+    res, _ = _closes_for(_FixedGh("master", []), PlanInfo(found=False))
+    assert res.backlog_closes == "none"
+
+
+def test_check_backlog_closes_non_master_base_stays_unset():
+    res, _ = _closes_for(_FixedGh("feature-x", [("a-jay85/IBL5-backlog", 2036)]), PlanInfo(found=False))
+    assert res.backlog_closes is None
+
+
+def test_check_backlog_closes_other_repo_ignored():
+    res, _ = _closes_for(_FixedGh("master", [("a-jay85/IBL5", 5)]), PlanInfo(found=False))
+    assert res.backlog_closes == "none"
+
+
+def test_check_backlog_closes_gh_error_leaves_unset():
+    class _Broken:
+        def pr_closing_refs(self, pr):
+            raise RuntimeError("boom")
+
+    res, logged = _closes_for(_Broken(), PlanInfo(found=False))
+    assert res.backlog_closes is None
+    assert any("self-check skipped" in l for l in logged)
+
+
+def test_verdict_line_backlog_closes():
+    import runner
+    from harness.state import RunResult, TerminalState
+    r = RunResult(terminal=TerminalState.SHIPPED_ARMED, pr_number=42)
+    base = "https://github.com/o/r/pull"
+    r.backlog_closes = "backlog#2036"
+    line = runner.verdict_line(r, 0, base)
+    assert "Closes on merge: backlog#2036." in line and "\n" not in line
+    r.backlog_closes = "none"
+    assert "Closes no backlog item." in runner.verdict_line(r, 0, base)
+    r.backlog_closes = None
+    line = runner.verdict_line(r, 0, base)
+    assert "Closes on merge" not in line and "Closes no backlog" not in line
 
 
 # ---------------------------------------------------------------------------

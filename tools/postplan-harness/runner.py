@@ -831,7 +831,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         body = owner_intent.upsert_owner_request(body, _owner)
         body = _merge_danger_body(body, worktree, diff, log, "phase6", state_dir=_md_sd, slug=slug)
         gh.pr_edit_body(pr, body)
-        _check_backlog_closes(gh, pr, plan, log)
+        _check_backlog_closes(gh, pr, plan, log, res=res)
         _sweep_out_of_scope(gh, pr, plan, slug, log)
 
         # ---- Phase 5.5: plan-intent fidelity review --------------------
@@ -1902,6 +1902,9 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                            gh_cmd=None, run_git=None) -> str:
     """Push with bounded stale-lease / stale-base retry. Returns pushed HEAD sha, or ""
     when disabled. Raises HarnessError("push-retry-cap") once the cap is spent.
+    The pre-push reconcile runs only when local HEAD holds nothing the tracking ref
+    lacks. With local commits ahead, the push goes out under the lease and a moved
+    remote is handled by the stale-lease path below (backlog#2036).
     A stale lease on a LiveGit push also probes the branch's own remote tip after the
     re-rebase: an owned tip (tree-equivalent or patch-series-equivalent to HEAD, or
     equivalent to / an update-branch merge onto the old lease) becomes the new lease; a
@@ -1915,8 +1918,17 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
     if pr and worktree:
         branch = git.branch()
         expected = gitutil.tracking_sha(branch, worktree, run_git=run_git)
-        if expected:
-            r = gitutil.reconcile_remote_head(pr, expected, git.head(), branch, worktree,
+        local = git.head()
+        if expected and not gitutil.local_has_nothing_unpushed(local, expected, worktree,
+                                                               run_git=run_git):
+            # Local holds commits the remote lacks. Adopting a moved remote here would
+            # reset them away (backlog#2036). Push instead: the explicit lease rejects a
+            # moved remote, and the stale-lease path below re-rebases the local commits
+            # and adopts an owned tip (_reclaim_stale_lease) or fails closed on a foreign one.
+            log(f"{phase}: local {local[:8]} is ahead of {expected[:8]}; "
+                "pushing under the lease")
+        elif expected:
+            r = gitutil.reconcile_remote_head(pr, expected, local, branch, worktree,
                                               gh_cmd=gh_cmd, run_git=run_git,
                                               allow_stacked_child=False)  # pre-push site never adopts a stacked child
             if r.action == "diverged":
@@ -3094,16 +3106,22 @@ def _apply_tracking_issue(body: str, plan, log) -> str:
     return new
 
 
-def _check_backlog_closes(gh, pr, plan, log) -> None:
-    """Lever-3 self-check: ask GitHub which issues this PR will close and log a
-    loud WARN on disagreement. Never raises; never blocks arming."""
+def _check_backlog_closes(gh, pr, plan, log, res=None) -> None:
+    """Lever-3 self-check: ask GitHub which issues this PR will close. Logs a loud
+    WARN when the plan's closes disagree. Asks even when the plan lists none, so a
+    plan-blind run still records the answer: on a master-based PR, sets
+    res.backlog_closes ("backlog#N, ..." or "none") for the RESULT line and the
+    finish DM. Never raises; never blocks arming."""
     closes = [n for k, n in (plan.backlog_issues if plan and plan.found else [])
               if k == "closes"]
-    if not closes:
-        return
     try:
         base, refs = gh.pr_closing_refs(pr)
-        log(backlog_closes_mismatch(closes, base, refs))
+        if closes:
+            log(backlog_closes_mismatch(closes, base, refs))
+        if base == "master" and res is not None:
+            nums = sorted({n for repo, n in refs if repo.lower() == BACKLOG_REPO.lower()})
+            res.backlog_closes = ", ".join(f"backlog#{n}" for n in nums) or "none"
+            log(f"phase6: backlog closes on merge: {res.backlog_closes}")
     except Exception as e:
         log(f"phase2: backlog-closes self-check skipped ({str(e)[:120]})")
         return
@@ -5701,10 +5719,15 @@ def _prose_hold_note(res: RunResult) -> str:
 
 
 def verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
-    """The RESULT line, plus the adopted stacked child PRs when a restart ran."""
+    """The RESULT line, plus the adopted stacked child PRs when a restart ran and
+    the backlog issues GitHub will close on merge (when checked)."""
     line = _base_verdict_line(res, rc, pull_base)
     if res.stacked_child_restart:  # name adopted child PRs in the RESULT line
         line += " Stacked child: " + " ".join(res.stacked_child_restart.split()) + "."
+    if res.backlog_closes == "none":
+        line += " Closes no backlog item."
+    elif res.backlog_closes:
+        line += f" Closes on merge: {res.backlog_closes}."
     return line
 
 

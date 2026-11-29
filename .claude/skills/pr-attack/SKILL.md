@@ -5,7 +5,7 @@ disable-model-invocation: true
 model: claude-sonnet-5-5
 context: fork
 agent: sonnet-5-5
-last_verified: 2026-09-28
+last_verified: 2026-11-28
 allowed-tools: Bash(bin/pr-attack --gate-candidates), Bash(bin/pr-attack --work:*), Read
 ---
 

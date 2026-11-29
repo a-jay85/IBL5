@@ -1,6 +1,6 @@
 ---
 description: Truly-manual matrix rows tagged post-merge render under a separate ## After merge PR-body section outside the Phase 6.5 condition (1) window, and a merge workflow job posts them as a checklist comment.
-last_verified: 2026-11-20
+last_verified: 2026-11-28
 ---
 
 # ADR-0198: Post-merge manual rows move to an After merge section
@@ -52,3 +52,14 @@ The PR-body check `bin/check-post-merge-recipe` gains a prose check with a waive
 The merge digest runs at merge time, before the Mac has run anything, so it cannot know `auto:mac` outcomes. The executor owns them and sends one DM per failing PR. The digest's `--auto-failed-count 0` now covers `auto:ci` failures only.
 
 This update is the decision record for `bin/post-merge-run` and `bin/test-post-merge-run`.
+
+## Update (2026-11-28): the agent-row step
+
+A row tagged `[auto:mac agent-row]` now lets a Claude session on the owner's Mac do an edit to the memory dir after merge.
+
+- `bin/post-merge-run` now exports `PMR_ROW=<N>` to each step. The argv stays `--pr <N>`.
+- `bin/post-merge-steps/agent-row` is the one step that reads its own row text. It reads the text from the merged PR body through `gh api`. It does so only after the PR passes the merged, owner-author, same-repo and checklist-match checks. It then passes that text to the session as data in the prompt.
+- The session writes only to a copy of the memory dir. The step copies back only the `.md` edits that it has validated.
+- Every failure exits nonzero and reaches the existing failure DM.
+- Rows that need anything else stay `[manual]`.
+- An `agent-row` row starts a Claude session, so `bin/post-merge-run` runs it only when `PMR_USAGE_ZONE` is `normal`. `bin/pr-cycle-tick` reads the usage zone before the sweep and passes it in. In any other zone the row stays pending for a later sweep. Every other step kind still runs in every zone, which narrows the 2026-11-20 statement that the sweep spends no Claude.

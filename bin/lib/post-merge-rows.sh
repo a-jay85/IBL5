@@ -99,6 +99,11 @@ pmr_executor_ready() {
     [ -f "$PMR_BIN_DIR/$_f" ]
 }
 
+# pmr_agent_row_in_scope TEXT -- 0 iff TEXT names a path under the owner's memory dir, the
+# only tree an [auto:mac agent-row] session may write (ADR-0198 Update 2026-11-28).
+PMR_AGENT_ROW_SCOPE='.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/'
+pmr_agent_row_in_scope() { case "$1" in *"$PMR_AGENT_ROW_SCOPE"*) return 0 ;; *) return 1 ;; esac; }
+
 # pmr_is_count VALUE -- 0 iff VALUE is one or more ASCII digits and nothing else.
 pmr_is_count() { local _re='^[0-9]+$'; [[ "${1-}" =~ $_re ]]; }
 
@@ -183,6 +188,9 @@ pmr_plan_check() {
         case "$_seen" in *" $_n "*) _out+="[AM] After merge row $_n repeats an earlier After merge row number (bin/post-merge-run keys its done marker by number, so the second row would be skipped): $_line"$'\n' ;; esac
         _seen+="$_n "
         case "$_taken" in *" $_n "*) _out+="[AM] After merge row $_n repeats a Verification Matrix row number: $_line"$'\n' ;; esac
+        if [ "$PMR_KIND" = auto:mac ] && [ "$PMR_NAME" = agent-row ] && ! pmr_agent_row_in_scope "$PMR_TEXT"; then
+            _out+="[AM] agent-row rows must name a file under ~/$PMR_AGENT_ROW_SCOPE; other judgment rows stay [manual]: $_line"$'\n'
+        fi
         if [ "$PMR_KIND" = auto:ci ] && ! pmr_executor_ready auto:ci; then
             _out+="[AM] auto:ci has no executor on this checkout; write the row as manual: $_line"$'\n'
         fi

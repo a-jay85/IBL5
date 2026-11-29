@@ -233,4 +233,15 @@ run_exec
 h_eq "lock_stale: dead holder is reaped and the step runs" 1 "$(count_lines "$(calls)")"
 h_absent "lock_stale: lock released at exit" "$STATE/lock"
 
+# --- the row number travels in PMR_ROW; argv stays --pr N --------------------------
+mk_case pmr_row; set_since 0
+# A tracked step that records its argv and the PMR_ROW it saw.
+printf '#!/bin/bash\necho "$*|${PMR_ROW-unset}" > "$HOME/row-seen"\n' > "$T/bin/post-merge-steps/row-step"
+git -C "$T" add bin/post-merge-steps/row-step && git -C "$T" commit -q -m row-step
+HEAD_OID="$(git -C "$T" rev-parse HEAD)"
+mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 7** [auto:mac row-step] — x')"
+run_exec
+h_eq "pmr_row: exits 0" 0 "$RC"
+h_eq "pmr_row: argv is --pr 7 and PMR_ROW is 7" "--pr 7|7" "$(cat "$T/home/row-seen" 2>/dev/null || true)"
+
 h_done

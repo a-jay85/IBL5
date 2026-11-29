@@ -44,6 +44,10 @@ REBASE_ONLY_CONDITIONS = frozenset({3, 7, 8})
 # (1 manual-testing-clearance, 3 unresolved-MISSING-items, 7 plan-auto-merge-hold,
 # 8 ui-review-floor). A re-run cannot change any of them.
 HUMAN_ONLY_CONDITIONS = frozenset({1, 3, 7, 8})
+# Record key: fingerprint of the tree a red-CI rescue last ran ci-fix on. A rescue
+# whose current fingerprint equals it falls back to the full path (one ci-fix-only
+# loop per tree).
+RED_CI_ATTEMPT_KEY = "red_ci_attempt_fp"
 CONDITION_NAMES = {
     1: "manual-testing-clearance",
     3: "unresolved-MISSING-items",
@@ -638,6 +642,27 @@ def should_decline(state_dir, slug, current_fp: str):
     if current_fp != record.get("fingerprint"):
         return False, ""
     return True, f"unchanged plan+diff+harness; held again on {key} (DM already sent)"
+
+
+def mark_red_ci_attempt(state_dir, slug, fp: str) -> bool:
+    """Set RED_CI_ATTEMPT_KEY to fp on an existing record. True only when written.
+
+    Never creates a record. Never touches hold_set, hold_kinds, fingerprint,
+    repeat_count, structural or dm_sent_key. An absent record or an empty fp
+    writes nothing and returns False.
+    """
+    record = load_record(state_dir, slug)
+    if record is None or not fp:
+        return False
+    record[RED_CI_ATTEMPT_KEY] = fp
+    _save_record(state_dir, slug, record)
+    return True
+
+
+def red_ci_attempted(state_dir, slug, fp: str) -> bool:
+    """True when a red-CI rescue already ran ci-fix on the tree whose fingerprint is fp."""
+    record = load_record(state_dir, slug)
+    return bool(record and fp and record.get(RED_CI_ATTEMPT_KEY) == fp)
 
 
 def owner_only_decline(state_dir, slug, current_fp: str):

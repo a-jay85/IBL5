@@ -135,7 +135,8 @@ final class InlineScriptGateTest extends TestCase
         }
 
         foreach (['modules/', 'blocks/', 'themes/'] as $prefix) {
-            self::assertNotEmpty(
+            self::assertNotSame(
+                [],
                 array_filter($files, static fn (string $file): bool => str_starts_with($file, $prefix)),
                 "no scanned file under {$prefix}",
             );
@@ -174,6 +175,23 @@ final class InlineScriptGateTest extends TestCase
         foreach ($scripts as $entry) {
             self::assertMatchesRegularExpression('/^[\w\/.-]+:\d+$/', $entry);
         }
+    }
+
+    /**
+     * A demo session is needed to reach this page in a browser, so the page is rendered here.
+     */
+    public function testDemo403RendersHistoryBackWithoutJavascriptUrl(): void
+    {
+        $script = dirname(__DIR__, 2) . '/includes/demo-403.php';
+        $lines = [];
+        $code = 1;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' 2>&1', $lines, $code);
+        $html = implode("\n", $lines);
+
+        self::assertSame(0, $code, $html);
+        self::assertStringContainsString('data-ibl-action="history-back"', $html);
+        self::assertStringContainsString('src="/ibl5/jslib/ui-actions.js?v=', $html);
+        self::assertStringNotContainsString('javascript:', $html);
     }
 
     /**

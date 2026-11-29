@@ -324,9 +324,7 @@ test('voting results header click shows and hides the results', async ({ page, a
   await toggleVotingResults(page);
 });
 
-test('free agency admin page: assign modal opens, copies the news text, and closes', async ({
-  page,
-}) => {
+async function openAndCloseAssignModal(page: Page): Promise<void> {
   await page.goto('block.php');
   // block.php: the unprocessed state renders the assign opener. NEVER press Yes.
   const modal = page.locator('#assignFreeAgentsModal');
@@ -349,6 +347,12 @@ test('free agency admin page: assign modal opens, copies the news text, and clos
   await expect(modal).toHaveClass(/active/);
   await modal.click({ position: { x: 5, y: 5 } });
   await expect(modal).not.toHaveClass(/active/);
+}
+
+test('free agency admin page: assign modal opens, copies the news text, and closes', async ({
+  page,
+}) => {
+  await openAndCloseAssignModal(page);
 });
 
 test('jsb export Cancel returns to the previous page', async ({ page }) => {
@@ -359,13 +363,15 @@ test('jsb export Cancel returns to the previous page', async ({ page }) => {
   await expect(page).toHaveURL(/index\.php/);
 });
 
-test('debug panel header click shows the hidden log', async ({ page }) => {
-  test.setTimeout(180_000);
+async function toggleDebugPanel(
+  page: Page,
+  headers: Record<string, string> = {},
+): Promise<void> {
   // Only the updater emits DebugOutput. Serve its real response at a same-origin
   // URL so the panel can be clicked.
   const body = await triggerUpdater(page.request);
   await page.route('**/csp-debug-probe.html', (route) =>
-    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body }),
+    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', headers, body }),
   );
   await page.goto('csp-debug-probe.html');
 
@@ -384,6 +390,11 @@ test('debug panel header click shows the hidden log', async ({ page }) => {
 
   await header.click();
   await expect(content).toBeHidden();
+}
+
+test('debug panel header click shows the hidden log', async ({ page }) => {
+  test.setTimeout(180_000);
+  await toggleDebugPanel(page);
 });
 
 test('no script-src violations: api keys', async ({ page }) => {
@@ -588,5 +599,50 @@ test('no script-src violations: voting', async ({ page, appState }) => {
   await installCspAttrProbe(page);
   await appState({ 'Current Season Phase': 'Regular Season' });
   await toggleVotingResults(page);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: block.php fa admin', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await openAndCloseAssignModal(page);
+
+  // The seeded state renders only the assign opener. Add a clear opener, so the
+  // delegated listener opens and closes the second modal too. NEVER press Yes.
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'csp open clear';
+    button.setAttribute('data-fa-admin-action', 'show-clear');
+    document.body.prepend(button);
+  });
+  const modal = page.locator('#clearOffersModal');
+  await page.getByRole('button', { name: 'csp open clear' }).click();
+  await expect(modal).toHaveClass(/active/);
+  await modal.getByRole('button', { name: 'No', exact: true }).click();
+  await expect(modal).not.toHaveClass(/active/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: jsb export', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await page.goto('index.php');
+  await page.goto('scripts/jsbExport.php');
+  await expectNoScriptViolations(page);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/index\.php/);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: debug output', async ({ page }) => {
+  test.setTimeout(180_000);
+  await installCspAttrProbe(page);
+  await toggleDebugPanel(page, { 'content-security-policy': "script-src-attr 'none'" });
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: draft class upload', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await page.goto('uploadDraftClass.php');
+  await expect(page.getByRole('heading', { name: 'Upload Draft Class' })).toBeVisible();
   await expectNoScriptViolations(page);
 });

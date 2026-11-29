@@ -143,6 +143,13 @@
 
             return false;
         },
+        'debug-toggle': function (el) {
+            var id = el.getAttribute('data-ibl-target-id');
+            var content = document.getElementById('debugContent' + id);
+            var icon = document.getElementById('debugIcon' + id);
+            content.hidden = !content.hidden;
+            icon.textContent = content.hidden ? '▶' : '▼';
+        },
         'voting-toggle': function (el) {
             var code = el.getAttribute('data-ibl-target-id');
             var x = document.getElementById(code);

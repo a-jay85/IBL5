@@ -492,6 +492,7 @@ jobs:
         if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR: ${{ needs.human-signoff.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -500,9 +501,15 @@ jobs:
           # A Dependabot-triggered run has a read-only token, so this write can
           # fail. A failed job here would put a red check on master's tip, so
           # warn and go on, like the verdict post above.
+          # human-signoff is in --ignore, so its verdict never changes All checks
+          # settled and the script's change test never fires. A success verdict
+          # forces the merge-line dispatch instead (backlog#1990).
+          line_force=()
+          if [ "$SIGNOFF_STATE" = success ]; then line_force=(--line-dispatch-force); fi
           if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA" \
             --context='All checks settled' --target-url="$RUN_URL" \
             --line-dispatch=update-behind-prs.yml \
+            "${line_force[@]}" \
             --self='Aggregate check status,All checks settled' \
             --anchor='Tests and Analysis,E2E Tests,Meta checks,Infection PHP (per-PR diff)' \
             --ignore='human-signoff,needs-a-human label,human-approved fingerprint,auto-mergeable label,Enable auto-merge,notify-merge-digest,notify-fixed,Dispatch hotfix pass,Infection PHP,Plan mutation shards,Mutation coverage,Aggregate MSI,Infection PHP s01,Infection PHP s02,Infection PHP s03,Infection PHP s04,Infection PHP s05,Infection PHP s06,Infection PHP s07,Infection PHP s08,Infection PHP s09,Infection PHP s10,Notify Mutation Failure'

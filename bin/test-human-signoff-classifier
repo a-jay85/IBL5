@@ -596,6 +596,18 @@ run_approval synchronize "" ui-paths human-approved "$B" "$REC"; rc=$?
 expect "approval: changed diff -> rc 1" 1 "$rc"
 want "approval: changed diff -> drop mismatch" "$LAST_OUT" "REASON=mismatch"
 
+# HSR1: the sweep re-runs the gate by workflow_dispatch (backlog#1962). Even with
+# the label held and the stored fingerprint equal to the live one, that action
+# must never record an approval.
+for hsr_label in "" human-approved; do
+    run_approval dispatch "$hsr_label" ui-paths human-approved "$A" "$REC"
+    if [[ "$LAST_OUT" == *VERDICT=* && "$LAST_OUT" != *VERDICT=record* ]]; then
+        h_pass "HSR1 dispatch action never records an approval (event label '$hsr_label')"
+    else
+        h_fail "HSR1 dispatch action never records an approval (event label '$hsr_label')" "output: $LAST_OUT"
+    fi
+done
+
 # G6: whitespace-only edit
 git -C "$R" checkout -q -b ws feat
 write_a "l2 changed " l5 l8

@@ -705,6 +705,23 @@ no_file "$SCRATCH/pr-cycle.log" || fail "signoff-only-skip: launched"
 end_case signoff-only-skip
 fi
 
+# Green PRs share one summary line per tick, and each still gets its own skip note.
+if should_run "green-summary-line"; then
+reset; begin_case
+set_prs '101|b1|aaa1111|BLOCKED|false' '102|b2|bbb2222|BLOCKED|false' '103|b3|ccc3333|BLOCKED|false'
+set_checks aaa1111 green; set_checks bbb2222 green; set_checks ccc3333 red
+run_tick
+out_has 'skip 2 PR(s): checks green (101 102)' || fail "green-summary-line: no summary line: $OUT"
+out_has 'skip PR 101: checks green' && fail "green-summary-line: per-PR green line still logged: $OUT"
+[[ "$(grep -c 'checks green' <<< "$OUT")" == "1" ]] || fail "green-summary-line: want one 'checks green' line: $OUT"
+for n in 101 102; do
+    grep -qxF "$(printf '%s\tchecks green' "$n")" "$SCRATCH/pr-cycle-skip-notes-copy" 2>/dev/null \
+        || fail "green-summary-line: skip notes lack the green line for $n"
+done
+out_has 'PR 103 qualifies: red (ci (failure))' || fail "green-summary-line: no qualifies line for 103: $OUT"
+end_case green-summary-line
+fi
+
 if should_run "signoff-plus-red-qualifies"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 signoff-red
@@ -725,6 +742,7 @@ run_tick
 [[ "$(pending_count)" == "1" ]] || fail "red-qualifies: want one pending entry, got $(pending_count)"
 grep -qF "$(printf '101\taaa1111')" "$STATE_DIR"/pending/* 2>/dev/null \
     || fail "red-qualifies: pending entry lacks the 101/aaa1111 line"
+out_has 'PR 101 qualifies: red (ci (failure))' || fail "red-qualifies: no qualifies line naming the failed check: $OUT"
 end_case red-qualifies
 fi
 
@@ -899,6 +917,7 @@ run_tick
 [[ "$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)" == "--go --only 101 --max-ready 1" ]] \
     || fail "dirty-qualifies: pr-cycle argv was '$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)'"
 grep -qF 'aaa1111' "$SCRATCH/gh.log" 2>/dev/null && fail "dirty-qualifies: fetched checks for a DIRTY PR"
+out_has 'PR 101 qualifies: DIRTY (merge conflict with master)' || fail "dirty-qualifies: no qualifies line: $OUT"
 end_case dirty-qualifies
 fi
 
@@ -1117,6 +1136,38 @@ grep -qF 'pr-cycle-watch: PR #101 is still red on head aaa1111 after one rescue.
 run_tick
 [[ "$(dm_count)" == "1" ]] || fail "real-run-still-red-attempt: still-red DM sent twice"
 end_case real-run-still-red-attempt
+fi
+
+# A pre-fire gate refusal (post-plan-now exit 9) takes the one rescue: a rerun on the same diff
+# fails the same tests again, so the tick never relaunches it.
+if should_run "prefire-refused-one-attempt"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-refused:pytest"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "prefire-refused-one-attempt: attempts/101 is '$(attempt 101)'"
+no_file "$STATE_DIR/strikes/101" || fail "prefire-refused-one-attempt: a refusal was struck"
+[[ "$(launch_count)" == "1" ]] || fail "prefire-refused-one-attempt: relaunched a refused diff"
+out_has 'pre-fire gate refused the tree (prefire-refused:pytest)' \
+    || fail "prefire-refused-one-attempt: no refusal log line: $OUT"
+run_tick
+[[ "$(launch_count)" == "1" ]] || fail "prefire-refused-one-attempt: tick 3 relaunched a refused diff"
+end_case prefire-refused-one-attempt
+fi
+
+# A gate that could not run (post-plan-now exit 10, environment) keeps the strike path, so the
+# tick retries once on the same diff.
+if should_run "prefire-env-strike"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-env:DB"
+run_tick
+run_tick
+[[ "$(strikes 101)" == "$(key_of aaa1111) 1" ]] || fail "prefire-env-strike: strikes/101 is '$(strikes 101)'"
+[[ "$(attempt 101)" == "" ]] || fail "prefire-env-strike: an environment failure was charged an attempt"
+[[ "$(launch_count)" == "2" ]] || fail "prefire-env-strike: want a relaunch on tick 2, got $(launch_count) launches"
+end_case prefire-env-strike
 fi
 
 if should_run "young-pending-no-strike"; then

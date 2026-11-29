@@ -60,7 +60,7 @@ render() { # bell [skip quiet mark_at]
     LC_ALL=C awk -v bell="$1" -v skip="${2:--1}" -v quiet="${3:-0}" -v mark_at="${4:--1}" -v inbox="$INBOX" '
         function mark(what) { printf "\n\033[2m── watching %s ──\033[0m\n", what; fflush() }
         BEGIN {
-            red = "\033[31m"; green = "\033[32m"; dim = "\033[2m"; bold = "\033[1m"; off = "\033[0m"
+            red = "\033[31m"; yellow = "\033[33m"; green = "\033[32m"; dim = "\033[2m"; bold = "\033[1m"; off = "\033[0m"
             if (mark_at == 0) mark(inbox)
         }
         /^@@MARK / { mark(substr($0, 8)); next }
@@ -82,10 +82,13 @@ render() { # bell [skip quiet mark_at]
                 line = substr($0, 3)
                 if (first) {
                     first = 0
-                    if (line ~ /^(❌|❓|⚠|🚨|🔴|🛑|⏱|💥)/) alert = 1
+                    if (line ~ /^(❌|❓|🚨|🔴|🛑|⏱|💥)/) alert = 1
                     if (alert) {
                         printf "%s%s%s%s\n", bold, red, line, off
                         if (bell == 1 && n > quiet) printf "\007"
+                    } else if (line ~ /^⚠/) {
+                        # A warning: yellow, and it never rings.
+                        printf "%s%s%s\n", yellow, line, off
                     } else if (line ~ /^✅/) {
                         printf "%s%s%s\n", green, line, off
                     } else {
@@ -165,8 +168,8 @@ if [ "$MERGED" = 1 ]; then
     }
 
     gh_failed() { # mark [what-happens-next]
-        # A failure after start gets ⚠️, so it prints red and rings and a dead
-        # window does not look like a quiet one. At start you are watching anyway.
+        # A failure after start gets ⚠️, so it prints yellow and a dead window
+        # does not look like a quiet one. It never rings, since gh keeps retrying.
         printf '@@ %s merged dev-inbox\n  %sgh pr list failed%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "${2:+; $2}"
     }
 

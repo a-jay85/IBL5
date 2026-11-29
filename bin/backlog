@@ -12,6 +12,8 @@
 #                                        file:line, and exceed 100 characters.
 #   bin/backlog for-pr <pr-url>          open issues whose body starts with <pr-url>
 #   bin/backlog close <n> <reason>       gh issue close <n> -c "<reason>"
+#   bin/backlog attach <n> <file>        post <file> as a comment on issue <n>; a re-run edits
+#                                        that comment (tagged by the file's name) instead of adding one
 #   bin/backlog burndown-delta           open issues new/updated since the last triage report, plus
 #                                        the first 5 item lines per P section as calibration (JSON)
 #   bin/backlog burndown-refresh <ranks-file>
@@ -89,6 +91,9 @@ Usage: bin/backlog [--dry-run] <subcommand> [args...]
                         a file:line, state a failure scenario, and exceed 100 chars
   for-pr <pr-url>       List open issues filed from <pr-url> (body starts with it)
   close <n> <reason>    Close issue #<n> with a comment
+  attach <n> <file>     Post <file> (a research report) as a comment on issue #<n>.
+                        A re-run edits the same comment; an unchanged file is skipped.
+                        --dry-run prints would-create, would-update or already-attached
   burndown-delta        Issues opened/updated since the last triage report, plus calibration lines (JSON)
   burndown-refresh <f>  Merge re-ranked lines from <f> into a new dated report
   burndown [--pair A,B] [--after <ledger>]...
@@ -192,6 +197,70 @@ case "$CMD" in
         NUM="$1"; shift
         REASON="$*"
         run "$GH" issue close "$NUM" --repo "$REPO" -c "$REASON"
+        ;;
+    attach)
+        if [ $# -ne 2 ]; then
+            printf 'attach requires <n> <file>\n' >&2; exit 2
+        fi
+        NUM="$1"; FILE="$2"
+        if ! [[ "$NUM" =~ ^[0-9]+$ ]]; then
+            printf 'attach: <n> must be an issue number (got %s)\n' "$NUM" >&2; exit 2
+        fi
+        if [ ! -f "$FILE" ]; then
+            printf 'attach: no such file: %s\n' "$FILE" >&2; exit 2
+        fi
+        BASE="${FILE##*/}"
+        if ! [[ "$BASE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            printf 'attach: file name must match [A-Za-z0-9._-]+ (got %s)\n' "$BASE" >&2; exit 2
+        fi
+        # The tag carries the file's hash so ~/.claude/hooks/report-attach-gate.py can tell
+        # a stale comment (the report changed after it was attached) from a current one.
+        HASH_PY='import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()[:12])'
+        if ! SHA="$(python3 -c "$HASH_PY" "$FILE")"; then
+            printf 'attach: could not hash %s\n' "$FILE" >&2; exit 3
+        fi
+        TAG="backlog-report: $BASE sha256:$SHA"
+        BODY_FILE="$(mktemp)"
+        trap 'rm -f "$BODY_FILE"' EXIT
+        {
+            printf '<!-- %s -->\n' "$TAG"
+            printf '<details><summary>Research report <code>%s</code></summary>\n\n' "$BASE"
+            cat -- "$FILE"
+            printf '\n\n</details>\n'
+        } > "$BODY_FILE"
+        SIZE="$(wc -c < "$BODY_FILE" | tr -d ' ')"
+        if [ "$SIZE" -gt 65000 ]; then
+            printf 'attach: %s is %s bytes as a comment; GitHub caps a comment at 65536. Split it.\n' \
+                "$BASE" "$SIZE" >&2
+            exit 2
+        fi
+        # Each matching comment prints as "<id> <true|false>": true when its tag
+        # carries the current hash. Fail closed: a failed lookup must not post a second copy.
+        JQ_FILTER=".[] | select(.body | contains(\"backlog-report: $BASE \"))"
+        JQ_FILTER+=" | \"\\(.id) \\(.body | contains(\"$TAG -->\"))\""
+        if ! EXISTING="$("$GH" api "repos/$REPO/issues/$NUM/comments" --paginate --jq "$JQ_FILTER")"; then
+            printf 'attach: could not read the comments on #%s\n' "$NUM" >&2; exit 3
+        fi
+        FIRST="${EXISTING%%$'\n'*}"
+        ID="${FIRST%% *}"
+        if [ -n "$ID" ] && [ "${FIRST##* }" = "true" ]; then
+            printf 'already-attached #%s %s\n' "$NUM" "$BASE"; exit 0
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            if [ -n "$ID" ]; then
+                printf 'would-update #%s comment %s %s\n' "$NUM" "$ID" "$BASE"
+            else
+                printf 'would-create #%s %s\n' "$NUM" "$BASE"
+            fi
+            exit 0
+        fi
+        if [ -n "$ID" ]; then
+            "$GH" api -X PATCH "repos/$REPO/issues/comments/$ID" -F "body=@$BODY_FILE" >/dev/null || exit 3
+            printf 'updated #%s comment %s %s\n' "$NUM" "$ID" "$BASE"
+        else
+            "$GH" issue comment "$NUM" --repo "$REPO" --body-file "$BODY_FILE" >/dev/null || exit 3
+            printf 'created #%s %s\n' "$NUM" "$BASE"
+        fi
         ;;
     burndown|burndown-*)
         if [ "$DRY_RUN" -eq 1 ]; then

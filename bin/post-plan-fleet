@@ -1187,8 +1187,17 @@ else
                 _ppf_reason=$(printf '%s\n' "$_ppf_result" \
                     | grep -oE 'kind=[a-z0-9-]+' | head -1 | cut -d= -f2 || true)
                 if [ -z "$_ppf_reason" ]; then
+                    # post-plan-now exit 9: the pre-fire gate refused this tree, so the run
+                    # never reached the harness. Exit 10: the gate could not run (environment).
+                    # The check is the first word after the gate's FAIL line, e.g. pytest.
+                    _ppf_check=$(grep -m1 '^prefire-verify: FAIL ' "$LOG" 2>/dev/null \
+                        | sed 's/^prefire-verify: FAIL //' | awk '{print $1}' | tr -cd 'A-Za-z0-9_-' || true)
                     if [ -n "$_ppf_terminal" ]; then
                         _ppf_reason="terminal=$_ppf_terminal"
+                    elif [ "$RC" = 9 ]; then
+                        _ppf_reason="prefire-refused:${_ppf_check:-unknown}"
+                    elif [ "$RC" = 10 ]; then
+                        _ppf_reason="prefire-env:${_ppf_check:-unknown}"
                     else
                         _ppf_reason="no-result"
                     fi
@@ -1209,6 +1218,13 @@ elif [ "$_cf_ran" = 1 ]; then
 fi
 echo "post-plan-fleet: outcome=$_ppf_outcome" >> "$LOG"
 [ -z "$_ppf_reason" ] || echo "post-plan-fleet: reason=$_ppf_reason" >> "$LOG"
+# Keep a copy of this run's log: the next run on this PR overwrites $LOG, and a reboot wipes
+# /tmp. Best effort; copies older than 30 days are pruned. bin/pr-cycle still reads $LOG.
+_ppf_keep="$CF_STATE_DIR/fleet-logs"
+if mkdir -p "$_ppf_keep" 2>/dev/null; then
+    cp -- "$LOG" "$_ppf_keep/${PR}-$(date +%Y%m%dT%H%M%S)-$$.log" 2>/dev/null || true
+    find "$_ppf_keep" -name '*.log' -type f -mtime +30 -delete 2>/dev/null || true
+fi
 # The slot is the live label: it is released by the submit wrapper after this script
 # returns, so notify runs first and the send cannot race its own termination.
 notify

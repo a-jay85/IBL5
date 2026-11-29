@@ -69,6 +69,10 @@ def _build_scenario(tmp_path):
     bare = str(tmp_path / "origin.git"); wt = str(tmp_path / "wt"); peer = str(tmp_path / "peer")
     _sh("init", "-q", "--bare", "-b", "master", bare)
     _sh("clone", "-q", bare, wt)
+    # LiveGit runs plain git in wt (no -c flags), so its rebase needs a repo-local identity.
+    # CI runners have no global git identity.
+    for key, val in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        _sh("config", key, val, cwd=wt)
     m_minus1 = _commit_file(wt, "root.txt", "root\n", "root")          # M-1
     m0 = _commit_file(wt, "m0.txt", "m0\n", "M0")                       # M0 (branch point)
     _sh("push", "-q", "origin", "master", cwd=wt)

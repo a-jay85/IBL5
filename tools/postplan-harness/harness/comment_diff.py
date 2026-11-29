@@ -2,13 +2,15 @@
 
 The nit round uses this to decide whether an LLM nit fix may be pushed. It never trusts the
 fixer's own claim. Python is checked with the stdlib tokenizer, so docstrings and ``#`` inside
-strings count as code. Shell is checked with bash's own parser: the script re-printed from
-its parse tree (which drops every comment) must be identical before and after, and every
-changed line must be a comment or blank. Every other language is "not comment-only", so its
-nit takes the backlog fallback. Any doubt answers "not comment-only".
+strings count as code, and its syntax tree must be identical before and after. Shell is checked
+with bash's own parser: the script re-printed from its parse tree (which drops every comment)
+must be identical before and after. In both languages every changed line must be a comment or
+blank. Every other language is "not comment-only", so its nit takes the backlog fallback. Any
+doubt answers "not comment-only".
 """
 from __future__ import annotations
 
+import ast
 import io
 import os
 import re
@@ -125,6 +127,14 @@ def _python_comment_rows(text: str) -> tuple[set[int], set[int]] | None:
     return comment_rows, code_rows
 
 
+def _python_code(text: str) -> str | None:
+    """The syntax tree without comments or line numbers, or None when the text does not parse."""
+    try:
+        return ast.dump(ast.parse(text))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
 def _shell_code(text: str) -> bytes | None:
     bash = shutil.which("bash")
     if not bash:
@@ -182,10 +192,10 @@ def comment_only(changes: list[FileChange] | None) -> tuple[bool, str]:
             ok, why = _rows_are_comments(lang, text, rows)
             if not ok:
                 return False, f"{ch.path}: {why}"
-        if lang == "shell":
-            pre_code, post_code = _shell_code(ch.pre), _shell_code(ch.post)
-            if pre_code is None or post_code is None:
-                return False, f"{ch.path}: unparsed"
-            if pre_code != post_code:
-                return False, f"{ch.path}: code-changed"
+        parse = _shell_code if lang == "shell" else _python_code
+        pre_code, post_code = parse(ch.pre), parse(ch.post)
+        if pre_code is None or post_code is None:
+            return False, f"{ch.path}: unparsed"
+        if pre_code != post_code:
+            return False, f"{ch.path}: code-changed"
     return True, ""

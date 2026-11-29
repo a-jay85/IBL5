@@ -29,6 +29,15 @@ def test_python_comment_edit_passes_docstring_fails():
     assert ok is False and "code line" in why
 
 
+def test_python_comment_that_cuts_a_backslash_continuation_is_rejected():
+    """Every changed row is a comment token, so only the AST compare can catch the code change."""
+    for tail, reason in (("+ b", "code-changed"), ("    + b", "unparsed")):
+        pre = f"x = a \\\n{tail}\n"
+        post = f"x = a \\\n# note\n{tail}\n"
+        ch = FileChange(path="m.py", status="M", pre=pre, post=post, removed=[], added=[2])
+        assert comment_only([ch]) == (False, f"m.py: {reason}")
+
+
 def test_shell_hash_line_in_heredoc_or_string_is_code():
     pre = "#!/bin/bash\ncat <<EOF\n# keep a\nEOF\n"
     post = "#!/bin/bash\ncat <<EOF\n# keep b\nEOF\n"

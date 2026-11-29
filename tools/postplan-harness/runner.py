@@ -1902,6 +1902,9 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                            gh_cmd=None, run_git=None) -> str:
     """Push with bounded stale-lease / stale-base retry. Returns pushed HEAD sha, or ""
     when disabled. Raises HarnessError("push-retry-cap") once the cap is spent.
+    The pre-push reconcile runs only when local HEAD holds nothing the tracking ref
+    lacks. With local commits ahead, the push goes out under the lease and a moved
+    remote is handled by the stale-lease path below (backlog#2036).
     A stale lease on a LiveGit push also probes the branch's own remote tip after the
     re-rebase: an owned tip (tree-equivalent or patch-series-equivalent to HEAD, or
     equivalent to / an update-branch merge onto the old lease) becomes the new lease; a
@@ -1915,8 +1918,17 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
     if pr and worktree:
         branch = git.branch()
         expected = gitutil.tracking_sha(branch, worktree, run_git=run_git)
-        if expected:
-            r = gitutil.reconcile_remote_head(pr, expected, git.head(), branch, worktree,
+        local = git.head()
+        if expected and not gitutil.local_has_nothing_unpushed(local, expected, worktree,
+                                                               run_git=run_git):
+            # Local holds commits the remote lacks. Adopting a moved remote here would
+            # reset them away (backlog#2036). Push instead: the explicit lease rejects a
+            # moved remote, and the stale-lease path below re-rebases the local commits
+            # and adopts an owned tip (_reclaim_stale_lease) or fails closed on a foreign one.
+            log(f"{phase}: local {local[:8]} is ahead of {expected[:8]}; "
+                "pushing under the lease")
+        elif expected:
+            r = gitutil.reconcile_remote_head(pr, expected, local, branch, worktree,
                                               gh_cmd=gh_cmd, run_git=run_git,
                                               allow_stacked_child=False)  # pre-push site never adopts a stacked child
             if r.action == "diverged":

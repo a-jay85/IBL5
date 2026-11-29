@@ -135,14 +135,20 @@ def trim_job_log(raw: str, max_lines: int = JOB_LOG_MAX_LINES) -> str:
     """The failed step of a raw jobs-API log. Strips ANSI escapes, keeps from the last
     `##[group]` line at or before the first `##[error]` line to the end (the whole log
     when no line has `##[error]`), then the last `max_lines` lines, under a header
-    naming the kept range."""
+    naming the kept range. When that tail cap would drop the first `##[error]` (later
+    steps made the log long), the window instead ends a quarter of `max_lines` after
+    that error, so the model still sees the failure."""
     lines = _ANSI.sub("", raw or "").splitlines()
     start = 0
     first_err = next((i for i, ln in enumerate(lines) if "##[error]" in ln), None)
     if first_err is not None:
         start = next((i for i in range(first_err, -1, -1) if "##[group]" in lines[i]), 0)
     start = max(start, len(lines) - max_lines)
-    kept = lines[start:]
+    end = len(lines)
+    if first_err is not None and start > first_err:
+        end = min(len(lines), first_err + max_lines // 4 + 1)
+        start = max(0, end - max_lines)
+    kept = lines[start:end]
     header = f"(raw jobs API log: lines {start + 1}-{start + len(kept)} of {len(lines)})"
     return "\n".join([header, *kept]) + "\n"
 

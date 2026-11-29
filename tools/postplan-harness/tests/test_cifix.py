@@ -356,6 +356,18 @@ def test_trim_job_log_keeps_failed_step():
     assert capped[-1] == "line-999"
 
 
+def test_trim_job_log_long_log_keeps_first_error():
+    """Later steps made the log longer than the cap: the first error stays in view."""
+    lines = [f"noise-{i}" for i in range(1000)]
+    lines[300] = "2026-10-10T18:44:05Z ##[error]Process completed with exit code 1."
+    out = cifix.trim_job_log("\n".join(lines) + "\n")
+    kept = out.splitlines()
+    assert kept[0] == "(raw jobs API log: lines 2-401 of 1000)"
+    assert len(kept) == 1 + 400
+    assert "##[error]Process completed with exit code 1." in out
+    assert "noise-999" not in out
+
+
 def test_trim_job_log_strips_ansi():
     raw = "\x1b[36;1m##[group]Run bin/check-prose\x1b[0m\n\x1b[36;1mboom\x1b[0m\n"
     out = cifix.trim_job_log(raw)

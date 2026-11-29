@@ -271,6 +271,7 @@ for a in "$@"; do
     [ "$prev" = "--body-file" ] && cp "$a" "$AT_BODY"
     prev="$a"
 done
+[ -n "${AT_FAIL_POST:-}" ] && exit 1
 exit 0
 STUB
     chmod +x "$AT_DIR/gh"
@@ -325,6 +326,33 @@ STUB
     OUT="$(at attach 7 "$AT_DIR/missing.md")"; RC=$?
     [ "$RC" -eq 2 ] && ok "attach missing file exits 2" || fail "attach missing file exits 2 (got $RC)"
     want "attach missing file names it" "$OUT" "no such file"
+    printf 'body\n' > "$AT_DIR/bad name.md"
+    OUT="$(at attach 7 "$AT_DIR/bad name.md")"; RC=$?
+    [ "$RC" -eq 2 ] && ok "attach bad file name exits 2" || fail "attach bad file name exits 2 (got $RC)"
+    want "attach bad file name names the rule" "$OUT" "file name must match"
+    [ ! -s "$AT_LOG" ] && ok "attach bad file name never calls gh" || fail "attach bad file name never calls gh"
+    printf '%*s' 65001 '' > "$AT_DIR/big.md"
+    OUT="$(at attach 7 "$AT_DIR/big.md")"; RC=$?
+    [ "$RC" -eq 2 ] && ok "attach oversize exits 2" || fail "attach oversize exits 2 (got $RC)"
+    want "attach oversize names the cap" "$OUT" "GitHub caps a comment"
+    [ ! -s "$AT_LOG" ] && ok "attach oversize never calls gh" || fail "attach oversize never calls gh"
+
+    # Case 21 (cont.): a failed post or a failed hash exits 3 and never reports success.
+    printf '[]' > "$AT_COMMENTS"
+    OUT="$(AT_FAIL_POST=1 at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 3 ] && ok "attach failed create exits 3" || fail "attach failed create exits 3 (got $RC)"
+    if grep -qF "created #7" <<< "$OUT"; then fail "attach failed create reports no success"; else ok "attach failed create reports no success"; fi
+    printf '[{"id":5,"body":"<!-- backlog-report: %s sha256:000000000000 -->\\nold"}]' "$BASE" > "$AT_COMMENTS"
+    OUT="$(AT_FAIL_POST=1 at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 3 ] && ok "attach failed update exits 3" || fail "attach failed update exits 3 (got $RC)"
+    if grep -qF "updated #7" <<< "$OUT"; then fail "attach failed update reports no success"; else ok "attach failed update reports no success"; fi
+    mkdir "$AT_DIR/nopy"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$AT_DIR/nopy/python3"
+    chmod +x "$AT_DIR/nopy/python3"
+    OUT="$(PATH="$AT_DIR/nopy:$PATH" at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 3 ] && ok "attach hash failure exits 3" || fail "attach hash failure exits 3 (got $RC)"
+    want "attach hash failure names the step" "$OUT" "could not hash"
+    [ ! -s "$AT_LOG" ] && ok "attach hash failure never calls gh" || fail "attach hash failure never calls gh"
     unset AT_LOG AT_BODY AT_COMMENTS
 else
     h_skip "Cases 16-21 attach (jq or python3 not installed)"

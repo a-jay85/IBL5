@@ -1687,10 +1687,27 @@ sg_status "$P_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
 sg_runs "human-signoff dispatch pr=42 head=$P_SHA (retry)" \
     "human-signoff dispatch pr=420 head=$P_SHA" \
     "human-signoff dispatch pr=4 head=$P_SHA"
+sg12_ok=1
 sg_sweep $((G_UPD + 7201))
-if sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re-run 1 of 2)"; then
-    ok "SG12 near-miss run titles do not count toward the bound"
-else fail "SG12 near-miss run titles do not count toward the bound ($(sg_diag))"; fi
+sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re-run 1 of 2)" \
+    || { sg12_ok=0; echo "  SG12 exact match -> $(sg_diag)" >&2; }
+# A copy that matches titles with startswith($t) counts the " (retry)" title, so these
+# fixtures can tell the exact match from a prefix match.
+sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
+cp "$SCRIPT_DIR/lib/gh-retry.sh" "$sg12_dir/lib/"
+sg12_src="$(cat "$SETTLE")"
+sg12_exact='select(.title == $t)'
+sg12_prefix='select(.title | startswith($t))'
+sg12_mutant="${sg12_src/"$sg12_exact"/$sg12_prefix}"
+printf '%s\n' "$sg12_mutant" > "$sg12_dir/settle-pr-status"
+chmod +x "$sg12_dir/settle-pr-status"
+rm -f "$PFIX/hs-dispatched.jsonl"
+SETTLE="$sg12_dir/settle-pr-status" sg_sweep $((G_UPD + 7201))
+{ grep -qF -- "$sg12_prefix" "$sg12_dir/settle-pr-status" \
+        && sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re-run 2 of 2)"; } \
+    || { sg12_ok=0; echo "  SG12 prefix-match copy -> $(sg_diag)" >&2; }
+if [ "$sg12_ok" -eq 1 ]; then ok "SG12 near-miss run titles do not count toward the bound"
+else fail "SG12 near-miss run titles do not count toward the bound"; fi
 
 # SG13: the bound also counts dispatch runs linked from the head's status history.
 new_case sg13

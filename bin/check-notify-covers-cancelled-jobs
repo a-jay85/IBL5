@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# check-notify-covers-cancelled-jobs: an alert job must also fire when a needed
+# job ends 'cancelled'. A job that hits timeout-minutes ends 'cancelled' and the
+# jobs after it end 'skipped', so a failure-only alert stays silent (backlog#1973).
+#
+# Per job under jobs:, reading the job-level if: only:
+#   Rule A. If the if: tests needs.<X>.result == 'cancelled' for any needed job,
+#           it must test it for every job in needs.
+#   Rule B. If the job id contains notify or alert, the job has needs, and the
+#           if: tests failure (failure(), needs.<X>.result == 'failure' or
+#           contains(needs.*.result, 'failure')), it must test cancelled for
+#           every job in needs.
+# contains(needs.*.result, 'cancelled') covers every needed job.
+# Opt out with a comment line inside the job: # notify-cancelled-ok: <reason>
+# Use it only for a job that must not run on cancel (smoke-prod.yml
+# rollback-and-notify reverts and pushes production).
+# POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
+# Usage: bin/check-notify-covers-cancelled-jobs [workflow.yml ...]
+# Exit 0 clean, 1 on a finding, 2 on a usage or parse error.
+# gate-backtest-argv:
+set -euo pipefail
+
+me=check-notify-covers-cancelled-jobs
+files=()
+for a in "$@"; do
+    case "$a" in
+        -*) echo "$me: unknown option: $a" >&2
+            echo "usage: bin/$me [workflow.yml ...]" >&2; exit 2 ;;
+        *) files+=("$a") ;;
+    esac
+done
+if [ "${#files[@]}" -eq 0 ]; then
+    root="$(git rev-parse --show-toplevel)"
+    files=("$root"/.github/workflows/*.yml)
+fi
+
+prog=$(cat <<'AWK'
+function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+function reset() { job = ""; jline = 0; nneeds = 0; needs_bad = 0; cond = ""; inif = 0; inneeds = 0; optout = 0; optbad = 0 }
+function addneeds(s,   k, parts, i, t) {
+    k = split(s, parts, ",")
+    for (i = 1; i <= k; i++) { t = trim(parts[i]); gsub(/["']/, "", t); if (t != "") needs[++nneeds] = t }
+}
+function flush(   c, i, x, miss, allc, anyc, failt, alert) {
+    if (job == "") return
+    if (needs_bad) {
+        printf "%s:%d: %s: unparseable needs (write it on one line or as a block list)\n", f, jline, job
+        rc = 2; reset(); return
+    }
+    if (optbad) { printf "%s:%d: %s: notify-cancelled-ok marker has no reason\n", f, jline, job; if (rc < 1) rc = 1 }
+    c = cond; gsub(/[[:space:]]/, "", c); gsub(/"/, "'", c)
+    allc = index(c, "contains(needs.*.result,'cancelled')") > 0
+    anyc = c ~ /needs\.[A-Za-z0-9_-]+\.result=='cancelled'/
+    failt = index(c, "failure()") > 0 || index(c, "contains(needs.*.result,'failure')") > 0 || c ~ /needs\.[A-Za-z0-9_-]+\.result=='failure'/
+    alert = job ~ /notify|alert/ && failt
+    if (nneeds > 0 && !allc && !optout && (anyc || alert)) {
+        miss = ""
+        for (i = 1; i <= nneeds; i++) { x = needs[i]; if (index(c, "needs." x ".result=='cancelled'") == 0) miss = miss " " x }
+        if (miss != "") { printf "%s:%d: %s: if: does not alert when these needed jobs end cancelled:%s\n", f, jline, job, miss; if (rc < 1) rc = 1 }
+    }
+    reset()
+}
+BEGIN { rc = 0; injobs = 0; reset() }
+/^jobs:[[:space:]]*$/ { injobs = 1; next }
+!injobs { next }
+/^[^[:space:]#]/ { flush(); injobs = 0; next }
+/^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { flush(); job = $0; sub(/^  /, "", job); sub(/:.*/, "", job); jline = NR; next }
+job == "" { next }
+/^[[:space:]]*#[[:space:]]*notify-cancelled-ok:/ { r = $0; sub(/^[^:]*notify-cancelled-ok:/, "", r); if (trim(r) == "") optbad = 1; else optout = 1; next }
+inif && ($0 ~ /^[[:space:]]*$/ || $0 ~ /^      /) { if ($0 !~ /^[[:space:]]*#/) cond = cond " " $0; next }
+inif { inif = 0 }
+inneeds && /^[[:space:]]+-[[:space:]]/ { s = $0; sub(/^[[:space:]]+-[[:space:]]*/, "", s); sub(/[[:space:]]+#.*$/, "", s); addneeds(s); next }
+inneeds && /^[[:space:]]*(#.*)?$/ { next }
+inneeds { inneeds = 0 }
+/^    needs:/ {
+    s = $0; sub(/^    needs:[[:space:]]*/, "", s); sub(/[[:space:]]+#.*$/, "", s)
+    if (s == "") inneeds = 1
+    else if (s ~ /^\[/) { if (s !~ /\]$/) needs_bad = 1; else { gsub(/\[/, "", s); gsub(/\]/, "", s); addneeds(s) } }
+    else addneeds(s)
+    next
+}
+/^    if:/ { s = $0; sub(/^    if:[[:space:]]*/, "", s); cond = (s ~ /^[>|]/) ? "" : s; inif = 1; next }
+END { flush(); exit rc }
+AWK
+)
+
+rc=0
+for f in "${files[@]}"; do
+    if [ ! -f "$f" ]; then echo "$me: no such file: $f" >&2; rc=2; continue; fi
+    frc=0
+    awk -v f="$f" "$prog" "$f" || frc=$?
+    if [ "$frc" -gt "$rc" ]; then rc=$frc; fi
+done
+if [ "$rc" -eq 1 ]; then
+    echo "$me: add needs.<job>.result == 'cancelled' to the if: and a cancelled branch to the message step, or mark a job that must not run on cancel with '# notify-cancelled-ok: <reason>'" >&2
+elif [ "$rc" -eq 0 ]; then
+    echo "$me: OK (${#files[@]} workflow files)"
+fi
+exit "$rc"

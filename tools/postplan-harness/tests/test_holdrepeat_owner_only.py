@@ -164,10 +164,20 @@ def test_malformed_hold_kinds_fail_open(tmp_path, bad):
     assert hr.human_only_names(d, SLUG) is None
 
 
-@pytest.mark.parametrize("reason", ["state=ONE-WAY", "state=MISSING after 1 retry",
-                                    "state=SELF-GOVERNING-X", ""])
+@pytest.mark.parametrize("reason", ["state=MISSING", "state=MISSING after 1 retry",
+                                    "state=MALFORMED", "state=UNREADABLE",
+                                    "state=SELF-GOVERNING-X", "state=ONE-WAY-X", ""])
 def test_kind_a_requires_exact_state(reason):
     assert hr.owner_only_kinds([_cond(18, reason)]) == []
+
+
+def test_one_way_is_an_owner_only_kind(tmp_path):
+    d = str(tmp_path)
+    _seed(d, [_cond(7), _cond(18, "state=ONE-WAY")])
+    assert hr.load_record(d, SLUG)["hold_kinds"] == [hr.KIND_ONE_WAY]
+    assert hr.human_only_names(d, SLUG) == "7 plan-auto-merge-hold, owner approval"
+    assert "owner approval" in hr.owner_only_decline(d, SLUG, "fp")
+    assert hr.owner_only_decline(d, SLUG, "other-fp") is None
 
 
 def test_kind_b_tag_must_lead():

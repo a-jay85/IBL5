@@ -420,7 +420,13 @@ function perm_range_hi(e,    k) {
     return (k <= ntk) ? tl[k] : tl[e]
 }
 
-function report(f, ln, cls, detail) {
+# report: print one finding. During pass 2 of the permission check (perm_pass2 = 1) a line
+# already printed for this file and line is dropped, so a quoted flag that pass 1 also saw
+# prints once.
+function report(f, ln, cls, detail,    key) {
+    key = f SUBSEP ln SUBSEP cls SUBSEP detail
+    if (perm_pass2 && (key in rseen)) return
+    rseen[key] = 1
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -510,6 +516,49 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
         }
     }
 }
+# dq: the text a quoted or escaped argv word stands for. A leading $' opener loses its $,
+# then unq deletes every quote and backslash.
+function dq(w,    sq, t) {
+    sq = sprintf("%c", 39)
+    t = w
+    if (substr(t, 1, 2) == "$" sq) t = substr(t, 2)
+    return unq(t)
+}
+# perm_ansi_name: 1 when a $'...' part of w, preceded by nothing but dashes, uses an escape
+# that can change the flag: one that can spell the leading "-" ($'\x2d-permission-mode=x'),
+# or any backslash in a body that is itself a flag name or name=value (a letter follows
+# the dashes, so a frontmatter prompt that opens "---\n" passes).
+function perm_ansi_name(w,    sq, i, p, t) {
+    sq = sprintf("%c", 39)
+    i = index(w, "$" sq)
+    if (i == 0) return 0
+    p = unq(substr(w, 1, i - 1))
+    if (p !~ /^-*$/) return 0
+    t = p substr(w, i + 2)
+    return (t ~ /^-*\\([xuUc]|[0-7])/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/)
+}
+# perm_check2: pass 2 of the permission check. Each quoted or escaped word that spells a
+# flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
+# Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
+function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox) {
+    if (perm_marker && perm_rl > 0) return
+    psfx = perm_marker ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
+    n = 0
+    for (a = 1; a <= nav; a++) {
+        ot[a] = avt[a]; ox[a] = avx[a]
+        if (avt[a] != "X") continue
+        if (perm_ansi_name(avx[a])) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        u = dq(avx[a])
+        if (u !~ /^-/) continue
+        if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
+        nm = u; sub(/=.*/, "", nm)
+        if (!perm_static(nm)) { report(f, ln, "permission", "flag name is not a static literal: " avx[a] psfx); continue }
+        if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
+        avt[a] = "W"; avx[a] = u; n++
+    }
+    if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
+    for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a] }
+}
 # site_finish: run the five checks for one call site. av holds the argv tokens.
 function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag) {
     calls++
@@ -539,7 +588,8 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)
     }
-    perm_check(f, ln, sfx)
+    perm_check(f, ln, sfx)   # pass 1: the argv as written
+    perm_check2(f, ln, sfx)  # pass 2: quoted flag words read unquoted
 }
 
 function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {

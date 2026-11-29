@@ -168,7 +168,7 @@ want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST" "!cancell
 want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
 
 # mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
-HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p')
+HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''
 HS_T_FAKE="$HS_T_DIR/fake"
 mkdir -p "$HS_T_FAKE/bin" "$HS_T_FAKE/ws/.hs-base/bin"
 ln -s "$REPO_ROOT/bin/lib" "$HS_T_FAKE/ws/.hs-base/bin/lib"
@@ -208,7 +208,7 @@ if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
 # post-status after the owner removed human-approved. The run: script is taken
 # from the yml and run with a fake gh that logs each status POST.
 HS_P_DIR=$(mktemp -d)
-HS_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$REPO_ROOT/.github/workflows/human-signoff.yml" | sed -n '/^        run: |$/,$s/^          //p')
+HS_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$REPO_ROOT/.github/workflows/human-signoff.yml" | sed -n '/^        run: |$/,$s/^          //p') || HS_P_BODY=''
 cat > "$HS_P_DIR/gh" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in

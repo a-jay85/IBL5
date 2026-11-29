@@ -1,0 +1,16 @@
+{
+  "agent": null,
+  "authorLogin": "a-jay85",
+  "authorType": "User",
+  "body": "<!-- label: nit -->\n<!-- score: 72 -->\n**Nit** \u00b7 bug class: `stale-comment` \u00b7 other instances: `bin/pr-cycle-tick:15`, `bin/pr-cycle-tick-cron-setup:70`, `bin/fixtures/launchd-sched/pr-cycle-tick.plist.golden:23`\n\nThe header comment at line 15 still says an idle tick \"exits before bin/pr-cycle and its _auth_probe, so it makes no Claude call\". This PR makes that false. With no PR to rescue, usage zone `normal` and a pending `agent-row` row, the post-merge sweep starts `claude -p`. A reader who trusts line 15 would think an idle tick spends no quota. Lines 21-23 were updated and line 15 was missed. `bin/pr-cycle-tick-cron-setup:70` and `bin/fixtures/launchd-sched/pr-cycle-tick.plist.golden:23` also say claude is reached only through the `bin/pr-cycle` worker. Comment text only; runtime behavior is unaffected.\n\nhttps://github.com/a-jay85/IBL5/blob/1a11672450bf4f0a42f3e4f902d9708de3a688e6/bin/pr-cycle-tick#L14-L23",
+  "commentId": 4732446604,
+  "id": "PRRT_kwDODhWJRc69Qj7c",
+  "isOutdated": false,
+  "isResolved": true,
+  "lastAuthorLogin": "a-jay85",
+  "lastAuthorType": "User",
+  "lastBody": "Deferred to a-jay85/IBL5-backlog#2062",
+  "line": 22,
+  "path": "bin/pr-cycle-tick",
+  "score": 72
+}

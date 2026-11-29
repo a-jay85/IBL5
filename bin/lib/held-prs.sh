@@ -146,3 +146,56 @@ hp_format_line() {
     out="$(printf '%s' "${out:-unknown}" | tr -s ' ')"
     printf '#%s  %s  %s  %s\n' "$1" "$2" "$title" "$out"
 }
+
+# hp_is_draft <pr-json>: true when the PR is a draft. --stuck never lists drafts.
+hp_is_draft() {
+    jq -e '(.isDraft // false) == true' >/dev/null 2>&1 <<< "$1"
+}
+
+# hp_required_reasons <ctx=state lines> [ctx]: one plain reason per required
+# context that is failing or cancelled (pending and absent print nothing).
+# With [ctx], only that context. States come from pr-triage's state_of, which
+# already merges commit statuses, so a human-signoff status counts.
+hp_required_reasons() {
+    local line ctx st
+    while IFS= read -r line; do
+        if [ -z "$line" ]; then continue; fi
+        ctx="${line%=*}"; st="${line##*=}"
+        if [ -n "${2:-}" ] && [ "$ctx" != "$2" ]; then continue; fi
+        case "$st" in
+            failing) printf '%s check failing\n' "$ctx" ;;
+            cancelled) printf '%s check cancelled\n' "$ctx" ;;
+        esac
+    done <<< "$1"
+    return 0
+}
+
+# hp_armed_blockers <mss> <thread-note> <ctx=state lines>: reasons an ARMED PR
+# cannot merge by waiting. Empty output means waiting may clear it.
+hp_armed_blockers() {
+    if [ "$1" = "DIRTY" ]; then printf '%s\n' "merge conflict (DIRTY)"; fi
+    if [ -n "$2" ]; then printf 'open review thread (%s)\n' "${2//;/,}"; fi
+    hp_required_reasons "$3"
+    return 0
+}
+
+# hp_owner_approve_refusal <trusted-comments-json>: when the LAST comment of the
+# owner-approve family (line-anchored markers: mode=, :armed, -carry, :refused) is
+# a refusal AND some approval (mode=) comment exists, print one plain reason.
+hp_owner_approve_refusal() {
+    jq -r '
+        def fam: (.body // "") as $b
+            | if ($b | test("(^|\n)<!-- owner-approve:refused -->")) then "refused"
+              elif ($b | test("(^|\n)<!-- owner-approve(:armed -->| mode=|-carry )")) then "clear"
+              else empty end;
+        ([ .[] | select((.body // "") | test("(^|\n)<!-- owner-approve mode=")) ] | length) as $approvals
+        | ([ .[] | {b: (.body // ""), f: fam} ] | last) as $l
+        | if $approvals > 0 and $l != null and $l.f == "refused" then
+            ([ $l.b | split("\n")[] | select(contains("Not armed by bin/owner-approve: ")) ] | first
+              // "Not armed by bin/owner-approve: reason not stated")
+            | sub("^.*Not armed by bin/owner-approve: "; "")
+            | gsub(";"; ",") | gsub("  +"; " ")
+            | "owner-approve refused: " + .
+          else empty end
+    ' <<< "${1:-[]}" 2>/dev/null || true
+}

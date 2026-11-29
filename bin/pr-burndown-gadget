@@ -5,7 +5,7 @@
 
 Render the /pr-burndown scoreboard: one row per PR that needs the owner, each with
 an expandable card. Live state comes from `bin/pr-triage --card N` and
-`bin/pr-triage --held`. The judgment file holds only the words a model writes
+`bin/pr-triage --stuck`. The judgment file holds only the words a model writes
 (titles, calls, red-cell notes, card prose, options, pick). This script reads
 GitHub through bin/pr-triage and writes only the --out file.
 
@@ -956,7 +956,7 @@ def main(argv: List[str]) -> int:
 
     default_triage = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pr-triage")
     triage = os.environ.get("PR_BURNDOWN_TRIAGE_CMD") or default_triage
-    held_text, held_ok = run_triage(triage, ["--held"])
+    held_text, held_ok = run_triage(triage, ["--stuck"])
     held = parse_held(held_text)
     held_failed = not held_ok
 

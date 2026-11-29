@@ -64,6 +64,9 @@
 # (the pr-ready-verdict sticky comment's "Auto-merge held:" block), then live
 # state (merge conflict, red/pending checks, HOLDS tokens), de-duplicated.
 # "unknown" when nothing explains the hold. Read-only; cannot combine with --arm.
+# --stuck lists the --held rows for every author, plus each armed PR blocked by
+# something waiting cannot clear (failing/cancelled required check, DIRTY, open
+# thread, owner-approve refusal). Pending checks and BEHIND never list it.
 #
 # --card N prints one PR's decision-card data (head, ci, open threads, sticky verdict
 # CURRENT/STALE, merge danger, visual links, live post-plan run, worktree, owner
@@ -92,7 +95,7 @@ source "$SCRIPT_DIR/lib/held-prs.sh"
 
 usage() {
     cat <<'EOF'
-Usage: bin/pr-triage [--arm | --held | --card N] [--help|-h]
+Usage: bin/pr-triage [--arm | --held | --stuck | --card N] [--help|-h]
 
 Classifies every OPEN PR into one bucket (first-match-wins) and prints a report.
 
@@ -109,6 +112,12 @@ Options:
                conflict, red/pending checks, HOLDS tokens). Prints "unknown"
                when nothing explains the hold. Read-only; cannot be combined
                with --arm (exit 2).
+  --stuck      List every open, non-draft PR that needs an owner or bot
+               step: each PR without auto-merge (any author), and each
+               armed PR with a failing or cancelled required check, a
+               merge conflict, an open review thread, or an owner-approve
+               refusal after an approval. Same columns as --held. Read-only;
+               cannot be combined with --arm, --held or --card (exit 2).
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
@@ -148,6 +157,7 @@ EOF
 
 ARM=0
 HELD=0
+STUCK=0
 CARD=0
 WANT_CARD=0
 for arg in "$@"; do
@@ -176,6 +186,9 @@ for arg in "$@"; do
             ;;
         --held)
             HELD=1
+            ;;
+        --stuck)
+            STUCK=1
             ;;
         --help|-h)
             usage
@@ -212,6 +225,24 @@ if [ "$ARM" = "1" ] && [ "$HELD" = "1" ]; then
     exit 2
 fi
 
+if [ "$CARD" != "0" ] && [ "$STUCK" = "1" ]; then
+    echo "--card cannot be combined with --stuck" >&2
+    usage >&2
+    exit 2
+fi
+
+if [ "$ARM" = "1" ] && [ "$STUCK" = "1" ]; then
+    echo "--stuck and --arm are mutually exclusive (--stuck is read-only)" >&2
+    usage >&2
+    exit 2
+fi
+
+if [ "$HELD" = "1" ] && [ "$STUCK" = "1" ]; then
+    echo "--stuck and --held are mutually exclusive (pick one list)" >&2
+    usage >&2
+    exit 2
+fi
+
 if ! gh auth status >/dev/null 2>&1; then
     echo "ERROR: GitHub CLI is not authenticated." >&2
     echo "Run 'gh auth login' to authenticate, then retry." >&2
@@ -231,10 +262,11 @@ fi
 # --held keeps only the viewer's PRs. An unresolved login would silently filter
 # every PR out and read as "nothing held", so it is a hard error instead.
 ME=""
-if [ "$HELD" = "1" ]; then
+if [ "$HELD$STUCK" != "00" ]; then
+    need_flag=--held; if [ "$STUCK" = "1" ]; then need_flag=--stuck; fi
     ME="$($GH_API_CMD user 2>/dev/null | jq -r '.login // ""' 2>/dev/null || true)"
     if [ -z "$ME" ]; then
-        echo "ERROR: cannot resolve your GitHub login (gh api user); --held needs it." >&2
+        echo "ERROR: cannot resolve your GitHub login (gh api user); $need_flag needs it." >&2
         exit 2
     fi
 fi
@@ -590,7 +622,7 @@ for ctx in "${REQUIRED[@]}"; do
 done
 ROW_FMT="%-${W_PR}s  %-${W_BUCKET}s  %-${W_ACTION}s  %-${W_MSS}s  %-${W_CLEAR}s  ${CHECK_FMT}%s\n"
 
-if [ "$HELD" = "0" ]; then
+if [ "$HELD$STUCK" = "00" ]; then
     # shellcheck disable=SC2059  # ROW_FMT is built above from constants, never from input
     printf "$ROW_FMT" "PR#" "BUCKET" "NEXT-ACTION" "MSS" "CLEARANCE" \
         "${CHECK_HDRS[@]}" "HOLDS"
@@ -692,11 +724,17 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         ROWS=$((ROWS + 1))
         continue
     fi
+    if [ "$STUCK" = "1" ] && hp_is_draft "$PR"; then
+        # Counted as reported: the post-loop guard compares ROWS to PR_COUNT.
+        ROWS=$((ROWS + 1))
+        continue
+    fi
     url="$(echo "$PR" | jq -r '.url // ""')"
 
     # --- live check-runs for this PR's head SHA (dedupe: latest run per name) ---
-    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null \
-        || echo '{"check_runs":[]}')"
+    cr_status=ok
+    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" \
+        || { cr_status=failed; CR_JSON='{"check_runs":[]}'; }
     LATEST="$(echo "$CR_JSON" | jq '[.check_runs | group_by(.name) | .[]
         | sort_by(.completed_at // .started_at) | last]')"
 
@@ -793,10 +831,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     check_states=()
     blocked_check=0
     cancelled_ctx=""
+    ctx_states=""
     armable_checks_green=1
     for ctx in "${REQUIRED[@]}"; do
         st="$(state_of "$LATEST" "$ctx")"
         check_states+=("$st")
+        ctx_states+="$ctx=$st"$'\n'
         [ "$st" != "green" ] && armable_checks_green=0
         if is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
             blocked_check=1
@@ -914,6 +954,36 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     row_holds="$holds"
     if [ -n "$verdict_holds" ]; then
         if [ "$row_holds" = "-" ]; then row_holds="$verdict_holds"; else row_holds="$row_holds $verdict_holds"; fi
+    fi
+
+    if [ "$STUCK" = "1" ]; then
+        stuck_author="$(jq -r '.author.login // ""' <<< "$PR")"
+        stuck_extra=""
+        if [ "$comments_status" = "failed" ]; then
+            stuck_extra+="could not read PR comments"$'\n'
+        fi
+        if [ "$cr_status" = "failed" ]; then
+            stuck_extra+="could not read check runs"$'\n'
+        fi
+        stuck_extra+="$(hp_owner_approve_refusal "$trusted_json")"
+        if [ -z "$am_armed" ]; then  # unarmed rows always list
+            if [ "$stuck_author" != "$ME" ]; then
+                stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
+            fi
+            reasons="$(hp_sticky_reasons "$sticky"; \
+                hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+                hp_required_reasons "$ctx_states" human-signoff; \
+                printf '%s\n' "$stuck_extra")"
+            hp_format_line "$num" "${url:--}" "$title" "$reasons"
+        else
+            reasons="$(hp_armed_blockers "$mss" "${open_threads:+${thread_note:-open thread}}" "$ctx_states"; \
+                printf '%s\n' "$stuck_extra")"
+            if [ -n "${reasons//[$'\n']/}" ]; then
+                hp_format_line "$num" "${url:--}" "$title" "$reasons"
+            fi
+        fi
+        ROWS=$((ROWS + 1))
+        continue
     fi
 
     if [ "$HELD" = "1" ]; then

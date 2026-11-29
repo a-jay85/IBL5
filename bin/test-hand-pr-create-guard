@@ -2,8 +2,9 @@
 # shellcheck shell=bash
 #
 # bin/test-hand-pr-create-guard — regression tests for
-# bin/lib/hand-pr-create-guard.py, its corpus fixture and its wiring in
-# .claude/settings.json.
+# bin/lib/hand-pr-create-guard.py, its corpus fixture, its wiring in
+# .claude/settings.json, its entry in .github/workflows/harness-legs.txt and
+# its mention in .claude/rules/auto-commit.md.
 #
 # Run: bin/test-hand-pr-create-guard  (exit 0 = all pass, 1 = a case failed)
 
@@ -175,5 +176,42 @@ for shape in ssh-url scp-url; do
     run_hook "$(hook_json 'gh pr create --fill' "$TMP/$shape")"
     assert_eq "T11 $shape origin: exit 2" "$RC" "2"
 done
+
+# ── T12: CI runs this harness; a renamed legs entry fails coverage ───────────
+echo ""
+echo "# T12 harness-legs"
+LEGS="$REPO_ROOT/.github/workflows/harness-legs.txt"
+LEGS_COPY="$TMP/harness-legs.txt"
+assert_eq "T12: bin/test-hand-pr-create-guard listed exactly once" \
+    "$(grep -cE '^[0-9]+ bin/test-hand-pr-create-guard$' "$LEGS")" "1"
+sed -E 's#^([0-9]+) bin/test-hand-pr-create-guard$#\1 bin/test-hand-pr-create-guardX#' \
+    "$LEGS" > "$LEGS_COPY"
+assert_eq "T12: temp copy lists bin/test-hand-pr-create-guardX" \
+    "$(grep -cE '^[0-9]+ bin/test-hand-pr-create-guardX$' "$LEGS_COPY")" "1"
+# The checker resolves script paths from cwd. CI runs it on the unmodified file,
+# so only the renamed copy runs here (each run takes about 13 s).
+ERR="$(cd "$REPO_ROOT" && bin/run-shell-harnesses --check-coverage "$LEGS_COPY" 2>&1 >/dev/null)"
+RC=$?
+if [ "$RC" -ne 0 ]; then
+    ok "T12: renamed entry exits non-zero"
+else
+    fail "T12: renamed entry exited 0" "$LEGS_COPY"
+fi
+want "T12: stderr names the missing script" "$ERR" \
+    "listed script missing or not executable: bin/test-hand-pr-create-guardX"
+
+# ── T13: the auto-commit rule names the guard ────────────────────────────────
+echo ""
+echo "# T13 rule-route"
+RULE="$REPO_ROOT/.claude/rules/auto-commit.md"
+RULE_COPY="$TMP/auto-commit.md"
+grep -qF 'hand-pr-create-guard' "$RULE"
+assert_eq "T13: auto-commit.md names hand-pr-create-guard" "$?" "0"
+sed 's#bin/lib/hand-pr-create-guard\.py#bin/lib/hand-pr-guard.py#g' \
+    "$RULE" > "$RULE_COPY"
+grep -qF 'bin/lib/hand-pr-guard.py' "$RULE_COPY"
+assert_eq "T13: temp copy names bin/lib/hand-pr-guard.py" "$?" "0"
+grep -qF 'hand-pr-create-guard' "$RULE_COPY"
+assert_eq "T13: grep for hand-pr-create-guard fails on the copy" "$?" "1"
 
 h_done

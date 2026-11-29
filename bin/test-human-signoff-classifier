@@ -203,6 +203,49 @@ hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=u
 rm -rf "$HS_T_DIR"
 if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
 
+# ---- post-status: a label-backed success needs the label still on the PR ----
+# Only the evaluate job has a concurrency group, so an older run can reach
+# post-status after the owner removed human-approved. The run: script is taken
+# from the yml and run with a fake gh that logs each status POST.
+HS_P_DIR=$(mktemp -d)
+HS_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$REPO_ROOT/.github/workflows/human-signoff.yml" | sed -n '/^        run: |$/,$s/^          //p')
+cat > "$HS_P_DIR/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/pulls/7 --jq "*) [ -f "$HS_P_DIR/pull" ] || exit 1; jq -r "$4" "$HS_P_DIR/pull" ;;
+    "api --method POST repos/o/r/statuses/abc "*) printf '%s\n' "$*" >> "$HS_P_DIR/posts" ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "$HS_P_DIR/gh"
+# hs_p_step <state> <verdict>: run the step once; prints the posted state, if any.
+hs_p_step() {
+    : > "$HS_P_DIR/posts"
+    env PATH="$HS_P_DIR:$PATH" HS_P_DIR="$HS_P_DIR" GH_REPO=o/r HEAD_SHA=abc STATE="$1" VERDICT="$2" PR=7 RUN_URL=u \
+        bash -e -c "$HS_P_BODY" > /dev/null 2>&1 || echo "step-failed"
+    sed -n 's/.* -f state=\([a-z]*\) .*/\1/p' "$HS_P_DIR/posts"
+}
+printf '{"labels":[{"name":"human-approved"}]}\n' > "$HS_P_DIR/pull"
+for T_V in keep record; do
+    hs_t_same "post-status: $T_V success posts while the label is on the PR" "$(hs_p_step success "$T_V")" success
+done
+for T_L in '[]' '[{"name":"human-approved-x"}]'; do
+    printf '{"labels":%s}\n' "$T_L" > "$HS_P_DIR/pull"
+    for T_V in keep record; do
+        hs_t_same "post-status: $T_V success posts nothing with labels $T_L" "$(hs_p_step success "$T_V")" ''
+    done
+done
+hs_t_same "post-status: a label-free pass still posts" "$(hs_p_step success pass)" success
+hs_t_same "post-status: a green drop still posts" "$(hs_p_step success drop)" success
+hs_t_same "post-status: a failure always posts" "$(hs_p_step failure hold)" failure
+hs_t_same "post-status: an unknown state posts error" "$(hs_p_step '' '')" error
+hs_t_same "post-status: a superseded verdict posts nothing" "$(hs_p_step success superseded)" ''
+rm -f "$HS_P_DIR/pull"
+for T_V in keep record; do
+    hs_t_same "post-status: $T_V success posts nothing when the label read fails" "$(hs_p_step success "$T_V")" ''
+done
+rm -rf "$HS_P_DIR"
+
 # run_pr <ui_verdict> <labels> — eval the entry gate under production strict mode.
 # Args are passed positionally into bash -c (no interpolation into the script
 # body) so verdicts cannot inject shell.

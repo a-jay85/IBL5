@@ -459,6 +459,18 @@ jobs:
         run: |
           if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
           case "$STATE" in success|failure) ;; *) STATE=error ;; esac
+          # Only the evaluate job has a group, so an older run can finish after the
+          # owner removed human-approved, and its success would replace the newer
+          # run's status. keep and record rest on that label, so their success needs
+          # it still on the PR.
+          case "$STATE:$VERDICT" in
+            success:keep|success:record)
+              LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'any(.labels[]; .name == "human-approved")') || LIVE=unknown
+              if [ "$LIVE" != true ]; then
+                echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+                exit 0
+              fi ;;
+          esac
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
             -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
             echo "::warning::Could not post human-signoff on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"

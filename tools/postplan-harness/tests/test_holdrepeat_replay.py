@@ -79,7 +79,8 @@ def _owner_only_report():
 
 def test_owner_only_replay_declines_pinned():
     report = _owner_only_report()
-    assert report["declines"] == 3
+    # 3 SELF-GOVERNING repeats + 1 ONE-WAY repeat (discord-errors-route, never armed).
+    assert report["declines"] == 4
     assert report["body_only_skips"] == 4
 
 

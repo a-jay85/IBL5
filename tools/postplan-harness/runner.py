@@ -5460,7 +5460,7 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
             return _no("no state dir")
         hr_dir = _state_dir(out_dir, live, state_dir)
         if not holdrepeat.rebase_only_eligible(hr_dir, slug):
-            return _no("last hold is not a subset of {3,7,8}")
+            return _no("last hold is not a subset of {3,7,8} (plus 18 SELF-GOVERNING or ONE-WAY)")
         staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
                                 capture_output=True, timeout=60)
         if staged.returncode != 0:
@@ -5999,7 +5999,8 @@ def main() -> int:
                                    "slug-derived variant selection")
     ap.add_argument("--rebase-only", action="store_true",
                     help="rebase-only mode (live only): when the last hold is a subset of "
-                         "{3,7,8}, rebase onto origin/master, push, and stop before review; "
+                         "{3,7,8} (plus 18 in state SELF-GOVERNING or ONE-WAY), rebase onto "
+                         "origin/master, push, and stop before review; "
                          "otherwise run normally")
     args = ap.parse_args()
     if args.live and args.mode != "isolated":

@@ -162,6 +162,7 @@ def test_harness_versions_procedure_unreadable_blanks_fidelity_only(monkeypatch)
 
 @pytest.mark.usefixtures("stub_ambient_git_show", "standard_review_depth")
 def test_run_fidelity_receives_fidelity_version(monkeypatch, tmp_path):
+    """Fails if the runner passes cache_key["review_version"] to the fidelity arm."""
     from test_review_cache_hit import CANNED_FINDINGS, KEY
     from test_review_cache_write import _drive
 

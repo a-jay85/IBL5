@@ -322,6 +322,7 @@ def _fid_record(**key_over):
 
 
 def test_fidelity_reusable_ignores_review_version():
+    """A reader that compared key.get("review_version") would wrongly miss here."""
     rec = _fid_record(review_version="v-old")
     assert rc.fidelity_reusable(rec, "f1", "d1", "p1") == "r1"
 

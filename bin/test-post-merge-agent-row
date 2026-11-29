@@ -25,7 +25,7 @@ STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
 out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write stage_symlink
 git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
-happy row70 runner_dm launchd_env"
+happy row70 runner_dm launchd_env trailing_space trailing_text"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -90,8 +90,12 @@ pwd -P > "$T/claude.cwd"
 ls -A > "$T/claude.ls"
 cat > "$T/claude.stdin"
 real="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory"
-verdict=done; denials='[]'
+verdict=done; denials='[]'; tail=''   # tail is JSON-escaped text after the verdict
 case "$MODE" in refused|no_change) ;; *) printf 'new line\n' > feedback_probe.md ;; esac
+case "$MODE" in
+    trailing_space) tail='\n \r\n\n' ;;
+    trailing_text) tail='\nbut I did not finish\n' ;;
+esac
 case "$MODE" in
     repo_write) printf 'stray\n' > "$T/root/stray.txt" ;;
     stage_symlink) ln -s /etc/hosts link.md ;;
@@ -104,7 +108,7 @@ case "$MODE" in
     conflict) printf 'concurrent text\n' > "$real/feedback_probe.md" ;;
     timeout) sleep 5 ;;
 esac
-printf '{"is_error":false,"permission_denials":%s,"result":"ok\\nAGENT-ROW-VERDICT: %s"}\n' "$denials" "$verdict"
+printf '{"is_error":false,"permission_denials":%s,"result":"ok\\nAGENT-ROW-VERDICT: %s%s"}\n' "$denials" "$verdict" "$tail"
 [ "$MODE" = session_error ] && exit 1
 exit 0
 STUB
@@ -288,6 +292,14 @@ case_deleted() {
 case_denial() { session_case denial 4 "the session hit a permission denial"; }
 case_refused() { session_case refused 4 "the session did not report done"; }
 case_no_change() { session_case no_change 4 "the session changed no file"; }
+case_trailing_text() { session_case trailing_text 4 "the session did not report done"; }
+case_trailing_space() {
+    # Blank lines or CR after the verdict must not turn a done reply into a failure.
+    mk_case trailing_space; set_mode trailing_space; run_step --pr 7
+    h_eq "trailing_space: exit 0" 0 "$RC"
+    h_eq "trailing_space: real memory file is edited" "new line" "$(probe)"
+    h_contains "trailing_space: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
 case_session_error() { session_case session_error 4 "claude exited 1"; }
 
 case_conflict() {

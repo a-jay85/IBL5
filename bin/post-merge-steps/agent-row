@@ -149,7 +149,9 @@ run_and_apply() {
     [ "$rc" -eq 0 ] || { tail -n 5 "$TMP/out.json.err" || true; session_fail "claude exited $rc"; }
     jq -e '.is_error == false' "$TMP/out.json" >/dev/null || session_fail "the session reported an error"
     jq -e '(.permission_denials // []) | length == 0' "$TMP/out.json" >/dev/null || session_fail "the session hit a permission denial"
-    [ "$(jq -r '.result // ""' "$TMP/out.json" | tail -n 1)" = "$VERDICT_DONE" ] || session_fail "the session did not report done"
+    # Trailing blank lines are dropped first, so the compare sees the last line with text on it.
+    [ "$(jq -r '(.result // "") | sub("\\s+$"; "") | split("\n") | last // ""' "$TMP/out.json")" = "$VERDICT_DONE" ] \
+        || session_fail "the session did not report done"
     collect_changes
     apply_changes
 }

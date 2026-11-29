@@ -726,6 +726,29 @@ else
   fail "rewrap-step-rejects-unknown-flag (rc=$STEP_RC)"
 fi
 
+# bin/post-merge-run calls a step as `bash <step> --pr <N>`.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+run_step -- --pr 4242
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.idle.plist")" = ok ] \
+   && grep -qF 'wrapped and reloaded: com.ibl5.idle' <<<"$STEP_OUT"; then
+  pass "rewrap-step-accepts-runner-pr-flag"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-accepts-runner-pr-flag"
+fi
+
+step_agents
+before="$(agents_snapshot)"
+run_step -- --pr
+if [ "$STEP_RC" = 2 ] && [ "$before" = "$(agents_snapshot)" ] \
+   && grep -qF -e '--pr needs a number' <<<"$STEP_OUT"; then
+  pass "rewrap-step-rejects-pr-without-number"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-rejects-pr-without-number"
+fi
+
 # An empty LSCHED_REWRAP_AGENTS_DIR means unset, so the default dir under HOME is read.
 mkdir -p "$TMP/h/Library/LaunchAgents"
 rw_plist "$TMP/h/Library/LaunchAgents/com.ibl5.homed.plist" /abs/homed

@@ -6,10 +6,14 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/bin/lib/launchd-sched.sh"
 DRY_RUN=0
-for a in "$@"; do
-  case "$a" in
-    --dry-run) DRY_RUN=1 ;;
-    *) printf 'launchd-rewrap-installed: unknown argument: %s\n' "$a" >&2; exit 2 ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
+    --pr)
+      [ "$#" -ge 2 ] || { echo 'launchd-rewrap-installed: --pr needs a number' >&2; exit 2; }
+      shift 2 ;;
+    *) printf 'launchd-rewrap-installed: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 AGENTS_DIR="${LSCHED_REWRAP_AGENTS_DIR:-$HOME/Library/LaunchAgents}"

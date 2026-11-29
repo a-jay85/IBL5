@@ -29,6 +29,19 @@ export interface CspViolation {
 type ProbeWindow = Window & { __iblCspViolations?: CspViolation[] };
 
 /**
+ * A page keeps loading images after the last assertion, so a route can still
+ * be fetching when the test ends. Playwright then fails that fetch and reports
+ * it as an error outside any test. Only that case is ignored here.
+ */
+function rethrowUnlessTestEnded(error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/Test ended|Target page, context or browser has been closed/.test(message)) {
+    return;
+  }
+  throw error;
+}
+
+/**
  * Load every same-origin request a fulfilled page makes (scripts, styles,
  * images, htmx calls) through Playwright. Documents fall through to the next
  * route. Routes added later still run first.
@@ -45,8 +58,12 @@ export async function fetchSubresourcesThroughNode(page: Page): Promise<void> {
       await route.fallback();
       return;
     }
-    const response = await route.fetch();
-    await route.fulfill({ response });
+    try {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    } catch (error) {
+      rethrowUnlessTestEnded(error);
+    }
   });
 }
 
@@ -56,14 +73,18 @@ export async function installCspAttrProbe(page: Page): Promise<void> {
       await route.fallback();
       return;
     }
-    const response = await route.fetch({ maxRedirects: 0 });
-    const headers = response.headers();
-    const policy = headers['content-security-policy'];
-    headers['content-security-policy'] =
-      policy === undefined
-        ? "script-src-attr 'none'"
-        : `${policy}; script-src-attr 'none'`;
-    await route.fulfill({ response, headers });
+    try {
+      const response = await route.fetch({ maxRedirects: 0 });
+      const headers = response.headers();
+      const policy = headers['content-security-policy'];
+      headers['content-security-policy'] =
+        policy === undefined
+          ? "script-src-attr 'none'"
+          : `${policy}; script-src-attr 'none'`;
+      await route.fulfill({ response, headers });
+    } catch (error) {
+      rethrowUnlessTestEnded(error);
+    }
   });
   await fetchSubresourcesThroughNode(page);
 

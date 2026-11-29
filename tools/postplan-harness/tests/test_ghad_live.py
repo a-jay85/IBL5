@@ -385,6 +385,8 @@ def test_code_review_seen_ignores_reviewer_heading_and_gh_failure(tmp_path):
 
 
 def test_live_job_log_uses_jobs_api_with_escape_flag(tmp_path, monkeypatch):
+    """`LiveGh.job_log` calls the jobs API with the escape flag and writes nothing on
+    failure."""
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
     seen = []
     rc = 0

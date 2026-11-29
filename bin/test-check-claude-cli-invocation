@@ -462,7 +462,11 @@ perm_pass perm_q_mode_plan_pass '"--permission-mode=plan"'
 perm_pass perm_q_model_pass '"--model=sonnet"'
 perm_pass perm_q_dash_prompt_pass '"- not a flag"'
 perm_pass perm_q_dash_prompt_var_pass '"- fix $x"'
-perm_pass perm_q_ansi_newline_pass "\$'\\nline'"
+cat > "$T/perm_q_ansi_newline_pass.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p "$p" $'\nline'
+FIX
+expect perm_q_ansi_newline_pass "$T/perm_q_ansi_newline_pass.sh" 0
 perm_pass perm_q_ansi_frontmatter_pass "\$'---\\nnotes'"
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'

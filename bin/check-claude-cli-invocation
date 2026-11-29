@@ -517,12 +517,18 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
         }
     }
 }
-# dq: the text a quoted or escaped argv word stands for. A leading $' opener loses its $,
+# dq: the text a quoted or escaped argv word stands for. At the start of the word, empty
+# quote pairs are dropped and a $' or $" opener loses its $ (bash reads $"..." as "..."),
 # then unq deletes every quote and backslash.
-function dq(w,    sq, t) {
+function dq(w,    sq, t, two) {
     sq = sprintf("%c", 39)
     t = w
-    if (substr(t, 1, 2) == "$" sq) t = substr(t, 2)
+    while (1) {
+        two = substr(t, 1, 2)
+        if (two == sq sq || two == "\"\"") t = substr(t, 3)
+        else if (two == "$" sq || two == "$\"") t = substr(t, 2)
+        else break
+    }
     return unq(t)
 }
 # perm_ansi_name: 1 when a $'...' part of w, preceded by nothing but dashes, uses an escape
@@ -533,7 +539,7 @@ function perm_ansi_name(w,    sq, i, p, t) {
     sq = sprintf("%c", 39)
     i = index(w, "$" sq)
     if (i == 0) return 0
-    p = unq(substr(w, 1, i - 1))
+    p = dq(substr(w, 1, i - 1))
     if (p !~ /^-*$/) return 0
     t = p substr(w, i + 2)
     return (t ~ /^-*\\([xuUc]|[0-7])/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/)

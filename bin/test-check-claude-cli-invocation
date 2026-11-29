@@ -468,6 +468,15 @@ timeout 600 claude -p "$p" $'\nline'
 FIX
 expect perm_q_ansi_newline_pass "$T/perm_q_ansi_newline_pass.sh" 0
 perm_pass perm_q_ansi_frontmatter_pass "\$'---\\nnotes'"
+# Locale quoting ($"...") and empty quotes ahead of the opener spell the same flag.
+SKIPMSG='permission: --dangerously-skip-permissions skips every permission check'
+perm_hit perm_q_locale_skip_hit '$"--dangerously-skip-permissions"' "$SKIPMSG"
+perm_hit perm_q_locale_mode_hit '$"--permission-mode=bypassPermissions"' "$OFF"
+perm_hit perm_q_empty_ansi_skip_hit "''\$'--dangerously-skip-permissions'" "$SKIPMSG"
+perm_hit perm_q_empty_locale_skip_hit '""$"--dangerously-skip-permissions"' "$SKIPMSG"
+perm_hit perm_q_locale_prefix_ansi_hit "\$\"\"\$'\\x2d-permission-mode=bypassPermissions'" "$ANSI"
+perm_hit_line perm_q_locale_p_hit 'timeout 600 claude $"-p" "$p" --dangerously-skip-permissions' "$SKIPMSG"
+perm_pass perm_q_locale_prompt_pass '$"- not a flag"'
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash

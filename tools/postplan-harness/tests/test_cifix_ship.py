@@ -1123,3 +1123,37 @@ def test_cifix_in_progress_log_gives_up_without_llm(monkeypatch, tmp_path, kind)
     assert len(gh.log_calls) == 11
     assert llm.calls == []
     assert list(tmp_path.rglob("PHPUnit.log")) == []
+
+
+_META_PROSE_PENDING_LOG = (
+    "Meta checks\tRun bin/check-prose --since=origin/master\t"
+    "2026-11-29T10:00:00.0000000Z ##[error]prose tell\n")
+
+
+def _meta_res():
+    res = RunResult(terminal=TerminalState.FAILED)
+    res.meta_check_failures = [{"name": "check-prose-since"}]
+    return res
+
+
+def test_meta_skip_in_progress_body_refetches_and_skips(monkeypatch, tmp_path):
+    gh = StateLogGh(
+        state="FAILURE", name="Meta checks",
+        bodies=["job 5 is still in progress; logs will be available when it is complete\n",
+                _META_PROSE_PENDING_LOG])
+    _r, llm, waits = _state_run(monkeypatch, tmp_path, gh, failed=["Meta checks"],
+                                res=_meta_res())
+    assert waits == [30]
+    assert llm.calls == []
+    assert len(gh.log_calls) == 2
+
+
+def test_meta_skip_restarted_green_job_takes_no_skip_note(monkeypatch, tmp_path):
+    gh = StateLogGh(state="SUCCESS", name="Meta checks",
+                    bodies=[_META_PROSE_PENDING_LOG])
+    r, llm, _waits = _state_run(
+        monkeypatch, tmp_path, gh, failed=["Meta checks"], res=_meta_res(),
+        snapshot=[{"name": "Meta checks", "bucket": "pass"}])
+    assert llm.calls == []
+    assert r.out[1].exit_code == 0
+    assert not any("ci-fix skipped" in body for _pr, _title, body in gh.comments)

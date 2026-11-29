@@ -2448,9 +2448,10 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
     return outcome, sha
 
 
-def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
+def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[str] | None":
     """Phase-2 check names that explain a Meta-checks-only red, or [] to run ci-fix
-    as today. Every fetch or read failure fails open to []."""
+    as today. Every fetch or read failure fails open to [].
+    None means the Meta-checks log stayed in progress after the refetch wait; the caller skips the attempt."""
     if not cifix.meta_only(names):
         return []
     recorded = [f.get("name") for f in (res.meta_check_failures or [])]
@@ -2459,8 +2460,10 @@ def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
     skip_dir = os.path.join(out_dir, "ci-fix-meta-skip")
     dest = os.path.join(skip_dir, "Meta-checks.log")
     try:
-        ref = cifix.failed_job_refs(gh.pr_checks_json(pr),
-                                    [cifix.META_CHECK_NAME]).get(cifix.META_CHECK_NAME)
+        checks = gh.pr_checks_json(pr)
+        if cifix.unsettled_refs(checks, [cifix.META_CHECK_NAME]):
+            return []  # restarted or rerunning: the loop's state gate re-reads CI
+        ref = cifix.failed_job_refs(checks, [cifix.META_CHECK_NAME]).get(cifix.META_CHECK_NAME)
         if not ref:
             return []
         os.makedirs(skip_dir, exist_ok=True)
@@ -2468,7 +2471,9 @@ def _meta_check_skip(gh, pr, res, names, out_dir) -> list[str]:
             os.unlink(dest)  # never judge a stale log from an earlier iteration
         except FileNotFoundError:
             pass
-        gh.run_log_failed(ref[0], ref[1], dest)
+        ok, _ = _fetch_failed_log(gh, log, *ref, dest, wait_left=_LOG_WAIT_SECS, run_started=run_started)
+        if not ok:
+            return None
         with open(dest, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except (HarnessError, OSError, subprocess.SubprocessError):
@@ -2540,7 +2545,13 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         # Fails open on any doubt. `outcome` is returned unchanged, so CI stays red
         # and no arming path can fire on it.
         if kind == "actionable":
-            skipped = _meta_check_skip(gh, pr, res, names, out_dir)
+            skipped = _meta_check_skip(gh, pr, res, names, out_dir, log=log, run_started=run_started)
+            if skipped is None:
+                note = (f"ci-fix skipped - Meta checks log still in progress after "
+                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
             if skipped:
                 trail.append(cifix.meta_skip_note(skipped))
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "

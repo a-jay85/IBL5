@@ -69,10 +69,13 @@ func TestTracePinnedPl0009Opening(t *testing.T) {
 
 // assertPl0009OpeningReplay replays every captured opening through
 // transitionOpening and requires the captured returns from exactly those raws.
+// It also requires that some captured roll differs under a bound one too high,
+// so the roll comparison can tell the two bounds apart.
 func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
 	t.Helper()
 	p := mkPlayer(1, 7, slotPG, 46)
 	offense := fiveSlotTeam(p)
+	var offByOne int
 	for i, rec := range recs {
 		if rec.in.Caller != pl0005CallerCoin {
 			continue
@@ -99,6 +102,12 @@ func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
 				t.Fatalf("record %d: draw %d = %s %d, want raw %d", i, j, d.API, d.Value, raws[j])
 			}
 		}
+		if armed && randInt(replayRNG(t, raws[2]), transitionTriggerDenom+1) != recs[i+2].ret {
+			offByOne++
+		}
+	}
+	if offByOne == 0 {
+		t.Fatalf("no captured roll tells bound %d from a bound one higher", transitionTriggerDenom)
 	}
 }
 

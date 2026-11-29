@@ -1,7 +1,7 @@
 ---
 name: backlog
-description: "Backlog findings live as GitHub Issues in a-jay85/IBL5-backlog, not in repo markdown. Use when filing, searching, or closing a tracked finding — search before filing so a duplicate Issue is not opened."
-last_verified: 2026-10-02
+description: "Backlog findings live as GitHub Issues in a-jay85/IBL5-backlog, not in repo markdown. Use when filing, searching, closing, or attaching a research report to a tracked finding — search before filing so a duplicate Issue is not opened."
+last_verified: 2026-11-29
 ---
 
 # Backlog
@@ -18,6 +18,9 @@ There is no in-repo markdown backlog and no mirror of Issue state. Do not create
 | List issues filed from one PR | `bin/backlog for-pr <pr-url>` |
 | File | `bin/backlog new <label> "<title>" "<body>"` |
 | Close | `bin/backlog close <n> "<what closed it>"` |
+| Attach a report | `bin/backlog attach <n> <report file>` |
+
+**Attach every research report to its issue.** A report in `~/claude-plans/_reports/` exists only on this Mac, so a future fixer reading the issue cannot open a path to it. `bin/backlog attach` posts the report text as a comment. A re-run edits that comment, so run it again after you change the report. `~/.claude/hooks/report-attach-gate.py` blocks the turn's end while a report written this session names a backlog issue (in the lines before its first `## ` heading, or as `backlog-<n>` in its file name) and that issue lacks the current copy.
 
 The body's first line is the origin PR URL, it cites a `file:line`, and it states
 a failure scenario in over 100 characters total. `bin/backlog new` exits 2 and

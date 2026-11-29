@@ -364,6 +364,7 @@ function is_claude_word(k,    v) {
     if (tt[k] == "W") return (bname(tx[k]) == "claude")
     if (tt[k] != "X") return 0
     v = tx[k]
+    if (bname(dq(v)) == "claude") return 1
     return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
 }
 function gather(j,    t) {
@@ -583,8 +584,9 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (merged_capture) report(f, ln, "stderr-merged-capture", "send stderr to its own file inside $(...)" sfx)
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
-        if (avt[a] != "W" || avx[a] !~ /^-/) continue
-        flag = avx[a]; sub(/=.*/, "", flag)
+        if (avt[a] == "W") { if (avx[a] !~ /^-/) continue; flag = avx[a] }
+        else { flag = dq(avx[a]); if (flag !~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) continue }
+        sub(/=.*/, "", flag)
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)
     }
@@ -595,7 +597,7 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
 function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
-        if (!(tt[i + 1] == "W" && (tx[i + 1] == "-p" || tx[i + 1] == "--print"))) continue
+        if (!((tt[i + 1] == "W" || tt[i + 1] == "X") && (dq(tx[i + 1]) == "-p" || dq(tx[i + 1]) == "--print"))) continue
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }

@@ -23,8 +23,8 @@ STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 [ -f "$STEP_SRC" ] || { echo "STOP: no step at $STEP_SRC" >&2; exit 1; }
 
 CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
-out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write stage_symlink
-git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
+out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write repo_ff repo_rewind
+stage_symlink git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
 happy row70 runner_dm launchd_env usage_zone trailing_space trailing_text decorated"
 
 h_tmp SCRATCH
@@ -99,6 +99,11 @@ case "$MODE" in
 esac
 case "$MODE" in
     repo_write) printf 'stray\n' > "$T/root/stray.txt" ;;
+    repo_ff)   # what a pull --ff-only leaves behind: a newer HEAD and a clean status
+        printf 'pulled\n' > "$T/root/pulled.txt"
+        git -C "$T/root" add pulled.txt && git -C "$T/root" commit -q -m pulled ;;
+    repo_rewind)   # same tree and a clean status, but the old HEAD is not an ancestor
+        other="$(git -C "$T/root" commit-tree 'HEAD^{tree}' -m other)" && git -C "$T/root" reset -q --soft "$other" ;;
     stage_symlink) ln -s /etc/hosts link.md ;;
     git_path) mkdir -p .git && printf 'x\n' > .git/config.md ;;
     git_path_case) mkdir -p .GIT && printf 'x\n' > .GIT/notes.md ;;
@@ -279,6 +284,19 @@ case_cli_checker() {
 }
 
 case_repo_write() { session_case repo_write 5 "the repo checkout changed during the session"; }
+case_repo_ff() {
+    mk_case repo_ff; set_mode repo_ff; run_step --pr 7
+    h_eq "repo_ff: HEAD moved during the session" moved \
+        "$([ "$(git -C "$T/root" rev-parse HEAD)" != "$HEAD_OID" ] && echo moved || echo same)"
+    h_eq "repo_ff: exit 0" 0 "$RC"
+    h_eq "repo_ff: real memory file is edited" "new line" "$(probe)"
+    h_contains "repo_ff: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+case_repo_rewind() {
+    session_case repo_rewind 5 "the repo checkout changed during the session"
+    h_eq "repo_rewind: HEAD moved during the session" moved \
+        "$([ "$(git -C "$T/root" rev-parse HEAD)" != "$HEAD_OID" ] && echo moved || echo same)"
+}
 case_stage_symlink() { session_case stage_symlink 5 "the session left a symlink or special file"; }
 case_git_path() {
     session_case git_path 5 "the session wrote under .git"

@@ -95,7 +95,12 @@ run_session() {     # <stage-dir, already pwd -P resolved> <prompt-file> <out-js
         --output-format json --tools Read,Edit,Write,Glob,Grep \
         --allowedTools 'Read(./**),Edit(./**)' ) < "$2" > "$3" 2> "$3.err"
 }
-repo_state() { git -C "$ROOT" rev-parse HEAD; git -C "$ROOT" status --porcelain --untracked-files=all; }
+repo_status() { git -C "$ROOT" status --porcelain --untracked-files=all; }
+# Other work fast-forwards this checkout, so HEAD may stay or move forward. The status must match.
+repo_unchanged() {  # <head-before> <status-before>
+    local now
+    now="$(repo_status)" && [ "$now" = "$2" ] && git -C "$ROOT" merge-base --is-ancestor "$1" HEAD
+}
 collect_changes() { # NUL-separated changed relative paths -> $TMP/changes
     local f; : > "$TMP/changes"
     while IFS= read -r -d '' f; do
@@ -142,9 +147,10 @@ run_and_apply() {
     cp -R "$TMP/base/." "$TMP/work/" || refuse "could not stage the memory copy"
     STAGE="$(cd -P "$TMP/work" && pwd -P)"
     render_prompt "$ROW_TEXT" > "$TMP/prompt.txt"
-    REPO_BEFORE="$(repo_state)"
+    HEAD_BEFORE="$(git -C "$ROOT" rev-parse HEAD)"
+    STATUS_BEFORE="$(repo_status)"
     run_session "$STAGE" "$TMP/prompt.txt" "$TMP/out.json" || rc=$?
-    [ "$(repo_state)" = "$REPO_BEFORE" ] || scope_fail "the repo checkout changed during the session"
+    repo_unchanged "$HEAD_BEFORE" "$STATUS_BEFORE" || scope_fail "the repo checkout changed during the session"
     [ -z "$(find "$STAGE" ! -type f ! -type d)" ] || scope_fail "the session left a symlink or special file"
     [ "$rc" -eq 0 ] || { tail -n 5 "$TMP/out.json.err" || true; session_fail "claude exited $rc"; }
     jq -e '.is_error == false' "$TMP/out.json" >/dev/null || session_fail "the session reported an error"

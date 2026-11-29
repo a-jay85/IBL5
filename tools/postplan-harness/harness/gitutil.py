@@ -428,13 +428,29 @@ class Reconcile:
     child_prs: tuple[int, ...] = ()   # merged stacked child PRs; set only for "stacked-child"
 
 
+def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=None) -> bool:
+    """True iff local_sha equals expected_sha or is an ancestor of it, so the
+    worktree holds no commit the last pushed head lacks. Any git error, timeout
+    or OSError returns False (assume local work exists)."""
+    if not local_sha or not expected_sha:
+        return False
+    if local_sha == expected_sha:
+        return True
+    _run = run_git or _default_run_git
+    try:
+        return _run(["merge-base", "--is-ancestor", local_sha, expected_sha],
+                    worktree).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
 def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                           gh_cmd=None, run_git=None, sleep=None,
                           allow_stacked_child=False) -> Reconcile:
     """Single decision function. Every guarded site calls this one function.
 
     match   — remote head equals expected_sha; no mutation.
-    synced  — remote moved but is tree-equivalent, is the same patch series rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha; worktree reset to remote head.
+    synced  — remote moved but is tree-equivalent, is the same patch series rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
     diverged — remote head has different content; caller must fail closed.
     """
@@ -478,7 +494,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         log.info("reconcile_remote_head: remote %s is the same patch series as %s rebased "
                  "onto newer master; adopting", remote[:8], local_sha[:8])
         return _adopt("patch-series-equivalent (rebased onto newer master)")
-    if update_branch_merge_equivalent(expected_sha, remote, worktree, run_git=run_git):
+    # The update-branch arm proves the remote adds only master on top of expected_sha.
+    # It says nothing about local commits past expected_sha, and _adopt resets them away,
+    # so it applies only when local holds nothing unpushed (backlog#2036).
+    if (local_has_nothing_unpushed(local_sha, expected_sha, worktree, run_git=run_git)
+            and update_branch_merge_equivalent(expected_sha, remote, worktree, run_git=run_git)):
         log.info("reconcile_remote_head: remote %s is an update-branch merge of master onto "
                  "%s; adopting", remote[:8], expected_sha[:8])
         return _adopt("update-branch merge of master")

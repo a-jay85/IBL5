@@ -313,6 +313,7 @@ class RunResult:
     error_output_tail: Optional[str] = None    # last 4000 chars of that command's output (HarnessError.output)
     block_cause: Optional[str] = None          # RebaseBlockCause.render() of a rebase-conflict block; omitted from result.json when unset
     stacked_child_restart: Optional[str] = None   # adopted stacked child PRs that restarted this run
+    backlog_closes: Optional[str] = None   # "backlog#N, backlog#M" or "none" GitHub will close on merge; None = not checked; omitted from result.json when unset
     conflict_rung: Optional[str] = None        # first-pass | regen | opus-retry | session | sonnet-fix | exhausted; omitted when no conflict
     conflict_fix_summary: Optional[str] = None   # "sonnet-fix: ..." trail entry when the rung ran and the ladder still failed
     sticky_comment_id: Optional[str] = None  # numeric id read back after the upsert; None = unconfirmed
@@ -349,7 +350,7 @@ class RunResult:
     def to_json(self) -> str:
         d = asdict(self)
         for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "fix_round",
-                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only"):   # unset → result.json byte-identical
+                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "backlog_closes"):   # unset → result.json byte-identical
             if not d.get(key):
                 d.pop(key, None)
         if self.classification:

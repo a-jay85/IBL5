@@ -12,7 +12,8 @@
 # The window is [D-7 00:00Z, D 00:00Z), anchored to the --date value (default: today),
 # so --date reproduces a past digest and consecutive Sunday runs never overlap or leave gaps.
 # Every merged PR lands in exactly one bucket, checked in this order:
-#   human-signoff  title matches feat(...): (the feat floor guarantees a human released it)
+#   human-signoff  title matches feat(...): (the feat floor guarantees a human released it),
+#                  or the PR carries the human-approved label (the owner cleared the human-signoff check)
 #   auto-armed     autoMergeRequest is set (Phase 6.5 armed it unattended)
 #   direct-merge   everything else (unattributed, counted as unseen)
 # A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
@@ -149,7 +150,7 @@ LIMIT=1000
 # pins the code the brief uses. The order is the Phase 1 discriminator, exactly.
 JQ_DEFS='
 def cdd_bucket:
-  if (.title | test("^feat(\\([^)]*\\))?!?:")) then "human-signoff"
+  if (.title | test("^feat(\\([^)]*\\))?!?:")) or any(.labels[]?; .name == "human-approved") then "human-signoff"
   elif .autoMergeRequest != null then "auto-armed"
   else "direct-merge" end;
 def gm_visible:
@@ -160,7 +161,7 @@ def gm_visible:
 RC=0
 RAW="$("$GH" pr list -R a-jay85/IBL5 --state merged --limit "$LIMIT" \
   --search "merged:${START}..${LAST}" \
-  --json number,title,body,files,autoMergeRequest,mergedAt,url)" || RC=$?
+  --json number,title,body,files,labels,autoMergeRequest,mergedAt,url)" || RC=$?
 [ "$RC" -eq 0 ] || fail_loud "gh pr list failed (rc=${RC})"
 
 # The jq bound is authoritative; the gh search only narrows the fetch.
@@ -197,7 +198,7 @@ else
     (map(select(cdd_bucket == "auto-armed")) | length) as $a
     | (map(select(cdd_bucket == "direct-merge")) | length) as $r
     | (map(select(cdd_bucket == "human-signoff")) | length) as $h
-    | "Merged: \(length). Without a recorded human gate: \($a + $r) (auto-armed \($a), direct-merge \($r)). Human signoff (feat): \($h)."
+    | "Merged: \(length). Without a recorded human gate: \($a + $r) (auto-armed \($a), direct-merge \($r)). Human signoff (feat or human-approved): \($h)."
   ' <<<"$WINDOWED")"
   FACTS_DETAIL="$(jq -r "$JQ_DEFS"'
     def entry: "#\(.number) \(.title | gsub("[\\r\\n]+"; " "))";

@@ -159,4 +159,16 @@ class PlrDepthChartSelectorTest extends TestCase
 
         self::assertSame($rows[101], $charted[101]);
     }
+
+    public function testStaleRowDoesNotHideLaterTeamsChart(): void
+    {
+        $rows = [
+            201 => JsbExportFixtures::chartRow(201, 4, ['dc_teamid' => 5, 'dc_minutes' => 30]),
+            101 => JsbExportFixtures::chartRow(101, 3, ['dc_minutes' => 25]),
+        ];
+
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        self::assertSame([101], array_keys($charted));
+    }
 }

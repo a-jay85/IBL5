@@ -15,6 +15,18 @@ use Bootstrap\Contracts\ContainerInterface;
 class HeadersBootstrap implements BootstrapStepInterface
 {
     /**
+     * Content-Security-Policy value that boot() sends. Public so tests can pin it,
+     * because header() output is not observable under the PHPUnit CLI.
+     */
+    public const CONTENT_SECURITY_POLICY = "default-src 'self'; "
+        . "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com; "
+        . "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        . "font-src 'self' https://fonts.gstatic.com; "
+        . "img-src 'self' data: https:; "
+        . "frame-src https://www.google.com; "
+        . "connect-src 'self'";
+
+    /**
      * @see BootstrapStepInterface::boot()
      */
     public function boot(ContainerInterface $container): void
@@ -27,13 +39,7 @@ class HeadersBootstrap implements BootstrapStepInterface
         header('X-Frame-Options: SAMEORIGIN');
         header('Referrer-Policy: strict-origin-when-cross-origin');
 
-        header("Content-Security-Policy: default-src 'self'; "
-            . "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com; "
-            . "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            . "font-src 'self' https://fonts.gstatic.com; "
-            . "img-src 'self' data: https:; "
-            . "frame-src https://www.google.com; "
-            . "connect-src 'self'");
+        header('Content-Security-Policy: ' . self::CONTENT_SECURITY_POLICY);
 
         $serverName = $_SERVER['SERVER_NAME'] ?? '';
         $isProduction = $serverName !== 'localhost';

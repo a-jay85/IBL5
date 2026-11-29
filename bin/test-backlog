@@ -245,6 +245,91 @@ else
     h_skip "Cases 10-14 (python3 not installed)"
 fi
 
+# Cases 16-21: attach, against a gh stub that serves a canned comment list and logs its calls.
+if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    AT_DIR="$(mktemp -d)"
+    REPORT="$AT_DIR/2026-01-01-backlog-7-research.md"
+    printf '# backlog#7 research\n\nIssue: https://github.com/a-jay85/IBL5-backlog/issues/7\n\nbody\n' > "$REPORT"
+    SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()[:12])' "$REPORT")"
+    cat > "$AT_DIR/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$AT_LOG"
+if [ "$1" = "api" ] && [ "$2" != "-X" ]; then
+    filter=""
+    while [ $# -gt 0 ]; do
+        if [ "$1" = "--jq" ]; then filter="$2"; shift 2; else shift; fi
+    done
+    [ -n "${AT_FAIL:-}" ] && exit 1
+    jq -r "$filter" < "$AT_COMMENTS"
+    exit 0
+fi
+for a in "$@"; do
+    case "$a" in body=@*) cp "${a#body=@}" "$AT_BODY" ;; esac
+done
+prev=""
+for a in "$@"; do
+    [ "$prev" = "--body-file" ] && cp "$a" "$AT_BODY"
+    prev="$a"
+done
+exit 0
+STUB
+    chmod +x "$AT_DIR/gh"
+    export AT_LOG="$AT_DIR/log" AT_BODY="$AT_DIR/body" AT_COMMENTS="$AT_DIR/comments.json"
+    BASE="${REPORT##*/}"
+    at() { : > "$AT_LOG"; rm -f "$AT_BODY"; BACKLOG_GH="$AT_DIR/gh" "$SCRIPT" "$@" 2>&1; }
+
+    # Case 16: no tagged comment yet -> creates one whose body carries the tag and the report.
+    printf '[{"id":1,"body":"unrelated"}]' > "$AT_COMMENTS"
+    OUT="$(at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 0 ] && ok "attach create exits 0" || fail "attach create exits 0 (got $RC)"
+    want "attach create reports created" "$OUT" "created #7 $BASE"
+    want "attach create uses gh issue comment" "$(cat "$AT_LOG")" "issue comment 7 --repo a-jay85/IBL5-backlog"
+    want "attach body carries the hash tag" "$(cat "$AT_BODY" 2>/dev/null)" "<!-- backlog-report: $BASE sha256:$SHA -->"
+    want "attach body carries the report text" "$(cat "$AT_BODY" 2>/dev/null)" "Issue: https://github.com/a-jay85/IBL5-backlog/issues/7"
+
+    # Case 17: a comment with the current hash -> skipped, nothing posted.
+    printf '[{"id":5,"body":"<!-- backlog-report: %s sha256:%s -->\\nold"}]' "$BASE" "$SHA" > "$AT_COMMENTS"
+    OUT="$(at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 0 ] && ok "attach unchanged exits 0" || fail "attach unchanged exits 0 (got $RC)"
+    want "attach unchanged reports already-attached" "$OUT" "already-attached #7 $BASE"
+    if grep -qE 'issue comment|PATCH' "$AT_LOG"; then fail "attach unchanged posts nothing"; else ok "attach unchanged posts nothing"; fi
+
+    # Case 18: a comment with an old hash -> that same comment is edited.
+    printf '[{"id":5,"body":"<!-- backlog-report: %s sha256:000000000000 -->\\nold"}]' "$BASE" > "$AT_COMMENTS"
+    OUT="$(at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 0 ] && ok "attach stale exits 0" || fail "attach stale exits 0 (got $RC)"
+    want "attach stale reports updated" "$OUT" "updated #7 comment 5 $BASE"
+    want "attach stale PATCHes comment 5" "$(cat "$AT_LOG")" "api -X PATCH repos/a-jay85/IBL5-backlog/issues/comments/5"
+    want "attach stale body carries the new hash" "$(cat "$AT_BODY" 2>/dev/null)" "sha256:$SHA -->"
+
+    # Case 19: --dry-run names the decision and posts nothing.
+    OUT="$(at --dry-run attach 7 "$REPORT")"
+    want "attach dry-run stale prints would-update" "$OUT" "would-update #7 comment 5 $BASE"
+    printf '[]' > "$AT_COMMENTS"
+    OUT="$(at --dry-run attach 7 "$REPORT")"
+    want "attach dry-run new prints would-create" "$OUT" "would-create #7 $BASE"
+    if grep -qE 'issue comment|PATCH' "$AT_LOG"; then fail "attach dry-run posts nothing"; else ok "attach dry-run posts nothing"; fi
+
+    # Case 20: a failed comment lookup exits 3 and posts nothing (no duplicate copy).
+    OUT="$(AT_FAIL=1 at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 3 ] && ok "attach lookup failure exits 3" || fail "attach lookup failure exits 3 (got $RC)"
+    want "attach lookup failure names the issue" "$OUT" "could not read the comments on #7"
+    if grep -qE 'issue comment|PATCH' "$AT_LOG"; then fail "attach lookup failure posts nothing"; else ok "attach lookup failure posts nothing"; fi
+
+    # Case 21: argument rejection.
+    OUT="$(at attach 7)"; RC=$?
+    [ "$RC" -eq 2 ] && ok "attach arity exits 2" || fail "attach arity exits 2 (got $RC)"
+    want "attach arity names the args" "$OUT" "attach requires <n> <file>"
+    OUT="$(at attach x "$REPORT")"; RC=$?
+    [ "$RC" -eq 2 ] && ok "attach non-number exits 2" || fail "attach non-number exits 2 (got $RC)"
+    OUT="$(at attach 7 "$AT_DIR/missing.md")"; RC=$?
+    [ "$RC" -eq 2 ] && ok "attach missing file exits 2" || fail "attach missing file exits 2 (got $RC)"
+    want "attach missing file names it" "$OUT" "no such file"
+    unset AT_LOG AT_BODY AT_COMMENTS
+else
+    h_skip "Cases 16-21 attach (jq or python3 not installed)"
+fi
+
 # Case 15: the skill doc that agents read names the cap decisions (`backlog/SKILL.md`).
 SKILL_DOC="$(cd "$(dirname "$0")/.." && pwd)/.claude/skills/backlog/SKILL.md"
 want "backlog skill documents would-convert" "$(cat "$SKILL_DOC")" "would-convert"

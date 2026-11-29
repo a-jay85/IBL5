@@ -1714,6 +1714,7 @@ if [ "$RC" -eq 0 ] && [ "$(line_dispatched)" = "0" ] \
 else fail "S42 force on an unarmed PR dispatches nothing (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
 # S43: force on a pending settle dispatches nothing.
+# Goes red if the state case in settle-pr-status widens to success|failure|pending.
 s_case s43
 ll_pending_verdict
 sw_status "$P_SHA" success "$T0"

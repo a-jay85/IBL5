@@ -403,7 +403,10 @@ else
 fi
 for t in 'would a wrong plan be expensive?' '2 times Opus 5.5 per token' \
     'plan-architect-sonnet' 'output format, answer default.' \
-    'a design the brief already resolves'; do
+    'a design the brief already resolves' \
+    'fix the bypasses the task lists' \
+    'so a task that states one is default.' \
+    'other task is default, however risky it sounds.'; do
     if grep -qF -- "$t" "$BASE_TMP/argv"; then
         h_pass "J13 prompt carries the open question text [$t]"
     else

@@ -615,9 +615,8 @@ case "$1" in
     [ "${STUB_LIST_FAIL:-0}" = 1 ] && exit 5
     cat "$STUB_TABLE"; exit 0 ;;
   bootstrap)
-    if [ "${STUB_BOOTSTRAP_FAIL:-0}" = 1 ] && [ ! -f "$STUB_LOG.failed" ]; then
-      : > "$STUB_LOG.failed"; exit 1
-    fi
+    # Fail the first STUB_BOOTSTRAP_FAILS bootstrap calls (this one is already logged).
+    [ "$(grep -c '^bootstrap ' "$STUB_LOG")" -le "${STUB_BOOTSTRAP_FAILS:-0}" ] && exit 5
     exit 0 ;;
 esac
 exit 0
@@ -631,7 +630,7 @@ step_agents() {
   rw_plist "$TMP/agents/com.ibl5.unloaded.plist" /abs/unloaded
   rw_plist "$TMP/agents/com.ibl5.sys.plist" - /bin/sh -c 'echo hi'
   printf '%s\n' "-	0	com.ibl5.idle" "4242	0	com.ibl5.busy" "-	0	com.ibl5.sys" > "$TMP/agents.table"
-  rm -f "$TMP/agents.log" "$TMP/agents.log.failed"; : > "$TMP/agents.log"
+  : > "$TMP/agents.log"
 }
 # run_step <env assignment>... -- <args> — prints nothing; sets STEP_RC and STEP_OUT.
 run_step() {
@@ -639,7 +638,7 @@ run_step() {
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   shift
   STEP_OUT="$(env HOME="$TMP/h" PATH="$TMP/stubbin:$PATH" STUB_LOG="$TMP/agents.log" STUB_TABLE="$TMP/agents.table" \
-    LSCHED_REWRAP_AGENTS_DIR="$TMP/agents" ${envs[@]+"${envs[@]}"} bash "$STEP" "$@" 2>&1)"
+    LSCHED_REWRAP_AGENTS_DIR="$TMP/agents" LSCHED_REWRAP_RETRY_SLEEP=0 ${envs[@]+"${envs[@]}"} bash "$STEP" "$@" 2>&1)"
   STEP_RC=$?
 }
 agents_snapshot() { for f in "$TMP"/agents/*.plist; do printf '%s ' "$(cksum < "$f")"; done; }
@@ -670,15 +669,43 @@ else
   fail "rewrap-step-rerun-noop"
 fi
 
+# A transient bootstrap failure is retried and the wrapped plist is kept.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+run_step STUB_BOOTSTRAP_FAILS=1 --
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.idle.plist")" = ok ] \
+   && grep -qF 'wrapped and reloaded: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 2 ]; then
+  pass "rewrap-step-retries-transient-bootstrap-fail"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-retries-transient-bootstrap-fail"
+fi
+
+# All 5 tries fail: the original is restored and its reload succeeds.
 step_agents
 cp "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig"
-run_step STUB_BOOTSTRAP_FAIL=1 --
+run_step STUB_BOOTSTRAP_FAILS=5 --
 if [ "$STEP_RC" = 1 ] && cmp -s "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig" \
-   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 2 ]; then
+   && grep -qF 'original restored: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 6 ]; then
   pass "rewrap-step-restores-on-bootstrap-fail"
 else
   printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
   fail "rewrap-step-restores-on-bootstrap-fail"
+fi
+
+# The restore reload fails too: say the agent is not loaded.
+step_agents
+cp "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig"
+run_step STUB_BOOTSTRAP_FAILS=99 --
+if [ "$STEP_RC" = 1 ] && cmp -s "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig" \
+   && grep -qF 'original restored but NOT loaded: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 10 ]; then
+  pass "rewrap-step-reports-restore-not-loaded"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-reports-restore-not-loaded"
 fi
 
 step_agents

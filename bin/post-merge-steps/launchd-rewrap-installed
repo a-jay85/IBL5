@@ -14,13 +14,25 @@ for a in "$@"; do
 done
 AGENTS_DIR="${LSCHED_REWRAP_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 uid="$(id -u)"
-if ! table="$(launchctl list)"; then
-  echo "launchd-rewrap-installed: launchctl list failed; nothing touched" >&2; exit 1
-fi
+RETRY_SLEEP="${LSCHED_REWRAP_RETRY_SLEEP:-1}"
+# bootout can return before launchd has removed the service, so a bootstrap right
+# after it can fail for a moment (error 5 or 37). Five tries.
+bootstrap_retry() {
+  local try
+  for try in 1 2 3 4; do
+    launchctl bootstrap "gui/$uid" "$1" && return 0
+    sleep "$RETRY_SLEEP"
+  done
+  launchctl bootstrap "gui/$uid" "$1"
+}
 rc=0
 for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   [ -f "$plist" ] || continue
   label="$(basename "$plist" .plist)"
+  # Fresh read per agent: a job can start while an earlier agent is retrying.
+  if ! table="$(launchctl list)"; then
+    echo "launchd-rewrap-installed: launchctl list failed; stopped before $label" >&2; exit 1
+  fi
   pid="$(awk -v l="$label" '$3 == l {print $1}' <<<"$table")"
   if [ -n "$pid" ] && [ "$pid" != "-" ]; then echo "deferred (running, pid $pid): $label"; rc=1; continue; fi
   if [ "$DRY_RUN" = 1 ]; then
@@ -31,7 +43,9 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   if [ "$verdict" != wrapped ]; then rm -f "$plist.pre-rewrap"; echo "$verdict: $label"; continue; fi
   if [ -z "$pid" ]; then rm -f "$plist.pre-rewrap"; echo "wrapped (not loaded, file only): $label"; continue; fi
   launchctl bootout "gui/$uid/$label" 2>/dev/null || true
-  if launchctl bootstrap "gui/$uid" "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"
-  else mv -f "$plist.pre-rewrap" "$plist"; launchctl bootstrap "gui/$uid" "$plist" || true; echo "FAILED to reload, original restored: $label" >&2; rc=1; fi
+  if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"; continue; fi
+  mv -f "$plist.pre-rewrap" "$plist"; rc=1
+  if bootstrap_retry "$plist"; then echo "FAILED to reload, original restored: $label" >&2
+  else echo "FAILED to reload, original restored but NOT loaded: $label (run: launchctl bootstrap gui/$uid $plist)" >&2; fi
 done
 exit "$rc"

@@ -1002,12 +1002,22 @@ def test_fast_watch_snapshot_unavailable_runs_cifix(monkeypatch, tmp_path):
     assert len(waits) == 1
 
 
-def test_watch_at_threshold_skips_regrace(monkeypatch, tmp_path):
+def test_slow_watch_settled_red_snapshots_without_wait(monkeypatch, tmp_path):
     r, llm, waits, n_snaps = _regrace(monkeypatch, tmp_path,
-                                      runner._STALE_RED_FAST_WATCH_SECS, [])
+                                      took=runner._STALE_RED_FAST_WATCH_SECS,
+                                      rows=[{"name": "PHPUnit", "bucket": "fail"}])
     assert waits == []
-    assert n_snaps == 0
+    assert n_snaps == 1
     assert len(llm.calls) == 1
+
+
+def test_slow_watch_pending_resnapshot_rewatches_before_attempt(monkeypatch, tmp_path):
+    r, llm, waits, _n = _regrace(monkeypatch, tmp_path, took=45,
+                                 rows=[{"name": "PHPUnit", "bucket": "pending"}],
+                                 live_watch=CiOutcome(0, [], "green"))
+    assert llm.calls == []
+    assert r.out[1].exit_code == 0
+    assert waits == []
 
 
 def test_regrace_skipped_when_budget_short(monkeypatch, tmp_path):

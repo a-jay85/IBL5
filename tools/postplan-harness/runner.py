@@ -2376,20 +2376,27 @@ def _fetch_failed_log(gh, log, run_id, job_id, dest, *, wait_left, run_started):
 
 
 def _stale_red_regrace(log, worktree, pr, sha, outcome, out_dir, run_started):
-    """Re-read checks once when the recorded red came from a watch that finished
-    within seconds. Such a watch saw a settled red that a new run may already have
-    superseded. Returns the outcome to act on; any unknown keeps the original red."""
+    """Re-read checks once when the red came from a recorded watch. A watch that
+    finished within seconds saw a settled red that a new run may already have
+    superseded, so it waits out the grace first. A slower watch acts only when a newer
+    run is pending. Returns the outcome to act on; any unknown keeps the original red."""
     took = ciwatch.watch_duration(out_dir, sha)
-    if took is None or took >= _STALE_RED_FAST_WATCH_SECS:
+    if took is None:  # unknown keeps the red
         return outcome
+    fast = took < _STALE_RED_FAST_WATCH_SECS
+    wait = _STALE_RED_GRACE_SECS if fast else 0
     remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
-    if remaining - _STALE_RED_GRACE_SECS < _CI_FIX_MIN_ITER_SECS:
+    if remaining - wait < _CI_FIX_MIN_ITER_SECS:
         log(f"phase7 ci-fix: stale-red re-probe skipped ({int(remaining)}s budget left)")
         return outcome
-    log(f"phase7 ci-fix: recorded watch took {took:.0f}s; re-probing checks in "
-        f"{_STALE_RED_GRACE_SECS}s before spending a fix attempt")
-    _stale_red_wait(_STALE_RED_GRACE_SECS)
+    if fast:
+        log(f"phase7 ci-fix: recorded watch took {took:.0f}s; re-probing checks in "
+            f"{_STALE_RED_GRACE_SECS}s before spending a fix attempt")
+        _stale_red_wait(_STALE_RED_GRACE_SECS)
     rows = ciwatch.snapshot_checks(worktree, pr)
+    if not fast and ciwatch.regrace_verdict(rows) != "pending":
+        log(f"phase7 ci-fix: recorded watch took {took}s; no newer run pending, keeping the red")
+        return outcome
     return _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, "stale-red")
 
 

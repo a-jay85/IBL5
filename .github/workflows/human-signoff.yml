@@ -71,17 +71,24 @@ name: Human Sign-off
 # No job-level skip. The title-keyed skip of ADR 0210 is gone: the verdict now
 # depends on the diff and the VR gallery, which no event payload carries. A
 # skipped run now posts nothing, so the required context stays missing (or
-# pending) and the PR cannot merge. Each event cancels and replaces the per-PR
-# run. The needs-a-human label is written with github.token, so it starts no
-# new run.
+# pending) and the PR cannot merge. Each event's evaluate job cancels and
+# replaces the per-PR one. The needs-a-human label is written with github.token,
+# so it starts no new run.
+#
+# Trigger event (ADR-0062 Update for backlog#2028): the workflow_run payload carries
+# the PR title where the stub's run-name should be, so mark-pending reads the
+# finished stub run from the API by id. It outputs the action, the label and a
+# stale-head flag. A failed or unfinished read gives `unknown`, which never
+# approves.
 #
 # Approval race (ADR-0062 Update 2026-11-02): a `labeled` event for
-# human-approved runs in its own per-run group (`-approve-<run_id>`), keyed on
-# the stub run's display title `hs:labeled:human-approved`, so a push
-# seconds later (an update-branch merge) can no longer cancel it before it
-# records the fingerprint. A run that would drop `missing`, or `mismatch`
-# against a stale older record (ADR-0062 Update 2026-11-08), while that label
-# event is at or after the newest bot marker re-reads comments for up to
+# human-approved runs its evaluate job in its own per-run group
+# (`-approve-<run id>`), so a push seconds later (an update-branch merge) can no
+# longer cancel it before it records the fingerprint. A run whose head is no
+# longer the open PR head gets a `-stale-<run id>` group, so it cannot cancel the
+# current head's run. A run that would drop `missing`, or `mismatch` against a
+# stale older record (ADR-0062 Update 2026-11-08), while that label event is at
+# or after the newest bot marker re-reads comments for up to
 # HS_AWAIT_ATTEMPTS x HS_AWAIT_SLEEP seconds, and only a matching bot record
 # keeps the label. The write job skips a record that a newer approval or a
 # newer revoke supersedes.
@@ -104,22 +111,24 @@ permissions:
   pull-requests: read
   actions: read
 
-concurrency:
-  group: ${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', github.event.workflow_run.display_title == 'hs:labeled:human-approved' && format('-approve-{0}', github.run_id) || '') }}
-  cancel-in-progress: true
-
 jobs:
   mark-pending:
     name: human-signoff pending
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    # The trigger read below can poll for about 4 minutes.
+    timeout-minutes: 10
     permissions:
       statuses: write
       pull-requests: read
+      contents: read
+      actions: read
     outputs:
       head_sha: ${{ steps.head.outputs.head_sha }}
       pr_input: ${{ steps.head.outputs.pr_input }}
+      action: ${{ steps.trigger.outputs.action }}
+      event_label: ${{ steps.trigger.outputs.event_label }}
+      stale: ${{ steps.trigger.outputs.stale }}
     steps:
       - name: Resolve the head SHA
         id: head
@@ -148,6 +157,43 @@ jobs:
         run: |
           gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=pending \
             -f context=human-signoff -f description='Evaluating' -f target_url="$RUN_URL" >/dev/null
+      # The payload's display_title is the PR title at `requested` time, so the
+      # trigger event comes from the stub run read by id (ADR-0062 Update for backlog#2028).
+      # The evaluate job's concurrency group reads these outputs.
+      - name: Checkout master (trusted classifier lib)
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .hs-base
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Read the trigger event from the stub run
+        id: trigger
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STUB_RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ steps.head.outputs.head_sha }}
+          PAYLOAD_TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          set -euo pipefail
+          ACTION=unknown; EVENT_LABEL=""; STALE=false
+          HS_CLASSIFIER="$GITHUB_WORKSPACE/.hs-base/bin/lib/human-signoff-classifier.sh"
+          if [ -f "$HS_CLASSIFIER" ]; then
+            # shellcheck source=bin/lib/human-signoff-classifier.sh
+            source "$HS_CLASSIFIER"
+            hs_fetch_stub_run() { gh api "repos/$GH_REPO/actions/runs/$1"; }
+            hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
+            IFS=$'\t' read -r ACTION EVENT_LABEL < <(hs_fetch_trigger_event "$STUB_RUN_ID" "$HEAD_SHA" hs_fetch_stub_run sleep 60) || true
+            # Read last, so little time passes before the evaluate job joins its group.
+            if hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls > /dev/null; then STALE=false; else STALE=true; fi
+          fi
+          echo "Payload display_title (not trusted): $PAYLOAD_TITLE"
+          echo "Trigger read from the API: ${ACTION:-unknown} ${EVENT_LABEL} (stale head: $STALE)"
+          { echo "action=${ACTION:-unknown}"; echo "event_label=$EVENT_LABEL"; echo "stale=$STALE"; } >> "$GITHUB_OUTPUT"
 
   human-signoff:
     name: human-signoff evaluate
@@ -155,6 +201,14 @@ jobs:
     if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    # Each event's evaluate cancels and replaces the per-PR one. Two kinds of run
+    # get their own group: the approving label run, so a racing sync run cannot
+    # cancel it (ADR-0062 Update 2026-11-02, backlog#2028), and a run whose head
+    # is no longer the open PR head, so it cannot cancel the current head's run.
+    # No other job has a group.
+    concurrency:
+      group: ${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
+      cancel-in-progress: true
     outputs:
       state: ${{ steps.state.outputs.state }}
       pr: ${{ steps.eval.outputs.pr }}
@@ -189,7 +243,8 @@ jobs:
         id: eval
         env:
           RUN_PATH: ${{ github.event.workflow_run.path }}
-          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+          HS_ACTION: ${{ needs.mark-pending.outputs.action }}
+          HS_EVENT_LABEL: ${{ needs.mark-pending.outputs.event_label }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR_INPUT: ${{ needs.mark-pending.outputs.pr_input }}
           GH_TOKEN: ${{ github.token }}
@@ -233,7 +288,7 @@ jobs:
           HEAD_REPO=$(jq -r '.head.repo.full_name' "$RUNNER_TEMP/hs-pr.json")
           echo "labels=$LABELS" >> "$GITHUB_OUTPUT"
           ACTION=dispatch; EVENT_LABEL=""
-          if [ "$MODE" = run ]; then IFS=$'\t' read -r ACTION EVENT_LABEL < <(hs_trigger_event "$RUN_TITLE") || true; fi
+          if [ "$MODE" = run ]; then ACTION="${HS_ACTION:-unknown}"; EVENT_LABEL="${HS_EVENT_LABEL:-}"; fi
           export PR PR_AUTHOR LABELS BASE_REF HEAD_REF HEAD_REPO ACTION EVENT_LABEL
           PATHS="$RUNNER_TEMP/ui-paths.txt"
           if ! gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
@@ -379,7 +434,7 @@ jobs:
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff]
-    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read
@@ -404,6 +459,18 @@ jobs:
         run: |
           if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
           case "$STATE" in success|failure) ;; *) STATE=error ;; esac
+          # Only the evaluate job has a group, so an older run can finish after the
+          # owner removed human-approved, and its success would replace the newer
+          # run's status. keep and record rest on that label, so their success needs
+          # it still on the PR.
+          case "$STATE:$VERDICT" in
+            success:keep|success:record)
+              LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'any(.labels[]; .name == "human-approved")') || LIVE=unknown
+              if [ "$LIVE" != true ]; then
+                echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+                exit 0
+              fi ;;
+          esac
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
             -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
             echo "::warning::Could not post human-signoff on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
@@ -448,7 +515,7 @@ jobs:
     needs: human-signoff
     # Runs once the gate mapped a state. A cancelled gate was superseded by a
     # newer run, which owns the label instead.
-    if: ${{ !cancelled() && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write

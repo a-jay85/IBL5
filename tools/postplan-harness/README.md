@@ -282,6 +282,34 @@ record alone, and the next cycle reviews the new tree. A failed rebase-only run 
 back to the skill. The fleet outcome word is `rebased`, and `bin/pr-cycle-tick` logs it
 without charging an attempt. The same tick also removes a `post-plan-running` label that is at least `PCW_STALE_LABEL_MIN` minutes old when no post-plan run for the PR is alive, so a run that died stops holding the PR out of the merge line; `bin/pr-cycle-tick --dry-run` shows what it would remove. When a PR's only failure is the `All checks green` gate timing out on anchors that have since gone green on the same head, the tick runs `gh run rerun <id> --failed` in place of a rescue, at most `PCW_GATE_RERUN_CAP` (2) times per head SHA, and the gate's fail-closed check is unchanged (ADR-0167, addendum `gate-timeout reruns`).
 
+### Red-CI rescue (--red-ci-rescue)
+
+`bin/pr-cycle` fires a BLOCKED-CHECK PR with `--red-ci-rescue-prs=<N>` when
+`python3 -m harness.holdrepeat human-only-eligible` returns 10 for its branch and its patch-id
+still equals the sticky `**Reviewed diff:**`. `PR_CYCLE_RED_CI_RESCUE_HELD=0` turns this off.
+The flag reaches the harness as `--red-ci-rescue` through `bin/post-plan-fleet` and
+`bin/post-plan-now`, where it also implies `--state-changed`. It and `--rebase-only` are
+mutually exclusive.
+
+The harness re-checks the PR before it skips review. The last hold must be owner-only or
+human-only (`human_only_names`) with a fingerprint equal to the live tree's. The record must
+not hold a `red_ci_attempt_fp` for this tree. Nothing may be staged, local HEAD must equal its
+tracking ref, the PR must be open, and auto-merge must not be armed. Any failed check or error
+runs the full path and logs `phase2 red-ci-rescue: ignored (<reason>); running full path`.
+
+An eligible run merges master and pushes through the rebase-only path. It then watches CI on
+the new head. When a check other than `human-signoff` is red and every check has settled, it
+records `red_ci_attempt_fp` and runs the ci-fix loop alone. It runs no review, fidelity or
+manual-test call. After ci-fix it disables auto-merge, whether the loop returned or raised.
+`red_ci_rescue.outcome` in `result.json` names the branch: `green`, `signoff-only`,
+`unsettled`, `patch-id-changed`, `push-failed`, `marker-failed`, `armed`, `ci-fixed` or
+`ci-fix-failed`. Every branch ends with terminal `rebased-held`, and the run never arms.
+
+When ci-fix pushed commits, the run posts an `Unreviewed ci-fix commits (red-CI rescue)`
+comment listing them. It adds the same block above the sticky verdict's audit trail. Every
+ci-fix run sends one DM naming the commits and the CI result. The rescue runs one ci-fix-only
+loop per tree. The next cycle on that tree runs the full path, review included.
+
 ## Exit codes
 
 | rc | Meaning |

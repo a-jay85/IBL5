@@ -860,7 +860,7 @@ def _build_parser() -> argparse.ArgumentParser:
     chk.add_argument("--worktree", required=True)
     elig = sub.add_parser("rebase-eligible",
                           help="exit 10 when the last hold is a subset of {3,7,8}, "
-                               "plus 18 in state SELF-GOVERNING or ONE-WAY")
+                               "plus 12 or 18 with their owner-only kind")
     elig.add_argument("--state-dir", required=True)
     elig.add_argument("--slug", required=True)
     ho = sub.add_parser("human-only-eligible",

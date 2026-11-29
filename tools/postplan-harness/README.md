@@ -256,14 +256,21 @@ diff changes its patch-id, and `bin/pr-cycle` re-runs full post-plan instead (AD
 ## Rebase-only mode
 
 `bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the
-PR's last hold record names only conditions (3), (7) and (8) and its patch-id still equals the
-sticky `**Reviewed diff:**`. `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the
+PR's last hold record names only conditions (3), (7) and (8), plus (12) or (18) when the record's
+`hold_kinds` carries the matching owner-only kind (`12:kept-unplanned-scope`, `18:self-governing`,
+`18:one-way`),
+and its patch-id still equals the sticky `**Reviewed diff:**`. A bare (12) or (18) without its
+kind never qualifies, and neither does condition (1). `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the
 harness as `--rebase-only` through `bin/post-plan-fleet` and `bin/post-plan-now`, where it also
 implies `--state-changed`. The harness re-checks the record with
 `python3 -m harness.holdrepeat rebase-eligible` and runs the full path when the record is
-absent or names any other condition. Merge danger (18) also counts when the record's
-`hold_kinds` marks it `SELF-GOVERNING` or `ONE-WAY`. The owner merges those by hand, and a
-rebase cannot change either state. Its `MISSING` and `MALFORMED` states never count. An eligible run merges the branch's base (see Phase 2) with the usual
+absent or names any other condition. (18) gets its kind only in state `SELF-GOVERNING` or
+`ONE-WAY`. The owner merges those by hand, and a rebase cannot change either state. Its
+`MISSING` and `MALFORMED` states never count. Before it rebases, the harness recomputes the hold
+fingerprint (plan bytes, the branch diff and the harness gate code) and runs the full path
+unless it equals the record's `fingerprint`. A PR with no plan file has an empty fingerprint
+and always runs the full path. The `bin/pr-cycle` look-ahead reads the record by slug only, so
+the harness check decides. An eligible run merges the branch's base (see Phase 2) with the usual
 conflict resolver and lost-work proof, pushes, and ends with terminal `rebased-held` and exit
 **0**. It runs no review, fidelity or manual-test call, never posts the sticky verdict and never
 arms. A failed proof stops before the push. When the patch-id is unchanged, the run refreshes

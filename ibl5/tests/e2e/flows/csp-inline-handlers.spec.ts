@@ -257,7 +257,7 @@ test('league control panel: Enter in the sim length input does not submit', asyn
   await expect(page.locator('input[name="SimLengthInDays"]')).toBeVisible();
 });
 
-test('depth chart Reset asks first and only resets when accepted', async ({ page }) => {
+async function resetDepthChartTwice(page: Page): Promise<void> {
   await page.goto('modules.php?name=DepthChartEntry');
   // DepthChartView::renderFormFooter: .depth-chart-reset-btn
   const select = page.locator('.depth-chart-table select[name^="pg"]').first();
@@ -278,9 +278,13 @@ test('depth chart Reset asks first and only resets when accepted', async ({ page
   page.once('dialog', (dialog) => dialog.accept());
   await reset.click();
   await expect(select).toHaveValue('0');
+}
+
+test('depth chart Reset asks first and only resets when accepted', async ({ page }) => {
+  await resetDepthChartTwice(page);
 });
 
-test('player search Reset clears text inputs and keeps the active filter', async ({ page }) => {
+async function resetPlayerSearchForm(page: Page): Promise<void> {
   await page.goto('modules.php?name=PlayerSearch');
   // PlayerSearchView: form[name=Search], select#active, button "Reset"
   const name = page.locator('#search_name');
@@ -292,10 +296,13 @@ test('player search Reset clears text inputs and keeps the active filter', async
 
   await expect(name).toHaveValue('');
   await expect(active).toHaveValue('1');
+}
+
+test('player search Reset clears text inputs and keeps the active filter', async ({ page }) => {
+  await resetPlayerSearchForm(page);
 });
 
-test('voting results header click shows and hides the results', async ({ page, appState }) => {
-  await appState({ 'Current Season Phase': 'Regular Season' });
+async function toggleVotingResults(page: Page): Promise<void> {
   await gotoWithRetry(page, 'modules.php?name=Voting');
   // VotingBallotView::renderResultsExpander: .voting-category + #Results
   const toggle = page.locator('[aria-controls="Results"]');
@@ -310,6 +317,11 @@ test('voting results header click shows and hides the results', async ({ page, a
   await header.locator('.voting-category-instruction').click();
   await expect(results).toHaveClass(/voting-collapsed/);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+}
+
+test('voting results header click shows and hides the results', async ({ page, appState }) => {
+  await appState({ 'Current Season Phase': 'Regular Season' });
+  await toggleVotingResults(page);
 });
 
 test('free agency admin page: assign modal opens, copies the news text, and closes', async ({
@@ -558,4 +570,23 @@ test('navigate refuses a javascript: value', async ({ page }) => {
 
   expect(await page.evaluate(() => (window as MarkedWindow).__iblHit)).toBeUndefined();
   expect(page.url()).toBe(url);
+});
+
+test('no script-src violations: depth chart', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await resetDepthChartTwice(page);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: player search', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await resetPlayerSearchForm(page);
+  await expectNoScriptViolations(page);
+});
+
+test('no script-src violations: voting', async ({ page, appState }) => {
+  await installCspAttrProbe(page);
+  await appState({ 'Current Season Phase': 'Regular Season' });
+  await toggleVotingResults(page);
+  await expectNoScriptViolations(page);
 });

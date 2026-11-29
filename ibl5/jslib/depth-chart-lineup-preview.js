@@ -896,7 +896,7 @@
         return '<td class="' + cellClass + '"' + cellExtra + '>'
             + '<a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=' + opts.player.pid + '">'
             + (opts.player.photoUrl
-                ? '<img src="' + escapeAttr(opts.player.photoUrl) + '" alt="" class="ibl-player-photo" width="24" height="24" loading="lazy" onerror="this.style.display=\'none\'">'
+                ? '<img src="' + escapeAttr(opts.player.photoUrl) + '" alt="" class="ibl-player-photo" width="24" height="24" loading="lazy" data-ibl-hide-on-error>'
                 : '')
             + escapeHtml(opts.displayName)
             + renderMinutes(opts.mins)

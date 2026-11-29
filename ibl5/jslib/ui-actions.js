@@ -70,6 +70,93 @@
             if (el.firstElementChild) {
                 el.firstElementChild.setAttribute('aria-expanded', String(el.classList.contains('is-expanded')));
             }
+        },
+        'depth-chart-reset': function () {
+            if (!confirm('Are you sure you want to reset all fields to their default values? This will discard any changes you have made.')) {
+                return false;
+            }
+
+            var form = document.forms['DepthChartEntry'];
+            if (!form) return;
+
+            // Reset position depth selects to 0
+            var selects = form.getElementsByTagName('select');
+            for (var i = 0; i < selects.length; i++) {
+                selects[i].value = '0';
+            }
+
+            // Mirror the reset into the mobile stepper labels, which are a sibling
+            // UI layer over the hidden <select>s.
+            if (typeof window.IBL_syncDepthChartStepperLabels === 'function') {
+                window.IBL_syncDepthChartStepperLabels();
+            }
+
+            // Reset minutes number inputs to blank — the server's StatsSanitizer::intFromArray()
+            // converts blank → 0 on submit, so this leaves the GM with an empty
+            // field they can type into rather than a stale "0" they have to clear.
+            var minInputs = form.querySelectorAll('input[type="number"][name^="min"]');
+            for (var j = 0; j < minInputs.length; j++) {
+                minInputs[j].value = '';
+            }
+
+            // Reset active checkboxes (canPlayInGame) to checked — both desktop
+            // (.dc-active-cb) and mobile (.dc-card__active-cb) are covered by the
+            // name prefix selector.
+            var activeCheckboxes = form.querySelectorAll('input[type="checkbox"][name^="canPlayInGame"]');
+            for (var k = 0; k < activeCheckboxes.length; k++) {
+                activeCheckboxes[k].checked = true;
+                var card = activeCheckboxes[k].closest('.dc-card');
+                if (card) card.classList.remove('dc-card--inactive');
+            }
+
+            if (typeof window.IBL_recalculateDepthChartGlows === 'function') {
+                window.IBL_recalculateDepthChartGlows();
+            }
+            if (typeof window.IBL_recalculateLineupPreview === 'function') {
+                window.IBL_recalculateLineupPreview();
+            }
+
+            return false;
+        },
+        'player-search-reset': function () {
+            var form = document.forms['Search'];
+            if (!form) {
+                return;
+            }
+
+            var inputs = form.getElementsByTagName('input');
+            var selects = form.getElementsByTagName('select');
+
+            // Clear all text input fields
+            for (var i = 0; i < inputs.length; i++) {
+                if (inputs[i].type === 'text') {
+                    inputs[i].value = '';
+                }
+            }
+
+            // Clear all select fields except 'active'
+            for (var i = 0; i < selects.length; i++) {
+                if (selects[i].name !== 'active') {
+                    selects[i].value = '';
+                }
+            }
+
+            return false;
+        },
+        'voting-toggle': function (el) {
+            var code = el.getAttribute('data-ibl-target-id');
+            var x = document.getElementById(code);
+            var t = document.querySelector('[aria-controls="' + code + '"]');
+            if (x.classList.contains('voting-collapsed')) {
+                x.classList.remove('voting-collapsed');
+                t.setAttribute('aria-expanded', 'true');
+                if (typeof window.IBL_refreshResponsiveTables === 'function') {
+                    window.IBL_refreshResponsiveTables();
+                }
+            } else {
+                x.classList.add('voting-collapsed');
+                t.setAttribute('aria-expanded', 'false');
+            }
         }
     };
 

@@ -220,6 +220,13 @@ Check one more thing yourself:
 
 Show the cards as one page. `bin/pr-burndown-gadget` builds it from live `bin/pr-triage --card` and `bin/pr-triage --stuck` data, so the layout is the same every run. It fetches each card again as it builds the page. You write only the judgment: the plain title, your call, short notes for red cells, the card text, the options and your pick.
 
+An armed PR counts as "will merge" only when every required check on its live head
+is green or pending and no review thread is open. Read the checks with
+`gh pr checks N --required`, which prints one line per required check with
+pass, fail, pending or skipping. A `skipping` line counts as a pass. An armed PR
+with an owner approval can still be blocked. The card's fail count can't tell you
+either, because the card counts `human-signoff` as an owner wait.
+
 Write the judgment as JSON with one entry per PR you looked at this run, in rank order:
 
 ```json
@@ -490,13 +497,35 @@ fingerprint. A PR the owner approved in chat is already armed by then, so it mer
 `human-signoff` passes. A push that changes the PR's changed lines drops the label, and
 the hold comes back. The PR stays armed but can't merge until someone adds the label again.
 
+Before you offer "add the human-approved label" for a failing `human-signoff`,
+check that the label would stick. The workflow removes the label when it finds no
+recorded approval fingerprint, and it posts a bot comment that starts
+`<!-- hs-approved-diff: revoked -->`. List the PR's fingerprint comments, oldest first:
+
+```bash
+gh api repos/a-jay85/IBL5/issues/N/comments --paginate \
+  --jq '.[] | select(.user.login == "github-actions[bot]")
+    | select(.body | startswith("<!-- hs-approved-diff"))
+    | .created_at + " " + (.body | split("\n")[0])'
+```
+
+If the last line is a revoke, the label did not stick the last time someone added
+it. Leave the label out of the options, put the PR in Decide now, and quote the
+revoke line. If the list is empty or ends with a record line, offer the label.
+After the owner has you add it, run the list again. The label stuck only when the
+newest line is a record.
+
 ## Step 7: Wrap up
 
 When the owner stops or the list ends, list:
 
-- PRs merged or armed. An armed PR with an open review thread stays blocked, so list it
-  with its open threads. Re-run the `stalled.txt` line from Step 1 and list every PR it
-  prints, including ones this run never touched.
+- PRs merged, and armed PRs that will merge. Run `gh pr checks N --required` on
+  each armed PR. It will merge only when every required check passes or is pending and no review thread is open.
+- Armed PRs that are blocked. Name each failing required check in plain words,
+  for example "the owner sign-off check (`human-signoff`) failed". An armed PR with
+  an open review thread is blocked too, so list it with its open threads. Re-run
+  the `stalled.txt` line from Step 1 and list every PR it prints, including ones
+  this run never touched.
 - PRs prepped and armed with no owner call
 - PRs still running, with their `.result` paths and who picks each one up (a watcher log
   or the next `/pr-burndown` run)

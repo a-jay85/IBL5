@@ -831,7 +831,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         body = owner_intent.upsert_owner_request(body, _owner)
         body = _merge_danger_body(body, worktree, diff, log, "phase6", state_dir=_md_sd, slug=slug)
         gh.pr_edit_body(pr, body)
-        _check_backlog_closes(gh, pr, plan, log)
+        _check_backlog_closes(gh, pr, plan, log, res=res)
         _sweep_out_of_scope(gh, pr, plan, slug, log)
 
         # ---- Phase 5.5: plan-intent fidelity review --------------------
@@ -3106,16 +3106,22 @@ def _apply_tracking_issue(body: str, plan, log) -> str:
     return new
 
 
-def _check_backlog_closes(gh, pr, plan, log) -> None:
-    """Lever-3 self-check: ask GitHub which issues this PR will close and log a
-    loud WARN on disagreement. Never raises; never blocks arming."""
+def _check_backlog_closes(gh, pr, plan, log, res=None) -> None:
+    """Lever-3 self-check: ask GitHub which issues this PR will close. Logs a loud
+    WARN when the plan's closes disagree. Asks even when the plan lists none, so a
+    plan-blind run still records the answer: on a master-based PR, sets
+    res.backlog_closes ("backlog#N, ..." or "none") for the RESULT line and the
+    finish DM. Never raises; never blocks arming."""
     closes = [n for k, n in (plan.backlog_issues if plan and plan.found else [])
               if k == "closes"]
-    if not closes:
-        return
     try:
         base, refs = gh.pr_closing_refs(pr)
-        log(backlog_closes_mismatch(closes, base, refs))
+        if closes:
+            log(backlog_closes_mismatch(closes, base, refs))
+        if base == "master" and res is not None:
+            nums = sorted({n for repo, n in refs if repo.lower() == BACKLOG_REPO.lower()})
+            res.backlog_closes = ", ".join(f"backlog#{n}" for n in nums) or "none"
+            log(f"phase6: backlog closes on merge: {res.backlog_closes}")
     except Exception as e:
         log(f"phase2: backlog-closes self-check skipped ({str(e)[:120]})")
         return
@@ -5713,10 +5719,15 @@ def _prose_hold_note(res: RunResult) -> str:
 
 
 def verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
-    """The RESULT line, plus the adopted stacked child PRs when a restart ran."""
+    """The RESULT line, plus the adopted stacked child PRs when a restart ran and
+    the backlog issues GitHub will close on merge (when checked)."""
     line = _base_verdict_line(res, rc, pull_base)
     if res.stacked_child_restart:  # name adopted child PRs in the RESULT line
         line += " Stacked child: " + " ".join(res.stacked_child_restart.split()) + "."
+    if res.backlog_closes == "none":
+        line += " Closes no backlog item."
+    elif res.backlog_closes:
+        line += f" Closes on merge: {res.backlog_closes}."
     return line
 
 

@@ -1733,6 +1733,59 @@ grep -q 'RESULT READY' "$_DM_CAPTURE" \
 end_case dm-armed-empty-warning-silent
 fi
 
+# --- dm-closes-on-merge ---------------------------------------------------------------
+if should_run "dm-closes-on-merge"; then
+begin_case
+_dm_result_case 513 'RESULT: terminal=shipped-armed' <<'RJSON'
+{
+  "terminal": "shipped-armed",
+  "backlog_closes": "backlog#2036",
+  "arm": {"armed": true, "conditions": []},
+  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
+    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+}
+RJSON
+[[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-on-merge: no DM sent"
+grep -qF 'Closes on merge: backlog#2036' "$_DM_CAPTURE" \
+    || fail "dm-closes-on-merge: closes line missing ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+end_case dm-closes-on-merge
+fi
+
+# --- dm-closes-none ---------------------------------------------------------------
+if should_run "dm-closes-none"; then
+begin_case
+_dm_result_case 514 'RESULT: terminal=shipped-armed' <<'RJSON'
+{
+  "terminal": "shipped-armed",
+  "backlog_closes": "none",
+  "arm": {"armed": true, "conditions": []},
+  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
+    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+}
+RJSON
+[[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-none: no DM sent"
+grep -qF 'Closes no backlog item.' "$_DM_CAPTURE" \
+    || fail "dm-closes-none: none line missing ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+end_case dm-closes-none
+fi
+
+# --- dm-closes-absent ---------------------------------------------------------------
+if should_run "dm-closes-absent"; then
+begin_case
+_dm_result_case 515 'RESULT: terminal=shipped-armed' <<'RJSON'
+{
+  "terminal": "shipped-armed",
+  "arm": {"armed": true, "conditions": []},
+  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
+    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+}
+RJSON
+[[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-absent: no DM sent"
+! grep -qF 'Closes' "$_DM_CAPTURE" \
+    || fail "dm-closes-absent: a Closes line printed without backlog_closes"
+end_case dm-closes-absent
+fi
+
 # --- case 51b: dm-links-pr-and-title-and-bail-fix ----------------------------------------
 # The gh lookup succeeds: PR number and title both link to the PR, with no embed.
 # The run bailed (no verdict, rc!=0): post-plan-now's own lines become the Fix: block,

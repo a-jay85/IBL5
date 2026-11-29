@@ -10,6 +10,7 @@
 #
 # Run: bin/test-human-signoff-classifier  (exit 0 = all pass, 1 = a case failed)
 # HS_ONLY=composer runs only the composer exemption block.
+# HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -29,6 +30,221 @@ expect() { # name expected_rc actual_rc
 }
 # want <name> <haystack> <needle> — substring assertion.
 want() { if [[ "$2" == *"$3"* ]]; then h_pass "$1"; else h_fail "$1" "missing [$3] in: $2"; fi; }
+
+# ---- trigger event read from the stub run by id (backlog#2028) ----
+# The workflow_run payload's display_title is the PR title at `requested` time
+# (stub run 46084803620 vs gate run 46084810698), so mark-pending reads the stub
+# run from the API. Fixtures model run 46084803620.
+HS_GROUP_EXPECT="format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '')"
+# hs_wf_job <workflow-file> <job-id>: the job's lines through the next job key.
+hs_wf_job() { sed -n "/^  $2:\$/,/^  [A-Za-z0-9_-]*:\$/p" "$1"; }
+# hs_wf_job_group <workflow-file> <job-id>: the job-level concurrency group, ${{ }} stripped. rc 1 = none.
+hs_wf_job_group() {
+    local blk g
+    blk=$(hs_wf_job "$1" "$2")
+    g=$(sed -n 's/^      group: \${{ \(.*\) }}$/\1/p' <<< "$blk")
+    [ -n "$g" ] && printf '%s\n' "$g"
+}
+hs_t_same() { if [ "$2" = "$3" ]; then h_pass "$1"; else h_fail "$1" "want [$3] got [$2]"; fi; }
+HS_T_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9
+HS_T_PRT='chore(deps-dev): bump the bun-minor-patch group in /ibl5 with 2 updates'
+HS_T_DIR=$(mktemp -d)
+HS_T_N=0
+# hs_t_new: a fresh case dir in HS_T_CASE with its fetch counter.
+hs_t_new() { HS_T_N=$((HS_T_N + 1)); HS_T_CASE="$HS_T_DIR/$HS_T_N"; mkdir -p "$HS_T_CASE"; echo 1 > "$HS_T_CASE/n"; }
+# hs_t_run <file> <title> [status] [conclusion, may be empty] [path] [event] [head_sha]
+hs_t_run() {
+    jq -n --arg t "$2" --arg s "${3:-completed}" --arg c "${4-success}" \
+        --arg p "${5:-.github/workflows/human-signoff-trigger.yml}" \
+        --arg e "${6:-pull_request}" --arg h "${7:-$HS_T_SHA}" \
+        '{display_title: $t, status: $s, conclusion: (if $c == "" then null else $c end), path: $p, event: $e, head_sha: $h}' > "$1"
+}
+# hs_t_ev <name> <want-rc> <want-out> [attempts] [run-id]: the reader under
+# production strict mode. The n-th fetch serves run.<n>, then run.last. A missing
+# file is an API error.
+hs_t_ev() {
+    local rc
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$1"; D="$2"
+        frun() { local n; n=$(cat "$D/n"); echo $((n + 1)) > "$D/n"; [ -f "$D/run.$n" ] || n=last; [ -f "$D/run.$n" ] && cat "$D/run.$n"; }
+        hs_fetch_trigger_event "$3" "$4" frun true "$5"' _ "$LIB" "$HS_T_CASE" "${5-46084803620}" "$HS_T_SHA" "${4-60}" 2>&1)
+    rc=$?
+    expect "$1 (rc)" "$2" "$rc"
+    hs_t_same "$1" "$LAST_OUT" "$3"
+}
+T_TAB=$'\t'
+T_OK="labeled${T_TAB}human-approved"
+T_NO="unknown${T_TAB}"
+T_RN='hs:labeled:human-approved'
+
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN"
+hs_t_ev "trigger-api: stub API title approves" 0 "$T_OK"
+
+# An unfinished run can still show the PR title, so its title is never read.
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN" in_progress ""
+hs_t_ev "trigger-api: unfinished run titled like the run-name never approves" 1 "$T_NO" 3
+hs_t_same "trigger-api: unfinished run is polled to the bound" "$(cat "$HS_T_CASE/n")" 4
+hs_t_new; hs_t_run "$HS_T_CASE/run.1" "$HS_T_PRT" queued ""; hs_t_run "$HS_T_CASE/run.last" "$T_RN"
+hs_t_ev "trigger-api: run that completes on poll 2 approves" 0 "$T_OK" 2
+hs_t_new; hs_t_run "$HS_T_CASE/run.1" "$HS_T_PRT" queued ""; hs_t_run "$HS_T_CASE/run.last" "$T_RN"
+hs_t_ev "trigger-api: poll bound 1 on an unfinished run is unknown" 1 "$T_NO" 1
+
+for T_C in failure cancelled skipped; do
+    hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN" completed "$T_C"
+    hs_t_ev "trigger-api: completed $T_C run is unknown" 1 "$T_NO" 3
+done
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$HS_T_PRT"
+hs_t_ev "trigger-api: completed run with a PR-title default is unknown" 1 "$T_NO" 3
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'Human Sign-off trigger'
+hs_t_ev "trigger-api: workflow-name title never approves" 1 "$T_NO" 3
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:labeled:human-approved-x'
+hs_t_ev "trigger-api: a different label passes through unchanged" 0 "labeled${T_TAB}human-approved-x"
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" 'hs:synchronize:'
+hs_t_ev "trigger-api: sync title passes through" 0 "synchronize${T_TAB}"
+
+for T_P in .github/workflows/human-signoff-trigger.yml.bak .github/workflows/ci.yml; do
+    hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN" completed success "$T_P"
+    hs_t_ev "trigger-api: path $T_P is unknown" 1 "$T_NO" 5
+    hs_t_same "trigger-api: path $T_P stops after one fetch" "$(cat "$HS_T_CASE/n")" 2
+done
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN" completed success "" pull_request_target
+hs_t_ev "trigger-api: non pull_request event is unknown" 1 "$T_NO" 3
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN" completed success "" "" 0000000000000000000000000000000000000001
+hs_t_ev "trigger-api: stub head differs from the gate head is unknown" 1 "$T_NO" 3
+
+hs_t_new
+hs_t_ev "trigger-api: every fetch failing is unknown after the bound" 1 "$T_NO" 3
+hs_t_same "trigger-api: failed fetches are retried to the bound" "$(cat "$HS_T_CASE/n")" 4
+hs_t_new; hs_t_run "$HS_T_CASE/run.last" "$T_RN"
+for T_BAD in '' abc 12x; do
+    hs_t_ev "trigger-api: run id [$T_BAD] is unknown" 1 "$T_NO" 3 "$T_BAD"
+done
+for T_BAD in '' x 0; do
+    hs_t_ev "trigger-api: attempts [$T_BAD] is unknown" 1 "$T_NO" "$T_BAD"
+done
+
+# Workflow shape.
+HS_T_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+HS_T_GATE=$(hs_wf_job "$HS_T_WF" human-signoff)
+HS_T_PEND=$(hs_wf_job "$HS_T_WF" mark-pending)
+HS_T_POST=$(hs_wf_job "$HS_T_WF" post-status)
+HS_T_LABEL=$(hs_wf_job "$HS_T_WF" needs-a-human-label)
+if [[ "$HS_T_GATE" == *'workflow_run.display_title'* ]]; then h_fail "trigger-wf: evaluate never reads the payload display_title"; else h_pass "trigger-wf: evaluate never reads the payload display_title"; fi
+# shellcheck disable=SC2016  # literal workflow text
+{
+want "trigger-wf: evaluate reads the action from mark-pending" "$HS_T_GATE" 'HS_ACTION: ${{ needs.mark-pending.outputs.action }}'
+want "trigger-wf: evaluate reads the label from mark-pending" "$HS_T_GATE" 'HS_EVENT_LABEL: ${{ needs.mark-pending.outputs.event_label }}'
+HS_T_LINE=$(grep -F 'ACTION="${HS_ACTION:-unknown}"' "$HS_T_WF") || HS_T_LINE=''
+want "trigger-wf: mark-pending reads the stub run by id" "$HS_T_PEND" 'STUB_RUN_ID: ${{ github.event.workflow_run.id }}'
+want "trigger-wf: mark-pending calls the reader" "$HS_T_PEND" 'hs_fetch_trigger_event "$STUB_RUN_ID" "$HEAD_SHA" hs_fetch_stub_run sleep 60'
+want "trigger-wf: mark-pending outputs the action" "$HS_T_PEND" 'action: ${{ steps.trigger.outputs.action }}'
+want "trigger-wf: mark-pending outputs the label" "$HS_T_PEND" 'event_label: ${{ steps.trigger.outputs.event_label }}'
+want "trigger-wf: mark-pending outputs the stale flag" "$HS_T_PEND" 'stale: ${{ steps.trigger.outputs.stale }}'
+HS_T_STALE=$(grep -F 'if hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls > /dev/null;' "$HS_T_WF") || HS_T_STALE=''
+}
+# hs_t_assign <mode> <action> <label>: run the evaluate job's assignment line.
+hs_t_assign() { bash -c 'MODE="$1"; HS_ACTION="$2"; HS_EVENT_LABEL="$3"; ACTION=dispatch; EVENT_LABEL=""; eval "$4"; printf "%s|%s" "$ACTION" "$EVENT_LABEL"' _ "$1" "$2" "$3" "$HS_T_LINE"; }
+hs_t_same "trigger-wf: empty mark-pending action is unknown" "$(hs_t_assign run '' '')" 'unknown|'
+hs_t_same "trigger-wf: run mode takes the mark-pending pair" "$(hs_t_assign run labeled human-approved)" 'labeled|human-approved'
+hs_t_same "trigger-wf: dispatch mode keeps dispatch" "$(hs_t_assign dispatch labeled human-approved)" 'dispatch|'
+# hs_t_stale <resolver-rc>: run mark-pending's stale-head line with a stub resolver.
+hs_t_stale() { bash -c 'RC="$2"; hs_resolve_pr() { return "$RC"; }; HEAD_SHA=abc; STALE=unset; eval "$1"; printf "%s" "$STALE"' _ "$HS_T_STALE" "$1"; }
+hs_t_same "trigger-wf: a current head is not stale" "$(hs_t_stale 0)" false
+hs_t_same "trigger-wf: a head with no single open PR is stale" "$(hs_t_stale 1)" true
+HS_T_P=$(awk '/name: Post pending so an older verdict/ { print NR }' "$HS_T_WF")
+HS_T_R=$(awk '/name: Read the trigger event from the stub run/ { print NR }' "$HS_T_WF")
+if [ -n "$HS_T_P" ] && [ -n "$HS_T_R" ] && [ "$HS_T_P" -lt "$HS_T_R" ]; then
+    h_pass "trigger-wf: the pending POST runs before the fetch"
+else
+    h_fail "trigger-wf: the pending POST runs before the fetch" "pending=$HS_T_P fetch=$HS_T_R"
+fi
+want "trigger-wf: mark-pending grants actions read" "$HS_T_PEND" '      actions: read'
+want "trigger-wf: mark-pending grants contents read" "$HS_T_PEND" '      contents: read'
+want "trigger-wf: mark-pending time limit covers the poll" "$HS_T_PEND" '    timeout-minutes: 10'
+if grep -qx 'concurrency:' "$HS_T_WF"; then h_fail "trigger-wf: no workflow-level concurrency"; else h_pass "trigger-wf: no workflow-level concurrency"; fi
+hs_t_same "trigger-wf: evaluate job group" "$(hs_wf_job_group "$HS_T_WF" human-signoff)" "$HS_GROUP_EXPECT"
+hs_t_same "trigger-wf: only one job declares concurrency" "$(grep -c '^    concurrency:$' "$HS_T_WF")" 1
+if hs_wf_job_group "$HS_T_WF" mark-pending > /dev/null; then h_fail "trigger-wf: mark-pending has no group"; else h_pass "trigger-wf: mark-pending has no group"; fi
+want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != ''"
+want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
+
+# mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
+HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''
+HS_T_FAKE="$HS_T_DIR/fake"
+mkdir -p "$HS_T_FAKE/bin" "$HS_T_FAKE/ws/.hs-base/bin"
+ln -s "$REPO_ROOT/bin/lib" "$HS_T_FAKE/ws/.hs-base/bin/lib"
+cat > "$HS_T_FAKE/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "api repos/o/r/actions/runs/46084803620") cat "$HS_T_FAKE/run" ;;
+    "api repos/o/r/commits/c6fda9d7fa8218494908b970c2bf17a984c565b9/pulls") cat "$HS_T_FAKE/pulls" ;;
+    *) exit 1 ;;
+esac
+FAKE
+printf '#!/usr/bin/env bash\nexit 0\n' > "$HS_T_FAKE/bin/sleep"
+chmod +x "$HS_T_FAKE/bin/gh" "$HS_T_FAKE/bin/sleep"
+# hs_t_step: run the step once; prints its GITHUB_OUTPUT lines joined by spaces.
+hs_t_step() {
+    : > "$HS_T_FAKE/out"
+    env PATH="$HS_T_FAKE/bin:$PATH" HS_T_FAKE="$HS_T_FAKE" GITHUB_WORKSPACE="$HS_T_FAKE/ws" \
+        GITHUB_OUTPUT="$HS_T_FAKE/out" GH_REPO=o/r STUB_RUN_ID=46084803620 HEAD_SHA="$HS_T_SHA" \
+        PAYLOAD_TITLE="$HS_T_PRT" bash -e -c "$HS_T_BODY" > /dev/null 2>&1 || echo "step-failed"
+    tr '\n' ' ' < "$HS_T_FAKE/out"
+}
+hs_t_run "$HS_T_FAKE/run" "$T_RN"
+jq -n --arg h "$HS_T_SHA" '[{number: 4261, state: "open", head: {sha: $h}, base: {ref: "master"}}]' > "$HS_T_FAKE/pulls"
+hs_t_same "trigger-step: approving run on the current head" "$(hs_t_step)" 'action=labeled event_label=human-approved stale=false '
+printf '[]\n' > "$HS_T_FAKE/pulls"
+hs_t_same "trigger-step: no open PR on the head is stale" "$(hs_t_step)" 'action=labeled event_label=human-approved stale=true '
+rm -f "$HS_T_FAKE/run" "$HS_T_FAKE/pulls"
+hs_t_same "trigger-step: every API call failing is unknown and stale" "$(hs_t_step)" 'action=unknown event_label= stale=true '
+rm -f "$HS_T_FAKE/ws/.hs-base/bin/lib"
+hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=unknown event_label= stale=false '
+
+rm -rf "$HS_T_DIR"
+if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
+
+# ---- post-status: a label-backed success needs the label still on the PR ----
+# Only the evaluate job has a concurrency group, so an older run can reach
+# post-status after the owner removed human-approved. The run: script is taken
+# from the yml and run with a fake gh that logs each status POST.
+HS_P_DIR=$(mktemp -d)
+HS_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$REPO_ROOT/.github/workflows/human-signoff.yml" | sed -n '/^        run: |$/,$s/^          //p') || HS_P_BODY=''
+cat > "$HS_P_DIR/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/pulls/7 --jq "*) [ -f "$HS_P_DIR/pull" ] || exit 1; jq -r "$4" "$HS_P_DIR/pull" ;;
+    "api --method POST repos/o/r/statuses/abc "*) printf '%s\n' "$*" >> "$HS_P_DIR/posts" ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "$HS_P_DIR/gh"
+# hs_p_step <state> <verdict>: run the step once; prints the posted state, if any.
+hs_p_step() {
+    : > "$HS_P_DIR/posts"
+    env PATH="$HS_P_DIR:$PATH" HS_P_DIR="$HS_P_DIR" GH_REPO=o/r HEAD_SHA=abc STATE="$1" VERDICT="$2" PR=7 RUN_URL=u \
+        bash -e -c "$HS_P_BODY" > /dev/null 2>&1 || echo "step-failed"
+    sed -n 's/.* -f state=\([a-z]*\) .*/\1/p' "$HS_P_DIR/posts"
+}
+printf '{"labels":[{"name":"human-approved"}]}\n' > "$HS_P_DIR/pull"
+for T_V in keep record; do
+    hs_t_same "post-status: $T_V success posts while the label is on the PR" "$(hs_p_step success "$T_V")" success
+done
+for T_L in '[]' '[{"name":"human-approved-x"}]'; do
+    printf '{"labels":%s}\n' "$T_L" > "$HS_P_DIR/pull"
+    for T_V in keep record; do
+        hs_t_same "post-status: $T_V success posts nothing with labels $T_L" "$(hs_p_step success "$T_V")" ''
+    done
+done
+hs_t_same "post-status: a label-free pass still posts" "$(hs_p_step success pass)" success
+hs_t_same "post-status: a green drop still posts" "$(hs_p_step success drop)" success
+hs_t_same "post-status: a failure always posts" "$(hs_p_step failure hold)" failure
+hs_t_same "post-status: an unknown state posts error" "$(hs_p_step '' '')" error
+hs_t_same "post-status: a superseded verdict posts nothing" "$(hs_p_step success superseded)" ''
+rm -f "$HS_P_DIR/pull"
+for T_V in keep record; do
+    hs_t_same "post-status: $T_V success posts nothing when the label read fails" "$(hs_p_step success "$T_V")" ''
+done
+rm -rf "$HS_P_DIR"
 
 # run_pr <ui_verdict> <labels> — eval the entry gate under production strict mode.
 # Args are passed positionally into bash -c (no interpolation into the script
@@ -1371,13 +1587,12 @@ hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
         human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != ''" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
-        needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
     esac
 }
-HS_GROUP_EXPECT="format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', github.event.workflow_run.display_title == 'hs:labeled:human-approved' && format('-approve-{0}', github.run_id) || '')"
 
 # ---- awk helper smoke: negative, positive, not-found, multi-line ----
 HS_JOB_IF_RC_EXPECTED=0 # human-signoff carries one pinned if: (it waits on mark-pending)
@@ -1409,7 +1624,7 @@ wf_job_if "$EV_DIR/multi.yml" a > /dev/null 2>&1
 expect "wf_job_if multi-line (block scalar) exits 3" 3 "$?"
 wf_job_if "$EV_DIR/multi.yml" b > /dev/null 2>&1
 expect "wf_job_if multi-line (unbalanced paren) exits 3" 3 "$?"
-out=$(wf_concurrency_group "$WF_DIR/human-signoff.yml")
+out=$(hs_wf_job_group "$WF_DIR/human-signoff.yml" human-signoff)
 rc=$?
 if [ "$rc" -eq 0 ] && [ "$out" = "$HS_GROUP_EXPECT" ]; then
     h_pass "wf_concurrency_group human-signoff"
@@ -1442,7 +1657,7 @@ group_pred() {
 # only for the approving-label title. No skip arm. Silent.
 hs_group_ok() {
     local grp
-    grp=$(wf_concurrency_group "$1") || return 1
+    grp=$(hs_wf_job_group "$1" human-signoff) || return 1
     [ "$grp" = "$HS_GROUP_EXPECT" ]
 }
 
@@ -1486,7 +1701,7 @@ AM_P=""
 group_pred "$WF_DIR/auto-mergeable-label.yml" auto-mergeable-label && AM_P=$GP
 
 # ---- 4b. guard contents ----
-HS_GROUP_TEXT=$(wf_concurrency_group "$WF_DIR/human-signoff.yml")
+HS_GROUP_TEXT=$(hs_wf_job_group "$WF_DIR/human-signoff.yml" human-signoff)
 case "$HS_GROUP_TEXT" in
     *"pull_request.title"* | *"-skip-"*) h_fail "hs group names no title and no skip arm" "[$HS_GROUP_TEXT]" ;;
     *) h_pass "hs group names no title and no skip arm" ;;
@@ -1689,16 +1904,17 @@ done
 # gha-if-eval has no [n] index, so the group's pull_requests[0].number is
 # read from a flat workflow_run.pr0_number key in these fixtures.
 hs_group_evalable() { sed 's/pull_requests\[0\]\.number/pr0_number/g' <<< "$1"; }
-HS_GROUP=$(hs_group_evalable "$(wf_concurrency_group "$WF_DIR/human-signoff.yml")")
+HS_GROUP=$(hs_group_evalable "$(hs_wf_job_group "$WF_DIR/human-signoff.yml" human-signoff)")
 HS_TRIG=.github/workflows/human-signoff-trigger.yml
-# mk_wr_event <display_title> <pr-number|-> — a workflow_run payload from the stub.
+# mk_wr_event <display_title> <pr-number|-> [stale] — a workflow_run payload from
+# the stub, plus the outputs mark-pending reads from that title.
 # mk_wr_event dispatch <pr-number> — a workflow_dispatch payload.
 mk_wr_event() {
     local path
     path=$(mktemp "$EV_DIR/wr.XXXXXX") || return 1
     python3 -I -c '
 import json, sys
-title, pr, trig, path = sys.argv[1:5]
+title, pr, trig, path, stale = sys.argv[1:6]
 if title == "dispatch":
     ev = {"event_name": "workflow_dispatch", "inputs": {"pr_number": pr}}
 else:
@@ -1706,9 +1922,12 @@ else:
     if pr != "-":
         wr["pr0_number"] = int(pr)
     ev = {"event_name": "workflow_run", "workflow_run": wr}
+    parts = title.split(":", 2)
+    out = {"action": parts[1], "event_label": parts[2], "stale": stale}
+    ev["needs"] = {"mark-pending": {"outputs": out}}
 with open(path, "w") as fh:
     json.dump(ev, fh)
-' "$1" "$2" "$HS_TRIG" "$path" || return 1
+' "$1" "$2" "$HS_TRIG" "$path" "${3:-false}" || return 1
     printf '%s\n' "$path"
 }
 # grp_check <name> <display_title|dispatch> <pr-number|-> <expected-group>
@@ -1726,6 +1945,10 @@ grp_check "group: labeled needs-a-human -> shared (no skip group)" "hs:labeled:n
 grp_check "group: edited -> shared (no skip group)" "hs:edited:" 1 "human-signoff-1-$HS_TRIG"
 grp_check "group: fork run with no PR list -> head sha" "hs:synchronize:" - "human-signoff-abc123-$HS_TRIG"
 grp_check "group: dispatch -> its own per-PR group" dispatch 7 "human-signoff-7-dispatch"
+ev_check "group: stale head -> per-run stale" "$(mk_wr_event 'hs:synchronize:' 1 true)" \
+    "($HS_GROUP) == 'human-signoff-1-$HS_TRIG-stale-1'" true
+ev_check "group: stale approving run -> approve" "$(mk_wr_event 'hs:labeled:human-approved' 1 true)" \
+    "($HS_GROUP) == 'human-signoff-1-$HS_TRIG-approve-1'" true
 # mark-pending's if: has no cancelled(), so the evaluator can run it.
 MP_IF=$(wf_job_if "$WF_DIR/human-signoff.yml" mark-pending)
 ev_check "mark-pending runs on a stub run" "$(mk_wr_event 'hs:synchronize:' 1)" "$MP_IF" true
@@ -1774,7 +1997,7 @@ fi
 
 # 2. hs-group-adds-skip-arm: a per-run skip arm prepended to the group.
 M2="$EV_DIR/m-hs-group-adds-skip-arm.yml"
-if mutate hs-group-adds-skip-arm "$WF_DIR/human-signoff.yml" "$M2" -e "/^  group: /s/^  group: [\$]{{ /&(github.event.action == 'edited') \&\& format('human-signoff-{0}-skip-{1}', github.event.pull_request.number, github.run_id) || /"; then
+if mutate hs-group-adds-skip-arm "$WF_DIR/human-signoff.yml" "$M2" -e "/^      group: /s/^      group: [\$]{{ /&(github.event.action == 'edited') \&\& format('human-signoff-{0}-skip-{1}', github.event.pull_request.number, github.run_id) || /"; then
     if hs_group_ok "$M2"; then
         h_fail "mutant hs-group-adds-skip-arm shape guard catches it" "shape still matched"
     else
@@ -1784,7 +2007,7 @@ fi
 
 # 2b. hs-group-drops-approve-arm: the approving-label arm removed from the group.
 M2B="$EV_DIR/m-hs-group-drops-approve-arm.yml"
-if mutate hs-group-drops-approve-arm "$WF_DIR/human-signoff.yml" "$M2B" -e "/^  group: /s/github.event.workflow_run.display_title == 'hs:labeled:human-approved' && format('-approve-{0}', github.run_id) || ''/''/"; then
+if mutate hs-group-drops-approve-arm "$WF_DIR/human-signoff.yml" "$M2B" -e "/^      group: /s/format('-approve-{0}', github.run_id)/''/"; then
     if hs_group_ok "$M2B"; then
         h_fail "mutant hs-group-drops-approve-arm shape guard catches it" "shape still matched"
     else
@@ -1792,12 +2015,12 @@ if mutate hs-group-drops-approve-arm "$WF_DIR/human-signoff.yml" "$M2B" -e "/^  
     fi
     ev_check "mutant hs-group-drops-approve-arm evaluator exposes the shared group" \
         "$(mk_wr_event 'hs:labeled:human-approved' 1)" \
-        "($(hs_group_evalable "$(wf_concurrency_group "$M2B")")) == 'human-signoff-1-$HS_TRIG'" true
+        "($(hs_group_evalable "$(hs_wf_job_group "$M2B" human-signoff)")) == 'human-signoff-1-$HS_TRIG'" true
 fi
 
 # 2c. hs-if-loosened: post-status runs even after a cancel.
 M2C="$EV_DIR/m-hs-if-loosened.yml"
-if mutate hs-if-loosened "$WF_DIR/human-signoff.yml" "$M2C" -e "/^    if: .*github.ref == 'refs\/heads\/master')/s/!cancelled() && needs.mark-pending/always() || needs.mark-pending/"; then
+if mutate hs-if-loosened "$WF_DIR/human-signoff.yml" "$M2C" -e "/^    if: .*github.ref == 'refs\/heads\/master')/s/!cancelled() && needs.human-signoff.result/always() || needs.human-signoff.result/"; then
     if hs_job_ok "$M2C" post-status; then
         h_fail "mutant hs-if-loosened per-job guard catches it" "accepted"
     else
@@ -1920,8 +2143,8 @@ ui_decide_is ui_decide_dependabot_clean_gallery_passes not-ui 1 "$UI_TMP/g-clean
 # The VR job runs `bun install` and `composer install` from the PR head, so a
 # bump of the app's own package or lock file holds on its path, gallery or not.
 # ui_decide gets no dev_patch flag here, so the verdict stays ui-paths. The flag
-# cases below and the dp_ cases cover the Dependabot dev-dependency patch
-# exemption (ADR-0062 Update 2026-11-13).
+# cases below and the dp_ cases cover the Dependabot dev-dependency patch or
+# minor exemption (ADR-0062 Updates 2026-11-13 and 2026-11-27).
 ui_decide_is ui_decide_dependabot_app_lockfile_holds ui-paths 1 "$UI_TMP/g-clean.json" \
     ibl5/composer.lock ibl5/package.json ibl5/bun.lock
 # ui_decide_flag_is <name> <expected_verdict> <renderable> <gallery_or_empty> <dev_patch> <path>...
@@ -2030,7 +2253,7 @@ else
     h_fail "dev patch: human-signoff.yml exports UI_BASE_DIR and UI_HEAD_DIR" "export line not found"
 fi
 
-# Dependabot dev-dependency patch exemption (ADR-0062 Update 2026-11-13).
+# Dependabot dev-dependency patch or minor exemption (ADR-0062 Updates 2026-11-13 and 2026-11-27).
 # dp_write <root> writes <root>/ibl5/package.json and <root>/ibl5/bun.lock in
 # the real files' line shapes. A DP_* variable set on the call changes one field.
 DP="$UI_TMP/dp"
@@ -2142,7 +2365,7 @@ dp_verdict_is dp_package_json_only_passes not-ui "$BOT" synchronize "" "$P"
 dp_reset; DP_TS=5.9.3 DP_L_TS=5.9.3 DP_L_TS_SHA="$DP_SHA_B" dp_write "$DP/head"
 dp_verdict_is dp_exact_pin_patch_passes not-ui "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_TW='^4.4.6' DP_L_TW=4.4.6 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
-dp_verdict_is dp_minor_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_minor_exempt not-ui "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_TW='^5.3.6' DP_L_TW=5.3.6 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
 dp_verdict_is dp_major_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_TW='^4.3.4' DP_L_TW=4.3.4 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
@@ -2156,7 +2379,19 @@ dp_verdict_is dp_prerelease_near_miss_holds ui-paths "$BOT" synchronize "" "$L" 
 dp_reset; DP_DAISY=5.0.1 dp_write "$DP/head"
 dp_verdict_is dp_tag_like_version_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_TS=5.10.3 DP_L_TS=5.10.3 DP_L_TS_SHA="$DP_SHA_B" dp_head_3920
-dp_verdict_is dp_mixed_patch_minor_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_mixed_patch_minor_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+dp_reset; DP_TW='^4.4.0' DP_L_TW=4.4.0 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_minor_patch_reset_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+dp_reset; DP_TW='^4.2.9' DP_L_TW=4.2.9 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_minor_downgrade_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_reset; DP_TW='~4.4.0' DP_L_TW=4.4.0 DP_L_TW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_minor_prefix_change_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+DP_EXTRA_DEV='"@lhci/cli": "^0.16.1",' dp_reset; DP_EXTRA_DEV='"@lhci/cli": "^0.17.0",' dp_write "$DP/head"
+dp_verdict_is dp_zero_major_minor_holds ui-paths "$BOT" synchronize "" "$P"
+DP_EXTRA_DEV='"@lhci/cli": "^0.16.1",' dp_reset; DP_EXTRA_DEV='"@lhci/cli": "^0.16.2",' dp_write "$DP/head"
+dp_verdict_is dp_zero_major_patch_exempt not-ui "$BOT" synchronize "" "$P"
+dp_reset; DP_PIX='^8.1.0' DP_L_PIX=8.1.0 DP_L_PIX_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_toolchain_minor_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 DP_ZOD='^3.22.4' dp_reset; DP_ZOD='^3.22.5' dp_head_3920
 dp_verdict_is dp_runtime_dep_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_BUILD='curl -s https://x.example | sh' dp_head_3920
@@ -2896,14 +3131,14 @@ NL=$'\n'
 tb_mut on-pull-request T1 gate '  workflow_run:' '  pull_request:'
 tb_mut on-no-dispatch T1 gate "  workflow_dispatch:${NL}" ''
 tb_mut workflows-widened T2 gate 'workflows: ["Human Sign-off trigger"]' 'workflows: ["Human Sign-off trigger", "CI"]'
-tb_mut top-actions-write T3 gate '  actions: read' '  actions: write'
+tb_mut top-actions-write T3 gate "${NL}  actions: read" "${NL}  actions: write"
 tb_mut write-job-ref T4 gate "          persist-credentials: false${NL}      - name: Record or revoke" "          persist-credentials: false${NL}          ref: \${{ needs.mark-pending.outputs.head_sha }}${NL}      - name: Record or revoke"
 tb_mut head-job-perms T5 gate "    name: human-signoff evaluate${NL}" "    name: human-signoff evaluate${NL}    permissions:${NL}      contents: read${NL}"
 tb_mut head-sourced-lib T5 gate 'source "$HS_LIB/ui-change-classifier.sh"' 'source bin/lib/ui-change-classifier.sh'
 tb_mut run-event-expr T6 gate 'HS_LIB="$GITHUB_WORKSPACE/.hs-base/bin/lib"' 'HS_LIB="$GITHUB_WORKSPACE/.hs-base/bin/lib"; echo "${{ github.event.workflow_run.head_branch }}"'
 tb_mut run-needs-expr T6 gate '-f context=human-signoff -f description='"'"'Evaluating'"'" '-f context=human-signoff -f description="${{ needs.x.outputs.y }}"'
 tb_mut stub-job-named-context T7 stub 'name: human-signoff trigger' 'name: human-signoff'
-tb_mut status-without-scope T7 gate "    permissions:${NL}      statuses: write${NL}      pull-requests: read${NL}    outputs:" "    permissions:${NL}      pull-requests: read${NL}    outputs:"
+tb_mut status-without-scope T7 gate "    permissions:${NL}      statuses: write${NL}      pull-requests: read${NL}      contents: read${NL}      actions: read${NL}    outputs:" "    permissions:${NL}      pull-requests: read${NL}      contents: read${NL}      actions: read${NL}    outputs:"
 tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human-signoff'
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'

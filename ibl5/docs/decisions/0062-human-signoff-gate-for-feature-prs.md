@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-11-24
+last_verified: 2026-11-28
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -169,3 +169,27 @@ A Dependabot-triggered `workflow_run` gets a read-only token, so its status POST
 
 - [backlog#1962](https://github.com/a-jay85/IBL5-backlog/issues/1962): nothing re-runs the gate when its verdict goes stale, as after a late VR gallery or a Dependabot run.
 - [backlog#1958](https://github.com/a-jay85/IBL5-backlog/issues/1958): any PR-triggered workflow job can still post its own `human-signoff` status, because the protection pin names the shared Actions app and not one workflow.
+
+## Update 2026-11-27: Dependabot dev-dependency minor bumps
+
+The Dependabot dev-dependency exemption from the 2026-11-13 Update now covers minor bumps as well as patch bumps. `UI_DEVPATCH_JQ` in `bin/lib/ui-change-classifier.sh` accepts a changed devDependencies version when the `^` or `~` prefix and the major number stay the same and the minor number goes up. It still accepts a version whose minor stays the same and whose patch goes up. When the major number is 0, the minor must stay the same, because a caret range on 0.x treats a minor bump as breaking. The composer carve-out uses the same 0.x rule.
+
+Every other condition stays. The author must be `dependabot[bot]`. The diff may touch only `ibl5/package.json` and `ibl5/bun.lock`. Nothing outside devDependencies may change, and no package may be added or removed. The packages that run inside the VR measurement (`pixelmatch`, `pngjs`, and any name containing `playwright`) still hold. The PR still waits on a clean VR gallery.
+
+The owner chose this on 2026-11-27 after [PR #4261](https://github.com/a-jay85/IBL5/pull/4261) (typescript-eslint 8.73.0 to 8.74.0) waited for a manual label. The owner rejected an exemption for every UI PR with a clean gallery, because the gallery does not screenshot every page. `bin/test-human-signoff-classifier` pins the minor, major, downgrade, prefix, 0.x and toolchain cases in its `dp_` rows.
+
+## Update 2026-11-27: post-plan carry
+
+An owner approval now survives post-plan's own fix commits. Each fix commit made through `_commit_with_gate_fix(..., ledger=True)` records a fingerprint link in a ledger under the git common dir. After the harness posts its verdict comment, it runs `bin/owner-approve N --carry` when a dropped approval holds the PR. The script re-applies `human-approved` only under three rules: an unbroken ledger chain, a READY verdict for the head, and no gate file in the chain. The CI job still decides, since it keeps the label only on a bot record equal to the current fingerprint. A carry comment never counts as an approval. A fix-first `--finish` also records the fix's files, so a kept-unplanned note citing only those non-gate files does not ask the owner again.
+
+## Update 2026-11-28: the gate reads the trigger event from the stub run (backlog#2028)
+
+**Cause.** At `workflow_run: requested` time the payload's `display_title` is the PR title, because the stub's `run-name` has not rendered yet. Gate run 46084810698 logged the PR title for stub run 46084803620, whose API `display_title` is `hs:labeled:human-approved`. The gate runs sampled on 2026-11-27 all saw a PR title. No run classified itself as approving, its group never split, and the newest approval record found was dated 2026-11-25. The 2026-11-21 Update says the title reaches the gate as `display_title`. That claim holds only for the API.
+
+**Trigger source.** The `mark-pending` job reads the stub run by `github.event.workflow_run.id` through the API and polls (60 tries, 3 s apart) until the run is `completed`. It reads the title only when the conclusion is `success`. The run must come from the stub path and a `pull_request` event, and its `head_sha` must equal the head the gate judges. Any failure gives `unknown`, which is not approving. The job limit is 10 minutes. `hs_fetch_trigger_event` in `bin/lib/human-signoff-classifier.sh` holds this logic.
+
+**Concurrency.** A workflow-level group cannot read API data, so the group moved to the evaluate job and reads the outputs of `mark-pending`. The approving run gets an `-approve-<run id>` group. A run whose head is no longer the one open PR head gets a `-stale-<run id>` group, so a late older event cannot cancel the current head's run. Only that job has a group. The `post-status` and `needs-a-human-label` jobs skip a cancelled evaluate. If the head moves between the stale check and the group join, the PR can be left `pending`. A `workflow_dispatch` run on master clears it. The job-level group cancels an older run later than the workflow-level group did, so an older run can finish after the owner removed `human-approved`. The `post-status` job therefore reads the labels on the PR before it posts `success` for a `keep` or `record` verdict. It posts nothing when the label is gone or the read fails, and a later run or a `workflow_dispatch` run on master posts the verdict. A short gap remains between that read and the post. Requiring the newest `pending` to belong to the posting run was rejected. The surviving evaluate can come from the run that posted `pending` first, and that rule would leave the PR `pending`.
+
+**Unchanged.** Master's copy of the workflow judges and the stub decides nothing. `hs_trigger_trusted` still rejects a stub edit before the action is used. The label-time and record-time wait still applies, and a moved head still supersedes. A re-run reads the same stub run. The head check and the live label read keep it from approving a later push.
+
+**Rejected.** Switching to `types: [completed]` would leave the old `pass` live after `unlabeled` while the stub queues. Reading the newest label event from the PR timeline fails because a later label event can replace the one that started the run. Polling until the title differs from the PR title fails because a retitle during the poll defeats the comparison. Keying the group on the head SHA would let same-head events cancel the approving run.

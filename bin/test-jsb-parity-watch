@@ -142,14 +142,17 @@ slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
 out() { slurp "$S/out"; }
 rc_is() { h_eq "$1" "$2" "$(tr -d '[:space:]' < "$S/rc")"; }
 
-# gh_pr <slug> <number> <state> <armed yes|no> <sha> <rollup-json>
+# gh_pr <slug> <number> <state> <armed yes|no> <sha> <rollup-json> [labels csv] [mergeStateStatus]
 gh_pr() {
     jq -n --argjson n "$2" --arg st "$3" --arg armed "$4" --arg sha "$5" --argjson roll "$6" \
+        --arg labels "${7:-}" --arg mss "${8:-CLEAN}" \
         '[{number: $n, state: $st,
            mergedAt: (if $st == "MERGED" then "2026-11-22T00:00:00Z" else null end),
            url: ("https://github.com/a-jay85/IBL5/pull/" + ($n | tostring)),
            autoMergeRequest: (if $armed == "yes" then {enabledAt: "2026-11-22T00:00:00Z", mergeMethod: "SQUASH"} else null end),
-           statusCheckRollup: $roll, headRefOid: $sha}]' > "$S/fix/gh-$1.json"
+           statusCheckRollup: $roll, headRefOid: $sha,
+           labels: ($labels | split(",") | map(select(. != "") | {name: .})),
+           mergeStateStatus: $mss}]' > "$S/fix/gh-$1.json"
 }
 
 no_actions() {
@@ -278,11 +281,37 @@ case_open_green_unarmed_stall_dm() {
     run_watch
     h_eq "green unarmed: one DM" 1 "$(cnt discord-dm)"
     h_contains "DM names the PR" "$(slurp "$S/log/discord-dm.stdin")" "pull/42"
-    h_contains "stall DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
+    h_contains "DM opens with the owner's turn" "$(slurp "$S/log/discord-dm.stdin")" "your turn on pl-0001"
+    h_contains "DM says what to do" "$(slurp "$S/log/discord-dm.stdin")" 'merge it or say "ship it"'
+    h_contains "no hold label: DM points at the READY comment" "$(slurp "$S/log/discord-dm.stdin")" "READY comment"
+    h_not_contains "clean PR: no branch-update note" "$(slurp "$S/log/discord-dm.stdin")" "behind master"
+    h_not_contains "held-for-owner DM goes to #dev" "$(slurp "$S/log/discord-dm.argv")" "--error"
     h_eq "stall key recorded" "pl-0001:held-for-owner:42" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
     reset_logs
     run_watch
     h_eq "rerun sends no second DM" 0 "$(cnt discord-dm)"
+}
+
+case_held_for_owner_names_reason() {
+    sandbox held_plan_behind
+    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN" "plan-checks,auto-merge-held-by-plan" BEHIND
+    run_watch
+    h_eq "held by plan: one DM" 1 "$(cnt discord-dm)"
+    h_contains "held by plan: DM names the plan hold" "$(slurp "$S/log/discord-dm.stdin")" "the plan says a person must review and merge it"
+    h_contains "behind master: DM says update the branch" "$(slurp "$S/log/discord-dm.stdin")" "behind master, so update the branch first"
+    h_eq "held by plan: stall key unchanged" "pl-0001:held-for-owner:42" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    sandbox held_needs_human_dirty
+    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN" "needs-a-human" DIRTY
+    run_watch
+    h_contains "needs-a-human: DM names the check hold" "$(slurp "$S/log/discord-dm.stdin")" "a check marked it for a person to review"
+    h_contains "dirty: DM says fix conflicts" "$(slurp "$S/log/discord-dm.stdin")" "merge conflicts"
+}
+
+case_other_stall_still_goes_to_errors() {
+    sandbox no_trace_errors
+    run_watch
+    h_eq "no-trace stall: one DM" 1 "$(cnt discord-dm)"
+    h_contains "no-trace stall DM still goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
 }
 
 case_closed_fires() {
@@ -548,6 +577,103 @@ case_fingerprint_dedupe_6h() {
     ledger "pl-0001:captured:jsb-port-pl-0001" "pl-0099:pinned:"
     NOW=$((BASE + 21660)) run_watch
     h_eq "changed ledger: fires at once" 1 "$(cnt curl)"
+}
+
+# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>.
+owner_blocker() {
+    jq -n --arg b "$1" --arg id "${2:-reopen-failed-twice:pl-0009}" \
+        '{active: {($id): {bucket: $b, fix: "reset it"}}, fixer: {}, notices: []}' \
+        > "$S/parity/state/blockers.json"
+}
+
+# add_blocker <bucket> <id>: add one more active blocker to blockers.json.
+add_blocker() {
+    jq --arg b "$1" --arg id "$2" '.active[$id] = {bucket: $b, fix: "fix it"}' \
+        "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+}
+
+# expect_timer <label>: the 6-hour timer holds at 21599 s and refires at 21600 s.
+expect_timer() {
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "$1: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21599)) run_watch
+    h_eq "$1 at 21599 s: suppressed" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "$1 at 21600 s: refires" 1 "$(cnt curl)"
+}
+
+# Only a loop run clears an id with no colon, so the watcher must keep refiring.
+case_preflight_owner_blocker_keeps_timer() {
+    sandbox preflight_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner mac-sleep-enabled
+    expect_timer "preflight owner blocker"
+}
+
+case_row_and_preflight_blockers_keep_timer() {
+    sandbox mixed_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    add_blocker retry vm-unreachable
+    expect_timer "row plus preflight blocker"
+}
+
+case_owner_blocker_no_timed_refire() {
+    sandbox owner_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "owner blocker: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
+    h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 999999)) run_watch
+    h_eq "owner blocker days later: still quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000000)) run_watch
+    h_eq "engine change: fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000060)) run_watch
+    h_eq "after the engine fire: quiet again" 0 "$(cnt curl)"
+    reset_logs
+    ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000120)) run_watch
+    h_eq "ledger change: fires" 1 "$(cnt curl)"
+    reset_logs
+    jq '.active["reopen-failed-twice:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000180)) run_watch
+    h_eq "blockers change: fires" 1 "$(cnt curl)"
+}
+
+case_non_owner_blocker_keeps_timer() {
+    sandbox fixer_block
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker fixer
+    expect_timer "non-owner blocker"
+}
+
+# Invocation-2-only: hand-writes a two-field cache line, the shape older runs left.
+case_owner_blocker_old_cache_line() {
+    local fp
+    sandbox old_cache
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    read -r fp _ _ < "$S/home/.cache/jsb-parity-watch.last"
+    printf '%s %s\n' "$fp" "$BASE" > "$S/home/.cache/jsb-parity-watch.last"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 30000)) run_watch
+    h_eq "old cache line, owner blocker: no fire" 0 "$(cnt curl)"
+    h_contains "old cache line: extra recorded" "$(cat "$S/home/.cache/jsb-parity-watch.last")" "engine=e1"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 30060)) run_watch
+    h_eq "old cache line, then engine change: fires" 1 "$(cnt curl)"
 }
 
 case_gh_error_no_action() {

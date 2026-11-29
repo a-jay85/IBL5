@@ -8,12 +8,6 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// onePlayerTeam wraps a single starter as a teamState — used to neutralize the
-// random-starter draw in Stage-2 trigger boundary tests (IntN(1) == 0).
-func onePlayerTeam(p bundle.Player) *teamState {
-	return &teamState{players: []onCourt{oc(slotPG, p)}}
-}
-
 // --- matrix #10: transition 3pt gate — faithful port and suppress arm ---------
 //
 // Positive: the faithful default (SuppressTransition3pt=false) must produce at
@@ -28,8 +22,7 @@ func TestRunTransitionPossession_ThreePtReachableAndSuppressable(t *testing.T) {
 
 		// Default arm: faithful port — 3pt is eligible on fast breaks.
 		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
-		gs.transitionShotRate = resetTransitionShotRate(offense)
-		gs.runTransitionPossession(offense, defense, 0)
+		gs.runTransitionPossession(offense, defense, 0, offense.players[0])
 		for _, e := range gs.events {
 			if e.Kind == result.EventShotAttempt {
 				attempts++
@@ -41,8 +34,7 @@ func TestRunTransitionPossession_ThreePtReachableAndSuppressable(t *testing.T) {
 
 		// Suppress arm: SuppressTransition3pt=true must block all transition 3pt.
 		gs2 := &gameState{rng: rng.New(seed), period: 1, clock: 500, freeze: FreezeConfig{SuppressTransition3pt: true}}
-		gs2.transitionShotRate = resetTransitionShotRate(offense)
-		gs2.runTransitionPossession(offense, defense, 0)
+		gs2.runTransitionPossession(offense, defense, 0, offense.players[0])
 		for _, e := range gs2.events {
 			if e.Kind == result.EventShotAttempt && e.ShotType == result.ShotThree {
 				threesSupp++
@@ -78,8 +70,7 @@ func TestRunTransitionPossession_FoulBucketSideSymmetric(t *testing.T) {
 			offense := newTeamState(b.Players, offTeam, isHome)
 			defense := newTeamState(b.Players, defTeam, !isHome)
 			gs := &gameState{rng: rng.New(seed), gameType: bundle.GameTypeRegular, period: 1, clock: 500}
-			gs.transitionShotRate = resetTransitionShotRate(offense)
-			gs.runTransitionPossession(offense, defense, 0)
+			gs.runTransitionPossession(offense, defense, 0, offense.players[0])
 			for _, e := range gs.events {
 				if e.Kind == result.EventFreeThrow {
 					fta += e.FTAttempts
@@ -131,20 +122,20 @@ func TestTransitionNet(t *testing.T) {
 	}
 }
 
-// --- matrix #12: Stage-2 trigger boundary ------------------------------------
+// --- matrix #12: opening-roll boundary ---------------------------------------
 
 func TestTransitionTriggers_Boundary(t *testing.T) {
 	zero := mkPlayer(1, 7, slotPG, 46)
 	zero.TransOff = 0
 	full := mkPlayer(2, 7, slotPG, 46)
-	full.TransOff = transitionTriggerDenom // roll (1..denom) ≤ denom always holds
+	full.TransOff = transitionTriggerDenom // roll (1..denom) ≤ denom always holds, whichever slot is drawn
 
 	for seed := uint64(1); seed <= 200; seed++ {
 		r := rng.New(seed)
-		if transitionTriggers(onePlayerTeam(zero), bundle.GameTypeRegular, r) {
+		if transitionOpening(fiveSlotTeam(zero), bundle.GameTypeRegular, true, r).fired {
 			t.Fatalf("seed %d: TransOff=0 must never trigger", seed)
 		}
-		if !transitionTriggers(onePlayerTeam(full), bundle.GameTypeRegular, rng.New(seed)) {
+		if !transitionOpening(fiveSlotTeam(full), bundle.GameTypeRegular, true, rng.New(seed)).fired {
 			t.Fatalf("seed %d: TransOff=denom must always trigger", seed)
 		}
 	}
@@ -153,7 +144,7 @@ func TestTransitionTriggers_Boundary(t *testing.T) {
 // --- playoff special_sub: trigger threshold is TransOff − 1 ------------------
 
 func TestTransitionTriggers_PlayoffSpecialSub(t *testing.T) {
-	// TransOff=1: regular triggers iff the roll lands its minimum (rand_int(1..20)
+	// TransOff=1: regular triggers iff the roll lands its minimum (rand_int(18)
 	// ≤ 1); playoff subtracts 1 → threshold 0 → can NEVER trigger. This isolates
 	// the special_sub deterministically.
 	p := mkPlayer(1, 7, slotPG, 46)
@@ -161,8 +152,8 @@ func TestTransitionTriggers_PlayoffSpecialSub(t *testing.T) {
 
 	var regHits, poHits, divergent int
 	for seed := uint64(1); seed <= 400; seed++ {
-		reg := transitionTriggers(onePlayerTeam(p), bundle.GameTypeRegular, rng.New(seed))
-		po := transitionTriggers(onePlayerTeam(p), bundle.GameTypePlayoff, rng.New(seed))
+		reg := transitionOpening(fiveSlotTeam(p), bundle.GameTypeRegular, true, rng.New(seed)).fired
+		po := transitionOpening(fiveSlotTeam(p), bundle.GameTypePlayoff, true, rng.New(seed)).fired
 		if reg {
 			regHits++
 		}
@@ -184,53 +175,8 @@ func TestTransitionTriggers_PlayoffSpecialSub(t *testing.T) {
 	}
 }
 
-// --- matrix #13: Stage-3 decay floors at 2.0 ---------------------------------
-
-func TestTransitionStealSucceeds_DecayFloors(t *testing.T) {
-	// blk = 0 makes success deterministic (always true for rate > 0), isolating
-	// the decay from the RNG.
-	z := mkPlayer(1, 3, slotPG, 50)
-	z.BLK = 0
-	defense := onePlayerTeam(z)
-
-	gs := &gameState{rng: rng.New(1), period: 1, clock: 500}
-	gs.transitionShotRate = 5.0
-	want := []float64{3.0, 2.0, 2.0, 2.0, 2.0} // 5→3→floor 2, then stays
-	for i, w := range want {
-		if !gs.transitionStealSucceeds(defense) {
-			t.Fatalf("call %d: expected success with blk=0", i)
-		}
-		if gs.transitionShotRate != w {
-			t.Fatalf("call %d: shot rate = %v, want %v", i, gs.transitionShotRate, w)
-		}
-		if gs.transitionShotRate < transitionShotRateFloor {
-			t.Fatalf("call %d: shot rate fell below floor", i)
-		}
-	}
-}
-
-// --- matrix #14: Stage-3 failure falls back (no transition) ------------------
-
-func TestTransitionStealSucceeds_FailsWhenRateZero(t *testing.T) {
-	// rate = 0 with blk > 0: success requires Float64()*blk ≤ 0, effectively
-	// never. The shot rate must not decay on a failure.
-	big := mkPlayer(1, 3, slotPG, 50)
-	big.BLK = 100
-	defense := onePlayerTeam(big)
-	for seed := uint64(1); seed <= 200; seed++ {
-		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
-		gs.transitionShotRate = 0
-		if gs.transitionStealSucceeds(defense) {
-			t.Fatalf("seed %d: steal-success must fail when rate=0, blk>0", seed)
-		}
-		if gs.transitionShotRate != 0 {
-			t.Fatalf("seed %d: shot rate decayed on a failure", seed)
-		}
-	}
-}
-
-// noTransitionTeams builds offense (TransOff=0, Stage-2 always fails) and a
-// normal defense, so possession() always falls through to the half-court loop.
+// noTransitionTeams builds offense (TransOff=0, the opening roll always fails)
+// and a normal defense, so possession() always falls through to the half-court loop.
 func noTransitionTeams() (*teamState, *teamState) {
 	var ps []bundle.Player
 	pid := 300
@@ -309,14 +255,14 @@ func TestPossession_FastBreakFlagMatchesEnding(t *testing.T) {
 	}
 }
 
-// --- matrix #18: pending flag consumed unconditionally on Stage-2 failure -----
+// --- matrix #18: pending flag consumed unconditionally on a failed roll -------
 
 func TestPossession_PendingConsumedOnStageTwoFail(t *testing.T) {
 	var seenClearedDespitePending bool
 	for seed := uint64(1); seed <= 400; seed++ {
 		offense, defense := noTransitionTeams()
 		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
-		// fbPending = true (prev == possSteal), but TransOff=0 means Stage 2 always fails.
+		// fbPending = true (prev == possSteal), but TransOff=0 means the opening roll always fails.
 		outcome := possession(gs, offense, defense, 0, possSteal)
 		if gs.transitions != 0 {
 			t.Fatalf("seed %d: a transition fired despite TransOff=0", seed)
@@ -346,20 +292,19 @@ func TestPossession_PendingConsumedOnStageTwoFail(t *testing.T) {
 
 // --- J24 Phase 4: DRB-push clock gate (gs.drbPushFired) ----------------------
 //
-// possession.go's fbPending branch draws transitionTriggers exactly ONCE and,
-// when prev == possDRB, captures the result into gs.drbPushFired for
-// gameloop.go to route the {2,3,4}s DRB-push step class (state.go's
-// drbPushFired field, gameloop.go's step switch). These tests drive
-// possession() directly with a rigged TransOff so the Stage-2 gate is
-// deterministic (mirroring TestTransitionTriggers_Boundary), isolating the
-// flag from Stage-3 (transitionStealSucceeds) and from the step-value overlap
-// between the DRB-push support {2,3,4} and the half-court jitter's support
-// [3,24] (narrowed from [3,27] by the J25 faithful 16.0 walkback,
-// baseTimeMid 17.7 -> 16.0 — see possession_pace_pin_test.go Pin A) — asserting on
-// gs.drbPushFired directly sidesteps that overlap.
+// possession() calls transitionOpening exactly ONCE and, when prev == possDRB
+// (or possGameStart), captures op.fired into gs.drbPushFired for gameloop.go to
+// route the {2,3,4}s DRB-push step class (state.go's drbPushFired field,
+// gameloop.go's step switch). These tests drive possession() directly with a
+// rigged TransOff so the opening roll is deterministic (mirroring
+// TestTransitionTriggers_Boundary), isolating the flag from the step-value
+// overlap between the DRB-push support {2,3,4} and the half-court jitter's
+// support [3,24] (narrowed from [3,27] by the J25 faithful 16.0 walkback,
+// baseTimeMid 17.7 -> 16.0 — see possession_pace_pin_test.go Pin A) — asserting
+// on gs.drbPushFired directly sidesteps that overlap.
 
-// alwaysTransitionTeams builds offense (TransOff=transitionTriggerDenom,
-// Stage-2 always fires) and a normal defense.
+// alwaysTransitionTeams builds offense (TransOff=transitionTriggerDenom, the
+// opening roll always fires) and a normal defense.
 func alwaysTransitionTeams() (*teamState, *teamState) {
 	var ps []bundle.Player
 	pid := 400
@@ -377,7 +322,7 @@ func alwaysTransitionTeams() (*teamState, *teamState) {
 }
 
 // TestDRBPushGate_FiresSetsFlag is required assertion (a)'s unit-level half:
-// prev == possDRB with a deterministically-firing Stage-2 gate must set
+// prev == possDRB with a deterministically-firing opening roll must set
 // gs.drbPushFired true. (The gameloop-level half — that the drawn step then
 // lands in {2,3,4} over a real game — is TestDRBPushClassStepRange below.)
 func TestDRBPushGate_FiresSetsFlag(t *testing.T) {
@@ -391,8 +336,8 @@ func TestDRBPushGate_FiresSetsFlag(t *testing.T) {
 	}
 }
 
-// TestDRBPushGate_FailsClearsFlag is required assertion (b): a Stage-2
-// gate-fail (TransOff=0) with prev == possDRB must leave gs.drbPushFired
+// TestDRBPushGate_FailsClearsFlag is required assertion (b): a failed opening
+// roll (TransOff=0) with prev == possDRB must leave gs.drbPushFired
 // false, asserted on the flag itself — NOT on the drawn step value, since the
 // DRB-push support {2,3,4} overlaps the half-court jitter's support [3,24] at
 // steps 3-4 (a purely observational split would be ambiguous there).
@@ -409,8 +354,8 @@ func TestDRBPushGate_FailsClearsFlag(t *testing.T) {
 
 // TestDRBPushGate_OnlyArmsOnDRBPrev confirms the flag is scoped to
 // prev == possDRB specifically: a fast-break-eligible possession armed by a
-// STEAL (prev == possSteal), even with a deterministically-firing Stage-2
-// gate, must never set gs.drbPushFired — that flag is reserved for the
+// STEAL (prev == possSteal), even with a deterministically-firing opening
+// roll, must never set gs.drbPushFired — that flag is reserved for the
 // DRB-push class, not the steal-transition class (which routes off
 // prevOutcome == possSteal directly in gameloop.go, no flag needed).
 func TestDRBPushGate_OnlyArmsOnDRBPrev(t *testing.T) {
@@ -419,7 +364,7 @@ func TestDRBPushGate_OnlyArmsOnDRBPrev(t *testing.T) {
 		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
 		possession(gs, offense, defense, 0, possSteal)
 		if gs.drbPushFired {
-			t.Fatalf("seed %d: prev=possSteal must never set drbPushFired even when Stage-2 always fires", seed)
+			t.Fatalf("seed %d: prev=possSteal must never set drbPushFired even when the opening roll always fires", seed)
 		}
 	}
 }

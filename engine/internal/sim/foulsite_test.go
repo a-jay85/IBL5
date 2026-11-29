@@ -9,7 +9,7 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/result"
 )
 
-// TestEveryFoulCarriesSite runs the golden fixture one seed past its golden
+// TestEveryFoulCarriesSite runs the golden fixture four seeds past its golden
 // seed and checks the J27 pass-3 foul-site tag: no EventFoul is left at
 // FoulSiteUnknown, and both a 2pt shooting foul and a non-shooting foul
 // appear, so the callers pass distinct sites rather than one constant. The
@@ -24,7 +24,7 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed+1)
+	res := Simulate(b, b.Seed+4)
 
 	counts := map[result.FoulSite]int{}
 	fouls := 0

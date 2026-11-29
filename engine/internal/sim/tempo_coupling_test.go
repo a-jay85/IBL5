@@ -120,7 +120,7 @@ func pearsonR(xs, ys []float64) float64 {
 // richBundle only: within a single game, more possessions ending in a steal or
 // a defensive rebound (segmentOutcome != possNormal — the two endings that ARM
 // a next-possession fast-class draw: steal unconditionally, DRB when the
-// shared Stage-2 gate fires) should mean more fast (short) steps drawn, which
+// shared opening roll passes) should mean more fast (short) steps drawn, which
 // should mean MORE total possessions fit in the same clock. Measured directly
 // (not part of this pin, ad hoc verification before adding this test): Pearson
 // r over richBundle seeds 1-150 was 0.78-0.82 stable across n∈{40,60,100} — a

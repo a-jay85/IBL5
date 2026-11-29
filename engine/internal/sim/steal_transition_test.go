@@ -11,9 +11,9 @@ import (
 //
 // gameloop.go routes each possession's clock-drain step off the PRIOR
 // possession's possOutcome (possession.go): when the prior possession ended in
-// a steal (possSteal), THIS possession runs the SAME Stage-2 transitionTriggers
-// gate as a DRB-armed possession (captured once as gs.stealPushFired). Gate
-// pass → r.IntN(3)+2 ∈ {2,3,4}s (code-7 class, faithful per §1d RE);
+// a steal (possSteal), THIS possession runs the SAME opening roll
+// (transitionOpening) as a DRB-armed possession (captured once as
+// gs.stealPushFired). Gate pass → r.IntN(3)+2 ∈ {2,3,4}s (code-7 class, faithful per §1d RE);
 // gate fail → possessionTime() ∈ [3,24]s (half-court jitter; J25 walkback,
 // baseTimeMid 17.7 -> 16.0 narrows ceiling 27 -> 24). The union of
 // both outcomes is [2,24]. The old ungated {0,1,2}s steal-class routing was
@@ -133,8 +133,8 @@ func TestStealClassStepRange(t *testing.T) {
 
 // --- J24 Phase 4: DRB-push step class ---------------------------------------
 //
-// A possession following a DRB-ending possession, WHEN the shared Stage-2
-// gate fires (captured into gs.drbPushFired by possession.go's fbPending
+// A possession following a DRB-ending possession, WHEN the shared opening
+// roll passes (captured into gs.drbPushFired by possession.go's fbPending
 // branch — see transition_test.go's unit-level gate tests for the flag-only
 // assertions), draws r.IntN(3)+2 ∈ {2,3,4}s instead of the half-court
 // jittered step. Step 2 is UNAMBIGUOUS evidence the push class fired — it is
@@ -191,7 +191,7 @@ func TestDRBPushClassStepRange(t *testing.T) {
 	}
 	// Gate-fail evidence: steps beyond the push class's ceiling (>4) can only
 	// come from the half-court jitter, confirming the gate-fail path is also
-	// live (transitionTriggerDenom=18 means Stage-2 fails often even for
+	// live (transitionTriggerDenom=18 means the roll fails often even for
 	// reasonably-rated TransOff, so both paths should show real mass).
 	var sawBeyondPush bool
 	for step := range stepCounts {

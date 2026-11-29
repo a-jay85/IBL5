@@ -14,7 +14,6 @@ var DrawSites = map[string]string{
 	"sim.(*gameState).resolveTurnoverPath":     "",
 	"sim.(*gameState).runTransitionPossession": "",
 	"sim.(*gameState).threePtShot":             "",
-	"sim.(*gameState).transitionStealSucceeds": "",
 	"sim.bucket3Weight":                        "",
 	"sim.dayStartScaledPass":                   "FUN_005c6100",
 	"sim.foulBucketWeight":                     "FUN_004e3860",
@@ -28,6 +27,5 @@ var DrawSites = map[string]string{
 	"sim.selectOutcome":                        "",
 	"sim.selectRebounder":                      "",
 	"sim.simGameWith":                          "",
-	"sim.transitionTriggers":                   "FUN_004e42e0",
 	"sim.usageDominanceFlagsFor":               "",
 }

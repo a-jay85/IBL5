@@ -1,0 +1,21 @@
+{
+  "branch": "jsb-port-pl-0009-opening-draws",
+  "schema": 2,
+  "tests": [
+    {
+      "capture": "engine/testdata/jsb-captures/pl-0005.jsonl",
+      "capture_sha256": "d8cfc5196ad7fba328548f7464fc4cb078d10dd8c7bdcff399580029c04cdd48",
+      "file": "engine/internal/sim/tracepinned_pl0009_opening_test.go",
+      "package": "./internal/sim",
+      "ported_files": [
+        "engine/internal/sim/gameloop.go",
+        "engine/internal/sim/possession.go",
+        "engine/internal/sim/state.go",
+        "engine/internal/sim/transition.go"
+      ],
+      "test": "TestTracePinnedPl0009Opening",
+      "test_blob": "0d021f0e215ab27162cbe9726ebd5bd5576aedef"
+    }
+  ],
+  "token": "trace-pinned"
+}

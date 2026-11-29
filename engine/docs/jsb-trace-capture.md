@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-11-27
+last_verified: 2026-11-28
 ---
 
 # JSB per-call trace capture
@@ -78,4 +78,4 @@ A capture can be too thin to pin a port. Some records hold only the call's raw `
 
 The pl-0027 recapture added the record block that the routine copies out and writes back, and `TestTracePinnedPl0027DayStartPass` in `engine/internal/sim/tracepinned_pl0027_test.go` now pins the Go port in `engine/internal/sim/daystartpass.go`. The Go engine still has no sim-day loop, so no game code calls that port.
 
-Row pl-0009 is blocked on a richer capture. Its shot-type pick is ported in `engine/internal/sim/shotselect.go`, and `TestTracePinnedPl0009Pick` in `engine/internal/sim/tracepinned_pl0009_test.go` pins it against every pick record. The whole-day replay of recording rec-20261123-0904 still first diverges on day 1, game 0, at draw 64, where the engine reads a double in `selectDefender`. The pl-0009 capture records only the shot-type re-pick and pick sites, so it cannot show what the original game draws there. Switching `selectDefender` to an integer draw would move the replay past draw 64 on the draw label alone. The row gets no further port until a recording that names the caller of each draw, or a capture of more draw sites, shows the order.
+Row pl-0009 has two ported parts. `TestTracePinnedPl0009Pick` in `engine/internal/sim/tracepinned_pl0009_test.go` pins the shot-type pick in `engine/internal/sim/shotselect.go` against every pick record. The opening of FUN_004d8570 (coin 0x4d861a, slot 0x4d8688, roll 0x4d86a4) is ported as `transitionOpening` in `engine/internal/sim/transition.go`. `TestTracePinnedPl0009Opening` in `engine/internal/sim/tracepinned_pl0009_opening_test.go` pins it on pl-0005. The capture holds no player ratings, so it pins draw order and bounds only. The whole-day replay of recording rec-20261123-0904 now first stops on day 1, game 0, at draw 67. Both sides consume the same value there. The finder stops because JSB records a draw labelled `FUN_005c6100` and the `DrawSites` value of `sim.selectDefender` is empty. That label is the next parity step. Two gaps stay open in the opening. The engine treats the coaching adjust (+0x12c) as 0. It also does not model the handler JSB keeps between possessions.

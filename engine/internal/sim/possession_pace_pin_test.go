@@ -233,9 +233,9 @@ func TestPossessionCountLoopPin_Current(t *testing.T) {
 	//
 	// Re-baselined AGAIN for J24 Phase 4 DRB-push step class: 122.5 -> 138.3.
 	// A possession following a DRB-ending possession (possDRB) now ALSO draws a
-	// fast step (r.IntN(3)+2 ∈ {2,3,4}s, mean 3s) whenever the shared Stage-2
-	// gate fires (gs.drbPushFired, captured once in possession.go's fbPending
-	// branch — see transition.go's transitionTriggers docblock), instead of
+	// fast step (r.IntN(3)+2 ∈ {2,3,4}s, mean 3s) whenever the shared opening
+	// roll passes (gs.drbPushFired, captured once in possession.go's fbPending
+	// branch — see transition.go's transitionOpening docblock), instead of
 	// falling through to the half-court jittered draw unconditionally. Since a
 	// defensive rebound is a common non-scoring ending, a further share of
 	// possessions now draw a fast step, pulling the mean step down and

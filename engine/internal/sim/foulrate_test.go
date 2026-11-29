@@ -21,16 +21,17 @@ const (
 // the live-outcome-map port (engine/docs/j27-live-outcome-map-port.md), ±10%
 // with a floor of ±0.05. Re-capture them only on an
 // intended output change.
+// Re-captured 2026-11-28: the pl-0009 port of the possession-opening draws.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.755, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.233, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.738, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.295, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.797, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.025, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.330, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.357, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.777, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.068, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.237, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.010, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.363, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

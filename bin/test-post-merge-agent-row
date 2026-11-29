@@ -165,9 +165,12 @@ session_case() {   # <mode> <rc> <message>
 
 # --- trust and argument checks ------------------------------------------------------
 case_row_unset() {
+    # A default such as ${PMR_ROW-7} would let an unset PMR_ROW pass the digit check.
     mk_case row_unset; XENV=(); run_step --pr 7
     expect_blocked row_unset 2 "PMR_ROW must hold the row number"
     h_absent "row_unset: no gh call" "$T/gh.log"
+    h_eq "row_unset: the step gives PMR_ROW no default row" 0 \
+        "$(grep -cF '${PMR_ROW-7}' "$T/root/bin/post-merge-steps/agent-row" || true)"
 }
 
 case_row_empty() {

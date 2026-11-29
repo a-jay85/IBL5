@@ -2273,6 +2273,8 @@ _CI_FIX_MIN_ITER_SECS = 1200   # one Opus fix plus one CI cycle; less than this,
 _CI_FIX_REWATCH_FLOOR_SECS = 300   # less than this after a push: record the head, skip the watch
 _STALE_RED_FAST_WATCH_SECS = 30   # a recorded watch shorter than this saw an already-settled red
 _STALE_RED_GRACE_SECS = 90        # wait before re-reading checks; a superseding run registers in seconds
+_LOG_WAIT_SECS = _CI_FIX_REWATCH_FLOOR_SECS   # per attempt: total refetch wait for an in-progress log
+_LOG_POLL_SECS = 30                            # refetch interval; matches watch_live's settle_wait
 
 
 def _phase7_stop(log, trail: list[str], attempt: int, sha, stage: str,
@@ -2328,6 +2330,51 @@ def _stale_red_wait(secs: float) -> None:
     time.sleep(secs)
 
 
+def _read_log(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _fetch_failed_log(gh, log, run_id, job_id, dest, *, wait_left, run_started):
+    """Fetch one failed job's log into dest. gh refuses while the run ("run N") or
+    the job ("job N") is still in progress. A run refusal reads the finished job
+    through the jobs API at once; otherwise refetch every _LOG_POLL_SECS until
+    wait_left runs out or the ci-fix budget could no longer fund an attempt.
+    Returns (ok, wait_left). On a give-up dest is removed, so nothing downstream
+    reads a refusal as a log."""
+    while True:
+        gh.run_log_failed(run_id, job_id, dest)
+        kind = cifix.log_in_progress(_read_log(dest))
+        if kind is None:
+            return True, wait_left
+        if kind == "run" and gh.job_log(job_id, dest):
+            raw = _read_log(dest)
+            if cifix.log_in_progress(raw) is None:
+                try:
+                    with open(dest, "w") as fh:
+                        fh.write(cifix.trim_job_log(raw))
+                except OSError:
+                    pass
+                log(f"phase7 ci-fix: job {job_id} log read through the jobs API "
+                    f"(run {run_id} still in progress)")
+                return True, wait_left
+        remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+        if wait_left < _LOG_POLL_SECS or remaining - _LOG_POLL_SECS < _CI_FIX_MIN_ITER_SECS:
+            log(f"phase7 ci-fix: {kind} log for job {job_id} still in progress; giving up")
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+            return False, wait_left
+        log(f"phase7 ci-fix: {kind} {run_id if kind == 'run' else job_id} still in progress; "
+            f"refetching its log in {_LOG_POLL_SECS}s")
+        wait_left -= _LOG_POLL_SECS
+        _stale_red_wait(_LOG_POLL_SECS)
+
+
 def _stale_red_regrace(log, worktree, pr, sha, outcome, out_dir, run_started):
     """Re-read checks once when the recorded red came from a watch that finished
     within seconds. Such a watch saw a settled red that a new run may already have
@@ -2343,21 +2390,39 @@ def _stale_red_regrace(log, worktree, pr, sha, outcome, out_dir, run_started):
         f"{_STALE_RED_GRACE_SECS}s before spending a fix attempt")
     _stale_red_wait(_STALE_RED_GRACE_SECS)
     rows = ciwatch.snapshot_checks(worktree, pr)
+    return _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, "stale-red")
+
+
+def _regrace_act(log, worktree, pr, sha, outcome, rows, run_started, tag):
     verdict = ciwatch.regrace_verdict(rows)
-    log(f"phase7 ci-fix stale-red re-probe: verdict={verdict} sha={str(sha)[:8]}")
-    if verdict == "green":
-        return ciwatch.CiOutcome(0, [], outcome.evidence + " (stale red: re-probe green)")
+    log(f"phase7 ci-fix {tag} re-probe: verdict={verdict} sha={str(sha)[:8]}")
+    if verdict == "green":  # live green read
+        return ciwatch.CiOutcome(0, [], outcome.evidence + f" ({tag.replace('-', ' ')}: re-probe green)")
     if verdict == "pending":
         remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
         fresh = ciwatch.watch_live(worktree, pr, timeout=max(300, int(remaining - 120)))
-        log(f"phase7 ci-fix stale-red re-watch: exit={fresh.exit_code} failed={fresh.failed}")
+        log(f"phase7 ci-fix {tag} re-watch: exit={fresh.exit_code} failed={fresh.failed}")
         return fresh if fresh.exit_code in (0, 8) else outcome
     if verdict == "red":
         failed = sorted({str(r.get("name")) for r in rows if r.get("name")
                          and str(r.get("bucket") or "").lower() in ("fail", "cancel")})
         return ciwatch.CiOutcome(8, failed or list(outcome.failed),
-                                 outcome.evidence + " (stale-red re-probe: still red)")
+                                 outcome.evidence + f" ({tag} re-probe: still red)")
     return outcome
+
+
+def _rederive_unsettled(log, worktree, pr, sha, outcome, names, run_started):
+    """A failed check restarted or reran after the red was read: wait out the grace,
+    then act on a fresh snapshot exactly as the stale-red re-probe does."""
+    remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+    if remaining - _STALE_RED_GRACE_SECS < _CI_FIX_MIN_ITER_SECS:
+        log(f"phase7 ci-fix: restarted-check re-read skipped ({int(remaining)}s budget left)")
+        return outcome
+    log(f"phase7 ci-fix: {', '.join(names)} restarted or rerunning; "
+        f"re-reading checks in {_STALE_RED_GRACE_SECS}s")
+    _stale_red_wait(_STALE_RED_GRACE_SECS)
+    return _regrace_act(log, worktree, pr, sha, outcome,
+                        ciwatch.snapshot_checks(worktree, pr), run_started, "restarted-check")
 
 
 def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
@@ -2457,6 +2522,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     trail: list[str] = []
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
+    rederived_for = -1  # attempt slot whose restarted checks were already re-read
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2608,9 +2674,24 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     f"failed={outcome.failed} sha={str(sha)[:8]}")
                 continue
 
+        # Restarted-check gate: a failed check whose job restarted or reran may no
+        # longer be red. Re-read CI once per attempt slot before paying for an attempt.
+        checks = gh.pr_checks_json(pr)
+        unsettled_names = cifix.unsettled_refs(checks, names) if mode != "replay" else []
+        if unsettled_names:
+            if rederived_for == attempt:
+                note = (f"ci-fix skipped - {', '.join(unsettled_names)} still restarted "
+                        f"or rerunning after a re-read; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
+            rederived_for = attempt
+            outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
+                                          unsettled_names, run_started)
+            continue
+
         # Fix attempt
-        attempt += 1
-        fix_dir = os.path.join(out_dir, f"ci-fix-{attempt}")
+        fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")
         os.makedirs(fix_dir, exist_ok=True)
 
         diff_path = os.path.join(fix_dir, "diff.patch")
@@ -2621,12 +2702,25 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             diff_path = ""
 
         log_paths: dict[str, str] = {}
-        refs = cifix.failed_job_refs(gh.pr_checks_json(pr), names)
+        refs = cifix.failed_job_refs(checks, names)
+        stuck: list[str] = []
+        wait_left = _LOG_WAIT_SECS
         for name, (run_id, job_id) in refs.items():
             safe_name = re.sub(r"[^A-Za-z0-9]+", "-", name)
             log_dest = os.path.join(fix_dir, f"{safe_name}.log")
-            gh.run_log_failed(run_id, job_id, log_dest)
-            log_paths[name] = log_dest
+            ok, wait_left = _fetch_failed_log(gh, log, run_id, job_id, log_dest,
+                                              wait_left=wait_left, run_started=run_started)
+            if ok:
+                log_paths[name] = log_dest
+            else:
+                stuck.append(name)
+        if stuck:
+            note = (f"ci-fix skipped - CI log still in progress for {', '.join(stuck)} "
+                    f"after {_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
+        attempt += 1
 
         stage = "llm"
         try:

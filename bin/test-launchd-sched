@@ -281,14 +281,22 @@ else
   fail "cleanroom-plist-wrapped"
 fi
 
-# (d) Every output holding the wrap literal also puts brew first on PATH.
+# (d) Every output holding the wrap literal has /opt/homebrew/bin on PATH, ahead of
+# /usr/bin and /bin (.claude/rules/shell-portability.md). Other entries may come first.
 brew_bad=""
 for lf in $LEAD_FILES; do
   flat="$(tr -d '\n\t' < "$lf")"
   case "$flat" in
     *"<string>$LSCHED_EXEC_WRAP</string>"*)
-      case "$flat" in
-        *'<key>PATH</key><string>/opt/homebrew/bin:'*) ;;
+      jobpath="${flat#*<key>PATH</key><string>}"
+      [ "$jobpath" != "$flat" ] || jobpath=""
+      jobpath=":${jobpath%%</string>*}:"
+      ahead="${jobpath%%:/opt/homebrew/bin:*}:"
+      case "$jobpath" in
+        *:/opt/homebrew/bin:*)
+          case "$ahead" in
+            *:/usr/bin:*|*:/bin:*) brew_bad="$brew_bad ${lf#"$TMP"/actual.}" ;;
+          esac ;;
         *) brew_bad="$brew_bad ${lf#"$TMP"/actual.}" ;;
       esac ;;
   esac
@@ -296,7 +304,7 @@ done
 if [ -z "$brew_bad" ]; then
   pass "wrapped-path-has-brew"
 else
-  echo "  wrapped plists without a brew-first PATH:$brew_bad" >&2
+  echo "  wrapped plists without Homebrew ahead of the system bin dirs:$brew_bad" >&2
   fail "wrapped-path-has-brew"
 fi
 

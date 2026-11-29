@@ -383,6 +383,18 @@ perm_fix() {
 
 # perm_pass CASE_NAME TAIL  -- a clean call that must pass the whole gate
 perm_pass() { printf '#!/bin/bash\ntimeout 600 claude -p "$p" %s\n' "$2" > "$T/$1.sh"; expect "$1" "$T/$1.sh" 0; }
+# perm_hit_line CASE LINE WANT  -- a one-statement script LINE that must exit 1 and print WANT
+perm_hit_line() {
+    printf '#!/bin/bash\n%s\n' "$2" > "$T/$1.sh"
+    run_gate "$T/$1.sh"
+    if [ "$RC" -ne 1 ]; then fail "$1 (rc=$RC, want 1; output: $OUT)"; return 0; fi
+    case "$OUT" in
+        *"$3"*) pass "$1" ;;
+        *) fail "$1 want '$3' (output: $OUT)" ;;
+    esac
+}
+# perm_hit CASE TAIL WANT  -- the clean perm_fix call followed by TAIL; exit 1, print WANT
+perm_hit() { perm_hit_line "$1" "timeout 600 claude -p \"\$p\" $2" "$3"; }
 
 perm_pass perm_mode_plan_pass "--permission-mode plan"
 perm_pass perm_mode_eq_dontask_pass "--permission-mode=dontAsk"
@@ -394,6 +406,18 @@ perm_pass perm_allowed_empty_pass "--allowedTools ''"
 perm_pass perm_tools_readonly_pass "--tools Read,Grep,Glob"
 perm_pass perm_allow_ends_at_next_flag_pass "--allowedTools Read --disallowedTools 'Bash(python3:*)'"
 perm_pass perm_strict_mcp_pass "--strict-mcp-config"
+
+# Verdicts the quoted-flag fix (backlog 1998) must keep: each exits 1 on master today.
+perm_hit perm_char_v1_unquoted_hit '--permission-mode=bypassPermissions' \
+    'permission: --permission-mode bypassPermissions is off the safe mode list'
+perm_hit perm_char_v5_quoted_value_hit '--permission-mode "bypassPermissions"' \
+    'permission: --permission-mode bypassPermissions is off the safe mode list'
+perm_hit perm_char_allow_quoted_model_bash_hit '--allowedTools Read "--model=x Bash"' \
+    'permission: bare Bash rule grants every shell command'
+perm_hit perm_char_allow_quoted_model_variadic_hit '--allowedTools Read "--model" sonnet' \
+    'prompt-after-variadic'
+perm_hit perm_char_v13_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
+    'prompt-after-variadic'
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash

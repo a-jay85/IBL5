@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-11-20
+last_verified: 2026-11-29
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -10,8 +10,8 @@ Read-on-demand companion to `agent-tiering.md` § Tiers (Fable row).
 
 Default to Opus. Fable 5.2 costs 2× Opus 5.5 per token ($8/$40 vs $4/$20 per MTok, claude-api skill, checked 2026-11-10), so it must buy something Opus likely can't. Cache reads cost the same on both ($0.20 per MTok). Use Fable when **both** hold:
 
-- **Opus is likely to get it wrong.** The task needs novel reasoning, an exhaustive negative proof ("X never happens anywhere"), or a verdict where Opus has a track record of confident wrong answers.
-- **A wrong answer is expensive.** It would ship, land in an ADR or backlog, or need a redo loop (revert, regen goldens, rebaseline tests) that costs more than the 2×.
+- **Opus is likely to get it wrong.** The task needs an exhaustive negative proof ("X never happens anywhere"), or a verdict where Opus has a track record of confident wrong answers. For a plan, that means closing every way around a guard, detector, allowlist, or fence. Opus tends to fix the bypasses a task lists and miss the ones it does not list. Opus 5.5 plans security, authorization, migration, gate, reverse-engineering, review, and rule-writing tasks well, so a task of that kind with no bypass hunt stays on Opus.
+- **A wrong answer is expensive.** It would ship, land in an ADR or backlog, or need a redo loop (revert, regen goldens, rebaseline tests) that costs more than the 2×. For a plan, a missed bypass must pass silently on a guard that protects what merges to master, access control, credentials, or league data. A stated owner sign-off before merge keeps the plan on Opus.
 
 If Opus stalled at medium effort, rerun it at high first. On the 2026-10 review-seat run one Opus 5.5 high call cost $0.36 (one toolless review seat). The 30-day ledger mean to 2026-10-25 is $0.79 per Opus 5.5 call at session-default effort. Both sit well under a Fable rerun at 2× the per-token price.
 

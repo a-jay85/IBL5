@@ -132,6 +132,10 @@ while IFS= read -r line; do
             elif [ "$PMR_KIND" = auto:ci ]; then
                 AUTO_CI=$((AUTO_CI + 1))
                 LINES+=("- $PMR_LABEL $PMR_TEXT _(runs automatically in CI: \`$PMR_NAME\`)_")
+            elif [ "$PMR_NAME" = agent-row ]; then
+                # bin/post-merge-steps/agent-row ticks this box itself when it succeeds.
+                AUTO_MAC=$((AUTO_MAC + 1))
+                LINES+=("- [ ] $PMR_LABEL $PMR_TEXT _(runs automatically on the owner's Mac: \`$PMR_NAME\`; the box is ticked when it succeeds and a failure is reported on Discord)_")
             else
                 AUTO_MAC=$((AUTO_MAC + 1))
                 LINES+=("- $PMR_LABEL $PMR_TEXT _(runs automatically on the owner's Mac: \`$PMR_NAME\`; a failure is reported on Discord)_")

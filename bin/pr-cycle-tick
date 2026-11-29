@@ -19,7 +19,8 @@
 # abort the tick.
 #
 # Guards, cheapest first: stop file, then the post-merge-run sweep (bin/post-merge-run runs
-# the auto:mac rows of merged PRs and spends no Claude), usage zone, a live pr-cycle worker, then per PR:
+# the auto:mac rows of merged PRs; agent-row rows spend Claude, so they wait for the normal
+# zone), usage zone, a live pr-cycle worker, then per PR:
 # a needs-a-human label (the PR waits on a human's review, so no rescue touches its
 # branch), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
 # stacked on another open PR's branch, and a one-rescue-per-patch-id retry cap. At most
@@ -217,20 +218,10 @@ stale_label_sweep() {
 }
 stale_label_sweep
 
-# auto:mac rows of merged PRs (ADR-0198 update 2026-11-20). Spends no Claude, so it runs
-# ahead of the usage gate; like stale_label_sweep it uses `return`, never `exit`.
-post_merge_run_sweep() {
-    local _pm_args=(--tick)
-    if [[ "$DRY_RUN" -eq 1 ]]; then _pm_args+=(--dry-run); fi
-    [ -f "$SCRIPT_DIR/post-merge-run" ] || return 0
-    bash "$SCRIPT_DIR/post-merge-run" "${_pm_args[@]}" || log "post-merge-run: exited $?; tick continues"
-    return 0
-}
-post_merge_run_sweep
-
-# ── (b) Usage gate ───────────────────────────────────────────────────────────
-# Read-only mirror of the first half of usage_prestart_gate. The gate itself writes a
-# resumable-session marker, and a tick has no session to resume.
+# ── (b) Usage zone, then the post-merge-run sweep, then the usage gate ──────
+# The zone read is a read-only mirror of the first half of usage_prestart_gate. The gate
+# itself writes a resumable-session marker, and a tick has no session to resume. The zone
+# is read before the sweep so the sweep can hold back the rows that spend Claude.
 zone="${PR_CYCLE_TICK_USAGE_ZONE:-}"
 if [[ -z "$zone" ]]; then
     body="$(usage_fetch 45)"; urc=$?
@@ -247,6 +238,20 @@ if [[ -z "$zone" ]]; then
         if [[ "$stale" -eq 1 ]]; then zone=normal; else zone="$(usage_zone "$body")"; fi
     fi
 fi
+
+# auto:mac rows of merged PRs (ADR-0198 update 2026-11-20). The sweep runs ahead of the
+# usage gate, so its Claude-free rows still run in drain and stop. An agent-row row starts a
+# Claude session, so post-merge-run runs it only when PMR_USAGE_ZONE is normal and otherwise
+# leaves it pending for a later tick. Like stale_label_sweep it uses `return`, never `exit`.
+post_merge_run_sweep() {
+    local _pm_args=(--tick)
+    if [[ "$DRY_RUN" -eq 1 ]]; then _pm_args+=(--dry-run); fi
+    [ -f "$SCRIPT_DIR/post-merge-run" ] || return 0
+    PMR_USAGE_ZONE="$zone" bash "$SCRIPT_DIR/post-merge-run" "${_pm_args[@]}" || log "post-merge-run: exited $?; tick continues"
+    return 0
+}
+post_merge_run_sweep
+
 if [[ "$zone" != "normal" ]]; then
     log "usage zone $zone"; exit 0
 fi

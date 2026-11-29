@@ -25,7 +25,7 @@ STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
 out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write stage_symlink
 git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
-happy row70 runner_dm launchd_env trailing_space trailing_text"
+happy row70 runner_dm launchd_env trailing_space trailing_text decorated"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -90,9 +90,10 @@ pwd -P > "$T/claude.cwd"
 ls -A > "$T/claude.ls"
 cat > "$T/claude.stdin"
 real="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory"
-verdict=done; denials='[]'; tail=''   # tail is JSON-escaped text after the verdict
+verdict=done; denials='[]'; pre=''; tail=''   # JSON-escaped text around the verdict
 case "$MODE" in refused|no_change) ;; *) printf 'new line\n' > feedback_probe.md ;; esac
 case "$MODE" in
+    decorated) pre='- **`'; tail='`**' ;;
     trailing_space) tail='\n \r\n\n' ;;
     trailing_text) tail='\nbut I did not finish\n' ;;
 esac
@@ -108,7 +109,7 @@ case "$MODE" in
     conflict) printf 'concurrent text\n' > "$real/feedback_probe.md" ;;
     timeout) sleep 5 ;;
 esac
-printf '{"is_error":false,"permission_denials":%s,"result":"ok\\nAGENT-ROW-VERDICT: %s%s"}\n' "$denials" "$verdict" "$tail"
+printf '{"is_error":false,"permission_denials":%s,"result":"ok\\n%sAGENT-ROW-VERDICT: %s%s"}\n' "$denials" "$pre" "$verdict" "$tail"
 [ "$MODE" = session_error ] && exit 1
 exit 0
 STUB
@@ -299,6 +300,13 @@ case_trailing_space() {
     h_eq "trailing_space: exit 0" 0 "$RC"
     h_eq "trailing_space: real memory file is edited" "new line" "$(probe)"
     h_contains "trailing_space: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+case_decorated() {
+    # A list marker, bold or backticks around the verdict must not turn a done reply into a failure.
+    mk_case decorated; set_mode decorated; run_step --pr 7
+    h_eq "decorated: exit 0" 0 "$RC"
+    h_eq "decorated: real memory file is edited" "new line" "$(probe)"
+    h_contains "decorated: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
 }
 case_session_error() { session_case session_error 4 "claude exited 1"; }
 

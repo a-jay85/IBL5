@@ -150,7 +150,8 @@ run_and_apply() {
     jq -e '.is_error == false' "$TMP/out.json" >/dev/null || session_fail "the session reported an error"
     jq -e '(.permission_denials // []) | length == 0' "$TMP/out.json" >/dev/null || session_fail "the session hit a permission denial"
     # Trailing blank lines are dropped first, so the compare sees the last line with text on it.
-    [ "$(jq -r '(.result // "") | sub("\\s+$"; "") | split("\n") | last // ""' "$TMP/out.json")" = "$VERDICT_DONE" ] \
+    # Bold, backticks and list markers around that line are dropped; the verdict text must match exactly.
+    [ "$(jq -r '(.result // "") | sub("\\s+$"; "") | split("\n") | last // "" | gsub("^[-*_`\\s]+|[*_`\\s]+$"; "")' "$TMP/out.json")" = "$VERDICT_DONE" ] \
         || session_fail "the session did not report done"
     collect_changes
     apply_changes

@@ -1331,6 +1331,24 @@ want "T-3: runner is written"                "$TPRE_OUT" "runner:"
 want "T-3: reason appears in stdout"         "$TPRE_OUT" "false positive"
 want "T-3: TIER_OVERRIDE written to runner"  "$T3_RUNNER_CONTENT" "TIER_OVERRIDE="
 want "T-3: csrf token survives %q escaping"  "$T3_RUNNER_CONTENT" "csrf"
+want "T-3: xhigh brief + tier-ok sets FABLE_OK=1" "$T3_RUNNER_CONTENT" "FABLE_OK=1"
+want "T-3: claude call passes IBL5_FABLE_OK"  "$T3_RUNNER_CONTENT" 'IBL5_FABLE_OK="${FABLE_OK:-}"'
+preflight_cleanup "$TPRE_OUT"
+
+# T-3b. Fixture B (declares plan-architect) + --tier-ok: the override moves a
+#       plan toward Opus, so it must not buy Fable. FABLE_OK stays empty.
+TPRE_RC=0
+TPRE_OUT=$(PLAN_NOW_TIER_HINT="$ROOT/bin/plan-tier-hint" \
+    PLAN_NOW_PLANS_DIR="$PLANS" NIGHTLY_DIR="$NDIR" PLAN_NOW_DRY_RUN=1 \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --implement "$TIER_PROMPT_B" \
+    --tier-ok "owner keeps this on opus" 2>&1) || TPRE_RC=$?
+T3B_RUNNER=$(printf '%s\n' "$TPRE_OUT" | sed -n 's/^  runner: //p')
+T3B_RUNNER_CONTENT=$(cat "$T3B_RUNNER" 2>/dev/null || true)
+[ "$TPRE_RC" = 0 ] && ok "T-3b: default brief + tier-ok: exits 0" || \
+    fail "T-3b: default brief + tier-ok: exits 0 (got $TPRE_RC)"
+want    "T-3b: FABLE_OK line written"           "$T3B_RUNNER_CONTENT" "FABLE_OK="
+want_no "T-3b: default brief never sets FABLE_OK=1" "$T3B_RUNNER_CONTENT" "FABLE_OK=1"
 preflight_cleanup "$TPRE_OUT"
 
 # T-4. --tier-ok with no value → exit 2. Flag is last; prompt is already set so

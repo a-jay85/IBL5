@@ -267,6 +267,15 @@ class RecordingGh:
             pass
         return True
 
+    def job_log(self, job_id, dest) -> bool:
+        self.record("job_log", job_id=job_id)
+        try:
+            with open(dest, "w") as fh:
+                fh.write("(replay job log)\n")
+        except OSError:
+            return False
+        return True
+
     def run_rerun_failed(self, run_id) -> bool:
         self.record("run_rerun_failed", run_id=run_id)
         return True
@@ -776,6 +785,27 @@ class LiveGh(RecordingGh):
             except OSError:
                 pass
             return False
+
+    def job_log(self, job_id, dest) -> bool:
+        """Raw jobs-API log for one job. Works while the job's parent run is still
+        going, where `gh run view --log-failed` refuses. gh prints the log only with
+        --allow-escape-sequences; cifix.trim_job_log strips the escapes. Writes dest
+        and returns True only on exit 0."""
+        argv = ["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs",
+                "--allow-escape-sequences"]
+        try:
+            proc = subprocess.run(argv, cwd=self.worktree, capture_output=True,
+                                  encoding="utf-8", errors="replace", timeout=self.timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if proc.returncode != 0:
+            return False
+        try:
+            with open(dest, "w") as fh:
+                fh.write(proc.stdout or "")
+        except OSError:
+            return False
+        return True
 
     def run_rerun_failed(self, run_id) -> bool:
         try:

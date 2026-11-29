@@ -28,6 +28,15 @@ CI_FIX_ALLOWED_TOOLS = REMEDIATION_ALLOWED_TOOLS
 # shares REMEDIATION_DENIED_TOOLS and still needs raw `gh pr edit`.
 CI_FIX_DENIED_TOOLS = REMEDIATION_DENIED_TOOLS + ("Bash(gh pr edit:*)",)
 _RUN_LINK = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
+# gh's refusal when a log is not ready: "run N is still in progress; logs will be
+# available when it is complete" (the job finished, its run did not) or "job N ..."
+# (the job itself restarted).
+_IN_PROGRESS = re.compile(r"\b(run|job) \d+ is still in progress\b")
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+JOB_LOG_MAX_LINES = 400
+# Check-run states that mean the linked job finished red. Any other non-empty state
+# (queued, running, or passed on a rerun) means the red may be superseded.
+_RED_STATES = ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR")
 
 SURVIVOR_TITLE = "Phase 7 CI fix loop: failures remain"
 FLAKY_TITLE = "Phase 7 CI: flaky failure cleared by re-run"
@@ -96,7 +105,8 @@ def meta_only(names: list[str]) -> bool:
 def meta_log_steps(log_text: str) -> list[str]:
     """Failed step names from a `gh run view --log-failed` body for the Meta checks
     job, in first-seen order. Lines without the `<job>\\t<step>\\t` prefix are ignored,
-    so an "is still in progress" body yields []."""
+    so an "is still in progress" body yields []. The runner detects that body with
+    `log_in_progress` and refetches."""
     steps: list[str] = []
     for line in (log_text or "").splitlines():
         parts = line.split("\t", 2)
@@ -106,6 +116,54 @@ def meta_log_steps(log_text: str) -> list[str]:
         if step and step not in steps:
             steps.append(step)
     return steps
+
+
+def log_in_progress(text: str) -> str | None:
+    """"run" or "job" when gh refused a log fetch because that run or job is still in
+    progress, else None. Only the first non-blank line counts."""
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        if "\t" in line:  # a real --log-failed row
+            return None
+        m = _IN_PROGRESS.search(line)
+        return m.group(1) if m else None
+    return None
+
+
+def trim_job_log(raw: str, max_lines: int = JOB_LOG_MAX_LINES) -> str:
+    """The failed step of a raw jobs-API log. Strips ANSI escapes, keeps from the last
+    `##[group]` line at or before the first `##[error]` line to the end (the whole log
+    when no line has `##[error]`), then the last `max_lines` lines, under a header
+    naming the kept range. When that tail cap would drop the first `##[error]` (later
+    steps made the log long), the window instead ends a quarter of `max_lines` after
+    that error, so the model still sees the failure."""
+    lines = _ANSI.sub("", raw or "").splitlines()
+    start = 0
+    first_err = next((i for i, ln in enumerate(lines) if "##[error]" in ln), None)
+    if first_err is not None:
+        start = next((i for i in range(first_err, -1, -1) if "##[group]" in lines[i]), 0)
+    start = max(start, len(lines) - max_lines)
+    end = len(lines)
+    if first_err is not None and start > first_err:
+        end = min(len(lines), first_err + max_lines // 4 + 1)
+        start = max(0, end - max_lines)
+    kept = lines[start:end]
+    header = f"(raw jobs API log: lines {start + 1}-{start + len(kept)} of {len(lines)})"
+    return "\n".join([header, *kept]) + "\n"
+
+
+def unsettled_refs(checks: list[dict], names: list[str]) -> list[str]:
+    """Names whose linked Actions row (the last row per name, the one failed_job_refs
+    links to) is no longer a finished red. A missing state keeps today's behavior and
+    counts as settled. Rows without an Actions link are skipped."""
+    wanted = set(names)
+    last: dict[str, str] = {}
+    for entry in checks:
+        name = entry.get("name", "")
+        if name in wanted and _RUN_LINK.search(entry.get("link", "") or ""):
+            last[name] = str(entry.get("state") or "").upper()
+    return [n for n in names if last.get(n, "") not in ("", *_RED_STATES)]
 
 
 def attribute_meta_failure(log_text: str, recorded: list[str]) -> list[str]:

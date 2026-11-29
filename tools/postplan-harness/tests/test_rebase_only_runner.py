@@ -538,6 +538,7 @@ def _run_rescue(tmp_path, wt, monkeypatch):
 
 
 def test_red_ci_rescue_flag_dispatches_to_rescue(tmp_path, dm, push, sentinel, monkeypatch):
+    """runner.run(red_ci_rescue=True) with an eligible {7,8} hold ends in the rescue, never the full path."""
     _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path)
     res, ledger, out = _run_rescue(tmp_path, wt, monkeypatch)

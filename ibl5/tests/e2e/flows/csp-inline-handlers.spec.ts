@@ -1,0 +1,319 @@
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/auth';
+import { installCspAttrProbe, scriptCspViolations } from '../helpers/csp-violations';
+import { gotoWithRetry } from '../helpers/navigation';
+import { triggerUpdater } from '../helpers/updater';
+import { getState, setDraftPickNotes, setState } from '../helpers/test-state';
+
+// Behaviors that used to run from inline `on*=` handlers. Each test drives the
+// page the way a user does, so it holds for the old and the new markup.
+//
+// This spec is in the `mutators` project (playwright.config.ts): it writes a
+// draft pick note and a season phase row, and it runs the updater.
+
+type MarkedWindow = Window & { __iblNoReload?: number; __iblHit?: number };
+
+/** Serve htmx as an empty script, so the page runs without it. */
+async function removeHtmx(page: Page): Promise<void> {
+  await page.route('**/jslib/htmx.min.js*', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }),
+  );
+}
+
+async function expectHtmxAbsent(page: Page): Promise<void> {
+  expect(await page.evaluate(() => 'htmx' in window)).toBe(false);
+}
+
+/**
+ * With htmx loaded, change a select and wait for the swap. Returns the window
+ * marker, which survives only if the document was not replaced.
+ */
+async function markerAfterSwap(
+  page: Page,
+  selector: string,
+  value: string,
+): Promise<number | undefined> {
+  const select = page.locator(selector).first();
+  await expect(select).toBeVisible();
+  await page.waitForFunction(() => 'htmx' in window);
+  await page.evaluate(() => {
+    (window as MarkedWindow).__iblNoReload = 1;
+  });
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('op=api') && r.status() === 200),
+    select.selectOption(value),
+  ]);
+  await expect(page.locator('.htmx-request')).toHaveCount(0);
+  await expect(page.locator('.htmx-swapping')).toHaveCount(0);
+  await expect(page.locator('.htmx-settling')).toHaveCount(0);
+  return page.evaluate(() => (window as MarkedWindow).__iblNoReload);
+}
+
+test('csp probe reports a seeded inline handler', async ({ context }) => {
+  // The violation this test provokes is a console error, so it uses a page
+  // without the fixture's console watcher.
+  const page = await context.newPage();
+  await installCspAttrProbe(page);
+  await page.goto('index.php');
+
+  await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.id = 'csp-seeded-button';
+    button.setAttribute('onclick', 'window.__iblHit = 1');
+    document.body.appendChild(button);
+    button.click();
+  });
+
+  await expect
+    .poll(async () =>
+      (await scriptCspViolations(page)).filter((v) => v.directive === 'script-src-attr').length,
+    )
+    .toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as MarkedWindow).__iblHit)).toBeUndefined();
+});
+
+test.describe('select navigation', () => {
+  test('league select navigates to the chosen league', async ({ page }) => {
+    await page.goto('index.php');
+    // DesktopNavView::renderLeagueSwitcher: select#desktop-league-select, inside
+    // a closed dropdown, so the test sets the value and fires `change` itself.
+    await page.locator('#desktop-league-select').evaluate((el) => {
+      (el as HTMLSelectElement).value = 'index.php?league=olympics';
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await expect(page).toHaveURL(/index\.php\?league=olympics/);
+  });
+
+  test('view select navigates when htmx is unavailable', async ({ page }) => {
+    await removeHtmx(page);
+    await page.goto('modules.php?name=Team&op=team&teamID=1');
+    await expectHtmxAbsent(page);
+    // TableViewDropdown: select.ibl-view-select
+    await page.locator('select.ibl-view-select').first().selectOption('total_s');
+    await expect(page).toHaveURL(/display=total_s/);
+  });
+
+  test('draft history year select navigates when htmx is unavailable', async ({ page }) => {
+    await removeHtmx(page);
+    await page.goto('modules.php?name=DraftInfo&tab=history');
+    await expectHtmxAbsent(page);
+    // DraftHistoryView: select#draft-year-select
+    await page.locator('#draft-year-select').selectOption('2025');
+    await expect(page).toHaveURL(/tab=history&year=2025/);
+  });
+
+  test('record book team select submits when htmx is unavailable', async ({ page }) => {
+    await removeHtmx(page);
+    await page.goto('modules.php?name=Records&tab=byfranchise');
+    await expectHtmxAbsent(page);
+    // FranchiseRecordBookView::renderTeamSelector: select#record-book-team
+    await page.locator('#record-book-team').selectOption('13');
+    await expect(page).toHaveURL(/tab=byfranchise&teamid=13/);
+  });
+
+  test('htmx loaded: view select change does no full navigation', async ({ page }) => {
+    await page.goto('modules.php?name=Team&op=team&teamID=1');
+    expect(await markerAfterSwap(page, 'select.ibl-view-select', 'total_s')).toBe(1);
+  });
+
+  test('htmx loaded: draft year select change does no full navigation', async ({ page }) => {
+    await page.goto('modules.php?name=DraftInfo&tab=history');
+    expect(await markerAfterSwap(page, '#draft-year-select', '2025')).toBe(1);
+  });
+
+  test('htmx loaded: record book select change does no full navigation', async ({ page }) => {
+    await page.goto('modules.php?name=Records&tab=byfranchise');
+    expect(await markerAfterSwap(page, '#record-book-team', '13')).toBe(1);
+  });
+
+  test('player mobile menu select navigates', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('modules.php?name=Player&pa=showpage&pid=1');
+    // PlayerMenuView: select.plr-nav__mobile-select
+    await page
+      .locator('select.plr-nav__mobile-select')
+      .selectOption('modules.php?name=Player&pa=showpage&pid=1&pageView=3');
+    await expect(page).toHaveURL(/pid=1&pageView=3/);
+  });
+});
+
+test('draft pick notes cell click toggles the expanded state', async ({ page, request }) => {
+  await page.goto('modules.php?name=DraftInfo&tab=order');
+  const year = Number(
+    (await page.locator('.ibl-title').first().textContent())?.match(/(\d{4})/)?.[1],
+  );
+  expect(year).toBeGreaterThan(1900);
+
+  const previous = await setDraftPickNotes(request, year, 1, 'Metros', 'csp probe note');
+  try {
+    await page.reload();
+    // ProjectedDraftOrderView: td.projected-draft-order-notes holding the toggle button
+    const cell = page
+      .locator('#draft-order-round1 td.projected-draft-order-notes')
+      .filter({ has: page.locator('.projected-draft-order-notes__toggle') });
+    await expect(cell).toHaveCount(1);
+    const toggle = cell.locator('.projected-draft-order-notes__toggle');
+
+    // Click the cell padding, outside the button.
+    await cell.click({ position: { x: 2, y: 2 } });
+    await expect(cell).toHaveClass(/is-expanded/);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    await toggle.click();
+    await expect(cell).not.toHaveClass(/is-expanded/);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  } finally {
+    await setDraftPickNotes(request, year, 1, 'Metros', previous);
+  }
+});
+
+test('league control panel: Enter in the sim length input does not submit', async ({
+  page,
+  request,
+}) => {
+  // The LCP reads the phase from the database, so the cookie override is not enough.
+  const before = await getState(request);
+  await setState(request, { 'Current Season Phase': 'Regular Season' });
+  try {
+    await page.goto('modules.php?name=LeagueControlPanel');
+    // LeagueControlPanelView: input[name=SimLengthInDays]
+    const input = page.locator('input[name="SimLengthInDays"]');
+    await expect(input).toBeVisible();
+    const url = page.url();
+    await page.evaluate(() => {
+      const w = window as MarkedWindow;
+      w.__iblNoReload = 1;
+      w.__iblHit = 0;
+      document.addEventListener('submit', (e) => {
+        e.preventDefault();
+        w.__iblHit = 1;
+      });
+    });
+    await input.fill('5');
+    await input.press('Enter');
+
+    expect(await page.evaluate(() => (window as MarkedWindow).__iblHit)).toBe(0);
+    expect(await page.evaluate(() => (window as MarkedWindow).__iblNoReload)).toBe(1);
+    expect(page.url()).toBe(url);
+    await expect(input).toHaveValue('5');
+  } finally {
+    await setState(request, { 'Current Season Phase': before['Current Season Phase'] });
+  }
+});
+
+test('depth chart Reset asks first and only resets when accepted', async ({ page }) => {
+  await page.goto('modules.php?name=DepthChartEntry');
+  // DepthChartView::renderFormFooter: .depth-chart-reset-btn
+  const select = page.locator('.depth-chart-table select[name^="pg"]').first();
+  await expect(select).toBeVisible({ timeout: 15_000 });
+  await select.selectOption('1');
+  const reset = page.locator('.depth-chart-buttons .depth-chart-reset-btn');
+
+  const messages: string[] = [];
+  page.once('dialog', async (dialog) => {
+    messages.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await reset.click();
+  await expect.poll(() => messages.length).toBe(1);
+  expect(messages[0]).toContain('Are you sure you want to reset all fields');
+  await expect(select).toHaveValue('1');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await reset.click();
+  await expect(select).toHaveValue('0');
+});
+
+test('player search Reset clears text inputs and keeps the active filter', async ({ page }) => {
+  await page.goto('modules.php?name=PlayerSearch');
+  // PlayerSearchView: form[name=Search], select#active, button "Reset"
+  const name = page.locator('#search_name');
+  const active = page.locator('#active');
+  await name.fill('csp probe');
+  await active.selectOption('1');
+
+  await page.getByRole('button', { name: 'Reset' }).click();
+
+  await expect(name).toHaveValue('');
+  await expect(active).toHaveValue('1');
+});
+
+test('voting results header click shows and hides the results', async ({ page, appState }) => {
+  await appState({ 'Current Season Phase': 'Regular Season' });
+  await gotoWithRetry(page, 'modules.php?name=Voting');
+  // VotingBallotView::renderResultsExpander: .voting-category + #Results
+  const toggle = page.locator('[aria-controls="Results"]');
+  const header = page.locator('.voting-category').filter({ has: toggle });
+  const results = page.locator('#Results');
+  await expect(results).toHaveClass(/voting-collapsed/);
+
+  await header.locator('.voting-category-instruction').click();
+  await expect(results).not.toHaveClass(/voting-collapsed/);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+  await header.locator('.voting-category-instruction').click();
+  await expect(results).toHaveClass(/voting-collapsed/);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('free agency admin page: assign modal opens, copies the news text, and closes', async ({
+  page,
+}) => {
+  await page.goto('block.php');
+  // block.php: the unprocessed state renders the assign opener. NEVER press Yes.
+  const modal = page.locator('#assignFreeAgentsModal');
+  await expect(modal).not.toHaveClass(/active/);
+  await page.locator('#newsHometextArea').fill('csp copy probe');
+
+  await page
+    .getByRole('button', { name: 'Assign Free Agents to Teams and Insert News Story' })
+    .click();
+  await expect(modal).toHaveClass(/active/);
+  await expect(page.locator('#newsHometextInput')).toHaveValue('csp copy probe');
+
+  await modal.getByRole('button', { name: 'No', exact: true }).click();
+  await expect(modal).not.toHaveClass(/active/);
+
+  // A click on the overlay itself closes the modal.
+  await page
+    .getByRole('button', { name: 'Assign Free Agents to Teams and Insert News Story' })
+    .click();
+  await expect(modal).toHaveClass(/active/);
+  await modal.click({ position: { x: 5, y: 5 } });
+  await expect(modal).not.toHaveClass(/active/);
+});
+
+test('jsb export Cancel returns to the previous page', async ({ page }) => {
+  await page.goto('index.php');
+  await page.goto('scripts/jsbExport.php');
+  // scripts/jsbExport.php confirm page: button "Cancel"
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/index\.php/);
+});
+
+test('debug panel header click shows the hidden log', async ({ page }) => {
+  test.setTimeout(180_000);
+  // Only the updater emits DebugOutput. Serve its real response at a same-origin
+  // URL so the panel can be clicked.
+  const body = await triggerUpdater(page.request);
+  await page.route('**/csp-debug-probe.html', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body }),
+  );
+  await page.goto('csp-debug-probe.html');
+
+  // UI\DebugOutput::display: .debug-panel__header + pre.debug-panel__content
+  const panel = page.locator('.debug-panel').first();
+  const content = panel.locator('pre.debug-panel__content');
+  // The updater wraps each log in a closed <details>. Open them all first.
+  await page.locator('details').evaluateAll((nodes) => {
+    for (const node of nodes) node.setAttribute('open', '');
+  });
+  await expect(content).toBeHidden();
+
+  const header = panel.locator('.debug-panel__header');
+  await header.click();
+  await expect(content).toBeVisible();
+
+  await header.click();
+  await expect(content).toBeHidden();
+});

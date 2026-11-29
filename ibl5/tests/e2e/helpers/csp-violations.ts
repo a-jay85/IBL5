@@ -1,0 +1,62 @@
+/**
+ * CSP probe for inline event handlers.
+ *
+ * The production policy still allows 'unsafe-inline', so an inline `on*=`
+ * handler runs silently. The probe appends `script-src-attr 'none'` to the
+ * policy of every document response, then records each violation the browser
+ * reports. Call installCspAttrProbe() before the first navigation.
+ *
+ * Limit: CSP3 checks `javascript:` navigation against script-src-elem, so this
+ * probe does not see those URLs. InlineScriptGateTest covers them.
+ */
+import type { Page } from '@playwright/test';
+
+export interface CspViolation {
+  directive: string;
+  sample: string;
+  source: string;
+  line: number;
+}
+
+type ProbeWindow = Window & { __iblCspViolations?: CspViolation[] };
+
+export async function installCspAttrProbe(page: Page): Promise<void> {
+  await page.route('**/*', async (route) => {
+    if (route.request().resourceType() !== 'document') {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch({ maxRedirects: 0 });
+    const headers = response.headers();
+    const policy = headers['content-security-policy'];
+    headers['content-security-policy'] =
+      policy === undefined
+        ? "script-src-attr 'none'"
+        : `${policy}; script-src-attr 'none'`;
+    await route.fulfill({ response, headers });
+  });
+
+  await page.addInitScript(() => {
+    const w = window as ProbeWindow;
+    w.__iblCspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      w.__iblCspViolations?.push({
+        directive: e.effectiveDirective,
+        sample: e.sample,
+        source: e.sourceFile,
+        line: e.lineNumber,
+      });
+    });
+  });
+}
+
+/** Violations of any script-src* directive recorded on the current document. */
+export async function scriptCspViolations(page: Page): Promise<CspViolation[]> {
+  const all = await page.evaluate(
+    () => (window as ProbeWindow).__iblCspViolations ?? null,
+  );
+  if (all === null) {
+    throw new Error('CSP probe is not installed on this page');
+  }
+  return all.filter((v) => v.directive.startsWith('script-src'));
+}

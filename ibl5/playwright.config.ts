@@ -75,6 +75,7 @@ export default defineConfig({
         /projected-draft-order-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
+        /csp-inline-handlers\.spec\.ts$/,
       ],
     },
     {
@@ -135,6 +136,8 @@ export default defineConfig({
       // projected-draft-order.spec's notes test counts.
       // google-sheet-card and google-sheets-oauth both rewrite the E2E regular
       // user's ibl_google_sheet_connections row and assert which card state renders.
+      // csp-inline-handlers writes a 2026 draft pick note (projected-draft-order.spec
+      // counts those), sets the season phase row, and runs the updater.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -155,6 +158,7 @@ export default defineConfig({
         /projected-draft-order-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
+        /csp-inline-handlers\.spec\.ts$/,
       ],
     },
   ],

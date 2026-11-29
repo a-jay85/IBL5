@@ -9,7 +9,7 @@
 # With --line-dispatch it also restarts the armed merge line after a settled verdict on the
 # PR the line holds on (ADR-0081 addendum 2026-11-03). That step never changes the exit code.
 #
-# Sweep mode also re-runs human-signoff.yml for a stale head (backlog#1962, ADR-NNNN). That pass writes no status.
+# Sweep mode also re-runs human-signoff.yml for a stale head (backlog#1962, ADR-0293). That pass writes no status.
 #
 # Exit codes: 0 = posted, or nothing to settle, or dry-run printed; 2 = usage or API error.
 
@@ -185,7 +185,7 @@ if [ "$LINE_SET" -eq 1 ]; then
     fi
     [ "$SWEEP_SET" -eq 0 ] || { echo "--line-dispatch and --sweep-stale-minutes are mutually exclusive" >&2; exit 2; }
 fi
-# Human-signoff re-run pass (backlog#1962, ADR-NNNN), sweep mode only. Re-dispatches master's
+# Human-signoff re-run pass (backlog#1962, ADR-0293), sweep mode only. Re-dispatches master's
 # human-signoff.yml for an open PR head whose status went stale. Fail closed: an unreadable
 # read dispatches nothing for that head (for the sweep-wide run reads, for every head) and
 # turns the exit code to 2. The dispatched gate never records an approval: hs_eval_approval

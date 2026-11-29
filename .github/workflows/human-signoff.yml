@@ -53,7 +53,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # lands later, or when a status POST fails. bin/settle-pr-status sweep mode (the cron
 # all-checks-settled-sweep.yml) re-dispatches it from master for an open PR head whose
 # human-signoff status is missing, pending past 120 minutes, or failure with a newer
-# vr-gallery-json-<head> artifact, at most twice per head (backlog#1962, ADR-NNNN).
+# vr-gallery-json-<head> artifact, at most twice per head (backlog#1962, ADR-0293).
 # The hand re-run is `gh workflow run human-signoff.yml -f pr_number=N` from master.
 # A PR workflow that posts its own `human-signoff` context is tracked in backlog#1958.
 #

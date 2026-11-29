@@ -534,8 +534,23 @@ OUT="$(hp_required_reasons "human-signoff=failing")"
 assert_match  "S6 failing human-signoff is named"    '^human-signoff check failing$'  "$OUT"
 OUT="$(hp_required_reasons "E2E Tests=cancelled")"
 assert_match  "S7 cancelled E2E Tests is named"      '^E2E Tests check cancelled$'    "$OUT"
-OUT="$(hp_required_reasons "$(printf '%s\n' 'Tests and Analysis=pending' 'E2E Tests=absent' 'human-signoff=green')")"
+S8_IN="$(printf '%s\n' 'Tests and Analysis=pending' 'E2E Tests=absent' 'human-signoff=green')"
+OUT="$(hp_required_reasons "$S8_IN")"
 assert_status "S8 pending, absent and green print nothing" 0 "${#OUT}"
+
+# S8 mutation check: widen the failing arm in a copy of held-prs.sh. The copy is
+# sourced only inside $(...), so later cases keep the real functions.
+MUT="$(mktemp -d -p "$TMP")"
+cp "$SCRIPT_DIR/lib/ci-checks-green.sh" "$MUT/ci-checks-green.sh"
+sed -E 's/^([[:space:]]*)failing\) printf/\1failing|pending|absent) printf/' \
+    "$SCRIPT_DIR/lib/held-prs.sh" > "$MUT/held-prs.sh"
+assert_status "S8 mutant sed applied" 0 \
+    "$(grep -qF -- 'failing|pending|absent)' "$MUT/held-prs.sh" && echo 0 || echo 1)"
+# shellcheck source=bin/lib/held-prs.sh
+OUT="$(source "$MUT/held-prs.sh"; hp_required_reasons "$S8_IN")"
+assert_match  "S8 mutant reports the pending context" '^Tests and Analysis check failing$' "$OUT"
+assert_match  "S8 mutant reports the absent context"  '^E2E Tests check failing$'          "$OUT"
+
 OUT="$(hp_armed_blockers DIRTY "" "")"
 assert_status "S9 DIRTY is an armed blocker" 0 \
     "$([ "$OUT" = "merge conflict (DIRTY)" ] && echo 0 || echo 1)"
@@ -621,6 +636,20 @@ FIX="$(mktemp -d -p "$TMP")"
 run_triage "$FIX" --stuck=yes
 assert_status "S-C1 --stuck=yes exit 2"             2                                "$ST"
 assert_match  "S-C1 --stuck=yes unknown flag"       'unknown flag: --stuck=yes'      "$OUT"
+
+# S-C1 mutation check: widen the --stuck parse arm in a copy of pr-triage. The
+# mutant must accept --stuck=yes and run to the end on an empty PR list.
+MUT="$(mktemp -d -p "$TMP")"
+cp -R "$SCRIPT_DIR/lib" "$MUT/lib"
+sed -E 's/^([[:space:]]*)--stuck\)$/\1--stuck|--stuck=*)/' "$TRIAGE" > "$MUT/pr-triage"
+chmod +x "$MUT/pr-triage"
+assert_status "S-C1 mutant sed applied" 0 \
+    "$(grep -qF -- '--stuck|--stuck=*)' "$MUT/pr-triage" && echo 0 || echo 1)"
+FIX="$(mktemp -d -p "$TMP")"
+echo '[]' > "$FIX/prs.json"
+TRIAGE="$MUT/pr-triage" run_triage "$FIX" --stuck=yes
+assert_status "S-C1 mutant accepts --stuck=yes (exit 0)" 0               "$ST"
+assert_absent "S-C1 mutant no unknown flag"              'unknown flag'  "$OUT"
 
 FIX="$(mktemp -d -p "$TMP")"
 run_triage "$FIX" --stuck --arm

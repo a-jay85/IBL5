@@ -377,6 +377,19 @@ case_stale_paren_stripped() {
     has 'stale' "$card" "4249 card"
 }
 
+# Each risk's evidence sits on its own indented line under the risk, in both formats.
+case_risk_evidence_own_line() {
+    local card out="$TMP/out/evidence.md" log doc
+    need_main || return 1
+    card="$(line_of card 4249)" || return 1
+    has '<li>Old review<ul><li>Evidence: ' "$card" "4249 card" || return 1
+    lacks 'Old review Evidence:' "$card" "4249 card" || return 1
+    log="$(run_gadget "$FIX" "$JUDGMENT" "$out" --format=markdown 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    grep -qxF -- '- Old review' <<< "$doc" || { echo "markdown risk line missing"; return 1; }
+    grep -qE -- '^  - Evidence: ' <<< "$doc" || { echo "markdown evidence sub-item missing"; return 1; }
+}
+
 case_html_escapes_model_and_github_text() {
     need_main || return 1
     has '&lt;script&gt;' "$MAIN_HTML" output || return 1
@@ -847,7 +860,7 @@ CASES=(
     not_ready_current_broken fetch_failed_never_fine fetch_failed_field_stays_visible
     missing_line_stays_visible dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
     no_sha_in_visible_text
-    stale_paren_stripped html_escapes_model_and_github_text word_headers_fixed_order
+    stale_paren_stripped risk_evidence_own_line html_escapes_model_and_github_text word_headers_fixed_order
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed judgment_rejects_hold_code
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag

@@ -37,6 +37,8 @@ STRUCTURAL_CONDITIONS = frozenset({3, 7, 8, 13})
 # Conditions only a human can clear (3 = plan files missing, 7 = plan
 # auto_merge: false, 8 = UI signoff floor). A DIRTY PR whose last hold is
 # a non-empty subset of these only needs a rebase, never a fresh review.
+# Merge danger (18) joins them only when the record carries a merge-danger
+# kind (`REBASE_ONLY_KINDS`), so its MISSING or MALFORMED states stay out.
 REBASE_ONLY_CONDITIONS = frozenset({3, 7, 8})
 # Conditions only a human can clear, as the Stage 1 held-unchanged skip sees them
 # (1 manual-testing-clearance, 3 unresolved-MISSING-items, 7 plan-auto-merge-hold,
@@ -51,9 +53,17 @@ CONDITION_NAMES = {
 # Owner-only hold kinds. Kind tokens stay out of `structural_key`, so they never
 # add a repeat DM. They join the human-only set and the owner-only decline.
 KIND_SELF_GOVERNING = "18:self-governing"
+KIND_ONE_WAY = "18:one-way"
 KIND_KEPT_SCOPE = "12:kept-unplanned-scope"
-_KIND_NUMBERS = {KIND_SELF_GOVERNING: 18, KIND_KEPT_SCOPE: 12}
+_KIND_NUMBERS = {KIND_SELF_GOVERNING: 18, KIND_ONE_WAY: 18, KIND_KEPT_SCOPE: 12}
 SELF_GOVERNING_REASON = "state=SELF-GOVERNING"
+ONE_WAY_REASON = "state=ONE-WAY"
+# Merge-danger (18) reasons that make an owner-only kind. Both states come from the
+# diff, the owner merges the PR by hand, and a rebase onto master cannot change them.
+# MISSING, MALFORMED and UNREADABLE make no kind: a re-run can repair the body line.
+_MERGE_DANGER_KINDS = {SELF_GOVERNING_REASON: KIND_SELF_GOVERNING, ONE_WAY_REASON: KIND_ONE_WAY}
+# Kinds that let 18 into the rebase-only set.
+REBASE_ONLY_KINDS = frozenset({KIND_SELF_GOVERNING, KIND_ONE_WAY})
 OWNER_APPROVAL_NAME = "owner approval"
 OWNER_ONLY_MESSAGE = ("Waiting on owner approval. Body notes won't clear this. "
                       "Revert the change, or add a plan phase for it.")
@@ -172,11 +182,14 @@ def _fidelity_kept_scope_only(fid) -> bool:
 
 
 def owner_only_kinds(conditions, fidelity=None) -> list:
-    """Kind tokens for the blocked conditions: 18 with state SELF-GOVERNING, 12 with kept scope only."""
+    """Kind tokens for the blocked conditions: 18 with state SELF-GOVERNING or ONE-WAY,
+    12 with kept scope only."""
     kinds = []
     for n, _name, reason in hold_set(conditions):
-        if n == 18 and reason == normalize_reason(SELF_GOVERNING_REASON):
-            kinds.append(KIND_SELF_GOVERNING)
+        if n == 18:
+            for raw, kind in _MERGE_DANGER_KINDS.items():
+                if reason == normalize_reason(raw):
+                    kinds.append(kind)
         if n == 12 and _fidelity_kept_scope_only(fidelity):
             kinds.append(KIND_KEPT_SCOPE)
     return sorted(kinds)
@@ -654,7 +667,8 @@ def _hold_numbers(rec):
 
 
 def rebase_only_eligible(state_dir, slug) -> bool:
-    """True when the stored hold set is non-empty and every number is in {3,7,8}.
+    """True when the stored hold set is non-empty and every number is in {3,7,8},
+    plus 18 when the record carries a merge-danger kind (SELF-GOVERNING or ONE-WAY).
 
     Reads the record's full `hold_set` (every blocked condition, structural or
     not), so a hold that also carried 12, 14, 15 or 16 is NOT eligible. Any
@@ -667,7 +681,10 @@ def rebase_only_eligible(state_dir, slug) -> bool:
     nums = _hold_numbers(rec)
     if not nums:
         return False
-    return nums <= REBASE_ONLY_CONDITIONS
+    allowed = REBASE_ONLY_CONDITIONS
+    if REBASE_ONLY_KINDS & set(_valid_kinds(rec.get("hold_kinds"))):
+        allowed = allowed | {18}
+    return nums <= allowed
 
 
 def human_only_names(state_dir, slug, current_fp=None):
@@ -834,7 +851,8 @@ def _build_parser() -> argparse.ArgumentParser:
     chk.add_argument("--plan", default="")  # explicit override path only; "" = resolve via locate_plan
     chk.add_argument("--worktree", required=True)
     elig = sub.add_parser("rebase-eligible",
-                          help="exit 10 when the last hold is a subset of {3,7,8}")
+                          help="exit 10 when the last hold is a subset of {3,7,8}, "
+                               "plus 18 in state SELF-GOVERNING or ONE-WAY")
     elig.add_argument("--state-dir", required=True)
     elig.add_argument("--slug", required=True)
     ho = sub.add_parser("human-only-eligible",

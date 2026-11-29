@@ -12,6 +12,53 @@ import { getState, setDraftPickNotes, setState } from '../helpers/test-state';
 // draft pick note and a season phase row, and it runs the updater.
 
 type MarkedWindow = Window & { __iblNoReload?: number; __iblHit?: number };
+type UiWindow = Window & {
+  htmx?: { process(element: Element): void };
+  IBL_uiActions?: { init(root: Element): void };
+};
+
+const REVOKE_CONFIRM =
+  'Are you sure? You will need to generate a new key and update any spreadsheets that use the current one.';
+
+/**
+ * Add the API key revoke form to a page. The seed user has no key, so the real
+ * page never renders it. With `arm` false the button stays disabled.
+ */
+async function injectRevokeForm(page: Page, arm: boolean): Promise<void> {
+  await page.goto('index.php');
+  await page.waitForFunction(() => 'htmx' in window && 'IBL_uiActions' in window);
+  await page.evaluate(
+    ({ message, armIt }) => {
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.setAttribute('action', 'modules.php?name=ApiKeys&op=revoke');
+      form.setAttribute('data-ibl-confirm', message);
+      form.innerHTML =
+        '<button type="submit" disabled data-ibl-confirm-submit>Revoke Key</button>';
+      document.querySelector('#site-content')?.appendChild(form);
+      const w = window as UiWindow;
+      w.htmx?.process(form);
+      if (armIt) {
+        w.IBL_uiActions?.init(form);
+      }
+    },
+    { message: REVOKE_CONFIRM, armIt: arm },
+  );
+}
+
+/** Answer every revoke POST in the browser, and count them. */
+async function interceptRevoke(page: Page): Promise<{ count: number }> {
+  const hits = { count: 0 };
+  await page.route(/modules\.php\?name=ApiKeys&op=revoke/, (route) => {
+    hits.count += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<html><body>revoke-intercepted</body></html>',
+    });
+  });
+  return hits;
+}
 
 /** Serve htmx as an empty script, so the page runs without it. */
 async function removeHtmx(page: Page): Promise<void> {
@@ -316,4 +363,70 @@ test('debug panel header click shows the hidden log', async ({ page }) => {
 
   await header.click();
   await expect(content).toBeHidden();
+});
+
+test('no script-src violations: api keys', async ({ page }) => {
+  await installCspAttrProbe(page);
+  await page.goto('modules.php?name=ApiKeys');
+  await expect(page.locator('.ibl-card__title').first()).toBeVisible();
+  expect(await scriptCspViolations(page)).toEqual([]);
+});
+
+test('api key revoke: dismissing the confirm sends no revoke POST', async ({ page }) => {
+  const hits = await interceptRevoke(page);
+  await injectRevokeForm(page, true);
+
+  const messages: string[] = [];
+  page.once('dialog', async (dialog) => {
+    messages.push(dialog.message());
+    await dialog.dismiss();
+  });
+  const button = page.getByRole('button', { name: 'Revoke Key' });
+  await button.click();
+  await expect.poll(() => messages.length).toBe(1);
+  expect(messages[0]).toBe(REVOKE_CONFIRM);
+
+  // Give a wrongly sent request time to reach the route.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  expect(hits.count).toBe(0);
+  await expect(button).toBeVisible();
+});
+
+test('api key revoke: accepting the confirm sends exactly one revoke POST', async ({ page }) => {
+  const hits = await interceptRevoke(page);
+  await injectRevokeForm(page, true);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Revoke Key' }).click();
+
+  await expect(page.getByText('revoke-intercepted')).toBeVisible();
+  // Give a second request time to reach the route.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+  expect(hits.count).toBe(1);
+});
+
+test('confirm submit buttons arm only inside a confirm form', async ({ page }) => {
+  await injectRevokeForm(page, false);
+  await page.evaluate(() => {
+    const bare = document.createElement('button');
+    bare.type = 'submit';
+    bare.id = 'csp-bare-confirm-submit';
+    bare.disabled = true;
+    bare.setAttribute('data-ibl-confirm-submit', '');
+    bare.textContent = 'Bare';
+    document.querySelector('#site-content')?.appendChild(bare);
+  });
+  const armed = page.getByRole('button', { name: 'Revoke Key' });
+  const bare = page.locator('#csp-bare-confirm-submit');
+  await expect(armed).toBeDisabled();
+
+  await page.evaluate(() => {
+    const root = document.querySelector('#site-content');
+    if (root) {
+      (window as UiWindow).IBL_uiActions?.init(root);
+    }
+  });
+
+  await expect(armed).toBeEnabled();
+  await expect(bare).toBeDisabled();
 });

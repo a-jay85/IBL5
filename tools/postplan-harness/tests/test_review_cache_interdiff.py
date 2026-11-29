@@ -208,8 +208,20 @@ def test_plan_hash_change_forces_full_review(monkeypatch, tmp_path):
 def test_version_change_forces_full_review(monkeypatch, tmp_path):
     seen = _spy_agent_a(monkeypatch)
     res, _ = _interdiff_drive(monkeypatch, tmp_path, name="version", canned=CANNED_FINDINGS,
-                              record_key=dict(KEY, version="w" * 64))
+                              record_key=dict(KEY, review_version="w" * 64))
     _assert_full_review(res, seen)
+
+
+def test_interdiff_ignores_fidelity_version(monkeypatch, tmp_path):
+    """The interdiff restores the REVIEW arm, so a fidelity-only version change keeps it."""
+    seen = _spy_agent_a(monkeypatch)
+    res, _ = _interdiff_drive(monkeypatch, tmp_path, name="fidver", canned=CANNED_FINDINGS,
+                              record_key=dict(KEY, fidelity_version="w" * 64))
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert len(seen) == 1
+    assert _headers(seen[0]) == [f"diff --git a/{BETA} b/{BETA}"]
+    assert res.review_delta == [BETA]
+    assert res.reused_from.get("review") == "live-prior"
 
 
 def test_empty_delta_with_changed_diff_id_forces_full_review(monkeypatch, tmp_path):
@@ -269,7 +281,7 @@ def _scored_row(f):
 
 
 def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings):
-    monkeypatch.setattr(runner, "_harness_version", lambda *a, **k: "v" * 64)
+    monkeypatch.setattr(runner, "_harness_versions", lambda *a, **k: ("v" * 64, "f" * 64))
     pre_diff = _php_section(ALPHA, 3) + _php_section(BETA, 3)
     post_diff = _php_section(ALPHA, 3) + _php_section(BETA, 4)
     canned = dict(CANNED_FINDINGS)

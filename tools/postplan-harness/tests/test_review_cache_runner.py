@@ -5,6 +5,8 @@ import os
 import sys
 import types
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import fidelity, reviewcache
@@ -83,35 +85,99 @@ def _plan():
     return types.SimpleNamespace(found=False, path="")
 
 
+MASTER = "m" * 40
+
+
+def _stub_blobs(monkeypatch, **over):
+    """fidelity._git_show over a dict keyed "<sha>:<path>"; every arm doc reads as text."""
+    blobs = {f"{MASTER}:{rel}": f"doc {rel}\n"
+             for rel in reviewcache.REVIEW_DOC_PATHS + reviewcache.FIDELITY_DOC_PATHS}
+    blobs.update({f"{MASTER}:{rel}": text for rel, text in over.items()})
+    monkeypatch.setattr(runner.fidelity, "_git_show", lambda wt, ref: blobs.get(ref))
+    return blobs
+
+
 def test_review_cache_context_version_empty_when_procedure_missing(monkeypatch):
     def _missing(*a, **k):
         raise HarnessError("fidelity-procedure", "x")
 
     monkeypatch.setattr(runner.fidelity, "_find_procedure", _missing)
+    _stub_blobs(monkeypatch)
     logs = []
     key, _ = runner._review_cache_context(
-        _FakeGit(_section("a.py", 1, "x")), "/wt", "m" * 40, {"title": "t"}, _plan(),
+        _FakeGit(_section("a.py", 1, "x")), "/wt", MASTER, {"title": "t"}, _plan(),
         runner.HARNESS_ROOT, logs.append)
-    assert key["version"] == ""
+    assert key["fidelity_version"] == ""
+    assert key["review_version"]
     assert logs
-    record = {"key": dict(key)}
-    assert reviewcache.key_matches(record, key) is False
+    record = {"key": dict(key), "fidelity": {"run_id": "r", "verdict": "READY",
+                                             "diff_id": key["diff_id"], "plan_hash": "p",
+                                             "remediated": False}}
+    assert reviewcache.fidelity_reusable(record, key["fidelity_version"], key["diff_id"],
+                                         "p") is None
 
 
 def test_review_cache_context_keys_post_phase45_diff(monkeypatch):
     monkeypatch.setattr(runner.fidelity, "_find_procedure", lambda *a, **k: "proc text")
+    _stub_blobs(monkeypatch)
     diff1 = _section("a.py", 1, "before ingestion")
     diff2 = _section("a.py", 1, "after ingestion")
     git = _FakeGit(diff1, diff2)
-    args = ("/wt", "m" * 40, {"title": "t"}, _plan(), runner.HARNESS_ROOT, lambda m: None)
+    args = ("/wt", MASTER, {"title": "t"}, _plan(), runner.HARNESS_ROOT, lambda m: None)
     key1, files1 = runner._review_cache_context(git, *args)
     key2, files2 = runner._review_cache_context(git, *args)
     assert key1["diff_id"] == fidelity.diff_patch_id(diff1) != ""
     assert key2["diff_id"] == fidelity.diff_patch_id(diff2) != ""
     assert key1["diff_id"] != key2["diff_id"]
-    assert key1["version"] and key1["version"] == key2["version"]
+    for f in ("review_version", "fidelity_version"):
+        assert key1[f] and key1[f] == key2[f]
     assert set(files1) == set(files2) == {"a.py"}
     assert key1["file_list"] == ["a.py"]
+
+
+def test_harness_versions_read_agent_def_at_master_sha(monkeypatch):
+    monkeypatch.setattr(runner.fidelity, "_find_procedure", lambda *a, **k: "proc text")
+    _stub_blobs(monkeypatch)
+    before = runner._harness_versions("/wt", MASTER, runner.HARNESS_ROOT)
+    _stub_blobs(monkeypatch, **{".claude/agents/pr-ready-phase6.md": "model: changed\n"})
+    after = runner._harness_versions("/wt", MASTER, runner.HARNESS_ROOT)
+    assert all(before) and all(after)
+    assert after[1] != before[1]
+    assert after[0] == before[0]
+
+
+def test_harness_versions_procedure_unreadable_blanks_fidelity_only(monkeypatch):
+    def _missing(*a, **k):
+        raise HarnessError("fidelity-procedure", "x")
+
+    monkeypatch.setattr(runner.fidelity, "_find_procedure", _missing)
+    _stub_blobs(monkeypatch)
+    logs = []
+    review_v, fidelity_v = runner._harness_versions("/wt", MASTER, runner.HARNESS_ROOT,
+                                                    logs.append)
+    assert review_v
+    assert fidelity_v == ""
+    assert any("fidelity version empty" in ln for ln in logs)
+
+
+@pytest.mark.usefixtures("stub_ambient_git_show", "standard_review_depth")
+def test_run_fidelity_receives_fidelity_version(monkeypatch, tmp_path):
+    from test_review_cache_hit import CANNED_FINDINGS, KEY
+    from test_review_cache_write import _drive
+
+    seen = {}
+    real = runner._run_fidelity
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(runner, "_run_fidelity", spy)
+    res, _ = _drive(monkeypatch, tmp_path, name="fidver", canned=CANNED_FINDINGS)
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert KEY["fidelity_version"] != KEY["review_version"]
+    assert seen["cache_version"] == KEY["fidelity_version"]
+    assert seen["cache_version"] != KEY["review_version"]
 
 
 def test_run_result_pops_empty_reused_from_and_run_id():

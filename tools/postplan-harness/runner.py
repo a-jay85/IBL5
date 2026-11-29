@@ -674,7 +674,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             cache_rec = None
         if live:
             res.run_id = os.path.basename(os.path.normpath(out_dir))
-        log(f"reviewcache: key diff={cache_key['diff_id'][:12] or '-'} version={cache_key['version'][:12] or '-'} "
+        log(f"reviewcache: key diff={cache_key['diff_id'][:12] or '-'} review={cache_key['review_version'][:12] or '-'} "
+            f"fidelity={cache_key['fidelity_version'][:12] or '-'} "
             f"files={len(cache_files)} prior={'hit' if cache_rec and reviewcache.key_matches(cache_rec, cache_key) else 'miss'}")
         conflict_only = False
         if cache_rec is not None and not reviewcache.key_matches(cache_rec, cache_key):
@@ -845,7 +846,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                       unresolved_conformance=res.unresolved_conformance,
                       meta_check_failures=res.meta_check_failures,
                       scored_findings=res.scored_findings,
-                      cache_rec=cache_rec, cache_version=cache_key["version"],
+                      cache_rec=cache_rec, cache_version=cache_key["fidelity_version"],
                       conflict_only=conflict_only,
                       state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                       packet_diff=_fidelity_packet_diff(git, review, review_diff),
@@ -4080,19 +4081,25 @@ def _master_sha(worktree: str | None) -> str:
     return proc.stdout.strip() or "origin/master"
 
 
-def _harness_version(worktree, master_sha, harness_root, log=None) -> str:
-    """reviewcache.version_hash over the procedure CONTENT at master_sha; "" when unreadable.
-    The SHA itself never enters the hash, so a master move with identical text keeps it."""
+def _harness_versions(worktree, master_sha, harness_root, log=None) -> tuple[str, str]:
+    """(review_version, fidelity_version). Each arm hashes only its reviewer's inputs.
+    Docs are read at master_sha; a doc absent there hashes as reviewcache.ABSENT.
+    The SHA itself never enters either hash. "" fails that arm closed."""
+    def _docs(paths):
+        if not master_sha:
+            return {}
+        return {rel: fidelity._git_show(worktree, f"{master_sha}:{rel}") for rel in paths}
+
+    review_v = reviewcache.review_version_hash(harness_root, _docs(reviewcache.REVIEW_DOC_PATHS))
     try:
-        texts = [fidelity._find_procedure(worktree, master_sha, fidelity.PROCEDURE_PATHS,
-                                          "fidelity-procedure"),
-                 fidelity._find_procedure(worktree, master_sha, fidelity.REMEDIATION_PATHS,
-                                          "remediation-procedure")]
+        procedure = fidelity._find_procedure(worktree, master_sha, fidelity.PROCEDURE_PATHS,
+                                             "fidelity-procedure")
     except HarnessError:
         if log:
-            log("reviewcache: procedure unreadable, version arm empty (full review)")
-        return ""
-    return reviewcache.version_hash(harness_root, texts)
+            log("reviewcache: fidelity procedure unreadable, fidelity version empty (full fidelity)")
+        return review_v, ""
+    docs = _docs(reviewcache.FIDELITY_DOC_PATHS)
+    return review_v, reviewcache.fidelity_version_hash(harness_root, procedure, docs)
 
 
 def _conflict_key(branch: str) -> str:
@@ -4150,7 +4157,7 @@ def _interdiff_eligibility(cache_rec, cache_key, cache_files, gates, cls):
     if cache_rec is None:
         return None
     stored = cache_rec.get("key") or {}
-    for f in ("plan_hash", "version"):
+    for f in ("plan_hash", "review_version"):
         if not cache_key.get(f) or stored.get(f) != cache_key.get(f):
             return None
     if not cache_key.get("diff_id") or stored.get("diff_id") == cache_key["diff_id"]:
@@ -4337,15 +4344,16 @@ def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug,
 
 def _review_cache_context(gitad, worktree, master_sha, meta, plan, harness_root, log, diff=None):
     """Key inputs for the review cache, taken AFTER Phase 4.5 (thread ingestion can move HEAD).
-    Returns (key, per_file_ids). Any failure yields a key whose diff_id or version is ""
+    Returns (key, per_file_ids). Any failure yields a key whose diff_id or arm version is ""
     so reviewcache.key_matches is False and every arm runs in full.
     diff, when given, is the review diff the reviewer will see; the key must hash that same text."""
     if diff is None:  # caller passed no review diff
         diff = gitad.diff_vs_base()
     per_file = reviewcache.per_file_patch_ids(diff)
     diff_id = fidelity.diff_patch_id(diff)
-    version = _harness_version(worktree, master_sha, harness_root, log)
-    key = reviewcache.make_key(diff_id=diff_id, plan_hash=_plan_hash(plan), version=version,
+    review_version, fidelity_version = _harness_versions(worktree, master_sha, harness_root, log)
+    key = reviewcache.make_key(diff_id=diff_id, plan_hash=_plan_hash(plan),
+                               review_version=review_version, fidelity_version=fidelity_version,
                                pr_title=(meta or {}).get("title", "") or "",
                                file_list=sorted(per_file))
     return key, per_file
@@ -4487,7 +4495,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             carried = None
             decline_reason = ("no-cache-record" if not cache_rec or not cache_rec.get("fidelity")
                               else "version-changed"
-                              if (cache_rec.get("key") or {}).get("version") != cache_version
+                              if (cache_rec.get("key") or {}).get("fidelity_version") != cache_version
                               or not cache_version
                               else "body-changed" if body_hash
                               and (cache_rec.get("fidelity") or {}).get("body_hash") != body_hash

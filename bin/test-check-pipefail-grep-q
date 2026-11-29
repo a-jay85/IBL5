@@ -31,8 +31,15 @@ REPO=$(mktemp -d)
 NOREPO=$(mktemp -d)
 BARE=$(mktemp -d)
 trap 'rm -rf "$REPO" "$NOREPO" "$BARE"' EXIT
-# Shim dir holding only a `bash` symlink, so `env bash` finds bash 4+ under a bare PATH.
-mkdir -p "$BARE/hb5-bash" && ln -sf "${BASH}" "$BARE/hb5-bash/bash"
+# Shim dir holding only a `bash` script, so a PATH lookup of `bash` finds bash 4+ under a
+# bare PATH. The shim writes the bash it execs to $RECORD, then execs it. The record
+# exists only when the gate's own process started through the shim.
+RECORD="$BARE/gate-bash"
+mkdir -p "$BARE/hb5-bash"
+printf '%s\n' "#!${BASH}" \
+    "printf '%s\\n' '${BASH}' >'${RECORD}' || exit 97" \
+    "exec '${BASH}' \"\$@\"" >"$BARE/hb5-bash/bash"
+chmod +x "$BARE/hb5-bash/bash"
 
 git -C "$REPO" init -q
 git -C "$REPO" config user.email "test@example.com"
@@ -94,14 +101,19 @@ expect() {
 expect_env() {
     local label="$1" want="$2" sub="$3" out rc=0
     shift 3
-    # The child records the bash it runs under, so a swap to /bin/bash (3.2 on
-    # the Mac) fails here on Linux too, where /bin/bash is also bash 5.
-    out=$(cd "$REPO" && env -i PATH="$BARE/hb5-bash:/usr/bin:/bin" "$BASH" -o pipefail -c 'printf "%s\n" "${BASH}" >"$0"; exec "${BASH}" -o pipefail bin/check-pipefail-grep-q "$@"' "$BARE/child-bash" "$@" 2>&1) || rc=$?
+    # `bash` resolves through the bare PATH to the shim, which records the bash it
+    # execs for the gate. A swap to /bin/bash (3.2 on the Mac) skips the shim and
+    # leaves no record, so it fails here on Linux too, where /bin/bash is bash 5.
+    # The record is deleted first, so a call never reads an earlier call's record.
+    rm -f "$RECORD"
+    out=$(cd "$REPO" && env -i PATH="$BARE/hb5-bash:/usr/bin:/bin" bash -o pipefail bin/check-pipefail-grep-q "$@" 2>&1) || rc=$?
     check_out "$label" "$rc" "$want" "$sub" "$out"
-    if [ "$(cat "$BARE/child-bash" 2>/dev/null)" = "${BASH}" ]; then
+    local got
+    got="$(cat "$RECORD" 2>/dev/null)" || got=""
+    if [ -n "$got" ] && [ "$got" = "${BASH}" ]; then
         pass "$label: gate ran under the harness bash"
     else
-        fail "$label: gate ran under '$(cat "$BARE/child-bash" 2>/dev/null)', want '${BASH}'"
+        fail "$label: gate ran under '${got:-no record}', want '${BASH}'"
     fi
 }
 

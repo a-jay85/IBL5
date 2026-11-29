@@ -517,3 +517,45 @@ def test_kept_scope_12_hold_rebases_without_review(tmp_path, dm, push, sentinel)
     assert res.terminal == TerminalState.REBASED_HELD
     assert _calls(ledger) == 0
     assert "pr_sticky_verdict" not in _actions(out)
+
+
+def _run_rescue(tmp_path, wt, monkeypatch):
+    from harness.ciwatch import CiOutcome
+    monkeypatch.setattr(holdrepeat, "fingerprint", lambda *a, **k: "fp")
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: object())
+    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse",
+                        lambda *a, **k: CiOutcome(0, [], "green"))
+    monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **k: None)
+    plans = tmp_path / "plans"
+    plans.mkdir(exist_ok=True)
+    out = tmp_path / "out"
+    ledger = UsageLedger()
+    llm = FixtureLlm(ledger, dict(CANNED))
+    res = runner.run(None, str(out), llm, mode="live", live=False, worktree=str(wt),
+                     plans_dir=str(plans), state_dir=str(tmp_path / "state"),
+                     rebase_only=False, red_ci_rescue=True)
+    return res, ledger, out
+
+
+def test_red_ci_rescue_flag_dispatches_to_rescue(tmp_path, dm, push, sentinel, monkeypatch):
+    _seed(tmp_path / "state", [7, 8])
+    wt = _real_repo(tmp_path)
+    res, ledger, out = _run_rescue(tmp_path, wt, monkeypatch)
+    assert res.terminal == TerminalState.REBASED_HELD
+    assert sentinel == []
+    assert _calls(ledger) == 0
+    assert res.arm is None
+    assert len(push.calls) == 1
+    rc = _result(out)["red_ci_rescue"]
+    assert rc["outcome"] == "green" and rc["ci_fix_ran"] is False
+    assert "pr_merge_auto" not in _actions(out)
+
+
+def test_red_ci_rescue_ineligible_runs_full_path(tmp_path, dm, push, sentinel, monkeypatch):
+    _seed(tmp_path / "state", [15])
+    wt = _real_repo(tmp_path)
+    try:
+        _run_rescue(tmp_path, wt, monkeypatch)
+    except HarnessError:
+        pass
+    assert sentinel == [1]

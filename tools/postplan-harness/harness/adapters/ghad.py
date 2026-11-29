@@ -148,6 +148,10 @@ class RecordingGh:
         """
         return self.fixture.get("prior_sticky_body")
 
+    def pr_auto_merge_armed(self, pr: int) -> bool:
+        """Replay: the fixture's `auto_merge_armed` flag, default False."""
+        return bool(self.fixture.get("auto_merge_armed"))
+
     def pr_edit_body(self, pr: int, body: str) -> None:
         self._body_override = body
         self.record("pr_edit_body", pr=pr, body=body[:8000])
@@ -583,6 +587,14 @@ class LiveGh(RecordingGh):
                 cid = ""
         self.record("pr_sticky_verdict", pr=pr, comment_id=cid, body=body)
         return cid
+
+    def pr_auto_merge_armed(self, pr: int) -> bool:
+        """False only when gh reports autoMergeRequest as null. Any error reads as armed."""
+        try:
+            data = json.loads(self._gh("pr", "view", str(pr), "--json", "autoMergeRequest"))
+            return data["autoMergeRequest"] is not None
+        except (HarnessError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+            return True
 
     def pr_sticky_body(self, pr: int) -> str | None:
         """The PR's current Phase 5.5 sticky comment body, or None.

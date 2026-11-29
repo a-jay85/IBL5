@@ -147,6 +147,7 @@ def test_only_owner_approve_emits_marker():
     allowed = {REPO / "bin" / "owner-approve", REPO / "bin" / "test-owner-approve",
                REPO / "bin" / "test-pr-triage",
                # Reads the marker to count approvals; emits nothing (#4303).
+               # Reads the marker to count approvals; never writes it (PR 4303).
                REPO / "bin" / "lib" / "held-prs.sh",
                REPO / "tools" / "postplan-harness" / "harness" / "unplanned_scope.py"}
     hits = set()

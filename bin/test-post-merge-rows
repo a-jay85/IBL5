@@ -310,4 +310,25 @@ _o="$(set -o pipefail; pmr_plan_check "$SCRATCH/p-big.md" "$STEPS" "")"; _rc=$?
 h_eq "plan-check large plan with post-merge: row passes under pipefail" 0 "$_rc"
 h_eq "plan-check large plan prints no [AM]" "" "$_o"
 
+# --- agent-row scope: only a memory-dir path is in scope ----------------------------
+_scope() { if pmr_agent_row_in_scope "$1"; then echo yes; else echo no; fi; }
+h_eq "agent-row-scope memory path accepted" yes \
+    "$(_scope 'update ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/MEMORY.md')"
+h_eq "agent-row-scope memory-old near-miss rejected" no \
+    "$(_scope '.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory-old/x.md')"
+# shellcheck disable=SC2088  # the literal tilde is the row text under test
+h_eq "agent-row-scope rules dir near-miss rejected" no "$(_scope '~/.claude/rules/x.md')"
+h_eq "agent-row-scope prose near-miss rejected" no "$(_scope 'update the memory dir')"
+
+: > "$STEPS/agent-row"
+printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — update the memory dir\n' > "$SCRATCH/p-agent-out.md"
+_o="$(pmr_plan_check "$SCRATCH/p-agent-out.md" "$STEPS" "")"; _rc=$?
+h_eq "plan-check agent-row without a memory path fails" 1 "$_rc"
+h_eq "plan-check agent-row without a memory path names [AM]" 1 "$(grep -c '^\[AM\] agent-row rows must name a file under' <<< "$_o")"
+
+printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — update ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/MEMORY.md\n' > "$SCRATCH/p-agent-in.md"
+_o="$(pmr_plan_check "$SCRATCH/p-agent-in.md" "$STEPS" "")"; _rc=$?
+h_eq "plan-check agent-row with a memory path passes" 0 "$_rc"
+h_eq "plan-check agent-row with a memory path prints no [AM]" "" "$_o"
+
 h_done

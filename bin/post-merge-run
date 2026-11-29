@@ -11,8 +11,16 @@
 #
 # Trust rules: the PR body supplies a step NAME only (already filtered by PMR_NAME_RE). The
 # name must resolve to a regular, git-tracked, non-symlink file under bin/post-merge-steps/.
-# A step receives exactly `--pr <N>`, never row text. Manual and unparseable rows are skipped
-# here because the merge digest already lists them as manual.
+# A step receives exactly `--pr <N>` plus PMR_ROW=<N> (its row number) in its environment,
+# never row text. bin/post-merge-steps/agent-row reads its own row from the merged PR body as
+# data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
+# merge digest already lists them as manual.
+#
+# An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
+# bin/pr-cycle-tick reads the usage zone and passes it in. In any other zone, or with
+# PMR_USAGE_ZONE unset or empty, the row is logged as deferred and left pending: no step
+# runs, no done marker is written and no DM is sent, so a later sweep in the normal zone
+# runs it. Every other step kind runs in every zone.
 #
 # Usage: bin/post-merge-run --tick [--dry-run] [--prs-json <file>] [--step-timeout <seconds>]
 #
@@ -115,8 +123,8 @@ resolve_step() {   # <name> -> path of an allowlisted, tracked, regular step fil
     git -C "$ROOT" ls-files --error-unmatch "bin/post-merge-steps/$1" >/dev/null 2>&1 || return 1
     printf '%s\n' "$p"
 }
-run_step() {       # <path> <pr> <log> -> ok | timeout | exit-<rc>
-    ( cd "$ROOT" && CLAUDE_HEADLESS=1 exec perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' bash "$1" --pr "$2" ) </dev/null >"$3" 2>&1 &
+run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
+    ( cd "$ROOT" && CLAUDE_HEADLESS=1 PMR_ROW="$4" exec perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' bash "$1" --pr "$2" ) </dev/null >"$3" 2>&1 &
     local pid=$! rc wd
     # The step is its own process group leader (pgid = pid), so the timeout signals the whole group, children included.
     # Inside the watchdog subshell, pid holds the negated pgid; `kill -TERM -N` signals group N (bash 3.2 and 5).
@@ -148,8 +156,10 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
             if [ $((NOW - merged)) -lt "$PENDING_MAX" ]; then log "PR $pr row $n: merge commit not in checkout yet; pending"; continue; fi
             res=checkout-behind
         elif ! step="$(resolve_step "$PMR_NAME")"; then res=unknown-step
+        elif [ "$PMR_NAME" = agent-row ] && [ "${PMR_USAGE_ZONE:-}" != normal ]; then
+            log "PR $pr row $n (agent-row): usage zone ${PMR_USAGE_ZONE:-unset}; deferred, pending"; continue
         elif [ "$DRY_RUN" -eq 1 ]; then log "PR $pr row $n: would run $PMR_NAME"; continue
-        else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log")"
+        else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n")"
         fi
         log "PR $pr row $n ($PMR_NAME): $res"
         [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; }

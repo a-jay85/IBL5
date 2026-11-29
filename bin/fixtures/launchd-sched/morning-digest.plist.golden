@@ -31,7 +31,7 @@
 		     generation time; launchd does NOT expand environment variable references, so any
 		     unexpanded reference would bake in a dead path for every invocation. -->
 		<key>PATH</key>
-		<string>/opt/homebrew/bin:@MAIN_WT@/bin:/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin</string>
+		<string>@MAIN_WT@/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin</string>
 
 	</dict>
 	<key>StandardOutPath</key>

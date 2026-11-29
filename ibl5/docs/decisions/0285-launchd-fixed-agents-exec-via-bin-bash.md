@@ -1,6 +1,6 @@
 ---
 description: Every fixed com.ibl5 LaunchAgent starts through /bin/bash with an exec wrap, so macOS sees a system binary as the executable and stops raising the Background Items Added pop-up.
-last_verified: 2026-11-24
+last_verified: 2026-11-29
 ---
 
 # ADR-0285: Start every fixed launchd agent through /bin/bash
@@ -31,7 +31,7 @@ Agents whose lead is already a system binary stay as they are: `/bin/sh`, `/bin/
 - Negative: each job raises one last pop-up when it is reinstalled in the wrapped form.
 - Negative: `bin/post-merge-steps/launchd-rewrap-installed` has to rewrap the installed plists after the merge. It defers a job that is running, edits the file only for an unloaded job, restores the old plist if the bootstrap fails, and exits 1 while anything stays deferred. A second run changes nothing.
 - Negative: two plists are hand-maintained and carry the wrapped form from now on: `com.ibl5.automouse`, and the cleanroom plist in the separate private jsb-native repo. The committed cleanroom copy lives outside this repo, so `cleanroom-plist-wrapped` skips when the copy is absent.
-- Neutral: the digest, approve-click and pr-cycle-tick PATH values now list `/opt/homebrew/bin` first.
+- Neutral: every PATH value keeps its master order. The wrap changes only the argv lines.
 - Neutral: `bin/fleet-status` reads the wrapped shape when it lists agents.
 
 ## Enforcement
@@ -40,7 +40,7 @@ Agents whose lead is already a system binary stay as they are: `/bin/sh`, `/bin/
 
 - `lead-no-repo-executable` fails any generated plist whose lead is not on the system-binary allowlist. The `lead-*` negative cases prove the check fires.
 - `cleanroom-plist-wrapped` checks the committed cleanroom plist copy.
-- `wrapped-path-has-brew` checks that the wrapped PATH lists `/opt/homebrew/bin`.
+- `wrapped-path-has-brew` checks that each wrapped PATH lists `/opt/homebrew/bin` ahead of `/usr/bin` and `/bin`.
 - `writer-coverage` fails a `bin/` script that writes a plist argv without using the helpers. Two lists record the exceptions: `LEAD_EXEMPT` (writers that keep a system-binary lead) and `PRINT_CHECKED` (writers verified by printing their plist).
 
 ## References

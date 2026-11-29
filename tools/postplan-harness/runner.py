@@ -2572,16 +2572,24 @@ def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) 
     return cifix.own_gate_attribution(names, recorded, present, plan_text)
 
 
-def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log):
+def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=()):
     """Post the ci-fix survivor comment; a post failure is logged, never raised."""
     try:
         gh.post_review_summary(
             pr, cifix.SURVIVOR_TITLE,
             cifix.survivor_comment(
                 survivors, trail, probed,
-                refused=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in refused]))
+                refused=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in refused],
+                replies=list(replies)))
     except (HarnessError, OSError, subprocess.SubprocessError):
         log("phase7 ci-fix: survivor comment not posted")
+
+
+def _keep_reply(replies, attempt, result, reply) -> None:
+    """Queue a no-fix attempt's reply for the survivor comment, redacted and fenced."""
+    if isinstance(reply, str) and reply.strip():
+        replies.append((attempt, result, cifix_ship.quote_proposal(
+            reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
 
 
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
@@ -2604,6 +2612,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         log("phase7 ci-fix: only human-signoff failed - treating CI as green")
         return sha, ciwatch.CiOutcome(0, [], outcome.evidence + " (human-signoff dropped)")
 
+    replies: list[tuple[int, str, str]] = []  # (attempt, outcome, quoted fixer reply)
     # 3. Dirty tree guard
     if git.is_dirty():
         log("phase7 ci-fix: skipped - dirty worktree")
@@ -2660,7 +2669,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
                     f"{', '.join(skipped)} (phase 2 recorded it locally); "
                     f"{attempt} LLM attempt(s) spent")
-                _post_ci_survivor(gh, pr, names, trail, probed, refused, log)
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
                 return sha, outcome
             # Own-gate skip (backlog#2010): phase 2 recorded a failing gate that this PR's
             # own diff changes, so ci-fix cannot fix it. Runs only after the log-based skip
@@ -2674,7 +2683,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on gate "
                     f"{', '.join(own_gates)}, a file this PR changes (phase 2 recorded "
                     f"{', '.join(recorded)}); {attempt} LLM attempt(s) spent")
-                _post_ci_survivor(gh, pr, names, trail, probed, refused, log)
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
                 return sha, outcome
 
         # Probe branch: fires on rollup-only or no-change
@@ -2845,21 +2854,22 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         stage = "llm"
         try:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+            reply = ""
             carveout = rules_budget_carveout.snapshot(names, git, worktree)
             log(f"phase7 ci-fix attempt {attempt}: rules-budget carve-out "
                 + (f"active for {', '.join(sorted(carveout.in_diff))}" if carveout.active
                    else f"inactive ({carveout.reason})"))
-            llm.call_tooled("ci-fix", cifix.CI_FIX_MODEL,
-                            cifix.ci_fix_prompt(pr, attempt, names, log_paths,
-                                                diff_path, trail,
-                                                dep_advisory=cifix_ship.bun_audit_failed(names),
-                                                proposal_path=os.path.join(
-                                                    fix_dir, cifix_ship.PROPOSAL_FILENAME),
-                                                rules_carveout=(tuple(sorted(carveout.in_diff))
-                                                                if carveout.active else ())),
-                            cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
-                            denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
-                            timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
+            reply = llm.call_tooled("ci-fix", cifix.CI_FIX_MODEL,
+                                    cifix.ci_fix_prompt(pr, attempt, names, log_paths,
+                                                        diff_path, trail,
+                                                        dep_advisory=cifix_ship.bun_audit_failed(names),
+                                                        proposal_path=os.path.join(
+                                                            fix_dir, cifix_ship.PROPOSAL_FILENAME),
+                                                        rules_carveout=(tuple(sorted(carveout.in_diff))
+                                                                        if carveout.active else ())),
+                                    cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
+                                    denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
+                                    timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
             merged = _pr_merged_now(gh, pr, log, "during")
             if merged is not None:
@@ -2915,6 +2925,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 last = "still-red" if others else "body-fixed"
         elif new == "":
             last = "no-change"
+            _keep_reply(replies, attempt, "no-change", reply)
         else:
             gate_hits = fidelity.denied_gate_edits(git.changed_files(f"{new}^"))
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
@@ -2922,6 +2933,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 gate_hits = []
             if gate_hits:
                 last = "error:gate-path-edit"
+                _keep_reply(replies, attempt, "error:gate-path-edit", reply)
                 log(f"phase7 ci-fix: gate-path edit detected in fix commit {new[:12]}; "
                     "commit is LOCAL and unpushed; the next bin/post-plan-now run ships it")
                 log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
@@ -3000,7 +3012,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     else:
         survivors = survivors or list(outcome.failed)
     if survivors:
-        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log)
+        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
     log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
     return sha, outcome
 

@@ -330,13 +330,19 @@ def own_gate_skip_note(gates: list[str], recorded: list[str]) -> str:
             f"{joined}. No LLM attempt or rerun probe was spent.")
 
 
+FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1,804
+FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below GitHub's 65,536
+
+
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
-                     refused: list[tuple[int, str, str]] = ()) -> str:
+                     refused: list[tuple[int, str, str]] = (),
+                     replies: list[tuple[int, str, str]] = ()) -> str:
     """Markdown PR comment body for surviving CI failures.
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
     harness refused; the caller redacts and fences the block.
+    `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
     Raises ValueError when survivors is empty.
     """
     if not survivors:
@@ -353,6 +359,11 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
         for attempt, reason, block in refused:
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
+    if replies:
+        lines += ["", "### Fixer reply (no fix shipped)"]
+        for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
+            lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
+                          "patch it proposed follow.", block]
     return "\n".join(lines) + "\n"
 
 

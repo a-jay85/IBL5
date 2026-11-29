@@ -5,7 +5,7 @@ from __future__ import annotations
 import types
 
 import runner
-from harness import cifix
+from harness import cifix, cifix_ship
 from harness.ciwatch import CiOutcome
 from harness.state import RunResult, TerminalState
 
@@ -234,3 +234,102 @@ def test_ci_fix_loop_runs_when_gate_not_in_diff(monkeypatch, tmp_path):
     assert len(llm.calls) == 1
     assert "a human must patch" not in _trail_text(gh)
     assert r.out[1].exit_code != 0
+
+
+# ---------------------------------------------------------------------------
+# Fixer reply in the survivor comment
+# ---------------------------------------------------------------------------
+
+def test_keep_reply_keeps_4202_reply_whole_and_caps_long_reply():
+    reply = "d" * (1_804 - len("+exit 0")) + "+exit 0"
+    assert len(reply) == 1_804
+    replies: list = []
+    runner._keep_reply(replies, 1, "no-change", reply)
+    attempt, result, block = replies[0]
+    assert (attempt, result) == (1, "no-change")
+    assert reply in block
+    assert "truncated" not in block
+
+    replies = []
+    runner._keep_reply(replies, 2, "no-change", "a" * 6_500 + "z" * 500)
+    block = replies[0][2]
+    assert len(block) < 6_200
+    assert "z" not in block
+    assert "(truncated)" in block
+
+    replies = []
+    for empty in (None, "   "):
+        runner._keep_reply(replies, 3, "no-change", empty)
+    assert replies == []
+
+
+def test_keep_reply_redacts_before_quoting(monkeypatch):
+    monkeypatch.setattr(runner, "_redact", lambda s: s.replace("SECRET", "[R]"))
+    replies: list = []
+    runner._keep_reply(replies, 1, "no-change", "token SECRET here")
+    block = replies[0][2]
+    assert "[R]" in block
+    assert "SECRET" not in block
+
+
+def test_quote_proposal_fence_outgrows_tildes_in_reply():
+    quoted = cifix_ship.quote_proposal("before\n~~~\nafter", lambda s: s)
+    assert quoted.splitlines()[0] == "~~~~"
+    assert quoted.splitlines()[-1] == "~~~~"
+    plain = cifix_ship.quote_proposal("no tildes here", lambda s: s)
+    assert plain == "~~~\nno tildes here\n~~~"
+
+
+def test_survivor_comment_default_output_unchanged():
+    expected = ('- Meta checks\n- attempt 1: no-change\n'
+                'A human needs to look at these before merging.\n')
+    args = (["Meta checks"], ["attempt 1: no-change"], False)
+    assert cifix.survivor_comment(*args) == expected
+    assert cifix.survivor_comment(*args, replies=()) == expected
+
+
+def test_survivor_comment_quotes_last_three_replies():
+    replies = [(n, "no-change", f"block-{n}") for n in range(1, 5)]
+    body = cifix.survivor_comment(["PHPUnit"], [], False, replies=replies)
+    heading = "### Fixer reply (no fix shipped)"
+    assert body.count(heading) == 1
+    assert body.index("A human needs to look at these before merging.") < body.index(heading)
+    assert "block-1" not in body
+    assert "Attempt 1 ended" not in body
+    for n in (2, 3, 4):
+        assert f"Attempt {n} ended no-change." in body
+        assert f"block-{n}" in body
+
+
+FIXER_REPLY = "Diagnosis: the gate rejects the new spec.\n+exit 0"
+
+
+class _ReplyLlm(ScriptedLlm):
+    def call_tooled(self, purpose, model, prompt, **kw):
+        super().call_tooled(purpose, model, prompt, **kw)
+        return FIXER_REPLY
+
+
+class _GateEditGit(CiFixGit):
+    """The fix commit touches a gate-owned file; the PR diff itself touches none."""
+
+    def changed_files(self, ref):
+        return ["bin/check-x"] if ref.endswith("^") else []
+
+
+def test_ci_fix_loop_carries_no_change_reply(monkeypatch, tmp_path):
+    gh, llm = MetaLogGh(), _ReplyLlm()
+    _run(monkeypatch, tmp_path, CiFixGit(), gh, llm, failed=["PHPUnit"], commit=("", ""),
+         live_watch=CiOutcome(8, ["PHPUnit"], "still red"))
+    body = _trail_text(gh)
+    assert FIXER_REPLY in body
+    assert "ended no-change" in body
+
+
+def test_ci_fix_loop_carries_gate_path_edit_reply(monkeypatch, tmp_path):
+    git, gh, llm = _GateEditGit(), MetaLogGh(), _ReplyLlm()
+    _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"], commit=("b" * 40,))
+    body = _trail_text(gh)
+    assert FIXER_REPLY in body
+    assert "ended error:gate-path-edit" in body
+    assert git.pushes == 0

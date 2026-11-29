@@ -498,20 +498,27 @@ fingerprint. A PR the owner approved in chat is already armed by then, so it mer
 the hold comes back. The PR stays armed but can't merge until someone adds the label again.
 
 Before you offer "add the human-approved label" for a failing `human-signoff`,
-check that the label would stick. The workflow removes the label when it finds no
-recorded approval fingerprint, and it posts a bot comment that starts
+check that the label would stick. The workflow removes the label when the PR diff
+changes, when it finds no recorded approval fingerprint, or when it cannot compute
+or read one. Each time it posts a bot comment that starts
 `<!-- hs-approved-diff: revoked -->`. List the PR's fingerprint comments, oldest first:
 
 ```bash
 gh api repos/a-jay85/IBL5/issues/N/comments --paginate \
   --jq '.[] | select(.user.login == "github-actions[bot]")
     | select(.body | startswith("<!-- hs-approved-diff"))
-    | .created_at + " " + (.body | split("\n")[0])'
+    | .created_at + " " + (.body | split("\n")[0:2] | join(" "))'
 ```
 
-If the last line is a revoke, the label did not stick the last time someone added
-it. Leave the label out of the options, put the PR in Decide now, and quote the
-revoke line. If the list is empty or ends with a record line, offer the label.
+A revoke line says why the workflow removed the label. Route on the last line:
+
+- A record line, or an empty list: offer the label.
+- A revoke that says `the PR diff changed after the label was applied`: offer the
+  label. The owner reviews the new diff before you add it again.
+- A revoke with any other reason, such as `no recorded approval fingerprint`: the
+  label did not stick. Leave it out of the options, put the PR in Decide now, and
+  quote the revoke line.
+
 After the owner has you add it, run the list again. The label stuck only when the
 newest line is a record.
 

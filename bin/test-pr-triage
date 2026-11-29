@@ -508,6 +508,38 @@ assert_match  "H13 joined line"                      '^#5  https://x/5  fix: two
 OUT="$(hp_format_line 5 https://x/5 "t" "")"
 assert_match  "H13 no reasons -> unknown"            '  unknown$' "$OUT"
 
+# --- S1..S9: the --stuck predicate helpers (pure functions) ---
+# oa_json <body>... — a trusted-comments array, one comment per body.
+oa_json() { jq -n '$ARGS.positional | map({body: .})' --args "$@"; }
+# Comment shapes as bin/owner-approve writes them.
+OA_APPROVE=$'Owner approval: "ship it"\n\n<!-- owner-approve mode=approve head=0000000000000000000000000000000000000001 diff=unread -->'
+OA_REFUSED=$'Not armed by bin/owner-approve: no post-plan verdict comment\n\n<!-- owner-approve:refused -->'
+OA_ARMED=$'Armed by bin/owner-approve: READY verdict.\n\n<!-- owner-approve:armed -->'
+
+OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" "$OA_REFUSED")")"
+assert_status "S1 approval then refusal prints the reason" 0 \
+    "$([ "$OUT" = "owner-approve refused: no post-plan verdict comment" ] && echo 0 || echo 1)"
+OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" "$OA_REFUSED" "$OA_ARMED")")"
+assert_status "S2 a later :armed comment clears the refusal" 0 "${#OUT}"
+OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_REFUSED")")"
+assert_status "S3 refusal with no approval prints nothing"   0 "${#OUT}"
+OA_KEPT=$'Owner approval: "ship it"\n<!-- owner-approve:kept:begin -->\n- x\n<!-- owner-approve:kept:end -->\n\n<!-- owner-approve mode=approve head=0000000000000000000000000000000000000001 diff=unread -->'
+OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_KEPT" 'see <!-- owner-approve:refused --> above')")"
+assert_status "S4 mid-line quoted refusal marker prints nothing" 0 "${#OUT}"
+OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" $'Not armed by bin/owner-approve: a; b\n\n<!-- owner-approve:refused -->')")"
+assert_status "S5 a ; in the reason becomes a comma" 0 \
+    "$([ "$OUT" = "owner-approve refused: a, b" ] && echo 0 || echo 1)"
+
+OUT="$(hp_required_reasons "human-signoff=failing")"
+assert_match  "S6 failing human-signoff is named"    '^human-signoff check failing$'  "$OUT"
+OUT="$(hp_required_reasons "E2E Tests=cancelled")"
+assert_match  "S7 cancelled E2E Tests is named"      '^E2E Tests check cancelled$'    "$OUT"
+OUT="$(hp_required_reasons "$(printf '%s\n' 'Tests and Analysis=pending' 'E2E Tests=absent' 'human-signoff=green')")"
+assert_status "S8 pending, absent and green print nothing" 0 "${#OUT}"
+OUT="$(hp_armed_blockers DIRTY "" "")"
+assert_status "S9 DIRTY is an armed blocker" 0 \
+    "$([ "$OUT" = "merge conflict (DIRTY)" ] && echo 0 || echo 1)"
+
 # --- H-E1..H-E9: bin/pr-triage --held end to end through the stub gh ---
 # held_pr <num> <mss> <author> <isDraft:true|false> <armed:true|false> [title]
 held_pr() {

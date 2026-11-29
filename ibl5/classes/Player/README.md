@@ -1,6 +1,6 @@
 ---
 description: Player data facade with specialized classes for contract calculation, validation, name decoration, injury dates, and stats repositories.
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # Player Module
@@ -53,7 +53,7 @@ A simple data container that holds player information without any business logic
 
 **Properties**: All player data fields (contract info, ratings, personal info, etc.)
 
-**Location**: `/ibl5/classes/PlayerData.php`
+**Location**: `/ibl5/classes/Player/PlayerData.php`
 
 ---
 
@@ -70,7 +70,7 @@ Handles all database operations for player data following the Repository pattern
 - `loadByID(int $playerID): PlayerData` - Load a player by ID
 - `fillFromCurrentRow(array $plrRow): PlayerData` - Delegates to `PlayerDataMapper::fillFromCurrentRow()`
 - `fillFromHistoricalRow(array $plrRow): PlayerData` - Delegates to `PlayerDataMapper::fillFromHistoricalRow()`
-- `getFreeAgencyDemands(string $playerName)` - Query free agency demands
+- `getFreeAgencyDemands(int $playerID): array` - Query free agency demands
 
 **Location**: `/ibl5/classes/Player/PlayerRepository.php`
 
@@ -148,7 +148,7 @@ Validates whether a player is eligible for various contract operations. This cla
 - Uses helper methods to eliminate duplication in validation logic
 
 **Key Methods**:
-- `canRenegotiateContract(PlayerData $playerData): bool` - Check if contract can be renegotiated
+- `canRenegotiateContract(PlayerData $playerData, ?Season $season = null): bool` - Check if contract can be renegotiated
 - `canRookieOption(PlayerData $playerData, string $seasonPhase): bool` - Check rookie option eligibility
 - `wasRookieOptioned(PlayerData $playerData): bool` - Check if rookie option was exercised
 
@@ -156,27 +156,27 @@ Validates whether a player is eligible for various contract operations. This cla
 - `checkRookieOptionEligibility()` - Consolidated eligibility checking for both draft rounds
 - `isRookieOptionExercised()` - Generalized check for option exercise detection
 
-**Location**: `/ibl5/classes/Player/PlayerContractValidator.php`
+**Location**: `/ibl5/classes/Player/Contract/PlayerContractValidator.php`
 
-**Tests**: `/ibl5/tests/Player/PlayerContractValidatorTest.php` (12 test cases)
+**Tests**: `/ibl5/tests/Player/PlayerContractValidatorTest.php` (30 test cases)
 
 ---
 
 ### PlayerNameDecorator
 **Responsibility**: Name Formatting and Presentation
 
-Handles player name formatting with status indicators. This class:
-- Decorates player names with special symbols
-- Indicates free agency eligibility (^)
-- Indicates waiver status (*)
+Handles player name presentation. This class:
+- Returns the player's name as a string
+- Picks a CSS class that marks the player's status
 - Separates presentation logic from data
 
 **Key Methods**:
-- `decoratePlayerName(PlayerData $playerData): string` - Format name with status indicators
+- `decoratePlayerName(PlayerData $playerData): string` - Return the player's name with no added symbols
+- `getNameStatusClass(PlayerData $playerData): string` - Return an empty string for team ID 0. Otherwise return `player-waived` when `ordinal` is above `\League\JsbConstants::WAIVERS_ORDINAL`, `player-expiring` when the current contract year equals the total years, or an empty string
 
-**Location**: `/ibl5/classes/PlayerNameDecorator.php`
+**Location**: `/ibl5/classes/Player/PlayerNameDecorator.php`
 
-**Tests**: `/ibl5/tests/Player/PlayerNameDecoratorTest.php` (4 test cases)
+**Tests**: `/ibl5/tests/Player/PlayerNameDecoratorTest.php` (7 test cases)
 
 ---
 
@@ -191,9 +191,9 @@ Calculates injury-related dates. This class:
 **Key Methods**:
 - `getInjuryReturnDate(PlayerData $playerData, string $rawLastSimEndDate): string` - Calculate return date
 
-**Location**: `/ibl5/classes/PlayerInjuryCalculator.php`
+**Location**: `/ibl5/classes/Player/PlayerInjuryCalculator.php`
 
-**Tests**: `/ibl5/tests/Player/PlayerInjuryCalculatorTest.php` (4 test cases)
+**Tests**: `/ibl5/tests/Player/PlayerInjuryCalculatorTest.php` (30 test cases)
 
 ---
 
@@ -208,7 +208,7 @@ The refactored Player class now acts as a facade, maintaining backward compatibi
 
 **Key Improvements**:
 - Factory methods (`withPlayerID`, `withPlrRow`, `withHistoricalPlrRow`) use shared `initialize()` helper to reduce duplication
-- Legacy protected methods preserved for backward compatibility but marked as deprecated
+- The protected `initialize()` method stores the database connection and creates the repository
 
 **Pattern**: Facade Pattern
 
@@ -238,7 +238,7 @@ The refactored `Player` class maintains the same interface as the original, so i
 Each class has a focused interface with only the methods relevant to its responsibility. Clients depend only on the interfaces they need.
 
 ### Dependency Inversion Principle (DIP)
-The `Player` facade depends on abstractions (the specialized classes) rather than concrete implementations. The specialized classes are injected/created in the constructor.
+The `Player` facade types its collaborator properties to concrete classes. The constructor creates the contract calculator, contract validator, name decorator and injury calculator, and `initialize()` creates the repository.
 
 ## Benefits
 
@@ -252,14 +252,14 @@ The `Player` facade depends on abstractions (the specialized classes) rather tha
 ## Testing
 
 All classes have comprehensive unit tests:
-- **Total Tests**: 30 test cases for Player module
+- **Total Tests**: 647 test cases in the `Player Module Tests` suite (run 2026-11-28)
 - **Coverage**: All public methods are tested
 - **Test Location**: `/ibl5/tests/Player/`
 
 Run tests:
 ```bash
-cd /home/runner/work/IBL5/IBL5/ibl5
-phpunit --testsuite="Player Module Tests"
+cd ibl5
+vendor/bin/phpunit --testsuite="Player Module Tests"
 ```
 
 ## Migration Guide
@@ -304,9 +304,11 @@ Potential improvements for future iterations:
 
 ## View Architecture (Latest Update)
 
-The Player module now includes a complete interface-driven view architecture with 20 view interfaces and implementations:
+The Player module has an interface-driven view architecture. `PlayerViewFactory` creates the 13 views listed below.
 
-### View Classes (in `Player/Views/`)
+### View Classes Created by `PlayerViewFactory`
+
+`PlayerOverviewView`, `PlayerAwardsAndNewsView` and `PlayerOneOnOneView` live in `Player/Views/`, with interfaces in `Player/Contracts/`. The other ten live in `Player/Stats/Views/`, with interfaces in `Player/Stats/Contracts/`.
 
 | View Class | Interface | Description |
 |------------|-----------|-------------|
@@ -360,6 +362,6 @@ $careerAvg = $statsRepository->getSeasonCareerAverages($playerName);
 
 The view architecture includes comprehensive unit tests:
 - `PlayerViewFactoryTest.php` - 15 tests for factory pattern
-- `PlayerStatsRepositoryTest.php` - 11 tests for stats repository
+- `PlayerStatsRepositoryTest.php` - 13 tests for stats repository
 
-**Total Player Module Tests**: 110 tests, 180 assertions
+**Total Player Module Tests**: 647 tests, 1840 assertions (run 2026-11-28)

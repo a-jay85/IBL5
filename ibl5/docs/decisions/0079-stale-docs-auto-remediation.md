@@ -1,6 +1,6 @@
 ---
 description: Act on the nightly stale-docs audit automatically — on a NEW/CHANGED stale set, a self-hosted macOS runner fires a headless Claude run that refreshes exactly the flagged docs (stale last_verified dates and dead paths: globs) and opens a PR (held for human merge) that Closes the tracker issue.
-last_verified: 2026-09-29
+last_verified: 2026-11-28
 ---
 
 # ADR-0079: Autonomous stale-docs remediation via a self-hosted macOS runner
@@ -45,6 +45,10 @@ that refreshes exactly the docs in `<sig>`, then opens a PR that `Closes #<issue
    the fix run ends with `bin/post-plan-now` (NOT `--auto`), and `/post-plan` Phase 6.5 condition
    (7) reads that frontmatter and refuses to arm auto-merge. A machine-authored doc edit gets a
    human read before it lands.
+
+## Addendum — runner, launch and PR flow (2026-11-28) <!-- slop-ok -->
+
+Decision 1 ran a `docfix` job on a self-hosted macOS runner. ADR-0086 replaced that transport with a Mac poll, and `.github/workflows/doc-freshness-audit.yml` has no `docfix` job. `bin/docfix-run` now launches its job through `ljob_submit` and runs `claude -p` on `claude-sonnet-5-5` at low effort with a two-hour alarm. Decision 4 held one PR with `auto_merge: false`. ADR-0104 and ADR-0289 changed that: the headless run stops at commit, then `bin/docfix-split` opens an auto-merge PR (plan `auto_merge: docs-only-ready`), a held content-review PR (`auto_merge: false`), or both. The tracking issue is cited as `Closes` or `Refs` depending on which PRs exist.
 
 ## Consequences
 

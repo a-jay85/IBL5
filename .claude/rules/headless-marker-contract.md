@@ -1,6 +1,6 @@
 ---
 description: Headless `claude -p` runners — where a machine-parsed marker must be printed, because text-mode `-p` emits only the model's final message. Path-scoped to `bin/**`, loads when authoring or editing any runner. Companion with full historical rationale and `bin/plan-now` recovery internals (Leg A/Leg B): `.claude/rules/headless-marker-contract-detail.md` (scoped to the two runners it documents).
-last_verified: 2026-09-28
+last_verified: 2026-11-28
 paths: "bin/**"
 ---
 

@@ -6,95 +6,52 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-const (
-	// transitionTriggerDenom is the Stage-2 trigger roll domain: a random on-court
-	// starter fires the break iff rand_int(1..transitionTriggerDenom) ≤ its
-	// TransOff rating (00_MASTER_REFERENCE.md L878-896). Asm-pinned jumpshot 5.60
-	// value (push 0x12 before the rand_int call) — 18.
-	transitionTriggerDenom = 18
+// transitionTriggerDenom is the bound of the opening's break roll, the rand_int
+// at 0x4d86a4.
+const transitionTriggerDenom = 18
 
-	// transitionShotRateDecay / transitionShotRateFloor implement the Stage-3
-	// per-period decay (L912): the team shot-rate threshold drops by 2.0 on each
-	// successful fast break, floored at 2.0, so break frequency falls as the
-	// period progresses.
-	transitionShotRateDecay = 2.0
-	transitionShotRateFloor = 2.0
-)
-
-// resetTransitionShotRate is the Stage-3 base threshold: the breaking team's
-// aggregate attempt rate Σ(FGA + TGA + FTA) over its starters
-// (00_MASTER_REFERENCE.md L900-909, team DA0 = FT+2P+3P rates). Higher-tempo
-// offenses generate more fast breaks.
-func resetTransitionShotRate(breakingTeam *teamState) float64 {
-	var rate float64
-	for _, p := range breakingTeam.players {
-		rate += float64(p.FGA + p.TGA + p.FTA)
-	}
-	return rate
+// openingDraws is what the possession opening drew and decided.
+type openingDraws struct {
+	coin    int     // rand_int(2), every possession
+	slot    int     // rand_int(5), lineup slot 1..5 (PG..C); 0 when not armed
+	roll    int     // rand_int(18); 0 when not armed
+	handler onCourt // set only when fired
+	fired   bool
 }
 
-// transitionTriggers is Stage 2 (L878-896): pick a random on-court starter and
-// fire the break iff a 1..transitionTriggerDenom roll falls at or under that
-// starter's TransOff rating, minus the playoff special_sub. A failed check means
-// the possession proceeds as a normal half-court play despite the pending flag.
-// In playoff games the effective threshold is TransOff − 1 (special_sub), so
-// fast breaks fire slightly less often (coaching_mod is 0 — neutral coaching).
-// The two RNG draws (starter pick, then trigger roll) are unchanged in count and
-// order, so determinism is preserved for non-playoff games.
+// transitionOpening ports the opening of FUN_004d8570. Every possession draws a
+// coin (the rand_int at 0x4d861a). Only while flag +0x4be4 is armed does it also
+// draw a lineup slot (0x4d8688) and a break roll (0x4d86a4). Both are drawn
+// before the slot is looked up, so a slot nobody holds still consumes the roll.
 //
-// This same gate doubles as the J24 Phase 4 DRB-push clock gate (FUN_004e42e0
-// code 7): possession.go's fbPending branch calls this ONCE per fast-break-
-// eligible possession and, when prev == possDRB, captures the result into
-// gs.drbPushFired for gameloop.go to route the {2,3,4}s DRB-push step class —
-// see possession.go's fbPending branch and state.go's drbPushFired field.
-// gameloop.go never re-calls transitionTriggers itself: a second call would
-// draw a fresh (starter-pick, rand_int(18)) pair off the RNG stream, shifting
-// the stream and letting the clock class disagree with the run decision.
+// The roll is compared with the slot player's +0x1E8 rating (TransOff, bundle
+// r_trans_off), less 1 when +0x63b4 is 4 (the existing playoff mapping). A pass
+// makes that player the ball handler (+0x4c1c) and skips the FUN_004e04e0 pick.
 //
-// RE threshold note: the reference-engine formula is
-// r_trans_off − (gt==playoff?1:0) + strategy_adj, where strategy_adj derives
-// from the offensive team's .lge tempo/coach setting at offset +0x12c
-// (values 1-5: 5 → +1, 4 → +1 iff rand_int(2), 1 → −1, 2 → −1 iff rand_int(2),
-// 3 → 0). This port omits the term entirely, which is exactly strategy_adj = 0
-// (the neutral/coach-3 case) — so no gate-code change was needed for the J24
-// Phase 4 DRB-push stand-in, only this documentation. This is an OPEN RE
-// SUB-STEP pending the .lge +0x12c field being pinned and wired through
-// bundle.Team/Player; until then every team is treated as coach-neutral.
-func transitionTriggers(offense *teamState, gt bundle.GameType, r *rng.RNG) bool {
-	if len(offense.players) == 0 {
-		return false
+// Open gap: JSB also adds a coaching adjust, read from field +0x12c of the
+// offensive team's record at +0x63d8 (stride 0x438). A value of 5 adds 1 and 1
+// subtracts 1. A value of 4 adds 1 or 0 depending on the coin, and 2 subtracts 1
+// or 0 depending on the coin. Other values add 0. No bundle field carries it, so
+// this port uses 0.
+func transitionOpening(offense *teamState, gt bundle.GameType, armed bool, r *rng.RNG) openingDraws {
+	op := openingDraws{coin: randInt(r, 2)}
+	if !armed {
+		return op
 	}
-	p := offense.players[r.IntN(len(offense.players))]
-	specialSub := 0
+	op.slot = randInt(r, slotC)
+	op.roll = randInt(r, transitionTriggerDenom)
+	p, ok := offense.playerAtSlot(op.slot)
+	if !ok {
+		return op
+	}
+	threshold := p.TransOff
 	if isPlayoff(gt) {
-		specialSub = playoffFastBreakSub
+		threshold -= playoffFastBreakSub
 	}
-	return r.IntN(transitionTriggerDenom)+1 <= p.TransOff-specialSub
-}
-
-// transitionStealSucceeds is Stage 3 (L900-914): P(success) = rate / (rate + blk)
-// where rate is the decaying team shot-rate (gs.transitionShotRate) and blk is
-// the defending team's Σ BLK — block-heavy defenses convert fewer stops into
-// fast breaks. On success the shot-rate decays by transitionShotRateDecay,
-// floored at transitionShotRateFloor.
-func (gs *gameState) transitionStealSucceeds(defense *teamState) bool {
-	rate := gs.transitionShotRate
-	var blk float64
-	for _, p := range defense.players {
-		blk += float64(p.BLK)
+	if op.roll <= threshold {
+		op.handler, op.fired = p, true
 	}
-	span := rate + blk
-	success := true
-	if span > 0 {
-		success = gs.rng.Float64()*span <= rate
-	}
-	if success {
-		gs.transitionShotRate = rate - transitionShotRateDecay
-		if gs.transitionShotRate < transitionShotRateFloor {
-			gs.transitionShotRate = transitionShotRateFloor
-		}
-	}
-	return success
+	return op
 }
 
 // transitionNet is the Stage-4 net advantage for a fast break (L916-920):
@@ -104,18 +61,17 @@ func transitionNet(defender onCourt) float64 {
 	return 5.0 - floor1(defender.TD)
 }
 
-// runTransitionPossession resolves a fired fast break (Stage 4). The ball handler
-// is reselected by the normal Phase-4 weighted random (L922-923); the contesting
-// transition defender supplies the 5.0−TD net. The outcome routes through the
+// runTransitionPossession resolves a fired fast break (Stage 4).
+// bh is the player the opening roll picked, so this routine draws no handler.
+// The contesting transition defender supplies the 5.0−TD net. The outcome routes through the
 // standard four-bucket selector (stealPlay=false) — a code-7 fast break runs the
 // same selector as the half-court path, per the adjudication proof in
 // jsb-native/re-artifacts/jsb-J24-transition-3pt-ADJUDICATION-20260723.md. A defensive
 // rebound or steal ending the break re-arms the fast-break flag (returned as the
 // possOutcome — possDRB or possSteal respectively). Offensive rebounds continue
 // the break, bounded by maxOffensiveRebounds.
-func (gs *gameState) runTransitionPossession(offense, defense *teamState, periodIdx int) (outcome possOutcome) {
+func (gs *gameState) runTransitionPossession(offense, defense *teamState, periodIdx int, bh onCourt) (outcome possOutcome) {
 	gs.transitions++
-	bh := selectBallHandler(offense, gs.rng)
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)

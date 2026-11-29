@@ -99,12 +99,21 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		offense, defense = home, visitor
 	}
 
+	// JSB picks a ball handler once per game, after the tip and before the first
+	// possession opening (FUN_004e04e0). The engine takes the draw and drops the
+	// pick, because it keeps no handler between possessions.
+	if len(offense.players) > 0 {
+		_ = selectBallHandler(offense, r)
+	}
+
 	playPeriod := func(period, seconds int) {
 		gs.period = period
 		gs.clock = seconds
-		gs.transitionShotRate = 0                // Stage-3 decay resets per period ("within a period")
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
 		prevOutcome := possNormal
+		if period == 1 {
+			prevOutcome = possGameStart // flag +0x4be4 armed by the constructor (FUN_004cee00)
+		}
 		for gs.clock > 0 {
 			// Dead-ball substitution sweep for both teams before the possession
 			// (foul-out / foul-trouble / fatigue). Zero RNG — see checkSubstitutions.
@@ -124,20 +133,20 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			// possession() call above — see its docblock and state.go's field
 			// comments):
 			//   - possSteal AND gs.stealPushFired: the possession followed a
-			//     steal AND the Stage-2 transitionTriggers gate fired (captured
+			//     steal AND the transitionOpening roll passed (captured
 			//     once in possession() as gs.stealPushFired — §1d faithful per
 			//     jsb-J24-arming-share-RE-20260717.md: the 5.60 binary arms
 			//     +0x4be4 unconditionally for steals and runs the SAME gate as
 			//     DRB) → code-7 {2,3,4}s, counted in DRBPushClass alongside
 			//     DRB survivors (steal and DRB survivors share code 7).
-			//   - possSteal AND NOT gs.stealPushFired: gate failed → half-court
+			//   - possSteal AND NOT gs.stealPushFired: the roll failed → half-court
 			//     step (same as a failed-DRB possession).
-			//   - prevOutcome == possDRB AND gs.drbPushFired: the possession
-			//     followed a defensive rebound AND the shared Stage-2 gate fired
-			//     → transition-push class, {2,3,4}s (FUN_004e42e0 code 7, J24
-			//     Phase 4, strategy_adj=0 — see transition.go's transitionTriggers
-			//     docblock). Steal and DRB survivors both count in DRBPushClass.
-			//   - default (possNormal, possDRB or possSteal with gate failed):
+			//   - gs.drbPushFired (prevOutcome == possDRB or possGameStart): the
+			//     opening roll passed → transition-push class, {2,3,4}s
+			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj=0 — see
+			//     transition.go's transitionOpening docblock). Steal and DRB
+			//     survivors both count in DRBPushClass.
+			//   - default (possNormal, or an armed possession whose roll failed):
 			//     half-court jittered step (J24 Phase 2).
 			//
 			// Ordering note: possession() (called above, this same iteration)
@@ -147,11 +156,12 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			var step int
 			switch {
 			case prevOutcome == possSteal:
-				// §1d faithful: steal-armed possessions run the SAME Stage-2
-				// transitionTriggers gate as DRB (captured once in possession()
-				// as gs.stealPushFired). Gate pass → code-7 {2,3,4}s, counted in
-				// DRBPushClass alongside DRB survivors (steal & DRB survivors share
-				// code 7 in the 5.60 binary). Gate fail → half-court step. The old
+				// §1d faithful: steal-armed possessions run the SAME opening roll
+				// (transitionOpening) as DRB (captured once in possession() as
+				// gs.stealPushFired). A pass → code-7 {2,3,4}s (FUN_004e42e0),
+				// counted in DRBPushClass alongside DRB survivors (steal & DRB
+				// survivors share code 7 in the 5.60 binary). A fail → half-court
+				// step. The old
 				// unconditional r.IntN(3) StealClass routing was the J24 §1d
 				// wrong-class stand-in and is removed.
 				if gs.stealPushFired {

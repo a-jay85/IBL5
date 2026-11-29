@@ -74,9 +74,10 @@ func (gs *gameState) playBuckets(bh onCourt, offense, defense *teamState, hca, h
 type possOutcome int
 
 const (
-	possNormal possOutcome = iota // ended in make / non-arming turnover — no break armed
-	possSteal                     // ended in a steal -> arms steal fast break (step 0-2)
-	possDRB                       // ended in a defensive rebound -> arms DRB push (step 2-4, Phase 4)
+	possNormal    possOutcome = iota // ended in make / non-arming turnover — no break armed
+	possSteal                        // ended in a steal -> arms steal fast break (step 0-2)
+	possDRB                          // ended in a defensive rebound -> arms DRB push (step 2-4, Phase 4)
+	possGameStart                    // input only: flag +0x4be4 armed by the game constructor (FUN_004cee00); possession() never returns it
 )
 
 // doForcedMakeMax is the rand_int upper bound for Mechanism 2B (forced-make DO check).
@@ -145,15 +146,16 @@ func (gs *gameState) lateGameForcing(scoreDiff int, bh onCourt) (forcedMake, sho
 // Offensive rebounds continue the trip; a made shot, defensive rebound, or
 // turnover ends it. The caller flips possession after every trip.
 //
-// prev is the outcome of the PRIOR possession (its defensive rebound, steal, or
-// neither). Its fast-break eligibility (fbPending, derived below) is consumed
-// unconditionally: when Stage 2 (TransOff trigger) and Stage 3 (steal-success)
-// both pass, the possession runs as a fast break; otherwise it falls through to
-// the normal half-court loop. The named return outcome re-arms possSteal or
-// possDRB when THIS possession ends via a steal or a defensive rebound
-// respectively (the team that gained the ball gets the next break); it also lets
-// the caller (gameloop.go) route the NEXT possession's step-class draw off how
-// THIS one ended.
+// prev models flag +0x4be4 as the possession finds it: possGameStart is the
+// constructor arm, possDRB and possSteal are set by the prior possession, and
+// possNormal means clear. The opening draws a coin on every possession, and a
+// slot and a roll only when armed (fbPending). A passing roll runs the fast
+// break with the rolled player as ball handler; otherwise the possession falls
+// through to the normal half-court loop. The named return outcome re-arms
+// possSteal or possDRB when THIS possession ends via a steal or a defensive
+// rebound respectively (the team that gained the ball gets the next break); it
+// also lets the caller (gameloop.go) route the NEXT possession's step-class draw
+// off how THIS one ended.
 func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev possOutcome) (outcome possOutcome) {
 	fbPending := prev != possNormal
 	// Reset on EVERY call (not just the DRB-armed branch below) so a stale
@@ -168,23 +170,18 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		Kind: result.EventPossessionStart, Period: gs.period, Clock: gs.clock, TeamID: offense.teamID,
 	})
 
+	// The opening: a rand_int(2) on every possession, then a slot pick and a
+	// break roll while flag +0x4be4 is armed. Call it exactly once per possession.
+	op := transitionOpening(offense, gs.gameType, fbPending, gs.rng)
 	if fbPending {
-		if gs.transitionShotRate <= 0 {
-			gs.transitionShotRate = resetTransitionShotRate(offense)
-		}
-		// Draw the Stage-2 gate exactly ONCE and capture it for the DRB-push
-		// clock class (J24 Phase 4) — re-drawing it in gameloop.go would pull a
-		// second (starter-pick, rand_int(18)) pair off the RNG stream and let
-		// the clock class disagree with whether the break actually ran.
-		trig := transitionTriggers(offense, gs.gameType, gs.rng)
-		if prev == possDRB {
-			gs.drbPushFired = trig // DRB-push clock class (strategy_adj=0, J24 Phase 4)
+		if prev == possDRB || prev == possGameStart {
+			gs.drbPushFired = op.fired // code-7 clock class
 		}
 		if prev == possSteal {
-			gs.stealPushFired = trig // steal-sourced code-7 clock class (§1d faithful)
+			gs.stealPushFired = op.fired // steal-sourced code-7 clock class
 		}
-		if trig && gs.transitionStealSucceeds(defense) {
-			return gs.runTransitionPossession(offense, defense, periodIdx)
+		if op.fired {
+			return gs.runTransitionPossession(offense, defense, periodIdx, op.handler)
 		}
 	}
 

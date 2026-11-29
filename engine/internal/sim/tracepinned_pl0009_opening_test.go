@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // pl0009OpeningIn is one rand_int record of pl-0005.jsonl: the return address of
@@ -55,10 +57,95 @@ func loadPl0009OpeningRecords(t *testing.T) []pl0009OpeningRec {
 }
 
 // TestTracePinnedPl0009Opening pins the possession opening on the capture: the
-// order and bounds of the coin, slot and roll draws.
+// order and bounds of the coin, slot and roll draws, the values transitionOpening
+// returns from the captured raws, and the draws a game makes up to the first
+// defender pick.
 func TestTracePinnedPl0009Opening(t *testing.T) {
 	recs := loadPl0009OpeningRecords(t)
 	assertPl0009CaptureStructure(t, recs)
+	assertPl0009OpeningReplay(t, recs)
+	assertPl0009GameStart(t, recs)
+}
+
+// assertPl0009OpeningReplay replays every captured opening through
+// transitionOpening and requires the captured returns from exactly those raws.
+func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
+	t.Helper()
+	p := mkPlayer(1, 7, slotPG, 46)
+	offense := fiveSlotTeam(p)
+	for i, rec := range recs {
+		if rec.in.Caller != pl0005CallerCoin {
+			continue
+		}
+		armed := i+1 < len(recs) && recs[i+1].in.Caller == pl0005CallerSlot
+		raws := []int{rec.in.Rand[0]}
+		if armed {
+			raws = append(raws, recs[i+1].in.Rand[0], recs[i+2].in.Rand[0])
+		}
+		r := replayRNG(t, raws...)
+		op := transitionOpening(offense, bundle.GameTypeRegular, armed, r)
+		if op.coin != rec.ret {
+			t.Fatalf("record %d: coin = %d, capture ret = %d", i, op.coin, rec.ret)
+		}
+		if armed && (op.slot != recs[i+1].ret || op.roll != recs[i+2].ret) {
+			t.Fatalf("record %d: slot,roll = %d,%d, capture ret = %d,%d", i, op.slot, op.roll, recs[i+1].ret, recs[i+2].ret)
+		}
+		draws := r.Draws()
+		if len(draws) != len(raws) {
+			t.Fatalf("record %d: %d draws, want %d", i, len(draws), len(raws))
+		}
+		for j, d := range draws {
+			if d.API != "raw" || d.Value != raws[j] {
+				t.Fatalf("record %d: draw %d = %s %d, want raw %d", i, j, d.API, d.Value, raws[j])
+			}
+		}
+	}
+}
+
+// assertPl0009GameStart drives a whole game over the first captured records:
+// tip, the game-start handler draw (absent from the capture, so 0), then the
+// armed opening and the shot-type re-pick and pick. The replay runs out at the
+// defender pick.
+func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
+	t.Helper()
+	if len(recs) < 6 {
+		t.Fatalf("capture holds %d records, want at least 6", len(recs))
+	}
+	for i, want := range []int{pl0005CallerTip, pl0005CallerCoin, pl0005CallerSlot, pl0005CallerRoll, pl0005CallerRepick} {
+		if got := recs[i].in.Caller; got != want {
+			t.Fatalf("record %d: caller %#x, want %#x", i, got, want)
+		}
+	}
+	raw := func(i int) int {
+		if len(recs[i].in.Rand) != 1 {
+			t.Fatalf("record %d: want 1 raw draw, got %d", i, len(recs[i].in.Rand))
+		}
+		return recs[i].in.Rand[0]
+	}
+	values := []int{raw(0), 0, raw(1), raw(2), raw(3), raw(4), raw(5)}
+
+	b := richBundle()
+	for i := range b.Players {
+		b.Players[i].TransOff = transitionTriggerDenom
+	}
+	r, err := rng.NewReplay(values)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	exhausted := drawsUntilExhausted(t, func() { simGame(b, b.Schedule[0], r) })
+	assertDrawCallers(t, r.Draws(), []string{
+		"sim.randInt", "sim.selectBallHandler",
+		"sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt",
+	})
+	for i, d := range r.Draws() {
+		if d.Value != values[i] {
+			t.Fatalf("game draw %d = %d, want %d", i, d.Value, values[i])
+		}
+	}
+	if exhausted.Index != len(values) || exhausted.API != "float64" || exhausted.Caller != "sim.selectDefender" {
+		t.Fatalf("exhausted at draw %d (%s) in %s, want draw %d (float64) in sim.selectDefender",
+			exhausted.Index, exhausted.API, exhausted.Caller, len(values))
+	}
 }
 
 // assertPl0009CaptureStructure checks that every opening is a coin, or a coin

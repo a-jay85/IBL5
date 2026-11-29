@@ -94,6 +94,16 @@ type teamState struct {
 	team *bundle.Team
 }
 
+// playerAtSlot returns the on-court player in slot, and false when no player holds it.
+func (t *teamState) playerAtSlot(slot int) (onCourt, bool) {
+	for _, p := range t.players {
+		if p.slot == slot {
+			return p, true
+		}
+	}
+	return onCourt{}, false
+}
+
 // addPeriodPoints credits n points to the team in the current 0-based period
 // index, growing the quarter slice as overtime periods are reached.
 func (t *teamState) addPeriodPoints(periodIdx, n int) {
@@ -119,47 +129,35 @@ type gameState struct {
 	// Game2GM/Game3GM are now derived from the event stream by aggregateBoxes.
 	madeFG map[int]int
 
-	// transitionShotRate is the Stage-3 decaying team shot-rate threshold for
-	// fast-break steal-success (00_MASTER_REFERENCE.md L900-914). It is seeded
-	// once per period on the first possession that carries the fast-break pending
-	// flag (before Stage 2/3 are tested) and decays by transitionShotRateDecay on
-	// each successful break (floor transitionShotRateFloor), so fast-break
-	// frequency falls as the period progresses. playPeriod resets it to 0 at the
-	// top of each period.
-	transitionShotRate float64
-
 	// drbPushFired reports, for the possession about to be stepped, whether the
-	// Stage-2 transitionTriggers gate fired on a DRB-armed possession (prev ==
-	// possDRB) THIS iteration (J24 Phase 4, FUN_004e42e0 code 7). possession()
-	// captures the gate result ONCE (in its fbPending branch — the same draw
-	// that decides whether the possession runs as a transition break) rather
-	// than gameloop.go re-evaluating transitionTriggers, which would draw a
-	// second (starter-pick, rand_int(18)) pair and desync the step class from
-	// the run decision. gameloop.go reads this flag to route the DRB-push clock
-	// step ({2,3,4}s) instead of re-drawing the gate. Reset to false at the top
-	// of EVERY possession() call so a stale true never leaks into a later
-	// iteration or a non-DRB-armed possession.
+	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==
+	// possDRB) or on the game-start arm (prev == possGameStart) THIS iteration
+	// (J24 Phase 4, FUN_004e42e0 code 7). possession() captures the result ONCE
+	// (the same draws that decide whether the possession runs as a transition
+	// break) rather than gameloop.go re-evaluating transitionOpening, which would
+	// draw a second set of opening values and desync the step class from the run
+	// decision. gameloop.go reads this flag to route the DRB-push clock step
+	// ({2,3,4}s). Reset to false at the top of EVERY possession() call so a stale
+	// true never leaks into a later iteration or an unarmed possession.
 	drbPushFired bool
 
 	// stealPushFired reports, for the possession about to be stepped, whether the
-	// Stage-2 transitionTriggers gate fired on a STEAL-armed possession (prev ==
+	// opening roll (transitionOpening) passed on a STEAL-armed possession (prev ==
 	// possSteal) THIS iteration. It is the steal-side twin of drbPushFired: the
 	// J24 §1d RE (jsb-native/re-artifacts/jsb-J24-arming-share-RE-20260717.md)
 	// proves the 5.60 binary arms the SAME +0x4be4 flag for steals as for DRB and
-	// runs ONE transitionTriggers gate on the next possession — pass → code 7 →
-	// {2,3,4}s clock step; fail → half-court. possession() captures this gate
-	// result ONCE (in its fbPending branch — the same draw that decides whether
-	// the possession runs as a transition break) rather than gameloop.go
-	// re-evaluating transitionTriggers, which would draw a second (starter-pick,
-	// rand_int(18)) pair and desync the step class from the run decision.
-	// gameloop.go reads this flag to route the steal-sourced code-7 clock step
-	// ({2,3,4}s) vs the half-court step. Reset to false at the top of EVERY
-	// possession() call so a stale true never leaks into a later iteration or a
-	// non-steal-armed possession.
+	// runs ONE opening roll on the next possession — pass → code 7 → {2,3,4}s
+	// clock step (FUN_004e42e0); fail → half-court. possession() captures the
+	// result ONCE rather than gameloop.go re-evaluating transitionOpening, which
+	// would draw a second set of opening values and desync the step class from the
+	// run decision. gameloop.go reads this flag to route the steal-sourced code-7
+	// clock step ({2,3,4}s) vs the half-court step. Reset to false at the top of
+	// EVERY possession() call so a stale true never leaks into a later iteration
+	// or a non-steal-armed possession.
 	stealPushFired bool
 
 	// transitions counts fast-break possessions that actually fired this game
-	// (Stage 2 and Stage 3 both passed). It is internal observability for tests;
+	// (the opening roll passed). It is internal observability for tests;
 	// it is never serialized into the result contract.
 	transitions int
 

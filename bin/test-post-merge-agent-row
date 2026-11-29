@@ -17,7 +17,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib/harness.sh"
 # shellcheck disable=SC2034  # read by bin/lib/harness.sh
 H_FAIL_FD=2  # FAIL: lines stay on stderr, as in the sibling harnesses
-unset AGENT_ROW_TIMEOUT PMR_ROW GITHUB_OUTPUT
+unset AGENT_ROW_TIMEOUT AGENT_ROW_RETRY_WAIT PMR_ROW GITHUB_OUTPUT
 
 STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 [ -f "$STEP_SRC" ] || { echo "STOP: no step at $STEP_SRC" >&2; exit 1; }
@@ -25,7 +25,8 @@ STEP_SRC="$SCRIPT_DIR/post-merge-steps/agent-row"
 CASES="row_unset row_empty bad_flags not_owner fork checklist_author row_mismatch
 out_of_scope_row already_ticked mem_symlink argv cli_checker repo_write repo_ff repo_rewind
 stage_symlink git_path nonmd deleted denial refused no_change conflict apply_fail session_error timeout
-happy row70 runner_dm launchd_env usage_zone trailing_space trailing_text decorated"
+happy row70 runner_dm launchd_env usage_zone trailing_space trailing_text decorated
+late_comment no_comment gh_flaky"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -74,6 +75,18 @@ write_stubs() {
 #!/bin/bash
 . "$(dirname "$0")/cfg"
 printf '%s\n' "$*" >> "$T/gh.log"
+# miss <name>: true while $T/<name> holds a count above 0; each hit lowers it by one.
+miss() {
+    [ -f "$T/$1" ] || return 1
+    n="$(cat "$T/$1")"; [ "$n" -gt 0 ] || return 1
+    echo $((n - 1)) > "$T/$1"
+}
+case "$*" in
+    "api repos/a-jay85/IBL5/pulls/7") if miss pr_fails; then echo '{"message":"Server Error"}'; exit 1; fi ;;
+    "api --paginate repos/a-jay85/IBL5/issues/7/comments")
+        if miss comment_fails; then echo '{"message":"Server Error"}'; exit 1; fi
+        if miss comment_absent; then echo '[]'; exit 0; fi ;;
+esac
 case "$*" in
     "api -X PATCH repos/a-jay85/IBL5/issues/comments/9001 --input -") cat > "$T/patched.json" ;;
     "api repos/a-jay85/IBL5/pulls/7") cat "$T/fx/pr.json" ;;
@@ -144,7 +157,8 @@ mk_case() {
 
 # run_step [step args...]: XENV holds the extra environment (default PMR_ROW=7).
 run_step() {
-    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" ${XENV[@]+"${XENV[@]}"} \
+    OUT="$(env -u PMR_ROW -u AGENT_ROW_TIMEOUT HOME="$T/home" PATH="$T/stubs:$PATH" AGENT_ROW_RETRY_WAIT=0 \
+        ${XENV[@]+"${XENV[@]}"} \
         bash "$T/root/bin/post-merge-steps/agent-row" "$@" 2>&1)"; RC=$?
 }
 
@@ -376,6 +390,36 @@ case_row70() {
         h_contains "row70: fixture has an open Row $n" "$(row_line "$n" "$before")" "- [ ] **Row $n** "
         h_eq "row70: Row $n line is byte-identical" "$(row_line "$n" "$before")" "$(row_line "$n" "$after")"
     done
+}
+
+# --- short misses -------------------------------------------------------------------
+comment_calls() { grep -cF -- 'api --paginate repos/a-jay85/IBL5/issues/7/comments' "$T/gh.log" || true; }
+
+expect_applied() {   # <label>
+    h_eq "$1: exit 0" 0 "$RC"
+    h_eq "$1: real memory file is edited" "new line" "$(probe)"
+    h_contains "$1: PATCH body ticks Row 7" "$(patched)" '- [x] **Row 7** '
+}
+
+case_late_comment() {
+    mk_case late_comment; echo 3 > "$T/comment_absent"; run_step --pr 7
+    expect_applied late_comment
+    h_eq "late_comment: the fourth read found it" 4 "$(comment_calls)"
+}
+
+case_no_comment() {
+    mk_case no_comment; echo 99 > "$T/comment_absent"; run_step --pr 7
+    expect_blocked no_comment 3 "need exactly one checklist comment"
+    h_eq "no_comment: gives up after four reads" 4 "$(comment_calls)"
+}
+
+case_gh_flaky() {
+    mk_case gh_flaky; echo 1 > "$T/pr_fails"; echo 1 > "$T/comment_fails"; run_step --pr 7
+    expect_applied gh_flaky
+    mk_case gh_down; echo 99 > "$T/pr_fails"; run_step --pr 7
+    expect_blocked "gh_flaky pulls down" 3 "gh api pulls/7 failed"
+    mk_case gh_comments_down; echo 99 > "$T/comment_fails"; run_step --pr 7
+    expect_blocked "gh_flaky comments down" 3 "gh api comments failed"
 }
 
 # --- through the real runner --------------------------------------------------------

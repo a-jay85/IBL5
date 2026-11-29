@@ -316,3 +316,63 @@ def test_meta_skip_note_names_every_check():
 
 def test_meta_check_name_single_source():
     assert cifix_ship.META_CHECK_NAME == cifix.META_CHECK_NAME == "Meta checks"
+
+
+# --- in-progress logs and settled reds (backlog#2068) ---
+
+def test_log_in_progress_reads_run_and_job_refusals():
+    run = "run 46303080147 is still in progress; logs will be available when it is complete\n"
+    job = "job 114519598200 is still in progress; logs will be available when it is complete\n"
+    assert cifix.log_in_progress(run) == "run"
+    assert cifix.log_in_progress(job) == "job"
+
+
+def test_log_in_progress_near_misses_are_none():
+    assert cifix.log_in_progress("None of these runs is still in progress\n") is None
+    row = "Meta checks\tRun bin/check-pr\t2026-10-10T18:44:16.0000000Z job 5 is still in progress\n"
+    assert cifix.log_in_progress(row) is None
+    assert cifix.log_in_progress("") is None
+
+
+def test_trim_job_log_keeps_failed_step():
+    raw = "\n".join([
+        "2026-10-10T18:44:00Z ##[group]Run bin/check-docs",
+        "2026-10-10T18:44:01Z step-one-output",
+        "2026-10-10T18:44:02Z ##[endgroup]",
+        "2026-10-10T18:44:03Z ##[group]Run bin/check-prose",
+        "2026-10-10T18:44:04Z step-two-output",
+        "2026-10-10T18:44:05Z ##[error]Process completed with exit code 1.",
+    ]) + "\n"
+    out = cifix.trim_job_log(raw)
+    assert out.splitlines()[0] == "(raw jobs API log: lines 4-6 of 6)"
+    assert "##[group]Run bin/check-prose" in out
+    assert "step-two-output" in out
+    assert "##[error]Process completed with exit code 1." in out
+    assert "step-one-output" not in out
+
+    plain = "".join(f"line-{i}\n" for i in range(1000))
+    capped = cifix.trim_job_log(plain).splitlines()
+    assert len(capped) == 1 + 400
+    assert capped[-1] == "line-999"
+
+
+def test_trim_job_log_strips_ansi():
+    raw = "\x1b[36;1m##[group]Run bin/check-prose\x1b[0m\n\x1b[36;1mboom\x1b[0m\n"
+    out = cifix.trim_job_log(raw)
+    assert "\x1b[" not in out
+    assert "boom" in out
+
+
+def test_unsettled_refs_flags_restarted_rows_only():
+    def row(name, state, job):
+        entry = {"name": name,
+                 "link": f"https://github.com/o/r/actions/runs/1/job/{job}"}
+        if state is not None:
+            entry["state"] = state
+        return entry
+
+    checks = [row("PHPUnit", "IN_PROGRESS", 1), row("Static guards", "FAILURE", 2),
+              row("Meta checks", "SUCCESS", 3), row("Docs", None, 4),
+              row("Lint", "CANCELLED", 5)]
+    names = ["PHPUnit", "Static guards", "Meta checks", "Docs", "Lint"]
+    assert cifix.unsettled_refs(checks, names) == ["PHPUnit", "Meta checks"]

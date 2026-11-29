@@ -35,6 +35,21 @@ final class HeadersBootstrapTest extends TestCase
         self::assertContains("'self'", $directives['script-src']);
     }
 
+    public function testContentSecurityPolicyOmitsUnsafeEval(): void
+    {
+        self::assertStringNotContainsString("'unsafe-eval'", HeadersBootstrap::CONTENT_SECURITY_POLICY);
+        self::assertNotContains("'unsafe-eval'", self::directives()['script-src']);
+    }
+
+    public function testScriptSrcSourcesAreAllowListed(): void
+    {
+        $allowed = ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'];
+
+        foreach (self::directives()['script-src'] as $token) {
+            self::assertContains($token, $allowed);
+        }
+    }
+
     /**
      * Parses the policy into directive name => source list.
      *

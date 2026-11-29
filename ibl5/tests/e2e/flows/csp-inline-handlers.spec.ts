@@ -468,6 +468,8 @@ async function expectNoScriptViolations(page: Page): Promise<void> {
   expect(await scriptCspViolations(page)).toEqual([]);
 }
 
+// The league select runs `changeActions.navigate` (jslib/ui-actions.js). Delete
+// that entry and the URL assertion below fails.
 test('no script-src violations: index navigation', async ({ page }) => {
   await installCspAttrProbe(page);
   await page.goto('index.php');

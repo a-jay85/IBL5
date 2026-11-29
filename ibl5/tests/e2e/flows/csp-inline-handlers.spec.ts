@@ -536,6 +536,22 @@ test('no script-src violations: league control panel', async ({ page, request })
   await expectNoScriptViolations(page);
 });
 
+test('Go Back returns to the previous page without a boosted request', async ({ page }) => {
+  await page.goto('modules.php?name=Team&op=team&teamID=1');
+  // PlayerActionController::renderErrorWithGoBack, inside the boosted #site-content
+  await page.goto('modules.php?name=Player&pa=rookieoption&pid=999999');
+  const boosted: string[] = [];
+  page.on('request', (request) => {
+    if (request.headers()['hx-boosted'] === 'true') boosted.push(request.url());
+  });
+  await page.waitForFunction(() => 'htmx' in window);
+
+  await page.getByRole('link', { name: 'Go Back', exact: true }).click();
+
+  await expect(page).toHaveURL(/name=Team&op=team&teamID=1/);
+  expect(boosted).toEqual([]);
+});
+
 test('history-back links carry no javascript: URL', async ({ page }) => {
   // Fail every image, so the card photo takes the hide-on-error path.
   await page.route('**/*', (route) =>

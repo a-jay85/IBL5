@@ -151,6 +151,6 @@ final class PlayerActionController
     private function renderErrorWithGoBack(string $message): string
     {
         return '<div role="alert" class="d-alert d-alert-error mb-4">' . \Security\HtmlSanitizer::safeHtmlOutput($message) . '</div>'
-            . '<a href="index.php" data-ibl-action="history-back" class="ibl-btn ibl-btn--primary ibl-btn--spaced-inline">Go Back</a>';
+            . '<a href="index.php" data-ibl-action="history-back" hx-boost="false" class="ibl-btn ibl-btn--primary ibl-btn--spaced-inline">Go Back</a>';
     }
 }

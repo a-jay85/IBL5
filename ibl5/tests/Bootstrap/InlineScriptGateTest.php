@@ -195,6 +195,17 @@ final class InlineScriptGateTest extends TestCase
     }
 
     /**
+     * #site-content is boosted. A boosted Go Back link would also load index.php.
+     */
+    public function testGoBackLinkOptsOutOfHtmxBoost(): void
+    {
+        // phpunit-hygiene-allow: the link lives in a define() whose rendered page needs a disabled module
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/language/lang-english.php');
+
+        self::assertStringContainsString('data-ibl-action=\\"history-back\\" hx-boost=\\"false\\"', $source);
+    }
+
+    /**
      * Runs each pattern over the whole source, so `\s` spans newlines.
      *
      * @return array{handlers: list<int>, jsUrls: list<int>, scripts: list<int>}

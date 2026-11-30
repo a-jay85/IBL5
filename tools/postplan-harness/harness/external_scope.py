@@ -54,6 +54,7 @@ _DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
 _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
 _DM_PRINTF_RE = re.compile(r"\bprintf\b")
+_DM_LOCAL_RE = re.compile(r"\blocal\b")
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -780,6 +781,24 @@ def _dm_printf_sets(text: str) -> bool:
     return False
 
 
+def _dm_local_int_sets(text: str) -> bool:
+    """True when `local` with the integer attribute gets a value that assigns while bash evaluates it."""
+    for m in _DM_LOCAL_RE.finditer(text):
+        words = _dm_shell_words(text[m.end():])
+        opts = []
+        for w in words:
+            if not w.startswith("-"):
+                break
+            opts.append(w)
+        if not any("i" in w for w in opts):
+            continue
+        for w in words[len(opts):]:
+            _name, eq, value = w.partition("=")
+            if eq and _DM_SET_OP_RE.search(value):
+                return True
+    return False
+
+
 def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
     """A reason when a `bin/discord-dm` change can reach a recipient or change what is sent."""
     new_funcs: set[str] = set()
@@ -836,6 +855,8 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                     if _dm_substr_sets(text):
                         return _R_SEND
                     if _dm_dbl_bracket_sets(text):
+                        return _R_SEND
+                    if _dm_local_int_sets(text):
                         return _R_SEND
                     stmts = _dm_split(text)
                     if stmts is None:

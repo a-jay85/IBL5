@@ -540,6 +540,11 @@ def test_dm_quoted_printf_v_fires(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) == "send-token"
 
 
+@pytest.mark.parametrize("line", _DM_LOCAL_INT_SHAPES)
+def test_dm_local_integer_value_assignment_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "send-change"
+
+
 def test_dm_local_nameref_to_send_var_is_one_way():
     sec = _dm(350, "+    local -n r=TO", '+    r="$OTHER"')
     assert external_send_change(DM, sec) is not None

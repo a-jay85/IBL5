@@ -653,20 +653,38 @@ probe c97-pipe-into-paren-after-case 0 '' $'case $l in a) : ;; esac\n( { echo a;
 # Near misses: esac as an argument does not close the case; a pipe into ) inside an arm.
 probe c98-esac-as-argument 1 3 'case $l in a) echo esac ;; b | c) ssh h ;; esac'
 probe c99-pipe-into-paren-in-arm 0 '' $'case $l in\n  a) v=$( { echo a; echo b; } | ssh h ) ;;\nesac'
-# Known false positive: in a case that follows a pipe, the first arm's first command reads
-# the pipe, but the gate does not carry the pipe into the arm and flags it. A
-# loop-stdin-ok marker with a reason silences it.
-probe c116-pipe-into-case 1 3 'echo x | case $l in a) ssh h ;; esac'
-probe c117-pipe-into-case-spaced-labels 1 3 'echo x | case $l in a | b) ssh h ;; esac'
-probe c118-pipe-into-braced-case 1 3 'echo x | { case $l in a) ssh h ;; esac; }'
-probe c119-pipe-into-nested-case 1 3 'echo x | case $l in a) case $l in b) ssh h ;; esac ;; esac'
-probe c120-pipe-into-case-next-line 1 3 $'echo x |\ncase $l in a) ssh h ;; esac'
-probe c121-pipe-into-if-case 1 3 'echo x | if case $l in a) ssh h ;; esac; then :; fi'
-# Real hits near that shape: || is no pipe, and later commands, cases and arms are flagged.
+# A case that follows a pipe reads that pipe, and so does every command in its arms, on
+# any line up to esac. These must stay rc 0.
+probe c116-pipe-into-case 0 '' 'echo x | case $l in a) ssh h ;; esac'
+probe c117-pipe-into-case-spaced-labels 0 '' 'echo x | case $l in a | b) ssh h ;; esac'
+probe c118-pipe-into-braced-case 0 '' 'echo x | { case $l in a) ssh h ;; esac; }'
+probe c119-pipe-into-nested-case 0 '' 'echo x | case $l in a) case $l in b) ssh h ;; esac ;; esac'
+probe c120-pipe-into-case-next-line 0 '' $'echo x |\ncase $l in a) ssh h ;; esac'
+probe c121-pipe-into-if-case 0 '' 'echo x | if case $l in a) ssh h ;; esac; then :; fi'
+probe c123-piped-case-second-command 0 '' 'echo x | case $l in a) : ; ssh h ;; esac'
+probe c126-piped-case-arm-after-reader-label 0 '' 'echo x | case $l in ssh) : ;; a) ssh h ;; esac'
+probe c127-printf-pipe-into-case 0 '' 'printf x | case $l in a) ssh h ;; esac'
+probe c128-piped-case-arm-on-later-line 0 '' $'printf x | case $l in\n  a)\n    ssh h ;;\nesac'
+probe c129-pipe-amp-into-case 0 '' 'printf x |& case $l in a) ssh h ;; esac'
+# Real hits near that shape: || is no pipe, a fed loop inside a piped case has its own
+# input, and commands after esac are flagged.
 probe c122-or-before-case 1 3 'echo x || case $l in a) ssh h ;; esac'
-probe c123-piped-case-second-command 1 3 'echo x | case $l in a) : ; ssh h ;; esac'
 probe c124-case-after-piped-case 1 3 'echo x | case $l in a) : ;; esac; case $l in a) ssh h ;; esac'
-probe c126-piped-case-arm-after-reader-label 1 3 'echo x | case $l in ssh) : ;; a) ssh h ;; esac'
+probe c130-fed-loop-in-piped-case 1 3 'printf x | case $a in b) while read y; do ssh h; done < g ;; esac'
+probe c131-fed-loop-in-piped-case-lines 1 7 $'printf x | case $a in\n b)\n  while read y\n  do\n   ssh h\n  done < g ;;\nesac'
+probe c132-reader-after-piped-case-line 1 4 $'printf x | case $l in a) : ;; esac\nssh after'
+probe c133-reader-after-piped-case-pipe-out 1 3 'printf x | case $l in a) : ;; esac | cat; ssh h'
+# A pattern list kept unblanked (it names a reader or runs a command) still starts its
+# arm as a new segment, so a | in the list cannot hide the arm's reader.
+probe c134-kept-list-reader-after-bar 1 3 'case $l in a | ssh) ssh h ;; esac'
+probe c135-kept-list-after-then 1 3 'if true; then case $l in scp|ssh) ssh h ;; esac; fi'
+probe c136-kept-list-cmdsub-label 1 3 'case $l in a | $(date)) ssh h ;; esac'
+probe c137-kept-list-done-label 1 4 $'case $l in ssh|done) : ;; esac\nssh after'
+probe c138-kept-list-label-only 0 '' 'case $l in scp|ssh) : ;; esac'
+# (( )) is arithmetic only when it closes with )) at its own depth; a then may follow it.
+probe c139-arith-then-case 1 3 'if ((x)) then case $l in a | b) ssh h ;; esac; fi'
+probe c140-nested-subshell-not-arith 1 3 '((cd x; true) | cat); case $l in a | b) ssh h ;; esac'
+probe c141-arith-then-case-after 1 3 '((i++)); case $l in a | b) ssh h ;; esac'
 # A case word in backticks with no blank is followed.
 probe c125-backtick-case-word-no-blank 1 3 'case `x` in a | b) ssh h ;; esac'
 

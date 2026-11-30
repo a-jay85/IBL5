@@ -38,8 +38,11 @@
 # without blanks, and a case may follow do, then, else, {, ! or an earlier arm. A pattern
 # list that holds a bare reader name (a label, or a command substitution that runs one)
 # or any $( or backtick is scanned unchanged; the other lists on that line are still
-# read as pattern lists. A case word written in backticks is not followed and
-# falls back to the one-word label checks.
+# read as pattern lists. Even then the arm's first command starts its own segment, so
+# a | in that list never hides it. A case that follows a pipe reads that pipe, and so
+# does every command in its arms, except inside a loop opened in the case. A (( that
+# does not close with )) at its own depth is a nested subshell, not arithmetic. A case
+# word written in backticks is not followed and falls back to the one-word label checks.
 #
 # docker is checked over its whole segment, so an -i that belongs to the inner command
 # (`docker exec c grep -i x`) is a false positive; add </dev/null or the marker.
@@ -211,13 +214,17 @@ function add_seg(m, r, from, to, sep) {
     sm[nseg] = substr(m, from, to - from + 1)
     sr[nseg] = substr(r, from, to - from + 1)
     sb[nseg] = sep
+    sst[nseg] = from
 }
 
 # split_segments: cut the masked logical line on command separators. sb[k] holds the
-# separator before segment k; "|" means the segment's stdin is a pipe.
+# separator before segment k; "|" means the segment's stdin is a pipe. sst[k] is the
+# segment's start offset. mark_case puts in brkat[] the offset where each arm starts after
+# a pattern list it kept unblanked; a new segment starts there.
 function split_segments(m, r,    n, i, c, nx, pv, start, sep, nsep, adv) {
     nseg = 0; n = length(m); start = 1; sep = ""; i = 1
     while (i <= n) {
+        if ((i in brkat) && i > start) { add_seg(m, r, start, i - 1, sep); sep = ";"; start = i }
         c = substr(m, i, 1); nx = substr(m, i + 1, 1); pv = (i > 1) ? substr(m, i - 1, 1) : ""
         adv = 0; nsep = ""
         if (c == ";") { nsep = ";"; adv = 1 }
@@ -249,11 +256,20 @@ function split_segments(m, r,    n, i, c, nx, pv, start, sep, nsep, adv) {
 # checks in split_segments and cmd_word still apply.
 # It must never hide a reader name. A pattern list can run one ($( ) or backticks) or use
 # one as a label, so a list that holds a reader name, $( or a backtick is copied through
-# unchanged. Every other list on that line is still blanked.
-function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw) {
+# unchanged. Its labels then get the older label checks, and brkat[] still starts the
+# arm's first command as its own segment, so a | in that list cannot hide the arm.
+# Every other list on that line is still blanked.
+# A case that opens right after a | (past blanks, { or (, and do/then/if/!) reads that
+# pipe, and so does every command in it. pdepth is the level of the outermost such case
+# (0 when none); it carries across lines. PC marks with p each offset inside one, and
+# process_line skips a segment that starts there unless a loop opened inside the case.
+function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw, pon, prs, npr, a, ps, pe, s2, i0) {
+    PC = ""; split("", brkat)
     if (ncase == 0 && m !~ /case/) return m
     n = length(m); out = ""; i = 1; last = 0; keep = 0
+    npr = 0; pon = (pdepth > 0); prs = 1
     while (i <= n) {
+        if (pon && pdepth > ncase) { npr++; ps[npr] = prs; pe[npr] = length(out); pon = 0; pdepth = 0 }
         c = substr(m, i, 1)
         if (c == " " || c == "\t") { out = out c; i++; continue }
         if (ncase > 0 && cmode[ncase] == "pat") {
@@ -271,7 +287,7 @@ function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw) {
             keep = (index(substr(m, i, j - i), "$(") > 0 || index(substr(m, i, j - i), "`") > 0)
             k = split(substr(m, i, j - i), pw, /[ \t|()`;&<>]+/)
             for (t = 1; t <= k; t++) { sub(/^.*\//, "", pw[t]); if (pw[t] in rd) keep = 1 }
-            if (keep) { out = out substr(m, i, j - i + 1); i = j + 1; last = j; cmode[ncase] = "body"; continue }
+            if (keep) { out = out substr(m, i, j - i + 1); i = j + 1; last = j; cmode[ncase] = "body"; brkat[i] = 1; continue }
             out = out sp(j - i) ";"; i = j + 1; last = j; cmode[ncase] = "body"
             continue
         }
@@ -293,9 +309,20 @@ function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw) {
             ncase--; continue
         }
         if (c == "(" && substr(m, i + 1, 1) == "(") {   # (( ... )): its ;; is arithmetic
-            j = index(substr(m, i + 2), "))")
-            j = (j == 0) ? n + 1 : i + j + 3
-            out = out substr(m, i, j - i); i = j; continue
+            # It is arithmetic only when it ends in )) at its own depth. A ) at depth 0 that
+            # is not followed by ) closes a nested subshell, as in ((cd x; true) | cat).
+            j = i + 2; pd = 0
+            while (j <= n) {
+                t = substr(m, j, 1)
+                if (t == "(") pd++
+                else if (t == ")") { if (pd > 0) pd--; else break }
+                j++
+            }
+            if (j < n && substr(m, j + 1, 1) == ")") {
+                i0 = i; out = out substr(m, i, j + 2 - i); i = j + 2
+                if (i0 == 1 || substr(m, i0 - 1, 1) != "$") last = i - 1   # (( )) is a command, so then may follow
+                continue
+            }
         }
         if (index(";&|`(){}", c) > 0) {
             if (c == ";" && ncase > 0 && cmode[ncase] == "body" && (substr(m, i + 1, 1) == ";" || substr(m, i + 1, 1) == "&")) {
@@ -306,10 +333,23 @@ function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw) {
         }
         tok = substr(m, i); match(tok, /^[^ \t;&|`(){}]+/); tok = substr(tok, 1, RLENGTH)
         if (substr(m, last + 1, i - last - 1) ~ CMDPOS_RE) {
-            if (tok == "case") { ncase++; cmode[ncase] = "subj" }
+            if (tok == "case") {
+                ncase++; cmode[ncase] = "subj"
+                s2 = substr(out, 1, last); while (s2 ~ /[ \t{(]$/) s2 = substr(s2, 1, length(s2) - 1)
+                if (pdepth == 0 && s2 ~ /(^|[^|])\|&?$/) { pdepth = ncase; pon = 1; prs = length(out) + 1 }
+            }
             else if (tok == "esac" && ncase > 0 && cmode[ncase] == "body") ncase--
         }
         out = out tok; i += length(tok)
+    }
+    if (pon) { npr++; ps[npr] = prs; pe[npr] = length(out); if (pdepth > ncase) pdepth = 0 }
+    if (npr > 0) {
+        PC = sp(length(out))
+        for (a = 1; a <= npr; a++) {
+            if (pe[a] < ps[a]) continue
+            s2 = sp(pe[a] - ps[a] + 1); gsub(/ /, "p", s2)
+            PC = substr(PC, 1, ps[a] - 1) s2 substr(PC, pe[a] + 1)
+        }
     }
     return out
 }
@@ -411,6 +451,7 @@ function emit(b, hdr,    arr, n, i) {
 function push_frame(kind, hdr, piped) {
     depth++
     fkind[depth] = kind; fhdr[depth] = hdr; frame_piped[depth] = piped; fbuf[depth] = ""
+    fpc[depth] = (depth > 1 ? fpc[depth - 1] : 0)
 }
 
 # close_frame: pop the top frame. A fed read-loop emits its buffered hits; a frame whose
@@ -453,10 +494,11 @@ function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir,
         }
         if (fw == "for" || fw == "select") { pending = 1; hdr_kind = "for"; hdr_read = 0; hdr_line = ln; hdr_piped = 0; continue }
         if (fw == "while" || fw == "until") {
-            pending = 1; hdr_kind = "while"; hdr_read = 0; hdr_line = ln; hdr_piped = (sb[k] == "|")
+            pending = 1; hdr_kind = "while"; hdr_read = 0; hdr_line = ln; hdr_piped = (sb[k] == "|" || substr(PC, sst[k], 1) == "p")
             p += length(fw)
         } else if (fw == "do") {
             push_frame((pending && hdr_read && hdr_kind == "while") ? "readloop" : "loop", hdr_line, hdr_piped)
+            if (substr(PC, sst[k], 1) == "p") fpc[depth] = 1   # a loop inside a piped case has its own stdin
             pending = 0
             p += 2
         }
@@ -464,6 +506,7 @@ function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir,
         if (pending && word == "read") hdr_read = 1
         if (depth == 0) continue
         if (sb[k] == "|") continue
+        if (substr(PC, sst[k], 1) == "p" && !fpc[depth]) continue   # inside a case fed by a pipe
         if (seg_has_stdin_redirect(seg)) continue
         if (raw_line ~ ok_re) continue
         if (!(word in rd)) continue
@@ -507,11 +550,11 @@ BEGIN {
     if (FNR == 1) {
         nfiles++
         isyml = (FILENAME ~ /\.ya?ml$/)
-        depth = 0; qs = ""; nest = 0; in_heredoc = 0; pending = 0; lraw = ""; lmask = ""; ncase = 0
+        depth = 0; qs = ""; nest = 0; in_heredoc = 0; pending = 0; lraw = ""; lmask = ""; ncase = 0; pdepth = 0
     }
     if (in_heredoc) { if (trim(raw) == heredoc_end) in_heredoc = 0; next }
     if (isyml && raw ~ /^[[:space:]]*(- )?[A-Za-z0-9_.-]+:/) {
-        lraw = ""; lmask = ""; qs = ""; nest = 0; ncase = 0
+        lraw = ""; lmask = ""; qs = ""; nest = 0; ncase = 0; pdepth = 0
         # A one-line run: step carries its script on the key line; scan that value.
         if (raw !~ /^[[:space:]]*(- )?run:[[:space:]]*[^|> \t]/) next
         sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", raw)

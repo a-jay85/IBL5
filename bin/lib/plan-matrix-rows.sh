@@ -280,6 +280,12 @@ row_runs_in_ci() {
     # such a URL alone, so CI would test production instead of the PR.
     local url host i=0
     _fetch_split "$c"
+    # xargs passes stdin to php, bun or bunx, and _fetch_split does not read
+    # the quoted text of xargs ... sh -c. A remote URL anywhere in such a row
+    # can reach the tool, so check the whole row as one more segment.
+    if grep -Eq -- "${PLAN_ROW_XRUN_RE}(${PLAN_ROW_SHC_RE})?(php|bunx?)([[:space:]]|\$)" <<< "$c"; then
+        _FS_SEG[_FS_N]="$c"; _FS_CURL[_FS_N]=0; _FS_N=$((_FS_N + 1))
+    fi
     if [ "$_FS_N" -gt 0 ]; then
         # The same guard covers php, bun and bunx rows: a remote URL in their
         # arguments would run against production in CI.

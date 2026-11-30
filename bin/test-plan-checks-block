@@ -584,6 +584,10 @@ chk "grep pattern after curl unchanged" eq "$(row_rewrite "curl -s http://localh
 chk "expected string after curl unchanged" eq "$(row_rewrite 'test "$(curl -s http://x.localhost/u)" = "http://x.localhost/ok"')" 'test "$(curl -s http://localhost:8080/u)" = "http://x.localhost/ok"'
 chk "diff <(curl) rewritten" eq "$(row_rewrite 'diff <(curl -s http://x.localhost/api) expected.json')" 'diff <(curl -s http://localhost:8080/api) expected.json'
 chk "xargs curl rewritten" eq "$(row_rewrite 'seq 3 | xargs -P 3 curl -s http://x.localhost/ibl5/')" 'seq 3 | xargs -P 3 curl -s http://localhost:8080/ibl5/'
+chk "xargs bun rewritten" eq "$(row_rewrite 'seq 1 | xargs -I{} bun x.ts http://x.localhost/ibl5/')" 'seq 1 | xargs -I{} bun x.ts http://localhost:8080/ibl5/'
+chk "xargs php rewritten" eq "$(row_rewrite 'seq 1 | xargs -I{} php x.php http://localhost/ibl5/')" 'seq 1 | xargs -I{} php x.php http://localhost:8080/ibl5/'
+chk "quoted xargs php unchanged" eq "$(row_rewrite 'grep -q "xargs php http://x.localhost/ibl5/" f')" 'grep -q "xargs php http://x.localhost/ibl5/" f'
+chk "xargs echo php unchanged" eq "$(row_rewrite 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/')" 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/'
 chk "php -r URL after ; rewritten" eq "$(row_rewrite "php -r '\$u=1; echo file_get_contents(\"http://localhost/\");'")" "php -r '\$u=1; echo file_get_contents(\"http://localhost:8080/\");'"
 chk "expected URL after \$(php) unchanged" eq "$(row_rewrite 'test "$(php -v)" = "http://localhost/ok"')" 'test "$(php -v)" = "http://localhost/ok"'
 chk "php URL inside \$(php) still rewritten" eq "$(row_rewrite 'test "$(php -r "echo f(\"http://localhost/u\");")" = "http://localhost/ok"')" 'test "$(php -r "echo f(\"http://localhost:8080/u\");")" = "http://localhost/ok"'
@@ -1155,6 +1159,12 @@ CI	bun	seq 3 | xargs -n1 bun test
 LOCAL	-	seq 1 | xargs -I{} bunx x https://iblhoops.net/ibl5/
 LOCAL	-	seq 1 | xargs -I{} php -r "echo file_get_contents(1);" https://iblhoops.net/ibl5/
 CI	db,web	seq 1 | xargs -I{} php x.php http://localhost/ibl5/
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x https://iblhoops.net/ibl5/"
+LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php https://iblhoops.net/ibl5/'
+CI	db,web,bun	seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"
+LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs -I{} bunx x {}
+LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs php x.php
+CI	db,web	printf http://localhost/ibl5/ | xargs php x.php
 ROUTING_TABLE_EOF
 
 start_case case_routing_table

@@ -262,8 +262,8 @@ if [ "$MODE" = "db" ]; then
     db_args F2 "$FILTER"
     run_case F2 3 'was not applied' "" "${DB_ARGS[@]}"
 
-    # A rollback file next to its migration is never applied, and must not
-    # read as a skipped migration (PR #4360 shipped the first one).
+    # A forward run never applies a rollback file next to its migration, so it
+    # must not read as a skipped migration (PR #4360 shipped the first one).
     db_repo G 999_oldcompat_selftest.sql "$ADD_NOTE"
     printf '%s\n' 'ALTER TABLE ibl_team_info DROP COLUMN IF EXISTS oc_selftest_note;' \
         > "$REPO/999_oldcompat_selftest.down.sql"

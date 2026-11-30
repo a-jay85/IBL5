@@ -34,7 +34,45 @@ class DebugOutputTest extends TestCase
         $this->assertStringContainsString('<div class="debug-panel">', $output);
         $this->assertStringContainsString('My Title', $output);
         $this->assertStringContainsString('a <br> b', $output);
-        $this->assertStringContainsString('toggleDebug', $output);
+        $this->assertStringContainsString('data-ibl-action="debug-toggle"', $output);
+    }
+
+    #[Test]
+    public function testDisplayRendersToggleActionWithoutInlineScript(): void
+    {
+        ob_start();
+        DebugOutput::display('content', 'Panel');
+        $output = (string) ob_get_clean();
+
+        $this->assertStringContainsString('data-ibl-action="debug-toggle"', $output);
+        $this->assertSame(1, preg_match('/data-ibl-target-id="(\d+)"/', $output, $matches));
+        $this->assertStringContainsString('id="debugContent' . $matches[1] . '"', $output);
+        $this->assertStringContainsString('src="/ibl5/jslib/ui-actions.js?v=', $output);
+        $this->assertStringNotContainsString('onclick=', $output);
+        $this->assertStringNotContainsString('function toggleDebug', $output);
+    }
+
+    #[Test]
+    public function displayVersionsUiActionsScriptByItsMtime(): void
+    {
+        $script = __DIR__ . '/../../jslib/ui-actions.js';
+        clearstatcache(true, $script);
+        $originalMtime = (int) filemtime($script);
+        touch($script, 1234567890);
+        clearstatcache(true, $script);
+        try {
+            ob_start();
+            DebugOutput::display('content', 'Panel');
+            $output = (string) ob_get_clean();
+        } finally {
+            touch($script, $originalMtime);
+            clearstatcache(true, $script);
+        }
+
+        $this->assertStringContainsString(
+            '<script src="/ibl5/jslib/ui-actions.js?v=1234567890" defer></script>',
+            $output,
+        );
     }
 
     #[Test]

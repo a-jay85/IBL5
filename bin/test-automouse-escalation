@@ -275,6 +275,14 @@ else
     h_fail "wiring-impl-prompt-variable" "impl invocation does not pass \$IMPL_PROMPT"
 fi
 
+# wiring: bin/test-automouse-login-preflight finds the impl spawn by the unbraced
+# spelling, so the braced respelling of the same expansion must not appear.
+if grep -qF 'claude -p "${IMPL_PROMPT}"' "$RUNNER"; then
+    h_fail "wiring-impl-prompt-spelling" "impl spawn is respelled with braces"
+else
+    h_pass "wiring-impl-prompt-spelling"
+fi
+
 # ---------------------------------------------------------------------------
 # build_impl_prompt (bin/automouse/run) — byte-exact impl prompt assembly.
 #

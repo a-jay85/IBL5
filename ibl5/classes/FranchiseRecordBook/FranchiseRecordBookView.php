@@ -132,7 +132,7 @@ class FranchiseRecordBookView
         hx-swap="innerHTML"
         hx-trigger="change"
         hx-include="this"
-        onchange="if(window.htmx)return;this.form.requestSubmit()">
+        data-ibl-change="nohtmx-submit">
         <option value="0"<?= $selectedId === 0 ? ' selected' : '' ?>>League-Wide</option>
         <?php foreach ($teams as $team): ?>
         <option value="<?= (int) $team['teamid'] ?>"<?= (int) $team['teamid'] === $selectedId ? ' selected' : '' ?>>

@@ -95,7 +95,7 @@ class DraftHistoryView implements DraftHistoryViewInterface
             . ' hx-swap="innerHTML"'
             . ' hx-trigger="change"'
             . ' hx-include="this"'
-            . ' onchange="if(window.htmx)return;window.location.href=\'./modules.php?name=DraftInfo&amp;tab=history&amp;year=\'+this.value">';
+            . ' data-ibl-change="nohtmx-navigate" data-ibl-href-prefix="./modules.php?name=DraftInfo&amp;tab=history&amp;year=">';
 
         for ($year = $endYear; $year >= $startYear; $year--) {
             $selected = ($year === $selectedYear) ? ' selected' : '';

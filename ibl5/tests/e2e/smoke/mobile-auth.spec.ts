@@ -77,7 +77,7 @@ test.describe('Mobile authenticated page smoke tests', () => {
     await page.goto('modules.php?name=Voting');
     await assertNoPhpErrors(page, 'on modules.php?name=Voting (mobile)');
     await expect(page.getByText('Sign In')).not.toBeVisible();
-    await page.locator('[onclick="ShowAndHideResults()"]').click();
+    await page.locator('[data-ibl-target-id="Results"]').click();
     await assertNoHorizontalOverflow(page, 'on voting results');
   });
 

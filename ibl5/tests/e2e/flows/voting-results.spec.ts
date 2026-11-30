@@ -22,7 +22,7 @@ test.describe('Voting Results expander — admin', () => {
   });
 
   test('clicking the header reveals then hides the results', async ({ page }) => {
-    const header = page.locator('[onclick="ShowAndHideResults()"]');
+    const header = page.locator('[data-ibl-target-id="Results"]');
     const results = page.locator('#Results');
 
     await header.click();
@@ -68,7 +68,7 @@ nonAdminTest.describe('Voting Results expander — regular GM', () => {
 
     // The gate lives in VotingController::showBallot(). Dropping it fails here.
     await expect(page.locator('text=Voting Results')).toHaveCount(0);
-    expect(await page.content()).not.toContain('ShowAndHideResults');
+    expect(await page.content()).not.toContain('data-ibl-target-id="Results"');
     expect(await page.content()).not.toContain('aria-controls="Results"');
   });
 });
@@ -82,7 +82,7 @@ anonTest.describe('Voting Results — anonymous user', () => {
 
     // Admin expander must never reach an unauthenticated request.
     await expect(page.locator('text=Voting Results')).toHaveCount(0);
-    expect(await page.content()).not.toContain('ShowAndHideResults');
+    expect(await page.content()).not.toContain('data-ibl-target-id="Results"');
     expect(await page.content()).not.toContain('aria-controls="Results"');
   });
 });

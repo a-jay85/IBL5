@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-11-21
+last_verified: 2026-11-29
 paths: ".github/workflows/**"
 ---
 
@@ -42,7 +42,7 @@ A new protection context is a separate decision (ADR-0120, ADR-0145). The workfl
 
 `All checks settled` (`.github/workflows/all-checks-settled.yml`, ADR-0149 addendum) is the required cross-workflow aggregator. It is a commit status on the PR head, posted from master each time a PR workflow completes, and it never waits. A red check anywhere on the head turns it `failure`, and a pending one keeps it `pending`. Re-running one flaky job re-settles it. If the status is stuck, settle it by hand: `gh workflow run all-checks-settled.yml -f pr_number=N`. To make a job advisory, add its name to that workflow's `--ignore=`. A new workflow with a `pull_request` trigger must also join its `workflow_run.workflows:` list, or its completion never settles the status (`bin/check-composite-contracts` A6). Never delete a check to get a merge through. On a stacked PR (base not master or develop), the status goes `failure` with `FAIL: stacked on <base>`. After the parent merges and GitHub retargets it, push (merge or rebase onto `origin/master`). `E2E Tests` and `Tests and Analysis` run on stacked PRs (no `pull_request` `branches` filter, pinned in `bin/test-plan-checks-block`), so prefire-verify skips bare `bin/e2e-wt` and `bin/db-test-up` rows.
 
-`human-signoff` is a commit status from master's copy of `human-signoff.yml`. Re-run from master: `gh workflow run human-signoff.yml -f pr_number=N`. A stub edit holds for a human.
+`human-signoff` is a commit status from master's copy of `human-signoff.yml`. Re-run from master: `gh workflow run human-signoff.yml -f pr_number=N`. A stub edit holds for a human. The cron sweep (`bin/settle-pr-status` sweep mode) re-runs it on its own for a head whose status is missing, pending past 120 minutes, or failure with a newer gallery, at most twice per head.
 
 `Plan checks` (`.github/workflows/plan-checks.yml`, ADR-0244) runs plan matrix and mutation rows in CI. It starts only the stacks (DB, web, bun, actionlint) its rows need and maps `localhost` URLs to port 8080 (ADR-0255). Post-plan puts a base64 block in the PR body and adds the `plan-checks` label. `bin/lib/plan-checks-block ci` decodes it. The job fails when the PR has the label but no block, the block is corrupt, a CI row fails, or a mutation row is HELD. A PR with no label and no block passes. The job re-runs on `edited`, so an edit that breaks the block turns it red.
 

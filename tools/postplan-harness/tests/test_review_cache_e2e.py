@@ -233,11 +233,14 @@ def test_plan_file_edit_forces_full_run(h):
 
 
 def test_harness_version_bump_forces_full_run(h, monkeypatch):
+    """MODEL_PINS feeds the review arm only: the review purposes re-run, while the fidelity
+    arm (keyed on fidelity_version) still stands in."""
     run1 = h.run("run1")
     monkeypatch.setattr(reviewcache, "MODEL_PINS", reviewcache.MODEL_PINS + ("x:y",))
     run2 = h.run("run2", prior_sticky=run1.sticky)
-    assert PURPOSES <= set(calls(run2.res))
-    assert run2.res.reused_from == {}
+    assert PURPOSES - {FIDELITY_PURPOSE} <= set(calls(run2.res))
+    assert FIDELITY_PURPOSE not in calls(run2.res)
+    assert set(run2.res.reused_from) == {"fidelity"}
 
 
 def test_corrupted_cache_forces_full_run_and_rewrites(h):

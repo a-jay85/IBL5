@@ -53,6 +53,24 @@ final class HeadersBootstrapTest extends TestCase
         }
     }
 
+    public function testScriptSrcAllowsSelfInlineAndGoogleHosts(): void
+    {
+        $sources = array_values(array_diff(self::directives()['script-src'], ["'unsafe-eval'"]));
+
+        self::assertSame(
+            ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'],
+            $sources,
+        );
+    }
+
+    public function testPolicyDeclaresNoScriptSrcAttrOrElemDirective(): void
+    {
+        $directives = self::directives();
+
+        self::assertArrayNotHasKey('script-src-attr', $directives);
+        self::assertArrayNotHasKey('script-src-elem', $directives);
+    }
+
     /**
      * Parses the policy into directive name => source list.
      *
@@ -61,7 +79,7 @@ final class HeadersBootstrapTest extends TestCase
     private static function directives(): array
     {
         $directives = [];
-        foreach (explode(';', HeadersBootstrap::CONTENT_SECURITY_POLICY) as $part) {
+        foreach (explode(';', HeadersBootstrap::contentSecurityPolicy()) as $part) {
             $part = trim($part);
             if ($part === '') {
                 continue;

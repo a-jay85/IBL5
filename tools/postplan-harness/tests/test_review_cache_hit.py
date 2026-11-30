@@ -72,7 +72,8 @@ FIXTURE = {
     "verify": {"phpunit": "OK (1 test)", "phpstan": "[OK] No errors"},
     "plan_content": "# Synthetic plan\n\nBody with no matrix and no frontmatter.\n",
 }
-KEY = reviewcache.make_key(diff_id="d" * 40, plan_hash="p" * 64, version="v" * 64,
+KEY = reviewcache.make_key(diff_id="d" * 40, plan_hash="p" * 64, review_version="v" * 64,
+                           fidelity_version="f" * 64,
                            pr_title=TITLE, file_list=sorted(FILES))
 
 CANNED_FINDINGS = dict(

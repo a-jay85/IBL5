@@ -218,8 +218,10 @@ security plan goes to the report for the user instead.
   ```bash
   d=~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/.disarmed-until
   r=$(awk '/^rearm_epoch=/ && !f {sub(/^rearm_epoch=/, ""); print; f=1}' "$d" 2>/dev/null)
-  p=$(launchctl print gui/$(id -u)/com.ibl5.automouse | awk '/^\tenvironment = \{/{f=1} f&&/PATH =>/{print $3; exit}')
+  j=$(launchctl print gui/$(id -u)/com.ibl5.automouse 2>/dev/null)
+  p=$(printf '%s\n' "$j" | awk '/^\tenvironment = \{/{f=1} f&&/PATH =>/{print $3; exit}')
   if [ -f "$d" ] && { [[ ! $r =~ ^[0-9]+$ ]] || [ "$r" -gt "$(date +%s)" ]; }; then echo "DISARMED"; cat "$d"
+  elif [ -z "$j" ]; then echo "NOT LOADED"
   elif [ -z "$p" ]; then echo "STALE: loaded job has no PATH"
   else env PATH="$p" bash -c 'echo ${BASH_VERSINFO[0]}'; fi   # must print 4 or more
   tail -3 ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/logs/launchd-stderr.log
@@ -227,6 +229,10 @@ security plan goes to the report for the user instead.
 
   `DISARMED` means the owner paused automouse, or the pause file is unreadable. Skip the
   reload and the one-shots below, and put the pause in the report.
+  `NOT LOADED` means `launchctl print` found no job. The owner most likely unloaded it by
+  hand, and a hand unload stays off until the owner turns it back on. Do not reload or
+  re-enable it. Skip the one-shots below, and put `automouse not loaded` in the report.
+  `STALE` and 3 apply only to a loaded job that runs the wrong bash.
   When it prints 3 or `STALE`, reload the job with `launchctl bootout gui/$(id -u)/com.ibl5.automouse`
   then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ibl5.automouse.plist`,
   and check again. For the hours between now and

@@ -412,22 +412,41 @@
     }
 }
 
-/* Mobile menu custom scrollbar */
-.mobile-menu-scroll::-webkit-scrollbar {
-    width: 4px;
+/* Mobile menu custom scrollbar.
+   Standard properties first. An engine that supports scrollbar-color ignores
+   ::-webkit-scrollbar, and the standard properties have no thumb hover state. */
+.mobile-menu-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(249, 115, 22, 0.4) var(--white-alpha-5);
+    /* The section slide-in starts 20px to the right. Hide that overflow so no
+       sideways scrollbar shows while it runs. */
+    overflow-x: hidden;
 }
 
-.mobile-menu-scroll::-webkit-scrollbar-track {
-    background: var(--white-alpha-5);
-}
+/* Legacy WebKit fallback for engines without scrollbar-color. The width reset
+   keeps an engine that has scrollbar-width but not scrollbar-color on the
+   webkit rules below. */
+@supports not (scrollbar-color: auto) {
+    .mobile-menu-scroll {
+        scrollbar-width: auto;
+    }
 
-.mobile-menu-scroll::-webkit-scrollbar-thumb {
-    background: rgba(249, 115, 22, 0.4);
-    border-radius: var(--radius-sm);
-}
+    .mobile-menu-scroll::-webkit-scrollbar {
+        width: 4px;
+    }
 
-.mobile-menu-scroll::-webkit-scrollbar-thumb:hover {
-    background: rgba(249, 115, 22, 0.6);
+    .mobile-menu-scroll::-webkit-scrollbar-track {
+        background: var(--white-alpha-5);
+    }
+
+    .mobile-menu-scroll::-webkit-scrollbar-thumb {
+        background: rgba(249, 115, 22, 0.4);
+        border-radius: var(--radius-sm);
+    }
+
+    .mobile-menu-scroll::-webkit-scrollbar-thumb:hover {
+        background: rgba(249, 115, 22, 0.6);
+    }
 }
 
 /* Mobile menu section animation */

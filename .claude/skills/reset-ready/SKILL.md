@@ -251,13 +251,14 @@ calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/
    `gh pr list -R a-jay85/IBL5 --state all --head <slug> --json number,state,statusCheckRollup`
    and its automouse `queue/`, `done/`, `done.archive/`, `skipped/` or `skipped.archive/`
    entry. Mark each merged, open, red (open with a failed check), closed unmerged, skipped,
-   or queued (in `queue/` with no PR). A closed or skipped pick means a scout or pick rule
-   let in bad work, so find which one.
+   queued (in `queue/` with no PR), or unstarted (no PR and no automouse entry). A closed
+   or skipped pick means a scout or pick rule let in bad work, so find which one. For an
+   unstarted pick, read its `/tmp/plan-now-*.log` to see whether the run is live or died.
 2. Count yield per scout for this round: candidates, picks, and last round's merged picks.
    When a scout has had 0 merged picks two rounds running, cap it lower or move it to the
-   weekly list in Step 3. A round with a queued pick from that scout does not count toward
-   the two. Log a dropped candidate's reason when it points at a scout prompt fix, such as
-   a perf pick on an indexed column.
+   weekly list in Step 3. A round with an open, red, queued or unstarted pick from that
+   scout does not count toward the two. Log a dropped candidate's reason when it points at
+   a scout prompt fix, such as a perf pick on an indexed column.
 3. Look at this run: failed steps, hook denies, Stop hook bounces, redone queries, runner
    checks that missed a broken job, and long detours. Price the session with
    `bin/lib/automouse-pricer --session-id <id> --proj-dir ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5`.

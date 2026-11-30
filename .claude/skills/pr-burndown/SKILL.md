@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 ---
 
 # /pr-burndown
@@ -266,9 +266,9 @@ bin/pr-burndown-gadget \
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Its columns, in this order, are PR, Tests, Comments, Bot review, Easy undo, Your OK, Your call. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A field that fetched as `unknown (fetch failed)` shows ❌ with "Could not read", and its row stays on the page. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Its columns, in this order, are #️⃣ PR number, 💡 what the PR is for, 🧪 tests, 💬 comments, 📋 bot review, ↩️ easy undo, 🆗 your OK, and Your call. Each emoji header shows its name on hover, and the markdown table has a line under it that names each emoji. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A field that fetched as `unknown (fetch failed)` shows ❌ with "Could not read", and its row stays on the page. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row opens its full card: what the PR does, what undo means, each risk with its evidence, the live CI, comments, review verdict, fidelity evidence, visual links and owner approvals, the hold reasons in plain words, the numbered options and your 💡 pick. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. A click or tap anywhere in the open card closes it, except on a link or while text is selected. The card shows what the PR does, what undo means, the merge danger with one line each for door, blast radius and why, each risk with its evidence, the live CI, comments, review verdict, fidelity evidence, visual links and owner approvals, the hold reasons in plain words, the numbered options and your 💡 pick. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 

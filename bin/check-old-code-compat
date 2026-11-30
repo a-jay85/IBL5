@@ -176,9 +176,10 @@ trim() {
 
 # Changed migrations, relative to the migrations dir so the same code reads the
 # real repo and a throwaway test repo. The baseline is a recreate template.
-# A .down.sql file is a rollback script: the runner never applies it
-# (bin/db-migrate, ibl5/bin/run-migrations-ci) and deploys never run it, so it
-# is neither a migration to check for applying nor one old code runs against.
+# A .down.sql file is a rollback script: a forward migration run never applies
+# it. The runner stores its text when the up file applies, and ibl5/bin/migrate
+# runs that stored copy only on a revert deploy. So it is neither a migration
+# to check for applying nor one old code runs against.
 changed_migrations() {
     git -C "$MIGRATIONS_DIR" diff --relative --name-only --diff-filter=AM \
         "$SINCE"...HEAD -- '*.sql' \

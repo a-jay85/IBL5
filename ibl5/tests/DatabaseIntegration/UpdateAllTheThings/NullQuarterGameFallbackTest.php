@@ -18,7 +18,7 @@ use Updater\Steps\RefreshTeamSeasonRecordsStep;
  * game) must still give one team a win and the other a loss. Each side's total
  * falls back to its own row's calc_points: the visitor row carries the lower id,
  * the home row the higher id. The seeds give the two rows different calc_points
- * (108 and 136), so a fallback that reads the same row for both sides ties the
+ * (108 and 128), so a fallback that reads the same row for both sides ties the
  * game and fails these assertions.
  *
  * Never call execute() in this file. DatabaseTestCase wraps each test in

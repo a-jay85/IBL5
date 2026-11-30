@@ -180,7 +180,7 @@ final class RivalriesRepositoryIntegrationTest extends DatabaseTestCase
     public function testFranchisePairGamesUsesHomeRowCalcPointsForNullQuarterHomeWin(): void
     {
         $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
-        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 55);
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
 
         $games = $this->repo->getFranchisePairGames(19, 20);
 
@@ -192,7 +192,7 @@ final class RivalriesRepositoryIntegrationTest extends DatabaseTestCase
     public function testFranchisePairGamesUsesVisitorRowCalcPointsForNullQuarterVisitorWin(): void
     {
         $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
-        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 55, 45);
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 59, 45);
 
         $games = $this->repo->getFranchisePairGames(19, 20);
 
@@ -218,7 +218,7 @@ final class RivalriesRepositoryIntegrationTest extends DatabaseTestCase
         $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
         $before = $this->statFor(19, 20);
 
-        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 55);
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
 
         $after = $this->statFor(19, 20);
         self::assertSame(0, $after['close_games'] - $before['close_games']);
@@ -233,7 +233,7 @@ final class RivalriesRepositoryIntegrationTest extends DatabaseTestCase
         $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
         $this->insertGmTenureRow(19, 'Nullq Visitor Gm', 2001, 2002);
         $this->insertGmTenureRow(20, 'Nullq Home Gm', 2001, 2002);
-        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 55);
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
 
         $games = $this->repo->getGmPairGames('Nullq Visitor Gm', 'Nullq Home Gm');
 

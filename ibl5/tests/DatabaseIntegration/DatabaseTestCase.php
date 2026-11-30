@@ -183,7 +183,7 @@ abstract class DatabaseTestCase extends TestCase
 
     /**
      * Two rows for one game with every quarter and OT column NULL. calc_points is
-     * game_2gm * 2 + 12 + 2 * 3, so 45 gives 108 and 55 gives 136.
+     * game_2gm * 2 + 12 + 2 * 3, so 45 gives 108 and 59 gives 136.
      *
      * @return array{0: int, 1: int} visitor row id, home row id
      */

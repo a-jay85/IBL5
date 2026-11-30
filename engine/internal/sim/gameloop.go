@@ -110,10 +110,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		gs.period = period
 		gs.clock = seconds
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
-		prevOutcome := possNormal
-		if period == 1 {
-			prevOutcome = possGameStart // flag +0x4be4 armed by the constructor (FUN_004cee00)
-		}
+		prevOutcome := periodOpeningOutcome(period)
 		for gs.clock > 0 {
 			// Dead-ball substitution sweep for both teams before the possession
 			// (foul-out / foul-trouble / fatigue). Zero RNG — see checkSubstitutions.
@@ -267,4 +264,18 @@ func rosterMetaOf(t *teamState) rosterMeta {
 		rm.players = append(rm.players, playerMeta{PID: b.PID, Pos: b.Pos, GameMIN: b.GameMIN})
 	}
 	return rm
+}
+
+// periodOpeningOutcome returns the state of JSB flag +0x4be4 that the first
+// possession of a period finds. The constructor FUN_004cee00 arms it (line
+// 90224), so period 1 opens armed. The period-advance block of FUN_004d8570
+// clears it whenever the new period number exceeds 1 (94386-94400), and no
+// write sits between that clear and the next possession, so every later
+// period, overtime included, opens unarmed. That later-period claim rests on
+// the static read: no capture record carries a period.
+func periodOpeningOutcome(period int) possOutcome {
+	if period == 1 {
+		return possGameStart // armed by the constructor
+	}
+	return possNormal // cleared by the period-advance block
 }

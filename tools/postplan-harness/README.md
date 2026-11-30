@@ -335,6 +335,10 @@ plus a note that names the rate limit and the time waited. The wait never reads
 or trips the 300-second outage latch. Other gh calls fail on a rate limit as
 before.
 
+An outer time limit can stop the run during this wait. `bin/automouse/run` gives
+a whole post-plan run at most 90 minutes, and sometimes as little as 40. A run
+stopped that way ends without the rate-limit note.
+
 The wrapped calls are `LiveGit.fetch_base`, the lease `ls-remote`, `push` and
 `push_ff` in `harness/adapters/gitad.py`, the fetch and `ls-remote` helpers in
 `harness/gitutil.py`, and `LiveGh._gh` in `harness/adapters/ghad.py`.

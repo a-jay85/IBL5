@@ -7,8 +7,9 @@
 # every auto-merge-armed, non-draft PR based on master. PRs labeled hotfix come
 # first; within each group the order is autoMergeRequest.enabledAt, oldest first
 # (PR number breaks ties). The head is the first
-# member that is neither conflicted, red on a required check, nor labeled
-# post-plan-running. It never calls update-branch, never posts a comment, never
+# member that is not conflicted, not red on a required check, not labeled
+# post-plan-running, and has no unresolved review conversation (master's branch
+# protection requires every conversation resolved, so such a PR cannot merge). It never calls update-branch, never posts a comment, never
 # writes to GitHub — the workflows act on its output (see
 # .github/workflows/update-behind-prs.yml, ADR-0081).
 #
@@ -165,10 +166,16 @@ def is_running: any((.labels.nodes // [])[]; (.name // "") == "post-plan-running
 # addendum "hotfix lane"). Order only: the red, dirty, and running skips still
 # apply, and the armed filter in line() still decides membership.
 def is_hotfix: any((.labels.nodes // [])[]; (.name // "") == "hotfix");
+# master requires every review conversation resolved before merge, so a PR with
+# an open thread stays BLOCKED after an update. Updating it would burn the head
+# slot while a PR that can merge waits. Outdated threads still block. A snapshot
+# without a reviewThreads selection (older fixtures) reads as no open threads.
+def has_open_threads: any((.reviewThreads.nodes // [])[]; .isResolved == false);
 def reason:
   if is_running then "running"
   elif is_red then "red"
   elif is_dirty then "dirty"
+  elif has_open_threads then "threads"
   else null end;
 def line:
   .data.repository.pullRequests.nodes
@@ -225,6 +232,7 @@ SUMMARY_JQ='
   (.skipped[] | "- Skipped #\(.number): "
      + (if .reason == "red" then "required check failing on current head"
         elif .reason == "running" then "post-plan run in progress (post-plan-running label)"
+        elif .reason == "threads" then "unresolved review conversation"
         else "merge conflict with master" end))
 '
 
@@ -238,6 +246,7 @@ query($owner:String!, $name:String!, $first:Int!, $after:String) {
         id number isDraft baseRefName headRefOid mergeable mergeStateStatus
         autoMergeRequest { enabledAt }
         labels(first:20) { nodes { name } }
+        reviewThreads(last:100) { nodes { isResolved } }
         commits(last:1) { nodes { commit { oid statusCheckRollup { state
           contexts(first:100) { pageInfo { hasNextPage endCursor } nodes { __typename
             ... on CheckRun { name status conclusion startedAt completedAt }

@@ -331,6 +331,50 @@ assert_match "L6-running-summary-wording running" \
     'Skipped #1: post-plan run in progress \(post-plan-running label\)' "$L6_SUMMARY"
 assert_absent "L6-running-summary-wording no conflict" 'merge conflict' "$L6_SUMMARY"
 
+# --- T: unresolved review threads ---
+
+# threaded <node-json> <isResolved>... — add a reviewThreads selection to a PR node.
+threaded() {
+    local node="$1"
+    shift
+    jq -cn --argjson node "$node" '$ARGS.positional as $r
+        | $node + {reviewThreads: {nodes: ($r | map({isResolved: (. == "true")}))}}' --args "$@"
+}
+
+T1_SNAP="$(snapshot \
+    "$(threaded "$(pr_node 1 false master "$T6" BEHIND MERGEABLE "$NOCTX")" true false)" \
+    "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")")"
+run_sel "$T1_SNAP" --summary "$TMP/t1.md"
+T1_SUMMARY=$(cat "$TMP/t1.md")
+assert_match "T1-open-thread-skipped head" '^head=2$' "$OUT"
+assert_match "T1-open-thread-skipped action" '^action=update$' "$OUT"
+assert_match "T1-open-thread-skipped skipped" '^skipped=1:threads$' "$OUT"
+assert_match "T1-open-thread-skipped clear" '^clear=2$' "$OUT"
+assert_match "T1-open-thread-skipped summary" 'Skipped #1: unresolved review conversation' "$T1_SUMMARY"
+
+run_sel "$(snapshot \
+    "$(threaded "$(pr_node 1 false master "$T6" BEHIND MERGEABLE "$NOCTX")" true true)" \
+    "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")")"
+assert_match "T2-resolved-threads-kept head" '^head=1$' "$OUT"
+assert_match "T2-resolved-threads-kept skipped" '^skipped=$' "$OUT"
+
+run_sel "$(snapshot \
+    "$(threaded "$(pr_node 1 false master "$T6" DIRTY CONFLICTING "$NOCTX")" false)" \
+    "$(threaded "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$RUN_RED")" false)")"
+assert_match "T3-threads-after-dirty-and-red skipped" '^skipped=1:dirty 2:red$' "$OUT"
+assert_match "T3-threads-after-dirty-and-red head" '^head=$' "$OUT"
+
+run_sel "$(snapshot \
+    "$(pr_node 1 false master "$T6" BEHIND MERGEABLE "$NOCTX" | jq -c '. + {reviewThreads: null}')")"
+assert_eq "T4-absent-threads-tolerated exit" "$RC" "0"
+assert_match "T4-absent-threads-tolerated head" '^head=1$' "$OUT"
+
+if grep -qF 'reviewThreads(last:100) { nodes { isResolved } }' "$SEL"; then
+    pass "T5-live-query-fetches-threads"
+else
+    failcase "T5-live-query-fetches-threads — LIVE_QUERY lacks the reviewThreads selection"
+fi
+
 # --- H: hotfix label sorts first ---
 
 run_sel "$(snapshot \
@@ -808,6 +852,14 @@ if grep -qE 'running\)' <<< "$W4_BLOCK" && grep -qF '::notice::' <<< "$W4_ARM" \
     pass "W4-notice-running-arm"
 else
     failcase "W4-notice-running-arm — arm missing or malformed in the notice step"
+fi
+
+W10_ARM=$(grep -A1 -E '^ +threads\)' <<< "$W4_BLOCK" || true)
+if grep -qF 'why="it has an unresolved review conversation' <<< "$W10_ARM" \
+    && grep -qF 'fix="every review conversation is resolved"' <<< "$W10_ARM"; then
+    pass "W10-sticky-threads-arm"
+else
+    failcase "W10-sticky-threads-arm — threads arm missing or malformed in the notice step"
 fi
 
 # W6: the hotfix dispatch path. Own concurrency group, bot wait kept. No path runs a coalesce

@@ -1176,7 +1176,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         out_dir, master_sha, git.head_tree(), plan, git.diff_vs_base(review.ref), body, pr,
                         phase4b_ran=getattr(res, "phase4b_code_ran", False),
                         worktree=worktree or ".", packet_name="fidelity-packet-fix-round",
-                        plan_text=_backed_amendments(gh, plan, pr, log, slug=res.slug)[1])
+                        plan_text=_backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[1])
                 except HarnessError as e:
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
@@ -3633,7 +3633,7 @@ def _partition_unplanned(work, kept_all, worktree, git, gh, plan, master_sha, bo
         return work, []
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[0]
     work, kept, held = unplanned_scope.partition(work, ctx)
     unplanned_scope.merge_kept(kept_all, kept, (ctx or {}).get("changed_paths", ()))
     res.fidelity["held_unplanned"] = [unplanned_scope.title_of(i["text"]) for i in held]

@@ -2,8 +2,8 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # After-merge step (ADR-0285): rewrap every installed com.ibl5 plist whose
 # executable is a repo path. Reloads loaded, idle jobs. The job that is running this
-# step (an ancestor process) is reloaded after it exits. Other running jobs are
-# deferred. Idempotent.
+# step (an ancestor process) is reloaded after it exits. Other running jobs that
+# need a rewrap are deferred. Idempotent.
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/bin/lib/launchd-sched.sh"
@@ -72,6 +72,12 @@ rc=0
 for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   [ -f "$plist" ] || continue
   label="$(basename "$plist" .plist)"
+  # Classify a copy first: an agent that needs no rewrap is never deferred.
+  if ! verdict="$(cp "$plist" "$plist.dry-rewrap" && lsched_rewrap_plist "$plist.dry-rewrap")"; then
+    rm -f "$plist.dry-rewrap"; echo "FAILED to read: $label" >&2; rc=1; continue
+  fi
+  rm -f "$plist.dry-rewrap"
+  if [ "$verdict" != wrapped ]; then echo "$verdict: $label"; continue; fi
   # Fresh read per agent: a job can start while an earlier agent is retrying.
   if ! table="$(launchctl list)"; then
     echo "launchd-rewrap-installed: launchctl list failed; stopped before $label" >&2; exit 1
@@ -83,9 +89,7 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
     if is_ancestor "$pid"; then self=1
     else echo "deferred (running, pid $pid): $label"; rc=1; continue; fi
   fi
-  if [ "$DRY_RUN" = 1 ]; then
-    cp "$plist" "$plist.dry-rewrap"; echo "$(lsched_rewrap_plist "$plist.dry-rewrap"): $label"; rm -f "$plist.dry-rewrap"; continue
-  fi
+  if [ "$DRY_RUN" = 1 ]; then echo "wrapped: $label"; continue; fi
   cp -p "$plist" "$plist.pre-rewrap"
   if ! verdict="$(lsched_rewrap_plist "$plist")"; then mv -f "$plist.pre-rewrap" "$plist"; echo "FAILED to read: $label" >&2; rc=1; continue; fi
   if [ "$verdict" != wrapped ]; then rm -f "$plist.pre-rewrap"; echo "$verdict: $label"; continue; fi

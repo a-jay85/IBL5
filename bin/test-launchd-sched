@@ -677,6 +677,27 @@ else
   fail "rewrap-step-rerun-noop"
 fi
 
+# A running agent that needs no rewrap (system-led or already wrapped) is not deferred.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+rw_plist "$TMP/agents/com.ibl5.done.plist" /abs/done
+rewrap "$TMP/agents/com.ibl5.done.plist" >/dev/null
+printf '%s\n' "-	0	com.ibl5.idle" "4243	0	com.ibl5.sys" "4244	0	com.ibl5.done" > "$TMP/agents.table"
+cp "$TMP/agents/com.ibl5.sys.plist" "$TMP/sys.orig"
+cp "$TMP/agents/com.ibl5.done.plist" "$TMP/done.orig"
+run_step --
+if [ "$STEP_RC" = 0 ] && ! grep -q deferred <<<"$STEP_OUT" \
+   && grep -qF 'system-led: com.ibl5.sys' <<<"$STEP_OUT" \
+   && grep -qF 'already-wrapped: com.ibl5.done' <<<"$STEP_OUT" \
+   && cmp -s "$TMP/agents/com.ibl5.sys.plist" "$TMP/sys.orig" \
+   && cmp -s "$TMP/agents/com.ibl5.done.plist" "$TMP/done.orig" \
+   && ! grep -qE '(bootout|bootstrap) .*com\.ibl5\.(sys|done)' "$TMP/agents.log"; then
+  pass "rewrap-step-running-without-need-not-deferred"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-running-without-need-not-deferred"
+fi
+
 # A transient bootstrap failure is retried and the wrapped plist is kept.
 step_agents
 rm -f "$TMP/agents/com.ibl5.busy.plist"

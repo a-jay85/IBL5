@@ -175,7 +175,7 @@ while IFS= read -r wt_path; do
 
     if [[ "$merge_needed" == "true" ]]; then
         if git -C "$wt_path" merge "$base" -q; then
-            :
+            branch_base_record_onto "$wt_path" "$branch" "$base" || echo "wt-rebase: could not record the parent tip of $branch" >&2
         else
             git -C "$wt_path" merge --abort 2>/dev/null || true
             echo "  FAILED  $wt_name ($branch -> $base) — conflicts, merge aborted"

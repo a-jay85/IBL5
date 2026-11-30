@@ -246,3 +246,7 @@ services:
         class: PHPStanRules\BanFactoryRequestReadRule
         tags:
             - phpstan.rules.rule
+    -
+        class: PHPStanRules\BanDirectSeasonConstructionInFactoryRule
+        tags:
+            - phpstan.rules.rule

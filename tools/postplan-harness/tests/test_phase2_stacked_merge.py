@@ -52,6 +52,8 @@ def stack(monkeypatch):
     _git(wt, "config", "user.name", "t")
     _git(wt, "checkout", "-qb", "feature", "origin/parent")
     _commit(wt, "feature.txt", "feature work\n", "feature work")
+    _git(wt, "config", "branch.feature.iblBaseTip",
+         _git(wt, "rev-parse", "origin/parent").stdout.strip())
     # Both remotes advance after the stack was cut.
     _git(seed, "checkout", "-q", "master")
     _commit(seed, "master_only.txt", "master moved\n", "master moved")

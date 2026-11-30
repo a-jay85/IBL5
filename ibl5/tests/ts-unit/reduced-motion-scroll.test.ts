@@ -107,3 +107,48 @@ describe('trade-review-preview.js reduced motion', () => {
     expect(calls.map((c) => c.behavior)).toEqual(['smooth', 'auto']);
   });
 });
+
+describe('block-fa-admin.js reduced motion', () => {
+  function setup(state: { reduce: boolean }, hasMessage = true) {
+    const calls: Array<{ behavior: string; block: string }> = [];
+    const loadHandlers: Array<() => void> = [];
+    const message = {
+      scrollIntoView: (opts: { behavior: string; block: string }) => calls.push(opts),
+    };
+    load('block-fa-admin.js', {
+      window: {
+        matchMedia: mediaQuery(state),
+        addEventListener: (type: string, h: () => void) => {
+          if (type === 'load') loadHandlers.push(h);
+        },
+      },
+      document: {
+        getElementById: (id: string) => (hasMessage && id === 'actionMessage' ? message : null),
+        addEventListener: () => {},
+      },
+    });
+    return {
+      calls,
+      fireLoad: () => {
+        expect(loadHandlers).toHaveLength(1);
+        loadHandlers[0]();
+      },
+    };
+  }
+
+  it('uses smooth scrolling by default and auto when reduced motion is on, evaluated per load', () => {
+    const state = { reduce: false };
+    const { calls, fireLoad } = setup(state);
+    fireLoad();
+    state.reduce = true;
+    fireLoad();
+    expect(calls.map((c) => c.behavior)).toEqual(['smooth', 'auto']);
+    expect(calls.map((c) => c.block)).toEqual(['start', 'start']);
+  });
+
+  it('does not scroll or throw when the page has no action message', () => {
+    const { calls, fireLoad } = setup({ reduce: false }, false);
+    expect(fireLoad).not.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+});

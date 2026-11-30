@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import ciwatch
+from harness.adapters import ghad
 from harness.adapters.ghad import LiveGh
 from harness.state import Finding
 
@@ -380,3 +382,28 @@ def test_code_review_seen_ignores_reviewer_heading_and_gh_failure(tmp_path):
     assert failing.pr_sticky_body(7) is None
     assert failing.code_review_seen(7) is None
     assert failing.code_review_seen(8) is None
+
+
+def test_live_job_log_uses_jobs_api_with_escape_flag(tmp_path, monkeypatch):
+    """`LiveGh.job_log` calls the jobs API with the escape flag and writes nothing on
+    failure."""
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    seen = []
+    rc = 0
+
+    def fake(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, rc, "log body\n", "")
+
+    monkeypatch.setattr(ghad.subprocess, "run", fake)
+
+    dest = tmp_path / "job.log"
+    assert gh.job_log(22, str(dest)) is True
+    assert seen == [["gh", "api", "repos/{owner}/{repo}/actions/jobs/22/logs",
+                     "--allow-escape-sequences"]]
+    assert dest.read_text() == "log body\n"
+
+    rc = 1
+    second = tmp_path / "job-failed.log"
+    assert gh.job_log(22, str(second)) is False
+    assert not second.exists()

@@ -372,7 +372,8 @@ def _drive_cf(tmp_path, prior_sticky, plan_body=b"# plan\n", canned=None, diff=D
     return res, spawn_count[0], logs
 
 
-VERSION = "v" * 64
+VERSION = "v" * 64          # the fidelity-arm version a run passes as cache_version
+REVIEW_VERSION = "r" * 64   # the review-arm version; the fidelity arm never reads it
 PRIOR_RUN = "live-prior"
 
 
@@ -384,7 +385,8 @@ def _record(diff_id, plan_hash, version=VERSION, verdict="READY", remediated=Fal
     record key's diff id, which differs from the arm only in tests that probe the key.
     """
     key = reviewcache.make_key(diff_id=key_diff_id or diff_id, plan_hash=plan_hash,
-                               version=version, pr_title="chore: t",
+                               review_version=REVIEW_VERSION, fidelity_version=version,
+                               pr_title="chore: t",
                                file_list=files or ["a.py"])
     arm = {"run_id": run_id, "verdict": verdict, "diff_id": diff_id,
            "plan_hash": plan_hash, "remediated": remediated}
@@ -765,12 +767,16 @@ def test_version_hash_unchanged_when_master_sha_moves(monkeypatch):
         return text[0] + paths[0]  # same text for any master_sha; differs only by `text`
 
     monkeypatch.setattr(fidelity, "_find_procedure", _find)
-    a = runner._harness_version("/wt", "a" * 40, runner.HARNESS_ROOT)
-    b = runner._harness_version("/wt", "b" * 40, runner.HARNESS_ROOT)
-    assert a and a == b
+    # Docs read the same text at any master_sha; without this stub both arms return "".
+    monkeypatch.setattr(fidelity, "_git_show", lambda wt, ref: "doc " + ref.split(":", 1)[1])
+    a = runner._harness_versions("/wt", "a" * 40, runner.HARNESS_ROOT)
+    b = runner._harness_versions("/wt", "b" * 40, runner.HARNESS_ROOT)
+    assert all(a) and a == b
     text[0] = "procedure bodY\n"
-    c = runner._harness_version("/wt", "a" * 40, runner.HARNESS_ROOT)
-    assert c and c != a
+    c = runner._harness_versions("/wt", "a" * 40, runner.HARNESS_ROOT)
+    assert all(c)
+    assert c[1] != a[1]   # the procedure feeds the fidelity arm
+    assert c[0] == a[0]   # and never the review arm
 
 
 # --- old and new remediated footers carry forward identically -----------------
@@ -998,7 +1004,8 @@ def test_review_cache_arm_stores_own_id(tmp_path):
     assert res.fidelity["own_id"] == expected
     res.pr_number = 99
     key = reviewcache.make_key(diff_id=res.fidelity["diff_id"], plan_hash=res.fidelity["plan_hash"],
-                               version=VERSION, pr_title="chore: t", file_list=["a.py"])
+                               review_version=REVIEW_VERSION, fidelity_version=VERSION,
+                               pr_title="chore: t", file_list=["a.py"])
     cache_dir = str(tmp_path / "state")
     runner._write_review_cache(res, key, {"a.py": "1" * 40}, None, cache_dir, "s",
                                str(tmp_path / "out" / "live-new"), {}, lambda _m: None)
@@ -1170,7 +1177,8 @@ def test_own_change_carry_keeps_reviewed_diff_in_cache_and_sticky(tmp_path):
     res, spawns, _ = _own_drive(tmp_path / "hop1", sticky, rec)
     assert spawns == 0
     res.pr_number = 99
-    key = reviewcache.make_key(diff_id=new_id, plan_hash=OWN_PLAN_HASH, version=VERSION,
+    key = reviewcache.make_key(diff_id=new_id, plan_hash=OWN_PLAN_HASH,
+                               review_version=REVIEW_VERSION, fidelity_version=VERSION,
                                pr_title="chore: t", file_list=["a.py"])
     cache_dir = str(tmp_path / "state")
     runner._write_review_cache(res, key, {"a.py": "1" * 40}, rec, cache_dir, "s",

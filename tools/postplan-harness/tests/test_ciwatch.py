@@ -406,7 +406,7 @@ def test_watch_or_reuse_deducts_elapsed_from_fallback_timeout(monkeypatch, tmp_p
 
 
 def test_watch_live_command_is_unchanged(monkeypatch):
-    """watch_live's argv is byte-identical to pre-change behaviour: no --fail-fast."""
+    """watch_live's argv: no --fail-fast, and the 60 s refresh interval."""
     calls = []
 
     def fake_run(cmd, **kwargs):
@@ -419,7 +419,22 @@ def test_watch_live_command_is_unchanged(monkeypatch):
     ciwatch.watch_live("/wt", 42)
 
     watch = [c for c in calls if "--watch" in c]
-    assert watch == [["gh", "pr", "checks", "42", "--watch"]]
+    assert watch == [["gh", "pr", "checks", "42", "--watch", "--interval", "60"]]
+
+
+def test_background_watch_argv_sets_interval(monkeypatch, tmp_path):
+    """The background watcher uses the same 60 s refresh interval."""
+    constructed = []
+    monkeypatch.setattr(ciwatch.subprocess, "Popen",
+                        _scripted_popen([FakePopen(0)], constructed))
+
+    bg = ciwatch.start_background_watch("/wt", 42, "int060", str(tmp_path),
+                                        timeout=30, settle_tries=2, settle_wait=0)
+    bg.done.wait(10)
+    ciwatch.reap_background_watch(bg)
+
+    assert constructed[0][-3:] == ["--watch", "--interval", "60"]
+    assert "--fail-fast" not in constructed[0]
 
 
 # ---------------------------------------------------------------------------

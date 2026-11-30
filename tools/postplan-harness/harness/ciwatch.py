@@ -1,8 +1,9 @@
 """Phase 7 — CI watch, compiled.
 
-Live mode runs `gh pr checks <pr> --watch` (exit 0 = green, 8 = failures) — a
-single blocking subprocess, no model in the loop. Replay derives the recorded
-terminal outcome from the trace's captured snapshots/watch output.
+Live mode runs `gh pr checks <pr> --watch --interval 60` (exit 0 = green,
+8 = failures) — a single blocking subprocess, no model in the loop. Replay
+derives the recorded terminal outcome from the trace's captured snapshots/watch
+output.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ IGNORED_CHECKS = frozenset({"human-signoff"})
 
 HEAD_CHECK_INTERVAL = 300  # seconds between head checks during the background watch
 HEAD_MOVE_RESTART_CAP = 3  # head-changed restarts watch_or_reuse follows before holding
+WATCH_INTERVAL = 60  # seconds between gh refreshes in every --watch; each refresh is one GraphQL query (gh default 10)
 
 
 class _HeadChanged(Exception):
@@ -107,6 +109,11 @@ CI_TERMINAL = ("success", "failure")     # statuses that may be reused at Phase 
 def outcome_path(out_dir: str, sha: str) -> str:
     """Per-head-SHA outcome file. Keyed by SHA so a rebase invalidates it."""
     return os.path.join(out_dir, f"ci-{sha}.json")
+
+
+def _watch_argv(pr) -> list[str]:
+    """The one `gh pr checks --watch` argv used by every watcher in this module."""
+    return ["gh", "pr", "checks", str(pr), "--watch", "--interval", str(WATCH_INTERVAL)]
 
 
 @dataclass
@@ -326,7 +333,7 @@ def _watch_thread(bg: BackgroundWatch, timeout: int,
             # No --fail-fast: human-signoff goes red within seconds on every
             # feat: PR, so fail-fast would stop there and never see real checks.
             proc = subprocess.Popen(
-                ["gh", "pr", "checks", str(bg.pr), "--watch"],
+                _watch_argv(bg.pr),
                 cwd=bg.worktree, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True)
         except OSError as e:
@@ -657,7 +664,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
                              "gh pr checks --json: fail bucket on HEAD: "
                              + ", ".join(already_failed))
         try:
-            proc = subprocess.run(["gh", "pr", "checks", str(pr), "--watch"],
+            proc = subprocess.run(_watch_argv(pr),
                                   cwd=worktree, capture_output=True, text=True,
                                   timeout=max(deadline - time.time(), 60))
         except subprocess.TimeoutExpired:

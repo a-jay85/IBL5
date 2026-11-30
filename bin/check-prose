@@ -40,7 +40,7 @@ from dataclasses import dataclass
 
 MARKER = "<!-- slop-ok -->"
 EXCLUDE_DIR_PARTS = ("/archive/", "-snapshots/", "/node_modules/", "/vendor/")
-# Vendored third-party skill, pinned in skills-lock.json and kept byte-identical.
+# Vendored third-party skill, pinned in skills-lock.json (hash kept in step).
 # Matched as a repo-root prefix only, so a lookalike sibling dir or a nested
 # copy elsewhere in the tree is still scanned.
 EXCLUDE_ROOT_PREFIXES = (".claude/skills/modern-web-guidance/",)

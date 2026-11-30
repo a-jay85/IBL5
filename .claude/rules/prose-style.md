@@ -78,7 +78,7 @@ These three faults sit beside the other judgment-only shapes above. The rules in
 
 ## What the scanner skips
 
-Frontmatter, fenced code, inline code, HTML comments, blockquotes, URLs, link targets, table separator rows, and text inside double quotes. Directories named `archive`, `node_modules`, `vendor`, and any `-snapshots` directory are skipped whole. The vendored Chrome skill at `.claude/skills/modern-web-guidance/` is skipped as a repo-root prefix, so its pinned text stays byte-identical to `skills-lock.json`.
+Frontmatter, fenced code, inline code, HTML comments, blockquotes, URLs, link targets, table separator rows, and text inside double quotes. Directories named `archive`, `node_modules`, `vendor`, and any `-snapshots` directory are skipped whole. The vendored Chrome skill at `.claude/skills/modern-web-guidance/` is skipped as a repo-root prefix, so its pinned text keeps matching the hash in `skills-lock.json`.
 
 Nothing here restricts what goes inside a code span. Quote a tell inside backticks when a doc needs to show one.
 

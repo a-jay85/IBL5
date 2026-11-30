@@ -32,8 +32,8 @@ const EXCLUDED_RELATIVE_FRAGMENTS = [
     'node_modules/',
 ];
 
-// Vendored third-party skill trees, pinned in skills-lock.json and kept
-// byte-identical (no frontmatter can be added). Matched as a repo-root
+// Vendored third-party skill trees, pinned in skills-lock.json; every edit
+// must keep the lock hash in step (no frontmatter). Matched as a repo-root
 // prefix only, so a lookalike sibling dir or a nested copy is still checked.
 const VENDORED_SKILL_PREFIXES = [
     '.claude/skills/modern-web-guidance/',

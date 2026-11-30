@@ -375,6 +375,59 @@ class ApiKeysViewTest extends TestCase
         $this->assertStringNotContainsString("\$summary['refresh_token_enc']", $source);
     }
 
+    public function testRevokeFormCarriesConfirmMessageAndStartsDisabled(): void
+    {
+        $html = $this->view->renderActiveKeyState(self::activeKeyStatus());
+
+        $this->assertStringContainsString(
+            'data-ibl-confirm="Are you sure? You will need to generate a new key and update any spreadsheets that use the current one.">',
+            $html
+        );
+        $this->assertStringContainsString(
+            '<button type="submit" class="ibl-btn ibl-btn--danger" disabled data-ibl-confirm-submit>Revoke Key</button>',
+            $html
+        );
+        $this->assertStringNotContainsString('onsubmit=', $html);
+    }
+
+    public function testGoogleDisconnectFormCarriesConfirmMessageAndStartsDisabled(): void
+    {
+        $html = $this->view->renderGoogleSheetCard(self::googleSummary(), true);
+
+        $this->assertStringContainsString(
+            'data-ibl-confirm="Disconnect Google? The spreadsheet stays in your Drive but will stop updating.">',
+            $html
+        );
+        $this->assertStringContainsString(
+            '<button type="submit" id="google-sheet-disconnect" class="ibl-btn ibl-btn--danger" disabled data-ibl-confirm-submit>Disconnect</button>',
+            $html
+        );
+        $this->assertStringNotContainsString('onsubmit=', $html);
+    }
+
+    public function testKeyInputsUseSelectTextAction(): void
+    {
+        $html = $this->view->renderNewKeyState('ibl_abcdef1234567890abcdef1234567890');
+
+        $this->assertSame(2, substr_count($html, 'readonly data-ibl-action="select-text">'));
+        $this->assertStringNotContainsString('onclick=', $html);
+    }
+
+    /**
+     * @return array{key_prefix: string, permission_level: string, rate_limit_tier: string, is_active: int, created_at: string, last_used_at: ?string}
+     */
+    private static function activeKeyStatus(): array
+    {
+        return [
+            'key_prefix' => 'ibl_abcd',
+            'permission_level' => 'public',
+            'rate_limit_tier' => 'standard',
+            'is_active' => 1,
+            'created_at' => '2026-01-01 00:00:00',
+            'last_used_at' => null,
+        ];
+    }
+
     public function testRenderFlashEscapesTextAndReturnsEmptyForNull(): void
     {
         $this->assertSame('', $this->view->renderFlash(null));

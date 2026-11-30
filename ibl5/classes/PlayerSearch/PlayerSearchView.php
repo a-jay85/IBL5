@@ -395,38 +395,10 @@ class PlayerSearchView implements PlayerSearchViewInterface
         ob_start();
         ?>
     <div class="flex flex-wrap items-center justify-center gap-3">
-        <button type="button" class="d-btn d-btn-ghost" onclick="resetPlayerSearch();">Reset</button>
+        <button type="button" class="d-btn d-btn-ghost" data-ibl-action="player-search-reset">Reset</button>
         <button type="submit" class="d-btn d-btn-primary">Search for Player</button>
     </div>
 </form>
-
-<script type="text/javascript">
-function resetPlayerSearch() {
-    var form = document.forms['Search'];
-    if (!form) {
-        return;
-    }
-
-    var inputs = form.getElementsByTagName('input');
-    var selects = form.getElementsByTagName('select');
-
-    // Clear all text input fields
-    for (var i = 0; i < inputs.length; i++) {
-        if (inputs[i].type === 'text') {
-            inputs[i].value = '';
-        }
-    }
-
-    // Clear all select fields except 'active'
-    for (var i = 0; i < selects.length; i++) {
-        if (selects[i].name !== 'active') {
-            selects[i].value = '';
-        }
-    }
-
-    return false;
-}
-</script>
         <?php
         return (string) ob_get_clean();
     }

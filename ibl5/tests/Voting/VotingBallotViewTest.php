@@ -12,43 +12,28 @@ class VotingBallotViewTest extends TestCase
 {
     private VotingBallotView $view;
 
-    private const string PINNED_ASG_HTML = '<form name="ASGVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><script>
-function ShowAndHideGM() {
-    var x = document.getElementById(\'GM\');
-    var t = document.querySelector(\'[aria-controls="GM"]\');
-    if (x.classList.contains(\'voting-collapsed\')) {
-        x.classList.remove(\'voting-collapsed\');
-        t.setAttribute(\'aria-expanded\', \'true\');
-        if (typeof window.IBL_refreshResponsiveTables === \'function\') {
-            window.IBL_refreshResponsiveTables();
-        }
-    } else {
-        x.classList.add(\'voting-collapsed\');
-        t.setAttribute(\'aria-expanded\', \'false\');
-    }
-}
-</script><div class="voting-category" onclick="ShowAndHideGM()"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="GM">GM of the Year</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="GM" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>Vote</th><th>Name</th><th>Team</th></tr></thead><tbody><tr><td><input type="checkbox" name="GM[]" value="Pat O&apos;Brien, Boston Celtics"></td><td>Pat O&apos;Brien</td><td>Boston Celtics</td></tr><tr><td><input type="checkbox" name="GM[]" value="Jane Roe, Chicago Bulls"></td><td>Jane Roe</td><td>Chicago Bulls</td></tr></tbody></table><input type="hidden" name="teamname" value="Test Team"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
+    private const string PINNED_ASG_HTML = '<form name="ASGVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="GM"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="GM">GM of the Year</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="GM" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>Vote</th><th>Name</th><th>Team</th></tr></thead><tbody><tr><td><input type="checkbox" name="GM[]" value="Pat O&apos;Brien, Boston Celtics"></td><td>Pat O&apos;Brien</td><td>Boston Celtics</td></tr><tr><td><input type="checkbox" name="GM[]" value="Jane Roe, Chicago Bulls"></td><td>Jane Roe</td><td>Chicago Bulls</td></tr></tbody></table><input type="hidden" name="teamname" value="Test Team"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
 
-    private const string PINNED_EOY_HTML = '<form name="EOYVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><script>
-function ShowAndHideGM() {
-    var x = document.getElementById(\'GM\');
-    var t = document.querySelector(\'[aria-controls="GM"]\');
-    if (x.classList.contains(\'voting-collapsed\')) {
-        x.classList.remove(\'voting-collapsed\');
-        t.setAttribute(\'aria-expanded\', \'true\');
-        if (typeof window.IBL_refreshResponsiveTables === \'function\') {
-            window.IBL_refreshResponsiveTables();
-        }
-    } else {
-        x.classList.add(\'voting-collapsed\');
-        t.setAttribute(\'aria-expanded\', \'false\');
-    }
-}
-</script><div class="voting-category" onclick="ShowAndHideGM()"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="GM">GM of the Year</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="GM" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>1st</th><th>2nd</th><th>3rd</th><th>Name</th><th>Team</th></tr></thead><tbody><tr><td><input type="radio" name="GM[1]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[2]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[3]" value="Pat O&apos;Brien, Boston Celtics"></td><td>Pat O&apos;Brien</td><td>Boston Celtics</td></tr><tr><td><input type="radio" name="GM[1]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[2]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[3]" value="Jane Roe, Chicago Bulls"></td><td>Jane Roe</td><td>Chicago Bulls</td></tr></tbody></table><input type="hidden" name="teamname" value="Test Team"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
+    private const string PINNED_EOY_HTML = '<form name="EOYVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="GM"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="GM">GM of the Year</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="GM" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>1st</th><th>2nd</th><th>3rd</th><th>Name</th><th>Team</th></tr></thead><tbody><tr><td><input type="radio" name="GM[1]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[2]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[3]" value="Pat O&apos;Brien, Boston Celtics"></td><td>Pat O&apos;Brien</td><td>Boston Celtics</td></tr><tr><td><input type="radio" name="GM[1]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[2]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[3]" value="Jane Roe, Chicago Bulls"></td><td>Jane Roe</td><td>Chicago Bulls</td></tr></tbody></table><input type="hidden" name="teamname" value="Test Team"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
 
     protected function setUp(): void
     {
         $this->view = new VotingBallotView();
+    }
+
+    /**
+     * The 'voting-toggle' entry of the delegated actions script, the last click action.
+     */
+    private function votingToggleSource(): string
+    {
+        // phpunit-hygiene-allow: the toggle body is a JS file with no PHP seam to execute
+        $source = (string) file_get_contents(__DIR__ . '/../../jslib/ui-actions.js');
+        $start = strpos($source, "'voting-toggle': function");
+        $end = strpos($source, 'var changeActions');
+        $this->assertIsInt($start);
+        $this->assertIsInt($end);
+
+        return substr($source, $start, $end - $start);
     }
 
     public function testImplementsInterface(): void
@@ -326,7 +311,7 @@ function ShowAndHideGM() {
         $this->assertSame(self::PINNED_EOY_HTML, $html);
     }
 
-    public function testRenderShowsShowHideScript(): void
+    public function testCategoryHeaderNamesItsToggleTarget(): void
     {
         $categories = [
             [
@@ -339,7 +324,7 @@ function ShowAndHideGM() {
 
         $html = $this->view->renderBallotForm('action.php', 'Test', 1, 'Playoffs', $categories);
 
-        $this->assertStringContainsString('ShowAndHideMVP', $html);
+        $this->assertStringContainsString('data-ibl-target-id="MVP"', $html);
     }
 
     public function testCategoryHeaderRendersKeyboardToggleButton(): void
@@ -363,6 +348,16 @@ function ShowAndHideGM() {
 
     public function testShowHideScriptFlipsAriaExpandedInBothBranches(): void
     {
+        $js = $this->votingToggleSource();
+
+        $this->assertStringContainsString('document.querySelector(\'[aria-controls="\' + code + \'"]\')', $js);
+        $this->assertStringContainsString("t.setAttribute('aria-expanded', 'true');", $js);
+        $this->assertStringContainsString("t.setAttribute('aria-expanded', 'false');", $js);
+        $this->assertSame(2, substr_count($js, "t.setAttribute('aria-expanded'"));
+    }
+
+    public function testCategoryToggleUsesDataActionWithoutInlineScript(): void
+    {
         $categories = [
             [
                 'code' => 'MVP',
@@ -372,12 +367,15 @@ function ShowAndHideGM() {
             ],
         ];
 
-        $html = $this->view->renderBallotForm('action.php', 'Test', 1, 'Playoffs', $categories);
+        $ballot = $this->view->renderBallotForm('action.php', 'Test', 1, 'Playoffs', $categories);
+        $expander = $this->view->renderResultsExpander('<p>RESULTS</p>');
 
-        $this->assertStringContainsString('document.querySelector(\'[aria-controls="MVP"]\')', $html);
-        $this->assertStringContainsString("t.setAttribute('aria-expanded', 'true');", $html);
-        $this->assertStringContainsString("t.setAttribute('aria-expanded', 'false');", $html);
-        $this->assertSame(2, substr_count($html, "setAttribute('aria-expanded'"));
+        $this->assertStringContainsString('data-ibl-action="voting-toggle" data-ibl-target-id="MVP"', $ballot);
+        $this->assertStringContainsString('data-ibl-action="voting-toggle" data-ibl-target-id="Results"', $expander);
+        foreach ([$ballot, $expander] as $html) {
+            $this->assertStringNotContainsString('<script', $html);
+            $this->assertStringNotContainsString('ShowAndHide', $html);
+        }
     }
 
     public function testCategoryToggleButtonEscapesTitle(): void
@@ -399,43 +397,24 @@ function ShowAndHideGM() {
 
     public function testShowHideScriptCallsRefreshResponsiveTables(): void
     {
-        $categories = [
-            [
-                'code' => 'MVP',
-                'title' => 'Most Valuable Player',
-                'instruction' => 'Select THREE.',
-                'candidates' => [],
-            ],
-        ];
+        $js = $this->votingToggleSource();
 
-        $html = $this->view->renderBallotForm('action.php', 'Test', 1, 'Playoffs', $categories);
-
-        $this->assertStringContainsString('IBL_refreshResponsiveTables', $html);
-        $this->assertStringContainsString("typeof window.IBL_refreshResponsiveTables === 'function'", $html);
-        $this->assertStringContainsString('window.IBL_refreshResponsiveTables();', $html);
+        $this->assertStringContainsString("typeof window.IBL_refreshResponsiveTables === 'function'", $js);
+        $this->assertStringContainsString('window.IBL_refreshResponsiveTables();', $js);
     }
 
     public function testShowHideScriptTogglesCollapsedClass(): void
     {
-        $categories = [
-            [
-                'code' => 'MVP',
-                'title' => 'Most Valuable Player',
-                'instruction' => 'Select THREE.',
-                'candidates' => [],
-            ],
-        ];
+        $js = $this->votingToggleSource();
 
-        $html = $this->view->renderBallotForm('action.php', 'Test', 1, 'Playoffs', $categories);
+        $this->assertStringContainsString("x.classList.contains('voting-collapsed')", $js);
+        $this->assertStringContainsString("x.classList.remove('voting-collapsed');", $js);
+        $this->assertStringContainsString("x.classList.add('voting-collapsed');", $js);
+        $this->assertStringNotContainsString('style.display', $js);
 
-        $this->assertStringContainsString("x.classList.contains('voting-collapsed')", $html);
-        $this->assertStringContainsString("x.classList.remove('voting-collapsed');", $html);
-        $this->assertStringContainsString("x.classList.add('voting-collapsed');", $html);
-        $this->assertStringNotContainsString('style.display', $html);
-
-        $removeAt = strpos($html, "x.classList.remove('voting-collapsed');");
-        $refreshAt = strpos($html, 'window.IBL_refreshResponsiveTables();');
-        $addAt = strpos($html, "x.classList.add('voting-collapsed');");
+        $removeAt = strpos($js, "x.classList.remove('voting-collapsed');");
+        $refreshAt = strpos($js, 'window.IBL_refreshResponsiveTables();');
+        $addAt = strpos($js, "x.classList.add('voting-collapsed');");
         $this->assertIsInt($removeAt);
         $this->assertIsInt($refreshAt);
         $this->assertIsInt($addAt);
@@ -470,7 +449,7 @@ function ShowAndHideGM() {
     {
         $html = $this->view->renderResultsExpander('<p>RESULTS</p>');
 
-        $this->assertStringContainsString('ShowAndHideResults', $html);
+        $this->assertStringContainsString('data-ibl-target-id="Results"', $html);
         $this->assertStringContainsString('Voting Results', $html);
         $this->assertStringContainsString(
             '<p class="voting-category-instruction"><em>Tap/click to reveal/hide results.</em></p>',
@@ -485,7 +464,7 @@ function ShowAndHideGM() {
         $html = $this->view->renderResultsExpander('<p>RESULTS</p>');
 
         $this->assertStringContainsString(
-            '<div class="voting-category" onclick="ShowAndHideResults()"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="Results">Voting Results</button></h2>',
+            '<div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="Results"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="Results">Voting Results</button></h2>',
             $html
         );
     }
@@ -498,8 +477,8 @@ function ShowAndHideGM() {
         $this->assertStringContainsString('<div id="Results" class="voting-collapsed">', $html);
         $this->assertStringNotContainsString('style=', $html);
         // The expander's own toggle must target the class the container starts with.
-        $this->assertStringContainsString("getElementById('Results')", $html);
-        $this->assertStringContainsString("x.classList.contains('voting-collapsed')", $html);
+        $this->assertStringContainsString('data-ibl-target-id="Results"', $html);
+        $this->assertStringContainsString("x.classList.contains('voting-collapsed')", $this->votingToggleSource());
         $this->assertLessThan(
             strpos($html, '<p>RESULTS</p>'),
             strpos($html, 'id="Results"'),

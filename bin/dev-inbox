@@ -140,7 +140,7 @@ if [ "$MERGED" = 1 ]; then
         rows=$("$GH_BIN" pr list --repo a-jay85/IBL5 --state merged --search "$search" --limit "$limit" \
             --json number,mergedAt,headRefName,title,url \
             --jq 'sort_by(.mergedAt)[] | [.number, (.mergedAt | fromdate), (.mergedAt | fromdate | localtime | strftime("%Y-%m-%dT%H:%M:%S")), .headRefName, .title, .url] | @tsv' \
-            2>/dev/null) || return 1
+            2>"$GH_ERR_FILE") || { GH_RC=$?; return 1; }
         while IFS=$'\t' read -r num epoch ts branch title url; do
             case "$num" in ''|*[!0-9]*) continue ;; esac
             case "$epoch" in ''|*[!0-9]*) continue ;; esac
@@ -167,10 +167,21 @@ if [ "$MERGED" = 1 ]; then
         if [ "$left" -lt 500 ]; then echo "$SLOW_POLL"; else echo "$POLL"; fi
     }
 
+    # gh's stderr from the last fetch, so a failure can say why it failed.
+    GH_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/dev-inbox-gh.XXXXXX") || exit 1
+    trap 'rm -f "$GH_ERR_FILE"' EXIT
+    GH_RC=0
+
     gh_failed() { # mark [what-happens-next]
         # A failure after start gets ⚠️, so it prints yellow and a dead window
         # does not look like a quiet one. It never rings, since gh keeps retrying.
-        printf '@@ %s merged dev-inbox\n  %sgh pr list failed%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "${2:+; $2}"
+        # Below it go the last 3 lines gh printed, each cut to 200 characters, or
+        # gh's exit code when it printed nothing. render drops control bytes.
+        local why
+        why=$(grep -v '^[[:space:]]*$' "$GH_ERR_FILE" | tail -n 3 | cut -c1-200 | sed 's/^/  gh: /') || why=""
+        [ -n "$why" ] || why="  gh exited ${GH_RC} and printed no error"
+        printf '@@ %s merged dev-inbox\n  %sgh pr list failed%s\n%s\n' \
+            "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "${2:+; $2}" "$why"
     }
 
     {

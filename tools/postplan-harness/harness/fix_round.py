@@ -348,7 +348,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
                   commit, recheck, already_tried, clock=time.monotonic, env=None,
                   inputs=None, mutation_check=None, fidelity_fix=None,
                   conflict_rereview=None, security_bar=None, prior=None,
-                  deadline_at=None, meta_fix=None) -> dict:
+                  deadline_at=None, meta_fix=None, body_snapshot=None) -> dict:
     """Run one round. Always writes ``fix-round.json`` and returns this round's record.
 
     ``record["status"]`` is one of skipped, no-change, accepted, rejected, aborted.
@@ -406,7 +406,13 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             raise _Reject("timeout")
         return remaining
 
+    def _restore_body() -> None:
+        if body_snapshot is None:  # no snapshot was requested
+            return
+        record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+
     def _discard(cause) -> None:
+        _restore_body()  # before the undo: a failed undo must not skip it
         restore(res, snap)
         try:
             clean_tree(git)
@@ -599,6 +605,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
         if git.head() == head_before:
             _prove_mutations()
             _rereview_conflict()
+            _restore_body()  # the round committed nothing, so its body edits describe no code
             record["status"] = "no-change"
             acted = (items or mi or held_worked or stale
                      or record["fidelity"].get("ran")

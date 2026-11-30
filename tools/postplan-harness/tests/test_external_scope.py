@@ -2,6 +2,7 @@
 non-workflow external paths."""
 import os
 import re
+import subprocess
 import sys
 
 import pytest
@@ -430,6 +431,74 @@ def test_dm_log_alias_of_other_send_file_default_is_one_way():
 
 def test_dm_printf_attached_v_flag_is_one_way():
     assert external_send_change(DM, _dm(350, "+    printf -vTO '%s' 123")) is not None
+
+
+# Shapes bash evaluates as arithmetic, so each one assigns TO (backlog#1970).
+_DM_SUBSTR_SHAPES = [
+    'echo "${chunk:TO=0}"',
+    "echo ${chunk:TO=0}",
+    'echo "${chunk: TO=0}"',
+    'echo "${chunk:0:TO=0}"',
+    'echo "${chunk:TO++}"',
+    'echo "${chunk: -(TO=1)}"',
+]
+_DM_DBL_BRACKET_SHAPES = [
+    "[[ TO=5 -eq 5 ]]",
+    '[[ "TO=5" -eq 5 ]]',
+    "[[ TO++ -gt 0 ]]",
+    "[[ ++TO -eq 5 ]]",
+    "[[ TO+=1 -eq 5 ]]",
+    "if [[ TO=5 -eq 5 ]]; then :; fi",
+    '[[ "TO = 6" -eq 6 ]]',
+]
+_DM_PRINTF_V_SHAPES = [
+    "printf \"-vTO\" '%s' 123",
+    "printf '-vTO' '%s' 123",
+    'printf -"v" TO 1',
+    r"printf \-vTO 1",
+    "printf $'-vTO' 1",
+]
+_DM_LOCAL_INT_SHAPES = [
+    "local -i x='TO=5'",
+    "local -ri x=TO=5",
+]
+# Near misses: bash assigns nothing here, and the detector must stay quiet.
+_DM_NEAR_MISS_SHAPES = [
+    pytest.param('echo "${chunk:-TO=0}"', id="substr_default"),
+    pytest.param('echo "${chunk#TO=1}"', id="substr_prefix_strip"),
+    pytest.param('echo "${chunk:+TO=2}"', id="substr_alternate"),
+    pytest.param('echo "${chunk:0:5}"', id="substr_plain"),
+    pytest.param('printf -- "-vTO"', id="printf_end_of_options"),
+    pytest.param("printf '%s' -vTO", id="printf_format_first"),
+    pytest.param('[ "$a" = b ]', id="single_bracket"),
+    pytest.param("test TO=5 -eq 5", id="test_builtin"),
+    pytest.param("local x='TO=5'", id="local_plain"),
+    pytest.param("local -i x=5", id="local_int_literal"),
+]
+
+
+def _dm_bash_to_after(line):
+    """TO after the runner's bash runs `line` inside a function (so `local` works)."""
+    script = f'TO=orig; chunk=abcdef; a=x; f() {{ {line}; }}; f >/dev/null 2>&1; printf %s "$TO"'
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+    return done.stdout
+
+
+@pytest.mark.parametrize(
+    "line", _DM_SUBSTR_SHAPES + _DM_DBL_BRACKET_SHAPES + _DM_PRINTF_V_SHAPES + _DM_LOCAL_INT_SHAPES
+)
+def test_dm_bypass_shapes_assign_under_bash(line):
+    assert _dm_bash_to_after(line) != "orig"
+
+
+@pytest.mark.parametrize("line", _DM_NEAR_MISS_SHAPES)
+def test_dm_near_miss_shapes_leave_send_vars_under_bash(line):
+    assert _dm_bash_to_after(line) == "orig"
+
+
+@pytest.mark.parametrize("line", _DM_NEAR_MISS_SHAPES)
+def test_dm_near_miss_shapes_stay_quiet(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) is None
 
 
 def test_dm_local_nameref_to_send_var_is_one_way():

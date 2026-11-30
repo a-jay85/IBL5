@@ -1150,6 +1150,11 @@ CI	bun	seq 3 | xargs -I{} sh -c "bunx vitest run x.test.ts"
 CI	go	seq 3 | xargs -I{} sh -c "go test ./..."
 CI	go	seq 3 | xargs -I{} go test ./...
 CI	go	test -f x && go test ./...
+CI	bun	seq 3 | xargs -I{} bunx vitest run x.test.ts
+CI	bun	seq 3 | xargs -n1 bun test
+LOCAL	-	seq 1 | xargs -I{} bunx x https://iblhoops.net/ibl5/
+LOCAL	-	seq 1 | xargs -I{} php -r "echo file_get_contents(1);" https://iblhoops.net/ibl5/
+CI	db,web	seq 1 | xargs -I{} php x.php http://localhost/ibl5/
 ROUTING_TABLE_EOF
 
 start_case case_routing_table

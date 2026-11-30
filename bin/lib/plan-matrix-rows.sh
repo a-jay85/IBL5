@@ -415,7 +415,9 @@ PLAN_ROW_SHC_RE='(sh|bash)[[:space:]]+-l?c[[:space:]]+["'"'"'][[:space:]]*'
 # bun or bunx as a command word (row start, or after $(, <(, >(, a backtick,
 # |, ;, & or !). A file name such as ibl5/index.php is not a command word.
 # The ! matches _row_first_word, which strips a leading ! before it routes.
-PLAN_ROW_FETCH_SEG_RE='(^|[[:space:]|;&`!('"'"'"])curl[[:space:]]|(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*(php|bun|bunx)([[:space:]]|$)|docker compose exec -T php[[:space:]]+(php|bun|bunx)([[:space:]]|$)'
+# xargs and its options (PLAN_ROW_XARGS_RE) may stand between the command-word
+# position and php, bun or bunx, as in seq 3 | xargs -I{} php x.php <url>.
+PLAN_ROW_FETCH_SEG_RE='(^|[[:space:]|;&`!('"'"'"])curl[[:space:]]|(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*('"$PLAN_ROW_XARGS_RE"')?(php|bun|bunx)([[:space:]]|$)|docker compose exec -T php[[:space:]]+(php|bun|bunx)([[:space:]]|$)'
 
 # _fetch_split <cmd> — splits cmd at each fetching command. For segment i,
 # _FS_PRE[i] is the text before its arguments (ending with the command word)

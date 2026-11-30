@@ -204,6 +204,64 @@ def restore(res, snap: dict) -> None:
         setattr(res, k, list(v))
 
 
+BODY_DISCARD_BASENAME = "fix-round-discarded-body.md"
+_BODY_UNRESTORED = ("no-snapshot", "read-failed", "write-failed")
+
+
+def snapshot_pr_body(gh, pr, log):
+    """Read the PR body before a round.
+
+    None means there is no PR, so no restore applies. "" means the read failed or came back
+    blank, so a later discard reports ``no-snapshot``. The fix round's remediation agent can
+    run a raw `gh pr edit` (backlog#2092), so a discarded round writes this text back."""
+    if not pr:
+        return None
+    try:
+        body = gh.pr_body_fresh() or ""
+    except Exception as e:  # noqa: BLE001 - a failed read only disables the restore
+        log(f"fix-round: PR body snapshot failed ({e!r}); a discard will not restore the body")
+        return ""
+    if not body.strip():
+        log("fix-round: PR body snapshot empty; a discard will not restore the body")
+        return ""
+    return body
+
+
+def restore_pr_body(gh, pr, snap, *, out_dir, log) -> dict:
+    """Write the pre-round PR body back after a discarded round. Never raises.
+
+    Compare-before-write: no write when the body is unchanged or unreadable. The replaced
+    text is saved to ``BODY_DISCARD_BASENAME`` in the run dir so an owner edit made during
+    the round can be recovered."""
+    if not pr:
+        return {"restored": False, "reason": "no-pr"}
+    if not snap:
+        return {"restored": False, "reason": "no-snapshot"}
+    try:
+        cur = gh.pr_body_fresh() or ""
+    except Exception as e:  # noqa: BLE001 - a failed read is reported in the digest
+        log(f"fix-round: PR body restore skipped, read failed ({e!r})")
+        return {"restored": False, "reason": "read-failed"}
+    if not cur.strip():
+        log("fix-round: PR body restore skipped, current body unreadable")
+        return {"restored": False, "reason": "read-failed"}
+    if cur == snap:
+        return {"restored": False, "reason": "unchanged"}
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, BODY_DISCARD_BASENAME), "w") as fh:
+            fh.write(cur)
+    except OSError as e:
+        log(f"fix-round: could not save the discarded PR body ({e!r})")
+    try:
+        gh.pr_edit_body(pr, snap)
+    except Exception as e:  # noqa: BLE001 - a failed write is reported in the digest
+        log(f"fix-round: PR body restore FAILED ({e!r}); the body may describe discarded code")
+        return {"restored": False, "reason": "write-failed"}
+    log("fix-round: PR body restored to its pre-round text")
+    return {"restored": True, "reason": "restored"}
+
+
 def _write(out_dir: str, record: dict) -> dict:
     try:
         os.makedirs(out_dir, exist_ok=True)
@@ -700,7 +758,7 @@ def summary_line(record: dict) -> str:
     from harness import nit_round
     base = "" if (record and set(record) <= {"nit"}) else _hold_summary_line(record)
     nit = nit_round.summary_line((record or {}).get("nit"))
-    return " ".join(p for p in (base, nit) if p)
+    return " ".join(p for p in (base, *_pr_body_rows(record or {}), nit) if p)
 
 
 def digest_rows(record: dict) -> list:
@@ -744,9 +802,16 @@ def _round_line(record: dict) -> str:
     return ""
 
 
+def _pr_body_rows(record: dict) -> list:
+    """One warning per round whose PR body restore did not land (backlog#2092)."""
+    reasons = [(r.get("pr_body") or {}).get("reason") for r in record.get("rounds") or [record]]
+    return [f"**Fix round PR body not restored ({reason}):** compare the PR body with the diff "
+            "before approving." for reason in reasons if reason in _BODY_UNRESTORED]
+
+
 def _hold_digest_rows(record: dict) -> list:
     """One merge-digest row per repair that reached the plan file, across both rounds."""
-    rows = _digest_rows_one(record)
+    rows = _pr_body_rows(record) + _digest_rows_one(record)
     for extra in (record.get("rounds") or [])[1:]:
         rows += _digest_rows_one(extra)
     return rows

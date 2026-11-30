@@ -128,9 +128,9 @@ class TeamTableService implements TeamTableServiceInterface
     }
 
     /**
-     * Tab keys => labels for the tab-path wrapper. The playoffs tab appears
-     * (between chunk and contracts) only outside the Regular Season.
-     * buildDropdownGroups() keeps its own copy of this list on purpose.
+     * View keys => labels. Both the tab path and the dropdown's Views group
+     * use this list. The playoffs entry appears (between chunk and contracts)
+     * only during the Playoffs, Draft and Free Agency phases.
      *
      * @return array<string, string>
      */
@@ -307,20 +307,7 @@ class TeamTableService implements TeamTableServiceInterface
         $groups = [];
 
         // Views group
-        $views = [
-            'ratings' => 'Ratings',
-            'total_s' => 'Season Totals',
-            'avg_s' => 'Season Averages',
-            'per36mins' => 'Per 36 Minutes',
-            'chunk' => 'Sim Averages',
-        ];
-
-        if (in_array($season->phase, ["Playoffs", "Draft", "Free Agency"], true)) {
-            $views['playoffs'] = 'Playoffs Averages';
-        }
-
-        $views['contracts'] = 'Contracts';
-        $groups['Views'] = $views;
+        $groups['Views'] = self::tabDefinitions($season);
 
         // Location
         $groups['Location'] = [

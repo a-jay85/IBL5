@@ -523,6 +523,18 @@ def test_dm_substr_sets_skips_real_discord_dm_lines():
         assert not _dm_substr_sets(line), line
 
 
+@pytest.mark.parametrize("line", _DM_DBL_BRACKET_SHAPES)
+def test_dm_double_bracket_operand_assignment_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "send-change"
+
+
+def test_dm_dbl_bracket_sets_ignores_string_equality():
+    from harness.external_scope import _dm_dbl_bracket_sets
+
+    assert not _dm_dbl_bracket_sets("[[ $a = b && n -gt 0 ]]")
+    assert not _dm_dbl_bracket_sets("[[ $a == b && n -gt 0 ]]")
+
+
 def test_dm_local_nameref_to_send_var_is_one_way():
     sec = _dm(350, "+    local -n r=TO", '+    r="$OTHER"')
     assert external_send_change(DM, sec) is not None

@@ -14,6 +14,7 @@ the same contract as `workflow_scope.workflow_send_change`.
 from __future__ import annotations
 
 import re
+import shlex
 
 from harness.workflow_scope import _HUNK_RE, _R_BAD_HUNK, _R_BAD_SECTION, _R_TRUNCATED, _SECTION_META
 
@@ -51,6 +52,7 @@ _DM_ARITH_SET_RE = re.compile(
 _DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
 # The name part of `${name:`, `${1:`, `${@:`, `${!name:`; a `[..]` subscript may follow.
 _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*])")
+_DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -741,6 +743,33 @@ def _dm_substr_sets(text: str) -> bool:
     return False
 
 
+def _dm_shell_words(text: str) -> list[str]:
+    """Words of `text` with quotes and backslashes removed; a plain split when shlex cannot parse it."""
+    flat = text.replace("$'", "'").replace('$"', '"')
+    try:
+        return shlex.split(flat, posix=True)
+    except ValueError:
+        return [re.sub(r"[\"'\\]", "", w) for w in flat.split()]
+
+
+def _dm_dbl_bracket_sets(text: str) -> bool:
+    """True when an operand of `-eq`..`-ge` inside `[[ ]]` assigns while bash evaluates it."""
+    if "[[" not in text:
+        return False
+    words = _dm_shell_words(text)
+    inside = False
+    for k, w in enumerate(words):
+        if w == "[[":
+            inside = True
+        elif w.startswith("]]"):
+            inside = False
+        elif inside and w in _DM_ARITH_CMP:
+            for operand in words[k - 1:k] + words[k + 1:k + 2]:
+                if _DM_SET_OP_RE.search(operand):
+                    return True
+    return False
+
+
 def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
     """A reason when a `bin/discord-dm` change can reach a recipient or change what is sent."""
     new_funcs: set[str] = set()
@@ -793,6 +822,8 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                     if _DM_ARITH_SET_RE.search(text):
                         return _R_SEND
                     if _dm_substr_sets(text):
+                        return _R_SEND
+                    if _dm_dbl_bracket_sets(text):
                         return _R_SEND
                     stmts = _dm_split(text)
                     if stmts is None:

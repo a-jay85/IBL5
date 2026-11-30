@@ -133,7 +133,7 @@ class PlayerMenuView
                 </div>
             </div>
             <?php endforeach; ?>
-            <select class="plr-nav__mobile-select" onchange="if(this.value) window.location.href=this.value;" aria-label="Navigate player pages">
+            <select class="plr-nav__mobile-select" data-ibl-change="navigate" aria-label="Navigate player pages">
                 <?php foreach ($groups as $groupName => $pageTypes): ?>
                 <optgroup label="<?= \Security\HtmlSanitizer::e($groupName) ?>">
                     <?php foreach ($pageTypes as $pageType):

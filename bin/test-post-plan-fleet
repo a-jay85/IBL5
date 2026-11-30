@@ -398,6 +398,40 @@ clean_slots
 end_case dm-seam-runner-line
 fi
 
+# The runner exports POSTPLAN_FAILDM_OWNER=post-plan-fleet only when notify() can send, so
+# bin/post-plan-fail-dm stays silent and the fleet's one end-of-run DM is the alert.
+# --no-dm or a missing discord-dm leaves it unset, so the early failure DM still goes out.
+_faildm_owner_of() {  # $1 = runner path, $2 = NOTIFY, $3 = DISCORD_DM; prints the value
+    local runner="$1" block
+    block=$(sed -n '/^if ljob_dm_ready post-plan-fleet >\/dev\/null; then$/,/^fi$/p' "$runner")
+    [ -n "$block" ] || { echo "no-block"; return; }
+    ( unset POSTPLAN_FAILDM_OWNER
+      eval "$(sed -n '/^ljob_dm_ready () $/,/^}$/p' "$runner")"
+      NOTIFY="$2" DISCORD_DM="$3"
+      eval "$block"
+      printf '%s' "${POSTPLAN_FAILDM_OWNER:-unset}" )
+}
+if should_run "runner-faildm-owner"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-1901.sh
+POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 >/dev/null 2>&1
+_fo_r=/tmp/post-plan-fleet-runner-1901.sh
+_fo_dm="$SCRATCH/faildm-owner-dm"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$_fo_dm"
+chmod +x "$_fo_dm"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$_fo_dm")
+[ "$_fo_v" = post-plan-fleet ] \
+    || fail "runner-faildm-owner: notify on: want post-plan-fleet, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 0 "$_fo_dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: --no-dm: want unset, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$SCRATCH/no-such-dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: no discord-dm: want unset, got $_fo_v"
+rm -f "$_fo_r"
+clean_slots
+end_case runner-faildm-owner
+fi
+
 # --allow-test-only bakes the flag into the runner header; the stub sees it as an argument.
 # Evaluates only the header assignment plus the timeout line, so no launchd or DM is involved.
 _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file
@@ -1264,7 +1298,9 @@ DMJSON
 
 _DM_CAPTURE="/tmp/pr-ready-test-dm-${_DM_PR}.txt"
 _DM_STUB="$SCRATCH/.local/bin/pr-ready-dm-capture"
-printf '#!/usr/bin/env bash\ncat >> "%s"\n' "$_DM_CAPTURE" > "$_DM_STUB"
+# The stub also logs its argv, one line per send, so a case can check the --error flag.
+_DM_ARGV="/tmp/pr-ready-test-dm-${_DM_PR}.argv"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\ncat >> "%s"\n' "$_DM_ARGV" "$_DM_CAPTURE" > "$_DM_STUB"
 chmod +x "$_DM_STUB"
 
 # _assert_paste_line <case label>: a failure DM ends with the lead-in then the
@@ -1278,7 +1314,7 @@ _assert_paste_line() {
 
 _DM_RUNNER="/tmp/post-plan-fleet-runner-${_DM_PR}.sh"
 _DM_LOG="/tmp/post-plan-fleet-${_DM_PR}.log"
-TMP_LOGS+=("$_DM_CAPTURE" "$_DM_LOG" "$_DM_RUNNER")
+TMP_LOGS+=("$_DM_CAPTURE" "$_DM_ARGV" "$_DM_LOG" "$_DM_RUNNER")
 
 # run_driver bakes POST_PLAN_FLEET_CLAUDE="$CLAUDE_STUB" unconditionally via env; DM cases
 # need their own stubs, so they bypass run_driver and call the driver directly.
@@ -1304,7 +1340,7 @@ eval "$(sed -n '/^derive_status()/,/^}/p' "$DRIVER")"
 # --- case 37: dm-fires-on-marker ----------------------------------------------------------
 if should_run "dm-fires-on-marker"; then
 begin_case
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV"
 _cs37="$SCRATCH/.local/bin/dm-cs-37"
 cat > "$_cs37" <<'STUB'
 #!/usr/bin/env bash
@@ -1325,13 +1361,15 @@ grep -q 'RESULT READY' "$_DM_CAPTURE" \
     || fail "dm-fires-on-marker: DM missing 'RESULT READY'"
 ! grep -q 'postplan-fix' "$_DM_CAPTURE" \
     || fail "dm-ready: READY DM must not carry a paste line"
+[[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] \
+    || fail "dm-ready: READY DM must go to the plain DM, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
 end_case dm-fires-on-marker
 fi
 
 # --- case 38: dm-fires-on-stop-line -------------------------------------------------------
 if should_run "dm-fires-on-stop-line"; then
 begin_case
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV"
 _cs38="$SCRATCH/.local/bin/dm-cs-38"
 printf '#!/usr/bin/env bash\nprintf "STOP: xyzzy-test-stop-reason\n"\n' > "$_cs38"
 chmod +x "$_cs38"
@@ -1346,6 +1384,8 @@ grep -q 'RESULT STOPPED' "$_DM_CAPTURE" \
 grep -q 'xyzzy-test-stop-reason' "$_DM_CAPTURE" \
     || fail "dm-fires-on-stop-line: DM missing first STOP: line text"
 _assert_paste_line "dm-stopped"
+[[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "--error -" ]] \
+    || fail "dm-stopped: a failure DM must go to #errors, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
 end_case dm-fires-on-stop-line
 fi
 
@@ -1888,6 +1928,137 @@ grep -qF -- 'fix the check named above' <<< "$_dm" \
 ! grep -qF -- 'prefire-verify:' <<< "$_dm" \
     || fail "dm-rc9-no-prefire-fail: a prefire-verify line leaked into the DM ($_dm)"
 end_case dm-rc9-no-prefire-fail-keeps-bail-text
+fi
+
+# --- bail-line selection helpers (cases 51e to 51i) --------------------------------------
+# _dm_bail_case <exit-code>: one fleet DM run whose stub post-plan-now prints the three
+# startup banners, then stdin, then exits <exit-code>. Leaves the DM text in $_dm.
+_dm_bail_case() {
+    clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+    local stub="$SCRATCH/.local/bin/dm-cs-bail"
+    {
+        printf '%s\n' '#!/usr/bin/env bash' "cat <<'STUBOUT'" \
+            "post-plan-now: wt-sync --only: CURRENT" \
+            "post-plan-now: foreground mode on branch 'x' — engine: harness (fails CLOSED)" \
+            "post-plan-now: plan: /tmp/plan.md"
+        cat
+        printf '%s\n' 'STUBOUT' "exit $1"
+    } > "$stub"
+    chmod +x "$stub"
+    POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
+        POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$stub" \
+        run_dm_driver --go >/dev/null 2>&1
+    HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
+    _dm=$(cat "$_DM_CAPTURE" 2>/dev/null || true)
+}
+_dm_no_banners() {
+    ! grep -qE -- 'wt-sync --only|foreground mode on branch|post-plan-now: plan:' <<< "$_dm"
+}
+
+# --- case 51e: dm-bail-drops-banners-keeps-last-bail -------------------------------------
+# Banners first, the real bail last. The bail carries no failure word and shares its first
+# token with the burndown banner, so a too-wide banner pattern would drop it.
+if should_run "dm-bail-drops-banners-keeps-last-bail"; then
+begin_case
+_dm_bail_case 3 <<'EOF'
+post-plan-now: warn — no plan at /tmp/plan.md; the harness will try a slug-drift match
+prefire-verify: matrix row 1: runs in CI (Plan checks), skipped locally: shellcheck --severity=warning bin/x
+progress: filler-marker
+post-plan-now: CLAUDE_HEADLESS=1 — automouse/headless run owns post-plan; skipping auto-fire.
+post-plan-now: postplan-rc=1 harness-rc=0
+EOF
+grep -qF -- 'runner exited rc=3' <<< "$_dm" \
+    || fail "dm-bail-drops-banners: rc=3 verdict missing ($_dm)"
+grep -qF -- 'automouse/headless run owns post-plan' <<< "$_dm" \
+    || fail "dm-bail-drops-banners: last bail line missing ($_dm)"
+_dm_no_banners || fail "dm-bail-drops-banners: a startup banner reached the DM ($_dm)"
+! grep -qF -- 'no plan at' <<< "$_dm" \
+    || fail "dm-bail-drops-banners: the no-plan startup warning reached the DM ($_dm)"
+! grep -qE -- 'severity=warning|filler-marker|postplan-rc=' <<< "$_dm" \
+    || fail "dm-bail-drops-banners: noise reached the DM ($_dm)"
+end_case dm-bail-drops-banners-keeps-last-bail
+fi
+
+# --- case 51f: dm-bail-prefers-failure-lines ---------------------------------------------
+# Unconfirmed arm: last three failure-word lines in log order, each cut to 200 chars.
+# Later filler and the driver's own bookkeeping lines stay out.
+if should_run "dm-bail-prefers-failure-lines"; then
+begin_case
+_pad=$(printf 'z%.0s' $(seq 1 220))
+_dm_bail_case 0 <<EOF
+error: oldest-marker
+step BLOCKED second-marker
+gate paused third-marker
+progress: filler-marker
+harness FAILED crash-marker $_pad
+usage-gate: warn usage-marker
+discord-dm: error discord-marker
+post-plan-fleet: reason=failed fleet-marker
+post-plan-now: harness-run-dir=/nonexistent-run
+post-plan-now: postplan-rc=2 harness-rc=2
+EOF
+grep -qF -- 'unconfirmed' <<< "$_dm" \
+    || fail "dm-bail-prefers: unconfirmed verdict missing ($_dm)"
+_order=$(grep -oE -- 'second-marker|third-marker|crash-marker' <<< "$_dm" | tr '\n' ' ')
+[ "$_order" = 'second-marker third-marker crash-marker ' ] \
+    || fail "dm-bail-prefers: want three failure lines in log order, got '$_order' ($_dm)"
+for _m in oldest-marker filler-marker usage-marker discord-marker fleet-marker harness-run-dir= postplan-rc=; do
+    ! grep -qF -- "$_m" <<< "$_dm" || fail "dm-bail-prefers: $_m reached the DM ($_dm)"
+done
+_dm_no_banners || fail "dm-bail-prefers: a startup banner reached the DM ($_dm)"
+_l=$(grep -m1 -F -- 'crash-marker' <<< "$_dm")
+[ "${#_l}" -eq 200 ] || fail "dm-bail-prefers: crash line is ${#_l} chars, want 200"
+end_case dm-bail-prefers-failure-lines
+fi
+
+# --- case 51g: dm-bail-no-keyword-takes-last-three ---------------------------------------
+if should_run "dm-bail-no-keyword-takes-last-three"; then
+begin_case
+_dm_bail_case 0 <<'EOF'
+progress: oldest-marker
+progress: second-marker
+progress: third-marker
+
+Killed final-marker
+post-plan-now: postplan-rc=1 harness-rc=0
+EOF
+for _m in second-marker third-marker final-marker; do
+    grep -qF -- "$_m" <<< "$_dm" || fail "dm-bail-no-keyword: $_m missing ($_dm)"
+done
+! grep -qF -- 'oldest-marker' <<< "$_dm" \
+    || fail "dm-bail-no-keyword: more than the last three lines ($_dm)"
+_dm_no_banners || fail "dm-bail-no-keyword: a startup banner reached the DM ($_dm)"
+end_case dm-bail-no-keyword-takes-last-three
+fi
+
+# --- case 51h: dm-bail-empty-says-no-failure-line ----------------------------------------
+# Only banners, a blank line and bookkeeping: both the unconfirmed arm and the rc!=0 arm say so.
+if should_run "dm-bail-empty-says-no-failure-line"; then
+begin_case
+for _rc in 0 3; do
+_dm_bail_case "$_rc" <<'EOF'
+
+post-plan-now: postplan-rc=1 harness-rc=0
+EOF
+grep -qE -- '^Fix: no failure line in log; see .*post-plan-fleet-[0-9]+\.log$' <<< "$_dm" \
+    || fail "dm-bail-empty rc=$_rc: fallback line missing ($_dm)"
+_dm_no_banners || fail "dm-bail-empty rc=$_rc: a startup banner reached the DM ($_dm)"
+done
+end_case dm-bail-empty-says-no-failure-line
+fi
+
+# --- case 51i: dm-bail-prefire-fail-suppresses-fallback ----------------------------------
+# A named prefire FAIL line is a failure line: the DM must not also claim there is none.
+if should_run "dm-bail-prefire-fail-suppresses-fallback"; then
+begin_case
+_dm_bail_case 9 <<'EOF'
+prefire-verify: FAIL phpunit: only-fail-marker
+EOF
+grep -qF -- 'only-fail-marker' <<< "$_dm" \
+    || fail "dm-bail-prefire-only: FAIL line missing ($_dm)"
+! grep -qF -- 'no failure line in log' <<< "$_dm" \
+    || fail "dm-bail-prefire-only: fallback printed beside a FAIL line ($_dm)"
+end_case dm-bail-prefire-fail-suppresses-fallback
 fi
 
 # --- case 52: dm-malformed-result-json-falls-back -----------------------------------------

@@ -26,6 +26,11 @@ class HeadersBootstrap implements BootstrapStepInterface
         . "frame-src https://www.google.com; "
         . "connect-src 'self'";
 
+    public static function contentSecurityPolicy(): string
+    {
+        return self::CONTENT_SECURITY_POLICY;
+    }
+
     /**
      * @see BootstrapStepInterface::boot()
      */
@@ -39,7 +44,7 @@ class HeadersBootstrap implements BootstrapStepInterface
         header('X-Frame-Options: SAMEORIGIN');
         header('Referrer-Policy: strict-origin-when-cross-origin');
 
-        header('Content-Security-Policy: ' . self::CONTENT_SECURITY_POLICY);
+        header('Content-Security-Policy: ' . self::contentSecurityPolicy());
 
         $serverName = $_SERVER['SERVER_NAME'] ?? '';
         $isProduction = $serverName !== 'localhost';

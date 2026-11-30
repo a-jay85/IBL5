@@ -596,6 +596,18 @@ run_approval synchronize "" ui-paths human-approved "$B" "$REC"; rc=$?
 expect "approval: changed diff -> rc 1" 1 "$rc"
 want "approval: changed diff -> drop mismatch" "$LAST_OUT" "REASON=mismatch"
 
+# HSR1: the sweep re-runs the gate by workflow_dispatch (backlog#1962). Even with
+# the label held and the stored fingerprint equal to the live one, that action
+# must never record an approval.
+for hsr_label in "" human-approved; do
+    run_approval dispatch "$hsr_label" ui-paths human-approved "$A" "$REC"
+    if [[ "$LAST_OUT" == *VERDICT=* && "$LAST_OUT" != *VERDICT=record* ]]; then
+        h_pass "HSR1 dispatch action never records an approval (event label '$hsr_label')"
+    else
+        h_fail "HSR1 dispatch action never records an approval (event label '$hsr_label')" "output: $LAST_OUT"
+    fi
+done
+
 # G6: whitespace-only edit
 git -C "$R" checkout -q -b ws feat
 write_a "l2 changed " l5 l8
@@ -1045,6 +1057,17 @@ WRITE_BLOCK=$(hs_job_block human-approved-fingerprint)
 # The status-posting job re-settles `All checks settled` after posting, because
 # that aggregator no longer hears this gate finish (Owner amendments, plan 2026-11-23).
 POST_BLOCK=$(hs_job_block post-status)
+# HSR2/HSR3 (backlog#1962): the sweep counts its re-runs of one head by run
+# title. The head_sha input feeds that title and nothing the gate decides.
+HSR_SHA_HITS=$(grep -n 'inputs.head_sha' "$HS_WF")
+HSR_SHA_OTHER=$(grep -v '^[0-9]*:run-name:' <<< "$HSR_SHA_HITS")
+if [ -n "$HSR_SHA_HITS" ] && [ -z "$HSR_SHA_OTHER" ]; then
+    h_pass "HSR2 head_sha read only on the run-name line"
+else
+    h_fail "HSR2 head_sha read only on the run-name line" "hits: [$HSR_SHA_HITS]"
+fi
+want "HSR3 dispatch run-name format" "$(grep '^run-name:' "$HS_WF")" \
+    "format('human-signoff dispatch pr={0} head={1}', github.event.inputs.pr_number, github.event.inputs.head_sha)"
 # shellcheck disable=SC2016  # literal workflow text
 want "wf: post-status re-runs settle-pr-status for the head" "$POST_BLOCK" 'bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA"'
 want "wf: post-status settles the All checks settled context" "$POST_BLOCK" "--context='All checks settled'"

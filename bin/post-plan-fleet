@@ -729,6 +729,13 @@ rm -f -- "$RUNNER"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:$PATH"
 cd "$ROOT" || exit 1
 RC=0
+# notify() sends the owner one DM when this runner ends, after any conflict or holdrepeat
+# autofix. So every post-plan-now run below, including a holdrepeat re-fire, skips its own
+# early failure DM (bin/post-plan-fail-dm), which would fire before the autofix starts.
+# Only when notify() can send: with --no-dm or no discord-dm, the early DM stays the alert.
+if ljob_dm_ready post-plan-fleet >/dev/null; then
+    export POSTPLAN_FAILDM_OWNER=post-plan-fleet
+fi
 # The timeout line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
 if [ -z "$HOLDREPEAT_FIX_ARG" ]; then
 POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG" 2>&1 || RC=$?
@@ -923,6 +930,32 @@ if [ "$RC" = 124 ]; then
         echo "$_to_stage: timed-out run's last step: $TIMEOUT_STEP" >> "$LOG"
     fi
 fi
+# Failure lines for the DM's Fix: block, at most 3, each cut to 200 chars.
+# Dropped first: blank lines, post-plan-now's startup echoes, its two bookkeeping tokens,
+# this driver's own lines, and prefire-verify output (_fail_dm names the FAIL one).
+# Banners go before the word match: the foreground banner says "fails CLOSED".
+# Preferred: failure words, plus post-plan-now's other lines (several bail lines carry no
+# failure word). With no preferred line, the last 3 remaining lines.
+# -a keeps a stray byte in the log from turning the whole file "binary".
+_pick_bail_lines() {
+    local cand="" pick=""
+    cand=$(grep -av -e '^[[:space:]]*$' \
+        -e 'postplan-rc=' -e 'harness-run-dir=' -e 'prefire-verify:' \
+        -e '^post-plan-fleet: ' -e '^discord-dm: ' -e '^usage-gate: ' \
+        -e '^post-plan-now: wt-sync --only: ' \
+        -e '^post-plan-now: foreground mode on branch ' \
+        -e '^post-plan-now: plan: ' \
+        -e '^post-plan-now: warn .* no plan at ' \
+        -e '^post-plan-now: no worktree has ' \
+        -e '^post-plan-now: CLAUDE_HEADLESS=1 with IBL5_BURNDOWN_LOOP=1 ' \
+        -e '^post-plan-now: resume discard: ' \
+        -e '^post-plan-now: --allow-test-only: ' \
+        "$1" 2>/dev/null || true)
+    pick=$(printf '%s\n' "$cand" \
+        | grep -ai -e '^post-plan-now: ' -e 'fail' -e 'error' -e 'warn' -e 'blocked' -e 'paused' || true)
+    [ -n "$pick" ] || pick="$cand"
+    printf '%s\n' "$pick" | grep -a . | tail -n 3 | cut -c1-200 || true
+}
 notify() {
     [ "$_hr_quiet" = 1 ] && return 0
     ljob_dm_ready post-plan-fleet || return 0
@@ -1036,10 +1069,9 @@ for c in (d.get("arm") or {}).get("conditions") or []:
         fi
     fi
     # DM_NEXT is an actionable fix, or empty. An empty one prints no line at all.
-    # The bail-out hints are post-plan-now's own lines, minus its two bookkeeping lines.
+    # The bail-out hints come from _pick_bail_lines above.
     local bail_lines="" verdict_link="read the verdict comment on the PR"
-    bail_lines=$(grep '^post-plan-now: ' "$LOG" 2>/dev/null \
-        | grep -v -e 'postplan-rc=' -e 'harness-run-dir=' | head -3 | cut -c1-200 || true)
+    bail_lines=$(_pick_bail_lines "$LOG")
     [ -n "$sticky" ] \
         && verdict_link="read the verdict comment: <https://github.com/a-jay85/IBL5/pull/${PR}#issuecomment-${sticky}>"
     case "$verdict" in
@@ -1071,7 +1103,8 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                 DM_NEXT="${_fail_dm}${_fail_dm:+${bail_lines:+$'\n'}}${bail_lines}"
             else
                 DM_ICON="❓"; DM_VERDICT="unconfirmed — no verdict marker"; DM_NEXT="$bail_lines"
-            fi ;;
+            fi
+            [ -n "$DM_NEXT" ] || DM_NEXT="no failure line in log; see $LOG" ;;
     esac
     # PR number and title both link to the PR. URLs sit in <> so Discord shows no embed.
     # A failed lookup falls back to the bare number with no title line.
@@ -1114,9 +1147,12 @@ ${cf_line}RESULT ${DM_VERDICT}${fix_block}${closes_line}
 log: $LOG"
     # Failure verdicts end with the one-command fix entry point (bin/postplan-fix).
     # READY / HELD / READY WITH NOTES: nothing failed, so no paste line.
-    local fix_cmd=""
+    # Failure verdicts also go to #errors (--error), where bin/post-plan-fail-dm's early DM
+    # used to land before this runner took that DM over.
+    local fix_cmd="" dm_error=""
     case "$DM_VERDICT" in
         "NOT READY"|STOPPED|"TIMED OUT"|"runner exited rc="*|unconfirmed*)
+            dm_error=--error
             [ -n "$PR" ] && fix_cmd="$ROOT/bin/postplan-fix $PR" ;;
     esac
     if [ -n "$fix_cmd" ]; then
@@ -1124,7 +1160,7 @@ log: $LOG"
 Or paste this to have Claude fix it:
 ${fix_cmd}"
     fi
-    ljob_dm_send post-plan-fleet "$msg"
+    ljob_dm_send post-plan-fleet "$msg" ${dm_error:+"$dm_error"}
     # The held text DM above goes first and always. A button DM that fails never suppresses it.
     local _ppf_approve
     # This code runs from a /tmp runner file, so BASH_SOURCE points at /tmp. Use $ROOT.

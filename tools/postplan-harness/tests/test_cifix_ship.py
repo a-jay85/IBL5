@@ -815,7 +815,10 @@ def test_survivor_comment_without_refusals_unchanged():
 # ---------------------------------------------------------------------------
 
 def test_slow_watch_red_runs_cifix_without_regrace(monkeypatch, tmp_path):
-    """A red recorded by a 600 s watch is real: one ci-fix call, no check snapshot."""
+    """A red recorded by a 600 s watch with no newer run pending is real: one check
+    snapshot, no wait, one ci-fix call."""
+    waits: list = []
+    monkeypatch.setattr(runner, "_stale_red_wait", waits.append)
     path = runner.ciwatch.outcome_path(str(tmp_path), "a" * 40)
     with open(path, "w") as fh:
         json.dump({"sha": "a" * 40, "status": "failure",
@@ -829,7 +832,8 @@ def test_slow_watch_red_runs_cifix_without_regrace(monkeypatch, tmp_path):
              failed=["PHPUnit"], commit=("b" * 40,),
              rewatch=(CiOutcome(0, [], "green"),))
     assert len(llm.calls) == 1
-    assert snap_calls == []
+    assert len(snap_calls) == 1
+    assert waits == []
     assert r.out[1].exit_code == 0
 
 
@@ -1002,12 +1006,22 @@ def test_fast_watch_snapshot_unavailable_runs_cifix(monkeypatch, tmp_path):
     assert len(waits) == 1
 
 
-def test_watch_at_threshold_skips_regrace(monkeypatch, tmp_path):
+def test_slow_watch_settled_red_snapshots_without_wait(monkeypatch, tmp_path):
     r, llm, waits, n_snaps = _regrace(monkeypatch, tmp_path,
-                                      runner._STALE_RED_FAST_WATCH_SECS, [])
+                                      took=runner._STALE_RED_FAST_WATCH_SECS,
+                                      rows=[{"name": "PHPUnit", "bucket": "fail"}])
     assert waits == []
-    assert n_snaps == 0
+    assert n_snaps == 1
     assert len(llm.calls) == 1
+
+
+def test_slow_watch_pending_resnapshot_rewatches_before_attempt(monkeypatch, tmp_path):
+    r, llm, waits, _n = _regrace(monkeypatch, tmp_path, took=45,
+                                 rows=[{"name": "PHPUnit", "bucket": "pending"}],
+                                 live_watch=CiOutcome(0, [], "green"))
+    assert llm.calls == []
+    assert r.out[1].exit_code == 0
+    assert waits == []
 
 
 def test_regrace_skipped_when_budget_short(monkeypatch, tmp_path):
@@ -1017,3 +1031,143 @@ def test_regrace_skipped_when_budget_short(monkeypatch, tmp_path):
     r, llm, waits, _n = _regrace(monkeypatch, tmp_path, 2, [], run_started=started)
     assert waits == []
     assert len(llm.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Restarted-check gate and in-progress log refetch before each ci-fix attempt
+# ---------------------------------------------------------------------------
+
+_LOG_ROW_LINK = "https://github.com/o/r/actions/runs/11/job/22"
+_RUN_REFUSAL = "run 11 is still in progress; logs will be available when it is complete\n"
+_JOB_REFUSAL = "job 22 is still in progress; logs will be available when it is complete\n"
+
+
+class StateLogGh(CiFixGh):
+    """CiFixGh with one check row in a named state and a scripted log fetch. `bodies`
+    are written in turn (the last repeats); more than 50 fetches raises. job_log
+    writes `job_body` and returns True, or returns False when `job_body` is None."""
+
+    def __init__(self, *, state, bodies, name="PHPUnit", job_body=None):
+        super().__init__()
+        self.checks = [{"name": name, "state": state, "link": _LOG_ROW_LINK}]
+        self.bodies = list(bodies)
+        self.job_body = job_body
+        self.log_calls: list[tuple] = []
+        self.job_calls: list = []
+
+    def run_log_failed(self, run_id, job_id, dest):
+        self.log_calls.append((run_id, job_id))
+        if len(self.log_calls) > 50:
+            raise AssertionError("unbounded log refetch")
+        body = self.bodies.pop(0) if len(self.bodies) > 1 else self.bodies[0]
+        with open(dest, "w") as fh:
+            fh.write(body)
+
+    def job_log(self, job_id, dest):
+        self.job_calls.append(job_id)
+        if self.job_body is None:
+            return False
+        with open(dest, "w") as fh:
+            fh.write(self.job_body)
+        return True
+
+
+def _state_run(monkeypatch, tmp_path, gh, *, failed=("PHPUnit",), snapshot=None,
+               **run_kw):
+    """Drive the loop with the grace wait recorded and, when given, a scripted check
+    snapshot. Returns (result, llm, waits)."""
+    waits: list = []
+    monkeypatch.setattr(runner, "_stale_red_wait", waits.append)
+    if snapshot is not None:
+        monkeypatch.setattr(runner.ciwatch, "snapshot_checks",
+                            lambda *a, **kw: snapshot)
+    llm = ScriptedLlm()
+    r = _run(monkeypatch, tmp_path, CiFixGit(), gh, llm, failed=list(failed),
+             commit=("b" * 40,), rewatch=(CiOutcome(0, [], "green"),), **run_kw)
+    return r, llm, waits
+
+
+def test_cifix_run_in_progress_log_read_through_jobs_api(monkeypatch, tmp_path):
+    gh = StateLogGh(
+        state="FAILURE", bodies=[_RUN_REFUSAL],
+        job_body="2026-11-29T10:00:00Z ##[group]Run vendor/bin/phpunit\n"
+                 "2026-11-29T10:00:01Z ##[error]Process completed with exit code 1.\n")
+    _r, llm, waits = _state_run(monkeypatch, tmp_path, gh)
+    assert len(llm.calls) == 1
+    assert waits == []
+    found = list(tmp_path.rglob("PHPUnit.log"))
+    assert len(found) == 1
+    text = found[0].read_text()
+    assert text.startswith("(raw jobs API log")
+    assert "##[error]" in text
+    assert "still in progress" not in text
+
+
+def test_cifix_restarted_job_rereads_then_skips_without_llm(monkeypatch, tmp_path):
+    gh = StateLogGh(
+        state="IN_PROGRESS",
+        bodies=["PHPUnit\tRun vendor/bin/phpunit\t2026-11-29T10:00:00.0000000Z boom\n"])
+    _r, llm, waits = _state_run(
+        monkeypatch, tmp_path, gh,
+        snapshot=[{"name": "PHPUnit", "bucket": "pending"}],
+        live_watch=CiOutcome(-1, [], "probe not scripted"))
+    assert waits == [90]
+    assert llm.calls == []
+    assert gh.job_calls == []
+
+
+def test_cifix_restarted_job_green_rederives_without_llm(monkeypatch, tmp_path):
+    gh = StateLogGh(
+        state="SUCCESS",
+        bodies=["PHPUnit\tRun vendor/bin/phpunit\t2026-11-29T10:00:00.0000000Z boom\n"])
+    r, llm, _waits = _state_run(
+        monkeypatch, tmp_path, gh, snapshot=[{"name": "PHPUnit", "bucket": "pass"}])
+    assert llm.calls == []
+    assert r.out[1].exit_code == 0
+
+
+@pytest.mark.parametrize("kind", ["job", "run"])
+def test_cifix_in_progress_log_gives_up_without_llm(monkeypatch, tmp_path, kind):
+    gh = StateLogGh(state="FAILURE",
+                    bodies=[_JOB_REFUSAL if kind == "job" else _RUN_REFUSAL])
+    _r, llm, waits = _state_run(monkeypatch, tmp_path, gh)
+    if kind == "job":
+        assert gh.job_calls == []
+    assert waits == [30] * 10
+    assert len(gh.log_calls) == 11
+    assert llm.calls == []
+    assert list(tmp_path.rglob("PHPUnit.log")) == []
+
+
+_META_PROSE_PENDING_LOG = (
+    "Meta checks\tRun bin/check-prose --since=origin/master\t"
+    "2026-11-29T10:00:00.0000000Z ##[error]prose tell\n")
+
+
+def _meta_res():
+    res = RunResult(terminal=TerminalState.FAILED)
+    res.meta_check_failures = [{"name": "check-prose-since"}]
+    return res
+
+
+def test_meta_skip_in_progress_body_refetches_and_skips(monkeypatch, tmp_path):
+    gh = StateLogGh(
+        state="FAILURE", name="Meta checks",
+        bodies=["job 5 is still in progress; logs will be available when it is complete\n",
+                _META_PROSE_PENDING_LOG])
+    _r, llm, waits = _state_run(monkeypatch, tmp_path, gh, failed=["Meta checks"],
+                                res=_meta_res())
+    assert waits == [30]
+    assert llm.calls == []
+    assert len(gh.log_calls) == 2
+
+
+def test_meta_skip_restarted_green_job_takes_no_skip_note(monkeypatch, tmp_path):
+    gh = StateLogGh(state="SUCCESS", name="Meta checks",
+                    bodies=[_META_PROSE_PENDING_LOG])
+    r, llm, _waits = _state_run(
+        monkeypatch, tmp_path, gh, failed=["Meta checks"], res=_meta_res(),
+        snapshot=[{"name": "Meta checks", "bucket": "pass"}])
+    assert llm.calls == []
+    assert r.out[1].exit_code == 0
+    assert not any("ci-fix skipped" in body for _pr, _title, body in gh.comments)

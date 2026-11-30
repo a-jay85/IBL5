@@ -917,6 +917,14 @@ OUT="$(bd_b 2>&1)"; RC=$?
     && ok "C53h: slash-free basename:line maps to the tracked path" \
     || fail "C53h: slash-free basename:line maps to the tracked path"
 
+# C53j: a root file keeps its path:line ref even when a subdirectory shares its name.
+C53J_TRACKED="$(git -C "$(dirname "$SCRIPT")/.." ls-files)"
+grep -qxF "README.md" <<< "$C53J_TRACKED" \
+    && grep -qxF "bin/README.md" <<< "$C53J_TRACKED" \
+    && [ "$(bd_paths_probe "see README.md:5")" = "README.md" ] \
+    && ok "C53j: root path:line with a duplicated basename is kept" \
+    || fail "C53j: root path:line with a duplicated basename is kept"
+
 # C53i: two bodies with timestamps in the same hour do not overlap.
 cat > "$T/fx/issues.json" <<'JSON'
 [

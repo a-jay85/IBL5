@@ -186,10 +186,43 @@ pytest_case() {
         git add -A && git commit -q -m harness && git checkout -q -b feat
     ) || { echo "HARNESS-SETUP: pytest fixture failed" >&2; exit 2; }
 }
+# pytest_generic_fixture: run after pytest_case. Commits unlisted bin/ scripts and the harness
+# tests that name them on master, then fast-forwards feat. Naming tests per script:
+# bin/big 26 (over the cap), bin/mid 20, bin/mid2 10, bin/lib/held.sh 1, bin/lib/nobody.sh 0.
+# ibl5/bin/held.sh shares held.sh's basename but sits outside bin/.
+pytest_generic_fixture() {
+    (
+        cd "$R" || exit 1
+        H=tools/postplan-harness
+        git checkout -q master
+        mkdir -p bin/lib ibl5/bin
+        for s in bin/lib/held.sh bin/lib/nobody.sh bin/big bin/mid bin/mid2 ibl5/bin/held.sh; do
+            printf '#!/bin/sh\n' > "$s"
+        done
+        printf 'SCRIPT = "bin/lib/held.sh"\n' > "$H/tests/test_held.py"
+        i=1; while [ "$i" -le 26 ]; do printf 'RUN = "bin/big"\n' > "$H/tests/test_big_$i.py"; i=$((i + 1)); done
+        i=1; while [ "$i" -le 20 ]; do printf 'RUN = "bin/mid"\n' > "$H/tests/test_mid_$i.py"; i=$((i + 1)); done
+        i=1; while [ "$i" -le 10 ]; do printf 'RUN = "bin/mid2"\n' > "$H/tests/test_mid2_$i.py"; i=$((i + 1)); done
+        git add -A && git commit -q -m generic && git checkout -q feat \
+            && git merge -q --ff-only master
+    ) || { echo "HARNESS-SETUP: generic pytest fixture failed" >&2; exit 2; }
+}
 want_pytest_args() { # <exact last argv line the pytest stub recorded>
     local got; got=$(tail -n 1 "$CNT/pytest_args" 2>/dev/null)
     [ "$got" = "$1" ] || note "pytest args expected '$1', got '$got'"
 }
+want_pytest_has() { # <path>: some recorded pytest argv line holds it
+    grep -qF -- "$1" "$CNT/pytest_args" 2>/dev/null || note "pytest args lack '$1'"
+}
+want_pytest_lacks() { # <path>: no recorded pytest argv line holds it
+    if grep -qF -- "$1" "$CNT/pytest_args" 2>/dev/null; then note "pytest args hold '$1'"; fi
+}
+want_pytest_files() { # <n>: distinct tests/test_*.py paths on the last recorded argv line
+    local got
+    got=$(tail -n 1 "$CNT/pytest_args" 2>/dev/null | grep -oE 'tests/test_[A-Za-z0-9_]+\.py' | sort -u | wc -l | tr -d ' ')
+    [ "$got" = "$1" ] || note "pytest file count expected $1, got $got"
+}
+want_out_lacks() { if grep -qF -- "$1" <<< "$OUT"; then note "output has '$1'"; fi; }
 
 # shell_case: new_case plus a committed harness-legs.txt and stub harnesses on master, then branch feat.
 # Every stub appends "<name>:<SHELL_SHARD>" to $CNT/shell_runs; test-red exits 1;
@@ -2496,6 +2529,25 @@ test_pytest_no_trigger_path_skips() {
     want_cnt pytest 0
 }
 
+test_pytest_listed_with_unlisted_keeps_listed_selection() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/lib/pr-armable.sh
+    touch_file bin/lib/held.sh
+    run_gate --stage pytest
+    want_rc 0
+    want_cnt pytest 1
+    want_pytest_has tests/test_script.py
+}
+
+test_pytest_unlisted_bin_without_naming_test_skips() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/lib/nobody.sh
+    run_gate --stage pytest
+    want_rc 0
+    want_out "pytest mode: skipped (no harness trigger path changed against master)"
+    want_cnt pytest 0
+}
+
 test_pytest_deleted_test_file_runs_nothing() {
     pytest_case
     (cd "$R" && git rm -q tools/postplan-harness/tests/test_unrelated.py)
@@ -2972,6 +3024,8 @@ test_pytest_unmapped_module_defers_to_ci
 test_pytest_no_trigger_path_skips
 test_pytest_deleted_test_file_runs_nothing
 test_pytest_over_cap_defers_to_ci
+test_pytest_listed_with_unlisted_keeps_listed_selection
+test_pytest_unlisted_bin_without_naming_test_skips
 test_pytest_bad_base_defers_not_full
 test_pytest_missing_prereq_exits_3
 test_pytest_failing_test_exits_1

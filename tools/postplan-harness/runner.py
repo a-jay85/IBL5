@@ -1181,8 +1181,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
                 outcome: dict = {}
-                # pr_number=None leaves out the `gh pr edit` note: nothing in the round
-                # reaches GitHub.
+                # pr_number=None leaves out the `gh pr edit` note. The agent can still run
+                # `gh pr edit` itself, so a discarded round writes `_fr_body` back
+                # (fix_round.restore_pr_body, backlog#2092).
                 fidelity.remediate(llm, git, out_dir, worktree or ".", packet, path, master_sha,
                                    log=log, commit=_fr_commit, push=lambda: "", pr_number=None,
                                    work_list=[{"hold": "12", "text": t} for t in kept],
@@ -1205,6 +1206,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _fr_deadline_at = fix_round.shared_deadline()
             for _fr_round in range(1, fix_round.MAX_FIX_ROUNDS + 1):
                 _fr_snap = fix_round.snapshot(res)
+                _fr_body = fix_round.snapshot_pr_body(gh, pr, log)
                 # Each round's delta review covers only that round's edits.
                 _fr_before = reviewcache.per_file_patch_ids(git.diff_vs_base())
                 fr = fix_round.run_fix_round(
@@ -1217,7 +1219,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     conflict_rereview=_fr_conflict_rereview if pr else None,
                     meta_fix=_fr_meta_fix if live else None,
                     security_bar=_reviewer_bar_verdict,
-                    prior=_fr_prior, deadline_at=_fr_deadline_at)
+                    prior=_fr_prior, deadline_at=_fr_deadline_at, body_snapshot=_fr_body)
                 if _fr_prior is None and (fr.get("status") != "skipped"
                                           or fr.get("reason") == "holdrepeat-same-holds"):
                     # Other skips leave result.json byte-identical; the already-tried skip
@@ -1238,6 +1240,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                             pr=(pr if isinstance(git, LiveGit) else None)) or fr["sha"]
                     except HarnessError as e:
                         log(f"phase6.5-fix: push failed ({e.kind}); discarding the round")
+                        fr["pr_body"] = fix_round.restore_pr_body(gh, pr, _fr_body, out_dir=out_dir, log=log)
                         if git.drop_commit(fr["head_before"]) or git.head() != fr["head_before"]:
                             raise HarnessError("fix-round-undo-failed",
                                                "push failed and the undo did not land") from e

@@ -282,10 +282,16 @@ _DmStmt = tuple[str, str, str]  # (raw, masked, connector after it)
 _DmWords = tuple[list[str], "str | None", list[str], "str | None", list[str], str]
 
 
+def _dm_continues(line: str) -> bool:
+    """True when a line ends in an odd number of backslashes with nothing after them. `\\ ` is an
+    escaped space and `\\\\` is a literal backslash, so neither continues the line."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
 def _dm_comment_cont(line: str) -> bool:
     """True when a line ends in `\\` that sits inside an unquoted `#` comment. Bash does not
     continue such a line."""
-    if not line.rstrip().endswith("\\"):
+    if not _dm_continues(line):
         return False
     masked = _dm_mask(line)
     if masked is None:
@@ -296,20 +302,20 @@ def _dm_comment_cont(line: str) -> bool:
 
 def _dm_join(body: list[str], idx: int, start: int) -> str | tuple[str, list[int]]:
     """The backslash-continued command holding body[idx] and the body indexes it spans, joined
-    over its own side of the hunk. Same walk as `_sync_reason`, so it returns `_R_CONTINUATION`
-    where that code does."""
+    over its own side of the hunk. Returns `_R_CONTINUATION` when the command runs past the hunk
+    or crosses a comment that ends in `\\`."""
     tag = body[idx][:1]
     side = [k for k, ln in enumerate(body) if ln[:1] in (" ", tag)]
     pos = side.index(idx)
     lo = pos
-    while lo > 0 and body[side[lo - 1]].rstrip().endswith("\\"):
+    while lo > 0 and _dm_continues(body[side[lo - 1]]):
         if _dm_comment_cont(body[side[lo - 1]][1:]):
             return _R_CONTINUATION
         lo -= 1
     if lo == 0 and start > 1:
         return _R_CONTINUATION
     hi = pos
-    while body[side[hi]].rstrip().endswith("\\"):
+    while _dm_continues(body[side[hi]]):
         if _dm_comment_cont(body[side[hi]][1:]):
             return _R_CONTINUATION
         hi += 1
@@ -318,7 +324,7 @@ def _dm_join(body: list[str], idx: int, start: int) -> str | tuple[str, list[int
     members = [side[k] for k in range(lo, hi + 1)]
     # Bash drops each backslash-newline pair outright, so `printf \` + `-vTO 1` reads as
     # `printf -vTO 1`. A kept backslash would escape the next space and glue the words.
-    parts = [body[k][1:].rstrip()[:-1] for k in members[:-1]] + [body[members[-1]][1:]]
+    parts = [body[k][1:-1] for k in members[:-1]] + [body[members[-1]][1:]]
     return "".join(parts), members
 
 

@@ -848,6 +848,15 @@ def test_dm_continued_bypass_shapes_fire(lines, reason):
     assert external_send_change(DM, sec) == reason
 
 
+# `\ ` is an escaped space and `\\` is a literal backslash, so bash runs the next line on its own.
+@pytest.mark.parametrize("first", ["echo x\\ ", "echo x\\\\", ": # note \\ "])
+@pytest.mark.parametrize("second", ['curl "$URL"', "eval 'TO=5'", "printf -vTO 5"])
+def test_dm_uncontinued_backslash_does_not_hide_next_line(first, second):
+    alone = external_send_change(DM, _dm(350, "+" + second))
+    assert alone is not None
+    assert external_send_change(DM, _dm(350, "+    " + first, "+" + second)) == alone
+
+
 # The integer attribute stays on the name, so a later line with no arithmetic syntax assigns TO.
 _DM_PERSISTENT_INT_SHAPES = [
     pytest.param(("local -i x", "x='TO=5'"), id="bare_name"),

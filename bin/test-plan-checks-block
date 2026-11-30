@@ -614,6 +614,12 @@ chk 'xargs -I{} go test needs go (a ${lead} check misses it)' eq "$(route 'seq 3
 chk 'unknown long option adds no need (a --[a-z-]+ list would)' eq "$(route 'seq 3 | xargs --unknown actionlint x.yml')" 'CI '
 chk 'xargs echo bunx adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo bunx')" 'CI '
 chk 'echo go test adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo go test')" 'CI '
+chk 'xargs -0n1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -0n 1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n 1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -rI{} go test needs go' eq "$(route 'seq 3 | xargs -rI{} go test ./...')" 'CI go'
+chk 'xargs -ri{} bun test needs bun' eq "$(route 'seq 3 | xargs -ri{} bun test')" 'CI bun'
+chk 'xargs -0n1 echo go test adds no need' eq "$(route 'seq 3 | xargs -0n1 echo go test')" 'CI '
+chk 'xargs -rI{} php localhost URL rewritten' eq "$(row_rewrite 'seq 1 | xargs -rI{} php x.php http://localhost/ibl5/')" 'seq 1 | xargs -rI{} php x.php http://localhost:8080/ibl5/'
 end_case
 
 # --- Partition: encode keeps the CI records, local prints the rest -----------
@@ -1039,7 +1045,13 @@ CI	none	seq 1 | xargs -I{} php -l x.php
 CI	none	seq 3 | xargs --unknown actionlint x.yml
 LOCAL	-	timeout 60 actionlint x.yml
 LOCAL	-	find . -name x -exec actionlint {} \;
-CI	none	seq 3 | xargs -I{} env X=1 actionlint x.yml
+CI	actionlint	seq 3 | xargs -I{} env X=1 actionlint x.yml
+CI	actionlint	seq 3 | xargs -i{} actionlint x.yml
+CI	go	seq 3 | xargs env -u GOFLAGS go test ./...
+CI	bun	seq 3 | xargs -l1 env X=1 bun test
+CI	none	seq 3 | xargs -I{} env X=1 grep -c actionlint x.yml
+LOCAL	-	seq 1 | xargs -i{} php x.php https://iblhoops.net/ibl5/
+LOCAL	-	seq 1 | xargs -I{} env X=1 bunx x https://iblhoops.net/ibl5/
 CI	none	test "$(command grep -l -E '^description: .{1,200}$' .claude/agents/automouse-delegate.md .claude/agents/pr-ready-phase6.md .claude/agents/pr-second-reviewer.md .claude/agents/plan-architect.md .claude/agents/plan-architect-sonnet.md .claude/agents/plan-architect-xhigh.md | wc -l)" -eq 6
 CI	none	test "$(git diff --name-only origin/master | sort | tr '\
 CI	none	test "$(grep -c -F 'When you cannot tell which, write' .claude/skills/plan/_validate-and-write.md)" = 0 && grep -q -F 'When a golden fits neither list, write' .claude/skills/plan/_validate-and-write.md

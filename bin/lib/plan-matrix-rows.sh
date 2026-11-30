@@ -412,8 +412,12 @@ ci_host_rewrite() {
 # -d x, -E x, -s 9, -a f, -J x, -R 1, -S 9, or attached as -n1 and -I{})
 # consumes the next word. A bare flag (-0 -r -t -p -x -o -i -l -e, --null)
 # does not, so xargs -t actionlint still reads actionlint as the command.
-# An unknown option ends the match, and the row then shows no command word.
-PLAN_ROW_XARGS_RE='xargs([[:space:]]+(-[0rtpxoile]+|-[IJRSnPLdEsa][^[:space:]]+|-[IJRSnPLdEsa][[:space:]]+[^[:space:]]+|--(null|no-run-if-empty|verbose|interactive|exit|open-tty)|--(max-args|max-procs|replace|delimiter|arg-file|eof|max-lines|max-chars|process-slot-var)(=[^[:space:]]+|[[:space:]]+[^[:space:]]+)|--))*[[:space:]]+'
+# GNU -i, -e and -l take only an attached argument, as in -i{}. Bare flags may
+# lead any of these in one word, as in -0n1, -rI{} and -0n 1. An env prefix
+# (env [-u NAME]... [NAME=value]...) is part of the match, so the word env
+# runs is the command word. An unknown option ends the match, and the row then
+# shows no command word.
+PLAN_ROW_XARGS_RE='xargs([[:space:]]+(-[0rtpxoile]+|-[0rtpxoile]*[ile][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][[:space:]]+[^[:space:]]+|--(null|no-run-if-empty|verbose|interactive|exit|open-tty)|--(max-args|max-procs|replace|delimiter|arg-file|eof|max-lines|max-chars|process-slot-var)(=[^[:space:]]+|[[:space:]]+[^[:space:]]+)|--))*[[:space:]]+(env([[:space:]]+(-u[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*[[:space:]]+)?'
 
 # PLAN_ROW_XRUN_RE is xargs at command-word position, up to the command it runs.
 PLAN_ROW_XRUN_RE='(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*'"$PLAN_ROW_XARGS_RE"

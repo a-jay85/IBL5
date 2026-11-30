@@ -193,7 +193,7 @@ if (document.fonts && document.fonts.check("1em Barlow")) {
     }
 
     /**
-     * The eight <script src> tags, each cache-busted with the file's mtime (0 when the file is missing).
+     * The nine <script src> tags, each cache-busted with the file's mtime (0 when the file is missing).
      * Order is load-bearing: htmx first, htmx-init after the libraries it wires.
      * Every tag carries `defer` so the parser does not block on them before first paint.
      * Deferred scripts still run in document order, after parsing finishes (readyState
@@ -213,6 +213,7 @@ if (document.fonts && document.fonts.check("1em Barlow")) {
             'jslib/sticky-page-header.js',
             'jslib/htmx-init.js',
             'jslib/local-time.js',
+            'jslib/ui-actions.js',
         ];
         $html = '';
         foreach ($jsFiles as $jsFile) {

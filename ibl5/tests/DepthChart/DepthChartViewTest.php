@@ -403,7 +403,7 @@ class DepthChartViewTest extends TestCase
         $output = (string) ob_get_clean();
 
         $this->assertStringContainsString('value="Reset"', $output);
-        $this->assertStringContainsString('onclick="resetDepthChart();"', $output);
+        $this->assertStringContainsString('data-ibl-action="depth-chart-reset"', $output);
         $this->assertStringContainsString('value="Submit Depth Chart"', $output);
         $this->assertStringContainsString('depth-chart-reset-btn', $output);
         $this->assertStringContainsString('depth-chart-submit-btn', $output);
@@ -411,11 +411,15 @@ class DepthChartViewTest extends TestCase
 
     public function testRenderFormFooterIncludesResetScript(): void
     {
-        ob_start();
-        $this->view->renderFormFooter();
-        $output = (string) ob_get_clean();
+        // phpunit-hygiene-allow: the reset body is a JS file with no PHP seam to execute
+        $source = (string) file_get_contents(__DIR__ . '/../../jslib/ui-actions.js');
+        $start = strpos($source, "'depth-chart-reset': function");
+        $end = strpos($source, "'player-search-reset': function");
+        $this->assertIsInt($start);
+        $this->assertIsInt($end);
+        $output = substr($source, $start, $end - $start);
 
-        $this->assertStringContainsString('function resetDepthChart()', $output);
+        $this->assertStringContainsString("'depth-chart-reset'", $output);
         $this->assertStringContainsString('document.forms[\'DepthChartEntry\']', $output);
         $this->assertStringContainsString('confirm(', $output);
         // Reset handles all three field types: selects (role slots), number

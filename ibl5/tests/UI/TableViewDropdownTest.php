@@ -168,7 +168,7 @@ class TableViewDropdownTest extends TestCase
         $dropdown = $this->createDropdownWithHtmx();
         $html = $dropdown->renderDropdown();
 
-        $this->assertStringContainsString('if(window.htmx)return;', $html);
+        $this->assertStringContainsString('data-ibl-change="view-dropdown"', $html);
         $this->assertStringNotContainsString('IBL_AJAX_TABS_READY', $html);
     }
 
@@ -177,7 +177,18 @@ class TableViewDropdownTest extends TestCase
         $dropdown = $this->createDropdown();
         $html = $dropdown->renderDropdown();
 
-        $this->assertStringContainsString('if(window.htmx)return;', $html);
+        $this->assertStringContainsString('data-ibl-change="view-dropdown"', $html);
+    }
+
+    public function testViewDropdownBaseUrlAttributeIsEscaped(): void
+    {
+        $groups = ['Views' => ['ratings' => 'Ratings']];
+        $dropdown = new TableViewDropdown($groups, 'ratings', '/team.php?x="><b>', 'FF0000', '0000FF');
+        $html = $dropdown->renderDropdown();
+
+        $this->assertStringContainsString('data-ibl-base-url="', $html);
+        $this->assertStringContainsString('&quot;&gt;&lt;b&gt;', $html);
+        $this->assertStringNotContainsString('"><b>', $html);
     }
 
     public function testHtmxDoesNotIncludePushUrlOnDropdown(): void

@@ -153,6 +153,22 @@ class DraftHistoryViewTest extends TestCase
         return $team;
     }
 
+    public function testYearSelectOpensTitleWithFallbackNavigationLast(): void
+    {
+        $html = $this->view->render(2024, 2020, 2024, []);
+
+        $this->assertStringContainsString(
+            '<h1 class="ibl-title"><select id="draft-year-select" name="year" class="draft-year-select" aria-label="Draft year"'
+            . ' hx-get="modules.php?name=DraftInfo&amp;op=api"'
+            . ' hx-target="#draft-history-content"'
+            . ' hx-swap="innerHTML"'
+            . ' hx-trigger="change"'
+            . ' hx-include="this"'
+            . ' data-ibl-change="nohtmx-navigate" data-ibl-href-prefix="./modules.php?name=DraftInfo&amp;tab=history&amp;year=">',
+            $html,
+        );
+    }
+
     /**
      * @param array<string, mixed> $overrides
      * @return array{pid: int, name: string, pos: string, draftround: int, draftpickno: int, draftedby: string, college: string, teamid: int|null, team_city: string|null, color1: string|null, color2: string|null}

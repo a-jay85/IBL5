@@ -930,6 +930,32 @@ if [ "$RC" = 124 ]; then
         echo "$_to_stage: timed-out run's last step: $TIMEOUT_STEP" >> "$LOG"
     fi
 fi
+# Failure lines for the DM's Fix: block, at most 3, each cut to 200 chars.
+# Dropped first: blank lines, post-plan-now's startup echoes, its two bookkeeping tokens,
+# this driver's own lines, and prefire-verify output (_fail_dm names the FAIL one).
+# Banners go before the word match: the foreground banner says "fails CLOSED".
+# Preferred: failure words, plus post-plan-now's other lines (several bail lines carry no
+# failure word). With no preferred line, the last 3 remaining lines.
+# -a keeps a stray byte in the log from turning the whole file "binary".
+_pick_bail_lines() {
+    local cand="" pick=""
+    cand=$(grep -av -e '^[[:space:]]*$' \
+        -e 'postplan-rc=' -e 'harness-run-dir=' -e 'prefire-verify:' \
+        -e '^post-plan-fleet: ' -e '^discord-dm: ' -e '^usage-gate: ' \
+        -e '^post-plan-now: wt-sync --only: ' \
+        -e '^post-plan-now: foreground mode on branch ' \
+        -e '^post-plan-now: plan: ' \
+        -e '^post-plan-now: warn .* no plan at ' \
+        -e '^post-plan-now: no worktree has ' \
+        -e '^post-plan-now: CLAUDE_HEADLESS=1 with IBL5_BURNDOWN_LOOP=1 ' \
+        -e '^post-plan-now: resume discard: ' \
+        -e '^post-plan-now: --allow-test-only: ' \
+        "$1" 2>/dev/null || true)
+    pick=$(printf '%s\n' "$cand" \
+        | grep -ai -e '^post-plan-now: ' -e 'fail' -e 'error' -e 'warn' -e 'blocked' -e 'paused' || true)
+    [ -n "$pick" ] || pick="$cand"
+    printf '%s\n' "$pick" | grep -a . | tail -n 3 | cut -c1-200 || true
+}
 notify() {
     [ "$_hr_quiet" = 1 ] && return 0
     ljob_dm_ready post-plan-fleet || return 0
@@ -1043,10 +1069,9 @@ for c in (d.get("arm") or {}).get("conditions") or []:
         fi
     fi
     # DM_NEXT is an actionable fix, or empty. An empty one prints no line at all.
-    # The bail-out hints are post-plan-now's own lines, minus its two bookkeeping lines.
+    # The bail-out hints come from _pick_bail_lines above.
     local bail_lines="" verdict_link="read the verdict comment on the PR"
-    bail_lines=$(grep '^post-plan-now: ' "$LOG" 2>/dev/null \
-        | grep -v -e 'postplan-rc=' -e 'harness-run-dir=' | head -3 | cut -c1-200 || true)
+    bail_lines=$(_pick_bail_lines "$LOG")
     [ -n "$sticky" ] \
         && verdict_link="read the verdict comment: <https://github.com/a-jay85/IBL5/pull/${PR}#issuecomment-${sticky}>"
     case "$verdict" in
@@ -1078,7 +1103,8 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                 DM_NEXT="${_fail_dm}${_fail_dm:+${bail_lines:+$'\n'}}${bail_lines}"
             else
                 DM_ICON="❓"; DM_VERDICT="unconfirmed — no verdict marker"; DM_NEXT="$bail_lines"
-            fi ;;
+            fi
+            [ -n "$DM_NEXT" ] || DM_NEXT="no failure line in log; see $LOG" ;;
     esac
     # PR number and title both link to the PR. URLs sit in <> so Discord shows no embed.
     # A failed lookup falls back to the bare number with no title line.

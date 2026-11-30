@@ -269,6 +269,17 @@ def probe_failed_checks(worktree: str, pr: int, timeout: int = 60) -> list[str]:
     return real_failures([r["name"] for r in (rows or []) if r["bucket"] == "fail"])
 
 
+def settled_failures(worktree: str, pr: int, timeout: int = 60) -> list[str]:
+    """Fail-bucket names on the PR's head, only when regrace_verdict calls the
+    snapshot a settled red. [] while a check that can still change the verdict is
+    pending, and on any snapshot failure, so the caller falls through to the
+    blocking watch. Like probe_failed_checks it can only add a failure verdict."""
+    rows = snapshot_checks(worktree, pr, timeout=timeout)
+    if regrace_verdict(rows) != "red":
+        return []
+    return real_failures([r["name"] for r in rows if r["bucket"] == "fail"])
+
+
 def _write_outcome(bg: BackgroundWatch, status: str, failed: list[str],
                    evidence: str, probe: list[str] | None = None, *,
                    gh_stdout_tail: str = "",
@@ -513,12 +524,20 @@ def watch_duration(out_dir: str, sha: str) -> float | None:
 
 
 def regrace_verdict(rows: "list[dict] | None") -> str:
-    """Verdict for a stale-red re-probe snapshot: "pending" (any check queued or
-    running), "red" (a failed or cancelled check and nothing pending), "green"
-    (every check passed or skipped), else "unknown" (no snapshot, no checks, or a
-    bucket this function does not know)."""
+    """Verdict for a re-probe snapshot. A pending human-signoff or rollup row never
+    holds a real red open; with no real red it still reads as pending. Returns
+    "pending" (a check queued or running), "red" (a failed or cancelled check and
+    nothing pending), "green" (every check passed or skipped), else "unknown" (no
+    snapshot, no checks, or a bucket this function does not know)."""
+    from harness import cifix  # lazy: cifix pulls in the llm adapter
     if not rows:
         return "unknown"
+    skip = IGNORED_CHECKS | cifix.ROLLUP_CHECKS | cifix.STATUS_ROLLUP_CHECKS
+    real = [r for r in rows if str(r.get("name") or "") not in skip]
+    if any(str(r.get("bucket") or "").lower() == "pending" for r in real):
+        return "pending"
+    if any(str(r.get("bucket") or "").lower() in ("fail", "cancel") for r in real):
+        return "red"
     buckets = [str(r.get("bucket") or "").lower() for r in rows]
     if any(b == "pending" for b in buckets):
         return "pending"
@@ -606,6 +625,16 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
                      head_sha=sha or "")
 
 
+def _keep_red(worktree: str, pr: int, fallback: CiOutcome) -> CiOutcome:
+    """A watch that ended with no verdict still reports the red the pre-watch read
+    deferred: one probe_failed_checks read, exit 8 when it names a real failure."""
+    failed = probe_failed_checks(worktree, pr)
+    if failed:
+        return CiOutcome(8, failed, "gh pr checks --json: fail bucket on HEAD after "
+                                    "an unsettled watch: " + ", ".join(failed))
+    return fallback
+
+
 def watch_live(worktree: str, pr: int, timeout: int = 5400,
                settle_tries: int = 10, settle_wait: int = 30) -> CiOutcome:
     """Block on `gh pr checks --watch` until CI settles.
@@ -622,7 +651,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
     last_reason, last_rows = "checks never settled", None
     tries = 0
     while tries < settle_tries:
-        already_failed = probe_failed_checks(worktree, pr)
+        already_failed = settled_failures(worktree, pr)
         if already_failed:
             return CiOutcome(8, already_failed,
                              "gh pr checks --json: fail bucket on HEAD: "
@@ -632,7 +661,7 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
                                   cwd=worktree, capture_output=True, text=True,
                                   timeout=max(deadline - time.time(), 60))
         except subprocess.TimeoutExpired:
-            return CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s")
+            return _keep_red(worktree, pr, CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s"))
         except OSError as e:
             return CiOutcome(-1, [], f"gh unavailable: {e}")
         if proc.returncode == 0:
@@ -669,8 +698,8 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
         if tries >= settle_tries or time.time() >= deadline:
             break
         time.sleep(settle_wait)
-    return CiOutcome(-1, [], f"{last_reason} after {tries} tries; last gh exit "
-                             f"{last_rc}: {last_stderr} [{bucket_summary(last_rows)}]")
+    return _keep_red(worktree, pr, CiOutcome(-1, [], f"{last_reason} after {tries} tries; last gh exit "
+                                                     f"{last_rc}: {last_stderr} [{bucket_summary(last_rows)}]"))
 
 
 if __name__ == "__main__":             # one-shot live seam: see plan Phase 1.6

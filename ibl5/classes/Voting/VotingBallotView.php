@@ -48,7 +48,6 @@ class VotingBallotView implements VotingBallotViewInterface
         $html .= '<button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button>';
 
         foreach ($categories as $category) {
-            $html .= $this->renderShowHideScript($category['code']);
             $html .= $this->renderCategoryHeader($category['code'], $category['title'], $category['instruction']);
             $html .= $this->renderCandidateTable($category['code'], $category['candidates'], $voterTeamName, $phase, $selections[$category['code']] ?? []);
         }
@@ -69,37 +68,13 @@ class VotingBallotView implements VotingBallotViewInterface
      */
     public function renderResultsExpander(string $resultsHtml): string
     {
-        $html = $this->renderShowHideScript('Results');
-        $html .= '<div class="voting-category" onclick="ShowAndHideResults()">';
+        $html = '<div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="Results">';
         $html .= '<h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="Results">Voting Results</button></h2>';
         $html .= '<p class="voting-category-instruction"><em>Tap/click to reveal/hide results.</em></p>';
         $html .= '</div>';
         $html .= '<div id="Results" class="voting-collapsed">' . $resultsHtml . '</div>';
 
         return $html;
-    }
-
-    /**
-     * Render JavaScript for show/hide toggle
-     */
-    private function renderShowHideScript(string $categoryCode): string
-    {
-        return "<script>
-function ShowAndHide{$categoryCode}() {
-    var x = document.getElementById('{$categoryCode}');
-    var t = document.querySelector('[aria-controls=\"{$categoryCode}\"]');
-    if (x.classList.contains('voting-collapsed')) {
-        x.classList.remove('voting-collapsed');
-        t.setAttribute('aria-expanded', 'true');
-        if (typeof window.IBL_refreshResponsiveTables === 'function') {
-            window.IBL_refreshResponsiveTables();
-        }
-    } else {
-        x.classList.add('voting-collapsed');
-        t.setAttribute('aria-expanded', 'false');
-    }
-}
-</script>";
     }
 
     /**
@@ -110,7 +85,7 @@ function ShowAndHide{$categoryCode}() {
         $safeTitle = HtmlSanitizer::safeHtmlOutput($title);
         $safeInstruction = HtmlSanitizer::safeHtmlOutput($instruction);
 
-        return "<div class=\"voting-category\" onclick=\"ShowAndHide{$code}()\">"
+        return "<div class=\"voting-category\" data-ibl-action=\"voting-toggle\" data-ibl-target-id=\"{$code}\">"
             . '<h2 class="ibl-title voting-category-title">'
             . "<button type=\"button\" class=\"voting-category-toggle\" aria-expanded=\"false\" aria-controls=\"{$code}\">{$safeTitle}</button>"
             . '</h2>'

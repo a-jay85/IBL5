@@ -61,19 +61,12 @@ class DebugOutput implements DebugOutputInterface
         ?>
 <div class="debug-panel">
     <div class="debug-panel__header"
-         onclick="toggleDebug<?= $id ?>()">
+         data-ibl-action="debug-toggle" data-ibl-target-id="<?= $id ?>">
         <span id="debugIcon<?= $id ?>">&#9654;</span> <?= HtmlSanitizer::e($title) ?>
     </div>
     <pre id="debugContent<?= $id ?>" class="debug-panel__content" hidden><?= $safeContent ?></pre>
 </div>
-<script>
-    function toggleDebug<?= $id ?>() {
-        var content = document.getElementById('debugContent<?= $id ?>');
-        var icon = document.getElementById('debugIcon<?= $id ?>');
-        content.hidden = !content.hidden;
-        icon.textContent = content.hidden ? '▶' : '▼';
-    }
-</script>
+<script src="/ibl5/jslib/ui-actions.js?v=<?= HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/ui-actions.js')) ?>" defer></script>
         <?php
     }
 }

@@ -55,7 +55,7 @@ class VotingEntryPointTest extends ModuleEntryPointTestCase
             'authService' => $adminStub,
         ]));
 
-        $this->assertStringContainsString('ShowAndHideResults', $output);
+        $this->assertStringContainsString('data-ibl-target-id="Results"', $output);
         $this->assertStringContainsString('Voting Results', $output);
     }
 
@@ -70,7 +70,7 @@ class VotingEntryPointTest extends ModuleEntryPointTestCase
         ]));
 
         $this->assertNotSame('', $output);
-        $this->assertStringNotContainsString('ShowAndHideResults', $output);
+        $this->assertStringNotContainsString('data-ibl-target-id="Results"', $output);
         $this->assertStringNotContainsString('Voting Results', $output);
     }
 

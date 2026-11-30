@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/base';
 import { publicStorageState } from '../helpers/public-storage-state';
 import { gotoWithRetry } from '../helpers/navigation';
 
-// The eight head scripts carry `defer` (PageLayout::renderScriptTags). These tests prove the
+// The nine head scripts carry `defer` (PageLayout::renderScriptTags). These tests prove the
 // deferred globals still initialise on a fully parsed DOM. The base fixture also fails any test
 // that raises a pageerror or console.error, such as "htmx is not defined".
 test.use({ storageState: publicStorageState() });
@@ -27,6 +27,7 @@ test.describe('Deferred head scripts', () => {
       'sticky-page-header',
       'htmx-init',
       'local-time',
+      'ui-actions',
     ]);
     for (const script of scripts) {
       expect(script.defer, `${script.name} must be deferred`).toBe(true);

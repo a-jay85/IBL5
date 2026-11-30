@@ -1480,7 +1480,7 @@ assert_match  "OA1 field header"            '^Owner approvals:$' "$OA_FIELD"
 assert_match  "OA1 fix-first first, head moved" "^  1\. 2026-11-23T10:00:00Z fix-first head ccccccc \(PR head moved past it\)$" "$OA_FIELD"
 assert_match  "OA1 fix-first words"         '^     words: "fix the label first" \(Ship with a fix\)$' "$OA_FIELD"
 assert_match  "OA1 condition line"          '^     condition: "rename the Save button to Submit"$' "$OA_FIELD"
-assert_match  "OA1 no plan file"            '^     amendment: no plan file$' "$OA_FIELD"
+assert_match  "OA1 plans dir missing"       '^     amendment: NOT RECORDED \(no plan resolved; one may exist\)$' "$OA_FIELD"
 assert_match  "OA1 approve second, head unchanged" '^  2\. 2026-11-23T11:00:00Z approve head 0000000 \(PR head unchanged\)$' "$OA_FIELD"
 assert_match  "OA1 approve words"           '^     words: "ship it"$' "$OA_FIELD"
 assert_match  "OA1 kept bullet"             '^     kept: Keep the tooltip rewrite$' "$OA_FIELD"
@@ -1532,5 +1532,17 @@ assert_absent "OA4 no MISSING after append" 'amendment: MISSING' "$OUT"
 rm -f "$HOME/claude-plans/oa-card-323.md"
 }
 card_owner_approvals_flags_missing_amendment
+
+# OA5 card_owner_approvals_plan_blind
+card_owner_approvals_plan_blind() {
+k_fixture 324
+oa_comments 324 OWNER User > "$FIX/comments-324.json"
+oa_branch 324 oa-card-324
+mkdir -p "$HOME/claude-plans"
+run_triage "$FIX" --card 324
+assert_status "OA5 card_owner_approvals_plan_blind exit 0" 0 "$ST"
+assert_match  "OA5 plan-blind status"       '^     amendment: in approval comment \(plan-blind\)$' "$OUT"
+}
+card_owner_approvals_plan_blind
 
 h_done

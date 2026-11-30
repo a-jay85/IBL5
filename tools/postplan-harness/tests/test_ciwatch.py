@@ -1451,3 +1451,26 @@ def test_watch_live_timeout_keeps_deferred_red(monkeypatch):
 
     assert out.exit_code == 8
     assert out.failed == ["Static guards"]
+
+
+@pytest.mark.parametrize("bucket,state,exit_code", [
+    ("pass", "SUCCESS", 0),
+    ("pending", "IN_PROGRESS", -1),
+])
+def test_watch_live_timeout_reads_final_snapshot(monkeypatch, bucket, state, exit_code):
+    """Checks that finish after the last refresh are not reported as a timeout."""
+    rows = [_row("PHPUnit", "pending", "IN_PROGRESS")]
+    monkeypatch.setattr(ciwatch, "snapshot_checks", lambda w, pr, timeout=60: list(rows))
+
+    def fake_run(argv, **kwargs):
+        if "--watch" in argv:
+            rows[:] = [_row("PHPUnit", bucket, state)]
+            raise subprocess.TimeoutExpired(argv, 1)
+        return P(0, "[]", "")
+
+    monkeypatch.setattr(ciwatch.subprocess, "run", fake_run)
+
+    out = ciwatch.watch_live(".", 1, timeout=60)
+
+    assert out.exit_code == exit_code
+    assert "exceeded 60s" in out.evidence

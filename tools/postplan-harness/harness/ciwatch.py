@@ -748,7 +748,15 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
                                   cwd=worktree, capture_output=True, text=True,
                                   timeout=max(deadline - time.time(), 60))
         except subprocess.TimeoutExpired:
-            return _keep_red(worktree, pr, CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s"))
+            # A watch cut off between refreshes misses checks that finished in the
+            # last WATCH_INTERVAL: read them once before reporting a timeout.
+            exceeded = f"gh pr checks --watch exceeded {timeout}s"
+            v = classify_snapshot(snapshot_checks(worktree, pr))
+            if v.kind in ("success", "failure"):
+                return CiOutcome(0 if v.kind == "success" else 8, v.failed,
+                                 f"{exceeded}; final snapshot: {v.reason} "
+                                 f"[{bucket_summary(v.rows)}]")
+            return _keep_red(worktree, pr, CiOutcome(-1, [], exceeded))
         except OSError as e:
             return CiOutcome(-1, [], f"gh unavailable: {e}")
         if proc.returncode == 0:

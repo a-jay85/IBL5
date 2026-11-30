@@ -1,6 +1,6 @@
 ---
 description: J27 live outcome-map port. The Go engine now reads play-outcome codes 1-4 the way live JSB 5.60 does. Code 3 is the foul handler, and code 4 is the turnover path with a 10% offensive foul and the FUN_004e2fc0 steal split. Lists the removed scales, before/after aggregates, re-pinned test literals, the open residuals, an archive walk against .sco and a per-type foul table against the live trace.
-last_verified: 2026-11-27
+last_verified: 2026-11-29
 ---
 
 # J27: live outcome-map port
@@ -134,8 +134,6 @@ The engine code did not change, so there is one engine row. `TestRealArchive_FTA
 |------|-----|-----|-----|----|
 | `.sco` | 9.131 | 13.762 | 18.587 | 17.116 |
 | engine (code unchanged) | 7.346 | 14.914 | 19.851 | 17.886 |
-
-| code-2 four-point plays | 29 | not traced |
 
 ## Re-pinned literals
 

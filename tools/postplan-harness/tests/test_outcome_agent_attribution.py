@@ -5,6 +5,7 @@ bin/lib/post-review-findings.sh) are both real. Only `gh` is shimmed.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -114,8 +115,14 @@ def test_report_on_new_rows_has_no_unknown_bucket(tmp_path):
     log = tmp_path / "outcomes.jsonl"
     assert ol.append_events(str(log), events, lambda msg: None) == 2
     wrapper = Path(__file__).resolve().parents[3] / "bin" / "review-outcomes"
-    proc = subprocess.run(["env", "-i", str(wrapper), "report", f"--log={log}"],
-                          capture_output=True, text=True)
+    # PATH holds a bash 4+ shim first: macOS /bin/bash is 3.2, which the wrapper refuses.
+    bash = shutil.which("bash")
+    assert bash
+    shim_dir = tmp_path / "bash-shim"
+    shim_dir.mkdir()
+    (shim_dir / "bash").symlink_to(bash)
+    proc = subprocess.run(["env", "-i", f"PATH={shim_dir}:/usr/bin:/bin", str(wrapper), "report",
+                           f"--log={log}"], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     rows = {ln.split()[0]: ln.split() for ln in proc.stdout.split("\n\n")[0].splitlines()[1:]}
     assert rows["A"][1] == "1"

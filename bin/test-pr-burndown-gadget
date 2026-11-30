@@ -394,18 +394,53 @@ case_html_escapes_model_and_github_text() {
     need_main || return 1
     has '&lt;script&gt;' "$MAIN_HTML" output || return 1
     has '&lt;img' "$MAIN_HTML" output || return 1
-    lacks '<script' "$MAIN_HTML" output || return 1
+    lacks '<script>alert' "$MAIN_HTML" output || return 1
+    # The page's own script is the one close-on-click handler and nothing else.
+    [ "$(grep -o '<script' <<< "$MAIN_HTML" | wc -l | tr -d ' ')" = 1 ] ||
+        { echo "expected exactly one <script tag"; return 1; }
     lacks '<img' "$MAIN_HTML" output
 }
 
 case_word_headers_fixed_order() {
     local cells heads
     need_main || return 1
-    cells="$(grep -oE '<th>[^<]*</th>' <<< "$MAIN_HTML")" || { echo "no <th> cells"; return 1; }
+    cells="$(grep -oE '<th[^>]*>[^<]*</th>' <<< "$MAIN_HTML")" || { echo "no <th> cells"; return 1; }
     heads="$(sed -E 's/<[^>]*>//g' <<< "$cells" | tr '\n' '|')" || return 1
-    [ "$heads" = 'PR|Tests|Comments|Bot review|Easy undo|Your OK|Your call|' ] && return 0
-    echo "headers: $heads"
-    return 1
+    [ "$heads" = '#️⃣|💡|🧪|💬|📋|↩️|🆗|Your call|' ] || { echo "headers: $heads"; return 1; }
+    local tip
+    for tip in 'title="PR number">#️⃣' 'title="What the PR is for">💡' 'title="Tests">🧪' \
+        'title="Comments">💬' 'title="Bot review">📋' 'title="Easy undo">↩️' 'title="Your OK">🆗'; do
+        has "$tip" "$cells" headers || return 1
+    done
+}
+
+case_pr_number_and_title_split() {
+    local row
+    need_main || return 1
+    row="$(line_of pr 4250)" || return 1
+    has '<td class="c-pr"><a href="https://github.com/a-jay85/IBL5/pull/4250">#4250</a></td><td class="c-title">' \
+        "$row" "4250 row"
+}
+
+case_card_summary_says_more() {
+    need_main || return 1
+    has '<summary>more</summary>' "$MAIN_HTML" output || return 1
+    lacks 'Open the full card' "$MAIN_HTML" output
+}
+
+case_card_body_click_closes() {
+    need_main || return 1
+    has "closest('details')" "$MAIN_HTML" output || return 1
+    has 'd.open=false' "$MAIN_HTML" output || return 1
+    has "closest('a')" "$MAIN_HTML" output
+}
+
+case_merge_danger_one_item_per_part() {
+    local card
+    need_main || return 1
+    card="$(line_of card 4241)" || return 1
+    has '<h4>Merge danger</h4><ul><li><b>Door:</b> two-way</li><li><b>Blast radius:</b> dev tooling</li><li><b>Why:</b> fixture row.</li></ul>' \
+        "$card" "4241 card"
 }
 
 case_no_button_in_output() {
@@ -524,8 +559,9 @@ case_markdown_escapes_pipe() {
     local out="$TMP/out/main.md" log doc row
     log="$(run_gadget "$FIX" "$JUDGMENT" "$out" --format=markdown 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
-    grep -qxF '| PR | Tests | Comments | Bot review | Easy undo | Your OK | Your call |' <<< "$doc" ||
+    grep -qxF '| #️⃣ | 💡 | 🧪 | 💬 | 📋 | ↩️ | 🆗 | Your call |' <<< "$doc" ||
         { echo "markdown header line missing"; return 1; }
+    has '🧪 Tests · 💬 Comments' "$doc" "markdown legend" || return 1
     row="$(grep -F '| [#4250](' <<< "$doc")" || { echo "no 4250 markdown row"; return 1; }
     has 'a \| b' "$row" "4250 row"
 }
@@ -598,7 +634,7 @@ case_skill_doc_matches_gadget() {
     # check-docs skips fenced blocks, so pin the runnable command here.
     grep -qxF 'bin/pr-burndown-gadget \' <<< "$doc" || { echo "SKILL.md: command line missing"; rc=1; }
     has '--judgment="$D/judgment.json" --out="$D/scoreboard.html"' "$doc" SKILL.md || rc=1
-    has 'PR, Tests, Comments, Bot review, Easy undo, Your OK, Your call' "$doc" SKILL.md || rc=1
+    has '#️⃣ PR number, 💡 what the PR is for, 🧪 tests, 💬 comments, 📋 bot review, ↩️ easy undo, 🆗 your OK, and Your call' "$doc" SKILL.md || rc=1
     for gone in '🔙' '2️⃣' '1️⃣' '✅📝'; do
         lacks "$gone" "$doc" SKILL.md || rc=1
     done
@@ -861,6 +897,8 @@ CASES=(
     missing_line_stays_visible dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
     no_sha_in_visible_text
     stale_paren_stripped risk_evidence_own_line html_escapes_model_and_github_text word_headers_fixed_order
+    pr_number_and_title_split card_summary_says_more card_body_click_closes
+    merge_danger_one_item_per_part
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed judgment_rejects_hold_code
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag

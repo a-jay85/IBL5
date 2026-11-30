@@ -29,7 +29,7 @@ want "--help names the repo" "$OUT" "a-jay85/IBL5-backlog"
 # and writes a `gh` wrapper that routes to the stateful fake.
 FIXTURE="$(cd "$(dirname "$0")/.." && pwd)/tools/postplan-harness/tests/fixtures/fake_backlog_gh.py"
 FAKE_ROOT="$(mktemp -d)"
-trap 'rm -rf "$FAKE_ROOT" "${STUB_DIR:-}"' EXIT
+trap 'rm -rf "$FAKE_ROOT" "${STUB_DIR:-}" "${AT_DIR:-}"; h_cleanup' EXIT
 mkfake() {
     FAKE_DIR="$FAKE_ROOT/$1"; mkdir -p "$FAKE_DIR"
     FAKE_STORE="$FAKE_DIR/store.json"
@@ -245,7 +245,7 @@ else
     h_skip "Cases 10-14 (python3 not installed)"
 fi
 
-# Cases 16-21: attach, against a gh stub that serves a canned comment list and logs its calls.
+# Cases 16-24: attach, against a gh stub that serves a canned comment list and logs its calls.
 if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     AT_DIR="$(mktemp -d)"
     REPORT="$AT_DIR/2026-01-01-backlog-7-research.md"
@@ -353,9 +353,40 @@ STUB
     [ "$RC" -eq 3 ] && ok "attach hash failure exits 3" || fail "attach hash failure exits 3 (got $RC)"
     want "attach hash failure names the step" "$OUT" "could not hash"
     [ ! -s "$AT_LOG" ] && ok "attach hash failure never calls gh" || fail "attach hash failure never calls gh"
+
+    # Case 22: a comment that only quotes the tag mid-body is not a report comment.
+    # The quoted hash is first an old one, then the current one.
+    for quoted in 000000000000 "$SHA"; do
+        [ "$quoted" = "$SHA" ] && Q="current-hash quote" || Q="old-hash quote"
+        printf '[{"id":9,"body":"see <!-- backlog-report: %s sha256:%s --> above"}]' "$BASE" "$quoted" > "$AT_COMMENTS"
+        OUT="$(at --dry-run attach 7 "$REPORT")"
+        want "attach $Q dry-run prints would-create" "$OUT" "would-create #7 $BASE"
+        OUT="$(at attach 7 "$REPORT")"; RC=$?
+        [ "$RC" -eq 0 ] && ok "attach $Q exits 0" || fail "attach $Q exits 0 (got $RC)"
+        want "attach $Q reports created" "$OUT" "created #7 $BASE"
+        want "attach $Q uses gh issue comment" "$(cat "$AT_LOG")" "issue comment 7 --repo a-jay85/IBL5-backlog"
+        if grep -qF PATCH "$AT_LOG"; then fail "attach $Q edits no comment"; else ok "attach $Q edits no comment"; fi
+    done
+
+    # Case 23: a quoting comment listed before a stale report comment -> the report is edited.
+    printf '[{"id":9,"body":"see <!-- backlog-report: %s sha256:%s --> above"},{"id":5,"body":"<!-- backlog-report: %s sha256:000000000000 -->\\nold"}]' \
+        "$BASE" "$SHA" "$BASE" > "$AT_COMMENTS"
+    OUT="$(at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 0 ] && ok "attach quote-then-stale exits 0" || fail "attach quote-then-stale exits 0 (got $RC)"
+    want "attach quote-then-stale updates the report" "$OUT" "updated #7 comment 5 $BASE"
+    want "attach quote-then-stale PATCHes comment 5" "$(cat "$AT_LOG")" "api -X PATCH repos/a-jay85/IBL5-backlog/issues/comments/5"
+
+    # Case 24: a quoting comment listed before a current report comment -> recognized, nothing posted.
+    # The real comment ends its tag line with CRLF (a web-editor save), which must still match.
+    printf '[{"id":9,"body":"see <!-- backlog-report: %s sha256:000000000000 --> above"},{"id":5,"body":"<!-- backlog-report: %s sha256:%s -->\\r\\nold"}]' \
+        "$BASE" "$BASE" "$SHA" > "$AT_COMMENTS"
+    OUT="$(at attach 7 "$REPORT")"; RC=$?
+    [ "$RC" -eq 0 ] && ok "attach quote-then-current exits 0" || fail "attach quote-then-current exits 0 (got $RC)"
+    want "attach quote-then-current reports already-attached" "$OUT" "already-attached #7 $BASE"
+    if grep -qE 'issue comment|PATCH' "$AT_LOG"; then fail "attach quote-then-current posts nothing"; else ok "attach quote-then-current posts nothing"; fi
     unset AT_LOG AT_BODY AT_COMMENTS
 else
-    h_skip "Cases 16-21 attach (jq or python3 not installed)"
+    h_skip "Cases 16-24 attach (jq or python3 not installed)"
 fi
 
 # Case 15: the skill doc that agents read names the cap decisions (`backlog/SKILL.md`).

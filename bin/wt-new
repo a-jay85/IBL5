@@ -38,6 +38,7 @@ source "$SCRIPT_ROOT/bin/lib/git-helpers.sh"
 source "$SCRIPT_ROOT/bin/lib/wt-pool.sh"
 source "$SCRIPT_ROOT/bin/lib/launchd-job.sh"
 source "$SCRIPT_ROOT/bin/lib/wt-compose.sh"
+source "$SCRIPT_ROOT/bin/lib/branch-base.sh"
 # Always operate on the MAIN checkout, even when invoked through a worktree's own
 # copy of this script. REPO_ROOT drives the ff-only sync below, which targets the
 # CHECKED-OUT branch of whatever root it is given: from a worktree that is the
@@ -48,6 +49,7 @@ WT_PARENT="$(worktrees_parent_dir "$REPO_ROOT")"
 MAIN_IBL5="$REPO_ROOT/ibl5"
 NAME=""
 BASE_BRANCH="master"
+BASE_EXPLICIT=0
 EXISTING_BRANCH=""
 BRANCH_NAME=""   # the branch actually checked out; == $NAME in default mode
 POOL_REFILL=0
@@ -57,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --base)
             BASE_BRANCH="$2"
+            BASE_EXPLICIT=1
             shift 2
             ;;
         --pool-refill)
@@ -215,7 +218,27 @@ fi
 
 # Persist the base so the pre-push ADR gate and bin/wt-rebase can later resolve this
 # branch's real parent instead of assuming origin/master (see ADR-0117).
-git -C "$WT_ROOT" config "branch.$BRANCH_NAME.iblBase" "$BASE_BRANCH"
+# backlog#2025: --existing without --base keeps a recorded base. A missing key takes the PR's
+# base from branch_base_merge_target and stays unset when GitHub cannot answer.
+if [ -n "$EXISTING_BRANCH" ] && [ "$BASE_EXPLICIT" -eq 0 ]; then
+    if ! git -C "$WT_ROOT" config --get "branch.$BRANCH_NAME.iblBase" >/dev/null; then
+        # Offline or no gh makes the library answer master, which is the R1 bug. Stay unset.
+        if [ "${BRANCH_BASE_OFFLINE:-}" != 1 ] && command -v gh >/dev/null 2>&1 \
+            && _wt_base="$(branch_base_merge_target "$WT_ROOT" "$BRANCH_NAME")"; then
+            git -C "$WT_ROOT" config "branch.$BRANCH_NAME.iblBase" "${_wt_base#origin/}"
+        else
+            echo "wt-new: could not read the PR base of $BRANCH_NAME; branch.$BRANCH_NAME.iblBase left unset" >&2
+        fi
+    fi
+else
+    _wt_prev="$(git -C "$WT_ROOT" config --get "branch.$BRANCH_NAME.iblBase" || true)"
+    git -C "$WT_ROOT" config "branch.$BRANCH_NAME.iblBase" "$BASE_BRANCH"
+    if [ -z "$EXISTING_BRANCH" ] && [ "$BASE_BRANCH" != master ]; then
+        git -C "$WT_ROOT" config "branch.$BRANCH_NAME.iblBaseTip" "$(git -C "$WT_ROOT" rev-parse HEAD)"
+    elif [ "$_wt_prev" != "$BASE_BRANCH" ] || [ "$BASE_BRANCH" = master ]; then
+        git -C "$WT_ROOT" config --unset "branch.$BRANCH_NAME.iblBaseTip" 2>/dev/null || true
+    fi
+fi
 
 # Self-heal the last_verified merge driver registration (common .git/config,
 # shared by every worktree) so clones that never re-ran bin/install-git-hooks
@@ -259,7 +282,7 @@ echo "================================================"
 echo ""
 echo "  Path:    $WT_IBL5"
 if [ -n "$EXISTING_BRANCH" ]; then
-    echo "  Branch:  $BRANCH_NAME (existing, tracking origin/$BRANCH_NAME; parent recorded as $BASE_BRANCH)"
+    echo "  Branch:  $BRANCH_NAME (existing, tracking origin/$BRANCH_NAME; parent recorded as $(git -C "$WT_ROOT" config --get "branch.$BRANCH_NAME.iblBase" || echo unset))"
 else
     echo "  Branch:  $BRANCH_NAME (based on $BASE_BRANCH)"
 fi

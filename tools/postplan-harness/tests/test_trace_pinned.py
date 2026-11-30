@@ -409,6 +409,79 @@ def test_capture_doc_lone_cr_does_not_shift_the_section(tmp_path):
         == f"doc-change-outside-section: {CAPTURE_DOC}"
 
 
+def _doc_edit_verdict(tmp_path, old, before, after):
+    """The verdict for one edit to the base doc `old`."""
+    root, base = _make_repo(tmp_path, base_files={CAPTURE_DOC: old})
+    _write(root, CAPTURE_DOC, old.replace(before, after))
+    _write_evidence(root)
+    return _verdict(root, base, changed=[*CHANGED, CAPTURE_DOC])
+
+
+def _later_heading(block):
+    """CAPTURE_DOC_BASE with `block` where the `## Later section` line stood."""
+    return CAPTURE_DOC_BASE.replace("## Later section\n", block)
+
+
+UNCHANGED_HEADINGS = [
+    pytest.param(_later_heading(" ## Later section\n"), id="indent_1"),
+    pytest.param(_later_heading("  ## Later section\n"), id="indent_2"),
+    pytest.param(_later_heading("   ## Later section\n"), id="indent_3"),
+    pytest.param(_later_heading("Later section\n---\n"), id="setext_dash"),
+    pytest.param(_later_heading("Later section\n===\n"), id="setext_equals"),
+    pytest.param(_later_heading("Later section\n   ---\r\n"), id="setext_indented_crlf"),
+    pytest.param(CAPTURE_DOC_BASE.replace("## Later section\n\nTail text.\n",
+                                          "Tail text.\nof a later section\n---\n"),
+                 id="setext_multi_line"),
+]
+
+
+@pytest.mark.parametrize("old", UNCHANGED_HEADINGS)
+def test_capture_doc_edit_past_an_unchanged_heading_holds(tmp_path, old):
+    assert _doc_edit_verdict(tmp_path, old, "Tail text.", "Other text.") \
+        == f"doc-change-outside-section: {CAPTURE_DOC}"
+
+
+@pytest.mark.parametrize("old", UNCHANGED_HEADINGS)
+def test_capture_doc_edit_above_an_unchanged_heading_is_ok(tmp_path, old):
+    assert _doc_edit_verdict(tmp_path, old, "record values.", "record bytes.") == "ok"
+
+
+@pytest.mark.parametrize("block", [
+    pytest.param("#Later\n", id="no_space"),
+    pytest.param("####### Later\n", id="seven_hashes"),
+])
+def test_capture_doc_edit_past_a_hash_line_still_holds(tmp_path, block):
+    assert _doc_edit_verdict(tmp_path, _later_heading(block), "Tail text.", "Other text.") \
+        == f"doc-change-outside-section: {CAPTURE_DOC}"
+
+
+@pytest.mark.parametrize("block", [
+    pytest.param("    ## Later section\n", id="four_space_hash"),
+    pytest.param("Later section\n    ---\n", id="four_space_underline"),
+    pytest.param("Later section\n--- x\n", id="underline_with_text"),
+    pytest.param("Later section\n|---|\n", id="table_rule"),
+    pytest.param("---\n", id="rule_after_blank"),
+    pytest.param("  \t\n---\n", id="rule_after_whitespace"),
+])
+def test_capture_doc_edit_past_a_non_heading_line_is_ok(tmp_path, block):
+    assert _doc_edit_verdict(tmp_path, _later_heading(block), "Tail text.", "Other text.") == "ok"
+
+
+def test_capture_doc_underline_under_the_section_heading_does_not_end_it(tmp_path):
+    old = CAPTURE_DOC_BASE.replace("richer capture\n", "richer capture\n---\n")
+    assert _doc_edit_verdict(tmp_path, old, "record values.", "record bytes.") == "ok"
+
+
+def test_capture_doc_blank_removed_under_the_section_heading_holds(tmp_path):
+    old = CAPTURE_DOC_BASE.replace("richer capture\n\n", "richer capture\n\n---\n\n")
+    assert _doc_edit_verdict(tmp_path, old, "richer capture\n\n---", "richer capture\n---") \
+        == f"doc-change-outside-section: {CAPTURE_DOC}"
+
+
+def test_section_span_stops_the_setext_walk_at_the_section_heading():
+    assert tp._section_span(["## S", "title line", "---", "body"], "## S") == (1, 1)
+
+
 def test_declared_draw_sites_takes_the_coverage_rule(tmp_path):
     """Declaring drawsites.go skips the entry check, and a map literal never meets (c)."""
     head = DRAW_SITES_BASE.replace('\t"sim.rollMake":   "",\n',

@@ -56,7 +56,8 @@ document.addEventListener('keydown', function(event) {
 window.addEventListener('load', function() {
     var message = document.getElementById('actionMessage');
     if (message) {
-        message.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        message.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
     }
 });
 

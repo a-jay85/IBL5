@@ -1,0 +1,36 @@
+{"id":"cd-worktree-create","expect":"deny","repo":"a-jay85/IBL5","command":"cd /w/IBL5-worktrees/foo/ibl5 && gh pr create --title t --body b"}
+{"id":"repo-flag-ibl5","expect":"deny","repo":"a-jay85/IBL5-backlog","command":"gh pr create -R a-jay85/IBL5 --head x --base master --label update-baselines"}
+{"id":"push-piped-create","expect":"deny","repo":"a-jay85/IBL5","command":"git push -u origin HEAD 2>&1 | tail -3 && gh pr create --fill"}
+{"id":"multiline-backslash","expect":"deny","repo":"a-jay85/IBL5","command":"gh pr create \\\n  --base master \\\n  --head foo"}
+{"id":"cmd-substitution","expect":"deny","repo":"a-jay85/IBL5","command":"URL=$(gh pr create --fill)"}
+{"id":"command-wrapper","expect":"deny","repo":"a-jay85/IBL5","command":"command gh pr create --fill"}
+{"id":"gh-repo-assign","expect":"deny","repo":"a-jay85/IBL5-backlog","command":"GH_REPO=a-jay85/IBL5 gh pr create --fill"}
+{"id":"rest-field-create","expect":"deny","repo":"a-jay85/IBL5","command":"gh api repos/a-jay85/IBL5/pulls -f title=t -f head=x -f base=master"}
+{"id":"rest-post-placeholder","expect":"deny","repo":"a-jay85/IBL5","command":"gh api -X POST repos/{owner}/{repo}/pulls --input body.json"}
+{"id":"override-too-short","expect":"deny","repo":"a-jay85/IBL5","command":"IBL5_HAND_PR_OK=\"short\" gh pr create --fill"}
+{"id":"override-other-segment","expect":"deny","repo":"a-jay85/IBL5","command":"IBL5_HAND_PR_OK=\"a long enough reason here\" true; gh pr create --fill"}
+{"id":"override-14-chars","expect":"deny","repo":"a-jay85/IBL5","command":"IBL5_HAND_PR_OK=\"fourteen chars\" gh pr create --fill"}
+{"id":"dry-run-create","expect":"deny","repo":"a-jay85/IBL5","command":"gh pr create --dry-run --fill"}
+{"id":"heredoc-body-create","expect":"deny","repo":"a-jay85/IBL5","command":"gh pr create --title t --body \"$(cat <<'EOF'\n## Summary\nit's done\nEOF\n)\""}
+{"id":"quoted-substitution","expect":"deny","repo":"a-jay85/IBL5","command":"URL=\"$(gh pr create --fill)\""}
+{"id":"comment-apostrophe","expect":"deny","repo":"a-jay85/IBL5","command":"# it's ready\ngh pr create --fill"}
+{"id":"pr-new-alias","expect":"deny","repo":"a-jay85/IBL5","command":"gh pr new --fill"}
+{"id":"repo-flag-before-verb","expect":"deny","repo":"a-jay85/IBL5-backlog","command":"gh pr -R a-jay85/IBL5 create --fill"}
+{"id":"here-string","expect":"deny","repo":"a-jay85/IBL5","command":"cat <<<word\ngh pr create --fill"}
+{"id":"grep-mention","expect":"allow","repo":"a-jay85/IBL5","command":"grep -n \"gh pr create\" bin/post-plan-now"}
+{"id":"quoted-pipe-grep","expect":"allow","repo":"a-jay85/IBL5","command":"grep -nE 'push|gh pr create|merge' bin/post-plan-now"}
+{"id":"heredoc-body","expect":"allow","repo":"a-jay85/IBL5","command":"cat > /tmp/x.md <<'EOF'\ngh pr create --fill\nEOF"}
+{"id":"echo-mention","expect":"allow","repo":"a-jay85/IBL5","command":"echo \"gh pr create\""}
+{"id":"commit-message","expect":"allow","repo":"a-jay85/IBL5","command":"git commit -m \"gh pr create\""}
+{"id":"repo-flag-backlog","expect":"allow","repo":"a-jay85/IBL5","command":"gh pr create -R a-jay85/IBL5-backlog --fill"}
+{"id":"cwd-backlog","expect":"allow","repo":"a-jay85/IBL5-backlog","command":"gh pr create --fill"}
+{"id":"no-origin","expect":"allow","repo":null,"command":"gh pr create --fill"}
+{"id":"pr-view","expect":"allow","repo":"a-jay85/IBL5","command":"gh pr view 123"}
+{"id":"near-miss-createx","expect":"allow","repo":"a-jay85/IBL5","command":"gh pr createx"}
+{"id":"near-miss-prs","expect":"allow","repo":"a-jay85/IBL5","command":"gh prs create"}
+{"id":"help-flag","expect":"allow","repo":"a-jay85/IBL5","command":"gh pr create --help"}
+{"id":"rest-get","expect":"allow","repo":"a-jay85/IBL5","command":"gh api repos/a-jay85/IBL5/pulls --method GET"}
+{"id":"rest-comments","expect":"allow","repo":"a-jay85/IBL5","command":"gh api repos/a-jay85/IBL5/pulls/12/comments -f body=x"}
+{"id":"unbalanced-quote","expect":"allow","repo":"a-jay85/IBL5","command":"gh pr create --title \"unterminated"}
+{"id":"nested-shell","expect":"allow","repo":"a-jay85/IBL5","command":"bash -c 'gh pr create --fill'"}
+{"id":"override-15-chars","expect":"override","repo":"a-jay85/IBL5","command":"IBL5_HAND_PR_OK=\"fifteen chars!!\" gh pr create --base stacked-parent"}

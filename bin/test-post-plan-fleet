@@ -398,6 +398,40 @@ clean_slots
 end_case dm-seam-runner-line
 fi
 
+# The runner exports POSTPLAN_FAILDM_OWNER=post-plan-fleet only when notify() can send, so
+# bin/post-plan-fail-dm stays silent and the fleet's one end-of-run DM is the alert.
+# --no-dm or a missing discord-dm leaves it unset, so the early failure DM still goes out.
+_faildm_owner_of() {  # $1 = runner path, $2 = NOTIFY, $3 = DISCORD_DM; prints the value
+    local runner="$1" block
+    block=$(sed -n '/^if ljob_dm_ready post-plan-fleet >\/dev\/null; then$/,/^fi$/p' "$runner")
+    [ -n "$block" ] || { echo "no-block"; return; }
+    ( unset POSTPLAN_FAILDM_OWNER
+      eval "$(sed -n '/^ljob_dm_ready () $/,/^}$/p' "$runner")"
+      NOTIFY="$2" DISCORD_DM="$3"
+      eval "$block"
+      printf '%s' "${POSTPLAN_FAILDM_OWNER:-unset}" )
+}
+if should_run "runner-faildm-owner"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-1901.sh
+POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 >/dev/null 2>&1
+_fo_r=/tmp/post-plan-fleet-runner-1901.sh
+_fo_dm="$SCRATCH/faildm-owner-dm"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$_fo_dm"
+chmod +x "$_fo_dm"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$_fo_dm")
+[ "$_fo_v" = post-plan-fleet ] \
+    || fail "runner-faildm-owner: notify on: want post-plan-fleet, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 0 "$_fo_dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: --no-dm: want unset, got $_fo_v"
+_fo_v=$(_faildm_owner_of "$_fo_r" 1 "$SCRATCH/no-such-dm")
+[ "$_fo_v" = unset ] || fail "runner-faildm-owner: no discord-dm: want unset, got $_fo_v"
+rm -f "$_fo_r"
+clean_slots
+end_case runner-faildm-owner
+fi
+
 # --allow-test-only bakes the flag into the runner header; the stub sees it as an argument.
 # Evaluates only the header assignment plus the timeout line, so no launchd or DM is involved.
 _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file
@@ -1264,7 +1298,9 @@ DMJSON
 
 _DM_CAPTURE="/tmp/pr-ready-test-dm-${_DM_PR}.txt"
 _DM_STUB="$SCRATCH/.local/bin/pr-ready-dm-capture"
-printf '#!/usr/bin/env bash\ncat >> "%s"\n' "$_DM_CAPTURE" > "$_DM_STUB"
+# The stub also logs its argv, one line per send, so a case can check the --error flag.
+_DM_ARGV="/tmp/pr-ready-test-dm-${_DM_PR}.argv"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\ncat >> "%s"\n' "$_DM_ARGV" "$_DM_CAPTURE" > "$_DM_STUB"
 chmod +x "$_DM_STUB"
 
 # _assert_paste_line <case label>: a failure DM ends with the lead-in then the
@@ -1278,7 +1314,7 @@ _assert_paste_line() {
 
 _DM_RUNNER="/tmp/post-plan-fleet-runner-${_DM_PR}.sh"
 _DM_LOG="/tmp/post-plan-fleet-${_DM_PR}.log"
-TMP_LOGS+=("$_DM_CAPTURE" "$_DM_LOG" "$_DM_RUNNER")
+TMP_LOGS+=("$_DM_CAPTURE" "$_DM_ARGV" "$_DM_LOG" "$_DM_RUNNER")
 
 # run_driver bakes POST_PLAN_FLEET_CLAUDE="$CLAUDE_STUB" unconditionally via env; DM cases
 # need their own stubs, so they bypass run_driver and call the driver directly.
@@ -1304,7 +1340,7 @@ eval "$(sed -n '/^derive_status()/,/^}/p' "$DRIVER")"
 # --- case 37: dm-fires-on-marker ----------------------------------------------------------
 if should_run "dm-fires-on-marker"; then
 begin_case
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV"
 _cs37="$SCRATCH/.local/bin/dm-cs-37"
 cat > "$_cs37" <<'STUB'
 #!/usr/bin/env bash
@@ -1325,13 +1361,15 @@ grep -q 'RESULT READY' "$_DM_CAPTURE" \
     || fail "dm-fires-on-marker: DM missing 'RESULT READY'"
 ! grep -q 'postplan-fix' "$_DM_CAPTURE" \
     || fail "dm-ready: READY DM must not carry a paste line"
+[[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] \
+    || fail "dm-ready: READY DM must go to the plain DM, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
 end_case dm-fires-on-marker
 fi
 
 # --- case 38: dm-fires-on-stop-line -------------------------------------------------------
 if should_run "dm-fires-on-stop-line"; then
 begin_case
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV"
 _cs38="$SCRATCH/.local/bin/dm-cs-38"
 printf '#!/usr/bin/env bash\nprintf "STOP: xyzzy-test-stop-reason\n"\n' > "$_cs38"
 chmod +x "$_cs38"
@@ -1346,6 +1384,8 @@ grep -q 'RESULT STOPPED' "$_DM_CAPTURE" \
 grep -q 'xyzzy-test-stop-reason' "$_DM_CAPTURE" \
     || fail "dm-fires-on-stop-line: DM missing first STOP: line text"
 _assert_paste_line "dm-stopped"
+[[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "--error -" ]] \
+    || fail "dm-stopped: a failure DM must go to #errors, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
 end_case dm-fires-on-stop-line
 fi
 

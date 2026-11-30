@@ -18,20 +18,6 @@ use Security\HtmlSanitizer;
 class PlayerStatsCardView
 {
     /**
-     * Get scoped custom styles for stats cards with team colors
-     *
-     * @deprecated CSS is now centralized in design/components/player-cards.css.
-     *             Custom properties are set inline on the container element in wrap().
-     *
-     * @param array{primary: string, secondary: string, gradient_start: string, gradient_mid: string, gradient_end: string, border: string, border_rgb: string, accent: string, text: string, text_muted: string}|null $colorScheme Optional color scheme from TeamColorHelper
-     * @return string Empty string — styles are in centralized CSS
-     */
-    public static function getStyles(?array $colorScheme = null): string
-    {
-        return '';
-    }
-
-    /**
      * Wrap stats table content in a styled card
      *
      * @param string $tableContent The inner table HTML content

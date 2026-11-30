@@ -285,7 +285,7 @@
 .schedule-game__vs:visited {
     font-size: var(--text-base);
     font-weight: var(--font-weight-semibold);
-    color: var(--gray-300);
+    color: var(--gray-700);
     text-align: center;
     text-decoration: none;
 }

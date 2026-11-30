@@ -65,6 +65,18 @@ def test_plan_runs_gate_ignores_near_miss_rows():
         assert cifix.plan_runs_gate(plan_text, [GATE]) is False, plan_text
 
 
+def test_plan_runs_gate_ignores_description_only_mention():
+    row = (f"| 5 | covers `{GATE_HARNESS}` | CLI-executable | post-impl | "
+           "`bin/test-other` |\n")
+    assert cifix.plan_runs_gate(row, [GATE]) is False
+
+
+def test_plan_runs_gate_keeps_escaped_pipe_inside_command_cell():
+    row = (f"| 5 | piped | CLI-executable | post-impl | "
+           f"`echo x \\| {GATE_HARNESS}` |\n")
+    assert cifix.plan_runs_gate(row, [GATE]) is True
+
+
 def test_attribution_fires_on_4202_names():
     for names in (NAMES_4202, ["Meta checks"]):
         assert cifix.own_gate_attribution(names, [RECORDED], [GATE], PLAN_TEXT) == [GATE]

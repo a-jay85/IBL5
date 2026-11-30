@@ -288,7 +288,10 @@ def plan_runs_gate(plan_text: str, gate_paths: list[str]) -> bool:
             continue
         if "CLI-executable" not in s:
             continue
-        if any(tok in stems for tok in _PLAN_GATE_TOKEN.findall(s)):
+        # `| N | what | type | timing | location |`: only the location cell is run.
+        cells = re.split(r"(?<!\\)\|", s)
+        command = cells[5] if len(cells) > 5 else ""
+        if any(tok in stems for tok in _PLAN_GATE_TOKEN.findall(command)):
             return True
     return False
 

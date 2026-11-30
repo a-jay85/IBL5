@@ -406,3 +406,45 @@ def test_prose_word_matching_extensionless_basename_still_covered():
     finding = _finding("Each run edits `bin/check-a` without a plan phase")
     changed = ["bin/check-a", "tools/postplan-harness/run"]
     assert us.approval_covers(finding, approval, changed) is True
+
+
+def test_basename_of_unapproved_file_not_covered():
+    assert _covers_rules_only(_bypass("human-signoff.yml")) is False
+
+
+def test_dot_slash_path_of_unapproved_file_not_covered():
+    assert _covers_rules_only(_bypass("./" + SIGNOFF)) is False
+
+
+def test_path_suffix_of_unapproved_file_not_covered():
+    assert _covers_rules_only(_bypass("workflows/human-signoff.yml")) is False
+
+
+def test_diff_prefix_path_of_unapproved_file_not_covered():
+    assert _covers_rules_only(_bypass("b/" + SIGNOFF)) is False
+
+
+def test_absolute_path_of_unapproved_file_not_covered():
+    assert _covers_rules_only(_bypass("/tmp/wt/" + SIGNOFF)) is False
+
+
+def test_sentence_end_basename_not_covered():
+    finding = _finding(f"Edits `{RULES}`, and the hold is skipped in human-signoff.yml.")
+    assert _covers_rules_only(finding) is False
+
+
+def test_ambiguous_basename_fails_closed():
+    approval = _ok("- Edit (`a/rules.md`, `docs/rules.md`)")
+    finding = _finding("Edits `a/rules.md`; the bypass text sits in rules.md")
+    assert us.approval_covers(finding, approval, ["a/rules.md", "docs/rules.md"]) is False
+
+
+def test_code_span_extensionless_basename_cited():
+    approval = _ok("- Edit (`bin/check-a`)")
+    finding = _finding("Edits `bin/check-a`; `post-plan-now` now skips the hold")
+    assert us.approval_covers(finding, approval, ["bin/check-a", "bin/post-plan-now"]) is False
+
+
+def test_short_name_inside_approved_set_still_covered():
+    approval = _ok(f"- Edit (`{RULES}`, `{SIGNOFF}`)")
+    assert us.approval_covers(_bypass("human-signoff.yml"), approval, [RULES, SIGNOFF]) is True

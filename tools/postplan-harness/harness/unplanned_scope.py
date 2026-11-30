@@ -457,13 +457,53 @@ def _approval_cited(text: str, changed_paths: Iterable[str]) -> frozenset:
                      if path and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", text))
 
 
+# A path-like run of characters in finding prose, and the inside of one code span.
+_PATH_TOKEN_RE = re.compile(r"[\w.@+~/-]+")
+_FINDING_SPAN_RE = re.compile(r"`([^`\n]+)`")
+
+
+def _path_parts(path: str) -> tuple:
+    return tuple(c for c in path.split("/") if c)
+
+
+def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozenset]:
+    """The changed paths a finding names in any form, or None when a name is ambiguous.
+
+    For the finding side only. A token names a changed path when the last components
+    of one equal all components of the other: a file name, a path suffix, `./`, a `b/`
+    diff prefix or an absolute path. A token equal to a changed path names only that
+    path. A slash-free token counts when it holds a `.` or fills a whole code span, so
+    a prose word such as `run` names nothing. A token that fits two or more changed
+    paths returns None, and every caller fails closed on None.
+    """
+    parts = {p: _path_parts(p) for p in changed_paths if p and _path_parts(p)}
+    tokens = [t.rstrip(".") for t in _PATH_TOKEN_RE.findall(text)]
+    tokens = [t for t in tokens if "/" in t or "." in t]
+    tokens += [s.strip() for s in _FINDING_SPAN_RE.findall(text)
+               if _PATH_TOKEN_RE.fullmatch(s.strip())]
+    named = set()
+    for tok in tokens:
+        if tok in parts:
+            named.add(tok)
+            continue
+        tp = _path_parts(tok)
+        hits = [p for p, pp in parts.items()
+                if tp and (tp[-len(pp):] == pp or pp[-len(tp):] == tp)]
+        if len(hits) > 1:
+            return None
+        named.update(hits)
+    return frozenset(named)
+
+
 def approval_covers(text: str, approval: Optional[OwnerApproval],
                     changed_paths: Iterable[str]) -> bool:
     """True when one approved bullet line cites every changed path the finding cites.
 
     The owner approves files at one diff fingerprint (approval_from_comments holds that
     lock), so a reworded or re-tagged finding about the same files stays covered. A
-    finding that cites no changed path is never covered.
+    finding that cites no changed path is never covered. The finding also counts a
+    changed path it names by file name, path suffix, ./, diff prefix or absolute path
+    (_finding_cited), while an approved line counts only exact paths.
     """
     if approval is None:  # fail closed: no owner approval on this diff
         return False
@@ -471,6 +511,10 @@ def approval_covers(text: str, approval: Optional[OwnerApproval],
     wanted = _approval_cited(text, changed)
     if not wanted:
         return False
+    named = _finding_cited(text, changed)
+    if named is None:  # fail closed: one short name fits two changed paths
+        return False
+    wanted = wanted | named
     return any(wanted <= _approval_cited(ln, changed)
                for ln in approval.kept_span.splitlines() if _BULLET_RE.match(ln))
 

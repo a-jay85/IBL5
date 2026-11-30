@@ -132,7 +132,8 @@ def fix_scope_evidence(comments, links, current_fp, pr_body, changed_paths):
     kept = []
     for line in (ln.strip() for ln in block.split("\n")):
         cited = set(unplanned_scope._approval_cited(line, changed_paths)) if line else set()
-        if cited and cited <= fix:
+        named = unplanned_scope._finding_cited(line, changed_paths) if cited else None
+        if cited and named is not None and (cited | named) <= fix:
             kept.append(line)
     if not kept:
         return None

@@ -235,7 +235,9 @@ security plan goes to the report for the user instead.
   `STALE` and 3 apply only to a loaded job that runs the wrong bash.
   When it prints 3 or `STALE`, reload the job with `launchctl bootout gui/$(id -u)/com.ibl5.automouse`
   then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ibl5.automouse.plist`,
-  and check again. For the hours between now and
+  and check again. If it still prints `STALE` or 3 after the reload, the installed plist's
+  PATH is missing or wrong, so put the `plutil` PATH insert from `bin/automouse/README.md`
+  § launchd PATH: Homebrew bash first in the report as a hand step. For the hours between now and
   the weekly reset, schedule one-shots about 5 hours apart, the first a few minutes from
   now: `bin/automouse/run schedule "YYYY-MM-DD HH:MM"`. Check
   `launchctl list | grep automouse-oneshot` first and skip times already covered.

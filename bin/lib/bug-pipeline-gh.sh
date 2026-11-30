@@ -216,7 +216,8 @@ _bpgh_ci_verdict() {
     # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
     checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
     [ -n "$checks" ] || return 0
-    pending="$(printf '%s\n' "$checks" | grep -c '^PENDING ' 2>/dev/null || echo 0)"
+    # Every unfinished state counts; grep -c already prints 0 when it exits 1.
+    pending="$(grep -cE '^(PENDING|QUEUED|IN_PROGRESS|WAITING|REQUESTED|EXPECTED) ' <<< "$checks" || true)"
     if [ "${pending:-0}" -gt 0 ]; then
         _bpgh_log "bpgh_pr_failing_checks: PR #$num has $pending pending check(s) — not settled, skipping"
         return 0

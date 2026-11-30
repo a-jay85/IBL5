@@ -167,10 +167,9 @@ CHAR_JSON="$(cat <<'CHAR_EOF'
 CHAR_EOF
 )"
 bpt_set_gh_graphql_ci "$(printf '%s\n' "$CHAR_JSON" | bpt_flat_to_gql 3)"
-bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization PRs, 3 pages" \
+bpt_expect_eq "r-char-1: settled red PRs only on the 7 characterization PRs, 3 pages" \
 "41 fix-failing sha41 lint,Unit tests,ci/legacy
-43 unknown-state sha43 lint
-47 running-e2e sha47 lint" "$(bpt_detect)"
+43 unknown-state sha43 lint" "$(bpt_detect)"
 bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
 bpt_expect_eq "r-char-3: a last page ends the scan after one call, page size 5, no cursor" "1|0" \
     "$(grep -c '^GH api graphql -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")|$(grep -c -- '-f endCursor=' "$STUB/calls.log")"
@@ -192,6 +191,20 @@ bpt_expect_eq "r-detect-9: gh exits non-zero → nothing, scan-failed log" "|1" 
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 68 two-events sha68 '"MERGEABLE"' '"CLEAN"' false false \
     "[$(bpt_gql_run phpunit FAILURE pull_request 2026-11-30T10:05:00Z),$(bpt_gql_run phpunit SUCCESS push 2026-11-30T10:10:00Z)]")")"
 bpt_expect_eq "r-detect-10: same name and workflow, other event → both kept, as gh does" "68 two-events sha68 phpunit" "$(bpt_detect)"
+for st in PENDING QUEUED IN_PROGRESS WAITING REQUESTED EXPECTED; do
+    if [ "$st" = EXPECTED ]; then   # only a StatusContext reports EXPECTED
+        unfinished='{"__typename":"StatusContext","context":"e2e","state":"EXPECTED"}'
+    else
+        unfinished="{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}"
+    fi
+    bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 70 running sha70 '"MERGEABLE"' '"CLEAN"' false false \
+        "[$(bpt_gql_run phpunit FAILURE),$unfinished]")")"
+    bpt_expect_eq "r-detect-18: FAILURE plus $st → nothing, not-settled log" "|1" \
+        "$(bpt_detect)|$(bpt_detect_err | grep -c 'has 1 pending check(s)')"
+done
+bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 71 settled)")"
+bpt_expect_eq "r-detect-19: no unfinished check → no integer-test error" "0" \
+    "$(bpt_detect_err | grep -c 'integer')"
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 61 page-one)")$(bpt_gql_page "$(bpt_red 62 page-two)")"
 bpt_expect_eq "r-detect-11: two pages printed back to back → both judged, in order" "61 page-one sha61 phpunit
 62 page-two sha62 phpunit" "$(bpt_detect)"

@@ -86,6 +86,7 @@ from harness import owner_intent
 from harness import second_review
 from harness import unplanned_scope
 from harness.gate_backtest_replay import gate_backtest_result
+from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
@@ -1175,7 +1176,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         out_dir, master_sha, git.head_tree(), plan, git.diff_vs_base(review.ref), body, pr,
                         phase4b_ran=getattr(res, "phase4b_code_ran", False),
                         worktree=worktree or ".", packet_name="fidelity-packet-fix-round",
-                        plan_text=_backed_amendments(gh, plan, pr, log)[1])
+                        plan_text=_backed_amendments(gh, plan, pr, log, slug=res.slug)[1])
                 except HarnessError as e:
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
@@ -3632,7 +3633,7 @@ def _partition_unplanned(work, kept_all, worktree, git, gh, plan, master_sha, bo
         return work, []
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
     work, kept, held = unplanned_scope.partition(work, ctx)
     unplanned_scope.merge_kept(kept_all, kept, (ctx or {}).get("changed_paths", ()))
     res.fidelity["held_unplanned"] = [unplanned_scope.title_of(i["text"]) for i in held]
@@ -3657,15 +3658,17 @@ def _declare_kept(kept_all, ctx, gh, body, pr, log) -> None:
         log(f"phase5.5: kept-unplanned body write failed ({e.__class__.__name__}: {e})")
 
 
-def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
-    """(backed owner amendments, plan text with unbacked entries stripped).
+def _backed_amendments(gh, plan, pr, log, slug: str = "") -> tuple[list, str | None]:
+    """(backed owner amendments, packet plan text).
 
-    ([], None) when plan-blind or unreadable, so the packet reads the plan as before. A plan
-    with no `## Owner amendments` heading makes no gh call. Unreadable comments back no
-    entry, so the reviewer never sees an amendment the owner's comment cannot confirm.
+    Planned: the plan's `## Owner amendments` entries backed by their comments, and the plan
+    with unbacked entries stripped. Plan-blind: the authentic fix-first approval comments,
+    and the plan-blind marker followed by those amendments. ([], None) when there is none,
+    when the plan is unreadable, when a plan may exist for `slug` (fail closed), or when the
+    comments are unreadable, so the packet reads what it read before.
     """
     if not (plan and getattr(plan, "found", False) and getattr(plan, "path", "")):
-        return [], None
+        return _blind_amendments(gh, plan, pr, log, slug)
     try:
         with open(plan.path, encoding="utf-8") as fh:
             text = fh.read()
@@ -3685,6 +3688,25 @@ def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
     for entry, reason in unbacked:
         log(f"owner-amendments: withheld entry {entry.comment_id} ({reason})")
     return backed, unplanned_scope.strip_unbacked(text, backed)
+
+
+def _blind_amendments(gh, plan, pr, log, slug: str) -> tuple[list, str | None]:
+    """The plan-blind channel: the PR's own fix-first approval comments are the record."""
+    if plan is None or getattr(plan, "found", None) is not False:
+        return [], None
+    if not planfile.blind_is_clean(slug, explicit_path=os.environ.get("PLAN_FILE") or None):
+        log("owner-amendments: plan not found but one may exist; comment amendments not used")
+        return [], None
+    try:
+        comments = gh.pr_comments_json(pr)
+    except Exception as exc:  # fail closed: no amendment
+        log(f"owner-amendments: plan-blind comments unreadable; none used: {exc}")
+        return [], None
+    backed = unplanned_scope.comment_amendments(comments)
+    if not backed:
+        return [], None
+    log(f"owner-amendments: plan-blind; {len(backed)} fix-first comment(s) used as amendments")
+    return backed, unplanned_scope.blind_plan_text(fidelity.PLAN_BLIND_MARKER, backed)
 
 
 _CARRY_STATES = ("no-label", "mismatch", "no-record")
@@ -3785,7 +3807,7 @@ def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, 
         return
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
     payload = owner_intent.load(res.slug)
     approval = None
     if not unplanned_scope.downgrade_applies(path, ctx, inputs.pr_body, payload):
@@ -4707,7 +4729,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             phase4b_ran=phase4b_ran, worktree=worktree or ".",
             review_findings=review_findings, shadow_request=True,
             conflict_resolved_paths=_packet_conflict_paths(slug),
-            plan_text=_backed_amendments(gh, plan, pr, log)[1],
+            plan_text=_backed_amendments(gh, plan, pr, log, slug=slug)[1],
         )
     except HarnessError as e:
         log(f"phase5.5 fidelity: packet failed ({e.kind}) - verdict indeterminate")

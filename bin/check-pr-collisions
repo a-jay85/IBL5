@@ -83,6 +83,9 @@ done
 # One call for all modes — both per-PR and sweep need all PRs' files to detect siblings.
 PRS_JSON="$("$GH_CMD" pr list --base master --state open --limit 200 \
     --json number,headRefName,title,isDraft,files 2>/dev/null || echo '[]')"
+if [ "$(jq 'length' <<< "$PRS_JSON")" -ge 200 ]; then
+    echo "check-pr-collisions: WARNING: gh pr list hit --limit 200; PRs past it are not checked" >&2
+fi
 
 # pr_touches <n> <path> — exits 0 if PR <n> touches <path> (exact or dir-prefix)
 pr_touches() {

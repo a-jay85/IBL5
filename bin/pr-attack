@@ -124,6 +124,10 @@ gate_candidates() {
     "$GH_CMD" pr list --state open --limit 200 \
         --json number,title,isDraft,mergeStateStatus,headRefName,url,files \
         > "$WORK/prs.json"
+    if [ "$(jq 'length' "$WORK/prs.json")" -ge 200 ]; then
+        echo "bin/pr-attack: gh pr list hit --limit 200; open PR list may be truncated" >&2
+        exit 1
+    fi
     git rev-parse origin/master > "$WORK/tip"
     date +%Y-%m-%d > "$WORK/date"
 

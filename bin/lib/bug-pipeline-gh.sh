@@ -189,9 +189,13 @@ bpgh_pr_failing_checks() {
     local prs
     prs="$("$GH_BIN" pr list --repo "$BUG_PIPELINE_CODE_REPO" --state open --limit 50 \
              --json number,headRefName,headRefOid,isDraft \
-             --jq '.[] | select(.isDraft == false) | "\(.number) \(.headRefName) \(.headRefOid)"' \
+             --jq '(if length >= 50 then "TRUNCATED" else empty end), (.[] | select(.isDraft == false) | "\(.number) \(.headRefName) \(.headRefOid)")' \
              2>/dev/null)" || {
         _bpgh_log "bpgh_pr_failing_checks: pr list failed (best-effort)"; return 0; }
+    if grep -qx TRUNCATED <<< "$prs"; then
+        _bpgh_log "bpgh_pr_failing_checks: pr list hit --limit 50; PRs past it are not checked"
+        prs="$(grep -vx TRUNCATED <<< "$prs" || true)"
+    fi
     [ -n "$prs" ] || return 0
     local num branch sha ms checks pending failing
     while IFS=' ' read -r num branch sha; do

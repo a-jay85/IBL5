@@ -316,7 +316,10 @@ def _dm_join(body: list[str], idx: int, start: int) -> str | tuple[str, list[int
         if hi == len(side):
             return _R_CONTINUATION
     members = [side[k] for k in range(lo, hi + 1)]
-    return " ".join(body[k][1:] for k in members), members
+    # Bash drops each backslash-newline pair outright, so `printf \` + `-vTO 1` reads as
+    # `printf -vTO 1`. A kept backslash would escape the next space and glue the words.
+    parts = [body[k][1:].rstrip()[:-1] for k in members[:-1]] + [body[members[-1]][1:]]
+    return "".join(parts), members
 
 
 def _dm_mask(text: str) -> tuple[str, list[str]] | None:

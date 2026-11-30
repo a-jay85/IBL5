@@ -771,3 +771,26 @@ def test_dm_one_line_if_exit_kept_is_quiet():
 @pytest.mark.parametrize("line", ['+    local "msg=x"', "+    local msg\\=x", "+    local 'TO=5'"])
 def test_dm_quoted_local_assignment_fires(line):
     assert external_send_change(DM, _dm(350, line)) == _R_SEND
+
+
+# Backslash-continued forms of the printf -v, local -i and [[ ]] shapes. Bash drops the
+# backslash and the newline, so each one still assigns TO.
+_DM_CONTINUED_SHAPES = [
+    pytest.param(("printf \\", "-vTO 1"), "send-token", id="printf_continued"),
+    pytest.param(("local \\", "-i x='TO=5'"), "send-change", id="local_int_continued"),
+    pytest.param(("[[ TO=5 \\", "-eq 5 ]]"), "send-change", id="dbl_bracket_continued"),
+    # No space before the backslash: bash reads `TO=5`.
+    pytest.param(("[[ TO\\", "=5 -eq 5 ]]"), "send-change", id="dbl_bracket_glued"),
+    pytest.param(("local -i x=TO\\", "=5"), "send-change", id="local_int_glued"),
+]
+
+
+@pytest.mark.parametrize("lines,_reason", _DM_CONTINUED_SHAPES)
+def test_dm_continued_shapes_assign_under_bash(lines, _reason):
+    assert _dm_bash_to_after("\n".join(lines)) != "orig"
+
+
+@pytest.mark.parametrize("lines,reason", _DM_CONTINUED_SHAPES)
+def test_dm_continued_bypass_shapes_fire(lines, reason):
+    sec = _dm(350, "+    " + lines[0], "+" + lines[1])
+    assert external_send_change(DM, sec) == reason

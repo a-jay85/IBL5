@@ -95,16 +95,6 @@ out="$(bpt_detect)"
 unset STUB_MERGE_STATE
 bpt_expect_eq "r-detect-4: CONFLICTING → skip" "" "$out"
 
-# r-detect-5 — unreadable merge state (gh pr view fails) → skip (fail-closed)
-bpt_reset
-bpt_set_gh_pr_list_ci "42 feature-tests abc123"
-bpt_set_gh_pr_checks_for 42 "FAILURE phpunit"
-export STUB_PR_VIEW_FAIL=1
-out="$(bpt_detect)"
-# STUB_PR_VIEW_FAIL unset inside bpt_reset on next call; unset here for safety
-unset STUB_PR_VIEW_FAIL
-bpt_expect_eq "r-detect-5: unreadable merge state → skip (fail-closed)" "" "$out"
-
 # r-detect-6 — ★ REGRESSION: every stdout line is a PR row, never a diagnostic.
 # The caller does red_prs="$(bpgh_pr_failing_checks 2>/dev/null)" and splits each line on
 # spaces into num/branch/sha/failing, so a diagnostic on stdout becomes a phantom PR row
@@ -121,6 +111,116 @@ out="$(bpt_detect)"
 unset STUB_MERGE_STATE
 bad="$(printf '%s\n' "$out" | grep -vE '^[0-9]+ |^$' || true)"
 bpt_expect_eq "r-detect-6: no diagnostic reaches stdout (parsed as a PR row)" "" "$bad"
+
+# ---- GraphQL-shape rows ----
+bpt_detect_err() {   # bpt_detect, but prints what the scan wrote to stderr
+    { BUG_PIPELINE_CODE_REPO="test/code-fake" \
+      GH_BIN="$STUB/bin/gh" \
+          bash -c 'log() { printf "[%s] %s\n" "$(date "+%Y-%m-%dT%H:%M:%S")" "$*"; }
+                   source "$1"; bpgh_pr_failing_checks' bpt-unit-shim \
+          "$GH_LIB" >/dev/null; } 2>&1
+}
+bpt_gql_pr() {  # NUM BRANCH SHA MERGEABLE_JSON STATE_JSON DRAFT MORE CONTEXTS_JSON
+    jq -nc --argjson n "$1" --arg b "$2" --arg s "$3" --argjson m "$4" --argjson ms "$5" --argjson d "$6" --argjson more "$7" --argjson ctx "$8" \
+        '{number: $n, headRefName: $b, headRefOid: $s, isDraft: $d, mergeable: $m, mergeStateStatus: $ms, commits: {nodes: [{commit: {statusCheckRollup: {contexts: {pageInfo: {hasNextPage: $more}, nodes: $ctx}}}}]}}'; }
+bpt_gql_page() { printf '%s\n' "$@" | jq -sc '{data: {repository: {pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: .}}}}'; }
+bpt_gql_run() {  # NAME CONCLUSION [EVENT] [STARTED]
+    jq -nc --arg n "$1" --arg c "$2" --arg e "${3:-pull_request}" --arg t "${4:-2026-11-30T10:00:00Z}" \
+        '{__typename: "CheckRun", name: $n, status: "COMPLETED", conclusion: $c, startedAt: $t, checkSuite: {workflowRun: {event: $e, workflow: {name: "Tests"}}}}'; }
+bpt_red() { bpt_gql_pr "$1" "$2" "sha$1" '"MERGEABLE"' '"CLEAN"' false false "[$(bpt_gql_run phpunit FAILURE)]"; }
+bpt_flat_to_gql() {  # PER: Phase 1 list.json shape on stdin -> GraphQL pages of PER PRs
+    jq -c --argjson per "$1" 'def ctx: if .__typename == "StatusContext" then {__typename, context, state}
+        else {__typename, name, status, conclusion: (if (.conclusion // "") == "" then null else .conclusion end),
+          startedAt: (if (.startedAt // "0001") | startswith("0001") then null else .startedAt end),
+          checkSuite: {workflowRun: {event: "pull_request", workflow: {name: .workflowName}}}} end;
+      [.[] | {number, headRefName, headRefOid, isDraft, mergeable, mergeStateStatus,
+              commits: {nodes: [{commit: {statusCheckRollup: {contexts: {pageInfo: {hasNextPage: false}, nodes: [.statusCheckRollup[] | ctx]}}}}]}}]
+      | [range(0; length; $per) as $i | .[$i:$i + $per]] as $pg | range(0; $pg | length) as $p
+      | {data: {repository: {pullRequests: {pageInfo: {hasNextPage: ($p < ($pg | length) - 1), endCursor: "c\($p)"}, nodes: $pg[$p]}}}}'; }
+bpt_reset
+CHAR_JSON="$(cat <<'CHAR_EOF'
+[
+{"number":41,"headRefName":"fix-failing","headRefOid":"sha41","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-30T07:00:00Z"},
+ {"__typename":"CheckRun","name":"Unit tests","workflowName":"Tests","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:05:00Z"},
+ {"__typename":"StatusContext","context":"ci/legacy","state":"FAILURE","startedAt":"2026-11-30T11:00:00Z"},
+ {"__typename":"CheckRun","name":"build","workflowName":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-30T10:01:00Z"},
+ {"__typename":"StatusContext","context":"human-signoff","state":"PENDING","startedAt":"2026-11-30T11:30:00Z"},
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:10:00Z"}]},
+{"number":42,"headRefName":"wip-pending","headRefOid":"sha42","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"Unit tests","workflowName":"Tests","status":"PENDING","conclusion":"","startedAt":"0001-01-01T00:00:00Z"},
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:00:00Z"}]},
+{"number":43,"headRefName":"unknown-state","headRefOid":"sha43","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"deploy","workflowName":"Deploy","status":"COMPLETED","conclusion":"CANCELLED","startedAt":"2026-11-30T09:00:00Z"},
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:00:00Z"}]},
+{"number":44,"headRefName":"all-green","headRefOid":"sha44","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"Unit tests","workflowName":"Tests","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T09:00:00Z"},
+ {"__typename":"CheckRun","name":"Unit tests","workflowName":"Tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-30T10:00:00Z"}]},
+{"number":45,"headRefName":"draft-work","headRefOid":"sha45","isDraft":true,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:00:00Z"}]},
+{"number":46,"headRefName":"conflicted","headRefOid":"sha46","isDraft":false,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:00:00Z"}]},
+{"number":47,"headRefName":"running-e2e","headRefOid":"sha47","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","statusCheckRollup":[
+ {"__typename":"CheckRun","name":"lint","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-30T10:00:00Z"},
+ {"__typename":"CheckRun","name":"e2e","workflowName":"E2E","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-30T10:30:00Z"}]}
+]
+CHAR_EOF
+)"
+bpt_set_gh_graphql_ci "$(printf '%s\n' "$CHAR_JSON" | bpt_flat_to_gql 3)"
+bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization PRs, 3 pages" \
+"41 fix-failing sha41 lint,Unit tests,ci/legacy
+43 unknown-state sha43 lint
+47 running-e2e sha47 lint" "$(bpt_detect)"
+bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
+bpt_expect_eq "r-char-3: one paginated graphql call, page size 10" "1" \
+    "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=10 -f query=query(' "$STUB/calls.log")"
+for m in null '"BLOCKED"'; do
+    bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 42 feature-tests abc123 null "$m" false false "[$(bpt_gql_run phpunit FAILURE)]")")"
+    want=""; [ "$m" = null ] || want="42 feature-tests abc123 phpunit"
+    bpt_expect_eq "r-detect-5: mergeable null, mergeStateStatus $m → skip only when both are null" "$want" "$(bpt_detect)"
+done
+for more in true false; do
+    bpt_reset; bpt_set_gh_pr_checks_for 50 "FAILURE phpunit"
+    bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 50 big-pr sha50 '"MERGEABLE"' '"CLEAN"' false "$more" "[$(bpt_gql_run phpunit SUCCESS)]")")"
+    want="|0"; [ "$more" = true ] && want="50 big-pr sha50 phpunit|1"
+    bpt_expect_eq "r-detect-7: contexts next page $more → gh pr checks re-read only when true" "$want" \
+        "$(bpt_detect)|$(grep -c '^GH pr checks 50 ' "$STUB/calls.log")"
+done
+bpt_reset
+bpt_expect_eq "r-detect-9: gh exits non-zero → nothing, scan-failed log" "|1" \
+    "$(GH_FAIL=1 bpt_detect)|$(GH_FAIL=1 bpt_detect_err | grep -c 'graphql scan failed (best-effort)')"
+bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 68 two-events sha68 '"MERGEABLE"' '"CLEAN"' false false \
+    "[$(bpt_gql_run phpunit FAILURE pull_request 2026-11-30T10:05:00Z),$(bpt_gql_run phpunit SUCCESS push 2026-11-30T10:10:00Z)]")")"
+bpt_expect_eq "r-detect-10: same name and workflow, other event → both kept, as gh does" "68 two-events sha68 phpunit" "$(bpt_detect)"
+bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 61 page-one)")$(bpt_gql_page "$(bpt_red 62 page-two)")"
+bpt_expect_eq "r-detect-11: two pages printed back to back → both judged, in order" "61 page-one sha61 phpunit
+62 page-two sha62 phpunit" "$(bpt_detect)"
+bpt_reset; nodes=()   # 51 PRs over 2 pages; PR 101 is a draft, PRs 150 and 151 are red
+for i in $(seq 1 51); do
+    c=SUCCESS; [ "$i" -ge 50 ] && c=FAILURE; d=false; [ "$i" = 1 ] && d=true
+    nodes+=("$(bpt_gql_pr "$((100 + i))" "b$i" "s$i" '"MERGEABLE"' '"CLEAN"' "$d" false "[$(bpt_gql_run phpunit "$c")]")")
+done
+bpt_set_gh_graphql_ci "$(bpt_gql_page "${nodes[@]:0:25}")$(bpt_gql_page "${nodes[@]:25}")"
+bpt_expect_eq "r-detect-12: only the first 50 PRs, drafts included, are judged" "150 b50 s50 phpunit" "$(bpt_detect)"
+bpt_reset
+bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 63 page-ok)")$(bpt_gql_page "$(bpt_red 64 partial)" | jq -c '. + {errors: [{message: "timeout"}]}')"
+bpt_expect_eq "r-detect-13: a page with GraphQL errors → nothing from any page, parse-failed log" "|1" \
+    "$(bpt_detect)|$(bpt_detect_err | grep -c 'graphql response parse failed (best-effort)')"
+for raw in 'not json {' ''; do
+    bpt_reset; bpt_set_gh_graphql_ci "$raw"
+    bpt_expect_eq "r-detect-14: response '$raw' → nothing, parse-failed log" "|1" \
+        "$(bpt_detect)|$(bpt_detect_err | grep -c 'graphql response parse failed (best-effort)')"
+done
+bpt_reset
+n65='{"number":65,"headRefName":"no-commit","headRefOid":"sha65","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[]}}'
+n66='{"number":66,"headRefName":"no-rollup","headRefOid":"sha66","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}'
+n67="$(bpt_gql_pr 67 no-suite sha67 '"MERGEABLE"' '"CLEAN"' false false '[{"__typename":"CheckRun","name":"phpunit","status":"COMPLETED","conclusion":"FAILURE","startedAt":null,"checkSuite":null}]')"
+bpt_set_gh_graphql_ci "$(bpt_gql_page "$n65" "$n66" "$n67")"
+bpt_expect_eq "r-detect-16: no commit, null rollup, null checkSuite → scan continues" "67 no-suite sha67 phpunit" "$(bpt_detect)"
+q="$(bash -c 'log() { :; }; source "$1"; printf %s "$_BPGH_CI_QUERY"' bpt-query "$GH_LIB")"; o="${q//[^\{]/}"; c="${q//[^\}]/}"
+bpt_expect_eq "r-query-1: query has 18 balanced brace pairs" "18 18" "${#o} ${#c}"
+bpt_set_gh_graphql_ci '{}'; bpt_reset
+bpt_expect_eq "r-reset-1: bpt_reset removes the raw GraphQL fixture" "absent" "$([ -e "$STUB/gh-graphql-ci.json" ] && echo present || echo absent)"
 
 # ═══════════════════════════════════════════════════════════════════
 # DISPATCH ROWS — integration via bpt_run

@@ -6,10 +6,12 @@ namespace Tests\TrainingCampRatingsDiff;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Player\PlayerImageHelper;
 use TrainingCampRatingsDiff\RatingDelta;
 use TrainingCampRatingsDiff\RatingRow;
 use TrainingCampRatingsDiff\TrainingCampRatingsDiffService;
 use TrainingCampRatingsDiff\TrainingCampRatingsDiffView;
+use UI\TeamCellHelper;
 
 class TrainingCampRatingsDiffViewTest extends TestCase
 {
@@ -319,5 +321,250 @@ class TrainingCampRatingsDiffViewTest extends TestCase
         // Allow: CSS custom properties (--), team cell colors (background-color/color from TeamCellHelper)
         $forbidden = (bool) preg_match('/style="(?!--|background-color: #|color: #)/', $html);
         self::assertFalse($forbidden, 'Output contains a forbidden inline style="..." attribute');
+    }
+
+    // ---------------------------------------------------------------------------
+    // Exact markup
+    // ---------------------------------------------------------------------------
+
+    public function test_exact_markup_for_table_with_real_and_new_rows(): void
+    {
+        $real = $this->buildRowWithDeltas(1, $this->mixedDeltas(), 25, false, 'Test Team');
+        $new  = $this->buildRowWithDeltas(2, $this->newPlayerDeltas(), 19, true, 'Rookie Team');
+
+        $html = $this->view->render(2025, 'playoffs', [$real, $new]);
+
+        self::assertSame(<<<'HTML'
+<div class="ratings-diff-page"><h1 class="ibl-title">Training Camp Ratings Diff</h1><p>Live player ratings vs their last playoffs ratings from 2025. Sorted by largest single rating change.</p><div class="ratings-diff-filter"><label for="ratings-diff-status">Show: </label><select id="ratings-diff-status"><option value="" selected>All Players</option><option value="signed">Signed Players</option><option value="fa">Free Agents</option></select></div><script>document.getElementById("ratings-diff-status").addEventListener("change",function(){var u=new URLSearchParams(location.search);if(this.value)u.set("status",this.value);else u.delete("status");location.search=u;});</script><div class="sticky-scroll-wrapper page-sticky"><div class="sticky-scroll-container"><table class="sortable ibl-data-table sticky-table ratings-diff-table"><thead><tr><th class="sticky-col sticky-corner">Player</th><th class="ibl-team-cell--colored">Team</th><th>Age</th><th>Pos</th><th>Max &#916;</th><th>2ga</th><th>2g%</th><th>fta</th><th>ft%</th><th>3ga</th><th>3g%</th><th>orb</th><th>drb</th><th>ast</th><th>stl</th><th>tvr</th><th>blk</th><th>foul</th><th>oo</th><th>do</th><th>po</th><th>to</th><th>od</th><th>dd</th><th>pd</th><th>td</th></tr></thead><tbody><tr>
+HTML
+            . PlayerImageHelper::renderPlayerCell(1, 'Player 1')
+            . TeamCellHelper::renderTeamCellOrFreeAgent(1, 'Test Team', 'FF0000', 'FFFFFF')
+            . <<<'HTML'
+<td>25</td><td>PG</td><td sorttable_customkey="45">45</td><td class="rating-cell rating-cell--up" style="--di: 0.2" sorttable_customkey="15">65 <span class="delta delta-up">(+15)</span></td><td class="rating-cell rating-cell--up" style="--di: 0.09" sorttable_customkey="7">57 <span class="delta delta-up">(+7)</span></td><td class="rating-cell rating-cell--down" style="--di: 0.4" sorttable_customkey="-45">5 <span class="delta delta-down">(-45)</span></td><td class="rating-cell rating-cell--up" style="--di: 0.06" sorttable_customkey="1">51 <span class="delta delta-up">(+1)</span></td><td class="rating-cell rating-cell--down" style="--di: 0.06" sorttable_customkey="-1">49 <span class="delta delta-down">(-1)</span></td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">55</td><td></td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td></tr><tr class="ratings-separator"><td colspan="26"></td></tr><tr>
+HTML
+            . PlayerImageHelper::renderPlayerCell(2, 'Player 2')
+            . TeamCellHelper::renderTeamCellOrFreeAgent(1, 'Rookie Team', 'FF0000', 'FFFFFF')
+            . <<<'HTML'
+<td>19</td><td>PG</td><td sorttable_customkey="-9999999"><span class="badge-new">NEW</span></td><td sorttable_customkey="-9999999"></td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td></tr></tbody></table></div></div></div>
+HTML, $html);
+    }
+
+    public function test_exact_markup_for_empty_state(): void
+    {
+        $real = $this->buildRowWithDeltas(1, $this->mixedDeltas(), 25, false, 'Test Team');
+
+        $noBaselineNoRows = $this->view->render(null, null, []);
+        $baselineNoRows   = $this->view->render(2025, 'playoffs', []);
+        $rowsNoBaseline   = $this->view->render(null, 'playoffs', [$real]);
+
+        $expected = <<<'HTML'
+<div class="ratings-diff-page"><h1 class="ibl-title">Training Camp Ratings Diff</h1><div class="ibl-card"><p>No prior-season baseline found. This page is meaningful after a playoffs, end-of-season, or mid-season snapshot has been captured for last season.</p></div></div>
+HTML;
+
+        self::assertSame($expected, $noBaselineNoRows);
+        self::assertSame($expected, $baselineNoRows);
+        self::assertSame($expected, $rowsNoBaseline);
+    }
+
+    public function test_intensity_alpha_at_floor_midrange_and_clamp(): void
+    {
+        $plusOne = $this->renderOoCell(1);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--up" style="--di: 0.06" sorttable_customkey="1">51 <span class="delta delta-up">(+1)</span></td>
+HTML, $plusOne);
+
+        $plusSeven = $this->renderOoCell(7);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--up" style="--di: 0.09" sorttable_customkey="7">57 <span class="delta delta-up">(+7)</span></td>
+HTML, $plusSeven);
+
+        $plusFifteen = $this->renderOoCell(15);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--up" style="--di: 0.2" sorttable_customkey="15">65 <span class="delta delta-up">(+15)</span></td>
+HTML, $plusFifteen);
+
+        $plusThirty = $this->renderOoCell(30);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--up" style="--di: 0.4" sorttable_customkey="30">80 <span class="delta delta-up">(+30)</span></td>
+HTML, $plusThirty);
+
+        $minusFortyFive = $this->renderOoCell(-45);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--down" style="--di: 0.4" sorttable_customkey="-45">5 <span class="delta delta-down">(-45)</span></td>
+HTML, $minusFortyFive);
+
+        $minusOne = $this->renderOoCell(-1);
+        self::assertSame(<<<'HTML'
+<td class="rating-cell rating-cell--down" style="--di: 0.06" sorttable_customkey="-1">49 <span class="delta delta-down">(-1)</span></td>
+HTML, $minusOne);
+    }
+
+    public function test_null_and_zero_deltas_render_neutral_cells(): void
+    {
+        $real = $this->buildRowWithDeltas(1, $this->mixedDeltas(), 25, false, 'Test Team');
+        $html = $this->view->render(2025, 'playoffs', [$real]);
+
+        preg_match_all('#<td class="rating-cell[^"]*"[^>]*>.*?</td>#', $html, $matches);
+        $zeroCell = $matches[0][5] ?? '';
+        $nullCell = $matches[0][6] ?? '';
+
+        self::assertSame(<<<'HTML'
+<td class="rating-cell" sorttable_customkey="0">50</td>
+HTML, $zeroCell);
+
+        self::assertSame(<<<'HTML'
+<td class="rating-cell" sorttable_customkey="0">55</td>
+HTML, $nullCell);
+    }
+
+    public function test_status_filter_marks_only_the_current_option(): void
+    {
+        $all = $this->renderFilterBlock('');
+        self::assertSame(<<<'HTML'
+<div class="ratings-diff-filter"><label for="ratings-diff-status">Show: </label><select id="ratings-diff-status"><option value="" selected>All Players</option><option value="signed">Signed Players</option><option value="fa">Free Agents</option></select></div><script>document.getElementById("ratings-diff-status").addEventListener("change",function(){var u=new URLSearchParams(location.search);if(this.value)u.set("status",this.value);else u.delete("status");location.search=u;});</script>
+HTML, $all);
+        self::assertSame(1, substr_count($all, ' selected'));
+
+        $signed = $this->renderFilterBlock('signed');
+        self::assertSame(<<<'HTML'
+<div class="ratings-diff-filter"><label for="ratings-diff-status">Show: </label><select id="ratings-diff-status"><option value="">All Players</option><option value="signed" selected>Signed Players</option><option value="fa">Free Agents</option></select></div><script>document.getElementById("ratings-diff-status").addEventListener("change",function(){var u=new URLSearchParams(location.search);if(this.value)u.set("status",this.value);else u.delete("status");location.search=u;});</script>
+HTML, $signed);
+        self::assertSame(1, substr_count($signed, ' selected'));
+
+        $freeAgents = $this->renderFilterBlock('fa');
+        self::assertSame(<<<'HTML'
+<div class="ratings-diff-filter"><label for="ratings-diff-status">Show: </label><select id="ratings-diff-status"><option value="">All Players</option><option value="signed">Signed Players</option><option value="fa" selected>Free Agents</option></select></div><script>document.getElementById("ratings-diff-status").addEventListener("change",function(){var u=new URLSearchParams(location.search);if(this.value)u.set("status",this.value);else u.delete("status");location.search=u;});</script>
+HTML, $freeAgents);
+        self::assertSame(1, substr_count($freeAgents, ' selected'));
+
+        $bogus = $this->renderFilterBlock('bogus');
+        self::assertSame(<<<'HTML'
+<div class="ratings-diff-filter"><label for="ratings-diff-status">Show: </label><select id="ratings-diff-status"><option value="">All Players</option><option value="signed">Signed Players</option><option value="fa">Free Agents</option></select></div><script>document.getElementById("ratings-diff-status").addEventListener("change",function(){var u=new URLSearchParams(location.search);if(this.value)u.set("status",this.value);else u.delete("status");location.search=u;});</script>
+HTML, $bogus);
+        self::assertSame(0, substr_count($bogus, ' selected'));
+    }
+
+    public function test_new_row_renders_blank_cells_for_missing_delta_and_null_age(): void
+    {
+        $new     = $this->buildRowWithDeltas(2, $this->newPlayerDeltas(), null, true, 'Rookie Team');
+        $newHtml = $this->extractBodyRows($this->view->render(2025, 'playoffs', [$new]));
+
+        self::assertSame(<<<'HTML'
+<tbody><tr>
+HTML
+            . PlayerImageHelper::renderPlayerCell(2, 'Player 2')
+            . TeamCellHelper::renderTeamCellOrFreeAgent(1, 'Rookie Team', 'FF0000', 'FFFFFF')
+            . <<<'HTML'
+<td></td><td>PG</td><td sorttable_customkey="-9999999"><span class="badge-new">NEW</span></td><td sorttable_customkey="-9999999"></td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td><td sorttable_customkey="-9999999">60</td></tr></tbody>
+HTML, $newHtml);
+
+        $real     = $this->buildRowWithDeltas(1, $this->mixedDeltas(), null, false, 'Test Team');
+        $realHtml = $this->extractBodyRows($this->view->render(2025, 'playoffs', [$real]));
+
+        self::assertSame(<<<'HTML'
+<tbody><tr>
+HTML
+            . PlayerImageHelper::renderPlayerCell(1, 'Player 1')
+            . TeamCellHelper::renderTeamCellOrFreeAgent(1, 'Test Team', 'FF0000', 'FFFFFF')
+            . <<<'HTML'
+<td></td><td>PG</td><td sorttable_customkey="45">45</td><td class="rating-cell rating-cell--up" style="--di: 0.2" sorttable_customkey="15">65 <span class="delta delta-up">(+15)</span></td><td class="rating-cell rating-cell--up" style="--di: 0.09" sorttable_customkey="7">57 <span class="delta delta-up">(+7)</span></td><td class="rating-cell rating-cell--down" style="--di: 0.4" sorttable_customkey="-45">5 <span class="delta delta-down">(-45)</span></td><td class="rating-cell rating-cell--up" style="--di: 0.06" sorttable_customkey="1">51 <span class="delta delta-up">(+1)</span></td><td class="rating-cell rating-cell--down" style="--di: 0.06" sorttable_customkey="-1">49 <span class="delta delta-down">(-1)</span></td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">55</td><td></td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td><td class="rating-cell" sorttable_customkey="0">50</td></tr></tbody>
+HTML, $realHtml);
+    }
+
+    /**
+     * @param array<string, RatingDelta> $deltas
+     */
+    private function buildRowWithDeltas(
+        int $pid,
+        array $deltas,
+        ?int $age,
+        bool $isNew,
+        string $teamName,
+    ): RatingRow {
+        return new RatingRow(
+            pid: $pid,
+            name: 'Player ' . $pid,
+            pos: 'PG',
+            age: $age,
+            teamid: 1,
+            teamName: $teamName,
+            teamColor1: 'FF0000',
+            teamColor2: 'FFFFFF',
+            deltas: $deltas,
+            maxAbsDelta: $isNew ? 0 : 45,
+            sumAbsDelta: 0,
+            isNewPlayer: $isNew,
+        );
+    }
+
+    /**
+     * Rises, falls, zero, a null delta at index 6 and a missing entry at index 7.
+     *
+     * @return array<string, RatingDelta>
+     */
+    private function mixedDeltas(): array
+    {
+        $changes = [0 => 15, 1 => 7, 2 => -45, 3 => 1, 4 => -1, 5 => 0];
+        $deltas = [];
+        foreach (TrainingCampRatingsDiffService::RATED_FIELDS as $index => $field) {
+            if ($index === 7) {
+                continue;
+            }
+            $change = $changes[$index] ?? 0;
+            $deltas[$field] = $index === 6
+                ? new RatingDelta($field, null, 55, null)
+                : new RatingDelta($field, 50, 50 + $change, $change);
+        }
+
+        return $deltas;
+    }
+
+    /**
+     * Every field has no baseline; the entry at index 0 is missing.
+     *
+     * @return array<string, RatingDelta>
+     */
+    private function newPlayerDeltas(): array
+    {
+        $deltas = [];
+        foreach (TrainingCampRatingsDiffService::RATED_FIELDS as $index => $field) {
+            if ($index !== 0) {
+                $deltas[$field] = new RatingDelta($field, null, 60, null);
+            }
+        }
+
+        return $deltas;
+    }
+
+    private function renderOoCell(int $delta): string
+    {
+        $html = $this->view->render(2025, 'playoffs', [$this->buildRatingRowWithOoDelta(1, 'Player A', $delta)]);
+        $found = preg_match_all('#<td class="rating-cell rating-cell--(?:up|down)"[^>]*>.*?</td>#', $html, $matches);
+        self::assertSame(1, $found);
+
+        return $matches[0][0] ?? '';
+    }
+
+    private function renderFilterBlock(string $filterStatus): string
+    {
+        $row  = $this->buildRowWithDeltas(1, $this->mixedDeltas(), 25, false, 'Test Team');
+        $html = $this->view->render(2025, 'playoffs', [$row], $filterStatus);
+
+        return $this->extractBetween($html, '<div class="ratings-diff-filter">', '</script>');
+    }
+
+    private function extractBodyRows(string $html): string
+    {
+        return $this->extractBetween($html, '<tbody>', '</tbody>');
+    }
+
+    private function extractBetween(string $html, string $open, string $close): string
+    {
+        $start = strpos($html, $open);
+        $end   = strpos($html, $close);
+        self::assertNotFalse($start);
+        self::assertNotFalse($end);
+
+        return substr($html, $start, $end + strlen($close) - $start);
     }
 }

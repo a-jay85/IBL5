@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, fidelity_evidence, fix_round,gatefix, gitutil, heldmarker, history_shape, holdrepeat, how_to_revert, llm_calls,
-                     manual_rows, manual_testing, metafix, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
+                     manual_rows, manual_testing, metafix, nit_round, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
                      reviewcache, same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import fidelity_delta
 from harness import conflict, conflict_report, fidelity_filefix
@@ -1287,6 +1287,18 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _fr_line = fix_round.summary_line(res.fix_round or fr)
             if _fr_line:
                 log(f"phase6.5-fix: {_fr_line}")
+        if pr:
+            _nit_head = git.head()
+            _nit_rec = nit_round.maybe_run(
+                res=res, inputs=inputs, decision=decision, gh=gh, llm=llm, git=git, worktree=worktree,
+                pr=pr, log=log,
+                commit=lambda msg: _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
+                                                         llm=None, res=res, ledger=True),
+                push=lambda: _push_with_gate_fix(git, log, "phase6.5-fix", llm=None, worktree=worktree,
+                                                 out_dir=out_dir, res=res, gh=gh,
+                                                 pr=(pr if isinstance(git, LiveGit) else None)))
+            if git.head() != _nit_head:
+                sha = git.head()  # nit round moved the head
         # Review cache write: normal-completion path only, so a raised HarnessError
         # never persists arms from a run that failed mid-way.
         if cache_key is not None and res.pr_number:

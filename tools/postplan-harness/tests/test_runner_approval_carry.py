@@ -82,8 +82,8 @@ def test_phase2_commit_records_no_ledger_link():
     with_ledger = [c for c in calls if any(k.arg == "ledger" and isinstance(k.value, ast.Constant)
                                            and k.value.value is True for k in c.keywords)]
     without = [c for c in calls if not any(k.arg == "ledger" for k in c.keywords)]
-    assert len(calls) == 7
-    assert len(with_ledger) == 6
+    assert len(calls) == 8  # the nit round's commit lambda joins the hold round's ledger calls
+    assert len(with_ledger) == 7
     assert len(without) == 1
     # The one without is the Phase 2 dirty-tree commit.
     assert any("copy['commit_subject']" in ast.unparse(a) or "commit_subject" in ast.unparse(a)

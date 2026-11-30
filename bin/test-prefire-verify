@@ -2548,6 +2548,63 @@ test_pytest_unlisted_bin_without_naming_test_skips() {
     want_cnt pytest 0
 }
 
+test_pytest_unlisted_bin_selects_naming_test() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/lib/held.sh
+    run_gate --stage pytest
+    want_rc 0
+    want_out_lacks "no harness trigger path changed"
+    want_cnt pytest 1
+    want_pytest_has tests/test_held.py
+    want_pytest_files 1
+}
+
+test_pytest_unlisted_over_cap_defers_itself_keeps_module_tests() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/big
+    touch_file tools/postplan-harness/harness/armable.py
+    run_gate --stage pytest
+    want_rc 0
+    want_out "pytest deferred to CI: 26 harness tests name the changed script, over the local cap of 25: bin/big"
+    want_cnt pytest 1
+    want_pytest_has tests/test_armable.py
+    want_pytest_lacks tests/test_big_1.py
+}
+
+test_pytest_unlisted_over_cap_alone_defers() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/big
+    run_gate --stage pytest
+    want_rc 0
+    want_out "pytest deferred to CI: 26 harness tests name the changed script, over the local cap of 25: bin/big"
+    want_out "pytest mode: skipped (deferred to CI, which runs the whole harness suite; changed files with no local test: 1)"
+    want_cnt pytest 0
+}
+
+test_pytest_generic_union_over_cap_keeps_listed() {
+    pytest_case; pytest_generic_fixture
+    touch_file bin/lib/pr-armable.sh
+    touch_file bin/mid2
+    touch_file bin/mid
+    run_gate --stage pytest
+    want_rc 0
+    want_out "pytest deferred to CI: 10 harness tests name the changed script, and adding them would select 31, over the local cap of 25: bin/mid2"
+    want_cnt pytest 1
+    want_pytest_has tests/test_script.py
+    want_pytest_has tests/test_mid_1.py
+    want_pytest_lacks tests/test_mid2_1.py
+    want_pytest_files 21
+}
+
+test_pytest_generic_near_miss_path_skips() {
+    pytest_case; pytest_generic_fixture
+    touch_file ibl5/bin/held.sh
+    run_gate --stage pytest
+    want_rc 0
+    want_out "pytest mode: skipped (no harness trigger path changed against master)"
+    want_cnt pytest 0
+}
+
 test_pytest_deleted_test_file_runs_nothing() {
     pytest_case
     (cd "$R" && git rm -q tools/postplan-harness/tests/test_unrelated.py)
@@ -3026,6 +3083,11 @@ test_pytest_deleted_test_file_runs_nothing
 test_pytest_over_cap_defers_to_ci
 test_pytest_listed_with_unlisted_keeps_listed_selection
 test_pytest_unlisted_bin_without_naming_test_skips
+test_pytest_unlisted_bin_selects_naming_test
+test_pytest_unlisted_over_cap_defers_itself_keeps_module_tests
+test_pytest_unlisted_over_cap_alone_defers
+test_pytest_generic_union_over_cap_keeps_listed
+test_pytest_generic_near_miss_path_skips
 test_pytest_bad_base_defers_not_full
 test_pytest_missing_prereq_exits_3
 test_pytest_failing_test_exits_1

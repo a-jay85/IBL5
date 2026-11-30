@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import harness.conflict
+from harness.adapters.llm import TOOLED_MAX_TURNS
 from harness.conflict import HUNK_MAX_COUNT, HunkContext, build_hunk_context, resolve_one
 
 
@@ -158,6 +159,7 @@ class _StubLlm:
         self.calls.append({
             "purpose": purpose, "allowed_tools": allowed_tools,
             "denied_tools": denied_tools, "add_dirs": add_dirs, "prompt": prompt,
+            "max_turns": max_turns,
         })
         return self.replies.pop(0) if self.replies else "FAILED"
 
@@ -353,6 +355,31 @@ def test_many_hunks_degrade_to_whole_file(tmp_path, stage_key):
     prompt = _run_big(tmp_path, stage_key, base, ours, theirs)
     assert "Read all three before deciding" in prompt
     assert not list(Path(f"/tmp/postplan-conflict-stages-{stage_key}").glob("hunks/*"))
+
+
+@pytest.mark.parametrize("blocks", [3, HUNK_MAX_COUNT + 40],
+                         ids=["hunk-context", "many-blocks"])
+def test_turn_budget_grows_with_conflict_blocks(tmp_path, stage_key, blocks):
+    """A long file with many blocks gets one turn per Edit on top of its Reads. The
+    hunk-context path keeps the default budget."""
+    base = _big_lines(20 * (blocks + 2))
+    ours, theirs, merged = list(base), list(base), list(base)
+    for n in range(blocks):
+        i = 20 * n + 10
+        ours[i], theirs[i] = f"OURS {i}\n", f"THEIRS {i}\n"
+        merged[i] = f"<<<<<<< HEAD\nOURS {i}\n=======\nTHEIRS {i}\n>>>>>>> b\n"
+    worktree = str(tmp_path / "wt")
+    _write_worktree_file(worktree, "app/foo.py", "".join(merged))
+    llm = _StubLlm(["FAILED"])
+    run = _StagedRun(worktree, {1: "".join(base), 2: "".join(ours), 3: "".join(theirs)})
+    resolve_one(llm, run, worktree=worktree, key=stage_key, path="app/foo.py")
+
+    budget = llm.calls[0]["max_turns"]
+    if blocks <= HUNK_MAX_COUNT:
+        assert budget == TOOLED_MAX_TURNS
+    else:
+        assert budget > TOOLED_MAX_TURNS
+        assert budget > blocks
 
 
 def test_oversized_hunk_degrades_to_whole_file(tmp_path, stage_key):

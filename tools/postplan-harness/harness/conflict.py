@@ -40,6 +40,24 @@ HUNK_STAGE_MAX_BYTES = 5_000_000  # any stage larger than this -> skip merge-fil
 MERGE_FILE_TIMEOUT_S = 30
 _MF_OPEN, _MF_BASE, _MF_SEP, _MF_CLOSE = (
     "<<<<<<< ours", "||||||| base", "=======", ">>>>>>> theirs")
+READ_WINDOW_LINES = 500           # largest window the whole-file prompt lets one Read take
+TURN_SLACK = 10                   # spare turns for retried Edits and the final reply
+
+
+def _whole_file_turns(full_path: str, floor: int) -> int:
+    """Turn budget for a whole-file resolve: one Edit per conflict block, plus windowed
+    Reads of the target and the three stages. Never below `floor`, which also covers a
+    missing file or one with no markers."""
+    try:
+        with open(full_path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return floor
+    blocks = sum(1 for l in lines if l == "<<<<<<<" or l.startswith("<<<<<<< "))
+    if not blocks:
+        return floor
+    reads = 4 * -(-len(lines) // READ_WINDOW_LINES)
+    return max(floor, blocks + reads + TURN_SLACK)
 
 
 @dataclass(frozen=True)
@@ -393,7 +411,8 @@ def resolve_one(
             locate = ("No line ranges are known, so Read consecutive windows to the end "
                       "of the file to find every block.")
             # This branch also takes files with more than HUNK_MAX_COUNT hunks, where
-            # one Edit per block can exhaust TOOLED_MAX_TURNS.
+            # one Edit per block can exhaust TOOLED_MAX_TURNS. _whole_file_turns raises
+            # the budget for files too long for the one-shot Write.
             write_rule = ("If the file is under 1,000 lines, you may instead Read all of "
                           "it and Write the complete merged result once, which saves "
                           "turns when it has many blocks. Otherwise do not rewrite it "
@@ -448,6 +467,10 @@ def resolve_one(
         if last_error:
             prompt += f"\n\nPrevious round failed: {last_error}"
 
+        # Counted each round: a failed round can leave fewer blocks behind.
+        max_turns = (_whole_file_turns(target, TOOLED_MAX_TURNS)
+                     if hunk_ctx is None else TOOLED_MAX_TURNS)
+
         try:
             reply = llm.call_tooled(
                 f"conflict-resolve:{path}",
@@ -457,7 +480,7 @@ def resolve_one(
                 allowed_tools=("Read", "Write", "Edit"),
                 denied_tools=("Bash", "Agent"),
                 add_dirs=(stage_dir,),
-                max_turns=TOOLED_MAX_TURNS,
+                max_turns=max_turns,
             )
         except Exception as exc:
             last_error = f"call_tooled raised: {exc}"

@@ -323,6 +323,8 @@ def test_call_rate_limited_probe_other_error_keeps_waiting():
 
 
 def test_call_rate_limited_ignores_and_never_trips_outage_latch():
+    """A tripped latch does not block the wait. A `_trip_latch();` call added
+    before the "probe cleared" log line turns the last assertion red."""
     netretry._trip_latch()
     fn = Flaky([rl_err()])
     recorded = []

@@ -291,6 +291,8 @@ def test_pr_create_rate_limit_then_pr_found_does_not_recreate(shim, monkeypatch,
 
 
 def test_pr_create_rate_limit_far_future_reset_is_ignored(shim, monkeypatch, rl_sleeps):
+    """2026-11-29 regression: `LiveGh.pr_create` waits on the GraphQL probe and
+    never reads the far-future reset that `gh api rate_limit` serves."""
     g, log, state = shim
     _rl_env(monkeypatch, reset_in=9000)
     monkeypatch.setenv("GH_SHIM_FAIL_ONCE", "pr create")
@@ -360,6 +362,8 @@ def test_pr_create_rate_limit_probe_never_clears_fails(shim, monkeypatch, rl_sle
 
 
 def test_graphql_probe_uses_viewer_query_and_short_timeout(shim):
+    """Pins the argv of `LiveGh._graphql_probe()`. This test records the call and
+    never reaches GitHub."""
     g, _, _ = shim
     calls = []
     g._gh_once = lambda *a, **kw: calls.append((a, kw)) or ""

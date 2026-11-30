@@ -261,7 +261,7 @@ calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/
    a scout prompt fix, such as a perf pick on an indexed column.
 3. Look at this run: failed steps, hook denies, Stop hook bounces, redone queries, runner
    checks that missed a broken job, and long detours. Price the session with
-   `bin/lib/automouse-pricer --session-id <id> --proj-dir ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5`.
+   `bin/lib/automouse-pricer --session-id <id>`.
 4. Read the owner's verdicts. Search T3 threads from the last 7 days for "reset-ready" and
    read at most 3, with small limits. Add each verdict and its lesson to `FEEDBACK.md`.
    Step 4 of the next round reads that file before it picks.

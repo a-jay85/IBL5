@@ -347,7 +347,7 @@ _oa_kept_scope_fingerprint() { # <sticky body> <banner word>; 0 only on post-pla
 _oa_verdict() {
     local sticky banner word tree_line tree_word bound head_tree
     _oa_comments
-    sticky=$(printf '%s' "$comments" | jq -r -s --arg m "$HP_STICKY_MARKER" '[add // [] | .[] | select((.body // "") | contains($m) and (contains("<!-- owner-approve") | not))] | last | if . == null then "" else (.user.login + "\n" + .body) end') \
+    sticky=$(printf '%s' "$comments" | jq -r -s --arg m "$HP_STICKY_MARKER" '[add // [] | .[] | select((.body // "") | contains($m) and (test("(?m)^<!-- owner-approve") | not))] | last | if . == null then "" else (.user.login + "\n" + .body) end') \
         || _oa_refuse 4 "could not parse the comments on PR $OA_PR."
     [ -n "$sticky" ] || _oa_refuse 4 "PR $OA_PR has no post-plan verdict comment."
     [ "${sticky%%$'\n'*}" = "$me" ] || _oa_refuse 4 "the newest verdict comment was posted by ${sticky%%$'\n'*}, not by $me."
@@ -434,7 +434,7 @@ _oa_prefire() {
 # The newest sticky's "id:updated_at", or "none". Same selection as _oa_verdict.
 _oa_sticky_key() {
     gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null \
-      | jq -rs --arg m "$HP_STICKY_MARKER" '[add // [] | .[] | select((.body // "") | contains($m) and (contains("<!-- owner-approve") | not))] | last | if . == null then "none" else "\(.id):\(.updated_at)" end' 2>/dev/null \
+      | jq -rs --arg m "$HP_STICKY_MARKER" '[add // [] | .[] | select((.body // "") | contains($m) and (test("(?m)^<!-- owner-approve") | not))] | last | if . == null then "none" else "\(.id):\(.updated_at)" end' 2>/dev/null \
       || printf 'none'
 }
 # True only when _oa_live names a live run. "Cannot tell" (exit 2) counts as not live

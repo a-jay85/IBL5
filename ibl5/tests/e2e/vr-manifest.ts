@@ -231,7 +231,7 @@ export const VR_MANIFEST: VrRow[] = [
     anchor: '.ibl-card',
     notes: 'Player Export guide (column reference + tips) renders below the Google Sheets card; the API key card is hidden.' },
   { name: 'voting-admin-results', auth: 'auth', url: 'modules.php?name=Voting',
-    anchor: '[onclick="ShowAndHideResults()"]',
+    anchor: '[data-ibl-target-id="Results"]',
     notes: 'Admin-only results expander; .voting-category alone matches every ballot category.' },
   { name: 'trading', auth: 'auth', url: 'modules.php?name=Trading',
     anchor: '.trading-team-select',

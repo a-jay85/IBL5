@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-hand-pr-create-guard — regression tests for
+# bin/lib/hand-pr-create-guard.py, its corpus fixture, its wiring in
+# .claude/settings.json, its entry in .github/workflows/harness-legs.txt and
+# its mention in .claude/rules/auto-commit.md.
+#
+# Run: bin/test-hand-pr-create-guard  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GUARD="$SCRIPT_DIR/lib/hand-pr-create-guard.py"
+CORPUS="$SCRIPT_DIR/lib/hand-pr-create-corpus.jsonl"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ok()        { h_pass "$1"; }
+fail()      { h_fail "$@"; }
+assert_eq() { h_eq "$1" "$3" "$2"; }
+want()      { h_contains "$1" "$2" "$3"; }
+
+if [ ! -f "$GUARD" ]; then
+    echo "FAIL: cannot find $GUARD"
+    exit 1
+fi
+
+# A caller's GH_REPO would flip every cwd-based case.
+unset GH_REPO
+
+# new_repo <dir> <origin-url>: an offline repo whose origin names the target.
+new_repo() {
+    git init -q "$1" && git -C "$1" remote add origin "$2" \
+        || { printf 'HARNESS-SETUP: cannot build repo %s\n' "$1" >&2; exit 2; }
+}
+
+h_tmp TMP
+h_tmp NOGIT
+new_repo "$TMP/ibl5" https://github.com/a-jay85/IBL5.git
+new_repo "$TMP/backlog" https://github.com/a-jay85/IBL5-backlog.git
+new_repo "$TMP/ssh-url" ssh://git@github.com/a-jay85/IBL5.git
+new_repo "$TMP/scp-url" git@github.com:a-jay85/IBL5.git
+IBL5_REPO="$(git -C "$TMP/ibl5" rev-parse --show-toplevel)"
+BACKLOG_REPO="$(git -C "$TMP/backlog" rev-parse --show-toplevel)"
+
+# hook_json <command> <cwd> [tool_name]
+hook_json() {
+    jq -cn --arg cmd "$1" --arg cwd "$2" --arg tool "${3:-Bash}" \
+        '{tool_name: $tool, tool_input: {command: $cmd}, cwd: $cwd}'
+}
+
+# run_hook <stdin>: sets RC and ERR from one hook invocation.
+run_hook() {
+    ERR="$(printf '%s' "$1" | python3 "$GUARD" 2>&1 >/dev/null)"
+    RC=$?
+}
+
+# ── T1: every corpus shape gets its expected verdict ─────────────────────────
+echo ""
+echo "# T1 corpus"
+CORPUS_GOT="$(python3 "$GUARD" --classify-corpus "$CORPUS" 2>&1)"
+assert_eq "T1 corpus: exit 0" "$?" "0"
+CORPUS_COUNT=0
+while IFS=$'\t' read -r id expect; do
+    CORPUS_COUNT=$((CORPUS_COUNT + 1))
+    actual="$(awk -F'\t' -v id="$id" '$1 == id {print $2}' <<< "$CORPUS_GOT")"
+    assert_eq "T1 corpus: $id" "$actual" "$expect"
+done < <(jq -r '.id+"\t"+.expect' "$CORPUS")
+assert_eq "T1 corpus: all 36 shapes ran" "$CORPUS_COUNT" "36"
+
+# ── T2: the deny prints the full route ───────────────────────────────────────
+echo ""
+echo "# T2 deny-route"
+CREATE_JSON="$(hook_json 'gh pr create --fill' "$IBL5_REPO")"
+run_hook "$CREATE_JSON"
+assert_eq "T2 deny-route: exit 2" "$RC" "2"
+want "T2: headline" "$ERR" "hand-pr-create-guard: a hand-run PR create on a-jay85/IBL5 skips the post-plan run, so the arming rules and the second reviewer never see the PR."
+want "T2: route header" "$ERR" "Route it through post-plan instead:"
+want "T2: post-plan route" "$ERR" "  plan-driven or fresh ad-hoc branch: (cd $IBL5_REPO && bin/post-plan-now --auto)"
+want "T2: ad-hoc hold" "$ERR" "  ad-hoc work in a worktree that already existed: commit with /commit-commands:commit and hold for the owner (.claude/rules/workflow-continuity.md § Post-Plan)"
+want "T2: test-only route" "$ERR" "  test-only branch that already has an open PR: (cd $IBL5_REPO && bin/post-plan-now --auto --allow-test-only)"
+want "T2: override line" "$ERR" 'A hand PR fits only odd shapes, such as a branch stacked on a non-master base. Prefix the create with IBL5_HAND_PR_OK="<reason, 15+ characters>" and the guard records the reason.'
+h_not_contains "T2: no short-reason line without a reason" "$ERR" "reason is"
+
+# ── T3: another repo's cwd passes ────────────────────────────────────────────
+echo ""
+echo "# T3 backlog-allow"
+run_hook "$(hook_json 'gh pr create --fill' "$BACKLOG_REPO")"
+assert_eq "T3 backlog-allow: exit 0" "$RC" "0"
+assert_eq "T3 backlog-allow: empty stderr" "$ERR" ""
+
+# ── T4: a cd in the same command moves the target ────────────────────────────
+echo ""
+echo "# T4 cd-follow"
+run_hook "$(hook_json "cd $IBL5_REPO && gh pr create --fill" "$BACKLOG_REPO")"
+assert_eq "T4 cd-follow: exit 2" "$RC" "2"
+want "T4 cd-follow: route names the cd target" "$ERR" "(cd $IBL5_REPO && bin/post-plan-now --auto)"
+
+# ── T5: GH_REPO from the hook environment ────────────────────────────────────
+echo ""
+echo "# T5 gh-repo-env"
+ERR="$(printf '%s' "$CREATE_JSON" | GH_REPO='' python3 "$GUARD" 2>&1 >/dev/null)"
+assert_eq "T5: empty GH_REPO counts as unset, exit 2" "$?" "2"
+ERR="$(printf '%s' "$CREATE_JSON" \
+    | GH_REPO=a-jay85/IBL5-backlog python3 "$GUARD" 2>&1 >/dev/null)"
+assert_eq "T5: backlog GH_REPO allows, exit 0" "$?" "0"
+assert_eq "T5: backlog GH_REPO empty stderr" "$ERR" ""
+
+# ── T6: the override logs its reason; a short reason denies ──────────────────
+echo ""
+echo "# T6 override-log"
+OVERRIDE_LOG="$(cd "$IBL5_REPO" && cd "$(git rev-parse --git-common-dir)" && pwd)/ibl5-hand-pr-overrides.jsonl"
+rm -f "$OVERRIDE_LOG"
+REASON_15='fifteen chars!!'
+run_hook "$(hook_json "IBL5_HAND_PR_OK=\"$REASON_15\" gh pr create --fill" "$IBL5_REPO")"
+assert_eq "T6: 15-character reason exit 0" "$RC" "0"
+assert_eq "T6: 15-character reason empty stderr" "$ERR" ""
+if [ -f "$OVERRIDE_LOG" ]; then
+    ok "T6: override log written"
+    assert_eq "T6: exactly one log line" "$(jq -s 'length' "$OVERRIDE_LOG")" "1"
+    assert_eq "T6: logged reason" "$(jq -r '.reason' "$OVERRIDE_LOG")" "$REASON_15"
+else
+    fail "T6: override log missing" "$OVERRIDE_LOG"
+fi
+run_hook "$(hook_json 'IBL5_HAND_PR_OK="fourteen chars" gh pr create --fill' "$IBL5_REPO")"
+assert_eq "T6: 14-character reason exit 2" "$RC" "2"
+want "T6: 14-character reason names the floor" "$ERR" "it needs 15+ characters"
+
+# ── T7: unreadable or unrelated input fails open ─────────────────────────────
+echo ""
+echo "# T7 fail-open"
+run_hook 'not json'
+assert_eq "T7: bad JSON exit 0" "$RC" "0"
+assert_eq "T7: bad JSON empty stderr" "$ERR" ""
+run_hook "$(hook_json 'gh pr create --fill' "$IBL5_REPO" Read)"
+assert_eq "T7: non-Bash tool exit 0" "$RC" "0"
+assert_eq "T7: non-Bash tool empty stderr" "$ERR" ""
+run_hook "$(hook_json 'gh pr create --fill' "$NOGIT")"
+assert_eq "T7: non-git cwd exit 0" "$RC" "0"
+assert_eq "T7: non-git cwd empty stderr" "$ERR" ""
+
+# ── T8: an unknown flag is rejected ──────────────────────────────────────────
+echo ""
+echo "# T8 bad-flag"
+ERR="$(python3 "$GUARD" --bogus </dev/null 2>&1 >/dev/null)"
+assert_eq "T8 bad-flag: exit 2" "$?" "2"
+want "T8 bad-flag: argparse text" "$ERR" "unrecognized arguments"
+
+# ── T9: settings.json wires the hook before Bash calls ───────────────────────
+echo ""
+echo "# T9 settings-wiring"
+T9_COUNT="$(jq '[.hooks.PreToolUse[]? | select(.matcher=="Bash") | .hooks[]?.command
+                 | select(contains("hand-pr-create-guard.py"))] | length' \
+    "$REPO_ROOT/.claude/settings.json" 2>/dev/null)"
+assert_eq "T9: exactly one PreToolUse Bash entry" "$T9_COUNT" "1"
+if [ -x "$GUARD" ]; then
+    ok "T9: guard is executable"
+else
+    fail "T9: guard lacks the exec bit" "$GUARD"
+fi
+
+# ── T10: no HOME, no USER, system python3 ────────────────────────────────────
+echo ""
+echo "# T10 empty-env"
+ERR="$(printf '%s' "$CREATE_JSON" | env -i PATH=/usr/bin:/bin \
+    IBL5_USAGE_GATE_STATE_DIR="${IBL5_USAGE_GATE_STATE_DIR:-}" \
+    bash -c 'set -euo pipefail; python3 "$1"' _ "$GUARD" 2>&1 >/dev/null)"
+assert_eq "T10 empty-env: exit 2" "$?" "2"
+want "T10 empty-env: route line" "$ERR" "  plan-driven or fresh ad-hoc branch: (cd $IBL5_REPO && bin/post-plan-now --auto)"
+
+# ── T11: SSH-style origins resolve to the target ─────────────────────────────
+echo ""
+echo "# T11 ssh-origin"
+for shape in ssh-url scp-url; do
+    run_hook "$(hook_json 'gh pr create --fill' "$TMP/$shape")"
+    assert_eq "T11 $shape origin: exit 2" "$RC" "2"
+done
+
+# ── T12: CI runs this harness; a renamed legs entry fails coverage ───────────
+echo ""
+echo "# T12 harness-legs"
+LEGS="$REPO_ROOT/.github/workflows/harness-legs.txt"
+LEGS_COPY="$TMP/harness-legs.txt"
+assert_eq "T12: bin/test-hand-pr-create-guard listed exactly once" \
+    "$(grep -cE '^[0-9]+ bin/test-hand-pr-create-guard$' "$LEGS")" "1"
+sed -E 's#^([0-9]+) bin/test-hand-pr-create-guard$#\1 bin/test-hand-pr-create-guardX#' \
+    "$LEGS" > "$LEGS_COPY"
+assert_eq "T12: temp copy lists bin/test-hand-pr-create-guardX" \
+    "$(grep -cE '^[0-9]+ bin/test-hand-pr-create-guardX$' "$LEGS_COPY")" "1"
+# The checker resolves script paths from cwd. CI runs it on the unmodified file,
+# so only the renamed copy runs here (each run takes about 13 s).
+ERR="$(cd "$REPO_ROOT" && bin/run-shell-harnesses --check-coverage "$LEGS_COPY" 2>&1 >/dev/null)"
+RC=$?
+if [ "$RC" -ne 0 ]; then
+    ok "T12: renamed entry exits non-zero"
+else
+    fail "T12: renamed entry exited 0" "$LEGS_COPY"
+fi
+want "T12: stderr names the missing script" "$ERR" \
+    "listed script missing or not executable: bin/test-hand-pr-create-guardX"
+
+# ── T13: the auto-commit rule names the guard ────────────────────────────────
+echo ""
+echo "# T13 rule-route"
+RULE="$REPO_ROOT/.claude/rules/auto-commit.md"
+RULE_COPY="$TMP/auto-commit.md"
+grep -qF 'hand-pr-create-guard' "$RULE"
+assert_eq "T13: auto-commit.md names hand-pr-create-guard" "$?" "0"
+sed 's#bin/lib/hand-pr-create-guard\.py#bin/lib/hand-pr-guard.py#g' \
+    "$RULE" > "$RULE_COPY"
+grep -qF 'bin/lib/hand-pr-guard.py' "$RULE_COPY"
+assert_eq "T13: temp copy names bin/lib/hand-pr-guard.py" "$?" "0"
+grep -qF 'hand-pr-create-guard' "$RULE_COPY"
+assert_eq "T13: grep for hand-pr-create-guard fails on the copy" "$?" "1"
+
+h_done

@@ -73,13 +73,13 @@ class ApiKeysView implements ApiKeysViewInterface
 
         <div class="ibl-form-group">
             <label class="ibl-label">Your API Key</label>
-            <input type="text" class="ibl-input" value="<?= HtmlSanitizer::e($rawKey) ?>" readonly onclick="this.select()">
+            <input type="text" class="ibl-input" value="<?= HtmlSanitizer::e($rawKey) ?>" readonly data-ibl-action="select-text">
         </div>
 
         <div class="ibl-form-group">
             <label class="ibl-label">Google Sheets Formula</label>
             <p class="text-sm text-gray-600 mb-2">Paste this into any cell in Google Sheets to import the full player database:</p>
-            <input type="text" class="ibl-input" value="=IMPORTDATA(&quot;<?= HtmlSanitizer::e($exportUrl) ?>&quot;)" readonly onclick="this.select()">
+            <input type="text" class="ibl-input" value="=IMPORTDATA(&quot;<?= HtmlSanitizer::e($exportUrl) ?>&quot;)" readonly data-ibl-action="select-text">
         </div>
 
         <?= self::URL_KEY_NOTICE ?>
@@ -188,9 +188,9 @@ class ApiKeysView implements ApiKeysViewInterface
                 <button type="submit" id="google-sheet-refresh" class="ibl-btn ibl-btn--primary">Refresh</button>
             </form>
             <?php endif; ?>
-            <form method="post" action="modules.php?name=ApiKeys&amp;op=google_disconnect" onsubmit="return confirm('Disconnect Google? The spreadsheet stays in your Drive but will stop updating.');">
+            <form method="post" action="modules.php?name=ApiKeys&amp;op=google_disconnect" data-ibl-confirm="Disconnect Google? The spreadsheet stays in your Drive but will stop updating.">
                 <?= \Security\CsrfGuard::generateToken('google_disconnect') ?>
-                <button type="submit" id="google-sheet-disconnect" class="ibl-btn ibl-btn--danger">Disconnect</button>
+                <button type="submit" id="google-sheet-disconnect" class="ibl-btn ibl-btn--danger" disabled data-ibl-confirm-submit>Disconnect</button>
             </form>
         </div>
         <?php endif; ?>
@@ -238,9 +238,9 @@ class ApiKeysView implements ApiKeysViewInterface
         </table>
 
         <div id="api-key-actions" class="flex flex-wrap justify-center gap-4 items-center">
-            <form method="post" action="modules.php?name=ApiKeys&amp;op=revoke" onsubmit="return confirm('Are you sure? You will need to generate a new key and update any spreadsheets that use the current one.');">
+            <form method="post" action="modules.php?name=ApiKeys&amp;op=revoke" data-ibl-confirm="Are you sure? You will need to generate a new key and update any spreadsheets that use the current one.">
                 <?= \Security\CsrfGuard::generateToken('api_keys_revoke') ?>
-                <button type="submit" class="ibl-btn ibl-btn--danger">Revoke Key</button>
+                <button type="submit" class="ibl-btn ibl-btn--danger" disabled data-ibl-confirm-submit>Revoke Key</button>
             </form>
 
         </div>

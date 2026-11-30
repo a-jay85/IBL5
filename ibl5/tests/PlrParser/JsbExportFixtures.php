@@ -66,14 +66,15 @@ final class JsbExportFixtures
     }
 
     /**
-     * @param array<string, int> $overrides
-     * @return array{pid: int, teamid: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}
+     * @param array<string, int|null> $overrides
+     * @return array{pid: int, teamid: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}
      */
     public static function chartRow(int $pid, int $teamid, array $overrides = []): array
     {
         $row = [
             'pid' => $pid,
             'teamid' => $teamid,
+            'dc_teamid' => $teamid,
             'dc_pg_depth' => 0,
             'dc_sg_depth' => 0,
             'dc_sf_depth' => 0,
@@ -91,7 +92,7 @@ final class JsbExportFixtures
             $row[$key] = $value;
         }
 
-        /** @var array{pid: int, teamid: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int} $row */
+        /** @var array{pid: int, teamid: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int} $row */
         return $row;
     }
 

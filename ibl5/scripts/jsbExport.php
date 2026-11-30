@@ -66,6 +66,7 @@ if (!isset($_POST['confirmed'])) {
                 cursor: pointer;
             }
         </style>
+        <script src="../jslib/ui-actions.js?v=<?= (int) filemtime(__DIR__ . '/../jslib/ui-actions.js') ?>" defer></script>
     </head>
     <body>
         <div class="modal-overlay">
@@ -84,7 +85,7 @@ if (!isset($_POST['confirmed'])) {
                         <input type="hidden" name="confirmed" value="1">
                         <input type="hidden" name="_csrf_token" value="<?= \Security\HtmlSanitizer::safeHtmlOutput($csrfToken) ?>">
                         <button type="submit" class="btn-run">Run Export</button>
-                        <button type="button" class="btn-cancel" onclick="window.history.back()">Cancel</button>
+                        <button type="button" class="btn-cancel" data-ibl-action="history-back">Cancel</button>
                     </form>
                 </div>
             </div>

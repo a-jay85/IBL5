@@ -270,6 +270,7 @@ class JsbExportRealSaveTest extends TestCase
             $charts[$pid] = [
                 'pid' => $pid,
                 'teamid' => 20,
+                'dc_teamid' => 20,
                 'dc_pg_depth' => PlrFileWriter::readField($line, 'PGDepth'),
                 'dc_sg_depth' => PlrFileWriter::readField($line, 'SGDepth'),
                 'dc_sf_depth' => PlrFileWriter::readField($line, 'SFDepth'),
@@ -285,8 +286,8 @@ class JsbExportRealSaveTest extends TestCase
             ];
         }
         $zeroChart = ['dc_pg_depth' => 0, 'dc_sg_depth' => 0, 'dc_sf_depth' => 0, 'dc_pf_depth' => 0, 'dc_c_depth' => 0, 'dc_of' => 0, 'dc_df' => 0, 'dc_oi' => 0, 'dc_di' => 0, 'dc_bh' => 0];
-        $charts[4500] = ['pid' => 4500, 'teamid' => 20, 'dc_c_depth' => 1, 'dc_can_play_in_game' => 1, 'dc_minutes' => 40] + $zeroChart;
-        $charts[6363] = ['pid' => 6363, 'teamid' => 20, 'dc_can_play_in_game' => 0, 'dc_minutes' => 1] + $zeroChart;
+        $charts[4500] = ['pid' => 4500, 'teamid' => 20, 'dc_teamid' => 20, 'dc_c_depth' => 1, 'dc_can_play_in_game' => 1, 'dc_minutes' => 40] + $zeroChart;
+        $charts[6363] = ['pid' => 6363, 'teamid' => 20, 'dc_teamid' => 20, 'dc_can_play_in_game' => 0, 'dc_minutes' => 1] + $zeroChart;
 
         $repo = self::createStub(PlrExportRepositoryInterface::class);
         $repo->method('getAllPlayerChangeableFields')->willReturn($changeable);

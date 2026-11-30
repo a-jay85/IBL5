@@ -246,7 +246,7 @@ class DesktopNavView implements DesktopNavViewInterface
         <div class="px-4 py-3 border-t border-white/10 bg-black/20">
             <label for="desktop-league-select" class="nav-section-label">League</label>
             <div class="relative">
-                <select id="desktop-league-select" name="league" onchange="window.location.href=this.value" class="nav-select">
+                <select id="desktop-league-select" name="league" data-ibl-change="navigate" class="nav-select">
                     <option value="index.php?league=ibl"<?= HtmlSanitizer::e($iblSelected) ?> class="bg-navy-800 text-white">IBL</option>
                     <option value="index.php?league=olympics"<?= HtmlSanitizer::e($olympicsSelected) ?> class="bg-navy-800 text-white">Olympics</option>
                 </select>

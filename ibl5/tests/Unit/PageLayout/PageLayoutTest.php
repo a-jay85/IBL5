@@ -212,7 +212,7 @@ class PageLayoutTest extends TestCase
 
         preg_match_all('#<script src="jslib/([a-z.-]+)\.js\?v=#', $html, $m);
         self::assertSame(
-            ['htmx.min', 'sorttable', 'responsive-tables', 'name-abbreviation', 'user-team-highlighter', 'sticky-page-header', 'htmx-init', 'local-time'],
+            ['htmx.min', 'sorttable', 'responsive-tables', 'name-abbreviation', 'user-team-highlighter', 'sticky-page-header', 'htmx-init', 'local-time', 'ui-actions'],
             $m[1]
         );
     }
@@ -224,11 +224,21 @@ class PageLayoutTest extends TestCase
         $html = $this->renderNormalisedHead();
 
         preg_match_all('#<script\b[^>]*\bsrc="jslib/[^"]*"[^>]*>#', $html, $m);
-        self::assertCount(8, $m[0], 'expected exactly eight jslib head scripts');
+        self::assertCount(9, $m[0], 'expected exactly nine jslib head scripts');
         foreach ($m[0] as $tag) {
             self::assertMatchesRegularExpression('#\sdefer[\s>]#', $tag, "head script not deferred: {$tag}");
         }
         self::assertStringNotContainsString(' async', $html, 'async would break document-order execution');
+    }
+
+    public function testHeadLoadsUiActionsScriptDeferred(): void
+    {
+        $head = $this->renderNormalisedHead();
+
+        self::assertMatchesRegularExpression(
+            '#<script\b[^>]*src="[^"]*jslib/ui-actions\.js\?v=[^"]*"[^>]*\sdefer[\s>]#',
+            $head
+        );
     }
 
     public function testHeadEscapesHostileSiteGlobals(): void

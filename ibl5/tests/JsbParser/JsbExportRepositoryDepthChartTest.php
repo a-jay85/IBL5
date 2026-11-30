@@ -31,6 +31,7 @@ class JsbExportRepositoryDepthChartTest extends WideUnitTestCase
             [
                 'pid' => 101,
                 'teamid' => 5,
+                'dc_teamid' => '5',
                 'dc_pg_depth' => '1',
                 'dc_sg_depth' => '0',
                 'dc_sf_depth' => 0,
@@ -47,6 +48,7 @@ class JsbExportRepositoryDepthChartTest extends WideUnitTestCase
             [
                 'pid' => '202',
                 'teamid' => '7',
+                'dc_teamid' => null,
                 'dc_pg_depth' => null,
                 'dc_sg_depth' => '5abc',
                 'dc_sf_depth' => 'abc',
@@ -68,6 +70,7 @@ class JsbExportRepositoryDepthChartTest extends WideUnitTestCase
             101 => [
                 'pid' => 101,
                 'teamid' => 5,
+                'dc_teamid' => 5,
                 'dc_pg_depth' => 1,
                 'dc_sg_depth' => 0,
                 'dc_sf_depth' => 0,
@@ -84,6 +87,7 @@ class JsbExportRepositoryDepthChartTest extends WideUnitTestCase
             202 => [
                 'pid' => 202,
                 'teamid' => 7,
+                'dc_teamid' => null,
                 'dc_pg_depth' => 0,
                 'dc_sg_depth' => 0,
                 'dc_sf_depth' => 0,

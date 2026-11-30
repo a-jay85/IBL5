@@ -18,7 +18,7 @@ use Tests\WideUnit\WideUnitTestCase;
 class PlayerActionControllerTest extends WideUnitTestCase
 {
     private const NO_TEAM_ERROR_HTML = '<div role="alert" class="d-alert d-alert-error mb-4">You do not have a team assigned.</div>'
-        . '<a href="javascript:history.back()" class="ibl-btn ibl-btn--primary ibl-btn--spaced-inline">Go Back</a>';
+        . '<a href="index.php" data-ibl-action="history-back" hx-boost="false" class="ibl-btn ibl-btn--primary ibl-btn--spaced-inline">Go Back</a>';
 
     /**
      * Repository stub for a logged-in user with no team row.

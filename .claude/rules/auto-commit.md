@@ -1,13 +1,13 @@
 ---
 description: Commit worktree work when done; amend vs new commit; PR-title type test; record owner PR approvals and arm through bin/owner-approve.
-last_verified: 2026-11-27
+last_verified: 2026-11-29
 ---
 
 # Auto-Commit
 
 **PR/commit title type.** Decision test: *"Would a league GM notice a new ability they didn't have before?"* Yes → `feat:`; invisible to a GM (dev tooling, refactor, doc, dep bump) → `chore:`/`fix:`/`refactor:`/`docs:`. Classify by what the diff **is**. Full rubric: `.claude/rules/commit-conventions.md`. The title type does not affect merging. The human-signoff hold keys on the diff (`bin/lib/ui-change-classifier.sh`).
 
-`/post-plan` (auto-fired) commits worktree work. Outside it, when done, run `/commit-commands:commit` (or `commit-push-pr`). Skip when mid-task or only exploring.
+`/post-plan` (auto-fired) commits worktree work and opens its PR. Outside it, when done, run `/commit-commands:commit`. Open an IBL5 PR only through `bin/post-plan-now` (`.claude/rules/workflow-continuity.md` § Post-Plan). `bin/lib/hand-pr-create-guard.py` denies a hand-run PR create on a-jay85/IBL5 and prints the route. When a hand PR is the right call, such as a branch stacked on a non-master base, prefix the create with `IBL5_HAND_PR_OK="<reason>"` (15+ characters). Skip when mid-task or only exploring.
 
 If the auto-commit Stop hook nudges you mid-task, answer in one line and stop.
 

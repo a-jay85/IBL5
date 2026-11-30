@@ -72,13 +72,9 @@ class TableViewDropdown implements TableViewDropdownInterface
     public function renderDropdown(): string
     {
         $html = '<div class="ibl-view-dropdown" style="' . \UI\TableStyles::inlineTeamVars($this->color1, $this->color2) . '">';
-        // Inline onchange provides a fallback when HTMX/JS is unavailable.
+        // ui-actions.js provides the fallback when HTMX is unavailable.
         // When HTMX is loaded it handles the change event; the fallback returns early.
         $safeBaseUrl = HtmlSanitizer::safeHtmlOutput($this->baseUrl);
-        $onchange = "if(window.htmx)return;"
-            . "var v=this.value,d=v,s='';"
-            . "if(v.indexOf('split:')===0){d='split';s='&amp;split='+encodeURIComponent(v.substring(6))}else{d=encodeURIComponent(d)}"
-            . "window.location.href='" . $safeBaseUrl . "&amp;display='+d+s";
 
         $htmxAttrs = '';
         if ($this->htmxGetUrl !== null) {
@@ -90,7 +86,7 @@ class TableViewDropdown implements TableViewDropdownInterface
                 . ' hx-trigger="change"';
         }
 
-        $html .= '<select class="ibl-view-select" aria-label="Stats display"' . $htmxAttrs . ' onchange="' . $onchange . '">';
+        $html .= '<select class="ibl-view-select" aria-label="Stats display"' . $htmxAttrs . ' data-ibl-change="view-dropdown" data-ibl-base-url="' . $safeBaseUrl . '">';
 
         foreach ($this->groups as $groupLabel => $options) {
             $safeGroupLabel = HtmlSanitizer::safeHtmlOutput($groupLabel);

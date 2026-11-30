@@ -543,9 +543,8 @@ cim_cases() {
     chmod 644 "$P/locked.md"; rm -f "$P/locked.md" "$T/cim.tsv"
 }
 cim_cases
-if [ "${1:-}" = "--plan-refs" ]; then
-    h_done
-fi
+# One line on purpose: test-harness-lib allows a single bare h_done line per harness.
+if [ "${1:-}" = "--plan-refs" ]; then h_done; fi
 
 # ── C14: budget fill ──────────────────────────────────────────────────────────
 # 6 P2 issues with distinct paths; 5 fit, 6th is over budget

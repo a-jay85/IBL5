@@ -537,7 +537,7 @@ function dq(w,    sq, t, two) {
 # the dashes, so a frontmatter prompt that opens "---\n" passes).
 # Every $' in the word is tried, so an empty $'' ahead of the real part ($''$'\x2d-...')
 # still has its escape read. Only escapes that can spell "-" count at the front: \x2d,
-# -, \U0000002d and octal \055; a prompt such as $'\x1b[1mReview' passes.
+# \u002d, \U0000002d and octal \055; a prompt such as $'\x1b[1mReview' passes.
 function perm_ansi_name(w,    sq, i, o, p, t) {
     sq = sprintf("%c", 39)
     o = 0

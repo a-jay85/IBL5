@@ -193,11 +193,14 @@ Held for human merge unless Phase 6.5 finds it docs-only, two-way and READY.
 auto_merge: docs-only-ready. This PR is opened autonomously by a launchd-scheduled
 Claude run with no human in the loop. /post-plan Phase 6.5 condition (7) reads this
 value and arms auto-merge only when the realized PR passes every docs-refresh
-clause: the branch is a docs-stale-refresh-* branch, every changed path is a
-documentation file (ibl5/docs/**/*.md, ibl5/classes/*/README.md or README.md;
-any .claude/, bin/, workflow, test, code or config path holds), the body's merge
-danger line is two-way, and the Phase 5.5 verdict is exactly READY. A failed
-clause holds the PR for a human, with the clause named in the hold reason.
+clause: the branch is a docs-stale-refresh-* branch, every changed path is either
+a documentation file (ibl5/docs/**/*.md, ibl5/classes/*/README.md or README.md)
+or a .md file under .claude/rules/ or engine/.claude/rules/ that passes only when
+its diff is a lone, strictly advancing last_verified: bump inside the YAML
+frontmatter, in a single hunk starting at line 1 (every other .claude/ change, and
+any bin/, workflow, test, code or config path, holds), the body's merge danger
+line is two-way, and the Phase 5.5 verdict is exactly READY. A failed clause holds
+the PR for a human, with the clause named in the hold reason.
 PLAN_EOF
 
 # --- 6. Launch the detached headless doc-fix run ------------------------------

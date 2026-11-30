@@ -199,9 +199,9 @@ bd_wt_state() {
 # plan commits to. A ref counts when a closing keyword sits right before it
 # (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, refs; any
 # case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
-# when it follows such a ref on the same line in a comma, "and" or "&" list,
-# or when it sits inside a "## Backlog issues" section. Fenced lines never
-# count; a fence closes only on the same character, at least as long, with no
+# when it follows such a ref on the same line in a comma, "and" or "&" list
+# (the earlier ref may be a markdown link), or when it sits inside a
+# "## Backlog issues" section. Fenced lines never count; a fence closes only on the same character, at least as long, with no
 # info string. A fence still open at end of file is broken markdown, so every
 # ref after its opener counts. A bare mention (a deferral, an Out of Scope
 # note, an example) holds nothing. awk runs in the C locale so a stray
@@ -237,8 +237,10 @@ bd_plan_refs() {
                 if (inbl) { print FILENAME "\t" n; continue }
                 sub(/[a-z0-9_.-]+\/$/, "", pre)
                 sub(/[[:space:]*(:`[]+$/, "", pre)
+                sep = pre
+                sub(/^[`*]*[]][(][^)]*[)]/, "", sep)  # link target of the previous ref
                 if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) kw = 1
-                else if (pre !~ /^[[:space:]*)`]*(,([[:space:]]*(and|&))?|and|&)$/) kw = 0
+                else if (sep !~ /^[[:space:]*)`]*(,([[:space:]]*(and|&))?|and|&)$/) kw = 0
                 if (kw) print FILENAME "\t" n
             }
         }

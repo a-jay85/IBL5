@@ -480,7 +480,10 @@ cim_cases() {
         'fixes IBL5-backlog#80 and IBL5-backlog#81' \
         '**resolves:** `a-jay85/IBL5-backlog#82`, `a-jay85/IBL5-backlog#83`, and `a-jay85/IBL5-backlog#84` & IBL5-backlog#85' \
         'closes IBL5-backlog#86; IBL5-backlog#87 is later, IBL5-backlog#88 too' \
-        'and IBL5-backlog#89' > "$P/lists.md"
+        'and IBL5-backlog#89' \
+        'Closes [IBL5-backlog#90](https://github.com/a-jay85/IBL5-backlog/issues/90), [IBL5-backlog#91](https://github.com/a-jay85/IBL5-backlog/issues/91)' \
+        'fixes **[a-jay85/IBL5-backlog#92](https://example.test/92)** and [a-jay85/IBL5-backlog#93](https://example.test/93)' \
+        'closes [IBL5-backlog#94](https://example.test/94) then [IBL5-backlog#95](https://example.test/95)' > "$P/lists.md"
     printf '%s\n' '[{"number":902,"body":"Defers IBL5-backlog#69 to a later PR"}]' > "$T/fx/prs-open.json"
     printf '%s\n' '# Queued' '## Out of Scope' '- a-jay85/IBL5-backlog#70 stays for later' > "$T/home/queue-defer.md"
     ln -sf "$T/home/queue-defer.md" "$QDIR/defer-task.md"
@@ -504,12 +507,13 @@ cim_cases() {
     cim_held "CIM: #76 ref after a fence left open still holds" 76 "plan open-fence.md"
     cim_held "CIM: #77 non-UTF-8 byte does not abort the scan" 77 "plan latin1.md"
     local ln
-    for ln in 78 79 80 81 82 83 84 85 86; do
+    for ln in 78 79 80 81 82 83 84 85 86 90 91 92 93 94; do
         cim_held "CIM: #$ln keyword list ref holds" "$ln" "plan lists.md"
     done
     cim_absent "CIM: #87 ref after a semicolon not held" 87
     cim_absent "CIM: #88 list does not restart after a break" 88
     cim_absent "CIM: #89 list does not carry to the next line" 89
+    cim_absent "CIM: #95 prose after a link target breaks the list" 95
     cim_absent "CIM: #61 deferral-only plan mention not held" 61
     cim_absent "CIM: #62 fenced closes bullet not held" 62
     cim_absent "CIM: #65 keyword inside a word not held" 65

@@ -22,6 +22,9 @@
 # the verdict, and arms. --finish after a plain approval resumes at the wait.
 # --fix-first also adds an entry to the plan's "## Owner amendments" section, and
 # --record-amendments adds any missing entries without posting a comment (exit 0, or 1).
+# On a plan-blind branch the approval comment is the record: --record-amendments prints
+# RESULT: plan-blind and exits 0. When no plan resolves but a candidate exists or the plans
+# dir is unreadable, --record-amendments still prints RESULT: refused and exits 1.
 # A plain approval carries to a new head (a rebase, or post-plan merging master)
 # when the PR's merge-base diff fingerprint equals the one in the approval marker,
 # so the owner never re-approves unchanged work. A changed diff still refuses.
@@ -29,7 +32,7 @@
 # From a Claude chat session pass --detach. The call posts the approval (nothing for
 # --finish), starts launchd job com.ibl5.owner-approve-N running "N --finish", prints the
 # log path and returns. Without --detach it waits in the foreground (bin/approve-click-tick).
-# The last stdout line is RESULT: armed|refused|timeout|fix-first-recorded|amendments-recorded|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
+# The last stdout line is RESULT: armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
 # --carry (ADR-0062 Update 2026-11-27) re-adds human-approved when the head moved only through
 # post-plan's own recorded fix commits that touch no gate file, the PR has no UI path, and the
 # verdict on the head is READY. It never arms and never waits. Exit 0 carried or carry-unchanged;
@@ -188,7 +191,7 @@ _oa_amendments() {
         "$OA_ROOT/tools/postplan-harness" "$@"
 }
 # <pr> <branch>: adds an Owner amendments entry to the branch's plan for each fix-first
-# approval comment not yet recorded. Returns the CLI's exit code; 3 when no plan resolves.
+# approval comment not yet recorded. Returns the CLI's exit code; 7 when the branch is plan-blind; 3 when no plan resolves but one may exist.
 _oa_record_amendments() {
     local pr="$1" br="$2" plan rc
     plan=$(
@@ -200,7 +203,12 @@ _oa_record_amendments() {
         printf '%s' "${PLAN_FILE:-}"
     )
     if [ -z "$plan" ] || [ ! -f "$plan" ]; then
-        printf 'owner-approve: no plan file for branch %s under %s, so no owner amendment was written\n' \
+        if _oa_amendments blind --slug "$br" --plans-dir "${PLAN_DIR:-$HOME/claude-plans}" >/dev/null 2>&1; then
+            printf 'owner-approve: branch %s has no plan file (plan-blind), so the approval comment is the owner amendment\n' \
+                "$br" >&2
+            return 7
+        fi
+        printf 'owner-approve: no plan file resolved for branch %s under %s, but one may exist, so no owner amendment was written\n' \
             "$br" "${PLAN_DIR:-$HOME/claude-plans}" >&2
         return 3
     fi
@@ -639,6 +647,10 @@ if [ "$OA_RECORD" -eq 1 ]; then
     _oa_read_pr || { printf 'owner-approve: could not read PR %s with gh pr view, so its branch is unknown. Nothing written.\n' "$OA_PR" >&2; printf 'RESULT: refused\n'; exit 1; }
     amend_rc=0
     _oa_record_amendments "$OA_PR" "$branch" || amend_rc=$?
+    if [ "$amend_rc" -eq 7 ]; then
+        printf 'RESULT: plan-blind\n'
+        exit 0
+    fi
     if [ "$amend_rc" -ne 0 ]; then
         printf 'owner-approve: owner amendment not recorded (exit %s); no comment was posted\n' "$amend_rc" >&2
         printf 'RESULT: refused\n'
@@ -671,7 +683,7 @@ if [ "$OA_DETACH" -eq 1 ]; then _oa_detach_launch; fi
 if [ "$OA_FINISH" -eq 0 ] && [ -n "$OA_FIX" ]; then
     amend_rc=0
     _oa_record_amendments "$OA_PR" "$branch" || amend_rc=$?
-    if [ "$amend_rc" -ne 0 ]; then
+    if [ "$amend_rc" -ne 0 ] && [ "$amend_rc" -ne 7 ]; then
         printf 'owner-approve: owner amendment not recorded (exit %s); the approval comment is posted\n' "$amend_rc" >&2
     fi
     printf 'owner-approve: fix-first condition recorded. Run bin/owner-approve %s --finish after the fix is pushed.\n' "$OA_PR" >&2

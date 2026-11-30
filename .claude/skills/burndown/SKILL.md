@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-11-04
+last_verified: 2026-11-30
 ---
 
 # /burndown
@@ -104,6 +104,8 @@ each item's real rank. Rank by severity in step 2 as usual.
 Parse only the final `LEDGER:` line. `LEDGER: none` on the first round means all
 delta issues are in flight or over budget. Show the SKIP rows and stop. On a later
 round it means the run is full or out of candidates. Go to step 6.
+
+A plan file, a queue entry or a worktree's plan holds an issue in flight only when it commits to it. That means a ref right after a closing keyword (`closes`, `fixes`, `resolves` or `refs`, in any case or tense), or any ref inside the plan's `## Backlog issues` section. Fenced lines never count. A bare mention, such as a deferral under `## Deferred Security Gaps` or `## Out of Scope`, leaves the issue free to pick. An open PR body still holds every issue it mentions.
 
 Under `bin/burndown-loop`, a first-round `LEDGER: none` also writes the batch's empty
 sentinel (the path in `IBL5_BURNDOWN_EMPTY_SENTINEL`). The loop calls a batch empty only

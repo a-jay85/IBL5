@@ -164,7 +164,9 @@ type ballHandlerInputs struct {
 	WeightGate int
 	// PlayType is the caller's play code. Play type 5 rolls p8 first.
 	PlayType int
-	// PrevHandler is the player who already holds the ball, or 0.
+	// PrevHandler is the player who already holds the ball, or 0. Headless JSB
+	// always passes 0 (see the game-start comment in simGame); a non-zero value
+	// needs UI code to set +0x63a8.
 	PrevHandler int
 	// P8In is the caller's p8 byte before the call.
 	P8In int
@@ -196,8 +198,9 @@ type ballHandlerResult struct {
 // The draws run in the reference's order. Play type 5 with no prior handler
 // rolls p8 first. Each slot whose two-point share clears 0.3 rolls its flag. Then
 // a roll over the cumulative handling weights picks the slot, rolling again when
-// the draw lands on no slot. The prior-handler path is not ported: the capture
-// holds no record that takes it, and the path reads a player outside the lineup.
+// the draw lands on no slot. The prior-handler path is not ported. Headless JSB
+// never takes it: no pl-0010 record does (TestPl0010CapturesHoldNoPriorHandler),
+// and the path reads a player outside the lineup (a-jay85/IBL5-backlog#2005).
 func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 	if in.PrevHandler != 0 {
 		panic("selectBallHandlerJSB: the prior-handler path is not ported")

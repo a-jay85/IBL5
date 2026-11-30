@@ -632,23 +632,51 @@ case_owner_blocker_no_timed_refire() {
     h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
     h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 999999)) run_watch
-    h_eq "owner blocker days later: still quiet" 0 "$(cnt curl)"
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
+    h_eq "owner blocker just under a day: still quiet" 0 "$(cnt curl)"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000000)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86399)) run_watch
     h_eq "engine change: fires" 1 "$(cnt curl)"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000060)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86459)) run_watch
     h_eq "after the engine fire: quiet again" 0 "$(cnt curl)"
     reset_logs
     ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000120)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86519)) run_watch
     h_eq "ledger change: fires" 1 "$(cnt curl)"
     reset_logs
     jq '.active["all-parked:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
     mv "$S/b.tmp" "$S/parity/state/blockers.json"
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000180)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86579)) run_watch
     h_eq "blockers change: fires" 1 "$(cnt curl)"
+}
+
+# Owner suppression retries once a day. A fired run that died, a pin test past its
+# grace, or an owner id no run clears would otherwise stay quiet forever.
+case_owner_blocker_daily_retry() {
+    sandbox owner_daily
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "daily retry: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "daily retry at 21600 s: quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
+    h_eq "daily retry at 86399 s: quiet" 0 "$(cnt curl)"
+    h_contains "daily retry: suppression names the retry" "$(out)" "or the 24 h retry"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86400)) run_watch
+    h_eq "daily retry at 86400 s: fires" 1 "$(cnt curl)"
+    h_contains "daily retry: cache records the retry time" \
+        "$(slurp "$S/home/.cache/jsb-parity-watch.last")" " $((BASE + 86400)) "
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 108000)) run_watch
+    h_eq "after the retry, 21600 s on: quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 172800)) run_watch
+    h_eq "second day: fires again" 1 "$(cnt curl)"
 }
 
 case_non_owner_blocker_keeps_timer() {

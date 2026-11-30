@@ -2021,6 +2021,22 @@ test_endgame_wait_no_launch() {
     assert_contains endgame_wait:off "$OUT" "DRY RUN endgame=off"
 }
 
+# An owner burn deadline before the reset: 34% with the reset 150h out would pace-wait
+# and the hour is outside the night window, yet the loop launches in endgame.
+test_burn_deadline_launches() {
+    new_env
+    unset IBL5_BURNDOWN_ENDGAME_HOURS
+    seed_usage 34 150
+    set_clock "now 13:00:00"
+    run_loop run --dry-run
+    assert_contains burn_deadline:no-file-waits "$OUT" " pace wait"
+    printf '%s\n' "$(( $(date +%s) + 68 * 3600 ))" > "$IBL5_USAGE_GATE_STATE_DIR/burn-deadline"
+    run_loop run --dry-run
+    assert_contains burn_deadline:launch "$OUT" "decision=launch go 34 100 0"
+    assert_not_contains burn_deadline:no-window "$OUT" "night-window"
+    assert_contains burn_deadline:endgame "$OUT" "DRY RUN endgame=on scout_cooldown_now=60m empty_sleep_now=30m"
+}
+
 test_window_reset_60h_sleeps() {
     new_env
     unset IBL5_BURNDOWN_ENDGAME_HOURS

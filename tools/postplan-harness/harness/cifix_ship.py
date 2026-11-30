@@ -12,7 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from . import cifix, classify, gitutil
+from . import cifix, classify, gitutil, secret_scan
 
 BUN_AUDIT_CHECK = "JS Dependency Audit (bun)"     # job name in .github/workflows/tests.yml
 META_CHECK_NAME = cifix.META_CHECK_NAME                   # job name in .github/workflows/pr-meta-checks.yml
@@ -26,6 +26,14 @@ _MANUAL_SENTINEL = re.compile(r"(?i)no manual testing (is )?needed")
 _MANUAL_HEADING = re.compile(r"(?m)^##\s+Manual Testing\s*$")
 _GREEN_STATES = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 _RED_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+
+
+def _defang_markers(text: str) -> str:
+    """Break every HTML comment opener in quoted agent text. bin/owner-approve trusts
+    `<!-- pr-ready-verdict -->` and `<!-- owner-approve ... -->` in comments that the
+    owner's gh login posts, and this harness posts as that login. One pass of
+    str.replace cannot rebuild an opener, because the inserted space splits it."""
+    return text.replace("<!--", "< !--")
 
 
 # ---------------------------------------------------------------------------
@@ -112,9 +120,22 @@ def _fence_for(body: str) -> str:
     return "~" * max(3, longest + 1)
 
 
-def quote_proposal(text: str, redact, *, limit: int = QUOTE_LIMIT) -> str:
-    """Redacted, bounded proposal in a tilde fence (a PR body may hold backtick fences)."""
-    body = redact(text or "")
+QUOTE_WITHHELD = "(Proposal withheld: the gitleaks secret scan could not run.)"
+
+
+def quote_proposal(text: str, redact, mask=secret_scan.mask_secrets) -> str:
+    """Redacted, secret-masked, bounded proposal in a tilde fence (a PR body may hold
+    backtick fences). When the gitleaks scan fails, the text is withheld, never quoted."""
+    return quote_bounded(text, redact, mask, limit=QUOTE_LIMIT)
+
+
+def quote_bounded(text: str, redact, mask=secret_scan.mask_secrets, *, limit: int = QUOTE_LIMIT) -> str:
+    """quote_proposal with a caller-chosen length cap."""
+    try:
+        body = mask(redact(text or ""))
+    except secret_scan.ScanUnavailable:
+        return QUOTE_WITHHELD
+    body = _defang_markers(body)
     if len(body) > limit:
         body = body[:limit] + "\n… (truncated)"
     body = body.rstrip(chr(10))

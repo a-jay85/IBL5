@@ -19,6 +19,19 @@ description = "IBL5 API key"
 regex = '''\bibl_[0-9a-f]{32}\b'''
 keywords = ["ibl_"]
 
+# A password in a `*_PWD` variable (MYSQL_PWD=...). The default rules key on words like
+# "password" and "secret", so they miss `pwd`. The post-plan harness masks with this
+# config before it quotes agent text on a PR (tools/postplan-harness/harness/secret_scan.py).
+# A value that starts with `$`, `%` or `\` is a shell reference or a format slot. The
+# entropy floor (the one generic-api-key uses) skips word-like test fixtures in bin/.
+[[rules]]
+id = "env-pwd-assignment"
+description = "Password in a *_PWD environment variable"
+regex = '''(?i)\b[a-z0-9_]*_pwd[ \t]*=[ \t]*["']?([^\s"'$%\\][^\s"']{3,})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["_pwd"]
+
 [allowlist]
 description = "Rotated/scrubbed credential, synthetic fixtures, placeholders, deleted-legacy history"
 

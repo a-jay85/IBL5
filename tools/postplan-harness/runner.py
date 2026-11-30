@@ -5809,16 +5809,24 @@ RED_CI_COMMITS_UNKNOWN = "(commit list unavailable; check the PR's newest commit
 RED_CI_STICKY_ANCHOR = "<details><summary>Audit trail</summary>"
 
 
-def _first_parent_commits(worktree, base, head) -> list[str]:
-    """`<short sha> <subject>` for each non-merge first-parent commit in base..head.
-    First-parent drops the master commits a dep catch-up merge brings in. A git error
-    returns one placeholder line, so the comment, sticky block and DM still go out."""
+def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
+    """`<short sha> <subject>` for each non-merge first-parent commit in head that base
+    lacks. First-parent drops the master commits a dep catch-up merge brings in. A
+    catch-up rebase rewrites base's commits and puts new master commits under them:
+    `--cherry-pick` drops the rewritten copies and `^master` drops master's commits.
+    A master ref that does not resolve is left out. A git error returns one placeholder
+    line, so the comment, sticky block and DM still go out."""
     if not base or not head or base == head:
         return []
+    wt = worktree or "."
+    argv = ["git", "-C", wt, "log", "--first-parent", "--no-merges", "--right-only",
+            "--cherry-pick", "--format=%h %s", f"{base}...{head}"]
     try:
-        out = subprocess.run(["git", "-C", worktree or ".", "log", "--first-parent",
-                              "--no-merges", "--format=%h %s", f"{base}..{head}"],
-                             capture_output=True, text=True, timeout=60)
+        if master and subprocess.run(
+                ["git", "-C", wt, "rev-parse", "--verify", "--quiet", f"{master}^{{commit}}"],
+                capture_output=True, text=True, timeout=60).returncode == 0:
+            argv.append(f"^{master}")
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return [RED_CI_COMMITS_UNKNOWN]
     if out.returncode != 0:
@@ -5857,6 +5865,19 @@ def _red_ci_mark_sticky(gh, log, pr, block) -> None:
         log(f"phase7 red-ci-rescue: sticky not marked ({e!r})")
 
 
+def _pushed_head(git, worktree, local_head) -> str:
+    """The branch head the remote holds after ci-fix. A gate-path edit or a failed push
+    leaves the fix commit only in the local branch, so local HEAD can be ahead of it.
+    A git without a push remote (test fakes, replay) reports its local HEAD."""
+    remote = getattr(git, "push_remote", None)
+    if not remote:
+        return local_head
+    try:
+        return gitutil.tracking_sha(git.branch(), worktree, remote=remote) or local_head
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        return local_head
+
+
 def _red_ci_notice(gh, log, slug, pr, info) -> None:
     """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
     commits = list(info.get("ci_fix_commits") or [])
@@ -5876,9 +5897,13 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
         ci = "unknown (the loop stopped early)"
     else:
         ci = f"still red ({final})"
+    local = list(info.get("ci_fix_local_commits") or [])
     msg = (f"red-CI rescue on {slug} PR #{pr}: rebased onto origin/master, then ci-fix ran "
            "with no review.\n"
            f"CI after ci-fix: {ci}\n")
+    if local:
+        msg += f"ci-fix commits not pushed, local to the worktree only ({len(local)}):\n"
+        msg += "".join(f"  {c}\n" for c in local)
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
@@ -5905,7 +5930,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     res.pr_number = pr
     res.rebase_only = ro
     info = {"outcome": "", "hold": hold, "ci_fix_ran": False, "ci_fix_commits": [],
-            "final_ci_exit": None, "attempt_marked": False}
+            "ci_fix_local_commits": [], "final_ci_exit": None, "attempt_marked": False}
 
     def end(outcome):
         info["outcome"] = outcome
@@ -5944,7 +5969,13 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     def cleanup():
         info["ci_fix_ran"] = True
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
-        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, git.head())
+        local_head = git.head()
+        pushed_head = _pushed_head(git, worktree, local_head)
+        master = _merge_target(git)
+        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
+                                                       master=master)
+        info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
+                                                             local_head, master=master)
         res.red_ci_rescue = info
         _red_ci_notice(gh, log, slug, pr, info)
 
@@ -6341,6 +6372,9 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
             n = len(rc.get("ci_fix_commits") or [])
             if n > 0:
                 note += f"; ci-fix pushed {n} unreviewed commits"
+            n_local = len(rc.get("ci_fix_local_commits") or [])
+            if n_local > 0:
+                note += f"; {n_local} ci-fix commits local, not pushed"
             note += "."
         return note
 

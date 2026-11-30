@@ -276,7 +276,7 @@ def dm_log(tmp_path, monkeypatch):
 
 
 def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
-            commits=("b" * 40,), seed=True):
+            commits=("b" * 40,), seed=True, git=None):
     """Run `_red_ci_rescue` with every external call faked. `watch` is the list of
     CiOutcomes the CI watch hands back: the rescue's own watch first, then the ci-fix
     loop's re-watches."""
@@ -307,7 +307,7 @@ def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
     lines: list[str] = []
     res = RunResult(terminal=TerminalState.FAILED)
     out = runner._red_ci_rescue(
-        res, RescueGit(), gh, llm, PR, "7", None, "diff", lines.append,
+        res, git if git is not None else RescueGit(), gh, llm, PR, "7", None, "diff", lines.append,
         str(tmp_path / "out"), slug=SLUG, live=False, state_dir=str(state), plan=None,
         mode="live", fixture={}, run_started=time.time())
     return types.SimpleNamespace(res=out, gh=gh, llm=llm, lines=lines, state=str(state))
@@ -661,6 +661,82 @@ def test_result_line_does_not_claim_a_push_that_did_not_happen():
     assert "rebased onto origin/master, not pushed;" in line
     assert "and pushed" not in line
     assert line.endswith(" red-CI rescue: push-failed.")
+
+
+def test_first_parent_commits_skips_master_after_rebase(tmp_path):
+    """A catch-up rebase rewrites the PR commits and puts new master commits under
+    them. Only the ci-fix commit is new work."""
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "-b", "master", str(repo))
+    _commit(repo, "a.txt", "base\n", "base")
+    _git(repo, "checkout", "-qb", "feature")
+    _commit(repo, "p1.txt", "one\n", "chore: pr one")
+    pre_fix = _commit(repo, "p2.txt", "two\n", "chore: pr two")
+    _git(repo, "checkout", "-q", "master")
+    _commit(repo, "m1.txt", "m1\n", "master one")
+    _commit(repo, "m2.txt", "m2\n", "master two")
+    _git(repo, "update-ref", "refs/remotes/origin/master", "master")
+    _git(repo, "checkout", "-q", "feature")
+    _commit(repo, "fix.txt", "fix\n", "fix: ci lint")
+    _git(repo, "rebase", "-q", "origin/master")
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    got = runner._first_parent_commits(str(repo), pre_fix, head, master="origin/master")
+    assert [ln.split(" ", 1)[1] for ln in got] == ["fix: ci lint"]
+
+
+def test_first_parent_commits_without_master_ref_still_lists(tmp_path):
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "-b", "master", str(repo))
+    base = _commit(repo, "a.txt", "base\n", "base")
+    head = _commit(repo, "fix.txt", "fix\n", "fix: ci lint")
+    got = runner._first_parent_commits(str(repo), base, head, master="origin/master")
+    assert [ln.split(" ", 1)[1] for ln in got] == ["fix: ci lint"]
+
+
+class PushingRescueGit(RescueGit):
+    push_remote = "origin"
+
+
+def test_rescue_reports_unpushed_ci_fix_commit_as_local(monkeypatch, tmp_path, dm_log):
+    """A gate-path edit or a failed push leaves the ci-fix commit local. Only commits
+    up to the pushed head count as pushed. The rest are named as local."""
+    pushed, local = "p" * 40, "l" * 40
+    git = PushingRescueGit(head="a" * 40)
+
+    def fake_loop(*a, **k):
+        git._head = local  # the gate-path fix commit stays local
+        return pushed, CiOutcome(8, ["Lint"], "red")
+    monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
+    monkeypatch.setattr(runner.gitutil, "tracking_sha",
+                        lambda branch, wt, **k: pushed if k.get("remote") == "origin" else "")
+    ranges = {("a" * 40, pushed): ["ppppppp fix: lint"],
+              (pushed, local): ["lllllll fix: gate path"]}
+    monkeypatch.setattr(runner, "_first_parent_commits",
+                        lambda wt, base, head, **k: list(ranges.get((base, head), [])))
+    gh = RescueGh(checks=SETTLED_RED, sticky=STICKY)
+    r = _rescue(monkeypatch, tmp_path, gh=gh, git=git,
+                watch=[CiOutcome(8, ["Lint"], "red")])
+    rc = r.res.red_ci_rescue
+    assert rc["ci_fix_commits"] == ["ppppppp fix: lint"]
+    assert rc["ci_fix_local_commits"] == ["lllllll fix: gate path"]
+    body = gh.comments[0][2]
+    assert "fix: lint" in body and "fix: gate path" not in body
+    dms = _dms(dm_log)
+    assert "Unreviewed ci-fix commits (1):" in dms
+    assert "not pushed" in dms and "lllllll fix: gate path" in dms
+    line = runner._base_verdict_line(r.res, 0)
+    assert "ci-fix pushed 1 unreviewed commits" in line
+    assert "1 ci-fix commits local, not pushed" in line
+
+
+def test_result_line_names_local_only_ci_fix_commits():
+    res = RunResult(terminal=TerminalState.REBASED_HELD,
+                    rebase_only={"noop": False, "hold": "7,8"},
+                    red_ci_rescue={"outcome": "ci-fix-failed", "ci_fix_commits": [],
+                                   "ci_fix_local_commits": ["l x"]})
+    line = runner._base_verdict_line(res, 0)
+    assert "ci-fix pushed" not in line
+    assert line.endswith(" red-CI rescue: ci-fix-failed; 1 ci-fix commits local, not pushed.")
 
 
 # ---------------------------------------------------------------------------

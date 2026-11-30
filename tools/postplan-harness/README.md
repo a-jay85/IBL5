@@ -307,7 +307,10 @@ manual-test call. After ci-fix it disables auto-merge, whether the loop returned
 
 When ci-fix pushed commits, the run posts an `Unreviewed ci-fix commits (red-CI rescue)`
 comment listing them. It adds the same block above the sticky verdict's audit trail. Every
-ci-fix run sends one DM naming the commits and the CI result. The rescue runs one ci-fix-only
+ci-fix run sends one DM naming the commits and the CI result. The list leaves out master
+commits that a catch-up merge or rebase brought in. A ci-fix commit that stayed local, after a
+gate-path edit or a failed push, stays out of the comment and the sticky block. The DM and the
+`RESULT:` line name it as not pushed. The rescue runs one ci-fix-only
 loop per tree. The next cycle on that tree runs the full path, review included.
 
 ## Exit codes

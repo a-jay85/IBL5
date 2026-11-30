@@ -385,6 +385,21 @@ ci_host_rewrite() {
            -e 's#(https?)://([A-Za-z0-9-]+\.)+localhost([^A-Za-z0-9._:@-]|$)#\1://localhost:8080\3#g' <<< "$1"
 }
 
+# PLAN_ROW_XARGS_RE matches xargs and its options up to the command it runs,
+# so xargs -I{} php and xargs -n 1 actionlint expose php and actionlint as
+# command words. An option that takes an argument (-I {}, -n 1, -P 4, -L 2,
+# -d x, -E x, -s 9, -a f, -J x, -R 1, -S 9, or attached as -n1 and -I{})
+# consumes the next word. A bare flag (-0 -r -t -p -x -o -i -l -e, --null)
+# does not, so xargs -t actionlint still reads actionlint as the command.
+# An unknown option ends the match, and the row then shows no command word.
+PLAN_ROW_XARGS_RE='xargs([[:space:]]+(-[0rtpxoile]+|-[IJRSnPLdEsa][^[:space:]]+|-[IJRSnPLdEsa][[:space:]]+[^[:space:]]+|--(null|no-run-if-empty|verbose|interactive|exit|open-tty)|--(max-args|max-procs|replace|delimiter|arg-file|eof|max-lines|max-chars|process-slot-var)(=[^[:space:]]+|[[:space:]]+[^[:space:]]+)|--))*[[:space:]]+'
+
+# PLAN_ROW_XRUN_RE is xargs at command-word position, up to the command it runs.
+PLAN_ROW_XRUN_RE='(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*'"$PLAN_ROW_XARGS_RE"
+# PLAN_ROW_SHC_RE is sh -c or bash -c up to the first word inside the quote.
+# After xargs, that word is a command word of its own that _fetch_split misses.
+PLAN_ROW_SHC_RE='(sh|bash)[[:space:]]+-l?c[[:space:]]+["'"'"'][[:space:]]*'
+
 # Where the arguments of a fetching command start: curl as any word, or php,
 # bun or bunx as a command word (row start, or after $(, <(, >(, a backtick,
 # |, ;, & or !). A file name such as ibl5/index.php is not a command word.

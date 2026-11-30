@@ -54,6 +54,11 @@ _DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
 # The name part of `${name:`, `${1:`, `${@:`, `${?:`, `${!name:`; a `[..]` subscript may follow.
 _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
+_DM_ARITH_CMP_RE = re.compile(r"(?<!\S)-(?:eq|ne|lt|le|gt|ge)(?!\S)")
+# Expansions the `[[ ]]` word split can read: a `${...}` that stays one word, and a flat `$((...))`.
+_DM_PLAIN_EXPANSION_RE = re.compile(r"""\$\{[^\s{}()'"\\`$;&|<>]*\}|\$\(\([\w\s+*/%-]*\)\)""")
+# Any other `$'`, `$(` or `${`: its escapes stay undecoded, or the split can cut it apart.
+_DM_OPAQUE_EXPANSION_RE = re.compile(r"""\$['({]""")
 _DM_PRINTF_RE = re.compile(r"\bprintf\b")
 _DM_LOCAL_RE = re.compile(r"\blocal\b")
 # Bash accepts a redirect anywhere among a command's words, so one can sit ahead of an option.
@@ -816,9 +821,13 @@ def _dm_shell_words(text: str, limit: int | None = None) -> tuple[list[str], boo
 
 
 def _dm_dbl_operands(text: str) -> Iterator[str | None]:
-    """Each operand of `-eq`..`-ge` inside `[[ ]]`; None when the text cannot be split into words."""
+    """Each operand of `-eq`..`-ge` inside `[[ ]]`; None when the operands cannot be read."""
     if "[[" not in text:
         return
+    # Checked on the raw text: a `]]` or a space inside an expansion misleads the word walk below.
+    tail = text[text.index("[["):]
+    if _DM_ARITH_CMP_RE.search(tail) and _DM_OPAQUE_EXPANSION_RE.search(_DM_PLAIN_EXPANSION_RE.sub("0", tail)):
+        yield None
     words, parsed = _dm_shell_words(text)
     if not parsed:
         yield None
@@ -923,6 +932,11 @@ def _dm_local_int_decls(text: str) -> Iterator[None]:
                 break
             if not w.startswith(("-", "+")):  # `+x` may sit before `-i`
                 break
+            # `-r> file`: bash ends the option at the redirect, and more options may follow.
+            glued = _DM_REDIR_OP_RE.search(w)
+            if glued is not None:
+                target_next = glued.end() == len(w)
+                w = w[:glued.start()]
             opts.append(w)
         if expands or (not parsed and len(opts) == len(words)):
             yield None  # the parse failed before the options ended

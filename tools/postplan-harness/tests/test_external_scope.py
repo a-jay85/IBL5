@@ -504,6 +504,16 @@ _DM_NEAR_MISS_SHAPES = [
     pytest.param('echo "${chunk:0:$CAP}"', id="arith_cap"),
     pytest.param('echo "${chunk:${#cut}}"', id="arith_length"),
     pytest.param('echo "${BASH_VERSINFO[0]}" $((16#ff))', id="arith_literals"),
+    pytest.param("[[ ${#cut} -lt $((CAP + 1)) ]]", id="dbl_bracket_plain_expansions"),
+    pytest.param("[[ $a == $'\\n' ]]", id="dbl_bracket_ansi_string_compare"),
+]
+# The `[[ ]]` word split cannot read these operands. Detector only; bash does not run them here.
+_DM_DBL_OPAQUE_SHAPES = [
+    r"[[ $'\124\117\075\065' -eq 5 ]]",
+    "[[ $(echo TO=5 ) -eq 5 ]]",
+    "[[ ${zz:- TO = 5} -eq 5 ]]",
+    "[[ 5 -eq ${zz:- TO = 5} ]]",
+    "[[ $(echo ']]' ) -eq 5 ]]",
 ]
 # `y` holds an assignment that bash runs when arithmetic names `y`; no operator appears there.
 _DM_INDIRECT_SHAPES = [
@@ -582,6 +592,11 @@ def test_dm_substr_sets_skips_real_discord_dm_lines():
 @pytest.mark.parametrize("line", _DM_DBL_BRACKET_SHAPES)
 def test_dm_double_bracket_operand_assignment_fires(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) == "send-change"
+
+
+@pytest.mark.parametrize("line", _DM_DBL_OPAQUE_SHAPES)
+def test_dm_double_bracket_unreadable_operand_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) is not None
 
 
 def test_dm_dbl_bracket_sets_ignores_string_equality():
@@ -698,6 +713,8 @@ def test_dm_unparsable_words_fail_closed(helper, line):
     "local 2> /dev/null -i x='TO=5'",
     "local -r 2>/dev/null -i x='TO=5'",
     "local >$(echo /dev/null) -i x='TO=5'",
+    "local -r> /dev/null -i x='TO=5'",
+    "local -r&> /dev/null -i x='TO=5'",
 ])
 def test_dm_redirect_before_option_does_not_hide_it(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) is not None
@@ -708,6 +725,7 @@ def test_dm_redirect_before_option_does_not_hide_it(line):
     ("_dm_printf_sets", """printf 2> /dev/null -- -v"""),
     ("_dm_local_int_sets", "local 2>/dev/null u"),
     ("_dm_local_int_sets", "local -r 2> /dev/null u"),
+    ("_dm_local_int_sets", "local -r> /dev/null u"),
 ])
 def test_dm_redirect_without_a_hidden_option_is_quiet(helper, line):
     from harness import external_scope

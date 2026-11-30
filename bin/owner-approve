@@ -43,6 +43,12 @@
 # condition recorded, run --finish after the fix is pushed.
 # 7 --detach found a live detached waiter on this PR, nothing posted. With --detach, exit 0
 # prints RESULT: detached: the waiter started; it DMs the owner unless it arms.
+# A GitHub rate limit on a gh call waits for the reset and tries again (any other gh failure refuses as before).
+# rate limit wait caps: 0 under --carry; 240s or --timeout, whichever is smaller, in the foreground;
+# rate limit wait caps: --timeout in the detached child (the --detach launchd job).
+# rate limit wait caps: each run has one deadline, counted from script start. Time spent waiting
+# on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none.
+# After any rate limit wait, the PR is re-read and its live run, head and verdict re-checked before arming.
 # A NOT READY verdict on an approval that lists kept unplanned changes and a diff
 # fingerprint first gets one bin/post-plan-now --state-changed re-review; exit 4
 # can follow that re-review. --finish on such an approval gets the same re-review.
@@ -64,6 +70,8 @@ OA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$OA_ROOT/bin/lib/human-signoff-classifier.sh"
 # shellcheck source=bin/lib/ui-change-classifier.sh
 . "$OA_ROOT/bin/lib/ui-change-classifier.sh"
+# shellcheck source=bin/lib/gh-retry.sh
+. "$OA_ROOT/bin/lib/gh-retry.sh"
 
 OA_PR="" OA_WORDS="" OA_OPTION="" OA_FIX="" OA_FINISH=0 OA_TIMEOUT=3600 OA_POLL=20 OA_WT="" OA_KEPT_ACCEPTED=0 OA_RECORD=0 OA_DETACH=0 oa_lock_held=0 oa_rec_n=0 OA_CARRY=0
 OA_CARRY_TRIES=20 OA_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/postplan-harness"
@@ -124,13 +132,57 @@ done
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/owner-approve.XXXXXX") || { printf 'owner-approve: mktemp failed. Nothing posted.\n' >&2; printf 'RESULT: refused\n'; exit 4; }
 _oa_detach_unlock() { if [ "$oa_lock_held" -eq 1 ]; then ljob_slot_unlock "owner-approve-$OA_PR-"; oa_lock_held=0; fi; }
 trap 'rm -rf "$tmpd"; _oa_detach_unlock' EXIT
+# GitHub rate limits wait for the reset (bin/lib/gh-retry.sh gh_retry_rl) instead of
+# refusing. One absolute deadline bounds every wait in this run, subshells included:
+# --carry never waits (its runner kills it at 900s), a foreground run waits at most
+# 240s (a Claude Bash call dies near 600s), and the detached child waits up to its
+# --timeout. The marker file records that a wait happened; _oa_rl_settle reads it.
+oa_rl_cap=240
+[ "$OA_TIMEOUT" -ge "$oa_rl_cap" ] || oa_rl_cap=$OA_TIMEOUT
+if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then oa_rl_cap=$OA_TIMEOUT; fi
+if [ "$OA_CARRY" -eq 1 ]; then oa_rl_cap=0; fi
+IBL5_GH_RL_DEADLINE=$(( $(date +%s) + oa_rl_cap ))
+IBL5_GH_RL_MARK="$tmpd/rl-waited"
+IBL5_GH_RL_NOTICE=/dev/fd/7
+export IBL5_GH_RL_DEADLINE IBL5_GH_RL_MARK IBL5_GH_RL_NOTICE
+exec 7>&2   # wait notices reach the log even where a call site sends stderr to /dev/null
+oa_label_added=0 oa_arm_head=""
+_oa_gh() { gh_retry_rl gh "$@"; }
 
-_oa_post() { # <body>: posts one PR comment through --body-file
-    printf '%s\n' "$1" > "$tmpd/body.md"
-    gh pr comment "$OA_PR" -R "$OA_REPO" --body-file "$tmpd/body.md" >/dev/null
+_oa_post() { # <body>: posts one PR comment through --body-file. A primary
+    # rate-limit rejection waits for the reset, then posts again only when no copy landed.
+    # A per-call id (above the last line: readers want the marker last) stops old copies counting.
+    local rc seen head_part=""
+    case "$1" in *$'\n'*) head_part="${1%$'\n'*}"$'\n' ;; esac
+    printf '%s<!-- owner-approve:post id=%s-%s-%s -->\n%s\n' \
+        "$head_part" "$(date +%s)" "$$" "$RANDOM" "${1##*$'\n'}" > "$tmpd/body.md"
+    while :; do
+        rc=0
+        gh pr comment "$OA_PR" -R "$OA_REPO" --body-file "$tmpd/body.md" >/dev/null 2>"$tmpd/post.err" || rc=$?
+        cat "$tmpd/post.err" >&2
+        [ "$rc" -ne 0 ] || return 0
+        case "$(gh_retry_rl_kind "$tmpd/post.err")" in graphql|core) ;; *) return "$rc" ;; esac
+        gh_retry_rl_sleep gh "$tmpd/post.err" || return "$rc"
+        seen=0; _oa_posted_already || seen=$?
+        case "$seen" in 0) return 0 ;; 1) ;; *) return "$rc" ;; esac
+    done
+}
+_oa_posted_already() { # 0 = this login already has a comment with this exact body; 1 = none; 2 = unreadable
+    local login all rc=0
+    login=$(_oa_gh api user --jq .login 2>/dev/null) && [ -n "$login" ] || return 2
+    all=$(_oa_gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null) || return 2
+    jq -e -s --arg me "$login" --rawfile b "$tmpd/body.md" \
+        'def n: gsub("\r"; "") | sub("\\s+$"; ""); ($b | n) as $w
+         | [add // [] | .[] | select(.user.login == $me and ((.body // "") | n) == $w)] | length > 0' \
+        <<< "$all" >/dev/null || rc=$?
+    case "$rc" in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 _oa_refuse() { # <exit code> <reason>: posts the reason comment, then exits
     if [ "$OA_CARRY" -eq 1 ]; then echo "owner-approve: not carried: $2"; echo "RESULT: not-carried"; exit 4; fi
+    if [ "$oa_label_added" -eq 1 ]; then
+        oa_label_added=0
+        _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
+    fi
     _oa_post "$(printf 'Not armed by bin/owner-approve: %s\n\n<!-- owner-approve:refused -->' "$2")" \
         || printf 'owner-approve: posting the reason comment failed too\n' >&2
     printf 'owner-approve: %s\n' "$2" >&2
@@ -138,18 +190,28 @@ _oa_refuse() { # <exit code> <reason>: posts the reason comment, then exits
     exit "$1"
 }
 _oa_read_pr() { # sets head, branch, state, labels; returns 1 on any read error
-    gh pr view "$OA_PR" -R "$OA_REPO" --json state,headRefOid,headRefName,labels > "$tmpd/pr.json" 2>/dev/null || return 1
+    _oa_gh pr view "$OA_PR" -R "$OA_REPO" --json state,headRefOid,headRefName,labels > "$tmpd/pr.json" 2>/dev/null || return 1
     head=$(jq -r '.headRefOid // empty' "$tmpd/pr.json") || return 1
     branch=$(jq -r '.headRefName // empty' "$tmpd/pr.json") || return 1
     state=$(jq -r '.state // empty' "$tmpd/pr.json") || return 1
     labels=",$(jq -r '[.labels[].name] | join(",")' "$tmpd/pr.json")," || return 1
     [ -n "$head" ] && [ -n "$branch" ]
 }
+_oa_read_pr_rest() { # the _oa_wait poll: same head, branch, state, labels as _oa_read_pr
+    # from REST, which spends a core point instead of a GraphQL point
+    _oa_gh api "repos/$OA_REPO/pulls/$OA_PR" > "$tmpd/pr.rest.json" 2>/dev/null || return 1
+    head=$(jq -r '.head.sha // empty' "$tmpd/pr.rest.json") || return 1
+    branch=$(jq -r '.head.ref // empty' "$tmpd/pr.rest.json") || return 1
+    state=$(jq -r 'if .merged == true then "MERGED" elif .state == "open" then "OPEN" elif .state == "closed" then "CLOSED" else empty end' "$tmpd/pr.rest.json") || return 1
+    labels=",$(jq -r '[.labels[].name] | join(",")' "$tmpd/pr.rest.json")," || return 1
+    printf 'owner-approve: re-read PR %s: state %s, head %s\n' "$OA_PR" "${state:-unknown}" "$head" >&2
+    [ -n "$head" ] && [ -n "$branch" ]
+}
 # The patch-id of the PR diff, or "unread". The harness treats "unread" as no approval.
 _oa_diff_fp() {
     local head="$1" base fp
     [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || { printf 'unread'; return 0; }
-    base=$(gh api "repos/$OA_REPO/pulls/$OA_PR" --jq .base.ref 2>/dev/null) || base=""
+    base=$(_oa_gh api "repos/$OA_REPO/pulls/$OA_PR" --jq .base.ref 2>/dev/null) || base=""
     [ -n "$base" ] || { printf 'unread'; return 0; }
     git -C "$OA_WT" fetch --quiet origin "$base" 2>/dev/null || true
     fp=$(cd "$OA_WT" && hs_diff_fingerprint "origin/$base" "$head" 2>/dev/null) || fp=""
@@ -161,7 +223,7 @@ _oa_diff_fp() {
 
 # The "- " bullet lines of the PR body's kept-unplanned block, one per line. Empty when absent.
 _oa_kept_lines() {
-    gh api "repos/$OA_REPO/pulls/$OA_PR" --jq '.body // ""' 2>/dev/null \
+    _oa_gh api "repos/$OA_REPO/pulls/$OA_PR" --jq '.body // ""' 2>/dev/null \
       | tr -d '\r' \
       | awk '/^<!-- kept-unplanned:begin -->$/ {on=1; next}
              /^<!-- kept-unplanned:end -->$/   {on=0; next}
@@ -309,13 +371,13 @@ _oa_wait() {
         fi
         printf 'owner-approve: waiting %ss: %s\n' "$OA_POLL" "$why" >&2
         _oa_pause "$OA_POLL"
-        _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
+        _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
     done
 }
 
 _oa_comments() { # sets me and comments; refuses on a read error
-    me=$(gh api user --jq .login 2>/dev/null) && [ -n "$me" ] || _oa_refuse 4 "could not read the gh login."
-    comments=$(gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null) || _oa_refuse 4 "could not read the comments on PR $OA_PR."
+    me=$(_oa_gh api user --jq .login 2>/dev/null) && [ -n "$me" ] || _oa_refuse 4 "could not read the gh login."
+    comments=$(_oa_gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null) || _oa_refuse 4 "could not read the comments on PR $OA_PR."
 }
 # post-plan's kept-scope downgrade (_apply_kept_downgrade, tools/postplan-harness/runner.py)
 # is the only writer of this shape. tools/postplan-harness/tests/test_owner_approve_kept_scope_coupling.py
@@ -374,24 +436,54 @@ _oa_verdict() {
         *) _oa_refuse 4 "the re-review of tree $bound says $tree_word, not READY." ;;
     esac
     [ -n "$bound" ] || _oa_refuse 4 "the verdict names no reviewed tree (${tree_line:-no tree line}), so it cannot be bound to the head."
-    head_tree=$(gh api "repos/$OA_REPO/git/commits/$head" --jq .tree.sha 2>/dev/null) || _oa_refuse 4 "could not read the tree of head $head."
+    head_tree=$(_oa_gh api "repos/$OA_REPO/git/commits/$head" --jq .tree.sha 2>/dev/null) || _oa_refuse 4 "could not read the tree of head $head."
     [ "$bound" = "$head_tree" ] || _oa_refuse 4 "the $verdict_word verdict covers tree $bound, but head $head has tree $head_tree. Wait for post-plan to review the new head."
     head_tree_armed=$head_tree
 }
+_oa_rl_settle() { # after a GitHub rate-limit wait, re-runs the pre-arm checks on fresh reads
+    while [ -e "$IBL5_GH_RL_MARK" ]; do
+        rm -f "$IBL5_GH_RL_MARK"
+        printf 'owner-approve: waited out a GitHub rate limit; re-checking PR %s before arming\n' "$OA_PR" >&2
+        _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR after a GitHub rate-limit wait."
+        _oa_wait
+        [ "$state" = "OPEN" ] || _oa_refuse 4 "PR $OA_PR is $state, so there is nothing to arm."
+        [ "$head" = "$oa_arm_head" ] || _oa_refuse 4 "the head moved from $oa_arm_head to $head during a GitHub rate-limit wait. Run bin/owner-approve $OA_PR --finish again."
+        _oa_verdict final
+        if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then _oa_child_recheck; fi
+    done
+}
+_oa_arm_write() { # <cmd...>: one arming gh write. A rate-limit failure waits for the
+    # reset and re-runs the pre-arm checks (_oa_rl_settle) before the next try.
+    local rc
+    while :; do
+        rc=0
+        "$@" >/dev/null 2>"$tmpd/arm.err" || rc=$?
+        [ "$rc" -ne 0 ] || return 0
+        gh_retry_rl_sleep gh "$tmpd/arm.err" || return "$rc"
+        _oa_rl_settle
+    done
+}
 _oa_arm() {
     local had_label=0
+    oa_arm_head=$head
+    _oa_rl_settle
     case "$labels" in
         *,human-approved,*) had_label=1 ;;
     esac
-    gh pr edit "$OA_PR" -R "$OA_REPO" --add-label human-approved >/dev/null 2>&1 \
+    # Set before the write: a rate-limited write can still land, and a refusal from
+    # the wait or the re-checks must then remove the label.
+    [ "$had_label" -eq 1 ] || oa_label_added=1
+    _oa_arm_write gh pr edit "$OA_PR" -R "$OA_REPO" --add-label human-approved \
         || _oa_refuse 4 "adding the human-approved label failed, so auto-merge was not armed."
-    if ! gh pr merge "$OA_PR" -R "$OA_REPO" --squash --auto --match-head-commit "$head" >/dev/null 2>&1; then
+    if ! _oa_arm_write gh pr merge "$OA_PR" -R "$OA_REPO" --squash --auto --match-head-commit "$head"; then
+        oa_label_added=0
         if [ "$had_label" -eq 1 ]; then
             _oa_refuse 4 "gh pr merge --auto failed on head $head. The human-approved label was already on the PR, so it was left in place."
         fi
-        gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
+        _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
         _oa_refuse 4 "gh pr merge --auto failed on head $head, so the human-approved label was removed again."
     fi
+    oa_label_added=0
     if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then
         _oa_finish_link fix-first-finish || echo "owner-approve: warning: no fix-first finish link; this approval will not carry" >&2
     fi
@@ -433,7 +525,7 @@ _oa_prefire() {
 
 # The newest sticky's "id:updated_at", or "none". Same selection as _oa_verdict.
 _oa_sticky_key() {
-    gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null \
+    _oa_gh api --paginate "repos/$OA_REPO/issues/$OA_PR/comments" 2>/dev/null \
       | jq -rs --arg m "$HP_STICKY_MARKER" '[add // [] | .[] | select((.body // "") | contains($m) and (test("(?m)^<!-- owner-approve") | not))] | last | if . == null then "none" else "\(.id):\(.updated_at)" end' 2>/dev/null \
       || printf 'none'
 }
@@ -488,7 +580,7 @@ _oa_no_gallery() { return 1; }  # path-only UI verdict: never read a gallery
 
 _oa_base_ref() {  # prints origin/<PR base>; 1 on any read error
     local b
-    b=$(gh api "repos/$OA_REPO/pulls/$OA_PR" --jq .base.ref 2>/dev/null) && [ -n "$b" ] || return 1
+    b=$(_oa_gh api "repos/$OA_REPO/pulls/$OA_PR" --jq .base.ref 2>/dev/null) && [ -n "$b" ] || return 1
     git -C "$OA_WT" fetch --quiet origin "$b" 2>/dev/null || true
     printf 'origin/%s' "$b"
 }

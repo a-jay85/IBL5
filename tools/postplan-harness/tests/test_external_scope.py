@@ -521,6 +521,10 @@ def test_dm_substr_sets_skips_real_discord_dm_lines():
     assert len(_DM_REAL_SUBSTR_LINES) == 4
     for line in _DM_REAL_SUBSTR_LINES:
         assert not _dm_substr_sets(line), line
+    # A subscript is skipped before the operator check: `BACKOFF[..]:-120` is a default,
+    # while an offset after the same subscript is still scanned.
+    assert not _dm_substr_sets('sleep "${BACKOFF[..]:-120}"')
+    assert _dm_substr_sets('sleep "${BACKOFF[..]:TO=0}"')
 
 
 @pytest.mark.parametrize("line", _DM_DBL_BRACKET_SHAPES)

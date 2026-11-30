@@ -70,10 +70,14 @@ D=/tmp/reset-ready; mkdir -p "$D"
     --json number,title,labels --jq '.[]|"backlog#\(.number) \(.title)"'
   echo "## Merged in the last 7 days"
   gh pr list --state merged --search "merged:>=$(date -v-7d +%F)" --limit 400 \
-    --json number,title,files --jq '.[]|"#\(.number) \(.title) [\([.files[].path]|join(" "))]"'
+    --json number,title,changedFiles,files \
+    --jq '.[]|"#\(.number) \(.title) [\([.files[].path]|join(" "))]\(if .changedFiles > (.files|length) then " (cut off: \(.changedFiles - (.files|length)) more files)" else "" end)"'
   echo "## Recent plans"; ls -t ~/claude-plans/*.md | head -60 | xargs -n1 basename
 } > "$D/context.md"
 ```
+
+A `cut off` line is a partial list. Check that PR's full diff before calling a path
+untouched.
 
 Also list the slugs planned in earlier rounds from the newest
 `~/claude-plans/_reports/*-reset-ready.md`. Scouts skip those.

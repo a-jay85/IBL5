@@ -1087,10 +1087,10 @@ CI	none	seq 1 | xargs -I{} php -l x.php
 CI	none	seq 3 | xargs --unknown actionlint x.yml
 LOCAL	-	timeout 60 actionlint x.yml
 LOCAL	-	find . -name x -exec actionlint {} \;
-CI	actionlint	seq 3 | xargs -I{} env X=1 actionlint x.yml
+CI	none	seq 3 | xargs -I{} env X=1 actionlint x.yml
 CI	actionlint	seq 3 | xargs -i{} actionlint x.yml
-CI	go	seq 3 | xargs env -u GOFLAGS go test ./...
-CI	bun	seq 3 | xargs -l1 env X=1 bun test
+CI	none	seq 3 | xargs env -u GOFLAGS go test ./...
+CI	none	seq 3 | xargs -l1 env X=1 bun test
 CI	none	seq 3 | xargs -I{} env X=1 grep -c actionlint x.yml
 LOCAL	-	seq 1 | xargs -i{} php x.php https://iblhoops.net/ibl5/
 LOCAL	-	seq 1 | xargs -I{} env X=1 bunx x https://iblhoops.net/ibl5/

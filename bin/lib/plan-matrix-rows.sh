@@ -415,11 +415,11 @@ ci_host_rewrite() {
 # GNU -i, -e and -l take only an attached argument, as in -i{}. Their long
 # forms --replace, --eof and --max-lines likewise take a value only after =,
 # so the next word stays the command. Bare flags may lead any short option in
-# one word, as in -0n1, -rI{} and -0n 1. An env prefix
-# (env [-u NAME]... [NAME=value]...) is part of the match, so the word env
-# runs is the command word. An unknown option ends the match, and the row then
-# shows no command word.
-PLAN_ROW_XARGS_RE='xargs([[:space:]]+(-[0rtpxoile]+|-[0rtpxoile]*[ile][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][[:space:]]+[^[:space:]]+|--(null|no-run-if-empty|verbose|interactive|exit|open-tty)|--(max-args|max-procs|delimiter|arg-file|max-chars|process-slot-var)(=[^[:space:]]+|[[:space:]]+[^[:space:]]+)|--(replace|eof|max-lines)(=[^[:space:]]*)?|--))*[[:space:]]+(env([[:space:]]+(-u[[:space:]]+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*[[:space:]]+)?'
+# one word, as in -0n1, -rI{} and -0n 1. An unknown option ends the match,
+# and the row then shows no command word. A wrapper such as env or timeout
+# after the options is the command word, so xargs -I{} env X=1 actionlint
+# adds no actionlint need (plan Out of Scope).
+PLAN_ROW_XARGS_RE='xargs([[:space:]]+(-[0rtpxoile]+|-[0rtpxoile]*[ile][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][^[:space:]]+|-[0rtpxoile]*[IJRSnPLdEsa][[:space:]]+[^[:space:]]+|--(null|no-run-if-empty|verbose|interactive|exit|open-tty)|--(max-args|max-procs|delimiter|arg-file|max-chars|process-slot-var)(=[^[:space:]]+|[[:space:]]+[^[:space:]]+)|--(replace|eof|max-lines)(=[^[:space:]]*)?|--))*[[:space:]]+'
 
 # PLAN_ROW_XRUN_RE is xargs at command-word position, up to the command it runs.
 PLAN_ROW_XRUN_RE='(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*'"$PLAN_ROW_XARGS_RE"

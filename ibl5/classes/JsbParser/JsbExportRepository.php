@@ -20,7 +20,7 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     public function getAllPlayerDepthCharts(): array
     {
         $rows = $this->fetchAll(
-            'SELECT pid, teamid,
+            'SELECT pid, teamid, dc_teamid,
                     COALESCE(dc_pg_depth, 0) AS dc_pg_depth, COALESCE(dc_sg_depth, 0) AS dc_sg_depth,
                     COALESCE(dc_sf_depth, 0) AS dc_sf_depth, COALESCE(dc_pf_depth, 0) AS dc_pf_depth,
                     COALESCE(dc_c_depth, 0) AS dc_c_depth, dc_can_play_in_game,
@@ -38,6 +38,7 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
             $result[$pid] = [
                 'pid' => $pid,
                 'teamid' => self::toInt($row['teamid']),
+                'dc_teamid' => $row['dc_teamid'] === null ? null : self::toInt($row['dc_teamid']),
                 'dc_pg_depth' => self::toInt($row['dc_pg_depth']),
                 'dc_sg_depth' => self::toInt($row['dc_sg_depth']),
                 'dc_sf_depth' => self::toInt($row['dc_sf_depth']),

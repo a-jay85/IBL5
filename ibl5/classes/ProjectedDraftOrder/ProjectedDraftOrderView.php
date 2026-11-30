@@ -170,8 +170,7 @@ class ProjectedDraftOrderView implements ProjectedDraftOrderViewInterface
         if ($slot['notes'] === '') {
             $html .= '<td class="projected-draft-order-notes"></td>';
         } else {
-            $html .= '<td class="projected-draft-order-notes" onclick="this.classList.toggle(\'is-expanded\');'
-                . 'this.firstElementChild.setAttribute(\'aria-expanded\', String(this.classList.contains(\'is-expanded\')))">'
+            $html .= '<td class="projected-draft-order-notes" data-ibl-action="toggle-expanded">'
                 . '<button type="button" class="projected-draft-order-notes__toggle" aria-expanded="false" title="Click/tap to expand">'
                 . HtmlSanitizer::safeHtmlOutput($slot['notes'])
                 . '</button></td>';

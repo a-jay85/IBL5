@@ -243,7 +243,7 @@ class MobileNavView implements MobileNavViewInterface
         <div class="px-5 py-3 border-t border-white/10 mt-1">
             <label for="mobile-league-select" class="nav-section-label">League</label>
             <div class="relative">
-                <select id="mobile-league-select" name="league" onchange="window.location.href=this.value" class="nav-select">
+                <select id="mobile-league-select" name="league" data-ibl-change="navigate" class="nav-select">
                     <option value="index.php?league=ibl"<?= HtmlSanitizer::e($iblSelected) ?> class="bg-navy-800 text-white">IBL</option>
                     <option value="index.php?league=olympics"<?= HtmlSanitizer::e($olympicsSelected) ?> class="bg-navy-800 text-white">Olympics</option>
                 </select>

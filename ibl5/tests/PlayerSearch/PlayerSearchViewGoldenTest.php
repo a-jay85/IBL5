@@ -13,6 +13,7 @@ use PlayerSearch\PlayerSearchView;
  *
  * The goldens were captured from the unrefactored method and must never be
  * regenerated. They pin fieldset order, selected-option arms, and escaping.
+ * Hand edit: the Reset script block moved to jslib/ui-actions.js and the button got data-ibl-action.
  */
 final class PlayerSearchViewGoldenTest extends TestCase
 {

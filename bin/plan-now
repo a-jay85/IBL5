@@ -558,6 +558,27 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
     printf 'LOG=%q\n'         "$LOG"
     printf 'NOTIFY=%q\n'         "$NOTIFY"
     printf 'TIER_OVERRIDE=%q\n'  "${TIER_OK_REASON:-}"
+    # The owner's Fable OK. ~/.claude/hooks/skill-gate.sh lets a headless run spawn
+    # the Fable architect only when IBL5_FABLE_OK=1 reaches the claude process. It is
+    # set only for --tier-ok on a brief whose directive names plan-architect-xhigh,
+    # so a --tier-ok that moves a plan down to Opus never buys Fable. A caller with
+    # CLAUDE_HEADLESS set is an unattended run that can type the flag itself, so its
+    # --tier-ok only passes the tier gate and never counts as the owner's OK.
+    _fable_ok=""
+    _fable_src="${PROMPT_SRC:-${OLD_PROMPT:-}}"
+    if [ -n "${TIER_OK_REASON:-}" ] && [ -n "$_fable_src" ]; then
+        # Same parse as the tier gate above: first directive line, first def name.
+        _fable_dir=$(grep -m1 'MUST route to' "$_fable_src" 2>/dev/null || true)
+        _fable_def=$(grep -oE 'plan-architect(-xhigh|-sonnet)?' <<< "$_fable_dir" | sed -n 1p) || _fable_def=''
+        if [ "$_fable_def" = plan-architect-xhigh ]; then
+            if [ -z "${CLAUDE_HEADLESS:-}" ]; then
+                _fable_ok=1
+            else
+                echo "plan-now: CLAUDE_HEADLESS is set, so --tier-ok does not allow Fable in this run." >&2
+            fi
+        fi
+    fi
+    printf 'FABLE_OK=%q\n' "$_fable_ok"
     printf 'CHECK_PLAN=%q\n' "$ROOT/bin/check-plan"
     printf 'CHECK_PLAN_STALENESS=%q\n' "$ROOT/bin/check-plan-staleness"
     # PLAN_NOW_CLAUDE / PLAN_NOW_AUTOMOUSE_QUEUE / PLAN_NOW_DISCORD_DM let a smoke
@@ -853,6 +874,7 @@ claude_call() {
     IBL5_USAGE_GATE=1 IBL5_USAGE_GATE_RUNNER=plan-now IBL5_USAGE_GATE_MODEL="$MODEL" \
         IBL5_USAGE_GATE_RESUME_BIN="$RESUME_BIN" \
         CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
+        IBL5_FABLE_OK="${FABLE_OK:-}" \
         CLAUDE_HEADLESS=1 caffeinate -s \
         timeout "$secs" "$CLAUDE_BIN" -p "$prompt" \
         --dangerously-skip-permissions \

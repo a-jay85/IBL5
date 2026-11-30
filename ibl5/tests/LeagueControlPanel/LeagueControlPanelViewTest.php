@@ -558,7 +558,7 @@ class LeagueControlPanelViewTest extends TestCase
         ]);
 
         $this->assertMatchesRegularExpression(
-            '/name="SimLengthInDays"[^>]*onkeydown="if\(event\.key===\'Enter\'\)event\.preventDefault\(\)"/',
+            '/name="SimLengthInDays"[^>]*data-ibl-no-enter/',
             $html,
         );
     }
@@ -689,5 +689,29 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertLessThan($fontCssPos, $gstaticPos);
         $this->assertLessThan($siteCssPos, $fontCssPos);
         $this->assertSame(1, substr_count($html, '<head>'));
+    }
+
+    public function testHeadLoadsUiActionsAfterStylesheetVersionedByItsMtime(): void
+    {
+        $script = __DIR__ . '/../../jslib/ui-actions.js';
+        clearstatcache(true, $script);
+        $originalMtime = (int) filemtime($script);
+        touch($script, 1234567890);
+        clearstatcache(true, $script);
+        try {
+            $html = $this->renderWithDefaults();
+        } finally {
+            touch($script, $originalMtime);
+            clearstatcache(true, $script);
+        }
+
+        $this->assertStringContainsString(
+            "<title>IBLv5 Control Panel</title>\n"
+            . '    ' . \PageLayout\PageLayout::renderFontPreconnectLinks() . "\n"
+            . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
+            . "    <script src=\"/ibl5/jslib/ui-actions.js?v=1234567890\" defer></script>\n"
+            . "</head>\n",
+            $html,
+        );
     }
 }

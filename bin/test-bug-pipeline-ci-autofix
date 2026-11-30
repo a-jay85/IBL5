@@ -172,8 +172,8 @@ bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization 
 43 unknown-state sha43 lint
 47 running-e2e sha47 lint" "$(bpt_detect)"
 bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
-bpt_expect_eq "r-char-3: one paginated graphql call, page size 5" "1" \
-    "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")"
+bpt_expect_eq "r-char-3: a last page ends the scan after one call, page size 5, no cursor" "1|0" \
+    "$(grep -c '^GH api graphql -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")|$(grep -c -- '-f endCursor=' "$STUB/calls.log")"
 for m in null '"BLOCKED"'; do
     bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 42 feature-tests abc123 null "$m" false false "[$(bpt_gql_run phpunit FAILURE)]")")"
     want=""; [ "$m" = null ] || want="42 feature-tests abc123 phpunit"
@@ -202,6 +202,12 @@ for i in $(seq 1 51); do
 done
 bpt_set_gh_graphql_ci "$(bpt_gql_page "${nodes[@]:0:25}")$(bpt_gql_page "${nodes[@]:25}")"
 bpt_expect_eq "r-detect-12: only the first 50 PRs, drafts included, are judged" "150 b50 s50 phpunit" "$(bpt_detect)"
+bpt_reset   # every response claims another page
+bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 69 draft sha69 '"MERGEABLE"' '"CLEAN"' true false '[]')" \
+    | jq -c '.data.repository.pullRequests.pageInfo = {hasNextPage: true, endCursor: "c0"}')"
+bpt_detect >/dev/null
+bpt_expect_eq "r-detect-17: paging stops at ceil(50/5) requests, later ones pass the cursor" "10|9" \
+    "$(grep -c '^GH api graphql ' "$STUB/calls.log")|$(grep -c -- ' -f endCursor=c0$' "$STUB/calls.log")"
 bpt_reset
 bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 63 page-ok)")$(bpt_gql_page "$(bpt_red 64 partial)" | jq -c '. + {errors: [{message: "timeout"}]}')"
 bpt_expect_eq "r-detect-13: a page with GraphQL errors → nothing from any page, parse-failed log" "|1" \

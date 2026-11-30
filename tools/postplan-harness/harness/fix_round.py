@@ -205,7 +205,7 @@ def restore(res, snap: dict) -> None:
 
 
 BODY_DISCARD_BASENAME = "fix-round-discarded-body.md"
-_BODY_UNRESTORED = ("no-snapshot", "read-failed", "write-failed")
+_BODY_UNRESTORED = ("no-snapshot", "read-failed", "save-failed", "write-failed")
 
 
 def snapshot_pr_body(gh, pr, log):
@@ -232,7 +232,7 @@ def restore_pr_body(gh, pr, snap, *, out_dir, log) -> dict:
 
     Compare-before-write: no write when the body is unchanged or unreadable. The replaced
     text is saved to ``BODY_DISCARD_BASENAME`` in the run dir so an owner edit made during
-    the round can be recovered."""
+    the round can be recovered. If that save fails, the body is left as it is."""
     if not pr:
         return {"restored": False, "reason": "no-pr"}
     if not snap:
@@ -252,7 +252,8 @@ def restore_pr_body(gh, pr, snap, *, out_dir, log) -> dict:
         with open(os.path.join(out_dir, BODY_DISCARD_BASENAME), "w") as fh:
             fh.write(cur)
     except OSError as e:
-        log(f"fix-round: could not save the discarded PR body ({e!r})")
+        log(f"fix-round: PR body restore skipped, could not save the current body ({e!r})")
+        return {"restored": False, "reason": "save-failed"}
     try:
         gh.pr_edit_body(pr, snap)
     except Exception as e:  # noqa: BLE001 - a failed write is reported in the digest

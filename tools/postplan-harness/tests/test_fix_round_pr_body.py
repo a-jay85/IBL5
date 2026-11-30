@@ -71,6 +71,17 @@ def test_restore_pr_body_saves_discarded_text(tmp_path):
     assert (tmp_path / "fix-round-discarded-body.md").read_text() == "stale claim"
 
 
+def test_restore_pr_body_save_failure_writes_nothing(tmp_path):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    gh = _BodyGh(body="owner edit")
+    result = _restore(gh, "orig", blocker / "run")
+    assert result == {"restored": False, "reason": "save-failed"}
+    assert gh.edits == []
+    rows = fix_round.digest_rows(_record(reason=result["reason"]))
+    assert any("PR body not restored (save-failed)" in row for row in rows)
+
+
 def test_restore_pr_body_write_failure_reports(tmp_path):
     gh = _BodyGh(body="stale claim", raise_on_edit=HarnessError("gh", "edit failed"))
     logs: list = []

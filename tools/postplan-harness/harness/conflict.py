@@ -376,6 +376,7 @@ def resolve_one(
 
     pre_snapshot = run("status", "--porcelain")
     last_error = ""
+    target = f"{worktree}/{path}"
 
     for _round in range(max_rounds):
         if hunk_ctx is None:
@@ -385,9 +386,18 @@ def resolve_one(
                 f"  base:   {base_path}\n"
                 f"  ours:   {ours_path}\n"
                 f"  theirs: {theirs_path}\n"
-                f"Read all three before deciding. Write the merged result to "
-                f"`{worktree}/{path}` with Write.\n"
+                f"Read all three before deciding. If a stage file is too large to Read "
+                f"whole, Read only the regions that match the conflicts, with offset and "
+                f"limit.\n"
             )
+            locate = ("No line ranges are known, so Read consecutive windows to the end "
+                      "of the file to find every block.")
+            # This branch also takes files with more than HUNK_MAX_COUNT hunks, where
+            # one Edit per block can exhaust TOOLED_MAX_TURNS.
+            write_rule = ("If the file is under 1,000 lines, you may instead Read all of "
+                          "it and Write the complete merged result once, which saves "
+                          "turns when it has many blocks. Otherwise do not rewrite it "
+                          "with Write.")
         else:
             head = (
                 f"You are resolving exactly ONE conflicted file: `{path}`.\n"
@@ -396,14 +406,29 @@ def resolve_one(
                 f"It holds the base, ours, and theirs text of every conflicting hunk "
                 f"with a few unchanged lines around each. Everything outside those "
                 f"hunks already merged cleanly.\n"
-                f"Read the hunk context file once. Then Read `{worktree}/{path}` once: "
-                f"it is the current merged copy you start from. Write the complete "
-                f"merged file to `{worktree}/{path}` with Write, keeping every line "
-                f"outside the hunks as that copy has it.\n"
+                f"Read the hunk context file once.\n"
                 f"Never Read a whole stage file under `{stage_dir}`. If one hunk needs "
                 f"more surrounding text, Read that one stage file with offset and limit "
-                f"(at most 200 lines). Never re-read a file you already read; work from "
+                f"(at most 200 lines). Never re-read lines you already read; work from "
                 f"what you have.\n"
+            )
+            locate = ("Start at each hunk's listed line range, and widen or move the "
+                      "window if the block is not in it.")
+            write_rule = "Do not rewrite the file with Write."
+        if stages == {1, 2, 3}:
+            head += (
+                f"Resolve `{target}` in place with Edit. It may be too large to Read or "
+                f"rewrite whole. {write_rule}\n"
+                f"A conflict block runs from a `<<<<<<<` line through its `>>>>>>>` "
+                f"line. Use the whole block as Edit's old_string and replace it, marker "
+                f"lines included, with the merged lines. Change only the conflict hunks "
+                f"and leave every other line as it is; the one exception is a line you "
+                f"report with ADAPTED-LINE below.\n"
+                f"Read that file in windows, always with both offset and limit (at most "
+                f"500 lines). {locate} Edit the last block first, so earlier line "
+                f"numbers stay valid.\n"
+                f"If a conflicting region has no markers, compare it with the sides and "
+                f"Edit only the lines that are wrong.\n"
             )
         prompt = head + (
             f"Stage 2 (ours) is {ours_is}; stage 3 (theirs) is {theirs_is}.\n"
@@ -413,8 +438,10 @@ def resolve_one(
         )
         if stages != {1, 2, 3}:
             prompt += (
-                "\nOne side deleted this file. Either Write the merged result to the path "
-                "and end with RESOLVED, or end with DELETED to keep the deletion."
+                f"\nOne side deleted this file. `{target}` holds no conflict markers: it "
+                f"is the surviving side's copy. To keep the file, make that copy the "
+                f"merged result and end with RESOLVED (if it needs changes, Edit it, or "
+                f"Write it for a full replacement). To keep the deletion, end with DELETED."
             )
         if extra_context:
             prompt += "\n\n" + extra_context
@@ -427,7 +454,7 @@ def resolve_one(
                 model,
                 prompt,
                 cwd=worktree,
-                allowed_tools=("Read", "Write"),
+                allowed_tools=("Read", "Write", "Edit"),
                 denied_tools=("Bash", "Agent"),
                 add_dirs=(stage_dir,),
                 max_turns=TOOLED_MAX_TURNS,

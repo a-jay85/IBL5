@@ -204,7 +204,7 @@ def test_resolver_prompt_points_at_hunk_artifact(tmp_path, stage_key):
     stage_dir = f"/tmp/postplan-conflict-stages-{stage_key}"
     assert "hunk context:" in prompt
     assert f"{stage_dir}/hunks/app__foo.py.md" in prompt
-    assert "Never re-read a file you already read" in prompt
+    assert "Never re-read lines you already read" in prompt
     assert "Never Read a whole stage file" in prompt
     assert "Read all three before deciding" not in prompt
     assert f"{stage_dir}/base/app__foo.py" not in prompt
@@ -270,6 +270,51 @@ def test_resolver_hunk_artifact_from_stage_revs(tmp_path, stage_key):
 def _big_lines(n: int = 1100) -> list[str]:
     return [f"value_{i:05d} = compute({i})  # padding to make this line long\n"
             for i in range(n)]
+
+
+@pytest.mark.parametrize("whole_file_fallback", [False, True],
+                         ids=["hunk-context", "no-hunk-context"])
+def test_resolver_edits_only_conflict_hunks_in_place(tmp_path, stage_key, whole_file_fallback):
+    """A large file is resolved with Edit on its conflict blocks. Only the no-hunk
+    fallback may rewrite, and only a short file."""
+    base = _big_lines()
+    ours, theirs = list(base), list(base)
+    ours[500] = "x" * 20_000 + "\n" if whole_file_fallback else "OURS 500\n"
+    theirs[500] = "THEIRS 500\n"
+    worktree = str(tmp_path / "wt")
+    _write_worktree_file(worktree, "app/foo.py", "clean merged\n")
+    llm = _StubLlm(["RESOLVED"])
+    run = _StagedRun(worktree, {1: "".join(base), 2: "".join(ours), 3: "".join(theirs)})
+    resolve_one(llm, run, worktree=worktree, key=stage_key, path="app/foo.py")
+
+    assert llm.calls[0]["allowed_tools"] == ("Read", "Write", "Edit")
+    prompt = llm.calls[0]["prompt"]
+    assert ("hunk context:" in prompt) is not whole_file_fallback
+    assert f"Resolve `{worktree}/app/foo.py` in place with Edit." in prompt
+    assert "Change only the conflict hunks" in prompt
+    assert "both offset and limit" in prompt
+    assert ("Do not rewrite the file with Write." in prompt) is not whole_file_fallback
+    assert ("under 1,000 lines" in prompt) is whole_file_fallback
+    assert ("Otherwise do not rewrite it with Write." in prompt) is whole_file_fallback
+    assert ("Write the complete merged result" in prompt) is whole_file_fallback
+
+
+def test_resolver_modify_delete_prompt_has_no_marker_steps(tmp_path, stage_key):
+    """A modify/delete conflict has no markers, so it keeps Write and skips the hunk rules."""
+    worktree = str(tmp_path / "wt")
+    _write_worktree_file(worktree, "app/foo.py", "surviving copy\n")
+    llm = _StubLlm(["RESOLVED"])
+    run = _StagedRun(worktree, {1: "base\n", 2: "ours\n"})
+    resolve_one(
+        llm, run, worktree=worktree, key=stage_key, path="app/foo.py",
+        stages=frozenset({1, 2}), branch_stage=2,
+    )
+    prompt = llm.calls[0]["prompt"]
+    assert "One side deleted this file." in prompt
+    assert f"`{worktree}/app/foo.py` holds no conflict markers" in prompt
+    assert "Edit it, or Write it" in prompt
+    assert "Change only the conflict hunks" not in prompt
+    assert "Do not rewrite the file with Write" not in prompt
 
 
 def _run_big(tmp_path, key, base, ours, theirs):

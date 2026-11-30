@@ -586,7 +586,7 @@
         // see the DOM/ordinal order. Sort key: jsbRosterQuality() DESC; ties
         // broken by DOM/ordinal order via the .index field, matching JSB's
         // stable bubble sort which preserves input order on equal keys.
-        var rosterSorted = activePlayers.slice().sort(function (a, b) {
+        var rosterSorted = activePlayers.toSorted(function (a, b) {
             var qa = jsbRosterQuality(a);
             var qb = jsbRosterQuality(b);
             if (qb !== qa) return qb - qa;

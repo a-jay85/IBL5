@@ -74,6 +74,15 @@ FAILURE phpunit"
 out="$(bpt_detect)"
 bpt_expect_eq "r-detect-1: FAILURE emitted" "42 feature-tests abc123 phpunit" "$out"
 
+# r-detect-trunc — a list cut at --limit carries a TRUNCATED line: it is stripped and
+# the listed PR is still checked.
+bpt_reset
+bpt_set_gh_pr_list_ci $'TRUNCATED\n42 feature-tests abc123'
+bpt_set_gh_pr_checks_for 42 "FAILURE phpunit"
+out="$(bpt_detect)"
+bpt_expect_eq "r-detect-trunc: listed PR still checked" "42 feature-tests abc123 phpunit" "$out"
+bpt_log_lacks "$STUB" gh.log "pr view TRUNCATED" "r-detect-trunc: sentinel never read as a PR"
+
 # r-detect-2 — any PENDING check → PR skipped (not settled)
 bpt_reset
 bpt_set_gh_pr_list_ci "42 feature-tests abc123"

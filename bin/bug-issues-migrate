@@ -225,6 +225,7 @@ preflight() {
     local listed transferred got want
     listed="$(gh issue list --repo "$OLD" --state all --limit 200 --json number \
         --jq '.[].number' 2>/dev/null)" || die 3 "cannot list issues in $OLD"
+    [ "$(printf '%s\n' "$listed" | grep -c .)" -lt 200 ] || die 3 "gh issue list hit --limit 200 in $OLD; results may be truncated"
     transferred=""
     if [ -f "$STATE" ]; then
         transferred="$(sed -n 's/^transfer_\([0-9][0-9]*\)=.*/\1/p' "$STATE")" || transferred=""

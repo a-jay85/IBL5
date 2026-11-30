@@ -425,9 +425,13 @@ health_report() {
         # body, so an unguarded transient gh failure (rate limit, network) would
         # abort before the final printf — the exact silent-skip the guard above
         # exists to prevent. Fail-quiet, same contract as the check-docs guard.
-        pr_json="$(gh pr list --state open --json number,headRefName,url \
-          --jq '[.[] | select(.headRefName | startswith("docs-stale-refresh-"))] | .[0] // empty')" \
+        pr_json="$(gh pr list --state open --limit 200 --json number,headRefName,url \
+          --jq '(if length >= 200 then "TRUNCATED" else empty end), ([.[] | select(.headRefName | startswith("docs-stale-refresh-"))] | .[0] // empty)')" \
           || pr_json=""
+        if grep -qx TRUNCATED <<< "$pr_json"; then
+            echo "docfix-poll: WARNING: gh pr list hit --limit 200; the open refresh PR may be unlisted" >&2
+            pr_json="$(grep -vx TRUNCATED <<< "$pr_json" || true)"
+        fi
         if [ -n "$pr_json" ]; then
             # An open PR is the DESIGNED steady state (the plan seeds
             # auto_merge:docs-only-ready and Phase 6.5 decides on the realized PR). Only a RED check is a failure; green/pending stay silent.
@@ -477,8 +481,12 @@ health_report() {
             # sits in an open review PR, nothing is broken: the owner has to merge
             # it. A gh error leaves held empty, so the alert logic below still runs.
             held="$(gh pr list --state open --limit 200 --json headRefName,files \
-              --jq "[.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")) | .files[].path] | unique")" \
+              --jq "(if length >= 200 then \"TRUNCATED\" else empty end), ([.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")) | .files[].path] | unique)")" \
               || held=""
+            if grep -qx TRUNCATED <<< "$held"; then
+                echo "docfix-poll: WARNING: gh pr list hit --limit 200; review PRs past it hold no docs here" >&2
+                held="$(grep -vx TRUNCATED <<< "$held" || true)"
+            fi
             unheld=""
             if [ -n "$held" ]; then
                 unheld="$(jq -r --argjson h "$held" '[.[].path] - $h | length' "$report" 2>/dev/null)" \
@@ -518,8 +526,12 @@ health_report() {
         # hides the died, wedged or never-ran alerts above.
         if [ "$alert" = false ]; then
             rev_json="$(gh pr list --state open --limit 200 --json number,headRefName,url \
-              --jq ".[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\"))")" \
+              --jq "(if length >= 200 then \"TRUNCATED\" else empty end), (.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))")" \
               || rev_json=""
+            if grep -qx TRUNCATED <<< "$rev_json"; then
+                echo "docfix-poll: WARNING: gh pr list hit --limit 200; review PRs past it are not health-checked" >&2
+                rev_json="$(grep -vx TRUNCATED <<< "$rev_json" || true)"
+            fi
             rev_list="$(jq -r '"\(.number) \(.url)"' <<<"$rev_json")" || rev_list=""
             reds=""
             while read -r rev_num rev_url; do
@@ -582,10 +594,14 @@ cd "$MAIN"
 # BEFORE the staleness check so it fires even on nights with no new stale docs,
 # which are exactly the nights a lingering PR is most likely the only thing
 # outstanding.  Fail-quiet on gh errors: a missed notification retries tomorrow.
-if ! DM_PRS="$(gh pr list --state open --json number,headRefName,autoMergeRequest \
-     --jq ".[] | select(.headRefName | (startswith(\"docs-stale-refresh-\") or startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))
-                | select(.autoMergeRequest == null) | .number" 2>/dev/null)"; then
+if ! DM_PRS="$(gh pr list --state open --limit 200 --json number,headRefName,autoMergeRequest \
+     --jq "(if length >= 200 then \"TRUNCATED\" else empty end), (.[] | select(.headRefName | (startswith(\"docs-stale-refresh-\") or startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))
+                | select(.autoMergeRequest == null) | .number)" 2>/dev/null)"; then
     DM_PRS=""   # fail-quiet, like every guard in this script
+fi
+if grep -qx TRUNCATED <<< "$DM_PRS"; then
+    echo "docfix-poll: WARNING: gh pr list hit --limit 200; PRs past it get no DM" >&2
+    DM_PRS="$(grep -vx TRUNCATED <<< "$DM_PRS" || true)"
 fi
 
 DM_MARKER_DIR="${LOG_DIR%/logs}/dm-sent"

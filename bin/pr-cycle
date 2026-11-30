@@ -582,6 +582,9 @@ _ensure_armed_state() {
         touch "$RUNDIR/armed-state.failed"
         rm -f "$RUNDIR/armed-state.json"
     fi
+    if [ "$(jq 'length' "$RUNDIR/armed-state.json" 2>/dev/null || echo 0)" -ge 200 ]; then
+        echo "pr-cycle: WARNING: open PR list hit --limit 200; stacked-parent lookup may miss a parent" >&2
+    fi
 }
 
 # _armed_skip N — return 0 (skip) when PR N is armed for auto-merge, not DIRTY, and not in

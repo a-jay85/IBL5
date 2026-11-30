@@ -764,6 +764,10 @@ load_known_fps() {
             say "backlog lookup failed; nothing filed"
             exit 1
         fi
+        if [ "$(jq 'length' <<< "$json")" -ge "$lim" ]; then
+            say "backlog lookup may be truncated at --limit $lim; nothing filed"
+            exit 1
+        fi
         parsed="$(jq -r --arg st "$st" '.[] | . as $i
             | [($i.body // "") | match("code-slice-review:fp=([0-9a-f]{40})"; "g") | .captures[0].string] | last // empty
             | [., ($i.number | tostring), ($i.state // $st | ascii_downcase)] | @tsv' <<< "$json")"

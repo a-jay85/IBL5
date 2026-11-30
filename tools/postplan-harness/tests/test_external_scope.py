@@ -521,6 +521,11 @@ _DM_INDIRECT_SHAPES = [
     "y='TO=5'; [[ $y -eq 5 ]]",
     "y='TO=5'; local -i x=y",
     "set -- 'TO=5'; [[ $1 -eq 5 ]]",
+    # `${!x}` reads the parameter x names: here the positional one, though no digit follows `!`.
+    "set -- 'TO=5'; echo $((${!#}))",
+    """set -- 'TO=5'; echo "${chunk:${!#}}\"""",
+    "set -- 'TO=5'; [[ ${!#} -eq 5 ]]",
+    "set -- 'TO=5'; echo $((${!i}))",
 ]
 
 
@@ -612,6 +617,10 @@ def test_dm_arithmetic_read_of_unknown_name_fires(line):
 @pytest.mark.parametrize("line", [
     """echo "${chunk:y}\"""",
     "[[ y -eq 5 ]]",
+    "echo $((${!#}))",
+    """echo "${chunk:${!#}}\"""",
+    "[[ ${!#} -eq 5 ]]",
+    "echo $((${!i}))",
 ])
 def test_dm_arithmetic_read_alone_is_unreadable(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) == "unreadable-shell"
@@ -712,6 +721,17 @@ def test_dm_parse_error_past_the_deciding_word_is_quiet():
     # Shaped like bin/discord-dm: the inner printf slice ends inside the enclosing quote.
     assert not _dm_printf_sets("""say "$(printf '%s' "$out" | cut -c1-300)\"""")
     assert not _dm_local_int_sets("""local u # don't""")
+
+
+@pytest.mark.parametrize("helper,line", [
+    ("_dm_printf_sets", 'say "no printf here"'),
+    ("_dm_local_int_sets", 'say "falling back to local cache"'),
+])
+def test_dm_command_name_inside_a_string_is_quiet(helper, line):
+    from harness import external_scope
+
+    assert not getattr(external_scope, helper)(line)
+    assert external_send_change(DM, _dm(350, "+    " + line)) is None
 
 
 def test_dm_local_nameref_to_send_var_is_one_way():

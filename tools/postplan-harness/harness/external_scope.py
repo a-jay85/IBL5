@@ -72,7 +72,8 @@ _DM_ARITH_OPEN_RE = re.compile(r"\(\(|\$\[")
 _DM_SUBSCRIPT_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?=\[)|[(\s](?=\[[^\]\s]+\]\+?=)")
 _DM_LENGTH_RE = re.compile(r"\$\{#(?:[A-Za-z_]\w*(?:\[[@*]\])?|[@*])?\}")  # `${#v}` is a number
 _DM_ARITH_NAME_RE = re.compile(r"(?<![\w#])[A-Za-z_]\w*")
-_DM_ARITH_PARAM_RE = re.compile(r"\$\{?!?[0-9@*-]")  # `$1`, `$@`: text the script does not control
+# `$1`, `$@` and any `${!x}` indirection (`${!#}`, `${!i}`): text the script does not control.
+_DM_ARITH_PARAM_RE = re.compile(r"\$\{?!?[0-9@*-]|\$\{!")
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -875,6 +876,10 @@ def _dm_printf_sets(text: str) -> bool:
         # Expansion can turn the word into `-v`, so read it before quoting is removed.
         if rest is None or _dm_first_word_expands(rest):
             return True
+        # A word that starts with a plain letter, digit or `_` is no option, even when the slice
+        # starts inside a string (`say "no printf here"`) and shlex cannot read it.
+        if re.match(r"\s*\w", rest):
+            continue
         # Only the first word is read: the slice often ends inside an enclosing quoted `$(...)`.
         words, parsed = _dm_shell_words(rest, limit=1)
         if not parsed:
@@ -889,7 +894,12 @@ def _dm_local_int_decls(text: str) -> Iterator[None]:
     The attribute outlives the statement: bash evaluates every later write to the name as
     arithmetic, including writes on lines the diff never shows."""
     for m in _DM_LOCAL_RE.finditer(text):
-        words, parsed = _dm_shell_words(text[m.end():])
+        rest = text[m.end():]
+        words, parsed = _dm_shell_words(rest)
+        # An unread first word that starts with a letter or `_` is a name, so no options follow.
+        # A digit can start a redirect, so it stays unreadable.
+        if not parsed and not words and re.match(r"\s*[^\W\d]", rest):
+            continue
         opts = []
         expands = False
         target_next = False

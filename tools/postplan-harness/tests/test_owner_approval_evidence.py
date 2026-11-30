@@ -8,6 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
+
 from harness import unplanned_scope as us
 
 HEAD = "a" * 40
@@ -447,6 +449,30 @@ def test_code_span_extensionless_basename_cited():
     approval = _ok("- Edit (`bin/check-a`)")
     finding = _finding("Edits `bin/check-a`; `post-plan-now` now skips the hold")
     assert us.approval_covers(finding, approval, ["bin/check-a", "bin/post-plan-now"]) is False
+
+
+@pytest.mark.parametrize("form", [
+    "../workflows/human-signoff.yml",
+    ".../human-signoff.yml",
+    "./workflows/human-signoff.yml",
+    ".github/.../human-signoff.yml",
+    "`human-signoff.yml:12`",
+])
+def test_relative_or_elided_path_of_unapproved_file_not_covered(form):
+    assert _covers_rules_only(_bypass(form)) is False
+
+
+@pytest.mark.parametrize("suffix", [":42", ":42-50", ":42:3", ":51-52,64-65"])
+def test_code_span_line_reference_extensionless_basename_cited(suffix):
+    approval = _ok("- Edit (`bin/check-a`)")
+    finding = _finding(f"Edits `bin/check-a`; `post-plan-now{suffix}` now skips the hold")
+    assert us.approval_covers(finding, approval, ["bin/check-a", "bin/post-plan-now"]) is False
+
+
+def test_line_reference_to_approved_file_still_covered():
+    approval = _ok("- Edit (`bin/check-a`)")
+    finding = _finding("Edits `bin/check-a`; `check-a:12` and `.../check-a` skip the hold")
+    assert us.approval_covers(finding, approval, ["bin/check-a", "bin/post-plan-now"]) is True
 
 
 def test_short_name_inside_approved_set_still_covered():

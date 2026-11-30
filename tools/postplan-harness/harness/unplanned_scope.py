@@ -457,9 +457,10 @@ def _approval_cited(text: str, changed_paths: Iterable[str]) -> frozenset:
                      if path and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", text))
 
 
-# A path-like run of characters in finding prose, and the inside of one code span.
+# A path-like run of characters in finding prose, and the inside of one code span
+# without its trailing line reference (:12, :12-20, :12:3).
 _PATH_TOKEN_RE = re.compile(r"[\w.@+~/-]+")
-_FINDING_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_FINDING_SPAN_RE = re.compile(r"`([^`\n]+?)(?::\d[\d ,:–-]*)?`")
 
 
 def _path_parts(path: str) -> tuple:
@@ -471,8 +472,9 @@ def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozense
 
     For the finding side only. A token names a changed path when the last components
     of one equal all components of the other: a file name, a path suffix, `./`, a `b/`
-    diff prefix or an absolute path. A token equal to a changed path names only that
-    path. A slash-free token counts when it holds a `.` or fills a whole code span, so
+    diff prefix or an absolute path. In a relative or elided path (`../x`, `.../x`) the
+    part after the last dot-only component counts. A token equal to a changed path
+    names only that path. A slash-free token counts when it holds a `.` or fills a whole code span, so
     a prose word such as `run` names nothing. A token that fits two or more changed
     paths returns None, and every caller fails closed on None.
     """
@@ -487,6 +489,9 @@ def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozense
             named.add(tok)
             continue
         tp = _path_parts(tok)
+        if not any(tp[-len(pp):] == pp for pp in parts.values()):
+            # `.`, `..` and `...` name no directory, so drop through the last one.
+            tp = tp[max((i + 1 for i, c in enumerate(tp) if not c.strip(".")), default=0):]
         hits = [p for p, pp in parts.items()
                 if tp and (tp[-len(pp):] == pp or pp[-len(tp):] == tp)]
         if len(hits) > 1:

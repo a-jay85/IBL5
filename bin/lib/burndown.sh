@@ -371,7 +371,15 @@ bd_paths_for() {
     local fl bare base tab
     tab="$(printf '\t')"
     # Drop absolute candidates: "~/x.md:5" matches as "/x.md:5", never a repo path.
-    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1" | sed 's/:[0-9]*$//' | grep -v '^/')" || true
+    # Drop letter-free ones: clock times (01:44:30) and ratios (3.56:1) name no file.
+    # A slash-free candidate counts only as an exact tracked path (root README.md) or
+    # a unique tracked basename, mapped to its path, so timestamps (2026-11-29T01)
+    # and host:port (localhost:8080) drop out.
+    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1" | sed 's/:[0-9]*$//' | grep -v '^/' | grep '[A-Za-z]' \
+        | LC_ALL=C awk -F'\t' 'FILENAME == ARGV[1] { full[$1] = $2; next }
+            FILENAME == ARGV[2] { tracked[$0] = 1; next }
+            index($0, "/") || $0 in tracked { print; next }
+            $0 in full { print full[$0] }' "$BD_REPO_BASENAMES" "$BD_REPO_FILES" -)" || true
     bare="$(grep -oE '[A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*' <<< "$1" \
         | sed -e 's#^\./##' -e 's/[.,;]*$//' | LC_ALL=C sort -u \
         | LC_ALL=C comm -12 - "$BD_REPO_FILES")" || true

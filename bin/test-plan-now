@@ -20,6 +20,9 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
+# plan-now withholds FABLE_OK from a headless caller (T-3c sets it back), so an
+# inherited value must not decide the T-3 cases.
+unset CLAUDE_HEADLESS
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -1349,6 +1352,23 @@ T3B_RUNNER_CONTENT=$(cat "$T3B_RUNNER" 2>/dev/null || true)
     fail "T-3b: default brief + tier-ok: exits 0 (got $TPRE_RC)"
 want    "T-3b: FABLE_OK line written"           "$T3B_RUNNER_CONTENT" "FABLE_OK="
 want_no "T-3b: default brief never sets FABLE_OK=1" "$T3B_RUNNER_CONTENT" "FABLE_OK=1"
+preflight_cleanup "$TPRE_OUT"
+
+# T-3c. Fixture A + --tier-ok from a headless caller: the flag still passes the
+#       tier gate, but an unattended run cannot give itself the Fable OK.
+TPRE_RC=0
+TPRE_OUT=$(CLAUDE_HEADLESS=1 PLAN_NOW_TIER_HINT="$ROOT/bin/plan-tier-hint" \
+    PLAN_NOW_PLANS_DIR="$PLANS" NIGHTLY_DIR="$NDIR" PLAN_NOW_DRY_RUN=1 \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --implement "$TIER_PROMPT_A" \
+    --tier-ok "agent-written reason" 2>&1) || TPRE_RC=$?
+T3C_RUNNER=$(printf '%s\n' "$TPRE_OUT" | sed -n 's/^  runner: //p')
+T3C_RUNNER_CONTENT=$(cat "$T3C_RUNNER" 2>/dev/null || true)
+[ "$TPRE_RC" = 0 ] && ok "T-3c: headless xhigh + tier-ok: exits 0" || \
+    fail "T-3c: headless xhigh + tier-ok: exits 0 (got $TPRE_RC)"
+want    "T-3c: FABLE_OK line written"           "$T3C_RUNNER_CONTENT" "FABLE_OK="
+want_no "T-3c: headless caller never sets FABLE_OK=1" "$T3C_RUNNER_CONTENT" "FABLE_OK=1"
+want    "T-3c: refusal is reported"             "$TPRE_OUT" "does not allow Fable"
 preflight_cleanup "$TPRE_OUT"
 
 # T-4. --tier-ok with no value → exit 2. Flag is last; prompt is already set so

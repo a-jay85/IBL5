@@ -392,6 +392,8 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
     head_before = git.head()
     record["head_before"] = head_before
     snap = snapshot(res)
+    if callable(body_snapshot):  # past every skip: only a working round reads the PR body
+        body_snapshot = body_snapshot()
     t0 = clock()
     deadline = t0 + DEADLINE_S if deadline_at is None else deadline_at
     defer: list[dict] = []

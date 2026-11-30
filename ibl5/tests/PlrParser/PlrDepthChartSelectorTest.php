@@ -115,6 +115,65 @@ class PlrDepthChartSelectorTest extends TestCase
         self::assertSame([], $charted);
     }
 
+    public function testWaivedRowOnChartedTeamIsReturnedZeroed(): void
+    {
+        // The waiver leaves teamid and dc_teamid on team 3, so only the ordinal marks the row as waived.
+        $rows = [
+            101 => JsbExportFixtures::chartRow(101, 3, ['ordinal' => 1000, 'dc_pg_depth' => 1, 'dc_minutes' => 32]),
+            102 => JsbExportFixtures::chartRow(102, 3, ['ordinal' => 2, 'dc_pg_depth' => 1, 'dc_minutes' => 30]),
+        ];
+
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        self::assertSame(
+            [
+                'pid' => 101,
+                'teamid' => 3,
+                'ordinal' => 1000,
+                'dc_teamid' => 3,
+                'dc_pg_depth' => 0,
+                'dc_sg_depth' => 0,
+                'dc_sf_depth' => 0,
+                'dc_pf_depth' => 0,
+                'dc_c_depth' => 0,
+                'dc_can_play_in_game' => 1,
+                'dc_minutes' => 0,
+                'dc_of' => 0,
+                'dc_df' => 0,
+                'dc_oi' => 0,
+                'dc_di' => 0,
+                'dc_bh' => 0,
+            ],
+            $charted[101],
+        );
+        self::assertSame($rows[102], $charted[102]);
+    }
+
+    public function testWaivedRowDoesNotChartTeam(): void
+    {
+        $rows = [
+            101 => JsbExportFixtures::chartRow(101, 3, ['ordinal' => 1000, 'dc_pg_depth' => 1, 'dc_minutes' => 32]),
+        ];
+
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        self::assertSame([], $charted);
+    }
+
+    public function testRowAtWaiversOrdinalBoundaryStaysFresh(): void
+    {
+        $rows = [
+            101 => JsbExportFixtures::chartRow(101, 3, ['ordinal' => 960, 'dc_minutes' => 20]),
+            201 => JsbExportFixtures::chartRow(201, 4, ['ordinal' => 961, 'dc_minutes' => 20]),
+        ];
+
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        self::assertArrayHasKey(101, $charted);
+        self::assertSame($rows[101], $charted[101]);
+        self::assertArrayNotHasKey(201, $charted);
+    }
+
     public function testStaleRowOnChartedTeamIsReturnedZeroed(): void
     {
         $rows = [
@@ -128,6 +187,7 @@ class PlrDepthChartSelectorTest extends TestCase
             [
                 'pid' => 101,
                 'teamid' => 3,
+                'ordinal' => 1,
                 'dc_teamid' => 5,
                 'dc_pg_depth' => 0,
                 'dc_sg_depth' => 0,

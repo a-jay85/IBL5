@@ -87,11 +87,12 @@ def _oa_verdict_shell(tmp_path, sticky_body, head_tree):
     return out.returncode, out.stdout.strip()
 
 
-def _fix_round_sticky(monkeypatch, v2, *, banner_word):
+def _fix_round_sticky(monkeypatch, v2, *, banner_word, terminal=None):
+    """`terminal` overrides the rendered terminal line, whose leading word the banner copies."""
     from tests.test_fidelity_sticky import _decision, _sticky, rejudged_fid
     from harness import fidelity
     fid = rejudged_fid(monkeypatch, v2)
-    body = _sticky(fid=fid, terminal=fidelity.sticky_terminal(fid),
+    body = _sticky(fid=fid, terminal=terminal or fidelity.sticky_terminal(fid),
                    decision=_decision(fidelity_verdict=banner_word))
     return fid, body
 
@@ -118,14 +119,16 @@ def test_owner_approve_binds_fix_round_rereviewed_tree(tmp_path, monkeypatch):
 
 
 def test_owner_approve_refuses_fix_round_not_ready_rejudge(tmp_path, monkeypatch):
-    fid, body = _fix_round_sticky(monkeypatch, "NOT READY", banner_word="READY")
+    from tests.test_owner_approve_kept_scope_coupling import _script
+    # The NOT READY tree word calls the kept-scope check, so load the real one.
+    monkeypatch.setitem(globals(), "_OA_DRIVER", _script() + "\n" + _OA_DRIVER)
+    fid, body = _fix_round_sticky(monkeypatch, "NOT READY", banner_word="READY",
+                                  terminal="READY")
+    assert body.splitlines()[0].startswith("**READY** ")
     assert f"**Re-reviewed tree:** {TREE_B} (NOT READY)" in body
     rc, out = _oa_verdict_shell(tmp_path, body, TREE_B)
-    assert rc == 4
-    # The rendered banner already carries the NOT READY terminal word, so the banner check
-    # fires before the tree-word check. Either way the shell refuses and names the verdict.
-    assert out in ("REFUSE the verdict is NOT READY.",
-                   f"REFUSE the re-review of tree {TREE_B} says NOT READY, not READY.")
+    assert (rc, out) == (
+        4, f"REFUSE the re-review of tree {TREE_B} says NOT READY, not READY.")
 
 
 # ---- bin/owner-approve's fix-first body parses as an owner amendment ----

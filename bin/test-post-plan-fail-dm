@@ -22,6 +22,9 @@
 #      FAILDM_FIRER_PIDS): DM now, no job.
 #  14c. FAILDM_FIRER_PIDS names other pids only: DM held.
 #  14d. Firing session plus a second interactive session: DM held.
+#  17. POSTPLAN_FAILDM_OWNER=post-plan-fleet: no DM and no hold job, even with a dead
+#      session (the DM-now path); the fleet DMs once its autofix ends.
+#  17b. Any other POSTPLAN_FAILDM_OWNER value: DM now as usual.
 #  16. Generic blocked_ship_block (no blocked-ship.txt) ends with the postplan-fix
 #      paste line, and the DM body keeps it as its last line.
 #
@@ -350,6 +353,16 @@ FAILDM_LOG_DIR="$LOGS" FAILDM_DELAY=900 \
     && ! grep -qF "Or open Claude in that folder" "$DM_OUT" \
     && ok "16 generic block DM ends with the postplan-fix paste line" \
     || fail "16 generic block DM tail: $(tail -n 3 "$DM_OUT" 2>/dev/null)"
+
+# 17: bin/post-plan-fleet owns the DM for the runs it fires, so this script stays silent.
+reset; registry "$WT" 999999
+POSTPLAN_FAILDM_OWNER=post-plan-fleet run
+[ "$(dm_count)" = 0 ] && [ "$(lc_count)" = 0 ] && [ ! -f "$LOG.faildm-stamp" ] \
+    && ok "17 fleet owns the DM: no DM, no hold job" \
+    || fail "17 fleet owns the DM: dm=$(dm_count) lc=$(lc_count)"
+reset; registry "$WT" 999999
+POSTPLAN_FAILDM_OWNER=someone-else run
+[ "$(dm_count)" = 1 ] && ok "17b other owner value: DM now" || fail "17b other owner value: dm=$(dm_count)"
 
 # no_plist_word: the launch path names no plist, no XML escaper, no plist dir seam.
 grep -qiE 'plist|xml_escape|FAILDM_PLIST_DIR' "$SUT" \

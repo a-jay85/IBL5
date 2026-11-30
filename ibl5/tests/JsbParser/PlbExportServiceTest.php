@@ -35,7 +35,7 @@ class PlbExportServiceTest extends TestCase
     }
 
     /**
-     * @param array<int, array{pid: int, teamid: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
+     * @param array<int, array{pid: int, teamid: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
      */
     private function service(array $charts = []): PlbExportService
     {
@@ -408,5 +408,49 @@ class PlbExportServiceTest extends TestCase
         $parsed = PlbFileParser::parse((string) file_get_contents($outPlb));
 
         self::assertSame(22, $parsed[19][9]['dc_minutes']);
+    }
+
+    public function testStaleTradedPlayerOnChartedTeamGetsZeroSlot(): void
+    {
+        // 101 moves from ordinal 121 (team 5, slot 0) to 62 (team 3, slot 1).
+        [$srcPlr, $expPlr, $srcPlb, $outPlb] = $this->files(
+            [61 => ['pid' => 102, 'teamid' => 3], 121 => ['pid' => 101, 'teamid' => 5]],
+            [61 => ['pid' => 102, 'teamid' => 3], 62 => ['pid' => 101, 'teamid' => 3]],
+            PlbFileWriter::applySlots(JsbExportFixtures::plb(), [4 => [
+                0 => ['dc_minutes' => 22, 'dc_of' => 1, 'dc_df' => 2, 'dc_oi' => -1, 'dc_di' => 0, 'dc_bh' => 1],
+            ]]),
+        );
+        $charts = [
+            102 => JsbExportFixtures::chartRow(102, 3, ['dc_minutes' => 30]),
+            101 => JsbExportFixtures::chartRow(101, 3, ['dc_teamid' => 5, 'dc_c_depth' => 1, 'dc_minutes' => 35, 'dc_can_play_in_game' => 0]),
+        ];
+
+        $result = $this->service($charts)->exportPlbFile($srcPlr, $expPlr, $srcPlb, $outPlb);
+        $parsed = PlbFileParser::parse((string) file_get_contents($outPlb));
+
+        self::assertSame(0, $result->errors);
+        self::assertSame(['slot_index' => 1] + PlbExportService::VACATED_SLOT, $parsed[2][1]);
+    }
+
+    public function testStaleTradedPlayerOnUnchartedTeamKeepsCarriedSlot(): void
+    {
+        // 101 moves from ordinal 121 (team 5, slot 0) to 62 (team 3, slot 1).
+        [$srcPlr, $expPlr, $srcPlb, $outPlb] = $this->files(
+            [61 => ['pid' => 102, 'teamid' => 3], 121 => ['pid' => 101, 'teamid' => 5]],
+            [61 => ['pid' => 102, 'teamid' => 3], 62 => ['pid' => 101, 'teamid' => 3]],
+            PlbFileWriter::applySlots(JsbExportFixtures::plb(), [4 => [
+                0 => ['dc_minutes' => 22, 'dc_of' => 1, 'dc_df' => 2, 'dc_oi' => -1, 'dc_di' => 0, 'dc_bh' => 1],
+            ]]),
+        );
+        $charts = [
+            102 => JsbExportFixtures::chartRow(102, 3, []),
+            101 => JsbExportFixtures::chartRow(101, 3, ['dc_teamid' => 5, 'dc_c_depth' => 1, 'dc_minutes' => 35, 'dc_can_play_in_game' => 0]),
+        ];
+
+        $result = $this->service($charts)->exportPlbFile($srcPlr, $expPlr, $srcPlb, $outPlb);
+        $parsed = PlbFileParser::parse((string) file_get_contents($outPlb));
+
+        self::assertSame(0, $result->errors);
+        self::assertSame(['slot_index' => 1, 'dc_minutes' => 22, 'dc_of' => 1, 'dc_df' => 2, 'dc_oi' => -1, 'dc_di' => 0, 'dc_bh' => 1], $parsed[2][1]);
     }
 }

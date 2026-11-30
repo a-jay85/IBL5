@@ -668,6 +668,35 @@ case_park_bucket_keeps_timer() {
     expect_timer "park-bucket blocker"
 }
 
+# A fix PR can merge with nothing local changing. Only a loop run calls
+# clear_merged, so an open fixer record keeps the 6-hour timer.
+case_owner_blocker_open_fix_keeps_timer() {
+    sandbox open_fix
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    jq '.fixer.open = {"all-parked:pl-0009": {pr: 4400}}' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+    expect_timer "owner blocker with an open fix"
+}
+
+# An empty fixer.open, as an object or an array, leaves owner suppression in force.
+case_owner_blocker_empty_open_stays_quiet() {
+    local name open
+    for name in obj arr; do
+        if [ "$name" = obj ]; then open='{}'; else open='[]'; fi
+        sandbox "empty_open_$name"
+        ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+        owner_blocker owner
+        jq --argjson o "$open" '.fixer.open = $o' "$S/parity/state/blockers.json" > "$S/b.tmp"
+        mv "$S/b.tmp" "$S/parity/state/blockers.json"
+        JSB_WATCH_ENGINE_REV=e1 run_watch
+        h_eq "empty fixer.open ($name): first run fires" 1 "$(cnt curl)"
+        reset_logs
+        JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+        h_eq "empty fixer.open ($name) at 21600 s: no timed refire" 0 "$(cnt curl)"
+    done
+}
+
 # Invocation-2-only: hand-writes a two-field cache line, the shape older runs left.
 case_owner_blocker_old_cache_line() {
     local fp

@@ -61,11 +61,11 @@ line_of() {
 }
 
 # The two historic calls
-for sha in ef3cc760 01283eff; do
-    r="$T/occurrence_$sha"
+for name in occurrence_ef3cc760 occurrence_01283eff; do
+    r="$T/$name"
     mkdir -p "$r/bin"
-    cp "$FIXTURES/dev-inbox-$sha.txt" "$r/bin/dev-inbox"
-    run_case "occurrence_$sha" 1 "$r" "bin/dev-inbox:$(line_of "$r/bin/dev-inbox" 'pr list'):"
+    cp "$FIXTURES/dev-inbox-${name#occurrence_}.txt" "$r/bin/dev-inbox"
+    run_case "$name" 1 "$r" "bin/dev-inbox:$(line_of "$r/bin/dev-inbox" 'pr list'):"
 done
 
 mk default_limit_flagged bin/x <<'EOF'
@@ -202,6 +202,13 @@ gh pr list --head "$b" --limit 5 --json n
 EOF
 run_case head_exempt 0 "$T/head_exempt"
 
+# Only the exact flag is exempt. A longer flag such as --headX is still flagged.
+mk head_lookalike_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --headX "$b" --limit 5 --json n
+EOF
+run_case head_lookalike_flagged 1 "$T/head_lookalike_flagged" "--limit 5"
+
 mk limit_one_exempt bin/x <<'EOF'
 #!/usr/bin/env bash
 gh pr list --state merged --limit 1 --json n
@@ -226,6 +233,18 @@ r="$T/gh_spellings_flagged"
 for needle in 'PR_TSV=' 'gh_retry' 'GH_PROMPT_DISABLED' 'run "$GH"'; do
     run_case "gh_spellings_flagged ($needle)" 1 "$r" "bin/x:$(line_of "$r/bin/x" "$needle"):"
 done
+
+# A gate copy narrowed to r'(?:gh)' misses all four spellings, so the cases
+# above depend on the wider GH_RE.
+sed "s/^GH_RE = .*/GH_RE = r'(?:gh)'/" "$GATE" > "$T/narrow-gate"
+narrow_rc=0
+python3 "$T/narrow-gate" --root "$r" > /dev/null 2>&1 || narrow_rc=$?
+if [ "$narrow_rc" -ne 0 ]; then
+    echo "FAIL: narrow_matcher_misses_spellings — want rc 0, got $narrow_rc"
+    fail=1
+else
+    echo "ok: narrow_matcher_misses_spellings"
+fi
 
 for rel in bin/test-foo bin/lib/a-test-b.sh bin/fixtures/x.sh; do
     mk test_and_fixture_paths_skipped "$rel" <<'EOF'

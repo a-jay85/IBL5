@@ -7,6 +7,10 @@ name: All checks settled sweep (cron)
 # or executed; the only write is the workflow_dispatch POST (actions: write). A dispatch
 # made with GITHUB_TOKEN does start a run: workflow_dispatch is one of the two events
 # GitHub exempts from the "GITHUB_TOKEN events start no workflow" rule.
+# The same pass re-dispatches human-signoff.yml on master for a head whose human-signoff
+# status is missing, pending past 120 minutes, or failure with a newer gallery artifact,
+# at most twice per head (backlog#1962, ADR-0293). It reads runs, artifacts and status
+# history with the grants below; actions: write stays the only write scope.
 # bin/check-composite-contracts A7 pins: schedule + workflow_dispatch only, actions the only
 # write scope, no expression inside run:, master checkout without credentials, and a
 # --sweep-stale-minutes window of at least GHOST_GRACE in bin/check-pr-checks-green.

@@ -68,7 +68,8 @@ class DepthChartRepository extends \Database\BaseMysqliRepository implements Dep
                     dc_df = 0,
                     dc_oi = 0,
                     dc_di = 0,
-                    dc_bh = 0
+                    dc_bh = 0,
+                    dc_teamid = teamid
                 WHERE pid = ? AND teamid = ?",
                 "iiiiiiiii",
                 $pg,

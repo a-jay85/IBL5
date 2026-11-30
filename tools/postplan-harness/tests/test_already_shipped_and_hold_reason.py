@@ -130,6 +130,50 @@ def test_detector_probe_failure_keeps_failure():
     assert runner._already_shipped(e, _Git(""), Boom(), lambda m: None) is None
 
 
+# ---- Fix 1a: the PR merged just before this run's Phase 2 rebase -------------
+# 2026-11-29: a re-fire started 15 s after PR #4339 squash-merged. The rebase emptied
+# the branch, pr_create hit a GitHub rate limit, and the run DMed a FAILED verdict.
+
+def _empty_rebase(diff, gh):
+    res = RunResult(terminal=TerminalState.FAILED, slug="s")
+    lines = []
+    return runner._shipped_before_rebase(res, _Git(diff), gh, lines.append), res, lines
+
+
+def test_empty_rebase_with_merged_pr_is_already_shipped():
+    stop, res, lines = _empty_rebase("", _Gh())
+    assert stop and res.terminal == TerminalState.ALREADY_SHIPPED
+    assert res.pr_number == 2706 and res.final_pr_state == "MERGED"
+    assert runner.exit_code_for(res) == 0
+    assert any("PR #2706 is MERGED" in m for m in lines)
+
+
+@pytest.mark.parametrize("gh_merged", [None, "raise"])
+def test_empty_rebase_without_a_merged_pr_is_nothing_to_ship(gh_merged):
+    class Gh(_Gh):
+        def merged_pr(self):
+            if gh_merged == "raise":
+                raise HarnessError("gh", "GraphQL: API rate limit already exceeded")
+            return None
+    stop, res, _ = _empty_rebase("", Gh())
+    assert stop and res.terminal == TerminalState.NOTHING_TO_SHIP
+    assert res.error_kind is None and runner.exit_code_for(res) == 0
+
+
+def test_non_empty_rebase_keeps_shipping():
+    stop, res, lines = _empty_rebase("diff --git a b\n+x\n", _Gh())
+    assert not stop and res.terminal == TerminalState.FAILED and not lines
+
+
+def test_live_phase2_checks_for_an_empty_rebase_before_push():
+    import inspect
+    src = inspect.getsource(runner._run_pass)
+    rebase = src.index("_phase2_rebase(git, res, log)")
+    check = src.index("_shipped_before_rebase(res, git, gh, log)")
+    push = src.index("_push_with_gate_fix(git, log, \"phase2\"")
+    assert rebase < check < push
+
+
 # ---- Fix 1b: auto-merge landed mid-run, then GitHub deleted the branch -------
 
 LEASE = "a9153becfc6a7f0f4218a54edaebd8f39b365574"

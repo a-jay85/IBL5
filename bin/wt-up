@@ -274,6 +274,19 @@ if [ "$SEED_DB" = true ]; then
     if [ -f "$CI_SEED" ]; then
         echo "Importing ci-seed.sql..."
         db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD < "$CI_SEED"
+        # ci-seed.sql has no login user. CI creates one in
+        # .github/actions/setup-docker-e2e/action.yml; do the same for the
+        # DEV_AUTO_LOGIN name so the _auto_login=1 cookie works here.
+        # The dummy hash never matches a password, so only auto-login gets in.
+        DEV_USER=$(grep -m1 '^DEV_AUTO_LOGIN=' "$WORKTREE_PATH/ibl5/.env.test" 2>/dev/null | cut -d= -f2- | tr -d "\"'\r") || DEV_USER=""
+        if [[ "$DEV_USER" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            echo "Creating dev login user $DEV_USER (admin, Metros GM)..."
+            db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD <<SQL
+INSERT IGNORE INTO auth_users (email, password, username, status, verified, resettable, roles_mask, registered, force_logout)
+  VALUES ('wt-dev@example.com', '\$2y\$10\$invalidinvalidinvalidinvalidinvalidinvalidinvalidinv', '$DEV_USER', 0, 1, 1, 1, UNIX_TIMESTAMP(), 0);
+UPDATE ibl_team_info SET gm_username = '$DEV_USER' WHERE team_name = 'Metros';
+SQL
+        fi
     else
         echo "Warning: ci-seed.sql not found at $CI_SEED"
     fi

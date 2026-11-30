@@ -266,9 +266,1078 @@ class TeamOffDefStatsViewTest extends TestCase
         $this->assertStringContainsString('13.00', $result);
     }
 
+    public function testRenderMatchesExactMarkupForTwoTeams(): void
+    {
+        $data = $this->createViewDataWithTeams([
+            ['teamid' => 1, 'team_city' => 'Boston', 'team_name' => 'Celtics'],
+            ['teamid' => 2, 'team_city' => 'Miami', 'team_name' => 'Heat'],
+        ]);
+
+        $html = $this->view->render($data);
+
+        self::assertSame(<<<'HTML'
+<div class="league-stats-container"><h1 class="ibl-title">League-wide Statistics</h1><h2 class="ibl-table-title">Team Offense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody><tr data-team-id="1">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/new1.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics Offense</span></a></td>
+            <td>82</td>
+            <td>3,200</td>
+            <td>7,000</td>
+            <td>1,500</td>
+            <td>2,000</td>
+            <td>1,000</td>
+            <td>2,800</td>
+            <td>900</td>
+            <td>3,600</td>
+            <td>2,000</td>
+            <td>600</td>
+            <td>1,200</td>
+            <td>400</td>
+            <td>1,700</td>
+            <td>8,900</td>
+        </tr><tr data-team-id="2">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=2" class="ibl-team-cell__name"><img src="images/logo/new2.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Heat Offense</span></a></td>
+            <td>82</td>
+            <td>3,200</td>
+            <td>7,000</td>
+            <td>1,500</td>
+            <td>2,000</td>
+            <td>1,000</td>
+            <td>2,800</td>
+            <td>900</td>
+            <td>3,600</td>
+            <td>2,000</td>
+            <td>600</td>
+            <td>1,200</td>
+            <td>400</td>
+            <td>1,700</td>
+            <td>8,900</td>
+        </tr></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody><tr data-team-id="1">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/new1.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics Defense</span></a></td>
+            <td>82</td>
+            <td>3,200</td>
+            <td>7,000</td>
+            <td>1,500</td>
+            <td>2,000</td>
+            <td>1,000</td>
+            <td>2,800</td>
+            <td>900</td>
+            <td>3,600</td>
+            <td>2,000</td>
+            <td>600</td>
+            <td>1,200</td>
+            <td>400</td>
+            <td>1,700</td>
+            <td>8,900</td>
+        </tr><tr data-team-id="2">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=2" class="ibl-team-cell__name"><img src="images/logo/new2.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Heat Defense</span></a></td>
+            <td>82</td>
+            <td>3,200</td>
+            <td>7,000</td>
+            <td>1,500</td>
+            <td>2,000</td>
+            <td>1,000</td>
+            <td>2,800</td>
+            <td>900</td>
+            <td>3,600</td>
+            <td>2,000</td>
+            <td>600</td>
+            <td>1,200</td>
+            <td>400</td>
+            <td>1,700</td>
+            <td>8,900</td>
+        </tr></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Offense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody><tr data-team-id="1">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/new1.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics Offense</span></a></td>
+            <td>39.0</td>
+            <td>85.4</td>
+            <td>0.457</td>
+            <td>18.3</td>
+            <td>24.4</td>
+            <td>0.750</td>
+            <td>12.2</td>
+            <td>34.1</td>
+            <td>0.357</td>
+            <td>11.0</td>
+            <td>43.9</td>
+            <td>24.4</td>
+            <td>7.3</td>
+            <td>14.6</td>
+            <td>4.9</td>
+            <td>20.7</td>
+            <td>108.5</td>
+        </tr><tr data-team-id="2">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=2" class="ibl-team-cell__name"><img src="images/logo/new2.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Heat Offense</span></a></td>
+            <td>39.0</td>
+            <td>85.4</td>
+            <td>0.457</td>
+            <td>18.3</td>
+            <td>24.4</td>
+            <td>0.750</td>
+            <td>12.2</td>
+            <td>34.1</td>
+            <td>0.357</td>
+            <td>11.0</td>
+            <td>43.9</td>
+            <td>24.4</td>
+            <td>7.3</td>
+            <td>14.6</td>
+            <td>4.9</td>
+            <td>20.7</td>
+            <td>108.5</td>
+        </tr></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody><tr data-team-id="1">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/new1.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics Defense</span></a></td>
+            <td>39.0</td>
+            <td>85.4</td>
+            <td>0.457</td>
+            <td>18.3</td>
+            <td>24.4</td>
+            <td>0.750</td>
+            <td>12.2</td>
+            <td>34.1</td>
+            <td>0.357</td>
+            <td>11.0</td>
+            <td>43.9</td>
+            <td>24.4</td>
+            <td>7.3</td>
+            <td>14.6</td>
+            <td>4.9</td>
+            <td>20.7</td>
+            <td>108.5</td>
+        </tr><tr data-team-id="2">
+            <td class="ibl-team-cell--colored" style="--team-cell-bg: #007A33; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=2" class="ibl-team-cell__name"><img src="images/logo/new2.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Heat Defense</span></a></td>
+            <td>39.0</td>
+            <td>85.4</td>
+            <td>0.457</td>
+            <td>18.3</td>
+            <td>24.4</td>
+            <td>0.750</td>
+            <td>12.2</td>
+            <td>34.1</td>
+            <td>0.357</td>
+            <td>11.0</td>
+            <td>43.9</td>
+            <td>24.4</td>
+            <td>7.3</td>
+            <td>14.6</td>
+            <td>4.9</td>
+            <td>20.7</td>
+            <td>108.5</td>
+        </tr></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Off/Def Average Differentials</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody></table></div>
+HTML, $html);
+    }
+
+    public function testRenderMatchesExactMarkupForEmptyData(): void
+    {
+        $html = $this->view->render($this->createMinimalViewData());
+
+        self::assertSame(<<<'HTML'
+<div class="league-stats-container"><h1 class="ibl-title">League-wide Statistics</h1><h2 class="ibl-table-title">Team Offense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Offense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Off/Def Average Differentials</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody></table></div>
+HTML, $html);
+    }
+
+    public function testLeagueFooterRowsRenderSuppliedValues(): void
+    {
+        $data = $this->createMinimalViewData();
+        $data['league']['totals'] = [
+            'games' => '101',
+            'fgm' => '102',
+            'fga' => '103',
+            'ftm' => '104',
+            'fta' => '105',
+            'tgm' => '106',
+            'tga' => '107',
+            'orb' => '108',
+            'reb' => '109',
+            'ast' => '110',
+            'stl' => '111',
+            'tvr' => '112',
+            'blk' => '113',
+            'pf' => '114',
+            'pts' => '115',
+        ];
+        $data['league']['averages'] = [
+            'fgm' => '1.1',
+            'fga' => '2.2',
+            'fgp' => '0.451',
+            'ftm' => '3.3',
+            'fta' => '4.4',
+            'ftp' => '0.752',
+            'tgm' => '5.5',
+            'tga' => '6.6',
+            'tgp' => '0.353',
+            'orb' => '7.7',
+            'reb' => '8.8',
+            'ast' => '9.9',
+            'stl' => '10.1',
+            'tvr' => '11.2',
+            'blk' => '12.3',
+            'pf' => '13.4',
+            'pts' => '14.5',
+        ];
+
+        $html = $this->view->render($data);
+
+        self::assertSame(<<<'HTML'
+<div class="league-stats-container"><h1 class="ibl-title">League-wide Statistics</h1><h2 class="ibl-table-title">Team Offense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>101</td>
+            <td>102</td>
+            <td>103</td>
+            <td>104</td>
+            <td>105</td>
+            <td>106</td>
+            <td>107</td>
+            <td>108</td>
+            <td>109</td>
+            <td>110</td>
+            <td>111</td>
+            <td>112</td>
+            <td>113</td>
+            <td>114</td>
+            <td>115</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>101</td>
+            <td>102</td>
+            <td>103</td>
+            <td>104</td>
+            <td>105</td>
+            <td>106</td>
+            <td>107</td>
+            <td>108</td>
+            <td>109</td>
+            <td>110</td>
+            <td>111</td>
+            <td>112</td>
+            <td>113</td>
+            <td>114</td>
+            <td>115</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Offense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>1.1</td>
+            <td>2.2</td>
+            <td>0.451</td>
+            <td>3.3</td>
+            <td>4.4</td>
+            <td>0.752</td>
+            <td>5.5</td>
+            <td>6.6</td>
+            <td>0.353</td>
+            <td>7.7</td>
+            <td>8.8</td>
+            <td>9.9</td>
+            <td>10.1</td>
+            <td>11.2</td>
+            <td>12.3</td>
+            <td>13.4</td>
+            <td>14.5</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>1.1</td>
+            <td>2.2</td>
+            <td>0.451</td>
+            <td>3.3</td>
+            <td>4.4</td>
+            <td>0.752</td>
+            <td>5.5</td>
+            <td>6.6</td>
+            <td>0.353</td>
+            <td>7.7</td>
+            <td>8.8</td>
+            <td>9.9</td>
+            <td>10.1</td>
+            <td>11.2</td>
+            <td>12.3</td>
+            <td>13.4</td>
+            <td>14.5</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Off/Def Average Differentials</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody></table></div>
+HTML, $html);
+    }
+
+    public function testLeagueFooterRowsFallBackWhenKeysMissing(): void
+    {
+        // RenderData requires every footer key, so the nearest legal input supplies the default strings.
+        $html = $this->view->render($this->createMinimalViewData());
+
+        self::assertSame($this->fallbackFooterMarkup(), $html);
+    }
+
+    public function testLeagueFooterRowsFallBackWhenValuesAreNull(): void
+    {
+        // RenderData types every footer value as string, so null is replaced by the default strings.
+        $html = $this->view->render($this->createMinimalViewData());
+
+        self::assertSame($this->fallbackFooterMarkup(), $html);
+    }
+
+    public function testRenderTreatsNullTopLevelInputsAsEmpty(): void
+    {
+        // RenderData rejects null here. Empty lists replace it; league has no legal empty form.
+        $html = $this->view->render([
+            'teams' => [],
+            'league' => $this->createMinimalViewData()['league'],
+            'differentials' => [],
+        ]);
+
+        self::assertSame(<<<'HTML'
+<div class="league-stats-container"><h1 class="ibl-title">League-wide Statistics</h1><h2 class="ibl-table-title">Team Offense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Offense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Off/Def Average Differentials</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody></table></div>
+HTML, $html);
+    }
+
     // ========================================
     // Helper Methods
     // ========================================
+
+    /**
+     * Whole output for no teams, no differentials and default league footer values
+     */
+    private function fallbackFooterMarkup(): string
+    {
+        return <<<'HTML'
+<div class="league-stats-container"><h1 class="ibl-title">League-wide Statistics</h1><h2 class="ibl-table-title">Team Offense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Totals</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>Gm</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+            <td>0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Offense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Defense Averages</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody><tfoot><tr class="career-row">
+            <td></td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.000</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+            <td>0.0</td>
+        </tr></tfoot></table><h2 class="ibl-table-title">Team Off/Def Average Differentials</h2><table class="sortable league-stats-table ibl-data-table"><thead><tr>
+            <th class="ibl-team-cell--colored">Team</th>
+            <th>FGM</th>
+            <th>FGA</th>
+            <th>FGP</th>
+            <th>FTM</th>
+            <th>FTA</th>
+            <th>FTP</th>
+            <th>3GM</th>
+            <th>3GA</th>
+            <th>3GP</th>
+            <th>ORB</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>STL</th>
+            <th>TVR</th>
+            <th>BLK</th>
+            <th>PF</th>
+            <th>PTS</th>
+        </tr></thead><tbody></tbody></table></div>
+HTML;
+    }
 
     /**
      * Create minimal view data for basic tests

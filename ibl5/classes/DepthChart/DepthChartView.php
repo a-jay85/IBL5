@@ -229,63 +229,11 @@ the earlier slot in that order claims them.</p>
      */
     public function renderFormFooter(): void
     {
-        echo <<<'JAVASCRIPT'
-<script type="text/javascript">
-function resetDepthChart() {
-    if (!confirm('Are you sure you want to reset all fields to their default values? This will discard any changes you have made.')) {
-        return false;
-    }
-
-    var form = document.forms['DepthChartEntry'];
-    if (!form) return;
-
-    // Reset position depth selects to 0
-    var selects = form.getElementsByTagName('select');
-    for (var i = 0; i < selects.length; i++) {
-        selects[i].value = '0';
-    }
-
-    // Mirror the reset into the mobile stepper labels, which are a sibling
-    // UI layer over the hidden <select>s.
-    if (typeof window.IBL_syncDepthChartStepperLabels === 'function') {
-        window.IBL_syncDepthChartStepperLabels();
-    }
-
-    // Reset minutes number inputs to blank — the server's StatsSanitizer::intFromArray()
-    // converts blank → 0 on submit, so this leaves the GM with an empty
-    // field they can type into rather than a stale "0" they have to clear.
-    var minInputs = form.querySelectorAll('input[type="number"][name^="min"]');
-    for (var j = 0; j < minInputs.length; j++) {
-        minInputs[j].value = '';
-    }
-
-    // Reset active checkboxes (canPlayInGame) to checked — both desktop
-    // (.dc-active-cb) and mobile (.dc-card__active-cb) are covered by the
-    // name prefix selector.
-    var activeCheckboxes = form.querySelectorAll('input[type="checkbox"][name^="canPlayInGame"]');
-    for (var k = 0; k < activeCheckboxes.length; k++) {
-        activeCheckboxes[k].checked = true;
-        var card = activeCheckboxes[k].closest('.dc-card');
-        if (card) card.classList.remove('dc-card--inactive');
-    }
-
-    if (typeof window.IBL_recalculateDepthChartGlows === 'function') {
-        window.IBL_recalculateDepthChartGlows();
-    }
-    if (typeof window.IBL_recalculateLineupPreview === 'function') {
-        window.IBL_recalculateLineupPreview();
-    }
-
-    return false;
-}
-</script>
-JAVASCRIPT;
-
         echo '</tbody>
             <tfoot>
                 <tr>
                     <td colspan="9" class="depth-chart-buttons">
-                        <input type="button" value="Reset" onclick="resetDepthChart();" class="depth-chart-reset-btn">
+                        <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
                         <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
                     </td>
                 </tr>
@@ -331,7 +279,7 @@ JAVASCRIPT;
         }
 
         echo '<div class="dc-mobile-cards__footer">
-            <input type="button" value="Reset" onclick="resetDepthChart();" class="depth-chart-reset-btn">
+            <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
             <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
         </div>';
         echo '</div></form>';

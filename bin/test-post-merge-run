@@ -185,6 +185,22 @@ AFTER="$(cd "$STATE" && find . | LC_ALL=C sort; cat "$STATE/since")"
 h_eq "unknown_pr: state byte-identical" "$BEFORE" "$AFTER"
 h_eq "unknown_pr: nothing ran" "" "$(calls)"
 
+# --- 20a: the gh search reaches back 14 days plus one day of timezone slack -------
+mk_case window_search; set_since 0
+mkdir -p "$T/stubs"
+cat > "$T/stubs/gh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$HOME/gh.args"
+echo '[]'
+STUB
+chmod +x "$T/stubs/gh"
+_OLD_PATH="$PATH"; export PATH="$T/stubs:$PATH"
+run_exec
+export PATH="$_OLD_PATH"
+WANT_DAY="$(jq -rn --argjson n "$NOW" '$n - 1209600 - 86400 | strftime("%Y-%m-%d")')"
+h_eq "window_search: exits 0" 0 "$RC"
+h_contains "window_search: gh searches 14 days back plus a day of slack" "$(cat "$T/home/gh.args" 2>/dev/null)" "merged:>=$WANT_DAY"
+
 # --- 21: usage errors, watchdog, concurrent lock ------------------------------------
 mk_case usage; set_since 0
 run_exec --bogus

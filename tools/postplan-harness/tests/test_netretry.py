@@ -257,56 +257,81 @@ def test_match_rate_limit_matches_graphql_and_rest_shapes():
     assert netretry.match_rate_limit('Post "https://api.github.com/graphql": EOF') is None
 
 
-def test_call_rate_limited_waits_until_reset_then_retries_once():
+def test_call_rate_limited_probe_fails_twice_then_retries_once():
+    fn = Flaky([rl_err(), "ok"])
+    probe = Flaky([rl_err(), rl_err(), "ok"])
+    recorded = []
+    out = netretry.call_rate_limited(fn, label="t", landed=lambda: (False, None),
+                                     probe=probe, sleep=recorded.append)
+    assert out == "ok"
+    assert fn.calls == 2
+    assert probe.calls == 3
+    assert recorded == [60.0, 60.0, 60.0]
+
+
+@pytest.mark.parametrize("max_wait,expected", [
+    (180.0, [60.0, 60.0, 60.0]),
+    (150.0, [60.0, 60.0, 30.0]),
+    (0.0, []),
+])
+def test_call_rate_limited_probe_never_clears_raises_at_budget(max_wait, expected):
+    fn = Flaky([rl_err(), "ok"])
+    probe = Flaky([rl_err()])
+    recorded = []
+    with pytest.raises(HarnessError) as ei:
+        netretry.call_rate_limited(fn, label="t", landed=lambda: (False, None),
+                                   probe=probe, sleep=recorded.append, max_wait=max_wait)
+    assert recorded == expected
+    assert probe.calls == len(expected)
+    assert fn.calls == 1
+    for needle in ("API rate limit already exceeded", "GitHub API rate limit",
+                   f"{max_wait:.0f}s bound", "probe still rate limited",
+                   "so it was not retried"):
+        assert needle in ei.value.detail
+
+
+def test_call_rate_limited_default_budget_is_one_hour_of_60s_steps():
+    probe = Flaky([rl_err()])
+    recorded = []
+    with pytest.raises(HarnessError) as ei:
+        netretry.call_rate_limited(Flaky([rl_err()]), label="t",
+                                   landed=lambda: (False, None),
+                                   probe=probe, sleep=recorded.append)
+    assert len(recorded) == 60
+    assert set(recorded) == {60.0}
+    assert sum(recorded) == 3600.0
+    assert "3600s bound" in ei.value.detail
+
+
+def test_call_rate_limited_probe_other_error_keeps_waiting():
+    bad_gateway = HarnessError("gh", "HTTP 502: Bad Gateway")
     fn = Flaky([rl_err(), "ok"])
     recorded = []
     out = netretry.call_rate_limited(fn, label="t", landed=lambda: (False, None),
-                                     reset_at=lambda: 1060.0, sleep=recorded.append,
-                                     now=lambda: 1000.0)
+                                     probe=Flaky([bad_gateway, "ok"]),
+                                     sleep=recorded.append)
     assert out == "ok"
+    assert recorded == [60.0, 60.0]
     assert fn.calls == 2
-    assert recorded == [62.0]
 
-
-@pytest.mark.parametrize("reset,allowed", [(1898.0, True), (1899.0, False)])
-def test_call_rate_limited_wait_bound_is_inclusive(reset, allowed):
-    fn = Flaky([rl_err(), "ok"])
-    recorded = []
-    kw = dict(label="t", landed=lambda: (False, None), reset_at=lambda: reset,
-              sleep=recorded.append, now=lambda: 1000.0)
-    if allowed:
-        assert netretry.call_rate_limited(fn, **kw) == "ok"
-        assert recorded == [900.0]
-        assert fn.calls == 2
-        return
     with pytest.raises(HarnessError) as ei:
-        netretry.call_rate_limited(fn, **kw)
-    assert recorded == []
-    assert fn.calls == 1
-    assert "GitHub API rate limit" in ei.value.detail
-    assert "resets at 1970-01-01 00:31:39 UTC" in ei.value.detail
-    assert "900s bound" in ei.value.detail
-
-
-def test_call_rate_limited_past_reset_waits_margin_only():
-    fn = Flaky([rl_err(), "ok"])
-    recorded = []
-    netretry.call_rate_limited(fn, label="t", landed=lambda: (False, None),
-                               reset_at=lambda: 900.0, sleep=recorded.append,
-                               now=lambda: 1000.0)
-    assert recorded == [2.0]
+        netretry.call_rate_limited(Flaky([rl_err()]), label="t",
+                                   landed=lambda: (False, None),
+                                   probe=Flaky([bad_gateway]),
+                                   sleep=recorded.append, max_wait=120.0)
+    assert "last probe error: HTTP 502: Bad Gateway" in ei.value.detail
 
 
 def test_call_rate_limited_ignores_and_never_trips_outage_latch():
     netretry._trip_latch()
     fn = Flaky([rl_err()])
     recorded = []
-    kw = dict(label="t", landed=lambda: (False, None), reset_at=lambda: 1010.0,
-              sleep=recorded.append, now=lambda: 1000.0)
+    kw = dict(label="t", landed=lambda: (False, None), probe=Flaky(["ok"]),
+              sleep=recorded.append)
     with pytest.raises(HarnessError) as ei:
         netretry.call_rate_limited(fn, **kw)
     assert fn.calls == 2
-    assert recorded == [12.0]
+    assert recorded == [60.0]
     assert "gave up after one retry" in ei.value.detail
     netretry.reset_outage_latch()
     with pytest.raises(HarnessError):
@@ -317,19 +342,17 @@ def test_call_rate_limited_ignores_and_never_trips_outage_latch():
 def test_call_rate_limited_non_rate_limit_error_is_untouched():
     boom = HarnessError("gh", "HTTP 422: Unprocessable Entity")
     fn = Flaky([boom])
-    resets = []
+    probes = []
     recorded = []
 
-    def reset_at():
-        resets.append(1)
-        return 0.0
+    def probe():
+        probes.append(1)
 
     with pytest.raises(HarnessError) as ei:
         netretry.call_rate_limited(fn, label="t", landed=lambda: (False, None),
-                                   reset_at=reset_at, sleep=recorded.append,
-                                   now=lambda: 1000.0)
+                                   probe=probe, sleep=recorded.append)
     assert ei.value is boom
-    assert resets == []
+    assert probes == []
     assert recorded == []
     assert fn.calls == 1
 

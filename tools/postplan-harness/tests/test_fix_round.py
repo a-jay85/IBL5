@@ -58,6 +58,19 @@ class _Gh:
         self.resolved.append((cid, body))
 
 
+class _BodyGh(_Gh):
+    def __init__(self, body="orig"):
+        super().__init__()
+        self.body, self.edits = body, []
+
+    def pr_body_fresh(self):
+        return self.body
+
+    def pr_edit_body(self, pr, body):
+        self.edits.append((pr, body))
+        self.body = body
+
+
 class _Git:
     def __init__(self, undo_error=""):
         self.sha = "head0"
@@ -114,7 +127,7 @@ class _Clock:
 def _run(tmp_path, *, decision=None, res=None, gh=None, git=None, llm=None, recheck=None,
          already_tried=False, commit=None, clock=None, env=None, plan=None, inputs=None,
          mutation_check=None, fidelity_fix=None, conflict_rereview=None, prior=None,
-         deadline_at=None, meta_fix=None):
+         deadline_at=None, meta_fix=None, body_snapshot=None):
     git = git or _Git()
     res = res if res is not None else RunResult(terminal="x")
     gh = gh or _Gh()
@@ -128,7 +141,7 @@ def _run(tmp_path, *, decision=None, res=None, gh=None, git=None, llm=None, rech
         already_tried=already_tried, clock=clock or _Clock(), env=env or {}, inputs=inputs,
         mutation_check=mutation_check, fidelity_fix=fidelity_fix,
         conflict_rereview=conflict_rereview, prior=prior, deadline_at=deadline_at,
-        meta_fix=meta_fix)
+        meta_fix=meta_fix, body_snapshot=body_snapshot)
     return rec, res, gh, git, llm
 
 
@@ -1442,3 +1455,77 @@ def test_digest_rows_includes_round_two_repairs():
     rows = fix_round.digest_rows(fix_round.with_rounds(first, second))
     assert len(rows) == 1
     assert "row 7 (x.py)" in rows[0]
+
+
+def _body_res():
+    res = RunResult(terminal="x")
+    res.findings = [_finding()]
+    return res
+
+
+def _stale_then(gh, result):
+    """A recheck that models the agent's raw `gh pr edit`, then returns or raises `result`."""
+    def recheck(pre):
+        gh.body = "stale claim"
+        if isinstance(result, BaseException):
+            raise result
+        return result
+    return recheck
+
+
+_REJECTING = {"new_holding": [("x", "y")], "conformance_added": [], "degraded": False}
+_CLEAN = {"new_holding": [], "conformance_added": [], "degraded": False}
+
+
+def test_rejected_round_restores_pr_body(tmp_path):
+    gh = _BodyGh()
+    rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, recheck=_stale_then(gh, _REJECTING),
+                   body_snapshot="orig")
+    assert rec["status"] == "rejected"
+    assert gh.body == "orig"
+    assert rec["pr_body"]["reason"] == "restored"
+
+
+def test_aborted_round_restores_pr_body(tmp_path):
+    gh = _BodyGh()
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, res=_body_res(), gh=gh,
+             recheck=_stale_then(gh, KeyboardInterrupt()), body_snapshot="orig")
+    assert gh.body == "orig"
+    with open(tmp_path / "fix-round.json") as fh:
+        assert json.load(fh)["status"] == "aborted"
+
+
+def test_undo_failure_raises_after_pr_body_restore(tmp_path):
+    gh = _BodyGh()
+    with pytest.raises(HarnessError) as err:
+        _run(tmp_path, res=_body_res(), gh=gh, git=_Git(undo_error="not uptodate"),
+             recheck=_stale_then(gh, _REJECTING), body_snapshot="orig")
+    assert err.value.kind == "fix-round-undo-failed"
+    assert gh.body == "orig"
+
+
+def test_no_change_round_restores_pr_body(tmp_path):
+    gh = _BodyGh()
+    git = _Git()
+    llm = _Llm(git, [DECLINE], on_call=lambda n: setattr(gh, "body", "stale claim"))
+    rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, git=git, llm=llm, body_snapshot="orig")
+    assert rec["status"] == "no-change"
+    assert gh.body == "orig"
+
+
+def test_accepted_round_keeps_edited_pr_body(tmp_path):
+    gh = _BodyGh()
+    rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, recheck=_stale_then(gh, _CLEAN),
+                   body_snapshot="orig")
+    assert rec["status"] == "accepted"
+    assert gh.body == "stale claim"
+    assert "pr_body" not in rec
+
+
+def test_discard_without_body_snapshot_records_no_pr_body(tmp_path):
+    gh = _BodyGh(body="stale claim")
+    rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, recheck=_stale_then(gh, _REJECTING))
+    assert rec["status"] == "rejected"
+    assert "pr_body" not in rec
+    assert gh.edits == []

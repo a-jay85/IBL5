@@ -56,6 +56,14 @@ _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
 _DM_PRINTF_RE = re.compile(r"\bprintf\b")
 _DM_LOCAL_RE = re.compile(r"\blocal\b")
+# Bash accepts a redirect anywhere among a command's words, so one can sit ahead of an option.
+_DM_REDIR_OP = r"(?:&>>|&>|\d*(?:<<<|<<-|<<|>>|>\||>&|<&|<>|>|<))"
+_DM_REDIR_OP_RE = re.compile(r"\s*" + _DM_REDIR_OP)
+# One whole redirect whose target is plain text, a quoted string or a variable.
+_DM_REDIR_WHOLE_RE = re.compile(
+    r"\s*" + _DM_REDIR_OP + r"""\s*(?:'[^']*'|"(?:[^"\\`$]|\$(?!\())*"|\$\{\w+\}|\$(?!\()"""
+    r"""|[^\s'"\\`$;&|<>()])+(?=[\s;&|<>()]|$)"""
+)
 # Bash also evaluates the value of a variable named in arithmetic, so `y='TO=5'; $((y))` assigns
 # TO. Only these counters may be named there; each is in `_DM_SEND_VARS`, so assigning one fires.
 _DM_INT_VARS = frozenset(("CAP", "IDX", "TOTAL", "i", "n", "total"))
@@ -851,15 +859,24 @@ def _dm_first_word_expands(text: str) -> bool:
     return False
 
 
+def _dm_skip_redirects(text: str) -> str | None:
+    """`text` past its leading redirects; None when one of them has a target that cannot be read."""
+    pos = 0
+    while (m := _DM_REDIR_WHOLE_RE.match(text, pos)) is not None:
+        pos = m.end()
+    return None if _DM_REDIR_OP_RE.match(text, pos) else text[pos:]
+
+
 def _dm_printf_sets(text: str) -> bool:
-    """True when printf's first word is built by expansion, is (with quoting removed) an option
-    other than `--`, or cannot be read."""
+    """True when printf's first word, redirects aside, is built by expansion, is (with quoting
+    removed) an option other than `--`, or cannot be read."""
     for m in _DM_PRINTF_RE.finditer(text):
+        rest = _dm_skip_redirects(text[m.end():])
         # Expansion can turn the word into `-v`, so read it before quoting is removed.
-        if _dm_first_word_expands(text[m.end():]):
+        if rest is None or _dm_first_word_expands(rest):
             return True
         # Only the first word is read: the slice often ends inside an enclosing quoted `$(...)`.
-        words, parsed = _dm_shell_words(text[m.end():], limit=1)
+        words, parsed = _dm_shell_words(rest, limit=1)
         if not parsed:
             return True
         if words and words[0].startswith("-") and words[0] != "--":
@@ -875,7 +892,18 @@ def _dm_local_int_decls(text: str) -> Iterator[None]:
         words, parsed = _dm_shell_words(text[m.end():])
         opts = []
         expands = False
+        target_next = False
         for w in words:
+            if target_next:
+                target_next = False
+                continue
+            redirect = _DM_REDIR_OP_RE.match(w)
+            if redirect is not None:
+                if "$(" in w or "`" in w:  # a substitution target may span several words
+                    expands = True
+                    break
+                target_next = redirect.end() == len(w)  # `2> file`
+                continue
             # `$o`, `${o}`, a backtick, a brace or a glob can expand to `-i`, so `local $o x=..`
             # cannot be read, and so can `-$f`. A name such as `x=$y` cannot turn into an option.
             if w[:1] in ("$", "`", "{", "*", "?", "[", "~") or (

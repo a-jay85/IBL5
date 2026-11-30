@@ -675,6 +675,37 @@ def test_dm_unparsable_words_fail_closed(helper, line):
     assert external_send_change(DM, _dm(350, "+    " + line)) is not None
 
 
+@pytest.mark.parametrize("line", [
+    "printf 2>/dev/null -vTO 1",
+    "printf >&2 -vTO 1",
+    "printf>/dev/null -vTO 1",
+    "printf 2> /dev/null -vTO 1",
+    "printf &>/dev/null -vTO 1",
+    'printf >"$log" 2>&1 -vTO 1',
+    "printf >$(echo /dev/null) -vTO 1",
+    'printf 2>/dev/null "$o" TO 1',
+    "local 2>/dev/null -i x='TO=5'",
+    "local >&2 -i x='TO=5'",
+    "local 2> /dev/null -i x='TO=5'",
+    "local -r 2>/dev/null -i x='TO=5'",
+    "local >$(echo /dev/null) -i x='TO=5'",
+])
+def test_dm_redirect_before_option_does_not_hide_it(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) is not None
+
+
+@pytest.mark.parametrize("helper,line", [
+    ("_dm_printf_sets", """printf >&2 'late: %s' "$out\""""),
+    ("_dm_printf_sets", """printf 2> /dev/null -- -v"""),
+    ("_dm_local_int_sets", "local 2>/dev/null u"),
+    ("_dm_local_int_sets", "local -r 2> /dev/null u"),
+])
+def test_dm_redirect_without_a_hidden_option_is_quiet(helper, line):
+    from harness import external_scope
+
+    assert not getattr(external_scope, helper)(line)
+
+
 def test_dm_parse_error_past_the_deciding_word_is_quiet():
     from harness.external_scope import _dm_local_int_sets, _dm_printf_sets
 

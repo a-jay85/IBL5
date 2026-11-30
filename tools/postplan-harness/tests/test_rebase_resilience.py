@@ -44,7 +44,11 @@ def fake_gh(tmp_path, outputs, rc=0):
         f"exit {rc}\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return [str(script)]
+    # Run through bash rather than exec'ing the script directly: a direct exec
+    # can hit ETXTBSY ("Text file busy") when another thread in the xdist
+    # worker forks while the write fd is still open, which flips the
+    # reconcile result to the fail-open "match" path.
+    return ["bash", str(script)]
 
 
 class FakeRunGit:

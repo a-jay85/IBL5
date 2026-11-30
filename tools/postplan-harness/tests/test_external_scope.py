@@ -535,6 +535,11 @@ def test_dm_dbl_bracket_sets_ignores_string_equality():
     assert not _dm_dbl_bracket_sets("[[ $a == b && n -gt 0 ]]")
 
 
+@pytest.mark.parametrize("line", _DM_PRINTF_V_SHAPES)
+def test_dm_quoted_printf_v_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "send-token"
+
+
 def test_dm_local_nameref_to_send_var_is_one_way():
     sec = _dm(350, "+    local -n r=TO", '+    r="$OTHER"')
     assert external_send_change(DM, sec) is not None

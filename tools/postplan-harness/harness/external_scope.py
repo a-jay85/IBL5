@@ -53,6 +53,7 @@ _DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
 # The name part of `${name:`, `${1:`, `${@:`, `${!name:`; a `[..]` subscript may follow.
 _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
+_DM_PRINTF_RE = re.compile(r"\bprintf\b")
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -770,6 +771,15 @@ def _dm_dbl_bracket_sets(text: str) -> bool:
     return False
 
 
+def _dm_printf_sets(text: str) -> bool:
+    """True when printf's first word, with quoting removed, is an option other than `--`."""
+    for m in _DM_PRINTF_RE.finditer(text):
+        words = _dm_shell_words(text[m.end():])
+        if words and words[0].startswith("-") and words[0] != "--":
+            return True
+    return False
+
+
 def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
     """A reason when a `bin/discord-dm` change can reach a recipient or change what is sent."""
     new_funcs: set[str] = set()
@@ -818,6 +828,8 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                     text, members = joined
                     covered.update(members)
                     if _DM_DENY_RE.search(text):
+                        return _R_DM_TOKEN
+                    if _dm_printf_sets(text):
                         return _R_DM_TOKEN
                     if _DM_ARITH_SET_RE.search(text):
                         return _R_SEND

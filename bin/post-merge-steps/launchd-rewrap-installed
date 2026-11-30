@@ -36,7 +36,7 @@ reload_job() {
   local label="$1" plist="$2"
   launchctl bootout "gui/$uid/$label" 2>/dev/null || true
   if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"; return 0; fi
-  mv -f "$plist.pre-rewrap" "$plist"
+  mv -f "$plist.pre-rewrap" "$plist" # restore the original
   if bootstrap_retry "$plist"; then echo "FAILED to reload, original restored: $label" >&2
   else echo "FAILED to reload, original restored but NOT loaded: $label (run: launchctl bootstrap gui/$uid $plist)" >&2; fi
   return 1

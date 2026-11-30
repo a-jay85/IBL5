@@ -1608,6 +1608,68 @@ prra_quoted_db_line_no_retry() { # near miss: the message quoted mid-line
     run_prra_fg
     rt_want_no_retry 10
 }
+rt_want_retry_events() { # fire, stack start, fire, stack stop
+    local s=${WT##*/}
+    rt_want_events "post-plan-now --auto" \
+        "wt-stack start $s --seed --force cwd=$s" \
+        "post-plan-now --auto" \
+        "wt-stack stop $s cwd=$s"
+}
+prra_db_retry_starts_and_stops() {
+    fresh prra_db_retry_starts_and_stops
+    rt_ppn 1 10 "$(rt_db_line worktree)"
+    rt_ppn 2 0
+    run_prra_fg
+    rt_want_retry_events
+    [ "$(rt_dm_lines)" = 0 ] || note "$(rt_dm_lines) DMs after a successful retry, want 0"
+    want_lc "submit -l com.ibl5.owner-approve-$PR "
+}
+prra_db_retry_fails_dms_once() { # the DB line comes back on the retry: no second retry
+    fresh prra_db_retry_fails_dms_once
+    rt_ppn 1 10 "$(rt_db_line worktree)"
+    rt_ppn 2 10 "$(rt_db_line worktree)"
+    run_prra_fg
+    rt_want_retry_events
+    rt_want_one_dm "post-plan-now exited 10 (after one retry with the stack started). See"
+    refute_lc "com.ibl5.owner-approve-$PR"
+}
+prra_db_retry_start_fails() {
+    fresh prra_db_retry_start_fails
+    rt_ppn 1 10 "$(rt_db_line worktree)"
+    echo 1 > "$FX/wtstack.start.rc"
+    run_prra_fg
+    local s=${WT##*/}
+    rt_want_events "post-plan-now --auto" \
+        "wt-stack start $s --seed --force cwd=$s" \
+        "wt-stack stop $s cwd=$s"
+    rt_want_one_dm "post-plan-now exited 10 (wt-stack start exited 1, no retry). See"
+    refute_lc "com.ibl5.owner-approve-$PR"
+}
+prra_db_retry_stop_fails_no_dm() { # a failed stop is logged and changes nothing else
+    fresh prra_db_retry_stop_fails_no_dm
+    rt_ppn 1 10 "$(rt_db_line worktree)"
+    rt_ppn 2 0
+    echo 1 > "$FX/wtstack.stop.rc"
+    run_prra_fg
+    rt_want_retry_events
+    [ "$(rt_dm_lines)" = 0 ] || note "$(rt_dm_lines) DMs after a failed stop, want 0"
+    want_lc "submit -l com.ibl5.owner-approve-$PR "
+    grep -qF 'wt-stack stop rc=1' "$FX/w$PR.out" 2>/dev/null || note "the log lacks the failed stop's exit code"
+}
+prra_db_line_matches_prefire_verify() { # drift check: the waiter's pattern against prefire's real message
+    fresh prra_db_line_matches_prefire_verify
+    local re line
+    re=$(sed -n "s/^DB_DOWN_RE='\(.*\)'\$/\1/p" "$REPO/bin/pr-refire-after-job")
+    [ -n "$re" ] || note "pr-refire-after-job has no DB_DOWN_RE assignment"
+    grep -qF "say() { printf 'prefire-verify: %s\n'" "$REPO/bin/lib/prefire-verify" \
+        || note "prefire-verify's say prefix changed"
+    grep -qF 'say "FAIL DB unreachable; matrix row $num needs it ($tgt DB: $cmd).' "$REPO/bin/lib/prefire-verify" \
+        || note "prefire-verify's DB-unreachable message changed"
+    line=$(rt_db_line worktree)
+    grep -qE -- "$re" <<< "$line" || note "DB_DOWN_RE misses the worktree message: $line"
+    line=$(rt_db_line main)
+    if grep -qE -- "$re" <<< "$line"; then note "DB_DOWN_RE matches the main-DB message"; fi
+}
 
 # ---------------------------------------------------------------------------
 # --carry: post-plan carries an approval across its own fix commits (ADR-0062 Update 2026-11-27)
@@ -1893,6 +1955,7 @@ detach_child_env_unset_arms detach_child_env_empty_arms
 prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses
 prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value
 prra_other_rc10_no_retry prra_main_db_line_no_retry prra_non10_with_db_line_no_retry prra_stale_db_line_no_retry prra_quoted_db_line_no_retry
+prra_db_retry_starts_and_stops prra_db_retry_fails_dms_once prra_db_retry_start_fails prra_db_retry_stop_fails_no_dm prra_db_line_matches_prefire_verify
 carry_postplan_fix_carries carry_relabels_when_label_present carry_never_arms carry_comment_is_inert
 carry_gate_file_drops carry_outside_commit_drops carry_new_blocking_finding_drops carry_delta_error_drops
 carry_ui_path_drops carry_record_missing_drops carry_head_moved_drops carry_unchanged_is_noop carry_rejects_bad_flags

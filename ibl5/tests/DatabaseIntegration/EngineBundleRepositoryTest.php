@@ -66,6 +66,36 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
         self::assertSame(34, $player->fields['dc_minutes']);
     }
 
+    public function testGetPlayersKeepsFreshDepthChartValues(): void
+    {
+        $stored = [
+            'dc_minutes' => 31,
+            'dc_pg_depth' => 1,
+            'dc_sg_depth' => 2,
+            'dc_sf_depth' => 3,
+            'dc_pf_depth' => 4,
+            'dc_c_depth' => 5,
+            'dc_can_play_in_game' => 0,
+            'dc_of' => 1,
+            'dc_df' => 2,
+            'dc_oi' => 1,
+            'dc_di' => 2,
+            'dc_bh' => 1,
+        ];
+        $this->insertTestPlayer(200000110, 'Fresh Chart Player', [
+            'teamid' => 6,
+            'dc_teamid' => 6,
+            ...$stored,
+        ]);
+
+        $player = $this->findPlayer(200000110);
+        self::assertNotNull($player);
+
+        foreach ($stored as $field => $value) {
+            self::assertSame($value, $player->fields[$field], $field);
+        }
+    }
+
     public function testGetPlayersExcludesHighOrdinals(): void
     {
         $this->insertTestPlayer(200000101, 'High Ordinal', ['ordinal' => 1500]);

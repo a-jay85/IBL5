@@ -290,6 +290,11 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $result);
     }
 
+    public function testCurrentlySetStarterReturnsZeroWhenNoStarter(): void
+    {
+        self::assertSame(0, $this->repo->getCurrentlySetStarterPlayerIDForPosition(9999, 'PG'));
+    }
+
     // --- Players Under Contract ---
 
     public function testGetAllPlayersUnderContractFiltersByCy1(): void

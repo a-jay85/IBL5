@@ -469,6 +469,12 @@ _DM_PRINTF_V_SHAPES = [
     'printf -"v" TO 1',
     r"printf \-vTO 1",
     "printf $'-vTO' 1",
+    # Bash builds the option by expansion.
+    "printf {-v,TO} 1",
+    "printf ${f:--v}TO 1",
+    'printf "${f:--v}TO" 1',
+    "printf ''{-v,TO} 1",
+    r"printf $'\x2dvTO' 1",
 ]
 _DM_LOCAL_INT_SHAPES = [
     "local -i x='TO=5'",
@@ -483,6 +489,8 @@ _DM_NEAR_MISS_SHAPES = [
     pytest.param('echo "${chunk:0:5}"', id="substr_plain"),
     pytest.param('printf -- "-vTO"', id="printf_end_of_options"),
     pytest.param("printf '%s' -vTO", id="printf_format_first"),
+    pytest.param("printf '%s?{a,b}$y' 1", id="printf_single_quoted_specials"),
+    pytest.param('printf "%s?{a,b}" 1', id="printf_double_quoted_literals"),
     pytest.param('[ "$a" = b ]', id="single_bracket"),
     pytest.param("test TO=5 -eq 5", id="test_builtin"),
     pytest.param("local x='TO=5'", id="local_plain"),

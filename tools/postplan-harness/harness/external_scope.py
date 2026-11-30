@@ -806,10 +806,36 @@ def _dm_dbl_bracket_sets(text: str) -> bool:
     return any(o is None or _DM_SET_OP_RE.search(o) for o in _dm_dbl_operands(text))
 
 
+def _dm_first_word_expands(text: str) -> bool:
+    """True when the first word of `text`, as written, holds an expansion bash would perform:
+    `$f`, `{-v,x}`, a backtick, a glob or `~`. Quoted text bash keeps literal is skipped."""
+    quote = ""
+    chars = iter(text.lstrip())
+    for ch in chars:
+        if quote == "'":
+            if ch == quote:
+                quote = ""
+        elif ch == "\\":
+            next(chars, None)
+        elif ch in "$`" or (not quote and ch in "{*?[~"):
+            return True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch.isspace() or ch in ";&|<>()":
+            break
+    return False
+
+
 def _dm_printf_sets(text: str) -> bool:
-    """True when printf's first word, with quoting removed, is an option other than `--`, or
-    cannot be read."""
+    """True when printf's first word is built by expansion, is (with quoting removed) an option
+    other than `--`, or cannot be read."""
     for m in _DM_PRINTF_RE.finditer(text):
+        # Expansion can turn the word into `-v`, so read it before quoting is removed.
+        if _dm_first_word_expands(text[m.end():]):
+            return True
         # Only the first word is read: the slice often ends inside an enclosing quoted `$(...)`.
         words, parsed = _dm_shell_words(text[m.end():], limit=1)
         if not parsed:

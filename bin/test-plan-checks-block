@@ -1166,6 +1166,9 @@ LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'
 LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs -I{} bunx x {}
 LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs php x.php
 LOCAL	-	printf http://localhost/ibl5/ | xargs php x.php
+LOCAL	-	seq 1 | xargs -I{} sh -c "php x.php {}" | xargs curl
+LOCAL	-	seq 1 | xargs -I{} php x.php | xargs curl
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x" | xargs curl
 ROUTING_TABLE_EOF
 
 start_case case_routing_table

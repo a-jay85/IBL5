@@ -7,7 +7,7 @@
 # row this script runs the tracked step file bin/post-merge-steps/<name> once, as
 # `bash <step> --pr <N>` from this checkout, with CLAUDE_HEADLESS=1. It sends a Discord
 # message only when a step fails, times out, is unknown, or its merge commit never reached
-# this checkout within 24 hours.
+# this checkout within 24 hours, or when a held agent-row row expires (see below).
 #
 # Trust rules: the PR body supplies a step NAME only (already filtered by PMR_NAME_RE). The
 # name must resolve to a regular, git-tracked, non-symlink file under bin/post-merge-steps/.
@@ -19,8 +19,12 @@
 # An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
 # bin/pr-cycle-tick reads the usage zone and passes it in. In any other zone, or with
 # PMR_USAGE_ZONE unset or empty, the row is logged as deferred and left pending: no step
-# runs, no done marker is written and no DM is sent, so a later sweep in the normal zone
-# runs it. Every other step kind runs in every zone.
+# runs and no done marker is written, so a later sweep in the normal zone runs it. The
+# first deferral writes held/<pr>.row<N> holding the merge epoch. gh stops listing a PR
+# about WINDOW_DAYS after its merge, so each sweep first expires every held row whose merge
+# is WINDOW_DAYS old: it writes the done marker (result held-expired) and DMs the owner to
+# run the row by hand. An expired row never runs automatically afterwards. A dry run writes
+# no held marker and expires nothing. Every other step kind runs in every zone.
 #
 # Usage: bin/post-merge-run --tick [--dry-run] [--prs-json <file>] [--step-timeout <seconds>]
 #
@@ -34,6 +38,7 @@
 #   since                 epoch of the first run; earlier merges are never back-filled
 #   lock/                 one sweep at a time (mkdir plus a claim file holding the pid)
 #   done/<pr>.row<N>      marker per row, so a rerun never repeats a row
+#   held/<pr>.row<N>      merge epoch of an agent-row row the usage zone deferred
 #   logs/<pr>.row<N>.log  step output
 #   pending-dm/*.txt      failure DMs that did not send; each tick retries them
 #
@@ -76,6 +81,8 @@ done
 pmr_is_count "$STEP_TIMEOUT" && [ "$STEP_TIMEOUT" -gt 0 ] || { echo "post-merge-run: --step-timeout must be a positive integer" >&2; exit 2; }
 
 PENDING_MAX=86400
+WINDOW_DAYS=14                       # gh search window; a held agent-row row expires at this age
+WINDOW_SECS=$((WINDOW_DAYS * 86400))
 NOW="$(date +%s)"; STATE="${HOME:?HOME is unset}/.ibl5-post-merge-run"
 if [ ! -f "$STATE/since" ]; then   # first run: earlier merges are never back-filled
     if [ "$DRY_RUN" -eq 0 ]; then
@@ -87,7 +94,7 @@ SINCE="$(cat "$STATE/since")"; pmr_is_count "$SINCE" || { log "corrupt $STATE/si
 
 # take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped.
 take_lock() {
-    mkdir -p "$STATE" "$STATE/done" "$STATE/logs" "$STATE/pending-dm" || { log "cannot create state dirs under $STATE"; exit 1; }
+    mkdir -p "$STATE" "$STATE/done" "$STATE/held" "$STATE/logs" "$STATE/pending-dm" || { log "cannot create state dirs under $STATE"; exit 1; }
     if mkdir "$STATE/lock" 2>/dev/null && claim_file "$STATE/lock/pid" printf '%s\n' "$$"; then
         return 0
     fi
@@ -106,9 +113,9 @@ if [ -n "$PRS_JSON" ]; then
     [ -r "$PRS_JSON" ] || { log "--prs-json not readable: $PRS_JSON"; exit 1; }
     cp "$PRS_JSON" "$TMP/prs.json"
 else
-    # Lower bound is the later of `since` and 14 days ago, minus a day for timezone slack. The window slides, so the
-    # list stays under the 500 cap; done markers already stop repeats, and a Mac off for over 14 days skips older merges.
-    _since_day="$(jq -rn --argjson s "$SINCE" --argjson n "$NOW" '([$s, $n - 1209600] | max) - 86400 | strftime("%Y-%m-%d")')" || { log "jq failed"; exit 1; }
+    # Lower bound is the later of `since` and WINDOW_DAYS ago, minus a day for timezone slack. The window slides, so the
+    # list stays under the 500 cap; done markers already stop repeats, and a Mac off for over WINDOW_DAYS skips older merges.
+    _since_day="$(jq -rn --argjson s "$SINCE" --argjson n "$NOW" --argjson w "$WINDOW_SECS" '([$s, $n - $w] | max) - 86400 | strftime("%Y-%m-%d")')" || { log "jq failed"; exit 1; }
     gh pr list --state merged --author @me --limit 500 --search "merged:>=$_since_day" \
         --json number,mergedAt,mergeCommit,body > "$TMP/prs.json" || { log "gh pr list failed"; exit 1; }
     if [ "$(jq 'length' "$TMP/prs.json")" -ge 500 ]; then log "WARNING: PR list hit the 500 limit; older merges may be skipped"; fi
@@ -143,6 +150,11 @@ run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
     elif [ "$rc" -eq 0 ]; then echo ok
     else echo "exit-$rc"; fi
 }
+hold_row() {       # <pr> <row> <merged-epoch>: the first deferral records the merge epoch
+    local f="$STATE/held/$1.row$2"
+    [ "$DRY_RUN" -eq 0 ] && [ ! -f "$f" ] || return 0
+    { printf '%s\n' "$3" > "$f.tmp" && mv "$f.tmp" "$f"; } || log "PR $1 row $2: could not record the held marker"
+}
 process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.txt
     local pr="$1" oid="$2" merged="$3" line n step res fails=""
     # pmr_rows drops fenced code blocks itself: a row inside a fence is documentation, not a step to run.
@@ -157,12 +169,13 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
             res=checkout-behind
         elif ! step="$(resolve_step "$PMR_NAME")"; then res=unknown-step
         elif [ "$PMR_NAME" = agent-row ] && [ "${PMR_USAGE_ZONE:-}" != normal ]; then
-            log "PR $pr row $n (agent-row): usage zone ${PMR_USAGE_ZONE:-unset}; deferred, pending"; continue
+            log "PR $pr row $n (agent-row): usage zone ${PMR_USAGE_ZONE:-unset}; deferred, pending"
+            hold_row "$pr" "$n" "$merged"; continue
         elif [ "$DRY_RUN" -eq 1 ]; then log "PR $pr row $n: would run $PMR_NAME"; continue
         else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n")"
         fi
         log "PR $pr row $n ($PMR_NAME): $res"
-        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; }
+        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
         [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res (log: $STATE/logs/$pr.row$n.log)"
     done < "$TMP/rows.txt"
     [ -n "$fails" ] && [ "$DRY_RUN" -eq 0 ] || return 0

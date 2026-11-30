@@ -217,6 +217,246 @@ def _seed(tmp_path, sha, status="success", failed=None, **extra):
     return path
 
 
+# ---------------------------------------------------------------------------
+# One live --watch child per run. Real child processes against a fake gh.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _fresh_live_watch_registry():
+    """No registered watch leaks into or out of a test; leftover children are reaped."""
+    with ciwatch._LIVE_LOCK:
+        ciwatch._LIVE_WATCHES.clear()
+    yield
+    with ciwatch._LIVE_LOCK:
+        leftover = [w for ws in ciwatch._LIVE_WATCHES.values() for w in ws]
+        ciwatch._LIVE_WATCHES.clear()
+    for w in leftover:
+        ciwatch.reap_background_watch(w, join_timeout=1.0)
+
+
+_FAKE_GH = r'''#!@PYTHON@
+import json, os, signal, sys, time
+log, args = os.environ["FAKE_GH_LOG"], sys.argv[1:]
+
+def emit(ev, n):
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"ev": ev, "n": n, "argv": args, "t": time.time()}) + "\n")
+
+if "--watch" in args:
+    with open(log) as fh:
+        n = sum(1 for line in fh if '"ev": "start"' in line)
+    steps = os.environ.get("FAKE_GH_WATCH", "1.5:0").split(",")
+    secs, rc = steps[min(n, len(steps) - 1)].split(":")
+    signal.signal(signal.SIGTERM, lambda *_: (emit("end", n), os._exit(143)))
+    emit("start", n)
+    time.sleep(float(secs))
+    emit("end", n)
+    if rc == "8":
+        print("build\tfail\t1m\thttps://example.invalid/run")
+    sys.exit(int(rc))
+if "--json" in args:
+    print(json.dumps([{"name": "build", "state": "PENDING", "bucket": "pending"}]))
+sys.exit(0)
+'''
+
+
+def _fake_gh(tmp_path, monkeypatch, steps):
+    """Put a logging fake gh first on PATH. steps = "secs:rc,secs:rc"; the nth
+    --watch call takes the nth step, the last one repeats. Returns the log path."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    gh = bindir / "gh"
+    gh.write_text(_FAKE_GH.replace("@PYTHON@", sys.executable))
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "gh.log"
+    log.write_text("")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_LOG", str(log))
+    monkeypatch.setenv("FAKE_GH_WATCH", steps)
+    return log
+
+
+def _watch_events(log):
+    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+
+def _starts(log):
+    return [e for e in _watch_events(log) if e["ev"] == "start"]
+
+
+def _wait_for_start(log, count=1, timeout=10.0):
+    """Block until the fake gh has logged `count` --watch starts."""
+    end = time.time() + timeout
+    while len(_starts(log)) < count:
+        assert time.time() < end, "fake gh --watch never started"
+        time.sleep(0.05)
+
+
+def _max_live(events):
+    live = peak = 0
+    for e in events:
+        live += 1 if e["ev"] == "start" else -1
+        peak = max(peak, live)
+    return peak
+
+
+def _bg_watch(tmp_path, sha, pr=42):
+    """A real background watch on the fake gh, with tmp_path as worktree and out dir."""
+    return ciwatch.start_background_watch(str(tmp_path), pr, sha, str(tmp_path),
+                                          timeout=60, settle_tries=2, settle_wait=0)
+
+
+def test_every_watch_argv_carries_interval_60(monkeypatch, tmp_path):
+    """Matrix row 3: background and foreground launches both pass --interval 60."""
+    log = _fake_gh(tmp_path, monkeypatch, "0.3:0")
+    bg = _bg_watch(tmp_path, "abc123")
+    assert bg.done.wait(10)
+    ciwatch.reap_background_watch(bg)
+
+    ciwatch.watch_live(str(tmp_path), 42, timeout=120)
+
+    starts = _starts(log)
+    assert len(starts) == 2
+    for e in starts:
+        assert e["argv"][-3:] == ["--watch", "--interval", "60"]
+
+
+def test_inflight_background_watch_means_one_watch_process(monkeypatch, tmp_path):
+    """Matrix row 4: a same-SHA watch in flight is reused, so gh --watch runs once."""
+    log = _fake_gh(tmp_path, monkeypatch, "1.5:0")
+    bg = _bg_watch(tmp_path, "abc123")
+
+    out = ciwatch.watch_or_reuse(str(tmp_path), 42, "abc123", str(tmp_path), bg,
+                                 timeout=120)
+
+    assert len(_starts(log)) == 1
+    assert out.exit_code == 0
+    assert "reused background CI watch" in out.evidence
+
+
+def test_direct_watch_live_waits_for_inflight_watch_and_keeps_own_verdict(
+        monkeypatch, tmp_path):
+    """Matrix rows 5 and 6: the ci-fix path waits, then reads its own verdict."""
+    log = _fake_gh(tmp_path, monkeypatch, "1.5:0,0.2:8")
+    bg = _bg_watch(tmp_path, "abc123")
+    _wait_for_start(log)
+
+    out = ciwatch.watch_live(str(tmp_path), 42, timeout=120)
+
+    assert bg.done.wait(10)
+    assert _max_live(_watch_events(log)) == 1
+    assert len(_starts(log)) == 2
+    assert bg.status == "success"
+    assert out.exit_code == 8
+    assert out.failed == ["build"]
+
+
+def test_stale_sha_background_watch_is_waited_out_before_fallback(monkeypatch, tmp_path):
+    """Matrix row 7: after a head sync the fallback does not overlap the old watch."""
+    log = _fake_gh(tmp_path, monkeypatch, "1.5:0,0.2:0")
+    bg = _bg_watch(tmp_path, "old111")
+    _wait_for_start(log)
+    monkeypatch.setattr(
+        ciwatch.gitutil, "reconcile_remote_head",
+        lambda *a, **k: types.SimpleNamespace(action="synced", remote_sha="new222",
+                                              evidence=""))
+
+    out = ciwatch.watch_or_reuse(str(tmp_path), 42, "old111", str(tmp_path), bg,
+                                 timeout=120, verify_head=True)
+
+    assert bg.done.wait(10)
+    assert _max_live(_watch_events(log)) == 1
+    assert len(_starts(log)) == 2
+    assert out.head_sha == "new222"
+
+
+def test_watch_live_reaps_background_watch_when_budget_runs_out(monkeypatch, tmp_path):
+    """Matrix row 8: with no time left to wait, the old watch is reaped first."""
+    log = _fake_gh(tmp_path, monkeypatch, "20:0,0.2:0")
+    bg = _bg_watch(tmp_path, "abc123")
+    _wait_for_start(log)
+
+    out = ciwatch.watch_live(str(tmp_path), 42, timeout=60)
+
+    assert bg.status == "timeout"
+    assert _max_live(_watch_events(log)) == 1
+    assert out.exit_code == 0
+
+
+def test_background_watches_on_one_pr_run_in_turn(monkeypatch, tmp_path):
+    """Matrix row 9: a second background watch launches only after the first ends."""
+    log = _fake_gh(tmp_path, monkeypatch, "1.0:0")
+    first = _bg_watch(tmp_path, "aaa111")
+    second = _bg_watch(tmp_path, "bbb222")
+
+    assert first.done.wait(10)
+    assert second.done.wait(10)
+
+    assert len(_starts(log)) == 2
+    assert _max_live(_watch_events(log)) == 1
+
+
+def test_watch_on_other_pr_is_not_held(monkeypatch, tmp_path):
+    """Matrix row 10: another PR's watch is neither waited for nor reaped."""
+    log = _fake_gh(tmp_path, monkeypatch, "8:0,0.2:0")
+    bg = _bg_watch(tmp_path, "abc123", pr=7)
+    _wait_for_start(log)
+
+    begun = time.time()
+    out = ciwatch.watch_live(str(tmp_path), 42, timeout=120)
+
+    assert time.time() - begun < 5
+    assert out.exit_code == 0
+    assert not bg.done.is_set()
+
+
+def test_finished_watches_leave_the_registry(monkeypatch, tmp_path):
+    """Matrix row 11: a finished watch is dropped along with its PR key."""
+    monkeypatch.setattr(ciwatch.subprocess, "Popen",
+                        _scripted_popen([FakePopen(0)], []))
+    bg = _bg_watch(tmp_path, "abc123")
+    assert bg.done.wait(10)
+    ciwatch.reap_background_watch(bg)
+
+    assert ciwatch._live_watches(42) == []
+    assert 42 not in ciwatch._LIVE_WATCHES
+
+
+def test_reaped_waiting_watch_never_starts_gh(monkeypatch, tmp_path):
+    """Matrix row 12: reaping a queued watch is quick and launches nothing."""
+    log = _fake_gh(tmp_path, monkeypatch, "8:0")
+    first = _bg_watch(tmp_path, "aaa111")
+    _wait_for_start(log)
+    second = _bg_watch(tmp_path, "bbb222")
+    time.sleep(0.3)                       # let it sit in its gate
+
+    begun = time.time()
+    ciwatch.reap_background_watch(second)
+
+    assert time.time() - begun < 3
+    assert second.status == "timeout"
+    assert first.done.wait(15)
+    assert len(_starts(log)) == 1
+
+
+def test_dead_watch_thread_does_not_hold_watch_live(monkeypatch, tmp_path):
+    """Matrix row 13: a thread that died without an outcome is skipped, not reaped."""
+    _fake_gh(tmp_path, monkeypatch, "0.2:0")
+    bg = ciwatch.BackgroundWatch(sha="dead00", pr=42, worktree=str(tmp_path),
+                                 path=str(tmp_path / "ci-dead00.json"),
+                                 started=time.time())
+    bg.thread = threading.Thread(target=lambda: None)
+    bg.thread.start()
+    bg.thread.join()
+    ciwatch._register_watch(bg)
+
+    out = ciwatch.watch_live(str(tmp_path), 42, timeout=61)
+
+    assert out.exit_code == 0
+    assert not bg.done.is_set()
+
+
 def test_background_watch_success_writes_outcome_file(monkeypatch, tmp_path):
     """rc=0 from the background gh call lands as status "success" on disk."""
     constructed = []

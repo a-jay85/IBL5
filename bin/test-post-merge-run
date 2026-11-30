@@ -38,6 +38,7 @@ mk_case() {
     # The sleep is a grandchild of the runner; it records its pid so the watchdog case can check the whole group died.
     printf '#!/bin/bash\nsleep 5 &\necho $! > "$HOME/slow.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
     ln -s ok-step "$T/bin/post-merge-steps/link-step"
+    printf '#!/bin/bash\necho "agent-row $*|${CLAUDE_HEADLESS:-}" >> "$HOME/calls"\n' > "$T/bin/post-merge-steps/agent-row"
     (
         cd "$T" || exit 1
         git init -q . && git config user.email t@t && git config user.name t
@@ -200,6 +201,85 @@ export PATH="$_OLD_PATH"
 WANT_DAY="$(jq -rn --argjson n "$NOW" '$n - 1209600 - 86400 | strftime("%Y-%m-%d")')"
 h_eq "window_search: exits 0" 0 "$RC"
 h_contains "window_search: gh searches 14 days back plus a day of slack" "$(cat "$T/home/gh.args" 2>/dev/null)" "merged:>=$WANT_DAY"
+
+# --- 20b: held agent-row rows: recorded on deferral, run later, or DM'd at the window edge ---
+unset PMR_USAGE_ZONE
+
+mk_case held_marker; set_since 0
+MERGED=$((NOW - 2 * 86400))
+mk_prs 21 "$HEAD_OID" "$MERGED" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+export PMR_USAGE_ZONE=drain; run_exec
+h_contains "held_marker: drain zone defers the row" "$OUT" "deferred, pending"
+h_eq "held_marker: marker holds the merge epoch" "$MERGED" "$(cat "$STATE/held/21.row1" 2>/dev/null)"
+h_absent "held_marker: no done marker" "$STATE/done/21.row1"
+h_eq "held_marker: no DM" "" "$(dms)"
+h_eq "held_marker: step did not run" "" "$(calls)"
+export PMR_USAGE_ZONE=normal; run_exec
+h_eq "held_runs_later: normal zone runs the row" "agent-row --pr 21|1" "$(calls | head -n 1)"
+h_eq "held_runs_later: done marker records ok" $'agent-row\tok' "$(cat "$STATE/done/21.row1" 2>/dev/null)"
+h_absent "held_runs_later: held marker cleared by the run" "$STATE/held/21.row1"
+h_eq "held_runs_later: no DM" "" "$(dms)"
+unset PMR_USAGE_ZONE
+
+mk_case held_young; set_since 0
+mk_prs 22 "$HEAD_OID" "$((NOW - 13 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+export PMR_USAGE_ZONE=drain; run_exec
+h_exists "held_young: marker written" "$STATE/held/22.row1"
+printf '[]\n' > "$T/prs.json"; run_exec
+h_exists "held_young: 13-day-old marker kept while gh no longer lists the PR" "$STATE/held/22.row1"
+h_absent "held_young: no done marker" "$STATE/done/22.row1"
+h_eq "held_young: no DM" "" "$(dms)"
+unset PMR_USAGE_ZONE
+
+mk_case held_expired; set_since 0
+mk_prs 23 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — SECRET-ROW-TEXT')"
+export PMR_USAGE_ZONE=drain; run_exec
+h_exists "held_expired: first run records the marker" "$STATE/held/23.row1"
+h_eq "held_expired: first run sends no DM" "" "$(dms)"
+printf '[]\n' > "$T/prs.json"
+export PMR_USAGE_ZONE=normal; run_exec   # the sweep resumes after gh stopped listing PR 23
+h_contains "held_expired: DM names the PR" "$(dms)" "PR #23"
+h_contains "held_expired: DM names the row and result" "$(dms)" "Row 1 [auto:mac agent-row]: held-expired"
+h_not_contains "held_expired: DM carries no row text" "$(dms)" "SECRET-ROW-TEXT"
+h_eq "held_expired: done marker records held-expired" $'agent-row\theld-expired' "$(cat "$STATE/done/23.row1" 2>/dev/null)"
+h_absent "held_expired: held marker removed" "$STATE/held/23.row1"
+h_eq "held_expired: step never ran" "" "$(calls)"
+mk_prs 23 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — SECRET-ROW-TEXT')"
+run_exec   # gh lists the PR again, normal zone
+h_eq "held_expired: rerun sends no second DM" 1 "$(dms | grep -c 'PR #23')"
+h_eq "held_expired: expired row never runs afterwards" "" "$(calls)"
+unset PMR_USAGE_ZONE
+
+mk_case held_dm_fail; set_since 0
+mk_prs 24 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+export PMR_USAGE_ZONE=drain; run_exec
+printf '#!/bin/bash\nexit 1\n' > "$T/bin/discord-dm"
+printf '[]\n' > "$T/prs.json"; run_exec
+h_eq "held_dm_fail: failed DM saved under pending-dm" 1 "$(find "$STATE/pending-dm" -name '24.row1.*.txt' | wc -l | tr -d ' ')"
+h_exists "held_dm_fail: done marker written before the DM" "$STATE/done/24.row1"
+unset PMR_USAGE_ZONE
+
+mk_case held_dry_run; set_since 0
+printf '[]\n' > "$T/prs.json"; run_exec   # a real run builds the state dirs, held/ included
+mk_prs 25 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+export PMR_USAGE_ZONE=drain; run_exec --dry-run
+h_contains "held_dry_run: dry run still logs the deferral" "$OUT" "deferred, pending"
+h_absent "held_dry_run: dry run writes no held marker" "$STATE/held/25.row1"
+run_exec   # real deferral writes the marker
+printf '[]\n' > "$T/prs.json"; run_exec --dry-run
+h_exists "held_dry_run: dry run leaves an old marker in place" "$STATE/held/25.row1"
+h_absent "held_dry_run: dry run writes no done marker" "$STATE/done/25.row1"
+h_eq "held_dry_run: dry run sends no DM" "" "$(dms)"
+unset PMR_USAGE_ZONE
+
+# invocation-2-only: a marker with a non-numeric body cannot be dated, so it expires at once.
+mk_case held_corrupt; set_since 0
+printf '[]\n' > "$T/prs.json"; run_exec   # builds the state dirs
+printf 'garbage\n' > "$STATE/held/26.row1"
+run_exec
+h_contains "held_corrupt: log names the corrupt marker" "$OUT" "corrupt held marker"
+h_contains "held_corrupt: corrupt marker is DM'd" "$(dms)" "PR #26"
+h_exists "held_corrupt: done marker written" "$STATE/done/26.row1"
 
 # --- 21: usage errors, watchdog, concurrent lock ------------------------------------
 mk_case usage; set_since 0

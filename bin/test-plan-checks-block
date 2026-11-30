@@ -584,8 +584,6 @@ chk "grep pattern after curl unchanged" eq "$(row_rewrite "curl -s http://localh
 chk "expected string after curl unchanged" eq "$(row_rewrite 'test "$(curl -s http://x.localhost/u)" = "http://x.localhost/ok"')" 'test "$(curl -s http://localhost:8080/u)" = "http://x.localhost/ok"'
 chk "diff <(curl) rewritten" eq "$(row_rewrite 'diff <(curl -s http://x.localhost/api) expected.json')" 'diff <(curl -s http://localhost:8080/api) expected.json'
 chk "xargs curl rewritten" eq "$(row_rewrite 'seq 3 | xargs -P 3 curl -s http://x.localhost/ibl5/')" 'seq 3 | xargs -P 3 curl -s http://localhost:8080/ibl5/'
-chk "xargs bun rewritten" eq "$(row_rewrite 'seq 1 | xargs -I{} bun x.ts http://x.localhost/ibl5/')" 'seq 1 | xargs -I{} bun x.ts http://localhost:8080/ibl5/'
-chk "xargs php rewritten" eq "$(row_rewrite 'seq 1 | xargs -I{} php x.php http://localhost/ibl5/')" 'seq 1 | xargs -I{} php x.php http://localhost:8080/ibl5/'
 chk "quoted xargs php unchanged" eq "$(row_rewrite 'grep -q "xargs php http://x.localhost/ibl5/" f')" 'grep -q "xargs php http://x.localhost/ibl5/" f'
 chk "xargs echo php unchanged" eq "$(row_rewrite 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/')" 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/'
 chk "php -r URL after ; rewritten" eq "$(row_rewrite "php -r '\$u=1; echo file_get_contents(\"http://localhost/\");'")" "php -r '\$u=1; echo file_get_contents(\"http://localhost:8080/\");'"
@@ -619,15 +617,46 @@ chk 'xargs -0n 1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n 1 a
 chk 'xargs -rI{} go test needs go' eq "$(route 'seq 3 | xargs -rI{} go test ./...')" 'CI go'
 chk 'xargs -ri{} bun test needs bun' eq "$(route 'seq 3 | xargs -ri{} bun test')" 'CI bun'
 chk 'xargs -0n1 echo go test adds no need' eq "$(route 'seq 3 | xargs -0n1 echo go test')" 'CI '
-chk 'xargs -rI{} php localhost URL rewritten' eq "$(row_rewrite 'seq 1 | xargs -rI{} php x.php http://localhost/ibl5/')" 'seq 1 | xargs -rI{} php x.php http://localhost:8080/ibl5/'
-chk 'xargs sh -c php URL rewritten' eq "$(row_rewrite "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'")" "seq 1 | xargs -I{} sh -c 'php x.php http://localhost:8080/ibl5/'"
-chk 'xargs sh -c bunx URL rewritten' eq "$(row_rewrite 'seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"')" 'seq 1 | xargs -I{} sh -c "bunx x http://localhost:8080/ibl5/"'
-chk 'URL piped into xargs php rewritten' eq "$(row_rewrite 'printf http://localhost/ibl5/ | xargs php x.php')" 'printf http://localhost:8080/ibl5/ | xargs php x.php'
-chk 'grep pattern after xargs sh -c unchanged' eq "$(row_rewrite "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/' | grep -q 'http://localhost/ok'")" "seq 1 | xargs -I{} sh -c 'php x.php http://localhost:8080/' | grep -q 'http://localhost/ok'"
-chk 'grep pattern before the xargs pipeline unchanged' eq "$(row_rewrite 'grep -q http://localhost/ f && printf http://localhost/ | xargs php x.php')" 'grep -q http://localhost/ f && printf http://localhost:8080/ | xargs php x.php'
-chk 'expected URL after $(xargs php) unchanged' eq "$(row_rewrite 'test "$(printf http://localhost/ | xargs php x.php)" = "http://localhost/ok"')" 'test "$(printf http://localhost:8080/ | xargs php x.php)" = "http://localhost/ok"'
+end_case
+
+# An xargs row with a URL anywhere runs on the Mac as written. ci_row_rewrite
+# leaves it byte-exact, because no rewrite can tell which URL reaches the tool
+# that xargs runs. The reviewer rows below are the shapes a rewrite got wrong:
+# a grep pattern or expected value before $( or inside quotes changed.
+start_case case_xargs_url_rows_stay_local
+XARGS_URL_ROWS=(
+    'seq 1 | xargs -I{} bun x.ts http://x.localhost/ibl5/'
+    'seq 1 | xargs -I{} php x.php http://localhost/ibl5/'
+    'seq 1 | xargs -rI{} php x.php http://localhost/ibl5/'
+    "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'"
+    'seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"'
+    'printf http://localhost/ibl5/ | xargs php x.php'
+    "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/' | grep -q 'http://localhost/ok'"
+    'grep -q http://localhost/ f && printf http://localhost/ | xargs php x.php'
+    'test "$(printf http://localhost/ | xargs php x.php)" = "http://localhost/ok"'
+    '! grep -rq "http://localhost/" "$(printf ibl5 | xargs php x.php)"'
+    'test "http://localhost/ok" = "$(printf x | xargs php x.php)"'
+    'test "$(grep -c http://localhost/ README.md && printf x | xargs php y.php)" = 1'
+    'grep -q "| xargs php " docs/x.md && ! grep -rq "http://localhost/" ibl5/classes'
+    "! grep -qF 'seq 1 | xargs php x.php http://localhost/' bin/x"
+    'seq 3 | xargs -P 3 curl -s http://x.localhost/ibl5/'
+    'seq 1 | xargs -I{} sh -c "curl -s http://localhost/ibl5/"'
+)
+for r in "${XARGS_URL_ROWS[@]}"; do
+    chk "xargs URL row runs local: $r" eq "$(route "$r")" 'LOCAL'
+done
+# The rewrite leaves xargs php, bun and bunx text alone. A row that also holds
+# curl still has its curl arguments rewritten, but that row runs local.
+for r in "${XARGS_URL_ROWS[@]:0:14}"; do
+    chk "xargs URL row byte-exact: $r" eq "$(row_rewrite "$r")" "$r"
+done
 IN_PHP="docker compose exec -T php sh -c 'printf http://localhost/ | xargs php x.php'"
 chk 'xargs php inside the php container unchanged' eq "$(row_rewrite "$IN_PHP")" "$IN_PHP"
+# An xargs row with no URL still routes to CI.
+chk 'xargs php with no URL runs in CI' eq "$(route 'seq 1 | xargs -I{} php -l x.php')" 'CI '
+chk 'xargs curl with no URL runs local (curl reads the URL from stdin)' eq "$(route 'printf x | xargs curl -s')" 'LOCAL'
+chk 'curl piped into xargs runs local' eq "$(route 'curl -s localhost/x | xargs echo')" 'LOCAL'
+chk 'URL row with no xargs word still routes to CI' eq "$(route 'php x.php http://localhost/ibl5/')" 'CI db web'
 end_case
 
 # --- Partition: encode keeps the CI records, local prints the rest -----------
@@ -1178,14 +1207,14 @@ CI	bun	seq 3 | xargs -I{} bunx vitest run x.test.ts
 CI	bun	seq 3 | xargs -n1 bun test
 LOCAL	-	seq 1 | xargs -I{} bunx x https://iblhoops.net/ibl5/
 LOCAL	-	seq 1 | xargs -I{} php -r "echo file_get_contents(1);" https://iblhoops.net/ibl5/
-CI	db,web	seq 1 | xargs -I{} php x.php http://localhost/ibl5/
+LOCAL	-	seq 1 | xargs -I{} php x.php http://localhost/ibl5/
 LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x https://iblhoops.net/ibl5/"
 LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php https://iblhoops.net/ibl5/'
-CI	db,web,bun	seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"
-CI	db,web	seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"
+LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'
 LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs -I{} bunx x {}
 LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs php x.php
-CI	db,web	printf http://localhost/ibl5/ | xargs php x.php
+LOCAL	-	printf http://localhost/ibl5/ | xargs php x.php
 LOCAL	-	seq 1 | xargs -I{} sh -c "php x.php {}" | xargs curl
 LOCAL	-	seq 1 | xargs -I{} php x.php | xargs curl
 LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x" | xargs curl

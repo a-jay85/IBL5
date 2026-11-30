@@ -276,18 +276,19 @@ row_runs_in_ci() {
         fi
     fi
     grep -Eq -- "$PLAN_ROW_LOCAL_RE" <<< "$lc" && return 1
+    # A row with an xargs word and a URL anywhere stays local. xargs can hand
+    # the URL to the tool it runs from stdin or from quoted sh -c text, and no
+    # rewrite can tell which URL reaches the tool and which is a grep pattern
+    # or an expected value. ci_row_rewrite therefore never rewrites an xargs
+    # row, and the Mac runs it as written. A row with an xargs word and a curl
+    # word stays local for the same reason: xargs curl reads its URL from
+    # stdin, so no check can see the host.
+    grep -Eq -- "$PLAN_ROW_XARGS_URL_RE" <<< "$c" && return 1
+    grep -Eq -- "$PLAN_ROW_XARGS_CURL_RE" <<< "$c" && return 1
     # A curl row aimed at a remote host stays local: ci_host_rewrite leaves
     # such a URL alone, so CI would test production instead of the PR.
     local url host i=0
     _fetch_split "$c"
-    # xargs passes stdin to php, bun or bunx, and _fetch_split does not read
-    # the quoted text of xargs ... sh -c. A remote URL anywhere in such a row
-    # can reach the tool, so check the whole row as one more segment. The
-    # host loop below sends a remote URL local and lets a localhost URL
-    # through, so such a row still routes to CI.
-    if grep -Eq -- "$PLAN_ROW_XTOOL_RE" <<< "$c"; then
-        _FS_SEG[_FS_N]="$c"; _FS_CURL[_FS_N]=0; _FS_N=$((_FS_N + 1))
-    fi
     if [ "$_FS_N" -gt 0 ]; then
         # The same guard covers php, bun and bunx rows: a remote URL in their
         # arguments would run against production in CI.
@@ -377,6 +378,7 @@ row_ci_needs() {
     local cw="$lead($PLAN_ROW_XARGS_RE)?"
     grep -Eq -- "${cw}actionlint([[:space:]]|\$)" <<< "$c" && al=1
     grep -Eq -- "${cw}go[[:space:]]" <<< "$c" && gon=1
+    grep -Eq -- "${cw}bunx?([[:space:]]|\$)" <<< "$c" && bun=1
     # xargs ... sh -c "<cmd>" runs <cmd> as a command line of its own, so the
     # first word inside the quote needs the same stack as a bare command word.
     grep -Eq -- "${PLAN_ROW_XRUN_RE}${PLAN_ROW_SHC_RE}actionlint([[:space:]]|\$)" <<< "$c" && al=1
@@ -422,17 +424,20 @@ PLAN_ROW_XRUN_RE='(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*'"$PLAN_ROW_XARGS_RE"
 # PLAN_ROW_SHC_RE is sh -c or bash -c up to the first word inside the quote.
 # After xargs, that word is a command word of its own that _fetch_split misses.
 PLAN_ROW_SHC_RE='(sh|bash)[[:space:]]+-l?c[[:space:]]+["'"'"'][[:space:]]*'
-# PLAN_ROW_XTOOL_RE is xargs running php, bun or bunx, directly or first inside
-# sh -c. row_runs_in_ci and _xargs_rewrite share it.
-PLAN_ROW_XTOOL_RE="${PLAN_ROW_XRUN_RE}(${PLAN_ROW_SHC_RE})?(php|bunx?)([[:space:]]|\$)"
+# PLAN_ROW_XARGS_URL_RE is an xargs word anywhere in a row that also holds a
+# scheme:// URL anywhere, in either order. It reads quoted text too, so it can
+# send a row local that only names xargs in a grep pattern. Local is the safe
+# side.
+PLAN_ROW_XARGS_URL_RE='(^|[^[:alnum:]_./-])xargs([[:space:]]|$).*[A-Za-z][A-Za-z0-9+.-]*://|[A-Za-z][A-Za-z0-9+.-]*://.*(^|[^[:alnum:]_./-])xargs([[:space:]]|$)'
+# PLAN_ROW_XARGS_CURL_RE is an xargs word and a curl word anywhere in a row,
+# in either order.
+PLAN_ROW_XARGS_CURL_RE='(^|[^[:alnum:]_./-])xargs([[:space:]]|$).*(^|[^[:alnum:]_./-])curl([[:space:]]|$)|(^|[^[:alnum:]_./-])curl([[:space:]]|$).*(^|[^[:alnum:]_./-])xargs([[:space:]]|$)'
 
 # Where the arguments of a fetching command start: curl as any word, or php,
 # bun or bunx as a command word (row start, or after $(, <(, >(, a backtick,
 # |, ;, & or !). A file name such as ibl5/index.php is not a command word.
 # The ! matches _row_first_word, which strips a leading ! before it routes.
-# xargs and its options (PLAN_ROW_XARGS_RE) may stand between the command-word
-# position and php, bun or bunx, as in seq 3 | xargs -I{} php x.php <url>.
-PLAN_ROW_FETCH_SEG_RE='(^|[[:space:]|;&`!('"'"'"])curl[[:space:]]|(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*('"$PLAN_ROW_XARGS_RE"')?(php|bun|bunx)([[:space:]]|$)|docker compose exec -T php[[:space:]]+(php|bun|bunx)([[:space:]]|$)'
+PLAN_ROW_FETCH_SEG_RE='(^|[[:space:]|;&`!('"'"'"])curl[[:space:]]|(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*(php|bun|bunx)([[:space:]]|$)|docker compose exec -T php[[:space:]]+(php|bun|bunx)([[:space:]]|$)'
 
 # _fetch_split <cmd> — splits cmd at each fetching command. For segment i,
 # _FS_PRE[i] is the text before its arguments (ending with the command word)
@@ -547,56 +552,15 @@ _fetch_split() {
     _FS_TAIL="$s"
 }
 
-# _xargs_rewrite <cmd> — sets _XR_OUT to cmd with ci_host_rewrite applied to
-# each pipeline in which xargs runs php, bun or bunx: the commands that pipe
-# into xargs plus the xargs command, quoted sh -c text included. A URL in
-# either place reaches the tool, and _fetch_split reads neither. Text before an
-# earlier && || or ; and text after the xargs command stay byte-exact.
-_xargs_rewrite() {
-    local s="$1" m pre body bt start off
-    _XR_OUT=""
-    while [[ "$s" =~ $PLAN_ROW_XTOOL_RE ]]; do
-        m="${BASH_REMATCH[0]}"
-        pre="${s%%"$m"*}"
-        m="${s:${#pre}}"
-        pre="$pre${m%%xargs*}"
-        body="${s:${#pre}}"
-        # start is where the pipeline that holds this xargs begins.
-        start=0; off=0
-        while [ "$off" -lt "${#pre}" ]; do
-            _unquoted_end "${pre:$off}"
-            off=$((off + _UE_LEN))
-            case "${pre:$off:2}" in
-                '&&'|'||') off=$((off + 2)); start=$off ;;
-                ';'*) off=$((off + 1)); start=$off ;;
-                *) off=$((off + 1)) ;;
-            esac
-        done
-        _bt_open "${1:0:$(( ${#1} - ${#body} ))}"
-        bt=""; if [ "$_BT_OPEN" = 1 ]; then bt=bt; fi
-        _unquoted_end "$body" paren "$bt"
-        _XR_OUT="$_XR_OUT${pre:0:$start}$(ci_host_rewrite "${pre:$start}${body:0:$_UE_LEN}")"
-        s="${body:$_UE_LEN}"
-    done
-    _XR_OUT="$_XR_OUT$s"
-}
-
 # ci_row_rewrite <cmd> — what plan-checks-block ci runs on each row command and
 # mutation check field. It runs ci_host_rewrite only on the arguments of curl,
-# php, bun and bunx (see _fetch_split), and on xargs pipelines that feed php,
-# bun or bunx (see _xargs_rewrite). Other text, such as a grep pattern or an
-# expected value in test "$(curl …)" = "<url>", stays byte-exact.
+# php, bun and bunx (see _fetch_split). All other text, such as a grep pattern
+# or an expected value in test "$(curl …)" = "<url>", stays byte-exact.
 ci_row_rewrite() {
     local out="" i=0 in_php_re='docker compose exec -T php[[:space:]]+(php|bun|bunx|curl)[[:space:]]*$'
     local in_sh_sq_re="docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+'[^']*\$"
     local in_sh_dq_re='docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+"[^"]*$'
-    local src="$1"
-    # A row that enters the php container keeps its port 80 URLs, so the xargs
-    # pass skips it.
-    if [[ "$src" != *"$PLAN_ROW_COMPOSE_PHP"* ]]; then
-        _xargs_rewrite "$src"; src="$_XR_OUT"
-    fi
-    _fetch_split "$src"
+    _fetch_split "$1"
     while [ "$i" -lt "$_FS_N" ]; do
         # A command run inside the php container reaches Apache on its own
         # port 80. The 8080 mapping exists only on the CI host, so its URLs

@@ -180,7 +180,7 @@ class PlrExportService implements PlrExportServiceInterface
      * Returns no changes when the record sits outside its DB team's slot block or
      * its file teamid differs from the DB teamid (a trade with no free slot).
      *
-     * @param array{pid: int, teamid: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}|null $row
+     * @param array{pid: int, teamid: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}|null $row
      * @return array<string, int>
      */
     private function buildDepthChangeSet(string $line, ?array $row): array

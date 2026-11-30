@@ -201,8 +201,9 @@ bd_wt_state() {
 # case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
 # when it follows such a ref on the same line in a comma, "and" or "&" list
 # (the earlier ref may be a markdown link), or when it sits inside a
-# "## Backlog issues" section. Fenced lines never count; a fence closes only on the same character, at least as long, with no
-# info string. A fence still open at end of file is broken markdown, so every
+# "## Backlog issues" section (the next heading of any level, "###" included,
+# ends it). Fenced lines never count; a fence closes only on the same character,
+# at least as long, with no info string. A fence still open at end of file is broken markdown, so every
 # ref after its opener counts. A bare mention (a deferral, an Out of Scope
 # note, an example) holds nothing. awk runs in the C locale so a stray
 # non-UTF-8 byte cannot abort it. Exit status is awk's: non-zero when a file
@@ -227,7 +228,7 @@ bd_plan_refs() {
         }
         fence { next }
         { lc = tolower($0) }
-        /^##?[[:space:]]/ { inbl = (lc ~ /^##[[:space:]]+backlog issues[[:space:]]*$/) }
+        /^#+[[:space:]]/ { inbl = (lc ~ /^##[[:space:]]+backlog issues[[:space:]]*$/) }
         {
             rest = lc; kw = 0
             while (match(rest, /ibl5-backlog#[0-9]+/)) {

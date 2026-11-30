@@ -469,6 +469,8 @@ cim_cases() {
     printf '%s\n' '# Section' '## Backlog issues' '- a-jay85/IBL5-backlog#67 tracked here' > "$P/section.md"
     printf '%s\n' '# Section end' '## Backlog issues' '- none' \
         '## Out of Scope' '- a-jay85/IBL5-backlog#68 later' > "$P/section-end.md"
+    printf '%s\n' '# Subsection' '## Backlog issues' '- closes a-jay85/IBL5-backlog#96 - done here' \
+        '### Deferred' '- a-jay85/IBL5-backlog#97 later' > "$P/subsection.md"
     printf '%s\n' '# Longer number' 'closes IBL5-backlog#680' > "$P/longer.md"
     printf '%s\n' '# Nested fence' "$F"'`' "$F" "$F"'`' 'closes IBL5-backlog#72' "$F"'`' 'x' "$F"'`' > "$P/nested.md"
     printf '%s\n' '# Refs' '- refs a-jay85/IBL5-backlog#73' > "$P/refs.md"
@@ -521,7 +523,9 @@ cim_cases() {
     cim_absent "CIM: #68 not held by a later section or by number 680" 68
     cim_absent "CIM: #70 deferral-only queue entry not held" 70
     cim_absent "CIM: #71 deferral-only worktree plan not held" 71
-    rm -f "$P"/{deferred,fenced,caps,deco,unresolved,nonadjacent,section,section-end,longer,nested,refs,inline,open-fence,latin1,lists,wt-71,wt-75}.md \
+    cim_held "CIM: #96 closes line above a subsection holds" 96 "plan subsection.md"
+    cim_absent "CIM: #97 subsection ends the Backlog issues section" 97
+    rm -f "$P"/{deferred,fenced,caps,deco,unresolved,nonadjacent,section,section-end,subsection,longer,nested,refs,inline,open-fence,latin1,lists,wt-71,wt-75}.md \
         "$QDIR/defer-task.md" "$T/home/queue-defer.md" "$T/cim.tsv"
     rm -rf "$T/fx/wt"
     echo '[]' > "$T/fx/prs-open.json"

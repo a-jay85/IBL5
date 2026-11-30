@@ -1166,10 +1166,44 @@ fix_first_missing_plan_exit_unchanged() {
     run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
     want_rc 6
     want_out "RESULT: fix-first-recorded"
-    want_out "owner amendment not recorded (exit 3); the approval comment is posted"
-    want_out "no plan file for branch amend-fix_first_missing_plan_exit_unchanged"
+    want_out "has no plan file (plan-blind)"
+    if command grep -qF 'owner amendment not recorded' <<< "$OUT"; then note "plan-blind run still warned"; fi
     [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
     [ -f "$FX/posted.1.md" ] || note "no approval comment posted"
+}
+record_plan_blind_result() {
+    fresh record_plan_blind_result
+    amend_pr
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 0
+    want_out "RESULT: plan-blind"
+    [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
+}
+record_plan_ambiguous_refused() {
+    fresh record_plan_ambiguous_refused
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-record_plan_ambiguous_refused.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-record_plan_ambiguous_refused.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+    want_out "but one may exist"
+}
+record_plans_dir_missing_refused() {
+    fresh record_plans_dir_missing_refused
+    amend_pr
+    run_oa_env HOME="$FX/home" PLAN_DIR="$FX/no-such-dir" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+}
+fix_first_plan_ambiguous_warns() {
+    fresh fix_first_plan_ambiguous_warns
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-fix_first_plan_ambiguous_warns.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-fix_first_plan_ambiguous_warns.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
+    want_rc 6
+    want_out "owner amendment not recorded (exit 3)"
 }
 record_amendments_backfills_once() {
     fresh record_amendments_backfills_once
@@ -1947,6 +1981,7 @@ finish_kept_refire_arms finish_no_kept_no_refire
 docs_route_through_script
 fix_first_appends_amendment fix_first_second_run_appends_none fix_first_missing_plan_exit_unchanged
 record_amendments_backfills_once record_amendments_rejects_value_form record_amendments_headless_refused
+record_plan_blind_result record_plan_ambiguous_refused record_plans_dir_missing_refused fix_first_plan_ambiguous_warns
 detach_rejects_value_form detach_rejects_combos detach_headless_launches_nothing detach_second_run_busy detach_busy_near_miss
 detach_launches_finish_child detach_finish_launches_no_post detach_submit_argv_env
 detach_child_not_self_live detach_child_refuse_dms detach_child_timeout_dms detach_child_arms_no_dm detach_child_crash_dms

@@ -1321,6 +1321,31 @@ def _resolve_variant(slug: str, base_dir: str, info: PlanInfo) -> str:
     return selected
 
 
+def _plans_base(plans_dir: str | None = None) -> str:
+    """The plans dir `locate_plan` and `blind_is_clean` search."""
+    return (plans_dir or os.environ.get("PLANS_DIR")
+            or os.path.expanduser("~/claude-plans"))
+
+
+def blind_is_clean(slug: str, plans_dir: str | None = None,
+                   explicit_path: str | None = None) -> bool:
+    """True only when no plan file could belong to `slug`: the plans dir is readable and
+    holds no `{slug}.md`, no `{slug}-N.md` variant and no `<prefix>-{slug}.md` drift
+    candidate, and no explicit plan path was handed in. Anything else is False (fail
+    closed): an owner amendment then needs the plan file."""
+    if not slug or explicit_path:
+        return False
+    base = _plans_base(plans_dir)
+    try:
+        entries = os.listdir(base)
+    except OSError:
+        return False
+    own = re.compile(rf"^{re.escape(slug)}(-\d+)?\.md$")
+    drift = f"-{slug}.md"
+    return not any(own.match(e) or (e.endswith(drift) and len(e) > len(drift))
+                   for e in entries)
+
+
 def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | None = None,
                 content_override: str | None = None) -> PlanInfo:
     """Authoritative explicit path (operator --plan override) first, else variant-aware slug derivation."""
@@ -1330,8 +1355,7 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
         if explicit_path:
             path = explicit_path
         else:
-            base_dir = (plans_dir or os.environ.get("PLANS_DIR")
-                        or os.path.expanduser("~/claude-plans"))
+            base_dir = _plans_base(plans_dir)
             path = _resolve_variant(slug, base_dir, info)
         if not os.path.isfile(path):
             return info

@@ -492,6 +492,8 @@ prefire_phpunit_select() { # <list-file>
 # In subset mode it writes test paths, relative to tools/postplan-harness/, to <list-file>.
 # There is no full mode. An error, a shared input, an unmapped file, or a selection
 # over PYTEST_CAP defers to CI, whose python-tests.yml runs the whole harness suite.
+# Any other changed bin/ file adds the harness tests that name its basename. When that
+# file alone, or the selection with it added, would pass PYTEST_CAP, only that file defers.
 PYTEST_HOME="tools/postplan-harness"
 PYTEST_CAP=25
 PYTEST_MODE=""

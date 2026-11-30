@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-gh-list-limit. Fixtures are inline, apart from the two
+# PR #4278 occurrences, which are committed copies under
+# bin/fixtures/gh-list-limit/. No `git show` runs here, because CI's checkout is
+# shallow.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-gh-list-limit"
+FIXTURES="$REPO_ROOT/bin/fixtures/gh-list-limit"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+
+# mk <case> <relpath>: write stdin to $T/<case>/<relpath>.
+mk() {
+    local path="$T/$1/$2"
+    mkdir -p "$(dirname "$path")"
+    cat > "$path"
+}
+
+# run_case <name> <want_rc> <root> [fixed-string the output must contain]
+run_case() {
+    local name="$1" want="$2" root="$3" pat="${4:-}" out rc=0
+    out="$("$GATE" --root "$root" 2>&1)" || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+        echo "FAIL: $name — want rc $want, got $rc"
+        printf '%s\n' "$out" | sed 's/^/    /'
+        fail=1
+    elif [ -n "$pat" ] && ! grep -qF -- "$pat" <<< "$out"; then
+        echo "FAIL: $name — output lacks: $pat"
+        printf '%s\n' "$out" | sed 's/^/    /'
+        fail=1
+    else
+        echo "ok: $name"
+    fi
+}
+
+# run_argv <name> <want_rc> <cwd> [gate args...]
+run_argv() {
+    local name="$1" want="$2" cwd="$3" rc=0
+    shift 3
+    (cd "$cwd" && "$GATE" "$@") > /dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+        echo "FAIL: $name — want rc $want, got $rc"
+        fail=1
+    else
+        echo "ok: $name"
+    fi
+}
+
+# line_of <file> <fixed-string>: number of the first line holding the string.
+line_of() {
+    grep -nF -- "$2" "$1" | sed -n '1s/:.*//p'
+}
+
+# The two historic calls
+for sha in ef3cc760 01283eff; do
+    r="$T/occurrence_$sha"
+    mkdir -p "$r/bin"
+    cp "$FIXTURES/dev-inbox-$sha.txt" "$r/bin/dev-inbox"
+    run_case "occurrence_$sha" 1 "$r" "bin/dev-inbox:$(line_of "$r/bin/dev-inbox" 'pr list'):"
+done
+
+mk default_limit_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+x=$(gh pr list --state open --json number)
+EOF
+run_case default_limit_flagged 1 "$T/default_limit_flagged" "no --limit"
+
+mk count_check_literal_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+raw=$(gh issue list --limit 1000 --json n)
+:
+:
+count="$(jq 'length' <<< "$raw")" ; [ "$count" -lt 1000 ] || exit 3
+EOF
+run_case count_check_literal_ok 0 "$T/count_check_literal_ok"
+
+mk count_check_jq_length_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 500 --json n > "$f"
+if [ "$(jq 'length' "$f")" -ge 500 ]; then echo w; fi
+EOF
+run_case count_check_jq_length_ok 0 "$T/count_check_jq_length_ok"
+
+mk count_check_variable_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+RAW="$("$GH" pr list --limit "$LIMIT" --json n)"
+if [ "$RAW_COUNT" -ge "$LIMIT" ]; then echo w; fi
+EOF
+run_case count_check_variable_ok 0 "$T/count_check_variable_ok"
+
+mk count_check_infilter_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 200 --json n --jq 'if length >= 200 then error("x") else . end'
+EOF
+run_case count_check_infilter_ok 0 "$T/count_check_infilter_ok"
+
+mk different_number_rejected bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 200 --json n > "$f"
+[ "$(jq 'length' "$f")" -ge 100 ] && exit 1
+EOF
+run_case different_number_rejected 1 "$T/different_number_rejected"
+
+mk non_count_operand_rejected bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 200 --json n > "$f"
+[ "$attempts" -ge 200 ] && exit 1
+EOF
+run_case non_count_operand_rejected 1 "$T/non_count_operand_rejected"
+
+# window_fixture <case> <offset>: the check sits <offset> lines past the call.
+window_fixture() {
+    local i
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'gh pr list --limit 200 --json n > "$f"'
+        for ((i = 1; i < $2; i++)); do echo ':'; done
+        echo '[ "$count" -ge 200 ]'
+    } | mk "$1" bin/x
+}
+window_fixture check_at_41_rejected 41
+run_case check_at_41_rejected 1 "$T/check_at_41_rejected"
+window_fixture check_at_40_ok 40
+run_case check_at_40_ok 0 "$T/check_at_40_ok"
+
+mk message_string_not_call bin/x <<'EOF'
+#!/usr/bin/env bash
+bd_die 3 "gh issue list hit --limit 1000; results may be truncated"
+log "x; gh pr list --limit 5 failed"
+EOF
+run_case message_string_not_call 0 "$T/message_string_not_call"
+
+mk comment_not_call bin/x <<'EOF'
+#!/usr/bin/env bash
+# old: foo; gh pr list --limit 30
+EOF
+run_case comment_not_call 0 "$T/comment_not_call"
+
+mk heredoc_body_skipped bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<'EOF2'
+gh pr list --limit 10
+EOF2
+EOF
+run_case heredoc_body_skipped 0 "$T/heredoc_body_skipped"
+
+mk call_after_heredoc_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<'EOF2'
+gh pr list --limit 10
+EOF2
+gh pr list --limit 10 --json n
+EOF
+r="$T/call_after_heredoc_flagged"
+run_case call_after_heredoc_flagged 1 "$r" "bin/x:$(line_of "$r/bin/x" '--json n'):"
+
+mk marker_above_continued_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+# gh-list-limit-ok: newest rows only, older ones age out
+rows=$("$GH_BIN" pr list --limit 30 \
+    --json n)
+EOF
+run_case marker_above_continued_ok 0 "$T/marker_above_continued_ok"
+
+mk marker_trailing_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 30 --json n # gh-list-limit-ok: newest rows only, older ones age out
+EOF
+run_case marker_trailing_ok 0 "$T/marker_trailing_ok"
+
+mk marker_short_reason_rejected bin/x <<'EOF'
+#!/usr/bin/env bash
+# gh-list-limit-ok: fourteen chars
+gh pr list --limit 30 --json n
+EOF
+reason="$(sed -n 's/^# gh-list-limit-ok: //p' "$T/marker_short_reason_rejected/bin/x")"
+if [ "${#reason}" -ne 14 ]; then
+    echo "FAIL: marker_short_reason_rejected fixture reason is ${#reason} chars, want 14"; fail=1
+fi
+run_case marker_short_reason_rejected 1 "$T/marker_short_reason_rejected"
+
+mk marker_past_code_line_rejected bin/x <<'EOF'
+#!/usr/bin/env bash
+# gh-list-limit-ok: newest rows only, older ones age out
+x=1
+gh pr list --limit 30 --json n
+EOF
+run_case marker_past_code_line_rejected 1 "$T/marker_past_code_line_rejected"
+
+mk head_exempt bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --head "$b" --limit 5 --json n
+EOF
+run_case head_exempt 0 "$T/head_exempt"
+
+mk limit_one_exempt bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --state merged --limit 1 --json n
+EOF
+run_case limit_one_exempt 0 "$T/limit_one_exempt"
+
+mk dash_L_read_as_limit bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --state all -L 100 --json n
+EOF
+run_case dash_L_read_as_limit 1 "$T/dash_L_read_as_limit" "--limit 100"
+
+mk gh_spellings_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+PR_TSV="$("${MORNING_DIGEST_GH:-gh}" pr list --limit 300 --json n)"
+raw="$(gh_retry "$GH" issue list --limit 5 --json n)"
+x="$(cd d && GH_PROMPT_DISABLED=1 "$GH_BIN" pr list \
+    --limit 200 --json n)"
+run "$GH" issue list --repo r --state open
+EOF
+r="$T/gh_spellings_flagged"
+for needle in 'PR_TSV=' 'gh_retry' 'GH_PROMPT_DISABLED' 'run "$GH"'; do
+    run_case "gh_spellings_flagged ($needle)" 1 "$r" "bin/x:$(line_of "$r/bin/x" "$needle"):"
+done
+
+for rel in bin/test-foo bin/lib/a-test-b.sh bin/fixtures/x.sh; do
+    mk test_and_fixture_paths_skipped "$rel" <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 10 --json n
+EOF
+done
+run_case test_and_fixture_paths_skipped 0 "$T/test_and_fixture_paths_skipped"
+
+mk no_shebang_skipped bin/prompt-text <<'EOF'
+Run this to see the open work:
+gh pr list --limit 10
+EOF
+run_case no_shebang_skipped 0 "$T/no_shebang_skipped"
+
+mk sh_suffix_scanned bin/lib/y.sh <<'EOF'
+gh pr list --limit 10 --json n
+EOF
+run_case sh_suffix_scanned 1 "$T/sh_suffix_scanned" "bin/lib/y.sh:1:"
+
+mkdir -p "$T/unknown_flag_exit2/bin" "$T/x/bin" "$T/empty"
+run_argv unknown_flag_exit2 2 "$T/unknown_flag_exit2" --bogus
+run_argv root_equals_form_exit2 2 "$T/unknown_flag_exit2" "--root=$T/x"
+run_argv missing_bin_exit2 2 "$T/empty" --root "$T/empty"
+
+run_case real_tree_clean 0 "$REPO_ROOT"
+
+exit "$fail"

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Fixture: bin/dev-inbox at ef3cc760e7 (PR #4278 thread PRRT_kwDODhWJRc689BGd), trimmed to merged_entries().
+    merged_entries() {
+        local rows num epoch ts branch title url start now
+        local -a out=()
+        rows=$("$GH_BIN" pr list --state merged --search "sort:updated-desc" --limit 30 \
+            --json number,mergedAt,headRefName,title,url \
+            --jq 'sort_by(.mergedAt)[] | [.number, (.mergedAt | fromdate), (.mergedAt | fromdate | localtime | strftime("%Y-%m-%dT%H:%M:%S")), .headRefName, .title, .url] | @tsv' \
+            2>/dev/null) || return 1
+        now=$(date +%s)
+        while IFS=$'\t' read -r num epoch ts branch title url; do
+            case "$num" in ''|*[!0-9]*) continue ;; esac
+            case "$epoch" in ''|*[!0-9]*) continue ;; esac
+            [ -n "${SEEN[$num]:-}" ] && continue
+            SEEN[$num]=1
+            [ "$FIRST" = 1 ] || [ $((now - epoch)) -le "$MAX_AGE" ] || continue
+            out+=("@@ $ts merged ${branch:-?}"$'\n'"  ✅ #$num $title"$'\n'"  $url")
+        done <<< "$rows"
+        start=$(( ${#out[@]} > $1 ? ${#out[@]} - $1 : 0 ))
+        [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[@]:start}"
+        return 0
+    }

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Fixture: bin/dev-inbox at 01283effc6 (PR #4278 thread PRRT_kwDODhWJRc6895C9), trimmed to LIMIT and merged_entries().
+    LIMIT=$(( LAST > 100 ? LAST : 100 ))
+    merged_entries() {
+        local rows num epoch ts branch title url start now
+        now=$(date +%s)
+        local -a out=()
+        rows=$("$GH_BIN" pr list --repo a-jay85/IBL5 --state merged --search "sort:updated-desc" --limit "$LIMIT" \
+            --json number,mergedAt,headRefName,title,url \
+            --jq 'sort_by(.mergedAt)[] | [.number, (.mergedAt | fromdate), (.mergedAt | fromdate | localtime | strftime("%Y-%m-%dT%H:%M:%S")), .headRefName, .title, .url] | @tsv' \
+            2>/dev/null) || return 1
+        while IFS=$'\t' read -r num epoch ts branch title url; do
+            case "$num" in ''|*[!0-9]*) continue ;; esac
+            case "$epoch" in ''|*[!0-9]*) continue ;; esac
+            [ -n "${SEEN[$num]:-}" ] && continue
+            SEEN[$num]=1
+            [ "$FIRST" = 1 ] || [ $((LAST_GOOD - epoch)) -le "$MARGIN" ] || continue
+            # Undo @tsv escapes. It doubles every backslash, so %b is safe here.
+            printf -v title '%b' "$title"
+            out+=("@@ $ts merged ${branch:-?}"$'\n'"  ✅ #$num $title"$'\n'"  $url")
+        done <<< "$rows"
+        LAST_GOOD=$now
+        start=$(( ${#out[@]} > $1 ? ${#out[@]} - $1 : 0 ))
+        [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[@]:start}"
+        return 0
+    }

@@ -133,6 +133,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0293](0293-human-signoff-automatic-rerun.md) | Automatic re-run of a stale human-signoff gate | Accepted | The cron sweep in `bin/settle-pr-status` re-dispatches master's `human-signoff.yml` for a head whose status is missing, pending past 120 minutes, or failure with a newer gallery, at most twice per head. |
 | [0295](0295-ban-direct-season-construction-in-factory.md) | Module factories do not build Season with `new` | Accepted | `BanDirectSeasonConstructionInFactoryRule` (`ibl.factoryDirectSeasonConstruction`) flags `new Season\Season(...)` under `classes/Module/Factories/`; a factory uses `ModuleServices::season()` for the IBL Season or `SharedSeason::get($db, $leagueContext)` for the league's Season. |
 | [0296](0296-stacked-parent-tip-record.md) | Recorded parent tip for stacked branches | Accepted | A stacked branch records its parent boundary in `branch.<b>.iblBaseTip`; `bin/lib/branch-base.sh` owns it and readers stop without a proven tip. |
+| [0297](0297-gh-list-limit-gate.md) | gh list calls compare the row count to the limit | Accepted | `bin/check-gh-list-limit` fails a `gh pr list` or `gh issue list` call in a `bin/` shell file unless it uses `--head` or `--limit 1`, compares a count to its own limit within 40 lines, or carries a `# gh-list-limit-ok:` reason. |
 
 ## When an ADR is Required
 

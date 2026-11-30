@@ -42,6 +42,7 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200000100, 'Bundle Test Player', [
             'teamid' => 4,
+            'dc_teamid' => 4,
             'ordinal' => 50,
             'oo' => 7,
             'r_drive_off' => 6,

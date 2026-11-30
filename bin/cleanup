@@ -197,6 +197,7 @@ check_worktree() {
             skip_note "$wt_name" "could not determine branch (detached HEAD?)"
             return
         fi
+        # gh-list-limit-ok: commit-SHA search matches a handful of PRs; first exact match wins
         det_state=$(cd "$REPO_ROOT" && gh pr list --search "$tip" --state all \
             --json headRefOid,state,number \
             -q '.[] | [.headRefOid, .state, .number] | @tsv' 2>/dev/null \

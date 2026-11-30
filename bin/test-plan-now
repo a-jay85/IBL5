@@ -144,6 +144,64 @@ task_block_line() {
 export PLAN_TIER_HINT_CLAUDE="$TMP/judge-default"
 export PLAN_TIER_HINT_LOG="$TMP/plan-tier-hint.log"
 
+# ── The check-plan memo stub ─────────────────────────────────────────────────
+# PLAN_NOW_CHECK_PLAN is bin/plan-now's seam for the runner's check-plan gate.
+# This wrapper runs the REAL bin/check-plan once per distinct input and replays
+# its exit code and output after that, so every case still gets the real verdict.
+# memo_gate_off / memo_gate_back route the cases that must call the real gate
+# directly (identification, draft recovery, K3).
+# Measured 2026-11-29, local Mac: 213s before the memo, 124s after (89s saved), 46 hits / 19 misses. Removing the export failed: K3 staleness: runner bakes the check-plan memo; check-plan memo is wired; check-plan memo ran the real gate.
+CHECK_PLAN_MEMO="$TMP/check-plan-memo"
+CHECK_PLAN_MEMO_REAL="$(cd "$(dirname "$PLAN_NOW")" && pwd -P)/check-plan"
+CHECK_PLAN_MEMO_DIR="$TMP/check-plan-memo.d"
+CHECK_PLAN_MEMO_CALLS="$TMP/check-plan-memo.calls"
+export CHECK_PLAN_MEMO_REAL CHECK_PLAN_MEMO_DIR CHECK_PLAN_MEMO_CALLS
+mkdir -p "$CHECK_PLAN_MEMO_DIR"
+: > "$CHECK_PLAN_MEMO_CALLS"
+cat > "$CHECK_PLAN_MEMO" <<'MEMO_EOF'
+#!/usr/bin/env bash
+# Memo key: every argument, the plan's bytes, cwd, HOME, PATH, TMPDIR and every
+# CHECK_PLAN_* variable. A change in any of them is a miss and runs the real gate.
+plan="${!#}"
+_h() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+key=$( {
+    printf '%s\n' "$@" "$PWD" "$HOME" "$PATH" "${TMPDIR:-}"
+    env | grep '^CHECK_PLAN' | sort
+    if [ -f "$plan" ]; then _h < "$plan"; else echo "no-file"; fi
+} | _h | cut -d' ' -f1)
+d="$CHECK_PLAN_MEMO_DIR/$key"
+if [ -f "$d/rc" ]; then
+    echo "hit $key" >> "$CHECK_PLAN_MEMO_CALLS"
+else
+    mkdir -p "$d"
+    rc=0
+    "$CHECK_PLAN_MEMO_REAL" "$@" > "$d/out" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$d/rc.tmp" && mv "$d/rc.tmp" "$d/rc"
+    echo "miss $key" >> "$CHECK_PLAN_MEMO_CALLS"
+fi
+cat "$d/out"
+exit "$(cat "$d/rc")"
+MEMO_EOF
+chmod +x "$CHECK_PLAN_MEMO"
+
+MEMO_CALLS_AT_OFF=0
+memo_gate_on() { export PLAN_NOW_CHECK_PLAN="$CHECK_PLAN_MEMO"; }
+memo_gate_off() {
+    unset PLAN_NOW_CHECK_PLAN
+    MEMO_CALLS_AT_OFF=$(wc -l < "$CHECK_PLAN_MEMO_CALLS")
+}
+memo_gate_back() {
+    local now
+    now=$(wc -l < "$CHECK_PLAN_MEMO_CALLS")
+    if [ "$now" -eq "$MEMO_CALLS_AT_OFF" ]; then
+        ok "$1: the real check-plan ran (memo calls unchanged)"
+    else
+        fail "$1: the real check-plan ran (memo calls went $MEMO_CALLS_AT_OFF -> $now)"
+    fi
+    memo_gate_on
+}
+memo_gate_on
+
 # ── The DM + queue stubs ─────────────────────────────────────────────────────
 # PLAN_NOW_DISCORD_DM and PLAN_NOW_AUTOMOUSE_QUEUE are seams in the same shape as
 # PLAN_NOW_CLAUDE. The queue one is not a convenience: the real bin/automouse/queue
@@ -586,6 +644,7 @@ printf '# draft\n\n## Phase 1: Only section\n\nbody\n' > "$NOOUTLINE_DRAFT"
 # promoter. It must live outside $PLANS — every recovery runner wipes $PLANS/*.md.
 GOOD_PLAN="$TMP/good.plan.md"
 
+memo_gate_off
 echo "── identification: the shapes a model actually emits ──"
 
 out=$(run_case "$P" "PLAN_FILE: $P")
@@ -607,6 +666,7 @@ want "list-prefixed + backticked path still identifies the plan" "$out" "plan-no
 out=$(run_case "$P" "PLAN_FILE: $P")
 want "an identified plan actually reaches the check-plan gate" "$out" "RESULT degraded"
 
+memo_gate_back "identification"
 echo "── fail-safe: a bad marker costs 'unconfirmed', never a wrong green ──"
 
 # This is the original bug verbatim: a clean run, a written plan, and a final message
@@ -688,6 +748,7 @@ want    "NO_PLAN skips draft recovery"          "$out" "RESULT no-plan"
 want_no "NO_PLAN never promotes a fresh draft"  "$out" "recovery A"
 want_no "NO_PLAN + fresh draft never queues"    "$out" "automouse-queue (stub): queued"
 
+memo_gate_off
 echo "── draft recovery: a backgrounded architect must not cost the whole run ──"
 
 # 1. Recovery success.
@@ -748,6 +809,44 @@ want    "an unattributable fresh draft is at least reported" "$out" "cannot be a
 out=$(run_case "$P" "PLAN_FILE: $P")
 want    "REGRESSION: marker path still identifies the plan" "$out" "plan-now: new plan -> $P"
 want_no "REGRESSION: marker path never enters recovery"     "$out" "recovery"
+
+memo_gate_back "draft recovery"
+echo "── check-plan memo: same verdict as the real gate ──"
+MEMO_PARITY_CALLS="$TMP/memo-parity.calls"
+MEMO_ONE="$TMP/memo-one-liner.md"
+printf '# stub plan\n' > "$MEMO_ONE"
+for f in "$GOOD_PLAN" "$MEMO_ONE"; do
+    real_rc=0
+    real_out=$("$CHECK_PLAN_MEMO_REAL" --require-must-preserve "$f" 2>&1) || real_rc=$?
+    CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+        --require-must-preserve "$f" >/dev/null 2>&1 || true
+    memo_rc=0
+    memo_out=$(CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+        --require-must-preserve "$f" 2>&1) || memo_rc=$?
+    if [ "$memo_rc" = "$real_rc" ]; then
+        ok "memo hit exit code matches the real check-plan ($(basename "$f"))"
+    else
+        fail "memo hit exit code matches the real check-plan ($(basename "$f")): memo $memo_rc, real $real_rc"
+    fi
+    if [ "$memo_out" = "$real_out" ]; then
+        ok "memo hit output matches the real check-plan ($(basename "$f"))"
+    else
+        fail "memo hit output matches the real check-plan ($(basename "$f"))"
+    fi
+done
+MEMO_PROBE="$TMP/memo-probe.md"
+cp "$GOOD_PLAN" "$MEMO_PROBE"
+CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+    --require-must-preserve "$MEMO_PROBE" >/dev/null 2>&1 || true
+printf '# stub plan\n' > "$MEMO_PROBE"
+probe_rc=0
+CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+    --require-must-preserve "$MEMO_PROBE" >/dev/null 2>&1 || probe_rc=$?
+if [ "$probe_rc" -ne 0 ] && tail -n 1 "$MEMO_PARITY_CALLS" | grep -q '^miss '; then
+    ok "memo: same path with new bytes is a miss and gets the new verdict"
+else
+    fail "memo: same path with new bytes is a miss and gets the new verdict (rc $probe_rc)"
+fi
 
 echo "── marker-omission recovery (leg B): a run that succeeded and forgot PLAN_FILE: ──"
 
@@ -2539,13 +2638,25 @@ kick_ran && fail "K2 non-port plan: the kick stub ran" || ok "K2 non-port plan: 
 
 # K3 a port plan that never reaches the queue is never kicked.
 kick_reset
-KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042
+memo_gate_off
+KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042 -u PLAN_NOW_CHECK_PLAN
 want    "K3 check-plan FAILED: not queued"   "$KOUT" "NOT queued"
 kick_ran && fail "K3 check-plan FAILED: kicked" || ok "K3 check-plan FAILED: never kicked"
+printf '%s\n' "$KRUNNER_TEXT" | grep -qE '^CHECK_PLAN=.*/bin/check-plan$' \
+    && ok "K3 unset seam: runner bakes the real bin/check-plan" \
+    || fail "K3 unset seam: runner bakes the real bin/check-plan"
+kick_reset
+KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042 PLAN_NOW_CHECK_PLAN=
+want    "K3 empty seam: not queued"          "$KOUT" "NOT queued"
+printf '%s\n' "$KRUNNER_TEXT" | grep -qE '^CHECK_PLAN=.*/bin/check-plan$' \
+    && ok "K3 empty seam: runner bakes the real bin/check-plan" \
+    || fail "K3 empty seam: runner bakes the real bin/check-plan"
+memo_gate_back "K3 check-plan FAILED"
 kick_reset
 KSRC="$KICK_STALE_PLAN" kick_run jsb-port-pl-0042
 want    "K3 staleness FAILED: named in the log" "$KOUT" "check-plan-staleness FAILED"
 kick_ran && fail "K3 staleness FAILED: kicked" || ok "K3 staleness FAILED: never kicked"
+want    "K3 staleness: runner bakes the check-plan memo" "$KRUNNER_TEXT" "CHECK_PLAN=$CHECK_PLAN_MEMO"
 kick_reset
 KQFAIL=1 kick_run jsb-port-pl-0042
 want    "K3 queue call FAILED: named in the log" "$KOUT" "automouse-queue failed"
@@ -2766,6 +2877,16 @@ if [ -n "$KICK_SAVE_TMPDIR" ]; then export TMPDIR="$KICK_SAVE_TMPDIR"; else unse
 unset PLAN_NOW_AUTOMOUSE_KICK PLAN_NOW_KICK_LAUNCHCTL PLAN_NOW_KICK_PGREP AUTOMOUSE_STATE_DIR
 rm -rf "$KT"
 # === end automouse kick cases ===
+
+memo_hits=$(grep -c '^hit ' "$CHECK_PLAN_MEMO_CALLS" || true)
+memo_misses=$(grep -c '^miss ' "$CHECK_PLAN_MEMO_CALLS" || true)
+echo "check-plan memo: $memo_hits hits, $memo_misses misses"
+[ "$memo_hits" -ge 1 ] \
+    && ok "check-plan memo is wired: $memo_hits runner calls replayed" \
+    || fail "check-plan memo is wired: no runner call was replayed (PLAN_NOW_CHECK_PLAN never reached a runner)"
+[ "$memo_misses" -ge 1 ] \
+    && ok "check-plan memo ran the real gate $memo_misses times" \
+    || fail "check-plan memo ran the real gate: zero misses"
 
 # Whole-run check: the sandbox agents dir stayed empty across every dry-run call site.
 sandbox_agents_files=$(find "$HOME/Library/LaunchAgents" -type f 2>/dev/null)

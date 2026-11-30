@@ -2177,6 +2177,46 @@ test_pace_verdict_clamps() {
     assert_eq pace_clamp:far-floor 60 "$(printf '%s' "$out" | cut -d' ' -f4)"
 }
 
+# An owner burn deadline before the reset aims the week at 100%: go below it, wait
+# until the reset at it. Past, garbled, missing and too-late deadlines are ignored.
+test_pace_verdict_burn_deadline() {
+    new_env
+    # usage_zone reads the real clock, so the reset sits 150 hours after the real now.
+    local out f="$IBL5_USAGE_GATE_STATE_DIR/burn-deadline" now PACE_RS
+    now=$(date +%s)
+    PACE_RS=$(( now + 150 * 3600 ))
+    printf '%s\n' "$(( PACE_RS - 80 * 3600 ))" > "$f"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
+    assert_eq burn:go "go 34 100 0" "$out"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 100 "$PACE_RS")' $now")
+    assert_eq burn:full-waits-to-reset "wait 100 100 540000" "$out"
+    assert_eq burn:helper "$(( PACE_RS - 80 * 3600 ))" \
+        "$(gate_run "usage_burn_deadline '$(pace_json 5 34 "$PACE_RS")' $now")"
+    printf '%s\n' "$(( now - 60 ))" > "$f"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
+    assert_eq burn:past-ignored wait "${out%% *}"
+    printf 'wed 9pm\n' > "$f"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
+    assert_eq burn:garbled-ignored wait "${out%% *}"
+    printf '%s\n' "$(( PACE_RS + 60 ))" > "$f"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
+    assert_eq burn:after-reset-ignored wait "${out%% *}"
+    rm -f "$f"
+    out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
+    assert_eq burn:missing-ignored wait "${out%% *}"
+}
+
+# usage_zone reads the real clock, so this case builds a reset 5 days out.
+test_zone_burn_deadline_normal() {
+    new_env
+    local real rs f="$IBL5_USAGE_GATE_STATE_DIR/burn-deadline"
+    real=$(date +%s)
+    rs=$(( real + 120 * 3600 ))
+    assert_eq burn_zone:drain-without drain "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
+    printf '%s\n' "$(( real + 60 * 3600 ))" > "$f"
+    assert_eq burn_zone:normal-with normal "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
+}
+
 test_runner_priority_burndown_loop() {
     new_env
     assert_eq prio_burndown_loop 4 "$(gate_run "usage_runner_priority burndown-loop")"

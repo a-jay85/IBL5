@@ -441,6 +441,12 @@ _DM_SUBSTR_SHAPES = [
     'echo "${chunk:0:TO=0}"',
     'echo "${chunk:TO++}"',
     'echo "${chunk: -(TO=1)}"',
+    # Special parameters take an offset too.
+    'echo "${?:TO=0}"',
+    'echo "${#:TO=0}"',
+    'echo "${-:TO=0}"',
+    'echo "${$:TO=0}"',
+    'echo "${!#:TO=0}"',
 ]
 _DM_DBL_BRACKET_SHAPES = [
     "[[ TO=5 -eq 5 ]]",
@@ -450,6 +456,10 @@ _DM_DBL_BRACKET_SHAPES = [
     "[[ TO+=1 -eq 5 ]]",
     "if [[ TO=5 -eq 5 ]]; then :; fi",
     '[[ "TO = 6" -eq 6 ]]',
+    # `[[` glued to the operator before it.
+    "true;[[ TO=5 -eq 5 ]]",
+    "true &&[[ ++TO -eq 5 ]]",
+    "[[ $a =~ [[:alpha:]] && TO=5 -eq 5 ]]",
 ]
 _DM_PRINTF_V_SHAPES = [
     "printf \"-vTO\" '%s' 123",
@@ -461,6 +471,7 @@ _DM_PRINTF_V_SHAPES = [
 _DM_LOCAL_INT_SHAPES = [
     "local -i x='TO=5'",
     "local -ri x=TO=5",
+    "local +x -i y='TO=5'",
 ]
 # Near misses: bash assigns nothing here, and the detector must stay quiet.
 _DM_NEAR_MISS_SHAPES = [

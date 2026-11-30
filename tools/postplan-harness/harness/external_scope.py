@@ -50,8 +50,8 @@ _DM_ARITH_SET_RE = re.compile(
 )
 # An assignment, compound assignment, `++` or `--` inside text bash evaluates as arithmetic.
 _DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
-# The name part of `${name:`, `${1:`, `${@:`, `${!name:`; a `[..]` subscript may follow.
-_DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*])")
+# The name part of `${name:`, `${1:`, `${@:`, `${?:`, `${!name:`; a `[..]` subscript may follow.
+_DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
 _DM_PRINTF_RE = re.compile(r"\bprintf\b")
 _DM_LOCAL_RE = re.compile(r"\blocal\b")
@@ -761,7 +761,7 @@ def _dm_dbl_bracket_sets(text: str) -> bool:
     words = _dm_shell_words(text)
     inside = False
     for k, w in enumerate(words):
-        if w == "[[":
+        if w.endswith("[["):  # `[[`, or glued to an operator as in `;[[` and `&&[[`
             inside = True
         elif w.startswith("]]"):
             inside = False
@@ -787,7 +787,7 @@ def _dm_local_int_sets(text: str) -> bool:
         words = _dm_shell_words(text[m.end():])
         opts = []
         for w in words:
-            if not w.startswith("-"):
+            if not w.startswith(("-", "+")):  # `+x` may sit before `-i`
                 break
             opts.append(w)
         if not any("i" in w for w in opts):

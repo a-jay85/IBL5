@@ -620,6 +620,14 @@ chk 'xargs -rI{} go test needs go' eq "$(route 'seq 3 | xargs -rI{} go test ./..
 chk 'xargs -ri{} bun test needs bun' eq "$(route 'seq 3 | xargs -ri{} bun test')" 'CI bun'
 chk 'xargs -0n1 echo go test adds no need' eq "$(route 'seq 3 | xargs -0n1 echo go test')" 'CI '
 chk 'xargs -rI{} php localhost URL rewritten' eq "$(row_rewrite 'seq 1 | xargs -rI{} php x.php http://localhost/ibl5/')" 'seq 1 | xargs -rI{} php x.php http://localhost:8080/ibl5/'
+chk 'xargs sh -c php URL rewritten' eq "$(row_rewrite "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'")" "seq 1 | xargs -I{} sh -c 'php x.php http://localhost:8080/ibl5/'"
+chk 'xargs sh -c bunx URL rewritten' eq "$(row_rewrite 'seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"')" 'seq 1 | xargs -I{} sh -c "bunx x http://localhost:8080/ibl5/"'
+chk 'URL piped into xargs php rewritten' eq "$(row_rewrite 'printf http://localhost/ibl5/ | xargs php x.php')" 'printf http://localhost:8080/ibl5/ | xargs php x.php'
+chk 'grep pattern after xargs sh -c unchanged' eq "$(row_rewrite "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/' | grep -q 'http://localhost/ok'")" "seq 1 | xargs -I{} sh -c 'php x.php http://localhost:8080/' | grep -q 'http://localhost/ok'"
+chk 'grep pattern before the xargs pipeline unchanged' eq "$(row_rewrite 'grep -q http://localhost/ f && printf http://localhost/ | xargs php x.php')" 'grep -q http://localhost/ f && printf http://localhost:8080/ | xargs php x.php'
+chk 'expected URL after $(xargs php) unchanged' eq "$(row_rewrite 'test "$(printf http://localhost/ | xargs php x.php)" = "http://localhost/ok"')" 'test "$(printf http://localhost:8080/ | xargs php x.php)" = "http://localhost/ok"'
+IN_PHP="docker compose exec -T php sh -c 'printf http://localhost/ | xargs php x.php'"
+chk 'xargs php inside the php container unchanged' eq "$(row_rewrite "$IN_PHP")" "$IN_PHP"
 end_case
 
 # --- Partition: encode keeps the CI records, local prints the rest -----------

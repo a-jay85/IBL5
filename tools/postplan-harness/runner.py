@@ -2658,12 +2658,6 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         # and no arming path can fire on it.
         if kind == "actionable":
             skipped = _meta_check_skip(gh, pr, res, names, out_dir, log=log, run_started=run_started)
-            if skipped is None:
-                note = (f"ci-fix skipped - Meta checks log still in progress after "
-                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
-                log(f"phase7 {note}")
-                trail.append(note)
-                break
             if skipped:
                 trail.append(cifix.meta_skip_note(skipped))
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
@@ -2672,11 +2666,18 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
                 return sha, outcome
             # Own-gate skip (backlog#2010): phase 2 recorded a failing gate that this PR's
-            # own diff changes, so ci-fix cannot fix it. Runs only after the log-based skip
-            # declined, reads no CI log, and returns `outcome` unchanged (CI stays red).
+            # own diff changes, so ci-fix cannot fix it. Runs after the log-based skip
+            # declined or its log stayed in progress (it reads no CI log), and returns
+            # `outcome` unchanged (CI stays red).
             own_gates = _own_gate_skip(git, res, names, out_dir, worktree=worktree,
                                        plan_text=_ci_fix_plan_text(res, fixture),
                                        diff_base=diff_base)
+            if skipped is None and not own_gates:
+                note = (f"ci-fix skipped - Meta checks log still in progress after "
+                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
             if own_gates:
                 recorded = [f.get("name") for f in (res.meta_check_failures or [])]
                 trail.append(cifix.own_gate_skip_note(own_gates, recorded))

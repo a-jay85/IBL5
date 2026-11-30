@@ -240,6 +240,8 @@ def test_ci_fix_loop_skips_meta_only_when_log_still_in_progress(monkeypatch, tmp
 
 def test_ci_fix_loop_runs_when_gate_not_in_diff(monkeypatch, tmp_path):
     res, gh = _loop_setup(monkeypatch, tmp_path)
+    # A finished log: a log still in progress ends the loop before any LLM call (#4339).
+    gh.logs["9001"] = "Meta checks\tRun bin/check-other\t2026-10-11T09:30:00Z failed\n"
     llm = ScriptedLlm()
     r = _run(monkeypatch, tmp_path, _OwnDiffGit([]), gh, llm, failed=NAMES_4202,
              res=res, commit=("",))

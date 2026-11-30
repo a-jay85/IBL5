@@ -852,11 +852,17 @@ def _dm_local_int_decls(text: str) -> Iterator[None]:
     for m in _DM_LOCAL_RE.finditer(text):
         words, parsed = _dm_shell_words(text[m.end():])
         opts = []
+        expands = False
         for w in words:
+            # `$o`, `${o}`, a backtick, a brace or a glob can expand to `-i`, so `local $o x=..`
+            # cannot be read. A name such as `x=$y` cannot turn into an option.
+            if w[:1] in ("$", "`", "{", "*", "?", "[", "~"):
+                expands = True
+                break
             if not w.startswith(("-", "+")):  # `+x` may sit before `-i`
                 break
             opts.append(w)
-        if not parsed and len(opts) == len(words):
+        if expands or (not parsed and len(opts) == len(words)):
             yield None  # the parse failed before the options ended
             continue
         if not any("i" in w for w in opts):

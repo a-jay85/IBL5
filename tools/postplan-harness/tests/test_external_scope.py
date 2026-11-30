@@ -480,6 +480,10 @@ _DM_LOCAL_INT_SHAPES = [
     "local -i x='TO=5'",
     "local -ri x=TO=5",
     "local +x -i y='TO=5'",
+    # An expansion in option position becomes `-i` only when bash runs it.
+    "o=-i; local $o x='TO=5'",
+    "o=-i; local -r $o x='TO=5'",
+    "o=-i; local ${o} x='TO=5'",
 ]
 # Near misses: bash assigns nothing here, and the detector must stay quiet.
 _DM_NEAR_MISS_SHAPES = [
@@ -494,6 +498,7 @@ _DM_NEAR_MISS_SHAPES = [
     pytest.param('[ "$a" = b ]', id="single_bracket"),
     pytest.param("test TO=5 -eq 5", id="test_builtin"),
     pytest.param("local x='TO=5'", id="local_plain"),
+    pytest.param("local x=$y", id="local_value_expansion"),
     pytest.param('echo "${chunk:i}" $((i + 1))', id="arith_counter"),
     pytest.param('echo "${chunk:0:$CAP}"', id="arith_cap"),
     pytest.param('echo "${chunk:${#cut}}"', id="arith_length"),

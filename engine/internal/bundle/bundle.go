@@ -68,6 +68,10 @@ type Team struct {
 	// ΣMIN/5 over the full roster, backup.teamDF0). nil when the roster has no
 	// real-life minutes; the sim then keeps the rating-path bucket-3 weight.
 	DF0 *float64 `json:"df0,omitempty"`
+	// StrategyAdj is the raw staff value JSB reads at +0x12c of the team's
+	// coach record (1..5, 3 neutral; see backup.ReadStaffAdj). 0 means absent
+	// and maps to no adjust, so bundles without the key behave as before.
+	StrategyAdj int `json:"strategy_adj,omitempty"`
 }
 
 // Player carries the source-of-truth ratings from ibl_plr plus depth-chart

@@ -380,6 +380,11 @@ type AssembleOptions struct {
 	// .plb depth-chart file (see ReadPlb). A nil map means no .plb was present:
 	// every player's DCMinutes falls back to 0, the historical behavior.
 	Minutes map[int]int
+	// StrategyAdj maps team ID -> the raw +0x12c staff value, parsed by
+	// ReadStaffAdj from the snapshot's .lge option and .fro staff file. A nil
+	// map is neutral for every team: no .lge was present, or the league uses
+	// "do not use team scouting and coaching".
+	StrategyAdj map[int]int
 }
 
 // ToBundle assembles a parsed .plr roster and .sch schedule into a
@@ -497,6 +502,11 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	teams := make([]bundle.Team, 0, len(teamIDs))
 	for _, id := range teamIDs {
 		t := bundle.Team{TeamID: id, Name: fmt.Sprintf("team-%d", id)}
+		adj, err := strategyAdjFor(opts.StrategyAdj, id)
+		if err != nil {
+			return bundle.Bundle{}, err
+		}
+		t.StrategyAdj = adj
 		if ra := rates[id]; ra != nil && ra.gp > 0 {
 			t.DRBRate = float64(ra.drb) / float64(ra.gp) * teamDRBRateBase
 			t.ASTRate = float64(ra.ast) / float64(ra.gp) * teamASTRateBase

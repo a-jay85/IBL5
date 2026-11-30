@@ -601,6 +601,17 @@ chk "! php localhost URL rewritten" eq "$(row_rewrite '! php x.php http://localh
 chk "cd && ! php localhost URL rewritten" eq "$(row_rewrite 'cd ibl5 && ! php x.php http://localhost/api')" 'cd ibl5 && ! php x.php http://localhost:8080/api'
 end_case
 
+# A command that xargs runs is a command word for the stack needs. An option
+# the xargs pattern does not know, or a plain echo argument, adds no need.
+start_case case_xargs_command_words
+chk 'xargs -I{} actionlint needs actionlint (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -I{} actionlint x.yml')" 'CI actionlint'
+chk 'xargs -P 4 -n 1 actionlint needs actionlint (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -P 4 -n 1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -I{} go test needs go (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -I{} go test ./...')" 'CI go'
+chk 'unknown long option adds no need (a --[a-z-]+ list would)' eq "$(route 'seq 3 | xargs --unknown actionlint x.yml')" 'CI '
+chk 'xargs echo bunx adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo bunx')" 'CI '
+chk 'echo go test adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo go test')" 'CI '
+end_case
+
 # --- Partition: encode keeps the CI records, local prints the rest -----------
 # PARTITION_PLAN has three matrix rows and one mutation record per row. Row 1
 # routes CI; row 2 (bin/db-query) and row 3 (bash scripts/x.sh) stay local.

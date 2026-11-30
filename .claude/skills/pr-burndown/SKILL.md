@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-11-28
+last_verified: 2026-11-29
 ---
 
 # /pr-burndown
@@ -49,6 +49,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - Fix-first approval, PR head unchanged: the fix has not landed. Launch the fix job the `condition:` line names.
 - Fix-first approval, PR head moved past it: run `bin/owner-approve N --finish --detach`.
 - A fix-first line that reads `amendment: MISSING` comes first. Run `bin/owner-approve N --record-amendments` before the fix job or the finish, so the reviewer sees the scope.
+- `--record-amendments` prints `RESULT: plan-blind` and exits 0 on a branch with no plan, which is a success. `RESULT: refused` and a `NOT RECORDED` card line mean a plan may exist and the amendment was not written.
 - No card may recommend undoing or reverting work an approval's Condition asked for. A kept bullet that says revert does not override the Condition.
 - Send no sign-off card for an approval the owner already gave. Run each finish as a foreground `bin/owner-approve N --finish --detach`. The job arms when the PR's diff still matches the approved one. Card the PR again only when the job refuses because the PR's own lines changed, and say on the card what changed since the approval.
 - When a PR is NOT READY and its only blockers sit in the PR body's kept-unplanned block, offer the owner `bin/owner-approve N "<words>" --detach` as the path. The approval accepts those listed items for the current diff and re-runs post-plan once. Never suggest a hand merge over the verdict.
@@ -206,7 +207,7 @@ It prints the live state the card needs:
 - **Fidelity evidence.** When the card data has a `fidelity-evidence:` row, the page prints its status words with the SHAs removed. Post-plan writes it for a PR that edits `tools/postplan-harness/harness/fidelity.py`. It compares stored verdicts only and does not change the hold. The page keeps STALE, missing, malformed, unknown and NOT RUN statuses in words.
 - **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments.
 - **Live run and worktree:** any live post-plan label, and the PR's worktree path.
-- **Owner approvals:** each `bin/owner-approve` comment, oldest first. Each row gives the mode, the approved head and whether the PR head moved past it, then the owner's words, the `condition:` line, any `kept:` bullets and, for a fix-first approval, `amendment: recorded`, `MISSING` or `no plan file`.
+- **Owner approvals:** each `bin/owner-approve` comment, oldest first. Each row gives the mode, the approved head and whether the PR head moved past it, then the owner's words, the `condition:` line, any `kept:` bullets and, for a fix-first approval, `amendment: recorded`, `MISSING`, `in approval comment (plan-blind)` or `NOT RECORDED (no plan resolved; one may exist)`.
 
 A field that prints `unknown (fetch failed)` gets ❌ on the page, and its row stays visible. Never fill it from an
 earlier fetch. Read the thread bodies or the full verdict only when the card needs more

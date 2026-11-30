@@ -1,6 +1,6 @@
 ---
 description: /post-plan Phase 5.5 — plan-intent fidelity review (a carry-forward gate that skips the spawn on an unchanged tree and plan, otherwise one Opus reviewer spawn, plus one bounded re-review after remediation), verdict parse, remediation, and sticky merge-digest comment.
-last_verified: 2026-11-27
+last_verified: 2026-11-29
 ---
 
 # /post-plan Phase 5.5: plan-intent fidelity review & merge digest
@@ -208,6 +208,8 @@ Appending a metadata line is **not** editing the verdict: the word, the findings
 Load the procedure in place: `git show <MASTER_SHA>:.claude/review-shared/_phase65-remediation.md`. Run it as written, including its step 2 clean-tree precondition (`STOP: worktree dirty before remediation`) and its fifth-file gate handoff to one `subagent_type: "sonnet-5-5"` delegate. On the harness path, the harness commits and pushes after the phase exits. On the skill-fallback path, the `/post-plan` skill's own commit and push phases follow. The harness engine adds one bounded exception to the gate-owning deny: a `.claude/rules/*.md` file that a `[BLOCKING]` finding names and the PR already changes may be edited and committed, within the size and frontmatter limits in `tools/postplan-harness/harness/fidelity_filefix.py`; every other gate-owning path stays denied and a mixed commit is discarded whole. The skill engine keeps the full deny.
 
 For findings tagged `[unplanned-scope]`, both engines use one classifier, but only the harness passes it the owner amendments. The harness calls `harness/unplanned_scope.py` directly and passes the backed amendments in. The skill engine runs it as `(cd "$WT/tools/postplan-harness" && python3 -m harness.unplanned_scope --verdict <verdict> --plan <plan> --base <MASTER_SHA> --worktree "$WT")` and follows `_phase65-remediation.md` step 3 for each line. That command checks no amendments, because backing one needs the PR's approval comments. It can print `REMOVE` for a finding whose owner quote comes from an `## Owner amendments` entry.
+
+On a plan-blind run the runner builds `plan.md` as the plan-blind marker plus the backed comment amendments. It writes the bare marker when there are none, when the comments are unreadable, or when a plan file may exist for the branch.
 
 On the skill engine, when the plan has an `## Owner amendments` section, run the backing check below before you act on any tagged line. Anyone who can edit the plan can write an entry there, so an entry alone proves nothing. `<plan>` is the same absolute path the classifier command takes. The `${VAR:-...}` defaults let a test drive the block. A live run never sets them.
 

@@ -21,13 +21,14 @@
 #   no PR, nothing found                              STALL (DM: no trace)
 #   no row in flight                                  FIRE webhook
 #
-# An unchanged fire refires after 6 hours. It never refires on time alone while
-# every active id in blockers.json is row-scoped ("<kind>:<row>") and at least one
-# is in the owner bucket: a rerun would stop on the same blocker. It then fires
-# again only when the ledger, the recording, blockers.json, or the engine code on
-# master changes. A merged engine fix is what lets begin's replay reopen a blocked
-# row. An active id with no colon (machine, VM or checkout) keeps the 6-hour timer,
-# because only a later loop run clears it.
+# An unchanged fire refires after 6 hours. While every active id in blockers.json
+# is row-scoped ("<kind>:<row>"), at least one is in the owner bucket and no fixer
+# record is open, a rerun would stop on the same blocker, so it waits 24 hours
+# instead. Before then it fires again only when the ledger, the recording,
+# blockers.json, or the engine code on master changes. A merged engine fix is what
+# lets begin's replay reopen a blocked row. An active id with no colon (machine, VM
+# or checkout) or an open fixer record keeps the 6-hour timer, because only a later
+# loop run clears either one.
 #
 # One webhook POST, one automouse kick and one DM per new stall key per run.
 # A gh failure on any row aborts the run before any action. Any unexpected error
@@ -77,6 +78,9 @@ MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 STALE_AGE_S=14400
 MUTEX_STALE_S=60
 REFIRE_S=21600
+# Owner suppression still retries once a day: a run that died after the webhook,
+# a pin test past its grace, or an owner id no run clears would stay quiet forever.
+OWNER_CEIL_S=86400
 SCHEDULE_DELAY_S=120
 FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
 INFLIGHT_FILTER='.rows[] | select(.status == "captured" and (.plan_slug // "") != "") | "\(.id) \(.plan_slug)"'
@@ -130,14 +134,16 @@ sha256_of() {
     fi
 }
 
-# owner_blocked: true when every active blocker id is row-scoped (it has a colon)
-# and at least one is in the owner bucket. Only a loop run clears an id with no
-# colon, so one such id keeps the timer.
+# owner_blocked: true when every active blocker id is row-scoped (it has a colon),
+# at least one is in the owner bucket, and no fixer record is open. Only a loop run
+# clears an id with no colon, and only a loop run sees a fix PR merge
+# (fixer.clear_merged), so either one keeps the timer.
 owner_blocked() {
     [ -f "$BLOCKERS_FILE" ] || return 1
     jq -e '(.active // {}) as $a
         | ($a | keys | all(contains(":")))
-          and ($a | to_entries | any(.value | type == "object" and .bucket == "owner"))' \
+          and ($a | to_entries | any(.value | type == "object" and .bucket == "owner"))
+          and ((.fixer.open // {}) | length == 0)' \
         "$BLOCKERS_FILE" >/dev/null 2>&1
 }
 
@@ -484,12 +490,13 @@ main() {
     # A cache line written before the third field existed has no extra. Count it as
     # unchanged and record the current one, so the upgrade itself fires nothing.
     if [ "$fp" = "$last_fp" ] && owner_blocked \
+        && [ $((NOW - last_at)) -lt "$OWNER_CEIL_S" ] \
         && { [ -z "$last_extra" ] || [ "$extra" = "$last_extra" ]; }; then
         if [ -z "$last_extra" ] && [ "$DRY_RUN" != 1 ]; then
             printf '%s %s %s\n' "$fp" "$last_at" "$extra" > "$LAST.tmp"
             mv "$LAST.tmp" "$LAST"
         fi
-        echo "decision: fire suppressed (owner blocker active; waiting for a ledger, blocker or engine change)"
+        echo "decision: fire suppressed (owner blocker active; waiting for a ledger, blocker or engine change, or the 24 h retry)"
         return 0
     fi
     if [ "$fp" = "$last_fp" ] && ! owner_blocked && [ $((NOW - last_at)) -lt "$REFIRE_S" ]; then

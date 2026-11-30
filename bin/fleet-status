@@ -830,6 +830,7 @@ PR_CACHE_SECS=60
 load_open_prs() {
     local raw
     # shellcheck disable=SC2016  # the $ in --jq is jq syntax, not a shell expansion
+    # gh-list-limit-ok: dashboard for a reader; a branch past 200 open PRs shows no PR
     raw="$(cd "$MAIN_CHECKOUT" 2>/dev/null && GH_PROMPT_DISABLED=1 "$GH_BIN" pr list \
         --state open --limit 200 --json number,headRefName,isDraft,autoMergeRequest,url \
         --jq '.[] | [.headRefName, (.number|tostring), (if .isDraft then "draft" elif .autoMergeRequest then "auto" else "open" end), .url] | @tsv' \

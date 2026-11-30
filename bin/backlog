@@ -173,13 +173,16 @@ case "$CMD" in
         if [ $# -eq 0 ]; then
             printf 'search requires a <term>\n' >&2; exit 2
         fi
-        run "$GH" issue list --repo "$REPO" --state open --search "$*"
+        # gh-list-limit-ok: terminal passthrough to a reader; bin/lib/burndown.sh dies at 1000 open issues
+        run "$GH" issue list --repo "$REPO" --state open --limit 1000 --search "$*"
         ;;
     open)
         if [ $# -eq 0 ]; then
-            run "$GH" issue list --repo "$REPO" --state open
+            # gh-list-limit-ok: terminal passthrough to a reader; bin/lib/burndown.sh dies at 1000 open issues
+            run "$GH" issue list --repo "$REPO" --state open --limit 1000
         else
-            run "$GH" issue list --repo "$REPO" --state open --label "$1"
+            # gh-list-limit-ok: terminal passthrough to a reader; bin/lib/burndown.sh dies at 1000 open issues
+            run "$GH" issue list --repo "$REPO" --state open --limit 1000 --label "$1"
         fi
         ;;
     new)
@@ -206,6 +209,7 @@ case "$CMD" in
         JQ_FILTER=".[] | select(.body | startswith(\"$PR_URL\"))"
         JQ_FILTER+=" | select(.body | ltrimstr(\"$PR_URL\") | test(\"^[0-9]\") | not)"
         JQ_FILTER+=" | \"#\\(.number) \\(.title)\""
+        # gh-list-limit-ok: terminal passthrough to a reader; bin/lib/burndown.sh dies at 1000 open issues
         run "$GH" issue list --repo "$REPO" --state open --limit 1000 \
             --json number,title,body --jq "$JQ_FILTER"
         ;;

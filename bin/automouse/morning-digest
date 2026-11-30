@@ -326,6 +326,7 @@ else
   # Link each slug to its PR. One `gh pr list` for the whole digest, matched on the
   # exact head branch (the slug is the branch bin/wt-new creates). A gh failure or a
   # slug with no PR renders the bare slug. URLs sit in <> so Discord shows no embed.
+  # gh-list-limit-ok: digest link lookup; a slug past the newest 300 PRs renders as plain text
   PR_TSV="$("${MORNING_DIGEST_GH:-gh}" pr list --repo a-jay85/IBL5 --state all --limit 300 \
     --json headRefName,url --jq '.[] | [.headRefName, .url] | @tsv' 2>/dev/null || true)"
   plan_link() {

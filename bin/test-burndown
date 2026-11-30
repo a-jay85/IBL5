@@ -475,6 +475,12 @@ cim_cases() {
     printf '%s\n' '# Inline' "$F"'bd_plan_refs'"$F"' is the helper' 'closes IBL5-backlog#74' "$F" 'x' "$F" > "$P/inline.md"
     printf '%s\n' '# Open fence' "$F" 'closes IBL5-backlog#76' > "$P/open-fence.md"
     printf '# Latin-1\ncaf\351\ncloses IBL5-backlog#77\n' > "$P/latin1.md"
+    printf '%s\n' '# Lists' \
+        'Closes a-jay85/IBL5-backlog#78, a-jay85/IBL5-backlog#79' \
+        'fixes IBL5-backlog#80 and IBL5-backlog#81' \
+        '**resolves:** `a-jay85/IBL5-backlog#82`, `a-jay85/IBL5-backlog#83`, and `a-jay85/IBL5-backlog#84` & IBL5-backlog#85' \
+        'closes IBL5-backlog#86; IBL5-backlog#87 is later, IBL5-backlog#88 too' \
+        'and IBL5-backlog#89' > "$P/lists.md"
     printf '%s\n' '[{"number":902,"body":"Defers IBL5-backlog#69 to a later PR"}]' > "$T/fx/prs-open.json"
     printf '%s\n' '# Queued' '## Out of Scope' '- a-jay85/IBL5-backlog#70 stays for later' > "$T/home/queue-defer.md"
     ln -sf "$T/home/queue-defer.md" "$QDIR/defer-task.md"
@@ -497,6 +503,13 @@ cim_cases() {
     cim_held "CIM: #75 worktree plan commitment holds through source 5" 75 "worktree wt-75"
     cim_held "CIM: #76 ref after a fence left open still holds" 76 "plan open-fence.md"
     cim_held "CIM: #77 non-UTF-8 byte does not abort the scan" 77 "plan latin1.md"
+    local ln
+    for ln in 78 79 80 81 82 83 84 85 86; do
+        cim_held "CIM: #$ln keyword list ref holds" "$ln" "plan lists.md"
+    done
+    cim_absent "CIM: #87 ref after a semicolon not held" 87
+    cim_absent "CIM: #88 list does not restart after a break" 88
+    cim_absent "CIM: #89 list does not carry to the next line" 89
     cim_absent "CIM: #61 deferral-only plan mention not held" 61
     cim_absent "CIM: #62 fenced closes bullet not held" 62
     cim_absent "CIM: #65 keyword inside a word not held" 65
@@ -504,7 +517,7 @@ cim_cases() {
     cim_absent "CIM: #68 not held by a later section or by number 680" 68
     cim_absent "CIM: #70 deferral-only queue entry not held" 70
     cim_absent "CIM: #71 deferral-only worktree plan not held" 71
-    rm -f "$P"/{deferred,fenced,caps,deco,unresolved,nonadjacent,section,section-end,longer,nested,refs,inline,open-fence,latin1,wt-71,wt-75}.md \
+    rm -f "$P"/{deferred,fenced,caps,deco,unresolved,nonadjacent,section,section-end,longer,nested,refs,inline,open-fence,latin1,lists,wt-71,wt-75}.md \
         "$QDIR/defer-task.md" "$T/home/queue-defer.md" "$T/cim.tsv"
     rm -rf "$T/fx/wt"
     echo '[]' > "$T/fx/prs-open.json"

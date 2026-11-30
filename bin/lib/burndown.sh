@@ -199,6 +199,7 @@ bd_wt_state() {
 # plan commits to. A ref counts when a closing keyword sits right before it
 # (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, refs; any
 # case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
+# when it follows such a ref on the same line in a comma, "and" or "&" list,
 # or when it sits inside a "## Backlog issues" section. Fenced lines never
 # count; a fence closes only on the same character, at least as long, with no
 # info string. A fence still open at end of file is broken markdown, so every
@@ -228,7 +229,7 @@ bd_plan_refs() {
         { lc = tolower($0) }
         /^##?[[:space:]]/ { inbl = (lc ~ /^##[[:space:]]+backlog issues[[:space:]]*$/) }
         {
-            rest = lc
+            rest = lc; kw = 0
             while (match(rest, /ibl5-backlog#[0-9]+/)) {
                 n = substr(rest, RSTART + 13, RLENGTH - 13)
                 pre = substr(rest, 1, RSTART - 1)
@@ -236,7 +237,9 @@ bd_plan_refs() {
                 if (inbl) { print FILENAME "\t" n; continue }
                 sub(/[a-z0-9_.-]+\/$/, "", pre)
                 sub(/[[:space:]*(:`[]+$/, "", pre)
-                if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) print FILENAME "\t" n
+                if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) kw = 1
+                else if (pre !~ /^[[:space:]*)`]*(,([[:space:]]*(and|&))?|and|&)$/) kw = 0
+                if (kw) print FILENAME "\t" n
             }
         }
         END { flush() }

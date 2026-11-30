@@ -1,6 +1,6 @@
 ---
 description: Truly-manual matrix rows tagged post-merge render under a separate ## After merge PR-body section outside the Phase 6.5 condition (1) window, and a merge workflow job posts them as a checklist comment.
-last_verified: 2026-11-28
+last_verified: 2026-11-30
 ---
 
 # ADR-0198: Post-merge manual rows move to an After merge section
@@ -63,3 +63,11 @@ A row tagged `[auto:mac agent-row]` now lets a Claude session on the owner's Mac
 - Every failure exits nonzero and reaches the existing failure DM.
 - Rows that need anything else stay `[manual]`.
 - An `agent-row` row starts a Claude session, so `bin/post-merge-run` runs it only when `PMR_USAGE_ZONE` is `normal`. `bin/pr-cycle-tick` reads the usage zone before the sweep and passes it in. In any other zone the row stays pending for a later sweep. Every other step kind still runs in every zone, which narrows the 2026-11-20 statement that the sweep spends no Claude.
+
+## Update (2026-11-30): held agent-row rows expire with a DM
+
+The 2026-11-28 update left a row that the usage zone defers pending, with no trace in the runner's state. `bin/post-merge-run` only lists PRs merged in the last `WINDOW_DAYS` (14) days, so a row held past that window dropped with no DM (backlog issue 2049).
+
+The runner now writes `held/<pr>.row<N>` under its state dir, holding the merge epoch, the first time it defers an agent-row row. A run in the normal zone that runs the row deletes the marker. At the start of each sweep, before the PR loop, the runner expires every held marker whose merge is at least `WINDOW_DAYS` old. It writes the done marker with result `held-expired` and sends the owner the usual failure DM. The DM names the PR, the row number and the step name, and it carries no row text. An expired row never runs automatically afterwards, so the owner runs it by hand. A dry run writes no held marker and expires nothing.
+
+A row that no sweep ever saw still drops with no DM. That happens only when the sweep was paused for the PR's whole window.

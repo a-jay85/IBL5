@@ -29,7 +29,8 @@
 #      under the own remote ref's name does not abort the run.
 #      headless-stacked-base: a branch whose iblBase names a pushed parent rebases onto that parent,
 #      not master. headless-stacked-unresolved: an iblBase no layer resolves prints
-#      result=gave-up-base, exits 1, and leaves HEAD alone.
+#      result=gave-up-base, exits 1, and leaves HEAD alone. headless-stacked-no-tip: a stacked
+#      branch with no recorded parent tip prints result=gave-up-base and names unblock-base-done.
 #      headless-clean-rebase, headless-rebase-linear, headless-abort-restores-head0: the
 #      sync is a rebase, never a merge. A clean run leaves no merge commit; a resolved
 #      conflict leaves one commit on the BASE tip with the manifest pre_sha at head0; a
@@ -144,6 +145,8 @@ git -C "$TMP/wt-stackparent" add p.txt
 git -C "$TMP/wt-stackparent" push -q origin stackparent
 git -C "$MAIN" worktree add -q -b "$B_STACK" "$TMP/wt-$B_STACK" stackparent
 git -C "$MAIN" config "branch.$B_STACK.iblBase" stackparent
+STACK_FORK="$(git -C "$MAIN" rev-parse stackparent)"
+git -C "$MAIN" config "branch.$B_STACK.iblBaseTip" "$STACK_FORK"
 printf 'feature\n' > "$TMP/wt-$B_STACK/a.txt"
 git -C "$TMP/wt-$B_STACK" add a.txt
 "${GITC[@]}" -C "$TMP/wt-$B_STACK" commit -qm stack-feature
@@ -819,6 +822,7 @@ stack_reset() {
     git -C "$WTS" reset -q --hard "$STIP"
     git -C "$WTS" clean -fdq
     git -C "$MAIN" config "branch.$B_STACK.iblBase" "${1:-stackparent}"
+    git -C "$MAIN" config "branch.$B_STACK.iblBaseTip" "$STACK_FORK"
     rm -f "/tmp/postplan-premerged-$B_STACK.json" "/tmp/postplan-conflict-resolved-$B_STACK"
     unset CLAUDE_STUB_REPLY CLAUDE_STUB_EFFECT CLAUDE_STUB_STDERR
 }
@@ -834,8 +838,22 @@ need "rc 0 (stderr: $ERR)" test "$RC" = 0
 need "one parent, the declared parent tip" test "$(git -C "$WTS" log -1 --format='%P' HEAD)" = "$S_PARENT"
 need "master is not an ancestor" test ! "$(git -C "$WTS" merge-base --is-ancestor refs/remotes/origin/master HEAD && echo yes)" = yes
 need "last line is the result word" test "$(last_line "$STDOUT")" = "postplan-fix: headless result=committed"
+need "recorded tip moved to the parent tip" test "$(git -C "$MAIN" config --get "branch.$B_STACK.iblBaseTip")" = "$S_PARENT"
 stack_reset
 case_end headless-stacked-base
+fi
+
+if should_run "headless-stacked-no-tip"; then
+stack_reset
+git -C "$MAIN" config --unset "branch.$B_STACK.iblBaseTip"
+run_fix "$SUT" --headless "$B_STACK"
+need "rc 1" test "$RC" = 1
+need "last line is the result word" test "$(last_line "$STDOUT")" = "postplan-fix: headless result=gave-up-base"
+need "stderr names the fix" has_s "$ERR" "unblock-base-done"
+need "HEAD unchanged" test "$(git -C "$WTS" rev-parse HEAD)" = "$STIP"
+need "no stub call" no_args
+stack_reset
+case_end headless-stacked-no-tip
 fi
 
 if should_run "headless-stacked-unresolved"; then

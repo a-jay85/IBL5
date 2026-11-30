@@ -394,6 +394,27 @@ class PromotePriorSeasonSnapshotTest extends DatabaseTestCase
         self::assertNull($this->rankedIblHistRowFor(202099910));
     }
 
+    public function testStaleOffseasonSnapshotWithMoreGamesLosesToInSeasonSnapshot(): void
+    {
+        // Offseason snapshots carry the prior season's stat line, so more games on an
+        // offseason row never makes it this season's row.
+        $this->seedSnapshot(202099911, 1990, 'offseason-postdraft', ['stats_gm' => 82, 'stats_pts' => 1800]);
+        $this->seedSnapshot(202099911, 1990, 'finals',              ['stats_gm' => 40, 'stats_pts' => 600, 'phantom_games' => 0]);
+
+        $row = $this->rankedIblHistRowFor(202099911);
+
+        self::assertNotNull($row);
+        self::assertSame(40, (int) $row['games'], 'A stale offseason snapshot must not outrank the in-season snapshot.');
+        self::assertSame(600, (int) $row['pts']);
+    }
+
+    public function testOffseasonOnlyPlayerGetsNoIblHistRow(): void
+    {
+        $this->seedSnapshot(202099912, 1990, 'offseason-postfa', ['stats_gm' => 82, 'stats_pts' => 100]);
+
+        self::assertNull($this->rankedIblHistRowFor(202099912), 'An offseason-only player must get no ibl_hist row.');
+    }
+
     /**
      * Offseason runs rewrite 'mid-season', and PromotePriorSeasonSnapshotStep copies it
      * into 'end-of-season', so both can carry post-playoffs ratings. The 'playoffs' row

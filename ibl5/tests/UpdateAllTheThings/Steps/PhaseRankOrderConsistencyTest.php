@@ -119,6 +119,30 @@ SQL;
         );
     }
 
+    /**
+     * ci-seed.sql carries its own copy of the refresh INSERT, so its row filter must
+     * match SELECT_SQL. Mutation: drop the offseason predicate from ci-seed.sql.
+     */
+    public function testCiSeedRefreshFilterMatchesStep(): void
+    {
+        $seed = file_get_contents(dirname(__DIR__, 2) . '/e2e/fixtures/ci-seed.sql');
+        self::assertNotFalse($seed, 'ci-seed.sql must be readable');
+
+        $selectSql = self::liveSelectSql();
+        $start = strpos($selectSql, 'WHERE s.stats_gm > 0');
+        self::assertNotFalse($start);
+        $end = strpos($selectSql, "\n", $start);
+        self::assertNotFalse($end);
+        $predicate = substr($selectSql, $start, $end - $start);
+
+        self::assertStringContainsString("NOT LIKE 'offseason%'", $predicate);
+        self::assertStringContainsString(
+            $predicate,
+            $seed,
+            'ci-seed.sql refresh filter drifted from RefreshIblHistStep::SELECT_SQL.',
+        );
+    }
+
     public function testPromotePriorSeasonTestLocalCaseMatchesLiveCase(): void
     {
         $source = file_get_contents(

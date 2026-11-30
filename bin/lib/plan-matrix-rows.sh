@@ -282,12 +282,10 @@ row_runs_in_ci() {
     _fetch_split "$c"
     # xargs passes stdin to php, bun or bunx, and _fetch_split does not read
     # the quoted text of xargs ... sh -c. A remote URL anywhere in such a row
-    # can reach the tool, so check the whole row as one more segment.
-    # ci_row_rewrite never rewrites a URL outside a segment. Such a URL, even
-    # a localhost one, would miss the CI web stack, so the row stays local.
+    # can reach the tool, so check the whole row as one more segment. The
+    # host loop below sends a remote URL local and lets a localhost URL
+    # through, so such a row still routes to CI.
     if grep -Eq -- "${PLAN_ROW_XRUN_RE}(${PLAN_ROW_SHC_RE})?(php|bunx?)([[:space:]]|\$)" <<< "$c"; then
-        local outside="${_FS_PRE[*]-} $_FS_TAIL"
-        grep -Eq -- 'https?://[A-Za-z0-9]' <<< "$outside" && return 1
         _FS_SEG[_FS_N]="$c"; _FS_CURL[_FS_N]=0; _FS_N=$((_FS_N + 1))
     fi
     if [ "$_FS_N" -gt 0 ]; then

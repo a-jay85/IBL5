@@ -120,6 +120,11 @@ final class NullQuarterGameFallbackTest extends DatabaseTestCase
         self::assertSame(1, $after[$v]['losses'] - $before[$v]['losses'], 'visitor five-season losses delta');
     }
 
+    /**
+     * Guards the home-side fallback in HeadToHeadRecordsRepository::buildBaseSql().
+     * If it read the visitor row's calc_points, the game would tie and the home win
+     * delta would be 0.
+     */
     public function testHeadToHeadCountsNullQuarterGame(): void
     {
         $this->insertRow('ibl_franchise_seasons', [

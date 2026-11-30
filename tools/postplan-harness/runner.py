@@ -513,7 +513,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         if rebase_only:
             ok, why, ro_pr, ro_hold = _rebase_only_gate(
-                git, gh, slug, worktree, out_dir, live, state_dir, mode, log)
+                git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan=plan)
             if ok:
                 return _rebase_only(res, git, ro_pr, ro_hold, worktree, diff, log, out_dir,
                                     slug=slug, live=live, state_dir=state_dir, plan=plan)
@@ -5593,9 +5593,16 @@ def _phase2_rebase(git, res, log) -> tuple[str, str]:
     return sha, rebase_line
 
 
-def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log
-                      ) -> tuple[bool, str, int | None, str]:
+def _hold_fingerprint(plan, worktree) -> str:
+    """The hold-record fingerprint for this run: one input rule for the recorder, the
+    rebase-only gate and the post-rebase refresh. A plan that was not found hashes as ""."""
+    return holdrepeat.fingerprint(plan.path if (plan and plan.found) else "", worktree or os.getcwd())
+
+
+def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log,
+                      *, plan=None) -> tuple[bool, str, int | None, str]:
     """Decide whether rebase-only mode may skip review. Returns (ok, reason, pr, hold).
+    Declines unless the hold fingerprint (plan, diff, harness) still equals the record's.
 
     Fails toward the full path: any failed check or exception returns ok=False, so a
     wrong selection costs one normal run and never skips a review the tree needs.
@@ -5610,7 +5617,7 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
             return _no("no state dir")
         hr_dir = _state_dir(out_dir, live, state_dir)
         if not holdrepeat.rebase_only_eligible(hr_dir, slug):
-            return _no("last hold is not a subset of {3,7,8} (plus 18 SELF-GOVERNING or ONE-WAY)")
+            return _no("last hold is not rebase-only eligible")
         staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
                                 capture_output=True, timeout=60)
         if staged.returncode != 0:
@@ -5623,6 +5630,11 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
             if not gh.pr_exists():
                 return _no("no open PR")
             pr = gh.pr_number()
+        cur_fp = _hold_fingerprint(plan, worktree)
+        if not cur_fp:
+            return _no("no hold fingerprint (plan not found or fingerprint failed)")
+        if not holdrepeat.rebase_only_eligible(hr_dir, slug, current_fp=cur_fp):
+            return _no("plan, diff or harness changed since the hold")
         rec = holdrepeat.load_record(hr_dir, slug) or {}
         hold = ",".join(str(n) for n in sorted({e[0] for e in rec.get("hold_set") or []}))
         return True, "eligible", pr, hold
@@ -5644,7 +5656,7 @@ def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live
     refreshed = False
     if (pushed or noop) and pre_pid and pre_pid == post_pid:
         try:
-            fp = holdrepeat.fingerprint(getattr(plan, "path", "") or "", worktree)
+            fp = _hold_fingerprint(plan, worktree)
             refreshed = holdrepeat.refresh_fingerprint(
                 _state_dir(out_dir, live, state_dir), slug, fp,
                 datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -5747,8 +5759,7 @@ def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, lo
 def _record_hold_repeat(res, decision, slug, worktree, state_dir, log) -> dict | None:
     """Advisory only: never raises, never reads or writes res.arm."""
     try:
-        plan_path = res.plan.path if (res.plan and res.plan.found) else ""
-        fp = holdrepeat.fingerprint(plan_path, worktree or os.getcwd())
+        fp = _hold_fingerprint(res.plan, worktree)
         obs = holdrepeat.observe(state_dir, slug, armed=decision.armed,
                                  conditions=decision.conditions, fingerprint=fp,
                                  fidelity=getattr(res, "fidelity", None),
@@ -6149,9 +6160,9 @@ def main() -> int:
                                    "slug-derived variant selection")
     ap.add_argument("--rebase-only", action="store_true",
                     help="rebase-only mode (live only): when the last hold is a subset of "
-                         "{3,7,8} (plus 18 in state SELF-GOVERNING or ONE-WAY), rebase onto "
-                         "origin/master, push, and stop before review; "
-                         "otherwise run normally")
+                         "{3,7,8} (plus 12 or 18 with their owner-only kind) and the plan, "
+                         "diff and harness are unchanged since that hold, rebase onto "
+                         "origin/master, push, and stop before review; otherwise run normally")
     args = ap.parse_args()
     if args.live and args.mode != "isolated":
         ap.error("--live is only valid with --mode isolated")

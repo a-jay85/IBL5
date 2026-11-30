@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import conformance, heldmarker, holdrepeat
+from harness import conformance, heldmarker, holdrepeat, unplanned_scope
 from harness.adapters.gitad import LiveGit
 from harness.adapters.llm import FixtureLlm
 from harness.planfile import locate_plan
@@ -92,12 +92,35 @@ def _cond(n, reason="r"):
     return types.SimpleNamespace(number=n, name=f"cond-{n}", blocked=True, reason=reason)
 
 
-def _seed(state, nums, *, dm_sent=False):
+def _seed(state, nums, *, dm_sent=False, fingerprint="fp", fidelity=None):
     conds = [_cond(n) for n in nums]
     holdrepeat.observe(str(state), SLUG, armed=False, conditions=conds,
-                       fingerprint="fp", pr=4242, now="2026-10-12T00:00:00Z")
+                       fingerprint=fingerprint, fidelity=fidelity,
+                       pr=4242, now="2026-10-12T00:00:00Z")
     if dm_sent:
         holdrepeat.mark_dm_sent(str(state), SLUG, holdrepeat.structural_key(conds))
+
+
+DEFAULT_PLAN = "---\nauto_merge: false\n---\n# Synthetic plan\n"
+
+KEPT_ITEM = "[unplanned-scope] Adds bin/foo helper. Next action: keep."
+KEPT_FID = {"review_items": [{"verdict": "NOT READY", "blocking": [KEPT_ITEM]}],
+            "kept_unplanned": [unplanned_scope.title_of("- [BLOCKING] " + KEPT_ITEM)],
+            "kept_owner_scope": []}
+
+
+def _seed_live(tmp_path, wt, nums, *, dm_sent=False, fidelity=None):
+    """Seed a record whose fingerprint is the live one for wt and its plan file.
+    Call after _real_repo. Returns (plans_dir, plan, fp)."""
+    plans = tmp_path / "plans"
+    plans.mkdir(exist_ok=True)
+    (plans / f"{SLUG}.md").write_text(DEFAULT_PLAN)
+    plan = locate_plan(SLUG, plans_dir=str(plans))
+    fp = holdrepeat.fingerprint(plan.path, str(wt))
+    assert fp, "live fingerprint must be non-empty for a seeded rebase-only case"
+    _seed(tmp_path / "state", nums, dm_sent=dm_sent, fingerprint=fp, fidelity=fidelity)
+    assert holdrepeat.load_record(str(tmp_path / "state"), SLUG) is not None
+    return plans, plan, fp
 
 
 @pytest.fixture
@@ -160,9 +183,9 @@ def _result(out):
 
 
 def test_prior_hold_7_8_rebases_without_review(tmp_path, dm, push, sentinel):
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path)
-    res, ledger, out = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    res, ledger, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert sentinel == []
     assert len(push.calls) == 1
@@ -221,9 +244,9 @@ def test_flag_off_runs_full_path(tmp_path, dm, push, sentinel):
 
 
 def test_already_up_to_date_is_noop(tmp_path, dm, push, sentinel):
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path, master_moves=False)
-    res, _, out = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert push.calls == []
     ro = _result(out)["rebase_only"]
@@ -235,9 +258,9 @@ def test_proof_failure_does_not_push(tmp_path, dm, push, sentinel, monkeypatch):
     def boom(self, *a, **k):
         raise HarnessError("lostwork-unproved", "LOST hunk")
     monkeypatch.setattr(LiveGit, "rebase_onto", boom)
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path)
-    res, ledger, _ = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    res, ledger, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
     assert res.error_kind == "lostwork-unproved"
     assert push.calls == []
@@ -271,19 +294,19 @@ def _gate(tmp_path, gh, *, live=True):
 
 
 def test_gate_requires_open_pr_when_live(tmp_path, monkeypatch):
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path, master_moves=False)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
     gh = types.SimpleNamespace(pr_exists=lambda: False, pr_number=lambda: 4242)
     lines = []
     ok, why, pr, _ = runner._rebase_only_gate(
         _StubGit(), gh, SLUG, str(wt), str(tmp_path / "out"), True,
-        str(tmp_path / "state"), "live", lines.append)
+        str(tmp_path / "state"), "live", lines.append, plan=plan)
     assert ok is False and pr is None
     assert why == "no open PR"
     gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242)
     ok, _, pr, hold = runner._rebase_only_gate(
         _StubGit(), gh_open, SLUG, str(wt), str(tmp_path / "out"), True,
-        str(tmp_path / "state"), "live", lines.append)
+        str(tmp_path / "state"), "live", lines.append, plan=plan)
     assert ok is True and pr == 4242 and hold == "7,8"
 
 
@@ -313,18 +336,16 @@ def test_cli_rejects_rebase_only_without_live(tmp_path, monkeypatch):
 
 def test_unchanged_patch_id_refreshes_record(tmp_path, dm, push, sentinel):
     state = tmp_path / "state"
-    _seed(state, [7, 8], dm_sent=True)
-    before = holdrepeat.load_record(str(state), SLUG)
-    plans = tmp_path / "plans"
-    plans.mkdir()
-    (plans / f"{SLUG}.md").write_text("---\nauto_merge: false\n---\n# Synthetic plan\n")
     wt = _real_repo(tmp_path)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    before = holdrepeat.load_record(str(state), SLUG)
     res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     plan_path = res.plan.path
     live_fp = holdrepeat.fingerprint(plan_path, str(wt))
     rec = holdrepeat.load_record(str(state), SLUG)
-    assert live_fp and rec["fingerprint"] == live_fp != "fp"
+    assert live_fp and rec["fingerprint"] == live_fp
+    assert rec != before
     assert rec["repeat_count"] == before["repeat_count"]
     assert _result(out)["rebase_only"]["record_refreshed"] is True
     assert holdrepeat.should_decline(str(state), SLUG, live_fp)[0] is True
@@ -334,11 +355,12 @@ def test_changed_patch_id_skips_refresh_and_sticky(tmp_path, dm, push, sentinel,
     ids = iter(["a" * 40, "b" * 40])
     monkeypatch.setattr(runner.fidelity, "diff_patch_id", lambda _d: next(ids))
     state = tmp_path / "state"
-    _seed(state, [7, 8], dm_sent=True)
     wt = _real_repo(tmp_path)
-    res, _, out = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    before = holdrepeat.load_record(str(state), SLUG)
+    res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
-    assert holdrepeat.load_record(str(state), SLUG)["fingerprint"] == "fp"
+    assert holdrepeat.load_record(str(state), SLUG) == before
     assert _result(out)["rebase_only"]["record_refreshed"] is False
     assert "pr_sticky_verdict" not in _actions(out)
 
@@ -346,12 +368,13 @@ def test_changed_patch_id_skips_refresh_and_sticky(tmp_path, dm, push, sentinel,
 def test_push_failure_skips_refresh(tmp_path, dm, push, sentinel):
     push.behaviour["raise"] = HarnessError("push-retry-cap", "stale")
     state = tmp_path / "state"
-    _seed(state, [7, 8], dm_sent=True)
     wt = _real_repo(tmp_path)
-    res, _, _ = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    before = holdrepeat.load_record(str(state), SLUG)
+    res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
     assert res.error_kind == "push-retry-cap"
-    assert holdrepeat.load_record(str(state), SLUG)["fingerprint"] == "fp"
+    assert holdrepeat.load_record(str(state), SLUG) == before
 
 
 def test_refresh_keeps_heldmarker_active(tmp_path, dm, push, sentinel):
@@ -361,11 +384,13 @@ def test_refresh_keeps_heldmarker_active(tmp_path, dm, push, sentinel):
     plan = locate_plan(SLUG, plans_dir=str(plans))
     reason = "; ".join(conformance.early_missing_items(plan, []))
     state = tmp_path / "state"
+    wt = _real_repo(tmp_path)
+    fp = holdrepeat.fingerprint(plan.path, str(wt))
+    assert fp
     holdrepeat.observe(str(state), SLUG, armed=False, conditions=[_cond(3, reason)],
-                       fingerprint="fp", pr=4242, now="t")
+                       fingerprint=fp, pr=4242, now="t")
     assert heldmarker.write(str(state), SLUG, plan_path=plan.path, now="t")
     assert heldmarker.active(str(state), SLUG, plan.path)[0] is True
-    wt = _real_repo(tmp_path)
     res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert _result(out)["rebase_only"]["record_refreshed"] is True
@@ -381,9 +406,9 @@ def test_rebase_only_merges_stacked_base(tmp_path, dm, push, sentinel, monkeypat
                         lambda self, base="origin/master": seen["fetch"].append(base))
     monkeypatch.setattr(LiveGit, "rebase_onto",
                         lambda self, base="origin/master": seen["rebase"].append(base))
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path)
-    res, _, _ = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert seen["rebase"] == ["origin/stackparent"]
     assert seen["fetch"].count("origin/stackparent") == 1
@@ -400,10 +425,95 @@ def test_rebase_only_stacked_conflict_skips_onto_fallback(tmp_path, dm, push, se
     monkeypatch.setattr(LiveGit, "rebase_onto", conflict)
     monkeypatch.setattr(LiveGit, "autoresolve_stacked_rebase",
                         lambda self: onto_calls.append(1))
-    _seed(tmp_path / "state", [7, 8])
     wt = _real_repo(tmp_path)
-    res, _, _ = _run(tmp_path, wt)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
     assert res.error_kind == "rebase-conflict"
     assert onto_calls == []
     assert push.calls == []
+
+
+# --- Fingerprint decline and owner-only kinds --------------------------------------------
+
+FP_DECLINE = "plan, diff or harness changed since the hold"
+
+
+def _assert_full_path(res, push, sentinel, decline):
+    assert sentinel == [1]
+    assert res.terminal != TerminalState.REBASED_HELD
+    assert any("rebase-only: ignored" in line for line in res.audit)
+    assert push.calls == []
+    assert any(decline in line for line in res.audit)
+
+
+def test_plan_edited_after_hold_runs_full_path(tmp_path, dm, push, sentinel):
+    wt = _real_repo(tmp_path)
+    plans, plan, _ = _seed_live(tmp_path, wt, [7, 8])
+    with open(plan.path, "a") as f:
+        f.write("\n## Phase 2: added after the hold\n")
+    res, _, _ = _run(tmp_path, wt, plans=plans)
+    _assert_full_path(res, push, sentinel, FP_DECLINE)
+
+
+def test_gate_code_changed_runs_full_path(tmp_path, dm, push, sentinel):
+    wt = _real_repo(tmp_path)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    fake = tmp_path / "oldrepo" / "tools" / "postplan-harness"
+    _write(fake, "harness/gate.py", "# old gate\n")
+    _write(fake, "runner.py", "# old runner\n")
+    _write(tmp_path / "oldrepo", "bin/lib/plan-matrix-assertions", "old\n")
+    old_fp = holdrepeat.fingerprint(plan.path, str(wt), harness_root=str(fake))
+    assert old_fp and old_fp != seeded_fp
+    state = str(tmp_path / "state")
+    rec = holdrepeat.load_record(state, SLUG)
+    rec["fingerprint"] = old_fp
+    holdrepeat._save_record(state, SLUG, rec)
+    res, _, _ = _run(tmp_path, wt, plans=plans)
+    _assert_full_path(res, push, sentinel, FP_DECLINE)
+
+
+def test_record_with_empty_fingerprint_runs_full_path(tmp_path, dm, push, sentinel):
+    wt = _real_repo(tmp_path)
+    plans, _, _ = _seed_live(tmp_path, wt, [7, 8])
+    state = str(tmp_path / "state")
+    rec = holdrepeat.load_record(state, SLUG)
+    rec["fingerprint"] = ""
+    holdrepeat._save_record(state, SLUG, rec)
+    res, _, _ = _run(tmp_path, wt, plans=plans)
+    _assert_full_path(res, push, sentinel, FP_DECLINE)
+
+
+def test_plan_blind_pr_runs_full_path(tmp_path, dm, push, sentinel):
+    wt = _real_repo(tmp_path)
+    _seed(tmp_path / "state", [7, 8])
+    res, _, _ = _run(tmp_path, wt)
+    _assert_full_path(res, push, sentinel,
+                      "no hold fingerprint (plan not found or fingerprint failed)")
+
+
+def test_gate_fails_closed_when_fingerprint_raises(tmp_path, monkeypatch):
+    wt = _real_repo(tmp_path, master_moves=False)
+    _, plan, _ = _seed_live(tmp_path, wt, [7, 8])
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(holdrepeat, "fingerprint", boom)
+    gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242)
+    lines = []
+    ok, why, _, _ = runner._rebase_only_gate(
+        _StubGit(), gh_open, SLUG, str(wt), str(tmp_path / "out"), True,
+        str(tmp_path / "state"), "live", lines.append, plan=plan)
+    assert ok is False
+    assert why.startswith("gate error")
+
+
+def test_kept_scope_12_hold_rebases_without_review(tmp_path, dm, push, sentinel):
+    wt = _real_repo(tmp_path)
+    plans, _, _ = _seed_live(tmp_path, wt, [12], fidelity=KEPT_FID)
+    rec = holdrepeat.load_record(str(tmp_path / "state"), SLUG)
+    assert rec["hold_kinds"] == [holdrepeat.KIND_KEPT_SCOPE]
+    res, ledger, out = _run(tmp_path, wt, plans=plans)
+    assert res.terminal == TerminalState.REBASED_HELD
+    assert _calls(ledger) == 0
+    assert "pr_sticky_verdict" not in _actions(out)

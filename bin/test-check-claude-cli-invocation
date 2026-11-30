@@ -477,6 +477,20 @@ perm_hit perm_q_empty_locale_skip_hit '""$"--dangerously-skip-permissions"' "$SK
 perm_hit perm_q_locale_prefix_ansi_hit "\$\"\"\$'\\x2d-permission-mode=bypassPermissions'" "$ANSI"
 perm_hit_line perm_q_locale_p_hit 'timeout 600 claude $"-p" "$p" --dangerously-skip-permissions' "$SKIPMSG"
 perm_pass perm_q_locale_prompt_pass '$"- not a flag"'
+# An empty $'' ahead of the real $'...' part still has its escape read.
+perm_hit perm_q_empty_ansi_prefix_skip_hit "\$''\$'\\x2d-dangerously-skip-permissions'" "$ANSI"
+perm_hit perm_q_empty_ansi_prefix_mode_hit "\$''\$'\\x2d-permission-mode=bypassPermissions'" "$ANSI"
+# Octal and \u escapes for the dash still count; other escapes in a prompt do not.
+perm_hit perm_q_ansi_octal_dash_hit "\$'\\055-dangerously-skip-permissions'" "$ANSI"
+perm_hit perm_q_ansi_u_dash_hit "\$'\\u002d-dangerously-skip-permissions'" "$ANSI"
+perm_pass perm_q_ansi_color_prompt_pass "\$'\\x1b[1mReview\\x1b[0m this'"
+# Brace expansion spells the flag at run time, quoted or not.
+BRACE='permission: brace expansion makes this argv word not a static literal'
+perm_hit perm_q_brace_dquote_skip_hit '{"--dangerously-skip-permissions",}' "$BRACE"
+perm_hit perm_q_brace_bare_skip_hit '{--dangerously-skip-permissions,}' "$BRACE"
+perm_hit perm_q_brace_unknown_hit '{--dangerously-skip-permissions,}' \
+    'unknown-flag: brace expansion hides the flag name'
+perm_pass perm_q_brace_quoted_prompt_pass '"{a,b} -- fix"'
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash

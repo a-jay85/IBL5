@@ -535,14 +535,53 @@ function dq(w,    sq, t, two) {
 # that can change the flag: one that can spell the leading "-" ($'\x2d-permission-mode=x'),
 # or any backslash in a body that is itself a flag name or name=value (a letter follows
 # the dashes, so a frontmatter prompt that opens "---\n" passes).
-function perm_ansi_name(w,    sq, i, p, t) {
+# Every $' in the word is tried, so an empty $'' ahead of the real part ($''$'\x2d-...')
+# still has its escape read. Only escapes that can spell "-" count at the front: \x2d,
+# -, \U0000002d and octal \055; a prompt such as $'\x1b[1mReview' passes.
+function perm_ansi_name(w,    sq, i, o, p, t) {
     sq = sprintf("%c", 39)
-    i = index(w, "$" sq)
-    if (i == 0) return 0
-    p = dq(substr(w, 1, i - 1))
-    if (p !~ /^-*$/) return 0
-    t = p substr(w, i + 2)
-    return (t ~ /^-*\\([xuUc]|[0-7])/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/)
+    o = 0
+    while ((i = index(substr(w, o + 1), "$" sq)) > 0) {
+        i += o; o = i + 1
+        p = dq(substr(w, 1, i - 1))
+        if (p !~ /^-*$/) continue
+        t = p substr(w, i + 2)
+        if (t ~ /^-*\\(x2[dD]|u0*2[dD]|U0*2[dD]|0?55)/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/) return 1
+    }
+    return 0
+}
+# perm_brace: 1 when w holds an unquoted brace expansion, a {...} with an unquoted comma
+# or ".." inside. Bash expands {"--dangerously-skip-permissions",} and
+# {--dangerously-skip-permissions,} to the bare flag, so no static read of the word is safe.
+# ${...} and $(...) are skipped whole; quoted text never expands.
+function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
+    sq = sprintf("%c", 39)
+    n = length(w); q = ""; d = 0
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a" || q == "\"") {
+            if (c == "\\") { i++; continue }
+            if ((q == "a" && c == sq) || (q == "\"" && c == "\"")) q = ""
+            continue
+        }
+        if (c == "\\") { i++; continue }
+        if (c == sq) { q = sq; continue }
+        if (c == "\"") { q = "\""; continue }
+        if (c == "$" && substr(w, i + 1, 1) == sq) { q = "a"; i++; continue }
+        if (c == "$" && (substr(w, i + 1, 1) == "{" || substr(w, i + 1, 1) == "(")) {
+            op = substr(w, i + 1, 1); cl = (op == "{") ? "}" : ")"; nest = 0
+            for (k = i + 1; k <= n; k++) {
+                if (substr(w, k, 1) == op) nest++
+                else if (substr(w, k, 1) == cl && --nest == 0) break
+            }
+            i = k; continue
+        }
+        if (c == "{") { d++; sep[d] = 0; continue }
+        if (d > 0 && (c == "," || (c == "." && substr(w, i + 1, 1) == "."))) { sep[d] = 1; continue }
+        if (c == "}" && d > 0) { if (sep[d]) return 1; d--; continue }
+    }
+    return 0
 }
 # perm_check2: pass 2 of the permission check. Each quoted or escaped word that spells a
 # flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
@@ -553,6 +592,7 @@ function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox) {
     n = 0
     for (a = 1; a <= nav; a++) {
         ot[a] = avt[a]; ox[a] = avx[a]
+        if (perm_brace(avx[a])) { report(f, ln, "permission", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
         if (avt[a] != "X") continue
         if (perm_ansi_name(avx[a])) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
         u = dq(avx[a])
@@ -590,6 +630,7 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (merged_capture) report(f, ln, "stderr-merged-capture", "send stderr to its own file inside $(...)" sfx)
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
+        if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
         if (avt[a] == "W") { if (avx[a] !~ /^-/) continue; flag = avx[a] }
         else { flag = dq(avx[a]); if (flag !~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) continue }
         sub(/=.*/, "", flag)

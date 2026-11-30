@@ -855,8 +855,10 @@ def _dm_local_int_decls(text: str) -> Iterator[None]:
         expands = False
         for w in words:
             # `$o`, `${o}`, a backtick, a brace or a glob can expand to `-i`, so `local $o x=..`
-            # cannot be read. A name such as `x=$y` cannot turn into an option.
-            if w[:1] in ("$", "`", "{", "*", "?", "[", "~"):
+            # cannot be read, and so can `-$f`. A name such as `x=$y` cannot turn into an option.
+            if w[:1] in ("$", "`", "{", "*", "?", "[", "~") or (
+                w[:1] in ("-", "+") and any(c in w for c in "$`{*?[~")
+            ):
                 expands = True
                 break
             if not w.startswith(("-", "+")):  # `+x` may sit before `-i`

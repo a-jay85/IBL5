@@ -484,6 +484,7 @@ _DM_LOCAL_INT_SHAPES = [
     "o=-i; local $o x='TO=5'",
     "o=-i; local -r $o x='TO=5'",
     "o=-i; local ${o} x='TO=5'",
+    "o=i; local -$o x='TO=5'",
 ]
 # Near misses: bash assigns nothing here, and the detector must stay quiet.
 _DM_NEAR_MISS_SHAPES = [

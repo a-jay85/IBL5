@@ -323,7 +323,7 @@ def own_gate_skip_note(gates: list[str], recorded: list[str]) -> str:
     return (f"ci-fix skipped: {META_CHECK_NAME} failed on {', '.join(recorded)}, which "
             f"phase 2 already reported locally. The failing gate {joined} is a file this "
             f"PR changes, and ci-fix cannot edit gate-owned files, so a human must patch "
-            f"{joined}. No LLM attempt or rerun probe was spent.")
+            f"{joined}.")
 
 
 FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1,804

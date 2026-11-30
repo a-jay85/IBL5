@@ -89,6 +89,13 @@ def test_attribution_plan_checks_needs_matrix_row():
                                       "## Verification Matrix\n\nno rows\n") == []
 
 
+def test_skip_note_makes_no_spend_claim():
+    # The skip can fire on a later pass, after attempts or a rerun probe already ran.
+    note = cifix.own_gate_skip_note([GATE], [RECORDED])
+    assert GATE in note and RECORDED in note
+    assert "LLM attempt" not in note and "rerun probe" not in note
+
+
 # ---------------------------------------------------------------------------
 # runner helpers: _own_gate_skip and _ci_fix_plan_text
 # ---------------------------------------------------------------------------

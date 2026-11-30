@@ -640,6 +640,9 @@ probe c109-done-assignment-in-arm-earlier-hit 1 3 $'ssh before\ncase $l in a) do
 probe c110-done-prefixed-command-in-arm 1 6 $'case $l in\n  end) done-marker ;;\nesac\nssh after'
 probe c111-done-array-in-braced-arm 1 4 $'case $l in a) { done[0]=1; } ;; esac\nssh after'
 probe c112-done-dotted-command-own-line 1 4 $'done.sh\nssh after'
+probe c142-done-param-in-arm 1 3 $'ssh before\ncase $l in a) done$x ;; esac'
+probe c143-done-quoted-param-in-arm 1 3 $'ssh before\ncase $l in a) done"$x" ;; esac'
+probe c144-done-at-in-arm 1 3 $'ssh before\ncase $l in a) done@x ;; esac'
 # The reader is fed by a pipe: must stay rc 0.
 probe c89-pipe-subshell 0 '' '( echo x | ssh h )'
 probe c90-pipe-cmdsub 0 '' 'v=$(echo x | ssh h)'

@@ -483,8 +483,9 @@ function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir,
         fw = word_at(seg, p)
         while (fw == "then" || fw == "else" || fw == "{") { p = skip_ws(seg, p + length(fw)); fw = word_at(seg, p) }
         # done) / done} close the loop; a case label `done) cmd ;;` has a command after it.
-        # done=1, done-x, done.sh and done[0]=1 are ordinary words and leave the loop open.
-        if (fw ~ /^done([^A-Za-z0-9_=+.:,\/[-]|$)/ && !(fw ~ /^done\)/ && substr(seg, skip_ws(seg, p + length(fw))) ~ /^[A-Za-z_$]/)) {
+        # done=1, done-x, done.sh, done[0]=1, done$x, done"$x" and done@x are ordinary words
+        # and leave the loop open: the keyword ends only at a blank, ( ) or }.
+        if (fw ~ /^done([()}]|$)/ && !(fw ~ /^done\)/ && substr(seg, skip_ws(seg, p + length(fw))) ~ /^[A-Za-z_$]/)) {
             while (depth > 0 && fkind[depth] == "group") close_frame(0, 0)
             if (depth > 0) {
                 fed = done_feeds_stdin(seg) || frame_piped[depth]

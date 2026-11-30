@@ -456,6 +456,8 @@ _DM_DBL_BRACKET_SHAPES = [
     "[[ TO+=1 -eq 5 ]]",
     "if [[ TO=5 -eq 5 ]]; then :; fi",
     '[[ "TO = 6" -eq 6 ]]',
+    # An apostrophe in the comment makes shlex fail.
+    """[[ "TO = 6" -eq 6 ]] # don't""",
     # `[[` glued to the operator before it.
     "true;[[ TO=5 -eq 5 ]]",
     "true &&[[ ++TO -eq 5 ]]",
@@ -485,12 +487,33 @@ _DM_NEAR_MISS_SHAPES = [
     pytest.param("test TO=5 -eq 5", id="test_builtin"),
     pytest.param("local x='TO=5'", id="local_plain"),
     pytest.param("local -i x=5", id="local_int_literal"),
+    pytest.param('echo "${chunk:i}" $((i + 1))', id="arith_counter"),
+    pytest.param('echo "${chunk:0:$CAP}"', id="arith_cap"),
+    pytest.param('echo "${chunk:${#cut}}"', id="arith_length"),
+    pytest.param('echo "${BASH_VERSINFO[0]}" $((16#ff))', id="arith_literals"),
+]
+# `y` holds an assignment that bash runs when arithmetic names `y`; no operator appears there.
+_DM_INDIRECT_SHAPES = [
+    """y='TO=5'; echo "${chunk:y}\"""",
+    """y='TO=5'; echo "${chunk:$y}\"""",
+    """y='TO=5'; echo "${chunk:0:y}\"""",
+    """y='TO=5'; echo "${chunk[y]}\"""",
+    "y='TO=5'; echo $((y))",
+    """y='TO=5'; echo "$(( $y + 1 ))\"""",
+    "y='TO=5'; (( y )) || :",
+    "y='TO=5'; echo $[y]",
+    "y='TO=5'; x[y]=1",
+    "y='TO=5'; local -a z=([y]=1)",
+    "y='TO=5'; [[ y -eq 5 ]]",
+    "y='TO=5'; [[ $y -eq 5 ]]",
+    "y='TO=5'; local -i x=y",
+    "set -- 'TO=5'; [[ $1 -eq 5 ]]",
 ]
 
 
 def _dm_bash_to_after(line):
     """TO after the runner's bash runs `line` inside a function (so `local` works)."""
-    script = f'TO=orig; chunk=abcdef; a=x; f() {{ {line}; }}; f >/dev/null 2>&1; printf %s "$TO"'
+    script = f'TO=orig; chunk=abcdef; a=x; i=1; CAP=2; cut=ab; f() {{ {line}; }}; f >/dev/null 2>&1; printf %s "$TO"'
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
     return done.stdout
 
@@ -558,6 +581,54 @@ def test_dm_quoted_printf_v_fires(line):
 @pytest.mark.parametrize("line", _DM_LOCAL_INT_SHAPES)
 def test_dm_local_integer_value_assignment_fires(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) == "send-change"
+
+
+@pytest.mark.parametrize("line", _DM_INDIRECT_SHAPES)
+def test_dm_indirect_shapes_assign_under_bash(line):
+    assert _dm_bash_to_after(line) != "orig"
+
+
+@pytest.mark.parametrize("line", _DM_INDIRECT_SHAPES)
+def test_dm_arithmetic_read_of_unknown_name_fires(line):
+    from harness.external_scope import _dm_arith_reads_name
+
+    assert _dm_arith_reads_name(line)
+    assert external_send_change(DM, _dm(350, "+    " + line)) is not None
+
+
+@pytest.mark.parametrize("line", [
+    """echo "${chunk:y}\"""",
+    "[[ y -eq 5 ]]",
+])
+def test_dm_arithmetic_read_alone_is_unreadable(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "unreadable-shell"
+
+
+def test_dm_int_vars_are_all_send_vars():
+    from harness.external_scope import _DM_INT_VARS, _DM_SEND_VARS
+
+    assert _DM_INT_VARS <= _DM_SEND_VARS
+
+
+@pytest.mark.parametrize("helper,line", [
+    ("_dm_printf_sets", """"printf" -vTO '%s' 1"""),
+    ("_dm_local_int_sets", """"local" -i x='TO=5'"""),
+    ("_dm_local_int_sets", """local -i x='TO=5' # don't"""),
+    ("_dm_dbl_bracket_sets", """[[ "TO = 6" -eq 6 ]] # don't"""),
+])
+def test_dm_unparsable_words_fail_closed(helper, line):
+    from harness import external_scope
+
+    assert getattr(external_scope, helper)(line)
+    assert external_send_change(DM, _dm(350, "+    " + line)) is not None
+
+
+def test_dm_parse_error_past_the_deciding_word_is_quiet():
+    from harness.external_scope import _dm_local_int_sets, _dm_printf_sets
+
+    # Shaped like bin/discord-dm: the inner printf slice ends inside the enclosing quote.
+    assert not _dm_printf_sets("""say "$(printf '%s' "$out" | cut -c1-300)\"""")
+    assert not _dm_local_int_sets("""local u # don't""")
 
 
 def test_dm_local_nameref_to_send_var_is_one_way():

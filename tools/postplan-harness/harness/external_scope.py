@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Iterator
 
 from harness.workflow_scope import _HUNK_RE, _R_BAD_HUNK, _R_BAD_SECTION, _R_TRUNCATED, _SECTION_META
 
@@ -55,6 +56,15 @@ _DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])")
 _DM_ARITH_CMP = frozenset(("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
 _DM_PRINTF_RE = re.compile(r"\bprintf\b")
 _DM_LOCAL_RE = re.compile(r"\blocal\b")
+# Bash also evaluates the value of a variable named in arithmetic, so `y='TO=5'; $((y))` assigns
+# TO. Only these counters may be named there; each is in `_DM_SEND_VARS`, so assigning one fires.
+_DM_INT_VARS = frozenset(("CAP", "IDX", "TOTAL", "i", "n", "total"))
+_DM_ARITH_OPEN_RE = re.compile(r"\(\(|\$\[")
+# Ends just before the `[` of `name[sub]`, or of a `[sub]=` element in a compound assignment.
+_DM_SUBSCRIPT_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*(?=\[)|[(\s](?=\[[^\]\s]+\]\+?=)")
+_DM_LENGTH_RE = re.compile(r"\$\{#(?:[A-Za-z_]\w*(?:\[[@*]\])?|[@*])?\}")  # `${#v}` is a number
+_DM_ARITH_NAME_RE = re.compile(r"(?<![\w#])[A-Za-z_]\w*")
+_DM_ARITH_PARAM_RE = re.compile(r"\$\{?!?[0-9@*-]")  # `$1`, `$@`: text the script does not control
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -726,39 +736,58 @@ def _dm_close(text: str, start: int, open_ch: str, close_ch: str) -> int:
     return -1
 
 
-def _dm_substr_sets(text: str) -> bool:
-    """True when a `${v:offset:length}` expansion assigns while bash evaluates it."""
+def _dm_substr_bodies(text: str) -> Iterator[str | None]:
+    """The offset and length text of each `${v:offset:length}`; None for an unclosed subscript."""
     for m in _DM_SUBSTR_OPEN_RE.finditer(text):
         i = m.end()
         if i < len(text) and text[i] == "[":
             i = _dm_close(text, i, "[", "]")
             if i < 0:
-                return True
+                yield None
+                continue
         if i >= len(text) or text[i] != ":":
             continue
         if i + 1 < len(text) and text[i + 1] in "-+=?":
             continue
         end = _dm_close(text, m.start() + 1, "{", "}")
-        body = text[i + 1:end - 1] if end > 0 else text[i + 1:]
+        yield text[i + 1:end - 1] if end > 0 else text[i + 1:]
+
+
+def _dm_substr_sets(text: str) -> bool:
+    """True when a `${v:offset:length}` expansion assigns while bash evaluates it."""
+    for body in _dm_substr_bodies(text):
+        if body is None:
+            return True
         if _DM_SET_OP_RE.search(body):
             return True
     return False
 
 
-def _dm_shell_words(text: str) -> list[str]:
-    """Words of `text` with quotes and backslashes removed; a plain split when shlex cannot parse it."""
-    flat = text.replace("$'", "'").replace('$"', '"')
+def _dm_shell_words(text: str, limit: int | None = None) -> tuple[list[str], bool]:
+    """(words, parsed): the first `limit` words of `text` with quotes and backslashes removed.
+    `parsed` is False when shlex cannot read them; `words` then holds only those read before the
+    error, and every caller fails closed."""
+    lexer = shlex.shlex(text.replace("$'", "'").replace('$"', '"'), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words: list[str] = []
     try:
-        return shlex.split(flat, posix=True)
+        for word in lexer:
+            words.append(word)
+            if len(words) == limit:
+                break
     except ValueError:
-        return [re.sub(r"[\"'\\]", "", w) for w in flat.split()]
+        return words, False
+    return words, True
 
 
-def _dm_dbl_bracket_sets(text: str) -> bool:
-    """True when an operand of `-eq`..`-ge` inside `[[ ]]` assigns while bash evaluates it."""
+def _dm_dbl_operands(text: str) -> Iterator[str | None]:
+    """Each operand of `-eq`..`-ge` inside `[[ ]]`; None when the text cannot be split into words."""
     if "[[" not in text:
-        return False
-    words = _dm_shell_words(text)
+        return
+    words, parsed = _dm_shell_words(text)
+    if not parsed:
+        yield None
     inside = False
     for k, w in enumerate(words):
         if w.endswith("[["):  # `[[`, or glued to an operator as in `;[[` and `&&[[`
@@ -766,36 +795,79 @@ def _dm_dbl_bracket_sets(text: str) -> bool:
         elif w.startswith("]]"):
             inside = False
         elif inside and w in _DM_ARITH_CMP:
-            for operand in words[k - 1:k] + words[k + 1:k + 2]:
-                if _DM_SET_OP_RE.search(operand):
-                    return True
-    return False
+            yield from words[k - 1:k] + words[k + 1:k + 2]
+
+
+def _dm_dbl_bracket_sets(text: str) -> bool:
+    """True when an operand of `-eq`..`-ge` inside `[[ ]]` assigns while bash evaluates it."""
+    return any(o is None or _DM_SET_OP_RE.search(o) for o in _dm_dbl_operands(text))
 
 
 def _dm_printf_sets(text: str) -> bool:
-    """True when printf's first word, with quoting removed, is an option other than `--`."""
+    """True when printf's first word, with quoting removed, is an option other than `--`, or
+    cannot be read."""
     for m in _DM_PRINTF_RE.finditer(text):
-        words = _dm_shell_words(text[m.end():])
+        # Only the first word is read: the slice often ends inside an enclosing quoted `$(...)`.
+        words, parsed = _dm_shell_words(text[m.end():], limit=1)
+        if not parsed:
+            return True
         if words and words[0].startswith("-") and words[0] != "--":
             return True
     return False
 
 
-def _dm_local_int_sets(text: str) -> bool:
-    """True when `local` with the integer attribute gets a value that assigns while bash evaluates it."""
+def _dm_local_int_values(text: str) -> Iterator[str | None]:
+    """Each value `local` assigns under the integer attribute; None when a word that decides it
+    cannot be read."""
     for m in _DM_LOCAL_RE.finditer(text):
-        words = _dm_shell_words(text[m.end():])
+        words, parsed = _dm_shell_words(text[m.end():])
         opts = []
         for w in words:
             if not w.startswith(("-", "+")):  # `+x` may sit before `-i`
                 break
             opts.append(w)
+        if not parsed and len(opts) == len(words):
+            yield None  # the parse failed before the options ended
+            continue
         if not any("i" in w for w in opts):
             continue
+        if not parsed:
+            yield None
         for w in words[len(opts):]:
             _name, eq, value = w.partition("=")
-            if eq and _DM_SET_OP_RE.search(value):
-                return True
+            if eq:
+                yield value
+
+
+def _dm_local_int_sets(text: str) -> bool:
+    """True when `local` with the integer attribute gets a value that assigns while bash evaluates it."""
+    return any(v is None or _DM_SET_OP_RE.search(v) for v in _dm_local_int_values(text))
+
+
+def _dm_arith_bodies(text: str) -> Iterator[str | None]:
+    """Every span bash evaluates as arithmetic; None for one that cannot be read."""
+    for m in _DM_ARITH_OPEN_RE.finditer(text):
+        start = m.end() - 1  # the second `(` of `((`, or the `[` of `$[`
+        end = _dm_close(text, start, text[start], ")" if text[start] == "(" else "]")
+        yield text[start + 1:end - 1] if end > 0 else text[start + 1:]
+    for m in _DM_SUBSCRIPT_RE.finditer(text):
+        end = _dm_close(text, m.end(), "[", "]")
+        yield text[m.end() + 1:end - 1] if end > 0 else None
+    yield from _dm_substr_bodies(text)
+    yield from _dm_dbl_operands(text)
+    yield from _dm_local_int_values(text)
+
+
+def _dm_arith_reads_name(text: str) -> bool:
+    """True when arithmetic reads a variable outside `_DM_INT_VARS`, whose value can assign."""
+    for body in _dm_arith_bodies(text):
+        if body is None:
+            return True
+        body = _DM_LENGTH_RE.sub("0", body)
+        if _DM_ARITH_PARAM_RE.search(body):
+            return True
+        if any(name not in _DM_INT_VARS for name in _DM_ARITH_NAME_RE.findall(body)):
+            return True
     return False
 
 
@@ -866,6 +938,9 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                     reason = _dm_stmt_reason(stmts, allowed, partner)
                     if reason is not None:
                         return reason
+                    # Last, so a line an earlier rule rejects keeps that rule's reason.
+                    if _dm_arith_reads_name(text):
+                        return _R_DM_UNREADABLE
                     groups[tag].append(stmts)
             for run in (groups["-"], groups["+"]):
                 if not _dm_balanced(run):

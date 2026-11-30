@@ -273,6 +273,11 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
     kinds = owner_only_kinds(conditions, fidelity)
     key = structural_key(conditions)
     structural = _structural(conditions)
+    record = load_record(state_dir, slug)
+    # The red-CI marker is keyed on the tree fingerprint, so it survives a record rewrite.
+    carried = {}
+    if record is not None and record.get(RED_CI_ATTEMPT_KEY):
+        carried[RED_CI_ATTEMPT_KEY] = record[RED_CI_ATTEMPT_KEY]
     if armed or key == "":
         nums = {t[0] for t in hold_set(conditions)}
         if not armed and nums and nums <= _allowed_numbers(kinds):
@@ -291,12 +296,12 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
                 "fingerprint": fingerprint,
                 "pr": pr,
                 "updated_at": now,
+                **carried,
             })
         else:
             clear_record(state_dir, slug)
         return Observation("cleared", key, 0, [])
 
-    record = load_record(state_dir, slug)
     full_set = hold_set(conditions)
     if record is None or record.get("structural_key") != key:
         doc = {
@@ -311,6 +316,7 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
             "fingerprint": fingerprint,
             "pr": pr,
             "updated_at": now,
+            **carried,
         }
         if record is not None and record.get(FIX_ROUND_KEY):
             doc[FIX_ROUND_KEY] = record[FIX_ROUND_KEY]   # fix-round attempts survive a changed hold set

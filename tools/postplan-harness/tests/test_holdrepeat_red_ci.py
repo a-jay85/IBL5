@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 HARNESS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HARNESS_ROOT)
 
@@ -78,6 +80,26 @@ def test_mark_red_ci_attempt_empty_fp_writes_nothing(tmp_path):
     assert holdrepeat.mark_red_ci_attempt(d, SLUG, "") is False
     with open(path, "rb") as fh:
         assert fh.read() == before
+
+
+def _observe(state_dir, number, reason):
+    cond = {"number": number, "name": "c", "reason": reason, "blocked": True}
+    return holdrepeat.observe(state_dir, SLUG, armed=False, conditions=[cond],
+                              fingerprint="fp1", pr=1, now="t")
+
+
+@pytest.mark.parametrize("first, second", [
+    ((1, "a"), (1, "a")),  # no structural condition: record is rewritten
+    ((7, "a"), (7, "b")),  # changed structural key: record is rewritten
+    ((7, "a"), (1, "a")),  # structural hold becomes non-structural
+    ((7, "a"), (7, "a")),  # repeat: record is updated in place
+])
+def test_observe_keeps_red_ci_marker(tmp_path, first, second):
+    d = str(tmp_path)
+    _observe(d, *first)
+    assert holdrepeat.mark_red_ci_attempt(d, SLUG, "fp1") is True
+    _observe(d, *second)
+    assert holdrepeat.red_ci_attempted(d, SLUG, "fp1") is True
 
 
 def test_human_only_eligible_cli_without_worktree_exits_10(tmp_path):

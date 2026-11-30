@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
@@ -731,6 +732,38 @@ class LiveGit:
                                f"answer; {fix}", output=proc.stderr)
         return ref
 
+    def _branch_base_lib(self, fn: str, *args: str) -> tuple[int, str]:
+        """Run one bin/lib/branch-base.sh function with this worktree as its first
+        argument. Returns (rc, stdout). A missing library is rc 127 and a hang is rc 124,
+        so every caller sees a failure."""
+        if not BRANCH_BASE_LIB.is_file():
+            return 127, ""
+        try:
+            proc = subprocess.run(
+                ["bash", "-c", '. "$1" && shift && "$@"', "branch-base",
+                 str(BRANCH_BASE_LIB), fn, str(self.worktree), *args],
+                cwd=str(self.worktree), capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=MERGE_TARGET_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return 124, ""
+        return proc.returncode, proc.stdout
+
+    def _record_onto(self, onto: str) -> bool:
+        """Move the recorded parent boundary (iblBaseTip) to `onto` after a replay.
+        Never raises: a failure prints one warning and returns False."""
+        try:
+            name = self.branch()
+            if not name or name == "HEAD":
+                return False
+            rc, _ = self._branch_base_lib("branch_base_record_onto", name, onto)
+        except (HarnessError, OSError, subprocess.SubprocessError) as exc:
+            name, rc = "?", f"error: {exc}"
+        if rc == 0:
+            return True
+        print(f"warning: parent tip not recorded for {name} onto {onto} "
+              f"(branch_base_record_onto rc={rc})", file=sys.stderr)
+        return False
+
     def _merge_tree_conflicts(self, merge_base: str, base: str,
                               tree: str) -> dict[str, frozenset[int]]:
         """One `git merge-tree --write-tree` probe. Returns {path: stages} for each conflicted
@@ -1358,21 +1391,24 @@ class LiveGit:
     def _replay_upstream(self, target_sha: str) -> str:
         """The commit a `rebase --onto <target_sha>` replay starts after.
 
-        A stacked branch whose recorded parent tip is not in the target (the parent was
-        squash-merged, so its SHAs never land) replays only `ibl..HEAD`, the branch's own
-        commits. Every other branch replays from `merge-base HEAD target_sha`."""
-        ibl = self.branch_base()
-        if ibl is not None:
-            in_head, _ = self._run_out("merge-base", "--is-ancestor", ibl, "HEAD")
-            in_target, _ = self._run_out("merge-base", "--is-ancestor", ibl, target_sha)
-            if in_head == 0 and in_target != 0:
-                return ibl
-        return self._run("merge-base", "HEAD", target_sha).strip()
+        The rule lives in bin/lib/branch-base.sh (branch_base_replay_upstream): an
+        unstacked branch replays from the merge-base, a stacked one from its recorded
+        parent tip. A stacked branch with no provable tip raises base-resolve."""
+        name = self.branch()
+        if not name or name == "HEAD":
+            return self._run("merge-base", "HEAD", target_sha).strip()
+        rc, out = self._branch_base_lib("branch_base_replay_upstream", name, target_sha)
+        if rc == 0 and out.strip():
+            return out.strip()
+        raise HarnessError("base-resolve", f"{name}: no provable parent tip for the replay "
+                           f"(branch_base_replay_upstream rc={rc}); record it with "
+                           "bin/burndown-loop unblock-base-done")
 
     def rebase_onto(self, base: str = "origin/master") -> None:
         # Every exit (return or raise) disarms the SIGTERM restore point. A failed run
         # also undoes a squash this run made, so a retry never starts from the squashed head.
         ok = False
+        self._replay_target_sha = None
         try:
             self._rebase_onto(base)
             ok = True
@@ -1381,6 +1417,7 @@ class LiveGit:
                 self._restore_pre_squash()
             self._squashed_from = None
             self._pre_rebase_sha = None
+        self._record_onto(self._replay_target_sha or base)
 
     def _rebase_onto(self, base: str) -> None:
         """Repo pre-push policy (bin/pre-push-adr-hook) requires origin/master to be an
@@ -1410,6 +1447,7 @@ class LiveGit:
         self.last_lockfile_regens: tuple[tuple[str, str], ...] = ()
         self.conflict_review_retries = {}
         master_sha = self._run("rev-parse", base).strip()
+        self._replay_target_sha = master_sha
 
         pre_rebase_sha = self._run("rev-parse", "HEAD").strip()
         self._pre_rebase_sha = pre_rebase_sha  # arm SIGTERM handler
@@ -1784,9 +1822,12 @@ class LiveGit:
 
     def autoresolve_stacked_rebase(self) -> "StackedRebaseResult":
         resolved = False
+        self._replay_target_sha = None
         try:
             result = self._autoresolve_stacked_rebase()
             resolved = result.resolved
+            if resolved:
+                self._record_onto(self._replay_target_sha)
             return _dc_replace(result, squash_note=self._last_squash_note)
         finally:
             if not resolved:
@@ -1817,18 +1858,22 @@ class LiveGit:
         # Pin master_sha once, BEFORE the pre-side capture, so the proof's base and the
         # rebase target come from the same fetch (a concurrent fetch cannot split them).
         master_sha = self._run("rev-parse", "origin/master").strip()
+        self._replay_target_sha = master_sha
 
         # Step 4: pre-side capture — must happen before touching history.
-        # `bin/wt-new` records `iblBase=master` for every ordinary branch, and the local
-        # `master` ref can sit behind origin/master after a merge-pull. A stale base makes
-        # `{ibl_base}...HEAD` carry master's own commits, so a deletion master made and
-        # later reversed reads as a branch deletion the proof then reports as LOST. When
-        # ibl_base is an ancestor of the pinned master_sha, `{master_sha}...HEAD` starts at
+        # The replay boundary comes from _replay_upstream (the shared tip rule). When that
+        # boundary is already on the pinned master_sha, `{master_sha}...HEAD` starts at
         # merge-base(master_sha, HEAD) and holds only the branch's net change (same range
-        # as the plain path in _rebase_onto). A stacked parent tip that is not an ancestor
-        # keeps the iblBase range so the parent's unmerged work is not charged to this branch.
-        anc_rc, _ = self._run_out("merge-base", "--is-ancestor", ibl_base, master_sha)
-        pre_base = master_sha if anc_rc == 0 else ibl_base
+        # as the plain path in _rebase_onto); a stale local `master` ref would otherwise
+        # carry master's own commits into the proof. A parent tip that master lacks keeps
+        # the tip range, so the parent's unmerged work is not charged to this branch.
+        # No provable tip declines here, before any history change.
+        try:
+            tip_upstream = self._replay_upstream(master_sha)
+        except HarnessError:
+            return StackedRebaseResult(False, "no provable parent tip; record it with bin/burndown-loop unblock-base-done")
+        on_master, _ = self._run_out("merge-base", "--is-ancestor", tip_upstream, master_sha)
+        pre_base = master_sha if on_master == 0 else tip_upstream
         pre_patch = self._run_bytes("diff", f"{pre_base}...HEAD")
         if not pre_patch.strip():
             return StackedRebaseResult(False, "pre-rebase diff vs iblBase is empty")

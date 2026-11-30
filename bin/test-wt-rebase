@@ -419,6 +419,27 @@ post_head="$(git -C "$FLEET/IBL5-worktrees/post-dry-wt" rev-parse HEAD)"
 [[ "$pre_head" == "$post_head" ]] && _r=0 || _r=1
 expect "post-dry-head-stable" 0 "$_r"
 
+echo "--- stacked-merge-records-tip ---"
+new_fleet
+add_wt tip-parent
+commit_in tip-parent p1.txt "p1"
+git -C "$FLEET/IBL5-worktrees/tip-parent" push -q -u origin tip-parent
+git -C "$FLEET/ibl5" worktree add -q -b tip-child "$FLEET/IBL5-worktrees/tip-child" origin/tip-parent
+git -C "$FLEET/IBL5-worktrees/tip-child" config user.email test@example.com
+git -C "$FLEET/IBL5-worktrees/tip-child" config user.name test
+git -C "$FLEET/IBL5-worktrees/tip-child" config commit.gpgsign false
+fork_tip="$(git -C "$FLEET/ibl5" rev-parse origin/tip-parent)"
+git -C "$FLEET/ibl5" config branch.tip-child.iblBase tip-parent
+git -C "$FLEET/ibl5" config branch.tip-child.iblBaseTip "$fork_tip"
+commit_in tip-child c1.txt "c1"
+commit_in tip-parent p2.txt "p2"
+git -C "$FLEET/IBL5-worktrees/tip-parent" push -q origin tip-parent
+out="$(run_wt_rebase)"; rc=$?
+expect     "stacked-merge-tip-exit" 0 "$rc"
+new_tip="$(git -C "$FLEET/ibl5" rev-parse origin/tip-parent)"
+[[ "$(git -C "$FLEET/ibl5" config --get branch.tip-child.iblBaseTip)" == "$new_tip" ]] && _r=0 || _r=1
+expect "stacked-merge-tip-recorded" 0 "$_r"
+
 # ===========================================================================
 # Terminator
 # ===========================================================================

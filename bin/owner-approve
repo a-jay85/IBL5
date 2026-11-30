@@ -146,7 +146,7 @@ IBL5_GH_RL_MARK="$tmpd/rl-waited"
 IBL5_GH_RL_NOTICE=/dev/fd/7
 export IBL5_GH_RL_DEADLINE IBL5_GH_RL_MARK IBL5_GH_RL_NOTICE
 exec 7>&2   # wait notices reach the log even where a call site sends stderr to /dev/null
-oa_label_added=0 oa_arm_head=""
+oa_label_added=0 oa_merge_maybe=0 oa_arm_head=""
 _oa_gh() { gh_retry_rl gh "$@"; }
 
 _oa_post() { # <body>: posts one PR comment through --body-file. A primary
@@ -179,13 +179,21 @@ _oa_posted_already() { # 0 = this login already has a comment with this exact bo
 }
 _oa_refuse() { # <exit code> <reason>: posts the reason comment, then exits
     if [ "$OA_CARRY" -eq 1 ]; then echo "owner-approve: not carried: $2"; echo "RESULT: not-carried"; exit 4; fi
+    local reason=$2
+    if [ "$oa_merge_maybe" -eq 1 ]; then
+        oa_merge_maybe=0
+        if ! _oa_gh pr merge "$OA_PR" -R "$OA_REPO" --disable-auto >/dev/null 2>&1; then
+            printf 'owner-approve: turning auto-merge off failed; check it by hand\n' >&2
+            reason="$reason Auto-merge may still be on. Check it, and turn it off with: gh pr merge $OA_PR -R $OA_REPO --disable-auto"
+        fi
+    fi
     if [ "$oa_label_added" -eq 1 ]; then
         oa_label_added=0
         _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
     fi
-    _oa_post "$(printf 'Not armed by bin/owner-approve: %s\n\n<!-- owner-approve:refused -->' "$2")" \
+    _oa_post "$(printf 'Not armed by bin/owner-approve: %s\n\n<!-- owner-approve:refused -->' "$reason")" \
         || printf 'owner-approve: posting the reason comment failed too\n' >&2
-    printf 'owner-approve: %s\n' "$2" >&2
+    printf 'owner-approve: %s\n' "$reason" >&2
     if [ "$1" -eq 5 ]; then printf 'RESULT: timeout\n'; else printf 'RESULT: refused\n'; fi
     exit "$1"
 }
@@ -459,6 +467,8 @@ _oa_arm_write() { # <cmd...>: one arming gh write. A rate-limit failure waits fo
         rc=0
         "$@" >/dev/null 2>"$tmpd/arm.err" || rc=$?
         [ "$rc" -ne 0 ] || return 0
+        # A rate-limited merge can still land, so any later refusal turns auto-merge off.
+        if [ "${2:-} ${3:-}" = "pr merge" ] && gh_retry_rl_kind "$tmpd/arm.err" >/dev/null; then oa_merge_maybe=1; fi
         gh_retry_rl_sleep gh "$tmpd/arm.err" || return "$rc"
         _oa_rl_settle
     done
@@ -483,7 +493,7 @@ _oa_arm() {
         _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
         _oa_refuse 4 "gh pr merge --auto failed on head $head, so the human-approved label was removed again."
     fi
-    oa_label_added=0
+    oa_label_added=0 oa_merge_maybe=0
     if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then
         _oa_finish_link fix-first-finish || echo "owner-approve: warning: no fix-first finish link; this approval will not carry" >&2
     fi

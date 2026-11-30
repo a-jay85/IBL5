@@ -789,6 +789,7 @@ oa_merge_http_error_refuses() {
     want_rc 4
     want_out "so the human-approved label was removed again."
     want_gh "--remove-label human-approved"
+    refute_gh "--disable-auto"
     refute_gh "api graphql"
     [ "$(slept)" = 0 ] || note "slept on a non-rate-limit error"
 }
@@ -2446,7 +2447,7 @@ on_sleep_pr() { # <head> [state] [labels json]: the PR the next fake sleep swaps
     jq -nc --arg h "$1" --arg b "case/$CASE" --arg s "${2:-OPEN}" --argjson l "${3:-[]}" \
         '{state:$s,headRefOid:$h,headRefName:$b,labels:$l}' > "$FX/pr.on-sleep.json"
 }
-merges() { grep -c '^pr merge' "$FX/gh.log" 2>/dev/null; }
+merges() { grep -c '^pr merge .*--squash' "$FX/gh.log" 2>/dev/null; } # arming merges only
 oa_rl_merge_waits_then_arms() {
     rl_fresh oa_rl_merge_waits_then_arms
     echo 1 > "$FX/rl.merge"
@@ -2455,6 +2456,7 @@ oa_rl_merge_waits_then_arms() {
     want_out "RESULT: armed"
     want_out "re-checking PR 777 before arming"
     [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    refute_gh "--disable-auto"
 }
 oa_rl_label_waits_then_arms() {
     rl_fresh oa_rl_label_waits_then_arms
@@ -2502,6 +2504,28 @@ oa_rl_settle_head_moved_refuses() {
     want_out "during a GitHub rate-limit wait"
     want_gh "--remove-label human-approved"
     [ "$(merges)" = 1 ] || note "merge ran $(merges) times after the head moved"
+    # The rate-limited merge may have landed, so the refusal turns auto-merge off.
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_posted "<!-- owner-approve:refused -->"
+    refute_out "may still be on"
+}
+oa_rl_merge_deadline_disable_fails() { # the limit outlasts the deadline, so the disable fails too
+    rl_fresh oa_rl_merge_deadline_disable_fails
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_gh "--disable-auto"
+    want_out "turning auto-merge off failed; check it by hand"
+    want_posted "Auto-merge may still be on."
+}
+oa_rl_merge_retry_other_error_disables() { # rate limited once, then a different failure
+    rl_fresh oa_rl_merge_retry_other_error_disables
+    echo 1 > "$FX/rl.merge"
+    printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    want_gh "--disable-auto"
 }
 oa_rl_settle_new_verdict_refuses() {
     local body
@@ -2610,6 +2634,7 @@ oa_rl_approval_post_waits_once oa_rl_post_landed_not_reposted oa_rl_secondary_po
 oa_rl_old_same_text_still_posts oa_post_one_line_body_once
 oa_rl_merge_waits_then_arms oa_rl_label_waits_then_arms oa_rl_settle_head_moved_refuses
 oa_rl_settle_new_verdict_refuses oa_rl_settle_live_run_refuses oa_no_wait_no_settle
+oa_rl_merge_deadline_disable_fails oa_rl_merge_retry_other_error_disables
 oa_rl_label_settle_refuses_removes oa_rl_label_deadline_removes oa_rl_label_prior_label_kept
 oa_poll_rest_state_mapping oa_poll_skips_graphql
 oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses

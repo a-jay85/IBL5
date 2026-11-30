@@ -105,7 +105,7 @@ Parse only the final `LEDGER:` line. `LEDGER: none` on the first round means all
 delta issues are in flight or over budget. Show the SKIP rows and stop. On a later
 round it means the run is full or out of candidates. Go to step 6.
 
-A plan file, a queue entry or a worktree's plan holds an issue in flight only when it commits to it. That means a ref right after a closing keyword (`closes`, `fixes`, `resolves` or `refs`, in any case or tense), or any ref inside the plan's `## Backlog issues` section. Fenced lines never count. A bare mention, such as a deferral under `## Deferred Security Gaps` or `## Out of Scope`, leaves the issue free to pick. An open PR body still holds every issue it mentions.
+A plan file, a queue entry or a worktree's plan holds an issue in flight only when it commits to it. That means a ref right after a closing keyword (`closes`, `fixes`, `resolves` or `refs`, in any case or tense), or any ref inside the plan's `## Backlog issues` section. Fenced lines never count, unless the fence is still open at the end of the file. A bare mention, such as a deferral under `## Deferred Security Gaps` or `## Out of Scope`, leaves the issue free to pick. An open PR body still holds every issue it mentions.
 
 Under `bin/burndown-loop`, a first-round `LEDGER: none` also writes the batch's empty
 sentinel (the path in `IBL5_BURNDOWN_EMPTY_SENTINEL`). The loop calls a batch empty only

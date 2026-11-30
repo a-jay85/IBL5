@@ -201,17 +201,28 @@ bd_wt_state() {
 # case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
 # or when it sits inside a "## Backlog issues" section. Fenced lines never
 # count; a fence closes only on the same character, at least as long, with no
-# info string. A bare mention (a deferral, an Out of Scope note, an example)
-# holds nothing. Exit status is awk's: non-zero when a file cannot be read.
+# info string. A fence still open at end of file is broken markdown, so every
+# ref after its opener counts. A bare mention (a deferral, an Out of Scope
+# note, an example) holds nothing. awk runs in the C locale so a stray
+# non-UTF-8 byte cannot abort it. Exit status is awk's: non-zero when a file
+# cannot be read.
 bd_plan_refs() {
-    awk '
-        FNR == 1 { fence = 0; inbl = 0 }
+    LC_ALL=C awk '
+        function flush(   i) { if (fence) for (i = 1; i <= np; i++) print held[i]; np = 0 }
+        FNR == 1 { flush(); fence = 0; inbl = 0 }
         /^[[:space:]]*(```|~~~)/ {
             s = $0; sub(/^[[:space:]]*/, "", s); c = substr(s, 1, 1); k = 0
             while (substr(s, k + 1, 1) == c) k++
             tail = substr(s, k + 1)
             if (!fence && !(c == "`" && index(tail, "`"))) { fence = 1; fc = c; fl = k; next }
-            if (fence && c == fc && k >= fl && tail ~ /^[[:space:]]*$/) { fence = 0; next }
+            if (fence && c == fc && k >= fl && tail ~ /^[[:space:]]*$/) { fence = 0; np = 0; next }
+        }
+        fence {
+            s = tolower($0)
+            while (match(s, /ibl5-backlog#[0-9]+/)) {
+                held[++np] = FILENAME "\t" substr(s, RSTART + 13, RLENGTH - 13)
+                s = substr(s, RSTART + RLENGTH)
+            }
         }
         fence { next }
         { lc = tolower($0) }
@@ -228,6 +239,7 @@ bd_plan_refs() {
                 if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) print FILENAME "\t" n
             }
         }
+        END { flush() }
     ' "$@"
 }
 

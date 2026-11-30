@@ -1129,6 +1129,16 @@ LOCAL	-	cd engine && go build ./...
 LOCAL	-	cd engine && go test -run='^$' -fuzz=FuzzX ./internal/sim
 LOCAL	-	/opt/homebrew/bin/python3.12 -m pytest
 LOCAL	-	cd tools/x && /opt/homebrew/bin/python3 /opt/homebrew/lib/x.py
+CI	actionlint	seq 3 | xargs -I{} actionlint x.yml
+CI	actionlint	seq 3 | xargs actionlint x.yml
+CI	actionlint	seq 3 | xargs -P 4 -n 1 actionlint x.yml
+CI	actionlint	seq 3 | xargs -t actionlint x.yml
+CI	actionlint	seq 3 | xargs -0 -r actionlint x.yml
+CI	actionlint	seq 3 | xargs -I{} sh -c "actionlint x.yml"
+CI	bun	seq 3 | xargs -I{} sh -c "bunx vitest run x.test.ts"
+CI	go	seq 3 | xargs -I{} sh -c "go test ./..."
+CI	go	seq 3 | xargs -I{} go test ./...
+CI	go	test -f x && go test ./...
 ROUTING_TABLE_EOF
 
 start_case case_routing_table

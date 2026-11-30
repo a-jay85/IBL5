@@ -336,9 +336,12 @@ row_runs_in_ci() {
 #   db          the command matches PLAN_ROW_DB_RE
 #   web db      it matches PLAN_ROW_WEB_RE or holds PLAN_ROW_COMPOSE_PHP (the
 #               php container depends on mariadb, and the DB step seeds first)
-#   bun         bun or bunx is a command word anywhere in the row
-#   actionlint  actionlint is a command word anywhere in the row
-#   go          go is the first word (row_runs_in_ci sends only go test)
+#   bun         bun or bunx is a command word anywhere in the row, after xargs
+#               or first inside xargs sh -c "..." included
+#   actionlint  actionlint is a command word anywhere in the row, after xargs
+#               or first inside xargs sh -c "..." included
+#   go          go is a command word anywhere in the row, after xargs or first
+#               inside xargs sh -c "..." included
 #   node        the row matches PLAN_ROW_IBLBOT_VITEST_RE (setup-node + npm ci)
 row_ci_needs() {
     local c="$1" db=0 web=0 bun=0 al=0 gon=0 node_n=0 out=""
@@ -362,7 +365,15 @@ row_ci_needs() {
         case "$pre" in *bun|*bunx) bun=1 ;; esac
         i=$((i + 1))
     done
-    grep -Eq -- '(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*actionlint([[:space:]]|$)' <<< "$c" && al=1
+    local lead='(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*'
+    local cw="$lead($PLAN_ROW_XARGS_RE)?"
+    grep -Eq -- "${cw}actionlint([[:space:]]|\$)" <<< "$c" && al=1
+    grep -Eq -- "${cw}go[[:space:]]" <<< "$c" && gon=1
+    # xargs ... sh -c "<cmd>" runs <cmd> as a command line of its own, so the
+    # first word inside the quote needs the same stack as a bare command word.
+    grep -Eq -- "${PLAN_ROW_XRUN_RE}${PLAN_ROW_SHC_RE}actionlint([[:space:]]|\$)" <<< "$c" && al=1
+    grep -Eq -- "${PLAN_ROW_XRUN_RE}${PLAN_ROW_SHC_RE}bunx?([[:space:]]|\$)" <<< "$c" && bun=1
+    grep -Eq -- "${PLAN_ROW_XRUN_RE}${PLAN_ROW_SHC_RE}go[[:space:]]" <<< "$c" && gon=1
     [ "$db" -eq 1 ] && out="db"
     [ "$web" -eq 1 ] && out="${out:+$out }web"
     [ "$bun" -eq 1 ] && out="${out:+$out }bun"

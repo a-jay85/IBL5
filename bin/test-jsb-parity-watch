@@ -579,9 +579,9 @@ case_fingerprint_dedupe_6h() {
     h_eq "changed ledger: fires at once" 1 "$(cnt curl)"
 }
 
-# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>.
+# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>. Default id: all-parked:pl-0009.
 owner_blocker() {
-    jq -n --arg b "$1" --arg id "${2:-reopen-failed-twice:pl-0009}" \
+    jq -n --arg b "$1" --arg id "${2:-all-parked:pl-0009}" \
         '{active: {($id): {bucket: $b, fix: "reset it"}}, fixer: {}, notices: []}' \
         > "$S/parity/state/blockers.json"
 }
@@ -645,7 +645,7 @@ case_owner_blocker_no_timed_refire() {
     JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000120)) run_watch
     h_eq "ledger change: fires" 1 "$(cnt curl)"
     reset_logs
-    jq '.active["reopen-failed-twice:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    jq '.active["all-parked:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
     mv "$S/b.tmp" "$S/parity/state/blockers.json"
     JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000180)) run_watch
     h_eq "blockers change: fires" 1 "$(cnt curl)"
@@ -656,6 +656,16 @@ case_non_owner_blocker_keeps_timer() {
     ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
     owner_blocker fixer
     expect_timer "non-owner blocker"
+}
+
+# Today's loop parks reopen-failed-twice and its kin: active stays empty and the
+# id sits in parked, so the 6-hour timer must keep running.
+case_park_bucket_keeps_timer() {
+    sandbox park_bucket
+    ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
+    jq -n '{active: {}, fixer: {open: {}}, parked: ["reopen-failed-twice:pl-0009"], notices: []}' \
+        > "$S/parity/state/blockers.json"
+    expect_timer "park-bucket blocker"
 }
 
 # Invocation-2-only: hand-writes a two-field cache line, the shape older runs left.

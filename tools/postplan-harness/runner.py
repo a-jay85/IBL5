@@ -34,6 +34,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -106,6 +107,9 @@ from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_lo
 # ── SIGTERM handler — abort any in-progress rebase before the process dies ───
 _active_git: "LiveGit | None" = None  # set once in run() for the isolated/live path
 _active_audit: "list[str] | None" = None  # the live run's audit list; read by the SIGTERM handler
+# Set while the red-CI rescue's ci-fix runs: os._exit skips its `finally`.
+_active_rescue_cleanup: "Callable[[], None] | None" = None
+_RESCUE_CLEANUP_WAIT_SECS = 90
 
 
 def _last_audit_phase(audit) -> str:
@@ -154,6 +158,22 @@ def _write_killed_line(signum: int) -> None:
         pass
 
 
+def _run_rescue_cleanup() -> None:
+    """Run the pending red-CI rescue cleanup, if any, from the SIGTERM handler. It runs
+    on a side thread with a bounded join: the interrupted main thread may hold a lock
+    the cleanup needs, and a hung gh call must not keep a killed run alive. Never raises."""
+    cleanup = _active_rescue_cleanup
+    if cleanup is None:
+        return
+    try:
+        import threading
+        worker = threading.Thread(target=cleanup, daemon=True)
+        worker.start()
+        worker.join(_RESCUE_CLEANUP_WAIT_SECS)
+    except Exception:
+        pass
+
+
 def _install_sigterm_handler() -> None:
     """Install a SIGTERM handler that cleans up any in-progress rebase."""
     import signal
@@ -172,6 +192,7 @@ def _install_sigterm_handler() -> None:
             except Exception:
                 pass
         _write_killed_line(signum)
+        _run_rescue_cleanup()
         os._exit(128 + signum)
 
     signal.signal(signal.SIGTERM, _sigterm_handler)
@@ -5919,6 +5940,16 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         return end("armed")
     pre_fix = sha
     info["final_ci_exit"] = None
+
+    def cleanup():
+        info["ci_fix_ran"] = True
+        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
+        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, git.head())
+        res.red_ci_rescue = info
+        _red_ci_notice(gh, log, slug, pr, info)
+
+    global _active_rescue_cleanup
+    _active_rescue_cleanup = cleanup
     try:
         sha, outcome = _ci_fix_loop(
             git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
@@ -5926,11 +5957,12 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
         info["final_ci_exit"] = outcome.exit_code
     finally:
-        info["ci_fix_ran"] = True
-        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
-        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, git.head())
-        res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info)
+        # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
+        # a repeated notice is better than a lost one.
+        try:
+            cleanup()
+        finally:
+            _active_rescue_cleanup = None
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 

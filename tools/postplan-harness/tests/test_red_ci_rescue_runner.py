@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -447,8 +448,42 @@ def test_rescue_disarms_after_ci_fix_pushes(monkeypatch, tmp_path, dm_log, raise
         assert r.res.red_ci_rescue["outcome"] == "ci-fixed"
     assert gh.disarmed == [PR]
     assert gh.order[0] == "disarm"
+    assert runner._active_rescue_cleanup is None
     assert [c[1] for c in gh.comments] == [runner.RED_CI_UNREVIEWED_TITLE]
     assert "red-CI rescue on" in _dms(dm_log)
+
+
+def test_rescue_sigterm_during_ci_fix_runs_cleanup(monkeypatch, tmp_path, dm_log):
+    handlers: dict = {}
+    monkeypatch.setattr(signal, "signal", lambda num, fn: handlers.__setitem__(num, fn))
+    runner._install_sigterm_handler()
+    monkeypatch.setattr(runner, "_active_git", None)
+    monkeypatch.setattr(runner, "reap_live_groups", lambda: None)
+    monkeypatch.setattr(runner, "_write_killed_line", lambda signum: None)
+
+    class Killed(BaseException):
+        pass
+
+    gh = RescueGh(checks=SETTLED_RED)
+    at_exit: dict = {}
+
+    def fake_exit(code):
+        at_exit.update(code=code, disarmed=list(gh.disarmed),
+                       titles=[c[1] for c in gh.comments], dms=_dms(dm_log))
+        raise Killed
+
+    monkeypatch.setattr(runner.os, "_exit", fake_exit)
+    monkeypatch.setattr(runner, "_ci_fix_loop",
+                        lambda *a, **k: handlers[signal.SIGTERM](signal.SIGTERM, None))
+    monkeypatch.setattr(runner, "_first_parent_commits",
+                        lambda *a, **k: ["bbbbbbb fix: lint"])
+    with pytest.raises(Killed):
+        _rescue(monkeypatch, tmp_path, gh=gh, watch=[CiOutcome(8, ["Lint"], "red")])
+    assert at_exit["code"] == 128 + signal.SIGTERM
+    assert at_exit["disarmed"] == [PR]
+    assert at_exit["titles"] == [runner.RED_CI_UNREVIEWED_TITLE]
+    assert "red-CI rescue on" in at_exit["dms"]
+    assert runner._active_rescue_cleanup is None
 
 
 def test_pr_auto_merge_armed_fails_closed(monkeypatch):

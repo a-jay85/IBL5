@@ -917,6 +917,39 @@ def test_dm_continued_bypass_shapes_fire(lines, reason):
     assert external_send_change(DM, sec) == reason
 
 
+# Bash keeps a backslash-newline pair inside single quotes, so the split value differs from the
+# removed one. A joined form that matched its partner line would stay quiet.
+# A send variable fires on its removed line, which no longer finds a partner. Other commands
+# reach the added line and report it as unreadable.
+@pytest.mark.parametrize("removed,added,reason", [
+    pytest.param("MSG='ab'", ("MSG='a\\", "b'"), _R_SEND, id="single_quote"),
+    pytest.param("TO='1234'", ("TO='12\\", "34'"), _R_SEND, id="recipient"),
+    pytest.param("MSG=$'ab'", ("MSG=$'a\\", "b'"), _R_SEND, id="ansi_c_quote"),
+    pytest.param("MSG=\"$(echo 'ab')\"", ("MSG=\"$(echo 'a\\", "b')\""), _R_SEND,
+                 id="substitution_in_dquote"),
+    pytest.param("MSG=x'ab'", ("MSG=x\\", "'a\\", "b'"), _R_SEND, id="second_boundary"),
+    pytest.param("echo 'ab'", ("echo 'a\\", "b'"), _R_DM_UNREADABLE, id="echo"),
+    pytest.param("echo $'ab'", ("echo $'a\\", "b'"), _R_DM_UNREADABLE, id="echo_ansi_c"),
+    pytest.param("echo $'x\\'ab'", ("echo $'x\\'a\\", "b'"), _R_DM_UNREADABLE,
+                 id="ansi_c_escaped_quote"),
+])
+def test_dm_continuation_inside_single_quote_fires(removed, added, reason):
+    minus = ["-" + removed] + ["-:"] * (len(added) - 1)
+    sec = _dm(350, *minus, *["+" + line for line in added])
+    assert external_send_change(DM, sec) == reason
+
+
+# Bash drops the pair in these, and an apostrophe inside double quotes opens nothing.
+@pytest.mark.parametrize("removed,added", [
+    pytest.param('MSG="ab"', ('MSG="a\\', 'b"'), id="double_quote"),
+    pytest.param('MSG="it\'s ab"', ('MSG="it\'s a\\', 'b"'), id="apostrophe_in_dquote"),
+    pytest.param("MSG='a'b", ("MSG='a'\\", "b"), id="closed_single_quote"),
+])
+def test_dm_continuation_outside_single_quote_is_quiet(removed, added):
+    sec = _dm(350, "-" + removed, "-:", *["+" + line for line in added])
+    assert external_send_change(DM, sec) is None
+
+
 # `\ ` is an escaped space and `\\` is a literal backslash, so bash runs the next line on its own.
 @pytest.mark.parametrize("first", ["echo x\\ ", "echo x\\\\", ": # note \\ "])
 @pytest.mark.parametrize("second", ['curl "$URL"', "eval 'TO=5'", "printf -vTO 5"])

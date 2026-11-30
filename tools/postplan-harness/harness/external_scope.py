@@ -314,10 +314,50 @@ def _dm_comment_cont(line: str) -> bool:
                for i, (c, o) in enumerate(zip(line, masked[0])))
 
 
+def _dm_ends_in_single(text: str) -> bool:
+    """True when `text` ends inside a `'...'` or `$'...'` string. An apostrophe inside double
+    quotes opens nothing, and a `$(...)` starts unquoted again."""
+    quote = ""
+    outer: list[str] = []  # the quote state around each open `(` or `$(`
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif quote == "$'":
+            if c == "'":
+                quote = ""
+        elif text.startswith("$$", i):
+            i += 1
+        elif text.startswith("$(", i):
+            outer.append(quote)
+            quote = ""
+            i += 1
+        elif c == '"':
+            quote = "" if quote else '"'
+        elif quote:
+            pass
+        elif text.startswith("$'", i):
+            quote = "$'"
+            i += 1
+        elif c == "'":
+            quote = "'"
+        elif c == "(":
+            outer.append("")
+        elif c == ")" and outer:
+            quote = outer.pop()
+        i += 1
+    return quote in ("'", "$'")
+
+
 def _dm_join(body: list[str], idx: int, start: int) -> str | tuple[str, list[int]]:
     """The backslash-continued command holding body[idx] and the body indexes it spans, joined
     over its own side of the hunk. Returns `_R_CONTINUATION` when the command runs past the hunk
-    or crosses a comment that ends in `\\`."""
+    or crosses a comment that ends in `\\`, and `_R_DM_UNREADABLE` when a line continues inside a
+    single-quoted string, where bash keeps the backslash and the newline."""
     tag = body[idx][:1]
     side = [k for k, ln in enumerate(body) if ln[:1] in (" ", tag)]
     pos = side.index(idx)
@@ -336,9 +376,12 @@ def _dm_join(body: list[str], idx: int, start: int) -> str | tuple[str, list[int
         if hi == len(side):
             return _R_CONTINUATION
     members = [side[k] for k in range(lo, hi + 1)]
-    # Bash drops each backslash-newline pair outright, so `printf \` + `-vTO 1` reads as
-    # `printf -vTO 1`. A kept backslash would escape the next space and glue the words.
+    # Outside single quotes bash drops each backslash-newline pair outright, so `printf \` +
+    # `-vTO 1` reads as `printf -vTO 1`. A kept backslash would escape the next space and glue
+    # the words.
     parts = [body[k][1:-1] for k in members[:-1]] + [body[members[-1]][1:]]
+    if any(_dm_ends_in_single("".join(parts[:j])) for j in range(1, len(parts))):
+        return _R_DM_UNREADABLE
     return "".join(parts), members
 
 
@@ -1022,7 +1065,7 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                         return _R_SEND  # a new interpreter re-reads every line of the script
                     joined = _dm_join(body, idx, start)
                     if isinstance(joined, str):
-                        return _R_CONTINUATION
+                        return joined
                     text, members = joined
                     covered.update(members)
                     if _DM_DENY_RE.search(text):

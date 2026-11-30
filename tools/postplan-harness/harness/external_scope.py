@@ -819,9 +819,10 @@ def _dm_printf_sets(text: str) -> bool:
     return False
 
 
-def _dm_local_int_values(text: str) -> Iterator[str | None]:
-    """Each value `local` assigns under the integer attribute; None when a word that decides it
-    cannot be read."""
+def _dm_local_int_decls(text: str) -> Iterator[None]:
+    """One None for each `local` that sets the integer attribute, or whose options cannot be read.
+    The attribute outlives the statement: bash evaluates every later write to the name as
+    arithmetic, including writes on lines the diff never shows."""
     for m in _DM_LOCAL_RE.finditer(text):
         words, parsed = _dm_shell_words(text[m.end():])
         opts = []
@@ -834,17 +835,12 @@ def _dm_local_int_values(text: str) -> Iterator[str | None]:
             continue
         if not any("i" in w for w in opts):
             continue
-        if not parsed:
-            yield None
-        for w in words[len(opts):]:
-            _name, eq, value = w.partition("=")
-            if eq:
-                yield value
+        yield None
 
 
 def _dm_local_int_sets(text: str) -> bool:
-    """True when `local` with the integer attribute gets a value that assigns while bash evaluates it."""
-    return any(v is None or _DM_SET_OP_RE.search(v) for v in _dm_local_int_values(text))
+    """True when `local` sets the integer attribute, whatever names or values follow."""
+    return any(True for _ in _dm_local_int_decls(text))
 
 
 def _dm_arith_bodies(text: str) -> Iterator[str | None]:
@@ -858,7 +854,7 @@ def _dm_arith_bodies(text: str) -> Iterator[str | None]:
         yield text[m.end() + 1:end - 1] if end > 0 else None
     yield from _dm_substr_bodies(text)
     yield from _dm_dbl_operands(text)
-    yield from _dm_local_int_values(text)
+    yield from _dm_local_int_decls(text)
 
 
 def _dm_arith_reads_name(text: str) -> bool:

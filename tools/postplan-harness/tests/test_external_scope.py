@@ -486,7 +486,6 @@ _DM_NEAR_MISS_SHAPES = [
     pytest.param('[ "$a" = b ]', id="single_bracket"),
     pytest.param("test TO=5 -eq 5", id="test_builtin"),
     pytest.param("local x='TO=5'", id="local_plain"),
-    pytest.param("local -i x=5", id="local_int_literal"),
     pytest.param('echo "${chunk:i}" $((i + 1))', id="arith_counter"),
     pytest.param('echo "${chunk:0:$CAP}"', id="arith_cap"),
     pytest.param('echo "${chunk:${#cut}}"', id="arith_length"),
@@ -794,3 +793,34 @@ def test_dm_continued_shapes_assign_under_bash(lines, _reason):
 def test_dm_continued_bypass_shapes_fire(lines, reason):
     sec = _dm(350, "+    " + lines[0], "+" + lines[1])
     assert external_send_change(DM, sec) == reason
+
+
+# The integer attribute stays on the name, so a later line with no arithmetic syntax assigns TO.
+_DM_PERSISTENT_INT_SHAPES = [
+    pytest.param(("local -i x", "x='TO=5'"), id="bare_name"),
+    pytest.param(("local -i x=5", "x='TO=5'"), id="literal_value"),
+    pytest.param(("local -i x=0", "x+='TO=5'"), id="append"),
+    pytest.param(("local -ai x", "x[0]='TO=5'"), id="array"),
+    pytest.param(("local -i x", "for x in 'TO=5'; do :; done"), id="for_loop"),
+]
+
+
+@pytest.mark.parametrize("lines", _DM_PERSISTENT_INT_SHAPES)
+def test_dm_persistent_integer_shapes_assign_under_bash(lines):
+    assert _dm_bash_to_after("\n".join(lines)) != "orig"
+
+
+@pytest.mark.parametrize("lines", _DM_PERSISTENT_INT_SHAPES)
+def test_dm_persistent_integer_shapes_fire(lines):
+    sec = _dm(350, *["+    " + line for line in lines])
+    assert external_send_change(DM, sec) == _R_SEND
+
+
+# The declaration fires alone, because the later write can sit on a line the diff never shows.
+@pytest.mark.parametrize("line", [
+    "local -i x",
+    "local -i x=5",
+    "local -i inbox size body entry target digest lock",
+])
+def test_dm_integer_declaration_alone_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == _R_SEND

@@ -202,7 +202,7 @@ if [ -n "$RESUME_ID" ]; then
     # YYYYMMDD-HHMMSS-PID, exactly the shape TS= below mints. Anything else is
     # refused before it is interpolated into a /tmp path.
     case "$RESUME_ID" in
-        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9]*) ;;
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9]*) ;;
         *) echo "plan-now: --resume id '$RESUME_ID' is not a plan-now run id (expected YYYYMMDD-HHMMSS-PID)." >&2; exit 2 ;;
     esac
     case "${RESUME_ID##*-}" in

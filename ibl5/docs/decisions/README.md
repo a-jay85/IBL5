@@ -1,8 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
 last_verified: 2026-11-29
-last_verified: 2026-11-27
-last_verified: 2026-11-24
 ---
 
 # IBL5 Architecture Decision Records
@@ -134,7 +132,6 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0289](0289-docfix-split-review-pile.md) | Split the nightly docfix run into an auto-merge PR and a held review PR | Accepted | `bin/docfix-split` sends each changed file the condition (7) path clause accepts to the `docs-stale-refresh-` PR and every other file to a held `docs-content-review-` PR, and a `tracking-issue` plan marker puts `Closes` or `Refs` in each PR body. |
 | [0290](0290-decline-sql-allowlist-scan.md) | Decline an allowlist scan for new SQL queries | Accepted | A premise count found that a strict allowlist fit 0 of 4 query-adding speed-ups, so every new query keeps the owner hold and the ADR-0248 rewrite lane stays unchanged. |
 | [0293](0293-human-signoff-automatic-rerun.md) | Automatic re-run of a stale human-signoff gate | Accepted | The cron sweep in `bin/settle-pr-status` re-dispatches master's `human-signoff.yml` for a head whose status is missing, pending past 120 minutes, or failure with a newer gallery, at most twice per head. |
-| [0285](0285-launchd-fixed-agents-exec-via-bin-bash.md) | Start every fixed launchd agent through /bin/bash | Accepted | Fixed `com.ibl5` agents run `/bin/bash -c 'exec "$0" "$@"' <script>`, so macOS sees a system binary and stops raising the Background Items Added pop-up. `bin/test-launchd-sched` enforces it, and `bin/post-merge-steps/launchd-rewrap-installed` rewraps installed plists. |
 
 ## When an ADR is Required
 

@@ -3,6 +3,8 @@
 #
 # bin/lib/branch-base.sh — shared base-ref resolver for stacked-PR-aware ADR gating.
 #
+# Also owns branch.<name>.iblBaseTip, the recorded parent boundary of a stacked branch (backlog#2025).
+#
 # SOURCED ONLY — no top-level side effects; no `set -e` (safe under caller's set -euo pipefail).
 # Bash 3.2 / macOS compatible; every env read uses ${VAR:-} so it is safe under set -u.
 #
@@ -180,4 +182,74 @@ branch_base_merge_target() {
     [ "$recorded" = "1" ] && return 1
     printf 'origin/master\n'
     return 0
+}
+
+# branch_base_tip_get <repo_root> <branch>
+# The recorded parent boundary of a stacked branch (backlog#2025): branch.<name>.iblBaseTip,
+# the parent commit this branch's own work sits on. A legacy iblBase that is itself a full
+# 40-hex SHA counts as the record. Prints the full SHA; returns 1 when no valid record exists.
+# Never falls back to a parent ref: a local or remote parent ref can be stale or rewritten.
+branch_base_tip_get() {
+    local v
+    v="$(git -C "$1" config --get "branch.$2.iblBaseTip" 2>/dev/null)" || v=""
+    [ -n "$v" ] || v="$(git -C "$1" config --get "branch.$2.iblBase" 2>/dev/null)" || return 1
+    [ "${#v}" -eq 40 ] || return 1
+    case "$v" in *[!0-9a-f]*) return 1 ;; esac
+    git -C "$1" rev-parse --verify --quiet "$v^{commit}" 2>/dev/null
+}
+
+# branch_base_replay_upstream <repo_root> <branch> <target>
+# The commit a `rebase --onto <target>` replay of refs/heads/<branch> starts after. Read-only,
+# offline. Unstacked (iblBase unset or master): merge-base. Stacked: the newest of the recorded
+# tip and origin/<parent> that the branch holds, raised to the merge-base when the target
+# already holds it. Returns 3 with no recorded tip and 4 when the tip is not in the branch,
+# printing nothing, so no caller replays parent commits as branch work.
+branch_base_replay_upstream() {
+    local repo="$1" branch="$2" target="$3" head mb parent tip up o
+    head="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}")" || return 1
+    mb="$(git -C "$repo" merge-base "$head" "$target")" || return 1
+    parent="$(git -C "$repo" config --get "branch.$branch.iblBase" 2>/dev/null)" || parent=""
+    if [ -z "$parent" ] || [ "$parent" = master ]; then printf '%s\n' "$mb"; return 0; fi
+    tip="$(branch_base_tip_get "$repo" "$branch")" || return 3
+    git -C "$repo" merge-base --is-ancestor "$tip" "$head" || return 4
+    up="$tip"
+    if _branch_base_valid_name "$parent" \
+        && o="$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$parent^{commit}")" \
+        && git -C "$repo" merge-base --is-ancestor "$o" "$head" \
+        && git -C "$repo" merge-base --is-ancestor "$up" "$o"; then
+        up="$o"
+    fi
+    if git -C "$repo" merge-base --is-ancestor "$up" "$mb"; then up="$mb"; fi
+    printf '%s\n' "$up"
+}
+
+# branch_base_record_onto <repo_root> <branch> <onto>
+# Every replay writer calls this after it rebases or merges <branch> onto <onto>, so the
+# recorded boundary moves with the branch. An <onto> on origin/master ends the stack: iblBase
+# becomes master and the tip key goes. Any other <onto> becomes the new tip. No-op when the
+# branch is unstacked. Returns 1 and writes nothing when <onto> is not in the branch, when a
+# master switch has no recorded tip, or when it would leave parent commits that master lacks
+# inside the branch.
+branch_base_record_onto() {
+    local repo="$1" branch="$2" head sha parent r rsha tip
+    head="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}")" || return 1
+    sha="$(git -C "$repo" rev-parse --verify --quiet "$3^{commit}")" || return 1
+    git -C "$repo" merge-base --is-ancestor "$sha" "$head" || return 1
+    parent="$(git -C "$repo" config --get "branch.$branch.iblBase" 2>/dev/null)" || parent=""
+    if [ -z "$parent" ] || [ "$parent" = master ]; then return 0; fi
+    if git -C "$repo" merge-base --is-ancestor "$sha" refs/remotes/origin/master 2>/dev/null; then
+        # The stack ends only when the recorded boundary is provably gone from the branch.
+        tip="$(branch_base_tip_get "$repo" "$branch")" || return 1
+        for r in "refs/remotes/origin/$parent" "refs/heads/$parent" "$tip"; do
+            rsha="$(git -C "$repo" rev-parse --verify --quiet "$r^{commit}")" || continue
+            if git -C "$repo" merge-base --is-ancestor "$rsha" "$head" \
+                && ! git -C "$repo" merge-base --is-ancestor "$rsha" refs/remotes/origin/master; then
+                return 1
+            fi
+        done
+        git -C "$repo" config "branch.$branch.iblBase" master
+        git -C "$repo" config --unset "branch.$branch.iblBaseTip" 2>/dev/null || true
+        return 0
+    fi
+    git -C "$repo" config "branch.$branch.iblBaseTip" "$sha"
 }

@@ -637,6 +637,32 @@ def backed_amendments(entries: Iterable[Amendment],
     return backed, unbacked
 
 
+def comment_amendments(comments: Iterable[dict]) -> list[Amendment]:
+    """Owner amendments read straight from authentic fix-first approval comments.
+
+    The plan-blind channel: a branch with no plan file has nowhere to record an entry, so
+    the comment is the record. `comment_fields` is the same trust root the plan path uses.
+    One entry per comment id, ordered by id. Any head is accepted, as on the plan path."""
+    by_id: dict[str, Amendment] = {}
+    for c in comments or []:
+        f = comment_fields(c)
+        if f is not None:
+            by_id[f.comment_id] = f
+    return [by_id[k] for k in sorted(by_id, key=int)]
+
+
+def blind_plan_text(marker: str, amendments: Iterable[Amendment]) -> Optional[str]:
+    """The plan-blind marker followed by an `## Owner amendments` section, or None when
+    there is no amendment (the packet then writes the bare marker, as before)."""
+    keep = list(amendments or ())
+    if not keep:
+        return None
+    parts = [marker.rstrip("\n"), "", AMENDMENTS_HEADING, ""]
+    for a in keep:
+        parts += [render_amendment(a), ""]
+    return "\n".join(parts)
+
+
 def amendment_covers(text: str, amendments: Iterable[Amendment]) -> bool:
     """True when the finding's owner quote occurs in a backed amendment's Condition or words."""
     quote = owner_quote(text)

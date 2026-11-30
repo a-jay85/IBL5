@@ -108,7 +108,7 @@ export function handleApproveDM(client: Client, dir: string = DECISIONS_DIR) {
                 res.json({ nonce });
             })
             .catch((error: unknown) => {
-                console.error(`Failed to send approve DM for PR #${pr}:`, error);
+                console.error('Failed to send approve DM for PR #%s:', String(pr), error);
                 revokeToken(nonce, Date.now(), dir);
                 res.status(502).json({ error: 'failed to send approve DM' });
             });

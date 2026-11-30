@@ -37,8 +37,10 @@
 #
 # Flags (must precede subcommand):
 #   --help, -h       Show this help and exit 0
-#   --dry-run        Print the composed gh command; do not execute. For `new`, read GitHub and
-#                    print the cap decision (would-create, would-convert, ...) without filing
+#   --dry-run        Print the composed gh command; do not execute. `new` and `attach` instead
+#                    read GitHub and print a decision without writing: the cap decision for `new`
+#                    (would-create, would-convert, ...); would-create, would-update or
+#                    already-attached for `attach`. burndown subcommands reject the flag
 #
 # Requires: gh authenticated against the repo.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -116,8 +118,10 @@ Usage: bin/backlog [--dry-run] <subcommand> [args...]
 
 Flags:
   --help, -h    Show this help
-  --dry-run     Print the gh command without executing it. `new --dry-run` reads
-                GitHub and prints the cap decision without filing
+  --dry-run     Print the gh command without executing it. `new` and `attach`
+                instead read GitHub and print a decision without writing: the
+                cap decision for `new`; would-create, would-update or
+                already-attached for `attach`. burndown subcommands reject it
 
 Repository: a-jay85/IBL5-backlog
 USAGE
@@ -234,10 +238,11 @@ case "$CMD" in
                 "$BASE" "$SIZE" >&2
             exit 2
         fi
-        # Each matching comment prints as "<id> <true|false>": true when its tag
-        # carries the current hash. Fail closed: a failed lookup must not post a second copy.
-        JQ_FILTER=".[] | select(.body | contains(\"backlog-report: $BASE \"))"
-        JQ_FILTER+=" | \"\\(.id) \\(.body | contains(\"$TAG -->\"))\""
+        # Each report comment prints as "<id> <true|false>": true when its tag
+        # carries the current hash. The tag must start the body, so a comment that only
+        # quotes it is never matched. Fail closed: a failed lookup must not post a second copy.
+        JQ_FILTER=".[] | select(.body | startswith(\"<!-- backlog-report: $BASE sha256:\"))"
+        JQ_FILTER+=" | \"\\(.id) \\(.body | startswith(\"<!-- $TAG -->\"))\""
         if ! EXISTING="$("$GH" api "repos/$REPO/issues/$NUM/comments" --paginate --jq "$JQ_FILTER")"; then
             printf 'attach: could not read the comments on #%s\n' "$NUM" >&2; exit 3
         fi

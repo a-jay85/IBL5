@@ -361,6 +361,21 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $result);
     }
 
+    public function testCurrentlySetStarterIgnoresFreshBackup(): void
+    {
+        // A fresh backup (depth 2) is the only charted PG, so no one starts
+        $this->insertTestPlayer(200090326, 'Fresh Backup', [
+            'dc_pg_depth' => 2,
+            'dc_teamid' => self::TEST_TID,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090326)");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(0, $result);
+    }
+
     public function testCurrentlySetStarterReturnsZeroWhenNoStarter(): void
     {
         self::assertSame(0, $this->repo->getCurrentlySetStarterPlayerIDForPosition(9999, 'PG'));

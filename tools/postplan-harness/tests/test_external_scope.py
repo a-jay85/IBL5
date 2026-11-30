@@ -617,6 +617,45 @@ def test_dm_arithmetic_read_alone_is_unreadable(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) == "unreadable-shell"
 
 
+# Case arms the arm regexes leave in place: a space before `)`, or a space after `(`.
+_DM_UNSTRIPPED_ARM_SHAPES = [
+    "case x in x ) TO=5 ;; esac",
+    "case x in ( x ) TO=5 ;; esac",
+    "case x in y | x ) TO=5 ;; esac",
+    "case x in x ) pr''intf -vTO 1 ;; esac",
+    r"case x in x ) lo\cal -i x='TO=5' ;; esac",
+    "f() { case x in x ) TO=5 ;; esac; }; f",
+    # A later arm whose pattern is an allowed command name.
+    "case true in a) : ;; true ) pr''intf -vTO 1 ;; esac",
+]
+
+
+@pytest.mark.parametrize("line", _DM_UNSTRIPPED_ARM_SHAPES)
+def test_dm_unstripped_case_arm_assigns_under_bash(line):
+    assert _dm_bash_to_after(line) != "orig"
+
+
+@pytest.mark.parametrize("line", _DM_UNSTRIPPED_ARM_SHAPES)
+def test_dm_unstripped_case_arm_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "unreadable-shell"
+
+
+@pytest.mark.parametrize("line", [
+    'case "$chunk" in a) : ;; esac',
+    'case "$chunk" in (a|b) : ;; *) : ;; esac',
+])
+def test_dm_stripped_case_arm_stays_quiet(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) is None
+
+
+def test_dm_unread_case_arm_accepts_a_bare_case_header():
+    from harness.external_scope import _dm_unread_case_arm
+
+    assert not _dm_unread_case_arm('case "$x" in')
+    assert not _dm_unread_case_arm("case;     :")
+    assert _dm_unread_case_arm("true ) :")
+
+
 def test_dm_int_vars_are_all_send_vars():
     from harness.external_scope import _DM_INT_VARS, _DM_SEND_VARS
 

@@ -700,9 +700,25 @@ def _dm_log_assign_ok(raw: str, word: str | None) -> bool:
     return _DM_LOG_VALUE_RE.fullmatch(m.group(1)) is not None
 
 
+def _dm_unread_case_arm(masked: str) -> bool:
+    """True when a statement still holds a case arm `_dm_split` did not strip, as in
+    `case v in x ) cmd` or `;; true ) cmd`. `_dm_words` skips the rest of a `case` statement and
+    takes a leftover pattern for the command, so the arm's command would go unchecked."""
+    func = _DM_FUNC_RE.match(masked)
+    words = masked[func.end() if func else 0:].split()
+    for k, word in enumerate(words):
+        if word == "case":
+            return words[k + 2:] not in ([], ["in"])
+        if word not in _DM_RESERVED:
+            return words[k + 1:k + 2] != [] and words[k + 1].startswith(")")
+    return False
+
+
 def _dm_stmt_reason(stmts: list[_DmStmt], allowed: frozenset[str], partner: set[tuple[str, str]]) -> str | None:
     """Rules R4 to R7 over one joined command's statements."""
     for k, (raw, masked, _conn) in enumerate(stmts):
+        if _dm_unread_case_arm(masked):
+            return _R_DM_UNREADABLE
         _reserved, name, assigns, word, targets, _core = _dm_words(raw, masked)
         if name is not None:
             if name in _DM_EXISTING_FUNCS:

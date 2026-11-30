@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import types
 
+import pytest
+
 import runner
 from harness import cifix, cifix_ship
 from harness.ciwatch import CiOutcome
@@ -248,6 +250,27 @@ def test_ci_fix_loop_skips_meta_only_when_log_still_in_progress(monkeypatch, tmp
     assert gh.reruns == []
     assert r.out[1].exit_code == 8
     _assert_one_skip_comment(gh)
+
+
+@pytest.mark.parametrize("state", ["IN_PROGRESS", "SUCCESS"])
+def test_ci_fix_loop_rereads_ci_instead_of_skipping_restarted_check(monkeypatch, tmp_path,
+                                                                    state):
+    res, gh = _loop_setup(monkeypatch, tmp_path)
+    gh.checks = [{**META_CHECKS_ROW, "state": state}]
+    reread: list = []
+
+    def fake_rederive(log, worktree, pr, sha, outcome, names, run_started):
+        reread.append(list(names))
+        return CiOutcome(0, [], "green on re-read")
+
+    monkeypatch.setattr(runner, "_rederive_unsettled", fake_rederive)
+    llm = ScriptedLlm()
+    r = _run(monkeypatch, tmp_path, _OwnDiffGit([GATE]), gh, llm, failed=NAMES_4202,
+             res=res)
+    assert reread == [["Meta checks"]]
+    assert r.out[1].exit_code == 0
+    assert llm.calls == []
+    assert gh.comments == []
 
 
 def test_ci_fix_loop_runs_when_gate_not_in_diff(monkeypatch, tmp_path):

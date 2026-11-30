@@ -2678,8 +2678,13 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 {note}")
                 trail.append(note)
                 break
+            # A restarted or rerunning check makes `names` stale: drop the skip so the
+            # restarted-check gate below re-reads CI.
+            if own_gates and mode != "replay" and cifix.unsettled_refs(
+                    gh.pr_checks_json(pr), names):
+                own_gates = []
             if own_gates:
-                recorded = [f.get("name") for f in (res.meta_check_failures or [])]
+                recorded =[f.get("name") for f in (res.meta_check_failures or [])]
                 trail.append(cifix.own_gate_skip_note(own_gates, recorded))
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on gate "
                     f"{', '.join(own_gates)}, a file this PR changes (phase 2 recorded "

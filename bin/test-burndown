@@ -907,7 +907,7 @@ OUT="$(bd_b 2>&1)"; RC=$?
     && ok "C53e: shared clock hour is not an overlap" \
     || fail "C53e: shared clock hour is not an overlap (got $RC: $OUT)"
 
-# C53f-i: a slash-free path:line candidate must name a unique tracked basename.
+# C53f-j: a slash-free path:line candidate must be an exact tracked path or a unique tracked basename.
 [ -z "$(bd_paths_probe "logged 2026-11-29T01:44:30Z")" ] \
     && ok "C53f: ISO timestamp yields no path" || fail "C53f: ISO timestamp yields no path"
 [ -z "$(bd_paths_probe "hit localhost:8080")" ] \

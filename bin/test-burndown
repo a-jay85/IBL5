@@ -2,6 +2,7 @@
 # shellcheck shell=bash
 #
 # bin/test-burndown — offline harness for bin/backlog burndown* subcommands.
+# Pass --plan-refs to run only the plan-ref matcher cases (a few seconds).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
@@ -440,6 +441,87 @@ bd_b() {
     bd burndown "$@"
 }
 
+# ── CIM: a plan holds an issue only when it commits to it (backlog#2093) ─────
+# Calls bd_inflight directly: `burndown` stops testing issues once its budget fills.
+# `exit 0`: the function's status reflects its last worktree row. A bd_die exits 3 first.
+cim_inflight() {
+    : > "$T/cim.tsv"
+    GH_LOG="$T/gh.log" GH_FX_DIR="$T/fx" HOME="$T/home" BURNDOWN_GIT="$T/git" \
+        bash -c 'set -uo pipefail; . "$1"; GH="$2"; bd_init; bd_inflight "$3"; exit 0' _ \
+        "$(dirname "$SCRIPT")/lib/burndown.sh" "$T/gh" "$T/cim.tsv"
+}
+cim_held()   { if grep -qxF -- "$2"$'\t'"$3" <<< "$OUT"; then ok "$1"; else fail "$1 (no row: $2 $3)"; fi; }
+cim_absent() { if grep -q -- "^$2"$'\t' <<< "$OUT"; then fail "$1"; else ok "$1"; fi; }
+cim_cases() {
+    local P="$T/home/claude-plans"
+    local QDIR="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue"
+    local F='```'
+    mkdir -p "$P" "$QDIR" "$T/fx/wt"
+    printf '%s\n' '# Deferred' '## Deferred Security Gaps' \
+        '- a-jay85/IBL5-backlog#61 - gap filed for later' \
+        '## Out of Scope' '- moved to IBL5-backlog#61' > "$P/deferred.md"
+    printf '%s\n' '# Fenced' "$F" '- closes a-jay85/IBL5-backlog#62 - example' "$F" > "$P/fenced.md"
+    printf '%s\n' '# Caps' 'Closes A-JAY85/IBL5-BACKLOG#63' > "$P/caps.md"
+    printf '%s\n' '# Deco' '**fixes:** `a-jay85/IBL5-backlog#64`' > "$P/deco.md"
+    printf '%s\n' '# Near miss' 'Left unresolved IBL5-backlog#65 for a later PR.' > "$P/unresolved.md"
+    printf '%s\n' '# Near miss' \
+        'This plan closes the old gap; IBL5-backlog#66 is a separate follow-up.' > "$P/nonadjacent.md"
+    printf '%s\n' '# Section' '## Backlog issues' '- a-jay85/IBL5-backlog#67 tracked here' > "$P/section.md"
+    printf '%s\n' '# Section end' '## Backlog issues' '- none' \
+        '## Out of Scope' '- a-jay85/IBL5-backlog#68 later' > "$P/section-end.md"
+    printf '%s\n' '# Longer number' 'closes IBL5-backlog#680' > "$P/longer.md"
+    printf '%s\n' '# Nested fence' "$F"'`' "$F" "$F"'`' 'closes IBL5-backlog#72' > "$P/nested.md"
+    printf '%s\n' '# Refs' '- refs a-jay85/IBL5-backlog#73' > "$P/refs.md"
+    printf '%s\n' '# Inline' "$F"'bd_plan_refs'"$F"' is the helper' 'closes IBL5-backlog#74' > "$P/inline.md"
+    printf '%s\n' '[{"number":902,"body":"Defers IBL5-backlog#69 to a later PR"}]' > "$T/fx/prs-open.json"
+    printf '%s\n' '# Queued' '## Out of Scope' '- a-jay85/IBL5-backlog#70 stays for later' > "$T/home/queue-defer.md"
+    ln -sf "$T/home/queue-defer.md" "$QDIR/defer-task.md"
+    printf '%s\n' '# WT plan' '## Out of Scope' '- IBL5-backlog#71 later' > "$P/wt-71.md"
+    printf '%s\n' '# WT plan' '- closes IBL5-backlog#75' > "$P/wt-75.md"
+    printf 'worktree /some/%s\nHEAD abc123\nbranch refs/heads/%s\n\n' wt-71 wt-71 wt-75 wt-75 > "$T/fx/worktrees.txt"
+    printf ' M bin/x\n' > "$T/fx/wt/wt-71.status"
+    printf ' M bin/x\n' > "$T/fx/wt/wt-75.status"
+    local rc=0
+    cim_inflight || rc=$?
+    [ "$rc" -eq 0 ] && ok "CIM: bd_inflight exits 0" || fail "CIM: bd_inflight exits 0 (got $rc)"
+    OUT="$(cat "$T/cim.tsv")"
+    cim_held "CIM: #63 any-case Closes holds" 63 "plan caps.md"
+    cim_held "CIM: #64 bold and backticked fixes holds" 64 "plan deco.md"
+    cim_held "CIM: #67 Backlog issues section ref holds" 67 "plan section.md"
+    cim_held "CIM: #69 bare PR-body mention still holds" 69 "open PR #902"
+    cim_held "CIM: #72 closes line after a nested fence holds" 72 "plan nested.md"
+    cim_held "CIM: #73 refs line holds" 73 "plan refs.md"
+    cim_held "CIM: #74 closes line after an inline triple backtick holds" 74 "plan inline.md"
+    cim_held "CIM: #75 worktree plan commitment holds through source 5" 75 "worktree wt-75"
+    cim_absent "CIM: #61 deferral-only plan mention not held" 61
+    cim_absent "CIM: #62 fenced closes bullet not held" 62
+    cim_absent "CIM: #65 keyword inside a word not held" 65
+    cim_absent "CIM: #66 keyword not adjacent not held" 66
+    cim_absent "CIM: #68 not held by a later section or by number 680" 68
+    cim_absent "CIM: #70 deferral-only queue entry not held" 70
+    cim_absent "CIM: #71 deferral-only worktree plan not held" 71
+    rm -f "$P"/{deferred,fenced,caps,deco,unresolved,nonadjacent,section,section-end,longer,nested,refs,inline,wt-71,wt-75}.md \
+        "$QDIR/defer-task.md" "$T/home/queue-defer.md" "$T/cim.tsv"
+    rm -rf "$T/fx/wt"
+    echo '[]' > "$T/fx/prs-open.json"
+    : > "$T/fx/worktrees.txt"
+    # Unreadable plan still fails closed with exit 3
+    printf '# Locked\n' > "$P/locked.md"; chmod 000 "$P/locked.md"
+    if [ -r "$P/locked.md" ]; then
+        echo "SKIP: CIM unreadable plan (chmod 000 file still readable, running as root)"
+    else
+        rc=0
+        OUT="$(cim_inflight 2>&1)" || rc=$?
+        [ "$rc" -eq 3 ] && ok "CIM: unreadable plan exits 3" || fail "CIM: unreadable plan exits 3 (got $rc)"
+        want "CIM: unreadable plan names the plans dir" "$OUT" "cannot read plans"
+    fi
+    chmod 644 "$P/locked.md"; rm -f "$P/locked.md" "$T/cim.tsv"
+}
+cim_cases
+if [ "${1:-}" = "--plan-refs" ]; then
+    h_done
+fi
+
 # ── C14: budget fill ──────────────────────────────────────────────────────────
 # 6 P2 issues with distinct paths; 5 fit, 6th is over budget
 cat > "$T/fx/issues.json" <<'JSON'
@@ -506,13 +588,13 @@ JSON
 # Source 2: plan file names #22 (put in BD_PLANS_DIR = $T/home/claude-plans)
 cat > "$T/home/claude-plans/some-feature.md" <<'PLAN'
 # Some feature plan
-IBL5-backlog#22 is the tracking issue
+- closes a-jay85/IBL5-backlog#22 - the tracking issue
 PLAN
 # Source 3: queue symlink → file naming #23
 mkdir -p "$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue"
 cat > "$T/home/elsewhere.md" <<'QF'
 # Queue plan
-IBL5-backlog#23 needs doing
+Fixes: IBL5-backlog#23 needs doing
 QF
 ln -sf "$T/home/elsewhere.md" "$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue/some-task.md"
 # Live queues hold subdirectories (done/, <entry>.lock/); they are not entries
@@ -544,7 +626,7 @@ printf ' M bin/x\n' > "$T/fx/wt/wt-25.status"
 # Boundary: plan names #260 (NOT #26)
 cat > "$T/home/claude-plans/boundary-plan.md" <<'BPLAN'
 # Boundary
-IBL5-backlog#260 is the issue
+closes IBL5-backlog#260 - the issue
 BPLAN
 OUT="$(bd_b 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ok "C17: in-flight exits 0" || fail "C17: in-flight exits 0 (got $RC)"
@@ -604,7 +686,7 @@ cat > "$T/home/claude-plans/_reports/burndown-batch-idle.json" <<'LEDGER'
   {"issue_num":31,"also_closes":[],"slug":"wt-31","status":"skipped","route":"ad-hoc","pr_url":"","units_used":1}
 ]}
 LEDGER
-printf '# Plan\nIBL5-backlog#32\n' > "$T/home/claude-plans/wt-32.md"
+printf '# Plan\n- refs a-jay85/IBL5-backlog#32 - tracked\n' > "$T/home/claude-plans/wt-32.md"
 cat > "$T/fx/worktrees.txt" <<'WT'
 worktree /some/wt-28
 HEAD abc123

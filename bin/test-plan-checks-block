@@ -617,6 +617,11 @@ chk 'xargs -0n 1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n 1 a
 chk 'xargs -rI{} go test needs go' eq "$(route 'seq 3 | xargs -rI{} go test ./...')" 'CI go'
 chk 'xargs -ri{} bun test needs bun' eq "$(route 'seq 3 | xargs -ri{} bun test')" 'CI bun'
 chk 'xargs -0n1 echo go test adds no need' eq "$(route 'seq 3 | xargs -0n1 echo go test')" 'CI '
+chk 'xargs --max-lines leaves the next word as the command' eq "$(route 'seq 3 | xargs --max-lines actionlint x.yml')" 'CI actionlint'
+chk 'xargs --replace leaves the next word as the command' eq "$(route 'seq 3 | xargs --replace actionlint x.yml')" 'CI actionlint'
+chk 'xargs --eof leaves the next word as the command' eq "$(route 'seq 3 | xargs --eof actionlint x.yml')" 'CI actionlint'
+chk 'xargs --max-lines=2 actionlint needs actionlint' eq "$(route 'seq 3 | xargs --max-lines=2 actionlint x.yml')" 'CI actionlint'
+chk 'xargs --max-args 1 takes the next word as its value' eq "$(route 'seq 3 | xargs --max-args 1 actionlint x.yml')" 'CI actionlint'
 end_case
 
 # An xargs row with a URL anywhere runs on the Mac as written. ci_row_rewrite

@@ -686,13 +686,28 @@ def _extra_clauses(record: dict) -> str:
     return clauses
 
 
-def summary_line(record: dict) -> str:
+def _hold_summary_line(record: dict) -> str:
     """Round 1's sticky line, plus a ``round 2:`` clause when a second round ran."""
     rounds = record.get("rounds") or []
     base = _round_line(rounds[0] if rounds else record)
     if len(rounds) < 2 or not base:
         return base
     return base + "; round 2: " + _round_two_clause(rounds[1])
+
+
+def summary_line(record: dict) -> str:
+    """The hold round's sticky line, then the nit round's line when one ran."""
+    from harness import nit_round
+    base = "" if (record and set(record) <= {"nit"}) else _hold_summary_line(record)
+    nit = nit_round.summary_line((record or {}).get("nit"))
+    return " ".join(p for p in (base, nit) if p)
+
+
+def digest_rows(record: dict) -> list:
+    """The hold round's merge-digest rows, then one row per fixed or deferred nit."""
+    from harness import nit_round
+    rows = [] if (record and set(record) <= {"nit"}) else _hold_digest_rows(record)
+    return rows + nit_round.digest_rows((record or {}).get("nit"))
 
 
 def _round_two_clause(record: dict) -> str:
@@ -729,7 +744,7 @@ def _round_line(record: dict) -> str:
     return ""
 
 
-def digest_rows(record: dict) -> list:
+def _hold_digest_rows(record: dict) -> list:
     """One merge-digest row per repair that reached the plan file, across both rounds."""
     rows = _digest_rows_one(record)
     for extra in (record.get("rounds") or [])[1:]:

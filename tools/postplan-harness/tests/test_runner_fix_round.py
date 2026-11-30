@@ -197,6 +197,40 @@ def test_fix_round_clears_finding_hold_ready(armable_rig):
     assert rig.git.pushes >= 1
 
 
+def _nit_spy(calls, *, move_head=None, monkeypatch=None):
+    rec = {"status": "done", "sha": "abc1234def", "items": [{"outcome": "fixed"}]}
+
+    def spy(**kw):
+        calls.append(kw)
+        if move_head:
+            monkeypatch.setattr(kw["git"], "head", lambda: move_head)
+        kw["res"].fix_round = {**(kw["res"].fix_round or {}), "nit": rec}
+        return rec
+
+    return spy
+
+
+def test_runner_calls_nit_round_before_sticky(armable_rig, monkeypatch):
+    rig = armable_rig
+    calls = []
+    monkeypatch.setattr(runner.nit_round, "maybe_run", _nit_spy(calls))
+    res = rig.run(rig.llm(later=[]))
+    assert len(calls) == 1
+    assert calls[0].get("decision") is not None
+    assert res.fix_round["nit"]["status"] == "done"
+    assert "Nit round: 1 fixed (abc1234)" in _sticky_body(rig)
+
+
+def test_runner_watches_nit_commit_sha(armable_rig, monkeypatch):
+    rig = armable_rig
+    calls = []
+    monkeypatch.setattr(runner.nit_round, "maybe_run",
+                        _nit_spy(calls, move_head="f" * 40, monkeypatch=monkeypatch))
+    res = rig.run(rig.llm(later=[]))
+    assert len(calls) == 1
+    assert res.ci_head == "f" * 40
+
+
 def test_fix_round_rejected_on_armable_rig_stays_held(armable_rig):
     """The variant does not arm on its own: a rejected round leaves exactly the (2) hold."""
     rig = armable_rig

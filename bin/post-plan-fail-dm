@@ -31,7 +31,7 @@
 #   bin/post-plan-fail-dm --deferred <root> <safe-slug> <log> <message>   (the held job)
 #
 # Env (tests): FAILDM_DELAY, FAILDM_REGISTRY, FAILDM_DM_CMD, FAILDM_LAUNCHCTL,
-# FAILDM_LOG_DIR, FAILDM_FIRER_PIDS.
+# FAILDM_LOG_DIR, FAILDM_FIRER_PIDS. Live: POSTPLAN_FAILDM_OWNER (set by bin/post-plan-fleet).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 if [ "${1:-}" = "--help" ]; then
@@ -57,6 +57,8 @@ Env:
   FAILDM_LOG_DIR   Override log directory
   FAILDM_FIRER_PIDS Space-separated pids of the session that fired the run;
                    a registry entry with one of these pids does not hold the DM
+  POSTPLAN_FAILDM_OWNER  post-plan-fleet = send nothing; bin/post-plan-fleet DMs
+                   once its autofix ends
 
 Exit codes:
   0  DM sent or hold job scheduled
@@ -74,6 +76,14 @@ if [ $# -ne 4 ]; then
     exit 2
 fi
 ROOT=$1 SAFE_SLUG=$2 LOG=$3 MSG=$4
+
+# bin/post-plan-fleet sets this on the runs it fires. It DMs the owner itself once its
+# conflict or holdrepeat autofix is done, so a DM here would only report a failure the
+# autofix may still fix.
+if [ "${POSTPLAN_FAILDM_OWNER:-}" = post-plan-fleet ]; then
+    echo "post-plan-fail-dm: post-plan-fleet sends the DM for this run; skipped."
+    exit 0
+fi
 
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 # shellcheck source=bin/lib/dm.sh

@@ -104,14 +104,31 @@ want "C4: context contains 'past 90%'" "$C4_CTX" "past 90%"
 echo ""
 echo "# C5: settings.json wires headless-elapsed-hook.sh"
 SETTINGS="$REPO_ROOT/.claude/settings.json"
+# c5_count <settings-file>: PostToolUse commands that name the hook.
+c5_count() {
+    jq '[.hooks.PostToolUse[]?.hooks[]?.command // empty
+         | select(contains("headless-elapsed-hook.sh"))] | length' \
+        "$1" 2>/dev/null
+}
 if [ ! -f "$SETTINGS" ]; then
     fail "C5: $SETTINGS not found"
 else
-    C5_COUNT=$(jq '[.hooks.PostToolUse[]?.hooks[]?.command // empty
-                    | select(contains("headless-elapsed-hook.sh"))] | length' \
-               "$SETTINGS" 2>/dev/null)
+    C5_COUNT=$(c5_count "$SETTINGS")
     assert_eq "C5: exactly one PostToolUse command for headless-elapsed-hook.sh" \
               "$C5_COUNT" "1"
+
+    # C5b: negative control. A renamed hook in a temp copy must not be counted.
+    h_tmp C5B_TMP
+    C5B_SETTINGS="$C5B_TMP/settings.json"
+    sed 's/headless-elapsed-hook\.sh/headless-elapsed-hookX.sh/g' \
+        "$SETTINGS" > "$C5B_SETTINGS"
+    if grep -qF 'headless-elapsed-hookX.sh' "$C5B_SETTINGS"; then
+        ok "C5b: temp copy names headless-elapsed-hookX.sh"
+    else
+        fail "C5b: temp copy lacks headless-elapsed-hookX.sh" "$C5B_SETTINGS"
+    fi
+    assert_eq "C5b: renamed hook gives a count of 0" \
+              "$(c5_count "$C5B_SETTINGS")" "0"
 fi
 
 # ── C6: bin/automouse/run exports IBL5_BUDGET_SECS="$REMAINING_SECS" ─────────

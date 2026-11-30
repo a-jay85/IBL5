@@ -1,4 +1,5 @@
 name: Human Sign-off
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff dispatch pr={0} head={1}', github.event.inputs.pr_number, github.event.inputs.head_sha) || github.event.workflow_run.display_title || github.workflow }}
 
 # Deterministic human-sign-off gate for PRs that change the UI.
 #
@@ -48,10 +49,13 @@ name: Human Sign-off
 # head's stub blob equals master's. A PR that edits the stub holds for a human
 # and merges with `gh pr merge --admin`.
 #
-# Nothing re-runs this check when the wait times out and the gallery lands
-# later. The hand re-run is `gh workflow run human-signoff.yml -f pr_number=N`
-# from master; automatic re-runs are tracked in backlog#1962. A PR workflow
-# that posts its own `human-signoff` context is tracked in backlog#1958.
+# Nothing in this workflow re-runs it when the gallery wait times out and the gallery
+# lands later, or when a status POST fails. bin/settle-pr-status sweep mode (the cron
+# all-checks-settled-sweep.yml) re-dispatches it from master for an open PR head whose
+# human-signoff status is missing, pending past 120 minutes, or failure with a newer
+# vr-gallery-json-<head> artifact, at most twice per head (backlog#1962, ADR-0293).
+# The hand re-run is `gh workflow run human-signoff.yml -f pr_number=N` from master.
+# A PR workflow that posts its own `human-signoff` context is tracked in backlog#1958.
 #
 # The `needs-a-human-label` job mirrors the gate's verdict onto the PR as the
 # `needs-a-human` label: added while the gate is red, removed once it passes.
@@ -103,6 +107,11 @@ on:
       pr_number:
         description: PR number to judge. Dispatch from master only; a branch dispatch evaluates and writes nothing.
         required: true
+        type: string
+      head_sha:
+        description: Optional. The head SHA the all-checks-settled sweep saw. Used only in the run name, so the sweep can count its re-runs of one head. The gate always re-reads the live head.
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -473,7 +482,7 @@ jobs:
           esac
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
             -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
-            echo "::warning::Could not post human-signoff on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+            echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
           fi
       # All checks settled no longer hears this gate finish: this run belongs to
       # master's tip, so the aggregator's workflow_run trigger never sees it.

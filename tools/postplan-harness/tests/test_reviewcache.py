@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -17,14 +18,14 @@ from harness import reviewcache as rc
 
 REAL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SLUG = "s"
-TEXTS = ["procedure one", "procedure two"]
+PROCEDURE = "procedure text"
 
 
 def _valid_record(**over):
     doc = {
-        "schema_version": 2, "slug": "s", "pr_number": 2345, "run_id": "r1",
-        "key": {"diff_id": "a", "plan_hash": "b", "version": "c",
-                "pr_title": "t", "file_list": ["x.py"]},
+        "schema_version": rc.SCHEMA_VERSION, "slug": "s", "pr_number": 2345, "run_id": "r1",
+        "key": {"diff_id": "a", "plan_hash": "b", "review_version": "c",
+                "fidelity_version": "e", "pr_title": "t", "file_list": ["x.py"]},
         "per_file_ids": {"x.py": "d"},
         "review": None, "body_check": None, "fidelity": None,
     }
@@ -40,7 +41,8 @@ def _write_raw(state_dir, text):
 
 def test_load_record_tolerates_legacy_body_check_arm(tmp_path):
     """Records written before the body-check removal carry a `body_check` arm.
-    SCHEMA_VERSION stays 1 so their review/fidelity arms are still reusable."""
+    The loader ignores the extra arm; the record still loads at the current SCHEMA_VERSION
+    (3 since the per-arm version split)."""
     legacy = _valid_record(
         review={"run_id": "r1", "gates": {}, "findings": [], "scored_findings": [],
                 "degraded_agents": []},
@@ -55,21 +57,35 @@ def test_load_record_tolerates_legacy_body_check_arm(tmp_path):
     assert fresh["schema_version"] == doc["schema_version"] == rc.SCHEMA_VERSION
 
 
+MODEL_MAP_TEXT = 'MODEL_MAP = {\n    "sonnet": "s",\n}\n'
+ALL_DOCS = rc.REVIEW_DOC_PATHS + rc.FIDELITY_DOC_PATHS
+
+
 @pytest.fixture
 def hroot(tmp_path):
     root = tmp_path / "hroot"
-    (root / "harness").mkdir(parents=True)
-    for rel in rc.PROMPT_SOURCE_FILES:
+    (root / "harness" / "adapters").mkdir(parents=True)
+    for rel in set(rc.REVIEW_SOURCE_FILES) | set(rc.FIDELITY_SOURCE_FILES):
         shutil.copy(os.path.join(REAL_ROOT, rel), root / rel)
+    (root / rc.MODEL_MAP_SOURCE).write_text(MODEL_MAP_TEXT)
     return root
 
 
-def _vh(root, texts=None):
-    return rc.version_hash(str(root), TEXTS if texts is None else texts)
+def _docs(**over):
+    docs = {rel: "text" for rel in ALL_DOCS}
+    docs.update(over)
+    return docs
+
+
+def _hashes(root, docs=None, procedure=PROCEDURE):
+    docs = _docs() if docs is None else docs
+    return (rc.review_version_hash(str(root), docs),
+            rc.fidelity_version_hash(str(root), procedure, docs))
 
 
 def _key(**over):
-    base = dict(diff_id="d1", plan_hash="p1", version="v1", pr_title="t", file_list=["a", "b"])
+    base = dict(diff_id="d1", plan_hash="p1", review_version="v1", fidelity_version="f1",
+                pr_title="t", file_list=["a", "b"])
     base.update(over)
     return rc.make_key(**base)
 
@@ -144,53 +160,218 @@ def test_clear_record_idempotent(tmp_path):
     rc.clear_record(str(tmp_path), SLUG)  # second clear: no raise
 
 
-# --------------------------------------------------------------------------- version_hash
+# --------------------------------------------------------------------------- arm version hashes
 
-def test_version_hash_ignores_master_sha(hroot):
-    first, second = _vh(hroot), _vh(hroot)
-    assert first and first == second
-    assert "master_sha" not in inspect.signature(rc.version_hash).parameters
+def test_version_hashes_ignore_master_sha(hroot):
+    first, second = _hashes(hroot), _hashes(hroot)
+    assert all(first) and first == second
+    assert "master_sha" not in inspect.signature(rc.review_version_hash).parameters
+    assert "master_sha" not in inspect.signature(rc.fidelity_version_hash).parameters
 
 
-def test_version_hash_changes_on_prompt_source_byte_change(hroot):
-    before = _vh(hroot)
-    with open(hroot / "harness" / "review.py", "ab") as fh:
+def test_version_hashes_change_on_shared_source_byte_change(hroot):
+    before = _hashes(hroot)
+    with open(hroot / "harness" / "schemas.py", "ab") as fh:
         fh.write(b"\n#\n")
-    assert _vh(hroot) != before
+    after = _hashes(hroot)
+    assert after[0] != before[0] and after[1] != before[1]
 
 
-def test_version_hash_changes_on_procedure_text_change(hroot):
-    assert _vh(hroot, ["procedure one", "procedure two"]) != _vh(hroot, ["procedure one ", "procedure two"])
+def test_procedure_change_moves_fidelity_hash_only(hroot):
+    review_a, fid_a = _hashes(hroot, procedure="procedure one")
+    review_b, fid_b = _hashes(hroot, procedure="procedure one ")
+    assert review_a == review_b
+    assert fid_a != fid_b
 
 
-def test_version_hash_changes_on_threshold_change(hroot, monkeypatch):
-    before = _vh(hroot)
+def test_threshold_change_moves_review_hash_only(hroot, monkeypatch):
+    before = _hashes(hroot)
     monkeypatch.setattr(harness.review, "CODE_THRESHOLD", 81)
-    assert _vh(hroot) != before
+    after = _hashes(hroot)
+    assert after[0] != before[0]
+    assert after[1] == before[1]
 
 
-def test_version_hash_empty_when_source_missing(hroot):
-    os.remove(hroot / "harness" / "schemas.py")
-    assert _vh(hroot) == ""
+def test_empty_procedure_blanks_fidelity_hash(hroot):
+    review_v, fid_v = _hashes(hroot, procedure="")
+    assert review_v and fid_v == ""
+
+
+def test_review_hash_ignores_fidelity_only_inputs(hroot):
+    before = _hashes(hroot)
+    with open(hroot / "harness" / "fidelity.py", "ab") as fh:
+        fh.write(b"\n# fidelity-only change\n")
+    after = _hashes(hroot)
+    assert after[0] == before[0]
+    assert after[1] != before[1]
+
+
+def test_fidelity_hash_ignores_review_only_inputs(hroot):
+    before = _hashes(hroot)
+    with open(hroot / "harness" / "review.py", "ab") as fh:
+        fh.write(b"\n# review-only change\n")
+    after = _hashes(hroot)
+    assert after[1] == before[1]
+    assert after[0] != before[0]
+
+
+def test_arm_tags_separate_identical_inputs(hroot):
+    args = (str(hroot), rc.REVIEW_SOURCE_FILES, rc.REVIEW_DOC_PATHS, _docs(), ["x"])
+    review_v = rc._arm_hash(rc.REVIEW_ARM_TAG, *args)
+    fid_v = rc._arm_hash(rc.FIDELITY_ARM_TAG, *args)
+    assert review_v and fid_v and review_v != fid_v
+
+
+def test_fidelity_hash_covers_agent_def(hroot):
+    before = _hashes(hroot)
+    after = _hashes(hroot, _docs(**{".claude/agents/pr-ready-phase6.md": "model: fable"}))
+    assert after[1] != before[1]
+    assert after[0] == before[0]
+
+
+def test_fidelity_hash_covers_engineering_principles(hroot):
+    before = _hashes(hroot)
+    after = _hashes(hroot, _docs(**{".claude/review-shared/_engineering-principles.md": "new"}))
+    assert after[1] != before[1]
+    assert after[0] == before[0]
+
+
+def test_review_hash_covers_review_agents_doc(hroot):
+    before = _hashes(hroot)
+    after = _hashes(hroot, _docs(**{".claude/review-shared/_review-agents.md": "new"}))
+    assert after[0] != before[0]
+    assert after[1] == before[1]
+
+
+def test_absent_doc_changes_only_its_arm(hroot):
+    before = _hashes(hroot)
+    after = _hashes(hroot, _docs(**{".claude/review-shared/_engineering-principles.md": None}))
+    assert after[1] and after[1] != before[1]
+    assert after[0] == before[0]
+
+
+def test_all_docs_absent_fails_arm_closed(hroot):
+    none_docs = {rel: None for rel in ALL_DOCS}
+    assert _hashes(hroot, none_docs) == ("", "")
+    assert _hashes(hroot, {}) == ("", "")
+
+
+def test_missing_review_source_leaves_fidelity_hash(hroot):
+    before = _hashes(hroot)
+    os.remove(hroot / "harness" / "review_depth.py")
+    after = _hashes(hroot)
+    assert after[0] == ""
+    assert after[1] == before[1]
+
+
+def test_review_hash_covers_model_map_block(hroot):
+    before = _hashes(hroot)
+    path = hroot / rc.MODEL_MAP_SOURCE
+    path.write_text(MODEL_MAP_TEXT + "# a comment outside the block\n")
+    assert _hashes(hroot)[0] == before[0]
+    path.write_text(MODEL_MAP_TEXT.replace('"s"', '"s2"'))
+    assert _hashes(hroot)[0] != before[0]
+    assert _hashes(hroot)[1] == before[1]
+
+
+def test_arm_inputs_exist_in_repo():
+    from harness import reviewer_eval
+
+    harness_root = Path(rc.__file__).resolve().parents[1]
+    repo = Path(rc.__file__).resolve().parents[3]
+    for rel in rc.REVIEW_SOURCE_FILES + rc.FIDELITY_SOURCE_FILES:
+        assert (harness_root / rel).is_file(), rel
+    model_map = (harness_root / rc.MODEL_MAP_SOURCE).read_text()
+    assert reviewer_eval.MODEL_MAP_RE.search(model_map)
+    for rel in rc.REVIEW_DOC_PATHS + rc.FIDELITY_DOC_PATHS:
+        assert (repo / rel).is_file(), rel
 
 
 # --------------------------------------------------------------------------- key / PR matching
 
-@pytest.mark.parametrize("field", ["diff_id", "plan_hash", "version"])
+@pytest.mark.parametrize("field", ["diff_id", "plan_hash", "review_version"])
 def test_key_matches_requires_nonempty_diff_id_version_plan_hash(field):
     key = _key(**{field: ""})
     assert rc.key_matches({"key": dict(key)}, key) is False
 
 
 @pytest.mark.parametrize("field,other", [
-    ("diff_id", "d2"), ("plan_hash", "p2"), ("version", "v2"),
+    ("diff_id", "d2"), ("plan_hash", "p2"), ("review_version", "v2"),
     ("pr_title", "t2"), ("file_list", ["a", "c"]),
 ])
 def test_key_matches_rejects_any_field_change(field, other):
-    assert set(rc.KEY_FIELDS) == {"diff_id", "plan_hash", "version", "pr_title", "file_list"}
+    assert set(rc.KEY_FIELDS) == {"diff_id", "plan_hash", "review_version", "fidelity_version",
+                                  "pr_title", "file_list"}
     stored = _key()
     assert rc.key_matches({"key": stored}, _key()) is True
     assert rc.key_matches({"key": stored}, _key(**{field: other})) is False
+
+
+def test_key_matches_ignores_fidelity_version():
+    assert rc.key_matches({"key": _key()}, _key(fidelity_version="f2")) is True
+
+
+def test_key_matches_misses_on_review_version_change():
+    assert rc.key_matches({"key": _key()}, _key(review_version="v2")) is False
+
+
+def _fid_record(**key_over):
+    return {"run_id": "r1", "key": _key(**key_over),
+            "fidelity": {"run_id": "r1", "verdict": "READY", "diff_id": "d1",
+                         "plan_hash": "p1", "remediated": False}}
+
+
+def test_fidelity_reusable_ignores_review_version():
+    """A reader that compared key.get("review_version") would wrongly miss here."""
+    rec = _fid_record(review_version="v-old")
+    assert rc.fidelity_reusable(rec, "f1", "d1", "p1") == "r1"
+
+
+def test_fidelity_reusable_misses_on_fidelity_version_change():
+    rec = _fid_record()
+    assert rc.fidelity_reusable(rec, "f1", "d1", "p1") == "r1"
+    assert rc.fidelity_reusable(rec, "f2", "d1", "p1") is None
+
+
+OLD_ID, NEW_ID = "a" * 40, "b" * 40
+
+
+def _conflict_record(**key_over):
+    rec = _fid_record(diff_id=OLD_ID, **key_over)
+    rec["review"] = {"run_id": "r1"}
+    rec["per_file_ids"] = {"a": "1", "b": "2"}
+    return rec
+
+
+def _conflict_reason(rec, key):
+    return rc.conflict_only_failure(rec, key, {"a": "1", "b": "3"}, OLD_ID, ["b"], True)
+
+
+def test_conflict_only_refuses_fidelity_version_change():
+    rec = _conflict_record()
+    assert _conflict_reason(rec, _key(diff_id=NEW_ID)) == ""  # the proof holds otherwise
+    assert _conflict_reason(rec, _key(diff_id=NEW_ID, fidelity_version="f2")) != ""
+
+
+@pytest.mark.parametrize("field", ["review_version", "fidelity_version"])
+def test_conflict_only_keeps_version_changed_reason(field):
+    rec = _conflict_record()
+    key = _key(diff_id=NEW_ID, **{field: "changed"})
+    assert _conflict_reason(rec, key) == "version-changed"
+
+
+def test_old_schema_record_misses(tmp_path):
+    _write_raw(tmp_path, json.dumps(_valid_record(schema_version=2)))
+    assert rc.load_record(str(tmp_path), SLUG) is None
+    _write_raw(tmp_path, json.dumps(_valid_record()))
+    assert rc.load_record(str(tmp_path), SLUG) is not None
+
+
+def test_legacy_single_version_key_misses(tmp_path):
+    legacy_key = {"diff_id": "a", "plan_hash": "b", "version": "c",
+                  "pr_title": "t", "file_list": ["x.py"]}
+    _write_raw(tmp_path, json.dumps(_valid_record(key=legacy_key)))
+    assert rc.load_record(str(tmp_path), SLUG) is None
 
 
 def test_key_matches_file_list_order_insensitive():
@@ -224,3 +405,11 @@ def test_vet_fidelity_skips_cache_after_fix_round_rejudge():
            "plan_hash": "p" * 40, "verdict_2": "READY", "reviewed_tree_2": "b" * 40}
     assert rc.vet_fidelity(fid, "run1") is None
     assert rc.vet_fidelity(dict(fid, verdict_2=None, reviewed_tree_2=None), "run1") is not None
+
+
+def test_vet_fidelity_refuses_body_only_remediation():
+    """A body-only round rewrote the PR body after verdict 1; the arm is never cached."""
+    fid = {"verdict_1": "READY", "error_kind": None, "diff_id": "d" * 40,
+           "plan_hash": "p" * 40, "remediation_sha": "body-only", "rounds_completed": 1,
+           "rounds": [{"remediation_sha": "body-only"}]}
+    assert rc.vet_fidelity(fid, "run1") is None

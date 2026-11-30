@@ -19,6 +19,7 @@ header('Content-Type: text/html; charset=UTF-8');
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Form Submission Disabled - IBL</title>
     <link rel="stylesheet" href="/ibl5/themes/IBL/style/style.css">
+    <script src="/ibl5/jslib/ui-actions.js?v=<?= (int) filemtime(__DIR__ . '/../jslib/ui-actions.js') ?>" defer></script>
 </head>
 <body class="bg-page min-h-screen flex items-center justify-center p-4">
     <div class="max-w-lg w-full bg-white rounded-lg shadow-md p-8 text-center">
@@ -34,7 +35,7 @@ header('Content-Type: text/html; charset=UTF-8');
             disabled for this session. This restriction ensures the live league
             data remains accurate for active participants.
         </p>
-        <a href="javascript:history.back()"
+        <a href="/ibl5/index.php" data-ibl-action="history-back"
            class="inline-block px-6 py-2 bg-navy-800 text-white rounded hover:bg-navy-700 transition-colors">
             Go Back
         </a>

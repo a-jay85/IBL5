@@ -1005,6 +1005,22 @@ echo "$*" >> "$PFIX/calls.log"
 case "$*" in
     *"api graphql"*)      [ -f "$PFIX/line-fail" ] && exit 1; cat "$PFIX/line.json" ;;
     *"-X POST"*statuses*) cat > "$PFIX/posted.json" ;;
+    *"-X POST"*actions/workflows/human-signoff.yml/dispatches*)
+                          [ -f "$PFIX/hs-dispatch-fail" ] && exit 1
+                          jq -c . >> "$PFIX/hs-dispatched.jsonl" ;;
+    *actions/workflows/human-signoff.yml/runs\?per_page=100*)
+                          [ -f "$PFIX/hs-runs-fail" ] && exit 1
+                          if [ -f "$PFIX/hs-active.json" ]; then cat "$PFIX/hs-active.json"
+                          else echo '{"total_count":1,"workflow_runs":[{"status":"completed","created_at":"2000-01-01T00:00:00Z"}]}'; fi ;;
+    *actions/workflows/human-signoff.yml/runs\?event=workflow_dispatch*)
+                          [ -f "$PFIX/hs-runs-fail" ] && exit 1
+                          if [ -f "$PFIX/hs-runs.json" ]; then cat "$PFIX/hs-runs.json"
+                          else echo '[{"total_count":0,"workflow_runs":[]}]'; fi ;;
+    *actions/artifacts\?name=*)
+                          [ -f "$PFIX/art-fail" ] && exit 1
+                          cat "$PFIX/art.json" ;;
+    *commits/*/statuses*) [ -f "$PFIX/hist-fail" ] && exit 1
+                          if [ -f "$PFIX/hist.json" ]; then cat "$PFIX/hist.json"; else echo '[[]]'; fi ;;
     *pulls\?state=open*)  cat "$PFIX/open.json" ;;
     *commits/*/status)    p="$*"; p="${p##*commits/}"
                           [ -f "$PFIX/status-fail-${p%%/*}" ] && exit 1
@@ -1481,6 +1497,348 @@ else fail "S27 (plan S21) malformed head is skipped without dispatch (rc=$RC n=$
 s27_reads="$(calls_of 'commits/not-a-sha/status')"
 if [ "$s27_reads" = "0" ]; then ok "S27 (plan S21) malformed head gets no commits/not-a-sha/status read"
 else fail "S27 (plan S21) malformed head gets no commits/not-a-sha/status read (reads=$s27_reads)"; fi
+
+# --- SG1-SG25: sweep mode, human-signoff re-run pass (backlog#1962) ------------------------
+# Fixtures: hs-active.json (newest unfiltered run page), hs-runs.json (slurped dispatch-run
+# pages), art.json (artifact list), hist.json (slurped status history of the head),
+# hs-dispatched.jsonl (human-signoff dispatch bodies, one per line). An hs-dispatch-fail,
+# hs-runs-fail, art-fail or hist-fail file makes that call exit 1. E is G_UPD, T is T0.
+SG_T1=2026-10-22T17:36:23Z  # T0 + 1s
+SG_L7="SIGNOFF: PR 7 head $P_SHA:"
+SG_L8="SIGNOFF: PR 8 head $S2_SHA:"
+SG_QUIET="no human-signoff status, head quiet 7201s (> 7200s)"
+
+# sg_pr <n> <sha> [draft] [base] — one open-PR object carrying the draft and base fields.
+sg_pr() {
+    printf '{"number":%s,"state":"open","draft":%s,"base":{"ref":"%s"},"head":{"sha":"%s"}}' \
+        "$1" "${3:-false}" "${4:-master}" "$2"
+}
+# sg_status <sha> <statuses-json-array> — combined status holding the given entries.
+sg_status() { printf '{"statuses":%s}' "$2" > "$PFIX/status-$1.json"; }
+# sg_st <context> <state> <updated_at> — one status entry.
+sg_st() { printf '{"context":"%s","state":"%s","updated_at":"%s"}' "$1" "$2" "$3"; }
+hs_dispatched() { if [ -f "$PFIX/hs-dispatched.jsonl" ]; then wc -l < "$PFIX/hs-dispatched.jsonl" | tr -d ' '; else echo 0; fi; }
+# sg_art <created_at> <expired> — one vr-gallery-json-$P_SHA artifact.
+sg_art() {
+    printf '{"total_count":1,"artifacts":[{"name":"vr-gallery-json-%s","expired":%s,"created_at":"%s"}]}' \
+        "$P_SHA" "$2" "$1" > "$PFIX/art.json"
+}
+# sg_quiet7 [draft] [base] — the SG1 fixture: PR 7 has no human-signoff status and its only
+# other status (All checks settled, success) was updated at T0.
+sg_quiet7() {
+    sw_open "$(sg_pr 7 "$P_SHA" "$@")"
+    sg_status "$P_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
+}
+# sg_failed7 <artifact-created_at> <expired> — PR 7 human-signoff failure at T0 plus a gallery.
+sg_failed7() {
+    sw_open "$(sg_pr 7 "$P_SHA")"
+    sg_status "$P_SHA" "[$(sg_st human-signoff failure "$T0")]"
+    sg_art "$1" "$2"
+}
+# sg_runs <title>... — hs-runs.json: one slurped page listing one dispatch run per title.
+sg_runs() {
+    jq -cn '[$ARGS.positional | to_entries[] | {id: (.key + 1), display_title: .value}]
+        | [{total_count: length, workflow_runs: .}]' --args "$@" > "$PFIX/hs-runs.json"
+}
+# sg_active100 <oldest-epoch> <base-epoch> — hs-active.json: 100 completed runs; the first is
+# created at <oldest-epoch>, run i (1-99) at <base-epoch> + i.
+sg_active100() {
+    jq -cn --argjson oldest "$1" --argjson base "$2" '
+        [range(100) | {status: "completed",
+            created_at: ((if . == 0 then $oldest else $base + . end) | todate)}]
+        | {total_count: length, workflow_runs: .}' > "$PFIX/hs-active.json"
+}
+# sg_sweep <now-epoch> [args...] — run_sweep at a fixed clock.
+sg_sweep() { local now="$1"; shift; CCG_NOW_EPOCH="$now" run_sweep "$@"; }
+sg_diag() { printf 'rc=%s n=%s out=%s err=%s' "$RC" "$(hs_dispatched)" "$(cat "$OUT")" "$(cat "$ERR")"; }
+# sg_none <rc> <stdout-token> — the last run exited <rc>, dispatched nothing and said <token>.
+sg_none() { [ "$RC" -eq "$1" ] && [ "$(hs_dispatched)" = "0" ] && grep -qF -- "$2" "$OUT"; }
+# sg_one <stdout-token> — the last run exited 0, dispatched once and said <token>.
+sg_one() { [ "$RC" -eq 0 ] && [ "$(hs_dispatched)" = "1" ] && grep -qF -- "$1" "$OUT"; }
+
+# SG1: no human-signoff status on a head quiet past 120 min dispatches once.
+new_case sg1
+sg_quiet7
+sg_sweep $((G_UPD + 7201))
+if sg_one "$SG_L7 $SG_QUIET: dispatching human-signoff.yml (re-run 1 of 2)" \
+        && grep -qF 'SIGNOFF: 1 candidate(s), 1 dispatched, 0 failed (bound 2 per head, wait 7200s)' "$OUT" \
+        && [ "$(dispatched)" = "0" ]; then
+    ok "SG1 missing status on a quiet head dispatches once"
+else fail "SG1 missing status on a quiet head dispatches once ($(sg_diag))"; fi
+
+# SG2: the dispatch body pins ref master and carries the PR number and head SHA as strings.
+new_case sg2
+sg_quiet7
+sg_sweep $((G_UPD + 7201))
+if [ "$RC" -eq 0 ] && [ "$(hs_dispatched)" = "1" ] \
+        && jq -e --arg sha "$P_SHA" '.ref == "master" and .inputs.pr_number == "7" and .inputs.head_sha == $sha' \
+            "$PFIX/hs-dispatched.jsonl" >/dev/null; then
+    ok "SG2 dispatch body carries ref master, pr_number and head_sha"
+else fail "SG2 dispatch body carries ref master, pr_number and head_sha (body=$(cat "$PFIX/hs-dispatched.jsonl" 2>/dev/null) $(sg_diag))"; fi
+
+# SG3: a head quiet for exactly 120 min is still inside the wait.
+new_case sg3
+sg_quiet7
+sg_sweep $((G_UPD + 7200))
+if sg_none 0 "$SG_L7 skip: no human-signoff status, head quiet 7200s (<= 7200s)"; then
+    ok "SG3 missing status at exactly 7200s is skipped"
+else fail "SG3 missing status at exactly 7200s is skipped ($(sg_diag))"; fi
+
+# SG4: a pending human-signoff status past 120 min dispatches.
+new_case sg4
+sw_open "$(sg_pr 7 "$P_SHA")"; sg_status "$P_SHA" "[$(sg_st human-signoff pending "$T0")]"
+sg_sweep $((G_UPD + 7201))
+if sg_one "$SG_L7 pending for 7201s (> 7200s): dispatching human-signoff.yml (re-run 1 of 2)"; then
+    ok "SG4 stale pending human-signoff dispatches"
+else fail "SG4 stale pending human-signoff dispatches ($(sg_diag))"; fi
+
+# SG5: pending for exactly 120 min is still inside the wait.
+new_case sg5
+sw_open "$(sg_pr 7 "$P_SHA")"; sg_status "$P_SHA" "[$(sg_st human-signoff pending "$T0")]"
+sg_sweep $((G_UPD + 7200))
+if sg_none 0 "$SG_L7 skip: pending for 7200s (<= 7200s)"; then
+    ok "SG5 pending at exactly 7200s is skipped"
+else fail "SG5 pending at exactly 7200s is skipped ($(sg_diag))"; fi
+
+# SG6: a failure with a live gallery newer than the status dispatches, with no 120 min wait.
+new_case sg6
+sg_failed7 "$SG_T1" false
+sg_sweep $((G_UPD + 60))
+if sg_one "$SG_L7 failure, vr-gallery-json-$P_SHA created after the status: dispatching human-signoff.yml (re-run 1 of 2)" \
+        && [ "$(calls_of "actions/artifacts\?name=vr-gallery-json-$P_SHA")" = "1" ]; then
+    ok "SG6 failure with a newer gallery dispatches"
+else fail "SG6 failure with a newer gallery dispatches ($(sg_diag))"; fi
+
+# SG7: the two recorded failed heads: a gallery no newer than the status, then no gallery.
+new_case sg7
+sg_failed7 "$T0" false
+sg_skip7="$SG_L7 skip: failure, no vr-gallery-json-$P_SHA newer than the status"
+sg7_ok=1
+sg_sweep $((G_UPD + 7201))
+sg_none 0 "$sg_skip7" || { sg7_ok=0; echo "  SG7 gallery at T -> $(sg_diag)" >&2; }
+printf '{"total_count":0,"artifacts":[]}' > "$PFIX/art.json"
+sg_sweep $((G_UPD + 7201))
+sg_none 0 "$sg_skip7" || { sg7_ok=0; echo "  SG7 no artifacts -> $(sg_diag)" >&2; }
+if [ "$sg7_ok" -eq 1 ]; then ok "SG7 failure without a newer gallery dispatches nothing"
+else fail "SG7 failure without a newer gallery dispatches nothing"; fi
+
+# SG8: an expired gallery does not count, however new.
+new_case sg8
+sg_failed7 "$SG_T1" true
+sg_sweep $((G_UPD + 7201))
+if sg_none 0 "$SG_L7 skip: failure, no vr-gallery-json-$P_SHA newer than the status"; then
+    ok "SG8 expired gallery dispatches nothing"
+else fail "SG8 expired gallery dispatches nothing ($(sg_diag))"; fi
+
+# SG9: success and error are never candidates and cost no extra reads.
+new_case sg9
+sg9_old="$(jq -rn --argjson e $((G_UPD - 99999)) '$e | todate')"
+sw_open "$(sg_pr 7 "$P_SHA")" "$(sg_pr 8 "$S2_SHA")"
+sg_status "$P_SHA" "[$(sg_st human-signoff success "$sg9_old")]"
+sg_status "$S2_SHA" "[$(sg_st human-signoff error "$sg9_old")]"
+sg_sweep "$G_UPD"
+sg9_reads="runs=$(calls_of 'human-signoff\.yml/runs') artifacts=$(calls_of 'actions/artifacts') statuses=$(calls_of 'commits/[0-9a-f]+/statuses')"
+if sg_none 0 "$SG_L7 skip: state success" && grep -qF "$SG_L8 skip: state error" "$OUT" \
+        && [ "$(calls_of 'commits/[0-9a-f]+/status$')" = "2" ] \
+        && [ "$sg9_reads" = "runs=0 artifacts=0 statuses=0" ]; then
+    ok "SG9 success and error are skipped without further reads"
+else fail "SG9 success and error are skipped without further reads ($sg9_reads $(sg_diag))"; fi
+
+# SG10: any unfinished gate run, or one with no status, blocks every dispatch.
+new_case sg10
+sw_open "$(sg_pr 7 "$P_SHA")" "$(sg_pr 8 "$S2_SHA")"
+sg_status "$P_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
+sg_status "$S2_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
+sg10_ok=1
+printf '{"total_count":1,"workflow_runs":[{"status":"in_progress","created_at":"2000-01-01T00:00:00Z"}]}' \
+    > "$PFIX/hs-active.json"
+sg_sweep $((G_UPD + 7201))
+{ sg_none 0 "$SG_L7 $SG_QUIET: skip: a run is in_progress" \
+        && grep -qF "$SG_L8 $SG_QUIET: skip: a run is in_progress" "$OUT"; } \
+    || { sg10_ok=0; echo "  SG10 in_progress -> $(sg_diag)" >&2; }
+printf '{"total_count":1,"workflow_runs":[{"created_at":"2000-01-01T00:00:00Z"}]}' > "$PFIX/hs-active.json"
+sg_sweep $((G_UPD + 7201))
+{ sg_none 0 "$SG_L7 $SG_QUIET: skip: a run is unknown" \
+        && grep -qF "$SG_L8 $SG_QUIET: skip: a run is unknown" "$OUT"; } \
+    || { sg10_ok=0; echo "  SG10 no status -> $(sg_diag)" >&2; }
+if [ "$sg10_ok" -eq 1 ]; then ok "SG10 an unfinished or unknown run blocks both candidates"
+else fail "SG10 an unfinished or unknown run blocks both candidates"; fi
+
+# SG11: the per-head bound counts dispatch runs by title.
+new_case sg11
+sg_quiet7
+sg11_title="human-signoff dispatch pr=7 head=$P_SHA"
+sg11_ok=1
+sg_runs "$sg11_title" "$sg11_title"
+sg_sweep $((G_UPD + 7201))
+sg_none 0 "$SG_L7 $SG_QUIET: skip: re-run bound reached (2 of 2)" \
+    || { sg11_ok=0; echo "  SG11 two runs -> $(sg_diag)" >&2; }
+sg_runs "$sg11_title"
+sg_sweep $((G_UPD + 7201))
+sg_one "$SG_L7 $SG_QUIET: dispatching human-signoff.yml (re-run 2 of 2)" \
+    || { sg11_ok=0; echo "  SG11 one run -> $(sg_diag)" >&2; }
+if [ "$sg11_ok" -eq 1 ]; then ok "SG11 two titled runs reach the bound, one allows re-run 2"
+else fail "SG11 two titled runs reach the bound, one allows re-run 2"; fi
+
+# SG12: only an exact title counts: no suffix, no longer or shorter PR number.
+new_case sg12
+sw_open "$(sg_pr 42 "$P_SHA")"
+sg_status "$P_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
+sg_runs "human-signoff dispatch pr=42 head=$P_SHA (retry)" \
+    "human-signoff dispatch pr=420 head=$P_SHA" \
+    "human-signoff dispatch pr=4 head=$P_SHA"
+sg12_ok=1
+sg_sweep $((G_UPD + 7201))
+sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re-run 1 of 2)" \
+    || { sg12_ok=0; echo "  SG12 exact match -> $(sg_diag)" >&2; }
+# A copy that matches titles with startswith($t) counts the " (retry)" title, so these
+# fixtures can tell the exact match from a prefix match.
+sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
+cp "$SCRIPT_DIR/lib/gh-retry.sh" "$sg12_dir/lib/"
+sg12_src="$(cat "$SETTLE")"
+sg12_exact='select(.title == $t)'
+sg12_prefix='select(.title | startswith($t))'
+sg12_mutant="${sg12_src/"$sg12_exact"/$sg12_prefix}"
+printf '%s\n' "$sg12_mutant" > "$sg12_dir/settle-pr-status"
+chmod +x "$sg12_dir/settle-pr-status"
+rm -f "$PFIX/hs-dispatched.jsonl"
+SETTLE="$sg12_dir/settle-pr-status" sg_sweep $((G_UPD + 7201))
+{ grep -qF -- "$sg12_prefix" "$sg12_dir/settle-pr-status" \
+        && sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re-run 2 of 2)"; } \
+    || { sg12_ok=0; echo "  SG12 prefix-match copy -> $(sg_diag)" >&2; }
+if [ "$sg12_ok" -eq 1 ]; then ok "SG12 near-miss run titles do not count toward the bound"
+else fail "SG12 near-miss run titles do not count toward the bound"; fi
+
+# SG13: the bound also counts dispatch runs linked from the head's status history.
+new_case sg13
+sg_quiet7
+printf '[{"total_count":2,"workflow_runs":[{"id":111,"display_title":"unrelated a"},{"id":222,"display_title":"unrelated b"}]}]' \
+    > "$PFIX/hs-runs.json"
+sg13_url=https://github.com/a-jay85/IBL5/actions/runs
+printf '[[{"context":"human-signoff","target_url":"%s/111"},{"context":"human-signoff","target_url":"%s/222/attempts/1"},{"context":"human-signoff","target_url":"%s/999"}]]' \
+    "$sg13_url" "$sg13_url" "$sg13_url" > "$PFIX/hist.json"
+sg_sweep $((G_UPD + 7201))
+if sg_none 0 "$SG_L7 $SG_QUIET: skip: re-run bound reached (2 of 2)"; then
+    ok "SG13 status-history run links reach the bound"
+else fail "SG13 status-history run links reach the bound ($(sg_diag))"; fi
+
+# SG14: an unreadable gallery list dispatches nothing.
+new_case sg14
+sg_failed7 "$SG_T1" false
+: > "$PFIX/art-fail"
+IBL5_GH_RETRY_DELAYS=0 sg_sweep $((G_UPD + 7201))
+if [ "$(hs_dispatched)" = "0" ] && grep -qF "$SG_L7 skip: gallery read failed" "$ERR"; then
+    ok "SG14 gallery read failure dispatches nothing"
+else fail "SG14 gallery read failure dispatches nothing ($(sg_diag))"; fi
+
+# SG15: an unreadable run list dispatches nothing and exits 2.
+new_case sg15
+sg_quiet7
+: > "$PFIX/hs-runs-fail"
+IBL5_GH_RETRY_DELAYS=0 sg_sweep $((G_UPD + 7201))
+if sg_none 2 "$SG_L7 $SG_QUIET: skip: run list unreadable"; then
+    ok "SG15 run list read failure dispatches nothing and exits 2"
+else fail "SG15 run list read failure dispatches nothing and exits 2 ($(sg_diag))"; fi
+
+# SG16: an unreadable status history dispatches nothing and exits 2.
+new_case sg16
+sg_quiet7
+: > "$PFIX/hist-fail"
+IBL5_GH_RETRY_DELAYS=0 sg_sweep $((G_UPD + 7201))
+if [ "$RC" -eq 2 ] && [ "$(hs_dispatched)" = "0" ] \
+        && grep -qF "$SG_L7 skip: status history read failed" "$ERR"; then
+    ok "SG16 status history read failure dispatches nothing and exits 2"
+else fail "SG16 status history read failure dispatches nothing and exits 2 ($(sg_diag))"; fi
+
+# SG17: a draft PR, or one not based on master, is never re-run.
+new_case sg17
+sg17_ok=1
+sg_quiet7 true
+sg_sweep $((G_UPD + 7201))
+sg_none 0 "$SG_L7 skip: draft or base not master" || { sg17_ok=0; echo "  SG17 draft -> $(sg_diag)" >&2; }
+sg_quiet7 false main
+sg_sweep $((G_UPD + 7201))
+sg_none 0 "$SG_L7 skip: draft or base not master" || { sg17_ok=0; echo "  SG17 base main -> $(sg_diag)" >&2; }
+if [ "$sg17_ok" -eq 1 ]; then ok "SG17 draft and non-master base are skipped"
+else fail "SG17 draft and non-master base are skipped"; fi
+
+# SG18: a failed dispatch is loud: exit 2, named on stderr, counted in the summary.
+new_case sg18
+sg_quiet7
+: > "$PFIX/hs-dispatch-fail"
+sg_sweep $((G_UPD + 7201))
+if sg_none 2 '0 dispatched, 1 failed' && grep -qF 'SIGNOFF: dispatch failed for PR 7' "$ERR"; then
+    ok "SG18 dispatch failure exits 2 and is counted"
+else fail "SG18 dispatch failure exits 2 and is counted ($(sg_diag))"; fi
+
+# SG19 and SG20: --dry-run prints the payload and the would-POST line, dispatching nothing.
+new_case sg19
+sg_quiet7
+sg_sweep $((G_UPD + 7201)) --dry-run
+if [ "$RC" -eq 0 ] && grep -qF '"ref": "master"' "$OUT" && grep -qF '"pr_number": "7"' "$OUT" \
+        && grep -qF "\"head_sha\": \"$P_SHA\"" "$OUT" \
+        && grep -qF 'would POST repos/a-jay85/IBL5/actions/workflows/human-signoff.yml/dispatches' "$OUT"; then
+    ok "SG19 dry-run prints the human-signoff payload and would-POST line"
+else fail "SG19 dry-run prints the human-signoff payload and would-POST line ($(sg_diag))"; fi
+new_case sg20
+sg_quiet7
+sg_sweep $((G_UPD + 7201)) --dry-run
+if sg_none 0 'would POST repos/a-jay85/IBL5/actions/workflows/human-signoff.yml/dispatches'; then
+    ok "SG20 dry-run dispatches nothing"
+else fail "SG20 dry-run dispatches nothing ($(sg_diag))"; fi
+
+# SG21: the title the script counts is the one the workflow's run-name really renders.
+new_case sg21
+sg_quiet7
+sg21_fmt="$(sed -nE "s/^run-name:.*format\('([^']*)'.*/\1/p" "$SCRIPT_DIR/../.github/workflows/human-signoff.yml")"
+sg21_title="${sg21_fmt//\{0\}/7}"
+sg21_title="${sg21_title//\{1\}/$P_SHA}"
+sg_runs "$sg21_title" "$sg21_title"
+sg_sweep $((G_UPD + 7201))
+if [ -n "$sg21_fmt" ] && sg_none 0 "$SG_L7 $SG_QUIET: skip: re-run bound reached (2 of 2)"; then
+    ok "SG21 the workflow run-name title counts toward the bound"
+else fail "SG21 the workflow run-name title counts toward the bound (fmt=$sg21_fmt $(sg_diag))"; fi
+
+# SG22: the SG14 gallery read failure also turns the exit code to 2.
+new_case sg22
+sg_failed7 "$SG_T1" false
+: > "$PFIX/art-fail"
+IBL5_GH_RETRY_DELAYS=0 sg_sweep $((G_UPD + 7201))
+if sg_none 2 'SIGNOFF: 0 candidate(s), 0 dispatched, 1 failed'; then
+    ok "SG22 gallery read failure exits 2"
+else fail "SG22 gallery read failure exits 2 ($(sg_diag))"; fi
+
+# SG23: a run page that lists no runs while counting some is unreadable.
+new_case sg23
+sg_quiet7
+printf '{"total_count":21,"workflow_runs":[]}' > "$PFIX/hs-active.json"
+sg_sweep $((G_UPD + 7201))
+if sg_none 2 "$SG_L7 $SG_QUIET: skip: run list unreadable"; then
+    ok "SG23 empty run page with a count dispatches nothing and exits 2"
+else fail "SG23 empty run page with a count dispatches nothing and exits 2 ($(sg_diag))"; fi
+
+# SG24: a full page of 100 runs must reach back more than 5400s to prove nothing is active.
+new_case sg24
+sg_quiet7
+sg24_now=$((G_UPD + 7201))
+sg24_ok=1
+sg_active100 $((sg24_now - 5400)) $((sg24_now - 5400))
+sg_sweep "$sg24_now"
+sg_none 0 'reach back 5400s or less' || { sg24_ok=0; echo "  SG24 reach 5400 -> $(sg_diag)" >&2; }
+sg_active100 $((sg24_now - 5401)) $((sg24_now - 5400))
+sg_sweep "$sg24_now"
+sg_one 'dispatching human-signoff.yml (re-run 1 of 2)' || { sg24_ok=0; echo "  SG24 reach 5401 -> $(sg_diag)" >&2; }
+if [ "$sg24_ok" -eq 1 ]; then ok "SG24 a full run page blocks at 5400s reach and allows 5401s"
+else fail "SG24 a full run page blocks at 5400s reach and allows 5401s"; fi
+
+# SG25: a dispatch-run list shorter than its total_count is unreadable.
+new_case sg25
+sg_quiet7
+printf '[{"total_count":3,"workflow_runs":[]}]' > "$PFIX/hs-runs.json"
+sg_sweep $((G_UPD + 7201))
+if sg_none 2 "$SG_L7 $SG_QUIET: skip: dispatch run list unreadable"; then
+    ok "SG25 short dispatch run list dispatches nothing and exits 2"
+else fail "SG25 short dispatch run list dispatches nothing and exits 2 ($(sg_diag))"; fi
 
 # --- S28-S38: bin/settle-pr-status --line-dispatch (head-of-line restart) -----------------
 # PR 7 is the settled PR (s_case default). The real bin/merge-line-select runs against the

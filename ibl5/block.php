@@ -159,6 +159,7 @@ $csrfToken = CsrfGuard::generateRawToken('free_agency_admin');
     <meta charset="UTF-8">
     <title>Free Agent Processing</title>
     <link rel="stylesheet" href="design/components/block-fa-admin.css">
+    <script src="jslib/block-fa-admin.js?v=<?= (int) filemtime(__DIR__ . '/jslib/block-fa-admin.js') ?>" defer></script>
 </head>
 <body>
     <h1>You are viewing <span class="block-fa-day-banner">Day <?= $day ?></span> results!</h1>
@@ -263,9 +264,9 @@ $csrfToken = CsrfGuard::generateRawToken('free_agency_admin');
 
     <br>
     <?php if ($processedAt !== null || $actionCompleted): ?>
-        <button type="button" class="action-button-red" onclick="showClearOffersModal()">Clear All Free Agency Offers</button>
+        <button type="button" class="action-button-red" data-fa-admin-action="show-clear">Clear All Free Agency Offers</button>
     <?php else: ?>
-        <button type="button" class="action-button" onclick="showAssignFreeAgentsModal()">Assign Free Agents to Teams and Insert News Story</button>
+        <button type="button" class="action-button" data-fa-admin-action="show-assign">Assign Free Agents to Teams and Insert News Story</button>
     <?php endif; ?>
 
     <hr>
@@ -292,7 +293,7 @@ $csrfToken = CsrfGuard::generateRawToken('free_agency_admin');
                     <input type="hidden" name="news_hometext" id="newsHometextInput" value="">
                     <input type="hidden" name="news_bodytext" id="newsBodytextInput" value="">
                     <button type="submit" class="btn-run">Yes</button>
-                    <button type="button" class="btn-cancel" onclick="closeModal('assignFreeAgentsModal')">No</button>
+                    <button type="button" class="btn-cancel" data-fa-admin-action="close" data-modal-id="assignFreeAgentsModal">No</button>
                 </form>
             </div>
         </div>
@@ -310,74 +311,10 @@ $csrfToken = CsrfGuard::generateRawToken('free_agency_admin');
                     <input type="hidden" name="_csrf_token" value="<?= HtmlSanitizer::e($csrfToken) ?>">
                     <input type="hidden" name="action" value="clear_offers">
                     <button type="submit" class="btn-run">Yes</button>
-                    <button type="button" class="btn-cancel" onclick="closeModal('clearOffersModal')">No</button>
+                    <button type="button" class="btn-cancel" data-fa-admin-action="close" data-modal-id="clearOffersModal">No</button>
                 </form>
             </div>
         </div>
     </div>
-
-    <script>
-        function showAssignFreeAgentsModal() {
-            // Get the news text from the textareas
-            var newsHometext = document.getElementById('newsHometextArea') ? document.getElementById('newsHometextArea').value : '';
-            var newsBodytext = document.getElementById('newsBodytextArea') ? document.getElementById('newsBodytextArea').value : '';
-            document.getElementById('newsHometextInput').value = newsHometext;
-            document.getElementById('newsBodytextInput').value = newsBodytext;
-
-            // Show the modal
-            document.getElementById('assignFreeAgentsModal').classList.add('active');
-        }
-
-        function showClearOffersModal() {
-            document.getElementById('clearOffersModal').classList.add('active');
-        }
-
-        function closeModal(modalId) {
-            document.getElementById(modalId).classList.remove('active');
-        }
-
-        // Close modal when clicking outside of it
-        window.onclick = function(event) {
-            var modals = document.getElementsByClassName('modal-overlay');
-            for (var i = 0; i < modals.length; i++) {
-                if (event.target == modals[i]) {
-                    modals[i].classList.remove('active');
-                }
-            }
-        }
-
-        // Handle Enter/Return key press in modals
-        document.addEventListener('keydown', function(event) {
-            if (event.key === 'Enter' || event.keyCode === 13) {
-                // Check if assign free agents modal is active
-                var assignModal = document.getElementById('assignFreeAgentsModal');
-                if (assignModal && assignModal.classList.contains('active')) {
-                    event.preventDefault();
-                    document.getElementById('assignFreeAgentsForm').submit();
-                    return;
-                }
-
-                // Check if clear offers modal is active
-                var clearModal = document.getElementById('clearOffersModal');
-                if (clearModal && clearModal.classList.contains('active')) {
-                    event.preventDefault();
-                    // Find and submit the form in the clear offers modal
-                    var form = clearModal.querySelector('form');
-                    if (form) {
-                        form.submit();
-                    }
-                    return;
-                }
-            }
-        });
-
-        // Scroll to action message if present
-        window.addEventListener('load', function() {
-            var message = document.getElementById('actionMessage');
-            if (message) {
-                message.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }
-        });
-    </script>
 </body>
 </html>

@@ -13,7 +13,7 @@
         <div class="player-photo-frame">
             <img src="./images/player/1.jpg"
                  alt="Test Player"
-                 onerror="this.style.display='none'">
+                 data-ibl-hide-on-error>
         </div>
         <div class="quick-stats">
             <div class="stats-grid">
@@ -221,7 +221,7 @@
         <div class="player-photo-frame">
             <img src="./images/player/1.jpg"
                  alt="Test Player"
-                 onerror="this.style.display='none'">
+                 data-ibl-hide-on-error>
         </div>
         <div class="quick-stats">
             <div class="stats-grid">
@@ -343,7 +343,7 @@
                                         <a href="modules.php?name=Player&amp;pa=showpage&amp;pid=1&amp;pageView=9" class="plr-nav__pill">Ratings &amp; Salary</a>
                                     </div>
             </div>
-                        <select class="plr-nav__mobile-select" onchange="if(this.value) window.location.href=this.value;" aria-label="Navigate player pages">
+                        <select class="plr-nav__mobile-select" data-ibl-change="navigate" aria-label="Navigate player pages">
                                 <optgroup label="General">
                                         <option value="modules.php?name=Player&amp;pa=showpage&amp;pid=1" selected>Player Overview</option>
                                         <option value="modules.php?name=Player&amp;pa=showpage&amp;pid=1&amp;pageView=10" >Season Sim Stats</option>

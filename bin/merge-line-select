@@ -168,9 +168,13 @@ def is_running: any((.labels.nodes // [])[]; (.name // "") == "post-plan-running
 def is_hotfix: any((.labels.nodes // [])[]; (.name // "") == "hotfix");
 # master requires every review conversation resolved before merge, so a PR with
 # an open thread stays BLOCKED after an update. Updating it would burn the head
-# slot while a PR that can merge waits. Outdated threads still block. A snapshot
-# without a reviewThreads selection (older fixtures) reads as no open threads.
-def has_open_threads: any((.reviewThreads.nodes // [])[]; .isResolved == false);
+# slot while a PR that can merge waits. Outdated threads still block. The query
+# reads the newest 100 threads; a PR with older ones fails closed, because any
+# of those may be open. A snapshot without a reviewThreads selection (older
+# fixtures) reads as no open threads.
+def has_open_threads:
+  (.reviewThreads.pageInfo.hasPreviousPage == true)
+  or any((.reviewThreads.nodes // [])[]; .isResolved == false);
 def reason:
   if is_running then "running"
   elif is_red then "red"
@@ -246,7 +250,7 @@ query($owner:String!, $name:String!, $first:Int!, $after:String) {
         id number isDraft baseRefName headRefOid mergeable mergeStateStatus
         autoMergeRequest { enabledAt }
         labels(first:20) { nodes { name } }
-        reviewThreads(last:100) { nodes { isResolved } }
+        reviewThreads(last:100) { pageInfo { hasPreviousPage } nodes { isResolved } }
         commits(last:1) { nodes { commit { oid statusCheckRollup { state
           contexts(first:100) { pageInfo { hasNextPage endCursor } nodes { __typename
             ... on CheckRun { name status conclusion startedAt completedAt }

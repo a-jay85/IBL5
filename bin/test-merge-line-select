@@ -369,11 +369,20 @@ run_sel "$(snapshot \
 assert_eq "T4-absent-threads-tolerated exit" "$RC" "0"
 assert_match "T4-absent-threads-tolerated head" '^head=1$' "$OUT"
 
-if grep -qF 'reviewThreads(last:100) { nodes { isResolved } }' "$SEL"; then
+if grep -qF 'reviewThreads(last:100) { pageInfo { hasPreviousPage } nodes { isResolved } }' "$SEL"; then
     pass "T5-live-query-fetches-threads"
 else
     failcase "T5-live-query-fetches-threads — LIVE_QUERY lacks the reviewThreads selection"
 fi
+
+# More than 100 threads: the unfetched older ones may be open, so fail closed.
+run_sel "$(snapshot \
+    "$(threaded "$(pr_node 1 false master "$T6" BEHIND MERGEABLE "$NOCTX")" true true \
+        | jq -c '.reviewThreads.pageInfo = {hasPreviousPage: true}')" \
+    "$(threaded "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")" true \
+        | jq -c '.reviewThreads.pageInfo = {hasPreviousPage: false}')")"
+assert_match "T6-truncated-threads-skipped skipped" '^skipped=1:threads$' "$OUT"
+assert_match "T6-truncated-threads-skipped head" '^head=2$' "$OUT"
 
 # --- H: hotfix label sorts first ---
 

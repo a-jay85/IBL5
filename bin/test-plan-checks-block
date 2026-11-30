@@ -1016,6 +1016,15 @@ LOCAL	-	NS=OnThisDay XML_FROM=worktree bash /tmp/mut-measure.sh
 CI	none	printf '.github/actions/setup-php-env/action.yml\
 CI	none	seq 20 | xargs -P 8 -I{} sh -c 'bin/test-usage-gate >/dev/null 2>&1'
 CI	none	seq 200 | xargs -P 16 -I{} sh -c 'bin/test-usage-gate test_fetch_429_concurrent_one_call test_fetch_single_flight_parallel test_usage_log_concurrent_writers >/dev/null 2>&1'
+CI	none	seq 3 | xargs -I{} grep -c actionlint x.yml
+CI	none	grep -q "xargs actionlint x" bin/x
+CI	none	seq 3 | xargs -I{} echo bunx
+CI	none	seq 3 | xargs -I{} echo go test
+CI	none	seq 1 | xargs -I{} php -l x.php
+CI	none	seq 3 | xargs --unknown actionlint x.yml
+LOCAL	-	timeout 60 actionlint x.yml
+LOCAL	-	find . -name x -exec actionlint {} \;
+CI	none	seq 3 | xargs -I{} env X=1 actionlint x.yml
 CI	none	test "$(command grep -l -E '^description: .{1,200}$' .claude/agents/automouse-delegate.md .claude/agents/pr-ready-phase6.md .claude/agents/pr-second-reviewer.md .claude/agents/plan-architect.md .claude/agents/plan-architect-sonnet.md .claude/agents/plan-architect-xhigh.md | wc -l)" -eq 6
 CI	none	test "$(git diff --name-only origin/master | sort | tr '\
 CI	none	test "$(grep -c -F 'When you cannot tell which, write' .claude/skills/plan/_validate-and-write.md)" = 0 && grep -q -F 'When a golden fits neither list, write' .claude/skills/plan/_validate-and-write.md

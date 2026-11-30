@@ -6,8 +6,9 @@
 Subcommands:
   append --plan PATH --comments FILE   add one entry per new fix-first approval comment
   verify --plan PATH --comments FILE   print `backed <id>` or `unbacked <id> (<reason>)`
-  card --comments FILE --head SHA [--plan PATH] [--pr N]
+  card --comments FILE --head SHA [--plan PATH] [--pr N] [--slug BRANCH] [--plans-dir DIR]
                                        the pr-triage card's Owner approvals field
+  blind --slug BRANCH [--plans-dir DIR] exit 0 when no plan file could belong to BRANCH
 
 FILE holds REST issue comments: a JSON array, NDJSON, or concatenated arrays (the shape
 `gh api --paginate` prints). Exit: 0 ok; 2 usage; 3 plan missing or unreadable;
@@ -22,6 +23,7 @@ import sys
 import tempfile
 from typing import Optional, Sequence
 
+from . import planfile
 from . import unplanned_scope as us
 
 EXIT_USAGE = 2
@@ -181,7 +183,7 @@ def _kept_bullets(body: str) -> list[str]:
     return [ln.strip()[2:].strip() for ln in span.split("\n") if ln.strip().startswith("- ")]
 
 
-def card_lines(comments: Sequence[dict], head: str, plan_text: Optional[str], pr: str) -> list[str]:
+def card_lines(comments: Sequence[dict], head: str, plan_text: Optional[str], pr: str, blind: bool = False) -> list[str]:
     """The Owner approvals field, oldest approval first."""
     recorded = {e.comment_id for e in us.parse_amendments(plan_text)} if plan_text is not None else None
     rows: list[str] = []
@@ -208,7 +210,8 @@ def card_lines(comments: Sequence[dict], head: str, plan_text: Optional[str], pr
         if m.group("mode") == "fix-first":
             fields = us.comment_fields(c)
             if recorded is None:
-                status = "no plan file"
+                status = ("in approval comment (plan-blind)" if blind
+                          else "NOT RECORDED (no plan resolved; one may exist)")
             elif fields is not None and fields.comment_id in recorded:
                 status = "recorded"
             else:
@@ -233,9 +236,15 @@ def cmd_card(args: argparse.Namespace) -> int:
     if args.plan:
         read = _read_plan(args.plan)
         plan_text = read[1] if read is not None else None
-    for line in card_lines(comments, args.head, plan_text, args.pr or "N"):
+    blind = plan_text is None and bool(args.slug) and planfile.blind_is_clean(args.slug, args.plans_dir)
+    for line in card_lines(comments, args.head, plan_text, args.pr or "N", blind=blind):
         print(line)
     return 0
+
+
+def cmd_blind(args: argparse.Namespace) -> int:
+    """Exit 0 when the branch is really plan-blind, EXIT_PLAN when a plan may exist."""
+    return 0 if planfile.blind_is_clean(args.slug, args.plans_dir) else EXIT_PLAN
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -250,11 +259,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--head", required=True)
     p.add_argument("--plan")
     p.add_argument("--pr")
+    p.add_argument("--slug")
+    p.add_argument("--plans-dir")
+    p = sub.add_parser("blind")
+    p.add_argument("--slug", required=True)
+    p.add_argument("--plans-dir")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return e.code if isinstance(e.code, int) else EXIT_USAGE
-    return {"append": cmd_append, "verify": cmd_verify, "card": cmd_card}[args.cmd](args)
+    return {"append": cmd_append, "verify": cmd_verify, "card": cmd_card,
+            "blind": cmd_blind}[args.cmd](args)
 
 
 if __name__ == "__main__":

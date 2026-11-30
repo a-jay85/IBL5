@@ -5,6 +5,10 @@
 # re-reads live usage and paces weekly utilization along a straight line to
 # (100 - IBL5_BURNDOWN_RESERVE_PCT)% at seven_day.resets_at (usage_pace_verdict in
 # bin/lib/usage-gate.sh). Pause and resume reuse the ADR-0143 usage-gate primitives.
+# To spend the week by an earlier time, write that epoch to the burn-deadline file in
+# the usage-gate state dir (usage_burn_deadline). Until then the loop treats the time
+# as endgame: it launches below 100%, ignores the night window, and the weekly drain
+# and stop zones stay off. The loop re-reads the file on every check.
 #
 # Each batch runs with CLAUDE_HEADLESS=1, which silences Stop hooks, plus
 # IBL5_BURNDOWN_LOOP=1. The second var is the opt-in that lets the /burndown
@@ -341,8 +345,10 @@ bl_in_window() {
 # bl_endgame_left <body> <now>: "in" when the weekly reset (seven_day.resets_at) is
 # less than ENDGAME_HOURS away, else the seconds until that point, or "none" when
 # resets_at is missing, garbled or already past. A stale reading never opens endgame.
+# An owner burn deadline in force (usage_burn_deadline) is always "in".
 bl_endgame_left() {
     local r eg
+    if [ -n "$(usage_burn_deadline "$1" "$2")" ]; then echo in; return 0; fi
     r=$(usage_resets_epoch "$1" seven_day)
     if ! bl_nonneg_int "$r" || [ "$r" -le "$2" ]; then echo none; return 0; fi
     eg=$(( r - $2 - ENDGAME_HOURS * 3600 ))

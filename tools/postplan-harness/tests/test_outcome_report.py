@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -187,9 +188,16 @@ def test_report_json_ignores_cycle_marker_in_agent_table(tmp_path, capsys):
     assert "unknown" not in captured.err
 
 
-def test_report_wrapper_runs_under_empty_env():
+def test_report_wrapper_runs_under_empty_env(tmp_path):
+    # PATH holds a bash 4+ shim first: macOS /bin/bash is 3.2, which the wrapper refuses.
+    bash = shutil.which("bash")
+    assert bash
+    shim_dir = tmp_path / "bash-shim"
+    shim_dir.mkdir()
+    (shim_dir / "bash").symlink_to(bash)
     proc = subprocess.run(
-        ["env", "-i", str(REPO / "bin" / "review-outcomes"), "report", f"--log={FIXTURE}", "--json"],
+        ["env", "-i", f"PATH={shim_dir}:/usr/bin:/bin", str(REPO / "bin" / "review-outcomes"),
+         "report", f"--log={FIXTURE}", "--json"],
         capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["total"]["total"] == 6

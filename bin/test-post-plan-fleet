@@ -4286,7 +4286,7 @@ _CF_CONFLICT_LINE='RESULT: post-plan BLOCKED: rebase-conflict: tree proof failed
 TMP_LOGS+=("$_DM_LOG.conflict" "$_DM_LOG.conflict-refire" "$_DM_LOG.conflict-fix")
 cat > "$_CF_PPSTUB" <<'CFSTUB'
 #!/usr/bin/env bash
-echo "argv=$*" >> "$CF_PPREC"
+echo "head0=${POSTPLAN_CONFLICT_HEAD0-unset} argv=$*" >> "$CF_PPREC"
 if [ "$(wc -l < "$CF_PPREC" | tr -d ' ')" = 1 ]; then
     # CF_PP1_BREAK=1: the first pass leaves the worktree gone (pruned or removed).
     [ "${CF_PP1_BREAK:-0}" = 1 ] && rm -rf "$CF_WT/.git"
@@ -4364,7 +4364,43 @@ grep -qF 'post-plan-fleet: conflict-fix=committed' "$_DM_LOG" 2>/dev/null \
 [[ "$(_reason_of)" == held ]] || fail "conflict-fix-refires: reason '$(_reason_of)'"
 [[ "$(cat "$_CF_STATE/conflict-fix/${_DM_PR}" 2>/dev/null)" == "$_CF_HEAD0 1" ]] \
     || fail "conflict-fix-refires: attempt record is '$(cat "$_CF_STATE/conflict-fix/${_DM_PR}" 2>/dev/null)', want '$_CF_HEAD0 1'"
+_cf_p1="$(sed -n 1p "$_CF_PPREC" 2>/dev/null)"; _cf_p2="$(sed -n 2p "$_CF_PPREC" 2>/dev/null)"
+[[ "$_cf_p1" == *"head0=unset "* ]] \
+    || fail "conflict-fix-refires: first pass must not get head0 ($_cf_p1)"
+[[ "$_cf_p2" == *"head0=$_CF_HEAD0 "* ]] \
+    || fail "conflict-fix-refires: re-fire did not get head0 $_CF_HEAD0 ($_cf_p2)"
 end_case conflict-fix-refires
+fi
+
+# --- case: conflict-fix-refire-rebase-only ----------------------------------------------
+if should_run "conflict-fix-refire-rebase-only"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RESULT='RESULT: terminal=shipped-held' \
+    _cf_run --conflict-fix-prs="${_DM_PR}" --rebase-only-prs="${_DM_PR}"
+_cf_p1="$(sed -n 1p "$_CF_PPREC" 2>/dev/null)"; _cf_p2="$(sed -n 2p "$_CF_PPREC" 2>/dev/null)"
+[[ "$_cf_p1" == *"--rebase-only"* ]] \
+    || fail "conflict-fix-refire-rebase-only: first pass lacks --rebase-only ($_cf_p1)"
+[[ "$_cf_p2" == *"--state-changed"* ]] \
+    || fail "conflict-fix-refire-rebase-only: re-fire lacks --state-changed ($_cf_p2)"
+[[ "$_cf_p2" == *"head0=$_CF_HEAD0 "* ]] \
+    || fail "conflict-fix-refire-rebase-only: re-fire did not get head0 $_CF_HEAD0 ($_cf_p2)"
+[[ "$_cf_p2" != *"--rebase-only"* ]] \
+    || fail "conflict-fix-refire-rebase-only: re-fire still forwards --rebase-only ($_cf_p2)"
+end_case conflict-fix-refire-rebase-only
+fi
+
+# --- case: conflict-head0-only-on-refire ------------------------------------------------
+# Static pin: no first pass, holdrepeat re-fire or export may hand head0 on.
+if should_run "conflict-head0-only-on-refire"; then
+begin_case
+_cf_n_set="$(grep -c 'POSTPLAN_CONFLICT_HEAD0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
+[[ "$_cf_n_set" == 1 ]] \
+    || fail "conflict-head0-only-on-refire: want one line setting the var, got $_cf_n_set"
+_cf_set_line="$(grep 'POSTPLAN_CONFLICT_HEAD0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
+[[ "$_cf_set_line" == *'"$LOG.conflict-refire"'* ]] \
+    || fail "conflict-head0-only-on-refire: the setting line is not the conflict re-fire ($_cf_set_line)"
+end_case conflict-head0-only-on-refire
 fi
 
 # --- case: conflict-fix-gave-up-dm ------------------------------------------------------

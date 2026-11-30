@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# <!-- no-adr: harness for bin/check-css-title-not-selectors; no new architectural boundary -->
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-css-title-not-selectors (the title-cell :not() gate).
+#
+# The failing fixtures copy the selector shapes that the four review threads on
+# PR #2897 flagged, as they stood at commit 3f541efd. They are inline because CI
+# checks out one commit and cannot read that history.
+#
+# Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
+# Usage: bin/test-check-css-title-not-selectors
+
+PASS=0
+FAIL=0
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+DIR=$(mktemp -d)
+trap 'rm -rf "$DIR"' EXIT
+
+BIN="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$BIN/check-css-title-not-selectors"
+FX="$DIR/fixture.css"
+
+run_gate() { set +e; OUT=$("$SCRIPT" "$@" 2>&1); RC=$?; set -e; }
+expect() { # name want_rc want_substring
+    if [ "$RC" -eq "$2" ]; then
+        case "$OUT" in *"$3"*) pass "$1"; return 0 ;; esac
+    fi
+    fail "$1 (rc=$RC, want rc=$2 and '$3'; output: $OUT)"
+}
+refute() { # name unwanted_substring
+    case "$OUT" in
+        *"$2"*) fail "$1 (output holds '$2': $OUT)" ;;
+        *) pass "$1" ;;
+    esac
+}
+expect_hits() { # name want_count
+    local got
+    got=$(grep -c 'but not \.stats-table-header' <<<"$OUT" || true)
+    if [ "$got" -eq "$2" ]; then pass "$1"; else fail "$1 (got $got hits, want $2; output: $OUT)"; fi
+}
+# scan_fx: write stdin to $FX and scan it.
+scan_fx() { cat >"$FX"; run_gate "$FX"; }
+# line_fx name want_rc line...   (writes the lines to $FX, scans it)
+line_fx() {
+    local name="$1" rc="$2" sub="OK"
+    shift 2
+    printf '%s\n' "$@" >"$FX"
+    run_gate "$FX"
+    [ "$rc" -eq 0 ] || sub='fixture.css:1:'
+    expect "$name" "$rc" "$sub"
+}
+
+# --- Listed occurrences -------------------------------------------------------------------
+
+# Threads 4346929234 and 4346929265: the edge-padding rule. The title cell is both
+# the first and the last child of its row, so both selectors override its padding.
+scan_fx <<'CSS'
+/* vs .ibl-data-table th/td:first-child and th/td:last-child (0,2,1);
+   the title cell keeps its own padding */
+.player-stats-card table.ibl-data-table th:first-child,
+.player-stats-card table.ibl-data-table td:first-child:not(.player-view-table__title),
+.player-stats-card table.ibl-data-table th:last-child,
+.player-stats-card table.ibl-data-table td:last-child:not(.player-view-table__title) {
+    padding-left: var(--pc-pad-md);
+    padding-right: var(--pc-pad-md);
+}
+
+/* Table header - gold gradient */
+.player-stats-card .stats-table-header,
+.player-stats-card .player-view-table td.player-view-table__title,
+.player-stats-card td.stats-table-header {
+    padding: 10px var(--pc-pad-xl);
+}
+CSS
+expect thread-4346929234-first-child 1 'fixture.css:4: :not() excludes .player-view-table__title but not .stats-table-header: .player-stats-card table.ibl-data-table td:first-child:not(.player-view-table__title)'
+expect thread-4346929265-last-child 1 'fixture.css:6: :not() excludes .player-view-table__title but not .stats-table-header: .player-stats-card table.ibl-data-table td:last-child:not(.player-view-table__title)'
+expect_hits edge-padding-only-the-two-bad-members 2
+refute edge-padding-th-member-not-reported 'fixture.css:3:'
+expect edge-padding-fix-hint 1 'fix: write :not(.player-view-table__title, .stats-table-header)'
+
+# Threads 4346929244 and 4346929254: the mobile rule inside @media.
+scan_fx <<'CSS'
+@media (max-width: 640px) {
+    /* vs .ibl-data-table:not(.voting-form-table):not(.voting-results-table) th/td (0,3,1) */
+    .player-stats-card table.ibl-data-table:is(.stats-table, .player-view-table) th,
+    .player-stats-card table.ibl-data-table:is(.stats-table, .player-view-table) td:not(.player-view-table__title) {
+        padding: 4px 4px;
+        font-size: var(--pc-text-xs);
+    }
+
+    .player-stats-card .stats-table-header,
+    .player-stats-card .player-view-table__title {
+        font-size: var(--pc-text-md);
+    }
+}
+CSS
+expect thread-4346929244-mobile-td 1 'fixture.css:4:'
+expect thread-4346929254-mobile-td 1 'td:not(.player-view-table__title)'
+expect_hits mobile-only-the-bad-member 1
+
+# --- Other failing shapes -----------------------------------------------------------------
+
+scan_fx <<'CSS'
+.card td:not(
+    .player-view-table__title
+) {
+    padding: 0;
+}
+CSS
+expect multi-line-selector-reports-start-line 1 'fixture.css:1:'
+
+scan_fx <<'CSS'
+.a td:not(.player-view-table__title, .stats-table-header),
+.b td:not(.player-view-table__title),
+.c td:not(.player-view-table__title):not(.stats-table-header) {
+    padding: 0;
+}
+CSS
+expect one-bad-member-in-list 1 'fixture.css:2:'
+expect_hits one-bad-member-only 1
+
+line_fx other-member-header-does-not-cover 1 'td:not(.player-view-table__title), td:not(.stats-table-header) { padding: 0 }'
+line_fx header-outside-not 1 'td.stats-table-header:not(.player-view-table__title) { padding: 0 }'
+line_fx header-longer-class 1 'td:not(.player-view-table__title, .stats-table-header-sub) { padding: 0 }'
+line_fx header-descendant-item 1 'td:not(.player-view-table__title, .x .stats-table-header) { padding: 0 }'
+line_fx header-compound-item 1 'td:not(.player-view-table__title, .stats-table-header.x) { padding: 0 }'
+line_fx header-commented-out 1 'td:not(.player-view-table__title /* , .stats-table-header */) { padding: 0 }'
+line_fx type-qualified-title 1 'td:not(td.player-view-table__title) { padding: 0 }'
+line_fx compound-title 1 'td:not(.player-view-table__title.x) { padding: 0 }'
+line_fx nested-in-is 1 ':is(td:not(.player-view-table__title), th) { padding: 0 }'
+line_fx uppercase-not 1 'td:NOT(.player-view-table__title) { padding: 0 }'
+line_fx later-rule-on-one-line 1 'a{color:red}td:not(.player-view-table__title){padding:0}'
+line_fx comment-marker-in-string 1 'a[title="/*"] td:not(.player-view-table__title) { padding: 0 }'
+line_fx brace-and-comma-in-string 1 'a[title="x,{y"] td:not(.player-view-table__title) { padding: 0 }'
+
+scan_fx <<'CSS'
+.card {
+    color: red;
+    & td:not(.player-view-table__title) { padding: 0 }
+}
+CSS
+expect nested-rule-after-declaration 1 'fixture.css:3:'
+
+# --- Passing shapes -----------------------------------------------------------------------
+
+line_fx list-form 0 'td:not(.player-view-table__title, .stats-table-header) { padding: 0 }'
+line_fx list-form-reversed 0 'td:not(.stats-table-header,.player-view-table__title) { padding: 0 }'
+line_fx chained-form 0 'td:not(.player-view-table__title):not(.stats-table-header) { padding: 0 }'
+line_fx chained-reversed 0 'td:not(.stats-table-header):first-child:not(.player-view-table__title) { padding: 0 }'
+line_fx type-qualified-pair 0 'td:not(td.player-view-table__title, td.stats-table-header) { padding: 0 }'
+line_fx nested-is-in-not-arg-list 0 'td:not(.a:is(.b, .c), .player-view-table__title, .stats-table-header) { padding: 0 }'
+line_fx title-without-not 0 '.player-stats-card .player-view-table__title { padding: 0 }'
+line_fx header-only 0 'td:not(.stats-table-header) { padding: 0 }'
+line_fx title-longer-class 0 'td:not(.player-view-table__title-bar) { padding: 0 }'
+line_fx unrelated-not 0 'tr:first-child:not(.career-row) td { border-top: none }'
+line_fx string-content-ignored 0 'a[data-x=":not(.player-view-table__title)"] { padding: 0 }'
+line_fx at-rule-prelude-skipped 0 '@supports selector(td:not(.player-view-table__title)) { a { color: red } }'
+
+scan_fx <<'CSS'
+.card td:first-child:not(
+    .player-view-table__title,
+    .stats-table-header
+),
+.card td:last-child:not(.player-view-table__title)
+    :not(.stats-table-header) {
+    padding: 0;
+}
+CSS
+expect multi-line-both-forms 0 'OK'
+
+scan_fx <<'CSS'
+/* td:not(.player-view-table__title) { padding: 0 } */
+/*
+ * Old shape, kept as a note:
+ * .card td:not(.player-view-table__title),
+ */
+.card td:not(.player-view-table__title /* the card title */, .stats-table-header /* renamed */) {
+    padding: 0; /* td:not(.player-view-table__title) { } */
+}
+CSS
+expect comments-ignored 0 'OK'
+
+# --- Usage and fail-closed ----------------------------------------------------------------
+
+run_gate --help
+expect help-exits-0 0 'Usage: bin/check-css-title-not-selectors'
+run_gate --bogus
+expect usage-unknown-flag 2 'unknown option'
+run_gate "$DIR/missing.css"
+expect usage-missing-file 2 'missing or unreadable file'
+refute missing-file-prints-no-ok 'OK ('
+run_gate "$DIR"
+expect usage-directory 2 'missing or unreadable file'
+
+printf '%s\n' 'td:not(.player-view-table__title) { padding: 0 }' >"$DIR/bad.css"
+run_gate "$DIR/missing.css" "$DIR/bad.css"
+expect missing-file-wins-over-violation 2 'missing or unreadable file'
+expect later-file-still-scanned 2 'bad.css:1:'
+printf '%s\n' 'a { color: red }' >"$DIR/good.css"
+run_gate "$DIR/bad.css" "$DIR/good.css"
+expect clean-file-does-not-clear-violation 1 'bad.css:1:'
+
+printf '%s\n' '/* open' 'td:not(.player-view-table__title) { }' >"$FX"
+run_gate "$FX"
+expect unterminated-comment 2 'unterminated comment'
+printf '%s\n' 'a { content: "open }' 'b { }' >"$FX"
+run_gate "$FX"
+expect unterminated-string 2 'unterminated string'
+printf '%s\n' 'td:not(.player-view-table__title { }' >"$FX"
+run_gate "$FX"
+expect unclosed-bracket 2 'unclosed bracket'
+printf '%s\n' 'td) { }' >"$FX"
+run_gate "$FX"
+expect stray-closing-bracket 2 'closing bracket with no opener'
+
+# A copy of the gate in a tree with no player-cards.css must not pass silently.
+mkdir -p "$DIR/tree/bin"
+cp "$SCRIPT" "$DIR/tree/bin/check-css-title-not-selectors"
+set +e; OUT=$("$DIR/tree/bin/check-css-title-not-selectors" 2>&1); RC=$?; set -e
+expect default-target-missing 2 'missing or unreadable file'
+
+# The default target resolves from the script location, so any cwd works.
+set +e; OUT=$(cd "$DIR" && "$SCRIPT" 2>&1); RC=$?; set -e
+expect default-target-from-other-cwd 0 'OK (1 file(s) checked)'
+
+# The real stylesheet passes.
+run_gate "$BIN/../ibl5/design/components/player-cards.css"
+expect real-css-passes 0 'OK'
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

@@ -397,6 +397,10 @@ def test_exact_path_not_split_by_shorter_changed_path():
 
 
 def test_near_miss_names_not_cited():
+    # A matcher using p.endswith(tok) would name SIGNOFF from "signoff.yml". Keep that true,
+    # so the loop below goes on telling string suffixes apart from path-component suffixes.
+    p, tok = SIGNOFF, "signoff.yml"
+    assert p.endswith(tok)
     for form in ("human-signoff.yml.bak", "human-signoff.yaml", "xhuman-signoff.yml", "signoff.yml"):
         assert _covers_rules_only(_bypass(form)) is True, form
 

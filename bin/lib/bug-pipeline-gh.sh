@@ -175,7 +175,7 @@ bpgh_pr_comment() {
     return 0
 }
 
-_BPGH_CI_PAGE_SIZE=10   # PRs per GraphQL page; GitHub stops a request at about 10 s (20 PRs took about 4.5 s, 2026-11-30)
+_BPGH_CI_PAGE_SIZE=5    # PRs per GraphQL page; GitHub stops a request at about 10 s (a 10-PR page took 7 s, 2026-11-30)
 _BPGH_CI_PR_LIMIT=50    # PRs judged per scan, newest first; drafts count, as with the old gh pr list --limit 50
 _BPGH_CI_QUERY='query($owner:String!,$name:String!,$first:Int!,$endCursor:String){'\
 'repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$first,after:$endCursor,'\

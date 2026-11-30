@@ -172,8 +172,8 @@ bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization 
 43 unknown-state sha43 lint
 47 running-e2e sha47 lint" "$(bpt_detect)"
 bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
-bpt_expect_eq "r-char-3: one paginated graphql call, page size 10" "1" \
-    "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=10 -f query=query(' "$STUB/calls.log")"
+bpt_expect_eq "r-char-3: one paginated graphql call, page size 5" "1" \
+    "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")"
 for m in null '"BLOCKED"'; do
     bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 42 feature-tests abc123 null "$m" false false "[$(bpt_gql_run phpunit FAILURE)]")")"
     want=""; [ "$m" = null ] || want="42 feature-tests abc123 phpunit"

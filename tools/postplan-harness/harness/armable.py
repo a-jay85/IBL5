@@ -222,9 +222,12 @@ def current_diff_fingerprint(base_ref: str, head_ref: str, cwd: str) -> Optional
     return fp if out.returncode == 0 and DIFF_FP_RE.fullmatch(fp) else None
 
 
-def resolve_owner_approval(gh, git, pr, labels, cwd, plan_false: bool) -> str:
-    """Runner entry for (7): 'unchecked' unless the plan says auto_merge: false."""
-    if not plan_false:
+def resolve_owner_approval(gh, git, pr, labels, cwd, plan_false: bool, branch=None) -> str:
+    """Runner entry for (7): 'unchecked' unless the plan says auto_merge: false, or the
+    branch is a JSB parity branch carrying `human-approved`. The parity case lets an owner
+    OK clear the off-lane fallback hold (ADR-0292). Without the label it stays 'unchecked',
+    so an unapproved parity PR resolves exactly as before."""
+    if not plan_false and not (is_parity_branch(branch) and "human-approved" in labels):
         return "unchecked"
     if "human-approved" not in labels:
         return "no-label"
@@ -347,6 +350,18 @@ def parity_lane_fallback_holds(inp) -> bool:
     (ADR-0292). An owner OK or a trace-pinned lift still clears it. Fails closed."""
     return (is_parity_branch(inp.branch) and not parity_lane_lifts(inp)
             and inp.owner_approval != "match" and not trace_pinned_lifts(inp))
+
+
+PARITY_TOKEN_DETAIL = "hold_trigger outside the lane"
+
+
+def parity_fallback_detail(inp) -> str:
+    """Why the fallback hold fired. A path verdict of "ok" means the plan carried a hold
+    token outside LANE_PLAN_TOKENS, so name the token, never the bare word "ok"."""
+    if inp.parity_lane != "ok":
+        return str(inp.parity_lane)
+    extra = sorted(set(inp.plan_hold_triggers or ()) - LANE_PLAN_TOKENS)
+    return f"{PARITY_TOKEN_DETAIL}: {', '.join(extra) or 'unknown'}"
 
 
 def second_review_candidates(inp, cs) -> dict[int, str]:
@@ -824,7 +839,7 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
                 + C7_APPROVAL_REASONS.get(inp.owner_approval, C7_APPROVAL_REASONS["error"]))
     elif val is None or val == "true":
         if parity_lane_fallback_holds(inp):
-            c7_blocked, c7_reason = True, f"{PARITY_FALLBACK_REASON}: {inp.parity_lane}"
+            c7_blocked, c7_reason = True, f"{PARITY_FALLBACK_REASON}: {parity_fallback_detail(inp)}"
         else:
             c7_blocked, c7_reason = False, ""
     elif val == DOCS_REFRESH_TOKEN:

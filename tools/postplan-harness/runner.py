@@ -1029,7 +1029,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _owner_approval = resolve_owner_approval(
                 gh, git, pr, gh.pr_labels(), worktree,
                 bool(plan.auto_merge_false
-                     or getattr(plan, "auto_merge_value", None) == "false"))
+                     or getattr(plan, "auto_merge_value", None) == "false"),
+                branch=git.branch())
             inputs = ArmInputs(
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
                 pr_labels=gh.pr_labels(), classification=cls, findings=res.findings,
@@ -3866,7 +3867,8 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
     new = dataclasses.replace(
         inputs, pr_labels=labels, llm_safety_holds=[],
-        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false))
+        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
+                                              branch=git.branch()))
     preview = evaluate(new)
     if preview.second_review_candidates:
         new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,

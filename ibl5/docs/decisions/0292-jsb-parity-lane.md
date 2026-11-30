@@ -1,6 +1,6 @@
 ---
 description: ADR-0292. A jsb-port-* or jsb-capture-* PR arms on green CI with no owner step when every changed path is on its branch kind's allowlist, and the parity loop parks rows whose replay result blocks them.
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 ---
 
 # ADR-0292: JSB parity lane
@@ -21,7 +21,7 @@ The JSB parity loop opens two kinds of PR: `jsb-port-*` ports and `jsb-capture-*
 
 **What still holds.** Red CI (15), plan fidelity (12), executable mutations (19), every other condition, and any plan hold token outside that set all still hold.
 
-**Fail closed.** A missing diff, a git error, a bad path shape or a missing capture file gives no lane. A parity branch off the lane takes a (7) hold even when its plan says `auto_merge: true` or the run has no plan. An owner OK or a trace-pinned lift still clears that hold.
+**Fail closed.** A missing diff, a git error, a bad path shape or a missing capture file gives no lane. A parity branch off the lane takes a (7) hold even when its plan says `auto_merge: true` or the run has no plan. An owner OK or a trace-pinned lift still clears that hold. The runner checks the owner's diff record on any parity branch that carries `human-approved`, even when the plan does not say `auto_merge: false`.
 
 **Self-protection.** The fence module and the lift rule live under `tools/postplan-harness/`, which no allowlist covers. Arming runs the main checkout's harness (ADR-0092), so the harness never judges a PR by that PR's own harness edits. `parity_lane.py` is in `_ARMING_PATHS` in `tools/postplan-harness/harness/gate_backtest.py`.
 

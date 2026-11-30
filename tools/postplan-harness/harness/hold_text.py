@@ -86,6 +86,8 @@ def _depends_on(reason: str) -> str:
 # Mirrors armable.PARITY_FALLBACK_REASON (this module imports nothing from armable);
 # test_fallback_hold_text_plain_bullet pins the two equal.
 PARITY_FALLBACK_PREFIX = "JSB parity branch outside the parity lane"
+# Mirrors armable.PARITY_TOKEN_DETAIL; test_fallback_token_detail_names_token pins the two equal.
+PARITY_TOKEN_PREFIX = "hold_trigger outside the lane"
 
 
 def _plan_auto_merge(reason: str) -> str:
@@ -98,6 +100,10 @@ def _plan_auto_merge(reason: str) -> str:
             path = detail[len("outside-lane:"):].strip()
             return (f"This JSB parity PR changes {path}, which is outside the JSB parity lane, "
                     "so it needs your OK.")
+        if detail.startswith(PARITY_TOKEN_PREFIX):
+            tokens = detail[len(PARITY_TOKEN_PREFIX):].lstrip(": ").strip()
+            return (f"This JSB parity PR's plan names a hold reason the JSB parity lane cannot "
+                    f"lift ({tokens}), so it needs your OK.")
         return ("This JSB parity PR could not be checked against the JSB parity lane"
                 + (f" ({detail})" if detail else "") + ", so it needs your OK.")
     if "failed:" in r:

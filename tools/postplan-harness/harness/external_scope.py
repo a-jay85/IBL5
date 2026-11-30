@@ -47,6 +47,10 @@ _DM_ARITH_SET_RE = re.compile(
     r"(?:\(\(|\w\[|\$\[)[^\]]*?(?:(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--)"
     r"|-(?:eq|ne|lt|le|gt|ge)\s+[^\s\]]*(?<![=!<>])=(?!=)"
 )
+# An assignment, compound assignment, `++` or `--` inside text bash evaluates as arithmetic.
+_DM_SET_OP_RE = re.compile(r"(?<![=!<>])=(?!=)|<<=|>>=|\+\+|--")
+# The name part of `${name:`, `${1:`, `${@:`, `${!name:`; a `[..]` subscript may follow.
+_DM_SUBSTR_OPEN_RE = re.compile(r"\$\{!?(?:[A-Za-z_]\w*|\d+|[@*])")
 # `sed` runs only as `sed [-n|-E|-r] '<script>' [file...]`. The script is one `p`/`d` with an
 # optional line address, or one `s` command whose flags cannot write a file or run a command.
 _DM_SED_RE = re.compile(
@@ -705,6 +709,38 @@ def _dm_stmt_reason(stmts: list[_DmStmt], allowed: frozenset[str], partner: set[
     return None
 
 
+def _dm_close(text: str, start: int, open_ch: str, close_ch: str) -> int:
+    """Index just past the bracket that closes text[start], or -1 when none closes it."""
+    depth = 0
+    for j in range(start, len(text)):
+        if text[j] == open_ch:
+            depth += 1
+        elif text[j] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
+
+
+def _dm_substr_sets(text: str) -> bool:
+    """True when a `${v:offset:length}` expansion assigns while bash evaluates it."""
+    for m in _DM_SUBSTR_OPEN_RE.finditer(text):
+        i = m.end()
+        if i < len(text) and text[i] == "[":
+            i = _dm_close(text, i, "[", "]")
+            if i < 0:
+                return True
+        if i >= len(text) or text[i] != ":":
+            continue
+        if i + 1 < len(text) and text[i + 1] in "-+=?":
+            continue
+        end = _dm_close(text, m.start() + 1, "{", "}")
+        body = text[i + 1:end - 1] if end > 0 else text[i + 1:]
+        if _DM_SET_OP_RE.search(body):
+            return True
+    return False
+
+
 def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
     """A reason when a `bin/discord-dm` change can reach a recipient or change what is sent."""
     new_funcs: set[str] = set()
@@ -755,6 +791,8 @@ def _dm_reason(hunks: list[tuple[int, int, list[str]]]) -> str | None:
                     if _DM_DENY_RE.search(text):
                         return _R_DM_TOKEN
                     if _DM_ARITH_SET_RE.search(text):
+                        return _R_SEND
+                    if _dm_substr_sets(text):
                         return _R_SEND
                     stmts = _dm_split(text)
                     if stmts is None:

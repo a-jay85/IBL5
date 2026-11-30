@@ -501,6 +501,28 @@ def test_dm_near_miss_shapes_stay_quiet(line):
     assert external_send_change(DM, _dm(350, "+    " + line)) is None
 
 
+@pytest.mark.parametrize("line", _DM_SUBSTR_SHAPES)
+def test_dm_substring_offset_assignment_fires(line):
+    assert external_send_change(DM, _dm(350, "+    " + line)) == "send-change"
+
+
+# Copied from `sed -n '195p;200p;222p;275p' bin/discord-dm` on master (2026-11-27), indent stripped.
+_DM_REAL_SUBSTR_LINES = [
+    r'piece="${text:0:$CAP}"',
+    r'text="${text:${#cut}}"',
+    r"""MSG="${MSG:0:1900}"$'\n…(truncated)'""",
+    r'sleep "${BACKOFF[$(( n - 1 ))]:-120}"',
+]
+
+
+def test_dm_substr_sets_skips_real_discord_dm_lines():
+    from harness.external_scope import _dm_substr_sets
+
+    assert len(_DM_REAL_SUBSTR_LINES) == 4
+    for line in _DM_REAL_SUBSTR_LINES:
+        assert not _dm_substr_sets(line), line
+
+
 def test_dm_local_nameref_to_send_var_is_one_way():
     sec = _dm(350, "+    local -n r=TO", '+    r="$OTHER"')
     assert external_send_change(DM, sec) is not None

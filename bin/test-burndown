@@ -880,6 +880,66 @@ grep -qE 'SKIP +#101 .*overlap with #100 on tools/postplan-harness/harness/armab
     && ok "C50j: basename overlap reaches the batch" \
     || fail "C50j: basename overlap reaches the batch (got: $OUT)"
 
+# C53: a path:line candidate needs a letter (backlog#2094).
+[ -z "$(bd_paths_probe "seen at 01:44:30")" ] \
+    && ok "C53a: clock time with seconds yields no path" \
+    || fail "C53a: clock time with seconds yields no path"
+[ -z "$(bd_paths_probe "failed at 01:12")" ] \
+    && ok "C53b: clock time yields no path" || fail "C53b: clock time yields no path"
+[ -z "$(bd_paths_probe "reads 3.56:1 on white and 2.11:1 on")" ] \
+    && ok "C53c: contrast ratios yield no path" || fail "C53c: contrast ratios yield no path"
+[ "$(bd_paths_probe "at 01:44 see bin/lib/foo.sh:12 and ibl5/migrations/001_x.sql:3")" \
+    = "bin/lib/foo.sh${NL}ibl5/migrations/001_x.sql" ] \
+    && ok "C53d: path:line refs with a letter are kept" \
+    || fail "C53d: path:line refs with a letter are kept"
+
+# C53e: two bodies sharing only a clock hour do not overlap.
+cat > "$T/fx/issues.json" <<'JSON'
+[
+  {"number":100,"title":"Hundred","body":"seen at 01:44:30","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]},
+  {"number":101,"title":"Hundred-one","body":"failed at 01:12","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]}
+]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && grep -qE 'PICK +#100' <<< "$OUT" \
+    && grep -qE 'PICK +#101' <<< "$OUT" \
+    && ! grep -qF 'overlap with' <<< "$OUT" \
+    && ok "C53e: shared clock hour is not an overlap" \
+    || fail "C53e: shared clock hour is not an overlap (got $RC: $OUT)"
+
+# C53f-j: a slash-free path:line candidate must be an exact tracked path or a unique tracked basename.
+[ -z "$(bd_paths_probe "logged 2026-11-29T01:44:30Z")" ] \
+    && ok "C53f: ISO timestamp yields no path" || fail "C53f: ISO timestamp yields no path"
+[ -z "$(bd_paths_probe "hit localhost:8080")" ] \
+    && ok "C53g: host:port yields no path" || fail "C53g: host:port yields no path"
+[ "$(bd_paths_probe "see armable.py:5 and plan-now:179")" \
+    = "bin/plan-now${NL}tools/postplan-harness/harness/armable.py" ] \
+    && ok "C53h: slash-free basename:line maps to the tracked path" \
+    || fail "C53h: slash-free basename:line maps to the tracked path"
+
+# C53j: a root file keeps its path:line ref even when a subdirectory shares its name.
+C53J_TRACKED="$(git -C "$(dirname "$SCRIPT")/.." ls-files)"
+grep -qxF "README.md" <<< "$C53J_TRACKED" \
+    && grep -qxF "bin/README.md" <<< "$C53J_TRACKED" \
+    && [ "$(bd_paths_probe "see README.md:5")" = "README.md" ] \
+    && ok "C53j: root path:line with a duplicated basename is kept" \
+    || fail "C53j: root path:line with a duplicated basename is kept"
+
+# C53i: two bodies with timestamps in the same hour do not overlap.
+cat > "$T/fx/issues.json" <<'JSON'
+[
+  {"number":100,"title":"Hundred","body":"logged 2026-11-29T01:44:30Z","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]},
+  {"number":101,"title":"Hundred-one","body":"logged 2026-11-29T01:12:00Z","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]}
+]
+JSON
+rm -f "$T/home/claude-plans/_reports"/burndown-batch-[0-9]*.json
+OUT="$(bd_b 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && grep -qE 'PICK +#100' <<< "$OUT" \
+    && grep -qE 'PICK +#101' <<< "$OUT" \
+    && ! grep -qF 'overlap with' <<< "$OUT" \
+    && ok "C53i: shared timestamp hour is not an overlap" \
+    || fail "C53i: shared timestamp hour is not an overlap (got $RC: $OUT)"
+
 # C48g / C48h: git ls-files failure and empty list die 3
 for kind in lsfail lsempty; do
     cat > "$T/git-$kind" <<STUB

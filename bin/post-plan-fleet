@@ -729,6 +729,13 @@ rm -f -- "$RUNNER"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:$PATH"
 cd "$ROOT" || exit 1
 RC=0
+# notify() sends the owner one DM when this runner ends, after any conflict or holdrepeat
+# autofix. So every post-plan-now run below, including a holdrepeat re-fire, skips its own
+# early failure DM (bin/post-plan-fail-dm), which would fire before the autofix starts.
+# Only when notify() can send: with --no-dm or no discord-dm, the early DM stays the alert.
+if ljob_dm_ready post-plan-fleet >/dev/null; then
+    export POSTPLAN_FAILDM_OWNER=post-plan-fleet
+fi
 # The timeout line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
 if [ -z "$HOLDREPEAT_FIX_ARG" ]; then
 POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG" 2>&1 || RC=$?
@@ -867,7 +874,11 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
             if [ "$_cf_rc" = 0 ] && [ "$_cf_word" = committed ]; then
                 cp "$LOG" "$LOG.conflict"
                 _cf_refire_rc=0
-                POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
+                # head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
+                # holds the pre-fix head; that merge would replay the conflict just fixed. The
+                # fix is a new tree, so a rebase-only PR re-fires with --state-changed (what
+                # --rebase-only implies) and keeps prefire-verify, which --rebase-only skips.
+                POSTPLAN_CONFLICT_HEAD0="$_cf_head0" POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
                 cp "$LOG.conflict-refire" "$LOG"
                 RC=$_cf_refire_rc
                 [ "$RC" = 124 ] && echo "post-plan-now: TIMED OUT after 90m (rc=124)" >> "$LOG"
@@ -1140,9 +1151,12 @@ ${cf_line}RESULT ${DM_VERDICT}${fix_block}${closes_line}
 log: $LOG"
     # Failure verdicts end with the one-command fix entry point (bin/postplan-fix).
     # READY / HELD / READY WITH NOTES: nothing failed, so no paste line.
-    local fix_cmd=""
+    # Failure verdicts also go to #errors (--error), where bin/post-plan-fail-dm's early DM
+    # used to land before this runner took that DM over.
+    local fix_cmd="" dm_error=""
     case "$DM_VERDICT" in
         "NOT READY"|STOPPED|"TIMED OUT"|"runner exited rc="*|unconfirmed*)
+            dm_error=--error
             [ -n "$PR" ] && fix_cmd="$ROOT/bin/postplan-fix $PR" ;;
     esac
     if [ -n "$fix_cmd" ]; then
@@ -1150,7 +1164,7 @@ log: $LOG"
 Or paste this to have Claude fix it:
 ${fix_cmd}"
     fi
-    ljob_dm_send post-plan-fleet "$msg"
+    ljob_dm_send post-plan-fleet "$msg" ${dm_error:+"$dm_error"}
     # The held text DM above goes first and always. A button DM that fails never suppresses it.
     local _ppf_approve
     # This code runs from a /tmp runner file, so BASH_SOURCE points at /tmp. Use $ROOT.

@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# <!-- no-adr: lint gate that follows the existing bin/check-* pattern; no new architectural boundary -->
+#
+# bin/check-css-title-not-selectors — a :not() that skips the card title must skip both title classes.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: ibl5/design/components/player-cards.css
+#
+# PlayerStatsCardView::styleTable() renames the title cell class from
+# .player-view-table__title to .stats-table-header. A selector that excludes only
+# the first name still matches the renamed cell and overrides the title padding
+# (backlog a-jay85/IBL5-backlog#1616, four review threads on PR #2897).
+#
+# Rule: in one selector (one top-level comma member of a rule prelude), when any
+# :not() argument names .player-view-table__title, some :not() argument of the same
+# selector must be .stats-table-header, optionally with a type selector in front.
+# The list form :not(.a, .b) and the chained form :not(.a):not(.b) both pass.
+# CSS comments and string contents are ignored. At-rule preludes are skipped; the
+# rules inside their blocks are checked.
+#
+# Exit codes: 0 = pass, 1 = violation, 2 = usage error, missing or unreadable
+# file, or CSS this parser cannot read (open comment, string or bracket).
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: bin/check-css-title-not-selectors [file ...]
+
+CI gate: a CSS selector whose :not() excludes .player-view-table__title must also
+exclude .stats-table-header, as :not(.a, .b) or :not(.a):not(.b).
+
+Arguments:
+  [file ...]   CSS files to check
+               (default: ibl5/design/components/player-cards.css)
+
+Exit codes: 0 = clean, 1 = violation found, 2 = usage error, missing or
+unreadable file, or unterminated comment, string or bracket
+EOF
+}
+
+files=()
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help) usage; exit 0 ;;
+        -*) echo "check-css-title-not-selectors: unknown option: $arg" >&2; usage >&2; exit 2 ;;
+        *) files+=("$arg") ;;
+    esac
+done
+[ "${#files[@]}" -gt 0 ] || files=("$(dirname "$0")/../ibl5/design/components/player-cards.css")
+
+# One character at a time, POSIX awk only (BSD awk on macOS, mawk on CI).
+# shellcheck disable=SC2016 # awk program text, nothing for the shell to expand
+PROG='
+function trim(s) { gsub(/^[ \t\r\f]+|[ \t\r\f]+$/, "", s); return s }
+function judge(item) {
+    item = trim(item)
+    if ((item " ") ~ /\.player-view-table__title[^A-Za-z0-9_-]/) has_title = 1
+    if (item ~ /^([A-Za-z][A-Za-z0-9-]*|\*)?\.stats-table-header$/) has_header = 1
+}
+function check(sel, line,    rest, p, j, c, d, item, len) {
+    has_title = 0; has_header = 0; rest = sel
+    # Rescan from just inside each :not( so a nested :not() is read too.
+    while ((p = index(tolower(rest), ":not(")) > 0) {
+        rest = substr(rest, p + 5)
+        d = 1; item = ""; len = length(rest)
+        for (j = 1; j <= len; j++) {
+            c = substr(rest, j, 1)
+            if (c == "\\") { item = item substr(rest, j, 2); j++; continue }
+            if (c == "(" || c == "[") d++
+            else if (c == ")" || c == "]") { d--; if (d == 0) break }
+            else if (c == "," && d == 1) { judge(item); item = ""; continue }
+            item = item c
+        }
+        judge(item)
+    }
+    if (has_title && !has_header) {
+        sel = trim(sel); gsub(/[ \t\r\f]+/, " ", sel)
+        printf "%s:%d: :not() excludes .player-view-table__title but not .stats-table-header: %s\n", file, line, sel
+        hits++
+    }
+}
+function push() { n++; member[n] = cur; start[n] = curline; cur = ""; curline = 0 }
+function reset() { n = 0; cur = ""; curline = 0 }
+function add(s) { if (curline == 0 && s !~ /^[ \t\r\f]*$/) curline = FNR; cur = cur s }
+function broken(why, line) {
+    printf "check-css-title-not-selectors: %s:%d: %s\n", file, line, why > "/dev/stderr"
+    bad = 1
+    exit 2
+}
+BEGIN { file = ENVIRON["CSS_FILE"]; reset() }
+{
+    len = length($0)
+    continued = 0
+    for (i = 1; i <= len; i++) {
+        c = substr($0, i, 1)
+        two = substr($0, i, 2)
+        if (comment) { if (two == "*/") { comment = 0; i++ } continue }
+        if (quote != "") {
+            if (c == "\\") { if (i == len) continued = 1; i++ }
+            else if (c == quote) { quote = ""; add(c) }
+            continue
+        }
+        if (two == "/*") { comment = FNR; i++; continue }
+        if (c == "\\") { add(two); i++; continue }
+        if (c == "\"" || c == "\047") { quote = c; add(c); continue }
+        if (c == "(" || c == "[") { if (depth == 0) opened = FNR; depth++; add(c); continue }
+        if (c == ")" || c == "]") { if (depth == 0) broken("closing bracket with no opener", FNR); depth--; add(c); continue }
+        if (depth == 0) {
+            if (c == ",") { push(); continue }
+            if (c == "{") {
+                push()
+                if (trim(member[1]) !~ /^@/) for (k = 1; k <= n; k++) check(member[k], start[k])
+                reset(); continue
+            }
+            if (c == ";" || c == "}") { reset(); continue }
+        }
+        add(c)
+    }
+    if (quote != "" && !continued) broken("unterminated string", FNR)
+    add(" ")
+}
+END {
+    if (bad) exit 2
+    if (comment) broken("unterminated comment", comment)
+    if (quote != "") broken("unterminated string", FNR)
+    if (depth > 0) broken("unclosed bracket", opened)
+    exit (hits ? 1 : 0)
+}
+'
+
+rc=0
+for f in "${files[@]}"; do
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+        echo "check-css-title-not-selectors: missing or unreadable file: $f" >&2
+        rc=2
+        continue
+    fi
+    st=0
+    CSS_FILE="$f" LC_ALL=C awk "$PROG" <"$f" || st=$?
+    case "$st" in
+        0) ;;
+        1) [ "$rc" -eq 2 ] || rc=1 ;;
+        *) rc=2 ;;
+    esac
+done
+
+case "$rc" in
+    0) echo "check-css-title-not-selectors: OK (${#files[@]} file(s) checked)" ;;
+    1) echo "fix: write :not(.player-view-table__title, .stats-table-header); styleTable() renames the title class" >&2 ;;
+esac
+exit "$rc"

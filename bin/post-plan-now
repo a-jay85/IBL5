@@ -77,6 +77,46 @@
 # rebase_only_harness_arg <0|1>: the harness flag for --rebase-only, or nothing.
 rebase_only_harness_arg() { [ "${1:-0}" = 1 ] && printf ' --rebase-only'; return 0; }
 
+# ppn_conflict_skip_check <root> <branch> <head0>: prints `ok` only when a
+# conflict-autofix re-fire may skip the pre-launch wt-sync merge. Any other output is the
+# refusal reason and the caller runs wt-sync as before. Every probe failure refuses.
+ppn_conflict_skip_check() {
+    local root="$1" branch="$2" head0="$3" out sha ref tracking local_head st
+    case "$head0" in ''|*[!0-9a-f]*) echo malformed-head0; return 0 ;; esac
+    [ "${#head0}" -eq 40 ] || { echo malformed-head0-length; return 0; }
+    case "$branch" in ''|HEAD|master|main) echo no-feature-branch; return 0 ;; esac
+    out="$(timeout 30 git -C "$root" ls-remote origin "refs/heads/$branch" 2>/dev/null)" || { echo ls-remote-failed; return 0; }
+    # ls-remote matches a pattern against the tail of each ref name, so demand exactly one line naming this ref.
+    sha="${out%%$'\t'*}"; ref="${out#*$'\t'}"
+    [ "$ref" = "refs/heads/$branch" ] || { echo ls-remote-not-one-ref; return 0; }
+    [ "$sha" = "$head0" ] || { echo origin-moved-past-head0; return 0; }
+    # The harness leases on this tracking ref, and the skip also skips wt-sync's fetch of it.
+    tracking="$(git -C "$root" rev-parse --verify -q "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || { echo tracking-ref-missing; return 0; }
+    [ "$tracking" = "$head0" ] || { echo tracking-ref-not-head0; return 0; }
+    local_head="$(git -C "$root" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || { echo head-unreadable; return 0; }
+    [ "$local_head" != "$head0" ] || { echo head-is-head0; return 0; }
+    # A dirty tree keeps wt-sync's DIVERGED-DIRTY refusal. A failed status is never "clean".
+    st="$(git -C "$root" status --porcelain --untracked-files=normal 2>/dev/null)" || { echo status-failed; return 0; }
+    [ -z "$st" ] || { echo dirty-tree; return 0; }
+    echo ok
+}
+
+# ppn_presync_verdict <root> <branch> <head0> <sync-bin>: the pre-launch wt-sync verdict
+# on stdout. An empty <head0> (every caller but the fleet's conflict re-fire) runs the
+# sync exactly as before and logs nothing new.
+ppn_presync_verdict() {
+    local root="$1" branch="$2" head0="$3" sync="$4" why
+    if [ -n "$head0" ]; then
+        why="$(ppn_conflict_skip_check "$root" "$branch" "$head0")"
+        if [ "$why" = ok ]; then
+            printf "post-plan-now: conflict re-fire: origin/%s is still head0 %s; skipping wt-sync --only (local HEAD is the bot's rebased fix).\n" "$branch" "$head0" >&2
+            return 0
+        fi
+        printf 'post-plan-now: conflict re-fire: not skipping wt-sync (%s).\n' "${why:-no-verdict}" >&2
+    fi
+    "$sync" --only "$root" 2>/dev/null || true
+}
+
 # blocked_ship_block <run-dir> <slug> <root> <log> <main-root> — the plain-language message for an
 # exit-3 stop. The harness writes <run-dir>/blocked-ship.txt (runner.py write_blocked_ship);
 # print it as is. `-s` treats an empty file (a failed write) like a missing one and prints
@@ -347,9 +387,10 @@ Options:
                    Passed by bin/pr-cycle for DIRTY or red-check rescues through
                    bin/post-plan-fleet. Bare flag only.
   --rebase-only    Pass --rebase-only to the harness: when the last hold was only
-                   human conditions (3, 7, 8, and 18 in state SELF-GOVERNING or ONE-WAY),
-                   rebase onto origin/master, lease-push, and stop
-                   before review. Implies --state-changed. Passed by bin/pr-cycle
+                   human conditions (3, 7, 8, or 12/18 with their owner-only kind) and the
+                   plan, diff and harness are unchanged since that hold, rebase onto
+                   origin/master, lease-push, and stop before review. The harness runs the
+                   full path otherwise. Implies --state-changed. Passed by bin/pr-cycle
                    through bin/post-plan-fleet. Bare flag only.
   --foreground     Run the engine in this shell instead of detaching via launchd.
   --plan <path>    Override the plan file path (default: resolved from branch slug).
@@ -882,7 +923,11 @@ PLAN_SLUG_SEG=""
 
 # Sync this worktree before post-plan reads its diff (ADR-0133). A worktree that
 # diverged while the impl ran would otherwise be reviewed against a stale base.
-PP_VERDICT="$("$ROOT/bin/wt-sync-tick" --only "$ROOT" 2>/dev/null || true)"
+# A conflict-autofix re-fire (bin/post-plan-fleet) names the pre-fix head. Read it once and
+# drop it from the environment so no child process or later run inherits it.
+PP_CF_HEAD0="${POSTPLAN_CONFLICT_HEAD0:-}"
+unset POSTPLAN_CONFLICT_HEAD0
+PP_VERDICT="$(ppn_presync_verdict "$ROOT" "$SLUG" "$PP_CF_HEAD0" "$ROOT/bin/wt-sync-tick")"
 case "$PP_VERDICT" in
     DIVERGED-CONFLICT|DIVERGED-DIRTY)
         echo "post-plan-now: worktree '$SLUG' needs manual resolution ($PP_VERDICT)." >&2

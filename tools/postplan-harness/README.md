@@ -141,6 +141,8 @@ intent log, without touching GitHub.
   - **NOT READY blockers, condition (12).** A blocker naming a file in the PR gets one `fidelity.remediate` pass under the existing gate-owning path deny. Unplanned-scope blockers never reach it.
   - **ABSENT conflict review, condition (14).** The review is re-asked up to `CONFLICT_REREVIEW_ATTEMPTS` times. A review that stays absent keeps the hold, so absence never arms.
   - **Record.** Each applied repair appears in the sticky's `Fix round:` line and as a row in the merge digest, with its row id and file.
+  **Nit round.** After the hold round, when the selected fidelity verdict is READY or READY WITH NOTES and review-posted nit threads are still open, the harness runs one nit round (`harness/nit_round.py`). It commits only on an armed run whose verdict came from the first fidelity pass, with the owner-approval box unchecked and no `human-approved` label. There the fixer gets each nit, up to `NIT_CAP`. The harness keeps a fix only when `harness/comment_diff.py` proves from the real commit diff that it changed comment or blank lines alone, in files the branch already touched and outside every gate path. Python is checked with the stdlib tokenizer, and shell with bash's own parser. Every other nit is filed as a backlog issue, and the harness resolves its thread with `Deferred to <link>` only after a real issue number comes back. Any other run is defer-only: it files and defers with no LLM call. `POSTPLAN_FIX_ROUND=0` turns off the nit round along with the hold round.
+
 - **Plain-words holds in the sticky.** Each bullet under the sticky's `Auto-merge held:` line reads `- (N) <sentence>`. `harness/hold_text.py` writes the sentence from the condition's machine reason and keeps paths, PR numbers and check names. A condition number it does not know falls back to `name — reason`. The raw `name — reason` for every hold also goes into the audit trail as a `**Hold code:**` line. The text is display-only. `armable.py`'s reasons, result.json and the fleet DM are unchanged. `bin/lib/held-prs.sh` still reads the number from each `- (N) ` bullet.
 - **Phase 7 byte-budget carve-out (ADR-0184).** When the triaged failing checks are exactly `Static guards` and `bin/check-rules-byte-budget` fails in the worktree before the fix, `_ci_fix_loop` tells the ci-fix fixer which `.claude/rules/*.md` files already in the PR diff it may shrink, and allows one new `*-detail.md` companion with a `paths:` list. `harness/rules_budget_carveout.py` re-checks the commit with git: each modified rules file must be smaller than before, each added one must be a companion with `paths:`, and any other gate-owning path, deletion or rename refuses the whole commit. It then reruns `bin/check-rules-byte-budget`, `bin/check-prose --since=origin/master` and `bin/check-docs --since=origin/master --no-staleness`. A refusal takes the existing `error:gate-path-edit` exit. Thread ingestion and prosefix keep the full deny; the Phase 5.5 fixer has its own, separate carve-out below.
 - **Phase 4.5 unreachable-defect filing.** A fixer that declines a thread as `not-worth-it` may add a `followup` key (title, harm, trigger) when the defect is real and its fix needs a file it may not edit. `thread_ingestion.file_declined_followup` files it as a `maintenance` backlog issue through the per-PR follow-up cap, after the thread resolves. Only the harms `crash`, `wrong-value`, `lost-data` and `security` file. A malformed key files nothing, a title already filed under `maintenance` files nothing, matched on its first 60 normalised characters, and a filing failure is a log line. In a fix round the filing waits for `fix_round.flush`, so a discarded round files nothing.
@@ -257,14 +259,21 @@ diff changes its patch-id, and `bin/pr-cycle` re-runs full post-plan instead (AD
 ## Rebase-only mode
 
 `bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the
-PR's last hold record names only conditions (3), (7) and (8) and its patch-id still equals the
-sticky `**Reviewed diff:**`. `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the
+PR's last hold record names only conditions (3), (7) and (8), plus (12) or (18) when the record's
+`hold_kinds` carries the matching owner-only kind (`12:kept-unplanned-scope`, `18:self-governing`,
+`18:one-way`),
+and its patch-id still equals the sticky `**Reviewed diff:**`. A bare (12) or (18) without its
+kind never qualifies, and neither does condition (1). `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the
 harness as `--rebase-only` through `bin/post-plan-fleet` and `bin/post-plan-now`, where it also
 implies `--state-changed`. The harness re-checks the record with
 `python3 -m harness.holdrepeat rebase-eligible` and runs the full path when the record is
-absent or names any other condition. Merge danger (18) also counts when the record's
-`hold_kinds` marks it `SELF-GOVERNING` or `ONE-WAY`. The owner merges those by hand, and a
-rebase cannot change either state. Its `MISSING` and `MALFORMED` states never count. An eligible run merges the branch's base (see Phase 2) with the usual
+absent or names any other condition. (18) gets its kind only in state `SELF-GOVERNING` or
+`ONE-WAY`. The owner merges those by hand, and a rebase cannot change either state. Its
+`MISSING` and `MALFORMED` states never count. Before it rebases, the harness recomputes the hold
+fingerprint (plan bytes, the branch diff and the harness gate code) and runs the full path
+unless it equals the record's `fingerprint`. A PR with no plan file has an empty fingerprint
+and always runs the full path. The `bin/pr-cycle` look-ahead reads the record by slug only, so
+the harness check decides. An eligible run merges the branch's base (see Phase 2) with the usual
 conflict resolver and lost-work proof, pushes, and ends with terminal `rebased-held` and exit
 **0**. It runs no review, fidelity or manual-test call, never posts the sticky verdict and never
 arms. A failed proof stops before the push. When the patch-id is unchanged, the run refreshes
@@ -313,13 +322,22 @@ single attempt for the next 300 seconds. Each retry logs one warning on the
 
 `gh pr create` also gets one retry after a GitHub API rate-limit error
 (`API rate limit exceeded` or `API rate limit already exceeded`). The harness
-reads the GraphQL reset time with `gh api rate_limit`, waits until two seconds
-after it, then lists open PRs for the head branch. A PR it finds is returned
-without a second create. Otherwise the create runs once more. A reset more than
-15 minutes away, an unreadable reset, a failed listing, or a second rate-limit
-error fails the run with the original `gh` error plus a note that names the rate
-limit and the reset time. The wait never reads or trips the 300-second outage
-latch. Other gh calls fail on a rate limit as before.
+then sleeps 60 seconds and sends one cheap GraphQL query,
+`gh api graphql -f query={viewer{login}}`, with a 30-second timeout. It repeats
+that step until the query succeeds or the sleeps add up to one hour. The harness
+never reads a reset time from `gh api rate_limit`. On 2026-11-29 that endpoint
+reported a different GraphQL pool, whose reset came 38 minutes after the block
+had already lifted. Once the query succeeds, the harness lists open PRs for the
+head branch. A PR it finds is returned without a second create. Otherwise the
+create runs once more. A query that still fails after one hour, a failed
+listing, or a second rate-limit error fails the run with the original `gh` error
+plus a note that names the rate limit and the time waited. The wait never reads
+or trips the 300-second outage latch. Other gh calls fail on a rate limit as
+before.
+
+An outer time limit can stop the run during this wait. `bin/automouse/run` gives
+a whole post-plan run at most 90 minutes, and sometimes as little as 40. A run
+stopped that way ends without the rate-limit note.
 
 The wrapped calls are `LiveGit.fetch_base`, the lease `ls-remote`, `push` and
 `push_ff` in `harness/adapters/gitad.py`, the fetch and `ls-remote` helpers in

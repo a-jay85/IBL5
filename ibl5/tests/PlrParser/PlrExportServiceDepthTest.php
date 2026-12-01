@@ -54,11 +54,12 @@ class PlrExportServiceDepthTest extends TestCase
     /**
      * @param array<int, array{pid: int, teamid: int}> $players ordinal => player
      * @param array<int, int> $dbTeams pid => DB teamid
-     * @param array<int, array{pid: int, teamid: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
+     * @param array<int, array{pid: int, teamid: int, ordinal: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
      * @param list<int> $shortEmptyOrdinals empty slots cut to 44 chars
+     * @param array<int, array<string, int>> $sourceFields source ordinal => .plr field values to set before export
      * @return array{0: PlrWriteResult, 1: string, 2: string} result, input content, output content
      */
-    private function export(array $players, array $dbTeams, array $charts, array $shortEmptyOrdinals = []): array
+    private function export(array $players, array $dbTeams, array $charts, array $shortEmptyOrdinals = [], array $sourceFields = []): array
     {
         $dbPlayers = [];
         foreach ($dbTeams as $pid => $teamid) {
@@ -71,6 +72,9 @@ class PlrExportServiceDepthTest extends TestCase
         $lines = JsbExportFixtures::lines(20, $players);
         foreach ($shortEmptyOrdinals as $ordinal) {
             $lines[$ordinal] = substr($lines[$ordinal], 0, 44);
+        }
+        foreach ($sourceFields as $ordinal => $fields) {
+            $lines[$ordinal] = PlrFileWriter::applyChangesToRecord($lines[$ordinal], $fields);
         }
         $content = implode("\r\n", $lines);
         $input = tempnam(sys_get_temp_dir(), 'plr_depth_');
@@ -191,5 +195,47 @@ class PlrExportServiceDepthTest extends TestCase
         self::assertSame(44, strlen(self::lineAt($output, 542)));
         self::assertSame(44, strlen(self::lineAt($output, 571)));
         self::assertSame(PlrFileWriter::PLAYER_RECORD_LENGTH, strlen(self::lineAt($output, 572)));
+    }
+
+    public function testStaleTradedPlayerOnChartedTeamGetsZeroDepthBytes(): void
+    {
+        // 101 sits on team 5 in the source .plr; the DB has him on team 3 (block 61-90).
+        [, , $output] = $this->export(
+            [61 => ['pid' => 102, 'teamid' => 3], 121 => ['pid' => 101, 'teamid' => 5]],
+            [102 => 3, 101 => 3],
+            [
+                102 => JsbExportFixtures::chartRow(102, 3, ['dc_minutes' => 30]),
+                101 => JsbExportFixtures::chartRow(101, 3, ['dc_teamid' => 5, 'dc_c_depth' => 1, 'dc_minutes' => 35, 'dc_can_play_in_game' => 0]),
+            ],
+            [],
+            [121 => ['CDepth' => 2, 'canPlayInGame' => 0]],
+        );
+
+        $line = self::lineAt($output, 62);
+        self::assertSame(101, (int) trim(substr($line, 38, 6)));
+        foreach (['PGDepth', 'SGDepth', 'SFDepth', 'PFDepth', 'CDepth'] as $field) {
+            self::assertSame(0, PlrFileWriter::readField($line, $field), $field);
+        }
+        self::assertSame(1, PlrFileWriter::readField($line, 'canPlayInGame'));
+    }
+
+    public function testStaleTradedPlayerOnUnchartedTeamPassesThroughDepthBytes(): void
+    {
+        // 101 sits on team 5 in the source .plr; the DB has him on team 3 (block 61-90).
+        [, , $output] = $this->export(
+            [61 => ['pid' => 102, 'teamid' => 3], 121 => ['pid' => 101, 'teamid' => 5]],
+            [102 => 3, 101 => 3],
+            [
+                102 => JsbExportFixtures::chartRow(102, 3, []),
+                101 => JsbExportFixtures::chartRow(101, 3, ['dc_teamid' => 5, 'dc_c_depth' => 1, 'dc_minutes' => 35, 'dc_can_play_in_game' => 0]),
+            ],
+            [],
+            [121 => ['CDepth' => 2, 'canPlayInGame' => 0]],
+        );
+
+        $line = self::lineAt($output, 62);
+        self::assertSame(101, (int) trim(substr($line, 38, 6)));
+        self::assertSame(2, PlrFileWriter::readField($line, 'CDepth'));
+        self::assertSame(0, PlrFileWriter::readField($line, 'canPlayInGame'));
     }
 }

@@ -364,6 +364,7 @@ function is_claude_word(k,    v) {
     if (tt[k] == "W") return (bname(tx[k]) == "claude")
     if (tt[k] != "X") return 0
     v = tx[k]
+    if (bname(dq(v)) == "claude") return 1
     return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
 }
 function gather(j,    t) {
@@ -420,7 +421,13 @@ function perm_range_hi(e,    k) {
     return (k <= ntk) ? tl[k] : tl[e]
 }
 
-function report(f, ln, cls, detail) {
+# report: print one finding. During pass 2 of the permission check (perm_pass2 = 1) a line
+# already printed for this file and line is dropped, so a quoted flag that pass 1 also saw
+# prints once.
+function report(f, ln, cls, detail,    key) {
+    key = f SUBSEP ln SUBSEP cls SUBSEP detail
+    if (perm_pass2 && (key in rseen)) return
+    rseen[key] = 1
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -510,6 +517,95 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
         }
     }
 }
+# dq: the text a quoted or escaped argv word stands for. At the start of the word, empty
+# quote pairs are dropped and a $' or $" opener loses its $ (bash reads $"..." as "..."),
+# then unq deletes every quote and backslash.
+function dq(w,    sq, t, two) {
+    sq = sprintf("%c", 39)
+    t = w
+    while (1) {
+        two = substr(t, 1, 2)
+        if (two == sq sq || two == "\"\"") t = substr(t, 3)
+        else if (two == "$" sq || two == "$\"") t = substr(t, 2)
+        else break
+    }
+    return unq(t)
+}
+# perm_ansi_name: 1 when a $'...' part of w, preceded by nothing but dashes, uses an escape
+# that can change the flag: one that can spell the leading "-" ($'\x2d-permission-mode=x'),
+# or any backslash in a body that is itself a flag name or name=value (a letter follows
+# the dashes, so a frontmatter prompt that opens "---\n" passes).
+# Every $' in the word is tried, so an empty $'' ahead of the real part ($''$'\x2d-...')
+# still has its escape read. Only escapes that can spell "-" count at the front: \x2d,
+# \u002d, \U0000002d and octal \055; a prompt such as $'\x1b[1mReview' passes.
+function perm_ansi_name(w,    sq, i, o, p, t) {
+    sq = sprintf("%c", 39)
+    o = 0
+    while ((i = index(substr(w, o + 1), "$" sq)) > 0) {
+        i += o; o = i + 1
+        p = dq(substr(w, 1, i - 1))
+        if (p !~ /^-*$/) continue
+        t = p substr(w, i + 2)
+        if (t ~ /^-*\\(x2[dD]|u0*2[dD]|U0*2[dD]|0?55)/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/) return 1
+    }
+    return 0
+}
+# perm_brace: 1 when w holds an unquoted brace expansion, a {...} with an unquoted comma
+# or ".." inside. Bash expands {"--dangerously-skip-permissions",} and
+# {--dangerously-skip-permissions,} to the bare flag, so no static read of the word is safe.
+# ${...} and $(...) are skipped whole; quoted text never expands.
+function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
+    sq = sprintf("%c", 39)
+    n = length(w); q = ""; d = 0
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a" || q == "\"") {
+            if (c == "\\") { i++; continue }
+            if ((q == "a" && c == sq) || (q == "\"" && c == "\"")) q = ""
+            continue
+        }
+        if (c == "\\") { i++; continue }
+        if (c == sq) { q = sq; continue }
+        if (c == "\"") { q = "\""; continue }
+        if (c == "$" && substr(w, i + 1, 1) == sq) { q = "a"; i++; continue }
+        if (c == "$" && (substr(w, i + 1, 1) == "{" || substr(w, i + 1, 1) == "(")) {
+            op = substr(w, i + 1, 1); cl = (op == "{") ? "}" : ")"; nest = 0
+            for (k = i + 1; k <= n; k++) {
+                if (substr(w, k, 1) == op) nest++
+                else if (substr(w, k, 1) == cl && --nest == 0) break
+            }
+            i = k; continue
+        }
+        if (c == "{") { d++; sep[d] = 0; continue }
+        if (d > 0 && (c == "," || (c == "." && substr(w, i + 1, 1) == "."))) { sep[d] = 1; continue }
+        if (c == "}" && d > 0) { if (sep[d]) return 1; d--; continue }
+    }
+    return 0
+}
+# perm_check2: pass 2 of the permission check. Each quoted or escaped word that spells a
+# flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
+# Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
+function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox) {
+    if (perm_marker && perm_rl > 0) return
+    psfx = perm_marker ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
+    n = 0
+    for (a = 1; a <= nav; a++) {
+        ot[a] = avt[a]; ox[a] = avx[a]
+        if (perm_brace(avx[a])) { report(f, ln, "permission", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
+        if (avt[a] != "X") continue
+        if (perm_ansi_name(avx[a])) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        u = dq(avx[a])
+        if (u !~ /^-/) continue
+        if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
+        nm = u; sub(/=.*/, "", nm)
+        if (!perm_static(nm)) { report(f, ln, "permission", "flag name is not a static literal: " avx[a] psfx); continue }
+        if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
+        avt[a] = "W"; avx[a] = u; n++
+    }
+    if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
+    for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a] }
+}
 # site_finish: run the five checks for one call site. av holds the argv tokens.
 function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag) {
     calls++
@@ -534,18 +630,21 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (merged_capture) report(f, ln, "stderr-merged-capture", "send stderr to its own file inside $(...)" sfx)
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
-        if (avt[a] != "W" || avx[a] !~ /^-/) continue
-        flag = avx[a]; sub(/=.*/, "", flag)
+        if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
+        if (avt[a] == "W") { if (avx[a] !~ /^-/) continue; flag = avx[a] }
+        else { flag = dq(avx[a]); if (flag !~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) continue }
+        sub(/=.*/, "", flag)
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)
     }
-    perm_check(f, ln, sfx)
+    perm_check(f, ln, sfx)   # pass 1: the argv as written
+    perm_check2(f, ln, sfx)  # pass 2: quoted flag words read unquoted
 }
 
 function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
-        if (!(tt[i + 1] == "W" && (tx[i + 1] == "-p" || tx[i + 1] == "--print"))) continue
+        if (!((tt[i + 1] == "W" || tt[i + 1] == "X") && (dq(tx[i + 1]) == "-p" || dq(tx[i + 1]) == "--print"))) continue
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }

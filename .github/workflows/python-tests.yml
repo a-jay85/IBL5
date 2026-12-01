@@ -3,6 +3,8 @@ name: Python tests (post-plan harness)
 # Regression gate for the compiled post-plan harness (tools/postplan-harness/).
 # Kept separate from tests.yml so a dev-tool test flake never blocks the required
 # "Tests and Analysis" app gate (ADR-0092). Zero external deps: only pytest is installed.
+# The tests scan all of bin/, so both paths: filters must cover it. They also read other
+# repo files listed below. Keep the pull_request and push lists identical.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -22,6 +24,19 @@ on:
       - '.claude/review-shared/scripts/lostwork.sh'
       - 'engine/testdata/jsb-captures/**'
       - 'engine/trace-evidence/**'
+      - 'bin/**'
+      - '.claude/**'
+      - '.github/workflows/**'
+      - '.gitignore'
+      - 'engine/internal/jsbtrace/jsbtrace_test.go'
+      - 'ibl5/migrations/**'
+      - 'ibl5/classes/Updater/Steps/**'
+      - 'ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/**'
+      - 'ibl5/docs/decisions/0000-template.md'
+      - 'ibl5/docs/schema/current-schema.sql'
+      - 'ibl5/bun.lock'
+      - 'ibl5/package.json'
+      - 'ibl5/phpstan-baseline.neon'
   push:
     branches: [master]
     paths:
@@ -40,6 +55,19 @@ on:
       - '.claude/review-shared/scripts/lostwork.sh'
       - 'engine/testdata/jsb-captures/**'
       - 'engine/trace-evidence/**'
+      - 'bin/**'
+      - '.claude/**'
+      - '.github/workflows/**'
+      - '.gitignore'
+      - 'engine/internal/jsbtrace/jsbtrace_test.go'
+      - 'ibl5/migrations/**'
+      - 'ibl5/classes/Updater/Steps/**'
+      - 'ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/**'
+      - 'ibl5/docs/decisions/0000-template.md'
+      - 'ibl5/docs/schema/current-schema.sql'
+      - 'ibl5/bun.lock'
+      - 'ibl5/package.json'
+      - 'ibl5/phpstan-baseline.neon'
 
 permissions:
   contents: read

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,13 +12,16 @@ from harness.review_depth import classify_depth
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent.parent.parent / "bin" / "lib" / "review-depth.sh"
+# PATH bash, not /bin/bash: macOS /bin/bash is 3.2, which the script refuses.
+BASH = shutil.which("bash")
 CASES = json.loads((HERE / "fixtures" / "review_depth_cases.json").read_text(encoding="utf-8"))
 BY_ID = {row["id"]: row for row in CASES}
 
 
 def _run(args: list[str], body: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    assert BASH is not None
     return subprocess.run(
-        ["/bin/bash", str(SCRIPT), *args],
+        [BASH, str(SCRIPT), *args],
         input=body.encode("utf-8"),
         capture_output=True,
         env=env,
@@ -50,3 +54,4 @@ def test_usage_errors_print_no_verdict(args):
     proc = _run(args, "", {"PATH": "/usr/bin:/bin"})
     assert proc.returncode == 2
     assert proc.stdout == b""
+    assert b"bash 4+ required" not in proc.stderr

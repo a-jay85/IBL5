@@ -104,8 +104,8 @@
     /**
      * Refresh every .dc-card__stepper-value label from its sibling <select>.
      * Called after any code path that mutates select values outside the
-     * stepper click handler — resetDepthChart(), saved-DC loader, and the
-     * breakpoint-crossing sync in applyView().
+     * stepper click handler — the 'depth-chart-reset' action in ui-actions.js,
+     * saved-DC loader, and the breakpoint-crossing sync in applyView().
      */
     function syncStepperLabels(container) {
         if (!container) return;
@@ -287,7 +287,7 @@
         applyView(lastMobile);
     };
 
-    // Exposed so the inline resetDepthChart() script in the View can refresh
+    // Exposed so the 'depth-chart-reset' action in ui-actions.js can refresh
     // the visible stepper labels after clearing every <select> to 0.
     window.IBL_syncDepthChartStepperLabels = function () {
         syncStepperLabels(getMobileContainer());

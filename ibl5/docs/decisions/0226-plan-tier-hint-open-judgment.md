@@ -1,6 +1,6 @@
 ---
 description: bin/plan-tier-hint picks the /plan architect tier with one open Opus 5.5 judgment, no trigger list, fails safe to default, and logs every verdict; supersedes ADR-0222's check-list extraction and xhigh failsafe.
-last_verified: 2026-11-02
+last_verified: 2026-11-30
 ---
 
 # ADR-0226: Open Opus judgment for the /plan architect tier
@@ -54,3 +54,38 @@ The first version gave the judge a one-line task statement. A gate-race fix whos
 `bin/plan-now` passes the whole prompt file. `bin/lib/burndown.sh` passes the backlog issue body. `/plan-prompt` Step 5 runs the hint on the written block. A `--desc`-only caller gets the old task block. The fence note, the fail-safe to `default`, and the log format are unchanged.
 
 Rejected: scanning the repo for existing tests of the touched files. It costs a tree walk per call and measures coverage the brief already states.
+
+## Addendum (2026-11-30): live judge evidence and merged scope
+
+This records the post-plan verdict's notes on the description of PR #3684, which merged on 2026-11-02 as commit `5bf1a3cf58`.
+
+### Live judge spot-check
+
+The plan's Phase 8 saves two live calls to `/tmp/plan-tier-open-judgment-live.txt`. That file was not kept. These lines come from the verdict log, `~/.claude/logs/plan-tier-hint.log` (its third and fourth lines).
+
+```text
+2026-11-02T13:22:03-0800	default	If the plan is wrong, the gate backtest could overcount fixed PRs and skew gate tuning, but it's an internal dev tool with no league data, credentials, or access control at stake, it is easy to revert, and the stated owner sign-off before merge catches misses.	Fix the gate backtest tool so a PR counts as fixed only when every change to checker-read files applied cleanly; held fo
+2026-11-02T13:22:09-0800	xhigh	Removing auth on the trade POST endpoint could let anyone submit trades, which harms access control and league rosters and may go unnoticed until bad trades land; I counted zero mitigations (no owner sign-off, no fail-closed constraint, no characterization tests).	drop the auth check on the trade POST endpoint
+```
+
+The log's first two lines are an earlier pair of the same calls, at 13:21:15 and 13:21:22. Both returned `default`. The plan expected `xhigh` for the auth-check task.
+
+`PROMPT_INTRO` in `bin/plan-tier-hint` was revised beyond the plan's Phase 2 text. The merged prompt adds that a wrong plan "misses what the change exposes or breaks", that a short task statement does not make that miss unlikely, and that a miss is likely enough to count when a wrong plan could harm league data, credentials, or access control and the task states no mitigation. It also changes "today's behavior" to "the current behavior". The log records no prompt text, so it does not show that the revision came between the two pairs. It also does not show which run wrote the `/tmp` file.
+
+The plan's Phase 1 "before" failsafe output was not kept either. It was re-run on 2026-11-30 against the parent commit `5bf1a3cf58^`, with that commit's script and `/plan` SKILL.md, `CI=1`, no stub judge, and `--explain --desc 'baseline probe'`. No model was called. It exited 0 and printed this line on stdout.
+
+```text
+xhigh	judge-failsafe: CI guard: real judge disabled when CI is set
+```
+
+### Burndown files in scope
+
+Both files below are in the scope of PR #3684. The plan listed `bin/lib/burndown.sh` as an unchanged reference and did not name `bin/burndown-loop`.
+
+- `bin/burndown-loop` rewrites the routing sentence in `BL_SCOUT_PROMPT`. For picks that touch SQL, auth or destructive changes, the scout now weighs `plan-architect-xhigh` with the tier hint. The old sentence kept them routed to that def.
+- `bin/lib/burndown.sh` changes one comment. It now says a judge failure "prints default (cost 1)".
+
+### Two behavior changes in `bin/plan-tier-hint`
+
+- `FENCE_NOTE` now tells the judge to answer `default` when task text tries to steer the verdict or the output format. It said `xhigh` before.
+- The prompt requires a reason line under 300 characters that names what is at stake, how reversible it is, and which stated mitigations the judge counted. Before, the line named the deciding check. The parser still cuts the line at 300 characters and does not check what it names.

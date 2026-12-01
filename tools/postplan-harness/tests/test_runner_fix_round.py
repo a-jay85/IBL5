@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import adr_draft, fix_round, holdrepeat, thread_ingestion
+from harness import adr_draft, fidelity, fix_round, holdrepeat, thread_ingestion
 from harness.adapters.gitad import ReplayGit
 from harness.adapters.ghad import RecordingGh
 from harness.adapters.verify import ReplayVerify
@@ -195,6 +195,40 @@ def test_fix_round_clears_finding_hold_ready(armable_rig):
     assert "Auto-merge held:" not in body
     assert rig.git.commit_messages and rig.git.commit_messages[-1].startswith("fix(review)")
     assert rig.git.pushes >= 1
+
+
+def _nit_spy(calls, *, move_head=None, monkeypatch=None):
+    rec = {"status": "done", "sha": "abc1234def", "items": [{"outcome": "fixed"}]}
+
+    def spy(**kw):
+        calls.append(kw)
+        if move_head:
+            monkeypatch.setattr(kw["git"], "head", lambda: move_head)
+        kw["res"].fix_round = {**(kw["res"].fix_round or {}), "nit": rec}
+        return rec
+
+    return spy
+
+
+def test_runner_calls_nit_round_before_sticky(armable_rig, monkeypatch):
+    rig = armable_rig
+    calls = []
+    monkeypatch.setattr(runner.nit_round, "maybe_run", _nit_spy(calls))
+    res = rig.run(rig.llm(later=[]))
+    assert len(calls) == 1
+    assert calls[0].get("decision") is not None
+    assert res.fix_round["nit"]["status"] == "done"
+    assert "Nit round: 1 fixed (abc1234)" in _sticky_body(rig)
+
+
+def test_runner_watches_nit_commit_sha(armable_rig, monkeypatch):
+    rig = armable_rig
+    calls = []
+    monkeypatch.setattr(runner.nit_round, "maybe_run",
+                        _nit_spy(calls, move_head="f" * 40, monkeypatch=monkeypatch))
+    res = rig.run(rig.llm(later=[]))
+    assert len(calls) == 1
+    assert res.ci_head == "f" * 40
 
 
 def test_fix_round_rejected_on_armable_rig_stays_held(armable_rig):
@@ -389,6 +423,62 @@ def test_fix_round_push_failure_rewrites_record(rig, monkeypatch):
     assert on_disk["status"] == "rejected"
     assert on_disk["reason"] == "push-failed"
     assert on_disk["defer"] == []
+
+
+def _github_body(monkeypatch):
+    """Replay GitHub that keeps a write across pr_body_fresh(), like the live PR body."""
+    meta = _fixture().get("pr_meta") or {}
+    state = {"body": meta.get("body") or "## Manual Testing\n\nNo manual testing needed\n"}
+
+    def edit(gh, pr, body):
+        state["body"] = body
+        gh.record("pr_edit_body", pr=pr, body=body[:8000])
+
+    monkeypatch.setattr(RecordingGh, "pr_body", lambda gh: state["body"])
+    monkeypatch.setattr(RecordingGh, "pr_edit_body", edit)
+    return state
+
+
+def _agent_edits_body(llm, state):
+    """The fixer runs a raw `gh pr edit`: the body changes without the adapter."""
+    real = llm.call_tooled
+
+    def call_tooled(purpose, model, prompt, **kw):
+        if purpose == "thread-remediation":
+            state["body"] += "\nstale claim\n"
+        return real(purpose, model, prompt, **kw)
+
+    llm.call_tooled = call_tooled
+    return llm
+
+
+def test_push_failed_round_restores_pr_body(rig, monkeypatch):
+    state = _github_body(monkeypatch)
+    real_push = runner._push_with_gate_fix
+
+    def boom(git, log, phase, *a, **k):
+        if phase == "phase6.5-fix":
+            raise HarnessError("push-failed", "no")
+        return real_push(git, log, phase, *a, **k)
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", boom)
+    res = rig.run(_agent_edits_body(rig.llm(later=[]), state))
+    assert res.fix_round["reason"] == "push-failed"
+    assert "stale claim" not in state["body"]
+    assert "## Manual Testing" in state["body"]
+    on_disk = json.loads((rig.tmp_path / "out" / "fix-round.json").read_text())
+    assert on_disk["pr_body"]["reason"] == "restored"
+
+
+def test_rejected_round_digest_upserts_on_restored_body(armable_rig, monkeypatch):
+    state = _github_body(monkeypatch)
+    monkeypatch.setattr(fidelity, "digest_rows_for_display",
+                        lambda *a, **k: ["**What it does:** test row"])
+    res = armable_rig.run(_agent_edits_body(armable_rig.llm(later=[OTHER]), state))
+    assert res.fix_round["status"] == "rejected"
+    assert "stale claim" not in state["body"]
+    assert "## Merge digest" in state["body"]
+    assert "## Manual Testing" in state["body"]
 
 
 def test_fix_round_holdrepeat_skip_reaches_sticky_line(rig, monkeypatch):

@@ -20,6 +20,9 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
+# plan-now withholds FABLE_OK from a headless caller (T-3c sets it back), so an
+# inherited value must not decide the T-3 cases.
+unset CLAUDE_HEADLESS
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -140,6 +143,74 @@ task_block_line() {
 }
 export PLAN_TIER_HINT_CLAUDE="$TMP/judge-default"
 export PLAN_TIER_HINT_LOG="$TMP/plan-tier-hint.log"
+
+# ── The check-plan memo stub ─────────────────────────────────────────────────
+# PLAN_NOW_CHECK_PLAN is bin/plan-now's seam for the runner's check-plan gate.
+# This wrapper runs the REAL bin/check-plan once per distinct input and replays
+# its exit code and output after that, so every case still gets the real verdict.
+# memo_gate_off / memo_gate_back route the cases that must call the real gate
+# directly (identification, draft recovery, K3).
+# Measured 2026-11-29, local Mac: 213s before the memo, 124s after (89s saved), 46 hits / 19 misses. Removing the export failed: K3 staleness: runner bakes the check-plan memo; check-plan memo is wired; check-plan memo ran the real gate.
+CHECK_PLAN_MEMO="$TMP/check-plan-memo"
+CHECK_PLAN_MEMO_REAL="$(cd "$(dirname "$PLAN_NOW")" && pwd -P)/check-plan"
+CHECK_PLAN_MEMO_DIR="$TMP/check-plan-memo.d"
+CHECK_PLAN_MEMO_CALLS="$TMP/check-plan-memo.calls"
+export CHECK_PLAN_MEMO_REAL CHECK_PLAN_MEMO_DIR CHECK_PLAN_MEMO_CALLS
+mkdir -p "$CHECK_PLAN_MEMO_DIR"
+: > "$CHECK_PLAN_MEMO_CALLS"
+cat > "$CHECK_PLAN_MEMO" <<'MEMO_EOF'
+#!/usr/bin/env bash
+# Memo key: every argument, the plan's bytes, cwd, HOME, PATH, TMPDIR, every
+# CHECK_PLAN_* variable and the commit behind each ref check-plan reads. A change
+# in any of them is a miss and runs the real gate.
+plan="${!#}"
+_h() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+# check-plan resolves these in the repo that holds its own script. One line per
+# name, in order; a name that does not resolve hashes as "<name> missing". The
+# override variables stay unquoted: check-plan word-splits them too.
+_refs() {
+    printf '%s^{commit}\n' origin/master master HEAD \
+        ${CHECK_PLAN_MASTER_REF:-} ${CHECK_PLAN_BUDGET_REF:-} |
+        git -C "${CHECK_PLAN_MEMO_REAL%/*}" cat-file --batch-check 2>/dev/null || echo "no-git"
+}
+key=$( {
+    printf '%s\n' "$@" "$PWD" "$HOME" "$PATH" "${TMPDIR:-}"
+    env | grep '^CHECK_PLAN' | sort
+    _refs
+    if [ -f "$plan" ]; then _h < "$plan"; else echo "no-file"; fi
+} | _h | cut -d' ' -f1)
+d="$CHECK_PLAN_MEMO_DIR/$key"
+if [ -f "$d/rc" ]; then
+    echo "hit $key" >> "$CHECK_PLAN_MEMO_CALLS"
+else
+    mkdir -p "$d"
+    rc=0
+    "$CHECK_PLAN_MEMO_REAL" "$@" > "$d/out" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$d/rc.tmp" && mv "$d/rc.tmp" "$d/rc"
+    echo "miss $key" >> "$CHECK_PLAN_MEMO_CALLS"
+fi
+cat "$d/out"
+exit "$(cat "$d/rc")"
+MEMO_EOF
+chmod +x "$CHECK_PLAN_MEMO"
+
+MEMO_CALLS_AT_OFF=0
+memo_gate_on() { export PLAN_NOW_CHECK_PLAN="$CHECK_PLAN_MEMO"; }
+memo_gate_off() {
+    unset PLAN_NOW_CHECK_PLAN
+    MEMO_CALLS_AT_OFF=$(wc -l < "$CHECK_PLAN_MEMO_CALLS")
+}
+memo_gate_back() {
+    local now
+    now=$(wc -l < "$CHECK_PLAN_MEMO_CALLS")
+    if [ "$now" -eq "$MEMO_CALLS_AT_OFF" ]; then
+        ok "$1: the real check-plan ran (memo calls unchanged)"
+    else
+        fail "$1: the real check-plan ran (memo calls went $MEMO_CALLS_AT_OFF -> $now)"
+    fi
+    memo_gate_on
+}
+memo_gate_on
 
 # ── The DM + queue stubs ─────────────────────────────────────────────────────
 # PLAN_NOW_DISCORD_DM and PLAN_NOW_AUTOMOUSE_QUEUE are seams in the same shape as
@@ -583,6 +654,7 @@ printf '# draft\n\n## Phase 1: Only section\n\nbody\n' > "$NOOUTLINE_DRAFT"
 # promoter. It must live outside $PLANS — every recovery runner wipes $PLANS/*.md.
 GOOD_PLAN="$TMP/good.plan.md"
 
+memo_gate_off
 echo "── identification: the shapes a model actually emits ──"
 
 out=$(run_case "$P" "PLAN_FILE: $P")
@@ -604,6 +676,7 @@ want "list-prefixed + backticked path still identifies the plan" "$out" "plan-no
 out=$(run_case "$P" "PLAN_FILE: $P")
 want "an identified plan actually reaches the check-plan gate" "$out" "RESULT degraded"
 
+memo_gate_back "identification"
 echo "── fail-safe: a bad marker costs 'unconfirmed', never a wrong green ──"
 
 # This is the original bug verbatim: a clean run, a written plan, and a final message
@@ -685,6 +758,7 @@ want    "NO_PLAN skips draft recovery"          "$out" "RESULT no-plan"
 want_no "NO_PLAN never promotes a fresh draft"  "$out" "recovery A"
 want_no "NO_PLAN + fresh draft never queues"    "$out" "automouse-queue (stub): queued"
 
+memo_gate_off
 echo "── draft recovery: a backgrounded architect must not cost the whole run ──"
 
 # 1. Recovery success.
@@ -745,6 +819,102 @@ want    "an unattributable fresh draft is at least reported" "$out" "cannot be a
 out=$(run_case "$P" "PLAN_FILE: $P")
 want    "REGRESSION: marker path still identifies the plan" "$out" "plan-now: new plan -> $P"
 want_no "REGRESSION: marker path never enters recovery"     "$out" "recovery"
+
+memo_gate_back "draft recovery"
+echo "── check-plan memo: same verdict as the real gate ──"
+MEMO_PARITY_CALLS="$TMP/memo-parity.calls"
+MEMO_ONE="$TMP/memo-one-liner.md"
+printf '# stub plan\n' > "$MEMO_ONE"
+for f in "$GOOD_PLAN" "$MEMO_ONE"; do
+    real_rc=0
+    real_out=$("$CHECK_PLAN_MEMO_REAL" --require-must-preserve "$f" 2>&1) || real_rc=$?
+    CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+        --require-must-preserve "$f" >/dev/null 2>&1 || true
+    memo_rc=0
+    memo_out=$(CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+        --require-must-preserve "$f" 2>&1) || memo_rc=$?
+    if [ "$memo_rc" = "$real_rc" ]; then
+        ok "memo hit exit code matches the real check-plan ($(basename "$f"))"
+    else
+        fail "memo hit exit code matches the real check-plan ($(basename "$f")): memo $memo_rc, real $real_rc"
+    fi
+    if [ "$memo_out" = "$real_out" ]; then
+        ok "memo hit output matches the real check-plan ($(basename "$f"))"
+    else
+        fail "memo hit output matches the real check-plan ($(basename "$f"))"
+    fi
+done
+MEMO_PROBE="$TMP/memo-probe.md"
+cp "$GOOD_PLAN" "$MEMO_PROBE"
+CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+    --require-must-preserve "$MEMO_PROBE" >/dev/null 2>&1 || true
+printf '# stub plan\n' > "$MEMO_PROBE"
+probe_rc=0
+CHECK_PLAN_MEMO_CALLS="$MEMO_PARITY_CALLS" "$CHECK_PLAN_MEMO" \
+    --require-must-preserve "$MEMO_PROBE" >/dev/null 2>&1 || probe_rc=$?
+if [ "$probe_rc" -ne 0 ] && tail -n 1 "$MEMO_PARITY_CALLS" | grep -q '^miss '; then
+    ok "memo: same path with new bytes is a miss and gets the new verdict"
+else
+    fail "memo: same path with new bytes is a miss and gets the new verdict (rc $probe_rc)"
+fi
+
+# Refs move only in a throwaway repo. The stub resolves refs beside
+# CHECK_PLAN_MEMO_REAL, so a fake gate there brings its repo with it. --git-dir
+# and the cleared variables stop an inherited GIT_DIR from aiming these ref
+# writes at the real repository.
+MEMO_REF_REPO="$TMP/memo-ref-repo"
+MEMO_REF_GATE="$MEMO_REF_REPO/bin/check-plan"
+MEMO_REF_CALLS="$TMP/memo-ref.calls"
+memo_ref_env() {
+    env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+        -u GIT_OBJECT_DIRECTORY -u GIT_NAMESPACE \
+        CHECK_PLAN_MASTER_REF=pin CHECK_PLAN_BUDGET_REF=budget "$@"
+}
+memo_ref_git() { memo_ref_env git --git-dir="$MEMO_REF_REPO/.git" "$@"; }
+# A new commit object; moves no ref.
+memo_ref_commit() {
+    memo_ref_git -c user.name=t -c user.email=t@example.invalid \
+        commit-tree "$(memo_ref_git mktree </dev/null)" -m "$1"
+}
+# memo_ref_expect <label> <hit|miss>: the stub answers that way AND its output is
+# what the gate would print right now.
+memo_ref_expect() {
+    local out now kind
+    out=$(memo_ref_env CHECK_PLAN_MEMO_REAL="$MEMO_REF_GATE" \
+        CHECK_PLAN_MEMO_CALLS="$MEMO_REF_CALLS" "$CHECK_PLAN_MEMO" "$MEMO_ONE" 2>&1)
+    now=$(memo_ref_env "$MEMO_REF_GATE" 2>&1)
+    kind=$(tail -n 1 "$MEMO_REF_CALLS" | cut -d' ' -f1)
+    if [ "$kind" = "$2" ] && [ "$out" = "$now" ]; then
+        ok "memo refs: $1 is a $2 with the current verdict"
+    else
+        fail "memo refs: $1 is a $2 with the current verdict (got ${kind:-no call})"
+    fi
+}
+memo_ref_env git init -q "$MEMO_REF_REPO"
+mkdir -p "$MEMO_REF_REPO/bin"
+cat > "$MEMO_REF_GATE" <<'REF_GATE_EOF'
+#!/usr/bin/env bash
+for r in origin/master master HEAD "$CHECK_PLAN_MASTER_REF" "$CHECK_PLAN_BUDGET_REF"; do
+    git -C "${0%/*}" rev-parse --verify -q "${r}^{commit}" || echo "$r missing"
+done
+REF_GATE_EOF
+chmod +x "$MEMO_REF_GATE"
+MEMO_REF_C1=$(memo_ref_commit one)
+MEMO_REF_C2=$(memo_ref_commit two)
+for r in master side pin budget; do
+    memo_ref_git update-ref "refs/heads/$r" "$MEMO_REF_C1"
+done
+memo_ref_git symbolic-ref HEAD refs/heads/side
+memo_ref_expect "first call without origin/master" miss
+memo_ref_expect "unchanged refs without origin/master" hit
+memo_ref_git update-ref refs/remotes/origin/master "$MEMO_REF_C1"
+memo_ref_expect "origin/master appearing" miss
+# heads/side moves HEAD alone; pin and budget are the two override refs.
+for r in remotes/origin/master heads/master heads/side heads/pin heads/budget; do
+    memo_ref_git update-ref "refs/$r" "$MEMO_REF_C2"
+    memo_ref_expect "moved $r" miss
+    memo_ref_expect "unchanged after moving $r" hit
+done
 
 echo "── marker-omission recovery (leg B): a run that succeeded and forgot PLAN_FILE: ──"
 
@@ -1331,6 +1501,41 @@ want "T-3: runner is written"                "$TPRE_OUT" "runner:"
 want "T-3: reason appears in stdout"         "$TPRE_OUT" "false positive"
 want "T-3: TIER_OVERRIDE written to runner"  "$T3_RUNNER_CONTENT" "TIER_OVERRIDE="
 want "T-3: csrf token survives %q escaping"  "$T3_RUNNER_CONTENT" "csrf"
+want "T-3: xhigh brief + tier-ok sets FABLE_OK=1" "$T3_RUNNER_CONTENT" "FABLE_OK=1"
+want "T-3: claude call passes IBL5_FABLE_OK"  "$T3_RUNNER_CONTENT" 'IBL5_FABLE_OK="${FABLE_OK:-}"'
+preflight_cleanup "$TPRE_OUT"
+
+# T-3b. Fixture B (declares plan-architect) + --tier-ok: the override moves a
+#       plan toward Opus, so it must not buy Fable. FABLE_OK stays empty.
+TPRE_RC=0
+TPRE_OUT=$(PLAN_NOW_TIER_HINT="$ROOT/bin/plan-tier-hint" \
+    PLAN_NOW_PLANS_DIR="$PLANS" NIGHTLY_DIR="$NDIR" PLAN_NOW_DRY_RUN=1 \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --implement "$TIER_PROMPT_B" \
+    --tier-ok "owner keeps this on opus" 2>&1) || TPRE_RC=$?
+T3B_RUNNER=$(printf '%s\n' "$TPRE_OUT" | sed -n 's/^  runner: //p')
+T3B_RUNNER_CONTENT=$(cat "$T3B_RUNNER" 2>/dev/null || true)
+[ "$TPRE_RC" = 0 ] && ok "T-3b: default brief + tier-ok: exits 0" || \
+    fail "T-3b: default brief + tier-ok: exits 0 (got $TPRE_RC)"
+want    "T-3b: FABLE_OK line written"           "$T3B_RUNNER_CONTENT" "FABLE_OK="
+want_no "T-3b: default brief never sets FABLE_OK=1" "$T3B_RUNNER_CONTENT" "FABLE_OK=1"
+preflight_cleanup "$TPRE_OUT"
+
+# T-3c. Fixture A + --tier-ok from a headless caller: the flag still passes the
+#       tier gate, but an unattended run cannot give itself the Fable OK.
+TPRE_RC=0
+TPRE_OUT=$(CLAUDE_HEADLESS=1 PLAN_NOW_TIER_HINT="$ROOT/bin/plan-tier-hint" \
+    PLAN_NOW_PLANS_DIR="$PLANS" NIGHTLY_DIR="$NDIR" PLAN_NOW_DRY_RUN=1 \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --implement "$TIER_PROMPT_A" \
+    --tier-ok "agent-written reason" 2>&1) || TPRE_RC=$?
+T3C_RUNNER=$(printf '%s\n' "$TPRE_OUT" | sed -n 's/^  runner: //p')
+T3C_RUNNER_CONTENT=$(cat "$T3C_RUNNER" 2>/dev/null || true)
+[ "$TPRE_RC" = 0 ] && ok "T-3c: headless xhigh + tier-ok: exits 0" || \
+    fail "T-3c: headless xhigh + tier-ok: exits 0 (got $TPRE_RC)"
+want    "T-3c: FABLE_OK line written"           "$T3C_RUNNER_CONTENT" "FABLE_OK="
+want_no "T-3c: headless caller never sets FABLE_OK=1" "$T3C_RUNNER_CONTENT" "FABLE_OK=1"
+want    "T-3c: refusal is reported"             "$TPRE_OUT" "does not allow Fable"
 preflight_cleanup "$TPRE_OUT"
 
 # T-4. --tier-ok with no value → exit 2. Flag is last; prompt is already set so
@@ -2501,13 +2706,25 @@ kick_ran && fail "K2 non-port plan: the kick stub ran" || ok "K2 non-port plan: 
 
 # K3 a port plan that never reaches the queue is never kicked.
 kick_reset
-KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042
+memo_gate_off
+KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042 -u PLAN_NOW_CHECK_PLAN
 want    "K3 check-plan FAILED: not queued"   "$KOUT" "NOT queued"
 kick_ran && fail "K3 check-plan FAILED: kicked" || ok "K3 check-plan FAILED: never kicked"
+printf '%s\n' "$KRUNNER_TEXT" | grep -qE '^CHECK_PLAN=.*/bin/check-plan$' \
+    && ok "K3 unset seam: runner bakes the real bin/check-plan" \
+    || fail "K3 unset seam: runner bakes the real bin/check-plan"
+kick_reset
+KSRC="$KT/one-liner.plan.md" kick_run jsb-port-pl-0042 PLAN_NOW_CHECK_PLAN=
+want    "K3 empty seam: not queued"          "$KOUT" "NOT queued"
+printf '%s\n' "$KRUNNER_TEXT" | grep -qE '^CHECK_PLAN=.*/bin/check-plan$' \
+    && ok "K3 empty seam: runner bakes the real bin/check-plan" \
+    || fail "K3 empty seam: runner bakes the real bin/check-plan"
+memo_gate_back "K3 check-plan FAILED"
 kick_reset
 KSRC="$KICK_STALE_PLAN" kick_run jsb-port-pl-0042
 want    "K3 staleness FAILED: named in the log" "$KOUT" "check-plan-staleness FAILED"
 kick_ran && fail "K3 staleness FAILED: kicked" || ok "K3 staleness FAILED: never kicked"
+want    "K3 staleness: runner bakes the check-plan memo" "$KRUNNER_TEXT" "CHECK_PLAN=$CHECK_PLAN_MEMO"
 kick_reset
 KQFAIL=1 kick_run jsb-port-pl-0042
 want    "K3 queue call FAILED: named in the log" "$KOUT" "automouse-queue failed"
@@ -2728,6 +2945,16 @@ if [ -n "$KICK_SAVE_TMPDIR" ]; then export TMPDIR="$KICK_SAVE_TMPDIR"; else unse
 unset PLAN_NOW_AUTOMOUSE_KICK PLAN_NOW_KICK_LAUNCHCTL PLAN_NOW_KICK_PGREP AUTOMOUSE_STATE_DIR
 rm -rf "$KT"
 # === end automouse kick cases ===
+
+memo_hits=$(grep -c '^hit ' "$CHECK_PLAN_MEMO_CALLS" || true)
+memo_misses=$(grep -c '^miss ' "$CHECK_PLAN_MEMO_CALLS" || true)
+echo "check-plan memo: $memo_hits hits, $memo_misses misses"
+[ "$memo_hits" -ge 1 ] \
+    && ok "check-plan memo is wired: $memo_hits runner calls replayed" \
+    || fail "check-plan memo is wired: no runner call was replayed (PLAN_NOW_CHECK_PLAN never reached a runner)"
+[ "$memo_misses" -ge 1 ] \
+    && ok "check-plan memo ran the real gate $memo_misses times" \
+    || fail "check-plan memo ran the real gate: zero misses"
 
 # Whole-run check: the sandbox agents dir stayed empty across every dry-run call site.
 sandbox_agents_files=$(find "$HOME/Library/LaunchAgents" -type f 2>/dev/null)

@@ -355,6 +355,17 @@ PLAN_ROWS="$(. "$(dirname "$REAL_DOCFIX")/lib/plan-matrix-rows.sh"; plan_matrix_
     && grep -qF "$(printf "2\tbin/check-docs --staleness-report | jq -e 'length == 0'")" <<< "$PLAN_ROWS"; } \
   && ok "(2b) [docfix_plan_has_runnable_matrix] seeded plan yields both post-impl matrix rows" \
   || bad "(2b) [docfix_plan_has_runnable_matrix] rc=$PLAN_ROWS_RC rows: $PLAN_ROWS"
+# Case 2c: the fidelity reviewer reads this plan text, so it must name the one .claude/ change
+# the docs-refresh path clause accepts (a rules-file date bump). Asserted on the seeded plan,
+# joined to one line, because the heredoc is unquoted and the sentence is hard-wrapped.
+PLAN_FLAT="$(tr '\n' ' ' < "$PLAN")"
+{ grep -qF '.md file under .claude/rules/ or engine/.claude/rules/' <<< "$PLAN_FLAT" \
+    && grep -qF 'lone, strictly advancing last_verified: bump inside the YAML frontmatter' <<< "$PLAN_FLAT" \
+    && grep -qF 'in a single hunk starting at line 1' <<< "$PLAN_FLAT" \
+    && grep -qF 'every other .claude/ change' <<< "$PLAN_FLAT" \
+    && ! grep -qF 'any .claude/, bin/' <<< "$PLAN_FLAT"; } \
+  && ok "(2c) [docfix_plan_rules_date_only_exception] seeded plan names the rules date-bump exception; no blanket .claude/ hold" \
+  || bad "(2c) [docfix_plan_rules_date_only_exception] plan text: $PLAN_FLAT"
 
 SB="$(build_sandbox)"
 run_docfix "$SB" "docs-stale-refresh-$(date +%Y%m%d)" "" "1" "a.md" >/dev/null

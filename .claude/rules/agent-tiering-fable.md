@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -17,7 +17,7 @@ If Opus stalled at medium effort, rerun it at high first. On the 2026-10 review-
 
 If Opus at high still falls short, move to Fable at high. Do not raise Opus to `xhigh` or `max` first. Anthropic's model-choice guide (claude.dev, "Which Claude model should you build with") reports Fable 5.2 at `high` matching Opus 5.5 at `max` on FrontierCode 2.0 for about half the cost per task.
 
-When the test passes, ask the owner before you spawn Fable. Name the task in one line and say which trait makes Opus risky. A headless run cannot ask, so it stays on Opus. Once the owner says yes, spawn with `model: "fable"`. Claude cannot switch its own session model, so Fable work is always a sub-agent.
+When the test passes, ask the owner before you spawn Fable. Name the task in one line and say which trait makes Opus risky. A headless run cannot ask, so it stays on Opus unless the owner launched it with `bin/plan-now --tier-ok` on a Fable brief (`/plan` Step 3). Once the owner says yes, spawn with `model: "fable"`. Claude cannot switch its own session model, so Fable work is always a sub-agent.
 
 When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 
@@ -27,7 +27,7 @@ When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 
 - `bin/pr-review-now`: `EFFORT=high`, passed as `--effort`.
 - `bin/plan-now`: `--effort high` on the orchestrator.
-- `bin/post-plan-now`: `--effort high` on the Sonnet 5.5 skill engine.
+- `bin/post-plan-now`: no `--effort`. [PR #4241](https://github.com/a-jay85/IBL5/pull/4241) retired the Sonnet 5.5 skill engine, so there is nothing left to compare.
 - The three architect defs: `effort: high` frontmatter.
 - Post-plan harness review seats: no flag. They inherit `effortLevel: medium` from `~/.claude/settings.json`. The 2026-11-04 run found no loss from `medium` on agent A (§ Medium vs high below).
 
@@ -68,7 +68,7 @@ Total spend $14.03. Sonnet `medium` caught the same cases as Sonnet `high`. Opus
 
 ## Pinned agent defs
 
-A def whose frontmatter pins `model: fable` always runs on Fable. Today that is `plan-architect-xhigh` at high effort. The `/plan` architect tier is an Opus judgment that `bin/plan-tier-hint` makes with the test above. The orchestrator follows that pick. It may move an xhigh pick down to Opus. It needs the owner's OK to move a pick up to xhigh, so a headless run never does (`/plan` Step 3).
+A def whose frontmatter pins `model: fable` always runs on Fable. Today that is `plan-architect-xhigh` at high effort. The `/plan` architect tier is an Opus judgment that `bin/plan-tier-hint` makes with the test above. The orchestrator follows that pick. It may move an xhigh pick down to Opus. It needs the owner's OK to move a pick up to xhigh, so a headless run never does (`/plan` Step 3). A headless run spawns Fable only when `bin/plan-now` set `IBL5_FABLE_OK=1`, which it does for an owner's `--tier-ok` on a brief that names `plan-architect-xhigh`. The Fable gate in `~/.claude/hooks/skill-gate.sh` denies every other headless Fable spawn.
 
 A human may route any task to either architect. When `bin/plan-now` sees a declared tier that disagrees with the hint and one side is xhigh, it exits 4, and `--tier-ok "<reason>"` records the override. Every verdict lands in `~/.claude/logs/plan-tier-hint.log` with its reason, so a tier pick that went wrong can be traced.
 

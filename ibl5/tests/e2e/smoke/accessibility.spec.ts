@@ -316,6 +316,59 @@ publicTest.describe('Search pagination link contrast (WCAG 1.4.3)', () => {
   });
 });
 
+// --- Schedule vs-link contrast ---
+// axe returns "incomplete" for one-character text, so neither the schedule page rows above
+// nor schedule-contrast.spec.ts can fail on .schedule-game__vs. Compute the ratio directly.
+// The color is pinned because gray-600 passes on a white row and reads 4.48:1 on
+// .schedule-game--upcoming:hover.
+
+publicTest.describe('Schedule vs-link contrast (WCAG 1.4.3)', () => {
+  publicTest.use({ viewport: { width: 1280, height: 720 } });
+  // The league schedule renders every team and is slow under parallel CI shard load.
+  publicTest.setTimeout(60000);
+
+  const GRAY_700 = 'rgb(55, 65, 81)';
+
+  for (const url of ['modules.php?name=Schedule', 'modules.php?name=Schedule&teamid=1']) {
+    publicTest(`.schedule-game__vs meets 4.5:1 as link and as text on ${url}`, async ({
+      page,
+      appState,
+    }) => {
+      await appState({
+        'Trivia Mode': 'Off',
+        'Current Season Phase': 'Regular Season',
+        'Current Season Ending Year': '2026',
+      });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await gotoWithRetry(page, url);
+
+      // ci-seed.sql: played team 1 rows render the <a>, unplayed team 1 rows the <span>.
+      for (const selector of ['a.schedule-game__vs', 'span.schedule-game__vs']) {
+        const glyph = page.locator(selector).first();
+        await expect(glyph).toBeVisible();
+
+        const { color, backgrounds } = await glyph.evaluate((el) => {
+          const chain: string[] = [];
+          for (let node: Element | null = el; node; node = node.parentElement) {
+            chain.push(getComputedStyle(node).backgroundColor);
+          }
+          return { color: getComputedStyle(el).color, backgrounds: chain };
+        });
+
+        const solid = backgrounds.map(parseCssRgb).find(({ alpha }) => alpha > 0);
+        const background: Rgb = solid?.rgb ?? [255, 255, 255];
+
+        const ratio = contrastRatio(parseCssRgb(color).rgb, background);
+        expect(
+          ratio,
+          `${selector} color ${color} on rgb(${background.join(', ')}) = ${ratio.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(color, `${selector} color`).toBe(GRAY_700);
+      }
+    });
+  }
+});
+
 // --- Authenticated pages ---
 
 const authPages: Array<{

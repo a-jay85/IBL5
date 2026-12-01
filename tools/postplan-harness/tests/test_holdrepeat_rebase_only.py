@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness import holdrepeat
+from harness import holdrepeat, unplanned_scope
 
 SLUG = "rebase-only-slug"
 
@@ -24,6 +24,28 @@ def _seed(state_dir, nums, slug=SLUG):
     holdrepeat.observe(state_dir, slug, armed=False,
                        conditions=[_cond(n) for n in nums],
                        fingerprint="fp", pr=1, now="t")
+
+
+KEPT_ITEM = "[unplanned-scope] Adds bin/foo helper. Next action: keep."
+KEPT_FID = {"review_items": [{"verdict": "NOT READY", "blocking": [KEPT_ITEM]}],
+            "kept_unplanned": [unplanned_scope.title_of("- [BLOCKING] " + KEPT_ITEM)],
+            "kept_owner_scope": []}
+
+
+def _sg():
+    return _cond(18, holdrepeat.SELF_GOVERNING_REASON)
+
+
+def _observe(state_dir, conditions, slug=SLUG, fp="fp", fidelity=None):
+    holdrepeat.observe(state_dir, slug, armed=False, conditions=conditions,
+                       fingerprint=fp, pr=1, now="t", fidelity=fidelity)
+    rec = holdrepeat.load_record(state_dir, slug)
+    assert rec is not None, "observe wrote no record; this case would pass for the wrong reason"
+    return rec
+
+
+def _kinds(rec):
+    return sorted(rec.get("hold_kinds") or [])
 
 
 def test_eligible_for_7_and_8(tmp_path):
@@ -130,6 +152,79 @@ def test_not_eligible_for_empty_hold_set(tmp_path):
     assert holdrepeat.rebase_only_eligible(d, SLUG) is False
 
 
+def test_eligible_for_kept_scope_12_with_kind(tmp_path):
+    d = str(tmp_path)
+    rec_a = _observe(d, [_cond(12)], slug="a", fidelity=KEPT_FID)
+    rec_b = _observe(d, [_cond(7), _cond(12)], slug="b", fidelity=KEPT_FID)
+    assert _kinds(rec_a) == [holdrepeat.KIND_KEPT_SCOPE]
+    assert _kinds(rec_b) == [holdrepeat.KIND_KEPT_SCOPE]
+    assert holdrepeat.rebase_only_eligible(d, "a") is True
+    assert holdrepeat.rebase_only_eligible(d, "b") is True
+
+
+def test_not_eligible_for_bare_12(tmp_path):
+    d = str(tmp_path)
+    rec_a = _observe(d, [_cond(7), _cond(12)], slug="a")
+    rec_b = _observe(d, [_cond(7), _cond(12), _sg()], slug="b")
+    assert _kinds(rec_a) == []
+    assert _kinds(rec_b) == [holdrepeat.KIND_SELF_GOVERNING]
+    assert holdrepeat.rebase_only_eligible(d, "a") is False
+    assert holdrepeat.rebase_only_eligible(d, "b") is False
+
+
+def test_eligible_for_self_governing_18(tmp_path):
+    d = str(tmp_path)
+    rec = _observe(d, [_sg()])
+    assert _kinds(rec) == [holdrepeat.KIND_SELF_GOVERNING]
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is True
+
+
+def test_not_eligible_for_18_without_self_governing_kind(tmp_path):
+    d = str(tmp_path)
+    rec = _observe(d, [_cond(7), _cond(18)])
+    assert _kinds(rec) == []
+    assert holdrepeat.rebase_only_eligible(d, SLUG) is False
+
+
+def test_not_eligible_for_12_mixed_with_11_or_16(tmp_path):
+    d = str(tmp_path)
+    rec_a = _observe(d, [_cond(7), _cond(11), _cond(12)], slug="a", fidelity=KEPT_FID)
+    rec_b = _observe(d, [_cond(7), _cond(12), _cond(16)], slug="b", fidelity=KEPT_FID)
+    assert _kinds(rec_a) == [holdrepeat.KIND_KEPT_SCOPE]
+    assert _kinds(rec_b) == [holdrepeat.KIND_KEPT_SCOPE]
+    assert holdrepeat.rebase_only_eligible(d, "a") is False
+    assert holdrepeat.rebase_only_eligible(d, "b") is False
+
+
+def test_condition_1_stays_out_of_rebase_only(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(1)], slug="a")
+    _observe(d, [_cond(1), _cond(7)], slug="b")
+    _observe(d, [_cond(1), _cond(12)], slug="c", fidelity=KEPT_FID)
+    assert holdrepeat.rebase_only_eligible(d, "a") is False
+    assert holdrepeat.rebase_only_eligible(d, "b") is False
+    assert holdrepeat.rebase_only_eligible(d, "c") is False
+
+
+def test_current_fp_must_equal_record_fingerprint(tmp_path):
+    d = str(tmp_path)
+    _seed(d, [7, 8])
+    assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp="fp") is True
+    assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp="other") is False
+    assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp=None) is True
+
+
+def test_record_without_fingerprint_not_eligible_with_current_fp(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(7)], slug="a", fp="")
+    assert holdrepeat.rebase_only_eligible(d, "a", current_fp="") is False
+    _seed(d, [7], slug="b")
+    rec = holdrepeat.load_record(d, "b")
+    del rec["fingerprint"]
+    holdrepeat._save_record(d, "b", rec)
+    assert holdrepeat.rebase_only_eligible(d, "b", current_fp="abc") is False
+
+
 def test_cli_exit_codes(tmp_path):
     d = str(tmp_path)
     _seed(d, [7, 8], slug="ok")
@@ -138,6 +233,18 @@ def test_cli_exit_codes(tmp_path):
     assert holdrepeat.main(argv + ["ok"]) == 10
     assert holdrepeat.main(argv + ["bad"]) == 0
     assert holdrepeat.main(argv + ["none"]) == 0
+
+
+def test_cli_rebase_eligible_accepts_owner_only_kinds(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(7), _cond(12)], slug="k", fidelity=KEPT_FID)
+    assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "k"]) == 10
+
+
+def test_cli_rebase_eligible_rejects_bare_12(tmp_path):
+    d = str(tmp_path)
+    _observe(d, [_cond(7), _cond(12)], slug="bare")
+    assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "bare"]) == 0
 
 
 def test_cli_fails_open_to_not_eligible(tmp_path, monkeypatch):

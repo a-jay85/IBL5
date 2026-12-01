@@ -84,7 +84,8 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 			if err != nil {
 				t.Fatalf("replay: %v", err)
 			}
-			drawsUntilExhausted(t, func() { simGame(b, g, r) })
+			// The helper fails the test unless the replay ran out.
+			_ = drawsUntilExhausted(t, func() { simGame(b, g, r) })
 			d := r.Draws()
 			assertDrawCallers(t, d, []string{
 				"sim.randInt", "sim.selectBallHandler",

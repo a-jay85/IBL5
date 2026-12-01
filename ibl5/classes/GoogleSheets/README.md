@@ -1,6 +1,6 @@
 ---
 description: Google Sheets player-export module. Class map, the refreshConnection() outcome contract, and pointers to the setup guide and ADR.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 ---
 
 # GoogleSheets
@@ -31,7 +31,7 @@ Storage is one row per GM in `ibl_google_sheet_connections` (migration `ibl5/mig
 
 ## `refreshConnection()` outcome contract
 
-`GoogleSheetExportService::refreshConnection(array $row): string` never throws. One GM's failure cannot stop the next row. It returns one of three values and records the outcome on the row.
+`GoogleSheetExportService::refreshConnection(array $row, ?array $rows = null): string` never throws. One GM's failure cannot stop the next row. It returns one of three values and records the outcome on the row. When `$rows` is null, the method clears `refresh_pending` itself and builds the export rows. A caller that passes `$rows`, such as `GoogleSheetRefreshWorker`, clears the flag before it builds them.
 
 | Result | Meaning | Row effect |
 |---|---|---|

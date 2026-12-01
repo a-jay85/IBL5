@@ -44,6 +44,19 @@ class LoginFormViewTest extends TestCase
         $this->assertStringContainsString('w-5 h-5', $html);
     }
 
+    public function testPasswordInputRequestsCurrentPasswordAutocomplete(): void
+    {
+        foreach (['desktop' => 'nav', 'mobile' => 'mobile-nav'] as $variant => $idPrefix) {
+            $html = $this->view->render($variant, '/ibl5/index.php');
+
+            $count = preg_match_all('/<input\b[^>]*\btype="password"[^>]*>/', $html, $matches);
+
+            $this->assertSame(1, $count, $variant);
+            $this->assertStringContainsString('id="' . $idPrefix . '-password"', $matches[0][0], $variant);
+            $this->assertStringContainsString('autocomplete="current-password"', $matches[0][0], $variant);
+        }
+    }
+
     public function testCsrfTokenPresent(): void
     {
         $html = $this->view->render('desktop', '/ibl5/index.php');

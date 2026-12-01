@@ -19,7 +19,14 @@
 #   no PR, plan in done/ or skipped/                  STALL (DM)
 #   no PR, failure report names the slug              STALL (DM)
 #   no PR, nothing found                              STALL (DM: no trace)
-#   no row in flight                                  FIRE webhook
+#   captured, no port yet, capture PR merged          FIRE webhook
+#   captured, no port yet, capture PR open            wait (STALL DM when green, not armed)
+#   captured, no port yet, capture PR closed          STALL (DM)
+#   captured, no port yet, no capture PR              STALL (DM)
+#   no row in flight and no row waiting on a capture  FIRE webhook
+#
+# A captured row with no port yet waits for its capture PR (head jsb-capture-<id>)
+# to merge. Until then the loop's port step refuses the row, so a fire does nothing.
 #
 # An unchanged fire refires after 6 hours. While every active id in blockers.json
 # is row-scoped ("<kind>:<row>"), at least one is in the owner bucket and no fixer
@@ -84,6 +91,9 @@ OWNER_CEIL_S=86400
 SCHEDULE_DELAY_S=120
 FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
 INFLIGHT_FILTER='.rows[] | select(.status == "captured" and (.plan_slug // "") != "") | "\(.id) \(.plan_slug)"'
+# A captured row with no plan_slug waits for its capture PR (jsb-capture-<id>) to land
+# on IBL5 master. Until then the loop's port step refuses it, so a fire does nothing.
+CAPTURE_FILTER='.rows[] | select(.status == "captured" and (.plan_slug // "") == "") | .id'
 PR_PICK='(map(select(.state == "OPEN")) + map(select(.state == "MERGED")) + map(select(.state == "CLOSED")))[0] // empty'
 # GitHub keeps superseded runs of a check on one head SHA (a re-run leaves the old
 # CANCELLED entry). Keep only the latest run per (workflow, check) before classifying.
@@ -302,6 +312,44 @@ row_verdict() {
     return 0
 }
 
+# capture_verdict <id>: the verdict for a captured row that has no port yet. Same
+# output shape as row_verdict. Only a merged capture PR fires: before that, the loop's
+# port step raises CaptureNotLanded and the run does nothing.
+capture_verdict() {
+    local id="$1" branch prs pr state number sha check armed hold=""
+    trap - ERR
+    branch="jsb-capture-$id"
+    if ! prs=$(gh pr list --repo a-jay85/IBL5 --head "$branch" --state all --json number,state,mergedAt,url,autoMergeRequest,statusCheckRollup,headRefOid,labels,mergeStateStatus 2>/dev/null) \
+        || ! pr=$(printf '%s' "$prs" | jq -c "$PR_PICK" 2>/dev/null); then
+        echo "ERROR:gh"; return 0
+    fi
+    if [ -z "$pr" ]; then
+        echo "STALL:capture-no-pr:none"
+        return 0
+    fi
+    state=$(printf '%s' "$pr" | jq -r '.state')
+    number=$(printf '%s' "$pr" | jq -r '.number')
+    sha=$(printf '%s' "$pr" | jq -r '.headRefOid // ""')
+    check="-"
+    case "$state" in
+        MERGED) echo "FIRE:capture-merged" ;;
+        CLOSED) echo "STALL:capture-closed:$number" ;;
+        OPEN)
+            check=$(printf '%s' "$pr" | jq -r --argjson failed "$FAILED_CONCLUSIONS" "$CHECK_FILTER")
+            armed=$(printf '%s' "$pr" | jq -r 'if .autoMergeRequest == null then "no" else "yes" end')
+            if [ "$check" = "green" ] && [ "$armed" = "no" ]; then
+                echo "STALL:held-for-owner:$number"
+                hold=$(printf '%s' "$pr" | jq -r '"\([.labels[]?.name] | join(","))|\(.mergeStateStatus // "")"')
+            else
+                echo "WAIT:capture-pr-open"
+            fi ;;
+        *) echo "WAIT:pr-state-unknown" ;;
+    esac
+    printf '%s=capture:%s:%s:%s:%s\n' "$id" "$number" "$state" "$sha" "$check"
+    if [ -n "$hold" ]; then printf 'hold=%s\n' "$hold"; fi
+    return 0
+}
+
 # hold_reason <labels csv>: why a green PR waits for the owner, in plain words.
 hold_reason() {
     case ",$1," in
@@ -325,11 +373,18 @@ stall_message() {
     local key="$1" id rest stage ref slug q hold
     id="${key%%:*}"; rest="${key#*:}"; stage="${rest%%:*}"; ref="${rest#*:}"
     slug=$(jq -r --arg id "$id" '[.rows[] | select(.id == $id) | .plan_slug][0] // ""' "$PARITY_DIR/ledger.json" || echo "")
+    [ -n "$slug" ] || slug="jsb-capture-$id"
     case "$stage" in
         held-for-owner)
             hold="${HOLD_NOTES[$key]:-|}"
             printf 'JSB parity watch: your turn on %s (%s). PR https://github.com/a-jay85/IBL5/pull/%s is green, and it waits for you to merge it. Why: %s%s\nRead it, then merge it or say "ship it". The parity loop waits on %s until it merges.\n' \
                 "$id" "$slug" "$ref" "$(hold_reason "${hold%%|*}")" "$(merge_state_note "${hold#*|}")" "$id" ;;
+        capture-no-pr)
+            printf 'JSB parity watch: %s is captured, but branch jsb-capture-%s has no PR, so the port cannot start. If post-plan is still shipping it, wait. Otherwise ship it: (cd %s && bin/post-plan-now --auto)\n' \
+                "$id" "$id" "$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-capture-$id" ;;
+        capture-closed)
+            printf 'JSB parity watch: %s is captured, but its capture PR https://github.com/a-jay85/IBL5/pull/%s closed without merging, so the port cannot start. Reopen and land it, or re-capture the row.\n' \
+                "$id" "$ref" ;;
         plan-done)
             printf 'JSB parity watch: %s (%s) has no PR, but its plan is in done/: %s.\n' "$id" "$slug" "$ref" ;;
         plan-skipped)
@@ -385,7 +440,7 @@ fire_webhook() {
 }
 
 main() {
-    local lockdir ledger inflight recording id slug out verdict fact key msg when hold route last_fp="" last_at=0 last_extra=""
+    local lockdir ledger inflight captures rows recording id slug kind out verdict fact key msg when hold route last_fp="" last_at=0 last_extra=""
 
     if [ "$DRY_RUN" = 1 ]; then
         echo "config: parity_dir=$PARITY_DIR bin=$JSB_BIN plannow_dir=$PLANNOW_DIR now=$NOW"
@@ -409,14 +464,23 @@ main() {
     # into $inflight and exit 0, so the log line would parse as a row. Clear it, so a
     # jq failure fails the assignment and the main shell's trap ends the run.
     inflight=$(trap - ERR; jq -r "$INFLIGHT_FILTER" "$ledger")
+    captures=$(trap - ERR; jq -r "$CAPTURE_FILTER" "$ledger")
+    rows="$inflight"
+    for id in $captures; do
+        rows="${rows:+$rows$'\n'}$id jsb-capture-$id capture"
+    done
     recording="none"
     if [ -f "$PARITY_DIR/recordings/index.json" ]; then
         recording=$(jq -r '.current // "none"' "$PARITY_DIR/recordings/index.json" 2>/dev/null || echo "none")
     fi
 
-    while read -r id slug; do
+    while read -r id slug kind; do
         [ -n "$id" ] || continue
-        out=$(row_verdict "$id" "$slug")
+        if [ "$kind" = "capture" ]; then
+            out=$(capture_verdict "$id")
+        else
+            out=$(row_verdict "$id" "$slug")
+        fi
         verdict="${out%%$'\n'*}"
         case "$verdict" in
             ERROR:*|FIRE:*|KICK:*|STALL:*|WAIT:*) ;;
@@ -443,12 +507,13 @@ main() {
                 if [ -n "$hold" ]; then HOLD_NOTES[$key]="$hold"; fi ;;
             WAIT:*) ;;
         esac
-    done <<< "$inflight"
+    done <<< "$rows"
 
     if [ -n "$GH_ERROR" ]; then
         quiet_exit "gh pr list failed for $GH_ERROR; no action taken"
     fi
-    if [ -z "$inflight" ]; then FIRE_REASONS="no-row-in-flight"; fi
+    # A row waiting on its capture PR counts as in flight: the loop cannot port it yet.
+    if [ -z "$rows" ]; then FIRE_REASONS="no-row-in-flight"; fi
 
     printf '%s' "$ROW_LINES"
 

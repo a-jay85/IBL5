@@ -492,6 +492,8 @@ prefire_phpunit_select() { # <list-file>
 # In subset mode it writes test paths, relative to tools/postplan-harness/, to <list-file>.
 # There is no full mode. An error, a shared input, an unmapped file, or a selection
 # over PYTEST_CAP defers to CI, whose python-tests.yml runs the whole harness suite.
+# Any other changed bin/ file adds the harness tests that name its basename. When that
+# file alone, or the selection with it added, would pass PYTEST_CAP, only that file defers.
 PYTEST_HOME="tools/postplan-harness"
 PYTEST_CAP=25
 PYTEST_MODE=""
@@ -534,6 +536,31 @@ pytest_map_script() { # <repo-relative script path> <list-file>
     local esc
     esc=$(printf '%s' "${1##*/}" | sed 's/[.]/\\./g')
     pytest_grep_tests "(^|[^A-Za-z0-9_.-])${esc}([^A-Za-z0-9_-]|$)" "$2"
+}
+
+pytest_merge_scripts() { # <list-file> <file of changed bin/ paths>; adds each path's naming tests while the union stays within PYTEST_CAP
+    local out="$1" p k m one uni
+    [ -s "$2" ] || return 0
+    : >> "$out"
+    one=$(mktemp "${TMPDIR:-/tmp}/prefire-pyone.XXXXXX") || { pytest_defer "cannot create a temp file for the changed bin/ scripts"; return 0; }
+    uni="$one.u"
+    while IFS= read -r p; do
+        : > "$one"
+        if ! pytest_map_script "$p" "$one"; then pytest_defer "cannot search $PYTEST_HOME/tests for $p"; continue; fi
+        k=$(sort -u "$one" | wc -l | tr -d ' ')
+        [ "$k" -gt 0 ] || continue
+        PYTEST_TRIGGERED=1 # a changed bin/ file that a harness test names counts as a trigger
+        if [ "$k" -gt "$PYTEST_CAP" ]; then
+            pytest_defer "$k harness tests name the changed script, over the local cap of $PYTEST_CAP: $p"; continue
+        fi
+        if ! sort -u "$out" "$one" > "$uni"; then pytest_defer "cannot merge the tests that name $p"; continue; fi
+        m=$(wc -l < "$uni" | tr -d ' ')
+        if [ "$m" -gt "$PYTEST_CAP" ]; then
+            pytest_defer "$k harness tests name the changed script, and adding them would select $m, over the local cap of $PYTEST_CAP: $p"; continue
+        fi
+        mv -f "$uni" "$out" || pytest_defer "cannot merge the tests that name $p"
+    done < <(sort -u "$2")
+    rm -f "$one" "$uni"
 }
 
 prefire_pytest_select() { # <list-file>
@@ -587,10 +614,15 @@ prefire_pytest_select() { # <list-file>
                 after=$(wc -l < "$out" | tr -d ' ')
                 if [ "$after" -le "$before" ]; then pytest_defer "no harness test names the changed script: $path"; fi
                 continue ;;
+            bin/*)
+                printf '%s\n' "$path" >> "$changed.g"; continue ;;
             *) continue ;;
         esac
     done < "$changed"
     rm -f "$changed"
+    if [ "$PYTEST_MODE" = skip ]; then rm -f "$changed.g"; return 0; fi
+    pytest_merge_scripts "$out" "$changed.g"
+    rm -f "$changed.g"
     if [ "$PYTEST_MODE" = skip ]; then return 0; fi
     if [ "$PYTEST_TRIGGERED" -eq 0 ]; then
         PYTEST_MODE=skip; PYTEST_REASON="no harness trigger path changed against $base"; return 0

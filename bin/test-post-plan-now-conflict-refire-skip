@@ -93,12 +93,70 @@ case_origin_moved_runs_real_sync() {
     [ "$(cat "$TMP/out")" = DIVERGED-CONFLICT ] || { echo "stdout: $(cat "$TMP/out")"; exit 1; }
 }
 
-case_unset_env_is_silent() {
-    local line
-    line="$(grep -xF 'PP_CF_HEAD0="${POSTPLAN_CONFLICT_HEAD0:-}"' "$REPO/bin/post-plan-now")"
-    ( set -u; unset POSTPLAN_CONFLICT_HEAD0; eval "$line"; [ -z "$PP_CF_HEAD0" ] )
-    _run "" "$TMP/stub-sync"
-    _silent_sync
+case_env_var_not_read() {
+    local ppn="$REPO/bin/post-plan-now" reads inits
+    reads="$(grep -c 'POSTPLAN_CONFLICT_HEAD0:-' "$ppn" || true)"
+    [ "$reads" = 0 ] || { echo "post-plan-now still reads POSTPLAN_CONFLICT_HEAD0 ($reads lines)"; exit 1; }
+    inits="$(grep -cxF 'PP_CF_HEAD0=""' "$ppn" || true)"
+    [ "$inits" = 1 ] || { echo "want one PP_CF_HEAD0=\"\" line, got $inits"; exit 1; }
+}
+
+# _parse <args>: run the real script. --bogus always ends the list, so the parser exits
+# before the script does anything.
+_parse() {
+    PARSE_RC=0
+    env -u POSTPLAN_CONFLICT_HEAD0 "$REPO/bin/post-plan-now" "$@" --bogus \
+        >"$TMP/parse.out" 2>"$TMP/parse.err" || PARSE_RC=$?
+}
+
+# _parse_rejects <message> <args>: exit 1 and stderr names <message>.
+_parse_rejects() {
+    local msg="$1"; shift
+    _parse "$@"
+    [ "$PARSE_RC" = 1 ] || { echo "$*: want rc 1, got $PARSE_RC"; cat "$TMP/parse.err"; exit 1; }
+    if ! grep -qF -- "$msg" "$TMP/parse.err"; then
+        echo "$*: want '$msg', stderr was:"; cat "$TMP/parse.err"; exit 1
+    fi
+}
+
+case_flag_accepts_valid_sha() {
+    _parse_rejects "unknown argument '--bogus'" "--conflict-head0=$HEAD0"
+    if grep -qF -- '--conflict-head0 needs' "$TMP/parse.err"; then
+        echo "a valid sha was rejected:"; cat "$TMP/parse.err"; exit 1
+    fi
+}
+
+case_flag_rejects_bad_forms() {
+    local sha=0123456789abcdef0123456789abcdef01234567 upper gs bad
+    local want='needs a 40-character lowercase hex SHA'
+    upper="$(tr a-f A-F <<< "$sha")"
+    gs="$(printf 'g%.0s' {1..40})"
+    _parse_rejects 'takes the = form only' --conflict-head0 "$sha"
+    for bad in "" "${sha:0:39}" "${sha}a" "$upper" "$gs"; do
+        _parse_rejects "$want" "--conflict-head0=$bad"
+    done
+}
+
+# The usage gate saves argv and --resume-paused replays it, so the flag survives a pause.
+case_resume_argv_keeps_head0() {
+    local sid=00000000-0000-0000-0000-000000002097 flag field found=0 filters
+    flag="--conflict-head0=$HEAD0"
+    (
+        export IBL5_USAGE_GATE_STATE_DIR="$TMP/usage-state"
+        # shellcheck source=bin/lib/usage-gate.sh
+        . "$REPO/bin/lib/usage-gate.sh"
+        mkdir -p "$(usage_markers_dir)"
+        printf '{"runner":"post-plan-now"}\n' > "$(usage_markers_dir)/$sid.json"
+        usage_argv_save "$sid" --pr 9901 "$flag"
+        usage_resume_paused_args post-plan-now "$sid" > "$TMP/resumed.argv"
+    )
+    while IFS= read -r -d '' field; do
+        if [ "$field" = "$flag" ]; then found=1; fi
+    done < "$TMP/resumed.argv"
+    [ "$found" = 1 ] || { echo "resumed argv lost $flag"; tr '\0' '\n' < "$TMP/resumed.argv"; exit 1; }
+    filters="$(grep -cxF '    [ "$_a" = "--foreground" ] || _saved_args[${#_saved_args[@]}]="$_a"' \
+        "$REPO/bin/post-plan-now" || true)"
+    [ "$filters" = 1 ] || { echo "the _saved_args filter changed ($filters matching lines)"; exit 1; }
 }
 
 case_empty_head0_is_silent() {
@@ -202,9 +260,19 @@ case_call_site_pins() {
         echo "post-plan-now still calls wt-sync-tick directly"; exit 1
     fi
     [ "$(grep -cF 'ppn_presync_verdict "$ROOT"' "$ppn" || true)" = 1 ]
+    # The env unset runs before any child can inherit the variable.
+    local unset_at discard_at prefire_at
+    unset_at="$(grep -n '^unset POSTPLAN_CONFLICT_HEAD0$' "$ppn" | cut -d: -f1)"
+    discard_at="$(grep -n '_resume_discard=' "$ppn" | sed -n '1s/:.*//p')"
+    prefire_at="$(grep -n 'PREFIRE=' "$ppn" | sed -n '1s/:.*//p')"
+    [ "$(grep -c . <<< "$unset_at")" = 1 ] || { echo "want one unset line, got: $unset_at"; exit 1; }
+    [ -n "$discard_at" ] && [ -n "$prefire_at" ] || { echo "order pin anchors are gone"; exit 1; }
+    [ "$unset_at" -lt "$discard_at" ] || { echo "unset ($unset_at) is below _resume_discard ($discard_at)"; exit 1; }
+    [ "$unset_at" -lt "$prefire_at" ] || { echo "unset ($unset_at) is below PREFIRE ($prefire_at)"; exit 1; }
 }
 
-ALL_CASES="skip_when_head0_matches origin_moved_runs_real_sync unset_env_is_silent
+ALL_CASES="skip_when_head0_matches origin_moved_runs_real_sync env_var_not_read
+flag_accepts_valid_sha flag_rejects_bad_forms resume_argv_keeps_head0
 empty_head0_is_silent malformed_head0_length malformed_head0_charset ls_remote_failed
 ls_remote_tail_match tracking_ref_moved tracking_ref_missing head_is_head0
 dirty_untracked_real_sync dirty_modified_tracked dirty_unreadable_tracked status_failed

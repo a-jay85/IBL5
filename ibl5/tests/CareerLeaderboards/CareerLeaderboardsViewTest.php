@@ -347,6 +347,7 @@ final class CareerLeaderboardsViewTest extends TestCase
         $html = $this->view->renderFilterForm([]);
 
         $this->assertStringContainsString('type="checkbox" role="switch" name="retirees" value="1" id="cl-retirees"', $html);
+        $this->assertMatchesRegularExpression('/id="cl-retirees"[^>]*\sswitch(?=[\s>])/', $html);
         $this->assertMatchesRegularExpression('/id="cl-retirees"[^>]*checked/', $html);
         $this->assertStringContainsString('>Retired?</label>', $html);
     }

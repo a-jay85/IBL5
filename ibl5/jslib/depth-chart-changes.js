@@ -203,7 +203,8 @@
         }
     }
 
-    // Expose for external callers (saved-depth-charts.js, resetDepthChart)
+    // Expose for external callers (saved-depth-charts.js, depth-chart-mobile.js,
+    // and the 'depth-chart-reset' action in ui-actions.js)
     window.IBL_recalculateDepthChartGlows = recalculateAll;
 
     function initDepthChartChanges() {

@@ -70,7 +70,7 @@ class DebugOutputTest extends TestCase
         }
 
         $this->assertStringContainsString(
-            '<script src="/ibl5/jslib/ui-actions.js?v=1234567890" defer></script>',
+            '<script src="/ibl5/jslib/ui-actions.js?v=1234567890"></script>',
             $output,
         );
     }

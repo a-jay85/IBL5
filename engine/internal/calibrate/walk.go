@@ -23,14 +23,17 @@ const maxEntryBytes = 128 << 20
 // canonicalMember maps a lowercased member basename to the canonical name it is
 // extracted as. Writing canonical names (not the zip's own casing) guarantees a
 // stable stem for validate.findTriples and a known path for the season reader's
-// backup.ReadSco. IBL5.plb (depth chart) is extracted when present but is NOT
-// required (see requiredMembers) — a snapshot lacking it validates with zero
-// minutes, reported by the harness as MissingPlb.
+// backup.ReadSco. IBL5.plb (depth chart), IBL5.lge (league options) and
+// IBL5.fro (staff) are extracted when present but are NOT required (see
+// requiredMembers). A snapshot lacking the .plb validates with zero minutes
+// (MissingPlb). One lacking the .lge keeps coaching neutral (MissingLge).
 var canonicalMember = map[string]string{
 	"ibl5.plr": "IBL5.plr",
 	"ibl5.sch": "IBL5.sch",
 	"ibl5.sco": "IBL5.sco",
 	"ibl5.plb": "IBL5.plb",
+	"ibl5.lge": "IBL5.lge",
+	"ibl5.fro": "IBL5.fro",
 }
 
 // requiredMembers are the canonical members that MUST all be present for a

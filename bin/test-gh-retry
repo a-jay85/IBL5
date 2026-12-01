@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 #
-# bin/test-gh-retry — regression harness for bin/lib/gh-retry.sh (gh_retry, gh_retry_json).
+# bin/test-gh-retry — regression harness for bin/lib/gh-retry.sh (gh_retry, gh_retry_json, gh_retry_rl).
 #
 # A scripted stub command stands in for `gh`: each invocation consumes the next
 # line of a script file (`<exit-code>|<stderr-text>|<stdout-text>`, last line
@@ -44,13 +44,20 @@ STUB
 cat > "$T/bin/sleep" <<'STUB'
 #!/bin/bash
 echo "$1" >> "$T/sleeps"
+[ -f "$T/now" ] && echo $(( $(cat "$T/now") + $1 )) > "$T/now"
 exit 0
 STUB
-chmod +x "$T/bin/fakegh" "$T/bin/sleep"
+# A stub `date`: `date +%s` prints $T/now when it exists, so sleeps move a fake clock.
+cat > "$T/bin/date" <<'STUB'
+#!/bin/bash
+if [ "${1:-}" = +%s ] && [ -f "$T/now" ]; then cat "$T/now"; exit 0; fi
+exec /bin/date "$@"
+STUB
+chmod +x "$T/bin/fakegh" "$T/bin/sleep" "$T/bin/date"
 
 # reset_case <script-line>... — fresh state for one case.
 reset_case() {
-    rm -rf "$T/count" "$T/sleeps" "$T/o" "$T/e" "$T/rc" "$T/marker" "$T/tmp"
+    rm -rf "$T/count" "$T/sleeps" "$T/o" "$T/e" "$T/rc" "$T/marker" "$T/tmp" "$T/now" "$T/rlmark" "$T/notice"
     mkdir -p "$T/tmp"
     printf '%s\n' "$@" > "$T/script"
 }
@@ -75,6 +82,26 @@ run_case() {
 
 count_of() { if [ -f "$T/count" ]; then cat "$T/count"; else echo absent; fi; }
 slurp()    { if [ -f "$1" ]; then cat "$1"; else echo absent; fi; }
+
+# rl_case <deadline-offset|UNSET|EMPTY|literal:VALUE> <script-line>... — runs
+# gh_retry_rl fakegh on a fake clock at 1800000000 with IBL5_GH_RL_DEADLINE set
+# from the first argument. IBL5_GH_RL_MARK / IBL5_GH_RL_NOTICE pass through when set.
+RL_NOW=1800000000
+rl_case() {
+    local dl="$1"
+    shift
+    reset_case "$@"
+    echo "$RL_NOW" > "$T/now"
+    case "$dl" in
+        UNSET) unset IBL5_GH_RL_DEADLINE ;;
+        EMPTY) export IBL5_GH_RL_DEADLINE="" ;;
+        literal:*) export IBL5_GH_RL_DEADLINE="${dl#literal:}" ;;
+        *) export IBL5_GH_RL_DEADLINE="$((RL_NOW + dl))" ;;
+    esac
+    run_case "0 0 0" gh_retry_rl
+    unset IBL5_GH_RL_DEADLINE IBL5_GH_RL_MARK IBL5_GH_RL_NOTICE
+}
+iso_at() { jq -rn --argjson e "$1" '$e | todateiso8601'; }
 
 # --- G1 ---
 reset_case '1|HTTP 502: Bad Gateway|partial-1' '1|HTTP 503: Service Unavailable|partial-2' '0||ok-3'
@@ -264,5 +291,113 @@ reset_case '0||'
 run_case "0 0" gh_retry
 h_eq "J13-strict-empty-body-unchanged rc" "0" "$(slurp "$T/rc")"
 h_eq "J13-strict-empty-body-unchanged attempts" "1" "$(count_of)"
+
+# --- G12 ---
+reset_case '1|GraphQL: API rate limit already exceeded for user ID 1.|' '0||ok'
+run_case "0 0 0"
+h_eq "G12-strict-graphql-rl-unchanged rc" "1" "$(slurp "$T/rc")"
+h_eq "G12-strict-graphql-rl-unchanged attempts" "1" "$(count_of)"
+h_absent "G12-strict-graphql-rl-unchanged no sleep" "$T/sleeps"
+
+# --- J14 ---
+reset_case '1|GraphQL: API rate limit already exceeded for user ID 1.|' '0||[]'
+run_case "0 0" gh_retry_json
+h_eq "J14-json-graphql-rl-unchanged rc" "0" "$(slurp "$T/rc")"
+h_eq "J14-json-graphql-rl-unchanged attempts" "2" "$(count_of)"
+
+GQ='1|GraphQL: API rate limit already exceeded for user ID 1.|'
+
+# --- R1 ---
+rl_case 3600 "$GQ" "0||$(iso_at $((RL_NOW + 60)))" '0||ok'
+h_eq "R1-graphql-wait-then-ok rc" "0" "$(slurp "$T/rc")"
+h_eq "R1-graphql-wait-then-ok stdout" "ok" "$(slurp "$T/o")"
+h_eq "R1-graphql-wait-then-ok attempts" "3" "$(count_of)"
+h_eq "R1-graphql-wait-then-ok sleeps" "65" "$(slurp "$T/sleeps")"
+h_contains "R1-graphql-wait-then-ok notice" "$(slurp "$T/e")" "gh-retry: rate limited (graphql): sleeping 65s"
+h_contains "R1-graphql-wait-then-ok replays stderr" "$(slurp "$T/e")" "API rate limit already exceeded"
+
+# --- R2 ---
+rl_case 3600 "$GQ" "0||$(iso_at $((RL_NOW - 500)))" '0||ok'
+h_eq "R2-past-reset-floors-30 sleeps" "30" "$(slurp "$T/sleeps")"
+h_eq "R2-past-reset-floors-30 rc" "0" "$(slurp "$T/rc")"
+
+# --- R3 ---
+rl_case 3600 "$GQ" '1|HTTP 502: Bad Gateway|' '0||ok'
+h_eq "R3-probe-fails-fallback-60 sleeps" "60" "$(slurp "$T/sleeps")"
+h_eq "R3-probe-fails-fallback-60 rc" "0" "$(slurp "$T/rc")"
+
+# --- R3b ---
+rl_case 3600 "$GQ" '0||not-a-date' '0||ok'
+h_eq "R3b-unparsable-reset-fallback-60 sleeps" "60" "$(slurp "$T/sleeps")"
+
+# --- R4 ---
+rl_case 40 "$GQ" "0||$(iso_at $((RL_NOW + 600)))" "$GQ"
+h_eq "R4-cap rc" "1" "$(slurp "$T/rc")"
+h_eq "R4-cap attempts" "3" "$(count_of)"
+h_eq "R4-cap sleeps" "40" "$(slurp "$T/sleeps")"
+h_contains "R4-cap no wait time left" "$(slurp "$T/e")" "no wait time left before the deadline"
+
+# --- R5 ---
+rl_case 3600 '1|HTTP 404: Not Found|'
+h_eq "R5-404-fails-fast rc" "1" "$(slurp "$T/rc")"
+h_eq "R5-404-fails-fast attempts" "1" "$(count_of)"
+h_absent "R5-404-fails-fast no sleep" "$T/sleeps"
+h_not_contains "R5-404-fails-fast no gh-retry line" "$(slurp "$T/e")" "gh-retry:"
+
+# --- R6 ---
+rl_case 3600 '1||'
+h_eq "R6-silent-fails-fast rc" "1" "$(slurp "$T/rc")"
+h_eq "R6-silent-fails-fast attempts" "1" "$(count_of)"
+h_absent "R6-silent-fails-fast no sleep" "$T/sleeps"
+
+# --- R7 ---
+rl_case 3600 '1|HTTP 403: API rate limit exceeded for user ID 1.|' "0||$((RL_NOW + 100))" '0||ok'
+h_eq "R7-core-403-rest-reset sleeps" "105" "$(slurp "$T/sleeps")"
+h_eq "R7-core-403-rest-reset rc" "0" "$(slurp "$T/rc")"
+h_contains "R7-core-403-rest-reset rate limited (core)" "$(slurp "$T/e")" "rate limited (core)"
+
+# --- R8 ---
+rl_case 3600 '1|HTTP 429: Too Many Requests|' '0||ok'
+h_eq "R8-429-no-probe attempts" "2" "$(count_of)"
+h_eq "R8-429-no-probe sleeps" "60" "$(slurp "$T/sleeps")"
+h_contains "R8-429-no-probe rate limited (secondary)" "$(slurp "$T/e")" "rate limited (secondary)"
+
+# --- R9 ---
+rl_case UNSET "$GQ" '0||ok'
+h_eq "R9-deadline-unset rc" "1" "$(slurp "$T/rc")"
+h_eq "R9-deadline-unset attempts" "1" "$(count_of)"
+h_absent "R9-deadline-unset no sleep" "$T/sleeps"
+
+# --- R9b ---
+rl_case EMPTY "$GQ" '0||ok'
+h_eq "R9b-deadline-empty rc" "1" "$(slurp "$T/rc")"
+h_eq "R9b-deadline-empty attempts" "1" "$(count_of)"
+h_absent "R9b-deadline-empty no sleep" "$T/sleeps"
+
+# --- R10 ---
+rl_case literal:abc '0||ok'
+h_eq "R10-bad-deadline rc" "64" "$(slurp "$T/rc")"
+h_eq "R10-bad-deadline attempts" "absent" "$(count_of)"
+h_contains "R10-bad-deadline IBL5_GH_RL_DEADLINE must be epoch seconds" "$(slurp "$T/e")" "IBL5_GH_RL_DEADLINE must be epoch seconds"
+
+# --- R11 ---
+rl_case 3600 '1|HTTP 404: Not Found (see rate limit docs)|'
+h_eq "R11-near-miss-404 rc" "1" "$(slurp "$T/rc")"
+h_eq "R11-near-miss-404 attempts" "1" "$(count_of)"
+h_absent "R11-near-miss-404 no sleep" "$T/sleeps"
+rl_case 3600 '1|GraphQL: Could not resolve to a PullRequest with the number of 1.|'
+h_eq "R11-near-miss-graphql rc" "1" "$(slurp "$T/rc")"
+h_eq "R11-near-miss-graphql attempts" "1" "$(count_of)"
+h_absent "R11-near-miss-graphql no sleep" "$T/sleeps"
+
+# --- R12 ---
+export IBL5_GH_RL_MARK="$T/rlmark" IBL5_GH_RL_NOTICE="$T/notice"
+rl_case 3600 "$GQ" "0||$(iso_at $((RL_NOW + 60)))" '0||ok'
+h_exists "R12-marker-written" "$T/rlmark"
+h_contains "R12-notice rate limited (graphql)" "$(slurp "$T/notice")" "rate limited (graphql)"
+h_not_contains "R12-notice not on stderr" "$(slurp "$T/e")" "gh-retry: rate limited"
+export IBL5_GH_RL_MARK="$T/rlmark"
+rl_case 3600 '1|HTTP 404: Not Found|'
+h_absent "R12-no-marker-without-wait" "$T/rlmark"
 
 h_done

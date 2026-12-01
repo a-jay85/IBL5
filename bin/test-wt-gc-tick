@@ -978,7 +978,9 @@ path_str="$(grep -A1 '<key>PATH</key>' "$PLIST_OUT" | tail -n 1 | sed -e 's/^[[:
 for comp in /opt/homebrew/bin /usr/bin /bin /usr/sbin; do
     case ":$path_str:" in *":$comp:"*) ;; *) note_err "PATH lacks $comp (got: $path_str)" ;; esac
 done
-[ "$(grep -c '\$' "$PLIST_OUT")" = 0 ] || note_err "plist contains a '\$'"
+# The ADR-0285 exec wrap is the one `$` the plist may hold.
+_g13_body="$(<"$PLIST_OUT")"
+case "${_g13_body//'<string>exec "$0" "$@"</string>'/}" in *'$'*) note_err "plist contains a '\$'" ;; esac
 [ "$(grep -c '<string></string>' "$PLIST_OUT")" = 0 ] || note_err "plist contains an empty <string>"
 if [ "$(uname -s)" = Darwin ] && command -v plutil >/dev/null 2>&1; then
     plutil -lint - < "$PLIST_OUT" >/dev/null 2>&1 || note_err "plutil -lint rejected the plist"
@@ -1026,7 +1028,8 @@ grep -q 'unbound variable' "$CD/out" && note_err "unbound variable"
 grep -qE '<string>/[^<$]+/\.claude/projects/-Users-ajaynicolas-GitHub-IBL5/wt-gc/launchd-stdout\.log</string>' "$CD/out" \
     || note_err "no absolute home-based log path"
 grep -qE ':/[^<$:]+/\.local/bin</string>' "$CD/out" || note_err "PATH lacks an absolute home .local/bin"
-[ "$(grep -c '\$' "$CD/out")" = 0 ] || note_err "output contains a '\$'"
+_g15_body="$(<"$CD/out")"
+case "${_g15_body//'<string>exec "$0" "$@"</string>'/}" in *'$'*) note_err "output contains a '\$'" ;; esac
 finish_case
 fi
 

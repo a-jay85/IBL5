@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-11-17
+last_verified: 2026-11-30
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -19,6 +19,7 @@ Reverse-engineered specifications for the binary and text data files produced by
 - [IBL5.trn — Transactions](#ibl5trn--transactions)
 - [IBL5.asw — All-Star Weekend](#ibl5asw--all-star-weekend)
 - [IBL5.eng — League Tuning File](#ibl5eng--league-tuning-file)
+- [IBL5.fro: Staff File and Coaching Option](#ibl5fro-staff-file-and-coaching-option)
 - [Shared Conventions](#shared-conventions)
 
 ---
@@ -848,6 +849,48 @@ The 9 categories are exactly the 9 **volume** rating categories carried per-play
 - **Not consumed by simulation:** no per-possession function references these fields — they are a load → save round-trip cache. The values are an inherited default, not engine-authored (the per-48-minute rate machine that exists produces ~27-magnitude numbers, not 301). Treat as informational only, not engine-fidelity calibration.
 
 Full reverse-engineering trace lives in the JSB 5.60 master reference (`00_MASTER_REFERENCE.md`, ".ENG File" section).
+
+---
+
+## IBL5.fro: Staff File and Coaching Option
+
+The `.fro` file holds one record per coach. The `.lge` file holds the league option that says which coaches the game uses. The Go engine reads both through `backup.ReadStaffAdj` in `engine/internal/backup/staff.go`, which also carries the disassembly citations.
+
+### .lge option bytes
+
+| Offset (decimal) | Meaning when ASCII `1` |
+|------------------|------------------------|
+| 10432 | Use individual team coaches |
+| 10482 | Do not use team scouting and coaching |
+
+| 10432 | 10482 | Mode | Engine behavior |
+|---|---|---|---|
+| 0 | 0 | Own team staff | Reads the `.fro` team records |
+| 1 | 0 | Individual coaches | Rejected with `ErrIndividualCoaches` (team mapping untraced) |
+| either | 1 | No scouting or coaching | Every team neutral |
+
+### .fro layout
+
+- Records are 1000 bytes. Corpus files hold 600 records.
+- Team N reads record 200+N-1 (zero-based).
+- The transition setting sits at record offset 124, 2 ASCII bytes, space padded.
+
+| Value | Break-roll threshold adjust |
+|---|---|
+| 5 | +1 |
+| 4 | +1 when the possession coin is 1 |
+| 3 | 0 |
+| 2 | -1 when the possession coin is 1 |
+| 1 | -1 |
+| other | 0 |
+
+The raw value travels in the bundle as `teams[].strategy_adj`. All-star games (game types 5 and 6) take no adjust.
+
+### Open point
+
+The team-to-record mapping comes from static disassembly. The step that copies the loader's coach array into the array the game simulator reads is not visible there, and no live memory read of the field exists.
+
+This section supersedes ADR-0085, which calls the source of this field open and names the `.lge` file.
 
 ---
 

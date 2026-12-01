@@ -6,6 +6,9 @@
 	<string>com.ibl5.approve-click-tick</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>exec "$0" "$@"</string>
 		<string>@MAIN_WT@/bin/approve-click-tick</string>
 		<string>--tick</string>
 	</array>

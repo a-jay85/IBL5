@@ -277,7 +277,8 @@ _row_xargs_words() {
 # PLAN_ROW_SCHEME_RE is a scheme:// URL anywhere in a row, quoted text included.
 PLAN_ROW_SCHEME_RE='[A-Za-z][A-Za-z0-9+.-]*://'
 # PLAN_ROW_CURL_WORD_RE is curl as a whole word anywhere in a row, quoted text
-# included. curl) and "curl" match. mycurl, bin/curl and curl-config do not.
+# included. curl) and "curl" match. mycurl, curl-config and a path ending in
+# /curl do not.
 PLAN_ROW_CURL_WORD_RE='(^|[^[:alnum:]_./-])curl([^[:alnum:]_./-]|$)'
 
 row_runs_in_ci() {

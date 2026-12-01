@@ -212,6 +212,14 @@ class CoveringReviewPostTest(unittest.TestCase):
         self.assertEqual(len(calls["comments"]), 1)
         self.assertNotIn("reviewed-head", calls["comments"][0])
 
+    def test_failed_off_diff_comment_posts_no_covering_review(self):
+        live, calls = _cover_live({"a.py": {3}}, fail_comment_at=0)
+        with self.assertRaises(HarnessError):
+            live.post_review_findings(7, COVER_HEAD, "Code review", self._mixed(),
+                                      covers_head=True)
+        self.assertEqual(calls["reviews"], [])
+        self.assertEqual(calls["comments"], [])
+
     def test_landed_inline_review_leaves_comment_unmarked(self):
         _, calls = self._post({"a.py": {3}}, self._mixed())
         self.assertEqual(calls["reviews"][0][0]["body"], "### Code review")

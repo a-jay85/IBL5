@@ -7,7 +7,7 @@ import types
 import pytest
 
 import runner
-from harness import cifix, cifix_ship
+from harness import cifix, cifix_ship, fidelity
 from harness.ciwatch import CiOutcome
 from harness.state import RunResult, TerminalState
 
@@ -108,6 +108,36 @@ def test_skip_note_makes_no_spend_claim():
     note = cifix.own_gate_skip_note([GATE], [RECORDED])
     assert GATE in note and RECORDED in note
     assert "LLM attempt" not in note and "rerun probe" not in note
+
+
+def test_own_gate_skip_note_names_gate_and_its_test_harness():
+    note = cifix.own_gate_skip_note(["bin/check-foo"], ["test-check-foo"])
+    assert "bin/check-foo" in note
+    assert "bin/test-check-foo" in note
+    assert "a human must patch" in note
+
+
+# ---------------------------------------------------------------------------
+# ci-fix-only deny: bin/test-check-* self-tests (backlog#2079)
+# ---------------------------------------------------------------------------
+
+def test_ci_fix_denied_edits_adds_gate_test_harness():
+    got = cifix.ci_fix_denied_edits(["bin/test-check-foo", "ibl5/x.php"])
+    assert got == ["bin/test-check-foo"]
+    # Every other fixer keeps its deny list.
+    assert fidelity.denied_gate_edits(["bin/test-check-foo"]) == []
+    assert cifix.ci_fix_denied_edits(["bin/check-foo"]) == ["bin/check-foo"]
+
+
+def test_ci_fix_denied_edits_ignores_near_miss_paths():
+    for path in ("tests/bin/test-check-foo", "bin/test-plan-checks-block", "bin/test-checker"):
+        assert cifix.ci_fix_denied_edits([path]) == [], path
+
+
+def test_ci_fix_prompt_forbids_gate_test_edits():
+    prompt = cifix.ci_fix_prompt(1, 1, ["Meta checks"], {}, "/tmp/d.patch", [])
+    assert cifix.CIFIX_GATE_TEST_DENY_TEXT in prompt
+    assert fidelity.GATE_EDIT_DENY_TEXT in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +403,20 @@ def test_ci_fix_loop_carries_no_change_reply(monkeypatch, tmp_path):
     body = _trail_text(gh)
     assert FIXER_REPLY in body
     assert "ended no-change" in body
+
+
+class _GateTestEditGit(CiFixGit):
+    """The fix commit edits a gate self-test; the PR diff itself touches none."""
+
+    def changed_files(self, ref):
+        return ["bin/test-check-foo"] if ref.endswith("^") else []
+
+
+def test_ci_fix_loop_refuses_fix_commit_editing_gate_test_harness(monkeypatch, tmp_path):
+    git, gh, llm = _GateTestEditGit(), MetaLogGh(), _ReplyLlm()
+    _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"], commit=("b" * 40,))
+    assert "error:gate-path-edit" in _trail_text(gh)
+    assert git.pushes == 0
 
 
 def test_ci_fix_loop_carries_gate_path_edit_reply(monkeypatch, tmp_path):

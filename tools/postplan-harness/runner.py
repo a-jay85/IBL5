@@ -2945,7 +2945,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             last = "no-change"
             _keep_reply(replies, attempt, "no-change", reply)
         else:
-            gate_hits = fidelity.denied_gate_edits(git.changed_files(f"{new}^"))
+            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^"))
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
                                                           new, log):
                 gate_hits = []

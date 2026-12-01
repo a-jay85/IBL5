@@ -1,7 +1,8 @@
 from __future__ import annotations
 import re
 from .adapters.llm import MODEL_MAP
-from .fidelity import GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATION_DENIED_TOOLS
+from .fidelity import (GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATION_DENIED_TOOLS,
+                       denied_gate_edits)
 from .rules_budget_carveout import carveout_prompt_text
 
 CI_FIX_MODEL = "opus"                       # alias; call_tooled allowlists it
@@ -199,6 +200,23 @@ def meta_skip_note(checks: list[str]) -> str:
             f"LLM attempt was spent")
 
 
+GATE_TEST_PREFIX = "bin/test-check-"
+CIFIX_GATE_TEST_DENY_TEXT = (
+    "Do NOT edit any bin/test-check-* file. Each one is a gate's self-test. When one "
+    "fails, a human decides whether the gate or its test is wrong, and the harness "
+    "refuses a fix commit that touches one."
+)
+
+
+def ci_fix_denied_edits(paths: list[str]) -> list[str]:
+    """Paths in a ci-fix commit the harness refuses: every gate-owning path
+    (fidelity.denied_gate_edits) plus every bin/test-check-* self-test. Only
+    ci-fix applies the second half (backlog#2079)."""
+    hits = list(denied_gate_edits(paths))
+    hits += [p for p in paths if p.startswith(GATE_TEST_PREFIX) and p not in hits]
+    return hits
+
+
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
                   proposal_path: str = "", rules_carveout: tuple[str, ...] = ()) -> str:
@@ -225,6 +243,8 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
         "Reply FLAKY (and make NO edits) only for an infrastructure failure: runner outage, network timeout, cancelled job. A dependency security advisory is never FLAKY, even when this diff did not touch the dependency.",
         "",
         GATE_EDIT_DENY_TEXT,
+        "",
+        CIFIX_GATE_TEST_DENY_TEXT,
         *(["", carveout_prompt_text(rules_carveout)] if rules_carveout else []),
         "",
         "The following Bash commands are denied: git push, git commit, gh pr merge, gh pr review, gh api, gh pr edit are denied; the harness commits and pushes.",
@@ -320,13 +340,18 @@ def own_gate_attribution(names: list[str], recorded: list[str], gate_paths: list
     return sorted(gates)
 
 
+def gate_harness_path(gate: str) -> str:
+    """bin/test-check-Y for gate bin/check-Y: the self-test that phase 2 recorded."""
+    return "bin/test-" + gate[len("bin/"):]
+
+
 def own_gate_skip_note(gates: list[str], recorded: list[str]) -> str:
     """Survivor-comment and log reason for an own-gate skip. Names every gate file."""
-    joined = ", ".join(gates)
+    joined = ", ".join(f"{g} (self-test {gate_harness_path(g)})" for g in gates)
     return (f"ci-fix skipped: {META_CHECK_NAME} failed on {', '.join(recorded)}, which "
             f"phase 2 already reported locally. The failing gate {joined} is a file this "
-            f"PR changes, and ci-fix cannot edit gate-owned files, so a human must patch "
-            f"{joined}.")
+            f"PR changes, and ci-fix cannot edit gate-owned files or gate self-tests, so a "
+            f"human must patch the gate or its self-test: {joined}.")
 
 
 FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1,804

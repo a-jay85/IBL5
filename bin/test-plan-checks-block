@@ -694,6 +694,7 @@ chk 'xargs -r curl local' eq "$(route 'printf x | xargs -r curl')" 'LOCAL'
 chk 'curl) local' eq "$(route 'test "$(printf x | xargs curl)" = 1')" 'LOCAL'
 chk 'mycurl is not curl' eq "$(route 'printf x | xargs mycurl -s')" 'CI db web'
 chk 'bin/curl is not curl' eq "$(route 'printf x | xargs bin/curl -s')" 'CI db web'
+chk './bin/curl is not curl' eq "$(route 'printf x | xargs ./bin/curl -s')" 'CI db web'
 chk 'unbalanced quote local' eq "$(route "printf 'a | xargs go test")" 'LOCAL'
 # xroute <setup> <row> sources the lib in a child shell, runs <setup> there,
 # then prints CI or LOCAL.

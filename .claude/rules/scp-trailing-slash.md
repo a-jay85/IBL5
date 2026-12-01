@@ -1,6 +1,6 @@
 ---
 description: scp -r with a trailing slash on the source copies directory contents rather than the named directory — omit the trailing slash. Enforced at review time by Agent E Topic 3.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 paths:
   - ".github/workflows/db-backup.yml"
   - ".github/workflows/main.yml"
@@ -55,6 +55,8 @@ the slash.
 
 ## Enforcement
 
-Agent E Topic 3 in `.claude/review-shared/_shell-workflow-agent.md` checks this at review time on
-every PR that touches a shell script or a workflow file. Agent E is launched by `/post-plan`
-Phase 4B and `/pr-review` Step 3.
+Agent E Topic 3 in `.claude/review-shared/_shell-workflow-agent.md` describes this review-time check.
+`/pr-review` Step 3 launches Agent E when the PR touches a shell script or a workflow file. The
+compiled post-plan harness launches no Agent E of its own. After it posts its verdict comment it runs
+`.claude/review-shared/scripts/review-owed.sh`, which fires `bin/pr-review-now` when the PR still
+owes a `/pr-review`.

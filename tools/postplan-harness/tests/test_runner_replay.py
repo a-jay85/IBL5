@@ -1,3 +1,4 @@
+import copy
 import glob
 import json
 import os
@@ -20,6 +21,7 @@ from harness import cifix, ciwatch, schemas
 from harness.armable import manual_testing_clearance
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
 from harness.review import VERIFIER_PURPOSES
+from tests.arming_scenarios import docs_only_fixture, run_scenario
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -65,7 +67,7 @@ CANNED = {
 
 def run_slug(slug, canned=CANNED):
     out = tempfile.mkdtemp(prefix=f"postplan-test-{slug}-")
-    llm = FixtureLlm(UsageLedger(), canned)
+    llm = FixtureLlm(UsageLedger(), copy.deepcopy(canned))
     res = runner.run(load(slug), out, llm, mode="replay", headless=True)
     return res, out
 
@@ -80,7 +82,7 @@ def test_replay_mode_skips_manual_testing_and_leaves_empty_dict():
 
 
 def test_docs_only_arms_no_review_calls():
-    res, out = run_slug("backlog-l6-done")
+    res, out = run_scenario(docs_only_fixture(), CANNED)
     assert res.terminal == TerminalState.SHIPPED_ARMED
     assert res.classification.docs_only and res.classification.non_code_only
     purposes = [c.purpose for c in res.ledger.calls]
@@ -106,6 +108,19 @@ def test_manual_held_visual_pr():
     assert {c.number for c in res.arm.holds} >= {1, 7}
 
 
+@pytest.mark.parametrize("helper", ["run_slug", "run_scenario"])
+def test_replay_helpers_leave_canned_replies_untouched(monkeypatch, helper):
+    # A docs-only run rewrites commit_subject on whatever object FixtureLlm hands back.
+    monkeypatch.setitem(globals(), "load", lambda slug: docs_only_fixture())
+    canned = copy.deepcopy(CANNED)
+    canned["pr-copy"]["commit_subject"] = "chore: replay commit"
+    if helper == "run_slug":
+        run_slug("arming-docs-only", canned)
+    else:
+        run_scenario(docs_only_fixture(), canned)
+    assert canned["pr-copy"]["commit_subject"] == "chore: replay commit"
+
+
 def test_finding_at_80_blocks_arming():
     canned = dict(CANNED)
     canned["review-agent-a"] = [{"path": "ibl5/x.php", "line": 3, "body": "real bug"}]
@@ -120,9 +135,10 @@ def test_finding_at_80_blocks_arming():
 def test_llm_safety_verdict_can_add_hold():
     canned = dict(CANNED)
     canned["safety-verdict"] = {"holds": ["new UI needs visual judgment"]}
-    res, _ = run_slug("backlog-l6-done", canned)
+    res, _ = run_scenario(docs_only_fixture(), canned)
+    assert "safety-verdict" in [c.purpose for c in res.ledger.calls]
     assert res.terminal == TerminalState.SHIPPED_HELD
-    assert any(c.number == 9 for c in res.arm.holds)
+    assert {c.number for c in res.arm.holds} == {9}
 
 
 def test_no_mutating_gh_commands_ever_executed():

@@ -544,8 +544,18 @@ _oa_finish_record() { # sets rec_mode, rec_head and rec_diff from this login's n
         _oa_refuse 4 "the head is still $head, the commit the fix-first condition was recorded on. Push the fix, then run --finish again."
     fi
 }
+# prefire-verify's line for an unreachable worktree DB, copied from bin/pr-refire-after-job.
+# Its "main DB" form needs the main stack, which a worktree start cannot supply.
+# bin/test-owner-approve case oa_db_down_re_matches_prra pins both copies equal.
+DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
+_oa_prefire_run() { # one prefire-verify run (uses _oa_prefire's pf_args); output to $tmpd/prefire.out and stderr
+    local rc=0
+    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) > "$tmpd/prefire.out" 2>&1 || rc=$?
+    cat "$tmpd/prefire.out" >&2
+    return "$rc"
+}
 _oa_prefire() {
-    local wt_head rc plan_file
+    local wt_head rc plan_file slug src why=""
     local -a pf_args=()
     [ -n "$OA_WT" ] || _oa_refuse 4 "no worktree is checked out on $branch, so prefire-verify cannot run on the fixed head."
     wt_head=$(git -C "$OA_WT" rev-parse HEAD 2>/dev/null)
@@ -553,8 +563,21 @@ _oa_prefire() {
     [ -z "$(git -C "$OA_WT" status --porcelain 2>/dev/null)" ] || _oa_refuse 4 "worktree $OA_WT has uncommitted changes, so prefire-verify would not test the pushed head."
     plan_file="$HOME/claude-plans/$branch.md"
     [ -f "$plan_file" ] && pf_args=(--plan "$plan_file")
-    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) >&2; rc=$?
-    [ "$rc" -eq 0 ] || _oa_refuse 4 "bin/lib/prefire-verify exited $rc in $OA_WT (1 a check failed, 3 a prerequisite is missing, 4 the tree changed)."
+    rc=0; _oa_prefire_run || rc=$?
+    # backlog#2142: a worktree DB that is down gets one stack start and one retry, as in
+    # bin/pr-refire-after-job. bin/wt-stack stop acts only on a stack its start brought up.
+    if [ "$rc" -eq 3 ] && grep -qE -- "$DB_DOWN_RE" "$tmpd/prefire.out"; then
+        slug=${OA_WT##*/}
+        src=0; (cd "$OA_WT" && "$OA_ROOT/bin/wt-stack" start "$slug" --seed --force) >&2 || src=$?
+        if [ "$src" -eq 0 ]; then
+            rc=0; _oa_prefire_run || rc=$?
+        else
+            why=" (bin/wt-stack start exited $src, no retry)"
+        fi
+        (cd "$OA_WT" && "$OA_ROOT/bin/wt-stack" stop "$slug") >&2 \
+            || printf 'owner-approve: bin/wt-stack stop %s failed; stop it by hand\n' "$slug" >&2
+    fi
+    [ "$rc" -eq 0 ] || _oa_refuse 4 "bin/lib/prefire-verify exited $rc in $OA_WT (1 a check failed, 3 a prerequisite is missing, 4 the tree changed)$why."
 }
 
 # The newest sticky's "id:updated_at", or "none". Same selection as _oa_verdict.

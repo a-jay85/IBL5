@@ -930,6 +930,85 @@ finish_prefire_prereq() {
     want_posted "exited 3"
     refute_gh "pr edit"
 }
+# backlog#2142: a worktree DB that is down gets one bin/wt-stack start and one prefire retry.
+pf_setup() { # <case>: the finish_arms setup, run left to the case
+    fresh "$1"
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    new_commit
+    seed_ready
+}
+pf_count() { if [ -f "$FX/pf.log" ]; then wc -l < "$FX/pf.log" | tr -d ' '; else echo 0; fi; }
+stack_count() { # <start|stop>: wt-stack calls of that kind on this case's worktree
+    local n
+    n=$(grep -cE "^wt-stack $1 $CASE( |\$)" "$FX/events.log" 2>/dev/null) || n=0
+    printf '%s' "$n"
+}
+finish_prefire_db_down_retries() {
+    pf_setup finish_prefire_db_down_retries
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_out "RESULT: armed"
+    [ "$(pf_count)" = 2 ] || note "prefire-verify ran $(pf_count) times, want 2"
+    grep -qE "^wt-stack start $CASE --seed --force " "$FX/events.log" 2>/dev/null || note "no 'wt-stack start $CASE --seed --force' call"
+    [ "$(stack_count start)" = 1 ] || note "wt-stack start ran $(stack_count start) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+}
+finish_prefire_db_down_retry_fails() {
+    pf_setup finish_prefire_db_down_retry_fails
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    printf 3 > "$FX/pf.log.rc.2"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 2 ] || note "prefire-verify ran $(pf_count) times, want 2"
+    [ "$(stack_count start)" = 1 ] || note "wt-stack start ran $(stack_count start) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+    refute_gh "--add-label"
+}
+finish_prefire_db_down_start_fails() {
+    pf_setup finish_prefire_db_down_start_fails
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    printf 1 > "$FX/wtstack.start.rc"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "(bin/wt-stack start exited 1, no retry)"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+    refute_gh "--add-label"
+}
+finish_prefire_main_db_no_stack() {
+    pf_setup finish_prefire_main_db_no_stack
+    rt_db_line main > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    if grep -q '^wt-stack ' "$FX/events.log" 2>/dev/null; then note "wt-stack ran for the main-DB line"; fi
+}
+finish_prefire_non_db_exit3_no_stack() {
+    pf_setup finish_prefire_non_db_exit3_no_stack
+    printf '%s\n' 'prefire-verify: FAIL local-mutations prerequisite missing: mutation row 3 needs the DB (worktree DB: down)' > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    if grep -q '^wt-stack ' "$FX/events.log" 2>/dev/null; then note "wt-stack ran for a non-DB exit 3"; fi
+}
+oa_db_down_re_matches_prra() { # drift check: owner-approve's DB_DOWN_RE copy equals pr-refire-after-job's
+    fresh oa_db_down_re_matches_prra
+    local oa prra
+    oa=$(sed -n "s/^DB_DOWN_RE='\(.*\)'\$/\1/p" "$TMP/fix/bin/owner-approve")
+    prra=$(sed -n "s/^DB_DOWN_RE='\(.*\)'\$/\1/p" "$TMP/fix/bin/pr-refire-after-job")
+    [ -n "$oa" ] || note "owner-approve has no DB_DOWN_RE assignment"
+    [ -n "$prra" ] || note "pr-refire-after-job has no DB_DOWN_RE assignment"
+    [ "$oa" = "$prra" ] || note "DB_DOWN_RE differs: owner-approve '$oa', pr-refire-after-job '$prra'"
+}
 finish_arms() {
     fresh finish_arms
     run_oa "$PR" "go" "--fix-first=fix it"
@@ -3037,7 +3116,10 @@ oa_poll_rest_state_mapping oa_poll_skips_graphql
 oa_wait_label_probe_skips_read oa_wait_label_gone_rereads_head oa_wait_label_timeout_no_read oa_wait_probe_list_fail_refuses oa_wait_label_gone_reread_fail_refuses oa_wait_nonlaunchd_reads_each_poll
 oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
-finish_prefire_fail finish_prefire_prereq finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_prefire_fail finish_prefire_prereq
+finish_prefire_db_down_retries finish_prefire_db_down_retry_fails finish_prefire_db_down_start_fails
+finish_prefire_main_db_no_stack finish_prefire_non_db_exit3_no_stack oa_db_down_re_matches_prra
+finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
 refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts

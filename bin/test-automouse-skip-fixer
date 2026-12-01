@@ -77,7 +77,7 @@ test_canary() {
 
 test_near_miss() { check_eq "a-near-miss.txt is a unknown" "a unknown" "$(classify_fixture a-near-miss.txt)"; }
 
-test_usage() {
+classify__test_usage() {
     local rc
     "$CLASSIFY" >/dev/null 2>&1
     rc=$?
@@ -88,6 +88,9 @@ test_usage() {
     "$CLASSIFY" "$FIX/no-such-file.txt" >/dev/null 2>&1
     rc=$?
     check_eq "missing file exits 2" 2 "$rc"
+    "$CLASSIFY" "$FIX/b-unrealised-gate-header.txt" "$FIX/b-unrealised-gate-header.txt" >/dev/null 2>&1
+    rc=$?
+    check_eq "two real files exit 2" 2 "$rc"
 }
 
 test_test_gap() {
@@ -128,6 +131,12 @@ test_defect_anchor() {
         grep -q 'UNREALISED-ASSERTION: row' "$FIX/$f" && ok "$f carries an UNREALISED-ASSERTION: row line" || bad "$f lost its UNREALISED-ASSERTION: row line"
     done
     test_unrealised
+    local tmp out
+    tmp=$(mktemp)
+    printf '%s\n' 'Skipped after a prose-only report.' '' '## Failing rows' 'UNREALISED-ASSERTION: row 3 - quoted in a superseded report' > "$tmp"
+    out=$("$CLASSIFY" "$tmp" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/') || out=""
+    rm -f "$tmp"
+    check_eq "a failing-rows block under a non-defect first line is not class b" "a unknown" "$out"
 }
 
 test_env_shapes() {
@@ -499,7 +508,7 @@ test_death() {
     no_call 'post-plan-now' "no ship"
 }
 
-test_usage() {
+fixer__test_usage() {
     local f
     fx_setup
     fx_run --worktree /tmp x
@@ -991,10 +1000,11 @@ GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_c
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"
 
+# run_case <group> <case>: a case named <group>__<case> wins, so two groups may share a case name.
 run_case() {
-    local c=$1
+    local g=$1 c=$2
     printf '%s\n' "- $c"
-    "$c"
+    if declare -F "${g}__$c" > /dev/null; then "${g}__$c"; else "$c"; fi
 }
 
 main() {
@@ -1002,7 +1012,7 @@ main() {
     if [ -z "$group" ]; then
         for g in $GROUPS_ALL; do
             cases="GROUP_$g"
-            for c in ${!cases}; do run_case "$c"; done
+            for c in ${!cases}; do run_case "$g" "$c"; done
         done
     else
         case " $GROUPS_ALL " in
@@ -1011,11 +1021,11 @@ main() {
         esac
         cases="GROUP_$group"
         if [ -z "$case_name" ]; then
-            for c in ${!cases}; do run_case "$c"; done
+            for c in ${!cases}; do run_case "$group" "$c"; done
         else
             found=0
             for c in ${!cases}; do
-                if [ "$c" = "$case_name" ]; then found=1; run_case "$c"; fi
+                if [ "$c" = "$case_name" ]; then found=1; run_case "$group" "$c"; fi
             done
             [ "$found" = 1 ] || { echo "unknown group or case: $case_name" >&2; exit 2; }
         fi

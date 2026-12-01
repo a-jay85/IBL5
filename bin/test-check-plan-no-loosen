@@ -239,6 +239,7 @@ test_usage() {
     rc_is "--before alone" 2
     run_gate --before "$BASE" --after "$BASE" --repo "$T"
     rc_is "--repo with no --base" 2
+    want "--repo with no --base names the pairing" "$OUT" "--repo and --base go together"
     run_gate --bogus
     rc_is "--bogus" 2
 }

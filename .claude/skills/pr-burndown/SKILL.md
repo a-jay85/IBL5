@@ -428,12 +428,18 @@ Write a 5-line outcome to $D/jobs/pN.result: head SHA and CI, what changed, what
 Then stop.
 ```
 
-Launch it from the main checkout:
+Launch it from the main checkout. The call starts the job as its own launchd job and
+returns once the job has written its pid:
 
 ```bash
-nohup env CLAUDE_HEADLESS=1 claude -p "$(cat "$D/jobs/pN.txt")" \
-  --dangerously-skip-permissions --model claude-opus-5-5 > "$D/jobs/pN.log" 2>&1 &
+bin/pr-refire-after-job N --launch "$D/jobs/pN.txt"
 ```
+
+The job logs to `$D/jobs/pN.log`, writes its pid to `$D/jobs/pN.pid` and its exit code to
+`$D/jobs/pN.rc`. The launch starts no waiter (§ Follow-ups below). Join a waiter call to
+it with `&&`, so a refused launch never watches an old pid. Never start a prep job with
+`nohup ... &`. T3 Code kills every process this session started when it releases the idle
+session, 120 seconds after the turn ends.
 
 Then:
 
@@ -466,17 +472,19 @@ can do it, and stop any watcher this session started (`TaskStop`).
   using the head SHA from before the job:
 
   ```bash
-  bin/pr-refire-after-job N --pid <job pid> --result $D/jobs/pN.result --pre-sha <sha>
+  bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha>
   # a PR with a fix-first approval adds --then-finish
-  bin/pr-refire-after-job N --pid <job pid> --result $D/jobs/pN.result --pre-sha <sha> --then-finish
+  bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha> --then-finish
   ```
 
   Run one of the two. With `--then-finish` the job runs `--finish --detach` itself after a
   re-fire that exits 0. A skipped re-fire leaves the finish to the next `/pr-burndown` run.
-  The script runs as launchd job `com.ibl5.pr-refire-N`, logs to `$D/jobs/wN.out`, and fires only when the head moved and the
-  result does not start with `blocked`. It DMs the owner on every skip but a live
-  post-plan run, and on a non-zero `post-plan-now` exit. The script header lists each
-  case. Never hand-write a waiter or wait with Monitor here.
+  The script runs as launchd job `com.ibl5.pr-refire-N`, logs to `$D/jobs/wN.out`, and
+  fires only when the head moved and the result does not start with `blocked`. On a skip
+  with no `.result`, the DM says "prep job exited with no result" and gives the exit code
+  from `pN.rc`. It DMs the owner on every skip but a live post-plan run, and on a non-zero
+  `post-plan-now` exit. The script header lists each case. Never hand-write a waiter or
+  wait with Monitor here.
   `~/.claude/hooks/wait-guard.py` blocks a Monitor or background Bash wait on a
   `$D/jobs/` file.
 - **The next `/pr-burndown` run.** Use it when the follow-up needs judgment and no owner

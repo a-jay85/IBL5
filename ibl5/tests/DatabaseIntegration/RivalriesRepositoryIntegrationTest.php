@@ -177,6 +177,71 @@ final class RivalriesRepositoryIntegrationTest extends DatabaseTestCase
         self::assertSame('11', $rows[0]['side']);
     }
 
+    public function testFranchisePairGamesUsesHomeRowCalcPointsForNullQuarterHomeWin(): void
+    {
+        $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
+
+        $games = $this->repo->getFranchisePairGames(19, 20);
+
+        self::assertCount(1, $games);
+        self::assertSame(108, $games[0]['visitor_points']);
+        self::assertSame(136, $games[0]['home_points']);
+    }
+
+    public function testFranchisePairGamesUsesVisitorRowCalcPointsForNullQuarterVisitorWin(): void
+    {
+        $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 59, 45);
+
+        $games = $this->repo->getFranchisePairGames(19, 20);
+
+        self::assertCount(1, $games);
+        self::assertSame(136, $games[0]['visitor_points']);
+        self::assertSame(108, $games[0]['home_points']);
+    }
+
+    public function testFranchisePairGamesKeepsQuarterSumsOverMisleadingCalcPoints(): void
+    {
+        $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
+        $this->insertRealQuarterGameWithMisleadingCalcPoints('2001-11-05', 1, 19, 20);
+
+        $games = $this->repo->getFranchisePairGames(19, 20);
+
+        self::assertCount(1, $games);
+        self::assertSame(85, $games[0]['visitor_points']);
+        self::assertSame(104, $games[0]['home_points']);
+    }
+
+    public function testFranchisePairStatsDoesNotCountNullQuarterBlowoutAsClose(): void
+    {
+        $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
+        $before = $this->statFor(19, 20);
+
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
+
+        $after = $this->statFor(19, 20);
+        self::assertSame(0, $after['close_games'] - $before['close_games']);
+        self::assertSame(1, $after['recent_games'] - $before['recent_games']);
+        $games = $this->repo->getFranchisePairGames(19, 20);
+        self::assertCount(1, $games);
+        self::assertSame(28, abs($games[0]['home_points'] - $games[0]['visitor_points']));
+    }
+
+    public function testGmPairGamesFallsBackToCalcPointsForNullQuarterGame(): void
+    {
+        $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 19 AND home_teamid = 20) OR (visitor_teamid = 20 AND home_teamid = 19)');
+        $this->insertGmTenureRow(19, 'Nullq Visitor Gm', 2001, 2002);
+        $this->insertGmTenureRow(20, 'Nullq Home Gm', 2001, 2002);
+        $this->insertNullQuarterGamePair('2001-11-05', 1, 19, 20, 45, 59);
+
+        $games = $this->repo->getGmPairGames('Nullq Visitor Gm', 'Nullq Home Gm');
+
+        self::assertCount(1, $games);
+        self::assertSame(108, $games[0]['visitor_points']);
+        self::assertSame(136, $games[0]['home_points']);
+    }
+
     public function testUnknownPairReturnsEmptyLists(): void
     {
         $this->db->query('DELETE FROM ibl_box_scores_teams WHERE (visitor_teamid = 5 AND home_teamid = 9) OR (visitor_teamid = 9 AND home_teamid = 5)');

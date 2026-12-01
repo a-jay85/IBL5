@@ -1,8 +1,9 @@
 """Phase 7 — CI watch, compiled.
 
-Live mode runs `gh pr checks <pr> --watch` (exit 0 = green, 8 = failures) — a
-single blocking subprocess, no model in the loop. Replay derives the recorded
-terminal outcome from the trace's captured snapshots/watch output.
+Live mode runs `gh pr checks <pr> --watch --interval 60` (exit 0 = green,
+8 = failures) — a single blocking subprocess, no model in the loop. Replay
+derives the recorded terminal outcome from the trace's captured snapshots/watch
+output.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ IGNORED_CHECKS = frozenset({"human-signoff"})
 
 HEAD_CHECK_INTERVAL = 300  # seconds between head checks during the background watch
 HEAD_MOVE_RESTART_CAP = 3  # head-changed restarts watch_or_reuse follows before holding
+WATCH_INTERVAL = 60  # seconds between gh refreshes in every --watch; each refresh is one GraphQL query (gh default 10)
 
 
 class _HeadChanged(Exception):
@@ -109,6 +111,11 @@ def outcome_path(out_dir: str, sha: str) -> str:
     return os.path.join(out_dir, f"ci-{sha}.json")
 
 
+def _watch_argv(pr) -> list[str]:
+    """The one `gh pr checks --watch` argv used by every watcher in this module."""
+    return ["gh", "pr", "checks", str(pr), "--watch", "--interval", str(WATCH_INTERVAL)]
+
+
 @dataclass
 class BackgroundWatch:
     sha: str
@@ -128,6 +135,76 @@ class BackgroundWatch:
     verify_head: bool = False
     gh_cmd: "list[str] | None" = None
     remote_sha: str = ""
+
+
+# Background watches started in this process, by PR, oldest first. One post-plan
+# run is one process on one PR, so this is that run's watcher list. Every
+# --watch launch waits for the live ones ahead of it. Guarded by _LIVE_LOCK.
+_LIVE_LOCK = threading.Lock()
+_LIVE_WATCHES: "dict[int, list[BackgroundWatch]]" = {}
+
+
+def _is_live(w: BackgroundWatch) -> bool:
+    """No outcome yet, and the thread is running or not started. A thread that
+    died before writing an outcome never sets done, so it must not hold others."""
+    t = w.thread
+    return (not w.done.is_set() and t is not None
+            and (t.ident is None or t.is_alive()))
+
+
+def _register_watch(bg: BackgroundWatch) -> None:
+    """Queue bg behind the live watches on its PR. Call after bg.thread is set
+    and before it starts, so the thread's own gate finds itself in the list."""
+    with _LIVE_LOCK:
+        kept = [w for w in _LIVE_WATCHES.get(bg.pr, []) if _is_live(w)]
+        kept.append(bg)
+        _LIVE_WATCHES[bg.pr] = kept
+
+
+def _live_watches(pr: int, before: "BackgroundWatch | None" = None) -> "list[BackgroundWatch]":
+    """Live watches on pr, oldest first; with `before`, only those queued ahead of
+    it. Matches by identity: BackgroundWatch is a dataclass, so == compares fields."""
+    with _LIVE_LOCK:
+        live = [w for w in _LIVE_WATCHES.get(pr, []) if _is_live(w)]
+        if live:
+            _LIVE_WATCHES[pr] = live
+        else:
+            _LIVE_WATCHES.pop(pr, None)
+    if before is None:
+        return live
+    for i, w in enumerate(live):
+        if w is before:
+            return live[:i]
+    return []
+
+
+def _await_earlier_watches(bg: BackgroundWatch, deadline: float) -> bool:
+    """Hold bg's next --watch launch until every watch queued ahead of it on the
+    same PR has finished. False when bg was stopped or ran out of time."""
+    for other in _live_watches(bg.pr, before=bg):
+        while not other.done.wait(1.0):
+            if bg.stop.is_set() or time.time() >= deadline:
+                return False
+            if not _is_live(other):
+                break
+    return not bg.stop.is_set()
+
+
+def _await_live_watches(pr: int, deadline: float) -> None:
+    """Hold watch_live's own --watch until no background watch on pr is live.
+
+    Waits only and never reads another watch's outcome: the ci-fix re-watches
+    call watch_live after checks restarted on the same SHA, where a finished
+    outcome is stale. A watch still live when only 60 s of the deadline remain
+    is reaped, so the watch launched next is the only one running. With no live
+    watch it reads no clock, which keeps tests that script ciwatch.time intact."""
+    live = _live_watches(pr)
+    if not live:
+        return
+    end = deadline - 60          # keep the 60 s floor watch_live's own watch always had
+    for other in live:
+        if not other.done.wait(max(end - time.time(), 0)):
+            reap_background_watch(other)
 
 
 def derive_from_trace(ci: dict | None) -> CiOutcome:
@@ -319,21 +396,28 @@ def _watch_thread(bg: BackgroundWatch, timeout: int,
     while tries < settle_tries:
         if bg.stop.is_set():
             break
+        if not _await_earlier_watches(bg, deadline):
+            break
         remaining = deadline - time.time()
         if remaining <= 0:
             break
-        try:
-            # No --fail-fast: human-signoff goes red within seconds on every
-            # feat: PR, so fail-fast would stop there and never see real checks.
-            proc = subprocess.Popen(
-                ["gh", "pr", "checks", str(bg.pr), "--watch"],
-                cwd=bg.worktree, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True)
-        except OSError as e:
-            _write_outcome(bg, "indeterminate", [], f"gh unavailable: {e}")
-            return
+        launch_error = ""
         with bg.lock:
-            bg.proc = proc
+            if bg.stop.is_set():          # reap already ran and saw no child: launch none
+                break
+            try:
+                # No --fail-fast: human-signoff goes red within seconds on every
+                # feat: PR, so fail-fast would stop there and never see real checks.
+                proc = subprocess.Popen(
+                    _watch_argv(bg.pr),
+                    cwd=bg.worktree, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True)
+                bg.proc = proc
+            except OSError as e:
+                launch_error = f"gh unavailable: {e}"
+        if launch_error:                  # outside bg.lock: _write_outcome takes it
+            _write_outcome(bg, "indeterminate", [], launch_error)
+            return
         try:
             out, err = _communicate_watching_head(bg, proc, max(remaining, 60))
         except subprocess.TimeoutExpired:
@@ -445,6 +529,7 @@ def start_background_watch(worktree: str, pr: int | None, sha: str | None,
     bg.thread = threading.Thread(target=_watch_thread,
                                  args=(bg, timeout, settle_tries, settle_wait),
                                  daemon=True, name=f"ciwatch-{sha[:8]}")
+    _register_watch(bg)           # before start: the thread's gate looks itself up
     bg.thread.start()
     return bg
 
@@ -643,7 +728,8 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
     reported" exit 1) — retry with a short wait. Any other non-0/non-8 exit is
     classified from a --json snapshot (see classify_snapshot); pending checks
     wait without spending the settle budget. Never raises: Phase 7 only decides
-    SHIPPED reporting.
+    SHIPPED reporting. A background watch still live on the same PR is waited out
+    first (see _await_live_watches); its outcome is never reused here.
     """
     deadline = time.time() + timeout
     last_rc = "none"          # str, so the message renders cleanly when the loop never ran
@@ -656,12 +742,21 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
             return CiOutcome(8, already_failed,
                              "gh pr checks --json: fail bucket on HEAD: "
                              + ", ".join(already_failed))
+        _await_live_watches(pr, deadline)
         try:
-            proc = subprocess.run(["gh", "pr", "checks", str(pr), "--watch"],
+            proc = subprocess.run(_watch_argv(pr),
                                   cwd=worktree, capture_output=True, text=True,
                                   timeout=max(deadline - time.time(), 60))
         except subprocess.TimeoutExpired:
-            return _keep_red(worktree, pr, CiOutcome(-1, [], f"gh pr checks --watch exceeded {timeout}s"))
+            # A watch cut off between refreshes misses checks that finished in the
+            # last WATCH_INTERVAL: read them once before reporting a timeout.
+            exceeded = f"gh pr checks --watch exceeded {timeout}s"
+            v = classify_snapshot(snapshot_checks(worktree, pr))
+            if v.kind in ("success", "failure"):
+                return CiOutcome(0 if v.kind == "success" else 8, v.failed,
+                                 f"{exceeded}; final snapshot: {v.reason} "
+                                 f"[{bucket_summary(v.rows)}]")
+            return _keep_red(worktree, pr, CiOutcome(-1, [], exceeded))
         except OSError as e:
             return CiOutcome(-1, [], f"gh unavailable: {e}")
         if proc.returncode == 0:

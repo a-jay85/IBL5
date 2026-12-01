@@ -100,8 +100,13 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	}
 
 	// JSB picks a ball handler once per game, after the tip and before the first
-	// possession opening (FUN_004e04e0). The engine takes the draw and drops the
-	// pick, because it keeps no handler between possessions.
+	// possession opening (FUN_004e04e0, called at 94619 with prior handler 0).
+	// The engine takes the draw and drops the pick. JSB drops it too in a
+	// headless sim: at the top of every normal call FUN_004d8570 overwrites the
+	// held handler +0x4c1c from lineup entry +0x63a8 (92937-92939). Only UI code
+	// sets +0x63a8 (25608; the constructor zeroes it at 90195), and entry 0
+	// holds 0, so every later pick also gets prior handler 0.
+	// TestPl0010CapturesHoldNoPriorHandler pins that on the pl-0010 captures.
 	if len(offense.players) > 0 {
 		_ = selectBallHandler(offense, r)
 	}
@@ -110,10 +115,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		gs.period = period
 		gs.clock = seconds
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
-		prevOutcome := possNormal
-		if period == 1 {
-			prevOutcome = possGameStart // flag +0x4be4 armed by the constructor (FUN_004cee00)
-		}
+		prevOutcome := periodOpeningOutcome(period)
 		for gs.clock > 0 {
 			// Dead-ball substitution sweep for both teams before the possession
 			// (foul-out / foul-trouble / fatigue). Zero RNG — see checkSubstitutions.
@@ -143,7 +145,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			//     step (same as a failed-DRB possession).
 			//   - gs.drbPushFired (prevOutcome == possDRB or possGameStart): the
 			//     opening roll passed → transition-push class, {2,3,4}s
-			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj=0 — see
+			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj from the offense's bundle Team — see
 			//     transition.go's transitionOpening docblock). Steal and DRB
 			//     survivors both count in DRBPushClass.
 			//   - default (possNormal, or an armed possession whose roll failed):
@@ -267,4 +269,18 @@ func rosterMetaOf(t *teamState) rosterMeta {
 		rm.players = append(rm.players, playerMeta{PID: b.PID, Pos: b.Pos, GameMIN: b.GameMIN})
 	}
 	return rm
+}
+
+// periodOpeningOutcome returns the state of JSB flag +0x4be4 that the first
+// possession of a period finds. The constructor FUN_004cee00 arms it (line
+// 90224), so period 1 opens armed. The period-advance block of FUN_004d8570
+// clears it whenever the new period number exceeds 1 (94386-94400), and no
+// write sits between that clear and the next possession, so every later
+// period, overtime included, opens unarmed. That later-period claim rests on
+// the static read: no capture record carries a period.
+func periodOpeningOutcome(period int) possOutcome {
+	if period == 1 {
+		return possGameStart // armed by the constructor
+	}
+	return possNormal // cleared by the period-advance block
 }

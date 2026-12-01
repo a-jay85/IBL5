@@ -98,6 +98,34 @@ def test_fix_first_scope_ignores_non_fix_files(repo):
     assert got is not None and got.kept_span == clean
 
 
+def test_fix_first_scope_basename_only_line_not_kept(repo):
+    _scope_ledger(repo, [FIX_A])
+    links = al.read_links(str(repo), BRANCH)
+    line = "- Edit Foo.php without the full path"
+    got = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(line), [FIX_A, OTHER])
+    assert got is None
+
+
+def test_fix_first_scope_drops_line_naming_non_fix_file_by_basename(repo):
+    _scope_ledger(repo, [FIX_A])
+    links = al.read_links(str(repo), BRANCH)
+    mixed = f"- Edit (`{FIX_A}`) and Other.php"
+    clean = f"- Edit (`{FIX_A}`)"
+    only_mixed = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(mixed), [FIX_A, OTHER])
+    assert only_mixed is None
+    got = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(mixed, clean), [FIX_A, OTHER])
+    assert got is not None and got.kept_span == clean
+
+
+def test_fix_first_scope_drops_line_with_ambiguous_basename(repo):
+    _scope_ledger(repo, [FIX_A])
+    links = al.read_links(str(repo), BRANCH)
+    line = f"- Edit (`{FIX_A}`), see Foo.php"
+    changed = [FIX_A, OTHER, "ibl5/classes/Baz/Foo.php"]
+    got = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(line), changed)
+    assert got is None
+
+
 def test_fix_first_scope_applies_before_finish_arms(repo, monkeypatch):
     _scope_ledger(repo, [FIX_A])  # a scope link and no finish link yet
     monkeypatch.setattr(ac, "_changed_paths", lambda wt, base: [FIX_A, OTHER])

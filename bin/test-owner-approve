@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests bin/owner-approve with a fixture repo and PATH shims for gh, launchctl,
-# pgrep and lsof. No case touches GitHub, launchd, or the real repo, except that
-# detach_survives_group_kill (run by name only, macOS) submits a stand-in sleep job to the real launchd.
+# pgrep and lsof. No case touches GitHub or the real repo. Two cases touch the real launchd on macOS.
+# detach_survives_group_kill runs by name only and submits a stand-in sleep job.
+# prra_launch_survives_descendant_kill runs by default and submits a real
+# com.ibl5.prburndown-job-* job with a stand-in claude. Off macOS it uses the launchctl stub.
 #
 # Usage: bin/test-owner-approve [case_name ...]
 # With no arguments every case runs; with arguments only the named cases run.
@@ -270,16 +272,23 @@ printf 'post-plan-now %s\n' "$*" >> "$FX/events.log"
 call=$(( $(wc -l < "$FX/refire.log") ))
 [ ! -f "$FX/refire.out.$call" ] || cat "$FX/refire.out.$call" >&2
 [ ! -f "$FX/refire.rc.$call" ] || exit "$(cat "$FX/refire.rc.$call")"
+# REFIRE_TEST_ONLY=1 mimics a test-only PR: the real script exits 5 without --allow-test-only.
+if [ -n "${REFIRE_TEST_ONLY:-}" ] && [[ " $* " != *" --allow-test-only "* ]]; then exit 5; fi
+[ -z "${REFIRE_LIVE_POLLS:-}" ] || { printf '555 bash bin/post-plan-now --auto %s\n' "$PWD" > "$FX/pgrep.lf"; echo "$REFIRE_LIVE_POLLS" > "$FX/pgrep.left"; }
 case "${REFIRE_MODE:-none}" in
     ready) word=READY ;;
     notready) word="NOT READY" ;;
     moved) word=READY
         jq -c --arg h "$(printf '%040d' 0 | tr 0 d)" '.headRefOid = $h' "$FX/pr.json" > "$FX/pr.moved.json"
         mv "$FX/pr.moved.json" "$FX/pr.json" ;;
+    stale) word=READY; tree=$(printf '%040d' 0 | tr 0 e) ;;
+    chain) word=READY; cp "$FX/pr.after.json" "$FX/pr.json"
+        # A real re-review pushes its fix commit, so the worktree lands on the new head.
+        [ ! -f "$FX/chain.head" ] || git reset -q --hard "$(cat "$FX/chain.head")" ;;
     *) exit "${REFIRE_RC:-0}" ;;
 esac
 n=$(( $(wc -l < "$FX/comments.ndjson") + 1 ))
-body="**$word** · 2026-11-19 · auto-merge held"$'\n'"**Reviewed tree:** $(cat "$FX/tree")"$'\n''<!-- pr-ready-verdict -->'
+body="**$word** · 2026-11-19 · auto-merge held"$'\n'"**Reviewed tree:** ${tree:-$(cat "$FX/tree")}"$'\n''<!-- pr-ready-verdict -->'
 jq -nc --arg b "$body" --argjson id "$n" \
     '{id:$id,updated_at:"2026-11-19T12:00:00Z",user:{login:"owner"},body:$b}' >> "$FX/comments.ndjson"
 exit "${REFIRE_RC:-0}"
@@ -902,6 +911,20 @@ finish_arms() {
     [ "$(cat "$FX/pf.log" 2>/dev/null)" = "$H" ] || note "pf.log is '$(cat "$FX/pf.log" 2>/dev/null)', want $H"
     want_gh "--match-head-commit $H"
 }
+fixfirst_stale_ready_no_refire() { # fix-first records keep today's stale-tree refusal
+    fresh fixfirst_stale_ready_no_refire
+    use_origin
+    real_commit
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    command grep -qE 'diff=[0-9a-f]{40} -->' "$FX/posted.1.md" || note "the approval recorded no diff fingerprint"
+    new_commit
+    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "Wait for post-plan to review the new head."
+    no_refire
+}
 finish_after_plain() {
     fresh finish_after_plain
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
@@ -1062,6 +1085,7 @@ refire_setup() { # <case>: a kept block, a real diff= value, and a NOT READY sti
     write_kept_body
     seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
 }
+stale_setup() { fresh "$1"; use_origin; real_commit; seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"; }
 refire_lines() { if [ -f "$FX/refire.log" ]; then wc -l < "$FX/refire.log" | tr -d ' '; else echo 0; fi; }
 no_refire() { [ ! -e "$FX/refire.log" ] || note "post-plan-now ran: $(cat "$FX/refire.log")"; }
 # Fails when --state-changed is dropped from the re-fire call (row 25).
@@ -1070,8 +1094,8 @@ refire_kept_arms() {
     run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
-    [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed" ] \
-        || note "refire.log is '$(cat "$FX/refire.log" 2>/dev/null)', want exactly --state-changed"
+    [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed --allow-test-only" ] \
+        || note "refire.log is '$(cat "$FX/refire.log" 2>/dev/null)', want exactly --state-changed --allow-test-only"
 }
 # Fails when the final verdict pass may re-fire again (row 26).
 refire_still_not_ready() {
@@ -1130,6 +1154,184 @@ refire_never_starts() {
     want_rc 4
     want_posted "did not start"
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+}
+# Fails when _oa_refire skips the dirty-worktree check (NOT READY site; review thread 4734736988).
+refire_untracked_wt_refuses() {
+    refire_setup refire_untracked_wt_refuses
+    printf 'stray\n' > "$WT/stray-$CASE.txt"
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "has uncommitted or untracked files"
+    no_refire
+    refute_gh "pr merge"
+}
+# Fails when _oa_refire skips the dirty-worktree check (stale-READY site).
+stale_refire_dirty_wt_refuses() {
+    stale_setup stale_refire_dirty_wt_refuses
+    printf 'edit\n' >> "$WT/$CASE.txt"
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "has uncommitted or untracked files"
+    no_refire
+    refute_gh "pr merge"
+}
+# Fails when _oa_refire skips the local-commit check: the worktree is one commit past the PR head.
+stale_refire_local_commit_refuses() {
+    stale_setup stale_refire_local_commit_refuses
+    git -C "$WT" commit -q --allow-empty -m "unpushed $CASE"
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "1 local commit(s) the PR head"
+    no_refire
+    refute_gh "pr merge"
+}
+# Fails when _oa_refire only counts local commits: the worktree is one commit behind the PR head.
+stale_refire_behind_head_refuses() {
+    stale_setup stale_refire_behind_head_refuses
+    git -C "$WT" reset -q --hard HEAD~1
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "but the PR head is $H"
+    no_refire
+    refute_gh "pr merge"
+}
+# Fails when _oa_refire drops --allow-test-only: a test-only PR's re-review exits 5 (review thread 4734737008).
+stale_refire_test_only_starts() {
+    stale_setup stale_refire_test_only_starts
+    run_oa_env REFIRE_MODE=ready REFIRE_TEST_ONLY=1 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_out "exit 5"
+}
+# Fails when the stale-READY re-fire guard never returns 11 (row 6).
+stale_ready_refire_arms() {
+    stale_setup stale_ready_refire_arms
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+    grep -qx -- '--state-changed --allow-test-only' "$FX/refire.log" 2>/dev/null || note "refire.log lacks --state-changed --allow-test-only"
+}
+# Fails when the stale-tree refusal in _oa_verdict is a no-op (row 7).
+stale_ready_refire_still_stale() {
+    stale_setup stale_ready_refire_still_stale
+    run_oa_env REFIRE_MODE=stale "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_posted "Wait for post-plan to review the new head."
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+}
+# Fails when a NOT READY re-fire that comes back stale may re-fire again (row 8).
+not_ready_refire_then_stale() {
+    refire_setup not_ready_refire_then_stale
+    run_oa_env REFIRE_MODE=stale "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_posted "Wait for post-plan to review the new head."
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+}
+# Fails when the re-review's ledger fix commit cannot carry the approval (row 9).
+stale_ready_refire_chain_arms() {
+    local ha fa hb fb
+    fresh stale_ready_refire_chain_arms
+    use_origin
+    mkdir -p "$WT/docs"
+    printf '%s\n' "$CASE" > "$WT/docs/$CASE.md"  # a root-level file reads as a UI path
+    case_commit "approved $CASE"
+    ha=$H
+    fa=$(case_fp "$ha")
+    printf 'fixed\n' >> "$WT/docs/$CASE.md"
+    case_commit "post-plan fix $CASE"
+    hb=$H
+    fb=$(case_fp "$hb")
+    add_link fix "$fa" "$fb" "$hb" "docs/$CASE.md"
+    write_pr "$hb"
+    cp "$FX/pr.json" "$FX/pr.after.json"
+    write_pr "$ha"
+    # Before the re-review the worktree sits on the PR head; the stub moves it to $hb.
+    printf '%s\n' "$hb" > "$FX/chain.head"
+    git -C "$WT" reset -q --hard "$ha"
+    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+    run_oa_env REFIRE_MODE=chain "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "the re-review moved the head"
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+}
+# Fails when the top-of-script headless exit is removed (row 10).
+stale_ready_headless_no_refire() {
+    stale_setup stale_ready_headless_no_refire
+    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 3
+    no_refire
+}
+# Fails when hs_is_fingerprint is dropped from the stale re-fire guard (row 21).
+stale_ready_diff_unread_no_refire() {
+    fresh stale_ready_diff_unread_no_refire
+    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    want_rc 4
+    want_posted "Wait for post-plan to review the new head."
+    no_refire
+    command grep -qF 'diff=unread -->' "$FX/posted.1.md" 2>/dev/null || note "the approval marker is not diff=unread"
+}
+# Fails when the post-refire _oa_wait gets no budget and falls back to --timeout (row 11).
+stale_ready_refire_wait_outlasts_timeout() {
+    stale_setup stale_ready_refire_wait_outlasts_timeout
+    run_oa_env REFIRE_MODE=ready REFIRE_LIVE_POLLS=4 "$OA" "$PR" "ok" --poll=0 --timeout=0
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_out "still live after 0s"
+}
+# Fails when OA_REFIRE_TIMEOUT drops to or below post-plan-fleet's pass limit (row 17).
+refire_budget_outlasts_ppn() {
+    local oa ppn
+    oa=$(sed -nE 's/^OA_REFIRE_TIMEOUT=([0-9]+).*/\1/p' "$REPO/bin/owner-approve")
+    ppn=$(grep -E 'PPN_TIMEOUT_SECS=' "$REPO/bin/post-plan-fleet" | head -n 1 | grep -oE '[0-9]{3,}' | head -n 1)
+    OUT="OA_REFIRE_TIMEOUT=$oa PPN_TIMEOUT_SECS=$ppn"
+    RC=0
+    if [ -z "$oa" ] || [ -z "$ppn" ]; then note "could not read the budgets ($OUT)"; return 0; fi
+    [ "$oa" -gt "$ppn" ] || note "OA_REFIRE_TIMEOUT $oa does not exceed PPN_TIMEOUT_SECS $ppn"
+}
+# Already-armed exit: post-plan's --carry armed the head before this waiter woke.
+armed_setup() { # <case> [carry marker head: "head" for the case head]: READY on the head, label and auto-merge on
+    local mark=${2:-}
+    fresh "$1"
+    jq -nc --arg h "$H" --arg b "case/$CASE" \
+        '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"human-approved"}],autoMergeRequest:{enabledAt:"2026-11-29T00:00:00Z"}}' > "$FX/pr.json"
+    seed_ready
+    [ "$mark" = head ] && mark=$H
+    if [ -n "$mark" ]; then
+        seed_raw owner "Approval carried by bin/owner-approve --carry."$'\n\n'"<!-- owner-approve-carry head=$mark diff=$B40 src=1 from=$C40 -->"
+    fi
+}
+no_refused_post() { if cat "$FX"/posted.*.md 2>/dev/null | grep -qF 'owner-approve:refused'; then note "a refusal comment was posted"; fi; }
+# Fails when the already-armed condition is replaced with false (row 12).
+already_armed_exits_zero() {
+    armed_setup already_armed_exits_zero head
+    run_oa "$PR" "ok" --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: already-armed"
+    refute_gh "pr merge"
+    refute_gh "--add-label"
+    no_refused_post
+}
+# Fails when the marker grep accepts any owner-approve comment (row 13).
+already_armed_needs_carry_marker() {
+    armed_setup already_armed_needs_carry_marker
+    run_oa "$PR" "ok" --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    want_gh "pr merge"
+}
+# Fails when the head is dropped from the marker regex (row 14).
+already_armed_other_head_marker() {
+    armed_setup already_armed_other_head_marker "$C40"
+    run_oa "$PR" "ok" --poll=0 --timeout=30
+    want_out "RESULT: armed"
+    refute_out "already-armed"
 }
 
 # ---------------------------------------------------------------------------
@@ -1235,8 +1437,8 @@ finish_kept_refire_arms() {
     run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
-    [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed" ] \
-        || note "refire.log is '$(cat "$FX/refire.log" 2>/dev/null)', want exactly --state-changed"
+    [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed --allow-test-only" ] \
+        || note "refire.log is '$(cat "$FX/refire.log" 2>/dev/null)', want exactly --state-changed --allow-test-only"
 }
 # Fails when --finish re-fires for an approval that listed no kept items.
 finish_no_kept_no_refire() {
@@ -2175,6 +2377,31 @@ carry_c() { # <case> [--outside] [extra fix file...]: base fixture C, the #4244 
     bot_record "$FB" > "$FX/comments.after-label.ndjson"
     add_link fix "$from" "$FB" "$HB" bin/stage-pinned-copy docs/engine-notes.md "$@"
 }
+chain_carry_finish_arms() { # a post-plan fix commit carries a plain approval on --finish
+    carry_c chain_carry_finish_arms
+    write_pr "$HB"
+    run_oa "$PR" --finish --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "only through post-plan fix commits"
+}
+chain_carry_gate_file_refuses() { # a chain through a gate file never carries
+    carry_c chain_carry_gate_file_refuses tools/postplan-harness/harness/runner.py
+    write_pr "$HB"
+    run_oa "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "the PR's own changes are not the approved ones"
+    refute_gh "--add-label human-approved"
+}
+chain_carry_ui_path_refuses() { # a PR with a UI path never carries
+    carry_c chain_carry_ui_path_refuses ibl5/design/components/fixture.css
+    write_pr "$HB"
+    run_oa "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "the PR's own changes are not the approved ones"
+    want_out "reason=ui-path"
+    refute_gh "--add-label human-approved"
+}
 run_carry() { run_oa "$PR" --carry --poll=0; }
 want_not_carried() { # <reason text>
     want_rc 4
@@ -2639,10 +2866,12 @@ oa_rl_label_settle_refuses_removes oa_rl_label_deadline_removes oa_rl_label_prio
 oa_poll_rest_state_mapping oa_poll_skips_graphql
 oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
-finish_prefire_fail finish_prefire_prereq finish_arms finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_prefire_fail finish_prefire_prereq finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
-refire_ppn_fails refire_never_starts
+refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts
+stale_ready_refire_arms stale_ready_refire_still_stale not_ready_refire_then_stale stale_ready_refire_chain_arms
+stale_ready_headless_no_refire stale_ready_diff_unread_no_refire stale_ready_refire_wait_outlasts_timeout refire_budget_outlasts_ppn
 carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms
 finish_kept_refire_arms finish_no_kept_no_refire
 docs_route_through_script docs_prep_job_launch_routes_through_refire
@@ -2666,6 +2895,8 @@ carry_ui_path_drops carry_record_missing_drops carry_head_moved_drops carry_unch
 headless_plain_approval_refused headless_carry_not_blocked
 finish_fix_first_records_fix_scope finish_refused_records_no_finish_link
 finish_fix_first_not_ready_refires finish_fix_first_refire_head_moved
+chain_carry_finish_arms chain_carry_gate_file_refuses chain_carry_ui_path_refuses
+already_armed_exits_zero already_armed_needs_carry_marker already_armed_other_head_marker
 "
 
 oa_mask() { sed -E -e "s#$TMP#<TMP>#g" -e 's#owner-approve\.[A-Za-z0-9]+#owner-approve.X#g' -e 's#[0-9a-f]{40}#<SHA>#g'; }

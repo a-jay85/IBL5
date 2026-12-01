@@ -2635,6 +2635,30 @@ run_split "$SB" --slug="$SPLIT_SLUG" --issue=7 --exclude-file="$SB/excl.json" --
   && ok "split-exclude-changed: a changed doc on the exclude list lands REVIEW" \
   || bad "split-exclude-changed: rc=$SRC out=[$SOUT]"
 
+# split-fm-paths-big-doc: fm_paths on a date-only AUTO doc past the pipe buffer. An
+# awk early exit killed git show with SIGPIPE (rc 141) under pipefail. big.md's body
+# carries a paths: line after the closing ---, which fm_paths must not read; dep.md
+# lists the held doc in its real frontmatter, so it must follow held.md to REVIEW.
+SB="$(build_split_repo)"
+split_doc "$SB" ibl5/docs/held.md
+split_doc "$SB" ibl5/docs/big.md
+{ echo 'paths: ibl5/docs/held.md'
+  awk 'BEGIN { for (i = 0; i < 4000; i++) print "Filler line that pads this doc past the pipe buffer." }'
+} >> "$SB/main/ibl5/docs/big.md"
+git -C "$SB/main" add -- ibl5/docs/big.md
+split_doc "$SB" ibl5/docs/dep.md 'paths: ibl5/docs/held.md'
+split_start "$SB"
+split_edit "$SB" ibl5/docs/held.md; split_bump "$SB" ibl5/docs/big.md; split_bump "$SB" ibl5/docs/dep.md
+split_commit "$SB" "edit held, bump big and dep"
+printf '["ibl5/docs/held.md"]' > "$SB/excl.json"
+run_split "$SB" --slug="$SPLIT_SLUG" --issue=7 --exclude-file="$SB/excl.json" --dry-run
+{ [ "$SRC" -eq 0 ] && grep -qx 'AUTO ibl5/docs/big.md' <<< "$SOUT" \
+    && grep -qx 'REVIEW ibl5/docs/dep.md' <<< "$SOUT" \
+    && grep -qx 'REVIEW ibl5/docs/held.md' <<< "$SOUT" \
+    && grep -qx 'docfix-split: auto=1 review=2' <<< "$SOUT"; } \
+  && ok "split-fm-paths-big-doc: a 200 KB date-only doc does not crash fm_paths; body paths: ignored, frontmatter paths: followed" \
+  || bad "split-fm-paths-big-doc: rc=$SRC out=[$SOUT]"
+
 # split-all-review (row 12): auto worktree, branch and plan gone; review closes; one fire
 SB="$(build_split_repo)"
 split_doc "$SB" .claude/rules/held.md; split_start "$SB"

@@ -21,7 +21,9 @@ FIXTURES="$REPO_ROOT/bin/fixtures/launchd-sched"
 GOLDEN_HOME="/lsched-golden-home"
 DM_TO="100000000000000001"
 SIM_ENV="SIM_RECAP_SSH_HOST=golden-host SIM_RECAP_REMOTE_ROOT=/golden/root SIM_RECAP_DB_USER=golden_user SIM_RECAP_DB_NAME=golden_db SIM_RECAP_DB_PASSWORD=golden-secret"
-NODE_ENV_ASSIGN="NODE_BIN=/opt/lsched-golden/bin/node"
+# Test-only stub path. No real plist may lead with it.
+GOLDEN_NODE="/opt/lsched-golden/bin/node"
+NODE_ENV_ASSIGN="NODE_BIN=$GOLDEN_NODE"
 
 MODE="compare"
 for arg in "$@"; do
@@ -212,12 +214,12 @@ else
 fi
 
 # ── No plist leads with a repo-path executable (ADR-0285) ────────────────────
-# lead_verdict <plist file> — prints ok or bad:<reason>. A plist must start a system
-# binary (the allowlist below), never a path inside the repo or the user's home.
-# The golden node path is a stub the harness feeds through NODE_BIN.
-LEAD_ALLOWED=' /bin/bash /bin/sh /usr/bin/python3 /opt/homebrew/bin/node /opt/lsched-golden/bin/node /usr/bin/caffeinate '
+# lead_verdict <plist file> [extra lead] prints ok or bad:<reason>. A plist must start a
+# system binary (the allowlist below), never a path inside the repo or the user's home.
+# The extra lead is a test-only allowance for one golden output. Real checks omit it.
+LEAD_ALLOWED=' /bin/bash /bin/sh /usr/bin/python3 /opt/homebrew/bin/node /usr/bin/caffeinate '
 lead_verdict() {
-  local flat rest arr rest2 str
+  local flat rest arr rest2 str extra="${2:-}"
   local -a s=()
   flat="$(tr -d '\n\t' < "$1")"
   case "$flat" in *'<key>Program</key>'*) echo 'bad:program-key'; return ;; esac
@@ -233,7 +235,7 @@ lead_verdict() {
     s+=("$str")
     arr="${rest2#*</string>}"
   done
-  case "$LEAD_ALLOWED" in *" ${s[0]:-} "*) ;; *) echo "bad:lead ${s[0]:-<none>}"; return ;; esac
+  case "$LEAD_ALLOWED${extra:+$extra }" in *" ${s[0]:-} "*) ;; *) echo "bad:lead ${s[0]:-<none>}"; return ;; esac
   if [ "${s[0]}" = /bin/bash ] && [ "${s[1]:-}" = -c ] && [ "${s[2]:-}" = "$LSCHED_EXEC_WRAP" ]; then
     case "${s[3]:-}" in /*|@MAIN_WT@/*|@REPO_ROOT@/*|@HOME@/*) ;; *) echo 'bad:wrap-without-script'; return ;; esac
   fi
@@ -254,7 +256,10 @@ for pc in $PRINT_CHECKED; do
 done
 lead_bad=""
 for lf in $LEAD_FILES; do
-  v="$(lead_verdict "$lf")"
+  # Only the bot golden case leads with node, and it was generated with the stub path.
+  extra=""
+  [ "$lf" != "$TMP/actual.bug-bot.plist" ] || extra="$GOLDEN_NODE"
+  v="$(lead_verdict "$lf" "$extra")"
   [ "$v" = ok ] || lead_bad="$lead_bad ${lf#"$TMP"/actual.}($v)"
 done
 if [ -z "$lead_bad" ]; then
@@ -322,6 +327,12 @@ case "$(lead_verdict "$TMP/lead/repo.plist")" in
   bad:lead*) pass "lead-rejects-repo-path" ;;
   *) fail "lead-rejects-repo-path" ;;
 esac
+lead_plist "$TMP/lead/golden-node.plist" "$GOLDEN_NODE" /abs/index.js
+if [ "$(lead_verdict "$TMP/lead/golden-node.plist")" = "bad:lead $GOLDEN_NODE" ]; then
+  pass "lead-rejects-golden-node-path"
+else
+  fail "lead-rejects-golden-node-path"
+fi
 printf '<dict>\n\t<key>Program</key>\n\t<string>/x/y</string>\n</dict>\n' > "$TMP/lead/prog.plist"
 if [ "$(lead_verdict "$TMP/lead/prog.plist")" = "bad:program-key" ]; then
   pass "lead-rejects-program-key"

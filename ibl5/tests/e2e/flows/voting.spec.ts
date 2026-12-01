@@ -154,8 +154,8 @@ test.describe('ASG Voting', () => {
   test.describe('at phone width from first paint', () => {
     // Viewport is set on the context before the beforeEach goto, so no
     // resize/orientationchange event fires after the click. The only thing
-    // that can add responsive-table to the expanded table is the ShowAndHide
-    // click handler's own refresh call.
+    // that can add responsive-table to the expanded table is the
+    // 'voting-toggle' action's own refresh call (jslib/ui-actions.js).
     test.use({ viewport: { width: 375, height: 812 } });
 
     test('clicking a ballot category header makes its table responsive', async ({ page }) => {

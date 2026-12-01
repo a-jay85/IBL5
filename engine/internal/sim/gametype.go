@@ -6,8 +6,8 @@ import "github.com/a-jay85/IBL5/engine/internal/bundle"
 // per-game effects gated on the PLAYOFF type; all other gated behaviors
 // (season-record/stat/career/confidence/conditioning) are between-game
 // persistence concerns handled outside this pure transform. ASG (5/6) zeroes the
-// home-court-advantage magnitude (its only in-engine per-game effect — see
-// hcaDelta below). Coaching is already neutral.
+// home-court-advantage magnitude (see hcaDelta below) and takes no coaching
+// adjust on the break roll (see transitionOpening).
 const (
 	// playoffNetMultiplier amplifies the 2pt half-court net advantage in playoff
 	// games (00_MASTER_REFERENCE.md L1022-1027: net × 1.25 when game_type==4,
@@ -18,9 +18,9 @@ const (
 	// playoffFastBreakSub is the playoff "special_sub" subtracted from the
 	// fast-break trigger threshold (00_MASTER_REFERENCE.md L880-896:
 	// triggers = roll ≤ TransOff + coaching_mod − special_sub; special_sub=1 iff
-	// game_type==4, confirmed at possession_handler_RAW.c:185). coaching_mod is 0
-	// (neutral coaching), so the playoff trigger is roll ≤ TransOff − 1 — fast
-	// breaks fire slightly less often in the playoffs.
+	// game_type==4, confirmed at possession_handler_RAW.c:185). coaching_mod is
+	// strategyAdjust (transition.go) and is 0 under neutral coaching, where the
+	// playoff trigger is roll ≤ TransOff − 1 and fast breaks fire less often.
 	playoffFastBreakSub = 1
 
 	// hcaMagnitude is the home-court-advantage delta (CEngine+0x18B58 = 0.2,

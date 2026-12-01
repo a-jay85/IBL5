@@ -40,6 +40,8 @@ want_gh() { grep -qF -- "$1" "$FX/gh.log" 2>/dev/null || note "gh.log lacks '$1'
 refute_gh() { if grep -qF -- "$1" "$FX/gh.log" 2>/dev/null; then note "gh.log unexpectedly has '$1'"; fi; }
 want_posted() { cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1" || note "no posted comment has '$1'"; }
 no_gh() { [ ! -e "$FX/gh.log" ] || note "gh ran but should not have"; }
+# Total fake seconds slept under $FX/clock. A --poll=0 pause logs a 0, so assert the total.
+slept() { if [ -f "$FX/sleep.log" ]; then awk '{s += $1} END {print s + 0}' "$FX/sleep.log"; else echo 0; fi; }
 want_order() { # <first> <second>: both in gh.log, first line number lower
     local a b
     a=$(grep -nF -- "$1" "$FX/gh.log" 2>/dev/null | head -n 1 | cut -d: -f1)
@@ -54,19 +56,45 @@ want_order() { # <first> <second>: both in gh.log, first line number lower
 cat > "$TMP/shims/gh" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FX/gh.log"
+# _rl <key>: while $FX/rl.<key> holds a count above 0, burn one and fail with a GraphQL rate limit
+# ($FX/rl.msg, when present, replaces the error line).
+_rl() {
+    local n=0
+    [ -f "$FX/rl.$1" ] && n=$(cat "$FX/rl.$1")
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > "$FX/rl.$1"
+        if [ -f "$FX/rl.msg" ]; then cat "$FX/rl.msg" >&2; else echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; fi
+        exit 1
+    fi
+    return 0
+}
+# _pr_src: sets src to the PR JSON this read sees. $FX/fail.read.after=N fails every PR read after the Nth.
+_pr_src() {
+    local left=0 reads=0
+    if [ -f "$FX/fail.read.after" ]; then
+        [ -f "$FX/reads" ] && reads=$(cat "$FX/reads")
+        reads=$((reads + 1))
+        echo "$reads" > "$FX/reads"
+        if [ "$reads" -gt "$(cat "$FX/fail.read.after")" ]; then
+            [ -f "$FX/fail.read.msg" ] && cat "$FX/fail.read.msg" >&2
+            exit 1
+        fi
+    fi
+    [ -f "$FX/pr.live.left" ] && left=$(cat "$FX/pr.live.left")
+    src="$FX/pr.json"
+    if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > "$FX/pr.live.left"
+        src="$FX/pr.live.json"
+    fi
+}
 case "${1:-} ${2:-}" in
     "pr view")
-        [ -e "$FX/fail.pr-view" ] && exit 1
+        _rl pr-view; [ -e "$FX/fail.pr-view" ] && { cat "$FX/fail.pr-view" >&2; exit 1; }
         case " $* " in
             *" --json author "*) if [ -f "$FX/author" ]; then cat "$FX/author"; else echo a-jay85; fi; exit 0 ;;
         esac
-        left=0
-        [ -f "$FX/pr.live.left" ] && left=$(cat "$FX/pr.live.left")
-        src="$FX/pr.json"
-        if [ "$left" -gt 0 ]; then
-            echo $((left - 1)) > "$FX/pr.live.left"
-            src="$FX/pr.live.json"
-        fi
+        _pr_src
         expr=""; prev=""
         for x in "$@"; do
             [ "$prev" = "--jq" ] && expr=$x
@@ -80,12 +108,24 @@ case "${1:-} ${2:-}" in
             prev=$x
         done
         [ -n "$f" ] || exit 1
+        _rl comment
+        if [ -e "$FX/rl.comment.landed" ]; then
+            # A write that landed before the rate-limit error came back.
+            rm -f "$FX/rl.comment.landed"
+            n=$(( $(ls "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' ') + 1 ))
+            cp "$f" "$FX/posted.$n.md"
+            jq -nc --rawfile b "$f" --argjson id "$((4000 + n))" --arg t "$(printf '2026-11-23T10:00:%02dZ' "$n")" \
+                '{id:$id,created_at:$t,author_association:"OWNER",user:{login:"owner",type:"User"},body:$b}' >> "$FX/comments.ndjson"
+            echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2
+            exit 1
+        fi
         n=$(( $(ls "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' ') + 1 ))
         cp "$f" "$FX/posted.$n.md"
         jq -nc --rawfile b "$f" --argjson id "$((4000 + n))" --arg t "$(printf '2026-11-23T10:00:%02dZ' "$n")" \
             '{id:$id,created_at:$t,author_association:"OWNER",user:{login:"owner",type:"User"},body:$b}' >> "$FX/comments.ndjson" ;;
     "pr edit")
-        [ -e "$FX/fail.edit" ] && exit 1
+        _rl edit
+        [ -e "$FX/fail.edit" ] && { cat "$FX/fail.edit" >&2; exit 1; }
         # A carry adds human-approved; CI then writes its record, and the head may move.
         case " $* " in
             *" --add-label human-approved "*)
@@ -93,16 +133,23 @@ case "${1:-} ${2:-}" in
                 [ -f "$FX/pr.after-label.json" ] && cp "$FX/pr.after-label.json" "$FX/pr.json" ;;
         esac
         exit 0 ;;
-    "pr merge") [ -e "$FX/fail.merge" ] && exit 1; exit 0 ;;
+    "pr merge") _rl merge; [ -e "$FX/fail.merge" ] && { cat "$FX/fail.merge" >&2; exit 1; }; exit 0 ;;
+    "api graphql") _rl graphql; if [ -f "$FX/rl.reset" ]; then cat "$FX/rl.reset"; else echo 2000-01-01T00:00:00Z; fi ;;
+    "api rate_limit") echo 0 ;;
     "api user") echo owner ;;
     "api --paginate")
-        [ -e "$FX/fail.comments" ] && exit 1
+        _rl paginate; [ -e "$FX/fail.comments" ] && { cat "$FX/fail.comments" >&2; exit 1; }
         jq -s . "$FX/comments.ndjson" ;;
     api\ repos/*/pulls/*)
         # .base.ref reads $FX/base; any other --jq (the PR body) reads $FX/body.
         case " $* " in
             *" .base.ref "*) [ -f "$FX/base" ] && cat "$FX/base" ;;
-            *) [ -f "$FX/body" ] && cat "$FX/body" ;;
+            *" --jq "*) [ -f "$FX/body" ] && cat "$FX/body" ;;
+            *)
+                # The REST PR read (no --jq): the REST shape of the PR JSON this read sees.
+                _rl pulls
+                _pr_src
+                jq '{state: (if .state == "OPEN" then "open" else "closed" end), merged: (.state == "MERGED"), head: {sha: .headRefOid, ref: .headRefName}, labels: [.labels[] | {name: .name}]}' "$src" ;;
         esac
         exit 0 ;;
     api\ repos/*) cat "$FX/tree" ;;
@@ -169,7 +216,29 @@ if [ "${1:-}" = "-o" ] && [ "${2:-}" = "command=" ] && [ "${3:-}" = "-p" ] && [ 
 fi
 exec /bin/ps "$@"
 SHIM
-chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps" "$TMP/shims/claude"
+# Clock shims, opt-in per case: with no $FX/clock they run the real tools, so other cases keep real time.
+# With $FX/clock, `date +%s` prints it and `sleep N` logs N to sleep.log and moves the clock on.
+cat > "$TMP/shims/sleep" <<'SHIM'
+#!/usr/bin/env bash
+clk="${FX:-/nonexistent}/clock"
+[ -f "$clk" ] || exec /bin/sleep "$@"
+echo "${1:-0}" >> "$FX/sleep.log"
+echo $(( $(cat "$clk") + ${1:-0} )) > "$clk"
+if [ -f "$FX/pr.on-sleep.json" ]; then mv "$FX/pr.on-sleep.json" "$FX/pr.json"; fi
+if [ -f "$FX/comments.on-sleep.ndjson" ]; then
+    cat "$FX/comments.on-sleep.ndjson" >> "$FX/comments.ndjson"
+    rm -f "$FX/comments.on-sleep.ndjson"
+fi
+exit 0
+SHIM
+cat > "$TMP/shims/date" <<'SHIM'
+#!/usr/bin/env bash
+clk="${FX:-/nonexistent}/clock"
+if [ -f "$clk" ] && [ "$#" -eq 1 ] && [ "$1" = +%s ]; then cat "$clk"; exit 0; fi
+exec /bin/date "$@"
+SHIM
+chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps" "$TMP/shims/claude" \
+    "$TMP/shims/sleep" "$TMP/shims/date"
 
 # ---------------------------------------------------------------------------
 # Fixture repo: the script under test, bin/lib, and a prefire-verify stub.
@@ -454,6 +523,15 @@ verdict_notes_arms() {
     want_out "RESULT: armed"
     want_gh "pr merge $PR"
 }
+verdict_quotes_marker_arms() {
+    fresh verdict_quotes_marker_arms
+    seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40" \
+        'Watch: every owner-approve comment now has a hidden `<!-- owner-approve:post id=` line.'
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_gh "pr merge $PR"
+}
 verdict_stale_tree() {
     fresh verdict_stale_tree
     seed_sticky owner READY "**Reviewed tree:** $B40"
@@ -686,6 +764,46 @@ arm_merge_fail_rollback() {
     run_oa "$PR" "ok"
     want_rc 4
     want_order "pr merge $PR" "--remove-label human-approved"
+}
+# Characterization: non-rate-limit refusals keep today's text and never sleep.
+oa_poll_reread_fail_refuses() {
+    fresh oa_poll_reread_fail_refuses
+    seed_ready
+    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
+    echo 2 > "$FX/pr.live.left"
+    echo 1 > "$FX/fail.read.after"
+    # shellcheck disable=SC2046
+    run_oa "$PR" "ok" $(live_flags)
+    want_rc 4
+    want_out "could not re-read PR 777 while waiting for the post-plan run."
+    want_posted "<!-- owner-approve:refused -->"
+    refute_gh "pr merge"
+    want_gh "api repos/a-jay85/IBL5/pulls/777"
+}
+oa_merge_http_error_refuses() {
+    fresh oa_merge_http_error_refuses
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+    printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    want_gh "--remove-label human-approved"
+    refute_gh "--disable-auto"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept on a non-rate-limit error"
+}
+oa_edit_http_error_refuses() {
+    fresh oa_edit_http_error_refuses
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+    printf 'HTTP 500: Internal Server Error\n' > "$FX/fail.edit"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "adding the human-approved label failed, so auto-merge was not armed."
+    refute_gh "pr merge"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept on a non-rate-limit error"
 }
 pr_closed() {
     fresh pr_closed
@@ -2246,16 +2364,280 @@ finish_fix_first_refire_head_moved() {
     refute_gh "--add-label"
 }
 
+# ---------------------------------------------------------------------------
+# GitHub rate limits: waits on a fake clock ($FX/clock), then re-checks
+# ---------------------------------------------------------------------------
+rl_fresh() { # <case>: a READY verdict on a fake clock
+    fresh "$1"
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+}
+oa_rl_startup_read_waits_then_arms() {
+    rl_fresh oa_rl_startup_read_waits_then_arms
+    echo 1 > "$FX/rl.pr-view"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "gh-retry: rate limited (graphql): sleeping 30s"
+    want_gh "api graphql"
+    refute_out "Not armed"
+}
+oa_rl_carry_never_waits() {
+    carry_c oa_rl_carry_never_waits
+    echo 1800000000 > "$FX/clock"
+    echo 1 > "$FX/rl.pr-view"
+    run_carry
+    want_out "RESULT: not-carried"
+    want_out "reason=delta-error: could not read PR"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "carry slept"
+}
+approvals_posted() { grep -l '^<!-- owner-approve mode=' "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' '; }
+oa_rl_approval_post_waits_once() {
+    rl_fresh oa_rl_approval_post_waits_once
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(approvals_posted)" = 1 ] || note "approval posted $(approvals_posted) times"
+    want_gh "api user"
+}
+oa_rl_post_landed_not_reposted() {
+    rl_fresh oa_rl_post_landed_not_reposted
+    : > "$FX/rl.comment.landed"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "rate limited (graphql)"
+    [ "$(approvals_posted)" = 1 ] || note "approval posted $(approvals_posted) times"
+}
+oa_rl_old_same_text_still_posts() { # an earlier run's identical refusal is not this run's copy
+    rl_fresh oa_rl_old_same_text_still_posts
+    seed_plain_approval
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $(cat "$FX/tree")"
+    jq -nc --arg b $'Not armed by bin/owner-approve: the verdict is NOT READY.\n\n<!-- owner-approve:refused -->' \
+        '{user:{login:"owner"},body:$b}' >> "$FX/comments.ndjson"
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" --finish --poll=0
+    want_rc 4
+    want_out "rate limited (graphql)"
+    want_posted "<!-- owner-approve:refused -->"
+}
+oa_post_one_line_body_once() { # no caller sends one line today; the text must still post once
+    fresh oa_post_one_line_body_once
+    local fn
+    fn=$(sed -n '/^_oa_post() {/,/^}/p' "$OA")
+    OUT=$(env tmpd="$FX" OA_PR="$PR" OA_REPO=a-jay85/IBL5 PATH="$TMP/shims:$PATH" \
+        bash -c "$fn"$'\n''_oa_post "only line"' 2>&1); RC=$?
+    want_rc 0
+    [ "$(grep -cF 'only line' "$FX/posted.1.md" 2>/dev/null)" = 1 ] || note "text not posted exactly once"
+    [ "$(sed -n '$p' "$FX/posted.1.md" 2>/dev/null)" = "only line" ] || note "text is not the last line"
+    grep -qF '<!-- owner-approve:post id=' <<< "$(sed -n 1p "$FX/posted.1.md" 2>/dev/null)" || note "id line is not first"
+}
+oa_rl_secondary_post_not_retried() {
+    rl_fresh oa_rl_secondary_post_not_retried
+    echo 'HTTP 403: You have exceeded a secondary rate limit' > "$FX/rl.msg"
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "posting the approval comment failed. Nothing else was done."
+    refute_gh "api graphql"
+}
+on_sleep_pr() { # <head> [state] [labels json]: the PR the next fake sleep swaps in
+    jq -nc --arg h "$1" --arg b "case/$CASE" --arg s "${2:-OPEN}" --argjson l "${3:-[]}" \
+        '{state:$s,headRefOid:$h,headRefName:$b,labels:$l}' > "$FX/pr.on-sleep.json"
+}
+merges() { grep -c '^pr merge .*--squash' "$FX/gh.log" 2>/dev/null; } # arming merges only
+oa_rl_merge_waits_then_arms() {
+    rl_fresh oa_rl_merge_waits_then_arms
+    echo 1 > "$FX/rl.merge"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "re-checking PR 777 before arming"
+    [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    refute_gh "--disable-auto"
+}
+oa_rl_label_waits_then_arms() {
+    rl_fresh oa_rl_label_waits_then_arms
+    echo 1 > "$FX/rl.edit"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_gh "--remove-label"
+}
+oa_rl_label_settle_refuses_removes() { # a rate-limited label write may have landed
+    rl_fresh oa_rl_label_settle_refuses_removes
+    echo 1 > "$FX/rl.edit"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 0 ] || note "merge ran $(merges) times, want 0"
+}
+oa_rl_label_deadline_removes() {
+    rl_fresh oa_rl_label_deadline_removes
+    echo 999 > "$FX/rl.edit"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_out "adding the human-approved label failed, so auto-merge was not armed."
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 0 ] || note "merge ran $(merges) times, want 0"
+}
+oa_rl_label_prior_label_kept() {
+    rl_fresh oa_rl_label_prior_label_kept
+    write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    echo 1 > "$FX/rl.edit"
+    on_sleep_pr "$B40" OPEN '[{"name":"human-approved"}]'
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    refute_gh "--remove-label"
+}
+oa_rl_settle_head_moved_refuses() {
+    rl_fresh oa_rl_settle_head_moved_refuses
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 1 ] || note "merge ran $(merges) times after the head moved"
+    # The rate-limited merge may have landed, so the refusal turns auto-merge off.
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_posted "<!-- owner-approve:refused -->"
+    refute_out "may still be on"
+}
+oa_rl_merge_deadline_disable_fails() { # the limit outlasts the deadline, so the disable fails too
+    rl_fresh oa_rl_merge_deadline_disable_fails
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_gh "--disable-auto"
+    want_out "turning auto-merge off failed; check it by hand"
+    want_posted "Auto-merge may still be on."
+}
+oa_rl_merge_retry_other_error_disables() { # rate limited once, then a different failure
+    rl_fresh oa_rl_merge_retry_other_error_disables
+    echo 1 > "$FX/rl.merge"
+    printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    want_gh "--disable-auto"
+}
+oa_rl_settle_new_verdict_refuses() {
+    local body
+    rl_fresh oa_rl_settle_new_verdict_refuses
+    echo 1 > "$FX/rl.merge"
+    body="**NOT READY** · 2026-11-12 · auto-merge held"$'\n'"**Reviewed tree:** $(cat "$FX/tree")"$'\n'"Reviewer: opus"$'\n''<!-- pr-ready-verdict -->'
+    jq -nc --arg u owner --arg b "$body" '{user:{login:$u},body:$b}' > "$FX/comments.on-sleep.ndjson"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "the verdict is NOT READY."
+    want_posted "<!-- owner-approve:refused -->"
+    want_gh "--remove-label human-approved"
+    refute_out "RESULT: armed"
+}
+oa_rl_settle_live_run_refuses() {
+    rl_fresh oa_rl_settle_live_run_refuses
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$H" OPEN '[{"name":"post-plan-running"}]'
+    run_oa "$PR" "ok" --poll=0 --timeout=1
+    want_rc 5
+    want_out "was still live after 1s"
+    want_gh "--remove-label human-approved"
+    refute_out "RESULT: armed"
+    [ "$(merges)" = 1 ] || note "merge ran $(merges) times, want 1"
+}
+poll_live() { # <case> <live reads left> [poll-read state]: the startup read sees a live
+    # OPEN PR; the poll reads after it see pr.json in the given state
+    fresh "$1"
+    seed_ready
+    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
+    echo "$2" > "$FX/pr.live.left"
+    write_pr "$H" "${3:-OPEN}"
+    # shellcheck disable=SC2046
+    run_oa "$PR" "ok" $(live_flags)
+}
+oa_poll_rest_state_mapping() {
+    local s
+    for s in OPEN CLOSED MERGED; do
+        poll_live "oa_poll_rest_state_mapping_$s" 1 "$s"
+        want_out "re-read PR 777: state $s"
+    done
+}
+oa_poll_skips_graphql() {
+    local one three
+    poll_live oa_poll_skips_graphql_1 1
+    one=$(grep -c '^pr view' "$FX/gh.log")
+    poll_live oa_poll_skips_graphql_3 3
+    three=$(grep -c '^pr view' "$FX/gh.log")
+    [ "$one" = "$three" ] || note "pr view ran $one times with 1 poll, $three with 3"
+    want_gh "api repos/a-jay85/IBL5/pulls/777"
+}
+oa_rl_cap_foreground_timeout() {
+    rl_fresh oa_rl_cap_foreground_timeout
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    want_out "no wait time left before the deadline"
+    [ "$(slept)" = 30 ] || note "slept $(slept)s, want 30"
+}
+oa_rl_cap_foreground_default() {
+    rl_fresh oa_rl_cap_foreground_default
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    [ "$(slept)" = 240 ] || note "slept $(slept)s, want 240"
+}
+oa_rl_cap_detached_child() {
+    rl_fresh oa_rl_cap_detached_child
+    seed_plain_approval
+    echo 999 > "$FX/rl.merge"
+    run_oa_env HOME="$FX/home" OA_DETACHED_CHILD=1 "$OA" "$PR" --finish --timeout=600 --poll=0
+    want_rc 4
+    [ "$(slept)" = 600 ] || note "slept $(slept)s, want 600"
+}
+oa_rl_near_miss_refuses() {
+    rl_fresh oa_rl_near_miss_refuses
+    printf 'GraphQL: Could not resolve to a PullRequest with the number of 777.\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept $(slept)s on a non-rate-limit failure"
+}
+oa_no_wait_no_settle() {
+    rl_fresh oa_no_wait_no_settle
+    run_oa "$PR" "ok"
+    want_out "RESULT: armed"
+    refute_out "re-checking PR"
+    refute_gh "api graphql"
+}
+
 ALL_CASES="
 body_literal body_option ids_unset ids_empty headless_refuses headless_empty_proceeds
 usage_unknown_flag usage_space_form no_repo_writes
 live_launchd_now live_launchd_fleet live_label live_pgrep_args live_pgrep_cwd live_near_miss live_timeout
 live_crash_fails_closed live_pgrep_args_bin_bash live_pgrep_cwd_bin_bash
-verdict_ready_arms verdict_notes_arms verdict_stale_tree verdict_none verdict_not_ready
+verdict_ready_arms verdict_notes_arms verdict_quotes_marker_arms verdict_stale_tree verdict_none verdict_not_ready
 verdict_unrecorded verdict_no_tree_line verdict_rereview_wins verdict_rereview_suffix verdict_banner_near_miss
 kept_scope_accepts kept_scope_no_heading kept_scope_empty_section kept_scope_no_phrase kept_scope_spoof_fence kept_scope_spoof_not_last kept_scope_unclosed_fence kept_scope_word_mismatch kept_scope_tree_word_near_miss kept_scope_terminal_near_miss kept_scope_replay_4214
 verdict_foreign_author verdict_ignores_approval_text verdict_gh_error
 arm_label_fail arm_merge_fail_rollback pr_closed
+oa_poll_reread_fail_refuses oa_merge_http_error_refuses oa_edit_http_error_refuses
+oa_rl_startup_read_waits_then_arms oa_rl_carry_never_waits
+oa_rl_approval_post_waits_once oa_rl_post_landed_not_reposted oa_rl_secondary_post_not_retried
+oa_rl_old_same_text_still_posts oa_post_one_line_body_once
+oa_rl_merge_waits_then_arms oa_rl_label_waits_then_arms oa_rl_settle_head_moved_refuses
+oa_rl_settle_new_verdict_refuses oa_rl_settle_live_run_refuses oa_no_wait_no_settle
+oa_rl_merge_deadline_disable_fails oa_rl_merge_retry_other_error_disables
+oa_rl_label_settle_refuses_removes oa_rl_label_deadline_removes oa_rl_label_prior_label_kept
+oa_poll_rest_state_mapping oa_poll_skips_graphql
+oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
 finish_prefire_fail finish_prefire_prereq finish_arms finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker

@@ -40,6 +40,10 @@ from dataclasses import dataclass
 
 MARKER = "<!-- slop-ok -->"
 EXCLUDE_DIR_PARTS = ("/archive/", "-snapshots/", "/node_modules/", "/vendor/")
+# Vendored third-party skill, pinned in skills-lock.json (hash kept in step).
+# Matched as a repo-root prefix only, so a lookalike sibling dir or a nested
+# copy elsewhere in the tree is still scanned.
+EXCLUDE_ROOT_PREFIXES = (".claude/skills/modern-web-guidance/",)
 
 
 @dataclass(frozen=True)
@@ -341,7 +345,10 @@ def _repo_root() -> str:
 
 
 def _excluded(path: str) -> bool:
-    p = "/" + path.replace(os.sep, "/")
+    rel = path.replace(os.sep, "/")
+    if rel.startswith(EXCLUDE_ROOT_PREFIXES):
+        return True
+    p = "/" + rel
     return any(part in p for part in EXCLUDE_DIR_PARTS)
 
 
@@ -646,6 +653,20 @@ def mode_self_test() -> int:
         print("  FAIL: hunk header parse")
         fails += 1
     n = len(positive) + len(negative) + len(chat_scope) + 1
+    # _excluded: vendored-skill root prefix plus the existing dir parts.
+    for path, want in (
+        (".claude/skills/modern-web-guidance/SKILL.md", True),
+        (".claude/skills/modern-web-guidance/guides/css/x.md", True),
+        (".claude/skills/modern-web-guidance-x/SKILL.md", False),
+        (".claude/skills/plan/SKILL.md", False),
+        ("engine/.claude/skills/modern-web-guidance/SKILL.md", False),
+        ("ibl5/vendor/pkg/README.md", True),
+        ("ibl5/docs/archive/old.md", True),
+    ):
+        n += 1
+        if _excluded(path) is not want:
+            fails += 1
+            print(f"FAIL _excluded({path!r}) expected {want}")
     if fails:
         print(f"check-prose --self-test: {fails} failure(s) of {n}")
         return 1

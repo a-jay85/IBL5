@@ -69,4 +69,20 @@ final class SimRecapContextRepositoryInjuryWindowTest extends TestCase
             ],
         ], (new SimRecapContextRepository($db))->findAllWindowInjuries('2032-01-04', '2032-01-05'));
     }
+
+    public function testBravesInjuryUsesBufCode(): void
+    {
+        $db = new MockDatabase();
+        $db->onQuery('ibl_jsb_transactions', [
+            [
+                'pid' => 13, 'name' => 'Deni Avdija', 'injury_date' => '2032-01-06',
+                'injury_description' => 'Left knee infrapatella tendinitis', 'injury_games_missed' => 53,
+                'from_teamid' => 22, 'team_name' => 'Braves',
+            ],
+        ]);
+
+        $rows = (new SimRecapContextRepository($db))->findAllWindowInjuries('2032-01-06', '2032-01-06');
+
+        self::assertSame('BUF', $rows[0]['teamAbbrev']);
+    }
 }

@@ -280,6 +280,9 @@ cp -R "$REPO/tools/postplan-harness/harness" "$TMP/fix/tools/postplan-harness/ha
 cat > "$TMP/fix/bin/lib/prefire-verify" <<'STUB'
 #!/bin/sh
 git rev-parse HEAD >> "$PF_LOG"
+n=$(wc -l < "$PF_LOG" | tr -d ' ')
+[ ! -f "$PF_LOG.out.$n" ] || cat "$PF_LOG.out.$n"
+[ ! -f "$PF_LOG.rc.$n" ] || exit "$(cat "$PF_LOG.rc.$n")"
 exit "${PF_RC:-0}"
 STUB
 # post-plan-now stub for the re-fire cases. It logs its args, then by REFIRE_MODE posts a
@@ -305,6 +308,14 @@ case "${REFIRE_MODE:-none}" in
     chain) word=READY; cp "$FX/pr.after.json" "$FX/pr.json"
         # A real re-review pushes its fix commit, so the worktree lands on the new head.
         [ ! -f "$FX/chain.head" ] || git reset -q --hard "$(cat "$FX/chain.head")" ;;
+    # backlog#2136: post-plan commits in the worktree ($OA_WT is this stub's cwd) and pushes
+    # the new head. fixcommit records the commit in the approval ledger; humancommit does not.
+    fixcommit|humancommit) word=READY
+        git merge --ff-only --quiet "$(cat "$FX/next-head")"
+        [ "$REFIRE_MODE" != fixcommit ] || bash "$FX/add-fix-link"
+        git rev-parse "$(cat "$FX/next-head")^{tree}" | tr -d '\n' > "$FX/tree"
+        jq -c --arg h "$(cat "$FX/next-head")" '.headRefOid = $h' "$FX/pr.json" > "$FX/pr.moved.json"
+        mv "$FX/pr.moved.json" "$FX/pr.json" ;;
     *) exit "${REFIRE_RC:-0}" ;;
 esac
 n=$(( $(wc -l < "$FX/comments.ndjson") + 1 ))
@@ -2610,6 +2621,58 @@ finish_fix_first_refire_head_moved() {
     want_posted "the re-review moved the head"
     refute_gh "--add-label"
 }
+# backlog#2136: the re-review of a fix-first --finish pushes one post-plan commit on <path>.
+# The commit is built off to the side and the refire stub fast-forwards the worktree to it.
+FF_FH="" FF_NH=""
+ff_postplan_setup() { # <case> <path>
+    ff_setup "$1"
+    write_kept_body
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
+    FF_FH=$H
+    mkdir -p "$WT/$(dirname "$2")"
+    printf 'post-plan fix\n' >> "$WT/$2"
+    case_commit "fix(review): address thread 1"
+    FF_NH=$H
+    git -C "$WT" reset -q --hard "$FF_FH"
+    H=$FF_FH
+    printf '%s\n' "$FF_NH" > "$FX/next-head"
+    printf '%s\n' "$2" > "$FX/fix-link-files"
+    printf '#!/usr/bin/env bash\ncd "%s/fix/tools/postplan-harness" && python3 -m harness.approval_ledger append --worktree "%s" --branch "case/%s" --kind fix --from "%s" --to "%s" --sha "%s" --files-file "%s/fix-link-files"\n' \
+        "$TMP" "$WT" "$CASE" "$(case_fp "$FF_FH")" "$(case_fp "$FF_NH")" "$FF_NH" "$FX" > "$FX/add-fix-link"
+}
+pf_lines() { if [ -f "$FX/pf.log" ]; then wc -l < "$FX/pf.log" | tr -d ' '; else echo 0; fi; }
+finish_fix_first_refire_postplan_fix_carries() {
+    ff_postplan_setup finish_fix_first_refire_postplan_fix_carries docs/engine-notes.md
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_out "RESULT: armed"
+    [ "$(pf_lines)" = 2 ] || note "prefire-verify ran $(pf_lines) times, want 2"
+    [ "$(sed -n 2p "$FX/pf.log" 2>/dev/null)" = "$FF_NH" ] || note "the second prefire-verify run was not on the new head $FF_NH"
+}
+finish_fix_first_refire_human_commit_refuses() {
+    ff_postplan_setup finish_fix_first_refire_human_commit_refuses docs/engine-notes.md
+    run_oa_env REFIRE_MODE=humancommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "the re-review moved the head"
+    want_posted "reason=outside-commit"
+    refute_gh "--add-label"
+    [ "$(pf_lines)" = 1 ] || note "prefire-verify ran $(pf_lines) times, want 1"
+}
+finish_fix_first_refire_ui_fix_refuses() {
+    ff_postplan_setup finish_fix_first_refire_ui_fix_refuses ibl5/design/components/fixture.css
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "reason=ui-path"
+    refute_gh "--add-label"
+}
+finish_fix_first_refire_carry_prefire_fails() {
+    ff_postplan_setup finish_fix_first_refire_carry_prefire_fails docs/engine-notes.md
+    printf 1 > "$FX/pf.log.rc.2"
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "prefire-verify exited 1"
+    refute_gh "--add-label"
+    [ "$(pf_lines)" = 2 ] || note "prefire-verify ran $(pf_lines) times, want 2"
+}
 
 # ---------------------------------------------------------------------------
 # GitHub rate limits: waits on a fake clock ($FX/clock), then re-checks
@@ -3005,6 +3068,8 @@ finish_fix_first_records_fix_scope finish_refused_records_no_finish_link
 finish_fix_first_not_ready_refires finish_fix_first_refire_head_moved
 chain_carry_finish_arms chain_carry_gate_file_refuses chain_carry_ui_path_refuses
 already_armed_exits_zero already_armed_needs_carry_marker already_armed_other_head_marker
+finish_fix_first_refire_postplan_fix_carries finish_fix_first_refire_human_commit_refuses
+finish_fix_first_refire_ui_fix_refuses finish_fix_first_refire_carry_prefire_fails
 "
 
 oa_mask() { sed -E -e "s#$TMP#<TMP>#g" -e 's#owner-approve\.[A-Za-z0-9]+#owner-approve.X#g' -e 's#[0-9a-f]{40}#<SHA>#g'; }

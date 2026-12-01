@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-conflicting-utility-classes (two utilities, one CSS property).
+# Follows bin/test-check-claude-cli-invocation style.
+#
+# Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
+# Fixtures are written with quoted heredocs, so $wide and quotes need no escaping.
+#
+# Usage: bin/test-check-conflicting-utility-classes
+
+PASS=0
+FAIL=0
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$HERE/check-conflicting-utility-classes"
+
+OUT=""
+RC=0
+run_gate() { set +e; OUT=$("$SCRIPT" "$@" 2>&1); RC=$?; set -e; }
+
+conflict() { # NAME WANT_SUFFIX; body on stdin; must exit 1 and print "<file>WANT_SUFFIX"
+    local name="$1" file="$T/$1.php"
+    cat > "$file"
+    run_gate "$file"
+    if [ "$RC" -eq 1 ] && grep -qxF -- "$file$2" <<<"$OUT"; then pass "$name"; else fail "$name (rc=$RC): $OUT"; fi
+}
+clean() { # NAME; body on stdin; must exit 0 and print nothing
+    local name="$1" file="$T/$1.php"
+    cat > "$file"
+    run_gate "$file"
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then pass "$name"; else fail "$name (rc=$RC): $OUT"; fi
+}
+usage_err() { # NAME WANT_TEXT ARGS...; must exit 2 and print WANT_TEXT
+    local name="$1" want="$2"; shift 2
+    run_gate "$@"
+    if [ "$RC" -eq 2 ] && grep -qF -- "$want" <<<"$OUT"; then pass "$name"; else fail "$name (rc=$RC): $OUT"; fi
+}
+
+# The PR 3372 occurrence (backlog#1615), as markup and as a PHP string.
+conflict pr3372-html ':1: conflict gap: gap-4 gap-3' <<'EOF'
+<div class="flex flex-wrap items-center justify-center gap-4 gap-3">
+EOF
+conflict pr3372-php-echo ':1: conflict gap: gap-4 gap-3' <<'EOF'
+<?php echo '<div class="flex flex-wrap items-center justify-center gap-4 gap-3">';
+EOF
+conflict padding-twice ':1: conflict padding: p-2 p-4' <<'EOF'
+<p class="p-2 p-4">
+EOF
+conflict literal-px ':1: conflict padding-x: px-2 px-4' <<'EOF'
+<?php $cls = 'px-2 px-4';
+EOF
+conflict variant-same ':1: conflict gap: md:gap-2 md:gap-4' <<'EOF'
+<div class="md:gap-2 md:gap-4">
+EOF
+conflict important-same ':1: conflict padding: p-2! p-4!' <<'EOF'
+<div class="p-2! p-4!">
+EOF
+conflict text-color-twice ':1: conflict text-color: text-navy-800 text-red-500' <<'EOF'
+<span class="text-navy-800 text-red-500">
+EOF
+conflict font-size-twice ':1: conflict font-size: text-sm text-lg' <<'EOF'
+<span class="text-sm text-lg">
+EOF
+conflict value-shapes ':1: conflict width: w-1/2 w-[200px]' <<'EOF'
+<div class="w-1/2 w-[200px]">
+EOF
+conflict negative-margin ':1: conflict margin-top: -mt-2 mt-4' <<'EOF'
+<div class="-mt-2 mt-4">
+EOF
+conflict multiline-attr ':1: conflict gap: gap-3 gap-4' <<'EOF'
+<div class="gap-3
+  gap-4">
+EOF
+conflict escaped-quotes ':1: conflict padding: p-1 p-2' <<'EOF'
+<?php echo "<div class=\"p-1 p-2\">";
+EOF
+
+clean variant-differs <<'EOF'
+<div class="sm:gap-3 gap-4">
+EOF
+clean important-differs <<'EOF'
+<div class="p-2 p-4!">
+EOF
+clean shorthand-longhand <<'EOF'
+<div class="p-4 px-2">
+EOF
+clean flex-and-wrap <<'EOF'
+<div class="flex flex-wrap">
+EOF
+clean size-and-color <<'EOF'
+<span class="text-lg text-navy-800 text-left">
+EOF
+clean duplicate-same-token <<'EOF'
+<div class="gap-4 gap-4">
+EOF
+clean ternary-branches <<'EOF'
+<?php echo '<div class="flex ' . ($wide ? ' gap-3 ' : ' gap-4 ') . '">';
+EOF
+clean concat-splits-segments <<'EOF'
+<?php echo '<div class="gap-3 ' . $extra . ' gap-4">';
+EOF
+clean alt-syntax-branches <<'EOF'
+<div class="flex <?php if ($wide): ?> gap-3 <?php else: ?> gap-4 <?php endif; ?>">
+EOF
+clean near-miss-prose <<'EOF'
+<?php $msg = 'Use gap-4 , not gap-3';
+EOF
+clean hidden-flex <<'EOF'
+<div class="hidden flex">
+EOF
+clean unknown-and-component <<'EOF'
+<div class="d-btn d-btn-primary ibl-tab ibl-tab-active foo-1 foo-2">
+EOF
+clean custom-prefix-names <<'EOF'
+<div class="top-bar top-scorer left-col left-tab order-row order-header w-card w-title size-chart size-table">
+EOF
+
+usage_err unknown-flag 'unknown flag --bogus' --bogus
+usage_err flag-equals-form 'unknown flag --stats=yes' --stats=yes
+usage_err missing-path 'no such path' "$T/nope.php"
+mkdir -p "$T/dir" "$T/empty"
+printf '%s\n' '<div class="gap-4 gap-3">' > "$T/dir/a.php"
+cp "$T/dir/a.php" "$T/dir/b.txt"
+run_gate --stats "$T/dir"
+n=$(grep -c ': conflict gap: ' <<<"$OUT" || true)
+if [ "$RC" -eq 1 ] && [ "$n" -eq 1 ] && grep -qF 'stats: files=1 ' <<<"$OUT"; then pass dir-walk-php-only; else fail "dir-walk-php-only (rc=$RC n=$n): $OUT"; fi
+run_gate --stats "$T/empty"
+if [ "$RC" -eq 0 ] && grep -qxF 'stats: files=0 class_attrs=0 literals=0 findings=0' <<<"$OUT"; then pass empty-dir-clean; else fail "empty-dir-clean (rc=$RC): $OUT"; fi
+echo "passed=$PASS failed=$FAIL"
+[ "$FAIL" -eq 0 ]

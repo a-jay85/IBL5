@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests bin/owner-approve with a fixture repo and PATH shims for gh, launchctl,
-# pgrep and lsof. No case touches GitHub, launchd, or the real repo, except that
-# detach_survives_group_kill (run by name only, macOS) submits a stand-in sleep job to the real launchd.
+# pgrep and lsof. No case touches GitHub or the real repo. Two cases touch the real launchd on macOS.
+# detach_survives_group_kill runs by name only and submits a stand-in sleep job.
+# prra_launch_survives_descendant_kill runs by default and submits a real
+# com.ibl5.prburndown-job-* job with a stand-in claude. Off macOS it uses the launchctl stub.
 #
 # Usage: bin/test-owner-approve [case_name ...]
 # With no arguments every case runs; with arguments only the named cases run.

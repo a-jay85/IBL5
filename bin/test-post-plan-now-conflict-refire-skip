@@ -271,12 +271,107 @@ case_call_site_pins() {
     [ "$unset_at" -lt "$prefire_at" ] || { echo "unset ($unset_at) is below PREFIRE ($prefire_at)"; exit 1; }
 }
 
+_fn() { # <function> [args...]: run one sourced post-plan-now helper under errexit
+    ( set -euo pipefail; . "$REPO/bin/post-plan-now"; "$@" )
+}
+
+case_presync_result_conflict_matches_fleet_regex() {
+    local line
+    line="$(_fn ppn_presync_result DIVERGED-CONFLICT)"
+    [[ "$line" == 'RESULT: '* ]] || { echo "line: $line"; exit 1; }
+    grep -qE 'rebase conflict|rebase-conflict:' <<< "$line"
+}
+
+case_presync_result_dirty_misses_fleet_regex() {
+    local line
+    line="$(_fn ppn_presync_result DIVERGED-DIRTY)"
+    [[ "$line" == 'RESULT: '* ]] || { echo "line: $line"; exit 1; }
+    if grep -qE 'rebase conflict|rebase-conflict:' <<< "$line"; then
+        echo "dirty line matches the conflict regex: $line"; exit 1
+    fi
+}
+
+case_presync_result_dirty_carries_kind() {
+    local line
+    line="$(_fn ppn_presync_result DIVERGED-DIRTY)"
+    [ "$(grep -oE 'kind=[a-z0-9-]+' <<< "$line")" = 'kind=presync-dirty' ]
+}
+
+case_presync_result_other_verdict_empty() {
+    local v out
+    for v in DIVERGED-CONFLICTX diverged-conflict UP-TO-DATE ''; do
+        out="$(_fn ppn_presync_result "$v")"
+        [ -z "$out" ] || { echo "verdict '$v' printed: $out"; exit 1; }
+    done
+}
+
+case_emit_result_writes_stdout_and_log_once() {
+    echo started > "$TMP/l.log"
+    _fn ppn_emit_result "$TMP/l.log" 'RESULT: x' > "$TMP/out"
+    [ "$(cat "$TMP/out")" = 'RESULT: x' ]
+    [ "$(grep -c '' "$TMP/l.log")" = 2 ]
+    [ "$(grep -cxF 'RESULT: x' "$TMP/l.log")" = 1 ]
+    _fn ppn_emit_result "$TMP/l.log" '' > "$TMP/out2"
+    [ ! -s "$TMP/out2" ]
+    [ "$(grep -c '' "$TMP/l.log")" = 2 ]
+}
+
+case_emit_result_unwritable_log_still_prints() {
+    local rc=0
+    set +e
+    _fn ppn_emit_result "$TMP/missing-dir/l.log" 'RESULT: y' > "$TMP/out" 2> "$TMP/err"
+    rc=$?
+    set -e
+    [ "$rc" = 0 ] || { echo "rc=$rc"; exit 1; }
+    [ "$(cat "$TMP/out")" = 'RESULT: y' ]
+    [ ! -s "$TMP/err" ] || { echo "stderr: $(cat "$TMP/err")"; exit 1; }
+}
+
+case_pause_result_prefix_and_zone() {
+    local line
+    line="$(_fn ppn_pause_result red)"
+    [[ "$line" == 'RESULT: post-plan PAUSED'* ]] || { echo "line: $line"; exit 1; }
+    [[ "$line" == *'usage gate red;'* ]] || { echo "line: $line"; exit 1; }
+    line="$(_fn ppn_pause_result '')"
+    [[ "$line" == *'usage gate unknown;'* ]] || { echo "line: $line"; exit 1; }
+}
+
+# _line_in_region <exact-line>: its line number inside $TMP/region, or fail loudly.
+_line_in_region() {
+    local n
+    n="$(grep -nxF -- "$1" "$TMP/region" | cut -d: -f1)" || { echo "missing line: $1" >&2; return 1; }
+    printf '%s\n' "$n"
+}
+
+case_early_exit_result_pins() {
+    local ppn="$REPO/bin/post-plan-now" a b c d
+
+    awk '$0 == "    DIVERGED-CONFLICT|DIVERGED-DIRTY)" {on=1} on {print} on && /exit 1 ;;/ {exit}' \
+        "$ppn" > "$TMP/region"
+    a="$(_line_in_region "        echo \"post-plan-now: worktree '\$SLUG' needs manual resolution (\$PP_VERDICT).\" >&2")"
+    b="$(_line_in_region '        echo "post-plan-now: resolve, then re-run. Nothing was changed." >&2')"
+    c="$(_line_in_region '        ppn_emit_result "$LOG" "$(ppn_presync_result "$PP_VERDICT")"')"
+    d="$(_line_in_region '        exit 1 ;;')"
+    [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] || { echo "presync order: $a $b $c $d"; exit 1; }
+
+    awk '$0 == "    echo \"post-plan-now: usage gate ${_gate_zone}; paused before start, auto-resumes after reset.\"" {on=1} on {print} on && /exit 75/ {exit}' \
+        "$ppn" > "$TMP/region"
+    a="$(_line_in_region '    echo "post-plan-now: usage gate ${_gate_zone}; paused before start, auto-resumes after reset."')"
+    b="$(_line_in_region '    ppn_emit_result "$LOG" "$(ppn_pause_result "$_gate_zone")"')"
+    c="$(_line_in_region '    exit 75')"
+    [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] || { echo "pause order: $a $b $c"; exit 1; }
+}
+
 ALL_CASES="skip_when_head0_matches origin_moved_runs_real_sync env_var_not_read
 flag_accepts_valid_sha flag_rejects_bad_forms resume_argv_keeps_head0
 empty_head0_is_silent malformed_head0_length malformed_head0_charset ls_remote_failed
 ls_remote_tail_match tracking_ref_moved tracking_ref_missing head_is_head0
 dirty_untracked_real_sync dirty_modified_tracked dirty_unreadable_tracked status_failed
-no_feature_branch call_site_pins"
+no_feature_branch call_site_pins presync_result_conflict_matches_fleet_regex
+presync_result_dirty_misses_fleet_regex presync_result_dirty_carries_kind
+presync_result_other_verdict_empty emit_result_writes_stdout_and_log_once
+emit_result_unwritable_log_still_prints pause_result_prefix_and_zone
+early_exit_result_pins"
 
 if [ "$#" -eq 0 ]; then
     # shellcheck disable=SC2086  # the case list splits on whitespace on purpose

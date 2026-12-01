@@ -245,8 +245,8 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
     A DECLINE carrying a valid follow-up files a backlog issue after its thread resolves.
     With `defer` set, the resolve reply (and any follow-up) is appended to `defer` as a dict instead of posted;
     with `timeout` set, it bounds the fixer session.
-    With `body_out_dir` set, the PR body is read before the fixer runs and written back on a
-    gate-path soft drop; the replaced text is saved under `body_out_dir`.
+    With `body_out_dir` set, the PR body is read before the fixer runs and written back whenever
+    this returns 'declined' or 'skipped'; the replaced text is saved under `body_out_dir`.
     """
     cid = thread.get("commentId")
     path = thread.get("path") or ""
@@ -275,6 +275,18 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         from . import fix_round  # local import: fix_round imports this module at top level
         body_snap = fix_round.snapshot_pr_body(gh, pr, log)
 
+    def _restore_body() -> None:
+        """Put back the pre-fixer PR body. Every path that drops the fixer's work calls this."""
+        if body_snap is None:
+            return
+        from . import fix_round
+        body_res = fix_round.restore_pr_body(
+            gh, pr, body_snap, out_dir=body_save_dir(body_out_dir, "soft-drop-bodies", cid), log=log)
+        log(f"thread {cid}: soft drop PR body restore: restored={body_res.get('restored')} "
+            f"reason={body_res.get('reason', '')}")
+        if info is not None:
+            info["pr_body"] = body_res
+
     # Step 1: call the LLM
     try:
         kw = {"timeout": timeout} if timeout is not None else {}
@@ -287,6 +299,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         )
     except HarnessError as e:
         log(f"thread {cid}: LLM error {e}")
+        _restore_body()
         return "skipped"
 
     # Step 2: parse verdict
@@ -297,6 +310,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
 
     if not isinstance(verdict_obj, dict):
         log(f"thread {cid}: unparsable verdict (not a dict)")
+        _restore_body()
         return "skipped"
 
     verdict = verdict_obj.get("verdict")
@@ -304,6 +318,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
 
     if verdict not in VERDICTS or not reason:
         log(f"thread {cid}: invalid verdict {verdict!r} or empty reason")
+        _restore_body()
         return "skipped"
 
     if info is not None:
@@ -312,6 +327,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
     # Step 3: DECLINE. A gate-path decline is a HOLD: never resolve it, so the thread
     # keeps holding arming condition (11). run_thread_ingestion posts the marker reply.
     if verdict == "DECLINE":
+        _restore_body()
         if verdict_obj.get("category") == GATE_HOLD_CATEGORY:
             if info is not None:
                 info["gate_hold"] = True
@@ -339,6 +355,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
     sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
     if sha == "":
         log(f"thread {cid}: FIX verdict but no edits")
+        _restore_body()
         return "skipped"
 
     hits = denied_gate_edits(git.changed_files(f"{sha}^"))
@@ -346,14 +363,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         # Soft drop: undo the local commit and leave the thread open so arming
         # condition (11) holds the PR for a human. Fail closed if the undo did not
         # land, so the next thread's push() can never carry a gate edit.
-        if body_snap is not None:  # soft drop: put back the pre-fixer PR body
-            from . import fix_round
-            body_res = fix_round.restore_pr_body(
-                gh, pr, body_snap, out_dir=body_save_dir(body_out_dir, "soft-drop-bodies", cid), log=log)
-            log(f"thread {cid}: soft drop PR body restore: restored={body_res.get('restored')} "
-                f"reason={body_res.get('reason', '')}")
-            if info is not None:
-                info["pr_body"] = body_res
+        _restore_body()  # before the undo, so a failed undo still restores
         err = git.drop_commit(pre)
         if err or git.head() != pre:
             raise HarnessError(

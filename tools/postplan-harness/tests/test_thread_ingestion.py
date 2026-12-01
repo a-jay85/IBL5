@@ -1777,7 +1777,7 @@ def test_followup_waits_in_defer_entry(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# PR body restore on a gate-path soft drop
+# PR body restore when the fixer's work is dropped
 # ---------------------------------------------------------------------------
 
 class _BodyGh(RecordingGh):
@@ -1892,6 +1892,54 @@ def test_run_soft_drop_restores_pr_body_under_run_dir(tmp_path):
                          "fix-round-discarded-body.md")
     with open(saved) as fh:
         assert fh.read() == "EDITED"
+
+
+class _BodyAnswerLlm(_BodyEditLlm):
+    """Rewrites the PR body, then returns `answer`, or raises it when it is an exception."""
+
+    def __init__(self, gh, answer):
+        super().__init__(gh)
+        self.answer = answer
+
+    def call_tooled(self, *args, **kwargs):
+        super().call_tooled(*args, **kwargs)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize("answer,expected", [
+    (HarnessError("llm-timeout", "fixer timed out"), "skipped"),
+    ("not json", "skipped"),
+    ('{"verdict":"MAYBE","reason":"unsure"}', "skipped"),
+    ('{"verdict":"DECLINE","reason":"not a defect","category":"wrong"}', "declined"),
+    ('{"verdict":"DECLINE","reason":"needs bin/check-foo","category":"gate-path"}', "skipped"),
+    ('{"verdict":"FIX","reason":"no file change"}', "skipped"),
+])
+def test_dropped_fixer_work_restores_pr_body(tmp_path, answer, expected):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    outcome = disposition_thread(
+        THREAD_2340, _BodyAnswerLlm(gh, answer), ReplayGit({"head_sha": "pre-sha"}),
+        str(tmp_path), PR, gh, lambda msg: None,
+        commit=lambda m: "", push=lambda: "never-pushed",
+        body_out_dir=str(tmp_path / "run"))
+
+    assert outcome == expected
+    assert gh.body_writes == ["ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
+def test_dropped_thread_with_untouched_pr_body_writes_nothing(tmp_path):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    outcome = disposition_thread(
+        THREAD_2340,
+        _llm({PURPOSE: '{"verdict":"DECLINE","reason":"not a defect","category":"wrong"}'}),
+        ReplayGit({"head_sha": "pre-sha"}), str(tmp_path), PR, gh, lambda msg: None,
+        commit=lambda m: "", push=lambda: "never-pushed",
+        body_out_dir=str(tmp_path / "run"))
+
+    assert outcome == "declined"
+    assert gh.body_writes == []
 
 
 def test_body_save_dir_never_reuses_a_dir(tmp_path):

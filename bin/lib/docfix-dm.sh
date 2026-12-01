@@ -6,6 +6,11 @@
 # beside the auto-merge docs-stale-refresh- PR. This file owns the constant.
 DOCFIX_REVIEW_BRANCH_PREFIX="docs-content-review-"
 
+# bin/docfix-run exits with this code when a fail-closed check skips the cycle and
+# nothing launched. bin/docfix-poll reads it as "not launched", so the never-ran
+# alert stays reachable, then exits 0 to launchd as it does for any skip.
+DOCFIX_RUN_SKIPPED_RC=75
+
 # docfix_dm_compose <pr_number> <out_path>
 #
 # Validates <pr_number>, fetches PR metadata, guards on OPEN state and a

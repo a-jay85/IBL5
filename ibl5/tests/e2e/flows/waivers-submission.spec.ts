@@ -78,6 +78,22 @@ test.describe('Waivers: add player', () => {
         await expect(page.locator('body')).toContainText(playerNameOnly, { timeout: 5000 });
       },
     });
+
+    // Cleanup: waive the signed player back off the Metros active roster. This file
+    // runs serial, so a failure anywhere replays it from the top on retry. Without
+    // this, each replay signs one more free agent, and the IDOR add later in the file
+    // hits "You have a full roster".
+    await page.goto('modules.php?name=Waivers&action=waive');
+    const waiveToken = await page
+      .locator('form[name="Waiver_Move"] input[name="_csrf_token"]')
+      .inputValue();
+    const waiveResponse = await page.request.post('modules.php?name=Waivers', {
+      form: { Action: 'waive', Player_ID: optionValue!, Team_Name: 'Metros', _csrf_token: waiveToken },
+      maxRedirects: 0,
+    });
+    expect(waiveResponse.headers()['location'] ?? '', 'cleanup waive must succeed').toContain(
+      'result=player_dropped',
+    );
   });
 
 });

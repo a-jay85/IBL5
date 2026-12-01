@@ -46,6 +46,7 @@ class JsbExportRepositoryDepthChartTest extends DatabaseTestCase
         self::assertSame([
             'pid' => 200000080,
             'teamid' => 20,
+            'ordinal' => 585,
             'dc_teamid' => null,
             'dc_pg_depth' => 0,
             'dc_sg_depth' => 0,
@@ -60,6 +61,16 @@ class JsbExportRepositoryDepthChartTest extends DatabaseTestCase
             'dc_di' => 0,
             'dc_bh' => 0,
         ], $result[200000080]);
+    }
+
+    public function testReturnsWaivedRowWithItsOrdinal(): void
+    {
+        $this->insertTestPlayer(200020813, 'DB Test Waived Depth', ['teamid' => 20, 'ordinal' => 1000]);
+
+        $result = $this->repo->getAllPlayerDepthCharts();
+
+        self::assertArrayHasKey(200020813, $result);
+        self::assertSame(1000, $result[200020813]['ordinal']);
     }
 
     public function testExcludesZeroPidRows(): void

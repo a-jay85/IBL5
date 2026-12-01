@@ -526,6 +526,7 @@ def _make_stale_base_repo():
     stale = _rev(d, "HEAD")
     _sh(d, "checkout", branch)
     _sh(d, "config", f"branch.{branch}.iblBase", stale)
+    _sh(d, "config", f"branch.{branch}.iblBaseTip", fork_sha)
     assert _sh(d, "merge-base", "--is-ancestor", stale, "HEAD", check=False).returncode == 1
     return d, fork_sha, master_sha, key, branch, stale
 
@@ -698,13 +699,35 @@ def test_stacked_path_branch_deletion_vs_master_edit_declines_not_silently_kept(
 
 
 def test_true_stacked_parent_keeps_ibl_base_range():
-    d, fork_sha, master_sha, key, branch, stale = _make_stale_base_repo()
+    # The branch holds a parent commit that master lacks: the proof range starts there.
+    branch = f"feature-par-{uuid.uuid4().hex[:8]}"
+    key = branch
+    d, _fork = _init_scripts_repo("postplan-par-test-")
     try:
+        _sh(d, "checkout", "-b", "parent")
+        _write(d, "parent.txt", "p\n")
+        _sh(d, "add", "-A")
+        _sh(d, "commit", "-m", "parent work")
+        parent_tip = _rev(d, "HEAD")
+        _sh(d, "checkout", "-b", branch)
+        _write(d, "feature.txt", "feature\n")
+        _sh(d, "add", "-A")
+        _sh(d, "commit", "-m", "feat: feature work")
+        _sh(d, "checkout", "master")
+        _write(d, "other.txt", "o\n")
+        _sh(d, "add", "-A")
+        _sh(d, "commit", "-m", "m1: unrelated")
+        master_sha = _rev(d, "HEAD")
+        _sh(d, "checkout", branch)
+        _sh(d, "update-ref", "refs/remotes/origin/master", master_sha)
+        _sh(d, "config", f"branch.{branch}.iblBase", "parent")
+        _sh(d, "config", f"branch.{branch}.iblBaseTip", parent_tip)
         g = LiveGit(d)
         calls = _spy_diff_ranges(g)
         result = g.autoresolve_stacked_rebase()
         assert result.resolved is True, result.reason
-        assert ("diff", f"{stale}...HEAD") in calls
+        assert ("diff", f"{parent_tip}...HEAD") in calls
+        assert "parent.txt" not in _ls_tree(d)
         assert ("diff", f"{master_sha}...HEAD") not in calls
     finally:
         _cleanup_tmp(key)

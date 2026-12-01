@@ -106,7 +106,7 @@ class CareerLeaderboardsView implements CareerLeaderboardsViewInterface
         <div class="flex w-full items-center justify-between gap-2 md:w-auto md:justify-start">
             <label for="cl-retirees" class="d-label">Retired?</label>
             <span class="ibl-switch">
-                <input type="checkbox" role="switch" name="retirees" value="1" id="cl-retirees" class="ibl-switch__input"<?= $retirees ? ' checked' : '' ?>>
+                <input type="checkbox" role="switch" name="retirees" value="1" id="cl-retirees" class="ibl-switch__input" switch<?= $retirees ? ' checked' : '' ?>>
                 <span class="ibl-switch__track" aria-hidden="true"></span>
             </span>
         </div>

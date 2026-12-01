@@ -86,6 +86,7 @@ from harness import owner_intent
 from harness import second_review
 from harness import unplanned_scope
 from harness.gate_backtest_replay import gate_backtest_result
+from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
@@ -1175,13 +1176,14 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         out_dir, master_sha, git.head_tree(), plan, git.diff_vs_base(review.ref), body, pr,
                         phase4b_ran=getattr(res, "phase4b_code_ran", False),
                         worktree=worktree or ".", packet_name="fidelity-packet-fix-round",
-                        plan_text=_backed_amendments(gh, plan, pr, log)[1])
+                        plan_text=_backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[1])
                 except HarnessError as e:
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
                 outcome: dict = {}
-                # pr_number=None leaves out the `gh pr edit` note: nothing in the round
-                # reaches GitHub.
+                # pr_number=None leaves out the `gh pr edit` note. The agent can still run
+                # `gh pr edit` itself, so a discarded round writes `_fr_body` back
+                # (fix_round.restore_pr_body, backlog#2092).
                 fidelity.remediate(llm, git, out_dir, worktree or ".", packet, path, master_sha,
                                    log=log, commit=_fr_commit, push=lambda: "", pr_number=None,
                                    work_list=[{"hold": "12", "text": t} for t in kept],
@@ -1204,6 +1206,14 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _fr_deadline_at = fix_round.shared_deadline()
             for _fr_round in range(1, fix_round.MAX_FIX_ROUNDS + 1):
                 _fr_snap = fix_round.snapshot(res)
+                # Read lazily: run_fix_round calls it only once the round passes its skip
+                # checks, so a skipped round leaves the body cache alone.
+                _fr_body: list = []
+
+                def _fr_take_body(_cache=_fr_body):
+                    if not _cache:
+                        _cache.append(fix_round.snapshot_pr_body(gh, pr, log))
+                    return _cache[0]
                 # Each round's delta review covers only that round's edits.
                 _fr_before = reviewcache.per_file_patch_ids(git.diff_vs_base())
                 fr = fix_round.run_fix_round(
@@ -1216,7 +1226,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     conflict_rereview=_fr_conflict_rereview if pr else None,
                     meta_fix=_fr_meta_fix if live else None,
                     security_bar=_reviewer_bar_verdict,
-                    prior=_fr_prior, deadline_at=_fr_deadline_at)
+                    prior=_fr_prior, deadline_at=_fr_deadline_at, body_snapshot=_fr_take_body)
                 if _fr_prior is None and (fr.get("status") != "skipped"
                                           or fr.get("reason") == "holdrepeat-same-holds"):
                     # Other skips leave result.json byte-identical; the already-tried skip
@@ -1237,6 +1247,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                             pr=(pr if isinstance(git, LiveGit) else None)) or fr["sha"]
                     except HarnessError as e:
                         log(f"phase6.5-fix: push failed ({e.kind}); discarding the round")
+                        fr["pr_body"] = fix_round.restore_pr_body(gh, pr, _fr_take_body(),
+                                                                  out_dir=out_dir, log=log)
                         if git.drop_commit(fr["head_before"]) or git.head() != fr["head_before"]:
                             raise HarnessError("fix-round-undo-failed",
                                                "push failed and the undo did not land") from e
@@ -1471,6 +1483,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                         md_state_dir=(_state_dir(out_dir, live, state_dir)
                                                       if (live or state_dir is not None) else None),
                                         slug=slug,
+                                        diff_base=None if review.parent is None else review.ref,
                                         stacked_restarts=stacked_restarts)
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
@@ -2531,9 +2544,69 @@ def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[
     return cifix.attribute_meta_failure(text, recorded)
 
 
+def _ci_fix_plan_text(res, fixture) -> str:
+    """Plan text for the own-gate skip's Plan checks test, or "" on any doubt."""
+    if fixture and fixture.get("plan_content"):
+        return fixture["plan_content"]
+    plan = getattr(res, "plan", None)
+    if not (plan and plan.found and plan.path):
+        return ""
+    try:
+        with open(plan.path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) -> list[str]:
+    """bin/check-* files this PR changes that phase 2's record blames for the red, or
+    [] to run ci-fix as today. Fetches no CI log (backlog#2068). Every read failure
+    fails open to []."""
+    if cifix.META_CHECK_NAME not in names:
+        return []
+    recorded = [f.get("name") for f in (getattr(res, "meta_check_failures", None) or [])]
+    if not recorded:
+        return []  # nothing to attribute, so read no git state
+    if cifix.meta_only(names):
+        try:
+            with open(os.path.join(out_dir, "ci-fix-meta-skip", "Meta-checks.log"),
+                      encoding="utf-8", errors="replace") as fh:
+                if cifix.meta_log_steps(fh.read()):
+                    return []  # a parseable log already gave _meta_check_skip's verdict
+        except OSError:
+            pass
+    try:
+        changed = git.changed_files(diff_base or "origin/master")
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        return []
+    present = [p for p in changed if p.startswith(cifix.OWN_GATE_PREFIX)
+               and os.path.isfile(os.path.join(worktree or ".", p))]
+    return cifix.own_gate_attribution(names, recorded, present, plan_text)
+
+
+def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=()):
+    """Post the ci-fix survivor comment; a post failure is logged, never raised."""
+    try:
+        gh.post_review_summary(
+            pr, cifix.SURVIVOR_TITLE,
+            cifix.survivor_comment(
+                survivors, trail, probed,
+                refused=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in refused],
+                replies=list(replies)))
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        log("phase7 ci-fix: survivor comment not posted")
+
+
+def _keep_reply(replies, attempt, result, reply) -> None:
+    """Queue a no-fix attempt's reply for the survivor comment, redacted and fenced."""
+    if isinstance(reply, str) and reply.strip():
+        replies.append((attempt, result, cifix_ship.quote_proposal(
+            reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
+
+
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
-                 stacked_restarts=0):
+                 stacked_restarts=0, diff_base=None):
     """Phase 7 CI fix loop — attempts to fix red CI with Opus.
 
     Returns (sha, outcome) where outcome reflects the post-fix CI state.
@@ -2551,6 +2624,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         log("phase7 ci-fix: only human-signoff failed - treating CI as green")
         return sha, ciwatch.CiOutcome(0, [], outcome.evidence + " (human-signoff dropped)")
 
+    replies: list[tuple[int, str, str]] = []  # (attempt, outcome, quoted fixer reply)
     # 3. Dirty tree guard
     if git.is_dirty():
         log("phase7 ci-fix: skipped - dirty worktree")
@@ -2596,26 +2670,38 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         # and no arming path can fire on it.
         if kind == "actionable":
             skipped = _meta_check_skip(gh, pr, res, names, out_dir, log=log, run_started=run_started)
-            if skipped is None:
-                note = (f"ci-fix skipped - Meta checks log still in progress after "
-                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
-                log(f"phase7 {note}")
-                trail.append(note)
-                break
             if skipped:
                 trail.append(cifix.meta_skip_note(skipped))
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
                     f"{', '.join(skipped)} (phase 2 recorded it locally); "
                     f"{attempt} LLM attempt(s) spent")
-                try:
-                    gh.post_review_summary(
-                        pr, cifix.SURVIVOR_TITLE,
-                        cifix.survivor_comment(
-                            names, trail, probed,
-                            refused=[(a, r, cifix_ship.quote_proposal(t, _redact))
-                                     for a, r, t in refused]))
-                except (HarnessError, OSError, subprocess.SubprocessError):
-                    log("phase7 ci-fix: survivor comment not posted")
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
+                return sha, outcome
+            # Own-gate skip (backlog#2010): phase 2 recorded a failing gate that this PR's
+            # own diff changes, so ci-fix cannot fix it. Runs after the log-based skip
+            # declined or its log stayed in progress (it reads no CI log), and returns
+            # `outcome` unchanged (CI stays red).
+            own_gates = _own_gate_skip(git, res, names, out_dir, worktree=worktree,
+                                       plan_text=_ci_fix_plan_text(res, fixture),
+                                       diff_base=diff_base)
+            if skipped is None and not own_gates:
+                note = (f"ci-fix skipped - Meta checks log still in progress after "
+                        f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
+                log(f"phase7 {note}")
+                trail.append(note)
+                break
+            # A restarted or rerunning check makes `names` stale: drop the skip so the
+            # restarted-check gate below re-reads CI.
+            if own_gates and mode != "replay" and cifix.unsettled_refs(
+                    gh.pr_checks_json(pr), names):
+                own_gates = []
+            if own_gates:
+                recorded =[f.get("name") for f in (res.meta_check_failures or [])]
+                trail.append(cifix.own_gate_skip_note(own_gates, recorded))
+                log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on gate "
+                    f"{', '.join(own_gates)}, a file this PR changes (phase 2 recorded "
+                    f"{', '.join(recorded)}); {attempt} LLM attempt(s) spent")
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
                 return sha, outcome
 
         # Probe branch: fires on rollup-only or no-change
@@ -2786,21 +2872,22 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         stage = "llm"
         try:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
+            reply = ""
             carveout = rules_budget_carveout.snapshot(names, git, worktree)
             log(f"phase7 ci-fix attempt {attempt}: rules-budget carve-out "
                 + (f"active for {', '.join(sorted(carveout.in_diff))}" if carveout.active
                    else f"inactive ({carveout.reason})"))
-            llm.call_tooled("ci-fix", cifix.CI_FIX_MODEL,
-                            cifix.ci_fix_prompt(pr, attempt, names, log_paths,
-                                                diff_path, trail,
-                                                dep_advisory=cifix_ship.bun_audit_failed(names),
-                                                proposal_path=os.path.join(
-                                                    fix_dir, cifix_ship.PROPOSAL_FILENAME),
-                                                rules_carveout=(tuple(sorted(carveout.in_diff))
-                                                                if carveout.active else ())),
-                            cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
-                            denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
-                            timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
+            reply = llm.call_tooled("ci-fix", cifix.CI_FIX_MODEL,
+                                    cifix.ci_fix_prompt(pr, attempt, names, log_paths,
+                                                        diff_path, trail,
+                                                        dep_advisory=cifix_ship.bun_audit_failed(names),
+                                                        proposal_path=os.path.join(
+                                                            fix_dir, cifix_ship.PROPOSAL_FILENAME),
+                                                        rules_carveout=(tuple(sorted(carveout.in_diff))
+                                                                        if carveout.active else ())),
+                                    cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
+                                    denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
+                                    timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
             merged = _pr_merged_now(gh, pr, log, "during")
             if merged is not None:
@@ -2856,6 +2943,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 last = "still-red" if others else "body-fixed"
         elif new == "":
             last = "no-change"
+            _keep_reply(replies, attempt, "no-change", reply)
         else:
             gate_hits = fidelity.denied_gate_edits(git.changed_files(f"{new}^"))
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
@@ -2863,6 +2951,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 gate_hits = []
             if gate_hits:
                 last = "error:gate-path-edit"
+                _keep_reply(replies, attempt, "error:gate-path-edit", reply)
                 log(f"phase7 ci-fix: gate-path edit detected in fix commit {new[:12]}; "
                     "commit is LOCAL and unpushed; the next bin/post-plan-now run ships it")
                 log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
@@ -2941,14 +3030,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     else:
         survivors = survivors or list(outcome.failed)
     if survivors:
-        try:
-            gh.post_review_summary(pr, cifix.SURVIVOR_TITLE,
-                                   cifix.survivor_comment(
-                                       survivors, trail, probed,
-                                       refused=[(a, r, cifix_ship.quote_proposal(t, _redact))
-                                                for a, r, t in refused]))
-        except (HarnessError, OSError, subprocess.SubprocessError):
-            log("phase7 ci-fix: survivor comment not posted")
+        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
     log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
     return sha, outcome
 
@@ -3632,7 +3714,7 @@ def _partition_unplanned(work, kept_all, worktree, git, gh, plan, master_sha, bo
         return work, []
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[0]
     work, kept, held = unplanned_scope.partition(work, ctx)
     unplanned_scope.merge_kept(kept_all, kept, (ctx or {}).get("changed_paths", ()))
     res.fidelity["held_unplanned"] = [unplanned_scope.title_of(i["text"]) for i in held]
@@ -3657,15 +3739,17 @@ def _declare_kept(kept_all, ctx, gh, body, pr, log) -> None:
         log(f"phase5.5: kept-unplanned body write failed ({e.__class__.__name__}: {e})")
 
 
-def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
-    """(backed owner amendments, plan text with unbacked entries stripped).
+def _backed_amendments(gh, plan, pr, log, slug: str = "") -> tuple[list, str | None]:
+    """(backed owner amendments, packet plan text).
 
-    ([], None) when plan-blind or unreadable, so the packet reads the plan as before. A plan
-    with no `## Owner amendments` heading makes no gh call. Unreadable comments back no
-    entry, so the reviewer never sees an amendment the owner's comment cannot confirm.
+    Planned: the plan's `## Owner amendments` entries backed by their comments, and the plan
+    with unbacked entries stripped. Plan-blind: the authentic fix-first approval comments,
+    and the plan-blind marker followed by those amendments. ([], None) when there is none,
+    when the plan is unreadable, when a plan may exist for `slug` (fail closed), or when the
+    comments are unreadable, so the packet reads what it read before.
     """
     if not (plan and getattr(plan, "found", False) and getattr(plan, "path", "")):
-        return [], None
+        return _blind_amendments(gh, plan, pr, log, slug)
     try:
         with open(plan.path, encoding="utf-8") as fh:
             text = fh.read()
@@ -3685,6 +3769,25 @@ def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
     for entry, reason in unbacked:
         log(f"owner-amendments: withheld entry {entry.comment_id} ({reason})")
     return backed, unplanned_scope.strip_unbacked(text, backed)
+
+
+def _blind_amendments(gh, plan, pr, log, slug: str) -> tuple[list, str | None]:
+    """The plan-blind channel: the PR's own fix-first approval comments are the record."""
+    if plan is None or getattr(plan, "found", None) is not False:
+        return [], None
+    if not planfile.blind_is_clean(slug, explicit_path=os.environ.get("PLAN_FILE") or None):
+        log("owner-amendments: plan not found but one may exist; comment amendments not used")
+        return [], None
+    try:
+        comments = gh.pr_comments_json(pr)
+    except Exception as exc:  # fail closed: no amendment
+        log(f"owner-amendments: plan-blind comments unreadable; none used: {exc}")
+        return [], None
+    backed = unplanned_scope.comment_amendments(comments)
+    if not backed:
+        return [], None
+    log(f"owner-amendments: plan-blind; {len(backed)} fix-first comment(s) used as amendments")
+    return backed, unplanned_scope.blind_plan_text(fidelity.PLAN_BLIND_MARKER, backed)
 
 
 _CARRY_STATES = ("no-label", "mismatch", "no-record")
@@ -3785,7 +3888,7 @@ def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, 
         return
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
     payload = owner_intent.load(res.slug)
     approval = None
     if not unplanned_scope.downgrade_applies(path, ctx, inputs.pr_body, payload):
@@ -4707,7 +4810,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             phase4b_ran=phase4b_ran, worktree=worktree or ".",
             review_findings=review_findings, shadow_request=True,
             conflict_resolved_paths=_packet_conflict_paths(slug),
-            plan_text=_backed_amendments(gh, plan, pr, log)[1],
+            plan_text=_backed_amendments(gh, plan, pr, log, slug=slug)[1],
         )
     except HarnessError as e:
         log(f"phase5.5 fidelity: packet failed ({e.kind}) - verdict indeterminate")

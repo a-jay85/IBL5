@@ -549,8 +549,10 @@ _oa_finish_record() { # sets rec_mode, rec_head and rec_diff from this login's n
 # bin/test-owner-approve case oa_db_down_re_matches_prra pins both copies equal.
 DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
 _oa_prefire_run() { # one prefire-verify run (uses _oa_prefire's pf_args); output to $tmpd/prefire.out and stderr
-    local rc=0
-    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) > "$tmpd/prefire.out" 2>&1 || rc=$?
+    local rc
+    # rc on its own line: a `|| rc=$?` tail hides ShellCheck SC2164 on the cd (plan matrix row 25).
+    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) > "$tmpd/prefire.out" 2>&1
+    rc=$?
     cat "$tmpd/prefire.out" >&2
     return "$rc"
 }

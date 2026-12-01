@@ -18,6 +18,7 @@ from harness.thread_ingestion import (
     _is_gate_held,
     _is_trusted,
     GATE_HOLD_MARKER,
+    body_save_dir,
     disposition_thread,
     fetch_trusted_threads,
     gate_hold_body,
@@ -1773,3 +1774,112 @@ def test_followup_waits_in_defer_entry(tmp_path):
     assert defer[0]["followup"]["harm"] == "wrong-value"
     assert defer[0]["path"] == THREAD_2340["path"]
     assert defer[0]["line"] == THREAD_2340["line"]
+
+
+# ---------------------------------------------------------------------------
+# PR body restore on a gate-path soft drop
+# ---------------------------------------------------------------------------
+
+class _BodyGh(RecordingGh):
+    """RecordingGh holding a live PR body; counts fresh reads and records every write."""
+
+    def __init__(self, out_dir, fixture=None):
+        super().__init__(out_dir, fixture or {})
+        self.body = "ORIGINAL"
+        self.body_reads = 0
+        self.body_writes: list[str] = []
+
+    def pr_body_fresh(self):
+        self.body_reads += 1
+        return self.body
+
+    def pr_edit_body(self, pr, body):
+        self.body_writes.append(body)
+        self.body = body
+
+
+class _BodyEditLlm(FixtureLlm):
+    """Fixer stand-in that rewrites the PR body before returning its FIX verdict."""
+
+    def __init__(self, gh):
+        super().__init__(_ledger(), {PURPOSE: '{"verdict":"FIX","reason":"Applied the suggestion"}'})
+        self.gh = gh
+
+    def call_tooled(self, *args, **kwargs):
+        text = super().call_tooled(*args, **kwargs)
+        self.gh.body = "EDITED"
+        return text
+
+
+def _dispose_with_body(tmp_path, git, *, thread=GATE_THREAD, **kwargs):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    outcome = disposition_thread(
+        thread, _BodyEditLlm(gh), git, str(tmp_path), PR, gh, lambda msg: None,
+        commit=lambda m: "gate-sha", push=lambda: "pushed-sha", **kwargs)
+    return outcome, gh
+
+
+def test_soft_drop_restores_pr_body(tmp_path):
+    info: dict = {}
+    outcome, gh = _dispose_with_body(
+        tmp_path, _GateEditGit({"head_sha": "pre-sha"}), info=info,
+        body_out_dir=str(tmp_path / "run"))
+
+    assert outcome == "skipped"
+    assert gh.body_writes == ["ORIGINAL"]
+    assert info["pr_body"]["restored"] is True
+    saved = (tmp_path / "run" / "soft-drop-bodies" / f"thread-{GATE_THREAD['commentId']}"
+             / "fix-round-discarded-body.md")
+    assert saved.read_text() == "EDITED"
+
+
+def test_soft_drop_without_body_out_dir_reads_no_pr_body(tmp_path):
+    info: dict = {}
+    outcome, gh = _dispose_with_body(tmp_path, _GateEditGit({"head_sha": "pre-sha"}), info=info)
+
+    assert outcome == "skipped"
+    assert info["dropped"] is True
+    assert gh.body_reads == 0
+    assert gh.body_writes == []
+    assert "pr_body" not in info
+
+
+def test_soft_drop_failed_undo_still_restores_pr_body(tmp_path):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    with pytest.raises(HarnessError) as ei:
+        disposition_thread(
+            GATE_THREAD, _BodyEditLlm(gh), _UndoFailsGit({"head_sha": "pre-sha"}),
+            str(tmp_path), PR, gh, lambda msg: None,
+            commit=lambda m: "gate-sha", push=lambda: "never-pushed",
+            body_out_dir=str(tmp_path / "run"))
+
+    assert ei.value.kind == "gate-path-edit"
+    assert gh.body_writes == ["ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
+def test_fixed_thread_keeps_pr_body_edit(tmp_path):
+    outcome, gh = _dispose_with_body(
+        tmp_path, ReplayGit({"head_sha": "pre-sha"}), thread=THREAD_2340,
+        body_out_dir=str(tmp_path / "run"))
+
+    assert outcome == "fixed"
+    assert gh.body_writes == []
+    assert gh.body == "EDITED"
+
+
+def test_body_save_dir_never_reuses_a_dir(tmp_path):
+    first = body_save_dir(str(tmp_path), "k", "C1")
+    os.makedirs(first)
+    second = body_save_dir(str(tmp_path), "k", "C1")
+
+    assert second != first
+    assert second.endswith("thread-C1-2")
+
+
+def test_body_save_dir_sanitizes_comment_id(tmp_path):
+    result = body_save_dir(str(tmp_path), "k", "../x/y")
+    root = os.path.join(str(tmp_path), "k")
+
+    assert os.path.basename(result) == "thread-___x_y"
+    assert os.path.commonpath([result, root]) == root

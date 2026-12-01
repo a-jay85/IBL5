@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from .fidelity import (GATE_EDIT_DENY_TEXT, GATE_OWNING_PREFIXES, REMEDIATION_ALLOWED_TOOLS,
                        REMEDIATION_DENIED_TOOLS, _norm_title, denied_gate_edits)
@@ -223,15 +224,29 @@ def fixed_body(sha: str, reason: str) -> str:
     return f"Fixed in {sha} - {reason}"
 
 
+def body_save_dir(out_dir, kind: str, cid) -> str:
+    """A fresh dir under out_dir/kind for one PR body restore. restore_pr_body always writes
+    the same file name (fix_round.BODY_DISCARD_BASENAME, mode "w"), so each restore gets its own dir."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid))
+    base = os.path.join(out_dir, kind, f"thread-{safe}")
+    path, n = base, 1
+    while os.path.exists(path):  # restore_pr_body overwrites, so never reuse a dir
+        n += 1
+        path = f"{base}-{n}"
+    return path
+
+
 def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push, model="sonnet",
                        info: dict | None = None, defer: list | None = None,
-                       timeout: int | None = None) -> str:
+                       timeout: int | None = None, body_out_dir=None) -> str:
     """Evaluate and action one review thread. Returns 'fixed', 'declined', or 'skipped'.
 
     A DECLINE with category gate-path returns 'skipped' and sets info["gate_hold"].
     A DECLINE carrying a valid follow-up files a backlog issue after its thread resolves.
     With `defer` set, the resolve reply (and any follow-up) is appended to `defer` as a dict instead of posted;
     with `timeout` set, it bounds the fixer session.
+    With `body_out_dir` set, the PR body is read before the fixer runs and written back on a
+    gate-path soft drop; the replaced text is saved under `body_out_dir`.
     """
     cid = thread.get("commentId")
     path = thread.get("path") or ""
@@ -254,6 +269,11 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
             file_excerpt = ""
 
     prompt = thread_prompt(thread, file_excerpt)
+
+    body_snap = None
+    if body_out_dir is not None:  # one live body read per thread, before the fixer can edit it
+        from . import fix_round  # local import: fix_round imports this module at top level
+        body_snap = fix_round.snapshot_pr_body(gh, pr, log)
 
     # Step 1: call the LLM
     try:
@@ -326,6 +346,14 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         # Soft drop: undo the local commit and leave the thread open so arming
         # condition (11) holds the PR for a human. Fail closed if the undo did not
         # land, so the next thread's push() can never carry a gate edit.
+        if body_snap is not None:  # soft drop: put back the pre-fixer PR body
+            from . import fix_round
+            body_res = fix_round.restore_pr_body(
+                gh, pr, body_snap, out_dir=body_save_dir(body_out_dir, "soft-drop-bodies", cid), log=log)
+            log(f"thread {cid}: soft drop PR body restore: restored={body_res.get('restored')} "
+                f"reason={body_res.get('reason', '')}")
+            if info is not None:
+                info["pr_body"] = body_res
         err = git.drop_commit(pre)
         if err or git.head() != pre:
             raise HarnessError(

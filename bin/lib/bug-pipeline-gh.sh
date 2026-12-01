@@ -175,53 +175,88 @@ bpgh_pr_comment() {
     return 0
 }
 
+_BPGH_CI_PAGE_SIZE=5    # PRs per GraphQL page; GitHub stops a request at about 10 s (a 10-PR page took 7 s, 2026-11-30)
+_BPGH_CI_PR_LIMIT=50    # PRs judged per scan, newest first; drafts count, as with the old gh pr list --limit 50
+_BPGH_CI_QUERY='query($owner:String!,$name:String!,$first:Int!,$endCursor:String){'\
+'repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$first,after:$endCursor,'\
+'orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor}'\
+'nodes{number headRefName headRefOid isDraft mergeable mergeStateStatus '\
+'commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} '\
+'nodes{__typename ... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{event workflow{name}}}} '\
+'... on StatusContext{context state}}}}}}}}}}}'
+# Slurped pages in. Out, per non-draft PR among the first $limit: NUM, BRANCH, SHA, "mergeable<TAB>mergeStateStatus"
+# (empty when both are null), 1 if contexts stopped at 100 else 0, "STATE name" lines joined by \x1e. Fields joined
+# by \x1f. STATE, name, dedupe and order follow gh pr checks v2.105.0 (pkg/cmd/pr/checks/aggregate.go).
+_BPGH_CI_ROLLUP_JQ='
+def st: if (.state // "") != "" then .state
+    elif .status == "COMPLETED" then (.conclusion // "")
+    else (.status // "") end;
+def nm: if (.name // "") != "" then .name else (.context // "") end;
+def runkey: "\(nm)\u001f\(.checkSuite.workflowRun.workflow.name // "")\u001f\(.checkSuite.workflowRun.event // "")";
+def firstby(f): reduce .[] as $c ({seen: {}, out: []};
+    ($c | f) as $k | if .seen[$k] then . else (.seen[$k] = true | .out += [$c]) end) | .out;
+if length == 0 or any(.[]; has("errors")) then error("no pages, or GraphQL errors") else . end
+| [.[].data.repository.pullRequests.nodes[]] | .[:$limit][]
+| select(.isDraft == false)   # drafts count toward the bound
+| (.commits.nodes[0].commit.statusCheckRollup.contexts // {}) as $ctx
+| ($ctx.nodes // []) as $r
+| ($r | map(select(.__typename != "StatusContext")) | sort_by(.startedAt // "") | reverse | firstby(runkey)) as $runs
+| ($r | map(select(.__typename == "StatusContext")) | firstby(.context // "")) as $ctxs
+| (.mergeable // "") as $m | (.mergeStateStatus // "") as $s
+| [(.number | tostring), (.headRefName // ""), (.headRefOid // ""),
+   (if $m == "" and $s == "" then "" else "\($m)\t\($s)" end),
+   (if $ctx.pageInfo.hasNextPage == true then "1" else "0" end),
+   ([$runs[], $ctxs[]] | map("\(st) \(nm)") | join("\u001e"))]
+| join("\u001f")'
+
+# _bpgh_ci_verdict NUM BRANCH SHA CHECKS: master lines 211-222, with continue turned into return 0.
+_bpgh_ci_verdict() {
+    local num="$1" branch="$2" sha="$3" checks="$4" pending failing
+    [ -n "$checks" ] || return 0
+    # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
+    checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
+    [ -n "$checks" ] || return 0
+    pending="$(printf '%s\n' "$checks" | grep -c '^PENDING ' 2>/dev/null || echo 0)"
+    if [ "${pending:-0}" -gt 0 ]; then
+        _bpgh_log "bpgh_pr_failing_checks: PR #$num has $pending pending check(s) — not settled, skipping"
+        return 0
+    fi
+    failing="$(printf '%s\n' "$checks" | sed -n 's/^FAILURE //p' | paste -sd, -)"
+    [ -n "$failing" ] || return 0
+    printf '%s %s %s %s\n' "$num" "$branch" "$sha" "$failing"
+}
+
 # bpgh_pr_failing_checks — emit one line per open, non-draft PR with settled red checks.
-#
-# Output format (one line per PR): NUM BRANCH HEAD_SHA failing_name,...
-#   Names are LAST — GitHub check names may contain spaces.
-#
-# Skips PRs with CONFLICTING/DIRTY/empty merge state (fail-closed phantom-dispatch guard).
-# Skips PRs with any PENDING check (not settled).
-# Excludes human-signoff check (case-insensitive grep — not in jq; stub bypasses jq).
-# No writes, no comments, no claude — detection only.
+# One gh api graphql --paginate call reads every open PR's merge state and latest-commit check contexts;
+# a PR whose contexts stopped at 100 is re-read with gh pr checks. Any gh, GraphQL or parse failure prints nothing.
 bpgh_pr_failing_checks() {
     bpgh_code_repo_available || return 0
-    local prs
-    prs="$("$GH_BIN" pr list --repo "$BUG_PIPELINE_CODE_REPO" --state open --limit 50 \
-             --json number,headRefName,headRefOid,isDraft \
-             --jq '.[] | select(.isDraft == false) | "\(.number) \(.headRefName) \(.headRefOid)"' \
-             2>/dev/null)" || {
-        _bpgh_log "bpgh_pr_failing_checks: pr list failed (best-effort)"; return 0; }
-    [ -n "$prs" ] || return 0
-    local num branch sha ms checks pending failing
-    while IFS=' ' read -r num branch sha; do
+    local raw rows num branch sha ms more packed checks
+    raw="$("$GH_BIN" api graphql --paginate \
+             -f owner="${BUG_PIPELINE_CODE_REPO%%/*}" -f name="${BUG_PIPELINE_CODE_REPO#*/}" \
+             -F first="$_BPGH_CI_PAGE_SIZE" -f query="$_BPGH_CI_QUERY" 2>/dev/null)" || {
+        _bpgh_log "bpgh_pr_failing_checks: graphql scan failed (best-effort)"; return 0; }
+    rows="$(printf '%s\n' "$raw" \
+              | jq -rs --argjson limit "$_BPGH_CI_PR_LIMIT" "$_BPGH_CI_ROLLUP_JQ" 2>/dev/null)" || {
+        _bpgh_log "bpgh_pr_failing_checks: graphql response parse failed (best-effort)"; return 0; }
+    [ -n "$rows" ] || return 0
+    while IFS=$'\037' read -r num branch sha ms more packed; do
         [ -n "${num:-}" ] || continue
-        ms="$("$GH_BIN" pr view "$num" --repo "$BUG_PIPELINE_CODE_REPO" \
-                --json mergeable,mergeStateStatus \
-                --jq '[.mergeable,.mergeStateStatus]|@tsv' \
-                2>/dev/null || true)"
         case "$ms" in
-          *CONFLICTING*|*DIRTY*|"")
+          *CONFLICTING*|*DIRTY*|"")  # ci-scan merge-state skip
               _bpgh_log "bpgh_pr_failing_checks: PR #$num merge state '${ms:-unreadable}' — checks unreliable, skipping"
               continue ;;
         esac
-        checks="$("$GH_BIN" pr checks "$num" --repo "$BUG_PIPELINE_CODE_REPO" \
-                    --json name,state \
-                    --jq '.[] | "\(.state) \(.name)"' 2>/dev/null || true)"
-        [ -n "$checks" ] || continue
-        # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
-        checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
-        [ -n "$checks" ] || continue
-        pending="$(printf '%s\n' "$checks" | grep -c '^PENDING ' 2>/dev/null || echo 0)"
-        if [ "${pending:-0}" -gt 0 ]; then
-            _bpgh_log "bpgh_pr_failing_checks: PR #$num has $pending pending check(s) — not settled, skipping"
-            continue
+        if [ "$more" = 1 ]; then
+            _bpgh_log "bpgh_pr_failing_checks: PR #$num has over 100 check contexts, re-reading with gh pr checks"
+            checks="$("$GH_BIN" pr checks "$num" --repo "$BUG_PIPELINE_CODE_REPO" \
+                        --json name,state --jq '.[] | "\(.state) \(.name)"' 2>/dev/null || true)"
+        else
+            checks="${packed//$'\036'/$'\n'}"
         fi
-        failing="$(printf '%s\n' "$checks" | sed -n 's/^FAILURE //p' | paste -sd, -)"
-        [ -n "$failing" ] || continue
-        printf '%s %s %s %s\n' "$num" "$branch" "$sha" "$failing"
+        _bpgh_ci_verdict "$num" "$branch" "$sha" "$checks"
     done <<INNER_EOF
-$prs
+$rows
 INNER_EOF
     return 0
 }

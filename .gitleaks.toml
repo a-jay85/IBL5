@@ -94,3 +94,15 @@ paths = [
   '''^\.archive/''',
 
 ]
+
+# WebCrypto algorithm name in the vendored modern-web-guidance skill. A public
+# algorithm identifier passed to SubtleCrypto.supports(), not a credential; its
+# argument shape trips generic-api-key. Scoped to the one guide that holds it
+# (path AND value) so the same string stays scanned everywhere else.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^\.claude/skills/modern-web-guidance/guides/security/client-side-encryption\.md$''']
+regexTarget = "line"
+regexes = ['''MLKEM768-X25519''']

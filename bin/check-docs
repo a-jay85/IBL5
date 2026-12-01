@@ -32,6 +32,13 @@ const EXCLUDED_RELATIVE_FRAGMENTS = [
     'node_modules/',
 ];
 
+// Vendored third-party skill trees, pinned in skills-lock.json; every edit
+// must keep the lock hash in step (no frontmatter). Matched as a repo-root
+// prefix only, so a lookalike sibling dir or a nested copy is still checked.
+const VENDORED_SKILL_PREFIXES = [
+    '.claude/skills/modern-web-guidance/',
+];
+
 const REFERENCE_PREFIXES = [
     'bin/',
     'ibl5/',
@@ -337,6 +344,9 @@ function collectFiles(string $root, bool $includeMemory): array
     $prefix = $root . '/';
     $filtered = array_filter($files, static function (string $path) use ($prefix): bool {
         $rel = str_starts_with($path, $prefix) ? substr($path, strlen($prefix)) : $path;
+        if (isVendoredSkillPath($rel)) {
+            return false;
+        }
         foreach (EXCLUDED_RELATIVE_FRAGMENTS as $frag) {
             if (str_starts_with($rel, $frag)) {
                 return false;
@@ -1773,6 +1783,42 @@ function selfTestRetiredFigures(): int
     return 1;
 }
 
+function isVendoredSkillPath(string $rel): bool
+{
+    foreach (VENDORED_SKILL_PREFIXES as $vendoredPrefix) {
+        if (str_starts_with($rel, $vendoredPrefix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function selfTestVendoredSkillPaths(): int
+{
+    $cases = [
+        ['.claude/skills/modern-web-guidance/SKILL.md', true],
+        ['.claude/skills/modern-web-guidance/guides/css/x.md', true],
+        ['.claude/skills/modern-web-guidance-x/SKILL.md', false],
+        ['.claude/skills/plan/SKILL.md', false],
+        ['engine/.claude/skills/modern-web-guidance/SKILL.md', false],
+        ['README.md', false],
+    ];
+    $failed = 0;
+    foreach ($cases as [$rel, $want]) {
+        if (isVendoredSkillPath($rel) !== $want) {
+            $failed++;
+            echo "FAIL isVendoredSkillPath('{$rel}') expected " . var_export($want, true) . "\n";
+        }
+    }
+    $total = count($cases);
+    if ($failed === 0) {
+        echo "\nvendored-skill exclusion self-test: {$total} case(s) passed.\n";
+        return 0;
+    }
+    echo "\nvendored-skill exclusion self-test: {$failed}/{$total} case(s) FAILED.\n";
+    return 1;
+}
+
 /**
  * Fixtures for changedDocPaths()' three-view union, in a throwaway git repo under
  * sys_get_temp_dir() (never this repo). Peer of selfTestRetiredFigures() and here
@@ -2451,6 +2497,8 @@ foreach (array_slice($argv, 1) as $arg) {
             $rc = max($rc, selfTestEngineLintPins());
             echo "\n";
             $rc = max($rc, selfTestRequiredClaims());
+            echo "\n";
+            $rc = max($rc, selfTestVendoredSkillPaths());
             echo "\n";
             exit(max($rc, selfTestSectionPointers()));
         case '--help':

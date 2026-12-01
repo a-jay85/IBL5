@@ -980,6 +980,21 @@ SHIM_GH_FAIL=1 run_docfix "$SB" "" "" "1" "a.md" >/dev/null
   && ok "(31) [docfix_no_submit_on_dedupe] veronly: gh-fail skips fail-closed (no submit)" \
   || bad "(31) veronly: gh-fail should skip"
 
+# Case 31b: only `gh api .../pulls/N/files` fails → fail-closed skip, exit 75, no submit.
+SB="$(build_sandbox)"
+OUT31B="$(SHIM_GH_PR_LIST_JSON='[{"number":4242,"headRefName":"docs-content-review-20990101","autoMergeRequest":null}]' \
+    SHIM_GH_API_FAIL=1 run_docfix "$SB" "" "" "1" "a.md")"
+{ printf '%s\n' "$OUT31B" | grep -qx 'rc=75' && [ "$(submit_count "$SB")" = 0 ]; } \
+  && ok "(31b) [docfix_no_submit_on_dedupe] files-API failure skips with exit 75 (nothing launched)" \
+  || bad "(31b) files-API failure: expected rc=75 and no submit, got [$OUT31B] submits=$(submit_count "$SB")"
+
+# Case 31c: today's-branch dedupe still exits 0 (a run already fired today).
+SB="$(build_sandbox)"
+OUT31C="$(run_docfix "$SB" "docs-stale-refresh-$(date +%Y%m%d)" "" "1" "a.md")"
+printf '%s\n' "$OUT31C" | grep -qx 'rc=0' \
+  && ok "(31c) today's-branch dedupe keeps exit 0" \
+  || bad "(31c) today's-branch dedupe: expected rc=0, got [$OUT31C]"
+
 # --- Cases 32-36: poll DM dispatch -------------------------------------------
 
 # Case 32: SHIM_PR_DM="4242" → dispatch logged; marker created
@@ -1376,10 +1391,10 @@ SB="$(build_sandbox)"
 OUT23="$(SHIM_GH_FAIL=1 IBL5_MAIN="$SB" HOME="$SB/home" PATH="$SB/shim:$PATH" \
     "$REAL_DOCFIX" "16p" "a.md" 2>&1)"
 RC23=$?
-{ [ "$RC23" -eq 0 ] \
+{ [ "$RC23" -eq 75 ] \
     && [ "$(submit_count "$SB")" = 0 ] \
     && printf '%s' "$OUT23" | grep -q 'could not query open PRs'; } \
-  && ok "(23) [docfix_no_submit_on_dedupe] gh API failure → exit 0, no submit, upstream #1861 fail-closed guard fires" \
+  && ok "(23) [docfix_no_submit_on_dedupe] gh API failure → exit 75, no submit, upstream #1861 fail-closed guard fires" \
   || bad "(23) upstream #1861 fail-closed open-PR guard did not fire as expected"
 
 # --- Case 48: static — prompt still carries the append-only + disclosure clauses
@@ -2904,14 +2919,14 @@ OUT22B="$(SHIM_GH_PR_LIST_JSON="$LIST22" SHIM_GH_FILES_JSON="$FILES22" \
 SB="$(build_sandbox)"
 OUT22C="$(SHIM_GH_PR_LIST_JSON="$LIST22" SHIM_GH_FILES_JSON="$FILES22" SHIM_GH_REVIEW_LIST_FAIL=1 \
     docfix_run_out "$SB" 22 "ibl5/docs/keep.md")"
-{ [ "$(tail -1 <<< "$OUT22C")" = "rc=0" ] && [ "$(submit_count "$SB")" = 0 ] \
+{ [ "$(tail -1 <<< "$OUT22C")" = "rc=75" ] && [ "$(submit_count "$SB")" = 0 ] \
     && grep -qF 'gh pr list failed' <<< "$OUT22C"; } \
   && ok "(skip-guard-review-pr) review-PR list failure skips fail-closed, naming gh pr list" \
   || bad "(skip-guard-review-pr) list failure: $OUT22C"
 SB="$(build_sandbox)"
 OUT22D="$(SHIM_GH_PR_LIST_JSON="$LIST22" SHIM_GH_FILES_JSON="$FILES22" SHIM_GH_API_FAIL=1 \
     docfix_run_out "$SB" 22 "ibl5/docs/keep.md")"
-{ [ "$(tail -1 <<< "$OUT22D")" = "rc=0" ] && [ "$(submit_count "$SB")" = 0 ] \
+{ [ "$(tail -1 <<< "$OUT22D")" = "rc=75" ] && [ "$(submit_count "$SB")" = 0 ] \
     && grep -qF 'gh api failed' <<< "$OUT22D"; } \
   && ok "(skip-guard-review-pr) review-PR files failure skips fail-closed, naming gh api" \
   || bad "(skip-guard-review-pr) files failure: $OUT22D"

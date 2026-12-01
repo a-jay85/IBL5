@@ -691,6 +691,9 @@ echo "docfix-poll: $COUNT stale doc(s), issue #$ISSUE_NUM — firing bin/docfix-
 RUN_RC=0
 "$MAIN/bin/docfix-run" "$ISSUE_NUM" "$SIG" || RUN_RC=$?   # no `exec`: it would skip the EXIT trap
 # A launched run has not opened its PR yet; tell never-ran it is in flight.
+# DOCFIX_RUN_SKIPPED_RC means a fail-closed skip launched nothing, so never-ran
+# stays reachable; launchd still sees 0 for it, as for every other skip.
 [ "$RUN_RC" -eq 0 ] && HEALTH_RUN_JUST_LAUNCHED=1
 poll_health_dispatch "$ISSUE_NUM"
+[ "$RUN_RC" -ne "$DOCFIX_RUN_SKIPPED_RC" ] || RUN_RC=0
 exit "$RUN_RC"

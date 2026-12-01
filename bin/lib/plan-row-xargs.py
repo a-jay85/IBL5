@@ -4,9 +4,10 @@ Usage: python3 -I plan-row-xargs.py < row
 
 Reads one row on stdin. Prints one word per line: the command each xargs in
 the row runs (the first word left after GNU xargs options), and the first
-word of each command in an sh -c or bash -c script that xargs runs. Exits 0
-(no output when no xargs runs a command), 3 when the row does not parse and
-2 on a usage error. plan-matrix-rows.sh routes a row local on any nonzero exit.
+word of each command in an sh -c or bash -c script that xargs runs. It skips
+env and command to reach the real command word. Exits 0 (no output when no
+xargs runs a command), 3 when the row does not parse or holds a wrapper it
+cannot read, such as timeout, and 2 on a usage error. plan-matrix-rows.sh routes a row local on any nonzero exit.
 """
 import getopt
 import re
@@ -32,6 +33,9 @@ REDIRECTS = {"<", ">", ">>", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"}
 OPERATORS = sorted(SEPARATORS | REDIRECTS, key=len, reverse=True)
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 MAX_DEPTH = 8
+UNSAFE_ENV = re.compile(r"(PATH|HOME|DYLD_[A-Za-z0-9_]*|LD_[A-Za-z0-9_]*)=")
+# These run another command, and this parser does not read their options.
+OPAQUE_WRAPPERS = ("exec", "nice", "nohup", "stdbuf", "sudo", "time", "timeout")
 
 
 class RowError(Exception):
@@ -183,6 +187,33 @@ def strip_prefix(words):
     return words[i:]
 
 
+def unwrap(words):
+    """Return words from the command that env or command runs.
+
+    The env forms read here are -u NAME and NAME=value. Raise RowError on any
+    other env flag, on a PATH, HOME, DYLD_* or LD_* assignment, and on a
+    wrapper in OPAQUE_WRAPPERS.
+    """
+    while words:
+        if words[0] == "env":
+            words = words[1:]
+            while words[:1] == ["-u"]:
+                words = words[2:]
+            while words and ASSIGNMENT.match(words[0]):
+                if UNSAFE_ENV.match(words[0]):
+                    raise RowError("env sets " + words[0])
+                words = words[1:]
+            if words and words[0].startswith("-"):
+                raise RowError("unread env flag " + words[0])
+        elif words[0] == "command" and len(words) > 1 and not words[1].startswith("-"):
+            words = words[1:]
+        elif words[0] in OPAQUE_WRAPPERS:
+            raise RowError("unread wrapper " + words[0])
+        else:
+            break
+    return words
+
+
 def normalize(arg, required):
     """Rewrite an optional-argument option so getopt reads it as a flag."""
     if arg.startswith("--"):
@@ -216,14 +247,14 @@ def xargs_runs(text, depth=0, under_xargs=False):
     """Return the command words xargs runs in text, in row order."""
     out = []
     for words in commands(text, depth):
-        words = strip_prefix(words)
+        words = unwrap(strip_prefix(words))
         if not words:
             continue
         if under_xargs:
             out.append(words[0])
         if words[0] != "xargs":
             continue
-        run = xargs_command(words[1:])
+        run = unwrap(xargs_command(words[1:]))
         if not run:
             continue
         out.append(run[0])

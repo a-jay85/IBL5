@@ -4417,7 +4417,8 @@ echo "head0=${POSTPLAN_CONFLICT_HEAD0-unset} argv=$*" >> "$CF_PPREC"
 if [ "$(wc -l < "$CF_PPREC" | tr -d ' ')" = 1 ]; then
     # CF_PP1_BREAK=1: the first pass leaves the worktree gone (pruned or removed).
     [ "${CF_PP1_BREAK:-0}" = 1 ] && rm -rf "$CF_WT/.git"
-    echo 'RESULT: post-plan BLOCKED: rebase-conflict: tree proof failed: LOST: f.txt: +x'
+    echo "$CF_PP1_RESULT"
+    exit "${CF_PP1_RC:-0}"
 else
     echo "$CF_PP2_RESULT"
     # CF_PP2_PUSH=1: the re-fire publishes the bot's fix before it ends.
@@ -4466,7 +4467,7 @@ _cf_setup() {  # fresh worktree + bare origin + empty attempt record; sets _CF_H
     printf '%s  %s [branch-live]\n' "$_CF_WT" "${_CF_HEAD0:0:7}" > "$_CF_WTL"
 }
 # CF_PP2_RESULT uses ${VAR-default}: unset gets the default, an explicit empty value reaches the stub.
-_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT
+_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT
     POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
         POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_CF_PPSTUB" \
         POST_PLAN_FLEET_POSTPLAN_FIX="$_CF_FIXSTUB" POST_PLAN_FLEET_WTL="$_CF_WTL" \
@@ -4481,9 +4482,10 @@ _cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX
         CF_FIX_WORD="${CF_FIX_WORD:-}" CF_FIX_COMMIT="${CF_FIX_COMMIT:-0}" CF_FIX_RC="${CF_FIX_RC:-0}" \
         CF_PP1_BREAK="${CF_PP1_BREAK:-0}" CF_PP2_PUSH="${CF_PP2_PUSH:-0}" \
         CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" CF_PP2_LATE_COMMIT="${CF_PP2_LATE_COMMIT:-0}" \
+        CF_PP1_RESULT="${CF_PP1_RESULT-$_CF_CONFLICT_LINE}" CF_PP1_RC="${CF_PP1_RC:-0}" \
         bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
-_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PCW_LIB CF_PP1_BREAK; }
+_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PCW_LIB CF_PP1_BREAK; }
 _cf_assert_restored() {  # $1 = case name: the unshipped bot fix was reset to head0
     [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
         || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
@@ -4504,6 +4506,33 @@ _cf_assert_kept() {  # $1 = case name: the bot fix stays in the worktree
     fi
     grep -qF 'post-plan-fleet: conflict-fix=committed' "$_DM_LOG" 2>/dev/null \
         || fail "$1: log lacks conflict-fix=committed"
+}
+# Pasted from ppn_presync_result / ppn_pause_result in bin/post-plan-now.
+_CF_PRESYNC_CONFLICT_LINE='RESULT: post-plan BLOCKED — rebase conflict (presync DIVERGED-CONFLICT); nothing was changed'
+_CF_PRESYNC_DIRTY_LINE='RESULT: post-plan BLOCKED — dirty worktree (presync DIVERGED-DIRTY) kind=presync-dirty; nothing was changed'
+_CF_PAUSED_LINE='RESULT: post-plan PAUSED — usage gate red; paused before start, auto-resumes after reset.'
+
+# _cf_refire_restores <case> <re-fire line> <re-fire rc> <want word>: the fix commits, the
+# re-fire ends with <line>, and the fleet gives up with <word> and restores the pre-fix head.
+_cf_refire_restores() {
+    _cf_reset_knobs; _cf_setup
+    CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RESULT="$2" CF_PP2_RC="$3" \
+        _cf_run --conflict-fix-prs="${_DM_PR}"
+    grep -qF "post-plan-fleet: conflict-fix=$4" "$_DM_LOG" 2>/dev/null \
+        || fail "$1: log lacks conflict-fix=$4"
+    [[ "$(_outcome_of)" == conflict-fix-gave-up ]] || fail "$1: outcome '$(_outcome_of)'"
+    [[ "$(_reason_of)" == "$4" ]] || fail "$1: reason '$(_reason_of)'"
+    [[ "$(git -C "$_CF_WT" rev-parse HEAD)" == "$_CF_HEAD0" ]] || fail "$1: HEAD is not the pre-fix SHA"
+}
+
+# _cf_first_fire <case> <first-pass line> <first-pass rc> <want outcome> <want reason>:
+# one pass with the conflict-fix pass off.
+_cf_first_fire() {
+    _cf_reset_knobs; _cf_setup
+    CF_PP1_RESULT="$2" CF_PP1_RC="$3" _cf_run
+    [[ "$(_hr_calls "$_CF_PPREC")" == 1 ]] || fail "$1: want one post-plan call, got $(_hr_calls "$_CF_PPREC")"
+    [[ "$(_outcome_of)" == "$4" ]] || fail "$1: outcome '$(_outcome_of)', want '$4'"
+    [[ "$(_reason_of)" == "$5" ]] || fail "$1: reason '$(_reason_of)', want '$5'"
 }
 
 # --- case: conflict-fix-refires ---------------------------------------------------------
@@ -4846,6 +4875,76 @@ grep -qF 'post-plan-fleet: conflict-fix=gave-up-refire-no-result' "$_DM_LOG" 2>/
 grep -qF "post-plan-fleet: conflict-fix-restored=${_CF_HEAD0:0:7}" "$_DM_LOG" 2>/dev/null \
     || fail "conflict-fix-refire-no-result-restores: log lacks the conflict-fix-restored line"
 end_case conflict-fix-refire-no-result-restores
+fi
+
+# --- case: conflict-fix-refire-dirty-restores -------------------------------------------
+if should_run "conflict-fix-refire-dirty-restores"; then
+begin_case
+_cf_refire_restores conflict-fix-refire-dirty-restores "$_CF_PRESYNC_DIRTY_LINE" 1 gave-up-refire-dirty
+end_case conflict-fix-refire-dirty-restores
+fi
+
+# --- case: conflict-fix-refire-presync-conflict-restores --------------------------------
+if should_run "conflict-fix-refire-presync-conflict-restores"; then
+begin_case
+_cf_refire_restores conflict-fix-refire-presync-conflict-restores "$_CF_PRESYNC_CONFLICT_LINE" 1 gave-up-refire-conflict
+end_case conflict-fix-refire-presync-conflict-restores
+fi
+
+# --- case: conflict-fix-refire-near-miss-stays-fixed ------------------------------------
+# A shipped line that only mentions DIVERGED-DIRTY, without the (presync ...) token.
+if should_run "conflict-fix-refire-near-miss-stays-fixed"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 \
+    CF_PP2_RESULT='RESULT: post-plan SHIPPED — wt-sync saw DIVERGED-DIRTY earlier terminal=shipped-armed PR #9901' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+[[ "$(_outcome_of)" == conflict-fixed ]] \
+    || fail "conflict-fix-refire-near-miss-stays-fixed: outcome '$(_outcome_of)'"
+[[ "$(git -C "$_CF_WT" rev-parse HEAD)" != "$_CF_HEAD0" ]] \
+    || fail "conflict-fix-refire-near-miss-stays-fixed: HEAD was restored"
+end_case conflict-fix-refire-near-miss-stays-fixed
+fi
+
+# --- case: presync-conflict-runs-conflict-fix -------------------------------------------
+if should_run "presync-conflict-runs-conflict-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_PP1_RESULT="$_CF_PRESYNC_CONFLICT_LINE" CF_PP1_RC=1 CF_FIX_WORD=clean \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+[[ "$(_hr_calls "$_CF_FIXREC")" == 1 ]] \
+    || fail "presync-conflict-runs-conflict-fix: want one fix call, got $(_hr_calls "$_CF_FIXREC")"
+end_case presync-conflict-runs-conflict-fix
+fi
+
+# --- case: presync-conflict-outcome -----------------------------------------------------
+if should_run "presync-conflict-outcome"; then
+begin_case
+_cf_first_fire presync-conflict-outcome "$_CF_PRESYNC_CONFLICT_LINE" 1 conflict presync-conflict
+end_case presync-conflict-outcome
+fi
+
+# --- case: presync-reason-needs-token ---------------------------------------------------
+if should_run "presync-reason-needs-token"; then
+begin_case
+_cf_first_fire presync-reason-needs-token \
+    'RESULT: post-plan BLOCKED — rebase conflict, human required; ERROR terminal=failed. rebase-conflict: rebase --continue failed: x' \
+    0 conflict rebase-continue-failed
+end_case presync-reason-needs-token
+fi
+
+# --- case: presync-dirty-outcome --------------------------------------------------------
+if should_run "presync-dirty-outcome"; then
+begin_case
+_cf_first_fire presync-dirty-outcome "$_CF_PRESYNC_DIRTY_LINE" 1 failed presync-dirty
+end_case presync-dirty-outcome
+fi
+
+# --- case: prestart-pause-outcome -------------------------------------------------------
+if should_run "prestart-pause-outcome"; then
+begin_case
+_cf_first_fire prestart-pause-outcome "$_CF_PAUSED_LINE" 75 paused usage-gate
+end_case prestart-pause-outcome
 fi
 
 # --- case: conflict-fix-restore-probe-error ---------------------------------------------

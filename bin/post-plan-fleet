@@ -935,6 +935,11 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 elif [ -z "$_cf_first" ]; then
                     _cf_word=gave-up-refire-no-result
                     _cf_restore
+                # A presync dirty refusal on the re-fire is no fix: restore it the same way
+                # as a re-fire that printed no RESULT line.
+                elif grep -qF '(presync DIVERGED-DIRTY)' <<< "$_cf_first"; then
+                    _cf_word=gave-up-refire-dirty
+                    _cf_restore
                 elif { [ "$RC" != 0 ] || [[ "$_cf_first" == 'RESULT: post-plan DECLINED'* ]]; } \
                      && _cf_unpublished; then
                     # The run ended without pushing the fix. Left on disk, the next run stops
@@ -1272,6 +1277,9 @@ else
                 _ppf_reason=$(printf '%s\n' "$_ppf_result" | sed -n 's/.*tree proof failed://p' \
                     | grep -oE '(^|[[:space:]])[0-9]+ [0-9]+ [^[:space:]]+' \
                     | awk '{print $NF}' | awk '!s[$0]++' | paste -sd' ' - || true)
+                if [ -z "$_ppf_reason" ] && grep -qF '(presync DIVERGED-CONFLICT)' <<< "$_ppf_result"; then
+                    _ppf_reason="presync-conflict"
+                fi
                 [ -n "$_ppf_reason" ] || _ppf_reason="rebase-continue-failed"
             else
                 _ppf_outcome="failed"

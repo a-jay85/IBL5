@@ -1,6 +1,6 @@
 ---
 description: ADR-0292. A jsb-port-* or jsb-capture-* PR arms on green CI with no owner step when every changed path is on its branch kind's allowlist, and the parity loop parks rows whose replay result blocks them.
-last_verified: 2026-11-30
+last_verified: 2026-12-01
 ---
 
 # ADR-0292: JSB parity lane
@@ -40,7 +40,7 @@ The JSB parity loop opens two kinds of PR: `jsb-port-*` ports and `jsb-capture-*
 
 - Positive: the loop's port and capture PRs merge with no owner step when they stay inside the fence.
 - Positive: a stuck row no longer stops the loop or pages the owner.
-- Negative: a capture whose header is wrong but plausible now lands with no owner review of the header. Plan fidelity, CI and the trace-pinned perturbation run on the later port stay as the checks.
+- Negative: a capture whose header is wrong but plausible now lands with no owner review of the header. Plan fidelity and CI stay as the checks. Arming does not check the trace-pinned perturbation run on the later port: `parity_lane_lifts` lifts conditions (5) and (7) without reading `trace_pinned_evidence`. A failing run stops that port only when its plan lists `harness.trace_pinned check` as a Verification Matrix row with no `one-time-check` tag, because prefire and the Plan checks job rerun that row. `bin/check-plan` only asks that the command appear in the plan body, and only when the plan carries the `trace-pinned` token.
 - Negative: nothing re-checks arming when an armed PR gets a new push. That gap predates this ADR and has its own backlog issue.
 
 ## Lineage

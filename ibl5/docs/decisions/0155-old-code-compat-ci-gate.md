@@ -1,6 +1,6 @@
 ---
 description: A PR-only CI job runs production's database PHPUnit suite against the PR-head schema, so a migration that breaks the code auto-rollback restores fails before merge.
-last_verified: 2026-10-01
+last_verified: 2026-11-30
 ---
 
 # ADR-0155: CI Gate for Production PHP on the PR-Head Schema

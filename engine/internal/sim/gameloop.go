@@ -145,7 +145,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			//     step (same as a failed-DRB possession).
 			//   - gs.drbPushFired (prevOutcome == possDRB or possGameStart): the
 			//     opening roll passed → transition-push class, {2,3,4}s
-			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj=0 — see
+			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj from the offense's bundle Team — see
 			//     transition.go's transitionOpening docblock). Steal and DRB
 			//     survivors both count in DRBPushClass.
 			//   - default (possNormal, or an armed possession whose roll failed):

@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -22,14 +23,38 @@ SCAN_TIMEOUT = 30
 # The launchd PATH is minimal, so fall back to the usual Homebrew locations.
 GITLEAKS_FALLBACKS = ("/opt/homebrew/bin/gitleaks", "/usr/local/bin/gitleaks")
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / ".gitleaks.toml"
-# gitleaks skips every line holding this comment. The agent writes the text, so the scan
-# copy breaks the comment and the agent cannot opt a line out.
+# The agent writes the text, so it must not be able to opt a line out. gitleaks skips a
+# line holding this comment, so the scan copy breaks the comment. The repo config also
+# allowlists whole lines, so the scan uses a copy of the config without its allowlists.
 _INLINE_ALLOW = re.compile(r"(?i)gitleaks:allow")
+# The built-in generic-api-key rule also skips lines holding either of these. The scan
+# copy breaks them too.
+_BUILTIN_LINE_ALLOW = re.compile(r"--mount=(?=type=secret,)|import(?=[ \t]+\{)")
+_TABLE_HEADER = re.compile(r"\s*\[\[?\s*([A-Za-z0-9_. \t-]+?)\s*\]\]?\s*(?:#.*)?")
+# An allowlist spelled as a key or a quoted table name, which the stripper cannot remove.
+_LEFTOVER_ALLOWLIST = re.compile(
+    r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
 
 class ScanUnavailable(Exception):
     """The scan could not run or its report could not be read. Withhold the text."""
+
+
+def _strip_allowlists(config_text: str) -> str:
+    """Return the gitleaks config with the same rules and no allowlist table."""
+    kept, skipping = [], False
+    for line in config_text.splitlines(keepends=True):
+        header = _TABLE_HEADER.fullmatch(line.rstrip("\r\n"))
+        if header:
+            name = header.group(1).split(".")[-1].strip().lower()
+            skipping = name in ("allowlist", "allowlists")
+        if not skipping:
+            kept.append(line)
+    stripped = "".join(kept)
+    if _LEFTOVER_ALLOWLIST.search(stripped):
+        raise ScanUnavailable("gitleaks config has an allowlist that cannot be removed")
+    return stripped
 
 
 def resolve_gitleaks(which=shutil.which, fallbacks=GITLEAKS_FALLBACKS) -> Optional[str]:
@@ -69,10 +94,23 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     config = str(config or DEFAULT_CONFIG)
     if not os.path.isfile(config):
         raise ScanUnavailable("gitleaks config not found")
-    scan_text = _INLINE_ALLOW.sub("gitleaks-allow", text)
+    # gitleaks skips input whose bytes look like a binary file, and still reports success.
+    # The blank first line moves a leading magic number off offset 0. The canary, which has
+    # its own rule in the scan config, shows whether gitleaks read the text at all.
+    canary = f"postplan-canary-{uuid.uuid4().hex}"
+    canary_rule = f"\n[[rules]]\nid = \"postplan-canary\"\nregex = '''{canary}'''\n"
+    body = _BUILTIN_LINE_ALLOW.sub("_", _INLINE_ALLOW.sub("gitleaks-allow", text))
+    scan_text = f"\n{body}\n{canary}\n"
     with tempfile.TemporaryDirectory(prefix="postplan-gitleaks-") as tmp:
         report = os.path.join(tmp, "report.json")
-        argv = [binary, "stdin", "--no-banner", "--config", config,
+        scan_config = os.path.join(tmp, "gitleaks.toml")
+        try:
+            source = Path(config).read_text(encoding="utf-8")
+            Path(scan_config).write_text(_strip_allowlists(source) + canary_rule,
+                                         encoding="utf-8")
+        except (OSError, UnicodeError) as e:
+            raise ScanUnavailable(f"gitleaks config not copied: {type(e).__name__}") from e
+        argv = [binary, "stdin", "--no-banner", "--config", scan_config,
                 "--report-format", "json", "--report-path", report, "--log-level", "error"]
         try:
             proc = run(argv, input=scan_text, text=True, capture_output=True, timeout=timeout)
@@ -83,8 +121,14 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
         if proc.returncode not in _OK_EXITS:
             raise ScanUnavailable(f"gitleaks exited {proc.returncode}")
         secrets = _secrets(report)
-    if proc.returncode == 1 and not secrets:
-        raise ScanUnavailable("gitleaks reported leaks but the report lists none")
+    if canary not in secrets:
+        raise ScanUnavailable("gitleaks did not scan the text")
+    secrets = [s for s in secrets if s != canary]
+    # gitleaks reports some values in a spelling `text` lacks (decoded, or rewritten in the
+    # scan copy), so nothing can mask them. Check them all before the first replacement,
+    # which would hide a shorter secret that sits inside a longer one.
+    if any(secret not in text for secret in secrets):
+        raise ScanUnavailable("gitleaks reported a secret that is not in the text")
     for secret in secrets:
         text = text.replace(secret, MASK)
     return text

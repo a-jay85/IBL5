@@ -58,6 +58,66 @@ def test_mask_ignores_inline_allow_comment():
     assert out.endswith("gitleaks" + ":allow")
 
 
+@pytest.mark.parametrize("beside", [
+    pytest.param("your-api-key", id="doc-placeholder"),
+    pytest.param("1234567890" + "12345678", id="snowflake-placeholder"),
+    pytest.param("ibl_" + "test", id="fixture-api-key"),
+    pytest.param("hunter2_" + "sentinel_xyz", id="sentinel"),
+])
+def test_mask_ignores_repo_allowlist(beside):
+    """The agent writes the line, so an allowlisted string on it must not turn masking off."""
+    out = secret_scan.mask_secrets("MYSQL_PWD=" + _PW + " " + beside + " " + _STRIPE)
+    assert _PW not in out
+    assert _STRIPE not in out
+
+
+@pytest.mark.parametrize("beside", [
+    pytest.param("--mount=type=secret,", id="docker-mount"),
+    pytest.param('import { a } from "b"', id="js-import"),
+])
+def test_mask_ignores_builtin_line_allowlist(beside):
+    """gitleaks' own generic-api-key rule also skips whole lines. Those must not count."""
+    value = "Zq8Lm2" + "Xv9TnR4bKd7P"
+    out = secret_scan.mask_secrets("api_" + 'key = "' + value + '" ' + beside)
+    assert value not in out
+    assert out.endswith(beside)
+
+
+@pytest.mark.parametrize("magic", ["MZ", "%PDF", r"{\rtf"])
+def test_mask_scans_text_that_starts_like_a_binary_file(magic):
+    """gitleaks skips input whose first bytes look like a binary file."""
+    text = magic + "\nMYSQL_PWD=" + _PW
+    assert secret_scan.mask_secrets(text) == magic + "\nMYSQL_PWD=" + secret_scan.MASK
+
+
+def test_mask_fails_closed_when_gitleaks_skips_the_input():
+    """A magic number further in still makes gitleaks skip, with exit 0 and no findings."""
+    text = "MYSQL_PWD=" + _PW + "\n"
+    text += "x" * (257 - 1 - len(text)) + "ustar"     # tar magic sits at offset 257
+    with pytest.raises(secret_scan.ScanUnavailable):
+        secret_scan.mask_secrets(text)
+
+
+@pytest.mark.parametrize("header", [
+    "[allowlist]", "[[allowlists]]", "[[rules.allowlists]]", "[rules.allowlist]",
+])
+def test_strip_allowlists_drops_table_and_keeps_the_rest(header):
+    config = ('[extend]\nuseDefault = true\n' + header + '\nregexes = [\n  "x",\n]\n'
+              '[[rules]]\nid = "kept"\n')
+    assert secret_scan._strip_allowlists(config) == (
+        '[extend]\nuseDefault = true\n[[rules]]\nid = "kept"\n')
+
+
+@pytest.mark.parametrize("config", [
+    'allowlist = { regexes = ["x"] }\n',
+    'allowlist.regexes = ["x"]\n',
+    '["allowlist"]\nregexes = ["x"]\n',
+])
+def test_strip_allowlists_fails_closed_on_other_spellings(config):
+    with pytest.raises(secret_scan.ScanUnavailable):
+        secret_scan._strip_allowlists(config)
+
+
 def test_quote_masks_secret_cut_by_quote_limit():
     text = "x " * 740 + "MYSQL_PWD=" + _PW
     start = text.index(_PW)
@@ -77,14 +137,19 @@ def test_quote_withheld_when_gitleaks_missing(tmp_path):
     assert _PW not in out
 
 
-def _fake_run(returncode, report=None, exc=None):
-    def run(argv, **_kw):
+def _fake_run(returncode, report=None, exc=None, scanned=False):
+    """`scanned` adds the canary finding that a real scan of the input would report."""
+    def run(argv, **kw):
         if exc:
             raise exc
         if report is not None:
+            body = report
+            if scanned:
+                canary = kw["input"].splitlines()[-1]
+                body = json.dumps(json.loads(report) + [{"Secret": canary}])
             path = argv[argv.index("--report-path") + 1]
             with open(path, "w", encoding="utf-8") as f:
-                f.write(report)
+                f.write(body)
         return subprocess.CompletedProcess(argv, returncode, "", "")
     return run
 
@@ -114,14 +179,28 @@ def test_mask_fails_closed(run):
 def test_mask_replaces_longest_secret_first_and_skips_empty():
     short, long_ = "abcd1234", "abcd1234efgh5678"
     report = json.dumps([{"Secret": short}, {"Secret": ""}, {"Secret": long_}])
-    out = secret_scan.mask_secrets("a " + long_ + " b " + short,
-                                   binary=sys.executable, run=_fake_run(1, report=report))
+    out = secret_scan.mask_secrets("a " + long_ + " b " + short, binary=sys.executable,
+                                   run=_fake_run(1, report=report, scanned=True))
     assert out == "a *** b ***"
+
+
+def test_mask_fails_closed_when_a_secret_is_not_in_the_text():
+    """A decoded or rewritten `Secret` cannot be replaced, so the text must be withheld."""
+    report = json.dumps([{"Secret": _PW}, {"Secret": "abcd1234efgh5678"}])
+    run = _fake_run(1, report=report, scanned=True)
+
+    def mask(t):
+        return secret_scan.mask_secrets(t, binary=sys.executable, run=run)
+
+    text = "MYSQL_PWD=" + _PW
+    with pytest.raises(secret_scan.ScanUnavailable):
+        mask(text)
+    assert cifix_ship.quote_proposal(text, runner._redact, mask=mask) == cifix_ship.QUOTE_WITHHELD
 
 
 def test_mask_reads_secret_not_match():
     """`Match` holds the key name too. Masking it would leave a value the rule cut short."""
     report = json.dumps([{"Match": "MYSQL_PWD=" + _PW, "Secret": _PW}])
-    out = secret_scan.mask_secrets("run MYSQL_PWD=" + _PW + " now",
-                                   binary=sys.executable, run=_fake_run(1, report=report))
+    out = secret_scan.mask_secrets("run MYSQL_PWD=" + _PW + " now", binary=sys.executable,
+                                   run=_fake_run(1, report=report, scanned=True))
     assert out == "run MYSQL_PWD=*** now"

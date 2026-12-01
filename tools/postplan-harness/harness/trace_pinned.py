@@ -27,6 +27,9 @@ At arming time the runner calls `arm_input_value`. It returns exactly "ok" only 
 (c) each test passes under `go test -json -coverprofile`, executes at least one line the PR
     adds in every file its entry declares, and fails when every captured output is
     perturbed, which proves its expected values come from the capture.
+(d) TestGolden passes on a copy of the engine tree whose package-sim test files are all
+    removed and replaced by the base commit's `golden_test.go` alone, so a golden change
+    can come only from non-test engine code (backlog#1950).
 
 Any other state returns a reason string, and armable keeps both holds (fail closed).
 
@@ -255,6 +258,36 @@ def run_go_test(root, package, test, env=None, cover_profile=None, cover_pkgs=()
     if result == "pass" and proc.returncode != 0:
         return f"exit-{proc.returncode}"
     return result
+
+
+# --- (d) golden replay -----------------------------------------------------------------------
+
+GOLDEN_DRIVER = "engine/internal/sim/golden_test.go"
+GOLDEN_PACKAGE = "./internal/sim"
+GOLDEN_TEST = "TestGolden"
+
+
+def replay_golden(root, driver_src, run_go=None) -> str:
+    """TestGolden on a copy of `root`'s engine tree whose package-sim test files are all
+    replaced by `driver_src` alone; "ok" only when it passes."""
+    run_go = run_go or run_go_test
+    with tempfile.TemporaryDirectory(prefix="trace-pinned-golden-") as tmp:
+        shutil.copytree(Path(root) / "engine", Path(tmp) / "engine", symlinks=True)
+        driver_path = Path(tmp) / GOLDEN_DRIVER
+        for stale in driver_path.parent.glob("*_test.go"):
+            stale.unlink()
+        driver_path.write_text(driver_src)
+        verdict = run_go(tmp, GOLDEN_PACKAGE, GOLDEN_TEST)
+    return "ok" if verdict == "pass" else f"golden-replay-{verdict}"
+
+
+def golden_replay_verdict(root, base, run_go=None) -> str:
+    """Condition (d): the base commit's golden driver, alone, accepts the PR's golden files."""
+    try:
+        driver = _git(["show", f"{base}:{GOLDEN_DRIVER}"], cwd=str(root))
+    except (subprocess.CalledProcessError, OSError):
+        return "golden-replay-no-driver"
+    return replay_golden(root, driver, run_go)
 
 
 # --- the checker -----------------------------------------------------------------------------
@@ -613,7 +646,7 @@ def evaluate_data(root, branch, base, changed_files, data, run_go=None, jsbn_dir
             note = step()
             if note != "ok":
                 return note
-    return "ok"
+    return golden_replay_verdict(root, base, run_go)
 
 
 def evaluate_evidence(root, branch, base, changed_files, run_go=None) -> str:

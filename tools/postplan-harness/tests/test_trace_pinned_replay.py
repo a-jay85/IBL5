@@ -84,6 +84,12 @@ def _stream_verdict(name):
     return tp.parse_go_test_json(_stream(name), TEST)
 
 
+@pytest.fixture(autouse=True)
+def _stub_golden_replay(monkeypatch):
+    """Condition (d) has its own tests; these fake repos carry no golden driver."""
+    monkeypatch.setattr(tp, "golden_replay_verdict", lambda root, base, run_go=None: "ok")
+
+
 def _replay_repo(tmp_path, files, *, capture="base", with_test=True, ported=None):
     """Temp repo: base holds the capture (`capture="base"`), head holds stubs for `files`.
 

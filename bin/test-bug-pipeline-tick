@@ -608,6 +608,7 @@ BUG_PIPELINE_FILE_ISSUES_ONLY=1 BUG_PIPELINE_CI_AUTOFIX_ENABLED=1 bpt_run
 bpt_expect_eq "flag-on+ci-autofix exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" transition.log "filed"     "flag-on+ci-autofix still files the row"
 bpt_log_lacks "$STUB" gh.log         "pr list"   "flag-on+ci-autofix: no gh pr list (no autofix)"
+bpt_log_lacks "$STUB" gh.log         "api graphql" "flag-on+ci-autofix: no CI scan call (no autofix)"
 bpt_log_lacks "$STUB" calls.log      "CLAIM_NEXT" "flag-on+ci-autofix: no hunt spawn"
 
 # reversibility: gathering row with flag UNSET → feature path, never filed

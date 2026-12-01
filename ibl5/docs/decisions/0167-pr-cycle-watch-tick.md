@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-11-29
+last_verified: 2026-12-01
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -130,3 +130,13 @@ The `All checks green` gate is deleted, so the 2026-10-21 rerun path above has n
 `bin/post-plan-now` exits 9 when its pre-fire gate (`bin/lib/prefire-verify`) refuses the tree, and 10 when the gate cannot run. Until now `bin/post-plan-fleet` reported both as `reason=no-result`, so the tick struck them and relaunched once. Each relaunch on the same diff reran about 10 minutes of the same failing tests and sent another DM.
 
 The fleet now reports exit 9 as `prefire-refused:<check>` and exit 10 as `prefire-env:<check>`, where `<check>` is the first word after the gate's `FAIL` line (for example `pytest`). The tick records `prefire-refused:*` as the one rescue in `attempts/`, so the PR waits until its diff changes. `prefire-env:*` stays a strike, because a broken environment can recover on the next try. Every fleet run also copies its log to `~/.ibl5-pr-cycle-watch/fleet-logs/` and prunes copies older than 30 days, since the next run overwrites the `/tmp` log and a reboot wipes `/tmp`.
+
+## Addendum 2026-12-01: an idle tick can start a Claude session
+
+The Consequences bullet "an idle tick costs a handful of `gh` reads and no Claude call" no longer holds. The same applies to the Decision sentence "An empty set exits with no Claude call." PR #4298 (merged 2026-11-29) added the `agent-row` post-merge step (ADR-0198, Update 2026-11-28).
+
+`bin/pr-cycle-tick` calls `post_merge_run_sweep` after it reads the usage zone and before it builds the qualifying set. The sweep runs `bin/post-merge-run --tick` and passes the zone in `PMR_USAGE_ZONE`. When the zone is `normal`, `bin/post-merge-run` runs `bin/post-merge-steps/agent-row` for each pending `[auto:mac agent-row]` row of a merged PR whose merge commit is in the checkout. In any other zone the row stays pending. The tick also counts a failed usage read, or a stale one it does not trust, as `normal`.
+
+Once the step's PR and checklist checks pass, its `run_session` function runs `claude -p --model claude-sonnet-5-5` with `--max-budget-usd 1.00`. That session edits a copy of the owner's memory dir. The step copies back only validated `.md` edits, then ticks the row's box on the after-merge checklist. Each row gets its own session, so one tick can start more than one. A stop file ends the tick before this sweep, and a `--dry-run` tick starts no session.
+
+A rescue still starts no session on an idle tick. The tick exits on an empty qualifying set before it calls `bin/pr-cycle` and that worker's `_auth_probe`.

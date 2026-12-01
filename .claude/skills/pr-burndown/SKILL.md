@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-11-30
+last_verified: 2026-12-01
 ---
 
 # /pr-burndown
@@ -187,7 +187,14 @@ Even the shortest card carries:
 - What each option does, in words. Never point back at an earlier card ("you OK'd this
   in M1") in place of the facts.
 - Each risk or open question, with the evidence for it.
-- Each test, hold reason, or check by what it does or checks, in plain words.
+- Each failing test, open comment, hold reason or check that blocks the merge or bears on
+  the call, by what it does or checks, in plain words.
+
+The card carries only what bears on the call. The gritty detail stays in the PR body.
+Write `does`, `undo`, `risks`, `evidence` and the options as the effect on the call, in
+plain words. Leave out code, SHAs, function names and file paths. For example, write
+"A CI fix changed how win% compares after your OK. It sorts the same, and it adds two
+tests." Don't write "Commit 8366cb0 swaps (float) $b['pct'] <=> (float) $a['pct']".
 
 ### Items to keep or discard
 
@@ -293,7 +300,7 @@ It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgm
 
 The page has one row per PR that needs the owner. Its columns, in this order, are #️⃣ PR number, 💡 what the PR is for, 🧪 tests, 💬 comments, 📋 bot review, ↩️ easy undo, 🆗 your OK, and Your call. Each emoji header shows its name on hover, and the markdown table has a line under it that names each emoji. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A field that fetched as `unknown (fetch failed)` shows ❌ with "Could not read", and its row stays on the page. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row has a "more" link that opens its full card. A click or tap anywhere in the open card closes it, except on a link or while text is selected. The card shows what the PR does, what undo means, the merge danger with one line each for door, blast radius and why, each risk with its evidence, the live CI, comments, review verdict, fidelity evidence, visual links and owner approvals, the hold reasons in plain words, the numbered options and your 💡 pick. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. A click or tap anywhere in the open card closes it, except on a link or while text is selected. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing or unread checks, open comments with their first lines, a running bot, a review that isn't READY and current, a fidelity check that isn't a plain pass, the merge danger when the door isn't two-way, an OK the head moved past, and the hold reasons in plain words. A green PR's card has no blocks list. It never shows the size line or the full live state. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 

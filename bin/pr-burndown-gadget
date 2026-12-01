@@ -564,19 +564,6 @@ def merge_danger_lines(row: Row) -> List[list]:
     return lines
 
 
-def ci_lines(row: Row) -> List[list]:
-    value = row.values.get("ci")
-    match = CI_RE.match(value) if isinstance(value, str) else None
-    if match is None:
-        return [text_line("Checks: could not read")]
-    return [
-        text_line(f"Checks: {match.group('passed')} passed, {match.group('failed')} failed,"
-                  f" {match.group('pending')} pending."),
-        text_line("Real failures: " + match.group("real")),
-        text_line("Owner-only checks: " + match.group("gates")),
-    ]
-
-
 def verdict_text(value: object) -> str:
     if not isinstance(value, str):
         return "could not read"
@@ -600,29 +587,43 @@ def visual_line(value: object) -> list:
     return line
 
 
-def live_lines(row: Row) -> List[list]:
-    lines = ci_lines(row)
-    threads = row.values.get("threads")
-    lines.append(text_line("Open comments: " + readable(threads)))
-    lines += [text_line(line.strip()) for line in row.extra.get("threads", [])]
-    lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))))
+def blocker_lines(row: Row) -> List[list]:
+    """Only what stands between the PR and a merge, or bears on the call.
+
+    A fine field prints nothing. The full live state stays in the PR body and
+    in bin/pr-triage --card.
+    """
+    lines = []
+    tests = row.cells["tests"]
+    match = CI_RE.match(row.values["ci"]) if isinstance(row.values.get("ci"), str) else None
+    if match is None:
+        lines.append(text_line("Checks: could not read."))
+    elif tests.icon == ICON_BROKEN:
+        lines.append(text_line("Failing checks: " + match.group("real")))
+    elif tests.icon == ICON_RUNNING:
+        lines.append(text_line("Checks still running."))
+    if row.cells["comments"].icon != ICON_FINE:
+        lines.append(text_line("Open comments: " + readable(row.values.get("threads"))))
+        lines += [text_line(line.strip()) for line in row.extra.get("threads", [])]
+    if row.live_run_active:
+        lines.append(text_line("The bot is working on it now."))
+    elif row.cells["bot_review"].icon != ICON_FINE:
+        lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))))
     fidelity = row.values.get("fidelity-evidence")
     if fidelity is not None:
         text = FIDELITY_STALE_RE.sub("", fidelity) if isinstance(fidelity, str) else "could not read"
-        lines.append(text_line("Plan-fidelity check: " + text))
-    lines.append(visual_line(row.values.get("visual")))
-    if row.live_run_active:
-        run = "running"
-    else:
-        run = "none" if isinstance(row.values.get("live-run"), str) else "could not read"
-    lines.append(text_line("Bot run: " + run))
-    approvals = row.values.get("Owner approvals")
-    approval_rows = row.extra.get("Owner approvals", [])
-    if approval_rows:
-        lines.append(text_line("Owner approvals:"))
-        lines += [text_line(APPROVAL_HEAD_RE.sub("", line.strip())) for line in approval_rows]
-    else:
-        lines.append(text_line("Owner approvals: " + (readable(approvals) or "could not read")))
+        if text.strip() != "pass":
+            lines.append(text_line("Plan-fidelity check: " + text))
+    if row.cells["easy_undo"].icon != ICON_FINE:
+        lines += merge_danger_lines(row)
+    ok = row.cells["your_ok"]
+    if ok.icon not in (ICON_FINE, ""):
+        approval_rows = row.extra.get("Owner approvals", [])
+        if approval_rows:
+            lines.append(text_line("Your earlier OK:"))
+            lines += [text_line(APPROVAL_HEAD_RE.sub("", line.strip())) for line in approval_rows]
+        else:
+            lines.append(text_line("Your earlier OK: could not read."))
     if row.held_reasons:
         lines.append(text_line("Why it's held:"))
         lines += [text_line(reason) for reason in row.held_reasons]
@@ -630,28 +631,29 @@ def live_lines(row: Row) -> List[list]:
 
 
 def card_sections(row: Row) -> List[tuple]:
-    """(heading, kind, lines). kind is "p" for paragraphs and "ul" for a list."""
+    """(heading, kind, lines). kind is "p" for paragraphs and "ul" for a list.
+
+    The card carries only what bears on the call. Size, the merge-danger line
+    and fine live-state fields stay in the PR body.
+    """
     entry = row.entry
     sections = []
     if entry.get("why_next"):
         sections.append(("", "p", [text_line(entry["why_next"])]))
     does = [text_line(item) for item in entry.get("does", [])]
-    if row.head:
-        size = (f"Size: {row.head.group('files')} files,"
-                f" +{row.head.group('added')}/-{row.head.group('removed')}.")
-        kind = re.match(r"([A-Za-z]+)[(!:]", row.head.group("title"))
-        if kind:
-            size += f" Type is {kind.group(1)}."
-        does.append(text_line(size))
+    visual = row.values.get("visual")
+    if not isinstance(visual, str) or visual not in ("", "none"):
+        does.append(visual_line(visual))
     if does:
         sections.append(("What it does", "ul", does))
     if undo_lines(row):
         sections.append(("What undo means", "p", undo_lines(row)))
-    sections.append(("Merge danger", "ul", merge_danger_lines(row)))
     if entry.get("risks"):
         sections.append(("Risks", "ul", [
             [("t", r["risk"]), ("sub", f"Evidence: {r['evidence']}")] for r in entry["risks"]]))
-    sections.append(("Live state", "ul", live_lines(row)))
+    blockers = blocker_lines(row)
+    if blockers:
+        sections.append(("What blocks it", "ul", blockers))
     if entry.get("options"):
         sections.append(("Options", "ul", [
             [("code", f"{row.number}: {k}"), ("t", " "), ("b", option["label"].rstrip(".") + "."),

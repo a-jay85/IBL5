@@ -66,6 +66,10 @@ Each phase's cost lands in `reports/YYYY-MM-DD-costs.md` and the sidecar ledger 
 
 `AUTOMOUSE_DELEGATE_EFFORT_TRIAL` is an opt-in knob (`low-first`, `control`, or `ab`; unset or empty = off) for `### Delegate` packets. Values, start, log fields and keep-or-revert: `.claude/rules/automouse-workflow-detail.md` § Effort trial for delegates.
 
+### Skip fixer
+
+After a run, `bin/automouse/skip-classify` sorts each skip. A plan defect with a mechanical fix (class b) goes to `bin/automouse/skip-fixer`, which edits a plan copy, gates it and ships it. Everything else goes to the owner as before. Off switch `AUTOMOUSE_SKIP_FIXER=0`. Gates, limits and tests: `.claude/rules/automouse-workflow-detail.md` § Skip fixer.
+
 ### Startup archival
 
 At launch, `bin/automouse/run` moves any `logs/`, `reports/`, `done/`, or `skipped/` entry untouched for more than `NIGHTLY_ARCHIVE_AGE_DAYS` (default **7**) into `<dir>.archive/`. Symlinks are judged by their *own* mtime and still resolve after the move. `queue/` and `handoff/` are never touched. An archival error never aborts the run.

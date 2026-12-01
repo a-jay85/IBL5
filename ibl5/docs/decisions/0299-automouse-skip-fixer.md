@@ -17,9 +17,9 @@ Automouse moves a plan to `skipped/` when its Verification Matrix cannot be real
 
 Skipped plans go to a detached skip fixer, one attempt per skip, started at run end by `cleanup_watcher` in `bin/automouse/run`. `bin/automouse/skip-classify` is a script that sorts each skip report into class a (owner decides), b (the fixer may try) or c (environment, report only). Class a is the default, so an unknown shape never reaches a model.
 
-`bin/automouse/skip-fixer` (example) owns every gate, the commit and the ship call. It hands only class b to an Opus session at high effort. The session edits a copy of the plan under the run dir. The wrapper runs `bin/check-plan-no-loosen` (example), the matrix realiser, plan conformance and `bin/check-plan` from the main checkout. It installs the copy with one rename when the live plan's hash still matches the start, then calls `bin/post-plan-now --auto`.
+`bin/automouse/skip-fixer` owns every gate, the commit and the ship call. It hands only class b to an Opus session at high effort. The session edits a copy of the plan under the run dir. The wrapper runs `bin/check-plan-no-loosen`, the matrix realiser, plan conformance and `bin/check-plan` from the main checkout. It installs the copy with one rename when the live plan's hash still matches the start, then calls `bin/post-plan-now --auto`.
 
-`bin/check-plan-no-loosen` (example) is a closed allowlist. Outside matrix rows, mutation fences and one final notes section, the plan must match line for line. A row may keep its command or extend it with one `&&` clause. Exemption tags may never increase. Repo edits are appended lines in test files inside the fix scope.
+`bin/check-plan-no-loosen` is a closed allowlist. Outside matrix rows, mutation fences and one final notes section, the plan must match line for line. A row may keep its command or extend it with one `&&` clause. Exemption tags may never increase. Repo edits are appended lines in test files inside the fix scope.
 
 The owner decides these cases and gets a post in #errors: rebase conflicts, a fix that needs a `(one-time-check:)` tag, a plan that needs the Opus judge, and any fix on a branch that touches gate files. The wrapper still gates and commits the gate-file fix, then posts the ship command.
 
@@ -42,5 +42,9 @@ Run controls: a lock under `skip-fixer/` allows one session at a time, the launc
 ## References
 
 - `bin/automouse/skip-classify`
+- `bin/automouse/skip-fixer`
+- `bin/automouse/prompt-skip-fixer`
+- `bin/check-plan-no-loosen`
+- `bin/test-check-plan-no-loosen`
 - `bin/test-automouse-skip-fixer`
 - `.claude/rules/automouse-workflow-detail.md`

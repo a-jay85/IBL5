@@ -1868,6 +1868,32 @@ def test_fixed_thread_keeps_pr_body_edit(tmp_path):
     assert gh.body == "EDITED"
 
 
+def test_run_soft_drop_restores_pr_body_under_run_dir(tmp_path):
+    repo = _live_repo(str(tmp_path / "repo"))
+    git = LiveGit(repo)
+    pre = git.head()
+    gh = _BodyGh(str(tmp_path / "gh"), {"trusted_threads": [GATE_THREAD], "pr_number": PR})
+    out_dir = str(tmp_path / "run")
+    os.makedirs(out_dir)
+
+    result = run_thread_ingestion(
+        gh, _BodyEditLlm(gh), git, repo, PR,
+        pre_posting_ids={GATE_THREAD["commentId"]},
+        out_dir=out_dir,
+        log=lambda msg: None,
+        commit=_gate_edit_commit(git, repo),
+        push=lambda: "never-pushed",
+    )
+
+    assert result["skipped"] == 1
+    assert git.head() == pre
+    assert gh.body_writes == ["ORIGINAL"]
+    saved = os.path.join(out_dir, "soft-drop-bodies", f"thread-{GATE_THREAD['commentId']}",
+                         "fix-round-discarded-body.md")
+    with open(saved) as fh:
+        assert fh.read() == "EDITED"
+
+
 def test_body_save_dir_never_reuses_a_dir(tmp_path):
     first = body_save_dir(str(tmp_path), "k", "C1")
     os.makedirs(first)

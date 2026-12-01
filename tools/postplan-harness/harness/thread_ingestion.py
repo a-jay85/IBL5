@@ -429,7 +429,7 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
         try:
             outcome = disposition_thread(thread, llm, git, worktree, pr, gh, log,
                                          commit=_tracked_commit, push=_tracked_push, model=model,
-                                         info=thread_info)
+                                         info=thread_info, body_out_dir=out_dir)
         except HarnessError as e:
             if e.kind != "thread-resolve-failed":
                 raise

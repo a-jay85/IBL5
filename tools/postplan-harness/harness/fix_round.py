@@ -437,7 +437,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
         info: dict = {}
         outcome = thread_ingestion.disposition_thread(
             item, llm, git, worktree, pr, gh, log,
-            commit=commit, push=lambda: "", defer=defer, info=info,
+            commit=commit, push=lambda: "", defer=defer, info=info, body_out_dir=out_dir,
             timeout=max(1, int(min(remaining, llm_mod.TOOLED_TIMEOUT))))
         record["items"].append({
             "commentId": item.get("commentId"), "outcome": outcome, "sha": None,

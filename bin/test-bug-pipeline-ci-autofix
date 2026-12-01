@@ -112,6 +112,21 @@ unset STUB_MERGE_STATE
 bad="$(printf '%s\n' "$out" | grep -vE '^[0-9]+ |^$' || true)"
 bpt_expect_eq "r-detect-6: no diagnostic reaches stdout (parsed as a PR row)" "" "$bad"
 
+# r-detect-21 — ★ REGRESSION (backlog#2182): with no PENDING line, `grep -c` prints 0 and exits 1,
+# and the old `|| echo 0` appended a second 0, so pending="0\n0" and `[ "$pending" -gt 0 ]` wrote
+# an integer-comparison error ("integer expected") to stderr for every settled PR. Call _bpgh_ci_verdict directly and
+# capture its stderr (bpt_detect discards it). Both a red and an all-green check list are covered.
+bpt_verdict_err() {   # CHECKS -> stderr of _bpgh_ci_verdict (stdout discarded)
+    { bash -c 'log() { :; }; source "$1"; _bpgh_ci_verdict 42 feature-tests abc123 "$2"' \
+          bpt-verdict-shim "$GH_LIB" "$1" >/dev/null; } 2>&1
+}
+bpt_expect_eq "r-detect-21: no PENDING line (red) → no integer-comparison error on stderr" "0" \
+    "$(bpt_verdict_err "SUCCESS lint
+FAILURE phpunit" | grep -cE 'integer expected|integer expression expected')"
+bpt_expect_eq "r-detect-21: no PENDING line (green) → no integer-comparison error on stderr" "0" \
+    "$(bpt_verdict_err "SUCCESS lint
+SUCCESS phpunit" | grep -cE 'integer expected|integer expression expected')"
+
 # ---- GraphQL-shape rows ----
 bpt_detect_err() {   # bpt_detect, but prints what the scan wrote to stderr
     { BUG_PIPELINE_CODE_REPO="test/code-fake" \

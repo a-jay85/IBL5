@@ -15,6 +15,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 
 from .state import Classification, Finding, HarnessError, PlanInfo
 from . import labels, schemas, verdictcache

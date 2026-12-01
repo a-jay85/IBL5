@@ -1533,6 +1533,46 @@ def test_decline_resolves_when_body_unchanged(tmp_path):
     assert [c for c, _ in gh.resolved] == [501]
 
 
+def test_body_restore_keeps_declined_threads_open(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE], on_call=lambda n: gh.pr_edit_body(PR, "orig + declared change"))
+    rec, res, gh, git, llm = _run(tmp_path, gh=gh, git=git, llm=llm,
+                                  res=RunResult(terminal="x"),
+                                  decision=_decision(11, 2), body_snapshot="orig")
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is True
+    assert gh.body == "orig"
+    assert rec["defer"] == []
+    assert rec["reevaluate"] is False
+    assert rec["declines_kept_open"] == 1
+    assert [(r["outcome"], r.get("kept_open")) for r in rec["items"]] == [("skipped", True)]
+    assert fix_round.prune_keys(rec) == set()
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 0
+    assert gh.resolved == []
+
+
+def test_body_restore_with_conflict_rereview_keeps_thread_open(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE], on_call=lambda n: gh.pr_edit_body(PR, "orig + declared change"))
+    rec, res, gh, git, llm = _run(
+        tmp_path, gh=gh, git=git, llm=llm, res=RunResult(terminal="x"),
+        decision=_decision(11, 2, 14), body_snapshot="orig",
+        conflict_rereview=lambda: ("CONFLICT-REVIEW=CLEAN", 1, "reviewed"))
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is True
+    assert rec["conflict_rereview"]["verdict"] == "CONFLICT-REVIEW=CLEAN"
+    assert rec["reevaluate"] is True
+    assert rec["defer"] == []
+    assert rec["declines_kept_open"] == 1
+    assert fix_round.prune_keys(rec) == set()
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 0
+    assert gh.resolved == []
+
+
 def test_accepted_round_keeps_edited_pr_body(tmp_path):
     gh = _BodyGh()
     rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, recheck=_stale_then(gh, _CLEAN),

@@ -609,6 +609,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             _prove_mutations()
             _rereview_conflict()
             _restore_body()  # the round committed nothing, so its body edits describe no code
+            keep_declines_open(record, defer, log)
             record["status"] = "no-change"
             acted = (items or mi or held_worked or stale
                      or record["fidelity"].get("ran")
@@ -665,6 +666,29 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             record["status"] = "aborted"
             record["reason"] = type(inflight).__name__ if inflight is not None else "interrupted"
             write_record(out_dir, record, prior)
+
+
+def keep_declines_open(record: dict, defer: list, log) -> None:
+    """Drop every decline of a round whose PR body restore wrote the old body back (backlog#2118).
+
+    The restore may have removed text a decline cites. This changes both release channels:
+    `defer` (flush posts and resolves) and `items` (prune_keys releases conditions
+    2 and 11), so the threads stay open. `defer` is filtered in place.
+    """
+    if (record.get("pr_body") or {}).get("restored") is not True:
+        return
+    defer[:] = [d for d in defer if d.get("kind") != "declined"]
+    rows = []
+    kept = 0
+    for r in record.get("items") or ():
+        if r.get("outcome") == "declined":
+            r = dict(r, outcome="skipped", kept_open=True)
+            kept += 1
+        rows.append(r)
+    if kept:
+        record["items"] = rows
+        record["declines_kept_open"] = kept
+        log(f"fix-round: PR body restored; {kept} declines kept open for a human")
 
 
 def flush(gh, pr, record: dict, pushed_sha: str, log) -> int:

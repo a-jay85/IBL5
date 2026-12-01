@@ -4943,7 +4943,12 @@ fi
 # --- case: prestart-pause-outcome -------------------------------------------------------
 if should_run "prestart-pause-outcome"; then
 begin_case
+# The fixture must not satisfy a ladder that reads PAUSEDX, or this case could not catch
+# that mistyped token.
+[[ "$_CF_PAUSED_LINE" != *PAUSEDX* ]] || fail "prestart-pause-outcome: fixture line matches PAUSEDX"
 _cf_first_fire prestart-pause-outcome "$_CF_PAUSED_LINE" 75 paused usage-gate
+! grep -q 'postplan-rc=' "$_DM_LOG" 2>/dev/null \
+    || fail "prestart-pause-outcome: log holds a postplan-rc= line, so the exit code path decided it"
 end_case prestart-pause-outcome
 fi
 

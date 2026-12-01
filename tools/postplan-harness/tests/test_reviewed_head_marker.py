@@ -1,9 +1,12 @@
 """Tests for the reviewed-head marker on clean Code review summaries (review.py)."""
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 import pytest
 
@@ -247,3 +250,71 @@ class DeferredCoverageTest(unittest.TestCase):
         posts.post_review_summary(7, "Code review", "No issues found.")
         self.assertEqual(posts.replay("b" * 40, lambda _: None), 1)
         self.assertEqual(seen, [(7, "Code review", "No issues found.")])
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+PRIOR_REVIEW_ARGS = ["1"]
+
+# prior-review.sh discards gh stderr, so an unknown call is recorded in a file.
+STUB_GH = r"""#!/usr/bin/env bash
+case "$1 $2" in
+    "api user") printf '%s\n' "$STUB_LOGIN" ;;
+    "pr view")  jq -r "${@: -1}" "$STUB_DIR/view.json" ;;
+    *) echo "$*" >> "$STUB_DIR/unhandled"; exit 64 ;;
+esac
+"""
+
+
+def prior_review_exit(head, login, comments=(), reviews=()):
+    """Exit status of the real prior_review_covers_head, fed by a stub gh on PATH."""
+    view = {"headRefOid": head, "comments": list(comments), "reviews": list(reviews)}
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "view.json").write_text(json.dumps(view))
+        stub = Path(tmp, "gh")
+        stub.write_text(STUB_GH)
+        stub.chmod(0o755)
+        env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                   STUB_DIR=tmp, STUB_LOGIN=login)
+        proc = subprocess.run(
+            ["bash", "-c", 'source "$1"; shift; prior_review_covers_head "$@"', "_",
+             str(REPO_ROOT / "bin/lib/prior-review.sh"), *PRIOR_REVIEW_ARGS],
+            cwd=tmp, env=env, capture_output=True, text=True, timeout=30)
+        unhandled = Path(tmp, "unhandled")
+        if unhandled.exists():
+            raise AssertionError("stub gh got an unknown call: " + unhandled.read_text())
+    return proc.returncode
+
+
+class PriorReviewSeamTest(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(shutil.which("jq"), "the seam test needs jq and never skips")
+
+    def _posted(self, visible, covers, **stub):
+        live, calls = _cover_live(visible, **stub)
+        live.post_review_findings(7, COVER_HEAD, "Code review", [_cover_finding("a.py", 3)],
+                                  covers_head=covers)
+        return calls
+
+    def _exit(self, head, *, comment=None, payload=None):
+        comments = [{"author": {"login": "me"}, "body": comment}] if comment else []
+        reviews = [{"author": {"login": "me"}, "body": payload["body"],
+                    "commit": {"oid": payload["commit_id"]}}] if payload else []
+        return prior_review_exit(head, "me", comments=comments, reviews=reviews)
+
+    def test_seam_predicate_covers_adapter_review_body(self):
+        payload = self._posted(None, True)["reviews"][0][0]
+        self.assertEqual(self._exit(COVER_HEAD, payload=payload), 0)
+        self.assertEqual(self._exit("b" * 40, payload=payload), 1)
+
+    def test_seam_predicate_rejects_bare_review_body(self):
+        payload = self._posted(None, False)["reviews"][0][0]
+        self.assertEqual(self._exit(COVER_HEAD, payload=payload), 1)
+
+    def test_seam_predicate_reads_comment_marker(self):
+        for visible, stub in ((None, {"fail_review": True}), ({}, {})):
+            marked = self._posted(visible, True, **stub)["comments"][-1]
+            bare = self._posted(visible, False, **stub)["comments"][-1]
+            self.assertEqual(self._exit(COVER_HEAD, comment=marked), 0)
+            self.assertEqual(self._exit("b" * 40, comment=marked), 1)
+            self.assertEqual(self._exit(COVER_HEAD, comment=bare), 1)

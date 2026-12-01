@@ -103,6 +103,86 @@ BAD_STAGE_RE='[|]([^|;&()#]|>&|&>)*[^|;&()#\\]'
 BAD_ARG_RE='[[:space:]]+(-[^-[:space:]|;&()`][^[:space:]|;&()`]*|--[^[:space:]|;&()`]+|[^-#[:space:]|;&()`][^[:space:]|;&()`]*)'
 BAD_QUIET_RE='[[:space:]]+(--quiet|--silent|-[A-Za-z]*q)'
 BAD_RE="${BAD_PRODUCER_RE}(${BAD_STAGE_RE})*[|][[:space:]]*grep(${BAD_ARG_RE})*${BAD_QUIET_RE}"
+# Quote-masked matcher (backlog#1878). mask_quotes tracks quote state from the line
+#   start and replaces every quoted character with _, so a quoted ; & ( ) | or #
+#   can no longer end a stage. Text inside "$(...)" is hidden too, and an unquoted
+#   # after whitespace cuts the line (a comment). This producer stops at an
+#   unquoted ; & ( or ), so quotes from a later command never join an earlier
+#   echo. line_is_bad flags a line when either matcher hits, so every line BAD_RE
+#   flags stays flagged.
+# Remaining misses: quoted specials inside a "$(...)" that holds the producer,
+#   quoted specials in a stage after an unquoted ( ) or ; in the producer args,
+#   backtick substitutions, $'...' strings holding \', and continued lines.
+MASKED_PRODUCER_RE='(^|[^[:alnum:]_.-])(echo[[:space:]]|printf[[:space:]]|launchctl[[:space:]]+list)(([^|;&()]|>&|&>)*[^|;&()\\])?'
+MASKED_BAD_RE="${MASKED_PRODUCER_RE}(${BAD_STAGE_RE})*[|][[:space:]]*grep(${BAD_ARG_RE})*${BAD_QUIET_RE}"
+
+# mask_quotes <line>: set MASKED to <line> with every character inside quotes
+# replaced by _, cut at an unquoted comment. The st stack holds n (top level),
+# d (double quote) and s (inside $( or a nested paren).
+mask_quotes() {
+    local s="$1" out="" st="n" ch nx prev=" " rest inner n=${#1} i=0
+    while [ "$i" -lt "$n" ]; do
+        ch="${s:i:1}"
+        nx="${s:i+1:1}"
+        if [ "${st: -1}" = d ]; then
+            if [ "$ch" = '\' ]; then
+                out+="__"; i=$((i + 2)); prev=_; continue
+            elif [ "$ch" = '"' ]; then
+                st="${st%?}"
+                if [[ $st == *d* ]]; then out+=_; else out+='"'; fi
+            elif [ "$ch" = '$' ] && [ "$nx" = '(' ]; then
+                st+=s; out+="__"; i=$((i + 2)); prev=_; continue
+            else
+                out+=_
+            fi
+        else
+            local hide=0
+            [[ $st == *d* ]] && hide=1
+            if [ "$ch" = '\' ]; then
+                if [ "$hide" -eq 1 ]; then out+="__"; else out+="$ch$nx"; fi
+                i=$((i + 2)); prev=_; continue
+            elif [ "$ch" = "'" ]; then
+                rest="${s:i+1}"
+                if [[ $rest == *"'"* ]]; then
+                    inner="${rest%%"'"*}"
+                    if [ "$hide" -eq 1 ]; then out+="_${inner//?/_}_"; else out+="'${inner//?/_}'"; fi
+                    i=$((i + ${#inner} + 2)); prev=_; continue
+                fi
+                out+="${rest//?/_}_"
+                break
+            elif [ "$ch" = '"' ]; then
+                if [ "$hide" -eq 1 ]; then out+=_; else out+='"'; fi
+                st+=d
+            elif [ "$ch" = '$' ] && [ "$nx" = '(' ]; then
+                if [ "$hide" -eq 1 ]; then out+="__"; else out+='$('; fi
+                st+=s; i=$((i + 2)); prev=_; continue
+            elif [ "$ch" = '(' ] && [ "${st: -1}" = s ]; then
+                st+=s
+                if [ "$hide" -eq 1 ]; then out+=_; else out+='('; fi
+            elif [ "$ch" = ')' ] && [ "${st: -1}" = s ]; then
+                st="${st%?}"
+                if [ "$hide" -eq 1 ]; then out+=_; else out+=')'; fi
+            elif [ "$ch" = '#' ] && [ "$hide" -eq 0 ] && [[ $prev == [[:space:]] ]]; then
+                break
+            else
+                if [ "$hide" -eq 1 ]; then out+=_; else out+="$ch"; fi
+            fi
+        fi
+        prev="$ch"
+        i=$((i + 1))
+    done
+    MASKED="$out"
+}
+
+# line_is_bad <line>: 0 when the raw line or its quote-masked copy holds the shape.
+# The masked pass runs only on a line that names grep and holds a quote.
+line_is_bad() {
+    [[ $1 =~ $BAD_RE ]] && return 0
+    [[ $1 == *grep* ]] || return 1
+    [[ $1 == *[\"\']* ]] || return 1
+    mask_quotes "$1"
+    [[ $MASKED =~ $MASKED_BAD_RE ]]
+}
 HUNK_RE='^@@ -[0-9,]+ \+([0-9]+)'
 
 # --no-renames: a file moved into bin/ shows every line as added.
@@ -156,7 +236,7 @@ while IFS= read -r l; do
                 if [[ $c =~ $SET_RE ]]; then
                     echo "$path" >>"$tmp/fullscan"
                 fi
-                if [[ $c =~ $BAD_RE ]]; then
+                if line_is_bad "$c"; then
                     echo "$path:$line: ${c#"${c%%[![:space:]]*}"}" >>"$tmp/hits"
                 fi
             fi
@@ -185,7 +265,7 @@ if [ -s "$tmp/fullscan" ]; then
         while IFS= read -r x || [ -n "$x" ]; do
             n=$((n + 1))
             [[ $x =~ ^[[:space:]]*# ]] && continue
-            if [[ $x =~ $BAD_RE ]]; then
+            if line_is_bad "$x"; then
                 echo "$p:$n: ${x#"${x%%[![:space:]]*}"}" >>"$tmp/hits"
             fi
         done <"$root/$p"

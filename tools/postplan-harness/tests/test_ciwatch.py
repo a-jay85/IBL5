@@ -222,19 +222,6 @@ def _seed(tmp_path, sha, status="success", failed=None, **extra):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def _fresh_live_watch_registry():
-    """No registered watch leaks into or out of a test; leftover children are reaped."""
-    with ciwatch._LIVE_LOCK:
-        ciwatch._LIVE_WATCHES.clear()
-    yield
-    with ciwatch._LIVE_LOCK:
-        leftover = [w for ws in ciwatch._LIVE_WATCHES.values() for w in ws]
-        ciwatch._LIVE_WATCHES.clear()
-    for w in leftover:
-        ciwatch.reap_background_watch(w, join_timeout=1.0)
-
-
 _FAKE_GH = r'''#!@PYTHON@
 import json, os, signal, sys, time
 log, args = os.environ["FAKE_GH_LOG"], sys.argv[1:]

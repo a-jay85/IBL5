@@ -1514,6 +1514,25 @@ def test_no_change_round_restores_pr_body(tmp_path):
     assert gh.body == "orig"
 
 
+def test_decline_resolves_when_body_unchanged(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE])
+    rec, res, gh, git, llm = _run(tmp_path, gh=gh, git=git, llm=llm,
+                                  res=RunResult(terminal="x"),
+                                  decision=_decision(11, 2), body_snapshot="orig")
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is False
+    assert rec["pr_body"]["reason"] == "unchanged"
+    assert [d["comment_id"] for d in rec["defer"]] == [501]
+    assert rec["reevaluate"] is True
+    assert "declines_kept_open" not in rec
+    assert len(fix_round.prune_keys(rec)) == 1
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 1
+    assert [c for c, _ in gh.resolved] == [501]
+
+
 def test_accepted_round_keeps_edited_pr_body(tmp_path):
     gh = _BodyGh()
     rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, recheck=_stale_then(gh, _CLEAN),

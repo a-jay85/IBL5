@@ -161,12 +161,32 @@ SHIM
 cat > "$TMP/shims/launchctl" <<'SHIM'
 #!/usr/bin/env bash
 printf '%q ' "$@" >> "$FX/launchctl.log"; printf '\n' >> "$FX/launchctl.log"
+# launchctl.fail: every call after it appears fails, as a broken launchctl would.
+if [ -e "$FX/launchctl.fail" ]; then echo 'launchctl: failed' >&2; exit 1; fi
 if [ "${1:-}" = submit ] && [ "${3:-}" != "${3#com.ibl5.prburndown-job-}" ] && [ -f "$FX/launchctl.run" ]; then
     a=("$@"); i=0
     while [ "$i" -lt "${#a[@]}" ] && [ "${a[$i]}" != -- ]; do i=$((i + 1)); done
     ( "${a[@]:$((i + 1))}" </dev/null >/dev/null 2>&1 & )
 fi
 if [ -x "$FX/launchctl.hook" ]; then "$FX/launchctl.hook"; rm -f "$FX/launchctl.hook"; fi
+# `list <label>` for a post-plan label is the _oa_wait probe. It succeeds only while
+# launchctl.out holds that label and launchctl.left is above 0, and it burns one count,
+# as a full list call does. Every other label keeps the old always-succeed answer.
+if [ "${1:-}" = list ] && [ "$#" -eq 2 ]; then
+    case "$2" in
+        com.ibl5.postplan-now-*|com.ibl5.post-plan-fleet-*)
+            left=0
+            [ -f "$FX/launchctl.left" ] && left=$(cat "$FX/launchctl.left")
+            if [ "$left" -gt 0 ] && [ -f "$FX/launchctl.out" ] \
+                && cut -f3 "$FX/launchctl.out" | grep -qxF -- "$2"; then
+                echo $((left - 1)) > "$FX/launchctl.left"
+                printf '{\n\t"Label" = "%s";\n};\n' "$2"
+                exit 0
+            fi
+            printf 'Could not find service "%s" in domain for port\n' "$2" >&2
+            exit 113 ;;
+    esac
+fi
 printf 'PID\tStatus\tLabel\n'
 left=0
 [ -f "$FX/launchctl.left" ] && left=$(cat "$FX/launchctl.left")

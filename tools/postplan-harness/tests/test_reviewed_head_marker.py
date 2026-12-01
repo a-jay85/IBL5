@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 import pytest
@@ -33,7 +34,7 @@ class _NullGh:
         self.summary_calls = []
 
     def post_review_findings(self, pr, sha, title, findings, covers_head=False):
-        pass
+        self.__dict__.setdefault("findings_calls", []).append((title, covers_head))
 
     def post_review_summary(self, pr, title, body):
         self.summary_calls.append((title, body))
@@ -59,6 +60,58 @@ def test_clean_code_review_summary_carries_marker(tmp_path):
     assert len(code_posts) == 1
     assert code_posts[0].startswith("No issues found.")
     assert code_posts[0].endswith(f"<!-- reviewed-head: {sha} -->")
+
+
+class _ScriptedLlm:
+    """LLM stub: replies per purpose in order; both verifier seats vote every finding real."""
+
+    def __init__(self, replies):
+        self._replies = {purpose: list(items) for purpose, items in replies.items()}
+
+    def call(self, purpose, model, prompt, validate, max_retries=1, normalizer=None):
+        resp = self._replies[purpose].pop(0)
+        if isinstance(resp, Exception):
+            raise resp
+        if normalizer is not None:
+            resp = normalizer(resp)
+        validate(resp)
+        return resp
+
+    def call_tooled(self, purpose, model, prompt, *, cwd, allowed_tools=(), **kw):
+        return json.dumps([{"n": 1, "verdict": "real", "reason": "verified"}])
+
+
+class ReviewCoverageClaimTest(unittest.TestCase):
+    FINDING = [{"path": "f.py", "line": 1, "body": "x"}]
+
+    def _run(self, replies, cls):
+        gh = _NullGh()
+        with tempfile.TemporaryDirectory() as worktree:
+            _, _, _, degraded = ReviewPhase(_ScriptedLlm(replies), gh, worktree=worktree).run(
+                {"number": 7, "headRefOid": "1" * 40}, cls, PlanInfo()
+            )
+        return getattr(gh, "findings_calls", []), degraded
+
+    def test_code_findings_claim_head_coverage(self):
+        calls, degraded = self._run({"review-agent-a": [self.FINDING]}, Classification())
+        self.assertEqual(degraded, [])
+        self.assertIn(("Code review", True), calls)
+
+    def test_degraded_code_findings_claim_no_coverage(self):
+        bad = HarnessError("llm-invalid-output", "bad parse")
+        calls, degraded = self._run(
+            {"review-agent-a": [self.FINDING], "review-agent-d": [bad, bad]},
+            Classification(has_e2e_specs=True))
+        self.assertEqual(degraded, ["review-agent-d"])
+        self.assertIn(("Code review", False), calls)
+        self.assertNotIn(("Code review", True), calls)
+
+    def test_security_findings_never_claim_coverage(self):
+        calls, degraded = self._run(
+            {"review-agent-a": [[]], "security-audit": [self.FINDING]},
+            Classification(has_php=True))
+        self.assertEqual(degraded, [])
+        self.assertIn(("Security audit", False), calls)
 
 
 COVER_HEAD = "a" * 40

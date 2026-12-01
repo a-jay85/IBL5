@@ -641,7 +641,8 @@ class ReviewPhase:
         reused_code = [f for f in (reused or []) if f.source == "code-review"]
         reused_sec = kept_sec
         if code:
-            self.gh.post_review_findings(pr, sha, "Code review", code)
+            self.gh.post_review_findings(pr, sha, "Code review", code,
+                                         covers_head=not code_degraded)
         elif code_degraded:
             _post_code_review_summary("Review unavailable - unparseable output from: "
                                       + ", ".join(code_degraded) + _reused_note(reused_code),

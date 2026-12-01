@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# bin/jsb-port-local: commit-and-stop port runner for the JSB parity loop (local mode).
+#
+# One headless claude session ports one parity row in the integration worktree and
+# commits. The runner then verifies the commit and stops. It never pushes, never opens
+# a PR and never runs bin/post-plan-now. A failed run resets the worktree to where it
+# started and keeps the bad work under refs/jsb-parity/backup/.
+#
+# Usage (= forms only; a space form is a usage error):
+#   bin/jsb-port-local --slug=<jsb-port-pl-NNNN-rN> --brief=<file> --wt=<integration wt> \
+#       --test=<TestTracePinnedRow> [--launch | --print-schedule]
+#   bin/jsb-port-local --engine-checks --wt=<integration wt>
+#
+#   (no mode flag)   run the session and the verify steps in this process
+#   --launch         write a per-run wrapper and submit it as a detached launchd job
+#   --print-schedule print the launchd argv --launch would run; submit nothing
+#   --engine-checks  run the CI engine checks (engine.yml set) in the worktree
+#
+# Exit codes: 0 ok, 1 failed, 2 usage, 3 another port holds the lock, 4 worktree is not
+# a clean jsb-parity-integration branch.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+HOME="${HOME:-$(cd ~ && pwd)}"
+export HOME
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+SELF="$ROOT/bin/jsb-port-local"
+
+die() { local rc="$1"; shift; printf 'jsb-port-local: %s\n' "$*" >&2; exit "$rc"; }
+
+SLUG="" BRIEF="" WT="" TEST="" MODE=run ENGINE_ONLY=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --slug=*) SLUG="${1#--slug=}" ;;
+        --brief=*) BRIEF="${1#--brief=}" ;;
+        --wt=*) WT="${1#--wt=}" ;;
+        --test=*) TEST="${1#--test=}" ;;
+        --launch) [ "$MODE" = run ] || die 2 "--launch and --print-schedule are exclusive"; MODE=launch ;;
+        --print-schedule) [ "$MODE" = run ] || die 2 "--launch and --print-schedule are exclusive"; MODE=print ;;
+        --engine-checks) ENGINE_ONLY=1 ;;
+        *) die 2 "unknown argument: $1 (flags take the --name=value form)" ;;
+    esac
+    shift
+done
+
+[ -n "$WT" ] || die 2 "--wt=<integration worktree> is required"
+[ -d "$WT" ] || die 2 "worktree not found: $WT"
+WT="$(cd "$WT" && pwd -P)"
+
+if [ "$ENGINE_ONLY" = 1 ]; then
+    [ "$MODE" = run ] && [ -z "$SLUG$BRIEF$TEST" ] || die 2 "--engine-checks takes only --wt"
+else
+    [[ "$SLUG" =~ ^jsb-port-pl-[0-9]{4}(-r[0-9]+)?$ ]] || die 2 "--slug must match jsb-port-pl-NNNN or jsb-port-pl-NNNN-rN"
+    [[ "$TEST" =~ ^TestTracePinned[A-Za-z0-9_]+$ ]] || die 2 "--test must match TestTracePinned<Name>"
+    [ -f "$BRIEF" ] || die 2 "brief not found: $BRIEF"
+    BRIEF="$(cd "$(dirname "$BRIEF")" && pwd -P)/$(basename "$BRIEF")"
+fi
+
+[ "$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null)" = jsb-parity-integration ] \
+    || die 4 "$WT is not on branch jsb-parity-integration"
+[ -z "$(git -C "$WT" status --porcelain)" ] || die 4 "$WT has uncommitted changes"
+
+# The CI engine set (.github/workflows/engine.yml). Local golangci-lint can differ from
+# the CI pin; CI stays the pin.
+engine_checks() {
+    (
+        cd "$WT"
+        (cd engine && go build ./... && test -z "$(gofmt -l .)" && go vet ./...) \
+            && make -C engine lint cover
+    )
+}
+
+if [ "$ENGINE_ONLY" = 1 ]; then
+    if engine_checks; then exit 0; else exit 1; fi
+fi
+
+COMMON="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)"
+
+if [ "$MODE" != run ]; then
+    # shellcheck source=bin/lib/launchd-job.sh
+    . "$ROOT/bin/lib/launchd-job.sh"
+    RUN_DIR="$COMMON/jsb-parity-run"
+    mkdir -p "$RUN_DIR"
+    WRAPPER="$RUN_DIR/$SLUG.sh"
+    LOG="$RUN_DIR/$SLUG.log"
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'exec %q --slug=%q --brief=%q --wt=%q --test=%q\n' "$SELF" "$SLUG" "$BRIEF" "$WT" "$TEST"
+    } > "$WRAPPER"
+    chmod 755 "$WRAPPER"
+    if [ "$MODE" = print ]; then
+        ljob_submit_print "com.ibl5.jsb-port-local-$SLUG" "$LOG" "$WRAPPER"
+        exit 0
+    fi
+    ljob_submit "com.ibl5.jsb-port-local-$SLUG" "$LOG" "$WRAPPER" || die 1 "launchd submit failed"
+    printf 'jsb-port-local: launched %s (log %s)\n' "$SLUG" "$LOG"
+    exit 0
+fi
+
+# --- Run mode ---------------------------------------------------------------------
+
+# shellcheck source=bin/lib/claim-file.sh
+. "$ROOT/bin/lib/claim-file.sh"
+LOCK="$COMMON/jsb-parity-port.lock"
+
+# True when the lock holder is gone. A lock with no readable pid is stale once it is a
+# minute old (a taker may sit between mkdir and writing its pid).
+_port_lock_stale() {
+    local p
+    p="$(cat "$1/pid" 2>/dev/null)" || p=""
+    case "$p" in
+        ''|*[!0-9]*) [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; return ;;
+    esac
+    ! kill -0 "$p" 2>/dev/null
+}
+
+if mkdir "$LOCK" 2>/dev/null && claim_file "$LOCK/pid" printf '%s\n' "$$"; then
+    :
+elif claim_reclaim "$LOCK" pid _port_lock_stale printf '%s\n' "$$"; then
+    :
+else
+    die 3 "another port holds $LOCK"
+fi
+trap 'rm -rf "$LOCK"' EXIT
+
+cd "$WT"
+PRE="$(git rev-parse HEAD)"
+RESULT_DIR="$COMMON/jsb-parity-port-results"
+mkdir -p "$RESULT_DIR"
+
+# write_result <ok|failed> <reason>
+write_result() {
+    jq -n --arg slug "$SLUG" --arg status "$1" --arg pre "$PRE" \
+        --arg head "$(git rev-parse HEAD)" --arg test "$TEST" --arg reason "$2" \
+        '{slug: $slug, status: $status, pre: $pre, head: $head, test: $test, reason: $reason}' \
+        > "$RESULT_DIR/$SLUG.json"
+}
+
+# fail_run <step>: keep the bad work under a backup ref, put the worktree back, report.
+fail_run() {
+    git update-ref "refs/jsb-parity/backup/$SLUG-$(date +%s)" HEAD
+    git reset --hard "$PRE"
+    git clean -fd -- engine
+    write_result failed "$1"
+    "$ROOT/bin/discord-dm" "jsb-port-local: $SLUG failed at step: $1. Work kept under refs/jsb-parity/backup/." || true
+    exit 1
+}
+
+SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
+PROMPT="$(cat "$BRIEF")
+
+$SUFFIX"
+
+claude_rc=0
+CLAUDE_HEADLESS=1 timeout 21600 \
+    claude -p "$PROMPT" \
+        --dangerously-skip-permissions \
+        --model opus \
+        --effort high || claude_rc=$? # claude-perm-ok: unattended port session in the integration worktree with no human to answer a prompt
+[ "$claude_rc" -eq 0 ] || fail_run "claude session exit $claude_rc"
+
+[ -n "$(git rev-list "$PRE"..HEAD)" ] || fail_run "no commit made"
+[ -z "$(git status --porcelain)" ] || fail_run "tree not clean after session"
+
+GOJSON="$(mktemp)"
+trap 'rm -rf "$LOCK" "$GOJSON"' EXIT
+go_rc=0
+(cd engine && go test -count=1 -json -run "^$TEST" ./...) > "$GOJSON" || go_rc=$?
+# At least one pass event with a Test field, and no fail or skip event.
+jq -Rn -e '[inputs | fromjson? | select(type == "object")] as $e
+    | ([$e[] | select(.Action == "pass" and has("Test"))] | length) > 0
+      and ([$e[] | select(.Action == "fail" or .Action == "skip")] | length) == 0' \
+    "$GOJSON" > /dev/null || fail_run "pinned test $TEST did not pass"
+[ "$go_rc" -eq 0 ] || fail_run "go test exit $go_rc"
+
+engine_checks || fail_run "engine checks"
+"$ROOT/bin/check-engine-freeze" --since=origin/master || fail_run "check-engine-freeze"
+
+write_result ok ""
+printf 'jsb-port-local: %s ok at %s\n' "$SLUG" "$(git rev-parse --short HEAD)"

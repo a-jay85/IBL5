@@ -380,6 +380,19 @@ func loadSeasonBundle(zipPath string) (bundle.Bundle, *Skip) {
 		return bundle.Bundle{}, &Skip{zipPath, "missing one of IBL5.{plr,sch,sco}"}
 	}
 
+	// The .lge and .fro are optional; without a .lge every team stays neutral.
+	var lgePath, froPath string
+	if p := filepath.Join(tmp, "IBL5.lge"); fileExists(p) {
+		lgePath = p
+	}
+	if p := filepath.Join(tmp, "IBL5.fro"); fileExists(p) {
+		froPath = p
+	}
+	staff, err := backup.ReadStaffAdjFiles(lgePath, froPath)
+	if err != nil {
+		return bundle.Bundle{}, &Skip{zipPath, "staff options: " + err.Error()}
+	}
+
 	players, err := readBackup(filepath.Join(tmp, "IBL5.plr"), backup.ReadPlr)
 	if err != nil {
 		return bundle.Bundle{}, &Skip{zipPath, err.Error()}
@@ -396,7 +409,7 @@ func loadSeasonBundle(zipPath string) (bundle.Bundle, *Skip) {
 			_ = f.Close()
 		}
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Minutes: minutes})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Minutes: minutes, StrategyAdj: staff})
 	if err != nil {
 		return bundle.Bundle{}, &Skip{zipPath, "assemble: " + err.Error()}
 	}

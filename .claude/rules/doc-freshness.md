@@ -1,6 +1,6 @@
 ---
 description: Operative rules for the frontmatter schema (including `paths:` residency semantics, repo-relative only, never glob an always-loaded rule), 60-day staleness policy, on-touch verification rule, dead-reference rule, and retired-figure rule, the engine lint-pin rule, and required-status claims enforced by bin/check-docs. Rationale, history, and gate mechanics live in doc-freshness-detail.md (Read on demand). Decision-record append-only rule moved to .claude/rules/adr-append-only.md.
-last_verified: 2026-11-27
+last_verified: 2026-11-30
 paths:
   - "**/README.md"
   - ".claude/rules/*.md"
@@ -28,6 +28,8 @@ paths: "glob-or-list"  # only meaningful for .claude/rules/*
 ```
 
 `description` and `last_verified` are required. `owner` and `paths` are optional.
+
+The vendored Chrome skill at `.claude/skills/modern-web-guidance/` is exempt from this frontmatter rule, because an added `last_verified` would break the hash pinned in `skills-lock.json`.
 
 ### `paths:` residency semantics (`.claude/rules/*` only)
 

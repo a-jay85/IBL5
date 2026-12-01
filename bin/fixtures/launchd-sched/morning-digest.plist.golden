@@ -6,6 +6,9 @@
 	<string>com.ibl5.automouse-morning-digest</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>exec "$0" "$@"</string>
 		<string>@MAIN_WT@/bin/automouse/morning-digest</string>
 	</array>
 	<key>WorkingDirectory</key>

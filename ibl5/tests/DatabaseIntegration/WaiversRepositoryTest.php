@@ -130,4 +130,72 @@ class WaiversRepositoryTest extends DatabaseTestCase
         self::assertSame(550, $row['salary_yr2']);
         self::assertSame(600, $row['salary_yr3']);
     }
+
+    public function testDropPlayerToWaiversClearsDcTeamid(): void
+    {
+        $pid = 200020810;
+        $this->insertTestPlayer($pid, 'DB Test Waive Stamp', ['teamid' => 3, 'ordinal' => 5, 'dc_teamid' => 3]);
+
+        $result = $this->repo->dropPlayerToWaivers($pid, 1700000000);
+
+        self::assertTrue($result);
+        $row = $this->fetchRosterStamp($pid);
+        self::assertSame(1000, $row['ordinal']);
+        self::assertNull($row['dc_teamid']);
+    }
+
+    public function testSignPlayerFromWaiversClearsDcTeamid(): void
+    {
+        // A row that went onto waivers while its old stamp was still set.
+        $pid = 200020811;
+        $this->insertTestPlayer($pid, 'DB Test Sign Stamp', ['teamid' => 2, 'ordinal' => 1000, 'dc_teamid' => 2]);
+
+        $result = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => false, 'salary' => 500]
+        );
+
+        self::assertTrue($result);
+        $row = $this->fetchRosterStamp($pid);
+        self::assertSame(2, $row['teamid']);
+        self::assertSame(800, $row['ordinal']);
+        self::assertNull($row['dc_teamid']);
+    }
+
+    public function testSignPlayerFromWaiversWithExistingContractClearsDcTeamid(): void
+    {
+        $pid = 200020812;
+        $this->insertTestPlayer($pid, 'DB Test Keep Stamp', ['teamid' => 2, 'ordinal' => 1000, 'dc_teamid' => 2]);
+
+        $result = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => true, 'salary' => 500]
+        );
+
+        self::assertTrue($result);
+        $row = $this->fetchRosterStamp($pid);
+        self::assertSame(2, $row['teamid']);
+        self::assertSame(800, $row['ordinal']);
+        self::assertNull($row['dc_teamid']);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchRosterStamp(int $pid): array
+    {
+        $stmt = $this->db->prepare("SELECT teamid, ordinal, dc_teamid FROM ibl_plr WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return $row;
+    }
 }

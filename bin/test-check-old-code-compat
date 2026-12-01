@@ -219,9 +219,16 @@ if [ "$MODE" = "db" ]; then
             "--db-name=ibl5_oc_$id" "$@")
     }
 
+    # A also ships a rollback file next to its migration. A forward run never
+    # applies a .down.sql, so it must not read as a skipped migration (PR #4360
+    # shipped the first one). It rides on A because migration-safety.yml pins
+    # the DB case count.
     db_repo A 999_oldcompat_selftest.sql "$ADD_NOTE"
+    printf '%s\n' 'ALTER TABLE ibl_team_info DROP COLUMN IF EXISTS oc_selftest_note;' \
+        > "$REPO/999_oldcompat_selftest.down.sql"
+    commit_all "fixture A down"
     db_args A "$FILTER"
-    run_case A 0 'PASS (' "" "${DB_ARGS[@]}"
+    run_case A 0 'PASS (' 'was not applied' "${DB_ARGS[@]}"
     if [ "$H_FAIL" -eq 0 ]; then
         if [[ "$LAST_OUT" =~ PASS\ \(([0-9]+)\ tests\ executed\) ]] && [ "${BASH_REMATCH[1]}" -ge 1 ]; then
             h_pass "A executed ${BASH_REMATCH[1]} tests"

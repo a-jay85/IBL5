@@ -86,6 +86,9 @@ SPAWNED_PIDS=""
 # making a clean run look like it errored.
 # shellcheck disable=SC2329  # invoked indirectly, via the EXIT trap below
 cleanup() {
+    # Only the main script may clean up. On Linux a child killed right after fork
+    # can still run the parent's EXIT trap, which would delete $TMP mid-run.
+    [ "$BASHPID" = "$$" ] || return 0
     # Re-sweep the runners' pid files at exit, not only the list built during
     # setup: a runner may fork its child after that list is taken, and an
     # unreaped `claude -p` outlives this script and surfaces in a later
@@ -448,6 +451,15 @@ while :; do
     kill "$RESUMED_RUN_PID" 2>/dev/null
 done
 SPAWNED_PIDS="$SPAWNED_PIDS $RESUMED_RUN_PID"
+
+# All fixtures are up. A subshell has its own BASHPID, like a just-forked child
+# running the inherited EXIT trap, so cleanup() must leave everything in place.
+( cleanup )
+if [ -d "$TMP" ] && kill -0 "$UNRELATED_PID" 2>/dev/null; then
+    pass "cleanup: a subshell leaves \$TMP and fixtures alone"
+else
+    fail "cleanup: a subshell leaves \$TMP and fixtures alone"
+fi
 
 # Runner progress. Impl lines come from each runner's own per-pid log, filtered
 # to that runner's slug and phase. Per-pid logs isolate runners from each other,

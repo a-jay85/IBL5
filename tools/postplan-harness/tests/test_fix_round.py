@@ -1603,3 +1603,38 @@ def test_discard_without_body_snapshot_records_no_pr_body(tmp_path):
     assert rec["status"] == "rejected"
     assert "pr_body" not in rec
     assert gh.edits == []
+
+
+class _SecondCommitIsGateGit(_Git):
+    """The second item's commit touches a gate path; the first one does not."""
+
+    def changed_files(self, base=None):
+        return ["bin/check-foo"] if base == "head2^" else []
+
+
+def _soft_drop_round(tmp_path):
+    """Item A is a kept fix, item B a gate-path fix. Each fixer call rewrites the PR body."""
+    res = RunResult(terminal="x")
+    res.findings = [_finding(), _finding(path="ibl5/b.php")]
+    gh = _BodyGh()
+    git = _SecondCommitIsGateGit()
+    llm = _Llm(git, [FIX, FIX],
+               on_call=lambda n: setattr(gh, "body", "A-EDIT" if n == 1 else "B-EDIT"))
+    rec, *_ = _run(tmp_path, res=res, gh=gh, git=git, llm=llm)
+    return rec, gh, git
+
+
+def test_soft_drop_in_kept_fix_round_restores_pr_body(tmp_path):
+    rec, gh, git = _soft_drop_round(tmp_path)
+    assert rec["status"] == "accepted"
+    assert rec["sha"] == "head1"
+    assert git.drops == ["head1"]
+    assert gh.edits == [(PR, "A-EDIT")]
+    assert gh.body == "A-EDIT"
+
+
+def test_soft_drop_in_kept_fix_round_leaves_round_pr_body_unset(tmp_path):
+    rec, gh, _ = _soft_drop_round(tmp_path)
+    assert rec["status"] == "accepted"
+    assert gh.body == "A-EDIT"
+    assert rec.get("pr_body") is None

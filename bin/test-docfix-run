@@ -2621,6 +2621,20 @@ AP="$(AP_OF "$SB")"
   && ok "split-all-auto: an exclude list gives refs and a scoped row 2" \
   || bad "split-all-auto: exclusions rc=$SRC plan=[$(head -6 "$AP" | tr '\n' ' ')]"
 
+# split-exclude-changed: an excluded doc the run DID change lands REVIEW. held.md is
+# a date-only bump the classifier sends to AUTO, so only is_excluded can move it.
+SB="$(build_split_repo)"
+split_doc "$SB" ibl5/docs/a.md; split_doc "$SB" ibl5/docs/held.md; split_start "$SB"
+split_bump "$SB" ibl5/docs/a.md; split_bump "$SB" ibl5/docs/held.md
+split_commit "$SB" "bump a and held"
+printf '["ibl5/docs/held.md"]' > "$SB/excl.json"
+run_split "$SB" --slug="$SPLIT_SLUG" --issue=7 --exclude-file="$SB/excl.json" --dry-run
+{ [ "$SRC" -eq 0 ] && grep -qx 'REVIEW ibl5/docs/held.md' <<< "$SOUT" \
+    && grep -qx 'AUTO ibl5/docs/a.md' <<< "$SOUT" \
+    && grep -qx 'docfix-split: auto=1 review=1' <<< "$SOUT"; } \
+  && ok "split-exclude-changed: a changed doc on the exclude list lands REVIEW" \
+  || bad "split-exclude-changed: rc=$SRC out=[$SOUT]"
+
 # split-all-review (row 12): auto worktree, branch and plan gone; review closes; one fire
 SB="$(build_split_repo)"
 split_doc "$SB" .claude/rules/held.md; split_start "$SB"

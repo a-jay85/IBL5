@@ -101,10 +101,13 @@ step_d() {
 step_e() {
     git -C "$JSBN" fetch origin || return 1
     git -C "$JSBN" rev-parse --verify -q origin/jsb-parity-local-mode > /dev/null || return 0
-    git -C "$JSBN" merge-base --is-ancestor origin/jsb-parity-local-mode main && return 0
-    if ! git -C "$JSBN" merge --no-edit origin/jsb-parity-local-mode; then
-        git -C "$JSBN" merge --abort || true
-        return 1
+    git -C "$JSBN" merge-base --is-ancestor origin/jsb-parity-local-mode origin/main && return 0
+    # A rerun after a failed push finds the merge already in local main; push it anyway.
+    if ! git -C "$JSBN" merge-base --is-ancestor origin/jsb-parity-local-mode main; then
+        if ! git -C "$JSBN" merge --no-edit origin/jsb-parity-local-mode; then
+            git -C "$JSBN" merge --abort || true
+            return 1
+        fi
     fi
     git -C "$JSBN" push origin main
 }

@@ -283,6 +283,9 @@ calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/
    reset-ready-retro-<date>-<HHMM>`), run `bin/check-prose --files` on it, and fire
    `(cd <abs worktree> && bin/post-plan-now --auto)`. Never edit it in the main checkout.
    Add one dated line per change to `CHANGELOG.md`.
+   When `CLAUDE_HEADLESS` is `1`, that command skips the fire and still exits 0. Leave the
+   worktree dirty, list the command under `## Retro` as a hand step, and end each new
+   `CHANGELOG.md` line with `(unshipped)`.
 7. Never remove or weaken the pick rules, the Fable OK, the no-watcher ending, or this
    step. Keep `SKILL.md` under 28,000 bytes. Cut an old line before adding one.
 

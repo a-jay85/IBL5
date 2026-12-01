@@ -4422,6 +4422,12 @@ else
     echo "$CF_PP2_RESULT"
     # CF_PP2_PUSH=1: the re-fire publishes the bot's fix before it ends.
     [ "${CF_PP2_PUSH:-0}" = 1 ] && git -C "$CF_WT" push -q origin HEAD:branch-live >/dev/null 2>&1
+    # CF_PP2_LATE_COMMIT=1: the re-fire then commits again and never pushes that commit.
+    if [ "${CF_PP2_LATE_COMMIT:-0}" = 1 ]; then
+        echo late >> "$CF_WT/f.txt"
+        git -C "$CF_WT" add f.txt
+        git -C "$CF_WT" commit -q -m cf-late
+    fi
     # CF_PP2_RC: the re-fire's exit code; 124 stands in for a re-fire that timed out.
     exit "${CF_PP2_RC:-0}"
 fi
@@ -4460,7 +4466,7 @@ _cf_setup() {  # fresh worktree + bare origin + empty attempt record; sets _CF_H
     printf '%s  %s [branch-live]\n' "$_CF_WT" "${_CF_HEAD0:0:7}" > "$_CF_WTL"
 }
 # CF_PP2_RESULT uses ${VAR-default}: unset gets the default, an explicit empty value reaches the stub.
-_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH
+_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT
     POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
         POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_CF_PPSTUB" \
         POST_PLAN_FLEET_POSTPLAN_FIX="$_CF_FIXSTUB" POST_PLAN_FLEET_WTL="$_CF_WTL" \
@@ -4474,10 +4480,10 @@ _cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX
         CF_PP2_RESULT="${CF_PP2_RESULT-RESULT: terminal=shipped-held}" CF_PP2_RC="${CF_PP2_RC:-0}" \
         CF_FIX_WORD="${CF_FIX_WORD:-}" CF_FIX_COMMIT="${CF_FIX_COMMIT:-0}" CF_FIX_RC="${CF_FIX_RC:-0}" \
         CF_PP1_BREAK="${CF_PP1_BREAK:-0}" CF_PP2_PUSH="${CF_PP2_PUSH:-0}" \
-        CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" \
+        CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" CF_PP2_LATE_COMMIT="${CF_PP2_LATE_COMMIT:-0}" \
         bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
-_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PCW_LIB CF_PP1_BREAK; }
+_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PCW_LIB CF_PP1_BREAK; }
 _cf_assert_restored() {  # $1 = case name: the unshipped bot fix was reset to head0
     [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
         || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
@@ -4618,6 +4624,22 @@ _cf_assert_kept conflict-refire-published-failed-keeps-fix
 [[ "$(_outcome_of)" == failed ]] \
     || fail "conflict-refire-published-failed-keeps-fix: outcome '$(_outcome_of)'"
 end_case conflict-refire-published-failed-keeps-fix
+fi
+
+# --- case: conflict-refire-late-commit-keeps-fix ----------------------------------------
+# The re-fire pushes the fix, commits again, and the second push fails: keep that commit.
+if should_run "conflict-refire-late-commit-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=76 CF_PP2_PUSH=1 CF_PP2_LATE_COMMIT=1 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=remote-unreachable' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-late-commit-keeps-fix
+[[ "$(git -C "$_CF_WT" log -1 --format=%s)" == cf-late ]] \
+    || fail "conflict-refire-late-commit-keeps-fix: the unpushed commit is gone"
+[[ "$(git -C "$_CF_ORIGIN" rev-parse refs/heads/branch-live)" != "$_CF_ORIGIN_REF" ]] \
+    || fail "conflict-refire-late-commit-keeps-fix: the stub did not push"
+end_case conflict-refire-late-commit-keeps-fix
 fi
 
 # --- case: conflict-refire-success-mentions-declined-keeps-fix --------------------------

@@ -862,9 +862,18 @@ _cf_restore() {
     fi
     rm -f "/tmp/postplan-premerged-$(printf '%s' "$_cf_br" | tr '/' '-').json"
 }
-# rc 0 only when HEAD is proven absent from origin/<branch>. Fails closed like _cf_restore.
+# SHA of the tracking ref for the worktree's branch; empty when it cannot be read.
+_cf_origin_sha() {
+    local _cf_br
+    _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    git -C "$CF_WT" rev-parse -q --verify "refs/remotes/origin/$_cf_br" 2>/dev/null || true
+}
+# rc 0 only when origin/<branch> has not moved since the re-fire started (_cf_origin0) and HEAD
+# is proven absent from it. A re-fire can push the fix and then fail to push a later commit;
+# a restore would drop that commit. Fails closed like _cf_restore.
 _cf_unpublished() {
     local _cf_br _cf_prc=0
+    [ "$(_cf_origin_sha)" = "$_cf_origin0" ] || return 1
     _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || _cf_prc=$?
     [ "$_cf_prc" = 1 ]
@@ -902,6 +911,7 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
             if [ "$_cf_rc" = 0 ] && [ "$_cf_word" = committed ]; then
                 cp "$LOG" "$LOG.conflict"
                 _cf_refire_rc=0
+                _cf_origin0=$(_cf_origin_sha)
                 # --conflict-head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
                 # holds the pre-fix head; that merge would replay the conflict just fixed. The
                 # fix is a new tree, so a rebase-only PR re-fires with --state-changed (what

@@ -55,3 +55,7 @@ This ADR replaces two rules. ADR-0266 held every capture PR for the owner's OK. 
 - `tools/postplan-harness/tests/test_parity_lane.py` and `tools/postplan-harness/tests/test_parity_lane_replay.py`.
 - `engine/docs/jsb-trace-capture.md`: the runbook's `## JSB parity lane` section.
 - `ibl5/docs/decisions/0266-trace-pinned-golden-clearance.md` and `ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md`.
+
+## Addendum 2026-12-01: superseded in part by ADR-0300
+
+[ADR-0300](0300-jsb-parity-local-mode.md) supersedes the loop-driving parts of this ADR. The loop no longer opens a PR per row. It commits to one local branch and opens one owner-held PR per sim day. The lane code in `armable.py`, `trace_pinned.py` and `parity_lane.py` stays in place.

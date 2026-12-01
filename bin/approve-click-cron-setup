@@ -46,7 +46,7 @@ PROGRAM="$MAIN_WT/bin/approve-click-tick"
 # Single source of truth for the plist, used by --print-schedule and --install.
 plist_body() {
   lsched_key_string Label "$PLIST_LABEL"
-  lsched_program_arguments "$PROGRAM" --tick
+  lsched_wrapped_program_arguments "$PROGRAM" --tick
   lsched_key_integer StartInterval 180
   lsched_key_bool AbandonProcessGroup true
   lsched_key_string WorkingDirectory "$MAIN_WT"

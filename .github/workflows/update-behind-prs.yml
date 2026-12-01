@@ -12,7 +12,8 @@ on:
     #
     # Each pass updates at most ONE PR: the head of the merge line. That is the first
     # auto-merge-armed PR, hotfix-labeled PRs first and then oldest arm time, that is not
-    # conflicted and not red on a required check. Native
+    # conflicted, not red on a required check, and has no unresolved review conversation
+    # (master requires every conversation resolved, so that PR could not merge). Native
     # auto-merge lands the head, and its merge push starts the next pass. That is why one
     # merge no longer fans out across every armed PR. See the ADR-0081 Addendum.
     paths-ignore:
@@ -221,6 +222,8 @@ jobs:
                      fix="the required checks pass on a new head commit" ;;
               dirty) why="the branch has a merge conflict with master"
                      fix="the conflict is resolved" ;;
+              threads) why="it has an unresolved review conversation, and master requires every conversation resolved before merge"
+                       fix="every review conversation is resolved" ;;
               running) echo "::notice::merge line skipped #$n: post-plan run in progress (post-plan-running label)"
                        continue ;;
               *)     echo "::warning::unknown skip reason '$reason' for #$n"; continue ;;

@@ -195,6 +195,60 @@ bd_wt_state() {
     fi
 }
 
+# bd_plan_refs <file>... — print "<file><TAB><num>" for each backlog issue a
+# plan commits to. A ref counts when a closing keyword sits right before it
+# (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, refs; any
+# case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
+# when it follows such a ref on the same line in a comma, "and" or "&" list
+# (the earlier ref may be a markdown link), or when it sits inside a
+# "## Backlog issues" section (the next heading of any level, "###" included,
+# ends it). Fenced lines never count; a fence closes only on the same character,
+# at least as long, with no info string. A fence still open at end of file is broken markdown, so every
+# ref after its opener counts. A bare mention (a deferral, an Out of Scope
+# note, an example) holds nothing. awk runs in the C locale so a stray
+# non-UTF-8 byte cannot abort it. Exit status is awk's: non-zero when a file
+# cannot be read.
+bd_plan_refs() {
+    LC_ALL=C awk '
+        function flush(   i) { if (fence) for (i = 1; i <= np; i++) print held[i]; np = 0 }
+        FNR == 1 { flush(); fence = 0; inbl = 0 }
+        /^[[:space:]]*(```|~~~)/ {
+            s = $0; sub(/^[[:space:]]*/, "", s); c = substr(s, 1, 1); k = 0
+            while (substr(s, k + 1, 1) == c) k++
+            tail = substr(s, k + 1)
+            if (!fence && !(c == "`" && index(tail, "`"))) { fence = 1; fc = c; fl = k; next }
+            if (fence && c == fc && k >= fl && tail ~ /^[[:space:]]*$/) { fence = 0; np = 0; next }
+        }
+        fence {
+            s = tolower($0)
+            while (match(s, /ibl5-backlog#[0-9]+/)) {
+                held[++np] = FILENAME "\t" substr(s, RSTART + 13, RLENGTH - 13)
+                s = substr(s, RSTART + RLENGTH)
+            }
+        }
+        fence { next }
+        { lc = tolower($0) }
+        /^#+[[:space:]]/ { inbl = (lc ~ /^##[[:space:]]+backlog issues[[:space:]]*$/) }
+        {
+            rest = lc; kw = 0
+            while (match(rest, /ibl5-backlog#[0-9]+/)) {
+                n = substr(rest, RSTART + 13, RLENGTH - 13)
+                pre = substr(rest, 1, RSTART - 1)
+                rest = substr(rest, RSTART + RLENGTH)
+                if (inbl) { print FILENAME "\t" n; continue }
+                sub(/[a-z0-9_.-]+\/$/, "", pre)
+                sub(/[[:space:]*(:`[]+$/, "", pre)
+                sep = pre
+                sub(/^[`*]*[]][(][^)]*[)]/, "", sep)  # link target of the previous ref
+                if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) kw = 1
+                else if (sep !~ /^[[:space:]*)`]*(,([[:space:]]*(and|&))?|and|&)$/) kw = 0
+                if (kw) print FILENAME "\t" n
+            }
+        }
+        END { flush() }
+    ' "$@"
+}
+
 # bd_inflight <out-tsv> — write num<TAB>reason lines for every in-flight issue
 bd_inflight() {
     local out="$1"
@@ -217,13 +271,11 @@ bd_inflight() {
     if [ "${#plan_files[@]}" -gt 0 ] && [ -e "${plan_files[0]}" ]; then
         local gout=""
         plan_rc=0
-        gout="$(grep -oHE 'IBL5-backlog#[0-9]+' "${plan_files[@]}" 2>/dev/null)" || plan_rc=$?
-        [ "$plan_rc" -ne 2 ] || bd_die 3 "cannot read plans in $BD_PLANS_DIR"
+        gout="$(bd_plan_refs "${plan_files[@]}" 2>/dev/null)" || plan_rc=$?
+        [ "$plan_rc" -eq 0 ] || bd_die 3 "cannot read plans in $BD_PLANS_DIR"
         if [ -n "$gout" ]; then
-            while IFS= read -r gline; do
-                local fname="${gline%%:*}"
-                local match="${gline##*:}"
-                local n="${match##*#}"
+            local fname n
+            while IFS=$'\t' read -r fname n; do
                 [ -n "$n" ] && printf '%s\tplan %s\n' "$n" "$(basename "$fname")" >> "$out"
             done <<< "$gout"
         fi
@@ -236,11 +288,11 @@ bd_inflight() {
             [ -f "$entry" ] || continue
             local target qrc=0 qout=""
             target="$(readlink -f "$entry" 2>/dev/null || printf '%s' "$entry")"
-            qout="$(grep -oE 'IBL5-backlog#[0-9]+' "$target" 2>/dev/null)" || qrc=$?
-            [ "$qrc" -ne 2 ] || bd_die 3 "cannot read queue entry $(basename "$entry")"
+            qout="$(bd_plan_refs "$target" 2>/dev/null)" || qrc=$?
+            [ "$qrc" -eq 0 ] || bd_die 3 "cannot read queue entry $(basename "$entry")"
             if [ -n "$qout" ]; then
-                while IFS= read -r match; do
-                    local qn="${match##*#}"
+                local qn
+                while IFS=$'\t' read -r _ qn; do
                     [ -n "$qn" ] && printf '%s\tautomouse queue %s\n' "$qn" "$(basename "$entry")" >> "$out"
                 done <<< "$qout"
             fi
@@ -287,8 +339,7 @@ bd_inflight() {
         wnums="$(awk -F'\t' -v b="$wbranch" '$1 == b { print $2 }' \
             <<< "$wt_map")"$'\n'
         if [ -f "$wplan" ]; then
-            wnums+="$(grep -oE 'IBL5-backlog#[0-9]+' "$wplan" 2>/dev/null \
-                | sed 's/.*#//')"$'\n' || true
+            wnums+="$(bd_plan_refs "$wplan" 2>/dev/null | cut -f2)"$'\n' || true
         fi
         grep -q '[0-9]' <<< "$wnums" || continue
         wstate="$(bd_wt_state "$wpath" "$wbranch")"

@@ -189,6 +189,31 @@ Even the shortest card carries:
 - Each risk or open question, with the evidence for it.
 - Each test, hold reason, or check by what it does or checks, in plain words.
 
+### Items to keep or discard
+
+Some cards ask the owner to keep or drop changes nobody planned. These are the `kept:` bullets
+in the PR body's kept-unplanned block, and uncommitted leftover edits in the PR's worktree
+(`git -C <wt> status --short`). Before you card one, find out what each item is for. Read its
+diff (`git -C <wt> diff -- <file>`). Read every open review thread on the PR in full, then
+match each item to the thread or finding it answers, by file path and by what the thread asks
+for. Also read the PR comments posted after the verdict.
+
+Give each item its own entry on the card, with:
+
+- What it changes, in plain words, quoting the key line of the diff.
+- Why it exists: the review thread or finding it answers, with that thread's severity and its
+  first sentence. Write "no thread found" when none matches.
+- What keeping it does, and what dropping it does. When dropping it leaves an open thread
+  unfixed, say what that thread's bug does to the owner or a GM, and mark it.
+- Your call for that item (keep or drop) and why, with a `Confidence:` line.
+
+Group the items that make up one fix into one entry. For example, a changed command and the
+re-pinned hash it needs are one fix, so the owner keeps or drops them together. An option that
+throws away an item fixing an open Important thread names that thread in its `does` text, and
+no card recommends it. On 2026-11-30 a card on #4314 called four leftover edits a "catch" and
+offered to drop them. They fixed an open Important thread: the PR's repo-wide
+`DISABLE_TELEMETRY` setting turns off the advisor tool in every Claude Code session.
+
 Re-fetch the PR right before you show it with one call:
 
 ```bash

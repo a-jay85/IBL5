@@ -17,8 +17,9 @@ use PlrParser\PlrWriteResult;
  * Updates are layered, later layers overwriting earlier ones:
  *  (a) every player whose ordinal changed leaves VACATED_SLOT at his source slot;
  *  (b) the same player carries his source slot values to his new slot, as JSB does;
- *  (c) every player of a charted team gets his DB dc_* values at his export slot,
- *      when that slot sits in his DB team's block.
+ *  (c) every player of a charted team gets the values PlrDepthChartSelector picks
+ *      (his DB dc_* values, or zeros when his row is stale or he is on waivers)
+ *      at his export slot, when that slot sits in his DB team's block.
  */
 class PlbExportService implements PlbExportServiceInterface
 {

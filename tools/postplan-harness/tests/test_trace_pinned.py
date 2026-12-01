@@ -97,6 +97,12 @@ def _profile(covered, zero=(), span=(1, 10000)):
     return "\n".join(rows) + "\n"
 
 
+@pytest.fixture(autouse=True)
+def _stub_golden_replay(monkeypatch):
+    """Condition (d) has its own tests; these fake repos carry no golden driver."""
+    monkeypatch.setattr(tp, "golden_replay_verdict", lambda root, base, run_go=None: "ok")
+
+
 def _fake_go(normal="pass", perturbed="fail", calls=None, capture_name=CAPTURE_NAME,
              covered=(ENGINE_FILE,), zero=(), span=(1, 10000), write_profile=True, pkgs=None):
     def run_go(root, package, test, env=None, cover_profile=None, cover_pkgs=()):
@@ -151,6 +157,19 @@ def test_full_evidence_is_ok(repo):
     calls = []
     assert _verdict(root, base, run_go=_fake_go(calls=calls)) == "ok"
     assert calls[0] is None and "JSB_TRACE_CAPTURE_DIR" in calls[1]
+
+
+def test_evaluate_holds_on_golden_replay_verdict(repo, monkeypatch):
+    root, base = repo
+    seen = []
+
+    def replay(r, b, run_go=None):
+        seen.append((str(r), b))
+        return "golden-replay-fail"
+
+    monkeypatch.setattr(tp, "golden_replay_verdict", replay)
+    assert _verdict(root, base) == "golden-replay-fail"
+    assert seen == [(str(root), base)]
 
 
 def test_arm_input_value_ok_on_full_evidence(repo, monkeypatch):

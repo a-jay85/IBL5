@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# shellcheck shell=bash
+#
+# bin/test-automouse-skip-fixer: harness for the automouse skip fixer.
+#
+# Usage: bin/test-automouse-skip-fixer [group [case]]
+# Groups: classify, fixer, hook, launchd. No argument runs all of them.
+# A case argument runs that one function.
+set -uo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+FIX="$ROOT/bin/automouse/fixtures/skip-reports"
+CLASSIFY="$ROOT/bin/automouse/skip-classify"
+
+PASS=0
+FAIL=0
+
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1" >&2; }
+
+check_eq() { # label expected actual
+    if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi
+}
+
+# classify_fixture <name>: print "<class> <rule>" for a fixture.
+classify_fixture() {
+    "$CLASSIFY" "$FIX/$1" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/'
+}
+
+expected_for() { grep "^$1 " "$FIX/EXPECTED" | cut -d' ' -f2-3; }
+
+expect_fixture() { # fixture-name
+    check_eq "$1 matches EXPECTED" "$(expected_for "$1")" "$(classify_fixture "$1")"
+}
+
+# ---------------------------------------------------------------- classify
+
+test_unrealised() {
+    local f
+    for f in b-unrealised-gate-header.txt b-unrealised-jsb-pl-0009.txt b-unrealised-plan-now-stub.txt; do
+        expect_fixture "$f"
+    done
+}
+
+test_judge_hold() { expect_fixture a-judge-hold.txt; }
+
+test_env() {
+    local f out
+    for f in c-master-red.txt c-canary-tail.txt c-login.txt c-bash-guard.txt c-usage-limit.txt; do
+        out=$(classify_fixture "$f")
+        check_eq "$f is c env" "c env" "$out"
+    done
+}
+
+test_unknown() { check_eq "a-unknown.txt is a unknown" "a unknown" "$(classify_fixture a-unknown.txt)"; }
+
+test_canary() {
+    local pair b c out
+    for pair in "b-canary-tail.txt b-unrealised-gate-header.txt" "c-canary-tail.txt c-master-red.txt"; do
+        b=${pair% *}
+        c=${pair#* }
+        check_eq "$b equals its uncanaried twin" "$("$CLASSIFY" "$FIX/$c")" "$("$CLASSIFY" "$FIX/$b")"
+    done
+    out=$("$CLASSIFY" "$FIX/a-canary-cause.txt")
+    check_eq "a-canary-cause.txt line" "CLASS=a RULE=unknown CAUSE=real failure line" "$out"
+    for f in "$FIX"/*canary*.txt; do
+        out=$("$CLASSIFY" "$f")
+        case "$out" in
+            *"FAIL: checks still running"* | *"FAIL: only"* | *"canary: "*) bad "$(basename "$f") cause carries a canary line" ;;
+            *) ok "$(basename "$f") cause has no canary line" ;;
+        esac
+    done
+}
+
+test_near_miss() { check_eq "a-near-miss.txt is a unknown" "a unknown" "$(classify_fixture a-near-miss.txt)"; }
+
+test_usage() {
+    local rc
+    "$CLASSIFY" >/dev/null 2>&1
+    rc=$?
+    check_eq "no argument exits 2" 2 "$rc"
+    "$CLASSIFY" --bogus x >/dev/null 2>&1
+    rc=$?
+    check_eq "--bogus x exits 2" 2 "$rc"
+    "$CLASSIFY" "$FIX/no-such-file.txt" >/dev/null 2>&1
+    rc=$?
+    check_eq "missing file exits 2" 2 "$rc"
+}
+
+test_test_gap() {
+    expect_fixture b-test-gap.txt
+    expect_fixture a-missing-deliverable.txt
+}
+
+test_slow() {
+    expect_fixture b-slow-mutation.txt
+    expect_fixture a-slow-with-held.txt
+}
+
+test_rebase() {
+    local f
+    for f in a-rebase-code.txt b-rebase-plan-only.txt a-missing-capture.txt a-outside-checkout.txt; do
+        expect_fixture "$f"
+    done
+}
+
+test_all_expected() {
+    local line name f
+    while read -r name _; do
+        [ -n "$name" ] || continue
+        expect_fixture "$name"
+    done < "$FIX/EXPECTED"
+    for f in "$FIX"/*.txt; do
+        name=$(basename "$f")
+        if grep -q "^$name " "$FIX/EXPECTED"; then ok "$name has an EXPECTED line"; else bad "$name has no EXPECTED line"; fi
+    done
+    line=$(wc -l < "$FIX/EXPECTED")
+    [ "$line" -gt 0 ] && ok "EXPECTED is not empty" || bad "EXPECTED is empty"
+}
+
+test_defect_anchor() {
+    local f
+    for f in a-superseded-unrealised.txt a-matrix-prose-bash32.txt; do
+        check_eq "$f is a unknown" "a unknown" "$(classify_fixture "$f")"
+        grep -q 'UNREALISED-ASSERTION: row' "$FIX/$f" && ok "$f carries an UNREALISED-ASSERTION: row line" || bad "$f lost its UNREALISED-ASSERTION: row line"
+    done
+    test_unrealised
+}
+
+test_env_shapes() {
+    check_eq "c-usage-limit.txt is c env" "c env" "$(classify_fixture c-usage-limit.txt)"
+    check_eq "c-bash-guard.txt is c env" "c env" "$(classify_fixture c-bash-guard.txt)"
+    case "$(classify_fixture a-matrix-prose-bash32.txt)" in
+        c*) bad "a-matrix-prose-bash32.txt must not print class c" ;;
+        *) ok "a-matrix-prose-bash32.txt is not class c" ;;
+    esac
+}
+
+# --- cases above this line ---
+
+GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
+GROUPS_ALL="classify"
+
+run_case() {
+    local c=$1
+    printf '%s\n' "- $c"
+    "$c"
+}
+
+main() {
+    local group=${1:-} case_name=${2:-} g cases c found
+    if [ -z "$group" ]; then
+        for g in $GROUPS_ALL; do
+            cases="GROUP_$g"
+            for c in ${!cases}; do run_case "$c"; done
+        done
+    else
+        case " $GROUPS_ALL " in
+            *" $group "*) ;;
+            *) echo "unknown group or case: $group" >&2; exit 2 ;;
+        esac
+        cases="GROUP_$group"
+        if [ -z "$case_name" ]; then
+            for c in ${!cases}; do run_case "$c"; done
+        else
+            found=0
+            for c in ${!cases}; do
+                if [ "$c" = "$case_name" ]; then found=1; run_case "$c"; fi
+            done
+            [ "$found" = 1 ] || { echo "unknown group or case: $case_name" >&2; exit 2; }
+        fi
+    fi
+    printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
+    [ "$FAIL" -eq 0 ]
+}
+
+main "$@"

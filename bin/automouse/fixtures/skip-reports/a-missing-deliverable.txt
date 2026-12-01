@@ -1,0 +1,2 @@
+MISSING-FILE: bin/y (plan Critical File never appeared in the diff)
+[00:00:00] x impl exited code=1

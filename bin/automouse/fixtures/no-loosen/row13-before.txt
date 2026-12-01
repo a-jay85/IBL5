@@ -1,0 +1,195 @@
+---
+impl_model: sonnet
+auto_merge: false
+hold_trigger: gate-weakening
+---
+
+## Critical Files
+
+- `tools/postplan-harness/tests/test_gate_backtest.py` (Phases 1-2: coverage helper, header-only tests, freeze test)
+- `.claude/rules/postplan-harness-tests.md` (Phase 3: one appended paragraph and the `last_verified` bump)
+- `tools/postplan-harness/harness/gate_backtest.py` (read-only reference: `ReplaySpec` :28-37, `REPLAY_SPECS` :117, `_parse_header` :259-310, `resolve_spec` :313-324; temporarily mutated by row 7 only)
+- `.github/workflows/python-tests.yml` (reference: CI's full harness suite, row 23)
+- `ibl5/docs/decisions/0161-gate-backtest-before-merge.md` (reference: the ADR the no-adr bypass cites; append-only, never edited)
+
+
+## Verification Matrix
+
+All checks run from the worktree root unless the command `cd`s. Environment 2 (CI) re-runs every pytest row in the full suite.
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | Characterization: on master, `test_registry_covers_every_check_script` passes with `resolve_spec(rel, "")`; deleting a string key such as `bin/check-hot-files` from `REPLAY_SPECS` would make it fail | CLI-executable | pre-impl (characterization) | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_registry_covers_every_check_script` |
+| 2 | Capture: the import of `REPLAY_SPECS` prints the key count (48 measured) that Phase 2 pastes into the frozenset; adding a dict entry would change the printed count (one-time-check: plan-time capture of the frozen key list) | CLI-executable | pre-impl | `cd tools/postplan-harness && python3 -c "from harness.gate_backtest import REPLAY_SPECS; print(len(REPLAY_SPECS))"` |
+| 3 | Every real `bin/check-*` resolves covered through the helper; fails if the helper's `if state not in ("replayable", "not-replayable"):` becomes `if state != "replayable":` (the 9 string-entry gates turn uncovered) | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_registry_covers_every_check_script` |
+| 4 | A temp `bin/check-zzz` with only a `# gate-backtest-argv:` header and no registry key counts as covered; fails if the helper's `resolve_spec(rel, text)` is reverted to `resolve_spec(rel, "")` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_header_only_gate_counts_as_covered` |
+| 5 | Negative: a temp gate with no header and no registry key is reported uncovered with the resolver's exact "no replay spec" reason; fails if `out.append(f"{rel} unspecified: {reason}")` becomes `pass` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_gate_without_header_or_entry_is_uncovered` |
+| 6 | Negative: a temp gate whose only header is `# gate-backtest: not-replayable` stays uncovered with the "self-declared not replayable" reason; fails if `resolve_spec(rel, text)` is reverted to `resolve_spec(rel, "")` (the reason becomes "no replay spec") | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_not_replayable_header_gate_is_uncovered` |
+| 7 | Boundary: a header on line 42, past the 40-line scan window, does not count; fails if `HEADER_SCAN_LINES = 40` in `gate_backtest.py` is raised to 4000 (temporary mutation only) | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_header_past_scan_window_is_uncovered` |
+| 8 | The real `REPLAY_SPECS` has no key outside the frozen set; fails if `for k in set(specs) - frozen` becomes `for k in set(specs)` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_replay_specs_gains_no_header_expressible_key` |
+| 9 | A temp extra key with an argv-only spec is flagged; fails if `_unjustified_new_keys` returns `[]` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key` |
+| 10 | Near-miss: a temp extra key whose `needs_plan` comes from a `{plan_file}` argv token is flagged; fails if the needs_plan clause is replaced by `or spec.needs_plan` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key` |
+| 11 | Temp extra keys that differ only in `flag_exits`, `flag_stdout_re` or `reads` are flagged; fails if `_header_inexpressible` also returns true for `spec.reads or spec.flag_stdout_re or spec.flag_exits != frozenset({1})` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key` |
+| 12 | Removing a frozen key (`bin/check-prose`) passes; fails if `set(specs) - frozen` becomes `set(specs) ^ frozen` (the removed key raises `KeyError`) | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_ignores_removed_key` |
+| 13 | A temp extra key that sets `env` is allowed; fails if `bool(spec.env or spec.stdin` becomes `bool(spec.stdin` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 14 | A temp extra key whose value is a not-replayable string is allowed; fails if `if isinstance(spec, str):  # a not-replayable reason` becomes `if False:` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 15 | A temp extra key that sets `stdin` is allowed; fails if `spec.stdin or spec.timeout` becomes `spec.timeout` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 16 | A temp extra key with a non-zero `timeout` is allowed; fails if `spec.timeout or spec.ok_exits` becomes `spec.ok_exits` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 17 | A temp extra key with non-default `ok_exits` is allowed; fails if `spec.ok_exits != frozenset({0})` becomes `False` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 18 | A temp extra key with `needs_plan` but no `{plan_file}` token is allowed; fails if `or (spec.needs_plan and not any(` becomes `or (False and not any(` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field` |
+| 19 | The whole changed test file passes, old tests included; fails if the helper's `out.append(f"{rel} unspecified: {reason}")` becomes `pass` | CLI-executable | post-impl | `cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py` |
+| 20 | The appended rule paragraph passes the prose gate; fails if an em-dash is inserted into `declares its replay spec in a` | CLI-executable | post-impl | `bin/check-prose --since=master` |
+| 21 | The rule doc's body edit carries the `last_verified` bump; fails if `last_verified: 2026-11-26` is reverted to `last_verified: 2026-11-13` | CLI-executable | post-impl | `bin/check-docs --since=master --no-staleness` |
+| 22 | The extended rule stays within the rules byte budget; fails if the appended paragraph grows past the cap `bin/check-rules-byte-budget` sets for the file (mutation-prose: a cap breach needs about 13000 bytes of filler text) | CLI-executable | post-impl | `bin/check-rules-byte-budget` |
+| 23 | CI's full harness suite (`pytest (stdlib harness)`, environment 2) is not failing on this PR; it fails if any harness test outside the changed file breaks (mutation-prose: the mutation would have to break CI on the remote PR run) (one-time-check: CI status read on the open PR) | CLI-executable | post-impl | `gh pr checks \| grep -F 'stdlib harness' \| grep -vqw fail` |
+
+All verification is automated — no manual testing needed.
+
+
+## Executable Mutations
+
+Each block is a temporary edit. The runner applies it, runs `check:`, expects a failure, and restores the file. Row 7's block is the only touch of `gate_backtest.py`, and it never ships.
+
+```mutation
+row: 3
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: if state not in ("replayable", "not-replayable"):
+replace: if state != "replayable":
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_registry_covers_every_check_script
+```
+
+```mutation
+row: 4
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: state, _, reason = resolve_spec(rel, text)
+replace: state, _, reason = resolve_spec(rel, "")
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_header_only_gate_counts_as_covered
+```
+
+```mutation
+row: 5
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: out.append(f"{rel} unspecified: {reason}")
+replace: pass
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_gate_without_header_or_entry_is_uncovered
+```
+
+```mutation
+row: 6
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: state, _, reason = resolve_spec(rel, text)
+replace: state, _, reason = resolve_spec(rel, "")
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_not_replayable_header_gate_is_uncovered
+```
+
+```mutation
+row: 7
+file: tools/postplan-harness/harness/gate_backtest.py
+match: HEADER_SCAN_LINES = 40
+replace: HEADER_SCAN_LINES = 4000
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_header_past_scan_window_is_uncovered
+```
+
+```mutation
+row: 8
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: for k in set(specs) - frozen
+replace: for k in set(specs)
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_replay_specs_gains_no_header_expressible_key
+```
+
+```mutation
+row: 9
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: return sorted(k for k in set(specs) - frozen if not _header_inexpressible(specs[k]))
+replace: return []
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key
+```
+
+```mutation
+row: 10
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: or (spec.needs_plan and not any("{plan_file}" in t for t in spec.argv)))
+replace: or spec.needs_plan)
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key
+```
+
+```mutation
+row: 11
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: return bool(spec.env or spec.stdin
+replace: return bool(spec.reads or spec.flag_stdout_re or spec.flag_exits != frozenset({1}) or spec.env or spec.stdin
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_flags_new_header_expressible_key
+```
+
+```mutation
+row: 12
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: for k in set(specs) - frozen
+replace: for k in set(specs) ^ frozen
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_ignores_removed_key
+```
+
+```mutation
+row: 14
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: if isinstance(spec, str):  # a not-replayable reason
+replace: if False:  # a not-replayable reason
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field
+```
+
+```mutation
+row: 15
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: spec.stdin or spec.timeout
+replace: spec.timeout
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field
+```
+
+```mutation
+row: 16
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: spec.timeout or spec.ok_exits
+replace: spec.ok_exits
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field
+```
+
+```mutation
+row: 17
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: spec.ok_exits != frozenset({0})
+replace: False
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field
+```
+
+```mutation
+row: 18
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: or (spec.needs_plan and not any(
+replace: or (False and not any(
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py -k test_freeze_allows_new_key_with_inexpressible_field
+```
+
+```mutation
+row: 19
+file: tools/postplan-harness/tests/test_gate_backtest.py
+match: out.append(f"{rel} unspecified: {reason}")
+replace: pass
+check: cd tools/postplan-harness && python3 -m pytest -q tests/test_gate_backtest.py
+```
+
+```mutation
+row: 20
+file: .claude/rules/postplan-harness-tests.md
+match: declares its replay spec in a
+replace: declares its replay spec — always — in a
+check: bin/check-prose --since=master
+```
+
+```mutation
+row: 21
+file: .claude/rules/postplan-harness-tests.md
+match: last_verified: 2026-11-26
+replace: last_verified: 2026-11-13
+check: bin/check-docs --since=master --no-staleness
+```

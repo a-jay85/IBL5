@@ -1,0 +1,2 @@
+You've hit your session limit · resets 1pm (America/Los_Angeles)
+[00:00:00] x impl exited code=1

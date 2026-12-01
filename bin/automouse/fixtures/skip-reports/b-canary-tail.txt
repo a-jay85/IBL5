@@ -1,0 +1,10 @@
+Plan "gate-header-replay-coverage" stopped after attempt 1: its Verification Matrix could not be realised. That is a plan defect a retry cannot fix, so the remaining attempts were not spent. Fix the rows below in the plan, then requeue.
+
+## Failing rows
+
+```
+UNREALISED-ASSERTION: row 13 — A temp extra key that sets `env` is allowed; fails if `bool(spec.env or spec.stdin` becomes `bool(spec.stdin`
+```
+FAIL: checks still running: Pre-flight (composer --no-dev + migrate + validate-schema dry-run) / Deploy Rehearsal (composer --no-dev + migrate + validate-schema)
+FAIL: only 0 check-run(s) found (minimum: 1).
+[11:24:26] canary: ci-pending — master CI verdict not yet known, proceeding

@@ -1,0 +1,2 @@
+Not logged in · Please run /login
+[00:00:00] x impl exited code=1

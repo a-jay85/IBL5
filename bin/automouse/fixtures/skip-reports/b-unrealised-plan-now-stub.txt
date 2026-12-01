@@ -1,0 +1,7 @@
+Plan "plan-now-stub-check-plan-in-runner-cases" stopped after attempt 1: its Verification Matrix could not be realised. That is a plan defect a retry cannot fix, so the remaining attempts were not spent. Fix the rows below in the plan, then requeue.
+
+## Failing rows
+
+```
+UNREALISED-ASSERTION: row 2 — Phase 3: with the memo on in every case, the suite exits 0 with the pass total equal to `BASE_PASS`, so the memo gives the real verdict on every fixture. Mutation: replacing `_h < "$plan"` with `echo "$plan"` in the memo key makes later cases at the same `$P` replay a stale verdict, and the ten FAILED assertions go red. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout)
+```

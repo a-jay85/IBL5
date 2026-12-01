@@ -1,0 +1,30 @@
+# Opus judge held: gh-list-limit-gate-2042
+
+Verdict: fail
+
+Plan: $HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue/110-gh-list-limit-gate-2042.md
+
+## Judge final message
+
+I judged the plan. All six phases are in the diff, and the tests I ran pass. I found one real bug, so the verdict is fail.
+
+**Rows:** none to judge.
+
+**Checks I ran:**
+- `bin/test-check-gh-list-limit` passed all 35 cases, including `real_tree_clean`.
+- `bin/check-gh-list-limit` exits 0 on the real tree. It also exits 0 under `env -i /usr/bin/python3`.
+- `bin/test-code-slice-review` passed 185/185.
+- `bin/test-docfix-poll` passed 72/72, including the new cases 26i and 26j.
+- `bin/test-bug-pipeline-ci-autofix` passed 65/65, including the new row r-detect-trunc.
+- `bin/test-docfix-run` passed 222/222.
+- The CI step and ADR-0297 match Phases 5 and 6.
+
+**The bug:** In `bin/code-slice-review`, the new check stops the run when a list comes back full. It also runs on the closed-issue list, which asks for 300 rows. ADR-0200 says that cap is on purpose: duplicates are checked against "the last 300 closed issues". The backlog already has issue numbers past #2042, and `bin/lib/burndown.sh` dies at 1000 open issues, so at least about 1,000 issues must be closed. That list will always return 300 rows. So every weekly run would print "backlog lookup may be truncated at --limit 300; nothing filed", exit 1, and never file an issue again. The test harness misses this because its fake `gh` returns fewer than 300 rows.
+
+**Fix:** keep the check for the open list (`--limit 1000`). Give the closed list a `# gh-list-limit-ok:` marker instead.
+
+FINDING: bin/code-slice-review:766 - New `-ge "$lim"` check also runs on the closed-issue list (lim=300), which is an intended cap (ADR-0200 dedupes against "the last 300 closed issues"); the backlog has well over 300 closed issues, so every run hits `exit 1` "nothing filed" and code-slice-review never files again. The closed pass needs a `# gh-list-limit-ok:` marker instead of a fail-closed check.
+
+JUDGE_VERDICT: fail
+
+Fix the branch, then run bin/automouse/queue requeue. The judge runs again before post-plan.

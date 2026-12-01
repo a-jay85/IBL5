@@ -1,0 +1,56 @@
+Plan "pr-cycle-red-ci-owner-held-rescue" was skipped. It did not ship, and running it again will not fix it.
+
+pr-cycle-red-ci-owner-held-rescue did not ship. No PR opened.
+
+Why: This branch and master both changed the same lines, so the rebase stopped.
+
+Fix:
+  1. cd $HOME/GitHub/IBL5-worktrees/pr-cycle-red-ci-owner-held-rescue
+  2. git fetch origin master
+  3. git rebase origin/master
+  4. Fix each conflicted file, then run: git add <file> && git rebase --continue
+  5. bin/post-plan-now
+
+Log: /tmp/post-plan-now-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487.log
+Or paste this to have Claude fix it:
+$HOME/GitHub/IBL5/bin/postplan-fix pr-cycle-red-ci-owner-held-rescue
+
+Worktree: $HOME/GitHub/IBL5-worktrees/pr-cycle-red-ci-owner-held-rescue
+
+Result line: RESULT: post-plan BLOCKED — rebase conflict, human required; ERROR terminal=failed, no PR opened. rebase-conflict: resolver declined: tools/postplan-harness/runner.py (model: th a tool that edits only those lines. Or re-run the resolver with a tool that can edit part of a file. Confidence: 95%. Checked: runner.py lines 6430–6469 and the hunk file. Only this one conflict block is left. I didn't r… Resolve the rebase, then re-run bin/post-plan-now.
+
+## Post-plan log tail
+
+```
+postplan: conflict flag dropped as stale: /tmp/postplan-conflict-resolved-pr-cycle-red-ci-owner-held-rescue (recorded resolution(s) 801ccdbbba9c absent from HEAD history (history rewritten))
+RESULT: post-plan BLOCKED — rebase conflict, human required; ERROR terminal=failed, no PR opened. rebase-conflict: resolver declined: tools/postplan-harness/runner.py (model: th a tool that edits only those lines. Or re-run the resolver with a tool that can edit part of a file. Confidence: 95%. Checked: runner.py lines 6430–6469 and the hunk file. Only this one conflict block is left. I didn't r… Resolve the rebase, then re-run bin/post-plan-now.
+terminal=failed phase5=None armed=False findings=0
+llm: 8 calls, 1245462 gross tok, 361347 non-cached tok, $3.4917, 487.1s
+outputs: $HOME/GitHub/IBL5/tools/postplan-harness/out/live-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487/result.json, $HOME/GitHub/IBL5/tools/postplan-harness/out/live-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487/audit.log, $HOME/GitHub/IBL5/tools/postplan-harness/out/live-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487/actions.jsonl
+usage-gate: on
+=== post-plan blocked ship ===
+pr-cycle-red-ci-owner-held-rescue did not ship. No PR opened.
+
+Why: This branch and master both changed the same lines, so the rebase stopped.
+
+Fix:
+  1. cd $HOME/GitHub/IBL5-worktrees/pr-cycle-red-ci-owner-held-rescue
+  2. git fetch origin master
+  3. git rebase origin/master
+  4. Fix each conflicted file, then run: git add <file> && git rebase --continue
+  5. bin/post-plan-now
+
+Log: /tmp/post-plan-now-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487.log
+Or paste this to have Claude fix it:
+$HOME/GitHub/IBL5/bin/postplan-fix pr-cycle-red-ci-owner-held-rescue
+=== end blocked ship ===
+post-plan-fail-dm: no live session in $HOME/GitHub/IBL5-worktrees/pr-cycle-red-ci-owner-held-rescue; DM sent.
+post-plan-now: postplan-rc=3 harness-rc=3 harness-run-dir=$HOME/GitHub/IBL5/tools/postplan-harness/out/live-pr-cycle-red-ci-owner-held-rescue-20261129-232025-93487
+[23:28:40] pr-cycle-red-ci-owner-held-rescue post-plan-now exited code=3 (postplan phase)
+--- Plan #3 postplan finished at Sun Nov 29 23:28:40 PST 2026 ---
+[23:28:40] pr-cycle-red-ci-owner-held-rescue postplan terminal (rc=3) — moving to skipped/
+No Docker environment found for worktree 'pr-cycle-red-ci-owner-held-rescue'.
+(No .wt-slug in $HOME/GitHub/IBL5-worktrees/pr-cycle-red-ci-owner-held-rescue)
+wt-remove: kept 'pr-cycle-red-ci-owner-held-rescue': 9 commit(s) ahead of origin/master
+
+```

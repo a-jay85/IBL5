@@ -377,19 +377,27 @@ _oa_live() {
     return 0
 }
 _oa_pause() { sleep "$1"; }
+_oa_label_live() { launchctl list "$1" >/dev/null 2>&1; } # one launchd label, no GitHub call
 _oa_wait() { # [budget seconds; default --timeout]
-    local start=$SECONDS why rc budget=${1:-$OA_TIMEOUT}
+    local start=$SECONDS why rc skip=0 budget=${1:-$OA_TIMEOUT}
     while :; do
-        why=$(_oa_live); rc=$?
-        if [ "$rc" -eq 0 ] && [ "$why" = "$OA_NONE" ]; then return 0; fi
-        if [ "$rc" -eq 2 ]; then _oa_refuse 4 "could not check for a live post-plan run ($why)."; fi
-        if [ "$rc" -ne 0 ]; then why="liveness check crashed (exit $rc)"; fi
+        if [ "$skip" -eq 0 ]; then
+            why=$(_oa_live); rc=$?
+            if [ "$rc" -eq 0 ] && [ "$why" = "$OA_NONE" ]; then return 0; fi
+            if [ "$rc" -eq 2 ]; then _oa_refuse 4 "could not check for a live post-plan run ($why)."; fi
+            if [ "$rc" -ne 0 ]; then why="liveness check crashed (exit $rc)"; fi
+        fi
         if [ $((SECONDS - start)) -ge "$budget" ]; then
             _oa_refuse 5 "a post-plan run on this PR was still live after ${budget}s ($why). Run bin/owner-approve $OA_PR --finish once it ends."
         fi
         printf 'owner-approve: waiting %ss: %s\n' "$OA_POLL" "$why" >&2
         _oa_pause "$OA_POLL"
-        _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
+        # A local launchd label answers `launchctl list <label>` with no GitHub call, so
+        # skip the PR read while it stays loaded. Once it is gone, read the PR before
+        # _oa_live runs again: a return 0 never rests on the head or labels read before.
+        skip=0
+        case "$why" in "launchd label "*) _oa_label_live "${why#launchd label }" && skip=1 ;; esac
+        [ "$skip" -eq 1 ] || _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
     done
 }
 

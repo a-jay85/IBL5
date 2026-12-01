@@ -50,6 +50,7 @@ from harness import approval_ledger
 from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
+from harness import parity_lane
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
                              resolve_owner_approval, select_fidelity_verdict, split_docs_refresh_rules_diffs)
@@ -1028,7 +1029,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _owner_approval = resolve_owner_approval(
                 gh, git, pr, gh.pr_labels(), worktree,
                 bool(plan.auto_merge_false
-                     or getattr(plan, "auto_merge_value", None) == "false"))
+                     or getattr(plan, "auto_merge_value", None) == "false"),
+                branch=git.branch())
             inputs = ArmInputs(
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
                 pr_labels=gh.pr_labels(), classification=cls, findings=res.findings,
@@ -1049,6 +1051,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 trace_pinned_evidence=trace_pinned.arm_input_value(
                     getattr(plan, "hold_triggers", ()), worktree, git.branch(),
                     git.conformance_files()),
+                parity_lane=parity_lane.arm_input_value(worktree, git.branch(), git.conformance_files),
                 fidelity_gate_edit_only=second_review.selected_gate_edit_only(
                     res.fidelity or {}, pr, git.head_tree()),
                 fidelity_blocking_findings=second_review.selected_blocking_findings(
@@ -3073,8 +3076,9 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
                         flag, post_sticky, plan=None, master_sha=None):
     """Phase 7: re-run Phase 6.5's arming decision after the fix loop turned CI green.
 
-    Same ArmInputs, same evaluate(). Only (15), (16), (17) and current_tree are refreshed,
-    and only when the head tree is the one Phase 6.5 reviewed. Never clears on UNKNOWN.
+    Same ArmInputs, same evaluate(). Only (15), (16), (17), the JSB parity lane verdict
+    (parity_lane, ADR-0292) and current_tree are refreshed, and only when the head tree is
+    the one Phase 6.5 reviewed. Never clears on UNKNOWN.
     """
     rc = _post_fix_meta_checks(worktree, pr, flag, live=live, fixture=fixture, log=log)
     cur_tree = git.head_tree()
@@ -3094,6 +3098,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         meta_checks_status=meta_checks_clearance(flag, rc),
         failed_checks=sorted(set(outcome.failed or [])),
         gate_backtest_status=gb.status, gate_backtest_reason=gb.reason,
+        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files),
         fidelity_gate_edit_only=second_review.selected_gate_edit_only(res.fidelity or {}, pr,
                                                                       cur_tree),
         fidelity_blocking_findings=second_review.selected_blocking_findings(
@@ -3862,7 +3867,8 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
     new = dataclasses.replace(
         inputs, pr_labels=labels, llm_safety_holds=[],
-        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false))
+        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
+                                              branch=git.branch()))
     preview = evaluate(new)
     if preview.second_review_candidates:
         new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,

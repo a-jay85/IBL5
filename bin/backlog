@@ -60,7 +60,7 @@ BODY_MIN_LEN=101
 
 # validate_body <body>: print the first failed rule to stderr and return 1.
 validate_body() {
-    local body="$1" first
+    local body="$1" first paths
     if [ -z "${body//[[:space:]]/}" ]; then
         printf 'new: body is empty; pass <origin PR URL> + file:line + failure scenario\n' >&2
         return 1
@@ -70,7 +70,11 @@ validate_body() {
         printf 'new: body must start with an origin PR URL (https://github.com/a-jay85/IBL5/pull/N)\n' >&2
         return 1
     fi
-    if ! grep -qE -- "$FILE_LINE_RE" <<< "$body"; then
+    # A match counts only if its path part has a letter: 01:44 and 3.56:1 name no file.
+    # The T in an ISO-8601 stem (2026-12-01T01, T01) does not count, so those are dropped.
+    paths="$(grep -oE -- "$FILE_LINE_RE" <<< "$body" | sed 's/:[0-9]*$//' \
+        | grep -vE '^([0-9]{4}-[0-9]{2}-[0-9]{2})?[Tt][0-9]{2}$')" || paths=''
+    if ! grep -q '[A-Za-z]' <<< "$paths"; then
         printf 'new: body needs a file:line location (e.g. bin/backlog:83)\n' >&2
         return 1
     fi

@@ -991,6 +991,11 @@ jobs:
       - name: Playwright version drift guard
         if: ${{ !cancelled() }}
         run: bin/check-playwright-pinning
+      - name: Test-case conventions gate (begin_case/end_case pairing, bare paths)
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-test-case-conventions
+          bin/check-test-case-conventions
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

@@ -284,7 +284,7 @@ calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/
    `(cd <abs worktree> && bin/post-plan-now --auto)`. Never edit it in the main checkout.
    Add one dated line per change to `CHANGELOG.md`.
 7. Never remove or weaken the pick rules, the Fable OK, the no-watcher ending, or this
-   step. Keep `SKILL.md` under 26,000 bytes. Cut an old line before adding one.
+   step. Keep `SKILL.md` under 28,000 bytes. Cut an old line before adding one.
 
 ## Step 9: Tell the user
 

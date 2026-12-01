@@ -358,7 +358,7 @@ begin_case
 clean_slots
 POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --jobs 3 >/dev/null 2>&1
 if [[ -f /tmp/post-plan-fleet-runner-1901.sh ]]; then
-    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG" 2>&1 || RC=$?' \
+    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
         /tmp/post-plan-fleet-runner-1901.sh \
         || fail "runner-line-hand-started: runner lacks the post-plan-now line"
     grep -qxF "POSTPLAN_FIRED_BY=post-plan-fleet" /tmp/post-plan-fleet-runner-1901.sh \
@@ -439,7 +439,7 @@ _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > %q\n' "$out" > "$stub"
     chmod +x "$stub"
     ( ROOT=/tmp PR=1901 LOG=/dev/null RC=0 POST_PLAN_NOW_BIN="$stub"
-      eval "$(grep -E '^(ALLOW_TEST_ONLY_ARG|STATE_CHANGED_ARG|REBASE_ONLY_ARG)=' "$runner")"
+      eval "$(grep -E '^(ALLOW_TEST_ONLY_ARG|STATE_CHANGED_ARG|REBASE_ONLY_ARG|RED_CI_RESCUE_ARG)=' "$runner")"
       eval "$(grep -E '^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" timeout "\$PPN_TIMEOUT_SECS" ' "$runner" | sed 's/^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" timeout "\$PPN_TIMEOUT_SECS" //')" ) 2>/dev/null
 }
 if should_run "runner-header-allow-test-only"; then
@@ -578,6 +578,80 @@ done
 end_case rebase-only-prs-rejected
 fi
 
+# --red-ci-rescue-prs=<csv> bakes --red-ci-rescue into only the listed PRs' runners.
+if should_run "red-ci-rescue-prs-accepted"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-*.sh
+_rc_prs="$(jq -r '.[].number' "$SCRATCH/two-open.json" | paste -sd, -)"
+_rc_other="$(jq -r '.[].number' "$SCRATCH/two-open.json" | grep -vx 1901 | head -n 1)"
+out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr-list "$_rc_prs" --allow-test-only --red-ci-rescue-prs=1901 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] || fail "red-ci-rescue-prs-accepted: --go exited $rc (out: $out)"
+grep -qxF 'RED_CI_RESCUE_ARG=--red-ci-rescue' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
+    || fail "red-ci-rescue-prs-accepted: 1901 header lacks RED_CI_RESCUE_ARG=--red-ci-rescue"
+grep -qxF "RED_CI_RESCUE_ARG=''" "/tmp/post-plan-fleet-runner-${_rc_other}.sh" 2>/dev/null \
+    || fail "red-ci-rescue-prs-accepted: PR ${_rc_other} header lacks RED_CI_RESCUE_ARG=''"
+grep -E '^DRY\(invocation\) PR #1901:' <<< "$out" | grep -qE -- '--foreground --allow-test-only --red-ci-rescue$' \
+    || fail "red-ci-rescue-prs-accepted: 1901 dry-run line does not end with the flags: $out"
+grep -E "^DRY\(invocation\) PR #${_rc_other}:" <<< "$out" | grep -qF -- '--red-ci-rescue' \
+    && fail "red-ci-rescue-prs-accepted: PR ${_rc_other} dry-run line carries --red-ci-rescue"
+rm -f /tmp/post-plan-fleet-runner-*.sh
+clean_slots
+end_case red-ci-rescue-prs-accepted
+fi
+
+# The baked runner hands --red-ci-rescue to the post-plan-now stub as its own argument.
+if should_run "red-ci-rescue-runner-bakes-arg"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-1901.sh
+out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] || fail "red-ci-rescue-runner-bakes-arg: --go exited $rc (out: $out)"
+_allow_stub_run /tmp/post-plan-fleet-runner-1901.sh "$SCRATCH/rc-argv"
+[[ "$(cat "$SCRATCH/rc-argv" 2>/dev/null)" == "--pr 1901 --foreground --red-ci-rescue" ]] \
+    || fail "red-ci-rescue-runner-bakes-arg: stub saw '$(cat "$SCRATCH/rc-argv" 2>/dev/null)'"
+rm -f /tmp/post-plan-fleet-runner-1901.sh
+clean_slots
+end_case red-ci-rescue-runner-bakes-arg
+fi
+
+# Equals form only; a malformed value or the space form exits 2 with ERROR: and writes no runner.
+if should_run "red-ci-rescue-prs-rejected"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-*.sh
+for _rc_form in "--red-ci-rescue-prs=abc" "--red-ci-rescue-prs=" "--red-ci-rescue-prs=0" "--red-ci-rescue-prs 1901"; do
+    # shellcheck disable=SC2086
+    out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 $_rc_form 2>&1)"; rc=$?
+    [[ $rc -eq 2 ]] || fail "red-ci-rescue-prs-rejected: '$_rc_form' exit $rc, want 2 (out: $out)"
+    grep -qF 'ERROR:' <<< "$out" || fail "red-ci-rescue-prs-rejected: '$_rc_form' printed no ERROR: $out"
+    grep -qF -- '--red-ci-rescue-prs' <<< "$out" || fail "red-ci-rescue-prs-rejected: '$_rc_form' error does not name the flag: $out"
+    if [[ "$_rc_form" == --red-ci-rescue-prs=* ]]; then
+        grep -qF 'needs a comma list' <<< "$out" \
+            || fail "red-ci-rescue-prs-rejected: '$_rc_form' error lacks 'needs a comma list': $out"
+    fi
+    [[ ! -e /tmp/post-plan-fleet-runner-1901.sh ]] || fail "red-ci-rescue-prs-rejected: '$_rc_form' wrote a runner"
+done
+end_case red-ci-rescue-prs-rejected
+fi
+
+# One mode per PR: a PR in --red-ci-rescue-prs= cannot also be in --rebase-only-prs= or --holdrepeat-fix-prs=.
+if should_run "red-ci-rescue-overlap-rejected"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-*.sh
+out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 --rebase-only-prs=1901 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] || fail "red-ci-rescue-overlap-rejected: rebase-only overlap exit $rc, want 2 (out: $out)"
+grep -qF -- 'PR #1901 is in --red-ci-rescue-prs= and --rebase-only-prs=' <<< "$out" \
+    || fail "red-ci-rescue-overlap-rejected: rebase-only overlap message does not name both flags: $out"
+out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --red-ci-rescue-prs=1901 --holdrepeat-fix-prs=1901 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] || fail "red-ci-rescue-overlap-rejected: holdrepeat-fix overlap exit $rc, want 2 (out: $out)"
+grep -qF -- 'PR #1901 is in --red-ci-rescue-prs= and --holdrepeat-fix-prs=' <<< "$out" \
+    || fail "red-ci-rescue-overlap-rejected: holdrepeat-fix overlap message does not name both flags: $out"
+[[ ! -e /tmp/post-plan-fleet-runner-1901.sh ]] || fail "red-ci-rescue-overlap-rejected: wrote a runner"
+end_case red-ci-rescue-overlap-rejected
+fi
+
 # bin/post-plan-now: the harness flag appears only in rebase-only mode.
 _ppn_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/post-plan-now"
 if should_run "post-plan-now-rebase-only-helpers"; then
@@ -601,6 +675,39 @@ out="$("$_ppn_bin" --rebase-only=yes 2>&1)"; rc=$?
 grep -qF "unknown argument '--rebase-only=yes'" <<< "$out" \
     || fail "post-plan-now-rejects-rebase-only-value: no unknown-argument error: $out"
 end_case post-plan-now-rejects-rebase-only-value
+fi
+
+# bin/post-plan-now: the harness flag appears only in red-ci-rescue mode.
+if should_run "post-plan-now-red-ci-rescue-helpers"; then
+begin_case
+_ppn_probe="$(
+    # shellcheck source=/dev/null
+    . "$_ppn_bin"
+    printf 'e[%s] f[%s] g[%s]' "$(red_ci_rescue_harness_arg 1)" "$(red_ci_rescue_harness_arg 0)" "$(red_ci_rescue_harness_arg "")"
+)"
+[[ "$_ppn_probe" == "e[ --red-ci-rescue] f[] g[]" ]] \
+    || fail "post-plan-now-red-ci-rescue-helpers: probe gave '$_ppn_probe'"
+end_case post-plan-now-red-ci-rescue-helpers
+fi
+
+# A valued --red-ci-rescue= is an unknown argument (exit 1), like --rebase-only=.
+if should_run "post-plan-now-rejects-red-ci-rescue-value"; then
+begin_case
+out="$("$_ppn_bin" --red-ci-rescue=yes 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] || fail "post-plan-now-rejects-red-ci-rescue-value: exit $rc, want 1 (out: $out)"
+grep -qF "unknown argument '--red-ci-rescue=yes'" <<< "$out" \
+    || fail "post-plan-now-rejects-red-ci-rescue-value: no unknown-argument error: $out"
+end_case post-plan-now-rejects-red-ci-rescue-value
+fi
+
+# --rebase-only and --red-ci-rescue are mutually exclusive: exit 2, message names both.
+if should_run "post-plan-now-rejects-red-ci-rescue-with-rebase-only"; then
+begin_case
+out="$("$_ppn_bin" --rebase-only --red-ci-rescue 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] || fail "post-plan-now-rejects-red-ci-rescue-with-rebase-only: exit $rc, want 2 (out: $out)"
+grep -qF -- '--rebase-only and --red-ci-rescue are mutually exclusive' <<< "$out" \
+    || fail "post-plan-now-rejects-red-ci-rescue-with-rebase-only: message does not name both flags: $out"
+end_case post-plan-now-rejects-red-ci-rescue-with-rebase-only
 fi
 
 # --- case 6.5: session re-fire — sidecar holds SECOND uuid, not first (sweep-ordering) ----
@@ -3900,6 +4007,20 @@ _dm_result_case 106 'RESULT: post-plan REBASED — terminal=rebased-held PR #280
 grep -qF 'REBASED (still held)' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line: RESULT-only rebased-held DM lacks REBASED ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 end_case fleet-outcome-line
+fi
+
+# --- case: fleet-outcome-line-red-ci -----------------------------------------------------
+# A rebased-held RESULT carrying `red-CI rescue:` gets reason red-ci-rescue; the plain
+# rebased-held line keeps reason rebase-only.
+if should_run "fleet-outcome-line-red-ci"; then
+begin_case
+_dm_result_case 107 'RESULT: post-plan REBASED — terminal=rebased-held PR #2805; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed. red-CI rescue: ci-fixed; ci-fix pushed 2 unreviewed commits.' <<< '{"terminal": "rebased-held"}'
+[[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: gave '$(_outcome_of)'"
+[[ "$(_reason_of)" == red-ci-rescue ]] || fail "fleet-outcome-line-red-ci: reason '$(_reason_of)'"
+_dm_result_case 108 'RESULT: post-plan REBASED — terminal=rebased-held PR #2806; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed.' <<< '{"terminal": "rebased-held"}'
+[[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: plain gave '$(_outcome_of)'"
+[[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line-red-ci: plain reason '$(_reason_of)'"
+end_case fleet-outcome-line-red-ci
 fi
 
 # --- case: fleet-outcome-prefire ----------------------------------------------------------

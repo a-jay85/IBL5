@@ -32,14 +32,16 @@
 # From a Claude chat session pass --detach. The call posts the approval (nothing for
 # --finish), starts launchd job com.ibl5.owner-approve-N running "N --finish", prints the
 # log path and returns. Without --detach it waits in the foreground (bin/approve-click-tick).
-# The last stdout line is RESULT: armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
+# The last stdout line is RESULT: armed|already-armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
 # --carry (ADR-0062 Update 2026-11-27) re-adds human-approved when the head moved only through
 # post-plan's own recorded fix commits that touch no gate file, the PR has no UI path, and the
 # verdict on the head is READY. It never arms and never waits. Exit 0 carried or carry-unchanged;
 # 4 not-carried, nothing posted; 2 usage. CLAUDE_HEADLESS does not block it.
-# Exit: 0 armed; 2 usage error, nothing posted; 3 CLAUDE_HEADLESS set, nothing
-# posted; 4 not armed, a reason comment posted whenever gh can post one; 5 a
-# post-plan run was still live at --timeout, reason comment posted; 6 fix-first
+# Exit: 0 armed, or already-armed (post-plan's --carry already re-added human-approved and
+# auto-merge is on for the head; nothing posted); 2 usage error, nothing posted; 3 CLAUDE_HEADLESS
+# set, nothing posted; 4 not armed, a reason comment posted whenever gh can post one; 5 a
+# post-plan run was still live at --timeout (OA_REFIRE_TIMEOUT, 6000 s, after a re-fire),
+# reason comment posted; 6 fix-first
 # condition recorded, run --finish after the fix is pushed.
 # 7 --detach found a live detached waiter on this PR, nothing posted. With --detach, exit 0
 # prints RESULT: detached: the waiter started; it DMs the owner unless it arms.
@@ -52,6 +54,13 @@
 # A NOT READY verdict on an approval that lists kept unplanned changes and a diff
 # fingerprint first gets one bin/post-plan-now --state-changed re-review; exit 4
 # can follow that re-review. --finish on such an approval gets the same re-review.
+# A plain approval that recorded a diff fingerprint, and whose READY or READY WITH NOTES
+# verdict covers an older tree than the head, gets the same single re-review when no run is
+# live; an unread fingerprint or a fix-first record never does. One call re-fires at most
+# once across both paths. The wait after a re-fire allows OA_REFIRE_TIMEOUT
+# seconds, longer than one bin/post-plan-fleet pass, whatever --timeout says. A plain approval
+# also carries to a head moved only by post-plan's recorded fix commits that touch no gate
+# file, on a PR with no UI path (the --carry rules, ADR-0062 Update 2026-11-29).
 # A fix-first --finish may re-fire post-plan once: it records the fix's files as owner-requested
 # scope first, so a NOT READY blocked only by the kept block re-runs with that scope.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -75,7 +84,8 @@ OA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 OA_PR="" OA_WORDS="" OA_OPTION="" OA_FIX="" OA_FINISH=0 OA_TIMEOUT=3600 OA_POLL=20 OA_WT="" OA_KEPT_ACCEPTED=0 OA_RECORD=0 OA_DETACH=0 oa_lock_held=0 oa_rec_n=0 OA_CARRY=0
 OA_CARRY_TRIES=20 OA_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/postplan-harness"
-head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" rec_kept=false me="" comments="" verdict_word=""
+OA_REFIRE_TIMEOUT=6000  # post-refire wait budget; must exceed PPN_TIMEOUT_SECS in bin/post-plan-fleet (case refire_budget_outlasts_ppn)
+head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" rec_kept=false me="" comments="" verdict_word="" oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head="" oa_stale_why=""
 _oa_usage() { printf 'owner-approve: %s\n' "$1" >&2; printf 'RESULT: usage\n'; exit 2; }
 pos=0
 while [ $# -gt 0 ]; do
@@ -367,19 +377,27 @@ _oa_live() {
     return 0
 }
 _oa_pause() { sleep "$1"; }
-_oa_wait() {
-    local start=$SECONDS why rc
+_oa_label_live() { launchctl list "$1" >/dev/null 2>&1; } # one launchd label, no GitHub call
+_oa_wait() { # [budget seconds; default --timeout]
+    local start=$SECONDS why rc skip=0 budget=${1:-$OA_TIMEOUT}
     while :; do
-        why=$(_oa_live); rc=$?
-        if [ "$rc" -eq 0 ] && [ "$why" = "$OA_NONE" ]; then return 0; fi
-        if [ "$rc" -eq 2 ]; then _oa_refuse 4 "could not check for a live post-plan run ($why)."; fi
-        if [ "$rc" -ne 0 ]; then why="liveness check crashed (exit $rc)"; fi
-        if [ $((SECONDS - start)) -ge "$OA_TIMEOUT" ]; then
-            _oa_refuse 5 "a post-plan run on this PR was still live after ${OA_TIMEOUT}s ($why). Run bin/owner-approve $OA_PR --finish once it ends."
+        if [ "$skip" -eq 0 ]; then
+            why=$(_oa_live); rc=$?
+            if [ "$rc" -eq 0 ] && [ "$why" = "$OA_NONE" ]; then return 0; fi
+            if [ "$rc" -eq 2 ]; then _oa_refuse 4 "could not check for a live post-plan run ($why)."; fi
+            if [ "$rc" -ne 0 ]; then why="liveness check crashed (exit $rc)"; fi
+        fi
+        if [ $((SECONDS - start)) -ge "$budget" ]; then
+            _oa_refuse 5 "a post-plan run on this PR was still live after ${budget}s ($why). Run bin/owner-approve $OA_PR --finish once it ends."
         fi
         printf 'owner-approve: waiting %ss: %s\n' "$OA_POLL" "$why" >&2
         _oa_pause "$OA_POLL"
-        _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
+        # A local launchd label answers `launchctl list <label>` with no GitHub call, so
+        # skip the PR read while it stays loaded. Once it is gone, read the PR before
+        # _oa_live runs again: a return 0 never rests on the head or labels read before.
+        skip=0
+        case "$why" in "launchd label "*) _oa_label_live "${why#launchd label }" && skip=1 ;; esac
+        [ "$skip" -eq 1 ] || _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
     done
 }
 
@@ -445,7 +463,13 @@ _oa_verdict() {
     esac
     [ -n "$bound" ] || _oa_refuse 4 "the verdict names no reviewed tree (${tree_line:-no tree line}), so it cannot be bound to the head."
     head_tree=$(_oa_gh api "repos/$OA_REPO/git/commits/$head" --jq .tree.sha 2>/dev/null) || _oa_refuse 4 "could not read the tree of head $head."
-    [ "$bound" = "$head_tree" ] || _oa_refuse 4 "the $verdict_word verdict covers tree $bound, but head $head has tree $head_tree. Wait for post-plan to review the new head."
+    if [ "$bound" != "$head_tree" ]; then
+        oa_stale_why="the $verdict_word verdict covers tree $bound, but head $head has tree $head_tree. Wait for post-plan to review the new head"
+        # Stale-READY re-fire guard: a plain approval with a read diff fingerprint gets one
+        # re-review. Fix-first and an unread fingerprint keep today's refusal.
+        [ "${1:-final}" = refire ] && [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff" && return 11
+        _oa_refuse 4 "$oa_stale_why."
+    fi
     head_tree_armed=$head_tree
 }
 _oa_rl_settle() { # after a GitHub rate-limit wait, re-runs the pre-arm checks on fresh reads
@@ -546,18 +570,41 @@ _oa_run_live() {
     why=$(_oa_live) && [ "$why" != "$OA_NONE" ]
 }
 
+# Post-plan commits the whole worktree (git add -A) and pushes it, and the approval does
+# not cover that content. So a re-fire needs a worktree with no uncommitted or untracked
+# files whose HEAD is exactly the PR head ($head). Fails closed when git cannot tell.
+_oa_refire_clean_wt() { # <refusal stem>
+    local st wt_head ahead
+    [ -n "$OA_WT" ] && [ -n "$head" ] \
+        || _oa_refuse 4 "$1, and no worktree is checked out on ${branch:-the PR branch}, so the re-review was not started."
+    st=$(git -C "$OA_WT" status --porcelain 2>/dev/null) \
+        || _oa_refuse 4 "$1, and git status failed in worktree $OA_WT, so the re-review was not started."
+    [ -z "$st" ] || _oa_refuse 4 "$1, and worktree $OA_WT has uncommitted or untracked files. Post-plan would commit them into the PR without an approval, so the re-review was not started. Commit, push or remove them, then run bin/owner-approve $OA_PR --finish."
+    wt_head=$(git -C "$OA_WT" rev-parse HEAD 2>/dev/null)
+    [ "$wt_head" != "$head" ] || return 0
+    ahead=$(git -C "$OA_WT" rev-list --count "$head..HEAD" 2>/dev/null) || ahead=0
+    [ "$ahead" = 0 ] || _oa_refuse 4 "$1, and worktree $OA_WT has $ahead local commit(s) the PR head $head lacks. Post-plan would push them without an approval, so the re-review was not started. Push or drop them, then run bin/owner-approve $OA_PR --finish."
+    _oa_refuse 4 "$1, and worktree $OA_WT is at ${wt_head:-an unreadable HEAD}, but the PR head is $head, so the re-review was not started. Check out the PR head, then run bin/owner-approve $OA_PR --finish."
+}
 # One re-review with --state-changed so hold-repeat cannot decline it. Never under CLAUDE_HEADLESS.
+# <refusal stem> <log reason>. A run that went live since the last wait is waited on, never re-fired.
 _oa_refire() {
     local before rc waited=0 cap
-    [ -z "${CLAUDE_HEADLESS:-}" ] || _oa_refuse 4 "the verdict is NOT READY."
-    [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || _oa_refuse 4 "the verdict is NOT READY, and no worktree was found to re-review from."
+    [ -z "${CLAUDE_HEADLESS:-}" ] || _oa_refuse 4 "$1."
+    [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || _oa_refuse 4 "$1, and no worktree was found to re-review from."
+    if _oa_run_live; then
+        printf 'owner-approve: %s; a post-plan run is already live, so waiting for it\n' "$2" >&2
+        return 0
+    fi
+    _oa_refire_clean_wt "$1"
     before=$(_oa_sticky_key)
-    printf 'owner-approve: the verdict is NOT READY on kept unplanned changes the owner approved; re-running post-plan\n' >&2
-    ( cd "$OA_WT" && "$OA_ROOT/bin/post-plan-now" --state-changed </dev/null ) >&2; rc=$?
-    [ "$rc" -eq 0 ] || _oa_refuse 4 "the verdict is NOT READY, and the re-review did not start (bin/post-plan-now exit $rc)."
+    printf 'owner-approve: %s; re-running post-plan\n' "$2" >&2
+    # --allow-test-only: a test-only PR would otherwise stop at post-plan-now's exit 5.
+    ( cd "$OA_WT" && "$OA_ROOT/bin/post-plan-now" --state-changed --allow-test-only </dev/null ) >&2; rc=$?
+    [ "$rc" -eq 0 ] || _oa_refuse 4 "$1, and the re-review did not start (bin/post-plan-now exit $rc)."
     cap=300; [ "$OA_TIMEOUT" -lt "$cap" ] && cap=$OA_TIMEOUT
     while ! _oa_run_live && [ "$(_oa_sticky_key)" = "$before" ]; do
-        [ "$waited" -ge "$cap" ] && _oa_refuse 4 "the verdict is NOT READY, and the re-review did not start within ${cap}s."
+        [ "$waited" -ge "$cap" ] && _oa_refuse 4 "$1, and the re-review did not start within ${cap}s."
         _oa_pause "$OA_POLL"; waited=$((waited + OA_POLL))
         [ "$OA_POLL" -gt 0 ] || waited=$cap
     done
@@ -569,7 +616,7 @@ _oa_refire() {
 # carries to the new head. A changed fingerprint, an unread one on either side, or a
 # fix-first record still refuses. The verdict must still cover the new head's tree.
 _oa_head_carry() { # <context: "the head moved" or "the re-review moved the head">
-    local now_fp
+    local now_fp cc=0
     [ "$head" = "$rec_head" ] && return 0
     if [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff"; then
         if [ -n "$OA_WT" ] && [ -d "$OA_WT" ]; then
@@ -581,6 +628,20 @@ _oa_head_carry() { # <context: "the head moved" or "the re-review moved the head
                 "$1" "$rec_head" "$head" "$rec_diff" >&2
             rec_head=$head
             return 0
+        fi
+        # Chain-carry branch: the --carry rules. The chain must start at the approved fingerprint.
+        if hs_is_fingerprint "$now_fp" && [ -n "$OA_WT" ] && [ -d "$OA_WT" ]; then
+            _oa_comments
+            if printf '%s' "$comments" | jq -s 'add // []' > "$tmpd/comments.json"; then
+                _oa_chain_carry "$now_fp" || cc=$?
+                if [ "$cc" -eq 0 ] && [ "$oa_cc_from" = "$rec_diff" ]; then
+                    printf 'owner-approve: %s from %s to %s only through post-plan fix commits that touch no gate file, and the PR has no UI path (diff %s to %s). The approval carries.\n' \
+                        "$1" "$rec_head" "$head" "$rec_diff" "$now_fp" >&2
+                    rec_head=$head
+                    return 0
+                fi
+                printf 'owner-approve: no chain carry: %s\n' "${oa_cc_why:-the chain starts at ${oa_cc_from:-nothing}, not at the approved diff $rec_diff}" >&2
+            fi
         fi
     fi
     _oa_refuse 4 "$1 from $rec_head (the one the owner approved) to $head, and the PR's own changes are not the approved ones. Approve the new head again: bin/owner-approve $OA_PR \"<words>\"."
@@ -607,8 +668,35 @@ _oa_carry_body() {  # <src_comment_id> <from_fp> <now_fp> <files_file> <old_head
     printf '\n<!-- owner-approve-carry head=%s diff=%s src=%s from=%s -->' "$head" "$3" "$1" "$2"
 }
 
+# The --carry rules in one place (ADR-0062 Updates 2026-11-27 and 2026-11-29): the ledger
+# chain verdict from harness.approval_carry, then the path-only UI check. Needs $me, $comments
+# and $tmpd/comments.json. Never exits. Returns 0 carry; 3 the approval already covers
+# this diff; 1 no, with the refusal reason in oa_cc_why.
+_oa_chain_carry() { # <now_fp>
+    local out author ui_v
+    oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head=""
+    out=$(cd "$OA_HARNESS_DIR" && python3 -m harness.approval_carry check --comments "$tmpd/comments.json" \
+        --worktree "$OA_WT" --branch "$branch" --current-fp "$1" --me "$me" --files-out "$tmpd/carry-files" | tail -n 1)
+    case "$out" in
+        "CARRY ok "*) ;;
+        "CARRY no reason=unchanged") return 3 ;;
+        "CARRY no "*) oa_cc_why="${out#CARRY no }"; return 1 ;;
+        *) oa_cc_why="reason=delta-error: approval_carry printed no decision."; return 1 ;;
+    esac
+    oa_cc_src=$(printf '%s' "$out" | sed -E 's/.* src=([^ ]*) .*/\1/')
+    oa_cc_from=$(printf '%s' "$out" | sed -E 's/.* from=([0-9a-f]{40}).*/\1/')
+    oa_cc_old_head=$(printf '%s' "$out" | sed -E 's/.* head=([0-9a-f]{40}).*/\1/')
+    _oa_pr_paths > "$tmpd/pr-paths" || { oa_cc_why="reason=delta-error: PR paths unreadable."; return 1; }
+    author=$(gh pr view "$OA_PR" -R "$OA_REPO" --json author --jq .author.login 2>/dev/null) && [ -n "$author" ] \
+        || { oa_cc_why="reason=delta-error: PR author unreadable."; return 1; }
+    ui_v=$(UI_BASE_DIR="" UI_HEAD_DIR="" UI_MEMO_PATHS_FILE="" ui_workflow_verdict "$tmpd/pr-paths" "$author" _oa_no_gallery labeled human-approved 2>/dev/null | tail -n 1)
+    # A renderable non-UI path reads vr-missing here, since the carry passes no VR gallery.
+    [ "$ui_v" = not-ui ] || { oa_cc_why="reason=ui-path: the UI check said ${ui_v:-nothing}, so only the owner can approve it."; return 1; }
+    return 0
+}
+
 _oa_carry() {  # ADR-0062 Update 2026-11-27
-    local now_fp out src from old_head rec author ui_v carry_head i=0
+    local now_fp src from old_head rec carry_head cc=0 i=0
     _oa_read_pr || _oa_refuse 4 "reason=delta-error: could not read PR $OA_PR."
     [ "$state" = OPEN ] || _oa_refuse 4 "reason=not-open: PR #$OA_PR is $state."
     OA_WT=$(_oa_find_wt)
@@ -623,23 +711,13 @@ _oa_carry() {  # ADR-0062 Update 2026-11-27
     if case "$labels" in *,human-approved,*) true ;; *) false ;; esac && hs_fingerprint_matches "$rec" "$now_fp"; then
         echo "owner-approve: the CI approval record already matches the head."; echo "RESULT: carry-unchanged"; exit 0
     fi
-    out=$(cd "$OA_HARNESS_DIR" && python3 -m harness.approval_carry check --comments "$tmpd/comments.json" \
-        --worktree "$OA_WT" --branch "$branch" --current-fp "$now_fp" --me "$me" --files-out "$tmpd/carry-files" | tail -n 1)
-    case "$out" in
-        "CARRY ok "*) ;;
-        "CARRY no reason=unchanged") echo "owner-approve: the approval already covers this diff."; echo "RESULT: carry-unchanged"; exit 0 ;;
-        "CARRY no "*) _oa_refuse 4 "${out#CARRY no }" ;;
-        *) _oa_refuse 4 "reason=delta-error: approval_carry printed no decision." ;;
+    _oa_chain_carry "$now_fp" || cc=$?
+    case "$cc" in
+        0) ;;
+        3) echo "owner-approve: the approval already covers this diff."; echo "RESULT: carry-unchanged"; exit 0 ;;
+        *) _oa_refuse 4 "$oa_cc_why" ;;
     esac
-    src=$(printf '%s' "$out" | sed -E 's/.* src=([^ ]*) .*/\1/')
-    from=$(printf '%s' "$out" | sed -E 's/.* from=([0-9a-f]{40}).*/\1/')
-    old_head=$(printf '%s' "$out" | sed -E 's/.* head=([0-9a-f]{40}).*/\1/')
-    _oa_pr_paths > "$tmpd/pr-paths" || _oa_refuse 4 "reason=delta-error: PR paths unreadable."
-    author=$(gh pr view "$OA_PR" -R "$OA_REPO" --json author --jq .author.login 2>/dev/null) && [ -n "$author" ] \
-        || _oa_refuse 4 "reason=delta-error: PR author unreadable."
-    ui_v=$(UI_BASE_DIR="" UI_HEAD_DIR="" UI_MEMO_PATHS_FILE="" ui_workflow_verdict "$tmpd/pr-paths" "$author" _oa_no_gallery labeled human-approved 2>/dev/null | tail -n 1)
-    # A renderable non-UI path reads vr-missing here, since the carry passes no VR gallery.
-    [ "$ui_v" = not-ui ] || _oa_refuse 4 "reason=ui-path: the UI check said ${ui_v:-nothing}, so only the owner can approve it."
+    src=$oa_cc_src from=$oa_cc_from old_head=$oa_cc_old_head
     _oa_verdict final  # rule (b)
     if case "$labels" in *,human-approved,*) true ;; *) false ;; esac; then
         gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || _oa_refuse 4 "reason=label-failed: could not remove human-approved."
@@ -734,6 +812,21 @@ OA_JOB
     exit 0
 }
 
+# Already-armed exit: post-plan's own --carry run (runner.py _rearm_after_carry) can re-add
+# human-approved and arm auto-merge before this waiter wakes, and a second gh pr merge --auto
+# would then fail and DM a refusal. True only when one fresh read shows the PR open on $head,
+# labeled human-approved, with auto-merge on, and this login posted a carry marker for $head.
+# GitHub's autoMergeRequest names no head, so the carry marker is what binds it. Any read
+# error is false, and the normal arm path runs.
+_oa_already_armed() {
+    local pr mine
+    pr=$(gh pr view "$OA_PR" -R "$OA_REPO" --json state,headRefOid,labels,autoMergeRequest 2>/dev/null) || return 1
+    printf '%s' "$pr" | jq -e --arg h "$head" \
+        '.state == "OPEN" and .headRefOid == $h and ([.labels[].name] | index("human-approved")) != null and .autoMergeRequest != null' \
+        >/dev/null 2>&1 || return 1
+    mine=$(printf '%s' "$comments" | jq -r -s --arg who "$me" '[add // [] | .[] | select(.user.login == $who) | .body // ""] | .[]' 2>/dev/null) || return 1
+    grep -qE "^<!-- owner-approve-carry head=$head " <<< "$mine"
+}
 _oa_rec_count() { # this login's owner-approve markers in $comments; any head counts, "unread" too
     printf '%s' "$comments" | jq -r -s --arg who "$me" '[add // [] | .[] | select(.user.login == $who) | .body // ""] | .[]' \
         | grep -cE '^<!-- owner-approve mode=(approve|fix-first) head=' || true
@@ -811,12 +904,16 @@ fi
 if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = approve ] && [ "$rec_kept" = true ] && hs_is_fingerprint "$rec_diff"; then
     OA_KEPT_ACCEPTED=1
 fi
-# A NOT READY on kept items the owner approved gets one re-review. The harness
+# A NOT READY on kept items the owner approved, or a READY on an older tree under a plain approval, gets one re-review. The harness
 # reads the approval comment as owner evidence.
 rc=0; _oa_verdict refire || rc=$?
-if [ "$rc" -eq 10 ]; then
-    _oa_refire
-    _oa_wait
+if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
+    if [ "$rc" -eq 10 ]; then
+        _oa_refire "the verdict is NOT READY" "the verdict is NOT READY on kept unplanned changes the owner approved"
+    else
+        _oa_refire "$oa_stale_why" "${oa_stale_why%. Wait for post-plan*}"
+    fi
+    _oa_wait "$OA_REFIRE_TIMEOUT"
     _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR after the re-review."
     if [ "$rec_mode" = fix-first ]; then
         [ "$head" = "$fix_head" ] || _oa_refuse 4 "the re-review moved the head from $fix_head to $head, so the fix was not checked. Run bin/owner-approve $OA_PR --finish again."
@@ -826,4 +923,9 @@ if [ "$rc" -eq 10 ]; then
     _oa_verdict final
 fi
 if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then _oa_child_recheck; fi
+if [ "$rec_mode" = approve ] && _oa_already_armed; then
+    printf 'owner-approve: post-plan already carried the approval to head %s, and auto-merge is on. Nothing to do.\n' "$head" >&2
+    printf 'RESULT: already-armed\n'
+    exit 0
+fi
 _oa_arm

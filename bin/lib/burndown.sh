@@ -16,6 +16,12 @@ BD_CODE_REPO="a-jay85/IBL5"
 BD_LABEL_BLOCKED="blocked"
 BD_LABEL_OUT_OF_REPO="out-of-repo"
 BD_SKIP_LABELS_JSON='["blocked","out-of-repo","deferred"]'
+# Repeat-skip park (backlog#2108). Selection skips an issue whose free-text
+# skips (why=, no skip label) fall on BD_REPEAT_SKIP_DAYS distinct days, until
+# BD_REPEAT_SKIP_COOLDOWN_DAYS after the latest one. bd_repeat_skips computes
+# the park from the ledgers on every run and writes nothing to GitHub.
+BD_REPEAT_SKIP_DAYS=2
+BD_REPEAT_SKIP_COOLDOWN_DAYS=3
 BD_WEBSITE_PATH_RE='^ibl5/(classes|modules|themes|migrations|includes|blocks|language|config|jslib|design)/|^ibl5/[^/]+\.php$'
 BD_RANKS='^P[1-4]$'
 # Live-item predicate over a jq -s slurp of ledgers. A live item holds its unit
@@ -30,6 +36,51 @@ bd_die() {
     exit "$code"
 }
 
+# bd_repeat_skips: print one TSV row per parked issue on stdout:
+# issue_num, distinct free-text skip days, latest skip time, parked-until time.
+# Reads every ledger under $BD_REPORTS_DIR. BURNDOWN_NOW (Unix epoch seconds,
+# the same override bd_sweep_cutoff reads) replaces the clock; unset and empty
+# both mean real time. jq renders it as local time, the clock a ledger's
+# .created uses. Call it directly, never inside $(...), so bd_die exits the caller.
+bd_repeat_skips() {
+    local nowe="${BURNDOWN_NOW:-}"
+    [ -n "$nowe" ] || nowe="$(date +%s)"
+    [[ "$nowe" =~ ^[0-9]+$ ]] || bd_die 3 "BURNDOWN_NOW must be a Unix epoch integer, got: $nowe"
+    local ledgers=() f
+    for f in "$BD_REPORTS_DIR"/burndown-batch-*.json; do
+        [ -e "$f" ] && ledgers+=("$f")
+    done
+    [ "${#ledgers[@]}" -gt 0 ] || return 0
+    jq -rs --argjson nowe "$nowe" \
+        --argjson mindays "$BD_REPEAT_SKIP_DAYS" \
+        --argjson cool "$BD_REPEAT_SKIP_COOLDOWN_DAYS" '
+        def ep: strptime("%Y-%m-%dT%H:%M:%S") | mktime;
+        ($nowe | strflocaltime("%Y-%m-%dT%H:%M:%S")) as $now |
+        [ .[] | ((.created // "") | tostring) as $c
+          | select($c | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"))
+          | (.items // [])[]
+          | select(.status == "skipped"
+                   and (.route // "") != "ad-hoc"
+                   and (.skip_label // "") == ""
+                   and ((.reason // "") | length) > 0
+                   and ((.reason // "") | test("^(skip-label|sweep:|tracked by|burndown-prompt exit|pair:|over budget)") | not))
+          | {n: .issue_num, c: $c[0:19]} ]
+        | group_by(.n)[]
+        | (map(.c[0:10]) | unique | length) as $d
+        | (map(.c) | max) as $last
+        | select($d >= $mindays)
+        | (($last | ep) + $cool * 86400) as $until
+        | select(($now | ep) < $until)
+        | [.[0].n, $d, $last, ($until | strftime("%Y-%m-%dT%H:%M:%S"))] | @tsv
+    ' "${ledgers[@]}" || bd_die 3 "repeat-skip ledger scan failed"
+}
+
+# bd_repeat_skip_reason <num> <parked.tsv>: the SKIP-row text for a parked
+# issue, or nothing.
+bd_repeat_skip_reason() {
+    awk -F'\t' -v n="$1" '$1==n{printf "repeat-skip: free-text skips on %s days, last %s; parked until %s\n",$2,$3,$4; exit}' "$2"
+}
+
 bd_init() {
     command -v jq >/dev/null 2>&1 || bd_die 3 "jq not found on PATH"
     [ -n "${HOME:-}" ] || bd_die 3 "HOME is unset; cannot locate ~/claude-plans"
@@ -39,6 +90,8 @@ bd_init() {
     BD_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
     # One paid Opus judge call per item; a judge failure prints default (cost 1), never error.
     BD_TIER_HINT="${BURNDOWN_TIER_HINT:-$BD_REPO_ROOT/bin/plan-tier-hint}"
+    # bin/plan-now path for burndown-fire; unset or empty both mean the repo copy.
+    BD_PLAN_NOW="${BURNDOWN_PLAN_NOW:-$BD_REPO_ROOT/bin/plan-now}"
     BD_GIT="${BURNDOWN_GIT:-git}"
     BD_TMP="$(mktemp -d)" || bd_die 3 "mktemp failed"
     trap 'rm -rf "$BD_TMP"' EXIT
@@ -195,6 +248,60 @@ bd_wt_state() {
     fi
 }
 
+# bd_plan_refs <file>... — print "<file><TAB><num>" for each backlog issue a
+# plan commits to. A ref counts when a closing keyword sits right before it
+# (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, refs; any
+# case; an owner/ prefix, colon, bold, backtick or bracket may sit between),
+# when it follows such a ref on the same line in a comma, "and" or "&" list
+# (the earlier ref may be a markdown link), or when it sits inside a
+# "## Backlog issues" section (the next heading of any level, "###" included,
+# ends it). Fenced lines never count; a fence closes only on the same character,
+# at least as long, with no info string. A fence still open at end of file is broken markdown, so every
+# ref after its opener counts. A bare mention (a deferral, an Out of Scope
+# note, an example) holds nothing. awk runs in the C locale so a stray
+# non-UTF-8 byte cannot abort it. Exit status is awk's: non-zero when a file
+# cannot be read.
+bd_plan_refs() {
+    LC_ALL=C awk '
+        function flush(   i) { if (fence) for (i = 1; i <= np; i++) print held[i]; np = 0 }
+        FNR == 1 { flush(); fence = 0; inbl = 0 }
+        /^[[:space:]]*(```|~~~)/ {
+            s = $0; sub(/^[[:space:]]*/, "", s); c = substr(s, 1, 1); k = 0
+            while (substr(s, k + 1, 1) == c) k++
+            tail = substr(s, k + 1)
+            if (!fence && !(c == "`" && index(tail, "`"))) { fence = 1; fc = c; fl = k; next }
+            if (fence && c == fc && k >= fl && tail ~ /^[[:space:]]*$/) { fence = 0; np = 0; next }
+        }
+        fence {
+            s = tolower($0)
+            while (match(s, /ibl5-backlog#[0-9]+/)) {
+                held[++np] = FILENAME "\t" substr(s, RSTART + 13, RLENGTH - 13)
+                s = substr(s, RSTART + RLENGTH)
+            }
+        }
+        fence { next }
+        { lc = tolower($0) }
+        /^#+[[:space:]]/ { inbl = (lc ~ /^##[[:space:]]+backlog issues[[:space:]]*$/) }
+        {
+            rest = lc; kw = 0
+            while (match(rest, /ibl5-backlog#[0-9]+/)) {
+                n = substr(rest, RSTART + 13, RLENGTH - 13)
+                pre = substr(rest, 1, RSTART - 1)
+                rest = substr(rest, RSTART + RLENGTH)
+                if (inbl) { print FILENAME "\t" n; continue }
+                sub(/[a-z0-9_.-]+\/$/, "", pre)
+                sub(/[[:space:]*(:`[]+$/, "", pre)
+                sep = pre
+                sub(/^[`*]*[]][(][^)]*[)]/, "", sep)  # link target of the previous ref
+                if (pre ~ /(^|[^a-z])(close[sd]?|fix(e[sd])?|resolve[sd]?|refs)$/) kw = 1
+                else if (sep !~ /^[[:space:]*)`]*(,([[:space:]]*(and|&))?|and|&)$/) kw = 0
+                if (kw) print FILENAME "\t" n
+            }
+        }
+        END { flush() }
+    ' "$@"
+}
+
 # bd_inflight <out-tsv> — write num<TAB>reason lines for every in-flight issue
 bd_inflight() {
     local out="$1"
@@ -217,13 +324,11 @@ bd_inflight() {
     if [ "${#plan_files[@]}" -gt 0 ] && [ -e "${plan_files[0]}" ]; then
         local gout=""
         plan_rc=0
-        gout="$(grep -oHE 'IBL5-backlog#[0-9]+' "${plan_files[@]}" 2>/dev/null)" || plan_rc=$?
-        [ "$plan_rc" -ne 2 ] || bd_die 3 "cannot read plans in $BD_PLANS_DIR"
+        gout="$(bd_plan_refs "${plan_files[@]}" 2>/dev/null)" || plan_rc=$?
+        [ "$plan_rc" -eq 0 ] || bd_die 3 "cannot read plans in $BD_PLANS_DIR"
         if [ -n "$gout" ]; then
-            while IFS= read -r gline; do
-                local fname="${gline%%:*}"
-                local match="${gline##*:}"
-                local n="${match##*#}"
+            local fname n
+            while IFS=$'\t' read -r fname n; do
                 [ -n "$n" ] && printf '%s\tplan %s\n' "$n" "$(basename "$fname")" >> "$out"
             done <<< "$gout"
         fi
@@ -236,11 +341,11 @@ bd_inflight() {
             [ -f "$entry" ] || continue
             local target qrc=0 qout=""
             target="$(readlink -f "$entry" 2>/dev/null || printf '%s' "$entry")"
-            qout="$(grep -oE 'IBL5-backlog#[0-9]+' "$target" 2>/dev/null)" || qrc=$?
-            [ "$qrc" -ne 2 ] || bd_die 3 "cannot read queue entry $(basename "$entry")"
+            qout="$(bd_plan_refs "$target" 2>/dev/null)" || qrc=$?
+            [ "$qrc" -eq 0 ] || bd_die 3 "cannot read queue entry $(basename "$entry")"
             if [ -n "$qout" ]; then
-                while IFS= read -r match; do
-                    local qn="${match##*#}"
+                local qn
+                while IFS=$'\t' read -r _ qn; do
                     [ -n "$qn" ] && printf '%s\tautomouse queue %s\n' "$qn" "$(basename "$entry")" >> "$out"
                 done <<< "$qout"
             fi
@@ -287,8 +392,7 @@ bd_inflight() {
         wnums="$(awk -F'\t' -v b="$wbranch" '$1 == b { print $2 }' \
             <<< "$wt_map")"$'\n'
         if [ -f "$wplan" ]; then
-            wnums+="$(grep -oE 'IBL5-backlog#[0-9]+' "$wplan" 2>/dev/null \
-                | sed 's/.*#//')"$'\n' || true
+            wnums+="$(bd_plan_refs "$wplan" 2>/dev/null | cut -f2)"$'\n' || true
         fi
         grep -q '[0-9]' <<< "$wnums" || continue
         wstate="$(bd_wt_state "$wpath" "$wbranch")"
@@ -418,15 +522,24 @@ bd_website_first() {
 }
 
 # bd_has_overlap <paths> <held_tsv_file> — print "path<TAB>holder_num"; exit 1 if none
-# held_tsv_file has lines: path<TAB>issue_num
+# held_tsv_file has lines: path<TAB>issue_num. Field 1 is compared whole: a tracked
+# candidate matches only an equal held path; an untracked one (a partial path:line
+# ref) also matches a held path ending in "/<candidate>" (backlog#2102).
 bd_has_overlap() {
-    local p
+    [ -n "${BD_REPO_FILES:-}" ] \
+        || bd_die 3 "bd_has_overlap called before bd_load_repo_files"
+    local p hit t
     while IFS= read -r p; do
         [ -n "$p" ] || continue
-        local hit
-        hit="$(grep -F "$p"$'\t' "$2" 2>/dev/null | head -1)" || true
+        t=0
+        grep -qxF -- "$p" "$BD_REPO_FILES" 2>/dev/null && t=1
+        hit="$(BD_OVP="$p" BD_OVT="$t" LC_ALL=C awk -F'\t' '
+            BEGIN { p = ENVIRON["BD_OVP"]; t = ENVIRON["BD_OVT"] + 0 }
+            { f = $1; n = length(f) - length(p) }
+            f == p || (t == 0 && n > 0 && substr(f, n) == "/" p) { print $NF; exit }
+        ' "$2" 2>/dev/null)" || true
         if [ -n "$hit" ]; then
-            printf '%s\t%s' "$p" "${hit##*$'\t'}"
+            printf '%s\t%s' "$p" "$hit"
             return 0
         fi
     done <<< "$1"
@@ -578,6 +691,8 @@ bd_cmd_burndown() {
     local inflight_file="$BD_TMP/inflight.tsv"
     touch "$inflight_file"
     bd_inflight "$inflight_file"
+    local parked_file="$BD_TMP/parked.tsv"
+    bd_repeat_skips > "$parked_file"
     bd_load_repo_files
 
     # 3. Main selection loop — P1 first, then website items, then the rest by rank
@@ -687,6 +802,13 @@ bd_cmd_burndown() {
             [ -z "$ifr" ] || skip_reason="in-flight: $ifr"
         fi
 
+        # Check primary: parked after repeat free-text skips (backlog#2108)?
+        if [ -z "$skip_reason" ]; then
+            local rsr=""
+            rsr="$(bd_repeat_skip_reason "$num" "$parked_file")"
+            [ -z "$rsr" ] || skip_reason="$rsr"
+        fi
+
         # Check primary: paths?
         local paths=""
         if [ -z "$skip_reason" ]; then
@@ -728,6 +850,11 @@ bd_cmd_burndown() {
                     local p_ifr=""
                     p_ifr="$(bd_inflight_reason "$partner" "$inflight_file")" || true
                     [ -z "$p_ifr" ] || p_skip_reason="pair: #$partner in-flight: $p_ifr"
+                fi
+                if [ -z "$p_skip_reason" ]; then
+                    local p_rsr=""
+                    p_rsr="$(bd_repeat_skip_reason "$partner" "$parked_file")"
+                    [ -z "$p_rsr" ] || p_skip_reason="pair: #$partner $p_rsr"
                 fi
                 if [ -z "$p_skip_reason" ]; then
                     bd_paths_for "$p_body"
@@ -1159,9 +1286,10 @@ bd_arch_for_tier() {
     esac
 }
 
-bd_cmd_prompt() {
-    [ $# -ge 3 ] || bd_die 2 "burndown-prompt wants <ledger> <issue> <slug> [--after <ledger>]... [--evidence <file>]"
-    local ledger="$1" issue_num="$2" slug="$3"; shift 3
+# bd_check_item_slug <ledger> <issue> <slug> — the argument checks burndown-prompt
+# and burndown-fire share. Dies 3 on a bad ledger, 2 on a bad issue or slug.
+bd_check_item_slug() {
+    local ledger="$1" issue_num="$2" slug="$3"
     { [ -f "$ledger" ] && jq -e '.items | type=="array"' "$ledger" >/dev/null 2>&1; } \
         || bd_die 3 "malformed or missing ledger $ledger"
     [[ "$issue_num" =~ ^[0-9]+$ ]] || bd_die 2 "issue $issue_num is not a number"
@@ -1169,6 +1297,12 @@ bd_cmd_prompt() {
         >/dev/null 2>&1 || bd_die 2 "no item #$issue_num in $ledger"
     [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] \
         || bd_die 2 "slug=$slug rejected: must match ^[a-z0-9][a-z0-9-]{0,62}\$"
+}
+
+bd_cmd_prompt() {
+    [ $# -ge 3 ] || bd_die 2 "burndown-prompt wants <ledger> <issue> <slug> [--after <ledger>]... [--evidence <file>]"
+    local ledger="$1" issue_num="$2" slug="$3"; shift 3
+    bd_check_item_slug "$ledger" "$issue_num" "$slug"
     local ledgers=("$ledger") evidence=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -1208,6 +1342,69 @@ bd_cmd_prompt() {
     fi
     printf -- '- Emit `## Backlog issues` with %s.\n' "$closes"
     printf -- '- A parser or gate change carries a corpus diff in its verification.\n'
+}
+
+# bd_fire_declared <prompt> — the architect def bin/plan-now's tier gate reads:
+# the first plan-architect token on the first line containing "MUST route to".
+bd_fire_declared() {
+    local line
+    line="$(grep -m1 'MUST route to' "$1" 2>/dev/null || true)"
+    grep -oE 'plan-architect(-xhigh|-sonnet)?' <<< "$line" | head -1 || true
+}
+
+# bd_fire_retarget <prompt> — rewrite the first exact Step 3 directive line to
+# plan-architect through a same-dir temp file. Returns 1 when no such line exists.
+bd_fire_retarget() {
+    local f="$1" tmp line hit=0
+    local re='^- Step 3 MUST route to plan-architect(-xhigh|-sonnet)?\.$'
+    tmp="$(mktemp "$(dirname "$f")/.bd-retarget.XXXXXX")" || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$hit" -eq 0 ] && [[ "$line" =~ $re ]]; then
+            printf '%s\n' '- Step 3 MUST route to plan-architect.'
+            hit=1
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$f" > "$tmp"
+    if [ "$hit" -ne 1 ]; then rm -f "$tmp"; return 1; fi
+    mv "$tmp" "$f"
+}
+
+# bd_cmd_fire <ledger> <issue> <slug> <prompt> — fire a burndown prompt through
+# bin/plan-now and record the item. On exit 4 (tier gate mismatch) retarget the
+# directive to plan-architect and refire once with --tier-ok. Never refires twice,
+# and never passes --tier-ok to a prompt bin/plan-now would read as plan-architect-xhigh.
+bd_cmd_fire() {
+    local a
+    for a in "$@"; do
+        case "$a" in -*) bd_die 2 "burndown-fire: unknown flag $a" ;; esac
+    done
+    [ $# -eq 4 ] || bd_die 2 "burndown-fire wants <ledger> <issue> <slug> <prompt-file>"
+    local ledger="$1" issue_num="$2" slug="$3" prompt="$4" rc=0
+    local reason="burndown: selection and fire tier hints disagree; staying on plan-architect because a Fable run needs the owner's OK"
+    bd_check_item_slug "$ledger" "$issue_num" "$slug"
+    [ -f "$prompt" ] || bd_die 2 "prompt file $prompt does not exist"
+    [ -x "$BD_PLAN_NOW" ] || bd_die 3 "plan-now not executable at $BD_PLAN_NOW"
+    "$BD_PLAN_NOW" "$prompt" || rc=$?
+    if [ "$rc" -eq 4 ]; then
+        printf 'burndown-fire: plan-now exit 4 (tier mismatch) for #%s; retargeting to plan-architect, one refire with --tier-ok\n' "$issue_num" >&2
+        if bd_fire_retarget "$prompt" && [ "$(bd_fire_declared "$prompt")" = "plan-architect" ]; then
+            rc=0
+            "$BD_PLAN_NOW" --tier-ok "$reason" "$prompt" || rc=$?
+        else
+            printf 'burndown-fire: %s has no directive bin/plan-now reads as plan-architect; not refiring\n' "$prompt" >&2
+            rc=3
+        fi
+    fi
+    if [ "$rc" -eq 0 ]; then
+        printf 'burndown-fire: plan-now accepted #%s\n' "$issue_num"
+        bd_cmd_record "$ledger" "$issue_num" route=plan "slug=$slug" status=queued || return $?
+        printf 'burndown-fire: recorded #%s status=queued\n' "$issue_num"
+    else
+        bd_cmd_record "$ledger" "$issue_num" status=skipped "why=burndown-fire exit $rc" || return $?
+        printf 'burndown-fire: recorded #%s status=skipped (exit %s)\n' "$issue_num" "$rc"
+    fi
+    return "$rc"
 }
 
 # bd_cmd_launch — exec the /burndown orchestrator pinned to Sonnet 5.5.
@@ -1767,6 +1964,7 @@ bd_main() {
         burndown-close-merged) bd_cmd_close_merged "$@" ;;
         burndown-sweep)        bd_cmd_sweep        "$@" ;;
         burndown-held)         bd_cmd_held         "$@" ;;
+        burndown-fire)         bd_cmd_fire         "$@" ;;
         burndown-launch)       bd_cmd_launch       "$@" ;;
         *)                     bd_die 2 "unknown burndown subcommand: $cmd" ;;
     esac

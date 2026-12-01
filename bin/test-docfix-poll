@@ -521,6 +521,20 @@ SHIM_GH_CALLS="$CALLS_H" SHIM_DOCFIX_RUN_RC=1 SHIM_STALE_JSON="$STALE_ONE" SHIM_
   && ok "(IF-h) poll tail: failed launch does not suppress never-ran (alert=true, log paths in detail)" \
   || bad "(IF-h) poll tail: expected alert=true never-ran dispatch, got: $(cat "$CALLS_H" 2>/dev/null)"
 
+# (IF-i) poll tail with a fail-closed docfix-run skip (exit 75): nothing launched,
+# so never-ran still fires, and the poll exits 0 to launchd.
+SB="$(build_sandbox)"; CALLS_I="$SB/gh-calls"; RC_I=0
+SHIM_GH_CALLS="$CALLS_I" SHIM_DOCFIX_RUN_RC=75 SHIM_STALE_JSON="$STALE_ONE" SHIM_ISSUE_OUT="77" \
+    SHIM_PR_OPEN="" SHIM_LS_REMOTE="" SHIM_PR_CLOSED='[]' SHIM_PR_LAST_CREATED="$TS_47H" \
+    SHIM_ISSUE_BODY="<!-- stale-since: $TS_48H -->" SHIM_BRANCH_OUT="" SHIM_REFLOG_OUT="" \
+    SHIM_LAUNCHCTL_OUT="" IBL5_MAIN="$SB" HOME="$SB/home" PATH="$SB/shim:$SB/bin:$PATH" \
+    "$REAL_POLL" >/dev/null 2>&1 || RC_I=$?
+{ [ "$RC_I" -eq 0 ] \
+    && [ "$(grep -cF 'workflow run docfix-health.yml' "$CALLS_I")" -eq 1 ] \
+    && grep -qF -e '-f alert=true -f kind=never-ran' "$CALLS_I"; } \
+  && ok "(IF-i) poll tail: skipped run (rc 75) leaves never-ran reachable and exits 0" \
+  || bad "(IF-i) poll tail: expected rc 0 and one never-ran dispatch, got rc=$RC_I calls=$(cat "$CALLS_I" 2>/dev/null)"
+
 # ---------------------------------------------------------------------------
 # Tests 10-12: stale-since logic (workflow "File or update" step)
 # ---------------------------------------------------------------------------

@@ -1461,3 +1461,79 @@ def test_watch_live_timeout_reads_final_snapshot(monkeypatch, bucket, state, exi
 
     assert out.exit_code == exit_code
     assert "exceeded 60s" in out.evidence
+
+
+# ---------------------------------------------------------------------------
+# watch_or_reuse: a merged stacked child moved the head
+# ---------------------------------------------------------------------------
+
+
+def _head_run_git(head):
+    def run_git(args, cwd):
+        assert args == ["rev-parse", "HEAD"]
+        return subprocess.CompletedProcess(args, 0, head + "\n", "")
+    return run_git
+
+
+def _raising_run_git(args, cwd):
+    raise OSError("git unavailable")
+
+
+def test_watch_or_reuse_reports_stacked_child_when_allowed(monkeypatch, tmp_path):
+    new_sha = "c" * 40
+
+    def fake(*a, allow_stacked_child=False, **k):
+        if allow_stacked_child:
+            return ciwatch.gitutil.Reconcile("stacked-child", new_sha, "ev", child_prs=(4340,))
+        return ciwatch.gitutil.Reconcile("diverged", new_sha, "ev")
+
+    monkeypatch.setattr(ciwatch.gitutil, "reconcile_remote_head", fake)
+
+    out = ciwatch.watch_or_reuse(str(tmp_path), 42, "abc123", str(tmp_path), None,
+                                 timeout=30, verify_head=True, allow_stacked_child=True,
+                                 run_git=_head_run_git("abc123"))
+
+    assert out.stacked_child is not None
+    assert out.stacked_child.child_prs == (4340,)
+    assert out.diverged is False
+    assert out.head_sha == new_sha
+
+
+def test_watch_or_reuse_real_divergence_stays_diverged(monkeypatch, tmp_path):
+    new_sha = "d" * 40
+    seen = []
+
+    def fake(*a, allow_stacked_child=False, **k):
+        seen.append(allow_stacked_child)
+        return ciwatch.gitutil.Reconcile("diverged", new_sha, "ev")
+
+    monkeypatch.setattr(ciwatch.gitutil, "reconcile_remote_head", fake)
+
+    out = ciwatch.watch_or_reuse(str(tmp_path), 42, "abc123", str(tmp_path), None,
+                                 timeout=30, verify_head=True, allow_stacked_child=True,
+                                 run_git=_head_run_git("abc123"))
+
+    assert seen == [True]
+    assert out.diverged is True
+    assert out.stacked_child is None
+    assert out.head_sha == new_sha
+
+
+@pytest.mark.parametrize("run_git", [_head_run_git("f" * 40), _raising_run_git],
+                         ids=["unpushed-local-commit", "git-oserror"])
+def test_watch_or_reuse_unpushed_local_commit_stays_diverged(monkeypatch, tmp_path, run_git):
+    new_sha = "c" * 40
+
+    def fake(*a, allow_stacked_child=False, **k):
+        if allow_stacked_child:
+            return ciwatch.gitutil.Reconcile("stacked-child", new_sha, "ev", child_prs=(4340,))
+        return ciwatch.gitutil.Reconcile("diverged", new_sha, "ev")
+
+    monkeypatch.setattr(ciwatch.gitutil, "reconcile_remote_head", fake)
+
+    out = ciwatch.watch_or_reuse(str(tmp_path), 42, "abc123", str(tmp_path), None,
+                                 timeout=30, verify_head=True, allow_stacked_child=True,
+                                 run_git=run_git)
+
+    assert out.diverged is True
+    assert out.stacked_child is None

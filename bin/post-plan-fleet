@@ -4,7 +4,7 @@
 # Dry-run by default: prints the PRs it would process and exits. Nothing fires without --go.
 #
 # Usage:
-#   bin/post-plan-fleet [--go] [--jobs N] [--pr N[,N...]] [--pr-list N[,N...]] [--dry-run] [--wait] [--no-dm] [--allow-test-only] [--state-changed-prs=N[,N...]] [--rebase-only-prs=N[,N...]] [--holdrepeat-fix-prs=N[,N...]] [--conflict-fix-prs=N[,N...]] [--stop N[,N...]] [--stop-all] [--help]
+#   bin/post-plan-fleet [--go] [--jobs N] [--pr N[,N...]] [--pr-list N[,N...]] [--dry-run] [--wait] [--no-dm] [--allow-test-only] [--state-changed-prs=N[,N...]] [--rebase-only-prs=N[,N...]] [--red-ci-rescue-prs=N[,N...]] [--holdrepeat-fix-prs=N[,N...]] [--conflict-fix-prs=N[,N...]] [--stop N[,N...]] [--stop-all] [--help]
 #
 #   --go          Actually fire. Without it the script only reports (default).
 #   --jobs N      Max concurrent sessions (default 5). Positive integer.
@@ -32,6 +32,7 @@
 #   --allow-test-only  Pass --allow-test-only to each bin/post-plan-now session (skips only its test-only exit-5 guard). Passed by bin/pr-cycle Stage 1; not for hand use.
 #   --state-changed-prs=N[,N...]  Pass --state-changed to the listed PRs' bin/post-plan-now sessions only (skips only the repeat-hold decline, exit 8). Equals form only. Passed by bin/pr-cycle Stage 1; not for hand use.
 #   --rebase-only-prs=N[,N...]  Pass --rebase-only to the listed PRs' bin/post-plan-now sessions (merge master, push, stop before review; the harness re-checks the hold). Equals form only. Passed by bin/pr-cycle Stage 1; not for hand use.
+#   --red-ci-rescue-prs=N[,N...]  Pass --red-ci-rescue to the listed PRs' bin/post-plan-now sessions (rebase, wait for CI, ci-fix alone on a red check other than human-signoff; no review, never armed; the harness re-checks the hold). Equals form only. Passed by bin/pr-cycle Stage 1; not for hand use.
 #   --holdrepeat-fix-prs=N[,N...]  Run bin/postplan-fix --holdrepeat for the listed PRs instead of a first post-plan-now pass (pr-cycle routes repeat-hold skips here). Equals form only. Passed by bin/pr-cycle Stage 1; not for hand use.
 #   --conflict-fix-prs=N[,N...]  After a first pass that ends in a rebase conflict, run one bounded bin/postplan-fix --headless per (PR, head SHA) for the listed PRs and re-fire post-plan once on committed; any other result restores the worktree and DMs the paste line. Equals form only. Passed by bin/pr-cycle Stage 1; not for hand use.
 #
@@ -88,7 +89,7 @@
 set -euo pipefail
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-    sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,86p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
@@ -133,6 +134,7 @@ NOTIFY=1
 ALLOW_TEST_ONLY_ARG=""
 STATE_CHANGED_PRS=""
 REBASE_ONLY_PRS=""
+RED_CI_RESCUE_PRS=""
 HOLDREPEAT_FIX_PRS=""
 CONFLICT_FIX_PRS=""
 MODE=fire        # fire | stop | stop-all
@@ -160,7 +162,7 @@ CEILING_SECS="${POST_PLAN_FLEET_CEILING:-$((PPN_TIMEOUT_SECS + _ceiling_tail + C
 WAIT_POLL_SECS="${POST_PLAN_FLEET_WAIT_POLL:-20}"
 
 # --- flag parsing ------------------------------------------------------------------------
-usage() { sed -n '2,85p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,86p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -182,6 +184,11 @@ while [[ $# -gt 0 ]]; do
             REBASE_ONLY_PRS="${1#--rebase-only-prs=}"
             [[ "$REBASE_ONLY_PRS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] \
                 || { echo "ERROR: --rebase-only-prs= needs a comma list of PR numbers, got: '$REBASE_ONLY_PRS'" >&2; exit 2; }
+            shift ;;
+        --red-ci-rescue-prs=*)
+            RED_CI_RESCUE_PRS="${1#--red-ci-rescue-prs=}"
+            [[ "$RED_CI_RESCUE_PRS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] \
+                || { echo "ERROR: --red-ci-rescue-prs= needs a comma list of PR numbers, got: '$RED_CI_RESCUE_PRS'" >&2; exit 2; }
             shift ;;
         --holdrepeat-fix-prs=*)
             HOLDREPEAT_FIX_PRS="${1#--holdrepeat-fix-prs=}"
@@ -231,6 +238,17 @@ if [[ -n "$HOLDREPEAT_FIX_PRS" ]]; then
         fi
         if [[ ",$STATE_CHANGED_PRS," == *",$_hf,"* ]]; then
             echo "ERROR: PR #$_hf is in --holdrepeat-fix-prs= and --state-changed-prs=" >&2; exit 2
+        fi
+    done
+fi
+if [[ -n "$RED_CI_RESCUE_PRS" ]]; then
+    IFS=',' read -r -a _rc_list <<< "$RED_CI_RESCUE_PRS"
+    for _rcr in "${_rc_list[@]}"; do
+        if [[ ",$REBASE_ONLY_PRS," == *",$_rcr,"* ]]; then
+            echo "ERROR: PR #$_rcr is in --red-ci-rescue-prs= and --rebase-only-prs=" >&2; exit 2
+        fi
+        if [[ ",$HOLDREPEAT_FIX_PRS," == *",$_rcr,"* ]]; then
+            echo "ERROR: PR #$_rcr is in --red-ci-rescue-prs= and --holdrepeat-fix-prs=" >&2; exit 2
         fi
     done
 fi
@@ -702,6 +720,9 @@ fire_pr() {
         _ro_arg=""
         [[ ",$REBASE_ONLY_PRS," == *",$PR,"* ]] && _ro_arg=--rebase-only
         printf 'REBASE_ONLY_ARG=%q\n' "$_ro_arg"
+        _rc_arg=""
+        [[ ",$RED_CI_RESCUE_PRS," == *",$PR,"* ]] && _rc_arg=--red-ci-rescue
+        printf 'RED_CI_RESCUE_ARG=%q\n' "$_rc_arg"
         _hf_arg=""
         [[ ",$HOLDREPEAT_FIX_PRS," == *",$PR,"* ]] && _hf_arg=1
         printf 'HOLDREPEAT_FIX_ARG=%q\n' "$_hf_arg"
@@ -738,7 +759,7 @@ if ljob_dm_ready post-plan-fleet >/dev/null; then
 fi
 # The timeout line stays flush-left: bin/test-post-plan-fleet greps it as a whole line.
 if [ -z "$HOLDREPEAT_FIX_ARG" ]; then
-POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} > "$LOG" 2>&1 || RC=$?
+POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?
 else
     : > "$LOG"
 fi
@@ -841,6 +862,22 @@ _cf_restore() {
     fi
     rm -f "/tmp/postplan-premerged-$(printf '%s' "$_cf_br" | tr '/' '-').json"
 }
+# SHA of the tracking ref for the worktree's branch; empty when it cannot be read.
+_cf_origin_sha() {
+    local _cf_br
+    _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    git -C "$CF_WT" rev-parse -q --verify "refs/remotes/origin/$_cf_br" 2>/dev/null || true
+}
+# rc 0 only when origin/<branch> has not moved since the re-fire started (_cf_origin0) and HEAD
+# is proven absent from it. A re-fire can push the fix and then fail to push a later commit;
+# a restore would drop that commit. Fails closed like _cf_restore.
+_cf_unpublished() {
+    local _cf_br _cf_prc=0
+    [ "$(_cf_origin_sha)" = "$_cf_origin0" ] || return 1
+    _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || _cf_prc=$?
+    [ "$_cf_prc" = 1 ]
+}
 # Conflict autofix: one bounded postplan-fix --headless per (PR, head SHA), then one re-fire.
 # Gated on _hr_run = 0, so a runner takes at most one follow-up (the ceiling relies on it).
 _cf_ran=0 _cf_fixed=0 _cf_word="" _cf_rc=0 _cf_head0=""
@@ -874,11 +911,14 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
             if [ "$_cf_rc" = 0 ] && [ "$_cf_word" = committed ]; then
                 cp "$LOG" "$LOG.conflict"
                 _cf_refire_rc=0
-                # head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
+                _cf_origin0=$(_cf_origin_sha)
+                # --conflict-head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
                 # holds the pre-fix head; that merge would replay the conflict just fixed. The
                 # fix is a new tree, so a rebase-only PR re-fires with --state-changed (what
-                # --rebase-only implies) and keeps prefire-verify, which --rebase-only skips.
-                POSTPLAN_CONFLICT_HEAD0="$_cf_head0" POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
+                # --rebase-only implies) and keeps prefire-verify, which --rebase-only skips. A
+                # red-CI rescue PR re-fires the same way: its no-review path assumes an unchanged diff.
+                # A flag (not env) so prefire's child tests never inherit it and a usage-pause resume replays it.
+                POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${_cf_head0:+"--conflict-head0=$_cf_head0"} ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} ${RED_CI_RESCUE_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
                 cp "$LOG.conflict-refire" "$LOG"
                 RC=$_cf_refire_rc
                 [ "$RC" = 124 ] && echo "post-plan-now: TIMED OUT after 90m (rc=124)" >> "$LOG"
@@ -888,8 +928,23 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 elif [ "$RC" = 124 ]; then
                     _cf_word=gave-up-refire-timeout
                     _cf_restore
+                elif [ "$RC" = 75 ] || grep -q 'kind=usage-pause-dirty' <<< "$_cf_first"; then
+                    # Usage-gate pause. A resume replays the flag and pushes this fix, and a
+                    # paused tooled edit asks a human to inspect this worktree.
+                    _cf_fixed=1
                 elif [ -z "$_cf_first" ]; then
                     _cf_word=gave-up-refire-no-result
+                    _cf_restore
+                # A presync dirty refusal on the re-fire is no fix: restore it the same way
+                # as a re-fire that printed no RESULT line.
+                elif grep -qF '(presync DIVERGED-DIRTY)' <<< "$_cf_first"; then
+                    _cf_word=gave-up-refire-dirty
+                    _cf_restore
+                elif { [ "$RC" != 0 ] || [[ "$_cf_first" == 'RESULT: post-plan DECLINED'* ]]; } \
+                     && _cf_unpublished; then
+                    # The run ended without pushing the fix. Left on disk, the next run stops
+                    # on DIVERGED-CONFLICT with no RESULT line. The attempt record blocks a loop.
+                    _cf_word=gave-up-refire-unshipped
                     _cf_restore
                 else
                     _cf_fixed=1
@@ -977,7 +1032,7 @@ notify() {
     first_result=$(grep -m1 '^RESULT:' "$LOG" 2>/dev/null || true)
     if [ "$RC" = 124 ]; then
         verdict="TIMED OUT"
-    elif grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
+    elif [ "${RC:-}" = 75 ] || grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
         || grep -q '^RESULT: post-plan PAUSED' "$LOG" 2>/dev/null; then
         # Usage-gate pause: nothing to fix, the coordinator resumes it after the reset.
         verdict="PAUSED"
@@ -1068,6 +1123,9 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                 *"terminal=shipped-armed"*)  verdict="READY" ;;
                 *"terminal=shipped-held"*)   verdict="HELD" ;;
                 *"terminal=rebased-held"*)  verdict="REBASED" ;;
+                # A presync refusal never starts the harness, so no verdict comment exists.
+                # Leave the verdict empty: the rc!=0 branch shows post-plan-now's own lines.
+                *"(presync DIVERGED-"*)     ;;
                 *"BLOCKED"*|*"FAILED"*)      verdict="NOT READY" ;;
             esac
         fi
@@ -1200,6 +1258,7 @@ else
         rebased-held)
             _ppf_outcome="rebased"
             _ppf_reason="rebase-only"
+            grep -q 'red-CI rescue:' <<< "$_ppf_result" && _ppf_reason="red-ci-rescue"
             ;;
         shipped-armed|already-shipped|shipped-held)
             case "$_ppf_terminal" in
@@ -1212,7 +1271,7 @@ else
             if grep -q '^RESULT: post-plan DECLINED' <<< "$_ppf_result"; then
                 _ppf_outcome="declined"
                 _ppf_reason="holdrepeat"
-            elif grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
+            elif [ "$RC" = 75 ] || grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
                 || grep -q '^RESULT: post-plan PAUSED' <<< "$_ppf_result"; then
                 _ppf_outcome="paused"
                 _ppf_reason="usage-gate"
@@ -1221,6 +1280,9 @@ else
                 _ppf_reason=$(printf '%s\n' "$_ppf_result" | sed -n 's/.*tree proof failed://p' \
                     | grep -oE '(^|[[:space:]])[0-9]+ [0-9]+ [^[:space:]]+' \
                     | awk '{print $NF}' | awk '!s[$0]++' | paste -sd' ' - || true)
+                if [ -z "$_ppf_reason" ] && grep -qF '(presync DIVERGED-CONFLICT)' <<< "$_ppf_result"; then
+                    _ppf_reason="presync-conflict"
+                fi
                 [ -n "$_ppf_reason" ] || _ppf_reason="rebase-continue-failed"
             else
                 _ppf_outcome="failed"
@@ -1289,13 +1351,14 @@ RUNNER_EOF
         ljob_submit "$LABEL" "$LOG" "$RUNNER"
     }
     _print_fleet() {
-        local _sc_arg="" _ro_arg=""
+        local _sc_arg="" _ro_arg="" _rc_arg=""
         [[ ",$STATE_CHANGED_PRS," == *",$PR,"* ]] && _sc_arg=--state-changed
         [[ ",$REBASE_ONLY_PRS," == *",$PR,"* ]] && _ro_arg=--rebase-only
+        [[ ",$RED_CI_RESCUE_PRS," == *",$PR,"* ]] && _rc_arg=--red-ci-rescue
         if [[ ",$HOLDREPEAT_FIX_PRS," == *",$PR,"* ]]; then
             echo "DRY(invocation) PR #${PR}: ${POST_PLAN_FLEET_POSTPLAN_FIX:-$ROOT/bin/postplan-fix} --holdrepeat $PR"
         else
-            echo "DRY(invocation) PR #${PR}: $ROOT/bin/post-plan-now --pr $PR --foreground${ALLOW_TEST_ONLY_ARG:+ $ALLOW_TEST_ONLY_ARG}${_sc_arg:+ $_sc_arg}${_ro_arg:+ $_ro_arg}"
+            echo "DRY(invocation) PR #${PR}: $ROOT/bin/post-plan-now --pr $PR --foreground${ALLOW_TEST_ONLY_ARG:+ $ALLOW_TEST_ONLY_ARG}${_sc_arg:+ $_sc_arg}${_ro_arg:+ $_ro_arg}${_rc_arg:+ $_rc_arg}"
         fi
         ljob_submit_print "$LABEL" "$LOG" "$RUNNER"
     }

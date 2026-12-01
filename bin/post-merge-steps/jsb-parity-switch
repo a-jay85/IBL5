@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step: switch the JSB parity loop to local mode (one integration branch).
+# bin/post-merge-run runs it as `bash jsb-parity-switch --pr <N>`. It accepts only that form.
+# Steps run in order and each one is safe to rerun:
+#   a  uninstall the hourly watcher
+#   b  refuse while the loop lock or the port lock is live, or jsb-native is not clean main
+#   c  create the integration worktree when missing
+#   d  fold open PR 4449 into the integration branch, then close it
+#   e  merge jsb-parity-local-mode into jsb-native main
+#   f  migrate the ledger to mode local
+#   g  replace the loop prompt (file and T3 stored copy)
+#   h  dry-run begin up to the replay
+#   i  reinstall the watcher and DM a summary
+# Any failure DMs the step name and exits 1 with the watcher still uninstalled.
+set -uo pipefail
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+usage() { printf 'jsb-parity-switch: usage: jsb-parity-switch --pr <N>\n' >&2; exit 2; }
+{ [ $# -eq 2 ] && [ "$1" = --pr ] && [[ "$2" =~ ^[0-9]+$ ]]; } || usage
+PR="$2"
+
+REPO=a-jay85/IBL5
+FOLD_PR=4449
+FOLD_BRANCH=jsb-port-pl-0025-r2
+TASK_ID='scheduled-task:04d5fc90-ec3a-4787-b415-6a372988da4c'
+
+# The main checkout holds jsb-native. Worktrees of it sit in the IBL5-worktrees sibling folder.
+case "$(basename "$(dirname "$ROOT")")" in
+    IBL5-worktrees) MAIN="$(dirname "$(dirname "$ROOT")")/IBL5"; WT_BASE="$(dirname "$ROOT")" ;;
+    *) MAIN="$ROOT"; WT_BASE="$(dirname "$ROOT")/IBL5-worktrees" ;;
+esac
+INTEG_WT="$WT_BASE/jsb-parity-integration"
+JSBN="$MAIN/jsb-native"
+LOOP_PY="tools/parity_loop/parity_loop.py"
+PDIR="$HOME/claude-plans/_scripts/jsb-parity-loop"
+DB="$HOME/.t3/userdata/statev2.sqlite"
+DM="$ROOT/bin/discord-dm"
+SUMMARY=""
+OTHER_PRS=""
+
+log() { printf 'jsb-parity-switch: %s\n' "$*"; }
+note() { SUMMARY="$SUMMARY$1; "; log "$1"; }
+fail() {
+    log "step $1 failed"
+    "$DM" "jsb-parity-switch (PR #$PR): step $1 failed. The watcher stays uninstalled. Fix it, then rerun the step." || true
+    exit 1
+}
+run_step() { local name="$1"; shift; "$@" || fail "$name"; }
+
+pid_live() { # <lock dir>: the pid file holds "<pid> ..."; pid 0 is a session lock
+    local p
+    p="$(cut -d' ' -f1 "$1/pid" 2>/dev/null)" || return 1
+    case "$p" in ''|0|*[!0-9]*) return 1 ;; esac
+    kill -0 "$p" 2>/dev/null
+}
+
+step_a() { "$ROOT/bin/jsb-parity-watch-setup" --uninstall; }
+
+step_b() {
+    local common
+    pid_live "$JSBN/parity/state/loop.lock" && { log "loop lock is live"; return 1; }
+    common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)" || return 1
+    pid_live "$common/jsb-parity-port.lock" && { log "port lock is live"; return 1; }
+    [ "$(git -C "$JSBN" rev-parse --abbrev-ref HEAD)" = main ] || { log "jsb-native is not on main"; return 1; }
+    [ -z "$(git -C "$JSBN" status --porcelain)" ] || { log "jsb-native is dirty"; return 1; }
+}
+
+step_c() {
+    [ -d "$INTEG_WT" ] && return 0
+    "$ROOT/bin/wt-new" jsb-parity-integration
+}
+
+step_d() {
+    local state sha have c
+    state="$(gh pr view "$FOLD_PR" --repo "$REPO" --json state --jq .state)" || return 1
+    if [ "$state" = OPEN ]; then
+        gh pr merge "$FOLD_PR" --repo "$REPO" --disable-auto || log "auto-merge was not armed on #$FOLD_PR"
+        git -C "$INTEG_WT" fetch origin master || return 1
+        git -C "$INTEG_WT" fetch origin "$FOLD_BRANCH" || return 1
+        have="$(git -C "$INTEG_WT" log --format=%B origin/master..HEAD)" || return 1
+        while IFS= read -r sha; do
+            [ -n "$sha" ] || continue
+            case "$have" in *"cherry picked from commit $sha"*) continue ;; esac
+            if ! git -C "$INTEG_WT" cherry-pick -x "$sha"; then
+                git -C "$INTEG_WT" cherry-pick --abort || true
+                return 1
+            fi
+            c=1
+        done < <(git -C "$INTEG_WT" rev-list --reverse --no-merges origin/master..FETCH_HEAD)
+        gh pr close "$FOLD_PR" --repo "$REPO" --comment "Folded into jsb-parity-integration (local parity mode)." || return 1
+        note "folded #$FOLD_PR${c:+ (new commits)} and closed it"
+    else
+        note "#$FOLD_PR is $state, skipped"
+    fi
+    OTHER_PRS="$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName \
+        --jq '.[] | select(.headRefName | test("^jsb-(port|capture)-")) | "#\(.number) \(.headRefName)"' 2>/dev/null | tr '\n' ' ')" || true
+}
+
+step_e() {
+    git -C "$JSBN" fetch origin || return 1
+    git -C "$JSBN" rev-parse --verify -q origin/jsb-parity-local-mode > /dev/null || return 0
+    git -C "$JSBN" merge-base --is-ancestor origin/jsb-parity-local-mode origin/main && return 0
+    # A rerun after a failed push finds the merge already in local main; push it anyway.
+    if ! git -C "$JSBN" merge-base --is-ancestor origin/jsb-parity-local-mode main; then
+        if ! git -C "$JSBN" merge --no-edit origin/jsb-parity-local-mode; then
+            git -C "$JSBN" merge --abort || true
+            return 1
+        fi
+    fi
+    git -C "$JSBN" push origin main
+}
+
+step_f() { (cd "$JSBN" && python3 "$LOOP_PY" migrate-local --ibl5 "$MAIN"); }
+
+sql_q() { printf '%s' "${1//\'/\'\'}"; }
+
+# stored_equals <file>: prints 1 when the stored prompt equals the file, 0 or empty otherwise.
+stored_equals() {
+    sqlite3 -cmd '.timeout 5000' "$DB" \
+        "SELECT hex(prompt) = hex(readfile('$(sql_q "$1")')) FROM scheduled_tasks WHERE task_id='$TASK_ID';"
+}
+
+step_g() {
+    local src="$JSBN/tools/parity_loop/PROMPT.local.md" stamp bak changes
+    [ -f "$src" ] || { log "missing $src"; return 1; }
+    if ! cmp -s "$src" "$PDIR/PROMPT.md"; then
+        stamp="$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$PDIR" || return 1
+        [ ! -f "$PDIR/PROMPT.md" ] || cp "$PDIR/PROMPT.md" "$PDIR/PROMPT.md.bak-$stamp" || return 1
+        cp "$src" "$PDIR/PROMPT.md" || return 1
+        printf '%s: PROMPT.md replaced by tools/parity_loop/PROMPT.local.md (local parity mode switch, PR #%s).\n' \
+            "$(date +%Y-%m-%d)" "$PR" >> "$PDIR/CHANGELOG.md" || return 1
+    fi
+    [ -f "$DB" ] || { log "no T3 database at $DB"; return 1; }
+    if [ "$(stored_equals "$src")" = 1 ]; then
+        note "stored prompt already current"
+        return 0
+    fi
+    bak="$DB.bak-$(date +%Y%m%d-%H%M%S)"
+    sqlite3 "$DB" ".backup '$(sql_q "$bak")'" || return 1
+    chmod 600 "$bak" || return 1
+    # Only the prompt column is written or read. The webhook columns are never selected.
+    changes="$(sqlite3 -cmd '.timeout 5000' "$DB" \
+        "UPDATE scheduled_tasks SET prompt = CAST(readfile('$(sql_q "$src")') AS TEXT) WHERE task_id='$TASK_ID'; SELECT changes();")" || return 1
+    [ "$changes" = 1 ] || { log "prompt UPDATE changed $changes rows"; return 1; }
+    [ "$(stored_equals "$src")" = 1 ] || { log "stored prompt differs after the UPDATE"; return 1; }
+    note "stored prompt replaced (backup $bak)"
+}
+
+step_h() {
+    local out status
+    out="$(cd "$JSBN" && timeout 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
+    status="$(printf '%s' "$out" | jq -rs '.[-1].status // empty')" || return 1
+    case "$status" in
+        ''|waiting|blocked) log "begin dry run status: ${status:-none}"; return 1 ;;
+    esac
+    note "dry run status $status"
+}
+
+step_i() { "$ROOT/bin/jsb-parity-watch-setup"; }
+
+run_step a step_a
+run_step b step_b
+run_step c step_c
+run_step d step_d
+run_step e step_e
+run_step f step_f
+run_step g step_g
+run_step h step_h
+run_step i step_i
+
+"$DM" "jsb-parity-switch (PR #$PR) done: ${SUMMARY}watcher reinstalled. Other open port or capture PRs: ${OTHER_PRS:-none}" || true
+log "done"

@@ -88,7 +88,7 @@ $approvals
 CARD
 }
 
-write_card "$FIX" 4241 \
+write_card "$FIX" 4241 fidelity='fidelity-evidence: pass | CURRENT' \
     approvals=$'Owner approvals:\n  1. 2026-11-27T10:00:00Z approve head a9c6f71 (PR head unchanged)\n     words: "ship it"'
 write_card "$FIX" 4242 \
     ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none' \
@@ -111,9 +111,14 @@ write_card "$FIX" 4250 threads=$'1\n  bin/alpha:3 claude: <img src=x onerror=1>'
 write_card "$FIX" 4251 \
     ci='pass=40 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)'
 write_card "$FIX" 4252 \
-    verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed | STALE (reviewed tree a9c6f71, head tree 3f9e2b1)'
-write_card "$FIX" 4253
-write_card "$FIX" 4254 mss=DIRTY
+    verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed | STALE (reviewed tree a9c6f71, head tree 3f9e2b1)' \
+    fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: other_helper. | CURRENT"
+write_card "$FIX" 4253 \
+    fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: none. | CURRENT"
+write_card "$FIX" 4254 mss=DIRTY \
+    fidelity='fidelity-evidence: OUTPUT CHANGED on 1 of 12 past PRs for parse_verdict. | CURRENT'
+write_card "$FIX" 4255 \
+    ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none'
 # Held but left out of the judgment, so its GitHub title is the one rendered.
 write_card "$FIX" 4260 mss=BLOCKED title='chore(held): keep 3f9e2b1 for review'
 
@@ -164,7 +169,8 @@ write_judgment "$JUDGMENT" \
     "$(call_entry 4251 'Owner gate only' 'Sign off')" \
     "$(call_entry 4252 'Stale review' 'Wait for review')" \
     "$(call_entry 4253 'Near misses' 'checks 3 and 4, option (a)' '"why_next": "Cap fix 20261127 deadbeef a9c6f71"')" \
-    "$(call_entry 4254 'Dirty unflagged' 'Merge it')"
+    "$(call_entry 4254 'Dirty unflagged' 'Merge it')" \
+    "$(call_entry 4255 'Red checks' 'Fix checks')"
 
 # --- helpers --------------------------------------------------------------------
 
@@ -282,7 +288,7 @@ case_bot_handled_row_hidden() {
 case_hidden_count_line() {
     need_main || return 1
     has '<p class="hidden-count">The bot is handling 1 more PR.</p>' "$MAIN_HTML" output || return 1
-    has 'shown=14 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
+    has 'shown=12 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
 }
 
 case_one_way_door_risky_note() {
@@ -302,31 +308,22 @@ case_not_ready_current_broken() {
     has '❌' "$bot" c-bot
 }
 
-case_fetch_failed_never_fine() {
-    local row
+# No card without live state: an unread PR (a failed fetch, or a card with a
+# line missing) gets no row and no card, and the footer names it instead.
+case_fetch_failed_no_card() {
+    local n
     need_main || return 1
-    row="$(line_of pr 4244)" || return 1
-    lacks '✅' "$row" "4244 row"
-}
-
-case_fetch_failed_field_stays_visible() {
-    local row tests
-    need_main || return 1
-    row="$(line_of pr 4245)" || return 1
-    tests="$(cell c-tests "$row")" || return 1
-    has '❌' "$tests" c-tests || return 1
-    has 'Could not read' "$tests" c-tests || return 1
-    has '<td class="c-comments">✅</td>' "$row" "4245 row"
-}
-
-case_missing_line_stays_visible() {
-    local row css
-    need_main || return 1
-    row="$(line_of pr 4246)" || return 1
-    # Every status cell reads fine, so only the missing line keeps this row up.
-    for css in c-tests c-comments c-bot c-undo; do
-        has "<td class=\"$css\">✅</td>" "$row" "4246 row" || return 1
+    for n in 4244 4245 4246; do
+        lacks "pull/$n\"" "$MAIN_HTML" output || return 1
+        lacks "id=\"card-$n\"" "$MAIN_HTML" output || return 1
     done
+}
+
+case_fetch_failed_named_in_footer() {
+    need_main || return 1
+    has 'Could not read the live state of' "$MAIN_HTML" output || return 1
+    has '#4244, #4245, #4246' "$MAIN_HTML" output || return 1
+    has 'so no card was made' "$MAIN_HTML" output
 }
 
 case_dirty_shows_conflict_behind_silent() {
@@ -435,12 +432,52 @@ case_card_body_click_closes() {
     has "closest('a')" "$MAIN_HTML" output
 }
 
-case_merge_danger_one_item_per_part() {
+# A green card carries only the call: no size, no merge-danger line, and no
+# live-state field that reads fine. Those stay in the PR body.
+case_green_card_only_the_call() {
     local card
     need_main || return 1
     card="$(line_of card 4241)" || return 1
-    has '<h4>Merge danger</h4><ul><li><b>Door:</b> two-way</li><li><b>Blast radius:</b> dev tooling</li><li><b>Why:</b> fixture row.</li></ul>' \
-        "$card" "4241 card"
+    has 'Merge it' "$MAIN_HTML" output || return 1
+    local gone
+    for gone in 'Merge danger' 'Size:' 'Checks:' 'Review:' 'Owner approvals' 'Your earlier OK' \
+        'Bot run' 'Screenshots' 'Live state' 'What blocks it' 'Blast radius'; do
+        lacks "$gone" "$card" "4241 card" || return 1
+    done
+    has '<h4>Options</h4>' "$card" "4241 card" || return 1
+    # A current clean comparison is hidden. A changed one, or one that left a
+    # changed symbol unchecked, still shows.
+    card="$(line_of card 4253)" || return 1
+    lacks 'Plan-fidelity check' "$card" "4253 card" || return 1
+    card="$(line_of card 4252)" || return 1
+    has 'Plan-fidelity check: same output on' "$card" "4252 card" || return 1
+    card="$(line_of card 4254)" || return 1
+    has 'Plan-fidelity check: OUTPUT CHANGED' "$card" "4254 card"
+}
+
+# A one-way door is a blocker, so its merge-danger parts come back, one item each.
+case_merge_danger_one_item_per_part() {
+    local card
+    need_main || return 1
+    card="$(line_of card 4243)" || return 1
+    has '<li><b>Door:</b> one-way</li><li><b>Blast radius:</b> dev tooling</li><li><b>Why:</b> fixture row.</li>' \
+        "$card" "4243 card"
+}
+
+# Each blocker shows: failing checks, open comments, an unread field, a running
+# bot, a stale review and an OK the head moved past.
+case_blockers_listed() {
+    local card
+    need_main || return 1
+    card="$(line_of card 4255)" || return 1
+    has '<h4>What blocks it</h4>' "$card" "4255 card" || return 1
+    has 'Failing checks: Meta checks, ShellCheck' "$card" "4255 card" || return 1
+    card="$(line_of card 4250)" || return 1
+    has 'Open comments: 1' "$card" "4250 card" || return 1
+    card="$(line_of card 4249)" || return 1
+    has 'Review: READY' "$card" "4249 card" || return 1
+    has 'Your earlier OK:' "$card" "4249 card" || return 1
+    has 'PR head moved past it' "$card" "4249 card"
 }
 
 case_no_button_in_output() {
@@ -893,12 +930,12 @@ case_discord_json_matches_bot_fixture() {
 
 CASES=(
     green_row_all_fine bot_handled_row_hidden hidden_count_line one_way_door_risky_note
-    not_ready_current_broken fetch_failed_never_fine fetch_failed_field_stays_visible
-    missing_line_stays_visible dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
+    not_ready_current_broken fetch_failed_no_card fetch_failed_named_in_footer
+    dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
     no_sha_in_visible_text
     stale_paren_stripped risk_evidence_own_line html_escapes_model_and_github_text word_headers_fixed_order
     pr_number_and_title_split card_summary_says_more card_body_click_closes
-    merge_danger_one_item_per_part
+    merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed judgment_rejects_hold_code
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag

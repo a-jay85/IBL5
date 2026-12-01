@@ -80,6 +80,12 @@ class _Git:
     def diff_vs_base(self):
         return "diff"
 
+    def branch(self):
+        return "demo"
+
+    def conformance_files(self, base="origin/master"):
+        return []
+
 
 def _setup(monkeypatch, tmp_path, *items, fp=FP):
     path = _verdict(tmp_path, *(items or (BLOCKER,)))
@@ -186,6 +192,7 @@ class _ArmInputs:
     failed_checks: list = dataclasses.field(default_factory=list)
     gate_backtest_status: object = None
     gate_backtest_reason: object = None
+    parity_lane: str = "unchecked"
     fidelity_gate_edit_only: object = None
     fidelity_blocking_findings: object = None
     llm_safety_holds: list = dataclasses.field(default_factory=list)

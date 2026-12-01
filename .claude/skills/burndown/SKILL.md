@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-11-04
+last_verified: 2026-12-01
 ---
 
 # /burndown
@@ -105,6 +105,8 @@ Parse only the final `LEDGER:` line. `LEDGER: none` on the first round means all
 delta issues are in flight or over budget. Show the SKIP rows and stop. On a later
 round it means the run is full or out of candidates. Go to step 6.
 
+A plan file, a queue entry or a worktree's plan holds an issue in flight only when it commits to it. That means a ref right after a closing keyword (`closes`, `fixes`, `resolves` or `refs`, in any case or tense), or any ref inside the plan's `## Backlog issues` section. Fenced lines never count, unless the fence is still open at the end of the file. A bare mention, such as a deferral under `## Deferred Security Gaps` or `## Out of Scope`, leaves the issue free to pick. An open PR body still holds every issue it mentions.
+
 Under `bin/burndown-loop`, a first-round `LEDGER: none` also writes the batch's empty
 sentinel (the path in `IBL5_BURNDOWN_EMPTY_SENTINEL`). The loop calls a batch empty only
 when that file exists. A live-unknown round (exit 1) writes no sentinel. Run step 4
@@ -115,6 +117,8 @@ labels are `blocked`, `out-of-repo`, and `deferred`. A human adds `deferred` to 
 that needs its own design pass before any run should pick it. A
 `cleared blocked on #N` line on stderr means the blocking PR closed and the item is
 eligible again.
+
+**Repeat-skip park.** Selection prints `SKIP #N ... repeat-skip: ...` for an issue whose free-text skips (`why=`, no skip label) fell on 2 or more distinct days. The park lasts 3 days from the latest such skip; after that, selection offers the issue again. A pair is skipped when either member is parked. Selection computes the park from the ledgers on every run and writes nothing to GitHub. A human adds `deferred` to stop an item for good. To list the current parks, source `bin/lib/burndown.sh` and run `bd_repeat_skips`.
 
 **5. Per picked item** (read items with `jq .items[]` from the ledger path), in ledger
 order:
@@ -159,7 +163,8 @@ Check `gh auth status`, then rerun `bin/backlog burndown-tag <n> reason=...`.
 W="${TMPDIR:-/tmp}/burndown-run"
 f="$W/prompt-<n>.md"
 bin/backlog burndown-prompt <ledger> <n> <slug> [--after <L1>]... \
-    --evidence "$W/liveness-<n>.txt" > "$f" && bin/plan-now "$f"
+    --evidence "$W/liveness-<n>.txt" > "$f" \
+    && bin/backlog burndown-fire <ledger> <n> <slug> "$f"
 ```
 
 Pass every earlier ledger of this run as `--after` so the `Do not touch` list covers the
@@ -177,11 +182,15 @@ Its `Do not touch` list carries the paths of every other live item. No other ite
 list names it, so a collision with it surfaces as a merge conflict, fixed when the
 later PR rebases.
 
-`bin/plan-now` runs in its default queue mode. Never start automouse early. Then:
-
-```bash
-bin/backlog burndown-record <ledger> <n> route=plan slug=<slug> status=queued
-```
+`burndown-fire` runs `bin/plan-now` in its default queue mode and records the item. Never start automouse early.
+Exit 0 means the plan is queued, and the script recorded `route=plan slug=<slug> status=queued`.
+When `bin/plan-now` exits 4, its tier gate saw the selection tier and its own fresh hint disagree, with one side `xhigh`.
+`burndown-fire` then rewrites the Step 3 directive to `plan-architect` and fires once more with `--tier-ok`.
+So a hinted-up item and a hinted-down `xhigh` item both plan on Opus, because a Fable run needs the owner's OK.
+Any other failure records `status=skipped why=burndown-fire exit <code>`, which frees the unit. Report the stderr.
+Never pass `--tier-ok` yourself, and never fire an item a second time.
+A run that prints `burndown-fire: plan-now accepted` and no `burndown-fire: recorded` line fired the plan and then failed the ledger write. Report it, and never record that item as skipped.
+A run that prints neither line stopped before firing. Record `status=skipped why=burndown-fire exit <code>` for it.
 
 **Ad-hoc route.** `bin/wt-new <slug>` (base master). Spawn one
 `Agent(subagent_type: "sonnet-5-5")` per ad-hoc item with `model` omitted. Items with path refs hold

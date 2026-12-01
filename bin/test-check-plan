@@ -606,8 +606,9 @@ fi
 
 # ---------------------------------------------------------------------------
 # Gate [NC]: near-cap byte-capped Critical Files target needs a budget-cuts
-# marker. Every case measures headroom at HEAD (CHECK_PLAN_BUDGET_REF=HEAD) so
-# CI and local runs read the same tree. Sizes are computed per run, never pinned.
+# marker. Cases measure headroom at HEAD (CHECK_PLAN_BUDGET_REF=HEAD) so CI and
+# local runs read the same tree; gateNC-empty-ref measures at the default ref.
+# Sizes are computed per run, never pinned.
 # `bin/test-check-plan gateNC` runs these alone.
 # ---------------------------------------------------------------------------
 if [ -z "$TCP_ONLY" ] || [ "$TCP_ONLY" = gateNC ]; then
@@ -675,12 +676,36 @@ fi
 if _nc_run gateNC-reference-entry "$(_nc_cf "- \`$NC_LAZY\` (reference)")" RULES_LAZY_BUDGET="$NC_NEAR"; then
     _nc_expect "gateNC-reference-entry" none "[NC]"
 fi
-# 7. Base-ref env (row 13). Empty behaves like unset; an unresolvable ref skips.
-if _nc_run gateNC-empty-ref "$(_nc_cf "- \`$NC_LAZY\` (extend)")" CHECK_PLAN_BUDGET_REF= RULES_LAZY_BUDGET="$NC_NEAR"; then
-    if grep -qF '[NC] plan changes' <<< "$NC_OUT" || grep -qF '[NC] skipped' <<< "$NC_OUT"; then
-        h_pass "gateNC-empty-ref derives the base ref"
+# 7. Base-ref env (row 13). Empty behaves like unset: when origin/master or master
+# resolves, the gate must measure there and fire; a skip passes only when neither
+# does. An unresolvable explicit ref skips.
+_nc_f="$TMP/gateNC-empty-ref.md"
+_nc_cf "- \`$NC_LAZY\` (extend)" > "$_nc_f"
+if h_shard_take; then
+    _nc_def=''
+    for _nc_try in origin/master master; do
+        if git -C "$SCRIPT_DIR/.." rev-parse --verify -q "${_nc_try}^{commit}" >/dev/null; then
+            _nc_def=$_nc_try
+            break
+        fi
+    done
+    _nc_def_b=''
+    if [ -n "$_nc_def" ]; then
+        # Size the cap at the default ref: this branch may have resized the file.
+        _nc_def_b=$(cd "$SCRIPT_DIR/.." && "$NC_RULES_CAPS" --print-caps --ref="$_nc_def" |
+            awk -F'\t' -v p="$NC_LAZY" '$1 == p && $2 == "lazy" { print $4 }')
+    fi
+    if [ -n "$_nc_def" ] && [ -z "$_nc_def_b" ]; then
+        h_fail "gateNC-empty-ref" "no lazy cap row for $NC_LAZY at $_nc_def"
     else
-        h_fail "gateNC-empty-ref" "neither a violation nor a skip warning in output"
+        NC_OUT="$(env CHECK_PLAN_BUDGET_REF= RULES_LAZY_BUDGET="$((${_nc_def_b:-0} + 100))" "$GUARD" "$_nc_f" 2>&1)" || true
+        if [ -n "$_nc_def" ]; then
+            _nc_expect "gateNC-empty-ref names path" has "[NC] plan changes $NC_LAZY"
+            _nc_expect "gateNC-empty-ref measures at $_nc_def" has "100 B of headroom under its $((_nc_def_b + 100)) B cap at $_nc_def ("
+        else
+            _nc_expect "gateNC-empty-ref warns skipped" has "[NC] skipped"
+            _nc_expect "gateNC-empty-ref no violation" none "[NC] plan changes"
+        fi
     fi
 fi
 if _nc_run gateNC-bad-ref "$(_nc_cf "- \`$NC_LAZY\` (extend)")" CHECK_PLAN_BUDGET_REF=no-such-ref-xyz RULES_LAZY_BUDGET="$NC_NEAR"; then

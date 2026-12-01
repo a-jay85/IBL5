@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-11-30
+last_verified: 2026-12-01
 ---
 
 # JSB per-call trace capture
@@ -23,9 +23,9 @@ The existing traces count events per team-game. See `engine/docs/j27-foul-volume
 
 ## Landing a capture
 
-A capture lands in its own PR, before the port PR that uses it. The owner reviews that PR.
+A capture lands in its own PR, before the port PR that uses it. On a `jsb-capture-*` branch the JSB parity lane arms that PR on green CI when every changed file is a flat `engine/testdata/jsb-captures/*.jsonl` file (ADR-0292). Any other path keeps the owner hold.
 
-The jsb-native parity loop writes its capture into an IBL5 worktree named `jsb-capture-<row>`, under `engine/testdata/jsb-captures/`. That worktree ships as an owner-held capture PR (ADR-0266). `port` refuses until the file is on IBL5 `origin/master` with the same sha256. A PR that adds a capture and its evidence together holds as `capture-in-diff`. ADR-0286 (`ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md`) records this path.
+The jsb-native parity loop writes its capture into an IBL5 worktree named `jsb-capture-<row>`, under `engine/testdata/jsb-captures/`. That worktree ships as a parity-lane capture PR (ADR-0292). `port` refuses until the file is on IBL5 `origin/master` with the same sha256. A PR that adds a capture and its evidence together holds as `capture-in-diff`. ADR-0286 (`ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md`) records this path.
 
 ## Using a capture
 
@@ -33,7 +33,7 @@ Write a test named `TestTracePinned...`. Load the file with `jsbtrace.MustLoad`.
 
 ## Trace-pinned evidence
 
-A port PR that changes the golden snapshot can clear the owner hold with a `TestTracePinned*` test that loads a capture already on the base branch. Record the evidence with one `--ported` list per `--test`:
+A port PR that changes the golden snapshot can clear the owner hold with a `TestTracePinned*` test that loads a capture already on the base branch. The holds in this section and in § Replay progress for port branches apply only off the JSB parity lane. An in-lane `jsb-port-*` PR arms without the trace-pinned check (see § JSB parity lane below). Record the evidence with one `--ported` list per `--test`:
 
     cd tools/postplan-harness && python3 -m harness.trace_pinned record --branch <branch> \
         --test ./internal/sim:TestTracePinnedX --capture x.jsonl \
@@ -42,6 +42,8 @@ A port PR that changes the golden snapshot can clear the owner hold with a `Test
 The capture must sit under `engine/testdata/jsb-captures/` on the base branch, with the recorded sha256 and a size of at most 8 MiB. A capture over the cap holds as `capture-too-large`. An entry that names another capture host holds as `capture-bad-host`.
 
 List every non-test engine `.go` file the PR changes for that routine. The check holds the PR when a changed non-test engine `.go` file is in no list, or when the pinned test executes no added line of a listed file. A comment-only edit, a pure deletion, a rename, and any file under `engine/cmd/` therefore hold for the owner. The reason strings live in `tools/postplan-harness/harness/trace_pinned.py`.
+
+The check also runs a golden replay: TestGolden on a copy of the PR's engine tree, where the only package `sim` test file is the base branch's `golden_test.go`. The PR's golden files must pass it, so an edit to a test file cannot move the golden output on its own. A failed replay holds with a `golden-replay-*` reason. Keep `golden_test.go` buildable without any other test file, which `TestGoldenDriverSelfContained` checks. This replay is separate from the replay progress check below.
 
 ### Replay progress for port branches
 
@@ -71,6 +73,17 @@ The jsb-native loop reads this tool only through the flags above, and it waits o
 - `run_day` in `diverge.py` replays one recorded day through this tool and raises when the tool exits nonzero.
 
 On the recorder side, `record_hook.js` flushes every second, well inside the 16 s idle window that ends a Sim Day in `simdays.py`. `tracehost.py` keeps only payloads that carry an `in`, `d` or `mark` key and drops the rest.
+
+## JSB parity lane
+
+The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) lets a parity PR arm on green CI with no owner step. Arming checks every changed path against the allowlist for the branch kind:
+
+- A `jsb-port-*` branch may change `.go` files directly in `engine/internal/sim/` other than `golden_test.go`, the two sim golden files, its own `engine/trace-evidence/<branch>.json`, and this runbook.
+- A `jsb-capture-*` branch may change only flat `engine/testdata/jsb-captures/*.jsonl` files. Each file must exist, hold more than 0 bytes, and stay at or under the 8 MiB capture cap.
+
+One path outside the list keeps the owner hold on condition (7). Red CI and the plan-fidelity verdict still hold a lane PR.
+
+When a replay result blocks a row, the parity loop parks that row and starts the next untraced row. The owner hears once, through the `all-parked` blocker, when no untraced row is left and no port is in flight. A new recording of a parked row lets the loop retry it.
 
 ## Rows blocked on a richer capture
 

@@ -34,6 +34,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -49,6 +50,7 @@ from harness import approval_ledger
 from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
+from harness import parity_lane
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
                              resolve_owner_approval, select_fidelity_verdict, split_docs_refresh_rules_diffs)
@@ -106,6 +108,9 @@ from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_lo
 # ── SIGTERM handler — abort any in-progress rebase before the process dies ───
 _active_git: "LiveGit | None" = None  # set once in run() for the isolated/live path
 _active_audit: "list[str] | None" = None  # the live run's audit list; read by the SIGTERM handler
+# Set while the red-CI rescue's ci-fix runs: os._exit skips its `finally`.
+_active_rescue_cleanup: "Callable[[], None] | None" = None
+_RESCUE_CLEANUP_WAIT_SECS = 90
 
 
 def _last_audit_phase(audit) -> str:
@@ -154,6 +159,22 @@ def _write_killed_line(signum: int) -> None:
         pass
 
 
+def _run_rescue_cleanup() -> None:
+    """Run the pending red-CI rescue cleanup, if any, from the SIGTERM handler. It runs
+    on a side thread with a bounded join: the interrupted main thread may hold a lock
+    the cleanup needs, and a hung gh call must not keep a killed run alive. Never raises."""
+    cleanup = _active_rescue_cleanup
+    if cleanup is None:
+        return
+    try:
+        import threading
+        worker = threading.Thread(target=cleanup, daemon=True)
+        worker.start()
+        worker.join(_RESCUE_CLEANUP_WAIT_SECS)
+    except Exception:
+        pass
+
+
 def _install_sigterm_handler() -> None:
     """Install a SIGTERM handler that cleans up any in-progress rebase."""
     import signal
@@ -172,6 +193,7 @@ def _install_sigterm_handler() -> None:
             except Exception:
                 pass
         _write_killed_line(signum)
+        _run_rescue_cleanup()
         os._exit(128 + signum)
 
     signal.signal(signal.SIGTERM, _sigterm_handler)
@@ -340,13 +362,14 @@ def run(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         worktree: str | None = None, headless: bool = True,
         plans_dir: str | None = None, live: bool = False,
         explicit_path: str | None = None,
-        probe=None, state_dir: str | None = None, rebase_only: bool = False) -> RunResult:
+        probe=None, state_dir: str | None = None, rebase_only: bool = False,
+        red_ci_rescue: bool = False) -> RunResult:
     """One pass, plus at most one re-run when a merged stacked child PR moved the
     branch after review. The re-run repeats review, CI and every arming condition
     on the adopted tree; a second move there fails closed as remote-head-diverged."""
     kw = dict(mode=mode, worktree=worktree, headless=headless, plans_dir=plans_dir,
               live=live, explicit_path=explicit_path, probe=probe,
-              state_dir=state_dir, rebase_only=rebase_only)
+              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue)
     res = _run_pass(fixture, out_dir, llm, stacked_restarts=0, defer_llm_close=True, **kw)
     if res.error_kind != "stacked-child-restart":  # no stacked child adopted
         return res
@@ -378,6 +401,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
               plans_dir: str | None = None, live: bool = False,
               explicit_path: str | None = None,
               probe=None, state_dir: str | None = None, rebase_only: bool = False,
+              red_ci_rescue: bool = False,
               stacked_restarts: int = 0,
               prior_audit: list[str] | None = None,
               defer_llm_close: bool = False) -> RunResult:
@@ -518,6 +542,15 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             if ok:
                 return _rebase_only(res, git, ro_pr, ro_hold, worktree, diff, log, out_dir,
                                     slug=slug, live=live, state_dir=state_dir, plan=plan)
+
+        if red_ci_rescue:
+            ok, why, rc_pr, rc_hold, _rc_fp = _red_ci_rescue_gate(
+                git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan)
+            if ok:
+                return _red_ci_rescue(res, git, gh, llm, rc_pr, rc_hold, worktree, diff,
+                                      log, out_dir, slug=slug, live=live,
+                                      state_dir=state_dir, plan=plan, mode=mode,
+                                      fixture=fixture, run_started=run_started)
 
         if _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log,
                               diff_body=diff, worktree=worktree):
@@ -996,7 +1029,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _owner_approval = resolve_owner_approval(
                 gh, git, pr, gh.pr_labels(), worktree,
                 bool(plan.auto_merge_false
-                     or getattr(plan, "auto_merge_value", None) == "false"))
+                     or getattr(plan, "auto_merge_value", None) == "false"),
+                branch=git.branch())
             inputs = ArmInputs(
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
                 pr_labels=gh.pr_labels(), classification=cls, findings=res.findings,
@@ -1017,6 +1051,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 trace_pinned_evidence=trace_pinned.arm_input_value(
                     getattr(plan, "hold_triggers", ()), worktree, git.branch(),
                     git.conformance_files()),
+                parity_lane=parity_lane.arm_input_value(worktree, git.branch(), git.conformance_files),
                 fidelity_gate_edit_only=second_review.selected_gate_edit_only(
                     res.fidelity or {}, pr, git.head_tree()),
                 fidelity_blocking_findings=second_review.selected_blocking_findings(
@@ -1304,6 +1339,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _nit_rec = nit_round.maybe_run(
                 res=res, inputs=inputs, decision=decision, gh=gh, llm=llm, git=git, worktree=worktree,
                 pr=pr, log=log,
+                out_dir=out_dir,  # nit round saves replaced PR bodies here
                 commit=lambda msg: _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
                                                          llm=None, res=res, ledger=True),
                 push=lambda: _push_with_gate_fix(git, log, "phase6.5-fix", llm=None, worktree=worktree,
@@ -1454,7 +1490,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             else:
                 log("phase7: watching CI (gh pr checks --watch)…")
             outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg_ci,
-                                             verify_head=True)
+                                             verify_head=True,
+                                             allow_stacked_child=(stacked_restarts == 0))
+            if outcome.stacked_child is not None:
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True)
@@ -2303,7 +2342,9 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         bg = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                             **({'verify_head': True} if _live_wt else {}))
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
-                                         **({'verify_head': True} if _live_wt else {}))
+                                         **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
+        if outcome.stacked_child is not None:
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
@@ -2488,7 +2529,8 @@ def _rederive_unsettled(log, worktree, pr, sha, outcome, names, run_started):
                         ciwatch.snapshot_checks(worktree, pr), run_started, "restarted-check")
 
 
-def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
+def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
+                    stacked_restarts=0):
     """Re-watch CI on a freshly pushed Phase 7 head. Returns (outcome, sha). Too little
     budget left skips the watch and hands back an indeterminate outcome."""
     remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
@@ -2500,9 +2542,12 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
                                         timeout=int(remaining - 120), verify_head=True)
     try:
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
-                                         timeout=int(remaining - 120), verify_head=True)
+                                         timeout=int(remaining - 120), verify_head=True,
+                                         allow_stacked_child=(stacked_restarts == 0))
     finally:
         ciwatch.reap_background_watch(bg)
+    if outcome.stacked_child is not None:
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
     if outcome.head_sha and outcome.head_sha != sha:
@@ -2558,7 +2603,8 @@ def _ci_fix_plan_text(res, fixture) -> str:
         return ""
 
 
-def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) -> list[str]:
+def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base,
+                   log=None) -> list[str]:
     """bin/check-* files this PR changes that phase 2's record blames for the red, or
     [] to run ci-fix as today. Fetches no CI log (backlog#2068). Every read failure
     fails open to []."""
@@ -2581,7 +2627,7 @@ def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) 
         return []
     present = [p for p in changed if p.startswith(cifix.OWN_GATE_PREFIX)
                and os.path.isfile(os.path.join(worktree or ".", p))]
-    return cifix.own_gate_attribution(names, recorded, present, plan_text)
+    return cifix.own_gate_attribution(names, recorded, present, plan_text, log=log)
 
 
 def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=()):
@@ -2683,7 +2729,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             # `outcome` unchanged (CI stays red).
             own_gates = _own_gate_skip(git, res, names, out_dir, worktree=worktree,
                                        plan_text=_ci_fix_plan_text(res, fixture),
-                                       diff_base=diff_base)
+                                       diff_base=diff_base, log=log)
             if skipped is None and not own_gates:
                 note = (f"ci-fix skipped - Meta checks log still in progress after "
                         f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")
@@ -2814,7 +2860,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     break
                 res.ci_head = sha
                 outcome, sha = _phase7_rewatch(gh, log, res, worktree, pr, sha,
-                                               out_dir, run_started)
+                                               out_dir, run_started,
+                                               stacked_restarts=stacked_restarts)
                 trail.append(f"dep catch-up: "
                              f"{'green' if outcome.exit_code == 0 else 'still-red'}")
                 log(f"phase7 ci-fix dep catch-up: exit={outcome.exit_code} "
@@ -2945,7 +2992,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             last = "no-change"
             _keep_reply(replies, attempt, "no-change", reply)
         else:
-            gate_hits = fidelity.denied_gate_edits(git.changed_files(f"{new}^"))
+            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^"))
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
                                                           new, log):
                 gate_hits = []
@@ -2996,9 +3043,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     try:
                         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                                          timeout=int(remaining - 120),
-                                                         verify_head=True)
+                                                         verify_head=True,
+                                                         allow_stacked_child=(stacked_restarts == 0))
                     finally:
                         ciwatch.reap_background_watch(bg)
+                    if outcome.stacked_child is not None:
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7",
                                                    outcome.evidence, disarm=True)
@@ -3040,8 +3090,9 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
                         flag, post_sticky, plan=None, master_sha=None):
     """Phase 7: re-run Phase 6.5's arming decision after the fix loop turned CI green.
 
-    Same ArmInputs, same evaluate(). Only (15), (16), (17) and current_tree are refreshed,
-    and only when the head tree is the one Phase 6.5 reviewed. Never clears on UNKNOWN.
+    Same ArmInputs, same evaluate(). Only (15), (16), (17), the JSB parity lane verdict
+    (parity_lane, ADR-0292) and current_tree are refreshed, and only when the head tree is
+    the one Phase 6.5 reviewed. Never clears on UNKNOWN.
     """
     rc = _post_fix_meta_checks(worktree, pr, flag, live=live, fixture=fixture, log=log)
     cur_tree = git.head_tree()
@@ -3061,6 +3112,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         meta_checks_status=meta_checks_clearance(flag, rc),
         failed_checks=sorted(set(outcome.failed or [])),
         gate_backtest_status=gb.status, gate_backtest_reason=gb.reason,
+        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files),
         fidelity_gate_edit_only=second_review.selected_gate_edit_only(res.fidelity or {}, pr,
                                                                       cur_tree),
         fidelity_blocking_findings=second_review.selected_blocking_findings(
@@ -3829,7 +3881,8 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
     new = dataclasses.replace(
         inputs, pr_labels=labels, llm_safety_holds=[],
-        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false))
+        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
+                                              branch=git.branch()))
     preview = evaluate(new)
     if preview.second_review_candidates:
         new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,
@@ -5757,8 +5810,10 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
         return _no(f"gate error {e!r}")
 
 
-def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir, plan):
-    """Merge origin/master, push, and stop: no review, no sticky, never armed."""
+def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug, live,
+                      state_dir, plan) -> dict:
+    """Merge origin/master, lease-push, refresh the record on an unchanged patch-id.
+    Returns the rebase_only record. Sets no terminal."""
     pre_pid = fidelity.diff_patch_id(diff)
     pre_head = git.head()
     log(f"phase2 rebase-only: prior hold {{{hold}}} is human-only; merging origin/master, no review")
@@ -5778,14 +5833,270 @@ def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live
         except Exception as e:  # noqa: BLE001 - a missed refresh only costs one full run
             log(f"phase2 rebase-only: record refresh failed ({e!r}); next cycle runs full")
     log(f"phase2 rebase-only: record_refreshed={refreshed}")
+    return {"eligible": True, "hold": hold, "pre_patch_id": pre_pid,
+            "post_patch_id": post_pid, "pushed": pushed, "noop": noop,
+            "record_refreshed": refreshed, "rebase_line": rebase_line}
+
+
+def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir, plan):
+    """Merge origin/master, push, and stop: no review, no sticky, never armed."""
+    ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
+                           live=live, state_dir=state_dir, plan=plan)
     res.pr_number = pr
-    res.rebase_only = {"eligible": True, "hold": hold, "pre_patch_id": pre_pid,
-                       "post_patch_id": post_pid, "pushed": pushed, "noop": noop,
-                       "record_refreshed": refreshed, "rebase_line": rebase_line}
-    log(f"phase2 rebase-only: {rebase_line}; pushed={pushed} noop={noop} "
-        f"patch_id_unchanged={bool(pre_pid) and pre_pid == post_pid}")
+    res.rebase_only = ro
+    log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
+        f"patch_id_unchanged={bool(ro['pre_patch_id']) and ro['pre_patch_id'] == ro['post_patch_id']}")
     res.terminal = TerminalState.REBASED_HELD
     return _finish(res, out_dir)
+
+
+def _red_ci_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan
+                        ) -> tuple[bool, str, int | None, str, str]:
+    """Decide whether a red-CI rescue may skip review. Returns (ok, reason, pr, hold, fp).
+    Fails toward the full path on any failed check or exception."""
+    def _no(why):
+        log(f"phase2 red-ci-rescue: ignored ({why}); running full path")
+        return False, why, None, "", ""
+    try:
+        if mode == "replay":
+            return _no("replay mode")
+        if not (live or state_dir is not None):
+            return _no("no state dir")
+        hr_dir = _state_dir(out_dir, live, state_dir)
+        fp = _hold_fingerprint(plan, worktree)
+        if not fp:
+            return _no("fingerprint unavailable")
+        if not holdrepeat.human_only_names(hr_dir, slug, fp):
+            return _no("last hold is not owner-only or human-only, or the record is stale")
+        if holdrepeat.red_ci_attempted(hr_dir, slug, fp):
+            return _no("ci-fix-only already ran on this tree")
+        staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
+                                capture_output=True, timeout=60)
+        if staged.returncode != 0:
+            return _no("uncommitted changes")
+        tracking = gitutil.tracking_sha(git.branch(), worktree)
+        if tracking and tracking != git.head():
+            return _no("local HEAD differs from its tracking ref")
+        pr = None
+        if live:
+            if not gh.pr_exists():
+                return _no("no open PR")
+            pr = gh.pr_number()
+            if gh.pr_auto_merge_armed(pr):
+                return _no("auto-merge is armed or unreadable")
+        rec = holdrepeat.load_record(hr_dir, slug) or {}
+        hold = ",".join(str(n) for n in sorted({e[0] for e in rec.get("hold_set") or []}))
+        return True, "eligible", pr, hold, fp
+    except Exception as e:  # noqa: BLE001 - fail toward the full path
+        return _no(f"gate error {e!r}")
+
+
+_RED_CI_PENDING_STATES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "WAITING",
+                                    "REQUESTED", "EXPECTED"})
+
+
+def _red_ci_checks_settled(gh, pr) -> bool:
+    """True only when gh pr checks lists at least one check and none is still running.
+    Any read error or an empty list is unsettled (fail closed: no ci-fix)."""
+    try:
+        checks = gh.pr_checks_json(pr) or []
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(checks) and all(
+        str(c.get("state", "")).upper() not in _RED_CI_PENDING_STATES for c in checks)
+
+
+RED_CI_UNREVIEWED_TITLE = "Unreviewed ci-fix commits (red-CI rescue)"
+RED_CI_COMMITS_UNKNOWN = "(commit list unavailable; check the PR's newest commits)"
+RED_CI_STICKY_ANCHOR = "<details><summary>Audit trail</summary>"
+
+
+def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
+    """`<short sha> <subject>` for each non-merge first-parent commit in head that base
+    lacks. First-parent drops the master commits a dep catch-up merge brings in. A
+    catch-up rebase rewrites base's commits and puts new master commits under them:
+    `--cherry-pick` drops the rewritten copies and `^master` drops master's commits.
+    A master ref that does not resolve is left out. A git error returns one placeholder
+    line, so the comment, sticky block and DM still go out."""
+    if not base or not head or base == head:
+        return []
+    wt = worktree or "."
+    argv = ["git", "-C", wt, "log", "--first-parent", "--no-merges", "--right-only",
+            "--cherry-pick", "--format=%h %s", f"{base}...{head}"]
+    try:
+        if master and subprocess.run(
+                ["git", "-C", wt, "rev-parse", "--verify", "--quiet", f"{master}^{{commit}}"],
+                capture_output=True, text=True, timeout=60).returncode == 0:
+            argv.append(f"^{master}")
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return [RED_CI_COMMITS_UNKNOWN]
+    if out.returncode != 0:
+        return [RED_CI_COMMITS_UNKNOWN]
+    return [ln for ln in out.stdout.splitlines() if ln.strip()]
+
+
+def _red_ci_unreviewed_body(commits, where: str) -> str:
+    """The notice body; `where` is "the sticky comment's" or "this comment's"."""
+    items = []
+    for c in commits:
+        if c == RED_CI_COMMITS_UNKNOWN:
+            items.append(f"- {c}")
+        else:
+            sha, _, subject = c.partition(" ")
+            items.append(f"- `{sha}` {subject}")
+    return ("The red-CI rescue rebased this PR onto origin/master and ran ci-fix with no "
+            f"review and no fidelity pass. These commits are newer than {where} "
+            "**Reviewed diff:** line:\n\n"
+            + "\n".join(items)
+            + "\n\nThis PR stays held. Auto-merge was not armed. "
+            "The next post-plan cycle runs a full review.")
+
+
+def _red_ci_mark_sticky(gh, log, pr, block) -> None:
+    """Insert block above the verdict sticky's audit trail. Every existing line stays."""
+    try:
+        lines = (gh.pr_sticky_body(pr) or "").splitlines()
+        if RED_CI_STICKY_ANCHOR not in lines:
+            log("phase7 red-ci-rescue: sticky not marked (no sticky or no audit trail)")
+            return
+        at = len(lines) - 1 - lines[::-1].index(RED_CI_STICKY_ANCHOR)
+        lines[at:at] = block.splitlines() + [""]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+    except (HarnessError, OSError, subprocess.SubprocessError) as e:
+        log(f"phase7 red-ci-rescue: sticky not marked ({e!r})")
+
+
+def _pushed_head(git, worktree, local_head) -> str:
+    """The branch head the remote holds after ci-fix. A gate-path edit or a failed push
+    leaves the fix commit only in the local branch, so local HEAD can be ahead of it.
+    A git without a push remote (test fakes, replay) reports its local HEAD."""
+    remote = getattr(git, "push_remote", None)
+    if not remote:
+        return local_head
+    try:
+        return gitutil.tracking_sha(git.branch(), worktree, remote=remote) or local_head
+    except (HarnessError, OSError, subprocess.SubprocessError):
+        return local_head
+
+
+def _red_ci_notice(gh, log, slug, pr, info) -> None:
+    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
+    commits = list(info.get("ci_fix_commits") or [])
+    if commits:
+        try:
+            gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
+        block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
+                 + _red_ci_unreviewed_body(commits, "this comment's"))
+        _red_ci_mark_sticky(gh, log, pr, block)
+    final = info.get("final_ci_exit")
+    if final == 0:
+        ci = "green"
+    elif final is None:
+        ci = "unknown (the loop stopped early)"
+    else:
+        ci = f"still red ({final})"
+    local = list(info.get("ci_fix_local_commits") or [])
+    msg = (f"red-CI rescue on {slug} PR #{pr}: rebased onto origin/master, then ci-fix ran "
+           "with no review.\n"
+           f"CI after ci-fix: {ci}\n")
+    if local:
+        msg += f"ci-fix commits not pushed, local to the worktree only ({len(local)}):\n"
+        msg += "".join(f"  {c}\n" for c in local)
+    if commits:
+        msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
+        msg += "".join(f"  {c}\n" for c in commits)
+        msg += ("The PR stays held and auto-merge is not armed. "
+                "The next post-plan cycle runs a full review.\n")
+    else:
+        msg += "ci-fix pushed no commits.\n"
+        msg += ("The PR stays held and auto-merge is not armed. "
+                "The next post-plan cycle runs the full path.\n")
+    msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
+    if not _dm(msg):
+        log("phase7 red-ci-rescue: DM not sent")
+
+
+def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *, slug, live,
+                   state_dir, plan, mode, fixture, run_started):
+    """Rebase and push like rebase-only, wait for CI, and run ci-fix alone when a check
+    other than human-signoff is red after every check settled. Never reviews, never arms;
+    every branch ends REBASED_HELD with its name in res.red_ci_rescue["outcome"]."""
+    log(f"phase2 red-ci-rescue: prior hold {{{hold}}} is owner-only or human-only; "
+        "rebasing, no review")
+    ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
+                           live=live, state_dir=state_dir, plan=plan)
+    res.pr_number = pr
+    res.rebase_only = ro
+    info = {"outcome": "", "hold": hold, "ci_fix_ran": False, "ci_fix_commits": [],
+            "ci_fix_local_commits": [], "final_ci_exit": None, "attempt_marked": False}
+
+    def end(outcome):
+        info["outcome"] = outcome
+        res.red_ci_rescue = info
+        log(f"phase7 red-ci-rescue: outcome={outcome}")
+        res.terminal = TerminalState.REBASED_HELD
+        return _finish(res, out_dir)
+
+    def mark():
+        fp_now = _hold_fingerprint(plan, worktree)
+        info["attempt_marked"] = holdrepeat.mark_red_ci_attempt(
+            _state_dir(out_dir, live, state_dir), slug, fp_now)
+        return info["attempt_marked"]
+
+    if not ro["pushed"] and not ro["noop"]:
+        return end("push-failed")
+    if not ro["pre_patch_id"] or ro["pre_patch_id"] != ro["post_patch_id"]:
+        return end("patch-id-changed")
+    outcome, sha = _phase7_rewatch(gh, log, res, worktree, pr, git.head(), out_dir, run_started)
+    info["final_ci_exit"] = outcome.exit_code
+    if outcome.exit_code == 0:
+        return end("green")
+    if outcome.exit_code != 8 or (cifix.triage(outcome.failed)[0] != "green"
+                                  and not _red_ci_checks_settled(gh, pr)):
+        mark()
+        return end("unsettled")
+    if cifix.triage(outcome.failed)[0] == "green":
+        return end("signoff-only")
+    if not mark():
+        return end("marker-failed")
+    if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
+        return end("armed")
+    pre_fix = sha
+    info["final_ci_exit"] = None
+
+    def cleanup():
+        info["ci_fix_ran"] = True
+        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
+        local_head = git.head()
+        pushed_head = _pushed_head(git, worktree, local_head)
+        master = _merge_target(git)
+        info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
+                                                       master=master)
+        info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
+                                                             local_head, master=master)
+        res.red_ci_rescue = info
+        _red_ci_notice(gh, log, slug, pr, info)
+
+    global _active_rescue_cleanup
+    _active_rescue_cleanup = cleanup
+    try:
+        sha, outcome = _ci_fix_loop(
+            git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
+            out_dir=out_dir, mode=mode, fixture=fixture, run_started=run_started,
+            md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
+        info["final_ci_exit"] = outcome.exit_code
+    finally:
+        # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
+        # a repeated notice is better than a lost one.
+        try:
+            cleanup()
+        finally:
+            _active_rescue_cleanup = None
+    return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 
 def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log, *,
@@ -6148,11 +6459,26 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                 "Fix the missing files or re-run bin/post-plan-now --force.")
     if res.terminal == TerminalState.REBASED_HELD:
         ro = res.rebase_only or {}
-        what = ("already up to date with master, nothing pushed"
-                if ro.get("noop") else "rebased onto origin/master and pushed")
-        return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; "
+        if ro.get("noop"):
+            what = "already up to date with master, nothing pushed"
+        elif ro.get("pushed") is False:  # push disabled: the branch moved only locally
+            what = "rebased onto origin/master, not pushed"
+        else:
+            what = "rebased onto origin/master and pushed"
+        note = (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; "
                 f"{what}; held for a human (prior hold {_flat(ro.get('hold') or '') or 'unknown'}); "
                 "no review run, auto-merge not armed.")
+        if res.red_ci_rescue:
+            rc = res.red_ci_rescue
+            note += f" red-CI rescue: {rc.get('outcome') or 'unknown'}"
+            n = len(rc.get("ci_fix_commits") or [])
+            if n > 0:
+                note += f"; ci-fix pushed {n} unreviewed commits"
+            n_local = len(rc.get("ci_fix_local_commits") or [])
+            if n_local > 0:
+                note += f"; {n_local} ci-fix commits local, not pushed"
+            note += "."
+        return note
 
     armed = "armed" if (res.arm and res.arm.armed) else "HELD (human merges)"
     tail = ""
@@ -6278,6 +6604,11 @@ def main() -> int:
                          "{3,7,8} (plus 12 or 18 with their owner-only kind) and the plan, "
                          "diff and harness are unchanged since that hold, rebase onto "
                          "origin/master, push, and stop before review; otherwise run normally")
+    ap.add_argument("--red-ci-rescue", action="store_true",
+                    help="red-CI rescue (live only): when the last hold is owner-only or "
+                         "human-only and its fingerprint matches, rebase and push, wait for "
+                         "CI to settle, and run ci-fix alone on a red check other than "
+                         "human-signoff; never review, never arm; otherwise run normally")
     args = ap.parse_args()
     if args.live and args.mode != "isolated":
         ap.error("--live is only valid with --mode isolated")
@@ -6285,6 +6616,10 @@ def main() -> int:
         ap.error("--plan is only valid with --mode isolated")
     if args.rebase_only and not args.live:
         ap.error("--rebase-only is only valid with --live")
+    if args.red_ci_rescue and not args.live:
+        ap.error("--red-ci-rescue is only valid with --live")
+    if args.red_ci_rescue and args.rebase_only:
+        ap.error("--red-ci-rescue and --rebase-only are mutually exclusive")
 
     fixture = None
     if args.mode == "replay":
@@ -6306,7 +6641,7 @@ def main() -> int:
 
     res = run(fixture, args.out, llm, mode=args.mode, worktree=args.worktree,
               headless=not args.interactive, live=args.live, explicit_path=args.plan,
-              rebase_only=args.rebase_only)
+              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue)
     t = ledger.totals()
     rc = exit_code_for(res)
     rc = _settle_pause_marker(res, rc)

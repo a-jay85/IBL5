@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import cifix, merge_danger
+from harness import cifix, gitutil, merge_danger
 from harness.ciwatch import CiOutcome
 from harness.state import HarnessError, RunResult, TerminalState
 
@@ -242,6 +242,19 @@ def test_char_successful_push_sets_ci_head_and_rewatches_new_sha(monkeypatch, tm
     assert r.res.ci_head == "b" * 40
     assert r.watched == ["b" * 40]
     assert _has(r.lines, "outcome=fixed")
+
+
+def test_stacked_child_at_cifix_rewatch_raises_adopted(monkeypatch, tmp_path):
+    git, gh = CiFixGit(head_shas=["b" * 40]), CiFixGh()
+    monkeypatch.setattr(runner.fidelity, "verdict_path",
+                        lambda pr: str(tmp_path / "verdict.md"))
+    child = gitutil.Reconcile("stacked-child", "c" * 40, "ev", child_prs=(41,))
+    with pytest.raises(runner.StackedChildAdopted) as exc:
+        _run(monkeypatch, tmp_path, git, gh, ScriptedLlm(), failed=["PHPUnit"],
+             rewatch=[CiOutcome(-1, [], "ev", head_sha="c" * 40, stacked_child=child)])
+    assert exc.value.phase == "phase7"
+    assert exc.value.child_prs == (41,)
+    assert gh.disarmed == [4242]
 
 
 class RerunGh(CiFixGh):

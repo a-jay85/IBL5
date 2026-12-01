@@ -156,7 +156,7 @@ check_worktree() {
     fi
 
     # Never touch protected branches
-    if [[ "$branch" == "master" || "$branch" == "main" || "$branch" == "production" ]]; then
+    if [[ "$branch" == "master" || "$branch" == "main" || "$branch" == "production" || "$branch" == "jsb-parity-integration" ]]; then
         skip_note "$wt_name" "protected branch ($branch)"
         return
     fi
@@ -482,7 +482,7 @@ if [ "$ALL" = true ]; then
         [[ -z "$bare_branch" ]] && continue
 
         # Skip protected branches
-        if [[ "$bare_branch" == "master" || "$bare_branch" == "main" || "$bare_branch" == "production" ]]; then
+        if [[ "$bare_branch" == "master" || "$bare_branch" == "main" || "$bare_branch" == "production" || "$bare_branch" == "jsb-parity-integration" ]]; then
             continue
         fi
 

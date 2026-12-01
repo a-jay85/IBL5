@@ -409,10 +409,15 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             raise _Reject("timeout")
         return remaining
 
+    thread_body_restored: list[dict] = []  # per-thread restores done inside disposition_thread
+
     def _restore_body() -> None:
-        if body_snapshot is None:  # no snapshot was requested
-            return
-        record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+        if body_snapshot is not None:
+            record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+        if thread_body_restored and (record.get("pr_body") or {}).get("restored") is not True:
+            # a thread already wrote the old body back, so the round restore found it unchanged;
+            # report the undo so keep_declines_open still keeps the declines open
+            record["pr_body"] = {"restored": True, "reason": "restored"}
 
     def _discard(cause) -> None:
         _restore_body()  # before the undo: a failed undo must not skip it
@@ -437,8 +442,10 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
         info: dict = {}
         outcome = thread_ingestion.disposition_thread(
             item, llm, git, worktree, pr, gh, log,
-            commit=commit, push=lambda: "", defer=defer, info=info,
+            commit=commit, push=lambda: "", defer=defer, info=info, body_out_dir=out_dir,
             timeout=max(1, int(min(remaining, llm_mod.TOOLED_TIMEOUT))))
+        if (info.get("pr_body") or {}).get("restored") is True:
+            thread_body_restored.append(info["pr_body"])
         record["items"].append({
             "commentId": item.get("commentId"), "outcome": outcome, "sha": None,
             "path": item.get("path"), "outdated": bool(item.get("outdated")),
@@ -609,6 +616,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             _prove_mutations()
             _rereview_conflict()
             _restore_body()  # the round committed nothing, so its body edits describe no code
+            keep_declines_open(record, defer, log)
             record["status"] = "no-change"
             acted = (items or mi or held_worked or stale
                      or record["fidelity"].get("ran")
@@ -665,6 +673,29 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             record["status"] = "aborted"
             record["reason"] = type(inflight).__name__ if inflight is not None else "interrupted"
             write_record(out_dir, record, prior)
+
+
+def keep_declines_open(record: dict, defer: list, log) -> None:
+    """Drop every decline of a round whose PR body restore wrote the old body back (backlog#2118).
+
+    The restore may have removed text a decline cites. This changes both release channels:
+    `defer` (flush posts and resolves) and `items` (prune_keys releases conditions
+    2 and 11), so the threads stay open. `defer` is filtered in place.
+    """
+    if (record.get("pr_body") or {}).get("restored") is not True:
+        return
+    defer[:] = [d for d in defer if d.get("kind") != "declined"]
+    rows = []
+    kept = 0
+    for r in record.get("items") or ():
+        if r.get("outcome") == "declined":
+            r = dict(r, outcome="skipped", kept_open=True)
+            kept += 1
+        rows.append(r)
+    if kept:
+        record["items"] = rows
+        record["declines_kept_open"] = kept
+        log(f"fix-round: PR body restored; {kept} declines kept open for a human")
 
 
 def flush(gh, pr, record: dict, pushed_sha: str, log) -> int:
@@ -778,16 +809,24 @@ def digest_rows(record: dict) -> list:
     return rows + nit_round.digest_rows((record or {}).get("nit"))
 
 
+def _no_change_clause(record: dict) -> str:
+    """The no-change clause. Declines a body restore kept open replace the declined count."""
+    kept = record.get("declines_kept_open") or 0
+    if kept:
+        return f"no code change; PR body edit undone, {kept} declines kept open"
+    declined = sum(1 for r in record.get("items") or () if r.get("outcome") == "declined")
+    return f"no code change; {declined} threads declined"
+
+
 def _round_two_clause(record: dict) -> str:
     status = record.get("status")
     items = record.get("items") or []
     fixed = sum(1 for r in items if r.get("outcome") == "fixed")
-    declined = sum(1 for r in items if r.get("outcome") == "declined")
     if status == "accepted":
         return (f"fixed {fixed} of {len(items)} items in {record.get('sha', '')[:12]}"
                 + _extra_clauses(record))
     if status == "no-change":
-        return f"no code change; {declined} threads declined" + _extra_clauses(record)
+        return _no_change_clause(record) + _extra_clauses(record)
     if status == "rejected":
         return f"discarded ({record.get('reason', '')}); this verdict is the round-1 hold"
     return f"{status} ({record.get('reason', '')})"
@@ -798,12 +837,11 @@ def _round_line(record: dict) -> str:
     status = record.get("status")
     items = record.get("items") or []
     fixed = sum(1 for r in items if r.get("outcome") == "fixed")
-    declined = sum(1 for r in items if r.get("outcome") == "declined")
     if status == "accepted":
         return (f"Fix round: fixed {fixed} of {len(items)} items in {record.get('sha', '')[:12]}; "
                 "re-reviewed and re-evaluated on the new head" + _extra_clauses(record))
-    if status == "no-change" and record.get("reevaluate"):
-        return f"Fix round: no code change; {declined} threads declined" + _extra_clauses(record)
+    if status == "no-change" and (record.get("reevaluate") or record.get("declines_kept_open")):
+        return "Fix round: " + _no_change_clause(record) + _extra_clauses(record)
     if status == "rejected":
         return (f"Fix round: discarded ({record.get('reason', '')}); "
                 "this verdict is the pre-round hold")

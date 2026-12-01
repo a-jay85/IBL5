@@ -1,6 +1,6 @@
 ---
 description: An engine port whose Go test pins a raw JSB capture already on the base branch clears its golden-snapshot hold with the trace-pinned token, checked by harness.trace_pinned, with no owner and no second reviewer.
-last_verified: 2026-11-23
+last_verified: 2026-12-01
 ---
 
 # ADR-0266: Trace-Pinned Tests Clear the Engine Golden Hold
@@ -46,3 +46,24 @@ Backlog issue a-jay85/IBL5-backlog#1930 found that the path check in the Decisio
 ## Addendum 2026-11-23: one capture-doc section and DrawSites entries pass without a declaration
 
 The pl-0027 retry port needed two edits the recorder would not let through. Removing the capture-limit test also meant rewriting its bullet in `engine/docs/jsb-trace-capture.md`, and a new routine that draws RNG needs one `DrawSites` entry, or `TestDrawSitesCoverEveryCallSite` fails. That doc now passes the path check only when every changed line sits inside its "Rows blocked on a richer capture" section and no heading line changes. The rest of the runbook, including the capture checks the owner reviews against, still holds, and so does every other engine doc. `engine/internal/sim/drawsites.go` passes without a `ported_files` declaration only when every line it adds or removes is a single `"sim.<name>": "<FUN_xxxxxxxx or empty>",` entry. `cmd/jsbreplay` reads that table only to label draws in its output, and Go coverage gives a map literal no block, so a declared entry could never meet the coverage rule. Both checks fail closed on a new or deleted file, a mode change, or any diff header beyond a plain text diff.
+
+## Addendum 2026-12-01: golden replay (condition d)
+
+A golden change driven only by an edited test file used to clear, because the path allowlist
+passes every engine `_test.go` file (backlog#1950). The gate now also replays TestGolden on a
+copy of the PR's engine tree. The copy keeps no package `sim` test file except the base
+commit's `golden_test.go`. The PR's golden files must pass that replay, so helper files,
+`init` functions, package variables in test files, and edits to the driver itself cannot move
+the golden output. Only non-test engine code can.
+
+The replay needs `golden_test.go` to build alone. `TestDeterminism` moved to
+`engine/internal/sim/golden_driver_test.go` for that reason, and `TestGoldenDriverSelfContained`
+in the same file fails the Engine check when `golden_test.go` gains a dependency on another
+test file.
+
+A trace-pinned PR whose base predates this change replays the old driver, which does not build
+alone. That PR holds with `golden-replay-absent` until it rebases.
+
+## Addendum 2026-12-01: superseded in part by ADR-0300
+
+[ADR-0300](0300-jsb-parity-local-mode.md) supersedes the loop-driving parts of this ADR. The parity loop now opens one owner-held day PR instead of a trace-pinned port PR per row. The trace-pinned check in `harness/trace_pinned.py` stays in place for any PR that uses it.

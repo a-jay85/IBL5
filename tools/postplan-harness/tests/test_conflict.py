@@ -298,3 +298,40 @@ def test_runner_logs_one_audit_line_per_accepted_adaptation_on_plain_merge(
     else:
         assert summary == []
         assert not any("adapted" in l for l in lines)
+
+
+# ── #2138: the resolver may Edit hunks in place ──────────────────────────────
+
+class _KwLlm(_Llm):
+    """_Llm that also records the keyword args of every tooled call."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.kwargs: list[dict] = []
+
+    def call_tooled(self, purpose, model, prompt, **kw):
+        self.kwargs.append(kw)
+        return super().call_tooled(purpose, model, prompt, **kw)
+
+
+def _kw_resolve(tmp_path):
+    os.makedirs(tmp_path / "bin", exist_ok=True)
+    llm = _KwLlm(["RESOLVED"], write_to=str(tmp_path / PATH))
+    assert _resolve(llm, _Run(), tmp_path, {1, 2}, branch_stage=2) == (True, "")
+    return llm
+
+
+def test_resolver_allows_edit(tmp_path):
+    kw = _kw_resolve(tmp_path).kwargs[0]
+    assert {"Read", "Write", "Edit"} <= set(kw["allowed_tools"])
+
+
+def test_resolver_keeps_bash_denied(tmp_path):
+    kw = _kw_resolve(tmp_path).kwargs[0]
+    assert "Bash" not in kw["allowed_tools"]
+    assert {"Bash", "Agent"} <= set(kw["denied_tools"])
+
+
+def test_resolver_prompt_names_edit(tmp_path):
+    assert "in place with Edit" in _kw_resolve(tmp_path).prompts[0]
+

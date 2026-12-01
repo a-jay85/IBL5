@@ -1929,6 +1929,48 @@ def test_dropped_fixer_work_restores_pr_body(tmp_path, answer, expected):
     assert gh.body == "ORIGINAL"
 
 
+def _raise_harness(kind):
+    def _fail(*_args):
+        raise HarnessError(kind, "simulated")
+    return _fail
+
+
+@pytest.mark.parametrize("commit,push,kind", [
+    (_raise_harness("commit-failed"), lambda: "never-pushed", "commit-failed"),
+    (lambda m: "local-sha", _raise_harness("push-rejected"), "push-rejected"),
+])
+def test_failed_commit_or_push_restores_pr_body(tmp_path, commit, push, kind):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    with pytest.raises(HarnessError) as ei:
+        disposition_thread(
+            THREAD_2340, _BodyEditLlm(gh), ReplayGit({"head_sha": "pre-sha"}),
+            str(tmp_path), PR, gh, lambda msg: None,
+            commit=commit, push=push, body_out_dir=str(tmp_path / "run"))
+
+    assert ei.value.kind == kind
+    assert gh.body_writes == ["ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
+class _BodyResolveFailsGh(_BodyGh):
+    def resolve_review_thread(self, pr, comment_id, body):
+        raise HarnessError("thread-resolve-failed", "simulated 502")
+
+
+def test_resolve_failure_after_push_keeps_pr_body_edit(tmp_path):
+    gh = _BodyResolveFailsGh(str(tmp_path / "gh"))
+    with pytest.raises(HarnessError) as ei:
+        disposition_thread(
+            THREAD_2340, _BodyEditLlm(gh), ReplayGit({"head_sha": "pre-sha"}),
+            str(tmp_path), PR, gh, lambda msg: None,
+            commit=lambda m: "local-sha", push=lambda: "pushed-sha",
+            body_out_dir=str(tmp_path / "run"))
+
+    assert ei.value.kind == "thread-resolve-failed"
+    assert gh.body_writes == []
+    assert gh.body == "EDITED"
+
+
 def test_dropped_thread_with_untouched_pr_body_writes_nothing(tmp_path):
     gh = _BodyGh(str(tmp_path / "gh"))
     outcome = disposition_thread(

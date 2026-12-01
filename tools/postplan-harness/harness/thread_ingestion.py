@@ -246,7 +246,8 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
     With `defer` set, the resolve reply (and any follow-up) is appended to `defer` as a dict instead of posted;
     with `timeout` set, it bounds the fixer session.
     With `body_out_dir` set, the PR body is read before the fixer runs and written back whenever
-    this returns 'declined' or 'skipped'; the replaced text is saved under `body_out_dir`.
+    this returns 'declined' or 'skipped', or raises before the push succeeds; the replaced text
+    is saved under `body_out_dir`.
     """
     cid = thread.get("commentId")
     path = thread.get("path") or ""
@@ -275,10 +276,14 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         from . import fix_round  # local import: fix_round imports this module at top level
         body_snap = fix_round.snapshot_pr_body(gh, pr, log)
 
+    restored = False
+
     def _restore_body() -> None:
-        """Put back the pre-fixer PR body. Every path that drops the fixer's work calls this."""
-        if body_snap is None:
+        """Put back the pre-fixer PR body, once. Every path that drops the fixer's work calls this."""
+        nonlocal restored
+        if body_snap is None or restored:
             return
+        restored = True
         from . import fix_round
         body_res = fix_round.restore_pr_body(
             gh, pr, body_snap, out_dir=body_save_dir(body_out_dir, "soft-drop-bodies", cid), log=log)
@@ -351,31 +356,35 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         return "declined"
 
     # Step 4: FIX
-    pre = git.head()
-    sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
-    if sha == "":
-        log(f"thread {cid}: FIX verdict but no edits")
-        _restore_body()
-        return "skipped"
+    try:
+        pre = git.head()
+        sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
+        if sha == "":
+            log(f"thread {cid}: FIX verdict but no edits")
+            _restore_body()
+            return "skipped"
 
-    hits = denied_gate_edits(git.changed_files(f"{sha}^"))
-    if hits:
-        # Soft drop: undo the local commit and leave the thread open so arming
-        # condition (11) holds the PR for a human. Fail closed if the undo did not
-        # land, so the next thread's push() can never carry a gate edit.
-        _restore_body()  # before the undo, so a failed undo still restores
-        err = git.drop_commit(pre)
-        if err or git.head() != pre:
-            raise HarnessError(
-                "gate-path-edit",
-                f"thread {cid}: gate edit in {', '.join(hits)}; undo to {pre[:12]} failed: "
-                f"{err or 'HEAD mismatch'}")
-        log(f"thread {cid}: fix touches gate path {', '.join(hits)}; dropped, thread left unresolved")
-        if info is not None:
-            info["dropped"] = True
-        return "skipped"
+        hits = denied_gate_edits(git.changed_files(f"{sha}^"))
+        if hits:
+            # Soft drop: undo the local commit and leave the thread open so arming
+            # condition (11) holds the PR for a human. Fail closed if the undo did not
+            # land, so the next thread's push() can never carry a gate edit.
+            _restore_body()  # before the undo, so a failed undo still restores
+            err = git.drop_commit(pre)
+            if err or git.head() != pre:
+                raise HarnessError(
+                    "gate-path-edit",
+                    f"thread {cid}: gate edit in {', '.join(hits)}; undo to {pre[:12]} failed: "
+                    f"{err or 'HEAD mismatch'}")
+            log(f"thread {cid}: fix touches gate path {', '.join(hits)}; dropped, thread left unresolved")
+            if info is not None:
+                info["dropped"] = True
+            return "skipped"
 
-    pushed = push()
+        pushed = push()
+    except Exception:
+        _restore_body()  # the fix never reached the PR, so its body edit must not stay
+        raise
     sha = pushed or sha
 
     if defer is not None:

@@ -484,8 +484,10 @@ def map_your_ok(value: object, lines: List[str], note: str) -> Cell:
 # --- row model ------------------------------------------------------------------
 
 def is_hidden(row) -> bool:
+    # No card without live state: an unread PR is left off the page and named
+    # in the footer instead, so the owner never decides on a guess.
     if row.any_unknown:
-        return False
+        return True
     if row.held_only:
         return False
     return not row.owner_call
@@ -541,7 +543,6 @@ def call_notes(row: Row) -> List[str]:
     notes = []
     if row.mss == "DIRTY" and row.conflict_needs_you:
         notes.append("Conflicts with master")
-    notes += ["Could not read live state"] if row.any_unknown else []
     notes += ["No call written yet"] if row.held_only else []
     return notes
 
@@ -675,11 +676,15 @@ def card_sections(row: Row) -> List[tuple]:
 
 
 def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
-    hidden_count = sum(1 for r in rows if r.hidden)
+    hidden_count = sum(1 for r in rows if r.hidden and not r.any_unknown)
+    unread = [f"#{r.number}" for r in rows if r.any_unknown]
     lines = []
     if hidden_count:
         noun = "PR" if hidden_count == 1 else "PRs"
         lines.append(("hidden-count", f"The bot is handling {hidden_count} more {noun}."))
+    if unread:
+        lines.append(("note", f"Could not read the live state of {', '.join(unread)}, "
+                              "so no card was made. The next run tries again."))
     if held_failed:
         lines.append(("note", HELD_FAILED_TEXT))
     return lines
@@ -1033,7 +1038,7 @@ def main(argv: List[str]) -> int:
         die(f"cannot write {out}: {error}")
     shown = sum(1 for r in rows if not r.hidden)
     failed = sum(1 for r in rows if r.any_unknown)
-    print(f"wrote {os.path.abspath(out)} shown={shown} hidden={len(rows) - shown} fetch_failed={failed}")
+    print(f"wrote {os.path.abspath(out)} shown={shown} hidden={len(rows) - shown - failed} fetch_failed={failed}")
     return 0
 
 

@@ -209,14 +209,17 @@ if length == 0 or any(.[]; has("errors")) then error("no pages, or GraphQL error
    ([$runs[], $ctxs[]] | map("\(st) \(nm)") | join("\u001e"))]
 | join("\u001f")'
 
-# _bpgh_ci_verdict NUM BRANCH SHA CHECKS: master lines 211-222, with continue turned into return 0.
+# _bpgh_ci_verdict NUM BRANCH SHA CHECKS: print the PR row when CHECKS ("STATE name" lines) are settled and
+# red. Any check in PENDING, QUEUED, IN_PROGRESS, WAITING, REQUESTED or EXPECTED (human-signoff aside)
+# leaves the PR unsettled; other states, STALE and unknown ones included, do not.
 _bpgh_ci_verdict() {
     local num="$1" branch="$2" sha="$3" checks="$4" pending failing
     [ -n "$checks" ] || return 0
     # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
     checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
     [ -n "$checks" ] || return 0
-    pending="$(printf '%s\n' "$checks" | grep -c '^PENDING ' 2>/dev/null || echo 0)"
+    # grep -c prints 0 and exits 1 on no match, so "|| true" keeps the single 0.
+    pending="$(printf '%s\n' "$checks" | grep -cE '^(PENDING|QUEUED|IN_PROGRESS|WAITING|REQUESTED|EXPECTED) ' 2>/dev/null || true)"
     if [ "${pending:-0}" -gt 0 ]; then
         _bpgh_log "bpgh_pr_failing_checks: PR #$num has $pending pending check(s) — not settled, skipping"
         return 0

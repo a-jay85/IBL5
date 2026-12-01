@@ -724,13 +724,16 @@ def test_opus_rung_citation_reaches_trail(tmp_path, key):
     assert _head(d) == merge
 
 
-def test_opus_context_reads_failed_resolution_once(tmp_path, key):
+def test_opus_context_reads_failed_resolution_in_windows(tmp_path, key):
+    from harness.conflict import READ_WINDOW_LINES
     from harness.conflict_ladder import _opus_context
 
     d, pre, master, _ = _a_repo(tmp_path)
     ctx = _ctx(d, key, pre, master, ("a.txt",), lambda: (False, ""))
     text = _opus_context(ctx, "a.txt", ["+keep-me"])
-    assert "Read it once." in text
+    assert "Read it once." not in text
+    assert ("Read it in windows around where the LOST lines belong, always with offset "
+            f"and limit (at most {READ_WINDOW_LINES} lines)") in text
     assert "hunk context file" in text
     assert "as well as the three stages" not in text
     assert "citations.txt" in text

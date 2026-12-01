@@ -167,10 +167,9 @@ CHAR_JSON="$(cat <<'CHAR_EOF'
 CHAR_EOF
 )"
 bpt_set_gh_graphql_ci "$(printf '%s\n' "$CHAR_JSON" | bpt_flat_to_gql 3)"
-bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization PRs, 3 pages" \
+bpt_expect_eq "r-char-1: pinned output on the 7 characterization PRs, 3 pages (PR 47 still running → skipped)" \
 "41 fix-failing sha41 lint,Unit tests,ci/legacy
-43 unknown-state sha43 lint
-47 running-e2e sha47 lint" "$(bpt_detect)"
+43 unknown-state sha43 lint" "$(bpt_detect)"
 bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
 bpt_expect_eq "r-char-3: one paginated graphql call, page size 5" "1" \
     "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")"
@@ -198,6 +197,21 @@ for st in null '"NEW_STATE"'; do   # a status off the pending list passes throug
     bpt_expect_eq "r-detect-20: FAILURE plus status $st → not read as pending, PR flagged" "72 odd-status sha72 phpunit|0" \
         "$(bpt_detect)|$(bpt_detect_err | grep -c 'pending check(s)')"
 done
+for st in QUEUED IN_PROGRESS WAITING REQUESTED EXPECTED; do   # FAILURE plus an unfinished check → not settled
+    e2e="{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}"
+    [ "$st" != EXPECTED ] || e2e='{"__typename":"StatusContext","context":"e2e","state":"EXPECTED"}'   # a commit-status state
+    bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 73 unsettled sha73 '"MERGEABLE"' '"CLEAN"' false false \
+        "[$(bpt_gql_run phpunit FAILURE),$e2e]")")"
+    bpt_expect_eq "r-detect-21: FAILURE plus $st → skipped, pending log line" "|1" \
+        "$(bpt_detect)|$(bpt_detect_err | grep -c 'PR #73 has 1 pending check(s) — not settled, skipping')"
+done
+bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 74 state-names sha74 '"MERGEABLE"' '"CLEAN"' false false \
+    "[$(bpt_gql_run 'QUEUED IN_PROGRESS lint' FAILURE),$(bpt_gql_run 'run PENDING WAITING REQUESTED EXPECTED jobs' SUCCESS)]")")"
+bpt_expect_eq "r-detect-22: state words inside a check name → not pending, PR flagged" \
+    "74 state-names sha74 QUEUED IN_PROGRESS lint|0" "$(bpt_detect)|$(bpt_detect_err | grep -c 'pending check(s)')"
+bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 75 none-pending)")"
+bpt_expect_eq "r-detect-23: no pending check → no 'integer expected' error on stderr" "75 none-pending sha75 phpunit|0" \
+    "$(bpt_detect)|$(bpt_detect_err | grep -cE 'integer (expression )?expected')"   # older bash says "integer expression expected"
 for st in QUEUED IN_PROGRESS WAITING REQUESTED; do   # the jq mapping must not rename these to PENDING
     states="$(bpt_gql_page "$(bpt_gql_pr 70 running sha70 '"MERGEABLE"' '"CLEAN"' false false \
         "[{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}]")" \

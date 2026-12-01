@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+#
+# bin/check-adr-index-duplicates — fail when ibl5/docs/decisions/README.md lists
+# the same ADR number as the first-cell id of more than one table row (backlog#1713).
+#
+# gate-backtest-argv:
+# gate-backtest-reads: ibl5/docs/decisions/README.md
+#
+# Index rows look like `| [0001](0001-....md) | Title | Status | Summary |`. Only the
+# FIRST cell counts. Later cells hold `[0226](...)` cross-references such as
+# "Superseded by [0236]", and those are not index rows. Two PRs that both claim the
+# next free number each add a row, and the merge keeps both without a text conflict;
+# this gate catches that.
+#
+# POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
+#
+# Usage: bin/check-adr-index-duplicates [path/to/README.md]
+#   Default path: ibl5/docs/decisions/README.md under the git toplevel.
+#
+# Exit codes: 0 = no duplicate, 1 = duplicate first-cell id found, 2 = usage error.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+me=check-adr-index-duplicates
+
+case "${1:-}" in
+    -h|--help)
+        echo "Usage: bin/$me [path/to/README.md]"
+        echo "  Fails when one ADR number is the first-cell id of more than one index row."
+        exit 0 ;;
+    -*) echo "$me: unknown option: $1" >&2; exit 2 ;;
+esac
+[ "$#" -le 1 ] || { echo "$me: at most one path argument" >&2; exit 2; }
+
+if [ "$#" -eq 1 ]; then
+    INDEX="$1"
+else
+    TOP=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "$me: not inside a git repository" >&2; exit 2; }
+    INDEX="$TOP/ibl5/docs/decisions/README.md"
+fi
+[ -f "$INDEX" ] || { echo "$me: index file not found: $INDEX" >&2; exit 2; }
+
+# Row regex: a `|`, optional blanks, then `[NNNN]` as the first cell's link text.
+# Anything after the first `|` cell is never inspected.
+if ! out=$(awk '
+    /^\|[ \t]*\[[0-9][0-9][0-9][0-9][0-9]*\]/ {
+        s = $0
+        sub(/^\|[ \t]*\[/, "", s)
+        id = s
+        sub(/\].*$/, "", id)
+        if (id in first) {
+            lines[id] = lines[id] ", " NR
+        } else {
+            first[id] = NR
+            lines[id] = NR
+            order[++n] = id
+        }
+        count[id]++
+    }
+    END {
+        bad = 0
+        for (i = 1; i <= n; i++) {
+            id = order[i]
+            if (count[id] > 1) {
+                printf "ADR %s is the first-cell id of %d rows (lines %s)\n", id, count[id], lines[id]
+                bad = 1
+            }
+        }
+        exit bad
+    }
+' "$INDEX"); then
+    echo "$me: duplicate ADR number in $INDEX" >&2
+    printf '%s\n' "$out" >&2
+    echo "$me: renumber the later ADR to the next free number and keep one row per number." >&2
+    exit 1
+fi
+
+echo "$me: OK (no duplicate ADR number in the index)"

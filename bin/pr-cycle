@@ -79,6 +79,13 @@
 #                            **Reviewed diff:** is fired with --rebase-only-prs: the
 #                            harness merges master, pushes, and stops before review.
 #                            BLOCKED-CHECK and non-DIRTY PRs never use it. Default: 1
+#   PR_CYCLE_RED_CI_RESCUE_HELD
+#                            0 disables the red-CI rescue. When 1, a BLOCKED-CHECK PR
+#                            whose hold record passes harness.holdrepeat
+#                            human-only-eligible and whose patch-id still matches the
+#                            sticky **Reviewed diff:** is fired with --red-ci-rescue-prs:
+#                            the harness rebases, waits for CI, and runs ci-fix alone on a
+#                            red check other than human-signoff. Default: 1
 #   PR_CYCLE_STOP_FILE       Stop file path.                  Default: $HOME/.ibl5-pr-cycle.stop
 #   PR_CYCLE_DRY_LAUNCH      With --go: emit the runner and print the submit argv; launch nothing.
 #   PR_CYCLE_TS              Timestamp token for runner/log paths (tests). Unset = date+PID at launch.
@@ -146,7 +153,8 @@
 #   * Stage 1 is exactly one post-plan-fleet --pr-list call. The call carries
 #     --allow-test-only, plus --state-changed-prs=<csv> naming the fired PRs whose live
 #     bucket is DIRTY or BLOCKED-CHECK. It also carries --rebase-only-prs=<csv> for the
-#     DIRTY ones PR_CYCLE_REBASE_ONLY_HELD selects. Its exit code is the only readiness signal; no
+#     DIRTY ones PR_CYCLE_REBASE_ONLY_HELD selects, and --red-ci-rescue-prs=<csv> for the
+#     BLOCKED-CHECK ones PR_CYCLE_RED_CI_RESCUE_HELD selects. Its exit code is the only readiness signal; no
 #     stderr text match of any kind.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -203,6 +211,7 @@ PR_CYCLE_SKIP_HELD_UNCHANGED="${PR_CYCLE_SKIP_HELD_UNCHANGED:-1}"
 PR_CYCLE_UNKNOWN_POLLS="${PR_CYCLE_UNKNOWN_POLLS:-4}"   # warm-up rounds; 0 = off
 PR_CYCLE_UNKNOWN_SLEEP="${PR_CYCLE_UNKNOWN_SLEEP:-20}"  # seconds between rounds
 PR_CYCLE_REBASE_ONLY_HELD="${PR_CYCLE_REBASE_ONLY_HELD:-1}"
+PR_CYCLE_RED_CI_RESCUE_HELD="${PR_CYCLE_RED_CI_RESCUE_HELD:-1}"
 PR_CYCLE_HOLDREPEAT_HARNESS="${PR_CYCLE_HOLDREPEAT_HARNESS:-$PR_CYCLE_MAIN_CHECKOUT/tools/postplan-harness}"
 PR_CYCLE_HOLDREPEAT_STATE_DIR="${PR_CYCLE_HOLDREPEAT_STATE_DIR:-$PR_CYCLE_HOLDREPEAT_HARNESS/out/state}"
 PR_CYCLE_HOLDREPEAT_AUTOFIX="${PR_CYCLE_HOLDREPEAT_AUTOFIX:-1}"
@@ -873,8 +882,36 @@ _rebase_only_would_apply() {
     _sticky_diff_matches "$_ro_n"
 }
 
+# _red_ci_rescue_would_apply N — exit 0 only when `harness.holdrepeat human-only-eligible`
+# returns 10 for PR N's head branch AND _sticky_diff_matches N. Every other path returns 1,
+# so the PR keeps the normal BLOCKED-CHECK path. No --worktree: the runner gate checks the
+# fingerprint. A check that fails with stderr says so, so a broken check is never silent.
+_red_ci_rescue_would_apply() {
+    local _rc_n="$1" _rc_ref _rc_h="$PR_CYCLE_HOLDREPEAT_HARNESS" _rc_rc
+    _ensure_armed_state
+    [ -f "$RUNDIR/armed-state.json" ] || return 1
+    _rc_ref="$(jq -r --argjson n "$_rc_n" '.[] | select(.number == $n) | .headRefName // ""' \
+        "$RUNDIR/armed-state.json" 2>/dev/null || true)"
+    [ -n "$_rc_ref" ] || return 1
+    [ -d "$_rc_h/harness" ] || return 1
+    set +e
+    PYTHONPATH="$_rc_h" python3 -m harness.holdrepeat human-only-eligible \
+        --state-dir "$PR_CYCLE_HOLDREPEAT_STATE_DIR" --slug "$_rc_ref" \
+        > /dev/null 2> "$RUNDIR/red-ci-rescue-$_rc_n.err"
+    _rc_rc=$?
+    set -e
+    if [ "$_rc_rc" -ne 10 ]; then
+        if [ -s "$RUNDIR/red-ci-rescue-$_rc_n.err" ]; then
+            echo "#$_rc_n — red-CI rescue check wrote an error (see $RUNDIR/red-ci-rescue-$_rc_n.err); running full path"
+        fi
+        return 1
+    fi
+    _sticky_diff_matches "$_rc_n"
+}
+
 # _stage1_state_change N BUCKET — record a DIRTY/BLOCKED-CHECK PR for --state-changed-prs,
-# and for --rebase-only-prs when it is DIRTY and _rebase_only_would_apply passes.
+# for --rebase-only-prs when it is DIRTY and _rebase_only_would_apply passes, and for
+# --red-ci-rescue-prs when it is BLOCKED-CHECK and _red_ci_rescue_would_apply passes.
 _stage1_state_change() {
     echo "$1" >> "$RUNDIR/stage1-state-changed.txt"
     if [ "$2" = DIRTY ] && [ "${PR_CYCLE_REBASE_ONLY_HELD:-1}" != "0" ] \
@@ -882,16 +919,23 @@ _stage1_state_change() {
         echo "$1" >> "$RUNDIR/stage1-rebase-only.txt"
         echo "#$1 — DIRTY, last hold was human-only and the diff is unchanged: rebase-only"
     fi
+    if [ "$2" = BLOCKED-CHECK ] && [ "${PR_CYCLE_RED_CI_RESCUE_HELD:-1}" != "0" ] \
+        && _red_ci_rescue_would_apply "$1"; then
+        echo "$1" >> "$RUNDIR/stage1-red-ci-rescue.txt"
+        echo "#$1 — BLOCKED-CHECK, last hold was owner-only or human-only and the diff is unchanged: red-CI rescue"
+    fi
 }
 
 # _stage1_route_holdrepeat_fix N — fire PR N through the fleet with --holdrepeat-fix-prs=
 # instead of skipping it. The fleet rejects a PR named in two mode lists, so N is removed
-# from the state-changed and rebase-only lists. It is not written to stage1-holdrepeat.txt.
+# from the state-changed, rebase-only and red-CI rescue lists. It is not written to
+# stage1-holdrepeat.txt.
 _stage1_route_holdrepeat_fix() {
     local _rt_f
     echo "$1" >> "$RUNDIR/stage1.txt"
     echo "$1" >> "$RUNDIR/stage1-holdrepeat-fix.txt"
-    for _rt_f in "$RUNDIR/stage1-state-changed.txt" "$RUNDIR/stage1-rebase-only.txt"; do
+    for _rt_f in "$RUNDIR/stage1-state-changed.txt" "$RUNDIR/stage1-rebase-only.txt" \
+        "$RUNDIR/stage1-red-ci-rescue.txt"; do
         if grep -qxF -- "$1" "$_rt_f" 2>/dev/null; then
             grep -vxF -- "$1" "$_rt_f" > "$_rt_f.tmp" || true
             mv "$_rt_f.tmp" "$_rt_f"
@@ -1073,6 +1117,7 @@ _stage1_list() {
     : > "$RUNDIR/stage1-holdrepeat-fix.txt"
     : > "$RUNDIR/stage1-state-changed.txt"
     : > "$RUNDIR/stage1-rebase-only.txt"
+    : > "$RUNDIR/stage1-red-ci-rescue.txt"
     : > "$RUNDIR/stage1-rescue.txt"
     : > "$RUNDIR/stage1-split.txt"
     while IFS=$'\t' read -r _sl_n _sl_needs; do
@@ -1383,13 +1428,14 @@ _stage1_fire() {
     # just these runners.
     _sc_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-state-changed.txt" 2>/dev/null | paste -sd, - || true)"
     _ro_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-rebase-only.txt" 2>/dev/null | paste -sd, - || true)"
+    _rc_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-red-ci-rescue.txt" 2>/dev/null | paste -sd, - || true)"
     _hf_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-holdrepeat-fix.txt" 2>/dev/null | paste -sd, - || true)"
     _cf_csv="$(_conflict_fix_csv)"
     set +e
     # pr-cycle's own auth probe already passed — bypass the duplicate probe in post-plan-fleet.
     STAGE1_FIRED=1
     env POST_PLAN_FLEET_AUTH_PROBE_CMD=true \
-        "$PR_CYCLE_READY_CMD" --pr-list "$_csv" --jobs "$JOBS" --go --wait --allow-test-only ${_sc_csv:+"--state-changed-prs=$_sc_csv"} ${_ro_csv:+"--rebase-only-prs=$_ro_csv"} ${_hf_csv:+"--holdrepeat-fix-prs=$_hf_csv"} ${_cf_csv:+"--conflict-fix-prs=$_cf_csv"} \
+        "$PR_CYCLE_READY_CMD" --pr-list "$_csv" --jobs "$JOBS" --go --wait --allow-test-only ${_sc_csv:+"--state-changed-prs=$_sc_csv"} ${_ro_csv:+"--rebase-only-prs=$_ro_csv"} ${_rc_csv:+"--red-ci-rescue-prs=$_rc_csv"} ${_hf_csv:+"--holdrepeat-fix-prs=$_hf_csv"} ${_cf_csv:+"--conflict-fix-prs=$_cf_csv"} \
         > "$RUNDIR/ready.out" 2> "$RUNDIR/ready.err"
     _rc=$?
     set -e
@@ -1770,9 +1816,10 @@ _report_dry_run() {
         _s1_csv="$(paste -sd, "$RUNDIR/stage1.txt")"
         _s1_sc="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-state-changed.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_ro="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-rebase-only.txt" 2>/dev/null | paste -sd, - || true)"
+        _s1_rc="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-red-ci-rescue.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_hf="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-holdrepeat-fix.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_cf="$(_conflict_fix_csv)"
-        echo "would run: post-plan-fleet --pr-list $_s1_csv --jobs $JOBS --go --wait --allow-test-only${_s1_sc:+ --state-changed-prs=$_s1_sc}${_s1_ro:+ --rebase-only-prs=$_s1_ro}${_s1_hf:+ --holdrepeat-fix-prs=$_s1_hf}${_s1_cf:+ --conflict-fix-prs=$_s1_cf}"
+        echo "would run: post-plan-fleet --pr-list $_s1_csv --jobs $JOBS --go --wait --allow-test-only${_s1_sc:+ --state-changed-prs=$_s1_sc}${_s1_ro:+ --rebase-only-prs=$_s1_ro}${_s1_rc:+ --red-ci-rescue-prs=$_s1_rc}${_s1_hf:+ --holdrepeat-fix-prs=$_s1_hf}${_s1_cf:+ --conflict-fix-prs=$_s1_cf}"
     fi
     if [ "$PR_CYCLE_RESCUE" = "0" ]; then
         echo "DIRTY rescue: disabled (PR_CYCLE_RESCUE=0) — excluded PRs stay unreachable."
@@ -1832,7 +1879,7 @@ _launch() {
         for _v in PR_CYCLE_ATTACK_CMD PR_CYCLE_TRIAGE_CMD PR_CYCLE_READY_CMD \
                   PR_CYCLE_DM_CMD PR_CYCLE_GH_CMD PR_CYCLE_MAIN_CHECKOUT \
                   PR_CYCLE_RESCUE PR_CYCLE_DIRTY_RESERVE PR_CYCLE_SKIP_READY_WHEN_ARMABLE \
-                  PR_CYCLE_SKIP_HELD_UNCHANGED PR_CYCLE_REBASE_ONLY_HELD PR_CYCLE_HARNESS_OUT PR_CYCLE_FLEET_LOG_DIR \
+                  PR_CYCLE_SKIP_HELD_UNCHANGED PR_CYCLE_REBASE_ONLY_HELD PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_HARNESS_OUT PR_CYCLE_FLEET_LOG_DIR \
                   PR_CYCLE_HOLDREPEAT_HARNESS PR_CYCLE_HOLDREPEAT_STATE_DIR PR_CYCLE_HOLDREPEAT_AUTOFIX PR_CYCLE_CONFLICT_AUTOFIX PLANS_DIR \
                   PR_CYCLE_AUTH_PROBE_CMD PR_CYCLE_PATCH_ID_CMD \
                   PR_CYCLE_STOP_FILE PR_CYCLE_RESULT_FILE PR_CYCLE_SKIP_NOTES; do

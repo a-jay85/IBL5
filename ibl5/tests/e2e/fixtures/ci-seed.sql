@@ -774,6 +774,9 @@ UPDATE ibl_plr SET dc_sf_depth = 1, sf_depth = 1, dc_c_depth = 1, c_depth = 1 WH
 -- Phoenixes (tid=14): pid=6 covers PG/SG/SF, pid=7 covers PF/C
 UPDATE ibl_plr SET dc_pg_depth = 1, pg_depth = 1, dc_sg_depth = 1, sg_depth = 1, dc_sf_depth = 1, sf_depth = 1 WHERE pid = 6;
 UPDATE ibl_plr SET dc_pf_depth = 1, pf_depth = 1, dc_c_depth = 1, c_depth = 1 WHERE pid = 7;
+-- Mark these charts as written by each player's current team, the way a GM
+-- submit does, so Next Sim and the engine bundle read them as fresh.
+UPDATE ibl_plr SET dc_teamid = teamid WHERE pid IN (1, 2, 4, 5, 6, 7, 10, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 200000030);
 
 -- ============================================================
 -- Saved depth chart configs (for depth-chart-changes test)

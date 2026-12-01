@@ -1123,6 +1123,9 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                 *"terminal=shipped-armed"*)  verdict="READY" ;;
                 *"terminal=shipped-held"*)   verdict="HELD" ;;
                 *"terminal=rebased-held"*)  verdict="REBASED" ;;
+                # A presync refusal never starts the harness, so no verdict comment exists.
+                # Leave the verdict empty: the rc!=0 branch shows post-plan-now's own lines.
+                *"(presync DIVERGED-"*)     ;;
                 *"BLOCKED"*|*"FAILED"*)      verdict="NOT READY" ;;
             esac
         fi

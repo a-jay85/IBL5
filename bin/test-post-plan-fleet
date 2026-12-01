@@ -1948,6 +1948,7 @@ cat > "$_cs51b" <<'STUB'
 #!/usr/bin/env bash
 echo "post-plan-now: worktree 'x' needs manual resolution (DIVERGED-CONFLICT)."
 echo "post-plan-now: resolve, then re-run. Nothing was changed."
+echo "RESULT: post-plan BLOCKED — rebase conflict (presync DIVERGED-CONFLICT); nothing was changed"
 echo "post-plan-now: postplan-rc=1 harness-rc=0"
 exit 3
 STUB
@@ -1965,6 +1966,10 @@ grep -qF "post-plan-now: worktree 'x' needs manual resolution" "$_DM_CAPTURE" \
     || fail "dm-links-pr: bail line missing from Fix:"
 ! grep -qF 'postplan-rc=' "$_DM_CAPTURE" \
     || fail "dm-links-pr: bookkeeping line leaked into Fix:"
+! grep -qF 'NOT READY' "$_DM_CAPTURE" \
+    || fail "dm-links-pr: presync RESULT line turned the DM into NOT READY"
+grep -qF 'runner exited rc=' "$_DM_CAPTURE" \
+    || fail "dm-links-pr: presync bail lost the runner rc verdict"
 end_case dm-links-pr-and-title-and-bail-fix
 fi
 

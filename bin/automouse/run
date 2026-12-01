@@ -944,9 +944,10 @@ launch_skip_fixers() {
             "$(ljob_job_path)" "$SELF_DIR/skip-fixer" "$fresh" "$stamp" "$fx/launched/$slug.$stamp" "$slug" > "$runner"
         chmod +x "$runner"
         if [ "$mode" = dry ]; then
-            ljob_submit_print "$label" "$flog" "$runner" >> "$log" 2>&1 || continue
+            ljob_submit_print "$label" "$flog" "$runner" >> "$log" 2>&1 || { rm -f "$fx/launched/$slug.$stamp"; continue; }
         elif ! ljob_submit "$label" "$flog" "$runner" >> "$log" 2>&1; then
             echo "skip-fixer launch failed for $slug; the run-end post keeps it." >> "$log"
+            rm -f "$fx/launched/$slug.$stamp" # no fixer exists, so no dead-fixer post and no spent attempt
             continue
         fi
         # A class c fixer only logs, so its skip stays in the run-end post.

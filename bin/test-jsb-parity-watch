@@ -269,7 +269,12 @@ case_check_verdict_near_miss() {
     day_pr_open
     gh_day_pr aaa "$ERROR_CTX"
     run_watch
-    h_eq "ERROR context has no FAILURE conclusion: no webhook" 0 "$(cnt curl)"
+    h_eq "ERROR context counts as failed: webhook" 1 "$(cnt curl)"
+    sandbox near_timeout
+    day_pr_open
+    gh_day_pr aaa '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"TIMED_OUT","name":"t"}]'
+    run_watch
+    h_eq "TIMED_OUT check counts as failed: webhook" 1 "$(cnt curl)"
     sandbox superseded_ok
     day_pr_open
     gh_day_pr aaa "$SUPERSEDED_OK"

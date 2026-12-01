@@ -88,6 +88,8 @@ INFLIGHT_FILTER='.rows[] | select(.status == "porting" or .status == "ported") |
 # A captured row is committed locally and waits for its port. The loop's port step
 # starts it, so it counts as in flight but needs no PR.
 CAPTURE_FILTER='.rows[] | select(.status == "captured") | .id'
+# Check conclusions (or status-context states) that count as a failed check.
+FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
 # Day PR on the integration branch: set and not yet merged.
 DAY_PR_FILTER='(.day_pr // null) as $d | if $d != null and (($d.merged_at // null) == null) then "open" else "none" end'
 PARITY_DIR="${JSB_WATCH_PARITY_DIR:-$MAIN_WT/jsb-native/parity}"
@@ -247,7 +249,7 @@ day_pr_failures() {
     view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid 2>/dev/null) || return 0
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0
     [ -n "$sha" ] || return 0
-    names=$(printf '%s' "$view" | jq -r '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select((.conclusion // "" | ascii_upcase) == "FAILURE") | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
+    names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
     [ -n "$names" ] || return 0
     if grep -qxF -- "day-pr:$sha" "$FIRED_SHAS" 2>/dev/null; then return 0; fi
     names=$(printf '%s' "$names" | tr -c 'A-Za-z0-9._,-' '_')

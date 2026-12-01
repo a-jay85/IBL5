@@ -113,7 +113,15 @@ failed at 01:44:30. $LONG_TAIL"
 BACKLOG_GH=false reject "ratio only" "body needs a file:line location" \
     new ci "t" "$PR
 the ratio was 3.56:1. $LONG_TAIL"
+BACKLOG_GH=false reject "ISO timestamp only" "body needs a file:line location" \
+    new ci "t" "$PR
+2026-12-01T01:44:30Z job failed. $LONG_TAIL"
 if command -v python3 >/dev/null 2>&1; then
+    mkfake case5-iso
+    OUT="$(BACKLOG_GH="$FAKE_DIR/gh" "$SCRIPT" --dry-run new ci "t" "$PR
+2026-12-01T01:44:30Z job failed in bin/backlog:83. $LONG_TAIL" 2>&1)"; RC=$?
+    [ "$RC" -eq 0 ] && ok "ISO timestamp plus real location exits 0" || fail "ISO timestamp plus real location exits 0 (got $RC)"
+    want "ISO timestamp plus real location is accepted" "$OUT" "would-create"
     mkfake case5-clock
     OUT="$(BACKLOG_GH="$FAKE_DIR/gh" "$SCRIPT" --dry-run new ci "t" "$PR
 failed at 01:44:30 in bin/backlog:83. $LONG_TAIL" 2>&1)"; RC=$?

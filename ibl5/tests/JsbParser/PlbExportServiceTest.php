@@ -35,7 +35,7 @@ class PlbExportServiceTest extends TestCase
     }
 
     /**
-     * @param array<int, array{pid: int, teamid: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
+     * @param array<int, array{pid: int, teamid: int, ordinal: int, dc_teamid: int|null, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> $charts
      */
     private function service(array $charts = []): PlbExportService
     {

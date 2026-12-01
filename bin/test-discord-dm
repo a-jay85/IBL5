@@ -1330,7 +1330,7 @@ r_bells=$(LC_ALL=C tr -cd "$BEL" <<< "$r_out" | wc -c | tr -d ' ')
 
 # bin/dev-inbox --merged. The gh stub prints what `gh pr list --jq` would print
 # (number, local merge time, branch, title, url) from $GHS/rows.<call>, or exits 1
-# when that file is missing. When $GHS/json.<call> exists, it runs the --jq
+# when that file is missing, first printing $GHS/err to stderr if it exists. When $GHS/json.<call> exists, it runs the --jq
 # expression over that file with real jq instead. It logs its list arguments to
 # $GHS/args. `gh api rate_limit` prints $GHS/left. The sleep stub records each wait instead of
 # waiting, and moves the clock $GHS/jump seconds ahead when that file exists.
@@ -1345,7 +1345,7 @@ if [ -f "$GHS/json.$n" ]; then
     while [ $# -gt 1 ] && [ "$1" != --jq ]; do shift; done
     exec jq -r "${2:?no --jq expression}" "$GHS/json.$n"
 fi
-[ -f "$GHS/rows.$n" ] || exit 1
+[ -f "$GHS/rows.$n" ] || { [ ! -f "$GHS/err" ] || cat "$GHS/err" >&2; exit 1; }
 cat "$GHS/rows.$n"
 EOF
 cat > "$GHS/sleep" <<'EOF'
@@ -1360,7 +1360,7 @@ exec /bin/date "$@"
 EOF
 chmod +x "$GHS/gh" "$GHS/sleep" "$GHS/date"
 export GHS
-ghs_reset() { rm -f "$GHS"/rows.* "$GHS"/json.* "$GHS/calls" "$GHS/slept" "$GHS/args" "$GHS/jump" "$GHS/skew"; echo 4000 > "$GHS/left"; }
+ghs_reset() { rm -f "$GHS"/rows.* "$GHS"/json.* "$GHS/err" "$GHS/calls" "$GHS/slept" "$GHS/args" "$GHS/jump" "$GHS/skew"; echo 4000 > "$GHS/left"; }
 # ghs_row <n> [age-secs]: PR <n>, merged <age> seconds ago (default 60), shown as 14:0<n>.
 ghs_row() {
     printf '%s\t%s\t2026-11-27T14:%02d:00\tbr-%s\tPR title %s\thttps://x/pull/%s\n' \
@@ -1446,6 +1446,15 @@ r_bells=$(tr -cd "$BEL" <<< "$r_out" | wc -c | tr -d ' ')
 { [ "$s2_rc" = 1 ] && grep -qF "gh pr list failed" <<< "$r_out" \
     && [[ "$r_out" != *"trying again"* ]] && [ "$r_bells" = 0 ]; } \
     && ok "S2ap --merged --once: gh failing exits 1 and promises no retry" || fail "S2ap rc=$s2_rc bells=$r_bells out=[$r_out]"
+want "S2at --merged: a silent gh failure names its exit code" "$r_out" "gh exited 1 and printed no error"
+
+# gh's own error shows under the failure line: the last 3 non-blank lines,
+# with control bytes dropped.
+ghs_reset; printf 'line one\n\nHTTP 401: Bad credentials\033[2J\nTry: gh auth login\nlast\n' > "$GHS/err"
+r_out=$(DEV_INBOX_MAX_POLLS=1 ghs_run)
+want "S2au --merged: gh's last error lines show" "$r_out" $'gh: HTTP 401: Bad credentials\ngh: Try: gh auth login\ngh: last'
+{ [[ "$r_out" != *"line one"* ]] && [[ "$r_out" != *$'\033[2J'* ]] && [[ "$r_out" != *"printed no error"* ]]; } \
+    && ok "S2av --merged: only the last 3 gh lines show, without control bytes" || fail "S2av out=[$r_out]"
 
 ghs_reset; echo 120 > "$GHS/left"; ghs_row 1 > "$GHS/rows.1"
 DEV_INBOX_MAX_POLLS=2 ghs_run >/dev/null

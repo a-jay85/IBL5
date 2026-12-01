@@ -30,6 +30,17 @@ final class SimRecapContextRepository extends \Database\BaseMysqliRepository
 {
     private const TOP_PERFORMERS_PER_SIDE = 3;
 
+    /**
+     * Injury-line codes that differ from RecordFormatter's registry abbreviation.
+     * The registry keeps 'braves' because it names images/topics/braves.png;
+     * the injuries channel uses the three-letter code.
+     *
+     * @var array<int, string>
+     */
+    private const INJURY_ABBREV_OVERRIDES = [
+        22 => 'BUF',
+    ];
+
     private LastSimRecapRepository $lastSimRecap;
 
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null, ?LastSimRecapRepository $lastSimRecap = null)
@@ -244,7 +255,8 @@ final class SimRecapContextRepository extends \Database\BaseMysqliRepository
      * was on when hurt (from_teamid). Unlike getWindowInjuries() it is not tied
      * to a box-score line, so it also lists players who never played in the window.
      * ibl_team_info has no abbreviation column, so teamAbbrev is the upper-case
-     * abbreviation from RecordFormatter's team registry, keyed by from_teamid.
+     * abbreviation from RecordFormatter's team registry, keyed by from_teamid,
+     * except where INJURY_ABBREV_OVERRIDES names a code (Braves -> BUF).
      * An id the registry lacks yields ''.
      *
      * @return list<array{pid:int,name:string,date:string,injuryDescription:string,injuryGamesMissed:int,teamid:int,teamName:string,teamAbbrev:string}>
@@ -290,7 +302,8 @@ final class SimRecapContextRepository extends \Database\BaseMysqliRepository
                 'injuryGamesMissed' => $row['injury_games_missed'],
                 'teamid'            => $row['from_teamid'],
                 'teamName'          => $teamName,
-                'teamAbbrev'        => strtoupper(RecordFormatter::teamAbbreviation($row['from_teamid'])),
+                'teamAbbrev'        => self::INJURY_ABBREV_OVERRIDES[$row['from_teamid']]
+                    ?? strtoupper(RecordFormatter::teamAbbreviation($row['from_teamid'])),
             ];
         }
 

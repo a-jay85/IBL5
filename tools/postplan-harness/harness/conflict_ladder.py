@@ -491,11 +491,15 @@ def _read_citations(key: str) -> str:
 
 
 def _opus_context(ctx: LadderContext, path: str, lines) -> str:
+    from .conflict import READ_WINDOW_LINES
+
     lost_block = "\n".join(f"LOST: {path}: {line}" for line in lines)
     return (
         "ESCALATION. An earlier resolution of this file failed the lost-work proof.\n"
         f"The file currently at {ctx.worktree}/{path} is that failed resolution. "
-        "Read it once. Take the three sides from the hunk context file named above, "
+        "Read it in windows around where the LOST lines belong, always with offset and "
+        f"limit (at most {READ_WINDOW_LINES} lines), and read each window once. "
+        "Take the three sides from the hunk context file named above, "
         "or from the stage files when the prompt lists them.\n"
         "The proof reported these lines from the branch's own change as LOST:\n"
         f"{lost_block}\n"

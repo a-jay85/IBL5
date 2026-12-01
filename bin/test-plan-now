@@ -160,13 +160,23 @@ mkdir -p "$CHECK_PLAN_MEMO_DIR"
 : > "$CHECK_PLAN_MEMO_CALLS"
 cat > "$CHECK_PLAN_MEMO" <<'MEMO_EOF'
 #!/usr/bin/env bash
-# Memo key: every argument, the plan's bytes, cwd, HOME, PATH, TMPDIR and every
-# CHECK_PLAN_* variable. A change in any of them is a miss and runs the real gate.
+# Memo key: every argument, the plan's bytes, cwd, HOME, PATH, TMPDIR, every
+# CHECK_PLAN_* variable and the commit behind each ref check-plan reads. A change
+# in any of them is a miss and runs the real gate.
 plan="${!#}"
 _h() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
+# check-plan resolves these in the repo that holds its own script. One line per
+# name, in order; a name that does not resolve hashes as "<name> missing". The
+# override variables stay unquoted: check-plan word-splits them too.
+_refs() {
+    printf '%s^{commit}\n' origin/master master HEAD \
+        ${CHECK_PLAN_MASTER_REF:-} ${CHECK_PLAN_BUDGET_REF:-} |
+        git -C "${CHECK_PLAN_MEMO_REAL%/*}" cat-file --batch-check 2>/dev/null || echo "no-git"
+}
 key=$( {
     printf '%s\n' "$@" "$PWD" "$HOME" "$PATH" "${TMPDIR:-}"
     env | grep '^CHECK_PLAN' | sort
+    _refs
     if [ -f "$plan" ]; then _h < "$plan"; else echo "no-file"; fi
 } | _h | cut -d' ' -f1)
 d="$CHECK_PLAN_MEMO_DIR/$key"
@@ -847,6 +857,64 @@ if [ "$probe_rc" -ne 0 ] && tail -n 1 "$MEMO_PARITY_CALLS" | grep -q '^miss '; t
 else
     fail "memo: same path with new bytes is a miss and gets the new verdict (rc $probe_rc)"
 fi
+
+# Refs move only in a throwaway repo. The stub resolves refs beside
+# CHECK_PLAN_MEMO_REAL, so a fake gate there brings its repo with it. --git-dir
+# and the cleared variables stop an inherited GIT_DIR from aiming these ref
+# writes at the real repository.
+MEMO_REF_REPO="$TMP/memo-ref-repo"
+MEMO_REF_GATE="$MEMO_REF_REPO/bin/check-plan"
+MEMO_REF_CALLS="$TMP/memo-ref.calls"
+memo_ref_env() {
+    env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+        -u GIT_OBJECT_DIRECTORY -u GIT_NAMESPACE \
+        CHECK_PLAN_MASTER_REF=pin CHECK_PLAN_BUDGET_REF=budget "$@"
+}
+memo_ref_git() { memo_ref_env git --git-dir="$MEMO_REF_REPO/.git" "$@"; }
+# A new commit object; moves no ref.
+memo_ref_commit() {
+    memo_ref_git -c user.name=t -c user.email=t@example.invalid \
+        commit-tree "$(memo_ref_git mktree </dev/null)" -m "$1"
+}
+# memo_ref_expect <label> <hit|miss>: the stub answers that way AND its output is
+# what the gate would print right now.
+memo_ref_expect() {
+    local out now kind
+    out=$(memo_ref_env CHECK_PLAN_MEMO_REAL="$MEMO_REF_GATE" \
+        CHECK_PLAN_MEMO_CALLS="$MEMO_REF_CALLS" "$CHECK_PLAN_MEMO" "$MEMO_ONE" 2>&1)
+    now=$(memo_ref_env "$MEMO_REF_GATE" 2>&1)
+    kind=$(tail -n 1 "$MEMO_REF_CALLS" | cut -d' ' -f1)
+    if [ "$kind" = "$2" ] && [ "$out" = "$now" ]; then
+        ok "memo refs: $1 is a $2 with the current verdict"
+    else
+        fail "memo refs: $1 is a $2 with the current verdict (got ${kind:-no call})"
+    fi
+}
+memo_ref_env git init -q "$MEMO_REF_REPO"
+mkdir -p "$MEMO_REF_REPO/bin"
+cat > "$MEMO_REF_GATE" <<'REF_GATE_EOF'
+#!/usr/bin/env bash
+for r in origin/master master HEAD "$CHECK_PLAN_MASTER_REF" "$CHECK_PLAN_BUDGET_REF"; do
+    git -C "${0%/*}" rev-parse --verify -q "${r}^{commit}" || echo "$r missing"
+done
+REF_GATE_EOF
+chmod +x "$MEMO_REF_GATE"
+MEMO_REF_C1=$(memo_ref_commit one)
+MEMO_REF_C2=$(memo_ref_commit two)
+for r in master side pin budget; do
+    memo_ref_git update-ref "refs/heads/$r" "$MEMO_REF_C1"
+done
+memo_ref_git symbolic-ref HEAD refs/heads/side
+memo_ref_expect "first call without origin/master" miss
+memo_ref_expect "unchanged refs without origin/master" hit
+memo_ref_git update-ref refs/remotes/origin/master "$MEMO_REF_C1"
+memo_ref_expect "origin/master appearing" miss
+# heads/side moves HEAD alone; pin and budget are the two override refs.
+for r in remotes/origin/master heads/master heads/side heads/pin heads/budget; do
+    memo_ref_git update-ref "refs/$r" "$MEMO_REF_C2"
+    memo_ref_expect "moved $r" miss
+    memo_ref_expect "unchanged after moving $r" hit
+done
 
 echo "── marker-omission recovery (leg B): a run that succeeded and forgot PLAN_FILE: ──"
 

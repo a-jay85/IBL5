@@ -237,6 +237,40 @@ assert_msg "gate-CR-message-names-fix" 1 'Wrap the word in parentheses' '' "$FM$
 ## Critical Files
 - `bin/check-plan`: reference.
 '
+assert_viol "gate-CR-spaced-read-only-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (read only)
+'
+assert_viol "gate-CR-spaced-caps-semicolon-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (READ ONLY; owned by a peer)
+'
+assert_viol "gate-CR-spaced-mixed-case-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (Read only)
+'
+assert_viol "gate-CR-spaced-em-dash-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (read only — a peer owns it)
+'
+assert_viol "gate-CR-spaced-prose-group-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (make the cache read only)
+- `bin/lib/critical-files.sh` (bread only)
+- `bin/test-check-plan` (make it read only the header)
+'
+assert_viol "gate-CR-spaced-prose-after-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (read only to confirm the header)
+'
+assert_viol "gate-CR-spaced-already-exempt-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (read only; reference)
+'
+assert_msg "gate-CR-spaced-message-names-fix" 1 'Write `bin/check-plan` (read-only)' '' "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (read only)
+'
 assert_msg "gate-CR-message-names-path" 1 '[CR] ## Critical Files entry `bin/check-plan` leads' '' "$FM$CF_MATRIX"'
 ## Critical Files
 - `bin/check-plan`: reference.

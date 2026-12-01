@@ -19,6 +19,8 @@ import runner
 from harness import armable, fidelity, reviewcache, schemas
 from harness.state import ArmDecision, ConditionResult, HarnessError, RunResult, TerminalState
 from tests.test_runner_replay import CANNED, _pin_verifier_worktree, run_slug  # noqa: F401 (autouse fixture)
+from tests.arming_scenarios import (UNTICKED_MANUAL_SECTION, docs_only_fixture,
+                                    php_auto_merge_false_fixture, run_scenario)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "fidelity-shadow")
@@ -62,24 +64,39 @@ class TestVerdictParsingBaseline:
         assert headings[-1] == fidelity.DIGEST_CUT
 
 
-# Pinned from one run of unmodified master code (Phase 1). `ConditionResult` names the hold
-# flag `blocked`. The replay fixtures are gitignored, so these skip where they are absent.
-ARM_BASELINE_DOCS_ONLY = (False, [(1, True), (2, False), (3, False), (4, False), (5, False), (6, False), (7, False), (8, False), (9, False), (10, False), (11, False), (12, False), (13, False), (14, False), (15, False), (16, False), (17, False), (18, True)])
-ARM_BASELINE_AUTO_MERGE_FALSE = (False, [(1, True), (2, False), (3, True), (4, False), (5, False), (6, False), (7, True), (8, False), (9, True), (10, False), (11, False), (12, False), (13, False), (14, False), (15, False), (16, False), (17, False), (18, True)])
+# Pinned against the tracked scenarios in tests/arming_scenarios.py (backlog#2145), so these
+# run in CI. Each pin is (armed, the set of BLOCKED condition numbers); test_armable.py pins
+# the condition count. `ConditionResult` names the hold flag `blocked`.
+# Docs-only: nothing blocks. The manual-testing sentinel clears (1), the two-way merge-danger
+# line clears (18), a docs-only diff fires no review agent (2), and no plan leaves (3) and (7)
+# clear. The parametrized test below changes one body input at a time.
+ARM_BASELINE_DOCS_ONLY = (True, frozenset())
+# auto_merge false: only (7) blocks, from the plan's `auto_merge: false`. (9) stays clear: the
+# diff has no destructive text and the canned safety verdict adds no hold.
+ARM_BASELINE_AUTO_MERGE_FALSE = (False, frozenset({7}))
 
 
 def _arm_snapshot(res):
-    return res.arm.armed, sorted((c.number, c.blocked) for c in res.arm.conditions)
+    return res.arm.armed, frozenset(c.number for c in res.arm.conditions if c.blocked)
 
 
 class TestArmingBaseline:
     def test_baseline_arm_decision_docs_only(self):
-        res, _ = run_slug("backlog-l6-done")
+        res, _ = run_scenario(docs_only_fixture(), CANNED)
         assert _arm_snapshot(res) == ARM_BASELINE_DOCS_ONLY
 
     def test_baseline_arm_decision_auto_merge_false(self):
-        res, _ = run_slug("request-event-logging")
+        res, _ = run_scenario(php_auto_merge_false_fixture(), CANNED)
         assert _arm_snapshot(res) == ARM_BASELINE_AUTO_MERGE_FALSE
+
+    @pytest.mark.parametrize("override, held", [
+        ({"manual_section": UNTICKED_MANUAL_SECTION}, frozenset({1})),
+        ({"merge_danger": False}, frozenset({18})),
+    ], ids=["unticked_manual_row", "no_merge_danger_line"])
+    def test_docs_only_scenario_input_drives_condition(self, override, held):
+        # Change one body input and only its condition holds.
+        res, _ = run_scenario(docs_only_fixture(**override), CANNED)
+        assert _arm_snapshot(res) == (False, held)
 
 
 # ---- Phase 2: shadow-block validator -------------------------------------------------------

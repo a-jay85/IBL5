@@ -127,6 +127,9 @@ cd "$WT"
 PRE="$(git rev-parse HEAD)"
 RESULT_DIR="$COMMON/jsb-parity-port-results"
 mkdir -p "$RESULT_DIR"
+# A result file left by an earlier run of this slug would make the watcher read a dead
+# run as finished. This run writes its own on exit.
+rm -f "$RESULT_DIR/$SLUG.json"
 
 # write_result <ok|failed> <reason>
 write_result() {

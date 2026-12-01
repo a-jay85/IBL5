@@ -23,7 +23,7 @@ DRIVER="$SCRIPT_DIR/post-plan-fleet"
 
 # bin/automouse/run exports POSTPLAN_FIRED_BY=automouse to post-plan-now, and the
 # prefire matrix stage runs this file under it. Cases must see the driver's own default.
-unset POSTPLAN_FIRED_BY
+unset POSTPLAN_FIRED_BY POSTPLAN_CONFLICT_HEAD0
 
 SCRATCH="$(mktemp -d)"
 TMP_LOGS=()
@@ -3962,6 +3962,12 @@ grep -qF 'PAUSED (usage gate)' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line: postplan-rc=75 DM lacks PAUSED ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 ! grep -qF 'runner exited' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line: postplan-rc=75 DM still says runner exited"
+# A pre-start pause exits 75 and prints no RESULT: or postplan-rc= line.
+_dm_result_case 111 'post-plan-now: paused before start' 75 <<< '{}'
+[[ "$(_outcome_of)" == paused ]] || fail "fleet-outcome-line: pre-start pause gave '$(_outcome_of)'"
+[[ "$(_reason_of)" == usage-gate ]] || fail "fleet-outcome-line: pre-start pause reason '$(_reason_of)'"
+grep -qF 'PAUSED (usage gate)' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line: pre-start pause DM lacks PAUSED ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 _dm_result_case 98 'RESULT: post-plan BLOCKED — rebase conflict, human required; ERROR terminal=failed, no PR opened. rebase-conflict: tree proof failed: 17a18 > 2 2 .claude/rules/codebase-map.md 35d35 < 3 3 .claude/rules/codebase-map.md TREE DIVERGED' <<< '{"terminal": "failed"}'
 [[ "$(_outcome_of)" == conflict ]] || fail "fleet-outcome-line: tree-proof conflict gave '$(_outcome_of)'"
 [[ "$(_reason_of)" == '.claude/rules/codebase-map.md' ]] || fail "fleet-outcome-line: conflict reason '$(_reason_of)'"
@@ -4414,6 +4420,8 @@ if [ "$(wc -l < "$CF_PPREC" | tr -d ' ')" = 1 ]; then
     echo 'RESULT: post-plan BLOCKED: rebase-conflict: tree proof failed: LOST: f.txt: +x'
 else
     echo "$CF_PP2_RESULT"
+    # CF_PP2_PUSH=1: the re-fire publishes the bot's fix before it ends.
+    [ "${CF_PP2_PUSH:-0}" = 1 ] && git -C "$CF_WT" push -q origin HEAD:branch-live >/dev/null 2>&1
     # CF_PP2_RC: the re-fire's exit code; 124 stands in for a re-fire that timed out.
     exit "${CF_PP2_RC:-0}"
 fi
@@ -4422,7 +4430,9 @@ CFSTUB
 cat > "$_CF_FIXSTUB" <<'CFSTUB'
 #!/usr/bin/env bash
 echo "argv=$*" >> "$CF_FIXREC"
-echo "postplan-fix: headless head0=$(git -C "$CF_WT" rev-parse HEAD) wt=$CF_WT"
+# CF_FIX_NO_HEAD0=1: the fix log carries no head0= line.
+[ "${CF_FIX_NO_HEAD0:-0}" = 1 ] \
+    || echo "postplan-fix: headless head0=$(git -C "$CF_WT" rev-parse HEAD) wt=$CF_WT"
 if [ "${CF_FIX_COMMIT:-0}" = 1 ]; then
     echo fix >> "$CF_WT/f.txt"
     git -C "$CF_WT" add f.txt
@@ -4450,7 +4460,7 @@ _cf_setup() {  # fresh worktree + bare origin + empty attempt record; sets _CF_H
     printf '%s  %s [branch-live]\n' "$_CF_WT" "${_CF_HEAD0:0:7}" > "$_CF_WTL"
 }
 # CF_PP2_RESULT uses ${VAR-default}: unset gets the default, an explicit empty value reaches the stub.
-_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_PP2_RESULT CF_PP2_RC
+_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH
     POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
         POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_CF_PPSTUB" \
         POST_PLAN_FLEET_POSTPLAN_FIX="$_CF_FIXSTUB" POST_PLAN_FLEET_WTL="$_CF_WTL" \
@@ -4463,10 +4473,32 @@ _cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX
     HOME="$SCRATCH" CF_PPREC="$_CF_PPREC" CF_FIXREC="$_CF_FIXREC" CF_WT="$_CF_WT" \
         CF_PP2_RESULT="${CF_PP2_RESULT-RESULT: terminal=shipped-held}" CF_PP2_RC="${CF_PP2_RC:-0}" \
         CF_FIX_WORD="${CF_FIX_WORD:-}" CF_FIX_COMMIT="${CF_FIX_COMMIT:-0}" CF_FIX_RC="${CF_FIX_RC:-0}" \
-        CF_PP1_BREAK="${CF_PP1_BREAK:-0}" \
+        CF_PP1_BREAK="${CF_PP1_BREAK:-0}" CF_PP2_PUSH="${CF_PP2_PUSH:-0}" \
+        CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" \
         bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
-_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_PP2_RESULT CF_PP2_RC CF_PCW_LIB CF_PP1_BREAK; }
+_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PCW_LIB CF_PP1_BREAK; }
+_cf_assert_restored() {  # $1 = case name: the unshipped bot fix was reset to head0
+    [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+        || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+    [[ "$(git -C "$_CF_WT" rev-parse HEAD)" == "$_CF_HEAD0" ]] \
+        || fail "$1: HEAD was not reset to head0 $_CF_HEAD0"
+    grep -qF 'post-plan-fleet: conflict-fix-restored=' "$_DM_LOG" 2>/dev/null \
+        || fail "$1: log lacks conflict-fix-restored="
+    [[ "$(_outcome_of)" == conflict-fix-gave-up ]] || fail "$1: outcome '$(_outcome_of)'"
+    [[ "$(_reason_of)" == gave-up-refire-unshipped ]] || fail "$1: reason '$(_reason_of)'"
+}
+_cf_assert_kept() {  # $1 = case name: the bot fix stays in the worktree
+    [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+        || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+    [[ "$(git -C "$_CF_WT" rev-parse HEAD)" != "$_CF_HEAD0" ]] \
+        || fail "$1: HEAD was reset to head0"
+    if grep -qF 'post-plan-fleet: conflict-fix-restored=' "$_DM_LOG" 2>/dev/null; then
+        fail "$1: log holds conflict-fix-restored="
+    fi
+    grep -qF 'post-plan-fleet: conflict-fix=committed' "$_DM_LOG" 2>/dev/null \
+        || fail "$1: log lacks conflict-fix=committed"
+}
 
 # --- case: conflict-fix-refires ---------------------------------------------------------
 if should_run "conflict-fix-refires"; then
@@ -4488,8 +4520,16 @@ grep -qF 'post-plan-fleet: conflict-fix=committed' "$_DM_LOG" 2>/dev/null \
 _cf_p1="$(sed -n 1p "$_CF_PPREC" 2>/dev/null)"; _cf_p2="$(sed -n 2p "$_CF_PPREC" 2>/dev/null)"
 [[ "$_cf_p1" == *"head0=unset "* ]] \
     || fail "conflict-fix-refires: first pass must not get head0 ($_cf_p1)"
-[[ "$_cf_p2" == *"head0=$_CF_HEAD0 "* ]] \
-    || fail "conflict-fix-refires: re-fire did not get head0 $_CF_HEAD0 ($_cf_p2)"
+[[ "$_cf_p1" != *"--conflict-head0="* ]] \
+    || fail "conflict-fix-refires: first pass must not get the flag ($_cf_p1)"
+_cf_log_head0="$(grep -m1 '^postplan-fix: headless head0=' "$_DM_LOG.conflict-fix" 2>/dev/null \
+    | sed 's/.*head0=//; s/ wt=.*//' || true)"
+[[ "$_cf_log_head0" == "$_CF_HEAD0" ]] \
+    || fail "conflict-fix-refires: fix log head0 is '$_cf_log_head0', want $_CF_HEAD0"
+[[ "$_cf_p2 " == *" --conflict-head0=$_cf_log_head0 "* ]] \
+    || fail "conflict-fix-refires: re-fire did not get --conflict-head0=$_cf_log_head0 ($_cf_p2)"
+[[ "$_cf_p2" == *"head0=unset "* ]] \
+    || fail "conflict-fix-refires: re-fire must not get head0 by env ($_cf_p2)"
 end_case conflict-fix-refires
 fi
 
@@ -4504,8 +4544,10 @@ _cf_p1="$(sed -n 1p "$_CF_PPREC" 2>/dev/null)"; _cf_p2="$(sed -n 2p "$_CF_PPREC"
     || fail "conflict-fix-refire-rebase-only: first pass lacks --rebase-only ($_cf_p1)"
 [[ "$_cf_p2" == *"--state-changed"* ]] \
     || fail "conflict-fix-refire-rebase-only: re-fire lacks --state-changed ($_cf_p2)"
-[[ "$_cf_p2" == *"head0=$_CF_HEAD0 "* ]] \
-    || fail "conflict-fix-refire-rebase-only: re-fire did not get head0 $_CF_HEAD0 ($_cf_p2)"
+[[ "$_cf_p2 " == *" --conflict-head0=$_CF_HEAD0 "* ]] \
+    || fail "conflict-fix-refire-rebase-only: re-fire did not get --conflict-head0=$_CF_HEAD0 ($_cf_p2)"
+[[ "$_cf_p2" == *"head0=unset "* ]] \
+    || fail "conflict-fix-refire-rebase-only: re-fire must not get head0 by env ($_cf_p2)"
 [[ "$_cf_p2" != *"--rebase-only"* ]] \
     || fail "conflict-fix-refire-rebase-only: re-fire still forwards --rebase-only ($_cf_p2)"
 end_case conflict-fix-refire-rebase-only
@@ -4515,13 +4557,103 @@ fi
 # Static pin: no first pass, holdrepeat re-fire or export may hand head0 on.
 if should_run "conflict-head0-only-on-refire"; then
 begin_case
-_cf_n_set="$(grep -c 'POSTPLAN_CONFLICT_HEAD0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
+_cf_n_set="$(grep -c -- '--conflict-head0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
 [[ "$_cf_n_set" == 1 ]] \
-    || fail "conflict-head0-only-on-refire: want one line setting the var, got $_cf_n_set"
-_cf_set_line="$(grep 'POSTPLAN_CONFLICT_HEAD0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
+    || fail "conflict-head0-only-on-refire: want one line passing the flag, got $_cf_n_set"
+_cf_set_line="$(grep -- '--conflict-head0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
 [[ "$_cf_set_line" == *'"$LOG.conflict-refire"'* ]] \
-    || fail "conflict-head0-only-on-refire: the setting line is not the conflict re-fire ($_cf_set_line)"
+    || fail "conflict-head0-only-on-refire: the flag line is not the conflict re-fire ($_cf_set_line)"
+_cf_n_env="$(grep -c 'POSTPLAN_CONFLICT_HEAD0=' "$SCRIPT_DIR/post-plan-fleet" || true)"
+[[ "$_cf_n_env" == 0 ]] \
+    || fail "conflict-head0-only-on-refire: the old env carrier is back ($_cf_n_env lines)"
 end_case conflict-head0-only-on-refire
+fi
+
+# --- case: conflict-refire-no-head0-no-flag ---------------------------------------------
+if should_run "conflict-refire-no-head0-no-flag"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_FIX_NO_HEAD0=1 \
+    CF_PP2_RESULT='RESULT: terminal=shipped-held' _cf_run --conflict-fix-prs="${_DM_PR}"
+[[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+    || fail "conflict-refire-no-head0-no-flag: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+_cf_p2="$(sed -n 2p "$_CF_PPREC" 2>/dev/null)"
+[[ "$_cf_p2" != *"--conflict-head0"* ]] \
+    || fail "conflict-refire-no-head0-no-flag: re-fire got a flag with no head0 ($_cf_p2)"
+end_case conflict-refire-no-head0-no-flag
+fi
+
+# --- case: conflict-refire-declined-restores --------------------------------------------
+if should_run "conflict-refire-declined-restores"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 \
+    CF_PP2_RESULT='RESULT: post-plan DECLINED — terminal=hold-repeat-declined; declined: same hold' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_restored conflict-refire-declined-restores
+end_case conflict-refire-declined-restores
+fi
+
+# --- case: conflict-refire-blocked-restores ---------------------------------------------
+if should_run "conflict-refire-blocked-restores"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=3 \
+    CF_PP2_RESULT='RESULT: post-plan BLOCKED — local pre-commit/pre-push gate denied the commit [class=adr]; ERROR terminal=failed' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_restored conflict-refire-blocked-restores
+end_case conflict-refire-blocked-restores
+fi
+
+# --- case: conflict-refire-published-failed-keeps-fix -----------------------------------
+if should_run "conflict-refire-published-failed-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=1 CF_PP2_PUSH=1 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=unknown' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-published-failed-keeps-fix
+[[ "$(git -C "$_CF_ORIGIN" rev-parse refs/heads/branch-live)" != "$_CF_ORIGIN_REF" ]] \
+    || fail "conflict-refire-published-failed-keeps-fix: the stub did not push"
+[[ "$(_outcome_of)" == failed ]] \
+    || fail "conflict-refire-published-failed-keeps-fix: outcome '$(_outcome_of)'"
+end_case conflict-refire-published-failed-keeps-fix
+fi
+
+# --- case: conflict-refire-success-mentions-declined-keeps-fix --------------------------
+if should_run "conflict-refire-success-mentions-declined-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 \
+    CF_PP2_RESULT='RESULT: post-plan complete — terminal=shipped-held after an earlier DECLINED run' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-success-mentions-declined-keeps-fix
+end_case conflict-refire-success-mentions-declined-keeps-fix
+fi
+
+# --- case: conflict-refire-prestart-pause-keeps-fix -------------------------------------
+if should_run "conflict-refire-prestart-pause-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=75 \
+    CF_PP2_RESULT='post-plan-now: paused before start' _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-prestart-pause-keeps-fix
+[[ "$(_outcome_of)" == paused ]] \
+    || fail "conflict-refire-prestart-pause-keeps-fix: outcome '$(_outcome_of)'"
+[[ "$(_reason_of)" == usage-gate ]] \
+    || fail "conflict-refire-prestart-pause-keeps-fix: reason '$(_reason_of)'"
+end_case conflict-refire-prestart-pause-keeps-fix
+fi
+
+# --- case: conflict-refire-pause-dirty-keeps-tree ---------------------------------------
+if should_run "conflict-refire-pause-dirty-keeps-tree"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=3 \
+    CF_PP2_RESULT='RESULT: post-plan BLOCKED — usage gate paused a tooled edit mid-run; ERROR terminal=failed kind=usage-pause-dirty.' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-pause-dirty-keeps-tree
+end_case conflict-refire-pause-dirty-keeps-tree
 fi
 
 # --- case: conflict-fix-gave-up-dm ------------------------------------------------------

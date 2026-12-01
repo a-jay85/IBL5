@@ -862,6 +862,13 @@ _cf_restore() {
     fi
     rm -f "/tmp/postplan-premerged-$(printf '%s' "$_cf_br" | tr '/' '-').json"
 }
+# rc 0 only when HEAD is proven absent from origin/<branch>. Fails closed like _cf_restore.
+_cf_unpublished() {
+    local _cf_br _cf_prc=0
+    _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || _cf_prc=$?
+    [ "$_cf_prc" = 1 ]
+}
 # Conflict autofix: one bounded postplan-fix --headless per (PR, head SHA), then one re-fire.
 # Gated on _hr_run = 0, so a runner takes at most one follow-up (the ceiling relies on it).
 _cf_ran=0 _cf_fixed=0 _cf_word="" _cf_rc=0 _cf_head0=""
@@ -895,12 +902,13 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
             if [ "$_cf_rc" = 0 ] && [ "$_cf_word" = committed ]; then
                 cp "$LOG" "$LOG.conflict"
                 _cf_refire_rc=0
-                # head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
+                # --conflict-head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
                 # holds the pre-fix head; that merge would replay the conflict just fixed. The
                 # fix is a new tree, so a rebase-only PR re-fires with --state-changed (what
                 # --rebase-only implies) and keeps prefire-verify, which --rebase-only skips. A
                 # red-CI rescue PR re-fires the same way: its no-review path assumes an unchanged diff.
-                POSTPLAN_CONFLICT_HEAD0="$_cf_head0" POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} ${RED_CI_RESCUE_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
+                # A flag (not env) so prefire's child tests never inherit it and a usage-pause resume replays it.
+                POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${_cf_head0:+"--conflict-head0=$_cf_head0"} ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+--state-changed} ${RED_CI_RESCUE_ARG:+--state-changed} > "$LOG.conflict-refire" 2>&1 || _cf_refire_rc=$?
                 cp "$LOG.conflict-refire" "$LOG"
                 RC=$_cf_refire_rc
                 [ "$RC" = 124 ] && echo "post-plan-now: TIMED OUT after 90m (rc=124)" >> "$LOG"
@@ -910,8 +918,18 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 elif [ "$RC" = 124 ]; then
                     _cf_word=gave-up-refire-timeout
                     _cf_restore
+                elif [ "$RC" = 75 ] || grep -q 'kind=usage-pause-dirty' <<< "$_cf_first"; then
+                    # Usage-gate pause. A resume replays the flag and pushes this fix, and a
+                    # paused tooled edit asks a human to inspect this worktree.
+                    _cf_fixed=1
                 elif [ -z "$_cf_first" ]; then
                     _cf_word=gave-up-refire-no-result
+                    _cf_restore
+                elif { [ "$RC" != 0 ] || [[ "$_cf_first" == 'RESULT: post-plan DECLINED'* ]]; } \
+                     && _cf_unpublished; then
+                    # The run ended without pushing the fix. Left on disk, the next run stops
+                    # on DIVERGED-CONFLICT with no RESULT line. The attempt record blocks a loop.
+                    _cf_word=gave-up-refire-unshipped
                     _cf_restore
                 else
                     _cf_fixed=1
@@ -999,7 +1017,7 @@ notify() {
     first_result=$(grep -m1 '^RESULT:' "$LOG" 2>/dev/null || true)
     if [ "$RC" = 124 ]; then
         verdict="TIMED OUT"
-    elif grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
+    elif [ "${RC:-}" = 75 ] || grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
         || grep -q '^RESULT: post-plan PAUSED' "$LOG" 2>/dev/null; then
         # Usage-gate pause: nothing to fix, the coordinator resumes it after the reset.
         verdict="PAUSED"
@@ -1235,7 +1253,7 @@ else
             if grep -q '^RESULT: post-plan DECLINED' <<< "$_ppf_result"; then
                 _ppf_outcome="declined"
                 _ppf_reason="holdrepeat"
-            elif grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
+            elif [ "$RC" = 75 ] || grep -q 'postplan-rc=75' "$LOG" 2>/dev/null \
                 || grep -q '^RESULT: post-plan PAUSED' <<< "$_ppf_result"; then
                 _ppf_outcome="paused"
                 _ppf_reason="usage-gate"

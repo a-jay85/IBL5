@@ -58,6 +58,7 @@ printf '%s\n' '#!/bin/bash' 'set -eu' 'x=1' >"$REPO/bin/np.sh"
 printf '%s\n' '#!/bin/bash' 'set -euo pipefail' "$BAD" >"$REPO/bin/old.sh"
 printf '%s\n' '#!/bin/bash' 'set -eu' "$BAD" >"$REPO/bin/arm.sh"
 printf '%s\n' '#!/bin/bash' 'set -eu' "$SH2" "$SH3" >"$REPO/bin/arm23.sh"
+printf '%s\n' '#!/bin/bash' 'set -eu' "echo \"\$x\" $PIPE sed -E 's/(a)/b/' $PIPE $GQ -q y" >"$REPO/bin/armq.sh"
 printf '%s\n' '#!/usr/bin/env python3' '# set -o pipefail' 'x = 1' >"$REPO/bin/tool.py"
 printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/scripts/s.sh"
 git -C "$REPO" add -A
@@ -335,5 +336,42 @@ reset_repo
 expect_env empty-env-clean 0 'OK' --since="$BASE"
 
 echo ""
+# Quoted middle stages and quoted grep patterns (backlog#1878). The masked pass hides
+# quoted text before matching, so a quoted ; & ( ) | or # no longer ends the match.
+expect_added_bad quoted-stage-sed-bre-group "echo \"\$x\" $PIPE sed 's/\\(a\\)/b/' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-sed-amp "echo \"\$x\" $PIPE sed 's/a/&&/' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-sed-ere-group "echo \"\$x\" $PIPE sed -E 's/(a)/b/' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-tr-parens "echo \"\$x\" $PIPE tr -d '()' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-cut-semicolon "echo \"\$x\" $PIPE cut -d';' -f1 $PIPE $GQ -q y"
+expect_added_bad quoted-stage-dq-semicolon "echo \"\$x\" $PIPE sed \"s/;/,/\" $PIPE $GQ -q y"
+expect_added_bad quoted-stage-hash "echo \"\$x\" $PIPE sed 's/#//' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-subst "echo \"\$x\" $PIPE $GQ -v \"\$(foo)\" $PIPE $GQ -q y"
+expect_added_bad quoted-stage-after-redirect "echo \"\$x\" 2>&1 $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-escaped-dquote "echo \"a\\\"b\" $PIPE tr -d '()' $PIPE $GQ -q y"
+expect_added_bad quoted-stage-in-subst "v=\$(echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE $GQ -q y)"
+expect_added_bad quoted-pattern-pipe "echo \"\$x\" $PIPE $GQ -E \"a${PIPE}b\" -q"
+expect_added_bad nested-dquote-subst-still-flagged "v=\"\$(echo \"\$x\" $PIPE $GQ -q y)\""
+expect_added_bad shape2-m1-then-quiet "echo \"\$x\" $PIPE $GQ -m1 -q y"
+expect_added_ok quoted-cross-command-passes "echo \"a${PIPE}b\"; f \"c\" x $PIPE $GQ -q y"
+expect_added_ok quoted-cross-command-apostrophe-passes "echo \"it's\"; f 'c' x $PIPE $GQ -c y"
+expect_added_ok quoted-stage-grep-c-passes "echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE $GQ -c y"
+expect_added_ok quoted-stage-or-join-passes "echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE$PIPE $GQ -q y"
+expect_added_ok quoted-whole-line-passes "msg=\"echo \$x $PIPE sed 's/(a)/b/' $PIPE $GQ -q y\""
+expect_added_ok quoted-unterminated-passes "echo \"\$x $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
+expect_added_ok quoted-comment-stage-passes "x=1  # echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
+
+# Full scan: arming pipefail in bin/armq.sh exposes its older quoted-stage line.
+reset_repo
+add bin/armq.sh 'set -o pipefail'
+commit_all
+expect_since arm-quoted-stage-fullscan 1 'bin/armq.sh:3:'
+
+# Long set form with nounset first (review thread 4351637004).
+reset_repo
+add bin/np.sh 'set -o nounset -o pipefail'
+add bin/np.sh "$BAD"
+commit_all
+expect_since set-nounset-long-form 1 'bin/np.sh:5:'
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -43,7 +43,8 @@
 # job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
 # live (with --launch: a prep job or a waiter for N is already live).
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
-# PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there).
+# PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there),
+# and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -159,6 +160,33 @@ fi
 
 log() { echo "$(date '+%F %T') $1" >> "$LOG"; }
 dm() { "$WT/bin/discord-dm" "$1" >/dev/null 2>&1 || log "discord-dm failed"; }
+# read_pr_head: sets HEAD. A GitHub rate-limit error waits for the reset (epoch from
+# `gh api rate_limit`, else PRRA_POLL seconds), at most 6 tries and 3900 s in all.
+# Any other failure leaves HEAD empty at once. Local copy of the wait that open PR
+# 4371 adds to bin/lib/gh-retry.sh as gh_retry_rl; switch to it once that merges.
+RL_EXHAUSTED=0
+read_pr_head() {
+  local errf tries=0 now reset pause_s deadline
+  errf=$(mktemp "${TMPDIR:-/tmp}/prra-head.XXXXXX")
+  deadline=$(( $(date +%s) + 3900 ))
+  while :; do
+    HEAD=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid 2>"$errf") || HEAD=""
+    [ -n "$HEAD" ] && break
+    grep -qiE 'API rate limit (already )?exceeded|secondary rate limit|HTTP 429' "$errf" || break
+    tries=$((tries + 1)); now=$(date +%s)
+    if [ "$tries" -ge 6 ] || [ "$now" -ge "$deadline" ]; then RL_EXHAUSTED=1; break; fi
+    reset=$(gh api rate_limit --jq '[.resources.graphql.reset, .resources.core.reset] | max' 2>/dev/null) || reset=""
+    if [[ "$reset" =~ ^[0-9]+$ ]] && [ "$reset" -gt "$now" ]; then
+      pause_s=$((reset - now + 5))
+    else
+      pause_s="${PRRA_POLL:-60}"
+    fi
+    [ "$pause_s" -gt $((deadline - now)) ] && pause_s=$((deadline - now))
+    log "rate-limited reading the PR head (try $tries); waiting ${pause_s}s for the reset"
+    sleep "$pause_s"
+  done
+  rm -f "$errf"
+}
 
 log "waiting for job pid $PID / $RESULT"
 while [ ! -s "$RESULT" ] && kill -0 "$PID" 2>/dev/null; do sleep "${PRRA_POLL:-60}"; done
@@ -174,15 +202,17 @@ if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
   dm "PR #$N: prep job ended, post-plan not fired (job blocked). See $LOG and $RESULT"
   exit 0
 fi
-HEAD=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid 2>/dev/null)
+read_pr_head
+HEADWHY="could not read the PR head"
+[ "$RL_EXHAUSTED" -eq 1 ] && HEADWHY="could not read the PR head; GitHub rate limit did not clear after 6 tries"
 if [ -z "$HEAD" ]; then
   if [ "$NORESULT" -eq 1 ]; then
-    log "skip: job exited with no result ($JOBRC_TXT); could not read the PR head"
-    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired (could not read the PR head).$JOBLOG_TXT See $LOG"
+    log "skip: job exited with no result ($JOBRC_TXT); $HEADWHY"
+    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired ($HEADWHY).$JOBLOG_TXT See $LOG"
     exit 0
   fi
-  log "skip: could not read the PR head"
-  dm "PR #$N: prep job ended, post-plan not fired (could not read the PR head). See $LOG"
+  log "skip: $HEADWHY"
+  dm "PR #$N: prep job ended, post-plan not fired ($HEADWHY). See $LOG"
   exit 0
 fi
 # gh returns the full 40-char SHA; --pre-sha may be short, so match by prefix.

@@ -407,6 +407,8 @@ def resolve_one(
                 f"Read all three before deciding. If a stage file is too large to Read "
                 f"whole, Read only the regions that match the conflicts, with offset and "
                 f"limit.\n"
+                f"Write the merged result to "
+                f"`{worktree}/{path}` with Write, or fix its conflict hunks in place with Edit.\n"
             )
             locate = ("No line ranges are known, so Read consecutive windows to the end "
                       "of the file to find every block.")
@@ -426,6 +428,11 @@ def resolve_one(
                 f"with a few unchanged lines around each. Everything outside those "
                 f"hunks already merged cleanly.\n"
                 f"Read the hunk context file once.\n"
+                f"Then Read `{worktree}/{path}` in windows: "
+                f"it is the current merged copy you start from. Fix each conflicting "
+                f"hunk in that copy with Edit, one Edit per hunk, and keep every line "
+                f"outside the hunks as that copy has it. Use Write only when Edit "
+                f"cannot express a hunk.\n"
                 f"Never Read a whole stage file under `{stage_dir}`. If one hunk needs "
                 f"more surrounding text, Read that one stage file with offset and limit "
                 f"(at most 200 lines). Never re-read lines you already read; work from "

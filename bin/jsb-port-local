@@ -89,7 +89,12 @@ if [ "$MODE" != run ]; then
     LOG="$RUN_DIR/$SLUG.log"
     {
         printf '#!/usr/bin/env bash\n'
-        printf 'exec %q --slug=%q --brief=%q --wt=%q --test=%q\n' "$SELF" "$SLUG" "$BRIEF" "$WT" "$TEST"
+        printf '%q --slug=%q --brief=%q --wt=%q --test=%q\n' "$SELF" "$SLUG" "$BRIEF" "$WT" "$TEST"
+        printf 'rc=$?\n'
+        # The runner has exited and dropped the port lock, so one watcher pass sees the
+        # finished port and wakes the loop now instead of at the next hourly tick.
+        printf '%q || true\n' "$ROOT/bin/jsb-parity-watch"
+        printf 'exit "$rc"\n'
     } > "$WRAPPER"
     chmod 755 "$WRAPPER"
     if [ "$MODE" = print ]; then

@@ -1145,6 +1145,17 @@ case_port_local_print_schedule_env() {
         *) h_contains "PATH holds /opt/homebrew/bin" "$p" "/opt/homebrew/bin"; h_pass "/opt/homebrew/bin comes before /usr/bin" ;;
     esac
     h_exists "wrapper written" "$S/wt/.git/jsb-parity-run/$PORT_SLUG.sh"
+    local w runner_ln watch_ln
+    w="$S/wt/.git/jsb-parity-run/$PORT_SLUG.sh"
+    runner_ln=$(grep -n -- "--slug=$PORT_SLUG" "$w" | cut -d: -f1) || runner_ln=""
+    watch_ln=$(grep -n -- "bin/jsb-parity-watch" "$w" | cut -d: -f1) || watch_ln=""
+    h_eq "wrapper does not exec the runner (the watcher must still run)" 0 "$(grep -c '^exec ' "$w")"
+    if [ -n "$runner_ln" ] && [ -n "$watch_ln" ] && [ "$watch_ln" -gt "$runner_ln" ]; then
+        h_pass "wrapper runs the watcher after the runner exits"
+    else
+        h_fail "wrapper runs the watcher after the runner exits" "runner line ${runner_ln:-none}, watcher line ${watch_ln:-none}"
+    fi
+    h_contains "wrapper exits with the runner's status" "$(cat "$w")" 'exit "$rc"'
     h_absent "nothing submitted (no once marker)" "$S/wt/.git/jsb-parity-run/$PORT_SLUG.sh.once"
 }
 

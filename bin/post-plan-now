@@ -37,6 +37,12 @@
 #                               #   touches no production files" guard (exit 5), which
 #                               #   otherwise points you at the cheaper
 #                               #   /commit-commands:commit-push-pr. Bare flag only.
+#   bin/post-plan-now --conflict-head0=<sha>  # set only by bin/post-plan-fleet on a
+#                               #   conflict-autofix re-fire: the PR's pre-fix head. Lets the
+#                               #   pre-launch sync be skipped while GitHub still holds that
+#                               #   head (ppn_conflict_skip_check decides). = form only; the
+#                               #   value must be 40 lowercase hex. Saved argv keeps it, so a
+#                               #   --resume-paused replay keeps it too.
 #   bin/post-plan-now --allow-test-only  # skip only the test-only exit-5 guard; keeps the
 #                               #   in-flight, fleet-slot and holdrepeat (exit 8) guards that
 #                               #   --force bypasses. Passed by bin/pr-cycle rescues via
@@ -76,6 +82,8 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # rebase_only_harness_arg <0|1>: the harness flag for --rebase-only, or nothing.
 rebase_only_harness_arg() { [ "${1:-0}" = 1 ] && printf ' --rebase-only'; return 0; }
+# red_ci_rescue_harness_arg <0|1>: the harness flag for --red-ci-rescue, or nothing.
+red_ci_rescue_harness_arg() { [ "${1:-0}" = 1 ] && printf ' --red-ci-rescue'; return 0; }
 
 # ppn_conflict_skip_check <root> <branch> <head0>: prints `ok` only when a
 # conflict-autofix re-fire may skip the pre-launch wt-sync merge. Any other output is the
@@ -367,7 +375,7 @@ set -euo pipefail
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
-Usage: bin/post-plan-now [--auto] [--force] [--allow-test-only] [--state-changed] [--rebase-only] [--foreground] [--plan <path>] [--pr <n>]
+Usage: bin/post-plan-now [--auto] [--force] [--allow-test-only] [--state-changed] [--rebase-only] [--red-ci-rescue] [--foreground] [--plan <path>] [--pr <n>]
 
 Fire a detached post-plan run on the current worktree's branch. Run from
 anywhere inside the target worktree.
@@ -392,6 +400,12 @@ Options:
                    origin/master, lease-push, and stop before review. The harness runs the
                    full path otherwise. Implies --state-changed. Passed by bin/pr-cycle
                    through bin/post-plan-fleet. Bare flag only.
+  --red-ci-rescue  Pass --red-ci-rescue to the harness: rebase onto origin/master and
+                   lease-push when the last hold was owner-only or human-only, wait
+                   for CI to settle, run ci-fix alone when a check other than
+                   human-signoff is red, no review, never armed. Implies
+                   --state-changed. Passed by bin/pr-cycle through
+                   bin/post-plan-fleet. Bare flag only.
   --foreground     Run the engine in this shell instead of detaching via launchd.
   --plan <path>    Override the plan file path (default: resolved from branch slug).
   --pr <n>         Drive the worktree holding PR <n>'s head branch; creates the
@@ -408,6 +422,7 @@ FORCE=0
 ALLOW_TEST_ONLY=0
 STATE_CHANGED=0
 REBASE_ONLY=0
+RED_CI_RESCUE=0
 PLAN_OVERRIDE=""
 FOREGROUND=0
 PR_NUM=""
@@ -432,6 +447,7 @@ if [ "${1:-}" = "--resume-paused" ]; then
     set -- ${_saved[@]+"${_saved[@]}"}
 fi
 ORIG_ARGS=("$@")
+PP_CF_HEAD0=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --resume-paused) echo "post-plan-now: --resume-paused must be the only argument" >&2; exit 2 ;;
@@ -440,6 +456,7 @@ while [ $# -gt 0 ]; do
         --allow-test-only) ALLOW_TEST_ONLY=1 ; shift ;;
         --state-changed) STATE_CHANGED=1 ; shift ;;
         --rebase-only) REBASE_ONLY=1 ; STATE_CHANGED=1 ; shift ;;
+        --red-ci-rescue) RED_CI_RESCUE=1 ; STATE_CHANGED=1 ; shift ;;
         --foreground) FOREGROUND=1 ; shift ;;
         --plan)   [ $# -ge 2 ] || { echo "post-plan-now: --plan requires a path argument" >&2; exit 1; }
                   PLAN_OVERRIDE="$2" ; shift 2 ;;
@@ -447,12 +464,26 @@ while [ $# -gt 0 ]; do
         --pr)     [ $# -ge 2 ] || { echo "post-plan-now: --pr requires a PR number argument" >&2; exit 1; }
                   PR_NUM="$2" ; shift 2 ;;
         --pr=*)   PR_NUM="${1#--pr=}" ; shift ;;
+        --conflict-head0=*)
+                  PP_CF_HEAD0="${1#--conflict-head0=}"
+                  [[ "$PP_CF_HEAD0" =~ ^[0-9a-f]{40}$ ]] \
+                      || { echo "post-plan-now: --conflict-head0 needs a 40-character lowercase hex SHA, got '$PP_CF_HEAD0'" >&2; exit 1; }
+                  shift ;;
+        --conflict-head0) echo "post-plan-now: --conflict-head0 takes the = form only (--conflict-head0=<sha>)" >&2; exit 1 ;;
         --skip-verify=*) SKIP_VERIFY_REASON="${1#--skip-verify=}" ; shift ;;
-        *)        echo "post-plan-now: unknown argument '$1' (accepts --auto, --force, --allow-test-only, --state-changed, --rebase-only, --foreground, --plan <path>, --pr <n>, --skip-verify=<reason>)" >&2
+        *)        echo "post-plan-now: unknown argument '$1' (accepts --auto, --force, --allow-test-only, --state-changed, --rebase-only, --red-ci-rescue, --foreground, --plan <path>, --pr <n>, --skip-verify=<reason>, --conflict-head0=<sha>)" >&2
                   exit 1 ;;
     esac
 done
 
+if [ "$REBASE_ONLY" -eq 1 ] && [ "$RED_CI_RESCUE" -eq 1 ]; then
+    echo "ERROR: --rebase-only and --red-ci-rescue are mutually exclusive" >&2
+    exit 2
+fi
+
+# head0 travels only as --conflict-head0=<sha> (backlog#2097). Drop any stray copy of the old
+# env carrier here, before the resume-discard child and prefire-verify can inherit it.
+unset POSTPLAN_CONFLICT_HEAD0
 if [ -n "$PLAN_OVERRIDE" ]; then
     [ -f "$PLAN_OVERRIDE" ] \
         || { echo "post-plan-now: --plan '$PLAN_OVERRIDE' does not exist — aborting." >&2; exit 1; }
@@ -854,7 +885,7 @@ HARNESS_CONFIX_ENV="POSTPLAN_CONFORMANCE_FIX=$(shq "${POSTPLAN_CONFORMANCE_FIX:-
 HARNESS_FIXROUND_ENV="POSTPLAN_FIX_ROUND=$(shq "${POSTPLAN_FIX_ROUND:-}") "
 # Same contract for --state-changed: runner.py _early_hold_repeat skips its decline on
 # POSTPLAN_STATE_CHANGED=1. Always set, so an ambient value in the caller's shell can
-# never leak in. --rebase-only already sets STATE_CHANGED=1 in the arg parser.
+# never leak in. --rebase-only and --red-ci-rescue already set STATE_CHANGED=1 in the arg parser.
 if [ "${STATE_CHANGED:-0}" -eq 1 ]; then
     HARNESS_STATE_CHANGED_ENV="POSTPLAN_STATE_CHANGED=1 "
 else
@@ -866,14 +897,15 @@ HARNESS_FIRED_BY_ENV="POSTPLAN_FIRED_BY=$(shq "${POSTPLAN_FIRED_BY:-post-plan-no
 OUTCOME_FN="$(declare -f blocked_ship_block); "
 PLAN_ARG="${PLAN_OVERRIDE:+ --plan $(shq "$PLAN_OVERRIDE")}"
 REBASE_ONLY_ARG="$(rebase_only_harness_arg "$REBASE_ONLY")"
+RED_CI_RESCUE_ARG="$(red_ci_rescue_harness_arg "$RED_CI_RESCUE")"
 HARNESS_RUN_DIR="$HARNESS/out/live-$SAFE_SLUG-$TS"
-HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}; rc=\$?; "
+HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG}; rc=\$?; "
 # Foreground has no launchd job, so nothing points stdout at $LOG. Without the tee, $LOG
 # never exists: the RESULT capture below comes back empty and the Log line in the
 # rc=3 message points at a missing file. Foreground only:
 # under launchd, stdout already IS $LOG, and a tee there would write every line twice.
 [ "$FOREGROUND" -eq 1 ] \
-    && HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG} 2>&1 | tee -a \"$LOG\"; rc=\${PIPESTATUS[0]}; "
+    && HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG} 2>&1 | tee -a \"$LOG\"; rc=\${PIPESTATUS[0]}; "
 # The harness has already exited and flushed by the time HARNESS_SEG's `rc=` runs,
 # so $LOG holds its final RESULT: line. The capture now feeds only
 # postplan_failure_body; the exit-3 message comes from blocked_ship_block.
@@ -923,10 +955,7 @@ PLAN_SLUG_SEG=""
 
 # Sync this worktree before post-plan reads its diff (ADR-0133). A worktree that
 # diverged while the impl ran would otherwise be reviewed against a stale base.
-# A conflict-autofix re-fire (bin/post-plan-fleet) names the pre-fix head. Read it once and
-# drop it from the environment so no child process or later run inherits it.
-PP_CF_HEAD0="${POSTPLAN_CONFLICT_HEAD0:-}"
-unset POSTPLAN_CONFLICT_HEAD0
+# A conflict-autofix re-fire (bin/post-plan-fleet) names the pre-fix head via --conflict-head0.
 PP_VERDICT="$(ppn_presync_verdict "$ROOT" "$SLUG" "$PP_CF_HEAD0" "$ROOT/bin/wt-sync-tick")"
 case "$PP_VERDICT" in
     DIVERGED-CONFLICT|DIVERGED-DIRTY)

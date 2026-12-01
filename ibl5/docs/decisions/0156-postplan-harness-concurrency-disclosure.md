@@ -1,6 +1,6 @@
 ---
 description: A post-plan harness change that adds or alters concurrency must name the fail-fast change in its PR body and test every enabled agent path in submission order.
-last_verified: 2026-10-01
+last_verified: 2026-11-30
 ---
 
 # ADR-0156: Disclose fail-fast changes in post-plan harness concurrency PRs
@@ -15,6 +15,10 @@ The review fan-out in `tools/postplan-harness/harness/review.py` moved from a se
 ## Decision
 
 A change that adds or alters concurrency under `tools/postplan-harness/harness/` names the change in failure timing in the Behavior section of its PR body. Its tests exercise every enabled agent path, including the gated agents A, B, D, and security, and assert that aggregate order equals submission order. The convention lives in the path-scoped rule `.claude/rules/post-plan-concurrency-docs.md`. It loads only when a file under `tools/postplan-harness/` is touched. Review enforces it. No gate checks it.
+
+## Addendum — gated review agents (2026-11-30) <!-- slop-ok -->
+
+The Decision section names the gated agents A, B, D, and security. PR #3551 (2026-10-26) folded Agent B's git-history and code-comment checks into Agent A. The gated agents in `tools/postplan-harness/harness/review.py` are now A, D, and security.
 
 ## Alternatives Considered
 

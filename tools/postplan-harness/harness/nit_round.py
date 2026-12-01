@@ -240,6 +240,7 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
         return _store(res, record)
     except Exception as e:  # fail closed: undo, post nothing more, keep the verdict
         if isinstance(e, HarnessError) and getattr(e, "kind", "") == "nit-round-undo-failed":
+            _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # undo-failed: nothing was pushed
             raise  # HEAD may carry an unreviewed commit; mirror the hold round's fix-round-undo-failed
         if record["mode"] == "commit" and not record["sha"]:
             _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # error discard

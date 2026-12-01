@@ -720,6 +720,18 @@ def test_nit_restore_runs_before_failed_undo(tmp_path, monkeypatch):
     assert gh.body_writes == ["ORIGINAL"]
 
 
+def test_nit_failed_undo_restores_round_start_body(tmp_path, monkeypatch):
+    git = _UndoFailsTmpGit(_comment_repo(tmp_path).repo)
+    gh = _BodyGh()
+    llm = _BodyEditLlm(gh, [_KEPT_A, _DISCARDED_B], ["A", "B"])
+    threads = [_thread(cid=1), _thread(cid=2, path="b.py")]
+    with pytest.raises(HarnessError) as err:
+        _run(monkeypatch, threads, gh=gh, git=git, llm=llm, out_dir=str(tmp_path / "run"))
+    assert err.value.kind == "nit-round-undo-failed"
+    assert gh.body_writes == ["A", "ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
 def test_runner_passes_out_dir_to_nit_round():
     source = (Path(__file__).resolve().parents[1] / "runner.py").read_text()
     calls = [n for n in ast.walk(ast.parse(source))

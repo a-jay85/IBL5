@@ -25,8 +25,9 @@
 		<!-- launchd agents start with a minimal PATH that omits Homebrew and
 		     the Claude Code native install dir under the home directory.
 		     Every binary the tick shells out to must resolve here: bash, gh,
-		     jq, git, launchctl, find, tr, and date. claude is reached only
-		     through bin/pr-cycle's worker.
+		     jq, git, launchctl, find, tr, and date. claude is reached
+		     through bin/pr-cycle's worker, and through the agent-row step that
+		     bin/post-merge-run runs in the normal usage zone.
 		     HOME interpolates HERE, at generation time. launchd does NOT expand
 		     variables in EnvironmentVariables, so a literal home variable would
 		     bake in a dead path. -->

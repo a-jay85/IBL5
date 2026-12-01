@@ -205,7 +205,7 @@ def test_blast_radius(tmp_path):
 
 
 def test_resolver_tool_allowlist(tmp_path):
-    """Recorded kwargs carry allowed_tools == ('Read', 'Write') and a non-empty add_dirs."""
+    """Recorded kwargs carry allowed_tools == ('Read', 'Write', 'Edit') and a non-empty add_dirs."""
     worktree = str(tmp_path)
     path = "app/foo.py"
     _make_temp_file(worktree, path, "resolved\n")
@@ -213,7 +213,7 @@ def test_resolver_tool_allowlist(tmp_path):
     llm = _StubLlm(["RESOLVED"])
     run = _StubRun(worktree)
     resolve_one(llm, run, worktree=worktree, key="test-key", path=path)
-    assert llm.calls[0]["allowed_tools"] == ("Read", "Write")
+    assert llm.calls[0]["allowed_tools"] == ("Read", "Write", "Edit")
     assert len(llm.calls[0]["add_dirs"]) > 0
 
 
@@ -238,7 +238,7 @@ def test_resolver_denied_tools_unchanged(tmp_path):
     run = _StubRun(worktree)
     resolve_one(llm, run, worktree=worktree, key="pin-key", path=path)
     assert llm.calls[0]["denied_tools"] == ("Bash", "Agent")
-    assert llm.calls[0]["allowed_tools"] == ("Read", "Write")
+    assert llm.calls[0]["allowed_tools"] == ("Read", "Write", "Edit")
 
 
 def test_resolver_modify_delete_keeps_whole_file_prompt(tmp_path):

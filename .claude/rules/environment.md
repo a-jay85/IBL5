@@ -3,7 +3,7 @@ description: Environment setup: CSS build, IBLbot, and environment-specific gotc
 paths:
   - "**/design/**/*.css"
   - "**/IBLbot/**/*"
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 ---
 
 # Environment Commands
@@ -20,7 +20,7 @@ bunx @tailwindcss/cli -i design/input.css -o themes/IBL/style/style.css
 
 - See `.claude/rules/css-auto-rebuild.md` — this is the sanctioned recovery exception to the no-manual-build rule, not a routine step.
 - **NEVER use `--minify` locally.** Minification is handled by GitHub Actions on merge/push.
-- The compiled `themes/IBL/style/style.css` is `.gitignore`-enforced (built on production) — only commit the source CSS files in `design/`.
+- The compiled `themes/IBL/style/style.css` is `.gitignore`-enforced. The deploy workflow (`.github/workflows/main.yml`) builds it and copies it to production. Only commit the source CSS files in `design/`.
 
 ## IBLbot (Discord Bot)
 

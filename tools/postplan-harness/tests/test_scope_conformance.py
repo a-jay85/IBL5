@@ -286,6 +286,79 @@ def _flagged(notes):
     return {n.split(" ")[1] for n in _unplanned(notes)}
 
 
+# Number tolerance. These pass an empty diff body on purpose: with no added paths,
+# the harness-side new-ADR carve-out cannot hide what the helper script reports.
+
+
+def _numbered_notes(tmp_path, token: str, changed: list[str]):
+    notes = scope_notes(_plan(tmp_path, [token]), changed, "", "")
+    return {n.split(" ")[1] for n in _gaps(notes)}, _flagged(notes)
+
+
+@pytest.mark.parametrize("number", ["NNNN", "0295"])
+def test_scope_notes_adr_number_resolves_to_changed_adr(tmp_path, number):
+    gaps, unplanned = _numbered_notes(
+        tmp_path, f"ibl5/docs/decisions/{number}-stacked-parent-tip-record.md",
+        ["ibl5/docs/decisions/0296-stacked-parent-tip-record.md"])
+    assert gaps == set()
+    assert unplanned == set()
+
+
+@pytest.mark.parametrize("number", ["NNN", "230"])
+def test_scope_notes_migration_number_resolves_to_changed_migration(tmp_path, number):
+    gaps, unplanned = _numbered_notes(
+        tmp_path, f"ibl5/migrations/{number}_demo_table.sql",
+        ["ibl5/migrations/231_demo_table.sql"])
+    assert gaps == set()
+    assert unplanned == set()
+
+
+@pytest.mark.parametrize("token, changed", [
+    ("ibl5/docs/decisions/NNNN-x.md",
+     ["ibl5/docs/decisions/0296-x.md", "ibl5/docs/decisions/0297-x.md"]),
+    ("ibl5/migrations/NNN_x.sql", ["ibl5/migrations/231_x.sql", "ibl5/migrations/232_x.sql"]),
+], ids=["adr", "migration"])
+def test_scope_notes_two_numbered_candidates_still_report(tmp_path, token, changed):
+    gaps, unplanned = _numbered_notes(tmp_path, token, changed)
+    assert gaps == {token}
+    assert unplanned == set(changed)
+
+
+@pytest.mark.parametrize("token, changed", [
+    ("ibl5/docs/decisions/NNNN-x.md", "ibl5/docs/decisions/0296-y.md"),
+    ("ibl5/docs/decisions/NNNN-x.md", "ibl5/docs/decisions/0296-x.txt"),
+    ("ibl5/migrations/NNN_x.sql", "ibl5/migrations/231_x.php"),
+], ids=["adr-slug", "adr-extension", "migration-extension"])
+def test_scope_notes_numbered_wrong_suffix_still_reports(tmp_path, token, changed):
+    gaps, unplanned = _numbered_notes(tmp_path, token, [changed])
+    assert gaps == {token}
+    assert unplanned == {changed}
+
+
+@pytest.mark.parametrize("token, changed", [
+    ("ibl5/docs/NNNN-x.md", "ibl5/docs/0296-x.md"),
+    ("ibl5/docs/decisions/NNNN-x.md", "ibl5/docs/decisions/archive/0296-x.md"),
+    ("ibl5/other/NNN_x.sql", "ibl5/other/231_x.sql"),
+    (".claude/rules/NNNN-x.md", ".claude/rules/0296-x.md"),
+], ids=["docs", "adr-subdir", "other-sql", "claude"])
+def test_scope_notes_numbered_wrong_directory_gets_no_tolerance(tmp_path, token, changed):
+    gaps, unplanned = _numbered_notes(tmp_path, token, [changed])
+    assert gaps == {token}
+    assert unplanned == {changed}
+
+
+@pytest.mark.parametrize("token, changed", [
+    ("ibl5/docs/decisions/0295-x.md", "ibl5/docs/decisions/NNNN-x.md"),
+    ("ibl5/migrations/230_x.sql", "ibl5/migrations/NNN_x.sql"),
+    ("ibl5/docs/decisions/nnnn-x.md", "ibl5/docs/decisions/0296-x.md"),
+    ("ibl5/migrations/NNNN_x.sql", "ibl5/migrations/231_x.sql"),
+], ids=["adr-placeholder-file", "migration-placeholder-file", "lowercase", "four-n-migration"])
+def test_scope_notes_numbered_placeholder_rules_are_exact(tmp_path, token, changed):
+    gaps, unplanned = _numbered_notes(tmp_path, token, [changed])
+    assert gaps == {token}
+    assert unplanned == {changed}
+
+
 def test_scope_notes_new_adr_and_index_are_expected(tmp_path):
     plan = _plan(tmp_path, ["ibl5/a.php"])
     diff = _diff(modified=[_ADR_README, "ibl5/a.php"], added=[_ADR_NEW])

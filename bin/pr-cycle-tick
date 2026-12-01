@@ -12,7 +12,9 @@
 # Fired every 1800s by the LaunchAgent that bin/pr-cycle-tick-cron-setup installs.
 # Reads open PRs with gh, drops the ones that do not need a rescue, and passes the rest
 # to `bin/pr-cycle --go --only <csv> --max-ready <n>`. An idle tick exits before
-# bin/pr-cycle and its _auth_probe, so it makes no Claude call.
+# bin/pr-cycle and its _auth_probe, so no rescue starts a Claude session. The tick can
+# still start one earlier: in the normal usage zone, the post-merge-run sweep runs a
+# pending agent-row row, which calls `claude -p`.
 #
 # Never merges and never arms: arming stays inside bin/pr-cycle Stage 2 via
 # bin/pr-triage --arm. Never polls or sleeps. NOT set -e: one PR's failed fetch must not

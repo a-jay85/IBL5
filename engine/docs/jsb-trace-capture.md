@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-11-30
+last_verified: 2026-12-01
 ---
 
 # JSB per-call trace capture
@@ -42,6 +42,8 @@ A port PR that changes the golden snapshot can clear the owner hold with a `Test
 The capture must sit under `engine/testdata/jsb-captures/` on the base branch, with the recorded sha256 and a size of at most 8 MiB. A capture over the cap holds as `capture-too-large`. An entry that names another capture host holds as `capture-bad-host`.
 
 List every non-test engine `.go` file the PR changes for that routine. The check holds the PR when a changed non-test engine `.go` file is in no list, or when the pinned test executes no added line of a listed file. A comment-only edit, a pure deletion, a rename, and any file under `engine/cmd/` therefore hold for the owner. The reason strings live in `tools/postplan-harness/harness/trace_pinned.py`.
+
+The check also runs a golden replay: TestGolden on a copy of the PR's engine tree, where the only package `sim` test file is the base branch's `golden_test.go`. The PR's golden files must pass it, so an edit to a test file cannot move the golden output on its own. A failed replay holds with a `golden-replay-*` reason. Keep `golden_test.go` buildable without any other test file, which `TestGoldenDriverSelfContained` checks. This replay is separate from the replay progress check below.
 
 ### Replay progress for port branches
 

@@ -60,7 +60,21 @@ W
     cat > "$SB/shim/git" <<'G'
 #!/usr/bin/env bash
 if [ "$1" = "ls-remote" ]; then
-    [ -n "${SHIM_LS_REMOTE:-}" ] && printf '%s\n' "$SHIM_LS_REMOTE" || true
+    # Honor the refs/* patterns like real git, so a died case for one prefix fails
+    # when bin/docfix-poll does not ask for that prefix. A line whose last field is
+    # not a refs/ path passes through, for older fixtures.
+    pats=()
+    for a in "$@"; do case "$a" in refs/*) pats+=("$a") ;; esac; done
+    [ -n "${SHIM_LS_REMOTE:-}" ] || exit 0
+    while IFS= read -r line; do
+        ref="${line##*[[:space:]]}"; keep=0
+        if [ "${#pats[@]}" -eq 0 ] || [[ "$ref" != refs/* ]]; then keep=1; fi
+        for p in "${pats[@]}"; do
+            # shellcheck disable=SC2053 # $p is a glob on purpose
+            [[ "$ref" == $p ]] && keep=1
+        done
+        if [ "$keep" -eq 1 ]; then printf '%s\n' "$line"; fi
+    done <<< "$SHIM_LS_REMOTE"
     exit 0
 fi
 IS_BRANCH=0
@@ -590,6 +604,37 @@ OUT="$(SHIM_STALE_JSON="$STALE_ONE" SHIM_PR_OPEN="" SHIM_PR_CLOSED='[]' \
     && echo "$OUT" | grep -q 'docs-stale-refresh-x'; } \
   && ok "(17c) health: ALERT died on orphan branch with no PR" \
   || bad "(17c) health died"
+
+# Case 17c2: a content-review branch on origin with no PR → died, review wording.
+SB="$(build_sandbox)"
+OUT="$(SHIM_STALE_JSON="$STALE_ONE" SHIM_PR_OPEN="" SHIM_PR_CLOSED='[]' \
+    SHIM_LS_REMOTE=$'abcdef456\trefs/heads/docs-content-review-20990101' SHIM_PR_FOR_BRANCH=0 \
+    run_health "$SB" 77)"
+{ echo "$OUT" | grep -q 'alert=true' && echo "$OUT" | grep -q 'kind=died' \
+    && echo "$OUT" | grep -q 'docs-content-review-20990101'; } \
+  && ok "(17c2) health: ALERT died on a review branch with no PR" \
+  || bad "(17c2) health died on review branch: [$OUT]"
+echo "$OUT" | grep -qF 'the content-review split died after pushing and before opening its PR' \
+  && ok "(17c3) health: review-branch died detail names the content-review split" \
+  || bad "(17c3) review-branch died wording: [$OUT]"
+
+# Case 17c4: a salvage branch is outside both prefixes → no died.
+SB="$(build_sandbox)"
+OUT="$(SHIM_STALE_JSON="$STALE_ONE" SHIM_PR_OPEN="" SHIM_PR_CLOSED='[]' \
+    SHIM_LS_REMOTE=$'abcdef789\trefs/heads/docs-stale-salvage-20990101' SHIM_PR_FOR_BRANCH=0 \
+    run_health "$SB" 77)"
+! echo "$OUT" | grep -q 'kind=died' \
+  && ok "(17c4) health: a docs-stale-salvage branch never fires died" \
+  || bad "(17c4) salvage branch fired died: [$OUT]"
+
+# Case 17c5: a review branch that has a PR (any state) → no died.
+SB="$(build_sandbox)"
+OUT="$(SHIM_STALE_JSON="$STALE_ONE" SHIM_PR_OPEN="" SHIM_PR_CLOSED='[]' \
+    SHIM_LS_REMOTE=$'abcdef456\trefs/heads/docs-content-review-20990101' SHIM_PR_FOR_BRANCH=1 \
+    run_health "$SB" 77)"
+! echo "$OUT" | grep -q 'kind=died' \
+  && ok "(17c5) health: a review branch with a PR never fires died" \
+  || bad "(17c5) review branch with PR fired died: [$OUT]"
 
 # Case 17d: ALERT never-ran — no PR, no branch, stale-since 40h ago.
 # This is also the CI shape of a pre-push death: the runner has no local

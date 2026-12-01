@@ -205,8 +205,10 @@ uncovered_count() {   # $1 = path to a --staleness-report JSON file
 
 # Seam for the `died` branch: shimmed in bin/test-docfix-run so the git ls-remote
 # call is testable without hitting the network. Do NOT inline this call.
+# Lists refresh AND content-review branches: a review branch pushed with no PR is
+# stranded the same way. Alert only: salvage and reap never call this.
 git_remote_refresh_branches() {
-    git ls-remote --heads origin 'refs/heads/docs-stale-refresh-*' | sed 's#.*refs/heads/##'
+    git ls-remote --heads origin 'refs/heads/docs-stale-refresh-*' "refs/heads/${DOCFIX_REVIEW_BRANCH_PREFIX}*" | sed 's#.*refs/heads/##'
 }
 
 # A branch on origin with NO PR of ANY state = a run that pushed and then died
@@ -442,7 +444,11 @@ health_report() {
             : # a human declined a refresh covering these docs — stay quiet
         elif orphan="$(orphaned_refresh_branch)"; [ -n "$orphan" ]; then
             alert=true; kind="died"
-            detail="Refresh branch ${orphan} is on origin with no PR — the doc-fix run died mid-flight. Log: ls -t /tmp/docfix-run-*.log | head -1"
+            if [[ "$orphan" == "$DOCFIX_REVIEW_BRANCH_PREFIX"* ]]; then
+                detail="Review branch ${orphan} is on origin with no PR — the content-review split died after pushing and before opening its PR. The poll never salvages a review branch, so it needs a manual look. Log: ls -t /tmp/docfix-run-*.log | head -1"
+            else
+                detail="Refresh branch ${orphan} is on origin with no PR — the doc-fix run died mid-flight. Log: ls -t /tmp/docfix-run-*.log | head -1"
+            fi
         elif wedged="$(wedged_local_refresh_branch)"; [ -n "$wedged" ]; then
             alert=true; kind="wedged"
             # The poll runs once a day and tries to salvage a wedged refresh branch

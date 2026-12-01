@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from harness import fix_round
 from harness.adapters import ghad
 from harness.review import ReviewPhase, _reviewed_head_marker
 from harness.state import Classification, Finding, HarnessError, PlanInfo
@@ -165,3 +166,31 @@ class CoveringReviewPostTest(unittest.TestCase):
         for bad in ("A" * 40, "a" * 39, "a" * 41, "g" * 40, "", "HEAD"):
             _, calls = self._post({}, [_cover_finding("b.py", 9)], head=bad)
             self.assertNotIn("reviewed-head", calls["comments"][0], bad)
+
+
+class DeferredCoverageTest(unittest.TestCase):
+    def test_deferred_replay_claims_no_head_coverage(self):
+        seen, logs = [], []
+
+        class Gh:
+            def post_review_findings(self, pr, sha, title, findings, covers_head=False):
+                seen.append((sha, covers_head))
+
+        posts = fix_round.DeferredPosts(Gh())
+        posts.post_review_findings(7, "a" * 40, "Code review", ["f"], covers_head=True)
+        self.assertEqual(seen, [])
+        self.assertEqual(posts.replay("b" * 40, logs.append), 1)
+        self.assertEqual(seen, [("b" * 40, False)])
+        self.assertIn("without a head claim", logs[0])
+
+    def test_deferred_summary_replay_posts_body_unchanged(self):
+        seen = []
+
+        class Gh:
+            def post_review_summary(self, pr, title, body):
+                seen.append((pr, title, body))
+
+        posts = fix_round.DeferredPosts(Gh())
+        posts.post_review_summary(7, "Code review", "No issues found.")
+        self.assertEqual(posts.replay("b" * 40, lambda _: None), 1)
+        self.assertEqual(seen, [(7, "Code review", "No issues found.")])

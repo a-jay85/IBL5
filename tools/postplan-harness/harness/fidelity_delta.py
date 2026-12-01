@@ -29,8 +29,9 @@ RECORD_SUFFIX = ".fidelity-delta.json"
 # It replayed 31 runs (17 size declines, 14 delta reviews),
 # 2 rule-drift (gate-path list grew after the run), parity-break 0.
 # MAX_DELTA_LINES 300 would admit 2 more and 700 5;
-# MAX_DELTA_RATIO 0.75 2; MAX_DELTA_FILES 12 0. No run has declined on
-# delta-cap, and the largest anchor findings in 322 saved records is 6796 bytes.
+# MAX_DELTA_RATIO 0.75 2; MAX_DELTA_FILES 12 0. No run up to the --until bound
+# declined on delta-cap, and the largest anchor findings in 322 saved records is
+# 6796 bytes.
 # Most declines are no-record or plan-unreadable, which no limit changes.
 MAX_DELTA_LINES = 200          # measured knee: 200 -> 300 adds 5 of 311 pairs
 MAX_DELTA_FILES = 8

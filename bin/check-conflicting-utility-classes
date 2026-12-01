@@ -7,9 +7,11 @@
 # review caught it. Which utility wins depends on stylesheet order, not class order.
 #
 # Scans class="..." values and single-line PHP string literals made only of
-# class-like tokens. Two different tokens clash only when they share the variant
-# stack, the ! flag and the property family. Shorthand beside longhand (p-4 px-2)
-# is legal. Unknown tokens and dynamic pieces (PHP tags, concatenation) fail open.
+# class-like tokens. A literal also needs one known utility with a hyphen or a
+# variant, so English prose such as "trading block table" is skipped. Two
+# different tokens clash only when they share the variant stack, the ! flag and
+# the property family. Shorthand beside longhand (p-4 px-2) is legal. Unknown
+# tokens and dynamic pieces (PHP tags, concatenation) fail open.
 #
 # Usage: bin/check-conflicting-utility-classes [--stats] [PATH...]
 #   no PATH  scan git-tracked PHP under ibl5, skipping its vendor, tests and node_modules dirs
@@ -145,7 +147,10 @@ def scan_text(text):
                 if len(toks) < 2 or not all(TOKEN_RE.match(t) for t in toks):
                     continue
                 n_lit += 1
-                hits.update((lineno,) + c for c in conflicts(toks))
+                # block, table and fixed are also English words. A literal counts as
+                # a class string only with a known utility holding a hyphen or variant.
+                if any(("-" in t or ":" in t) and key_of(t) for t in toks):
+                    hits.update((lineno,) + c for c in conflicts(toks))
     return sorted(hits), n_attr, n_lit
 
 def list_files(paths):

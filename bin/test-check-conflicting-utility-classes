@@ -113,6 +113,14 @@ EOF
 clean near-miss-prose <<'EOF'
 <?php $msg = 'Use gap-4 , not gap-3';
 EOF
+clean bare-word-prose <<'EOF'
+<?php $a = 'Add the player to your trading block table';
+$b = 'table of contents';
+$c = 'This bug is fixed relative to last sim';
+EOF
+conflict literal-display ':1: conflict display: flex grid' <<'EOF'
+<?php $cls = 'flex grid gap-2';
+EOF
 clean hidden-flex <<'EOF'
 <div class="hidden flex">
 EOF

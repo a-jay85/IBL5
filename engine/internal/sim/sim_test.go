@@ -294,6 +294,8 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 // strictly below the max); the first such seed is 573.
 // The pl-0028 tip-off port (jsb-port-pl-0028) flipped the start side and pushed
 // the first qualifying seed to 1216, so the bound was raised 1000 → 1500.
+// The pl-0025 opening-team fix swapped the start side again. The scan still
+// finds a qualifying seed under the 1500 bound.
 //
 // Guard against a broken removal: if a fouled-out C kept playing it would log
 // GameMIN == max in every foul-out game, so no seed would ever qualify and the

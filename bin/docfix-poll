@@ -445,9 +445,9 @@ health_report() {
         elif orphan="$(orphaned_refresh_branch)"; [ -n "$orphan" ]; then
             alert=true; kind="died"
             if [[ "$orphan" == "$DOCFIX_REVIEW_BRANCH_PREFIX"* ]]; then
-                detail="Review branch ${orphan} is on origin with no PR — the content-review split died after pushing and before opening its PR. The poll never salvages a review branch, so it needs a manual look. Log: ls -t /tmp/docfix-run-*.log | head -1"
+                detail="Review branch ${orphan} is on origin with no PR — the content-review split died after pushing and before opening its PR. The poll never salvages a review branch, so it needs a manual look. Log: ls -t /tmp/docfix-run-*.log | head -1" # pipefail-ok: log hint text inside a string, not a pipeline
             else
-                detail="Refresh branch ${orphan} is on origin with no PR — the doc-fix run died mid-flight. Log: ls -t /tmp/docfix-run-*.log | head -1"
+                detail="Refresh branch ${orphan} is on origin with no PR — the doc-fix run died mid-flight. Log: ls -t /tmp/docfix-run-*.log | head -1" # pipefail-ok: log hint text inside a string, not a pipeline
             fi
         elif wedged="$(wedged_local_refresh_branch)"; [ -n "$wedged" ]; then
             alert=true; kind="wedged"

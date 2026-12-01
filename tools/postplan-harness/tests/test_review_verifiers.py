@@ -66,7 +66,7 @@ class _RecordingGh:
         self.findings_posts: list[tuple] = []      # (pr, sha, title, findings)
         self.summary_posts: list[tuple] = []       # (pr, title, text)
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         self.findings_posts.append((pr, sha, title, list(findings)))
 
     def post_review_summary(self, pr, title, text):

@@ -165,7 +165,8 @@ class RecordingGh:
         self.record("pr_sticky_verdict", pr=pr, body=body)
         return str(self.fixture.get("sticky_comment_id", "replay-sticky"))
 
-    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list) -> None:
+    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list,
+                             *, covers_head: bool = False) -> None:
         self.record("pr_review_findings", pr=pr, head_sha=head_sha, title=title,
                     findings=[{"path": f.path, "line": f.line,
                                "body": render_body(f, POSTED_BODY_LIMIT),
@@ -702,7 +703,8 @@ class LiveGh(RecordingGh):
                         landed=self._count_increase_landed(
                             lambda: self._matching_count(pr, "comments", comment)))
 
-    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list) -> None:
+    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list,
+                             *, covers_head: bool = False) -> None:
         visible = self._visible_right_lines(pr)
         inline = [f for f in findings
                   if visible is None or (f.line > 0 and f.line in visible.get(f.path, set()))]

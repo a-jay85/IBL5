@@ -31,7 +31,7 @@ class _NullGh:
     def __init__(self):
         self.summary_calls = []
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         pass
 
     def post_review_summary(self, pr, title, body):

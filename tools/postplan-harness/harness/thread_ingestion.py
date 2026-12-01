@@ -292,71 +292,72 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
         if info is not None:
             info["pr_body"] = body_res
 
-    # Step 1: call the LLM
-    try:
-        kw = {"timeout": timeout} if timeout is not None else {}
-        text = llm.call_tooled(
-            PURPOSE, model, prompt,
-            cwd=worktree,
-            allowed_tools=REMEDIATION_ALLOWED_TOOLS,
-            denied_tools=REMEDIATION_DENIED_TOOLS,
-            **kw,
-        )
-    except HarnessError as e:
-        log(f"thread {cid}: LLM error {e}")
-        _restore_body()
-        return "skipped"
-
-    # Step 2: parse verdict
-    try:
-        verdict_obj = extract_json(text)
-    except (ValueError, TypeError):
-        verdict_obj = None
-
-    if not isinstance(verdict_obj, dict):
-        log(f"thread {cid}: unparsable verdict (not a dict)")
-        _restore_body()
-        return "skipped"
-
-    verdict = verdict_obj.get("verdict")
-    reason = (verdict_obj.get("reason") or "").strip()
-
-    if verdict not in VERDICTS or not reason:
-        log(f"thread {cid}: invalid verdict {verdict!r} or empty reason")
-        _restore_body()
-        return "skipped"
-
-    if info is not None:
-        info.update(verdict=verdict, reason=reason, category=verdict_obj.get("category"))
-
-    # Step 3: DECLINE. A gate-path decline is a HOLD: never resolve it, so the thread
-    # keeps holding arming condition (11). run_thread_ingestion posts the marker reply.
-    if verdict == "DECLINE":
-        _restore_body()
-        if verdict_obj.get("category") == GATE_HOLD_CATEGORY:
-            if info is not None:
-                info["gate_hold"] = True
-            log(f"thread {cid}: gate-path decline; thread held open for a human")
+    keep_fix = False  # set once the fixer's commit is pushed
+    try:  # any exit before that, even a usage pause, puts the PR body back
+        # Step 1: call the LLM
+        try:
+            kw = {"timeout": timeout} if timeout is not None else {}
+            text = llm.call_tooled(
+                PURPOSE, model, prompt,
+                cwd=worktree,
+                allowed_tools=REMEDIATION_ALLOWED_TOOLS,
+                denied_tools=REMEDIATION_DENIED_TOOLS,
+                **kw,
+            )
+        except HarnessError as e:
+            log(f"thread {cid}: LLM error {e}")
+            _restore_body()
             return "skipped"
-        category = verdict_obj.get("category")
-        if thread.get("label") in NON_HOLDING_LABELS and category not in WONT_FIX_CATEGORIES:
-            log(f"thread {cid}: {thread.get('label')} decline with category {category!r} "
-                "is not an allowed won't-fix category; thread left open")
-            return "skipped"
-        followup = followup_from_verdict(verdict_obj)
-        if defer is not None:
-            entry = {"comment_id": cid, "kind": "declined", "reason": reason}
-            if followup:
-                entry.update(followup=followup, path=path, line=line)
-            defer.append(entry)
-        else:
-            gh.resolve_review_thread(pr, cid, declined_body(reason))
-            if followup:
-                file_declined_followup(gh, pr, cid, path, line, followup, reason, log)
-        return "declined"
 
-    # Step 4: FIX
-    try:
+        # Step 2: parse verdict
+        try:
+            verdict_obj = extract_json(text)
+        except (ValueError, TypeError):
+            verdict_obj = None
+
+        if not isinstance(verdict_obj, dict):
+            log(f"thread {cid}: unparsable verdict (not a dict)")
+            _restore_body()
+            return "skipped"
+
+        verdict = verdict_obj.get("verdict")
+        reason = (verdict_obj.get("reason") or "").strip()
+
+        if verdict not in VERDICTS or not reason:
+            log(f"thread {cid}: invalid verdict {verdict!r} or empty reason")
+            _restore_body()
+            return "skipped"
+
+        if info is not None:
+            info.update(verdict=verdict, reason=reason, category=verdict_obj.get("category"))
+
+        # Step 3: DECLINE. A gate-path decline is a HOLD: never resolve it, so the thread
+        # keeps holding arming condition (11). run_thread_ingestion posts the marker reply.
+        if verdict == "DECLINE":
+            _restore_body()
+            if verdict_obj.get("category") == GATE_HOLD_CATEGORY:
+                if info is not None:
+                    info["gate_hold"] = True
+                log(f"thread {cid}: gate-path decline; thread held open for a human")
+                return "skipped"
+            category = verdict_obj.get("category")
+            if thread.get("label") in NON_HOLDING_LABELS and category not in WONT_FIX_CATEGORIES:
+                log(f"thread {cid}: {thread.get('label')} decline with category {category!r} "
+                    "is not an allowed won't-fix category; thread left open")
+                return "skipped"
+            followup = followup_from_verdict(verdict_obj)
+            if defer is not None:
+                entry = {"comment_id": cid, "kind": "declined", "reason": reason}
+                if followup:
+                    entry.update(followup=followup, path=path, line=line)
+                defer.append(entry)
+            else:
+                gh.resolve_review_thread(pr, cid, declined_body(reason))
+                if followup:
+                    file_declined_followup(gh, pr, cid, path, line, followup, reason, log)
+            return "declined"
+
+        # Step 4: FIX
         pre = git.head()
         sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
         if sha == "":
@@ -382,16 +383,17 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
             return "skipped"
 
         pushed = push()
-    except Exception:
-        _restore_body()  # the fix never reached the PR, so its body edit must not stay
-        raise
-    sha = pushed or sha
+        keep_fix = True  # the fix reached the PR, so its body edit stays
+        sha = pushed or sha
 
-    if defer is not None:
-        defer.append({"comment_id": cid, "kind": "fixed", "reason": reason, "local_sha": sha})
-    else:
-        gh.resolve_review_thread(pr, cid, fixed_body(sha, reason))
-    return "fixed"
+        if defer is not None:
+            defer.append({"comment_id": cid, "kind": "fixed", "reason": reason, "local_sha": sha})
+        else:
+            gh.resolve_review_thread(pr, cid, fixed_body(sha, reason))
+        return "fixed"
+    finally:
+        if not keep_fix:
+            _restore_body()
 
 
 def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, *, commit, push, model="sonnet",

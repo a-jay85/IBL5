@@ -1903,7 +1903,7 @@ class _BodyAnswerLlm(_BodyEditLlm):
 
     def call_tooled(self, *args, **kwargs):
         super().call_tooled(*args, **kwargs)
-        if isinstance(self.answer, Exception):
+        if isinstance(self.answer, BaseException):
             raise self.answer
         return self.answer
 
@@ -1949,6 +1949,35 @@ def test_failed_commit_or_push_restores_pr_body(tmp_path, commit, push, kind):
 
     assert ei.value.kind == kind
     assert gh.body_writes == ["ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
+class _Pause(BaseException):
+    """Stands in for UsagePause, which derives from BaseException."""
+
+
+def test_base_exception_from_fixer_restores_pr_body(tmp_path):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    with pytest.raises(_Pause):
+        disposition_thread(
+            THREAD_2340, _BodyAnswerLlm(gh, _Pause()), ReplayGit({"head_sha": "pre-sha"}),
+            str(tmp_path), PR, gh, lambda msg: None,
+            commit=lambda m: "never", push=lambda: "never-pushed",
+            body_out_dir=str(tmp_path / "run"))
+
+    assert gh.body_writes == ["ORIGINAL"]
+    assert gh.body == "ORIGINAL"
+
+
+def test_non_string_reason_restores_pr_body(tmp_path):
+    gh = _BodyGh(str(tmp_path / "gh"))
+    with pytest.raises(AttributeError):
+        disposition_thread(
+            THREAD_2340, _BodyAnswerLlm(gh, '{"verdict":"FIX","reason":["x"]}'),
+            ReplayGit({"head_sha": "pre-sha"}), str(tmp_path), PR, gh, lambda msg: None,
+            commit=lambda m: "never", push=lambda: "never-pushed",
+            body_out_dir=str(tmp_path / "run"))
+
     assert gh.body == "ORIGINAL"
 
 

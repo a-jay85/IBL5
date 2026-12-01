@@ -14,6 +14,7 @@ The outcome lives under ``res.fix_round["nit"]`` only, so the hold round's top-l
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 
@@ -98,14 +99,23 @@ def _store(res, record: dict) -> dict:
     return record
 
 
+def _restore_round_body(gh, pr, snap, out_dir, record: dict, log) -> None:
+    """Write the round-start PR body back after a whole nit round is discarded."""
+    if snap is None or out_dir is None:
+        return
+    record["pr_body"] = fix_round.restore_pr_body(
+        gh, pr, snap, out_dir=os.path.join(out_dir, "nit-round-bodies", "round"), log=log)
+
+
 def _mark_open(record: dict) -> None:
     for item in record["items"]:
         if not item.get("posted"):
             item["outcome"] = "open"
 
 
-def _try_fix(t, item, *, llm, git, worktree, pr, gh, log, commit, allowed, deadline_at, clock) -> None:
+def _try_fix(t, item, *, llm, git, worktree, pr, gh, log, commit, allowed, deadline_at, clock, out_dir=None) -> None:
     pre = git.head()
+    snap = fix_round.snapshot_pr_body(gh, pr, log) if out_dir is not None else None
     info: dict = {}
     out = thread_ingestion.disposition_thread(
         t, llm, git, worktree, pr, gh, log, commit=commit, push=lambda: "", info=info, defer=[],
@@ -125,6 +135,10 @@ def _try_fix(t, item, *, llm, git, worktree, pr, gh, log, commit, allowed, deadl
         item["outcome"] = "held"
     else:
         item["note"] = f"not fixed: {out}"
+    if snap is not None:  # nit thread not kept: put back this thread's pre-fixer body
+        item["pr_body"] = fix_round.restore_pr_body(
+            gh, pr, snap, out_dir=thread_ingestion.body_save_dir(out_dir, "nit-round-bodies", item["comment_id"]),
+            log=log)
     fix_round.clean_tree(git)  # drop the fixer's leftovers
     _reset(git, pre)
 
@@ -151,7 +165,7 @@ def _post(gh, pr, record: dict, threads: list, log) -> None:
 
 
 def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit, push, env=None,
-              clock=time.monotonic) -> dict | None:
+              clock=time.monotonic, out_dir=None) -> dict | None:
     """Run the nit round once; returns its record, or None when it did not run."""
     if not pr or not fix_round.enabled(env):
         log("nit round: skipped (disabled or no PR)")
@@ -165,6 +179,7 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
         log(f"nit round: skipped (verdict {selected!r})")
         return None
     head_before = git.head()
+    round_snap = None
     record = {"status": "error", "reason": "", "mode": "", "sha": "", "head_before": head_before, "items": []}
     try:
         fetched = thread_ingestion.fetch_trusted_threads(
@@ -177,6 +192,7 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
             return None
         mode = "commit" if commit_allowed(inputs, source, decision) and not git.is_dirty() else "defer-only"
         record["mode"] = mode
+        round_snap = fix_round.snapshot_pr_body(gh, pr, log) if out_dir is not None and mode == "commit" else None
         allowed = set(git.changed_files())
         deadline_at = fix_round.shared_deadline(clock)
         record["items"] = [{"comment_id": t.get("commentId"), "path": t.get("path"), "line": t.get("line"),
@@ -187,6 +203,7 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
         if mode == "commit":
             for t, item in zip(threads[:NIT_CAP], record["items"]):
                 if fix_round.time_left(deadline_at, clock) <= 0:
+                    _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # deadline discard
                     fix_round.clean_tree(git)
                     _reset(git, head_before)
                     _mark_open(record)
@@ -194,8 +211,9 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
                     log("nit round: deadline reached; round discarded")
                     return _store(res, record)
                 _try_fix(t, item, llm=llm, git=git, worktree=worktree, pr=pr, gh=gh, log=log,
-                         commit=commit, allowed=allowed, deadline_at=deadline_at, clock=clock)
+                         commit=commit, allowed=allowed, deadline_at=deadline_at, clock=clock, out_dir=out_dir)
             if comment_diff.worktree_dirty(worktree):
+                _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # dirty-tree discard
                 fix_round.clean_tree(git)
                 _reset(git, head_before)
                 _mark_open(record)
@@ -207,6 +225,7 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
                     record["sha"] = push() or git.head()
                 except HarnessError as e:
                     log(f"nit round: push failed ({e}); round discarded")
+                    _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # push-failed discard
                     fix_round.clean_tree(git)
                     _reset(git, head_before)
                     _mark_open(record)
@@ -221,8 +240,10 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
         return _store(res, record)
     except Exception as e:  # fail closed: undo, post nothing more, keep the verdict
         if isinstance(e, HarnessError) and getattr(e, "kind", "") == "nit-round-undo-failed":
+            _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # undo-failed: nothing was pushed
             raise  # HEAD may carry an unreviewed commit; mirror the hold round's fix-round-undo-failed
         if record["mode"] == "commit" and not record["sha"]:
+            _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # error discard
             fix_round.clean_tree(git)
             _reset(git, head_before)
         _mark_open(record)

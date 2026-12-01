@@ -702,11 +702,280 @@ test_claim_files() {
     check_eq "claim.1.outcome holds shipped" shipped "$(cat "$T/claim.1.outcome" 2>/dev/null || echo none)"
 }
 
+# -------------------------------------------------------------------- hook
+
+RUNFILE=${AUTOMOUSE_RUN_FILE:-}
+[ -n "$RUNFILE" ] || RUNFILE=$ROOT/bin/automouse/run
+
+# region_text <start-prefix> <end-prefix>: the lines from the one start line to the end line.
+region_text() {
+    local n
+    n=$(grep -c -F -- "$1" "$RUNFILE" || true)
+    if [ "$n" != 1 ]; then echo "region [$1] occurs $n times in $RUNFILE" >&2; return 1; fi
+    awk -v s="$1" -v e="$2" 'index($0, s) == 1 {f = 1} f {print} f && index($0, e) == 1 {exit}' "$RUNFILE"
+}
+
+# age_touch <path> <seconds ago>: set the mtime of a file or link back in time.
+age_touch() {
+    python3 -I -c 'import os, sys, time
+t = time.time() - float(sys.argv[2])
+os.utime(sys.argv[1], (t, t), follow_symlinks=False)' "$1" "$2"
+}
+
+link_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+
+# hk_setup: a temp HOME and nightly dir, a SELF_DIR with stubs, and the extracted regions.
+hk_setup() {
+    T=$(mktemp -d)
+    T=$(cd "$T" && pwd -P)
+    CLEAN_DIRS+=("$T")
+    HKHOME=$T/home
+    NIGHT=$HKHOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse
+    mkdir -p "$NIGHT/skipped" "$NIGHT/reports" "$HKHOME/claude-plans" "$T/self/bin/automouse"
+    HKSELF=$T/self/bin/automouse
+    ln -s "$ROOT/bin/lib" "$T/self/bin/lib"
+    ln -s "$ROOT/bin/automouse/skip-classify" "$HKSELF/skip-classify"
+    mkstub "$HKSELF/skip-fixer" 'exit 0'
+    mkstub "$T/self/bin/discord-dm" 'echo ---POST--- >> "$HK_T/hposts"' 'cat >> "$HK_T/hposts"'
+    mkstub "$T/launchctl" 'echo "launchctl $*" >> "$HK_T/lctl"'
+    : > "$T/hposts"
+    : > "$T/lctl"
+    : > "$T/log"
+    region_text '# Skip-fixer launcher' '# End skip-fixer launcher.' > "$T/launcher.sh" || return 1
+    region_text 'send_skip_errors() {' '# End skip-error sender.' > "$T/sender.sh" || return 1
+    : > "$NIGHT/.runstart-1"
+    touch -t 202601011000 "$NIGHT/.runstart-1"
+}
+
+# hk_skip <slug> [fixture]: a skipped link and one fresh report for a plan.
+hk_skip() {
+    local slug=$1 fixture=${2:-b-unrealised-gate-header.txt}
+    printf 'plan\n' > "$HKHOME/claude-plans/$slug.md"
+    ln -s "$HKHOME/claude-plans/$slug.md" "$NIGHT/skipped/$slug.md"
+    touch -h -t 202601011100 "$NIGHT/skipped/$slug.md"
+    cp "$FIX/$fixture" "$NIGHT/reports/2026-12-01-skipped-$slug.md"
+    touch -t 202601011100 "$NIGHT/reports/2026-12-01-skipped-$slug.md"
+}
+
+# hk_run: run the launcher and then the sender in a fresh shell under errexit.
+# Reads MODE (unset = leave AUTOMOUSE_SKIP_FIXER unset), ACCT (account home), NOTES, OWNED, SLUGS, LAUNCH (1 = run the launcher).
+hk_run() {
+    cat > "$T/drv.sh" <<'EOF'
+set -euo pipefail
+. "$ROOT/bin/lib/claim-file.sh"
+. "$HK_T/launcher.sh"
+. "$HK_T/sender.sh"
+SELF_DIR=$HK_SELF
+NIGHTLY_DIR=$HK_NIGHT
+LOG=$HK_T/log
+STOP_DM_ARMED=1
+RUN_START_MARK=$HK_NIGHT/.runstart-1
+SKIP_NOTES=${HK_NOTES:-}
+if [ "${HK_LAUNCH:-1}" = 1 ]; then launch_skip_fixers; else SKIP_FIXER_OWNED=${HK_OWNED:-0}; SKIP_FIXER_SLUGS=${HK_SLUGS:-}; fi
+printf 'OWNED=%s SLUGS=%s\n' "${SKIP_FIXER_OWNED:-}" "${SKIP_FIXER_SLUGS:-}" > "$HK_T/result"
+send_skip_errors
+EOF
+    local envs=(HOME="$HKHOME" ROOT="$ROOT" HK_T="$T" HK_SELF="$HKSELF" HK_NIGHT="$NIGHT" LAUNCHCTL_CMD="$T/launchctl" \
+        HK_NOTES="${NOTES:-}" HK_OWNED="${OWNED:-0}" HK_SLUGS="${SLUGS:-}" HK_LAUNCH="${LAUNCH:-1}")
+    [ -z "${ACCT+x}" ] || [ -z "$ACCT" ] || envs+=(SKIP_FIXER_ACCOUNT_HOME="$ACCT")
+    case "${MODE-unset}" in
+        unset) ;;
+        *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
+    esac
+    env "${envs[@]}" bash "$T/drv.sh" > "$T/drv.out" 2>&1
+    HKRC=$?
+    HKRESULT=$(cat "$T/result" 2>/dev/null || echo none)
+}
+
+hk_runners() { find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' 2>/dev/null | grep -c . || true; }
+hk_claims() { find "$NIGHT/skip-fixer/launched" -maxdepth 1 -name "$1.[0-9]*" 2>/dev/null | grep -cE "/$1\.[0-9]+$" || true; }
+hk_lctl() { grep -c . "$T/lctl" || true; }
+hk_posts() { grep -c -- '---POST---' "$T/hposts" || true; }
+
+test_scan() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    hk_skip p2
+    printf 'x\n' > "$NIGHT/skipped/p2.md.staleness"
+    printf 'plan\n' > "$HKHOME/claude-plans/p3.md"
+    ln -s "$HKHOME/claude-plans/p3.md" "$NIGHT/skipped/p3.md"
+    touch -h -t 202601011100 "$NIGHT/skipped/p3.md"
+    hk_skip p4
+    touch -h -t 202601010900 "$NIGHT/skipped/p4.md"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "run 1 exits 0" 0 "$HKRC"
+    check_eq "run 1: one runner" 1 "$(hk_runners)"
+    case "$HKRESULT" in "OWNED=1 SLUGS= p1") ok "run 1 owns p1 only" ;; *) bad "run 1 result [$HKRESULT]" ;; esac
+    ACCT=$HKHOME MODE=on hk_run
+    case "$HKRESULT" in "OWNED=0 SLUGS=") ok "run 2 owns nothing" ;; *) bad "run 2 result [$HKRESULT]" ;; esac
+    touch -h -t 202601011100.01 "$NIGHT/skipped/p1.md"
+    ACCT=$HKHOME MODE=on hk_run
+    case "$HKRESULT" in "OWNED=1 SLUGS= p1") ok "run 3 owns p1 again" ;; *) bad "run 3 result [$HKRESULT]" ;; esac
+    check_eq "two claim files for p1" 2 "$(hk_claims p1)"
+}
+
+test_env_switch() {
+    local m want n
+    for m in unset empty zero; do
+        hk_setup || { bad "setup failed"; return; }
+        hk_skip p1
+        case "$m" in
+            unset) ACCT=$HKHOME MODE=unset hk_run; want=1 ;;
+            empty) ACCT=$HKHOME MODE="" hk_run; want=1 ;;
+            zero) ACCT=$HKHOME MODE=0 hk_run; want=0 ;;
+        esac
+        n=$(hk_lctl)
+        check_eq "AUTOMOUSE_SKIP_FIXER $m: launchctl calls" "$want" "$n"
+    done
+}
+
+test_runner_text() {
+    local r
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    ACCT=$HKHOME MODE=dry hk_run
+    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | head -n 1)
+    [ -n "$r" ] || { bad "no runner written"; return; }
+    if grep -q '^export PATH=.*/opt/homebrew/bin' "$r"; then ok "PATH line holds /opt/homebrew/bin"; else bad "PATH line: $(cat "$r")"; fi
+    if grep -qF '$HOME' "$r"; then bad "runner holds \$HOME"; else ok "runner holds no \$HOME"; fi
+    if grep -qF '${' "$r"; then bad "runner holds \${"; else ok "runner holds no \${"; fi
+    if grep -qF "''" "$r"; then bad "runner holds an empty argument"; else ok "runner holds no empty argument"; fi
+    check_eq "dry mode calls launchctl 0 times" 0 "$(hk_lctl)"
+}
+
+test_account_guard() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    ACCT="" MODE=on hk_run
+    check_eq "no launchctl call" 0 "$(hk_lctl)"
+    check_eq "no runner" 0 "$(hk_runners)"
+}
+
+test_cover_count() {
+    hk_setup || { bad "setup failed"; return; }
+    NOTES='- p1: first
+- p1: second
+' OWNED=1 SLUGS=" p1" LAUNCH=0 hk_run
+    check_eq "one post" 1 "$(hk_posts)"
+    if grep -qF -- '- p1: first' "$T/hposts" && grep -qF -- '- p1: second' "$T/hposts"; then ok "post holds both lines"; else bad "post lacks a line: $(cat "$T/hposts")"; fi
+    if grep -qF 'Skip fixer took 1 of these' "$T/hposts"; then ok "post says Skip fixer took 1 of these"; else bad "no took line"; fi
+}
+
+test_cover_slug() {
+    hk_setup || { bad "setup failed"; return; }
+    NOTES='- p9: broke
+' OWNED=1 SLUGS=" p1" LAUNCH=0 hk_run
+    check_eq "note for another slug posts" 1 "$(hk_posts)"
+    hk_setup || { bad "setup failed"; return; }
+    NOTES='- p1: broke
+' OWNED=1 SLUGS=" p1" LAUNCH=0 hk_run
+    check_eq "note for the fixer's slug does not post" 0 "$(hk_posts)"
+}
+
+test_multi_report() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    cp "$FIX/b-unrealised-gate-header.txt" "$NIGHT/reports/2026-12-02-error-p1.md"
+    touch -t 202601011100 "$NIGHT/reports/2026-12-02-error-p1.md"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "no runner" 0 "$(hk_runners)"
+    case "$HKRESULT" in "OWNED=0 SLUGS=") ok "owns nothing" ;; *) bad "result [$HKRESULT]" ;; esac
+    if grep -qF 'more than one fresh report' "$T/log"; then ok "log holds more than one fresh report"; else bad "log lacks the message: $(cat "$T/log")"; fi
+}
+
+test_runner_args() {
+    local r stamp
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    stamp=$(link_mtime "$NIGHT/skipped/p1.md")
+    ACCT=$HKHOME MODE=dry hk_run
+    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | head -n 1)
+    [ -n "$r" ] || { bad "no runner written"; return; }
+    if grep -qF -- "--report $NIGHT/reports/2026-12-01-skipped-p1.md" "$r"; then ok "runner holds --report with the fresh report"; else bad "no --report: $(cat "$r")"; fi
+    if grep -qF -- "--stamp $stamp" "$r"; then ok "runner holds --stamp with the link mtime"; else bad "no --stamp $stamp: $(cat "$r")"; fi
+    if grep -qF -- "--claim $NIGHT/skip-fixer/launched/p1.$stamp" "$r"; then ok "runner holds --claim with the claim path"; else bad "no --claim: $(cat "$r")"; fi
+    if grep -qF "com.ibl5.skip-fixer.p1.$stamp" "$T/log"; then ok "label ends in .<stamp>"; else bad "label missing in log: $(cat "$T/log")"; fi
+}
+
+test_class_c_unowned() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1 c-master-red.txt
+    NOTES='- p1: master red
+' ACCT=$HKHOME MODE=on hk_run
+    check_eq "one runner" 1 "$(hk_runners)"
+    case "$HKRESULT" in "OWNED=0 SLUGS=") ok "owns nothing" ;; *) bad "result [$HKRESULT]" ;; esac
+    check_eq "the run-end sender posts the batch" 1 "$(hk_posts)"
+}
+
+test_attempt_cap() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    mkdir -p "$NIGHT/skip-fixer/launched"
+    : > "$NIGHT/skip-fixer/launched/p1.100"
+    : > "$NIGHT/skip-fixer/launched/p1.200"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "no runner" 0 "$(hk_runners)"
+    check_eq "no new claim" 2 "$(hk_claims p1)"
+    if grep -qF 'two fixer attempts' "$T/log"; then ok "log holds two fixer attempts"; else bad "log lacks the message: $(cat "$T/log")"; fi
+}
+
+test_sweep() {
+    local L
+    hk_setup || { bad "setup failed"; return; }
+    L=$NIGHT/skip-fixer/launched
+    mkdir -p "$L" "$T/run4"
+    : > "$L/q1.5"; age_touch "$L/q1.5" 10800
+    : > "$L/q2.6"; age_touch "$L/q2.6" 10800; : > "$L/q2.6.outcome"
+    : > "$L/q3.7"
+    : > "$L/q4.8"; age_touch "$L/q4.8" 10800
+    printf '%s\n' "$T/run4" > "$L/q4.8.run"
+    printf '%s\n' "$$" > "$T/run4/pid"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "run 1: one post" 1 "$(hk_posts)"
+    if grep -qF 'skip-fixer q1:' "$T/hposts"; then ok "post names q1"; else bad "post lacks q1: $(cat "$T/hposts")"; fi
+    if grep -qE 'skip-fixer q[234]:' "$T/hposts"; then bad "post names q2, q3 or q4"; else ok "post names no other claim"; fi
+    [ -e "$L/q1.5.swept" ] && ok "q1.5.swept exists" || bad "q1.5.swept missing"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "run 2: still one post" 1 "$(hk_posts)"
+}
+
+# ----------------------------------------------------------------- launchd
+
+test_smoke() {
+    local slug stamp i hit=0
+    if [ "$(uname -s)" != Darwin ]; then echo "SKIP: launchd group needs macOS"; return 0; fi
+    hk_setup || { bad "setup failed"; return; }
+    slug="skipfix-smoke-$$"
+    hk_skip "$slug" c-master-red.txt
+    stamp=$(link_mtime "$NIGHT/skipped/$slug.md")
+    cat > "$T/smoke.sh" <<'EOF'
+set -euo pipefail
+. "$ROOT/bin/lib/claim-file.sh"
+. "$HK_T/launcher.sh"
+SELF_DIR=$HK_SELF
+NIGHTLY_DIR=$HK_NIGHT
+LOG=$HK_T/log
+STOP_DM_ARMED=1
+RUN_START_MARK=$HK_NIGHT/.runstart-1
+launch_skip_fixers
+EOF
+    env HOME="$HKHOME" ROOT="$ROOT" HK_T="$T" HK_SELF="$ROOT/bin/automouse" HK_NIGHT="$NIGHT" \
+        SKIP_FIXER_ACCOUNT_HOME="$HKHOME" bash "$T/smoke.sh" > "$T/smoke.out" 2>&1
+    for i in $(seq 1 60); do
+        if grep -qs 'CLASS=c' "$NIGHT/skip-fixer/log"; then hit=1; break; fi
+        sleep 1
+    done
+    launchctl remove "com.ibl5.skip-fixer.$slug.$stamp" >/dev/null 2>&1 || true
+    if [ "$hit" = 1 ]; then ok "the launched fixer logged CLASS=c"; else bad "no CLASS=c line within 60s: $(cat "$T/smoke.out" "$T/log" 2>/dev/null)"; fi
+}
+
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
 GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_loosen test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_precheck test_no_change test_scope_passed test_ignored_changed test_lock_held test_stamp_moved test_gate_files test_ship_notice test_ship_env test_no_ship test_claim_files"
-GROUPS_ALL="classify fixer"
+GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_sweep"
+GROUP_launchd="test_smoke"
+GROUPS_ALL="classify fixer hook launchd"
 
 run_case() {
     local c=$1

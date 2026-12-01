@@ -852,8 +852,9 @@ C16SSTUB
 
     c16s_call_ln=$(grep -n '^    send_skip_errors$' "$RUNNER_SRC" | cut -d: -f1)
     c16s_stop_ln=$(grep -n 'send_stop_dm "\$stop_rc"' "$RUNNER_SRC" | cut -d: -f1)
-    check "case16s send_skip_errors is called once, right after send_stop_dm" \
-        test "${c16s_call_ln:-0}" = "$(( ${c16s_stop_ln:-0} + 1 ))"
+    c16s_launch_ln=$(grep -n '^    launch_skip_fixers || true$' "$RUNNER_SRC" | cut -d: -f1)
+    check "case16s send_skip_errors is called once, after send_stop_dm and the skip fixer launch" \
+        test "${c16s_launch_ln:-0}" = "$(( ${c16s_stop_ln:-0} + 1 ))" -a "${c16s_call_ln:-0}" = "$(( ${c16s_launch_ln:-0} + 1 ))"
     c16s_left=$(grep -c 'note_failure ".*skipped' "$RUNNER_SRC" || true)
     check "case16s every skipped/ note goes through note_skip (left: $c16s_left)" test "$c16s_left" = 0
 else

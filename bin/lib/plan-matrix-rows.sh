@@ -262,6 +262,18 @@ _row_first_word() {
     _RFW_SECOND="${c#"$_RFW_FIRST"}"; _RFW_SECOND="${_RFW_SECOND#"${_RFW_SECOND%%[![:space:]]*}"}"; _RFW_SECOND="${_RFW_SECOND%%[[:space:]]*}"
 }
 
+# PLAN_ROW_XARGS_PY prints the commands that xargs runs in a row (see its
+# docstring). The path comes from this file's own location, so every caller
+# that sources this lib finds the helper beside it.
+PLAN_ROW_XARGS_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plan-row-xargs.py"
+
+# _row_xargs_words <row> prints one command word per line. It returns nonzero
+# when the helper file or python3 is missing, or the row does not parse.
+_row_xargs_words() {
+    [ -f "$PLAN_ROW_XARGS_PY" ] || return 1
+    python3 -I "$PLAN_ROW_XARGS_PY" <<< "$1" 2>/dev/null
+}
+
 row_runs_in_ci() {
     local c="$1" first second
     local lc="$c"

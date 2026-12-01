@@ -1,0 +1,5 @@
+# Automouse skipped plan
+real failure line
+FAIL: checks still running: Pre-flight (composer --no-dev + migrate + validate-schema dry-run) / Deploy Rehearsal (composer --no-dev + migrate + validate-schema)
+[11:24:26] canary: ci-pending — master CI verdict not yet known, proceeding
+[00:00:00] x post-plan-now exited code=1 (postplan phase)

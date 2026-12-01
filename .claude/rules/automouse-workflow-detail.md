@@ -76,3 +76,20 @@ Each stop writes a `YYYY-MM-DD-env-stop-<slug>.md` report. Post-plan exit 76 (Gi
 ## Post-plan cap-kill hold
 
 Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINING_SECS`) and `should_hold_postplan_disposal()`: a cap-killed OPEN PR whose Phase 5.5 verdict predates the run is held in `queue/`; `notify_postplan_hold()` DMs the PR URL. Locked by `bin/test-automouse-postplan-disposition`.
+
+## Skip fixer
+
+After a run ends, `launch_skip_fixers` in `bin/automouse/run` reads each plan the run skipped. `bin/automouse/skip-classify` sorts the newest skip report into a class. Class a is the owner's call and is the default. Class b is a plan defect a fixer may try, such as a matrix row with no realised check. Class c is the environment and is only reported. For each class b plan the run submits one detached launchd job that runs `bin/automouse/skip-fixer <slug>`. Decision: `ibl5/docs/decisions/0299-automouse-skip-fixer.md`.
+
+The wrapper owns every gate, the commit and the ship call. An Opus session edits only a work copy of the plan under the run dir. The wrapper then runs `bin/check-plan-no-loosen`, the matrix realiser, plan conformance and `bin/check-plan`. `bin/check-plan-no-loosen` is a closed allowlist: outside matrix rows, mutation fences and one final notes section, the plan must match line for line. When every gate passes, the wrapper installs the copy with one rename and calls `bin/post-plan-now --auto`.
+
+Limits the wrapper enforces:
+
+- **Run lock.** `skip-fixer/run.lock` allows one fixer at a time.
+- **Supersede stamp.** The skipped link's mtime at launch. A moved stamp means the plan was requeued or edited, so the fixer stops and posts nothing.
+- **Attempt cap.** Two attempts per slug.
+- **Dead-fixer sweep.** `sweep_dead_fixers` in `bin/automouse/run` posts to the owner when a fixer claim is older than 2 hours with no outcome.
+- **Usage pause.** A fixer drains or stops in the usage-gate zone. `bin/post-plan-now` exit 75 means paused, and the wrapper posts nothing.
+- **Owner posts.** A class a skip, a failed gate and an `UNSURE` verdict each post once. `send_skip_errors` leaves a skip out of its batch post when a fixer owns it.
+
+Switch: `AUTOMOUSE_SKIP_FIXER=0` turns the launcher off, `dry` prints what a fixer would do, `on` is the default. Preview one plan with `bin/automouse/skip-fixer --dry-run <slug>`. A live launch needs `NIGHTLY_DIR` to equal the account's real dir, set through `SKIP_FIXER_ACCOUNT_HOME`. Tests: `bin/test-automouse-skip-fixer`, `bin/test-check-plan-no-loosen`.

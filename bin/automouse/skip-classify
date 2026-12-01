@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# skip-classify <report>: print one line, CLASS=<a|b|c> RULE=<rule> CAUSE=<text>.
+# a = owner decides, b = the fixer may try, c = environment, report only.
+set -euo pipefail
+usage() { echo "usage: skip-classify <report-file>" >&2; exit 2; }
+case "${1:-}" in -h | --help) echo "Usage: skip-classify <report-file>"; exit 0 ;; esac
+[ "$#" -eq 1 ] && [ "${1#-}" = "$1" ] || usage
+report=$1
+[ -f "$report" ] || usage
+
+# The log tail ends with master CI canary lines. They describe master, so drop them.
+# Each pattern is a real line shape (bin/check-master-ci-green:221-233, the "canary: " printf lines in bin/automouse/run).
+body=$(mktemp)
+trap 'rm -f "$body"' EXIT
+grep -vE '^(FAIL: checks still running|FAIL: only [0-9]+ check-run|(\[[0-9:]{8}\] )?canary: )' "$report" > "$body" || true
+
+# Environment lines, each anchored at line start to the shape its producer prints:
+# the bash version guard, the CLI login line and the CLI usage-limit line.
+ENV_RE='^([A-Za-z0-9_./-]+: )?bash 4\+ required \(this is bash 3\.|^Not logged in · Please run /login|^(API Error: )?You.ve hit your [a-z]+ limit · '
+# Red master only counts in a pre-fire failure header (first line) and its next five lines.
+MASTER_RE='already fail(s|ing)? on master|red on master'
+# The exact first line write_plan_defect_report (in bin/automouse/run) prints.
+DEFECT_HEAD_RE='^Plan "[A-Za-z0-9._-]+" stopped after attempt [0-9]+: its Verification Matrix could not be realised\.'
+MISSING_RE='absent|No such file|not found|cannot fast-forward|could not fast-forward|stop rule S[0-9]'
+TEST_PATH_RE='^(ibl5/tests/([A-Za-z0-9_]+/)*[A-Za-z0-9_]+Test\.php|tools/postplan-harness/tests/([A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py|engine/([A-Za-z0-9_]+/)*[A-Za-z0-9_]+_test\.go)$'
+
+emit() { printf 'CLASS=%s RULE=%s CAUSE=%.200s\n' "$1" "$2" "$3"; exit 0; }
+
+# A plan-defect report: the defect header on line 1, and a row line under "## Failing rows".
+# A row id quoted anywhere else (a superseded-plan report, prose, a log tail) does not count.
+defect_row() {
+    head -n 1 "$body" | grep -qE "$DEFECT_HEAD_RE" || return 1
+    awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$body" \
+        | grep -m1 -E '^UNREALISED-ASSERTION: row [0-9]+'  # pipefail-ok: the function is only called as a condition
+}
+
+# A pre-fire failure header whose first lines say master is already red.
+master_red() {
+    head -n 1 "$body" | grep -qE '^# Pre-fire [a-z-]+ failed: ' || return 1
+    head -n 6 "$body" | grep -m1 -E "$MASTER_RE"  # pipefail-ok: the function is only called as a condition
+}
+
+# True when the report lists missing items and every one of them is a test file.
+only_test_gaps() {
+    local n=0 path
+    while read -r _ path _; do
+        n=$((n + 1))
+        [[ "$path" =~ $TEST_PATH_RE ]] || return 1
+    done < <(grep -E '^MISSING(-FILE)?: ' "$body")
+    [ "$n" -gt 0 ]
+}
+
+# The last line before the exit marker, else the first plain text line.
+fallback_cause() {
+    local line
+    line=$(awk '/post-plan-now exited code=|impl exited/ && !f {print prev; f=1} NF {prev=$0}' "$body") || line=""
+    [ -n "$line" ] || line=$(grep -m1 -vE '^(#|[[:space:]]*$)' "$body" || true)
+    printf '%s' "$line"
+}
+
+if grep -qE '^JUDGE_VERDICT: fail$' "$body"; then
+    emit a judge-hold "JUDGE_VERDICT: fail"
+elif cause=$(defect_row); then
+    emit b unrealised "$cause"
+elif cause=$(grep -m1 -E "$ENV_RE" "$body"); then
+    emit c env "$cause"
+elif mcause=$(master_red); then
+    emit c env "$mcause"
+elif only_test_gaps; then
+    emit b test-gap "$(grep -m1 -E '^MISSING(-FILE)?: ' "$body")"
+elif cause=$(grep -m1 -E '^UNDECIDED row [0-9A-Za-z_-]+ .*timed out' "$body") \
+    && ! grep -qE '^(HELD|BASELINE-FAILED|NOT-APPLIED|REVERT-FAILED) row ' "$body"; then
+    emit b slow-mutation "$cause"
+elif cause=$(grep -m1 -E 'RESULT: .*(rebase-conflict: |rebase conflict, human required)' "$body"); then
+    paths=$(printf '%s\n' "$cause" | sed -nE 's/.*resolver declined: (.*)/\1/p' | sed -E 's/ \(model:.*//') || paths=""
+    nonmd=$(printf '%s\n' "$paths" | tr ', ' '\n\n' | grep -v '^$' | grep -vE '\.md$' || true)
+    if [ -n "$paths" ] && [ -z "$nonmd" ]; then
+        emit b rebase-plan-only "$cause"
+    fi
+    emit a rebase-code "$cause"
+elif cause=$(grep -m1 -E "$MISSING_RE" "$body"); then
+    emit a missing-outside "$cause"
+else
+    emit a unknown "$(fallback_cause)"
+fi

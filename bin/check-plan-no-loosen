@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""check-plan-no-loosen: fail when a fixed plan or worktree is weaker than before."""
+import argparse
+import ast
+import collections
+import difflib
+import os
+import re
+import subprocess
+import sys
+
+PEM = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib", "plan-exec-mutations")
+ROW_RE = re.compile(r'^\|\s*(\d+(?:-\w+)?)\s*\|')
+EM = "## Executable Mutations"
+NOTES = "## Skip fixer notes"
+NOTE_BAD = ("```", "~~~", "<!--", "WAIVE-MATRIX-ROW")
+EXEMPT = ["(one-time-check:", "(mutation-prose:", "(run-only)", "(no-change)", "post-merge:", "pre-prod-exception:", "no-test-methods:", "no-adr:", "context-budget:", "budget-cuts:", "claude-perm-ok:", "(conditional", "markTestSkipped", ".skip(", "sonnet-recipe:", "no-assertions:", "no-vr:", "literal-ok:", "WAIVE-MATRIX-ROW"]
+# The fence grammar of bin/lib/plan-exec-mutations: width-aware, closed by the same
+# character at least as long with an empty info string.
+FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+CRIT = "## Critical Files"
+NOTE_RE = re.compile(r' \(note: [^`()|]*\)$')
+MUTATION_WORDS = re.compile(r'\b(becomes?|insert\w*|replac\w*|remov\w*|delet\w*|dropp?\w*|renam\w*)\b', re.I)
+BAD_ADD = re.compile(r'[|;&#`]|\$\(')
+ARGS_ADD = re.compile(r'( [A-Za-z0-9_./=:-]+)+')
+ALLOWED = re.compile(r'^(ibl5/tests/(\w+/)*\w+Test\.php|tools/postplan-harness/tests/(\w+/)*test_\w+\.py|engine/(\w+/)*\w+_test\.go)$')
+SKIP_RE = re.compile(r'markTestSkipped|markTestIncomplete|->skip\(|\b(it|test|describe)\.(skip|only|fixme)\b|\.fixme\(|\bt\.Skip(Now|f)?\(|pytest\.(mark\.)?(skip|xfail)|pytestmark|__test__|collect_ignore|autouse|func TestMain\(|func init\(|//\s*go:build|\+build ')
+# Test-file content rules. Each is an allowlist or a ban on a line shape that lets a
+# test pass without testing, or lets text realise a matrix row without code.
+PATH_TOK = re.compile(r'[A-Za-z0-9_./-]+\.(?:php|py|go)\b')
+SCOPE_RE = re.compile(r'none|rows:[0-9A-Za-z_,-]+|files:[^\s]+')
+COMMENT_RE = re.compile(r'^\s*\*|(^|\s)(//|/\*|\*/|#(?!\[))')
+ASSERT_BAD = re.compile(r'expectNotToPerformAssertions|DoesNotPerformAssertions|assertTrue\(\s*true\s*\)|assertFalse\(\s*false\s*\)|\bassert\s+True\b|\b(exit|die)\s*\(|\bsys\.exit\(|\bos\._exit\(|\bos\.Exit\(')
+PHP_FUNC = re.compile(r'\bfunction\s+(\w+)')
+PHP_ATTR = re.compile(r'#\[\s*\\?([\w\\]+)')
+PHP_ATTR_OK = {"Test", "DataProvider", "Group", "CoversClass", "CoversNothing"}
+PHP_ASSERT = re.compile(r'(\$this->|self::|static::)(assert\w+|expectException\w*)\(')
+GO_FUNC = re.compile(r'^func\s*(\(|\w+)', re.M)
+GO_ASSERT = re.compile(r'\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(')
+
+findings = []
+
+
+def fail(reason):
+    findings.append(reason)
+
+
+def norm(text):
+    return " ".join(text.split())
+
+
+def cells(line):
+    parts = re.split(r'(?<!\\)\|', line.strip())[1:-1]
+    return [p.strip() for p in parts] if len(parts) == 5 else None
+
+
+def command_of(text):
+    bare = text.strip().strip("`").replace("\\|", "|")
+    return norm(re.sub(r'\s+#.*$', '', bare))
+
+
+def ticks(text):
+    return re.findall(r'`([^`]+)`', text)
+
+
+def outside(text):
+    return re.sub(r'`[^`]*`', ' ', text)
+
+
+def cut_notes(lines):
+    for i, line in enumerate(lines):
+        if line.strip() == NOTES:
+            return lines[:i], [l.rstrip() for l in lines[i + 1:] if l.strip()]
+    return lines, None
+
+
+def split_plan(lines):
+    """Return (skeleton, rows, duplicate row ids). The skeleton is every line that
+    is neither a matrix data row, nor part of a mutation fence, nor blank."""
+    skeleton, rows, dups = [], {}, []
+    section, fence, in_mutation = "", None, False
+    for line in lines:
+        opened = FENCE_RE.match(line)
+        if in_mutation:
+            if line.rstrip(" \t\r") == "```":
+                in_mutation = False
+            continue
+        if fence is not None:
+            run = opened.group(1) if opened else ""
+            if run and run[0] == fence[0] and len(run) >= len(fence) and not opened.group(2).strip():
+                fence = None
+        elif opened and opened.group(1) == "```" and opened.group(2).strip() == "mutation":
+            in_mutation = True
+            continue
+        elif opened:
+            fence = opened.group(1)
+        elif line.startswith("## "):
+            section = line.strip()
+        found = ROW_RE.match(line)
+        if fence is None and not opened and section == "## Verification Matrix" and found:
+            if found.group(1) in rows:
+                dups.append(found.group(1))
+            rows[found.group(1)] = line.rstrip()
+            continue
+        if line.strip():
+            skeleton.append(line.rstrip())
+    if in_mutation:
+        fail("unclosed mutation fence")
+    return skeleton, rows, dups
+
+
+def mutation_records(path, root):
+    cmd = [PEM, "parse"] + (["--root", root] if root else []) + [path]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"mutation blocks unreadable in {path}: {(proc.stdout + proc.stderr).strip()[:200]}")
+        return {}
+    records = {}
+    for record in proc.stdout.split("\n"):
+        if record:
+            row, file, check, match, replace = record.split("\0")
+            records[row] = {"file": file, "check": check, "match": match, "replace": replace}
+    return records
+
+
+def critical_files(lines):
+    """Backticked tokens under the plan's ## Critical Files heading."""
+    toks, on = set(), False
+    for line in lines:
+        if line.startswith("## "):
+            on = line.strip() == CRIT
+        elif on:
+            toks.update(t.strip() for t in ticks(line))
+    return toks
+
+
+def branch_files(repo, branch_base, base):
+    """Files the plan's own branch changed before the fixer ran. A ref that does not
+    resolve adds nothing."""
+    proc = subprocess.run(["git", "-C", repo, "diff", "--name-only", "-z", f"{branch_base}...{base}"],
+                          capture_output=True, text=True)
+    return set(filter(None, proc.stdout.split("\0"))) if proc.returncode == 0 else set()
+
+
+def binds(words, names, clause, block):
+    """Each backticked name of the old clause sits on the side of the mutation block
+    that the clause's verb puts it on."""
+    m, r = block["match"], block["replace"]
+    if any(n not in clause for n in names):
+        return False
+    if re.search(r'\bbecomes?\b', words, re.I) and len(names) == 2:
+        return names[0] in m and names[1] in r
+    if re.search(r'\binsert\w*', words, re.I):
+        return all(n in r and n not in m for n in names)
+    if re.search(r'\b(remov|delet|dropp?)\w*', words, re.I):
+        return all(n in m and n not in r for n in names)
+    return all(n in m or n in r for n in names)
+
+
+def loc_ok(before, after):
+    if before == after:
+        return True
+    old = re.fullmatch(r'`([^`]+)`', before)
+    new = re.fullmatch(r'`([^`]+)`', after)
+    if not (old and new):
+        return False
+    old, new = old.group(1), new.group(1)
+    if "#" in old or old.rstrip().endswith(("&", "\\")) or not new.startswith(old + " && "):
+        return False
+    addition = new[len(old) + 4:]
+    return bool(addition.strip()) and not BAD_ADD.search(addition)
+
+
+def restatement_ok(num, before, after, a_loc, blocks):
+    """The one claim rewrite allowed: the last clause becomes `Mutation: X => Y`
+    and a new mutation block on the same command proves it."""
+    block = blocks.get(num)
+    if not block or command_of(block["check"]) != command_of(a_loc):
+        return False
+    if after.count("Mutation:") != 1 or after.count("⇒") != 1 or "Mutation:" in before:
+        return False
+    start, arrow = after.index("Mutation:"), after.index("⇒")
+    if arrow < start:
+        return False
+    head = after[:start].rstrip().rstrip(" .;")
+    if not head or not before.startswith(head) or before[len(head):len(head) + 1] not in (";", "."):
+        return False
+    tail = before[len(head) + 1:].strip().rstrip(".")
+    bare = outside(tail)
+    if ";" in bare or ". " in bare or not MUTATION_WORDS.search(bare):
+        return False
+    clause, names = ticks(after[start:arrow]), ticks(tail)
+    if not names or not binds(bare, names, clause, block):
+        return False
+    return re.findall(r'\d+', bare) == re.findall(r'\d+', outside(after[start:]))
+
+
+def claim_ok(num, before_what, after_what, a_loc, blocks):
+    before, after = norm(before_what), norm(after_what)
+    if after == before:
+        return True
+    stripped = NOTE_RE.sub("", after)
+    if stripped == before:
+        return True
+    return restatement_ok(num, before, stripped, a_loc, blocks)
+
+
+def check_rows(b_rows, a_rows, a_blocks):
+    for num, b_line in b_rows.items():
+        a_line = a_rows.get(num)
+        if a_line is None:
+            fail(f"row {num} removed")
+            continue
+        if a_line == b_line:
+            continue
+        b_cells, a_cells = cells(b_line), cells(a_line)
+        if b_cells is None or a_cells is None:
+            fail(f"row {num} malformed")
+            continue
+        _, b_what, b_type, b_timing, b_loc = b_cells
+        _, a_what, a_type, a_timing, a_loc = a_cells
+        if (a_type, a_timing) != (b_type, b_timing):
+            fail(f"row {num} test type or timing changed")
+        if not loc_ok(b_loc, a_loc):
+            fail(f"row {num} command weakened")
+        if not claim_ok(num, b_what, a_what, a_loc, a_blocks):
+            fail(f"row {num} claim text changed")
+    for num in a_rows:
+        if num not in b_rows:
+            fail(f"row {num} added")
+
+
+def check_ok(num, old, new, b_rows, a_rows):
+    if old == new:
+        return True
+    if new.startswith(old) and ARGS_ADD.fullmatch(new[len(old):]):
+        return True
+    b_cells, a_cells = cells(b_rows.get(num, "")), cells(a_rows.get(num, ""))
+    if b_cells is None or a_cells is None:
+        return False
+    return command_of(old) == command_of(b_cells[4]) and command_of(new) == command_of(a_cells[4])
+
+
+def check_blocks(b_blocks, a_blocks, b_rows, a_rows):
+    for num, before in b_blocks.items():
+        after = a_blocks.get(num)
+        if after is None:
+            fail(f"row {num} mutation block removed")
+            continue
+        same_edit = all(after[k] == before[k] for k in ("file", "match", "replace"))
+        if not (same_edit and check_ok(num, before["check"], after["check"], b_rows, a_rows)):
+            fail(f"row {num} mutation block changed")
+
+
+def check_new_blocks(b_blocks, a_blocks, a_rows, allowed_files):
+    """A block the fixer adds runs the row's own command against a file the plan
+    already owns."""
+    for num, block in a_blocks.items():
+        if num in b_blocks:
+            continue
+        a_cells = cells(a_rows.get(num, ""))
+        if a_cells is None or command_of(block["check"]) != command_of(a_cells[4]):
+            fail(f"row {num} new mutation block check is not the row command")
+        if block["file"] not in allowed_files:
+            fail(f"row {num} new mutation block file is not a plan file")
+
+
+def check_plans(args):
+    with open(args.before, encoding="utf-8") as handle:
+        b_text = handle.read()
+    with open(args.after, encoding="utf-8") as handle:
+        a_text = handle.read()
+    b_lines, b_notes = cut_notes(b_text.split("\n"))
+    a_lines, a_notes = cut_notes(a_text.split("\n"))
+    for line in a_notes or []:
+        if line.lstrip().startswith("#") or any(tok in line for tok in NOTE_BAD):
+            fail(f"skip fixer notes invalid: {line[:120]}")
+    if b_notes is not None and (a_notes is None or a_notes[:len(b_notes)] != b_notes):
+        fail("skip fixer notes lost lines")
+    b_skel, b_rows, b_dups = split_plan(b_lines)
+    a_skel, a_rows, a_dups = split_plan(a_lines)
+    if EM not in b_skel and EM in a_skel:
+        i = a_skel.index(EM)
+        if i + 1 < len(a_skel) and not a_skel[i + 1].startswith("## "):
+            fail("new Executable Mutations section holds other text")
+        a_skel = a_skel[:i] + a_skel[i + 1:]
+    if b_skel != a_skel:
+        first = next((d for d in difflib.ndiff(b_skel, a_skel) if d[:1] in "-+"), "")
+        fail(f"plan text changed outside the allowed edits: {first[:120]}")
+    for num in sorted(set(a_dups)):
+        fail(f"row {num} duplicated")
+    b_blocks = mutation_records(args.before, args.repo)
+    a_blocks = mutation_records(args.after, args.repo)
+    check_rows(b_rows, a_rows, a_blocks)
+    check_blocks(b_blocks, a_blocks, b_rows, a_rows)
+    allowed_files = critical_files(b_lines)
+    if args.repo:
+        allowed_files |= branch_files(args.repo, args.branch_base, args.base)
+    check_new_blocks(b_blocks, a_blocks, a_rows, allowed_files)
+    for tok in EXEMPT:
+        if a_text.count(tok) > b_text.count(tok):
+            fail(f"exemption token {tok!r} added")
+    return b_rows
+
+
+def git(repo, *argv):
+    proc = subprocess.run(["git", "-C", repo, *argv], capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"repo: git failed: {' '.join(argv)}")
+        return None
+    return proc.stdout
+
+
+def appended_only(old, new):
+    """The inserted lines when `new` is `old` plus one block at the end, or just
+    before a closing last line. None otherwise."""
+    count = len(new) - len(old)
+    if count <= 0:
+        return None
+    cuts = [len(old)]
+    last = len(old)
+    while last and not old[last - 1].strip():
+        last -= 1
+    if last and old[last - 1].strip() in ("}", "});"):
+        cuts.append(last - 1)
+    for k in cuts:
+        if new[:k] == old[:k] and new[k + count:] == old[k:]:
+            return new[k:k + count]
+    return None
+
+
+def bound_names(tree):
+    names = collections.Counter()
+
+    def walk(body, scope):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names[(scope, node.name)] += 1
+                if isinstance(node, ast.ClassDef):
+                    walk(node.body, scope + "." + node.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for part in ast.walk(target):
+                        if isinstance(part, ast.Name):
+                            names[(scope, part.id)] += 1
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    names[(scope, (alias.asname or alias.name).split(".")[0])] += 1
+
+    walk(tree.body, "")
+    return names
+
+
+def functions(tree):
+    found = []
+
+    def walk(body, scope):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                found.append(((scope, node.name), node))
+            elif isinstance(node, ast.ClassDef):
+                walk(node.body, scope + "." + node.name)
+
+    walk(tree.body, "")
+    return found
+
+
+def is_string(node):
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+
+
+def asserts(node):
+    for part in ast.walk(node):
+        if isinstance(part, ast.Assert):
+            return True
+        if isinstance(part, ast.Call):
+            name = getattr(part.func, "attr", None) or getattr(part.func, "id", "")
+            if name.startswith("assert") or name == "raises":
+                return True
+    return False
+
+
+def python_rules(path, old_text, new_text):
+    try:
+        old, new = ast.parse(old_text), ast.parse(new_text)
+    except SyntaxError:
+        fail(f"repo: {path} does not parse")
+        return
+    before, after = bound_names(old), bound_names(new)
+    dups = [key for key, n in after.items() if n > max(1, before.get(key, 0))]
+    if dups:
+        fail(f"repo: {path} rebinds an existing name {dups[0][1]}")
+    allowed = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)
+    stmts = new.body[len(old.body):]
+    if not old.body and stmts and is_string(stmts[0]):
+        stmts = stmts[1:]
+    for stmt in stmts:
+        if not isinstance(stmt, allowed):
+            fail(f"repo: {path} adds a top-level statement")
+    old_keys = {key for key, _ in functions(old)}
+    for key, node in functions(new):
+        if key in old_keys:
+            continue
+        name = node.name
+        if name.lower().startswith(("setup", "teardown")):
+            fail(f"repo: {path} adds a test hook {name}")
+        elif not name.startswith(("test", "_")):
+            fail(f"repo: {path} adds a non-test function {name}")
+        for deco in node.decorator_list:
+            if not ast.unparse(deco).startswith("pytest.mark.parametrize("):
+                fail(f"repo: {path} adds a decorator {ast.unparse(deco)[:60]}")
+        if any(is_string(part) for part in ast.walk(node)):
+            fail(f"repo: {path} adds a bare string in {name}")
+        if name.startswith("test") and not asserts(node):
+            fail(f"repo: {path} adds a test with no assertion {name}")
+
+
+def php_rules(path, added):
+    text = "\n".join(added)
+    providers = set(re.findall(r"#\[\s*\\?(?:[\w\\]*\\)?DataProvider\(\s*['\"](\w+)['\"]", text))
+    for attr in PHP_ATTR.findall(text):
+        if attr.split("\\")[-1] not in PHP_ATTR_OK:
+            fail(f"repo: {path} adds attribute {attr}")
+    parts = PHP_FUNC.split(text)
+    for name, body in zip(parts[1::2], parts[2::2]):
+        if name in providers:
+            continue
+        if not re.fullmatch(r'test\w+', name):
+            fail(f"repo: {path} adds a non-test method {name}")
+        elif not PHP_ASSERT.search(body):
+            fail(f"repo: {path} adds a test with no assertion {name}")
+
+
+def go_rules(path, added):
+    parts = GO_FUNC.split("\n".join(added))
+    for name, body in zip(parts[1::2], parts[2::2]):
+        if not name.startswith("Test"):
+            fail(f"repo: {path} adds a non-test function {name}")
+        elif not GO_ASSERT.search(body):
+            fail(f"repo: {path} adds a test with no assertion {name}")
+
+
+def check_file(repo, base, path):
+    full = os.path.join(repo, path)
+    if os.path.islink(full) or not os.path.isfile(full):
+        fail(f"repo: {path} is not a plain file")
+        return
+    with open(full, encoding="utf-8", errors="replace") as handle:
+        new_text = handle.read()
+    added = new_text.splitlines()
+    old_text = ""
+    exists = subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{base}:{path}"], capture_output=True).returncode == 0
+    if exists:
+        old_text = git(repo, "show", f"{base}:{path}")
+        if old_text is None:
+            return
+        inserted = appended_only(old_text.splitlines(), added)
+        if inserted is None:
+            fail(f"repo: {path} edits existing lines or inserts mid-file")
+            return
+        added = inserted
+    # The same rules hold for a new file and an appended block.
+    if path.endswith(".php"):
+        php_rules(path, added)
+    if path.endswith(".py"):
+        python_rules(path, old_text, new_text)
+    if path.endswith(".go"):
+        go_rules(path, added)
+    if any(SKIP_RE.search(l) for l in added):
+        fail(f"repo: {path} adds a skip")
+    if any(COMMENT_RE.search(l) for l in added):
+        fail(f"repo: {path} adds a comment")
+    if any(ASSERT_BAD.search(l) for l in added):
+        fail(f"repo: {path} adds an assertion-free or exiting line")
+
+
+def scope_paths(spec, b_rows):
+    """The files a fix may touch: path tokens of the named rows, the listed files, or none."""
+    kind, _, rest = spec.partition(":")
+    if kind == "files":
+        return [p for p in rest.split(",") if p]
+    if kind == "rows":
+        return [tok for num in rest.split(",") for tok in PATH_TOK.findall(b_rows.get(num, ""))]
+    return []
+
+
+def in_scope(path, scope):
+    return any(path == tok or path.endswith("/" + tok.lstrip("./")) for tok in scope)
+
+
+def repo_rules(repo, base, scope):
+    numstat = git(repo, "diff", "--numstat", "--no-renames", base)
+    others = git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    if numstat is None or others is None:
+        return
+    paths = []
+    for line in numstat.splitlines():
+        _, deleted, path = line.split("\t", 2)
+        if deleted != "0":
+            fail(f"repo: {path} lost lines")
+        paths.append(path)
+    for path in paths + [p for p in others.split("\0") if p]:
+        if not ALLOWED.match(path):
+            fail(f"repo: {path} outside test paths")
+            continue
+        if not in_scope(path, scope):
+            fail(f"repo: {path} outside the fix scope")
+            continue
+        check_file(repo, base, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="check-plan-no-loosen")
+    parser.add_argument("--before", required=True)
+    parser.add_argument("--after", required=True)
+    parser.add_argument("--repo")
+    parser.add_argument("--base")
+    parser.add_argument("--scope")
+    parser.add_argument("--branch-base", default="origin/master")
+    args = parser.parse_args()
+    if bool(args.repo) != bool(args.base):
+        parser.error("--repo and --base go together")
+    if args.repo and not SCOPE_RE.fullmatch(args.scope or ""):
+        parser.error("--repo needs --scope rows:<ids>, files:<paths> or none")
+    for path in (args.before, args.after):
+        if not os.path.isfile(path):
+            parser.error(f"no such plan: {path}")
+    b_rows = check_plans(args)
+    if args.repo and args.base:
+        repo_rules(args.repo, args.base, scope_paths(args.scope, b_rows))
+    for reason in findings:
+        print(f"NO-LOOSEN: {reason}")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

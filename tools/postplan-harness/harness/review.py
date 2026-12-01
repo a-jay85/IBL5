@@ -15,23 +15,15 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
-import re
 
 from .state import Classification, Finding, HarnessError, PlanInfo
 from . import labels, schemas, verdictcache
 from .labels import REVIEW_AGENTS
+from .labels import reviewed_head_marker as _reviewed_head_marker
 from .adapters.llm import extract_json
 from .classify import slice_spec_diffs
 from .review_depth import DEEP, STANDARD, max_depth
 from .gate_backtest import FIX_TITLE_RE
-
-
-_REVIEWED_HEAD_RE = re.compile(r"[0-9a-f]{40}")
-
-
-def _reviewed_head_marker(sha: str) -> str:
-    """Hidden marker naming the head a clean Code review covered; bin/lib/prior-review.sh reads it."""
-    return f"\n\n<!-- reviewed-head: {sha} -->" if _REVIEWED_HEAD_RE.fullmatch(sha or "") else ""
 
 # The fan-out below keeps the purpose strings as literals, because
 # test_model_pins_match_source greps them. This keeps them in step with the one registry.

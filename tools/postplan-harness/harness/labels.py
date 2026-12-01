@@ -149,3 +149,11 @@ def render_body(f, limit=POSTED_BODY_LIMIT) -> str:
         header = header[:header_cap - 1].rstrip("` ,") + "…"
     header += "\n\n"
     return header + f.body[:max(0, limit - len(header))]
+
+
+_REVIEWED_HEAD_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def reviewed_head_marker(sha: str) -> str:
+    """Hidden marker naming the head a real Code review covered; bin/lib/prior-review.sh reads it."""
+    return f"\n\n<!-- reviewed-head: {sha} -->" if _REVIEWED_HEAD_RE.fullmatch(sha or "") else ""

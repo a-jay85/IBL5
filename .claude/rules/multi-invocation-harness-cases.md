@@ -1,6 +1,6 @@
 ---
 description: When a bin/test-* harness covers a script whose first invocation writes state that a second invocation reads, drive invocation 1 against fixtures and feed its real output forward; when editing a SKILL.md, diff it against the prior version and account for every removed line.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 paths:
   - "bin/test-*"
   - ".claude/skills/**/SKILL.md"

@@ -44,6 +44,10 @@ REBASE_ONLY_CONDITIONS = frozenset({3, 7, 8})
 # (1 manual-testing-clearance, 3 unresolved-MISSING-items, 7 plan-auto-merge-hold,
 # 8 ui-review-floor). A re-run cannot change any of them.
 HUMAN_ONLY_CONDITIONS = frozenset({1, 3, 7, 8})
+# Record key: fingerprint of the tree a red-CI rescue last ran ci-fix on. A rescue
+# whose current fingerprint equals it falls back to the full path (one ci-fix-only
+# loop per tree).
+RED_CI_ATTEMPT_KEY = "red_ci_attempt_fp"
 CONDITION_NAMES = {
     1: "manual-testing-clearance",
     3: "unresolved-MISSING-items",
@@ -269,6 +273,11 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
     kinds = owner_only_kinds(conditions, fidelity)
     key = structural_key(conditions)
     structural = _structural(conditions)
+    record = load_record(state_dir, slug)
+    # The red-CI marker is keyed on the tree fingerprint, so it survives a record rewrite.
+    carried = {}
+    if record is not None and record.get(RED_CI_ATTEMPT_KEY):
+        carried[RED_CI_ATTEMPT_KEY] = record[RED_CI_ATTEMPT_KEY]
     if armed or key == "":
         nums = {t[0] for t in hold_set(conditions)}
         if not armed and nums and nums <= _allowed_numbers(kinds):
@@ -287,12 +296,12 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
                 "fingerprint": fingerprint,
                 "pr": pr,
                 "updated_at": now,
+                **carried,
             })
         else:
             clear_record(state_dir, slug)
         return Observation("cleared", key, 0, [])
 
-    record = load_record(state_dir, slug)
     full_set = hold_set(conditions)
     if record is None or record.get("structural_key") != key:
         doc = {
@@ -307,6 +316,7 @@ def observe(state_dir, slug, *, armed: bool, conditions, fingerprint: str,
             "fingerprint": fingerprint,
             "pr": pr,
             "updated_at": now,
+            **carried,
         }
         if record is not None and record.get(FIX_ROUND_KEY):
             doc[FIX_ROUND_KEY] = record[FIX_ROUND_KEY]   # fix-round attempts survive a changed hold set
@@ -638,6 +648,27 @@ def should_decline(state_dir, slug, current_fp: str):
     if current_fp != record.get("fingerprint"):
         return False, ""
     return True, f"unchanged plan+diff+harness; held again on {key} (DM already sent)"
+
+
+def mark_red_ci_attempt(state_dir, slug, fp: str) -> bool:
+    """Set RED_CI_ATTEMPT_KEY to fp on an existing record. True only when written.
+
+    Never creates a record. Never touches hold_set, hold_kinds, fingerprint,
+    repeat_count, structural or dm_sent_key. An absent record or an empty fp
+    writes nothing and returns False.
+    """
+    record = load_record(state_dir, slug)
+    if record is None or not fp:
+        return False
+    record[RED_CI_ATTEMPT_KEY] = fp
+    _save_record(state_dir, slug, record)
+    return True
+
+
+def red_ci_attempted(state_dir, slug, fp: str) -> bool:
+    """True when a red-CI rescue already ran ci-fix on the tree whose fingerprint is fp."""
+    record = load_record(state_dir, slug)
+    return bool(record and fp and record.get(RED_CI_ATTEMPT_KEY) == fp)
 
 
 def owner_only_decline(state_dir, slug, current_fp: str):

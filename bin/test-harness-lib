@@ -630,13 +630,14 @@ _usage_entry_regex() {
 # on any. Excluded by name: test-harness-lib holds this scan and fixture text
 # naming every token; test-usage-gate is the usage libs' own suite, isolates
 # each case through new_env, and must run with test mode off to exercise the
-# live keychain/curl path.
+# live keychain/curl path. test-check-plan-no-loosen names plan-now only in
+# fixture file names and a case label; it never runs a usage-gated entry point.
 _usage_scan() {
     local dir="$1" re="$2" f n nc bad=0
     for f in "$dir"/test-*; do
         [ -f "$f" ] || continue
         n=${f##*/}
-        case "$n" in test-harness-lib | test-usage-gate) continue ;; esac
+        case "$n" in test-harness-lib | test-usage-gate | test-check-plan-no-loosen) continue ;; esac
         grep -qE "$re" "$f" || continue
         nc=$(grep -vE '^[[:space:]]*#' "$f")
         if ! grep -qE '^[[:space:]]*(\.|source)[[:space:]].*lib/(harness|bug-pipeline-test-stubs)\.sh' <<<"$nc" &&

@@ -4,6 +4,7 @@
 # a = owner decides, b = the fixer may try, c = environment, report only.
 set -euo pipefail
 usage() { echo "usage: skip-classify <report-file>" >&2; exit 2; }
+case "${1:-}" in -h | --help) echo "Usage: skip-classify <report-file>"; exit 0 ;; esac
 [ "$#" -eq 1 ] && [ "${1#-}" = "$1" ] || usage
 report=$1
 [ -f "$report" ] || usage

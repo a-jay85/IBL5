@@ -526,7 +526,7 @@ test_empty_env() {
     local out rc n
     fx_setup a-judge-hold.txt
     # shellcheck source=lib/launchd-job.sh
-    out=$(env -i HOME="$FXHOME" PATH="$(. "$ROOT/bin/lib/launchd-job.sh" && ljob_job_path)" "$SKIPFIXER" --dry-run "$SLUG" 2>&1)
+    out=$(env -i HOME="$FXHOME" IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" PATH="$(. "$ROOT/bin/lib/launchd-job.sh" && ljob_job_path)" "$SKIPFIXER" --dry-run "$SLUG" 2>&1)
     rc=$?
     check_eq "exit 0" 0 "$rc"
     if grep -q '^WOULD-POST:' <<< "$out"; then ok "WOULD-POST line"; else bad "no WOULD-POST line: $out"; fi

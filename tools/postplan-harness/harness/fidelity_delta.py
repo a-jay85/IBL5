@@ -23,6 +23,15 @@ from .state import HarnessError
 
 SCHEMA_VERSION = 2
 RECORD_SUFFIX = ".fidelity-delta.json"
+# Live recheck 2026-11-30 (backlog #1691): all five limits kept. Replay with
+#   python3 -I bench/fidelity_delta_threshold_replay.py --harness-root . \
+#       --out-dir <main checkout>/tools/postplan-harness/out --until 20261129-235959
+# It replayed 31 runs (17 size declines, 14 delta reviews),
+# 2 rule-drift (gate-path list grew after the run), parity-break 0.
+# MAX_DELTA_LINES 300 would admit 2 more and 700 5;
+# MAX_DELTA_RATIO 0.75 2; MAX_DELTA_FILES 12 0. No run has declined on
+# delta-cap, and the largest anchor findings in 322 saved records is 6796 bytes.
+# Most declines are no-record or plan-unreadable, which no limit changes.
 MAX_DELTA_LINES = 200          # measured knee: 200 -> 300 adds 5 of 311 pairs
 MAX_DELTA_FILES = 8
 MAX_DELTA_RATIO = 0.5          # delta changed-lines / full changed-lines

@@ -1156,7 +1156,7 @@ CI	go	seq 3 | env X=1 xargs -n1 go test ./...
 CI	bun	seq 3 | xargs env X=1 sh -c "bun test"
 LOCAL	-	seq 3 | xargs timeout 60 actionlint x.yml
 LOCAL	-	seq 3 | xargs -I{} sh -c "exec actionlint x.yml"
-LOCAL	-	seq 3 | xargs env -i actionlint x.yml
+LOCAL	-	seq 3 | xargs env --ignore-environment actionlint x.yml
 LOCAL	-	seq 3 | xargs env PATH=x actionlint x.yml
 CI	none	seq 3 | xargs -I{} env X=1 grep -c actionlint x.yml
 LOCAL	-	seq 1 | xargs -i{} php x.php https://iblhoops.net/ibl5/

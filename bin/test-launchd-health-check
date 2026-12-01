@@ -481,6 +481,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# prburndown-idle-oneshot: idle submitted prburndown-job label → INFO idle-oneshot, exit 0
+# ---------------------------------------------------------------------------
+healthy_fixture prburndown-idle-oneshot
+printf -- '-\t0\tcom.ibl5.prburndown-job-1901-1700000000\n' >> "$CASE/launchctl.out"
+run_checker
+if [ "$RC" -eq 0 ] \
+    && grep -q 'INFO.*idle-oneshot:com.ibl5.prburndown-job-1901-1700000000' <<< "$OUT" \
+    && ! grep -q '^FAIL: ' <<< "$OUT"; then
+    ok prburndown-idle-oneshot
+else
+    fail prburndown-idle-oneshot "rc=$RC out=$(printf '%s' "$OUT")"
+fi
+
+# ---------------------------------------------------------------------------
 # fleet-stale-oneshot: leftover post-plan-fleet plist, label absent → INFO stale-oneshot, exit 0
 # ---------------------------------------------------------------------------
 healthy_fixture fleet-stale-oneshot

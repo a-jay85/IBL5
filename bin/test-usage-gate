@@ -645,6 +645,7 @@ test_zone_reset_window() {
     now=$(date +%s)
     assert_eq zone_window:stop-in-last-day normal "$(gate_run "usage_zone '$(usage_json_resets 99 $((now + 3600)))'")"
     assert_eq zone_window:drain-in-last-day normal "$(gate_run "usage_zone '$(usage_json_resets 95 $((now + 86000)))'")"
+    assert_eq zone_window:full-in-last-day stop "$(gate_run "usage_zone '$(usage_json_resets 100 $((now + 3600)))'")"
     assert_eq zone_window:just-outside drain "$(gate_run "usage_zone '$(usage_json_resets 95 $((now + 90000)))'")"
     assert_eq zone_window:past-reset stop "$(gate_run "usage_zone '$(usage_json_resets 99 $((now - 60)))'")"
     assert_eq zone_window:no-resets stop "$(gate_run "usage_zone '$(usage_json_resets 99 "")'")"
@@ -2191,7 +2192,7 @@ test_pace_verdict_burn_deadline() {
     out=$(gate_run "usage_pace_verdict '$(pace_json 5 34 "$PACE_RS")' $now")
     assert_eq burn:go "go 34 100 0" "$out"
     out=$(gate_run "usage_pace_verdict '$(pace_json 5 100 "$PACE_RS")' $now")
-    assert_eq burn:full-waits-to-reset "wait 100 100 540000" "$out"
+    assert_eq burn:full-is-stop-zone "zone 100 - 0" "$out"
     assert_eq burn:helper "$(( PACE_RS - 80 * 3600 ))" \
         "$(gate_run "usage_burn_deadline '$(pace_json 5 34 "$PACE_RS")' $now")"
     printf '%s\n' "$(( now - 60 ))" > "$f"
@@ -2217,6 +2218,10 @@ test_zone_burn_deadline_normal() {
     assert_eq burn_zone:drain-without drain "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
     printf '%s\n' "$(( real + 60 * 3600 ))" > "$f"
     assert_eq burn_zone:normal-with normal "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
+    # 100% means the week is used up. A burn deadline never calls that normal.
+    assert_eq burn_zone:full-is-stop stop "$(gate_run "usage_zone '$(pace_json 0 100 "$rs")'")"
+    assert_eq burn_zone:over-full-is-stop stop "$(gate_run "usage_zone '$(pace_json 0 100.5 "$rs")'")"
+    assert_eq burn_zone:just-under-is-normal normal "$(gate_run "usage_zone '$(pace_json 0 99.9 "$rs")'")"
 }
 
 test_runner_priority_burndown_loop() {

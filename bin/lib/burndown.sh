@@ -471,15 +471,24 @@ bd_website_first() {
 }
 
 # bd_has_overlap <paths> <held_tsv_file> — print "path<TAB>holder_num"; exit 1 if none
-# held_tsv_file has lines: path<TAB>issue_num
+# held_tsv_file has lines: path<TAB>issue_num. Field 1 is compared whole: a tracked
+# candidate matches only an equal held path; an untracked one (a partial path:line
+# ref) also matches a held path ending in "/<candidate>" (backlog#2102).
 bd_has_overlap() {
-    local p
+    [ -n "${BD_REPO_FILES:-}" ] \
+        || bd_die 3 "bd_has_overlap called before bd_load_repo_files"
+    local p hit t
     while IFS= read -r p; do
         [ -n "$p" ] || continue
-        local hit
-        hit="$(grep -F "$p"$'\t' "$2" 2>/dev/null | head -1)" || true
+        t=0
+        grep -qxF -- "$p" "$BD_REPO_FILES" 2>/dev/null && t=1
+        hit="$(BD_OVP="$p" BD_OVT="$t" LC_ALL=C awk -F'\t' '
+            BEGIN { p = ENVIRON["BD_OVP"]; t = ENVIRON["BD_OVT"] + 0 }
+            { f = $1; n = length(f) - length(p) }
+            f == p || (t == 0 && n > 0 && substr(f, n) == "/" p) { print $NF; exit }
+        ' "$2" 2>/dev/null)" || true
         if [ -n "$hit" ]; then
-            printf '%s\t%s' "$p" "${hit##*$'\t'}"
+            printf '%s\t%s' "$p" "$hit"
             return 0
         fi
     done <<< "$1"

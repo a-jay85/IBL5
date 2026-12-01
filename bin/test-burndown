@@ -1083,6 +1083,20 @@ bd_overlap_probe() (
     "bin/backlog${TAB}7" "bin/db-query${TAB}8")" = "0|bin/db-query${TAB}8" ] \
     && ok "OWPd: first candidate with a hit wins over held-row order" \
     || fail "OWPd: first candidate with a hit wins over held-row order"
+[ "$(bd_overlap_probe : "README.md" "bin/README.md${TAB}9001")" = "1|" ] \
+    && ok "OWPe: tracked README.md does not overlap held bin/README.md" \
+    || fail "OWPe: tracked README.md does not overlap held bin/README.md"
+[ "$(bd_overlap_probe : "bin/db-query" "ibl5/bin/db-query${TAB}9002")" = "1|" ] \
+    && ok "OWPf: tracked bin/db-query does not overlap held ibl5/bin/db-query" \
+    || fail "OWPf: tracked bin/db-query does not overlap held ibl5/bin/db-query"
+[ "$(bd_overlap_probe : "ness/adapters/ghad.py" \
+    "tools/postplan-harness/harness/adapters/ghad.py${TAB}2110")" = "1|" ] \
+    && ok "OWPg: untracked partial off a / boundary does not overlap" \
+    || fail "OWPg: untracked partial off a / boundary does not overlap"
+[ "$(bd_overlap_probe 'unset BD_REPO_FILES' "bin/backlog" "bin/backlog${TAB}7")" \
+    = "3|" ] \
+    && ok "OWPh: bd_has_overlap dies 3 without the tracked-file list" \
+    || fail "OWPh: bd_has_overlap dies 3 without the tracked-file list"
 
 # C48g / C48h: git ls-files failure and empty list die 3
 for kind in lsfail lsempty; do

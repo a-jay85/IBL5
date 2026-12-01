@@ -153,11 +153,22 @@ case "$*" in
       for a in "$@"; do [ "$prev" = "view" ] && inum="$a"; [ "$prev" = "--jq" ] && filt="$a"; prev="$a"; done
       [ -f "$STUB/gh-issue-$inum.json" ] || exit 1
       jq -r "$filt" "$STUB/gh-issue-$inum.json" ;;
-  *"pr list"*headRefOid*)
-      # CI-autofix detection path: --json number,headRefName,headRefOid,isDraft
-      # driver's --jq already applied → emit pre-filtered "NUM BRANCH SHA" lines
+  *"api graphql"*)
       [ "${GH_FAIL:-0}" = 1 ] && exit 1
-      cat "$STUB/gh-pr-list-ci.out" 2>/dev/null || true ;;
+      if [ -f "$STUB/gh-graphql-ci.json" ]; then cat "$STUB/gh-graphql-ci.json"; exit 0; fi
+      while read -r n b s; do   # no raw page set: build one from the legacy fixtures
+          [ -n "$n" ] || continue
+          cat "$STUB/gh-pr-checks-$n.out" 2>/dev/null | jq -Rsc --arg n "$n" --arg b "$b" --arg s "$s" \
+              --arg m "${STUB_MERGEABLE:-MERGEABLE}" --arg ms "${STUB_MERGE_STATE:-CLEAN}" '
+            [split("\n")[] | select(length > 0) | capture("^(?<st>[^ ]+) (?<nm>.*)$")] as $l
+            | {number: ($n | tonumber), headRefName: $b, headRefOid: $s, isDraft: false, mergeable: $m, mergeStateStatus: $ms,
+               commits: {nodes: [{commit: {statusCheckRollup: {contexts: {pageInfo: {hasNextPage: false},
+                 nodes: [range(0; $l | length) as $i | $l[$i] as $c | {__typename: "CheckRun", name: $c.nm, status: "COMPLETED",
+                   conclusion: $c.st, startedAt: ("2026-01-01T00:" + ("0\(59 - $i)" | .[-2:]) + ":00Z"),
+                   checkSuite: {workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}]}}}}]}}'
+      done 2>/dev/null < "$STUB/gh-pr-list-ci.out" \
+        | jq -sc '{data: {repository: {pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: .}}}}'
+      ;;
   *"pr list"*)
       [ "${GH_FAIL:-0}" = 1 ] && exit 1
       # Vary output by --head so a case can encode "this head has no PR, but the legacy
@@ -185,10 +196,6 @@ case "$*" in
   *"pr comment"*)
       # Best-effort — gh.log already records the full call including body; nothing else needed
       : ;;
-  *"pr view"*mergeStateStatus*)
-      # CI-autofix conflict precheck: STUB_PR_VIEW_FAIL=1 simulates unreadable state (exit 1 → ms="")
-      [ "${STUB_PR_VIEW_FAIL:-0}" = 1 ] && exit 1
-      printf '%s\t%s\n' "${STUB_MERGEABLE:-MERGEABLE}" "${STUB_MERGE_STATE:-CLEAN}" ;;
   *"pr view"*)      [ "${GH_FAIL:-0}" = 1 ] && exit 1; cat "$STUB/gh-pr-view.out" 2>/dev/null || true ;;
   *) [ "${GH_FAIL:-0}" = 1 ] && exit 1; : ;;
 esac
@@ -391,6 +398,7 @@ SH
 
 # bpt_reset — clear per-case logs / stub outputs.
 bpt_reset() {
+    rm -f "$STUB/gh-graphql-ci.json"
     rm -f "$STUB"/*.log "$STUB"/claude.sentinel "$STUB"/claude.out "$STUB"/claude.rc \
           "$STUB"/actionable.json "$STUB"/transcript.json "$STUB"/claim-next.out \
           "$STUB"/claim-next-resume.out "$STUB"/list-pr-open.out "$STUB"/plans/*.md \
@@ -409,7 +417,7 @@ bpt_reset() {
     printf '[]' > "$STUB/actionable.json"
     unset GH_FAIL STUB_THREAD_ID STUB_MESSAGE_ID STUB_ISSUE_NUMBER WT_NEW_FAIL STUB_CREATE_THREAD_FAIL \
           CLAIM_NEXT_RC LIST_ACTIVE_RC \
-          STUB_MERGE_STATE STUB_MERGEABLE STUB_PR_VIEW_FAIL \
+          STUB_MERGE_STATE STUB_MERGEABLE \
           STUB_DM_RC STUB_POST_THREAD_FAIL STUB_PWM_FAIL STUB_PWM_TARGET STUB_MARK_FAIL STUB_CLAIM_EMPTY \
           BUG_PIPELINE_FILE_ISSUES_ONLY STUB_REPLY_FAIL
 }
@@ -436,6 +444,8 @@ bpt_set_gh_pr_view()   { printf '%s' "$1" > "$STUB/gh-pr-view.out"; }
 # ── CI-autofix fixture setters ─────────────────────────────────────────────────
 # bpt_set_gh_pr_list_ci <lines> — set "NUM BRANCH SHA" lines for headRefOid detection
 bpt_set_gh_pr_list_ci()  { printf '%s\n' "$1" > "$STUB/gh-pr-list-ci.out"; }
+# bpt_set_gh_graphql_ci <json> — raw gh api graphql --paginate stdout for the CI scan (one JSON document per page)
+bpt_set_gh_graphql_ci() { printf '%s\n' "$1" > "$STUB/gh-graphql-ci.json"; }
 # bpt_set_gh_pr_checks_for <pr_num> <lines> — pre-filtered "STATE name" lines for a PR
 bpt_set_gh_pr_checks_for() { printf '%s\n' "$2" > "$STUB/gh-pr-checks-$1.out"; }
 # bpt_set_gh_run_log <run_id> <log_text> — CI-autofix log fetch: the run id `gh run list`

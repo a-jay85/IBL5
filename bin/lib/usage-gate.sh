@@ -45,8 +45,9 @@ usage_zone_pct() {  # <json>
 # The owner writes an epoch to $(usage_state_dir)/burn-deadline to aim the week at
 # 100% by that time. It counts only when it is later than now and earlier than
 # seven_day.resets_at. A missing, garbled, past, or too-late value is ignored.
-# While it is in force, usage_zone says normal and usage_pace_verdict says go below
-# 100%, so the weekly drain and stop zones and the pace line stop braking.
+# While it is in force and usage is below 100%, usage_zone says normal and
+# usage_pace_verdict says go, so the weekly drain and stop zones and the pace line
+# stop braking. At 100% or more usage_zone says stop anyway.
 usage_burn_deadline() {
     local f d rs now="${2:-}"
     case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
@@ -62,13 +63,19 @@ usage_burn_deadline() {
 }
 
 # usage_zone <json>: normal, drain, or stop.
-# In the last 24 hours before seven_day.resets_at the zone is always normal: quota
-# left at reset is lost, so no runner pauses for usage then. A real limit hit is
+# In the last 24 hours before seven_day.resets_at the zone is normal below 100%:
+# quota left at reset is lost, so no runner pauses for usage then. A real limit hit is
 # still caught by the limit-hit predicates. A missing, unparseable, or past
 # resets_at keeps the percent thresholds. An owner burn deadline in force
 # (usage_burn_deadline) also keeps the zone normal.
+# A seven_day.utilization of 100 or more is always stop. The week is used up, so
+# neither the last-day window nor a burn deadline can call it normal.
 usage_zone() {  # <json>
     local th d s rs left
+    if printf '%s' "${1:-}" | jq -e '(.seven_day.utilization // 0) >= 100' >/dev/null 2>&1; then
+        echo stop
+        return 0
+    fi
     if [ -n "$(usage_burn_deadline "${1:-}")" ]; then echo normal; return 0; fi
     rs=$(usage_resets_epoch "${1:-}" seven_day)
     case "$rs" in
@@ -121,7 +128,8 @@ usage_pace_reserve() {
 # Under 24 hours before seven_day.resets_at the reserve is 0, so the line aims at
 # 100% and the drain and stop zones are the only brakes left on the last day.
 # Before an owner burn deadline (usage_burn_deadline) the allowed pct is 100: go
-# below it, else wait until seven_day.resets_at.
+# below it. At 100% or more usage_zone says stop, so the verdict is zone; the wait
+# branch below is only a fallback.
 usage_pace_verdict() {
     local body="${1:-}" now="${2:-}" r zone pct resets out
     case "$now" in ''|*[!0-9]*) echo "blind - - 0"; return 0 ;; esac

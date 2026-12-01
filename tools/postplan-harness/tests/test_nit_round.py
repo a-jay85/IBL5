@@ -1,8 +1,10 @@
 """Nit round: comment-only nit fixes in the same run, every other nit deferred to the backlog."""
+import ast
 import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -211,7 +213,7 @@ def _inputs(**over):
 
 
 def _run(monkeypatch, threads, *, gh=None, git=None, llm=None, inputs=None, armed=True, res=None,
-         push=None, env=None, clock=None, worktree=None):
+         push=None, env=None, clock=None, worktree=None, out_dir=None):
     monkeypatch.setattr(nit_round.thread_ingestion, "fetch_trusted_threads",
                         threads if callable(threads) else (lambda *a, **k: [dict(t) for t in threads]))
     gh = gh or _FakeGh()
@@ -225,6 +227,7 @@ def _run(monkeypatch, threads, *, gh=None, git=None, llm=None, inputs=None, arme
         return push() if push else ""
 
     kw = {"clock": clock} if clock is not None else {}
+    kw.update({"out_dir": out_dir} if out_dir is not None else {})
     rec = nit_round.maybe_run(
         res=res, inputs=inputs or _inputs(), decision=SimpleNamespace(armed=armed), gh=gh, llm=llm,
         git=git, worktree=worktree or getattr(git, "repo", "."), pr=42, log=lambda m: None,
@@ -559,3 +562,169 @@ def test_summary_line_reports_posted_items_after_error():
         "Nit round: stopped after pushing abc1234 (RuntimeError); 1 deferred, 1 left open.")
     nothing = {**rec, "items": [left, left]}
     assert nit_round.summary_line(nothing) == "Nit round: discarded (RuntimeError); 2 left open."
+
+
+# --- PR body restore on nit round drops ------------------------------------------------------
+
+class _BodyGh(_FakeGh):
+    """_FakeGh holding a live PR body; counts fresh reads and records every write."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.body = "ORIGINAL"
+        self.body_reads = 0
+        self.body_writes = []
+
+    def pr_body_fresh(self):
+        self.body_reads += 1
+        return self.body
+
+    def pr_edit_body(self, pr, body):
+        self.body_writes.append(body)
+        self.body = body
+
+
+class _BodyEditLlm(_EditLlm):
+    """Each fixer call also rewrites the PR body with the next entry of ``bodies``."""
+
+    def __init__(self, gh, steps, bodies, **kw):
+        super().__init__(steps, **kw)
+        self.gh = gh
+        self.bodies = list(bodies)
+
+    def call_tooled(self, *args, **kwargs):
+        out = super().call_tooled(*args, **kwargs)
+        self.gh.body = self.bodies.pop(0)
+        return out
+
+
+class _UndoFailsTmpGit(_TmpGit):
+    def drop_commit(self, sha):
+        return "error: cannot undo"
+
+
+_KEPT_A = (("a.py", "# old comment", "# new comment"), FIX)
+_KEPT_B = (("b.py", "# old note", "# new note"), FIX)
+_DISCARDED_A = (("a.py", "x = 1", "x = 2"), FIX)
+_DISCARDED_B = (("b.py", "y = 1", "y = 2"), FIX)
+
+
+def _body_round(tmp_path, monkeypatch, steps, bodies, *, threads=None, git=None, **kw):
+    git = git or _comment_repo(tmp_path)
+    gh = _BodyGh()
+    llm = _BodyEditLlm(gh, steps, bodies)
+    rec, *_ = _run(monkeypatch, threads or [_thread()], gh=gh, git=git, llm=llm,
+                   out_dir=str(tmp_path / "run"), **kw)
+    return rec, gh
+
+
+def _assert_round_body_restored(rec, gh):
+    assert gh.body_writes[-1] == "ORIGINAL"
+    assert gh.body == "ORIGINAL"
+    assert rec["pr_body"]["restored"] is True
+
+
+def test_nit_discarded_fix_restores_pr_body(tmp_path, monkeypatch):
+    rec, gh = _body_round(tmp_path, monkeypatch, [_DISCARDED_A], ["EDITED"])
+    item = rec["items"][0]
+    assert gh.body_writes == ["ORIGINAL"]
+    assert item["pr_body"]["restored"] is True
+    saved = tmp_path / "run" / "nit-round-bodies" / "thread-101" / "fix-round-discarded-body.md"
+    assert saved.read_text() == "EDITED"
+
+
+def test_nit_thread_drop_restores_to_its_own_snapshot(tmp_path, monkeypatch):
+    threads = [_thread(cid=1), _thread(cid=2, path="b.py")]
+    rec, gh = _body_round(tmp_path, monkeypatch, [_KEPT_A, _DISCARDED_B], ["A", "B"], threads=threads)
+    assert rec["status"] == "done"
+    assert [i["outcome"] for i in rec["items"]] == ["fixed", "deferred"]
+    assert gh.body_writes == ["A"]
+    assert gh.body == "A"
+    assert "pr_body" not in rec
+
+
+def test_nit_deadline_discard_restores_pr_body(tmp_path, monkeypatch):
+    git = _comment_repo(tmp_path)
+    gh = _BodyGh()
+    clock = _Clock()
+    llm = _BodyEditLlm(gh, [_KEPT_A, _KEPT_B], ["EDITED", "unused"], clock=clock,
+                       step_s=fix_round.DEADLINE_S + 1)
+    threads = [_thread(cid=1), _thread(cid=2, path="b.py")]
+    rec, *_ = _run(monkeypatch, threads, gh=gh, git=git, llm=llm, clock=clock,
+                   out_dir=str(tmp_path / "run"))
+    assert (rec["status"], rec["reason"]) == ("aborted", "deadline")
+    _assert_round_body_restored(rec, gh)
+    saved = tmp_path / "run" / "nit-round-bodies" / "round" / "fix-round-discarded-body.md"
+    assert saved.read_text() == "EDITED"
+
+
+def test_nit_dirty_tree_discard_restores_pr_body(tmp_path, monkeypatch):
+    monkeypatch.setattr(nit_round.comment_diff, "worktree_dirty", lambda worktree: True)
+    rec, gh = _body_round(tmp_path, monkeypatch, [_KEPT_A], ["EDITED"])
+    assert (rec["status"], rec["reason"]) == ("aborted", "dirty-tree")
+    _assert_round_body_restored(rec, gh)
+
+
+def test_nit_push_failed_discard_restores_pr_body(tmp_path, monkeypatch):
+    def _boom():
+        raise HarnessError("push", "rejected")
+
+    rec, gh = _body_round(tmp_path, monkeypatch, [_KEPT_A], ["EDITED"], push=_boom)
+    assert (rec["status"], rec["reason"]) == ("rejected", "push-failed")
+    _assert_round_body_restored(rec, gh)
+
+
+def test_nit_error_discard_restores_pr_body(tmp_path, monkeypatch):
+    def _boom():
+        raise RuntimeError("push exploded")
+
+    rec, gh = _body_round(tmp_path, monkeypatch, [_KEPT_A], ["EDITED"], push=_boom)
+    assert (rec["status"], rec["reason"]) == ("error", "RuntimeError")
+    _assert_round_body_restored(rec, gh)
+
+
+def test_nit_defer_only_reads_no_pr_body(tmp_path, monkeypatch):
+    gh = _BodyGh()
+    rec, *_ = _run(monkeypatch, [_thread()], gh=gh, armed=False, out_dir=str(tmp_path / "run"))
+    assert rec["mode"] == "defer-only" and rec["status"] == "done"
+    assert gh.body_reads == 0
+    assert gh.body_writes == []
+
+
+def test_nit_without_out_dir_reads_no_pr_body(tmp_path, monkeypatch):
+    git = _comment_repo(tmp_path)
+    gh = _BodyGh()
+    llm = _BodyEditLlm(gh, [_DISCARDED_A], ["EDITED"])
+    rec, *_ = _run(monkeypatch, [_thread()], gh=gh, git=git, llm=llm)
+    assert rec["mode"] == "commit" and rec["status"] == "done"
+    assert gh.body_reads == 0
+    assert gh.body_writes == []
+    assert "pr_body" not in rec
+    assert "pr_body" not in rec["items"][0]
+
+
+def test_nit_kept_fix_keeps_pr_body_edit(tmp_path, monkeypatch):
+    rec, gh = _body_round(tmp_path, monkeypatch, [_KEPT_A], ["EDITED"])
+    assert rec["status"] == "done" and rec["items"][0]["outcome"] == "fixed"
+    assert gh.body_writes == []
+    assert gh.body == "EDITED"
+
+
+def test_nit_restore_runs_before_failed_undo(tmp_path, monkeypatch):
+    git = _UndoFailsTmpGit(_comment_repo(tmp_path).repo)
+    gh = _BodyGh()
+    llm = _BodyEditLlm(gh, [_DISCARDED_A], ["EDITED"])
+    with pytest.raises(HarnessError) as err:
+        _run(monkeypatch, [_thread()], gh=gh, git=git, llm=llm, out_dir=str(tmp_path / "run"))
+    assert err.value.kind == "nit-round-undo-failed"
+    assert gh.body_writes == ["ORIGINAL"]
+
+
+def test_runner_passes_out_dir_to_nit_round():
+    source = (Path(__file__).resolve().parents[1] / "runner.py").read_text()
+    calls = [n for n in ast.walk(ast.parse(source))
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "maybe_run" and isinstance(n.func.value, ast.Name)
+             and n.func.value.id == "nit_round"]
+    assert len(calls) == 1
+    assert "out_dir" in [k.arg for k in calls[0].keywords]

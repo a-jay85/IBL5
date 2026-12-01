@@ -1339,6 +1339,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _nit_rec = nit_round.maybe_run(
                 res=res, inputs=inputs, decision=decision, gh=gh, llm=llm, git=git, worktree=worktree,
                 pr=pr, log=log,
+                out_dir=out_dir,  # nit round saves replaced PR bodies here
                 commit=lambda msg: _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
                                                          llm=None, res=res, ledger=True),
                 push=lambda: _push_with_gate_fix(git, log, "phase6.5-fix", llm=None, worktree=worktree,

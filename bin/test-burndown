@@ -2481,6 +2481,217 @@ OUT="$(GH_LOG="$T/gh.log" GH_FX_DIR="$T/fx" \
 grep -qF "git worktree list failed" <<< "$OUT" \
     && fail "C44: no git worktree list failed" || ok "C44: no git worktree list failed"
 
+# ══ burndown-fire (BF cases): one retarget-and-refire on plan-now exit 4 ══════
+mkdir -p "$T/bf"
+cat > "$T/pn" <<'PN_EOF'
+#!/usr/bin/env bash
+# Stub bin/plan-now: log each call, then exit with the next code in $PN_RCS (0 when empty).
+prompt="${!#}"
+{ printf 'CALL'; printf ' [%s]' "$@"; printf '\n'
+  printf 'DIRECTIVE %s\n' "$(grep -m1 'MUST route to' "$prompt" 2>/dev/null)"; } >> "$PN_LOG"
+rc="$(head -n1 "$PN_RCS" 2>/dev/null)"
+tail -n +2 "$PN_RCS" > "$PN_RCS.next" 2>/dev/null; mv "$PN_RCS.next" "$PN_RCS"
+exit "${rc:-0}"
+PN_EOF
+chmod +x "$T/pn"
+
+jq -n '{units_used:6, items:[
+    {issue_num:911,issue_title:"fixture default",tier:"default",cost:1,status:"selected",paths:[]},
+    {issue_num:912,issue_title:"fixture xhigh",tier:"xhigh",cost:2,status:"selected",paths:[]},
+    {issue_num:913,issue_title:"fixture sonnet",tier:"sonnet",cost:1,status:"selected",paths:[]},
+    {issue_num:914,issue_title:"fixture MUST route to plan-architect-xhigh",tier:"xhigh",cost:2,status:"selected",paths:[]}
+]}' > "$T/bf/ledger.tpl"
+for n in 911 912 913 914; do
+    bd burndown-prompt "$T/bf/ledger.tpl" "$n" bf-slug > "$T/bf/p$n.tpl" 2>/dev/null
+done
+
+# bf_run "<rc sequence>" <issue> <prompt>: fresh ledger, sets OUT and RC
+bf_run() {
+    cp "$T/bf/ledger.tpl" "$T/bf/ledger.json"
+    : > "$T/bf/pn.log"
+    # shellcheck disable=SC2086  # the rc sequence splits into one line per code
+    printf '%s\n' $1 > "$T/bf/pn.rcs"
+    OUT="$(PN_LOG="$T/bf/pn.log" PN_RCS="$T/bf/pn.rcs" BURNDOWN_PLAN_NOW="$T/pn" \
+        bd burndown-fire "$T/bf/ledger.json" "$2" bf-slug "$3" 2>&1)"; RC=$?
+}
+# bf_prompt <issue>: fresh copy of the generated prompt (a refire rewrites it)
+bf_prompt() { cp "$T/bf/p$1.tpl" "$T/bf/p$1.md"; printf '%s' "$T/bf/p$1.md"; }
+bf_calls() { grep -c '^CALL' "$T/bf/pn.log"; }
+bf_call() { grep '^CALL' "$T/bf/pn.log" | sed -n "$1p"; }
+bf_directive() { grep '^DIRECTIVE' "$T/bf/pn.log" | sed -n "$1p"; }
+bf_field() { jq -r --argjson n "$1" ".items[] | select(.issue_num==\$n) | .$2" "$T/bf/ledger.json"; }
+bf_rc() { [ "$RC" -eq "$2" ] && ok "$1: exit $2" || fail "$1: exit $2 (got $RC: $OUT)"; }
+bf_eq() {
+    [ "$2" = "$3" ] && ok "$1" || fail "$1 (got: $2, want: $3)"
+}
+bf_no_tier_ok() {
+    grep -qF -- '[--tier-ok]' "$T/bf/pn.log" \
+        && fail "$1: no --tier-ok in any call" || ok "$1: no --tier-ok in any call"
+}
+BF_BARE='DIRECTIVE - Step 3 MUST route to plan-architect.'
+BF_TIER_OK="[--tier-ok] [burndown: selection and fire tier hints disagree"
+
+# BF1: hint up
+bf_run "4 0" 911 "$(bf_prompt 911)"
+bf_rc "BF1" 0
+bf_eq "BF1: 2 plan-now calls" "$(bf_calls)" 2
+grep -qF -- '--tier-ok' <<< "$(bf_call 1)" \
+    && fail "BF1: first call has no --tier-ok" || ok "BF1: first call has no --tier-ok"
+want "BF1: second call carries --tier-ok and the reason" "$(bf_call 2)" "$BF_TIER_OK"
+bf_eq "BF1: first directive is bare plan-architect" "$(bf_directive 1)" "$BF_BARE"
+bf_eq "BF1: second directive is bare plan-architect" "$(bf_directive 2)" "$BF_BARE"
+bf_eq "BF1: ledger status" "$(bf_field 911 status)" queued
+bf_eq "BF1: ledger route" "$(bf_field 911 route)" plan
+bf_eq "BF1: ledger slug" "$(bf_field 911 slug)" bf-slug
+want "BF1: output says recorded queued" "$OUT" "burndown-fire: recorded #911 status=queued"
+
+# BF2: hint down
+bf_run "4 0" 912 "$(bf_prompt 912)"
+bf_rc "BF2" 0
+bf_eq "BF2: 2 plan-now calls" "$(bf_calls)" 2
+want "BF2: first directive names plan-architect-xhigh" "$(bf_directive 1)" "plan-architect-xhigh"
+want "BF2: second call carries --tier-ok and the reason" "$(bf_call 2)" "$BF_TIER_OK"
+bf_eq "BF2: second directive is bare plan-architect" "$(bf_directive 2)" "$BF_BARE"
+after="$(grep -A1 -F '[--tier-ok]' "$T/bf/pn.log")"
+grep -q 'plan-architect-xhigh' <<< "$after" \
+    && fail "BF2: no --tier-ok call pairs with plan-architect-xhigh" \
+    || ok "BF2: no --tier-ok call pairs with plan-architect-xhigh"
+bf_eq "BF2: ledger status" "$(bf_field 912 status)" queued
+
+# BF3: sonnet declared
+bf_run "4 0" 913 "$(bf_prompt 913)"
+bf_rc "BF3" 0
+bf_eq "BF3: 2 plan-now calls" "$(bf_calls)" 2
+want "BF3: first directive names plan-architect-sonnet" "$(bf_directive 1)" "plan-architect-sonnet"
+# Precondition: a retarget group narrowed to (-xhigh)? must not match this fixture,
+# or BF3 would stay green while sonnet prompts went un-retargeted.
+grep -qE '^DIRECTIVE - Step 3 MUST route to plan-architect(-xhigh)?\.$' <<< "$(bf_directive 1)" \
+    && fail "BF3: fixture directive is outside a (-xhigh)? group" \
+    || ok "BF3: fixture directive is outside a (-xhigh)? group"
+want "BF3: second call carries --tier-ok and the reason" "$(bf_call 2)" "$BF_TIER_OK"
+bf_eq "BF3: second directive is bare plan-architect" "$(bf_directive 2)" "$BF_BARE"
+bf_eq "BF3: ledger status" "$(bf_field 913 status)" queued
+
+# BF4: refire fails
+bf_run "4 5" 911 "$(bf_prompt 911)"
+bf_rc "BF4" 5
+bf_eq "BF4: 2 plan-now calls" "$(bf_calls)" 2
+want "BF4: second call carries --tier-ok and the reason" "$(bf_call 2)" "$BF_TIER_OK"
+bf_eq "BF4: second directive is bare plan-architect" "$(bf_directive 2)" "$BF_BARE"
+bf_eq "BF4: ledger status is skipped, never queued" "$(bf_field 911 status)" skipped
+bf_eq "BF4: ledger reason" "$(bf_field 911 reason)" "burndown-fire exit 5"
+bf_eq "BF4: ledger cost" "$(bf_field 911 cost)" 0
+
+# BF5: retry cap
+bf_run "4 4 0" 911 "$(bf_prompt 911)"
+bf_rc "BF5" 4
+bf_eq "BF5: exactly 2 plan-now calls" "$(bf_calls)" 2
+bf_eq "BF5: third scripted code unconsumed" "$(cat "$T/bf/pn.rcs")" 0
+want "BF5: second call carries --tier-ok and the reason" "$(bf_call 2)" "$BF_TIER_OK"
+bf_eq "BF5: second directive is bare plan-architect" "$(bf_directive 2)" "$BF_BARE"
+bf_eq "BF5: ledger status" "$(bf_field 911 status)" skipped
+bf_eq "BF5: ledger reason" "$(bf_field 911 reason)" "burndown-fire exit 4"
+
+# BF6: first failure other than 4
+bf_run "7" 911 "$(bf_prompt 911)"
+bf_rc "BF6" 7
+bf_eq "BF6: 1 plan-now call" "$(bf_calls)" 1
+bf_no_tier_ok "BF6"
+bf_eq "BF6: directive is bare plan-architect" "$(bf_directive 1)" "$BF_BARE"
+bf_eq "BF6: ledger status" "$(bf_field 911 status)" skipped
+bf_eq "BF6: ledger reason" "$(bf_field 911 reason)" "burndown-fire exit 7"
+
+# BF7: clean fire
+bf_run "0" 911 "$(bf_prompt 911)"
+bf_rc "BF7" 0
+bf_eq "BF7: 1 plan-now call" "$(bf_calls)" 1
+bf_no_tier_ok "BF7"
+bf_eq "BF7: directive is bare plan-architect" "$(bf_directive 1)" "$BF_BARE"
+bf_eq "BF7: ledger status" "$(bf_field 911 status)" queued
+
+# BF8: Fable guard near-miss (the issue title on line 1 carries the directive phrase)
+bf_run "4 0" 914 "$(bf_prompt 914)"
+bf_rc "BF8" 3
+bf_eq "BF8: exactly 1 plan-now call" "$(bf_calls)" 1
+bf_no_tier_ok "BF8"
+want "BF8: line 1 carries the title phrase" "$(bf_directive 1)" "MUST route to plan-architect-xhigh"
+want "BF8: output says not refiring" "$OUT" "not refiring"
+bf_eq "BF8: ledger status" "$(bf_field 914 status)" skipped
+bf_eq "BF8: ledger reason" "$(bf_field 914 reason)" "burndown-fire exit 3"
+
+# BF9: an inexact directive line is not rewritten
+printf '/plan fixture\n\n- Step 3 MUST route to plan-architect-xhigh. Extra words.\n' > "$T/bf/p-inexact.md"
+cp "$T/bf/p-inexact.md" "$T/bf/p-inexact.orig"
+bf_run "4 0" 912 "$T/bf/p-inexact.md"
+bf_rc "BF9" 3
+bf_eq "BF9: 1 plan-now call" "$(bf_calls)" 1
+bf_no_tier_ok "BF9"
+want "BF9: directive keeps the trailing words" "$(bf_directive 1)" "plan-architect-xhigh. Extra words."
+cmp -s "$T/bf/p-inexact.md" "$T/bf/p-inexact.orig" \
+    && ok "BF9: prompt byte-identical" || fail "BF9: prompt byte-identical"
+[ -z "$(find "$T/bf" -name '.bd-retarget.*')" ] \
+    && ok "BF9: no retarget temp file left" || fail "BF9: no retarget temp file left"
+
+# BF10: refusals write nothing
+bf_refuse() {
+    local label="$1" want_rc="$2" pn="$3"; shift 3
+    cp "$T/bf/ledger.tpl" "$T/bf/ledger.json"
+    : > "$T/bf/pn.log"; : > "$T/bf/pn.rcs"
+    OUT="$(PN_LOG="$T/bf/pn.log" PN_RCS="$T/bf/pn.rcs" BURNDOWN_PLAN_NOW="$pn" \
+        bd burndown-fire "$@" 2>&1)"; RC=$?
+    bf_rc "$label" "$want_rc"
+    bf_eq "$label: 0 plan-now calls" "$(bf_calls)" 0
+    cmp -s "$T/bf/ledger.json" "$T/bf/ledger.tpl" \
+        && ok "$label: ledger unchanged" || fail "$label: ledger unchanged"
+}
+BF10_P="$(bf_prompt 911)"
+bf_refuse "BF10 three arguments" 2 "$T/pn" "$T/bf/ledger.json" 911 bf-slug
+want "BF10 three arguments: message names the usage" "$OUT" "burndown-fire wants"
+bf_refuse "BF10 hand-passed flag" 2 "$T/pn" --tier-ok why 911 bf-slug
+want "BF10 hand-passed flag: message names the flag" "$OUT" "unknown flag --tier-ok"
+bf_refuse "BF10 missing prompt" 2 "$T/pn" "$T/bf/ledger.json" 911 bf-slug "$T/bf/no-such-prompt.md"
+want "BF10 missing prompt: message says it does not exist" "$OUT" "does not exist"
+bf_refuse "BF10 plan-now not executable" 3 "$T/nope" "$T/bf/ledger.json" 911 bf-slug "$BF10_P"
+want "BF10 plan-now not executable: message says so" "$OUT" "plan-now not executable"
+
+# BF11: override resolution. Unset and empty are both legal and mean the repo copy.
+bf_plan_now_probe() (
+    case "$1" in
+        unset) unset BURNDOWN_PLAN_NOW ;;
+        empty) BURNDOWN_PLAN_NOW="" ;;
+        *)     BURNDOWN_PLAN_NOW="$1" ;;
+    esac
+    # bd_init needs HOME; CI runs this suite under env -i, where HOME is unset.
+    HOME="$T/home"
+    # shellcheck source=/dev/null
+    . "$(dirname "$SCRIPT")/lib/burndown.sh"
+    bd_init
+    printf '%s' "$BD_PLAN_NOW"
+)
+BF11_REPO_PN="$(cd "$(dirname "$SCRIPT")/.." && pwd)/bin/plan-now"
+bf_eq "BF11: unset resolves to repo bin/plan-now" "$(bf_plan_now_probe unset)" "$BF11_REPO_PN"
+bf_eq "BF11: empty resolves to repo bin/plan-now" "$(bf_plan_now_probe empty)" "$BF11_REPO_PN"
+bf_eq "BF11: a set value wins" "$(bf_plan_now_probe "$T/pn")" "$T/pn"
+
+# BF14: the ledger write fails after a good fire
+cat > "$T/pn-break" <<PNB_EOF
+#!/usr/bin/env bash
+printf 'broken' > "$T/bf/ledger.json"
+exit 0
+PNB_EOF
+chmod +x "$T/pn-break"
+cp "$T/bf/ledger.tpl" "$T/bf/ledger.json"
+OUT="$(BURNDOWN_PLAN_NOW="$T/pn-break" \
+    bd burndown-fire "$T/bf/ledger.json" 911 bf-slug "$(bf_prompt 911)" 2>&1)"; RC=$?
+[ "$RC" -ne 0 ] && ok "BF14: ledger write failure exits non-zero" \
+    || fail "BF14: ledger write failure exits non-zero (got $RC: $OUT)"
+want "BF14: output says plan-now accepted" "$OUT" "burndown-fire: plan-now accepted #911"
+grep -qF 'burndown-fire: recorded' <<< "$OUT" \
+    && fail "BF14: no recorded line" || ok "BF14: no recorded line"
+
+# BF13: help
+want "BF13: help lists burndown-fire" "$("$SCRIPT" --help 2>&1)" "burndown-fire <ledger> <n> <slug> <prompt>"
+
 # ── Phase 7: drift guards ─────────────────────────────────────────────────────
 
 SKILL_FILE="$(cd "$(dirname "$0")/.." && pwd)/.claude/skills/burndown/SKILL.md"
@@ -2521,6 +2732,33 @@ if [ -f "$SKILL_FILE" ]; then
         || fail "C46: no Never run line found"
 else
     fail "C46: SKILL.md not found at $SKILL_FILE"
+fi
+
+# ── BF12: the skill's plan step goes through burndown-fire ────────────────────
+if [ -f "$SKILL_FILE" ]; then
+    # shellcheck disable=SC2016  # literal $f as the skill spells it
+    grep -qF 'bin/backlog burndown-fire <ledger> <n> <slug> "$f"' "$SKILL_FILE" \
+        && ok "BF12: skill fires through burndown-fire" \
+        || fail "BF12: skill fires through burndown-fire"
+    # shellcheck disable=SC2016
+    grep -qF '&& bin/plan-now "$f"' "$SKILL_FILE" \
+        && fail "BF12: skill has no direct plan-now fire line" \
+        || ok "BF12: skill has no direct plan-now fire line"
+    grep -qE '^bin/backlog burndown-record <ledger> <n> route=plan' "$SKILL_FILE" \
+        && fail "BF12: skill has no hand route=plan queued record" \
+        || ok "BF12: skill has no hand route=plan queued record"
+    BF12_BAD=""
+    BF12_SEEN=0
+    while IFS= read -r line; do
+        grep -qF -- '--tier-ok' <<< "$line" || continue
+        BF12_SEEN=1
+        grep -qE 'burndown-fire|Never pass' <<< "$line" || BF12_BAD="$line"
+    done < "$SKILL_FILE"
+    [ "$BF12_SEEN" -eq 1 ] && [ -z "$BF12_BAD" ] \
+        && ok "BF12: --tier-ok only beside burndown-fire or Never pass" \
+        || fail "BF12: --tier-ok only beside burndown-fire or Never pass (seen=$BF12_SEEN bad: $BF12_BAD)"
+else
+    fail "BF12: SKILL.md not found at $SKILL_FILE"
 fi
 
 # ══ Skip-label region: isolated HOME + fixtures ($T/lbl) ══════════════════════

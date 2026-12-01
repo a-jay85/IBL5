@@ -239,6 +239,7 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer($pid, $pos . ' Every Position Starter', [
             $col => 1,
             'dc_' . $col => 1,
+            'dc_teamid' => self::TEST_TID,
             'pos' => $pos,
         ]);
         // Clear other starters for this position so only the seeded row matches
@@ -255,6 +256,7 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer($pid, 'Lowercase Position Starter', [
             'pg_depth' => 1,
             'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
             'pos' => 'PG',
         ]);
         $this->db->query("UPDATE ibl_plr SET pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid != {$pid} AND pg_depth = 1");
@@ -273,6 +275,7 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200090108, 'DC PG Starter', [
             'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
             'pos' => 'PG',
         ]);
         $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid != 200090108 AND dc_pg_depth = 1");
@@ -282,12 +285,100 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         self::assertSame(200090108, $result);
     }
 
+    public function testCurrentlySetStarterIgnoresStaleRow(): void
+    {
+        // A traded player still carrying team 5's chart
+        $this->insertTestPlayer(200090320, 'Stale Chart Starter', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => 5,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090320) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(0, $result);
+    }
+
+    public function testCurrentlySetStarterIgnoresNullDcTeamid(): void
+    {
+        // No dc_teamid key, so the column keeps its NULL default
+        $this->insertTestPlayer(200090321, 'Unstamped Starter', [
+            'dc_pg_depth' => 1,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090321) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(0, $result);
+    }
+
+    public function testCurrentlySetStarterPrefersFreshOverStale(): void
+    {
+        // The stale pid is lower, so only the freshness filter can pass it over
+        $this->insertTestPlayer(200090322, 'Stale Lower Pid', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => 5,
+            'pos' => 'PG',
+        ]);
+        $this->insertTestPlayer(200090323, 'Fresh Higher Pid', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090322, 200090323) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(200090323, $result);
+    }
+
+    public function testCurrentlySetStarterPicksLowestPidAmongFreshDuplicates(): void
+    {
+        $this->insertTestPlayer(200090325, 'Fresh Duplicate High', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
+            'pos' => 'PG',
+        ]);
+        $this->insertTestPlayer(200090324, 'Fresh Duplicate Low', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090324, 200090325) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(200090324, $result);
+    }
+
     public function testGetLastSimStarterReturnsZeroWhenNone(): void
     {
         // Use a team with no players at all
         $result = $this->repo->getLastSimStarterPlayerIDForPosition(9999, 'C');
 
         self::assertSame(0, $result);
+    }
+
+    public function testCurrentlySetStarterIgnoresFreshBackup(): void
+    {
+        // A fresh backup (depth 2) is the only charted PG, so no one starts
+        $this->insertTestPlayer(200090326, 'Fresh Backup', [
+            'dc_pg_depth' => 2,
+            'dc_teamid' => self::TEST_TID,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090326)");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(0, $result);
+    }
+
+    public function testCurrentlySetStarterReturnsZeroWhenNoStarter(): void
+    {
+        self::assertSame(0, $this->repo->getCurrentlySetStarterPlayerIDForPosition(9999, 'PG'));
     }
 
     // --- Players Under Contract ---

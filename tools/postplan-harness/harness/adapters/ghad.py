@@ -359,12 +359,14 @@ class LiveGh(RecordingGh):
         return netretry.call(lambda: self._gh_once(*args, input_text=input_text),
                              label=f"gh {' '.join(args[:2])}")
 
-    def _gh_once(self, *args: str, input_text: str | None = None) -> str:
+    def _gh_once(self, *args: str, input_text: str | None = None,
+                 timeout: int | None = None) -> str:
+        limit = self.timeout if timeout is None else timeout
         try:
             proc = subprocess.run(["gh", *args], cwd=self.worktree, input=input_text,
-                                  capture_output=True, text=True, timeout=self.timeout)
+                                  capture_output=True, text=True, timeout=limit)
         except subprocess.TimeoutExpired:
-            raise HarnessError("gh", f"gh {' '.join(args[:2])}: exceeded {self.timeout}s")
+            raise HarnessError("gh", f"gh {' '.join(args[:2])}: exceeded {limit}s")
         if proc.returncode != 0:
             raise HarnessError("gh", f"gh {' '.join(args[:3])}: {proc.stderr.strip()[:400]}")
         return proc.stdout
@@ -392,11 +394,14 @@ class LiveGh(RecordingGh):
         return json.loads(self._gh("pr", "list", "--head", self.branch, "--state",
                                    "open", "--json", "number,url"))
 
-    def _graphql_reset(self) -> float:
-        """Epoch second the GraphQL bucket refills. `gh api rate_limit` is a REST
-        read that does not spend the GraphQL bucket."""
-        out = self._gh("api", "rate_limit", "--jq", ".resources.graphql.reset").strip()
-        return float(int(out))
+    def _graphql_probe(self) -> None:
+        """One cheap GraphQL read that an exhausted GraphQL pool must reject, so
+        success means GraphQL calls work again. Never reads `gh api rate_limit`:
+        on 2026-11-29 it reported a different pool. Calls _gh_once directly
+        (`-f` is a write flag to gh_retry_safe) with a short timeout, so 60
+        hung probes add at most 30 minutes to the one-hour sleep budget."""
+        self._gh_once("api", "graphql", "-f", "query={viewer{login}}",
+                      timeout=netretry.RATE_LIMIT_PROBE_TIMEOUT)
 
     def _matching_count(self, pr: int, field: str, body: str) -> int:
         """Count comments (field="comments") or reviews (field="reviews") on the
@@ -425,11 +430,11 @@ class LiveGh(RecordingGh):
         landed = found if before == [] else None  # runner calls this only when no PR exists
         argv = ("pr", "create", "--title", title, "--body", body,
                 "--base", base, "--head", self.branch)
-        # A rate-limit wait relists after the reset, so a fresh listing is the
-        # baseline even when the pre-create snapshot failed.
+        # A rate-limit wait relists once the GraphQL probe clears, so a fresh
+        # listing is the baseline even when the pre-create snapshot failed.
         out = netretry.call_rate_limited(
             lambda: self._gh_landed(argv, label="gh pr create", landed=landed),
-            label="gh pr create", landed=found, reset_at=self._graphql_reset)
+            label="gh pr create", landed=found, probe=self._graphql_probe)
         m = re.search(r"/pull/(\d+)", out)
         if not m:
             raise HarnessError("gh", f"pr create returned no PR URL: {out[:200]}")

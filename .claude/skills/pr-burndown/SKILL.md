@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 ---
 
 # /pr-burndown
@@ -189,6 +189,31 @@ Even the shortest card carries:
 - Each risk or open question, with the evidence for it.
 - Each test, hold reason, or check by what it does or checks, in plain words.
 
+### Items to keep or discard
+
+Some cards ask the owner to keep or drop changes nobody planned. These are the `kept:` bullets
+in the PR body's kept-unplanned block, and uncommitted leftover edits in the PR's worktree
+(`git -C <wt> status --short`). Before you card one, find out what each item is for. Read its
+diff (`git -C <wt> diff -- <file>`). Read every open review thread on the PR in full, then
+match each item to the thread or finding it answers, by file path and by what the thread asks
+for. Also read the PR comments posted after the verdict.
+
+Give each item its own entry on the card, with:
+
+- What it changes, in plain words, quoting the key line of the diff.
+- Why it exists: the review thread or finding it answers, with that thread's severity and its
+  first sentence. Write "no thread found" when none matches.
+- What keeping it does, and what dropping it does. When dropping it leaves an open thread
+  unfixed, say what that thread's bug does to the owner or a GM, and mark it.
+- Your call for that item (keep or drop) and why, with a `Confidence:` line.
+
+Group the items that make up one fix into one entry. For example, a changed command and the
+re-pinned hash it needs are one fix, so the owner keeps or drops them together. An option that
+throws away an item fixing an open Important thread names that thread in its `does` text, and
+no card recommends it. On 2026-11-30 a card on #4314 called four leftover edits a "catch" and
+offered to drop them. They fixed an open Important thread: the PR's repo-wide
+`DISABLE_TELEMETRY` setting turns off the advisor tool in every Claude Code session.
+
 Re-fetch the PR right before you show it with one call:
 
 ```bash
@@ -266,9 +291,9 @@ bin/pr-burndown-gadget \
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Its columns, in this order, are PR, Tests, Comments, Bot review, Easy undo, Your OK, Your call. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A field that fetched as `unknown (fetch failed)` shows ❌ with "Could not read", and its row stays on the page. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Its columns, in this order, are #️⃣ PR number, 💡 what the PR is for, 🧪 tests, 💬 comments, 📋 bot review, ↩️ easy undo, 🆗 your OK, and Your call. Each emoji header shows its name on hover, and the markdown table has a line under it that names each emoji. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A field that fetched as `unknown (fetch failed)` shows ❌ with "Could not read", and its row stays on the page. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row opens its full card: what the PR does, what undo means, each risk with its evidence, the live CI, comments, review verdict, fidelity evidence, visual links and owner approvals, the hold reasons in plain words, the numbered options and your 💡 pick. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. A click or tap anywhere in the open card closes it, except on a link or while text is selected. The card shows what the PR does, what undo means, the merge danger with one line each for door, blast radius and why, each risk with its evidence, the live CI, comments, review verdict, fidelity evidence, visual links and owner approvals, the hold reasons in plain words, the numbered options and your 💡 pick. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 
@@ -428,12 +453,18 @@ Write a 5-line outcome to $D/jobs/pN.result: head SHA and CI, what changed, what
 Then stop.
 ```
 
-Launch it from the main checkout:
+Launch it from the main checkout. The call starts the job as its own launchd job and
+returns once the job has written its pid:
 
 ```bash
-nohup env CLAUDE_HEADLESS=1 claude -p "$(cat "$D/jobs/pN.txt")" \
-  --dangerously-skip-permissions --model claude-opus-5-5 > "$D/jobs/pN.log" 2>&1 &
+bin/pr-refire-after-job N --launch "$D/jobs/pN.txt"
 ```
+
+The job logs to `$D/jobs/pN.log`, writes its pid to `$D/jobs/pN.pid` and its exit code to
+`$D/jobs/pN.rc`. The launch starts no waiter (§ Follow-ups below). Join a waiter call to
+it with `&&`, so a refused launch never watches an old pid. Never start a prep job with
+`nohup ... &`. T3 Code kills every process this session started when it releases the idle
+session, 120 seconds after the turn ends.
 
 Then:
 
@@ -466,17 +497,19 @@ can do it, and stop any watcher this session started (`TaskStop`).
   using the head SHA from before the job:
 
   ```bash
-  bin/pr-refire-after-job N --pid <job pid> --result $D/jobs/pN.result --pre-sha <sha>
+  bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha>
   # a PR with a fix-first approval adds --then-finish
-  bin/pr-refire-after-job N --pid <job pid> --result $D/jobs/pN.result --pre-sha <sha> --then-finish
+  bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha> --then-finish
   ```
 
   Run one of the two. With `--then-finish` the job runs `--finish --detach` itself after a
   re-fire that exits 0. A skipped re-fire leaves the finish to the next `/pr-burndown` run.
-  The script runs as launchd job `com.ibl5.pr-refire-N`, logs to `$D/jobs/wN.out`, and fires only when the head moved and the
-  result does not start with `blocked`. It DMs the owner on every skip but a live
-  post-plan run, and on a non-zero `post-plan-now` exit. The script header lists each
-  case. Never hand-write a waiter or wait with Monitor here.
+  The script runs as launchd job `com.ibl5.pr-refire-N`, logs to `$D/jobs/wN.out`, and
+  fires only when the head moved and the result does not start with `blocked`. On a skip
+  with no `.result`, the DM says "prep job exited with no result" and gives the exit code
+  from `pN.rc`. It DMs the owner on every skip but a live post-plan run, and on a non-zero
+  `post-plan-now` exit. The script header lists each case. Never hand-write a waiter or
+  wait with Monitor here.
   `~/.claude/hooks/wait-guard.py` blocks a Monitor or background Bash wait on a
   `$D/jobs/` file.
 - **The next `/pr-burndown` run.** Use it when the follow-up needs judgment and no owner

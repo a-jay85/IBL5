@@ -253,13 +253,95 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
     return "\n".join(lines) + "\n"
 
 
+PLAN_CHECK_NAME = "Plan checks"
+OWN_GATE_PREFIX = "bin/check-"
+# Reds allowed beside Meta checks for the own-gate skip. Plan checks also needs a
+# CLI-executable matrix row that runs the same gate (plan_runs_gate).
+OWN_GATE_COMPANIONS = frozenset({PLAN_CHECK_NAME})
+_PLAN_GATE_TOKEN = re.compile(r"(?<![\w./-])bin/(?:test-)?(check-[\w-]+)")
+
+
+def gate_for_recorded(name: str, gate_paths: list[str]) -> str | None:
+    """The bin/check-* path in gate_paths that phase-2 record `name` self-tests, or None.
+
+    Only `test-check-Y` maps, and only to bin/check-Y. A `check-Y` or
+    `check-Y-<suffix>` record (phase 2's check-prose-since) is the gate judging PR
+    content, which ci-fix may be able to fix, so it matches no gate. An empty,
+    missing or "unknown" record matches no gate."""
+    if not name or not name.startswith("test-check-"):
+        return None
+    by_stem = {p[len("bin/"):]: p for p in gate_paths if p.startswith(OWN_GATE_PREFIX)}
+    return by_stem.get(name[len("test-"):])
+
+
+def plan_runs_gate(plan_text: str, gate_paths: list[str]) -> bool:
+    """True when an unfenced CLI-executable table row runs bin/check-Y or
+    bin/test-check-Y for a gate in gate_paths (Plan checks runs those rows)."""
+    stems = {p[len("bin/"):] for p in gate_paths}
+    fence = None
+    for line in (plan_text or "").splitlines():
+        s = line.strip()
+        if s.startswith(("```", "~~~")):
+            fence = s[:3] if fence is None else (None if s[:3] == fence else fence)
+            continue
+        if fence is not None or not s.startswith("|"):
+            continue
+        if "CLI-executable" not in s:
+            continue
+        # `| N | what | type | timing | location |`: only the location cell is run.
+        cells = re.split(r"(?<!\\)\|", s)
+        command = cells[5] if len(cells) > 5 else ""
+        if any(tok in stems for tok in _PLAN_GATE_TOKEN.findall(command)):
+            return True
+    return False
+
+
+def own_gate_attribution(names: list[str], recorded: list[str], gate_paths: list[str],
+                         plan_text: str) -> list[str]:
+    """Sorted bin/check-* paths that explain the red, or [] to run ci-fix as today.
+
+    Fires only when Meta checks is red, every other actionable red is an aggregate
+    (META_SKIP_AGGREGATES) or a companion (OWN_GATE_COMPANIONS), and EVERY phase-2
+    record maps to a gate in gate_paths. A red Plan checks also needs plan_runs_gate."""
+    rest = [n for n in names if n not in META_SKIP_AGGREGATES]
+    if META_CHECK_NAME not in rest:
+        return []
+    if any(n != META_CHECK_NAME and n not in OWN_GATE_COMPANIONS for n in rest):
+        return []
+    gates: list[str] = []
+    for rec in recorded or []:
+        gate = gate_for_recorded(rec, gate_paths)
+        if gate is None:
+            return []
+        if gate not in gates:
+            gates.append(gate)
+    if PLAN_CHECK_NAME in rest and not plan_runs_gate(plan_text, gates):
+        return []
+    return sorted(gates)
+
+
+def own_gate_skip_note(gates: list[str], recorded: list[str]) -> str:
+    """Survivor-comment and log reason for an own-gate skip. Names every gate file."""
+    joined = ", ".join(gates)
+    return (f"ci-fix skipped: {META_CHECK_NAME} failed on {', '.join(recorded)}, which "
+            f"phase 2 already reported locally. The failing gate {joined} is a file this "
+            f"PR changes, and ci-fix cannot edit gate-owned files, so a human must patch "
+            f"{joined}.")
+
+
+FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1,804
+FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below GitHub's 65,536
+
+
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
-                     refused: list[tuple[int, str, str]] = ()) -> str:
+                     refused: list[tuple[int, str, str]] = (),
+                     replies: list[tuple[int, str, str]] = ()) -> str:
     """Markdown PR comment body for surviving CI failures.
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
     harness refused; the caller redacts and fences the block.
+    `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
     Raises ValueError when survivors is empty.
     """
     if not survivors:
@@ -276,6 +358,11 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
         for attempt, reason, block in refused:
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
+    if replies:
+        lines += ["", "### Fixer reply (no fix shipped)"]
+        for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
+            lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
+                          "patch it proposed follow.", block]
     return "\n".join(lines) + "\n"
 
 

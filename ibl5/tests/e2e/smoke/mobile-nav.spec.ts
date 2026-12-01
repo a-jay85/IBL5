@@ -139,6 +139,31 @@ test.describe('Mobile nav interaction tests', () => {
     await expect(page.locator('#nav-mobile-menu')).not.toHaveClass(/\bmobile-menu-open\b/);
   });
 
+  test('mobile menu scroller uses the standard thin scrollbar width', async ({ page }) => {
+    await openMobileMenu(page);
+    const scroller = page.locator('#nav-mobile-menu .mobile-menu-scroll');
+    // thin comes from the base rule. auto means the @supports-not fallback
+    // applied in an engine that supports scrollbar-color.
+    await expect(scroller).toHaveCSS('scrollbar-width', 'thin');
+  });
+
+  test('mobile menu scroller sets the orange standard scrollbar color', async ({ page }) => {
+    await openMobileMenu(page);
+    const scroller = page.locator('#nav-mobile-menu .mobile-menu-scroll');
+    await expect(scroller).toHaveCSS(
+      'scrollbar-color',
+      'rgba(249, 115, 22, 0.4) rgba(255, 255, 255, 0.05)',
+    );
+  });
+
+  test('mobile menu scroller never scrolls sideways', async ({ page }) => {
+    await openMobileMenu(page);
+    const scroller = page.locator('#nav-mobile-menu .mobile-menu-scroll');
+    // Without this the section slide-in shows a horizontal scrollbar.
+    await expect(scroller).toHaveCSS('overflow-x', 'hidden');
+    await expect(scroller).toHaveCSS('overflow-y', 'auto');
+  });
+
   test('league switcher present in mobile menu', async ({ page }) => {
     await openMobileMenu(page);
     await page.getByRole('button', { name: /season/i }).click();

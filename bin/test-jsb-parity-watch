@@ -323,6 +323,89 @@ case_closed_fires() {
     h_not_contains "closed: verdict is a fire, not WAIT:closed" "$(out)" "WAIT:closed"
 }
 
+# --- Capture-PR cases: a captured row with no port yet ----------------------------
+
+case_capture_pr_open_waits() {
+    sandbox capture_open
+    ledger "pl-0025:captured:"
+    gh_pr jsb-capture-pl-0025 4361 OPEN yes aaa "$GREEN"
+    run_watch
+    no_actions "open capture PR, armed"
+    h_contains "open capture PR: verdict is a wait" "$(out)" "row pl-0025 jsb-capture-pl-0025 WAIT:capture-pr-open"
+    h_contains "open capture PR: gh asked for the capture branch" "$(slurp "$S/log/gh.argv")" "--head jsb-capture-pl-0025"
+    sandbox capture_open_failed
+    ledger "pl-0025:captured:"
+    gh_pr jsb-capture-pl-0025 4361 OPEN no aaa "$ROLL_FAILED"
+    run_watch
+    no_actions "open capture PR, failed check"
+}
+
+case_capture_pr_green_unarmed_dms() {
+    sandbox capture_unarmed
+    ledger "pl-0025:captured:"
+    gh_pr jsb-capture-pl-0025 4361 OPEN no aaa "$GREEN"
+    run_watch
+    h_eq "green unarmed capture PR: no webhook" 0 "$(cnt curl)"
+    h_eq "green unarmed capture PR: one DM" 1 "$(cnt discord-dm)"
+    h_contains "capture DM names the PR" "$(slurp "$S/log/discord-dm.stdin")" "pull/4361"
+    h_contains "capture DM names the branch" "$(slurp "$S/log/discord-dm.stdin")" "(jsb-capture-pl-0025)"
+    h_eq "capture stall key" "pl-0025:held-for-owner:4361" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+}
+
+case_capture_pr_merged_fires() {
+    sandbox capture_merged
+    ledger "pl-0025:captured:"
+    gh_pr jsb-capture-pl-0025 4361 MERGED no sha9 "$GREEN"
+    run_watch
+    h_eq "merged capture PR: one webhook" 1 "$(cnt curl)"
+    h_contains "merged capture PR: reason names it" "$(slurp "$S/log/curl.argv")" "pl-0025:capture-merged"
+    h_contains "merged capture PR: fingerprint names it" "$(slurp "$S/home/.cache/jsb-parity-watch.last")" "pl-0025=capture:4361:MERGED:sha9"
+}
+
+case_capture_pr_missing_or_closed_stalls() {
+    sandbox capture_none
+    ledger "pl-0025:captured:"
+    run_watch
+    h_eq "no capture PR: no webhook" 0 "$(cnt curl)"
+    h_eq "no capture PR: key" "pl-0025:capture-no-pr:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    h_contains "no capture PR: DM says how to ship" "$(slurp "$S/log/discord-dm.stdin")" "bin/post-plan-now --auto"
+    h_contains "no capture PR: DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
+    sandbox capture_closed
+    ledger "pl-0025:captured:"
+    gh_pr jsb-capture-pl-0025 4361 CLOSED no aaa "$GREEN"
+    run_watch
+    h_eq "closed capture PR: no webhook" 0 "$(cnt curl)"
+    h_eq "closed capture PR: key" "pl-0025:capture-closed:4361" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+}
+
+case_capture_gh_failure_aborts() {
+    sandbox capture_gh_fail
+    ledger "pl-0025:captured:"
+    : > "$S/fix/gh-fail"
+    run_watch
+    no_actions "capture gh failure"
+    h_contains "capture gh failure: says so" "$(out)" "gh pr list failed for jsb-capture-pl-0025"
+}
+
+case_capture_row_beside_merged_port_fires() {
+    sandbox capture_beside_port
+    ledger "pl-0001:captured:jsb-port-pl-0001" "pl-0025:captured:"
+    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    gh_pr jsb-capture-pl-0025 4361 OPEN yes aaa "$GREEN"
+    run_watch
+    h_eq "merged port beside an open capture: one webhook" 1 "$(cnt curl)"
+    h_contains "merged port beside an open capture: reason is the port" "$(slurp "$S/log/curl.argv")" "pl-0001:merged"
+    h_not_contains "merged port beside an open capture: no no-row reason" "$(slurp "$S/log/curl.argv")" "no-row-in-flight"
+}
+
+case_no_row_at_all_still_fires() {
+    sandbox no_row_untraced
+    ledger "pl-0002:untraced:"
+    run_watch
+    h_eq "no row in flight or waiting: one webhook" 1 "$(cnt curl)"
+    h_contains "no row in flight or waiting: reason" "$(slurp "$S/log/curl.argv")" "no-row-in-flight"
+}
+
 # --- Queue and plan-now cases (rows 14-22) ----------------------------------------
 
 case_queued_idle_schedules() {
@@ -579,9 +662,9 @@ case_fingerprint_dedupe_6h() {
     h_eq "changed ledger: fires at once" 1 "$(cnt curl)"
 }
 
-# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>.
+# owner_blocker <bucket> [id]: write a blockers.json with one active blocker in <bucket>. Default id: all-parked:pl-0009.
 owner_blocker() {
-    jq -n --arg b "$1" --arg id "${2:-reopen-failed-twice:pl-0009}" \
+    jq -n --arg b "$1" --arg id "${2:-all-parked:pl-0009}" \
         '{active: {($id): {bucket: $b, fix: "reset it"}}, fixer: {}, notices: []}' \
         > "$S/parity/state/blockers.json"
 }
@@ -632,23 +715,51 @@ case_owner_blocker_no_timed_refire() {
     h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
     h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 999999)) run_watch
-    h_eq "owner blocker days later: still quiet" 0 "$(cnt curl)"
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
+    h_eq "owner blocker just under a day: still quiet" 0 "$(cnt curl)"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000000)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86399)) run_watch
     h_eq "engine change: fires" 1 "$(cnt curl)"
     reset_logs
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000060)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86459)) run_watch
     h_eq "after the engine fire: quiet again" 0 "$(cnt curl)"
     reset_logs
     ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000120)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86519)) run_watch
     h_eq "ledger change: fires" 1 "$(cnt curl)"
     reset_logs
-    jq '.active["reopen-failed-twice:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    jq '.active["all-parked:pl-0009"].fix = "new"' "$S/parity/state/blockers.json" > "$S/b.tmp"
     mv "$S/b.tmp" "$S/parity/state/blockers.json"
-    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 1000180)) run_watch
+    JSB_WATCH_ENGINE_REV=e2 NOW=$((BASE + 86579)) run_watch
     h_eq "blockers change: fires" 1 "$(cnt curl)"
+}
+
+# Owner suppression retries once a day. A fired run that died, a pin test past its
+# grace, or an owner id no run clears would otherwise stay quiet forever.
+case_owner_blocker_daily_retry() {
+    sandbox owner_daily
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    JSB_WATCH_ENGINE_REV=e1 run_watch
+    h_eq "daily retry: first run fires" 1 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+    h_eq "daily retry at 21600 s: quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
+    h_eq "daily retry at 86399 s: quiet" 0 "$(cnt curl)"
+    h_contains "daily retry: suppression names the retry" "$(out)" "or the 24 h retry"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86400)) run_watch
+    h_eq "daily retry at 86400 s: fires" 1 "$(cnt curl)"
+    h_contains "daily retry: cache records the retry time" \
+        "$(slurp "$S/home/.cache/jsb-parity-watch.last")" " $((BASE + 86400)) "
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 108000)) run_watch
+    h_eq "after the retry, 21600 s on: quiet" 0 "$(cnt curl)"
+    reset_logs
+    JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 172800)) run_watch
+    h_eq "second day: fires again" 1 "$(cnt curl)"
 }
 
 case_non_owner_blocker_keeps_timer() {
@@ -656,6 +767,45 @@ case_non_owner_blocker_keeps_timer() {
     ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
     owner_blocker fixer
     expect_timer "non-owner blocker"
+}
+
+# Today's loop parks reopen-failed-twice and its kin: active stays empty and the
+# id sits in parked, so the 6-hour timer must keep running.
+case_park_bucket_keeps_timer() {
+    sandbox park_bucket
+    ledger "pl-0009:pinned:jsb-port-pl-0009-r4"
+    jq -n '{active: {}, fixer: {open: {}}, parked: ["reopen-failed-twice:pl-0009"], notices: []}' \
+        > "$S/parity/state/blockers.json"
+    expect_timer "park-bucket blocker"
+}
+
+# A fix PR can merge with nothing local changing. Only a loop run calls
+# clear_merged, so an open fixer record keeps the 6-hour timer.
+case_owner_blocker_open_fix_keeps_timer() {
+    sandbox open_fix
+    ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+    owner_blocker owner
+    jq '.fixer.open = {"all-parked:pl-0009": {pr: 4400}}' "$S/parity/state/blockers.json" > "$S/b.tmp"
+    mv "$S/b.tmp" "$S/parity/state/blockers.json"
+    expect_timer "owner blocker with an open fix"
+}
+
+# An empty fixer.open, as an object or an array, leaves owner suppression in force.
+case_owner_blocker_empty_open_stays_quiet() {
+    local name open
+    for name in obj arr; do
+        if [ "$name" = obj ]; then open='{}'; else open='[]'; fi
+        sandbox "empty_open_$name"
+        ledger "pl-0009:blocked:jsb-port-pl-0009-r4"
+        owner_blocker owner
+        jq --argjson o "$open" '.fixer.open = $o' "$S/parity/state/blockers.json" > "$S/b.tmp"
+        mv "$S/b.tmp" "$S/parity/state/blockers.json"
+        JSB_WATCH_ENGINE_REV=e1 run_watch
+        h_eq "empty fixer.open ($name): first run fires" 1 "$(cnt curl)"
+        reset_logs
+        JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
+        h_eq "empty fixer.open ($name) at 21600 s: no timed refire" 0 "$(cnt curl)"
+    done
 }
 
 # Invocation-2-only: hand-writes a two-field cache line, the shape older runs left.

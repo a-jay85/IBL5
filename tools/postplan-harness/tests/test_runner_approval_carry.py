@@ -204,7 +204,7 @@ def test_carry_failure_keeps_hold(monkeypatch):
 def test_carry_rearm_refreshes_approval_and_arms(monkeypatch):
     events, seen = [], []
     monkeypatch.setattr(runner, "_try_owner_approval_carry", lambda pr, wt, log: events.append("carry") or "carried")
-    monkeypatch.setattr(runner, "resolve_owner_approval", lambda *a: "match")
+    monkeypatch.setattr(runner, "resolve_owner_approval", lambda *a, **k: "match")
     new_decision = _decision(numbers=(), armed=True, conditions="new")
 
     def fake_evaluate(inp):

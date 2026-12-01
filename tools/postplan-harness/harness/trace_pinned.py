@@ -31,7 +31,8 @@ At arming time the runner calls `arm_input_value`. It returns exactly "ok" only 
     removed and replaced by the base commit's `golden_test.go` alone, so a golden change
     can come only from non-test engine code (backlog#1950).
 
-Any other state returns a reason string, and armable keeps both holds (fail closed).
+Any other state returns a reason string, and armable keeps both holds (fail closed)
+unless the JSB parity lane (harness.parity_lane, ADR-0292) lifts them.
 
     python3 -m harness.trace_pinned record --branch B --test ./internal/sim:TestTracePinnedX \\
         --capture x.jsonl --ported engine/internal/sim/x.go[,engine/...] [--test ... ...]

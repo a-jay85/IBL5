@@ -213,6 +213,8 @@ _ARMING_PATHS = (
     # armable.py or merge_danger.py imports a harness module that is neither here nor on its
     # helper allowlist.
     "tools/postplan-harness/harness/merge_danger.py",
+    # The JSB parity lane's path fence. A wider allowlist lets more PRs arm with no owner.
+    "tools/postplan-harness/harness/parity_lane.py",
     "tools/postplan-harness/harness/workflow_scope.py",
     "tools/postplan-harness/harness/external_scope.py",
     "tools/postplan-harness/harness/sql_comments.py",

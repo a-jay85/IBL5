@@ -32,8 +32,8 @@ The seven evidence files that moved to in-repo paths under ADR-0286 are records 
 
 ## Review
 
-A capture committed to this directory lands in its own PR. Phase 6.5 always holds that PR for the owner (Phase 4 condition 5 detection).
+A capture committed to this directory lands in its own PR. The JSB parity lane arms a `jsb-capture-*` PR on green CI when it changes only flat `.jsonl` files in this directory (ADR-0292). Any other capture PR waits for the owner (Phase 4 condition 5 detection).
 
-The parity loop writes each capture into an IBL5 worktree named `jsb-capture-<row>`, under this directory. Each capture PR holds for the owner (ADR-0266). The port PR records its evidence only after the capture is on `origin/master`.
+The parity loop writes each capture into an IBL5 worktree named `jsb-capture-<row>`, under this directory. The loop's capture PR ships through the parity lane (ADR-0292). The port PR records its evidence only after the capture is on `origin/master`.
 
 Each file is at most 8 MiB (8388608 bytes). `tools/postplan-harness/harness/trace_pinned.py` holds a larger one as `capture-too-large`. `.gitattributes` marks `*.jsonl` here as `binary`, so git stores the bytes as written and keeps them out of review diffs. ADR-0286 records the decision.

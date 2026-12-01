@@ -216,8 +216,7 @@ _bpgh_ci_verdict() {
     # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
     checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
     [ -n "$checks" ] || return 0
-    # Every unfinished state counts; grep -c already prints 0 when it exits 1.
-    pending="$(grep -cE '^(PENDING|QUEUED|IN_PROGRESS|WAITING|REQUESTED|EXPECTED) ' <<< "$checks" || true)"
+    pending="$(printf '%s\n' "$checks" | grep -c '^PENDING ' 2>/dev/null || echo 0)"
     if [ "${pending:-0}" -gt 0 ]; then
         _bpgh_log "bpgh_pr_failing_checks: PR #$num has $pending pending check(s) — not settled, skipping"
         return 0
@@ -228,25 +227,15 @@ _bpgh_ci_verdict() {
 }
 
 # bpgh_pr_failing_checks — emit one line per open, non-draft PR with settled red checks.
-# A cursor loop of gh api graphql calls reads each PR's merge state and latest-commit check contexts, and
-# stops after ceil(limit / page size) requests; a PR whose contexts stopped at 100 is re-read with gh pr checks. Any gh, GraphQL or parse failure prints nothing.
+# One gh api graphql --paginate call reads every open PR's merge state and latest-commit check contexts;
+# a PR whose contexts stopped at 100 is re-read with gh pr checks. Any gh, GraphQL or parse failure prints nothing.
 bpgh_pr_failing_checks() {
     bpgh_code_repo_available || return 0
-    local raw="" rows num branch sha ms more packed checks page cursor="" left
-    left=$(( (_BPGH_CI_PR_LIMIT + _BPGH_CI_PAGE_SIZE - 1) / _BPGH_CI_PAGE_SIZE ))
-    while [ "$left" -gt 0 ]; do
-        page="$("$GH_BIN" api graphql \
-                  -f owner="${BUG_PIPELINE_CODE_REPO%%/*}" -f name="${BUG_PIPELINE_CODE_REPO#*/}" \
-                  -F first="$_BPGH_CI_PAGE_SIZE" -f query="$_BPGH_CI_QUERY" \
-                  ${cursor:+-f "endCursor=$cursor"} 2>/dev/null)" || {
-            _bpgh_log "bpgh_pr_failing_checks: graphql scan failed (best-effort)"; return 0; }
-        raw="$raw$page"$'\n'
-        left=$(( left - 1 ))
-        # A bad page yields no cursor; the parse below then rejects the whole scan.
-        cursor="$(printf '%s\n' "$page" | jq -rs '.[-1].data.repository.pullRequests.pageInfo
-                    | select(.hasNextPage == true) | .endCursor // empty' 2>/dev/null)" || cursor=""
-        [ -n "$cursor" ] || break
-    done
+    local raw rows num branch sha ms more packed checks
+    raw="$("$GH_BIN" api graphql --paginate \
+             -f owner="${BUG_PIPELINE_CODE_REPO%%/*}" -f name="${BUG_PIPELINE_CODE_REPO#*/}" \
+             -F first="$_BPGH_CI_PAGE_SIZE" -f query="$_BPGH_CI_QUERY" 2>/dev/null)" || {
+        _bpgh_log "bpgh_pr_failing_checks: graphql scan failed (best-effort)"; return 0; }
     rows="$(printf '%s\n' "$raw" \
               | jq -rs --argjson limit "$_BPGH_CI_PR_LIMIT" "$_BPGH_CI_ROLLUP_JQ" 2>/dev/null)" || {
         _bpgh_log "bpgh_pr_failing_checks: graphql response parse failed (best-effort)"; return 0; }

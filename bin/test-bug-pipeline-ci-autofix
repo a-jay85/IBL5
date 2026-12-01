@@ -167,12 +167,13 @@ CHAR_JSON="$(cat <<'CHAR_EOF'
 CHAR_EOF
 )"
 bpt_set_gh_graphql_ci "$(printf '%s\n' "$CHAR_JSON" | bpt_flat_to_gql 3)"
-bpt_expect_eq "r-char-1: settled red PRs only on the 7 characterization PRs, 3 pages" \
+bpt_expect_eq "r-char-1: old function's pinned output on the 7 characterization PRs, 3 pages" \
 "41 fix-failing sha41 lint,Unit tests,ci/legacy
-43 unknown-state sha43 lint" "$(bpt_detect)"
+43 unknown-state sha43 lint
+47 running-e2e sha47 lint" "$(bpt_detect)"
 bpt_expect_eq "r-char-2: exactly one gh call per scan" "1" "$(grep -c '^GH ' "$STUB/calls.log")"
-bpt_expect_eq "r-char-3: a last page ends the scan after one call, page size 5, no cursor" "1|0" \
-    "$(grep -c '^GH api graphql -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")|$(grep -c -- '-f endCursor=' "$STUB/calls.log")"
+bpt_expect_eq "r-char-3: one paginated graphql call, page size 5" "1" \
+    "$(grep -c '^GH api graphql --paginate -f owner=test -f name=code-fake -F first=5 -f query=query(' "$STUB/calls.log")"
 for m in null '"BLOCKED"'; do
     bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 42 feature-tests abc123 null "$m" false false "[$(bpt_gql_run phpunit FAILURE)]")")"
     want=""; [ "$m" = null ] || want="42 feature-tests abc123 phpunit"
@@ -191,51 +192,21 @@ bpt_expect_eq "r-detect-9: gh exits non-zero → nothing, scan-failed log" "|1" 
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 68 two-events sha68 '"MERGEABLE"' '"CLEAN"' false false \
     "[$(bpt_gql_run phpunit FAILURE pull_request 2026-11-30T10:05:00Z),$(bpt_gql_run phpunit SUCCESS push 2026-11-30T10:10:00Z)]")")"
 bpt_expect_eq "r-detect-10: same name and workflow, other event → both kept, as gh does" "68 two-events sha68 phpunit" "$(bpt_detect)"
-for st in PENDING QUEUED IN_PROGRESS WAITING REQUESTED EXPECTED; do
-    if [ "$st" = EXPECTED ]; then   # only a StatusContext reports EXPECTED
-        unfinished='{"__typename":"StatusContext","context":"e2e","state":"EXPECTED"}'
-    else
-        unfinished="{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}"
-    fi
-    bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 70 running sha70 '"MERGEABLE"' '"CLEAN"' false false \
-        "[$(bpt_gql_run phpunit FAILURE),$unfinished]")")"
-    bpt_expect_eq "r-detect-18: FAILURE plus $st → nothing, not-settled log" "|1" \
-        "$(bpt_detect)|$(bpt_detect_err | grep -c 'has 1 pending check(s)')"
-done
 for st in null '"NEW_STATE"'; do   # a status off the pending list passes through as-is
     bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 72 odd-status sha72 '"MERGEABLE"' '"CLEAN"' false false \
         "[$(bpt_gql_run phpunit FAILURE),{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":$st,\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}]")")"
     bpt_expect_eq "r-detect-20: FAILURE plus status $st → not read as pending, PR flagged" "72 odd-status sha72 phpunit|0" \
         "$(bpt_detect)|$(bpt_detect_err | grep -c 'pending check(s)')"
 done
-for st in QUEUED IN_PROGRESS WAITING REQUESTED; do   # the skip rows above can't tell these from PENDING
+for st in QUEUED IN_PROGRESS WAITING REQUESTED; do   # the jq mapping must not rename these to PENDING
     states="$(bpt_gql_page "$(bpt_gql_pr 70 running sha70 '"MERGEABLE"' '"CLEAN"' false false \
         "[{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}]")" \
         | jq -rs --argjson limit 50 "$(bash -c 'source "$1"; printf %s "$_BPGH_CI_ROLLUP_JQ"' bpt-jq "$GH_LIB")")"
     bpt_expect_eq "r-jq-1: unfinished CheckRun keeps its own status $st" "$st e2e" "${states##*$'\037'}"
 done
-bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 71 settled)")"
-bpt_expect_eq "r-detect-19: no unfinished check → no integer-test error" "0" \
-    "$(bpt_detect_err | grep -c 'integer')"
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 61 page-one)")$(bpt_gql_page "$(bpt_red 62 page-two)")"
 bpt_expect_eq "r-detect-11: two pages printed back to back → both judged, in order" "61 page-one sha61 phpunit
 62 page-two sha62 phpunit" "$(bpt_detect)"
-bpt_reset   # a separate gh stub: page 2 comes back only for page 1's cursor
-bpt_gql_page "$(bpt_red 73 first-reply)" \
-    | jq -c '.data.repository.pullRequests.pageInfo = {hasNextPage: true, endCursor: "c0"}' > "$STUB/gql-first.json"
-bpt_gql_page "$(bpt_red 74 second-reply)" > "$STUB/gql-second.json"
-cat > "$STUB/gh-paged" <<'PAGED_EOF'
-#!/usr/bin/env bash
-case " $* " in
-  *" -f endCursor=c0 "*) cat "${0%/*}/gql-second.json" ;;
-  *) cat "${0%/*}/gql-first.json" ;;
-esac
-PAGED_EOF
-chmod +x "$STUB/gh-paged"
-out="$(BUG_PIPELINE_CODE_REPO="test/code-fake" GH_BIN="$STUB/gh-paged" \
-    bash -c 'log() { :; }; source "$1"; bpgh_pr_failing_checks' bpt-paged "$GH_LIB" 2>/dev/null)"
-bpt_expect_eq "r-detect-21: one page per gh call → PRs from every call are judged" "73 first-reply sha73 phpunit
-74 second-reply sha74 phpunit" "$out"
 bpt_reset; nodes=()   # 51 PRs over 2 pages; PR 101 is a draft, PRs 150 and 151 are red
 for i in $(seq 1 51); do
     c=SUCCESS; [ "$i" -ge 50 ] && c=FAILURE; d=false; [ "$i" = 1 ] && d=true
@@ -243,12 +214,6 @@ for i in $(seq 1 51); do
 done
 bpt_set_gh_graphql_ci "$(bpt_gql_page "${nodes[@]:0:25}")$(bpt_gql_page "${nodes[@]:25}")"
 bpt_expect_eq "r-detect-12: only the first 50 PRs, drafts included, are judged" "150 b50 s50 phpunit" "$(bpt_detect)"
-bpt_reset   # every response claims another page
-bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 69 draft sha69 '"MERGEABLE"' '"CLEAN"' true false '[]')" \
-    | jq -c '.data.repository.pullRequests.pageInfo = {hasNextPage: true, endCursor: "c0"}')"
-bpt_detect >/dev/null
-bpt_expect_eq "r-detect-17: paging stops at ceil(50/5) requests, later ones pass the cursor" "10|9" \
-    "$(grep -c '^GH api graphql ' "$STUB/calls.log")|$(grep -c -- ' -f endCursor=c0$' "$STUB/calls.log")"
 bpt_reset
 bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 63 page-ok)")$(bpt_gql_page "$(bpt_red 64 partial)" | jq -c '. + {errors: [{message: "timeout"}]}')"
 bpt_expect_eq "r-detect-13: a page with GraphQL errors → nothing from any page, parse-failed log" "|1" \

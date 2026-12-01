@@ -125,6 +125,34 @@ ppn_presync_verdict() {
     "$sync" --only "$root" 2>/dev/null || true
 }
 
+# ppn_presync_result <verdict>: the RESULT line for a presync refusal, or nothing for any
+# other verdict. bin/post-plan-fleet keys on the FIRST ^RESULT: line. The conflict line must
+# match its `rebase conflict|rebase-conflict:` regex so the conflict-fix pass runs; the dirty
+# line must not (postplan-fix refuses a dirty tree). `kind=` becomes the fleet's reason word.
+ppn_presync_result() {
+    case "$1" in
+        DIVERGED-CONFLICT) printf '%s\n' 'RESULT: post-plan BLOCKED — rebase conflict (presync DIVERGED-CONFLICT); nothing was changed' ;;
+        DIVERGED-DIRTY) printf '%s\n' 'RESULT: post-plan BLOCKED — dirty worktree (presync DIVERGED-DIRTY) kind=presync-dirty; nothing was changed' ;;
+        *) : ;;
+    esac
+}
+
+# ppn_emit_result <log> <line>: print <line> once to stdout (the caller's capture; the fleet
+# reads post-plan-now's stdout+stderr, a different file from <log>) and append it once to
+# this run's <log>. An empty <line> prints nothing. A failed write never changes the exit code.
+ppn_emit_result() {
+    [ -n "$2" ] || return 0
+    printf '%s\n' "$2" || true
+    printf '%s\n' "$2" 2>/dev/null >> "$1" || true
+}
+
+# ppn_pause_result <zone>: the RESULT line for a usage-gate pause before start (exit 75).
+# bin/post-plan-fleet reads `^RESULT: post-plan PAUSED` as paused/usage-gate. A resume
+# mints a fresh $TS and so a fresh log, which makes this the final line of its own log.
+ppn_pause_result() {
+    printf 'RESULT: post-plan PAUSED — usage gate %s; paused before start, auto-resumes after reset.\n' "${1:-unknown}"
+}
+
 # blocked_ship_block <run-dir> <slug> <root> <log> <main-root> — the plain-language message for an
 # exit-3 stop. The harness writes <run-dir>/blocked-ship.txt (runner.py write_blocked_ship);
 # print it as is. `-s` treats an empty file (a failed write) like a missing one and prints
@@ -855,6 +883,7 @@ usage_prestart_gate post-plan-now "$SESSION_ID" "$ROOT/bin/post-plan-now" || _ga
 if [ "$_gate_rc" -eq 10 ]; then
     _gate_zone=$(usage_marker_read "$SESSION_ID" | jq -r '.zone // "unknown"' 2>/dev/null)
     echo "post-plan-now: usage gate ${_gate_zone}; paused before start, auto-resumes after reset."
+    ppn_emit_result "$LOG" "$(ppn_pause_result "$_gate_zone")"
     exit 75
 fi
 [ -z "$RESUME_SID" ] || usage_marker_clear "$RESUME_SID"
@@ -961,6 +990,7 @@ case "$PP_VERDICT" in
     DIVERGED-CONFLICT|DIVERGED-DIRTY)
         echo "post-plan-now: worktree '$SLUG' needs manual resolution ($PP_VERDICT)." >&2
         echo "post-plan-now: resolve, then re-run. Nothing was changed." >&2
+        ppn_emit_result "$LOG" "$(ppn_presync_result "$PP_VERDICT")"
         exit 1 ;;
     "") : ;;
     *) echo "post-plan-now: wt-sync --only: $PP_VERDICT" ;;

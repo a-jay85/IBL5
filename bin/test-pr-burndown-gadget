@@ -288,7 +288,7 @@ case_bot_handled_row_hidden() {
 case_hidden_count_line() {
     need_main || return 1
     has '<p class="hidden-count">The bot is handling 1 more PR.</p>' "$MAIN_HTML" output || return 1
-    has 'shown=15 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
+    has 'shown=12 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
 }
 
 case_one_way_door_risky_note() {
@@ -308,31 +308,22 @@ case_not_ready_current_broken() {
     has '❌' "$bot" c-bot
 }
 
-case_fetch_failed_never_fine() {
-    local row
+# No card without live state: an unread PR (a failed fetch, or a card with a
+# line missing) gets no row and no card, and the footer names it instead.
+case_fetch_failed_no_card() {
+    local n
     need_main || return 1
-    row="$(line_of pr 4244)" || return 1
-    lacks '✅' "$row" "4244 row"
-}
-
-case_fetch_failed_field_stays_visible() {
-    local row tests
-    need_main || return 1
-    row="$(line_of pr 4245)" || return 1
-    tests="$(cell c-tests "$row")" || return 1
-    has '❌' "$tests" c-tests || return 1
-    has 'Could not read' "$tests" c-tests || return 1
-    has '<td class="c-comments">✅</td>' "$row" "4245 row"
-}
-
-case_missing_line_stays_visible() {
-    local row css
-    need_main || return 1
-    row="$(line_of pr 4246)" || return 1
-    # Every status cell reads fine, so only the missing line keeps this row up.
-    for css in c-tests c-comments c-bot c-undo; do
-        has "<td class=\"$css\">✅</td>" "$row" "4246 row" || return 1
+    for n in 4244 4245 4246; do
+        lacks "pull/$n\"" "$MAIN_HTML" output || return 1
+        lacks "id=\"card-$n\"" "$MAIN_HTML" output || return 1
     done
+}
+
+case_fetch_failed_named_in_footer() {
+    need_main || return 1
+    has 'Could not read the live state of' "$MAIN_HTML" output || return 1
+    has '#4244, #4245, #4246' "$MAIN_HTML" output || return 1
+    has 'so no card was made' "$MAIN_HTML" output
 }
 
 case_dirty_shows_conflict_behind_silent() {
@@ -483,9 +474,6 @@ case_blockers_listed() {
     has 'Failing checks: Meta checks, ShellCheck' "$card" "4255 card" || return 1
     card="$(line_of card 4250)" || return 1
     has 'Open comments: 1' "$card" "4250 card" || return 1
-    card="$(line_of card 4245)" || return 1
-    has 'Checks: could not read.' "$card" "4245 card" || return 1
-    has 'The bot is working on it now.' "$card" "4245 card" || return 1
     card="$(line_of card 4249)" || return 1
     has 'Review: READY' "$card" "4249 card" || return 1
     has 'Your earlier OK:' "$card" "4249 card" || return 1
@@ -942,8 +930,8 @@ case_discord_json_matches_bot_fixture() {
 
 CASES=(
     green_row_all_fine bot_handled_row_hidden hidden_count_line one_way_door_risky_note
-    not_ready_current_broken fetch_failed_never_fine fetch_failed_field_stays_visible
-    missing_line_stays_visible dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
+    not_ready_current_broken fetch_failed_no_card fetch_failed_named_in_footer
+    dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
     no_sha_in_visible_text
     stale_paren_stripped risk_evidence_own_line html_escapes_model_and_github_text word_headers_fixed_order
     pr_number_and_title_split card_summary_says_more card_body_click_closes

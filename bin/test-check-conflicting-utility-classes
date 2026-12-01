@@ -134,5 +134,12 @@ n=$(grep -c ': conflict gap: ' <<<"$OUT" || true)
 if [ "$RC" -eq 1 ] && [ "$n" -eq 1 ] && grep -qF 'stats: files=1 ' <<<"$OUT"; then pass dir-walk-php-only; else fail "dir-walk-php-only (rc=$RC n=$n): $OUT"; fi
 run_gate --stats "$T/empty"
 if [ "$RC" -eq 0 ] && grep -qxF 'stats: files=0 class_attrs=0 literals=0 findings=0' <<<"$OUT"; then pass empty-dir-clean; else fail "empty-dir-clean (rc=$RC): $OUT"; fi
+# Counterfactual: with the gap family broken in a scratch copy, the PR 3372 line
+# must go unreported. This proves the pr3372 cases reach the family table.
+mkdir -p "$T/mutant"
+sed 's/("gap", r"^gap-"),/("gap", r"^gap-NEVER-"),/' "$SCRIPT" > "$T/mutant/gate"
+chmod +x "$T/mutant/gate"
+set +e; OUT=$("$T/mutant/gate" "$T/pr3372-html.php" 2>&1); RC=$?; set -e
+if grep -qF '("gap", r"^gap-NEVER-"),' "$T/mutant/gate" && [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then pass gap-family-counterfactual; else fail "gap-family-counterfactual (rc=$RC): $OUT"; fi
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

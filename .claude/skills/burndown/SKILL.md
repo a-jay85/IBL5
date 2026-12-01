@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-11-30
+last_verified: 2026-12-01
 ---
 
 # /burndown
@@ -117,6 +117,8 @@ labels are `blocked`, `out-of-repo`, and `deferred`. A human adds `deferred` to 
 that needs its own design pass before any run should pick it. A
 `cleared blocked on #N` line on stderr means the blocking PR closed and the item is
 eligible again.
+
+**Repeat-skip park.** Selection prints `SKIP #N ... repeat-skip: ...` for an issue whose free-text skips (`why=`, no skip label) fell on 2 or more distinct days. The park lasts 3 days from the latest such skip; after that, selection offers the issue again. A pair is skipped when either member is parked. Selection computes the park from the ledgers on every run and writes nothing to GitHub. A human adds `deferred` to stop an item for good. To list the current parks, source `bin/lib/burndown.sh` and run `bd_repeat_skips`.
 
 **5. Per picked item** (read items with `jq .items[]` from the ledger path), in ledger
 order:

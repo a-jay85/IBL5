@@ -413,6 +413,19 @@ def test_summary_line_per_status():
     assert fix_round.summary_line({}) == ""
 
 
+def test_summary_line_names_kept_open_declines():
+    kept = {"status": "no-change", "reevaluate": False, "declines_kept_open": 2,
+            "items": [{"outcome": "skipped", "kept_open": True}] * 2}
+    assert fix_round.summary_line(kept) == (
+        "Fix round: no code change; PR body edit undone, 2 declines kept open")
+    acc = {"status": "accepted", "sha": "abcdef1234567890", "items": [{"outcome": "fixed"}]}
+    two = dict(acc, rounds=[acc, dict(kept, declines_kept_open=1)])
+    assert fix_round.summary_line(two) == (
+        "Fix round: fixed 1 of 1 items in abcdef123456; "
+        "re-reviewed and re-evaluated on the new head; "
+        "round 2: no code change; PR body edit undone, 1 declines kept open")
+
+
 class _DirtyGit(_Git):
     """_Git whose tree is dirty until restore_paths runs; records every call in order."""
 
@@ -1512,6 +1525,67 @@ def test_no_change_round_restores_pr_body(tmp_path):
     rec, *_ = _run(tmp_path, res=_body_res(), gh=gh, git=git, llm=llm, body_snapshot="orig")
     assert rec["status"] == "no-change"
     assert gh.body == "orig"
+
+
+def test_decline_resolves_when_body_unchanged(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE])
+    rec, res, gh, git, llm = _run(tmp_path, gh=gh, git=git, llm=llm,
+                                  res=RunResult(terminal="x"),
+                                  decision=_decision(11, 2), body_snapshot="orig")
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is False
+    assert rec["pr_body"]["reason"] == "unchanged"
+    assert [d["comment_id"] for d in rec["defer"]] == [501]
+    assert rec["reevaluate"] is True
+    assert "declines_kept_open" not in rec
+    assert len(fix_round.prune_keys(rec)) == 1
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 1
+    assert [c for c, _ in gh.resolved] == [501]
+
+
+def test_body_restore_keeps_declined_threads_open(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE], on_call=lambda n: gh.pr_edit_body(PR, "orig + declared change"))
+    rec, res, gh, git, llm = _run(tmp_path, gh=gh, git=git, llm=llm,
+                                  res=RunResult(terminal="x"),
+                                  decision=_decision(11, 2), body_snapshot="orig")
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is True
+    assert gh.body == "orig"
+    assert rec["defer"] == []
+    assert rec["reevaluate"] is False
+    assert rec["declines_kept_open"] == 1
+    assert [(r["outcome"], r.get("kept_open")) for r in rec["items"]] == [("skipped", True)]
+    assert fix_round.prune_keys(rec) == set()
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 0
+    assert gh.resolved == []
+    assert fix_round.summary_line(rec) == (
+        "Fix round: no code change; PR body edit undone, 1 declines kept open")
+
+
+def test_body_restore_with_conflict_rereview_keeps_thread_open(tmp_path):
+    gh = _BodyGh()
+    gh.threads = [_thread(501, body="Declare the behavior change in the PR body.")]
+    git = _Git()
+    llm = _Llm(git, [DECLINE], on_call=lambda n: gh.pr_edit_body(PR, "orig + declared change"))
+    rec, res, gh, git, llm = _run(
+        tmp_path, gh=gh, git=git, llm=llm, res=RunResult(terminal="x"),
+        decision=_decision(11, 2, 14), body_snapshot="orig",
+        conflict_rereview=lambda: ("CONFLICT-REVIEW=CLEAN", 1, "reviewed"))
+    assert rec["status"] == "no-change"
+    assert rec["pr_body"]["restored"] is True
+    assert rec["conflict_rereview"]["verdict"] == "CONFLICT-REVIEW=CLEAN"
+    assert rec["reevaluate"] is True
+    assert rec["defer"] == []
+    assert rec["declines_kept_open"] == 1
+    assert fix_round.prune_keys(rec) == set()
+    assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 0
+    assert gh.resolved == []
 
 
 def test_accepted_round_keeps_edited_pr_body(tmp_path):

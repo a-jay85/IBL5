@@ -80,8 +80,10 @@ MAIN_WT="$(git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null | awk '/^wo
 
 PASS=0
 FAIL=0
+SKIP=0
 pass() { echo "PASS $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL $1"; FAIL=$((FAIL + 1)); }
+skip() { echo "SKIP $1"; SKIP=$((SKIP + 1)); }
 
 normalise_stdout() {
   local out="$1"
@@ -266,14 +268,14 @@ fi
 
 # (c) The cleanroom plist is wrapped. jsb-native is a private repo checked out beside
 # IBL5 (gitignored here), so it exists in the main checkout only. CI and a bare
-# worktree have no copy: the case then passes with a SKIP line instead of failing.
+# worktree have no copy: the case is then counted as skipped, not passed or failed,
+# and the skip alone leaves the exit code at 0.
 CLEANROOM_PLIST=""
 if [ -f "$REPO_ROOT/jsb-native/cleanroom/bin/com.ibl5.cleanroom-nightly-validate.plist" ]; then
   CLEANROOM_PLIST="$REPO_ROOT/jsb-native/cleanroom/bin/com.ibl5.cleanroom-nightly-validate.plist"
 fi
 if [ -z "$CLEANROOM_PLIST" ]; then
-  echo "SKIP cleanroom-plist-wrapped: jsb-native is not checked out here"
-  pass "cleanroom-plist-wrapped"
+  skip "cleanroom-plist-wrapped: jsb-native is not checked out here"
 elif [ "$(lead_verdict "$CLEANROOM_PLIST")" = ok ] \
      && grep -qF "<string>$LSCHED_EXEC_WRAP</string>" "$CLEANROOM_PLIST"; then
   pass "cleanroom-plist-wrapped"
@@ -1161,5 +1163,5 @@ else
 fi
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
+echo "Passed: $PASS  Failed: $FAIL  Skipped: $SKIP"
 [ "$FAIL" -eq 0 ]

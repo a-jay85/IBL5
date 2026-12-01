@@ -274,7 +274,7 @@ s = s[:m.start()] + m.group(1) + 'match: ' + m.group(3) + '\nreplace: ' + m.grou
     edit "$FX/row6-after.txt" "$T/r6.md" "
 import re
 m = re.search(r'(row: 6\nfile: [^\n]*\nmatch: )([^\n]*)\n', s)
-s = s[:m.end(1)] + m.group(2) + ' FUN_00000000\n' + s[m.end():]
+s = s[:m.end(1)] + m.group(2) + ' FUN_xyz\n' + s[m.end():]
 "
     run_gate --before "$FX/row6-before.txt" --after "$T/r6.md"
     rc_is "row6 block with FUN_ in match" 1

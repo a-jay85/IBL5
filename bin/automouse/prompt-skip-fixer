@@ -11,7 +11,7 @@ Read REPORT and PLAN_FILE. RULE names the defect kind and CAUSE is the first fai
 This is the complete list:
 
 - Add a mutation block under `## Executable Mutations` whose `check:` equals the row command and whose `match:` text you confirmed in the named file with `grep -F`.
-- Restate a row's last clause as `Mutation: ... => ...` when you add that block. Keep every backticked token and number from the old clause.
+- Restate a row's last clause as `Mutation: ... ⇒ ...` when you add that block. Keep every backticked token and number from the old clause.
 - Append ` (note: ...)` to a row's "What to verify" cell. Put no backticks, parentheses or pipes inside the note.
 - Extend a row command with ` && <another check>`.
 - Append plain arguments to a block's `check:` line, for a mutation check that timed out.

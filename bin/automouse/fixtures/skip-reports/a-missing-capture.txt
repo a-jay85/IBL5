@@ -1,4 +1,4 @@
-# Skipped: Port FUN_004e04d0 (pl-0028 tip-off winner) into the Go engine
+# Skipped: Port the tip-off function (pl-0028 tip-off winner) into the Go engine
 
 Reason: missing external context, not scope. Plan stop rule S0 fired. The pl-0028 capture (engine/testdata/jsb-captures/pl-0028.jsonl, or $JSB_TRACE_CAPTURE_DIR) and the checkout $HOME/GitHub/jsb-native are both absent on this machine. The plan says to make no edit and not fire post-plan in that case. No worktree, no branch, no handoff.
 

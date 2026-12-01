@@ -94,6 +94,9 @@ def test_parity_break_is_listed_and_exits_1(tmp_path):
     r = run(tmp_path)
     assert r.returncode == 1
     assert "parity-break: 1 ['live-liar-20261102-100000-2']" in lines(r)
+    for want in ("replayed: 1 (size-declined 1, admitted 0)",
+                 "MAX_DELTA_LINES=1000 unlock: 0", "MAX_DELTA_FILES=16 unlock: 0"):
+        assert want in lines(r)
 
 
 def test_run_without_anchor_is_unreplayable(tmp_path):

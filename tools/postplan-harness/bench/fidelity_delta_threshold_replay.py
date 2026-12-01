@@ -9,7 +9,7 @@ before delta-cap, which the live run had already passed. Under the current const
 replay must reproduce the logged outcome (parity-break 0, exit 0). One mismatch is expected
 and listed apart as rule-drift: a replay that now returns gate-surface, because the gate-path
 list grew after that run. Each candidate line varies one constant and lists the
-size-declined runs it would admit.
+size-declined runs it would admit, leaving out parity breaks.
 
   python3 -I fidelity_delta_threshold_replay.py --harness-root <dir containing harness/> \
       [--out-dir <harness-root>/out] [--until YYYYMMDD-HHMMSS]
@@ -143,10 +143,13 @@ def main(argv=None) -> int:
     print(_fmt("unreplayable", unreplayable))
     print(_fmt("rule-drift", rule_drift))
     print(_fmt("parity-break", parity_break))
+    # A parity-break run already disagrees with its log, so no candidate gets credit for it.
+    candidates = [c for c in size if c[0] not in parity_break]
     for const, values in CANDIDATES:
         for value in values:
             with mock.patch.object(fd, const, value):
-                unlocked = [name for name, _logged, replay in size if replay() == "admitted"]
+                unlocked = [name for name, _logged, replay in candidates
+                            if replay() == "admitted"]
             print(_fmt(f"{const}={value} unlock", unlocked))
     return 1 if parity_break else 0
 

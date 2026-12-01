@@ -189,6 +189,16 @@ test.describe('Standalone error pages', () => {
     await expect(page.locator('body')).toHaveCSS('color', 'rgb(209, 213, 219)');
   });
 
+  // Without color-scheme the browser paints its own UI (scrollbars) light
+  // against the dark body.
+  for (const code of ['403', '404', '500', '503']) {
+    test(`${code} page declares light and dark color schemes`, async ({ page }) => {
+      await page.goto(`error-pages/${code}.html`);
+      await expect(page.locator('html')).toHaveCSS('color-scheme', 'light dark');
+      await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'light dark');
+    });
+  }
+
   // The message box used to be a fixed 800px block, so every phone could
   // scroll sideways. It must fit and sit centered on any phone width.
   for (const width of [320, 375, 430]) {

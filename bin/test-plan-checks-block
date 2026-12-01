@@ -584,6 +584,8 @@ chk "grep pattern after curl unchanged" eq "$(row_rewrite "curl -s http://localh
 chk "expected string after curl unchanged" eq "$(row_rewrite 'test "$(curl -s http://x.localhost/u)" = "http://x.localhost/ok"')" 'test "$(curl -s http://localhost:8080/u)" = "http://x.localhost/ok"'
 chk "diff <(curl) rewritten" eq "$(row_rewrite 'diff <(curl -s http://x.localhost/api) expected.json')" 'diff <(curl -s http://localhost:8080/api) expected.json'
 chk "xargs curl rewritten" eq "$(row_rewrite 'seq 3 | xargs -P 3 curl -s http://x.localhost/ibl5/')" 'seq 3 | xargs -P 3 curl -s http://localhost:8080/ibl5/'
+chk "quoted xargs php unchanged" eq "$(row_rewrite 'grep -q "xargs php http://x.localhost/ibl5/" f')" 'grep -q "xargs php http://x.localhost/ibl5/" f'
+chk "xargs echo php unchanged" eq "$(row_rewrite 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/')" 'seq 3 | xargs -I{} echo php http://x.localhost/ibl5/'
 chk "php -r URL after ; rewritten" eq "$(row_rewrite "php -r '\$u=1; echo file_get_contents(\"http://localhost/\");'")" "php -r '\$u=1; echo file_get_contents(\"http://localhost:8080/\");'"
 chk "expected URL after \$(php) unchanged" eq "$(row_rewrite 'test "$(php -v)" = "http://localhost/ok"')" 'test "$(php -v)" = "http://localhost/ok"'
 chk "php URL inside \$(php) still rewritten" eq "$(row_rewrite 'test "$(php -r "echo f(\"http://localhost/u\");")" = "http://localhost/ok"')" 'test "$(php -r "echo f(\"http://localhost:8080/u\");")" = "http://localhost/ok"'
@@ -599,6 +601,125 @@ chk "! bun with a remote URL stays LOCAL" routes_local '! bun run x.ts https://i
 chk "test && ! bunx needs bun" eq "$(route 'test -f x && ! bunx tsx x.ts')" 'CI bun'
 chk "! php localhost URL rewritten" eq "$(row_rewrite '! php x.php http://localhost/api')" '! php x.php http://localhost:8080/api'
 chk "cd && ! php localhost URL rewritten" eq "$(row_rewrite 'cd ibl5 && ! php x.php http://localhost/api')" 'cd ibl5 && ! php x.php http://localhost:8080/api'
+end_case
+
+# A command that xargs runs is a command word for the stack needs. An option
+# the xargs pattern does not know, or a plain echo argument, adds no need.
+start_case case_xargs_command_words
+chk 'xargs -I{} actionlint needs actionlint (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -I{} actionlint x.yml')" 'CI actionlint'
+chk 'xargs -P 4 -n 1 actionlint needs actionlint (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -P 4 -n 1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -I{} go test needs go (a ${lead} check misses it)' eq "$(route 'seq 3 | xargs -I{} go test ./...')" 'CI go'
+chk 'unknown long option adds no need (a --[a-z-]+ list would)' eq "$(route 'seq 3 | xargs --unknown actionlint x.yml')" 'CI '
+chk 'xargs echo bunx adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo bunx')" 'CI '
+chk 'echo go test adds no need (a -?[[:alnum:]]+ flag class would)' eq "$(route 'seq 3 | xargs -I{} echo go test')" 'CI '
+chk 'xargs -0n1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -0n 1 actionlint needs actionlint' eq "$(route 'seq 3 | xargs -0n 1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -rI{} go test needs go' eq "$(route 'seq 3 | xargs -rI{} go test ./...')" 'CI go'
+chk 'xargs -ri{} bun test needs bun' eq "$(route 'seq 3 | xargs -ri{} bun test')" 'CI bun'
+chk 'xargs -0n1 echo go test adds no need' eq "$(route 'seq 3 | xargs -0n1 echo go test')" 'CI '
+chk 'xargs --max-lines leaves the next word as the command' eq "$(route 'seq 3 | xargs --max-lines actionlint x.yml')" 'CI actionlint'
+chk 'xargs --replace leaves the next word as the command' eq "$(route 'seq 3 | xargs --replace actionlint x.yml')" 'CI actionlint'
+chk 'xargs --eof leaves the next word as the command' eq "$(route 'seq 3 | xargs --eof actionlint x.yml')" 'CI actionlint'
+chk 'xargs --max-lines=2 actionlint needs actionlint' eq "$(route 'seq 3 | xargs --max-lines=2 actionlint x.yml')" 'CI actionlint'
+chk 'xargs --max-args 1 takes the next word as its value' eq "$(route 'seq 3 | xargs --max-args 1 actionlint x.yml')" 'CI actionlint'
+end_case
+
+# An xargs row with a URL anywhere runs on the Mac as written. ci_row_rewrite
+# leaves it byte-exact, because no rewrite can tell which URL reaches the tool
+# that xargs runs. The reviewer rows below are the shapes a rewrite got wrong:
+# a grep pattern or expected value before $( or inside quotes changed.
+start_case case_xargs_url_rows_stay_local
+XARGS_URL_ROWS=(
+    'seq 1 | xargs -I{} bun x.ts http://x.localhost/ibl5/'
+    'seq 1 | xargs -I{} php x.php http://localhost/ibl5/'
+    'seq 1 | xargs -rI{} php x.php http://localhost/ibl5/'
+    "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'"
+    'seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"'
+    'printf http://localhost/ibl5/ | xargs php x.php'
+    "seq 1 | xargs -I{} sh -c 'php x.php http://localhost/' | grep -q 'http://localhost/ok'"
+    'grep -q http://localhost/ f && printf http://localhost/ | xargs php x.php'
+    'test "$(printf http://localhost/ | xargs php x.php)" = "http://localhost/ok"'
+    '! grep -rq "http://localhost/" "$(printf ibl5 | xargs php x.php)"'
+    'test "http://localhost/ok" = "$(printf x | xargs php x.php)"'
+    'test "$(grep -c http://localhost/ README.md && printf x | xargs php y.php)" = 1'
+    'grep -q "| xargs php " docs/x.md && ! grep -rq "http://localhost/" ibl5/classes'
+    "! grep -qF 'seq 1 | xargs php x.php http://localhost/' bin/x"
+    'seq 3 | xargs -P 3 curl -s http://x.localhost/ibl5/'
+    'seq 1 | xargs -I{} sh -c "curl -s http://localhost/ibl5/"'
+)
+for r in "${XARGS_URL_ROWS[@]}"; do
+    chk "xargs URL row runs local: $r" eq "$(route "$r")" 'LOCAL'
+done
+# The rewrite leaves xargs php, bun and bunx text alone. A row that also holds
+# curl still has its curl arguments rewritten, but that row runs local.
+for r in "${XARGS_URL_ROWS[@]:0:14}"; do
+    chk "xargs URL row byte-exact: $r" eq "$(row_rewrite "$r")" "$r"
+done
+IN_PHP="docker compose exec -T php sh -c 'printf http://localhost/ | xargs php x.php'"
+chk 'xargs php inside the php container unchanged' eq "$(row_rewrite "$IN_PHP")" "$IN_PHP"
+# An xargs row with no URL still routes to CI.
+chk 'xargs php with no URL runs in CI' eq "$(route 'seq 1 | xargs -I{} php -l x.php')" 'CI '
+chk 'xargs curl with no URL runs local (curl reads the URL from stdin)' eq "$(route 'printf x | xargs curl -s')" 'LOCAL'
+chk 'curl piped into xargs runs local' eq "$(route 'curl -s localhost/x | xargs echo')" 'LOCAL'
+chk 'URL row with no xargs word still routes to CI' eq "$(route 'php x.php http://localhost/ibl5/')" 'CI db web'
+end_case
+
+# The xargs parser (plan-row-xargs.py) reads GNU xargs options with getopt and
+# shell words with shlex. Each row is an edge case a regex got wrong.
+start_case case_xargs_parser_edges
+chk 'xargs -0n1 go' eq "$(route 'seq 3 | xargs -0n1 go test ./...')" 'CI go'
+chk 'xargs -rI{} go' eq "$(route 'seq 3 | xargs -rI{} go test ./...')" 'CI go'
+chk 'xargs -i{} actionlint' eq "$(route 'seq 3 | xargs -i{} actionlint x.yml')" 'CI actionlint'
+chk 'xargs -l1 actionlint' eq "$(route 'seq 3 | xargs -l1 actionlint x.yml')" 'CI actionlint'
+chk 'xargs -eEOF actionlint' eq "$(route 'seq 3 | xargs -eEOF actionlint x.yml')" 'CI actionlint'
+chk 'xargs -e EOF runs EOF' eq "$(route 'seq 3 | xargs -e EOF actionlint x.yml')" 'CI '
+chk 'xargs --repl=R prefix' eq "$(route 'seq 3 | xargs --repl=R actionlint x.yml')" 'CI actionlint'
+chk 'xargs --max-args 3 go' eq "$(route 'seq 3 | xargs --max-args 3 go test ./...')" 'CI go'
+chk 'xargs -n 1 go (n takes a value)' eq "$(route 'seq 3 | xargs -n 1 go test ./...')" 'CI go'
+chk 'quoted pipe is a word' eq "$(route 'grep -c "|" xargs go f')" 'CI '
+chk 'escaped pipe is a word' eq "$(route 'grep -c \| xargs go f')" 'CI '
+chk 'merged )| splits' eq "$(route 'seq 3 | (cat)|xargs -n1 go test ./...')" 'CI go'
+chk '2>/dev/null before the command' eq "$(route 'seq 3 | xargs -n1 2>/dev/null go test ./...')" 'CI go'
+chk 'xargs inside "$(...)"' eq "$(route 'test -n "$(seq 3 | xargs -n1 actionlint x.yml)"')" 'CI actionlint'
+chk 'xargs inside backticks' eq "$(route 'test -n "`seq 3 | xargs -n1 go vet ./...`"')" 'CI go'
+chk "single-quoted \$( is text" eq "$(route "grep -c '\$(xargs go)' f")" 'CI '
+chk 'escaped \$( is text' eq "$(route 'grep -q "\$(xargs go)" f')" 'CI '
+chk 'single quote inside "$(...)"' eq "$(route "test -n \"\$(git ls-files '*.go' | xargs -n1 go vet)\"")" 'CI go'
+chk 'quoted paren inside "$(...)"' eq "$(route "test -n \"\$(grep -c ')' f | xargs -n1 go vet)\"")" 'CI go'
+chk 'nested double quotes local' eq "$(route 'test "$(seq 3 | xargs -n1 bun "x test")" = 1')" 'LOCAL'
+chk 'apostrophe in a comment local' eq "$(route "seq 3 | xargs -n1 go test # don't skip")" 'LOCAL'
+chk 'X=1 xargs go' eq "$(route 'seq 3 | X=1 xargs -n1 go test ./...')" 'CI go'
+chk 'xargs curl (one space) local' eq "$(route 'printf x | xargs curl')" 'LOCAL'
+chk 'xargs -r curl local' eq "$(route 'printf x | xargs -r curl')" 'LOCAL'
+chk 'curl) local' eq "$(route 'test "$(printf x | xargs curl)" = 1')" 'LOCAL'
+chk 'mycurl is not curl' eq "$(route 'printf x | xargs mycurl -s')" 'CI db web'
+chk 'bin/curl is not curl' eq "$(route 'printf x | xargs bin/curl -s')" 'CI db web'
+chk 'unbalanced quote local' eq "$(route "printf 'a | xargs go test")" 'LOCAL'
+# xroute <setup> <row> sources the lib in a child shell, runs <setup> there,
+# then prints CI or LOCAL.
+xroute() {
+    (
+        # shellcheck source=bin/lib/plan-matrix-rows.sh
+        source "$REPO_ROOT/bin/lib/plan-matrix-rows.sh"
+        eval "$1"
+        if row_runs_in_ci "$2"; then echo CI; else echo LOCAL; fi
+    )
+}
+XROW='seq 3 | xargs -n1 go test ./...'
+chk 'intact lib routes the row CI' eq "$(xroute ':' "$XROW")" 'CI'
+chk 'missing helper local' eq "$(xroute 'PLAN_ROW_XARGS_PY=/nonexistent/plan-row-xargs.py' "$XROW")" 'LOCAL'
+chk 'missing python3 local' eq "$(xroute 'python3() { return 127; }' "$XROW")" 'LOCAL'
+SPAWN="$(mktemp -d)"
+(
+    # shellcheck source=bin/lib/plan-matrix-rows.sh
+    source "$REPO_ROOT/bin/lib/plan-matrix-rows.sh"
+    python3() { : > "$SPAWN/spawned"; return 1; }
+    row_runs_in_ci 'test -f x && go test ./...' || true
+    row_ci_needs 'test -f x && go test ./...' >/dev/null
+) || true
+chk 'no python spawn without xargs' eq "$([ -e "$SPAWN/spawned" ] && echo spawned || echo none)" 'none'
+rm -rf "$SPAWN"
+chk 'helper usage error exits 2' eq "$(python3 -I "$REPO_ROOT/bin/lib/plan-row-xargs.py" --bogus </dev/null 2>/dev/null; echo $?)" '2'
 end_case
 
 # --- Partition: encode keeps the CI records, local prints the rest -----------
@@ -1016,6 +1137,21 @@ LOCAL	-	NS=OnThisDay XML_FROM=worktree bash /tmp/mut-measure.sh
 CI	none	printf '.github/actions/setup-php-env/action.yml\
 CI	none	seq 20 | xargs -P 8 -I{} sh -c 'bin/test-usage-gate >/dev/null 2>&1'
 CI	none	seq 200 | xargs -P 16 -I{} sh -c 'bin/test-usage-gate test_fetch_429_concurrent_one_call test_fetch_single_flight_parallel test_usage_log_concurrent_writers >/dev/null 2>&1'
+CI	none	seq 3 | xargs -I{} grep -c actionlint x.yml
+CI	none	grep -q "xargs actionlint x" bin/x
+CI	none	seq 3 | xargs -I{} echo bunx
+CI	none	seq 3 | xargs -I{} echo go test
+CI	none	seq 1 | xargs -I{} php -l x.php
+CI	none	seq 3 | xargs --unknown actionlint x.yml
+LOCAL	-	timeout 60 actionlint x.yml
+LOCAL	-	find . -name x -exec actionlint {} \;
+CI	none	seq 3 | xargs -I{} env X=1 actionlint x.yml
+CI	actionlint	seq 3 | xargs -i{} actionlint x.yml
+CI	none	seq 3 | xargs env -u GOFLAGS go test ./...
+CI	none	seq 3 | xargs -l1 env X=1 bun test
+CI	none	seq 3 | xargs -I{} env X=1 grep -c actionlint x.yml
+LOCAL	-	seq 1 | xargs -i{} php x.php https://iblhoops.net/ibl5/
+LOCAL	-	seq 1 | xargs -I{} env X=1 bunx x https://iblhoops.net/ibl5/
 CI	none	test "$(command grep -l -E '^description: .{1,200}$' .claude/agents/automouse-delegate.md .claude/agents/pr-ready-phase6.md .claude/agents/pr-second-reviewer.md .claude/agents/plan-architect.md .claude/agents/plan-architect-sonnet.md .claude/agents/plan-architect-xhigh.md | wc -l)" -eq 6
 CI	none	test "$(git diff --name-only origin/master | sort | tr '\
 CI	none	test "$(grep -c -F 'When you cannot tell which, write' .claude/skills/plan/_validate-and-write.md)" = 0 && grep -q -F 'When a golden fits neither list, write' .claude/skills/plan/_validate-and-write.md
@@ -1120,6 +1256,31 @@ LOCAL	-	cd engine && go build ./...
 LOCAL	-	cd engine && go test -run='^$' -fuzz=FuzzX ./internal/sim
 LOCAL	-	/opt/homebrew/bin/python3.12 -m pytest
 LOCAL	-	cd tools/x && /opt/homebrew/bin/python3 /opt/homebrew/lib/x.py
+CI	actionlint	seq 3 | xargs -I{} actionlint x.yml
+CI	actionlint	seq 3 | xargs actionlint x.yml
+CI	actionlint	seq 3 | xargs -P 4 -n 1 actionlint x.yml
+CI	actionlint	seq 3 | xargs -t actionlint x.yml
+CI	actionlint	seq 3 | xargs -0 -r actionlint x.yml
+CI	actionlint	seq 3 | xargs -I{} sh -c "actionlint x.yml"
+CI	bun	seq 3 | xargs -I{} sh -c "bunx vitest run x.test.ts"
+CI	go	seq 3 | xargs -I{} sh -c "go test ./..."
+CI	go	seq 3 | xargs -I{} go test ./...
+CI	go	test -f x && go test ./...
+CI	bun	seq 3 | xargs -I{} bunx vitest run x.test.ts
+CI	bun	seq 3 | xargs -n1 bun test
+LOCAL	-	seq 1 | xargs -I{} bunx x https://iblhoops.net/ibl5/
+LOCAL	-	seq 1 | xargs -I{} php -r "echo file_get_contents(1);" https://iblhoops.net/ibl5/
+LOCAL	-	seq 1 | xargs -I{} php x.php http://localhost/ibl5/
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x https://iblhoops.net/ibl5/"
+LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php https://iblhoops.net/ibl5/'
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x http://localhost/ibl5/"
+LOCAL	-	seq 1 | xargs -I{} sh -c 'php x.php http://localhost/ibl5/'
+LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs -I{} bunx x {}
+LOCAL	-	printf https://iblhoops.net/ibl5/ | xargs php x.php
+LOCAL	-	printf http://localhost/ibl5/ | xargs php x.php
+LOCAL	-	seq 1 | xargs -I{} sh -c "php x.php {}" | xargs curl
+LOCAL	-	seq 1 | xargs -I{} php x.php | xargs curl
+LOCAL	-	seq 1 | xargs -I{} sh -c "bunx x" | xargs curl
 ROUTING_TABLE_EOF
 
 start_case case_routing_table

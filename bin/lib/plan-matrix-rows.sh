@@ -274,6 +274,12 @@ _row_xargs_words() {
     python3 -I "$PLAN_ROW_XARGS_PY" <<< "$1" 2>/dev/null
 }
 
+# PLAN_ROW_SCHEME_RE is a scheme:// URL anywhere in a row, quoted text included.
+PLAN_ROW_SCHEME_RE='[A-Za-z][A-Za-z0-9+.-]*://'
+# PLAN_ROW_CURL_WORD_RE is curl as a whole word anywhere in a row, quoted text
+# included. curl) and "curl" match. mycurl, bin/curl and curl-config do not.
+PLAN_ROW_CURL_WORD_RE='(^|[^[:alnum:]_./-])curl([^[:alnum:]_./-]|$)'
+
 row_runs_in_ci() {
     local c="$1" first second
     local lc="$c"
@@ -288,6 +294,16 @@ row_runs_in_ci() {
         fi
     fi
     grep -Eq -- "$PLAN_ROW_LOCAL_RE" <<< "$lc" && return 1
+    # A row that names xargs anywhere, quoted text included, stays local when
+    # it also holds a scheme:// URL or a curl word anywhere. xargs can hand its
+    # tool a URL from stdin or from sh -c text, and no check can see that host.
+    # Both tests read the whole row, because a miss here sends a row to CI.
+    # A row the xargs parser cannot read stays local too.
+    if [[ "$c" == *xargs* ]]; then
+        grep -Eq -- "$PLAN_ROW_SCHEME_RE" <<< "$c" && return 1
+        grep -Eq -- "$PLAN_ROW_CURL_WORD_RE" <<< "$c" && return 1
+        _row_xargs_words "$c" >/dev/null || return 1
+    fi
     # A curl row aimed at a remote host stays local: ci_host_rewrite leaves
     # such a URL alone, so CI would test production instead of the PR.
     local url host i=0
@@ -348,9 +364,12 @@ row_runs_in_ci() {
 #   db          the command matches PLAN_ROW_DB_RE
 #   web db      it matches PLAN_ROW_WEB_RE or holds PLAN_ROW_COMPOSE_PHP (the
 #               php container depends on mariadb, and the DB step seeds first)
-#   bun         bun or bunx is a command word anywhere in the row
-#   actionlint  actionlint is a command word anywhere in the row
-#   go          go is the first word (row_runs_in_ci sends only go test)
+#   bun         bun or bunx is a command word anywhere in the row, or a
+#               command that xargs runs (plan-row-xargs.py)
+#   actionlint  actionlint is a command word anywhere in the row, or a
+#               command that xargs runs
+#   go          go is a command word anywhere in the row, or a command that
+#               xargs runs
 #   node        the row matches PLAN_ROW_IBLBOT_VITEST_RE (setup-node + npm ci)
 row_ci_needs() {
     local c="$1" db=0 web=0 bun=0 al=0 gon=0 node_n=0 out=""
@@ -375,6 +394,18 @@ row_ci_needs() {
         i=$((i + 1))
     done
     grep -Eq -- '(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*actionlint([[:space:]]|$)' <<< "$c" && al=1
+    grep -Eq -- '(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*go[[:space:]]' <<< "$c" && gon=1
+    # A command that xargs runs, or the first word of each command in an
+    # xargs sh -c script, needs the same stack as a bare command word.
+    local xw w
+    case "$c" in
+        *xargs*)
+            if xw=$(_row_xargs_words "$c"); then
+                while IFS= read -r w; do
+                    case "$w" in actionlint) al=1 ;; bun|bunx) bun=1 ;; go) gon=1 ;; esac
+                done <<< "$xw"
+            fi ;;
+    esac
     [ "$db" -eq 1 ] && out="db"
     [ "$web" -eq 1 ] && out="${out:+$out }web"
     [ "$bun" -eq 1 ] && out="${out:+$out }bun"

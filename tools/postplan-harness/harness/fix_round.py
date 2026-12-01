@@ -802,16 +802,24 @@ def digest_rows(record: dict) -> list:
     return rows + nit_round.digest_rows((record or {}).get("nit"))
 
 
+def _no_change_clause(record: dict) -> str:
+    """The no-change clause. Declines a body restore kept open replace the declined count."""
+    kept = record.get("declines_kept_open") or 0
+    if kept:
+        return f"no code change; PR body edit undone, {kept} declines kept open"
+    declined = sum(1 for r in record.get("items") or () if r.get("outcome") == "declined")
+    return f"no code change; {declined} threads declined"
+
+
 def _round_two_clause(record: dict) -> str:
     status = record.get("status")
     items = record.get("items") or []
     fixed = sum(1 for r in items if r.get("outcome") == "fixed")
-    declined = sum(1 for r in items if r.get("outcome") == "declined")
     if status == "accepted":
         return (f"fixed {fixed} of {len(items)} items in {record.get('sha', '')[:12]}"
                 + _extra_clauses(record))
     if status == "no-change":
-        return f"no code change; {declined} threads declined" + _extra_clauses(record)
+        return _no_change_clause(record) + _extra_clauses(record)
     if status == "rejected":
         return f"discarded ({record.get('reason', '')}); this verdict is the round-1 hold"
     return f"{status} ({record.get('reason', '')})"
@@ -822,12 +830,11 @@ def _round_line(record: dict) -> str:
     status = record.get("status")
     items = record.get("items") or []
     fixed = sum(1 for r in items if r.get("outcome") == "fixed")
-    declined = sum(1 for r in items if r.get("outcome") == "declined")
     if status == "accepted":
         return (f"Fix round: fixed {fixed} of {len(items)} items in {record.get('sha', '')[:12]}; "
                 "re-reviewed and re-evaluated on the new head" + _extra_clauses(record))
-    if status == "no-change" and record.get("reevaluate"):
-        return f"Fix round: no code change; {declined} threads declined" + _extra_clauses(record)
+    if status == "no-change" and (record.get("reevaluate") or record.get("declines_kept_open")):
+        return "Fix round: " + _no_change_clause(record) + _extra_clauses(record)
     if status == "rejected":
         return (f"Fix round: discarded ({record.get('reason', '')}); "
                 "this verdict is the pre-round hold")

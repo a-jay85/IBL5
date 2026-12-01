@@ -413,6 +413,19 @@ def test_summary_line_per_status():
     assert fix_round.summary_line({}) == ""
 
 
+def test_summary_line_names_kept_open_declines():
+    kept = {"status": "no-change", "reevaluate": False, "declines_kept_open": 2,
+            "items": [{"outcome": "skipped", "kept_open": True}] * 2}
+    assert fix_round.summary_line(kept) == (
+        "Fix round: no code change; PR body edit undone, 2 declines kept open")
+    acc = {"status": "accepted", "sha": "abcdef1234567890", "items": [{"outcome": "fixed"}]}
+    two = dict(acc, rounds=[acc, dict(kept, declines_kept_open=1)])
+    assert fix_round.summary_line(two) == (
+        "Fix round: fixed 1 of 1 items in abcdef123456; "
+        "re-reviewed and re-evaluated on the new head; "
+        "round 2: no code change; PR body edit undone, 1 declines kept open")
+
+
 class _DirtyGit(_Git):
     """_Git whose tree is dirty until restore_paths runs; records every call in order."""
 
@@ -1551,6 +1564,8 @@ def test_body_restore_keeps_declined_threads_open(tmp_path):
     assert fix_round.prune_keys(rec) == set()
     assert fix_round.flush(gh, PR, rec, "head0", lambda m: None) == 0
     assert gh.resolved == []
+    assert fix_round.summary_line(rec) == (
+        "Fix round: no code change; PR body edit undone, 1 declines kept open")
 
 
 def test_body_restore_with_conflict_rereview_keeps_thread_open(tmp_path):

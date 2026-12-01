@@ -326,4 +326,36 @@ h_contains "o execution-and-test-operands line 3" "$OUT" ":3: bare-path"
 h_contains "o execution-and-test-operands line 4" "$OUT" ":4: bare-path"
 h_eq "o execution-and-test-operands count" 3 "$(count_lines "$OUT" "bare-path")"
 
+# --- p: esac right before a closing paren must not crash the lexer ---
+cat > "$T/p.sh" <<'FX'
+#!/usr/bin/env bash
+y=$(case "$x" in a) echo 1;; b) echo 2;; esac)
+grep -q x bin/check-plan
+FX
+run_gate "$T/p.sh"
+h_eq "p esac-close-paren rc" 1 "$RC"
+h_contains "p esac-close-paren line 3" "$OUT" ":3: bare-path"
+h_not_contains "p esac-close-paren no traceback" "$ERR" "Traceback"
+
+# --- q: operands after && and || inside [[ ]] ---
+cat > "$T/q.sh" <<'FX'
+#!/usr/bin/env bash
+[[ -n "$x" && -f bin/dbl1 ]]
+[[ -f bin/dbl2 || -f bin/dbl3 ]]
+FX
+run_gate "$T/q.sh"
+h_eq "q dbl-bracket-operators rc" 1 "$RC"
+h_contains "q dbl-bracket-operators and-operand" "$OUT" ":2: bare-path"
+h_contains "q dbl-bracket-operators or-operand" "$OUT" ":3: bare-path"
+h_eq "q dbl-bracket-operators count" 3 "$(count_lines "$OUT" "bare-path")"
+
+# --- r: a here-string payload is data, not a path ---
+cat > "$T/r.sh" <<'FX'
+#!/usr/bin/env bash
+cat <<< "bin/here"
+FX
+run_gate "$T/r.sh"
+h_eq "r here-string-payload rc" 0 "$RC"
+h_eq "r here-string-payload stdout" "" "$OUT"
+
 h_done

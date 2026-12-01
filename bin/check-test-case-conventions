@@ -452,6 +452,11 @@ class Lexer:
                 self.finish_word()
                 self.redir_next = True
                 return i + 3 if line.startswith("&>>", i) else i + 2
+            if self.in_dbl and nxt == "&":
+                self.finish_word()
+                self.add_text("&&")
+                self.finish_word()
+                return i + 2
             self.finish_word()
             self.flush_segment()
             if nxt == "&":
@@ -459,7 +464,12 @@ class Lexer:
                 return i + 2
             return i + 1
         if c == "|":
-            if self.in_dbl and nxt != "|":
+            if self.in_dbl and nxt == "|":
+                self.finish_word()
+                self.add_text("||")
+                self.finish_word()
+                return i + 2
+            if self.in_dbl:
                 self.add_text("|")
                 return i + 1
             self.finish_word()
@@ -496,7 +506,7 @@ class Lexer:
             j = i + 2
         else:
             j = i + 1
-        self.redir_next = True
+        self.redir_next = "here" if line.startswith("<<<", i) else True
         return j
 
     def open_sub(self, j):
@@ -569,8 +579,9 @@ class Lexer:
             return i + 1
         if self.case_stack and self.case_stack[-1][0] == "pattern":
             self.finish_word()
-            self.case_stack[-1] = ["body", 0]
-            return i + 1
+            if self.case_stack and self.case_stack[-1][0] == "pattern":
+                self.case_stack[-1] = ["body", 0]
+                return i + 1
         if self.data_depth > 0:
             self.data_depth -= 1
             if self.data_depth == 0 and self.data_saved:
@@ -836,7 +847,7 @@ def analyze(path, text):
                 if words[j - 1].text in TEST_FLAGS:
                     cands.append(words[j])
         for w in cands:
-            if not BARE_PATH_RE.match(w.text):
+            if w.redir == "here" or not BARE_PATH_RE.match(w.text):
                 continue
             if any(c in w.text for c in GLOB_CHARS):
                 continue

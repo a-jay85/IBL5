@@ -100,6 +100,29 @@ def evaluate(comments, links, current_fp, me=None) -> CarryDecision:
     return CarryDecision(True, "eligible", files=files, **common)
 
 
+def fix_first_chain(links, from_fp, to_fp) -> CarryDecision:
+    """backlog#2136: did only post-plan fix commits move a fix-first head after this --finish?
+
+    The chain starts at from_fp, the fixed head's fingerprint that owner-approve --finish
+    recorded as the to_fp of a fix-first-scope link, and walks only `fix` links recorded
+    at or after the newest such scope link. A human commit leaves the chain.
+    """
+    if links is None or not approval_ledger._is_hex(from_fp) or not approval_ledger._is_hex(to_fp):
+        return CarryDecision(False, "delta-error")
+    scoped = [k for k in links if k.kind == "fix-first-scope" and k.to_fp == from_fp]
+    if not scoped:
+        return CarryDecision(False, "no-scope")
+    since = max(k.ts for k in scoped)
+    if from_fp == to_fp:
+        return CarryDecision(True, "unchanged", from_fp=from_fp)
+    files = _chain_files(links, from_fp, to_fp, since)
+    if files is None:
+        return CarryDecision(False, "outside-commit", from_fp=from_fp)
+    if denied_local_gate_edits(files):
+        return CarryDecision(False, "gate-file", files=files, from_fp=from_fp)
+    return CarryDecision(True, "eligible", files=files, from_fp=from_fp)
+
+
 def _changed_paths(worktree, base_ref):
     try:
         out = subprocess.run(["git", "-C", worktree, "diff", "--name-only", f"{base_ref}...HEAD"],
@@ -155,13 +178,31 @@ def harness_evidence(comments, worktree, branch, base_ref, current_fp, pr_body):
     return None
 
 
+def _main_chain(args) -> int:
+    try:
+        links = approval_ledger.read_links(args.worktree, args.branch)
+        dec = fix_first_chain(links, getattr(args, "from"), args.to)
+        if dec.ok:
+            Path(args.files_out).write_text("".join(f + "\n" for f in dec.files), encoding="utf-8")
+    except Exception as exc:  # fail closed: any crash is a delta error
+        print(f"CHAIN no reason=delta-error detail={type(exc).__name__}")
+        return 1
+    print(f"CHAIN {'ok' if dec.ok else 'no'} reason={dec.reason}")
+    return 0 if dec.ok else 1
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="approval_carry")
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("check")
     for flag in ("--comments", "--worktree", "--branch", "--current-fp", "--me", "--files-out"):
         d.add_argument(flag, required=True)
+    c = sub.add_parser("fix-first-chain")
+    for flag in ("--worktree", "--branch", "--from", "--to", "--files-out"):
+        c.add_argument(flag, required=True)
     args = p.parse_args(argv)
+    if args.cmd == "fix-first-chain":
+        return _main_chain(args)
     try:
         comments = json.loads(Path(args.comments).read_text(encoding="utf-8"))
         links = approval_ledger.read_links(args.worktree, args.branch)

@@ -262,3 +262,58 @@ def test_carry_record_is_not_an_approval():
     mixed = dict(carry, body=body + f"<!-- owner-approve mode=approve head={HEAD} diff={F1} -->\n")
     assert ac.genuine_approval([mixed]) is None
     assert ac.genuine_approval([mixed, _approval()])[1]["id"] == 1
+
+
+# --- fix-first chain (backlog#2136) ------------------------------------------------------
+
+FR, FF, FN = "a" * 40, "b" * 40, "c" * 40
+
+
+def _L(kind, frm, to, files, ts):
+    return al.Link(kind=kind, from_fp=frm, to_fp=to, sha=HEAD, files=tuple(files), ts=ts)
+
+
+def test_fix_first_chain_carries_post_plan_fix_links():
+    links = [_L("fix-first-scope", FR, FF, [FIX_A], T1), _L("fix", FF, FN, ["docs/engine-notes.md"], T2)]
+    d = ac.fix_first_chain(links, FF, FN)
+    assert (d.ok, d.reason, d.files) == (True, "eligible", ("docs/engine-notes.md",))
+    d = ac.fix_first_chain(links, FF, FF)
+    assert (d.ok, d.reason) == (True, "unchanged")
+
+
+def test_fix_first_chain_refuses_outside_commit():
+    d = ac.fix_first_chain([_L("fix-first-scope", FR, FF, [FIX_A], T1)], FF, FN)
+    assert (d.ok, d.reason) == (False, "outside-commit")
+
+
+def test_fix_first_chain_needs_scope_link():
+    d = ac.fix_first_chain([_L("fix", FF, FN, [FIX_A], T2)], FF, FN)
+    assert (d.ok, d.reason) == (False, "no-scope")
+
+
+def test_fix_first_chain_ignores_fix_links_before_scope():
+    links = [_L("fix", FF, FN, [FIX_A], T1), _L("fix-first-scope", FR, FF, [FIX_A], T2)]
+    d = ac.fix_first_chain(links, FF, FN)
+    assert (d.ok, d.reason) == (False, "outside-commit")
+
+
+def test_fix_first_chain_drops_gate_file():
+    links = [_L("fix-first-scope", FR, FF, [FIX_A], T1), _L("fix", FF, FN, ["bin/owner-approve"], T2)]
+    d = ac.fix_first_chain(links, FF, FN)
+    assert (d.ok, d.reason, d.files) == (False, "gate-file", ("bin/owner-approve",))
+
+
+def test_fix_first_chain_near_miss_fingerprint_is_delta_error(repo, tmp_path, capsys):
+    _write_ledger(repo, [_link("fix-first-scope", FR, FF, [FIX_A], T1), _link("fix", FF, FN, [FIX_A], T2)])
+    out = tmp_path / "files.txt"
+    rc = ac.main(["fix-first-chain", "--worktree", str(repo), "--branch", BRANCH,
+                  "--from", FF, "--to", "c" * 39, "--files-out", str(out)])
+    assert rc == 1
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "CHAIN no reason=delta-error"
+    assert not out.exists()
+
+
+def test_fix_first_chain_cli_rejects_missing_flag(repo):
+    with pytest.raises(SystemExit) as exc:
+        ac.main(["fix-first-chain", "--worktree", str(repo)])
+    assert exc.value.code == 2

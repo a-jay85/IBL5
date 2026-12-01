@@ -233,13 +233,17 @@ def normalize(arg, required):
 
 
 def xargs_command(args):
-    """Return xargs's arguments from its command word on. [] on a bad option."""
+    """Return xargs's arguments from its command word on.
+
+    Raises RowError on an option this parser does not know, such as the BSD
+    -J, -R and -S, so the row routes local instead of reading as no command.
+    """
     required = {c for c, n in zip(XARGS_SHORT, XARGS_SHORT[1:] + " ") if n == ":"}
     try:
         _, rest = getopt.getopt([normalize(a, required) for a in args],
                                 XARGS_SHORT, XARGS_LONG)
-    except getopt.GetoptError:
-        return []
+    except getopt.GetoptError as err:
+        raise RowError("unread xargs option: %s" % err)
     return args[len(args) - len(rest):]
 
 

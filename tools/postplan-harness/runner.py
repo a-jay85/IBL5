@@ -2558,7 +2558,8 @@ def _ci_fix_plan_text(res, fixture) -> str:
         return ""
 
 
-def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) -> list[str]:
+def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base,
+                   log=None) -> list[str]:
     """bin/check-* files this PR changes that phase 2's record blames for the red, or
     [] to run ci-fix as today. Fetches no CI log (backlog#2068). Every read failure
     fails open to []."""
@@ -2581,7 +2582,7 @@ def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base) 
         return []
     present = [p for p in changed if p.startswith(cifix.OWN_GATE_PREFIX)
                and os.path.isfile(os.path.join(worktree or ".", p))]
-    return cifix.own_gate_attribution(names, recorded, present, plan_text)
+    return cifix.own_gate_attribution(names, recorded, present, plan_text, log=log)
 
 
 def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=()):
@@ -2683,7 +2684,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             # `outcome` unchanged (CI stays red).
             own_gates = _own_gate_skip(git, res, names, out_dir, worktree=worktree,
                                        plan_text=_ci_fix_plan_text(res, fixture),
-                                       diff_base=diff_base)
+                                       diff_base=diff_base, log=log)
             if skipped is None and not own_gates:
                 note = (f"ci-fix skipped - Meta checks log still in progress after "
                         f"{_LOG_WAIT_SECS}s; {attempt} LLM attempt(s) spent")

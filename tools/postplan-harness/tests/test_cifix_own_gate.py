@@ -2,6 +2,7 @@
 (backlog#2010), and the survivor comment quotes each no-fix attempt's reply."""
 from __future__ import annotations
 
+import subprocess
 import types
 
 import pytest
@@ -21,7 +22,25 @@ RECORDED = "test-check-replay-spec-registry-additions"
 NAMES_4202 = ["All checks settled", "Meta checks", "Plan checks"]
 PLAN_ROW = ("| 5 | gate harness passes | CLI-executable | post-impl | "
             "`bin/test-check-replay-spec-registry-additions` |")
-PLAN_TEXT = f"## Verification Matrix\n\n{PLAN_ROW}\n"
+
+
+def _matrix(*rows):
+    """A plan that bin/lib/plan-checks-block encodes: a five-column matrix holding
+    `rows`, then an empty mutations section."""
+    return ("## Verification Matrix\n\n"
+            "| # | What to verify | Test type | Timing | Test file / location |\n"
+            "|---|---------------|-----------|--------|---------------------|\n"
+            + "".join(f"{row}\n" for row in rows)
+            + "\n## Executable Mutations\n")
+
+
+PLAN_TEXT = _matrix(PLAN_ROW)
+# A row Plan checks always runs. The ignore tests keep it beside the row under test,
+# so a False verdict comes from that row being dropped and not from an unread plan.
+CONTROL_ROW = "| 1 | control | CLI-executable | post-impl | `bin/test-check-control` |"
+# Sent to the CI skip list by row_runs_in_ci: a curl aimed at a remote host.
+REMOTE_ROW = ("| 2 | remote page loads | CLI-executable | post-impl | "
+              f"`curl -sf https://iblhoops.net/ibl5/ && {GATE_HARNESS}` |")
 
 
 # ---------------------------------------------------------------------------
@@ -75,8 +94,59 @@ def test_plan_runs_gate_ignores_description_only_mention():
 
 def test_plan_runs_gate_keeps_escaped_pipe_inside_command_cell():
     row = (f"| 5 | piped | CLI-executable | post-impl | "
-           f"`echo x \\| {GATE_HARNESS}` |\n")
-    assert cifix.plan_runs_gate(row, [GATE]) is True
+           f"`printf x \\| {GATE_HARNESS}` |")
+    assert cifix.plan_runs_gate(_matrix(row), [GATE]) is True
+
+
+_SKIPPED_ROW_PLANS = {
+    "pre-impl": _matrix(CONTROL_ROW, PLAN_ROW.replace("post-impl", "pre-impl")),
+    "outside-section": (_matrix(PLAN_ROW).replace("## Verification Matrix", "## Phase 1")
+                        .replace("## Executable Mutations\n", "")
+                        + _matrix(CONTROL_ROW)),
+    "tagged-one-time": _matrix(CONTROL_ROW, PLAN_ROW.replace(
+        "gate harness passes", "gate harness passes (one-time-check: corpus diff)")),
+    "post-merge": _matrix(CONTROL_ROW, PLAN_ROW.replace(
+        f"`{GATE_HARNESS}`", f"post-merge: `{GATE_HARNESS}`")),
+    "type-in-description": _matrix(CONTROL_ROW, PLAN_ROW.replace(
+        "CLI-executable", "PHPUnit").replace("gate harness passes",
+                                             "CLI-executable gate harness passes")),
+}
+
+
+@pytest.mark.parametrize("case", list(_SKIPPED_ROW_PLANS))
+def test_plan_runs_gate_ignores_rows_plan_checks_skips(case):
+    plan_text = _SKIPPED_ROW_PLANS[case]
+    assert GATE_HARNESS in plan_text and plan_text != _matrix(CONTROL_ROW, PLAN_ROW)
+    assert cifix.plan_ci_rows(plan_text) == ["bin/test-check-control"]
+    assert cifix.plan_runs_gate(plan_text, [GATE]) is False
+
+
+def test_plan_runs_gate_ignores_row_plan_checks_routes_local():
+    plan_text = _matrix(CONTROL_ROW, REMOTE_ROW)
+    assert cifix.plan_ci_rows(plan_text) == ["bin/test-check-control"]
+    assert cifix.plan_runs_gate(plan_text, [GATE]) is False
+
+
+@pytest.mark.parametrize("failure", ["missing-tool", "nonzero-exit", "timeout"])
+def test_plan_runs_gate_fails_open_when_block_tool_fails(monkeypatch, tmp_path, failure):
+    tool = None
+    if failure == "missing-tool":
+        tool = tmp_path / "missing"
+    elif failure == "nonzero-exit":
+        tool = tmp_path / "exit3"
+        tool.write_text("#!/bin/sh\nexit 3\n")
+        tool.chmod(0o755)
+    else:
+        def hang(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+        monkeypatch.setattr(cifix.subprocess, "run", hang)
+    lines: list[str] = []
+    assert cifix.plan_ci_rows(PLAN_TEXT, tool=tool, log=lines.append) is None
+    assert len(lines) == 1
+    assert "could not read the plan rows" in lines[0]
+    if failure == "timeout":
+        assert cifix.plan_runs_gate(PLAN_TEXT, [GATE]) is False
 
 
 def test_attribution_fires_on_4202_names():
@@ -313,6 +383,20 @@ def test_ci_fix_loop_runs_when_gate_not_in_diff(monkeypatch, tmp_path):
     assert len(llm.calls) == 1
     assert "a human must patch" not in _trail_text(gh)
     assert r.out[1].exit_code != 0
+
+
+def test_ci_fix_loop_runs_and_logs_when_plan_rows_unreadable(monkeypatch, tmp_path):
+    res, gh = _loop_setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(cifix, "PLAN_CHECKS_BLOCK", tmp_path / "missing")
+    # A finished log: a log still in progress ends the loop before any LLM call (#4339).
+    gh.logs["9001"] = "Meta checks\tRun bin/check-other\t2026-10-11T09:30:00Z failed\n"
+    llm = ScriptedLlm()
+    r = _run(monkeypatch, tmp_path, _OwnDiffGit([GATE]), gh, llm, failed=NAMES_4202,
+             res=res, commit=("",))
+    assert len(llm.calls) == 1
+    assert "a human must patch" not in _trail_text(gh)
+    assert r.out[1].exit_code != 0
+    assert _has(r.lines, "could not read the plan rows")
 
 
 # ---------------------------------------------------------------------------

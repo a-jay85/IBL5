@@ -1,5 +1,9 @@
 from __future__ import annotations
+import os
 import re
+import subprocess
+import tempfile
+from pathlib import Path
 from .adapters.llm import MODEL_MAP
 from .fidelity import (GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATION_DENIED_TOOLS,
                        denied_gate_edits)
@@ -276,7 +280,7 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
 PLAN_CHECK_NAME = "Plan checks"
 OWN_GATE_PREFIX = "bin/check-"
 # Reds allowed beside Meta checks for the own-gate skip. Plan checks also needs a
-# CLI-executable matrix row that runs the same gate (plan_runs_gate).
+# row the job runs for the same gate (plan_runs_gate, through plan-checks-block).
 OWN_GATE_COMPANIONS = frozenset({PLAN_CHECK_NAME})
 _PLAN_GATE_TOKEN = re.compile(r"(?<![\w./-])bin/(?:test-)?(check-[\w-]+)")
 
@@ -294,30 +298,66 @@ def gate_for_recorded(name: str, gate_paths: list[str]) -> str | None:
     return by_stem.get(name[len("test-"):])
 
 
-def plan_runs_gate(plan_text: str, gate_paths: list[str]) -> bool:
-    """True when an unfenced CLI-executable table row runs bin/check-Y or
-    bin/test-check-Y for a gate in gate_paths (Plan checks runs those rows)."""
+PLAN_CHECKS_BLOCK = Path(__file__).resolve().parents[3] / "bin" / "lib" / "plan-checks-block"
+PLAN_CHECKS_TIMEOUT_S = 120
+
+
+def plan_ci_rows(plan_text: str, *, tool: Path | None = None, log=None) -> list[str] | None:
+    """Commands the Plan checks job runs for plan_text, or None when they cannot be read.
+
+    Runs bin/lib/plan-checks-block encode, then decode, so the rows are the job's
+    own selection: plan_matrix_rows, then row_runs_in_ci, deduped. The path comes
+    from this file, so the harness runs the main checkout's copy (ADR-0092) and a
+    PR cannot change its own verdict. A tool failure writes one line to log."""
+    if not (plan_text or "").strip():
+        return None
+    tool = tool or PLAN_CHECKS_BLOCK
+
+    def unread(why: str) -> None:
+        if log:
+            log(f"phase7 ci-fix: plan-checks-block could not read the plan rows ({why}); "
+                "no own-gate skip on a red Plan checks")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="cifix-plan-rows.") as tmp:
+            plan_path = os.path.join(tmp, "plan.md")
+            body_path = os.path.join(tmp, "body.md")
+            out_dir = os.path.join(tmp, "out")
+            os.mkdir(out_dir)
+            with open(plan_path, "w", encoding="utf-8") as fh:
+                fh.write(plan_text)
+            enc = subprocess.run([str(tool), "encode", plan_path], capture_output=True,
+                                 text=True, timeout=PLAN_CHECKS_TIMEOUT_S, check=False)
+            if enc.returncode != 0:
+                unread(f"encode exit {enc.returncode}")
+                return None
+            with open(body_path, "w", encoding="utf-8") as fh:
+                fh.write(enc.stdout)
+            dec = subprocess.run([str(tool), "decode", body_path, out_dir],
+                                 capture_output=True, text=True,
+                                 timeout=PLAN_CHECKS_TIMEOUT_S, check=False)
+            if dec.returncode != 0:
+                unread(f"decode exit {dec.returncode}")
+                return None
+            with open(os.path.join(out_dir, "rows.tsv"), encoding="utf-8") as fh:
+                return [line.split("\t", 1)[1] for line in fh.read().splitlines() if "\t" in line]
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        unread(exc.__class__.__name__)
+        return None
+
+
+def plan_runs_gate(plan_text: str, gate_paths: list[str], log=None) -> bool:
+    """True when a row the Plan checks job runs (plan_ci_rows) names bin/check-Y or
+    bin/test-check-Y for a gate in gate_paths. False when the rows cannot be read."""
     stems = {p[len("bin/"):] for p in gate_paths}
-    fence = None
-    for line in (plan_text or "").splitlines():
-        s = line.strip()
-        if s.startswith(("```", "~~~")):
-            fence = s[:3] if fence is None else (None if s[:3] == fence else fence)
-            continue
-        if fence is not None or not s.startswith("|"):
-            continue
-        if "CLI-executable" not in s:
-            continue
-        # `| N | what | type | timing | location |`: only the location cell is run.
-        cells = re.split(r"(?<!\\)\|", s)
-        command = cells[5] if len(cells) > 5 else ""
-        if any(tok in stems for tok in _PLAN_GATE_TOKEN.findall(command)):
-            return True
-    return False
+    rows = plan_ci_rows(plan_text, log=log)
+    if not rows:
+        return False
+    return any(tok in stems for cmd in rows for tok in _PLAN_GATE_TOKEN.findall(cmd))
 
 
 def own_gate_attribution(names: list[str], recorded: list[str], gate_paths: list[str],
-                         plan_text: str) -> list[str]:
+                         plan_text: str, log=None) -> list[str]:
     """Sorted bin/check-* paths that explain the red, or [] to run ci-fix as today.
 
     Fires only when Meta checks is red, every other actionable red is an aggregate
@@ -335,7 +375,7 @@ def own_gate_attribution(names: list[str], recorded: list[str], gate_paths: list
             return []
         if gate not in gates:
             gates.append(gate)
-    if PLAN_CHECK_NAME in rest and not plan_runs_gate(plan_text, gates):
+    if PLAN_CHECK_NAME in rest and not plan_runs_gate(plan_text, gates, log=log):
         return []
     return sorted(gates)
 

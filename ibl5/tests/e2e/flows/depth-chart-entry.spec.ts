@@ -133,7 +133,8 @@ test.describe('Depth Chart Entry flow', () => {
       await firstActive.uncheck();
     }
 
-    // Accept the confirm() dialog raised by resetDepthChart().
+    // Accept the confirm() dialog raised by the 'depth-chart-reset' action
+    // in jslib/ui-actions.js.
     page.once('dialog', (dialog) => {
       void dialog.accept();
     });

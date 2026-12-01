@@ -164,7 +164,7 @@ dm() { "$WT/bin/discord-dm" "$1" >/dev/null 2>&1 || log "discord-dm failed"; }
 # `gh api rate_limit`, else PRRA_POLL seconds), at most 6 tries and 3900 s in all.
 # Any other failure leaves HEAD empty at once. Local copy of the wait that open PR
 # 4371 adds to bin/lib/gh-retry.sh as gh_retry_rl; switch to it once that merges.
-RL_EXHAUSTED=0
+RL_EXHAUSTED=0; RL_TRIES=0
 read_pr_head() {
   local errf tries=0 now reset pause_s deadline
   errf=$(mktemp "${TMPDIR:-/tmp}/prra-head.XXXXXX")
@@ -174,7 +174,7 @@ read_pr_head() {
     [ -n "$HEAD" ] && break
     grep -qiE 'API rate limit (already )?exceeded|secondary rate limit|HTTP 429' "$errf" || break
     tries=$((tries + 1)); now=$(date +%s)
-    if [ "$tries" -ge 6 ] || [ "$now" -ge "$deadline" ]; then RL_EXHAUSTED=1; break; fi
+    if [ "$tries" -ge 6 ] || [ "$now" -ge "$deadline" ]; then RL_EXHAUSTED=1; RL_TRIES=$tries; break; fi
     reset=$(gh api rate_limit --jq '[.resources.graphql.reset, .resources.core.reset] | max' 2>/dev/null) || reset=""
     if [[ "$reset" =~ ^[0-9]+$ ]] && [ "$reset" -gt "$now" ]; then
       pause_s=$((reset - now + 5))
@@ -204,7 +204,7 @@ if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
 fi
 read_pr_head
 HEADWHY="could not read the PR head"
-[ "$RL_EXHAUSTED" -eq 1 ] && HEADWHY="could not read the PR head; GitHub rate limit did not clear after 6 tries"
+[ "$RL_EXHAUSTED" -eq 1 ] && HEADWHY="could not read the PR head; GitHub rate limit did not clear after $RL_TRIES tries"
 if [ -z "$HEAD" ]; then
   if [ "$NORESULT" -eq 1 ]; then
     log "skip: job exited with no result ($JOBRC_TXT); $HEADWHY"

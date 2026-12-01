@@ -31,13 +31,13 @@ emit() { printf 'CLASS=%s RULE=%s CAUSE=%.200s\n' "$1" "$2" "$3"; exit 0; }
 defect_row() {
     head -n 1 "$body" | grep -qE "$DEFECT_HEAD_RE" || return 1
     awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$body" \
-        | grep -m1 -E '^UNREALISED-ASSERTION: row [0-9]+'
+        | grep -m1 -E '^UNREALISED-ASSERTION: row [0-9]+'  # pipefail-ok: the function is only called as a condition
 }
 
 # A pre-fire failure header whose first lines say master is already red.
 master_red() {
     head -n 1 "$body" | grep -qE '^# Pre-fire [a-z-]+ failed: ' || return 1
-    head -n 6 "$body" | grep -m1 -E "$MASTER_RE"
+    head -n 6 "$body" | grep -m1 -E "$MASTER_RE"  # pipefail-ok: the function is only called as a condition
 }
 
 # True when the report lists missing items and every one of them is a test file.

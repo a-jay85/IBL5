@@ -139,10 +139,574 @@ test_env_shapes() {
     esac
 }
 
+# ------------------------------------------------------------------- fixer
+
+SKIPFIXER="$ROOT/bin/automouse/skip-fixer"
+CLEAN_DIRS=()
+cleanup_all() { local d; for d in "${CLEAN_DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done; }
+trap cleanup_all EXIT
+
+# shellcheck source=lib/usage-test-isolation.sh
+. "$ROOT/bin/lib/usage-test-isolation.sh"
+USAGE_ISO=$(mktemp -d)
+CLEAN_DIRS+=("$USAGE_ISO")
+usage_test_isolate "$USAGE_ISO"
+
+SLUG=demo
+FX_BASE_PLAN='---
+impl_model: sonnet
+---
+
+# Test plan
+
+## Critical Files
+
+- `bin/foo`
+- `bin/bar`
+
+## Required Test Methods
+
+- `testAlpha`
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|----------------|-----------|--------|----------------------|
+| 1 | Alpha works | PHPUnit | post-impl | `ibl5/tests/FooTest.php` |
+| 2 | Foo rejects bad input; fails if `x` becomes `y` | CLI-executable | post-impl | `bin/foo --x` |
+| 3 | Bar accepts a list. It also rejects `zzz`. | CLI-executable | post-impl | `bin/bar --y` |
+
+## Executable Mutations
+
+```mutation
+row: 2
+file: bin/foo
+match: x
+replace: y
+check: bin/foo --x
+```
+'
+
+# mkstub <path> <body...>: write an executable stub that reads $FX_T for its state.
+mkstub() {
+    local p=$1
+    mkdir -p "$(dirname "$p")"
+    printf '%s\n' '#!/usr/bin/env bash' "${@:2}" > "$p"
+    chmod +x "$p"
+}
+
+# fx_setup [report-fixture]: build a fresh HOME, MAIN repo, worktree and stubs.
+fx_setup() {
+    local fixture=${1:-b-unrealised-gate-header.txt} real=$ROOT
+    T=$(mktemp -d)
+    T=$(cd "$T" && pwd -P)
+    CLEAN_DIRS+=("$T")
+    FXHOME=$T/home
+    MAINR=$T/main
+    WTD=$T/wt
+    NIGHT=$FXHOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse
+    mkdir -p "$NIGHT/skipped" "$NIGHT/reports" "$NIGHT/skip-fixer" "$FXHOME/claude-plans" "$T/stubs"
+    : > "$T/calls"
+    PLANF=$FXHOME/claude-plans/$SLUG.md
+    printf '%s' "$FX_BASE_PLAN" > "$PLANF"
+    touch -t 202001010000 "$PLANF"
+    ln -s "$PLANF" "$NIGHT/skipped/$SLUG.md"
+    touch -h -t 202001010000 "$NIGHT/skipped/$SLUG.md"
+    sed -e 's/row 13/row 3/g' "$FIX/$fixture" > "$NIGHT/reports/2026-12-01-skipped-$SLUG.md"
+    printf '%s\n' "$NIGHT/reports/2026-12-01-skipped-$SLUG.md" > "$T/report"
+    FX_STAMP=$(stat -c %Y "$NIGHT/skipped/$SLUG.md" 2>/dev/null || stat -f %m "$NIGHT/skipped/$SLUG.md")
+
+    mkdir -p "$MAINR/bin/lib" "$MAINR/bin/automouse" "$MAINR/tools/postplan-harness/harness"
+    : > "$MAINR/tools/postplan-harness/harness/__init__.py"
+    ln -s "$real/bin/lib/claim-file.sh" "$MAINR/bin/lib/claim-file.sh"
+    mkstub "$MAINR/bin/check-plan-no-loosen" 'echo "no-loosen $*" >> "$FX_T/calls"' "exec \"$real/bin/check-plan-no-loosen\" \"\$@\""
+    mkstub "$MAINR/bin/check-plan" 'echo "check-plan $*" >> "$FX_T/calls"' '[ -f "$FX_T/mode.check-plan" ] && . "$FX_T/mode.check-plan"' 'exit 0'
+    mkstub "$MAINR/bin/lib/plan-matrix-assertions" \
+        'echo "matrix $*" >> "$FX_T/calls"' \
+        'plan=$2' \
+        'case "$plan" in' \
+        '    */work/*) if [ -f "$FX_T/mode.matrix-work" ]; then cat "$FX_T/mode.matrix-work"; else echo MATRIX_VERDICT=clean; fi ;;' \
+        '    *) if [ -f "$FX_T/mode.matrix-live" ]; then cat "$FX_T/mode.matrix-live"; else' \
+        '           rep=$(cat "$FX_T/report")' \
+        "           awk '/^## Failing rows\$/ {f=1; next} /^## / {f=0} f' \"\$rep\" | sed -nE 's/^UNREALISED-ASSERTION: row ([0-9]+).*/UNREALISED-ASSERTION: row \\1 — x/p'" \
+        '           echo MATRIX_VERDICT=unrealised' \
+        '       fi ;;' \
+        'esac'
+    mkstub "$MAINR/bin/lib/plan-model-consistency" '[ -f "$FX_T/mode.judge" ] && cat "$FX_T/mode.judge" || echo MANUAL_COUNT=0'
+    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-opus-5-5'
+    mkstub "$MAINR/bin/discord-dm" \
+        'msg=$(cat)' \
+        'echo "discord-dm $*" >> "$FX_T/calls"' \
+        'case " $* " in *" --error "*) printf "%s\n" "$msg" >> "$FX_T/posts" ;; *) printf "%s\n" "$msg" >> "$FX_T/notices" ;; esac'
+    mkstub "$MAINR/bin/wt-stack" 'echo "wt-stack $*" >> "$FX_T/calls"'
+    cat > "$MAINR/bin/lib/usage-gate.sh" <<'EOF'
+usage_fetch() { :; }
+usage_zone() { if [ -f "$FX_T/mode.zone" ]; then cat "$FX_T/mode.zone"; else echo normal; fi; }
+EOF
+    cat > "$MAINR/tools/postplan-harness/harness/conformance.py" <<'EOF'
+import os
+import sys
+
+t = os.environ["FX_T"]
+with open(t + "/calls", "a") as f:
+    f.write("conformance " + " ".join(sys.argv[1:]) + "\n")
+if os.path.exists(t + "/mode.conformance"):
+    sys.exit(1)
+EOF
+    cat > "$MAINR/tools/postplan-harness/harness/fidelity.py" <<'EOF'
+def denied_local_gate_edits(paths):
+    return [p for p in paths if p.startswith("bin/lib/") or p.startswith("tools/postplan-harness/")]
+EOF
+    mkdir -p "$MAINR/bin"
+    mkstub "$MAINR/bin/post-plan-now" \
+        'echo "post-plan-now $* FIRED_BY=${POSTPLAN_FIRED_BY:-}" >> "$FX_T/calls"' \
+        '[ -f "$FX_T/mode.post-plan-now" ] && . "$FX_T/mode.post-plan-now"' \
+        'exit 0'
+    printf 'x\n' > "$MAINR/bin/foo"
+    printf 'y\n' > "$MAINR/bin/bar"
+    printf 'a\n' > "$MAINR/.gitignore"
+    printf '*.local\n' >> "$MAINR/.gitignore"
+    git -C "$MAINR" init -q -b master
+    git -C "$MAINR" config user.email t@example.invalid
+    git -C "$MAINR" config user.name t
+    git -C "$MAINR" add -A
+    git -C "$MAINR" commit -q -m base
+    FX_BASESHA=$(git -C "$MAINR" rev-parse HEAD)
+    git -C "$MAINR" worktree add -q -b "$SLUG" "$WTD"
+    git -C "$WTD" config user.email t@example.invalid
+    git -C "$WTD" config user.name t
+    git -C "$WTD" update-ref refs/remotes/origin/master "$FX_BASESHA"
+
+    mkstub "$T/stubs/claude" \
+        'prompt=""' \
+        'while [ "$#" -gt 0 ]; do case "$1" in -p) prompt=$2; shift 2 ;; *) shift ;; esac; done' \
+        'echo claude >> "$FX_T/calls"' \
+        'printf "%s\n" "$prompt" > "$FX_T/prompt"' \
+        "PLAN_FILE=\$(sed -n 's/^PLAN_FILE=//p' <<< \"\$prompt\")" \
+        "WORKTREE=\$(sed -n 's/^WORKTREE=//p' <<< \"\$prompt\")" \
+        "VERDICT_FILE=\$(sed -n 's/^VERDICT_FILE=//p' <<< \"\$prompt\")" \
+        'add_block() {' \
+        '    local c; c=$(cat "$PLAN_FILE")' \
+        '    c=${c/"It also rejects \`zzz\`. |"/"It also rejects \`zzz\`. (note: ok) |"}' \
+        '    printf "%s\n" "$c" > "$PLAN_FILE"' \
+        "    printf '%s\\n' '' '\`\`\`mutation' 'row: 3' 'file: bin/foo' 'match: x' 'replace: y' 'check: bin/bar --y' '\`\`\`' >> \"\$PLAN_FILE\"" \
+        '}' \
+        'fixed() { echo FIXED > "$VERDICT_FILE"; }' \
+        '[ -f "$FX_T/mode.claude" ] && . "$FX_T/mode.claude"' \
+        'exit 0'
+    mkstub "$T/stubs/caffeinate" 'while [ "${1:-}" = "-s" ]; do shift; done' 'exec "$@"'
+    : > "$T/posts"
+    : > "$T/notices"
+}
+
+# fx_claude <shell code run by the claude stub>
+fx_claude() { printf '%s\n' "$1" > "$T/mode.claude"; }
+
+# fx_run [args]: run the wrapper with the stub world. Sets OUT and RC.
+fx_run() {
+    OUT=$(env HOME="$FXHOME" PATH="$T/stubs:$PATH" SKIP_FIXER_MAIN="$MAINR" FX_T="$T" \
+        SKIP_FIXER_LOCK_WAIT=0 "$SKIPFIXER" "$@" 2>&1)
+    RC=$?
+    RDIR=$(ls -d "$NIGHT/skip-fixer/$SLUG"-* 2>/dev/null | tail -n 1 || true)
+}
+fx_go() { fx_run --claim "$T/claim.1" --stamp "$FX_STAMP" "$@" "$SLUG"; }
+
+posts_n() { grep -c . "$T/posts" || true; }
+notices_n() { grep -c '^skip-fixer ' "$T/notices" || true; }
+has_call() { grep -qE -- "$1" "$T/calls"; }
+no_call() { if has_call "$1"; then bad "$2: unexpected call [$1]"; else ok "$2"; fi; }
+want_call() { if has_call "$1"; then ok "$2"; else bad "$2: no call [$1] in: $(cat "$T/calls")"; fi; }
+post_has() { if grep -qF -- "$1" "$T/posts"; then ok "$2"; else bad "$2: no [$1] in posts: $(cat "$T/posts")"; fi; }
+outcome_is() { check_eq "$2" "$1" "$(cat "$RDIR/outcome" 2>/dev/null || echo none)"; }
+
+# All cases that must leave the live plan alone compare it with this.
+live_unchanged() {
+    local now
+    now=$(cat "$PLANF"; printf x)
+    check_eq "$1" "${FX_BASE_PLAN}x" "$now"
+}
+plan_is_orig() { live_unchanged "$1"; }
+
+test_class_a() {
+    fx_setup a-judge-hold.txt
+    fx_go
+    check_eq "exit 0" 0 "$RC"
+    check_eq "one post" 1 "$(posts_n)"
+    post_has "$SLUG" "post names the slug"
+    post_has "needs you (judge-hold)" "post holds needs you (judge-hold)"
+    no_call '^claude' "no claude"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_rebase_docs() {
+    fx_setup b-rebase-plan-only.txt
+    fx_go
+    post_has "needs you (rebase-plan-only)" "post names rebase-plan-only"
+    no_call '^claude' "no claude"
+}
+
+test_class_c() {
+    fx_setup c-master-red.txt
+    fx_go
+    check_eq "exit 0" 0 "$RC"
+    check_eq "no post" 0 "$(posts_n)"
+    if grep -q 'CLASS=c' "$NIGHT/skip-fixer/log"; then ok "one CLASS=c log line"; else bad "no CLASS=c log line"; fi
+    check_eq "log has one line" 1 "$(grep -c . "$NIGHT/skip-fixer/log")"
+    no_call '^claude' "no claude"
+}
+
+test_judge() {
+    fx_setup
+    printf 'MANUAL_JUDGE=opus\n' > "$T/mode.judge"
+    fx_go
+    post_has "judge-required" "post holds judge-required"
+    no_call '^claude' "no claude"
+}
+
+test_no_worktree() {
+    local before after
+    fx_setup
+    git -C "$MAINR" worktree remove --force "$WTD"
+    before=$(git -C "$MAINR" worktree list | grep -c .)
+    fx_go
+    post_has "(no worktree)" "post holds (no worktree)"
+    no_call '^claude' "no claude (missing worktree)"
+    after=$(git -C "$MAINR" worktree list | grep -c .)
+    check_eq "worktree count unchanged" "$before" "$after"
+    fx_setup
+    printf 'keep\n' > "$WTD/dirty.txt"
+    fx_go
+    post_has "(worktree dirty)" "post holds (worktree dirty)"
+    no_call '^claude' "no claude (dirty worktree)"
+    [ -f "$WTD/dirty.txt" ] && ok "dirty file survives" || bad "dirty file was removed"
+}
+
+test_main_checkout() {
+    local head status
+    fx_setup
+    git -C "$MAINR" worktree remove --force "$WTD"
+    git -C "$MAINR" checkout -q "$SLUG"
+    git -C "$WTD" status >/dev/null 2>&1 || true
+    git -C "$MAINR" update-ref refs/remotes/origin/master "$FX_BASESHA"
+    head=$(git -C "$MAINR" rev-parse HEAD)
+    status=$(git -C "$MAINR" status --porcelain)
+    fx_go
+    post_has "worktree is the main checkout" "post holds worktree is the main checkout"
+    no_call '^claude' "no claude"
+    check_eq "MAIN HEAD unchanged" "$head" "$(git -C "$MAINR" rev-parse HEAD)"
+    check_eq "MAIN status unchanged" "$status" "$(git -C "$MAINR" status --porcelain)"
+}
+
+test_ship() {
+    local m c p n s
+    fx_setup
+    fx_claude 'add_block; fixed'
+    fx_go
+    check_eq "exit 0" 0 "$RC"
+    check_eq "no post" 0 "$(posts_n)"
+    c=$(grep -n -E '^(matrix|conformance|check-plan|post-plan-now)' "$T/calls" | sed -E 's/^[0-9]+://' | awk '{print $1}' | paste -sd' ' -)
+    case "$c" in
+        *"matrix"*"conformance check-plan post-plan-now"*) ok "gates run in order, then ship" ;;
+        *) bad "call order wrong: [$c]" ;;
+    esac
+    want_call 'post-plan-now --auto' "post-plan-now got --auto"
+    if grep -q '^PLAN_FILE=' "$T/prompt"; then ok "prompt holds PLAN_FILE="; else bad "prompt lacks PLAN_FILE="; fi
+    outcome_is shipped "outcome is shipped"
+}
+
+test_unsure() {
+    fx_setup
+    fx_claude 'echo "UNSURE: x" > "$VERDICT_FILE"'
+    fx_go
+    post_has "fixer unsure" "post holds fixer unsure"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_main_changed() {
+    fx_setup
+    fx_claude 'add_block; echo stray > '"$MAINR"'/stray.txt; fixed'
+    fx_go
+    post_has "main checkout changed" "post holds main checkout changed"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_head_moved() {
+    fx_setup
+    fx_claude 'add_block; cd "$WORKTREE" && echo c > c.txt && git add c.txt && git commit -q -m session; fixed'
+    fx_go
+    post_has "session moved HEAD" "post holds session moved HEAD"
+    check_eq "HEAD back at base" "$FX_BASESHA" "$(git -C "$WTD" rev-parse HEAD)"
+    fx_setup
+    fx_claude 'add_block; cd "$WORKTREE" && git checkout -q -b other && echo c > c.txt && git add c.txt && git commit -q -m session; fixed'
+    fx_go
+    post_has "session left the branch" "post holds session left the branch"
+    if git -C "$WTD" log other --format=%s 2>/dev/null | grep -qx session; then ok "other branch keeps its commit"; else bad "other branch lost its commit"; fi
+}
+
+test_loosen() {
+    fx_setup
+    fx_claude 'c=$(cat "$PLAN_FILE"); c=${c/"| 1 | Alpha works | PHPUnit | post-impl | \`ibl5/tests/FooTest.php\` |"/}; printf "%s\n" "$c" > "$PLAN_FILE"; fixed'
+    fx_go
+    post_has "no-loosen gate" "post holds no-loosen gate"
+    no_call 'post-plan-now' "no ship"
+    plan_is_orig "plan equals the original"
+}
+
+test_uncommitted() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf 'MATRIX_VERDICT=uncommitted\n' > "$T/mode.matrix-work"
+    fx_go
+    post_has "matrix still unrealised" "post holds matrix still unrealised"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_conformance() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    : > "$T/mode.conformance"
+    fx_go
+    post_has "conformance" "post holds conformance"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_check_plan() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf 'exit 1\n' > "$T/mode.check-plan"
+    fx_go
+    post_has "check-plan" "post holds check-plan"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_ship_fails() {
+    fx_setup b-test-gap.txt
+    fx_claude 'mkdir -p "$WORKTREE/ibl5/tests/Foo"; printf "<?php\nclass FooTest\n{\n    public function testB(): void\n    {\n        \$this->assertSame(1, 1);\n    }\n}\n" > "$WORKTREE/ibl5/tests/Foo/FooTest.php"; fixed'
+    printf 'exit 9\n' > "$T/mode.post-plan-now"
+    fx_go
+    post_has "verified but not shipped" "post holds verified but not shipped"
+    if git -C "$WTD" log -1 --format=%s | grep -q 'skip fixer additions'; then ok "worktree keeps the test commit"; else bad "worktree lost the commit: $(git -C "$WTD" log -1 --format=%s)"; fi
+    [ -f "$WTD/ibl5/tests/Foo/FooTest.php" ] && ok "added test file is in the worktree" || bad "added test file is gone"
+}
+
+test_death() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf 'kill -TERM "$(cat "$HOME"/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/skip-fixer/*/pid)"; sleep 5\n' > "$T/mode.check-plan"
+    fx_go
+    post_has "died before a verdict" "post holds died before a verdict"
+    plan_is_orig "plan restored"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_usage() {
+    local f
+    fx_setup
+    fx_run --worktree /tmp x
+    check_eq "--worktree without --dry-run exits 2" 2 "$RC"
+    fx_run --bogus "$SLUG"
+    check_eq "--bogus exits 2" 2 "$RC"
+    fx_run
+    check_eq "no slug exits 2" 2 "$RC"
+    check_eq "no post" 0 "$(posts_n)"
+    f=$(find "$NIGHT/skip-fixer" -mindepth 1 -maxdepth 1 -name "$SLUG-*" | grep -c . || true)
+    check_eq "no run dir made" 0 "$f"
+}
+
+test_empty_env() {
+    local out rc n
+    fx_setup a-judge-hold.txt
+    # shellcheck source=lib/launchd-job.sh
+    out=$(env -i HOME="$FXHOME" PATH="$(. "$ROOT/bin/lib/launchd-job.sh" && ljob_job_path)" "$SKIPFIXER" --dry-run "$SLUG" 2>&1)
+    rc=$?
+    check_eq "exit 0" 0 "$rc"
+    if grep -q '^WOULD-POST:' <<< "$out"; then ok "WOULD-POST line"; else bad "no WOULD-POST line: $out"; fi
+    n=$(find "$NIGHT/skip-fixer" -mindepth 1 | grep -c . || true)
+    check_eq "nothing written under HOME" 0 "$n"
+}
+
+test_zone_pause() {
+    local z
+    for z in drain stop; do
+        fx_setup
+        printf '%s\n' "$z" > "$T/mode.zone"
+        fx_claude 'add_block; fixed'
+        fx_go
+        check_eq "$z: one post" 1 "$(posts_n)"
+        post_has "not run (usage zone" "$z: post holds not run (usage zone"
+        no_call '^claude' "$z: no claude"
+        no_call 'post-plan-now' "$z: no ship"
+        live_unchanged "$z: plan unchanged"
+        outcome_is paused "$z: outcome paused"
+    done
+}
+
+test_ship_paused() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf 'exit 75\n' > "$T/mode.post-plan-now"
+    fx_go
+    check_eq "no post" 0 "$(posts_n)"
+    outcome_is paused "outcome paused"
+}
+
+test_work_copy() {
+    local live
+    fx_setup
+    fx_claude 'add_block; fixed; cp "$HOME/claude-plans/demo.md" "$FX_T/live.during"'
+    fx_go
+    check_eq "live plan unchanged during the session" "${FX_BASE_PLAN}x" "$(cat "$T/live.during"; printf x)"
+    case "$(sed -n 's/^PLAN_FILE=//p' "$T/prompt")" in
+        "$NIGHT/skip-fixer/$SLUG-"*"/work/$SLUG.md") ok "PLAN_FILE sits under the run's work dir" ;;
+        *) bad "PLAN_FILE is [$(sed -n 's/^PLAN_FILE=//p' "$T/prompt")]" ;;
+    esac
+    live=$(cat "$PLANF"; printf x)
+    if [ "$live" != "${FX_BASE_PLAN}x" ] && cmp -s "$PLANF" "$RDIR/work/$SLUG.md"; then ok "live plan equals the gated work copy"; else bad "live plan differs from the work copy"; fi
+}
+
+test_live_changed() {
+    fx_setup
+    fx_claude 'add_block; echo appended-by-session >> "$HOME/claude-plans/demo.md"; fixed'
+    fx_go
+    post_has "live plan changed" "post holds live plan changed"
+    no_call 'post-plan-now' "no ship"
+    plan_is_orig "live plan holds its original bytes"
+    if grep -q appended-by-session "$RDIR/plan.moved.md" 2>/dev/null; then ok "plan.moved.md holds the appended line"; else bad "plan.moved.md lacks the appended line"; fi
+}
+
+test_precheck() {
+    fx_setup
+    printf 'MATRIX_VERDICT=clean\n' > "$T/mode.matrix-live"
+    fx_go
+    post_has "needs you (matrix no longer unrealised)" "post holds matrix no longer unrealised"
+    no_call '^claude' "no claude"
+}
+
+test_no_change() {
+    fx_setup
+    fx_claude 'fixed'
+    fx_go
+    post_has "fixer changed nothing" "post holds fixer changed nothing"
+    no_call '^(conformance|check-plan)' "no conformance or check-plan call"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_scope_passed() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    fx_go
+    want_call 'no-loosen .*--scope rows:3( |$)' "gate argv holds --scope rows:3"
+    want_call 'no-loosen .*--branch-base origin/master' "gate argv holds --branch-base origin/master"
+}
+
+test_ignored_changed() {
+    fx_setup
+    fx_claude 'add_block; echo x > "$WORKTREE/x.local"; fixed'
+    fx_go
+    post_has "ignored files changed" "new ignored file: post holds ignored files changed"
+    no_call 'post-plan-now' "new ignored file: no ship"
+    fx_setup
+    fx_claude 'add_block; echo "*.zzz" >> "$(git -C "$WORKTREE" rev-parse --path-format=absolute --git-common-dir)/info/exclude"; fixed'
+    fx_go
+    post_has "ignored files changed" "exclude edit: post holds ignored files changed"
+    no_call 'post-plan-now' "exclude edit: no ship"
+}
+
+test_lock_held() {
+    fx_setup
+    mkdir -p "$NIGHT/skip-fixer/run.lock"
+    printf '%s\n' "$$" > "$NIGHT/skip-fixer/run.lock/owner"
+    fx_claude 'add_block; fixed'
+    fx_go
+    post_has "held the lock" "post holds held the lock"
+    no_call '^claude' "no claude"
+    [ -d "$NIGHT/skip-fixer/run.lock" ] && ok "lock dir survives" || bad "lock dir was removed"
+}
+
+test_stamp_moved() {
+    fx_setup
+    fx_run --claim "$T/claim.1" --stamp 1 "$SLUG"
+    no_call '^claude' "stale stamp: no claude"
+    outcome_is superseded "stale stamp: outcome superseded"
+    check_eq "stale stamp: no post" 0 "$(posts_n)"
+    fx_setup
+    fx_claude 'add_block; touch -h "'"$NIGHT"'/skipped/demo.md"; touch "'"$PLANF"'"; fixed'
+    fx_go
+    check_eq "touched link: one notice" 1 "$(notices_n)"
+    if grep -q 'did not ship' "$T/notices"; then ok "notice holds did not ship"; else bad "no did-not-ship notice: $(cat "$T/notices")"; fi
+    no_call 'post-plan-now' "touched link: no ship"
+    outcome_is superseded "touched link: outcome superseded"
+}
+
+test_gate_files() {
+    fx_setup
+    mkdir -p "$WTD/bin/lib"
+    printf 'z\n' > "$WTD/bin/lib/x"
+    git -C "$WTD" add bin/lib/x
+    git -C "$WTD" commit -q -m "gate file"
+    fx_claude 'add_block; fixed'
+    fx_go
+    post_has "needs you (gate files)" "post holds needs you (gate files)"
+    post_has "bin/lib/x" "post names bin/lib/x"
+    no_call 'post-plan-now' "no ship"
+    if cmp -s "$PLANF" "$RDIR/work/$SLUG.md"; then ok "live plan equals the gated work copy"; else bad "live plan differs from the work copy"; fi
+    outcome_is owner-ship "outcome owner-ship"
+}
+
+test_ship_notice() {
+    local n_line s_line w_line p_line
+    fx_setup
+    fx_claude 'add_block; fixed'
+    fx_go
+    if grep -q 'shipping a fix' "$T/notices"; then ok "one notice holds shipping a fix"; else bad "no shipping notice"; fi
+    check_eq "one notice" 1 "$(notices_n)"
+    n_line=$(grep -n 'discord-dm' "$T/calls" | head -n 1 | cut -d: -f1)
+    w_line=$(grep -n '^wt-stack start' "$T/calls" | head -n 1 | cut -d: -f1)
+    p_line=$(grep -n '^post-plan-now' "$T/calls" | head -n 1 | cut -d: -f1)
+    if [ -n "$n_line" ] && [ -n "$p_line" ] && [ "$n_line" -lt "$p_line" ]; then ok "notice came before post-plan-now"; else bad "notice order: n=$n_line p=$p_line"; fi
+    if [ -n "$w_line" ] && [ -n "$p_line" ] && [ "$w_line" -lt "$p_line" ]; then ok "wt-stack start came before post-plan-now"; else bad "wt-stack order: w=$w_line p=$p_line"; fi
+    want_call 'post-plan-now .*FIRED_BY=skip-fixer' "post-plan-now saw POSTPLAN_FIRED_BY=skip-fixer"
+}
+
+test_ship_env() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf 'exit 10\n' > "$T/mode.post-plan-now"
+    fx_go
+    post_has "ship blocked by the environment" "post holds ship blocked by the environment"
+    post_has "bin/wt-stack start" "post holds bin/wt-stack start"
+    outcome_is c "outcome c"
+}
+
+test_no_ship() {
+    local head
+    fx_setup
+    fx_claude 'add_block; fixed'
+    head=$(git -C "$WTD" rev-parse HEAD)
+    fx_go --no-ship
+    if grep -q 'WOULD-SHIP:' "$RDIR/log"; then ok "stdout holds WOULD-SHIP:"; else bad "no WOULD-SHIP: in the run log: $(cat "$RDIR/log")"; fi
+    no_call 'post-plan-now' "no post-plan-now call"
+    no_call 'discord-dm' "no discord-dm call"
+    live_unchanged "live plan unchanged"
+    check_eq "worktree HEAD unchanged" "$head" "$(git -C "$WTD" rev-parse HEAD)"
+    outcome_is no-ship "outcome no-ship"
+    fx_run --no-ship --dry-run "$SLUG"
+    check_eq "--no-ship --dry-run exits 2" 2 "$RC"
+}
+
+test_claim_files() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    fx_go
+    check_eq "claim.1.run names the run dir" "$RDIR" "$(cat "$T/claim.1.run" 2>/dev/null || echo none)"
+    check_eq "claim.1.outcome holds shipped" shipped "$(cat "$T/claim.1.outcome" 2>/dev/null || echo none)"
+}
+
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
-GROUPS_ALL="classify"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_loosen test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_precheck test_no_change test_scope_passed test_ignored_changed test_lock_held test_stamp_moved test_gate_files test_ship_notice test_ship_env test_no_ship test_claim_files"
+GROUPS_ALL="classify fixer"
 
 run_case() {
     local c=$1

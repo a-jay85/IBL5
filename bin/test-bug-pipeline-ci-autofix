@@ -202,6 +202,12 @@ for st in PENDING QUEUED IN_PROGRESS WAITING REQUESTED EXPECTED; do
     bpt_expect_eq "r-detect-18: FAILURE plus $st → nothing, not-settled log" "|1" \
         "$(bpt_detect)|$(bpt_detect_err | grep -c 'has 1 pending check(s)')"
 done
+for st in null '"NEW_STATE"'; do   # a status off the pending list passes through as-is
+    bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_gql_pr 72 odd-status sha72 '"MERGEABLE"' '"CLEAN"' false false \
+        "[$(bpt_gql_run phpunit FAILURE),{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":$st,\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}]")")"
+    bpt_expect_eq "r-detect-20: FAILURE plus status $st → not read as pending, PR flagged" "72 odd-status sha72 phpunit|0" \
+        "$(bpt_detect)|$(bpt_detect_err | grep -c 'pending check(s)')"
+done
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 71 settled)")"
 bpt_expect_eq "r-detect-19: no unfinished check → no integer-test error" "0" \
     "$(bpt_detect_err | grep -c 'integer')"

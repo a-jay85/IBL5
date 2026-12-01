@@ -209,23 +209,38 @@ SPAWNED_PIDS="$SPAWNED_PIDS $UNRELATED_PID"
 # No-.md runner: invoked as `plan slug` (the documented form, without .md suffix).
 # The lock-dir primary path must resolve its slug even though the command line
 # does not contain a `.md` token.
-"$STUBBIN/automouse/run" plan nodotmd-plan >/dev/null 2>&1 &
-NODOTMD_PID=$!
-disown "$NODOTMD_PID" 2>/dev/null
+# Same stub-PID guard as the live runner above.
+while :; do
+    "$STUBBIN/automouse/run" plan nodotmd-plan >/dev/null 2>&1 &
+    NODOTMD_PID=$!
+    disown "$NODOTMD_PID" 2>/dev/null
+    fixture_pid "$NODOTMD_PID" || break
+    kill "$NODOTMD_PID" 2>/dev/null
+done
 SPAWNED_PIDS="$SPAWNED_PIDS $NODOTMD_PID"
 
 # Nightly-mode runner: invoked with no plan argument (queue-draining mode).
 # Its command line carries no plan token at all; only the lock-dir path works.
-"$STUBBIN/automouse/run" >/dev/null 2>&1 &
-NIGHTLY_PID=$!
-disown "$NIGHTLY_PID" 2>/dev/null
+# Same stub-PID guard as the live runner above.
+while :; do
+    "$STUBBIN/automouse/run" >/dev/null 2>&1 &
+    NIGHTLY_PID=$!
+    disown "$NIGHTLY_PID" 2>/dev/null
+    fixture_pid "$NIGHTLY_PID" || break
+    kill "$NIGHTLY_PID" 2>/dev/null
+done
 SPAWNED_PIDS="$SPAWNED_PIDS $NIGHTLY_PID"
 
 # A queued plan's runner in its post-plan phase. Like the real one, it leaves a
 # cmdpid file and no heartbeat, so its details must still print under its row.
-"$STUBBIN/automouse/run" plan pp-plan.md >/dev/null 2>&1 &
-PP_PID=$!
-disown "$PP_PID" 2>/dev/null
+# Same stub-PID guard as the live runner above.
+while :; do
+    "$STUBBIN/automouse/run" plan pp-plan.md >/dev/null 2>&1 &
+    PP_PID=$!
+    disown "$PP_PID" 2>/dev/null
+    fixture_pid "$PP_PID" || break
+    kill "$PP_PID" 2>/dev/null
+done
 SPAWNED_PIDS="$SPAWNED_PIDS $PP_PID"
 
 # An ORPHAN: a `claude -p` with no job above it. Spawned by this script, so its
@@ -236,13 +251,13 @@ SPAWNED_PIDS="$SPAWNED_PIDS $PP_PID"
 # handed it 6001, so it matched a stub row and left the orphan section.
 # Each orphan starts from a subshell that exits at once, so the orphan's parent
 # becomes PID 1. Without that, its parent is this script. On CI this script's
-# PID, or its runner's, can land on a stub row PID (6001-6005). The ancestry
-# walk then counts the orphan as tracked and hides it, and every orphan check
-# fails together.
+# PID, or its runner's, can land on a stub row PID (6001-6010, 7007). The
+# ancestry walk then counts the orphan as tracked and hides it, and every orphan
+# check fails together.
 # Spawn it from a subshell that exits at once, so the orphan is reparented and
 # its ancestry no longer includes this script. CI can hand THIS script a stub
-# row's PID (6001-6005); a direct child would then be deduped as that job's
-# descendant and vanish from the orphan section.
+# row's PID (6001-6010, 7007); a direct child would then be deduped as that
+# job's descendant and vanish from the orphan section.
 while :; do
     ( "$STUBBIN/claude" -p --name fixture-orphan >/dev/null 2>&1 &
       printf '%s\n' "$!" > "$TMP/orphan.pid" )
@@ -424,9 +439,14 @@ done
 exit 1
 GH
 chmod +x "$STUBBIN/gh"
-sh -c "sleep 120; : POSTPLAN_LABEL='com.ibl5.postplan-now-resumed-branch-20260910-120000-1'" >/dev/null 2>&1 &
-RESUMED_RUN_PID=$!
-disown "$RESUMED_RUN_PID" 2>/dev/null
+# Same stub-PID guard as the runners above.
+while :; do
+    sh -c "sleep 120; : POSTPLAN_LABEL='com.ibl5.postplan-now-resumed-branch-20260910-120000-1'" >/dev/null 2>&1 &
+    RESUMED_RUN_PID=$!
+    disown "$RESUMED_RUN_PID" 2>/dev/null
+    fixture_pid "$RESUMED_RUN_PID" || break
+    kill "$RESUMED_RUN_PID" 2>/dev/null
+done
 SPAWNED_PIDS="$SPAWNED_PIDS $RESUMED_RUN_PID"
 
 # Runner progress. Impl lines come from each runner's own per-pid log, filtered
@@ -1229,8 +1249,8 @@ assert_lacks "automouse: no separate runners section" \
 # 10 — the ancestry dedupe. Both directions matter: without the positive case a
 # render_loose that printed nothing at all would still pass.
 # Both checks read the loose section only. CI hands out small PIDs, so the real
-# child can get a PID a launchd stub row prints (6001-6005). Searching the whole
-# page then finds that row and fails even when the dedupe works.
+# child can get a PID a launchd stub row prints (6001-6010, 7007). Searching the
+# whole page then finds that row and fails even when the dedupe works.
 LOOSE_SECTION="$(sed -n '/UNACCOUNTED HEADLESS SESSIONS/,/PAUSED JOBS/p' <<< "$OUTPUT")"
 if [ -n "$CHILD_PID" ]; then
     assert_lacks "loose: child of a listed job is deduped by ancestry" \

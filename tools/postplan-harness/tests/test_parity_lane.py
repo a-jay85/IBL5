@@ -76,6 +76,9 @@ def test_nested_capture_near_miss_gets_no_lane(tmp_path, path):
     "engine/internal/jsbtrace/load.go",
     "engine/trace-evidence/jsb-port-other.json",
     "engine/internal/sim/testdata/other.json",
+    "engine/internal/sim/golden_test.go",
+    "engine/internal/sim/testdata/helper.go",
+    "engine/internal/sim/sub/x.go",
     CAPTURE_FILE,
 ])
 def test_port_near_miss_gets_no_lane(tmp_path, path):

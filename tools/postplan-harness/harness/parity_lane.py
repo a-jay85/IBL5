@@ -7,8 +7,8 @@ cannot edit its own fence. Every unexpected input returns a reason string (fail 
 from pathlib import Path
 
 from .armable import is_parity_branch
-from .trace_pinned import (CAPTURE_DIR, GOLDEN_FILES, INERT_DOC_SECTIONS, MAX_CAPTURE_BYTES,
-                           PORT_PREFIX, evidence_rel)
+from .trace_pinned import (CAPTURE_DIR, GOLDEN_DRIVER, GOLDEN_FILES, INERT_DOC_SECTIONS,
+                           MAX_CAPTURE_BYTES, PORT_PREFIX, evidence_rel)
 
 SIM_GO_DIR = "engine/internal/sim/"
 CAPTURE_SUFFIX = ".jsonl"
@@ -24,7 +24,11 @@ def _clean(path) -> bool:
 def _port_path_ok(path, branch) -> bool:
     if path in GOLDEN_FILES or path == evidence_rel(branch) or path in INERT_DOC_SECTIONS:
         return True
-    return path.startswith(SIM_GO_DIR) and path.endswith(".go")
+    # Flat sim .go files only. The golden driver stays off the lane: a PR that edits it
+    # and the golden files together could move the golden output with no owner look.
+    name = path[len(SIM_GO_DIR):]
+    return (path.startswith(SIM_GO_DIR) and "/" not in name and name.endswith(".go")
+            and path != GOLDEN_DRIVER)
 
 
 def _capture_path_ok(root, path) -> bool:

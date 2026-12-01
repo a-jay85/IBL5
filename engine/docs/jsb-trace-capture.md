@@ -33,7 +33,7 @@ Write a test named `TestTracePinned...`. Load the file with `jsbtrace.MustLoad`.
 
 ## Trace-pinned evidence
 
-A port PR that changes the golden snapshot can clear the owner hold with a `TestTracePinned*` test that loads a capture already on the base branch. Record the evidence with one `--ported` list per `--test`:
+A port PR that changes the golden snapshot can clear the owner hold with a `TestTracePinned*` test that loads a capture already on the base branch. The holds in this section and in § Replay progress for port branches apply only off the JSB parity lane. An in-lane `jsb-port-*` PR arms without the trace-pinned check (see § JSB parity lane below). Record the evidence with one `--ported` list per `--test`:
 
     cd tools/postplan-harness && python3 -m harness.trace_pinned record --branch <branch> \
         --test ./internal/sim:TestTracePinnedX --capture x.jsonl \
@@ -78,7 +78,7 @@ On the recorder side, `record_hook.js` flushes every second, well inside the 16 
 
 The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) lets a parity PR arm on green CI with no owner step. Arming checks every changed path against the allowlist for the branch kind:
 
-- A `jsb-port-*` branch may change `.go` files under `engine/internal/sim/`, the two sim golden files, its own `engine/trace-evidence/<branch>.json`, and this runbook.
+- A `jsb-port-*` branch may change `.go` files directly in `engine/internal/sim/` other than `golden_test.go`, the two sim golden files, its own `engine/trace-evidence/<branch>.json`, and this runbook.
 - A `jsb-capture-*` branch may change only flat `engine/testdata/jsb-captures/*.jsonl` files. Each file must exist, hold more than 0 bytes, and stay at or under the 8 MiB capture cap.
 
 One path outside the list keeps the owner hold on condition (7). Red CI and the plan-fidelity verdict still hold a lane PR.

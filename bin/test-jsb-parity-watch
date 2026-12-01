@@ -58,6 +58,9 @@ sandbox() {
     chmod 600 "$S/home/.config/jsb-parity/webhook-url"
     printf '{"current":"rec-1"}\n' > "$S/parity/recordings/index.json"
     ledger "pl-0001:captured:jsb-port-pl-0001"
+    # Default: another port is live, so captured and ported rows wait. Cases that
+    # want a wake-up set the lock dead or none.
+    port_lock live
 
     write_stub gh <<'STUB'
 #!/bin/sh
@@ -330,7 +333,7 @@ case_capture_pr_open_waits() {
     ledger "pl-0025:captured:"
     run_watch
     no_actions "captured row"
-    h_contains "captured row: verdict" "$(out)" "row pl-0025 jsb-capture-pl-0025 WAIT:captured locally, awaiting port"
+    h_contains "captured row: verdict" "$(out)" "row pl-0025 jsb-capture-pl-0025 WAIT:port-running"
     h_absent "captured row: gh never called" "$S/log/gh.argv"
 }
 
@@ -367,7 +370,7 @@ case_capture_gh_failure_aborts() {
     : > "$S/fix/gh-fail"
     run_watch
     no_actions "gh failure with a captured row"
-    h_contains "gh failure does not stop the run" "$(out)" "WAIT:captured locally, awaiting port"
+    h_contains "gh failure does not stop the run" "$(out)" "WAIT:port-running"
 }
 
 case_capture_row_beside_merged_port_fires() {
@@ -406,7 +409,7 @@ case_two_rows_mixed_actions() {
     port_lock dead
     run_watch
     h_eq "mixed: one DM per stalled row" 2 "$(cnt discord-dm)"
-    h_eq "mixed: no webhook" 0 "$(cnt curl)"
+    h_eq "mixed: the captured row fires one webhook" 1 "$(cnt curl)"
     h_eq "mixed: three row lines" 3 "$(grep -c '^row ' "$S/out")"
 }
 
@@ -800,10 +803,29 @@ case_watch_local_inflight_from_ledger() {
     h_absent "local inflight: gh never called" "$S/log/gh.argv"
     h_contains "porting row counted" "$(out)" "row pl-0001 jsb-port-pl-0001 WAIT:port-running"
     h_contains "ported row counted" "$(out)" "row pl-0002 jsb-port-pl-0002 WAIT:ported-awaiting-day-pr"
-    h_contains "captured row counted" "$(out)" "row pl-0003 jsb-capture-pl-0003 WAIT:captured locally, awaiting port"
+    h_contains "captured row counted" "$(out)" "row pl-0003 jsb-capture-pl-0003 WAIT:port-running"
     h_not_contains "pinned row is not in flight" "$(out)" "pl-0004"
-    h_not_contains "rows in flight: no no-row fire" "$(out)" "no-row-in-flight"
+    h_not_contains "rows in flight, port live: no no-row fire" "$(out)" "no-row-in-flight"
     no_actions "local inflight"
+    sandbox local_ready
+    ledger "pl-0002:ported:jsb-port-pl-0002" "pl-0003:captured:"
+    port_lock dead
+    run_watch --dry-run
+    h_contains "ported row, no live port, no day PR: fire" "$(out)" "row pl-0002 jsb-port-pl-0002 FIRE:ported-ready"
+    h_contains "captured row, no live port: fire" "$(out)" "row pl-0003 jsb-capture-pl-0003 FIRE:captured-ready"
+    day_pr_open
+    run_watch --dry-run
+    h_contains "ported row with an open day PR: wait" "$(out)" "WAIT:ported-awaiting-day-pr"
+    sandbox local_finished
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock dead
+    run_watch --dry-run
+    h_contains "porting, lock gone, no result: stall" "$(out)" "STALL:port-stalled"
+    mkdir -p "$S/integ/.git/jsb-parity-port-results"
+    printf '{}\n' > "$S/integ/.git/jsb-parity-port-results/jsb-port-pl-0001-r1.json"
+    run_watch --dry-run
+    h_contains "porting, lock gone, result file: fire" "$(out)" "row pl-0001 jsb-port-pl-0001 FIRE:port-finished"
+    h_not_contains "finished port is not a stall" "$(out)" "STALL"
     sandbox local_inflight_none
     ledger "pl-0004:pinned:"
     run_watch

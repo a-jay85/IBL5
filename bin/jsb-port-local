@@ -140,7 +140,7 @@ write_result() {
 fail_run() {
     git update-ref "refs/jsb-parity/backup/$SLUG-$(date +%s)" HEAD
     git reset --hard "$PRE"
-    git clean -fd -- engine
+    git clean -fd
     write_result failed "$1"
     "$ROOT/bin/discord-dm" "jsb-port-local: $SLUG failed at step: $1. Work kept under refs/jsb-parity/backup/." || true
     exit 1

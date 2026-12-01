@@ -8,10 +8,13 @@
 #
 #   row state                                         verdict
 #   ------------------------------------------------  ------------------------------
-#   porting, integration worktree port lock live      wait
-#   porting, port lock dead or missing                STALL (#errors DM)
-#   ported (the day PR carries it)                    wait
-#   captured                                          wait ("captured locally, awaiting port")
+#   porting, integration worktree port lock live     wait
+#   porting, lock gone, result file exists            FIRE webhook (port finished)
+#   porting, lock gone, no result file                STALL (#errors DM)
+#   ported, port lock live or day PR open             wait
+#   ported, no port lock live and no day PR open      FIRE webhook
+#   captured, a port lock live                        wait
+#   captured, no port lock live                       FIRE webhook (ready to port)
 #   no row in flight and no row waiting on a capture  FIRE webhook
 #
 # Per-row PR state is not read: the ledger and the port lock in the integration
@@ -182,18 +185,45 @@ port_lock_pid() {
     printf '%s' "$pid"
 }
 
+# port_live: 0 when a live port holds the lock in the integration worktree.
+port_live() {
+    local pid
+    pid=$(port_lock_pid)
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# port_result_exists <slug>: 0 when the runner wrote a result file for the slug (any retry).
+port_result_exists() {
+    local common f
+    common=$(git -C "$INTEGRATION_WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    for f in "$common/jsb-parity-port-results/$1"*.json; do
+        [ -e "$f" ] && return 0
+    done
+    return 1
+}
+
+# day_pr_open: 0 when the ledger's day_pr is set and not yet merged.
+day_pr_open() {
+    [ "$(jq -r "$DAY_PR_FILTER" "$PARITY_DIR/ledger.json" 2>/dev/null)" = open ]
+}
+
 # row_verdict <id> <slug> <status>: line 1 is the verdict; line 2 is the fingerprint
-# fact. No gh call: the ledger status and the port lock decide.
+# fact. No gh call: the ledger status, the port lock and the result file decide.
+# FIRE wakes the loop: a finished port, a captured row to port, a ported row with no
+# day PR open.
 row_verdict() {
-    local id="$1" status="$3" pid
+    local id="$1" slug="$2" status="$3"
     # Runs in a command-substitution subshell, where the inherited ERR trap would
     # print its log line into the captured output. Cleared here.
     trap - ERR
     case "$status" in
         porting)
-            pid=$(port_lock_pid)
-            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "WAIT:port-running"; else echo "STALL:port-stalled:none"; fi ;;
-        *) echo "WAIT:ported-awaiting-day-pr" ;;
+            if port_live; then echo "WAIT:port-running"
+            elif port_result_exists "$slug"; then echo "FIRE:port-finished"
+            else echo "STALL:port-stalled:none"; fi ;;
+        *)
+            if port_live || day_pr_open; then echo "WAIT:ported-awaiting-day-pr"
+            else echo "FIRE:ported-ready"; fi ;;
     esac
     printf '%s=%s\n' "$id" "$status"
     return 0
@@ -202,7 +232,7 @@ row_verdict() {
 # capture_verdict <id>: a captured row is committed locally and waits for its port.
 capture_verdict() {
     trap - ERR
-    echo "WAIT:captured locally, awaiting port"
+    if port_live; then echo "WAIT:port-running"; else echo "FIRE:captured-ready"; fi
     printf '%s=captured\n' "$1"
     return 0
 }

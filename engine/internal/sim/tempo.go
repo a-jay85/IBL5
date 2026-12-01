@@ -36,7 +36,7 @@ const tempoFactor = 1.0
 // vs real +0.000241) — the mix ports the step CLASSES faithfully but their
 // ARMING RATES are the engine's own steal/transition-gate rates, which fire
 // ~2.5× the real share. Closing that share gap (and the CEngine+0x30 redraw
-// flag + .lge +0x12c strategy_adj open RE sub-steps) is the J24 residual; the
+// flag + the +0x12c strategy_adj sub-step, since ported from the .fro file) was the J24 residual; the
 // provisional center walks back to the faithful 16.0 when it closes. ADR-0085.
 //
 // J25 RESOLUTION (2026-07-24): superseded. The NO-GO smoke above (114.68 poss/g at

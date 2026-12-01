@@ -107,8 +107,9 @@
 }
 
 /* Collapsed state for the ballot category tables and the results expander.
-   Toggled by the inline ShowAndHide<Code>() script in VotingBallotView.
-   This file is pulled into the bundle by design/input.css:143. */
+   Toggled by the 'voting-toggle' action in jslib/ui-actions.js, which
+   VotingBallotView wires up with data-ibl-action.
+   This file is pulled into the bundle by design/input.css. */
 .voting-collapsed,
 .voting-form-table.voting-collapsed {
     display: none;

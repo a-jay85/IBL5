@@ -55,6 +55,11 @@ if key in os.environ.get("GH_SHIM_FAIL_ONCE", "").split(",") and key not in stat
     state["failed_once"].append(key)
     save()
     fail(msg)
+fail_n_key, _, fail_n = os.environ.get("GH_SHIM_FAIL_N", "").partition("=")
+if key == fail_n_key and state.get("fail_n_seen", 0) < int(fail_n):
+    state["fail_n_seen"] = state.get("fail_n_seen", 0) + 1
+    save()
+    fail(msg)
 land_then_fail = (key == os.environ.get("GH_SHIM_LAND_THEN_FAIL")
                   and key not in state["failed_once"])
 out = ""
@@ -74,6 +79,8 @@ elif key == "pr view" and "--json" in args:
     out = json.dumps({{field: [{{"body": b}} for b in state.get(field, [])]}})
 elif key == "api rate_limit":
     out = os.environ.get("GH_SHIM_RESET", "")
+elif key == "api graphql":
+    out = json.dumps({{"data": {{"viewer": {{"login": "u"}}}}}})
 elif key == "issue create":
     out = "https://github.com/a-jay85/IBL5-backlog/issues/9"
 if land_then_fail:
@@ -120,7 +127,7 @@ def shim(tmp_path, monkeypatch):
     monkeypatch.setenv("GH_SHIM_LOG", str(log))
     monkeypatch.setenv("GH_SHIM_STATE", str(state))
     for var in ("GH_SHIM_FAIL_ONCE", "GH_SHIM_LAND_THEN_FAIL", "GH_SHIM_ALWAYS_FAIL",
-                "GH_SHIM_ALWAYS_MSG", "GH_SHIM_MSG", "GH_SHIM_RESET"):
+                "GH_SHIM_ALWAYS_MSG", "GH_SHIM_MSG", "GH_SHIM_RESET", "GH_SHIM_FAIL_N"):
         monkeypatch.delenv(var, raising=False)
     g = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
     return g, log, state
@@ -267,8 +274,9 @@ def test_pr_create_rate_limit_then_success_creates_one_pr(shim, monkeypatch, rl_
     assert g.pr_create("chore: t", "body", "master") == 4242
     assert _lines(log, "pr create") == 2
     assert len(_open_prs(state)) == 1
-    assert rl_sleeps == [62.0]
-    assert _lines(log, "api rate_limit") == 1
+    assert rl_sleeps == [60.0]
+    assert _lines(log, "api graphql") == 1
+    assert _lines(log, "api rate_limit") == 0
     assert _lines(log, "pr list") == 2
 
 
@@ -279,21 +287,22 @@ def test_pr_create_rate_limit_then_pr_found_does_not_recreate(shim, monkeypatch,
     assert g.pr_create("chore: t", "body", "master") == 4242
     assert _lines(log, "pr create") == 1
     assert len(_open_prs(state)) == 1
-    assert rl_sleeps == [62.0]
+    assert rl_sleeps == [60.0]
 
 
-def test_pr_create_rate_limit_reset_beyond_bound_fails_fast(shim, monkeypatch, rl_sleeps):
-    g, log, _ = shim
-    _rl_env(monkeypatch, reset_in=3600)
+def test_pr_create_rate_limit_far_future_reset_is_ignored(shim, monkeypatch, rl_sleeps):
+    """2026-11-29 regression: `LiveGh.pr_create` waits on the GraphQL probe and
+    never reads the far-future reset that `gh api rate_limit` serves."""
+    g, log, state = shim
+    _rl_env(monkeypatch, reset_in=9000)
     monkeypatch.setenv("GH_SHIM_FAIL_ONCE", "pr create")
-    with pytest.raises(HarnessError) as ei:
-        g.pr_create("chore: t", "body", "master")
-    assert ei.value.kind == "gh"
-    for part in ("API rate limit already exceeded", "GitHub API rate limit",
-                 "resets at 2027-01-15 09:00:00 UTC", "over the 900s bound"):
-        assert part in ei.value.detail
-    assert rl_sleeps == []
-    assert _lines(log, "pr create") == 1
+    monkeypatch.setenv("GH_SHIM_FAIL_N", "api graphql=2")
+    assert g.pr_create("chore: t", "body", "master") == 4242
+    assert rl_sleeps == [60.0, 60.0, 60.0]
+    assert _lines(log, "api graphql") == 3
+    assert _lines(log, "api rate_limit") == 0
+    assert _lines(log, "pr create") == 2
+    assert len(_open_prs(state)) == 1
 
 
 def test_pr_create_rate_limit_on_retry_gives_up(shim, monkeypatch, rl_sleeps):
@@ -305,7 +314,7 @@ def test_pr_create_rate_limit_on_retry_gives_up(shim, monkeypatch, rl_sleeps):
         g.pr_create("chore: t", "body", "master")
     assert "gave up after one retry" in ei.value.detail
     assert _lines(log, "pr create") == 2
-    assert rl_sleeps == [62.0]
+    assert rl_sleeps == [60.0]
     assert netretry.outage_latched() is False
 
 
@@ -317,7 +326,7 @@ def test_pr_create_snapshot_rate_limited_then_empty_listing_retries_once(
     assert g.pr_create("chore: t", "body", "master") == 4242
     assert _lines(log, "pr create") == 2
     assert len(_open_prs(state)) == 1
-    assert rl_sleeps == [62.0]
+    assert rl_sleeps == [60.0]
 
 
 def test_pr_create_snapshot_and_listing_fail_is_single_create(shim, monkeypatch, rl_sleeps):
@@ -330,21 +339,33 @@ def test_pr_create_snapshot_and_listing_fail_is_single_create(shim, monkeypatch,
         g.pr_create("chore: t", "body", "master")
     assert "landed check failed" in ei.value.detail
     assert _lines(log, "pr create") == 1
-    assert rl_sleeps == [62.0]
+    assert rl_sleeps == [60.0]
 
 
-@pytest.mark.parametrize("mode", ["gh-401", "null"])
-def test_pr_create_rate_limit_reset_unreadable_fails(shim, monkeypatch, rl_sleeps, mode):
+def test_pr_create_rate_limit_probe_never_clears_fails(shim, monkeypatch, rl_sleeps):
     g, log, _ = shim
     _rl_env(monkeypatch)
     monkeypatch.setenv("GH_SHIM_FAIL_ONCE", "pr create")
-    if mode == "gh-401":
-        monkeypatch.setenv("GH_SHIM_ALWAYS_FAIL", "api rate_limit")
-        monkeypatch.setenv("GH_SHIM_ALWAYS_MSG", "HTTP 401: Bad credentials")
-    else:
-        monkeypatch.setenv("GH_SHIM_RESET", "null")
+    monkeypatch.setenv("GH_SHIM_ALWAYS_FAIL", "api graphql")
+    monkeypatch.setenv("GH_SHIM_ALWAYS_MSG", RATE_MSG)
     with pytest.raises(HarnessError) as ei:
         g.pr_create("chore: t", "body", "master")
-    assert "reset time unreadable" in ei.value.detail
+    assert ei.value.kind == "gh"
+    for part in ("API rate limit already exceeded", "GitHub API rate limit",
+                 "3600s bound"):
+        assert part in ei.value.detail
+    assert len(rl_sleeps) == 60
+    assert sum(rl_sleeps) == 3600.0
+    assert _lines(log, "api graphql") == 60
     assert _lines(log, "pr create") == 1
-    assert rl_sleeps == []
+    assert _lines(log, "api rate_limit") == 0
+
+
+def test_graphql_probe_uses_viewer_query_and_short_timeout(shim):
+    """Pins the argv of `LiveGh._graphql_probe()`. This test records the call and
+    never reaches GitHub."""
+    g, _, _ = shim
+    calls = []
+    g._gh_once = lambda *a, **kw: calls.append((a, kw)) or ""
+    g._graphql_probe()
+    assert calls == [(("api", "graphql", "-f", "query={viewer{login}}"), {"timeout": 30})]

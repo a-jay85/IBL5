@@ -305,6 +305,8 @@ pair_games AS (
 
     /**
      * H2H `unique_games` + `games` CTEs, phase `all` (HEAT counts), plus dates and era labels.
+     * Each side's score falls back to its own row's calc_points when the quarter columns are NULL:
+     * the visitor row has the lower id, the home row the higher id.
      *
      * @param string $extraWhere Extra `AND ...` filter on `ibl_box_scores_teams b`, applied before the dedupe.
      * @param string $indexHint Optional index hint for the dedupe scan, e.g. ` FORCE INDEX (`idx_visitor_home_gt_season`)`.
@@ -315,7 +317,7 @@ pair_games AS (
 
         return sprintf(
             'WITH unique_games AS (
-    SELECT MIN(id) AS id
+    SELECT MIN(id) AS id, MAX(id) AS home_row_id
     FROM `ibl_box_scores_teams` b%3$s
     WHERE b.game_type IN (1, 2, 3)
       AND b.visitor_teamid BETWEEN 1 AND %1$d
@@ -324,16 +326,17 @@ pair_games AS (
 ),
 games AS (
     SELECT b.season_year, b.visitor_teamid, b.home_teamid, b.game_date, b.game_of_that_day, b.game_type,
-           (b.visitor_q1_points + b.visitor_q2_points + b.visitor_q3_points + b.visitor_q4_points
-            + COALESCE(b.visitor_ot_points, 0)) AS visitor_pts,
-           (b.home_q1_points + b.home_q2_points + b.home_q3_points + b.home_q4_points
-            + COALESCE(b.home_ot_points, 0)) AS home_pts,
+           COALESCE(b.visitor_q1_points + b.visitor_q2_points + b.visitor_q3_points + b.visitor_q4_points
+                    + COALESCE(b.visitor_ot_points, 0), b.calc_points) AS visitor_pts,
+           COALESCE(b.home_q1_points + b.home_q2_points + b.home_q3_points + b.home_q4_points
+                    + COALESCE(b.home_ot_points, 0), h.calc_points) AS home_pts,
            COALESCE(vfs.team_name, vti.team_name) AS visitor_label,
            COALESCE(hfs.team_name, hti.team_name) AS home_label,
            COALESCE(vfs.team_city, vti.team_city) AS visitor_city,
            COALESCE(hfs.team_city, hti.team_city) AS home_city
     FROM `ibl_box_scores_teams` b
     JOIN unique_games u ON u.id = b.id
+    JOIN `ibl_box_scores_teams` h ON h.id = u.home_row_id
     LEFT JOIN `ibl_franchise_seasons` vfs ON vfs.franchise_id = b.visitor_teamid AND vfs.season_ending_year = b.season_year
     LEFT JOIN `ibl_franchise_seasons` hfs ON hfs.franchise_id = b.home_teamid AND hfs.season_ending_year = b.season_year
     LEFT JOIN `ibl_team_info` vti ON vti.teamid = b.visitor_teamid

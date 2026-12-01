@@ -28,11 +28,12 @@ type openingDraws struct {
 // r_trans_off), less 1 when +0x63b4 is 4 (the existing playoff mapping). A pass
 // makes that player the ball handler (+0x4c1c) and skips the FUN_004e04e0 pick.
 //
-// Open gap: JSB also adds a coaching adjust, read from field +0x12c of the
-// offensive team's record at +0x63d8 (stride 0x438). A value of 5 adds 1 and 1
-// subtracts 1. A value of 4 adds 1 or 0 depending on the coin, and 2 subtracts 1
-// or 0 depending on the coin. Other values add 0. No bundle field carries it, so
-// this port uses 0.
+// JSB then adds a coaching adjust (strategyAdjust) read from field +0x12c of
+// the offensive team's record at +0x63d8 (stride 0x438), at 0x4d86dd. The
+// value reaches the bundle as Team.StrategyAdj from the .fro staff file
+// (backup.ReadStaffAdj). The adjust reuses the opening coin and draws nothing.
+// All-star games take no adjust: JSB forces neutral coaching for game types 5
+// and 6 (00_MASTER_REFERENCE.md, game-type table).
 func transitionOpening(offense *teamState, gt bundle.GameType, armed bool, r *rng.RNG) openingDraws {
 	op := openingDraws{coin: randInt(r, 2)}
 	if !armed {
@@ -48,10 +49,44 @@ func transitionOpening(offense *teamState, gt bundle.GameType, armed bool, r *rn
 	if isPlayoff(gt) {
 		threshold -= playoffFastBreakSub
 	}
+	if !isASG(gt) {
+		threshold += strategyAdjust(offense.strategyValue(), op.coin)
+	}
 	if op.roll <= threshold {
 		op.handler, op.fired = p, true
 	}
 	return op
+}
+
+// strategyValue is the team's raw +0x12c staff value, or 0 (neutral) when the
+// bundle carries no Teams entry for it.
+func (t *teamState) strategyValue() int {
+	if t.team == nil {
+		return 0
+	}
+	return t.team.StrategyAdj
+}
+
+// strategyAdjust maps the offense's +0x12c staff value to the break-threshold
+// adjust. coin is the opening's rand_int(2), 1-based like JSB's. 5 adds 1 and
+// 1 subtracts 1. 4 adds 1 and 2 subtracts 1 only when coin == 1. 3 and every
+// other value add 0, so a bundle without the field stays neutral.
+func strategyAdjust(value, coin int) int {
+	switch value {
+	case 5:
+		return 1
+	case 4:
+		if coin == 1 {
+			return 1
+		}
+	case 2:
+		if coin == 1 {
+			return -1
+		}
+	case 1:
+		return -1
+	}
+	return 0
 }
 
 // transitionNet is the Stage-4 net advantage for a fast break (L916-920):

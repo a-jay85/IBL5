@@ -258,9 +258,50 @@ def xargs_runs(text, depth=0, under_xargs=False):
         if not run:
             continue
         out.append(run[0])
-        if run[0] in ("sh", "bash") and len(run) > 2 and run[1] in ("-c", "-lc"):
-            out.extend(xargs_runs(run[2], depth + 1, True))
+        if run[0] in ("sh", "bash"):
+            script = shell_script(run)
+            if script is not None:
+                out.extend(xargs_runs(script, depth + 1, True))
     return out
+
+
+def shell_script(run):
+    """Return the -c script of an sh or bash command, or None without -c.
+
+    Reads any flag mix: -c, -lc, -ec, -xc, -e -c, -o pipefail -c. Raises
+    RowError when -c has no script after it.
+    """
+    i, has_c = 1, False
+    while i < len(run):
+        arg = run[i]
+        if arg == "--" or not arg or arg[0] not in "-+" or arg in ("-", "+"):
+            break
+        if arg.startswith("--"):
+            i += 1
+        elif arg[1:] and arg[1:][-1] == "o" and "c" not in arg[1:]:
+            i += 2
+        else:
+            if arg[0] == "-" and "c" in arg[1:]:
+                has_c = True
+            if arg[1:].endswith("o"):
+                i += 1
+            i += 1
+    if arg_is_end(run, i):
+        if has_c:
+            raise RowError("sh -c without a script")
+        return None
+    if not has_c:
+        return None
+    if run[i] == "--":
+        i += 1
+        if i >= len(run):
+            raise RowError("sh -c without a script")
+    return run[i]
+
+
+def arg_is_end(run, i):
+    """True when i is past the last word, or on a lone -- with nothing after."""
+    return i >= len(run) or (run[i] == "--" and i + 1 >= len(run))
 
 
 def main(argv):

@@ -367,11 +367,11 @@ test_no_worktree() {
     local before after
     fx_setup
     git -C "$MAINR" worktree remove --force "$WTD"
-    before=$(git -C "$MAINR" worktree list | grep -c .)
+    before=$(git -C "$MAINR" worktree list | grep -c .) || before=0
     fx_go
     post_has "(no worktree)" "post holds (no worktree)"
     no_call '^claude' "no claude (missing worktree)"
-    after=$(git -C "$MAINR" worktree list | grep -c .)
+    after=$(git -C "$MAINR" worktree list | grep -c .) || after=0
     check_eq "worktree count unchanged" "$before" "$after"
     fx_setup
     printf 'keep\n' > "$WTD/dirty.txt"
@@ -404,7 +404,7 @@ test_ship() {
     fx_go
     check_eq "exit 0" 0 "$RC"
     check_eq "no post" 0 "$(posts_n)"
-    c=$(grep -n -E '^(matrix|conformance|check-plan|post-plan-now)' "$T/calls" | sed -E 's/^[0-9]+://' | awk '{print $1}' | paste -sd' ' -)
+    c=$(grep -n -E '^(matrix|conformance|check-plan|post-plan-now)' "$T/calls" | sed -E 's/^[0-9]+://' | awk '{print $1}' | paste -sd' ' -) || c=''
     case "$c" in
         *"matrix"*"conformance check-plan post-plan-now"*) ok "gates run in order, then ship" ;;
         *) bad "call order wrong: [$c]" ;;
@@ -660,9 +660,9 @@ test_ship_notice() {
     fx_go
     if grep -q 'shipping a fix' "$T/notices"; then ok "one notice holds shipping a fix"; else bad "no shipping notice"; fi
     check_eq "one notice" 1 "$(notices_n)"
-    n_line=$(grep -n 'discord-dm' "$T/calls" | head -n 1 | cut -d: -f1)
-    w_line=$(grep -n '^wt-stack start' "$T/calls" | head -n 1 | cut -d: -f1)
-    p_line=$(grep -n '^post-plan-now' "$T/calls" | head -n 1 | cut -d: -f1)
+    n_line=$(grep -n 'discord-dm' "$T/calls" | cut -d: -f1 | sed -n 1p) || n_line=''
+    w_line=$(grep -n '^wt-stack start' "$T/calls" | cut -d: -f1 | sed -n 1p) || w_line=''
+    p_line=$(grep -n '^post-plan-now' "$T/calls" | cut -d: -f1 | sed -n 1p) || p_line=''
     if [ -n "$n_line" ] && [ -n "$p_line" ] && [ "$n_line" -lt "$p_line" ]; then ok "notice came before post-plan-now"; else bad "notice order: n=$n_line p=$p_line"; fi
     if [ -n "$w_line" ] && [ -n "$p_line" ] && [ "$w_line" -lt "$p_line" ]; then ok "wt-stack start came before post-plan-now"; else bad "wt-stack order: w=$w_line p=$p_line"; fi
     want_call 'post-plan-now .*FIRED_BY=skip-fixer' "post-plan-now saw POSTPLAN_FIRED_BY=skip-fixer"
@@ -834,7 +834,7 @@ test_runner_text() {
     hk_setup || { bad "setup failed"; return; }
     hk_skip p1
     ACCT=$HKHOME MODE=dry hk_run
-    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | head -n 1)
+    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | sed -n 1p) || r=''
     [ -n "$r" ] || { bad "no runner written"; return; }
     if grep -q '^export PATH=.*/opt/homebrew/bin' "$r"; then ok "PATH line holds /opt/homebrew/bin"; else bad "PATH line: $(cat "$r")"; fi
     if grep -qF '$HOME' "$r"; then bad "runner holds \$HOME"; else ok "runner holds no \$HOME"; fi
@@ -889,7 +889,7 @@ test_runner_args() {
     hk_skip p1
     stamp=$(link_mtime "$NIGHT/skipped/p1.md")
     ACCT=$HKHOME MODE=dry hk_run
-    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | head -n 1)
+    r=$(find "$NIGHT/skip-fixer" -maxdepth 1 -name 'runner-*.sh' | sed -n 1p) || r=''
     [ -n "$r" ] || { bad "no runner written"; return; }
     if grep -qF -- "--report $NIGHT/reports/2026-12-01-skipped-p1.md" "$r"; then ok "runner holds --report with the fresh report"; else bad "no --report: $(cat "$r")"; fi
     if grep -qF -- "--stamp $stamp" "$r"; then ok "runner holds --stamp with the link mtime"; else bad "no --stamp $stamp: $(cat "$r")"; fi

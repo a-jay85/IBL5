@@ -8,7 +8,6 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
 from typing import Callable, Optional, Sequence, TypeVar
 
 from .state import PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError
@@ -59,8 +58,9 @@ _NEVER_RETRY_KINDS = frozenset({"local-gate", SUBPROCESS_TIMEOUT, PRECOMMIT_HANG
 # GitHub primary rate limit, GraphQL or REST shape. The secondary (abuse) limit
 # reads "exceeded a secondary rate limit" and is deliberately not matched.
 RATE_LIMIT_RE = re.compile(r"\bAPI rate limit (?:already )?exceeded\b")
-RATE_LIMIT_MAX_WAIT = 900.0   # 15 minutes: the whole added wait for one call
-RATE_LIMIT_MARGIN = 2.0       # reset is whole seconds; wake just after it
+RATE_LIMIT_MAX_WAIT = 3600.0  # one hour of sleep: GitHub's GraphQL pool window
+RATE_LIMIT_PROBE_STEP = 60.0  # sleep between GraphQL probes; each probe costs a point
+RATE_LIMIT_PROBE_TIMEOUT = 30  # seconds per probe subprocess (LiveGh._graphql_probe)
 
 GH_RETRY_SAFE_SUBCOMMANDS = frozenset({
     ("repo", "view"), ("pr", "view"), ("pr", "list"), ("pr", "checks"),
@@ -169,10 +169,6 @@ def call(fn: Callable[[], T], *, label: str,
     raise original
 
 
-def _utc(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-
 def _rate_limited(e: HarnessError, note: str) -> HarnessError:
     return HarnessError(e.kind, f"{e.detail} [GitHub API rate limit: {note}]",
                         cmd=e.cmd, output=e.output)
@@ -180,13 +176,17 @@ def _rate_limited(e: HarnessError, note: str) -> HarnessError:
 
 def call_rate_limited(fn: Callable[[], T], *, label: str,
                       landed: Optional[Callable[[], tuple[bool, Optional[T]]]],
-                      reset_at: Callable[[], float],
+                      probe: Callable[[], object],
                       sleep: Optional[Callable[[float], None]] = None,
-                      now: Optional[Callable[[], float]] = None,
+                      step: float = RATE_LIMIT_PROBE_STEP,
                       max_wait: float = RATE_LIMIT_MAX_WAIT) -> T:
-    """Run fn; on a GitHub primary rate-limit error wait once until the bucket
-    resets (bounded by max_wait), check landed(), and retry fn exactly once.
+    """Run fn; on a GitHub primary rate-limit error sleep in `step` slices and
+    call probe() after each one until it succeeds, bounded by max_wait seconds
+    of summed sleep. Then check landed() and retry fn exactly once.
 
+    No reset time is read: on 2026-11-29 `gh api rate_limit` reported a
+    different GraphQL pool than the one that blocked the call. The budget is
+    summed sleep, never a clock, so a frozen test clock cannot hang the loop.
     Independent of the transient outage latch: never reads or trips it."""
     try:
         return fn()
@@ -197,27 +197,37 @@ def call_rate_limited(fn: Callable[[], T], *, label: str,
         err = first
     if landed is None:
         raise _rate_limited(err, "no landed check for this call, so it was not retried")
-    try:
-        reset = float(reset_at())
-    except Exception:
-        raise _rate_limited(err, "reset time unreadable, so it was not retried") from None
-    # Resolved here, not earlier: tests replace netretry.time with a namespace
-    # that has no time(), and non-rate-limit errors must never reach this line.
-    clock = now if now is not None else time.time
-    wait = max(0.0, reset - clock()) + RATE_LIMIT_MARGIN
-    if wait > max_wait:
-        raise _rate_limited(
-            err, f"resets at {_utc(reset)}, {wait:.0f}s away, over the "
-                 f"{max_wait:.0f}s bound, so it was not retried")
-    log.warning("netretry %s: GitHub API rate limit, waiting %.0fs until %s, then one retry",
-                label, wait, _utc(reset))
-    (sleep if sleep is not None else time.sleep)(wait)
+    # Resolved here, not earlier: tests replace netretry.time with a namespace,
+    # and non-rate-limit errors must never reach this line.
+    snooze = sleep if sleep is not None else time.sleep
+    log.warning("netretry %s: GitHub API rate limit, probing GraphQL every %.0fs "
+                "for up to %.0fs, then one retry", label, step, max_wait)
+    waited = 0.0
+    last_probe = "probe still rate limited"
+    while True:
+        if waited >= max_wait:
+            raise _rate_limited(
+                err, f"GraphQL probe still failing after waiting {waited:.0f}s, the "
+                     f"{max_wait:.0f}s bound ({last_probe}), so it was not retried")
+        pause = min(step, max_wait - waited)
+        snooze(pause)
+        waited += pause
+        try:
+            probe()
+        except HarnessError as p:
+            if match_rate_limit(f"{p.detail}\n{p.output}") is not None:
+                last_probe = "probe still rate limited"
+            else:
+                last_probe = f"last probe error: {p.detail[:200]}"
+            continue  # probe failed: sleep again
+        break
+    log.warning("netretry %s: GraphQL probe cleared after %.0fs", label, waited)
     try:
         done, value = landed()
     except Exception:
         raise _rate_limited(
-            err, f"landed check failed after waiting {wait:.0f}s "
-                 f"(reset {_utc(reset)}), so it was not retried") from None
+            err, f"landed check failed after waiting {waited:.0f}s, "
+                 "so it was not retried") from None
     if done:
         return value  # type: ignore[return-value]
     try:
@@ -225,8 +235,8 @@ def call_rate_limited(fn: Callable[[], T], *, label: str,
     except HarnessError as e:
         if match_rate_limit(f"{e.detail}\n{e.output}") is not None:
             raise _rate_limited(
-                e, f"still limited after waiting {wait:.0f}s for reset "
-                   f"{_utc(reset)}; gave up after one retry") from None
+                e, f"still limited after waiting {waited:.0f}s for the GraphQL "
+                   "probe; gave up after one retry") from None
         raise
 
 

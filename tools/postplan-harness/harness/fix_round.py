@@ -204,6 +204,65 @@ def restore(res, snap: dict) -> None:
         setattr(res, k, list(v))
 
 
+BODY_DISCARD_BASENAME = "fix-round-discarded-body.md"
+_BODY_UNRESTORED = ("no-snapshot", "read-failed", "save-failed", "write-failed")
+
+
+def snapshot_pr_body(gh, pr, log):
+    """Read the PR body before a round.
+
+    None means there is no PR, so no restore applies. "" means the read failed or came back
+    blank, so a later discard reports ``no-snapshot``. The fix round's remediation agent can
+    run a raw `gh pr edit` (backlog#2092), so a discarded round writes this text back."""
+    if not pr:
+        return None
+    try:
+        body = gh.pr_body_fresh() or ""
+    except Exception as e:  # noqa: BLE001 - a failed read only disables the restore
+        log(f"fix-round: PR body snapshot failed ({e!r}); a discard will not restore the body")
+        return ""
+    if not body.strip():
+        log("fix-round: PR body snapshot empty; a discard will not restore the body")
+        return ""
+    return body
+
+
+def restore_pr_body(gh, pr, snap, *, out_dir, log) -> dict:
+    """Write the pre-round PR body back after a discarded round. Never raises.
+
+    Compare-before-write: no write when the body is unchanged or unreadable. The replaced
+    text is saved to ``BODY_DISCARD_BASENAME`` in the run dir so an owner edit made during
+    the round can be recovered. If that save fails, the body is left as it is."""
+    if not pr:
+        return {"restored": False, "reason": "no-pr"}
+    if not snap:
+        return {"restored": False, "reason": "no-snapshot"}
+    try:
+        cur = gh.pr_body_fresh() or ""
+    except Exception as e:  # noqa: BLE001 - a failed read is reported in the digest
+        log(f"fix-round: PR body restore skipped, read failed ({e!r})")
+        return {"restored": False, "reason": "read-failed"}
+    if not cur.strip():
+        log("fix-round: PR body restore skipped, current body unreadable")
+        return {"restored": False, "reason": "read-failed"}
+    if cur == snap:
+        return {"restored": False, "reason": "unchanged"}
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, BODY_DISCARD_BASENAME), "w") as fh:
+            fh.write(cur)
+    except OSError as e:
+        log(f"fix-round: PR body restore skipped, could not save the current body ({e!r})")
+        return {"restored": False, "reason": "save-failed"}
+    try:
+        gh.pr_edit_body(pr, snap)
+    except Exception as e:  # noqa: BLE001 - a failed write is reported in the digest
+        log(f"fix-round: PR body restore FAILED ({e!r}); the body may describe discarded code")
+        return {"restored": False, "reason": "write-failed"}
+    log("fix-round: PR body restored to its pre-round text")
+    return {"restored": True, "reason": "restored"}
+
+
 def _write(out_dir: str, record: dict) -> dict:
     try:
         os.makedirs(out_dir, exist_ok=True)
@@ -290,7 +349,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
                   commit, recheck, already_tried, clock=time.monotonic, env=None,
                   inputs=None, mutation_check=None, fidelity_fix=None,
                   conflict_rereview=None, security_bar=None, prior=None,
-                  deadline_at=None, meta_fix=None) -> dict:
+                  deadline_at=None, meta_fix=None, body_snapshot=None) -> dict:
     """Run one round. Always writes ``fix-round.json`` and returns this round's record.
 
     ``record["status"]`` is one of skipped, no-change, accepted, rejected, aborted.
@@ -334,6 +393,8 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
     head_before = git.head()
     record["head_before"] = head_before
     snap = snapshot(res)
+    if callable(body_snapshot):  # past every skip: only a working round reads the PR body
+        body_snapshot = body_snapshot()
     t0 = clock()
     deadline = t0 + DEADLINE_S if deadline_at is None else deadline_at
     defer: list[dict] = []
@@ -348,7 +409,13 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             raise _Reject("timeout")
         return remaining
 
+    def _restore_body() -> None:
+        if body_snapshot is None:  # no snapshot was requested
+            return
+        record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+
     def _discard(cause) -> None:
+        _restore_body()  # before the undo: a failed undo must not skip it
         restore(res, snap)
         try:
             clean_tree(git)
@@ -541,6 +608,7 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
         if git.head() == head_before:
             _prove_mutations()
             _rereview_conflict()
+            _restore_body()  # the round committed nothing, so its body edits describe no code
             record["status"] = "no-change"
             acted = (items or mi or held_worked or stale
                      or record["fidelity"].get("ran")
@@ -700,7 +768,7 @@ def summary_line(record: dict) -> str:
     from harness import nit_round
     base = "" if (record and set(record) <= {"nit"}) else _hold_summary_line(record)
     nit = nit_round.summary_line((record or {}).get("nit"))
-    return " ".join(p for p in (base, nit) if p)
+    return " ".join(p for p in (base, *_pr_body_rows(record or {}), nit) if p)
 
 
 def digest_rows(record: dict) -> list:
@@ -744,9 +812,16 @@ def _round_line(record: dict) -> str:
     return ""
 
 
+def _pr_body_rows(record: dict) -> list:
+    """One warning per round whose PR body restore did not land (backlog#2092)."""
+    reasons = [(r.get("pr_body") or {}).get("reason") for r in record.get("rounds") or [record]]
+    return [f"**Fix round PR body not restored ({reason}):** compare the PR body with the diff "
+            "before approving." for reason in reasons if reason in _BODY_UNRESTORED]
+
+
 def _hold_digest_rows(record: dict) -> list:
     """One merge-digest row per repair that reached the plan file, across both rounds."""
-    rows = _digest_rows_one(record)
+    rows = _pr_body_rows(record) + _digest_rows_one(record)
     for extra in (record.get("rounds") or [])[1:]:
         rows += _digest_rows_one(extra)
     return rows

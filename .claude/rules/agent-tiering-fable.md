@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -27,7 +27,7 @@ When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 
 - `bin/pr-review-now`: `EFFORT=high`, passed as `--effort`.
 - `bin/plan-now`: `--effort high` on the orchestrator.
-- `bin/post-plan-now`: `--effort high` on the Sonnet 5.5 skill engine.
+- `bin/post-plan-now`: no `--effort`. [PR #4241](https://github.com/a-jay85/IBL5/pull/4241) retired the Sonnet 5.5 skill engine, so there is nothing left to compare.
 - The three architect defs: `effort: high` frontmatter.
 - Post-plan harness review seats: no flag. They inherit `effortLevel: medium` from `~/.claude/settings.json`. The 2026-11-04 run found no loss from `medium` on agent A (§ Medium vs high below).
 

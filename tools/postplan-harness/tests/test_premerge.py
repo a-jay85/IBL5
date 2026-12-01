@@ -461,6 +461,7 @@ def _stacked(r):
     parent = _commit_on(r.d, "origin/master", {"p.txt": "p1\n"}, "parent: p")
     _git(r.d, "update-ref", "refs/remotes/origin/parent", parent)
     _git(r.d, "config", f"branch.{r.branch}.iblBase", "parent")
+    _git(r.d, "config", f"branch.{r.branch}.iblBaseTip", parent)
     child = _commit_on(r.d, parent, {"child.txt": "child\n"}, "child: c")
     newer_parent = _commit_on(r.d, parent, {"p2.txt": "p2\n"}, "parent: newer")
     _git(r.d, "update-ref", "refs/remotes/origin/parent", newer_parent)

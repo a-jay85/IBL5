@@ -86,6 +86,7 @@ from harness import owner_intent
 from harness import second_review
 from harness import unplanned_scope
 from harness.gate_backtest_replay import gate_backtest_result
+from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
@@ -1175,13 +1176,14 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         out_dir, master_sha, git.head_tree(), plan, git.diff_vs_base(review.ref), body, pr,
                         phase4b_ran=getattr(res, "phase4b_code_ran", False),
                         worktree=worktree or ".", packet_name="fidelity-packet-fix-round",
-                        plan_text=_backed_amendments(gh, plan, pr, log)[1])
+                        plan_text=_backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[1])
                 except HarnessError as e:
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
                 outcome: dict = {}
-                # pr_number=None leaves out the `gh pr edit` note: nothing in the round
-                # reaches GitHub.
+                # pr_number=None leaves out the `gh pr edit` note. The agent can still run
+                # `gh pr edit` itself, so a discarded round writes `_fr_body` back
+                # (fix_round.restore_pr_body, backlog#2092).
                 fidelity.remediate(llm, git, out_dir, worktree or ".", packet, path, master_sha,
                                    log=log, commit=_fr_commit, push=lambda: "", pr_number=None,
                                    work_list=[{"hold": "12", "text": t} for t in kept],
@@ -1204,6 +1206,14 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _fr_deadline_at = fix_round.shared_deadline()
             for _fr_round in range(1, fix_round.MAX_FIX_ROUNDS + 1):
                 _fr_snap = fix_round.snapshot(res)
+                # Read lazily: run_fix_round calls it only once the round passes its skip
+                # checks, so a skipped round leaves the body cache alone.
+                _fr_body: list = []
+
+                def _fr_take_body(_cache=_fr_body):
+                    if not _cache:
+                        _cache.append(fix_round.snapshot_pr_body(gh, pr, log))
+                    return _cache[0]
                 # Each round's delta review covers only that round's edits.
                 _fr_before = reviewcache.per_file_patch_ids(git.diff_vs_base())
                 fr = fix_round.run_fix_round(
@@ -1216,7 +1226,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     conflict_rereview=_fr_conflict_rereview if pr else None,
                     meta_fix=_fr_meta_fix if live else None,
                     security_bar=_reviewer_bar_verdict,
-                    prior=_fr_prior, deadline_at=_fr_deadline_at)
+                    prior=_fr_prior, deadline_at=_fr_deadline_at, body_snapshot=_fr_take_body)
                 if _fr_prior is None and (fr.get("status") != "skipped"
                                           or fr.get("reason") == "holdrepeat-same-holds"):
                     # Other skips leave result.json byte-identical; the already-tried skip
@@ -1237,6 +1247,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                             pr=(pr if isinstance(git, LiveGit) else None)) or fr["sha"]
                     except HarnessError as e:
                         log(f"phase6.5-fix: push failed ({e.kind}); discarding the round")
+                        fr["pr_body"] = fix_round.restore_pr_body(gh, pr, _fr_take_body(),
+                                                                  out_dir=out_dir, log=log)
                         if git.drop_commit(fr["head_before"]) or git.head() != fr["head_before"]:
                             raise HarnessError("fix-round-undo-failed",
                                                "push failed and the undo did not land") from e
@@ -3632,7 +3644,7 @@ def _partition_unplanned(work, kept_all, worktree, git, gh, plan, master_sha, bo
         return work, []
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[0]
     work, kept, held = unplanned_scope.partition(work, ctx)
     unplanned_scope.merge_kept(kept_all, kept, (ctx or {}).get("changed_paths", ()))
     res.fidelity["held_unplanned"] = [unplanned_scope.title_of(i["text"]) for i in held]
@@ -3657,15 +3669,17 @@ def _declare_kept(kept_all, ctx, gh, body, pr, log) -> None:
         log(f"phase5.5: kept-unplanned body write failed ({e.__class__.__name__}: {e})")
 
 
-def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
-    """(backed owner amendments, plan text with unbacked entries stripped).
+def _backed_amendments(gh, plan, pr, log, slug: str = "") -> tuple[list, str | None]:
+    """(backed owner amendments, packet plan text).
 
-    ([], None) when plan-blind or unreadable, so the packet reads the plan as before. A plan
-    with no `## Owner amendments` heading makes no gh call. Unreadable comments back no
-    entry, so the reviewer never sees an amendment the owner's comment cannot confirm.
+    Planned: the plan's `## Owner amendments` entries backed by their comments, and the plan
+    with unbacked entries stripped. Plan-blind: the authentic fix-first approval comments,
+    and the plan-blind marker followed by those amendments. ([], None) when there is none,
+    when the plan is unreadable, when a plan may exist for `slug` (fail closed), or when the
+    comments are unreadable, so the packet reads what it read before.
     """
     if not (plan and getattr(plan, "found", False) and getattr(plan, "path", "")):
-        return [], None
+        return _blind_amendments(gh, plan, pr, log, slug)
     try:
         with open(plan.path, encoding="utf-8") as fh:
             text = fh.read()
@@ -3685,6 +3699,25 @@ def _backed_amendments(gh, plan, pr, log) -> tuple[list, str | None]:
     for entry, reason in unbacked:
         log(f"owner-amendments: withheld entry {entry.comment_id} ({reason})")
     return backed, unplanned_scope.strip_unbacked(text, backed)
+
+
+def _blind_amendments(gh, plan, pr, log, slug: str) -> tuple[list, str | None]:
+    """The plan-blind channel: the PR's own fix-first approval comments are the record."""
+    if plan is None or getattr(plan, "found", None) is not False:
+        return [], None
+    if not planfile.blind_is_clean(slug, explicit_path=os.environ.get("PLAN_FILE") or None):
+        log("owner-amendments: plan not found but one may exist; comment amendments not used")
+        return [], None
+    try:
+        comments = gh.pr_comments_json(pr)
+    except Exception as exc:  # fail closed: no amendment
+        log(f"owner-amendments: plan-blind comments unreadable; none used: {exc}")
+        return [], None
+    backed = unplanned_scope.comment_amendments(comments)
+    if not backed:
+        return [], None
+    log(f"owner-amendments: plan-blind; {len(backed)} fix-first comment(s) used as amendments")
+    return backed, unplanned_scope.blind_plan_text(fidelity.PLAN_BLIND_MARKER, backed)
 
 
 _CARRY_STATES = ("no-label", "mismatch", "no-record")
@@ -3785,7 +3818,7 @@ def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, 
         return
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
     if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log)[0]
+        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
     payload = owner_intent.load(res.slug)
     approval = None
     if not unplanned_scope.downgrade_applies(path, ctx, inputs.pr_body, payload):
@@ -4707,7 +4740,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             phase4b_ran=phase4b_ran, worktree=worktree or ".",
             review_findings=review_findings, shadow_request=True,
             conflict_resolved_paths=_packet_conflict_paths(slug),
-            plan_text=_backed_amendments(gh, plan, pr, log)[1],
+            plan_text=_backed_amendments(gh, plan, pr, log, slug=slug)[1],
         )
     except HarnessError as e:
         log(f"phase5.5 fidelity: packet failed ({e.kind}) - verdict indeterminate")

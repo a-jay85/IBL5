@@ -457,13 +457,58 @@ def _approval_cited(text: str, changed_paths: Iterable[str]) -> frozenset:
                      if path and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", text))
 
 
+# A path-like run of characters in finding prose, and the inside of one code span
+# without its trailing line reference (:12, :12-20, :12:3).
+_PATH_TOKEN_RE = re.compile(r"[\w.@+~/-]+")
+_FINDING_SPAN_RE = re.compile(r"`([^`\n]+?)(?::\d[\d ,:–-]*)?`")
+
+
+def _path_parts(path: str) -> tuple:
+    return tuple(c for c in path.split("/") if c)
+
+
+def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozenset]:
+    """The changed paths a finding names in any form, or None when a name is ambiguous.
+
+    For the finding side only. A token names a changed path when the last components
+    of one equal all components of the other: a file name, a path suffix, `./`, a `b/`
+    diff prefix or an absolute path. In a relative or elided path (`../x`, `.../x`) the
+    part after the last dot-only component counts. A token equal to a changed path
+    names only that path. A slash-free token counts when it holds a `.` or fills a whole code span, so
+    a prose word such as `run` names nothing. A token that fits two or more changed
+    paths returns None, and every caller fails closed on None.
+    """
+    parts = {p: _path_parts(p) for p in changed_paths if p and _path_parts(p)}
+    tokens = [t.rstrip(".") for t in _PATH_TOKEN_RE.findall(text)]
+    tokens = [t for t in tokens if "/" in t or "." in t]
+    tokens += [s.strip() for s in _FINDING_SPAN_RE.findall(text)
+               if _PATH_TOKEN_RE.fullmatch(s.strip())]
+    named = set()
+    for tok in tokens:
+        if tok in parts:
+            named.add(tok)
+            continue
+        tp = _path_parts(tok)
+        if not any(tp[-len(pp):] == pp for pp in parts.values()):
+            # `.`, `..` and `...` name no directory, so drop through the last one.
+            tp = tp[max((i + 1 for i, c in enumerate(tp) if not c.strip(".")), default=0):]
+        hits = [p for p, pp in parts.items()
+                if tp and (tp[-len(pp):] == pp or pp[-len(tp):] == tp)]
+        if len(hits) > 1:
+            return None
+        named.update(hits)
+    return frozenset(named)
+
+
 def approval_covers(text: str, approval: Optional[OwnerApproval],
                     changed_paths: Iterable[str]) -> bool:
     """True when one approved bullet line cites every changed path the finding cites.
 
     The owner approves files at one diff fingerprint (approval_from_comments holds that
     lock), so a reworded or re-tagged finding about the same files stays covered. A
-    finding that cites no changed path is never covered.
+    finding that cites no changed path is never covered. The finding also counts a
+    changed path it names by file name, path suffix, ./, diff prefix or absolute path
+    (_finding_cited), while an approved line counts only exact paths.
     """
     if approval is None:  # fail closed: no owner approval on this diff
         return False
@@ -471,6 +516,10 @@ def approval_covers(text: str, approval: Optional[OwnerApproval],
     wanted = _approval_cited(text, changed)
     if not wanted:
         return False
+    named = _finding_cited(text, changed)
+    if named is None:  # fail closed: one short name fits two changed paths
+        return False
+    wanted = wanted | named
     return any(wanted <= _approval_cited(ln, changed)
                for ln in approval.kept_span.splitlines() if _BULLET_RE.match(ln))
 
@@ -635,6 +684,32 @@ def backed_amendments(entries: Iterable[Amendment],
         else:
             unbacked.append((e, reason))
     return backed, unbacked
+
+
+def comment_amendments(comments: Iterable[dict]) -> list[Amendment]:
+    """Owner amendments read straight from authentic fix-first approval comments.
+
+    The plan-blind channel: a branch with no plan file has nowhere to record an entry, so
+    the comment is the record. `comment_fields` is the same trust root the plan path uses.
+    One entry per comment id, ordered by id. Any head is accepted, as on the plan path."""
+    by_id: dict[str, Amendment] = {}
+    for c in comments or []:
+        f = comment_fields(c)
+        if f is not None:
+            by_id[f.comment_id] = f
+    return [by_id[k] for k in sorted(by_id, key=int)]
+
+
+def blind_plan_text(marker: str, amendments: Iterable[Amendment]) -> Optional[str]:
+    """The plan-blind marker followed by an `## Owner amendments` section, or None when
+    there is no amendment (the packet then writes the bare marker, as before)."""
+    keep = list(amendments or ())
+    if not keep:
+        return None
+    parts = [marker.rstrip("\n"), "", AMENDMENTS_HEADING, ""]
+    for a in keep:
+        parts += [render_amendment(a), ""]
+    return "\n".join(parts)
 
 
 def amendment_covers(text: str, amendments: Iterable[Amendment]) -> bool:

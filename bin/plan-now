@@ -579,12 +579,15 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
         fi
     fi
     printf 'FABLE_OK=%q\n' "$_fable_ok"
-    printf 'CHECK_PLAN=%q\n' "$ROOT/bin/check-plan"
+    printf 'CHECK_PLAN=%q\n' "${PLAN_NOW_CHECK_PLAN:-$ROOT/bin/check-plan}"
     printf 'CHECK_PLAN_STALENESS=%q\n' "$ROOT/bin/check-plan-staleness"
     # PLAN_NOW_CLAUDE / PLAN_NOW_AUTOMOUSE_QUEUE / PLAN_NOW_DISCORD_DM let a smoke
     # test stub the model call, the queue call and the DM, and so exercise the
     # detection + check-plan + notify half of the runner (same shape as
-    # bug-pipeline-tick's $CLAUDE_BIN). All three are unset in real use — and the
+    # bug-pipeline-tick's $CLAUDE_BIN). PLAN_NOW_CHECK_PLAN (baked as CHECK_PLAN
+    # above) lets bin/test-plan-now swap in a wrapper that runs the real
+    # bin/check-plan once per distinct plan and replays its verdict. Unset and
+    # empty both bake $ROOT/bin/check-plan. All four are unset in real use — and the
     # queue seam is what lets bin/test-plan-now reach the queued-vs-not fork at all.
     # AUTOMOUSE_LOGIN_PROBE_CMD and LOGIN_PROBE_* stub the login probe the same way.
     printf 'AUTOMOUSE_QUEUE=%q\n' "${PLAN_NOW_AUTOMOUSE_QUEUE:-$ROOT/bin/automouse/queue}"

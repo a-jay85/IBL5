@@ -112,6 +112,11 @@ SHIM
 cat > "$TMP/shims/launchctl" <<'SHIM'
 #!/usr/bin/env bash
 printf '%q ' "$@" >> "$FX/launchctl.log"; printf '\n' >> "$FX/launchctl.log"
+if [ "${1:-}" = submit ] && [ "${3:-}" != "${3#com.ibl5.prburndown-job-}" ] && [ -f "$FX/launchctl.run" ]; then
+    a=("$@"); i=0
+    while [ "$i" -lt "${#a[@]}" ] && [ "${a[$i]}" != -- ]; do i=$((i + 1)); done
+    ( "${a[@]:$((i + 1))}" </dev/null >/dev/null 2>&1 & )
+fi
 if [ -x "$FX/launchctl.hook" ]; then "$FX/launchctl.hook"; rm -f "$FX/launchctl.hook"; fi
 printf 'PID\tStatus\tLabel\n'
 left=0
@@ -121,6 +126,11 @@ if [ "$left" -gt 0 ] && [ -f "$FX/launchctl.out" ]; then
     cat "$FX/launchctl.out"
 fi
 exit 0
+SHIM
+cat > "$TMP/shims/claude" <<'SHIM'
+#!/usr/bin/env bash
+echo "claude shim: a case launched claude without its own shim" >&2
+exit 99
 SHIM
 cat > "$TMP/shims/pgrep" <<'SHIM'
 #!/usr/bin/env bash
@@ -159,7 +169,7 @@ if [ "${1:-}" = "-o" ] && [ "${2:-}" = "command=" ] && [ "${3:-}" = "-p" ] && [ 
 fi
 exec /bin/ps "$@"
 SHIM
-chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps"
+chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps" "$TMP/shims/claude"
 
 # ---------------------------------------------------------------------------
 # Fixture repo: the script under test, bin/lib, and a prefire-verify stub.
@@ -439,6 +449,15 @@ verdict_ready_arms() {
 verdict_notes_arms() {
     fresh verdict_notes_arms
     seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_gh "pr merge $PR"
+}
+verdict_quotes_marker_arms() {
+    fresh verdict_quotes_marker_arms
+    seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40" \
+        'Watch: every owner-approve comment now has a hidden `<!-- owner-approve:post id=` line.'
     run_oa "$PR" "ok"
     want_rc 0
     want_out "RESULT: armed"
@@ -1020,6 +1039,13 @@ docs_route_through_script() {
     grep -qF -- 'bin/owner-approve N "<words>" --detach' "$skill" || note "the skill does not route chat approvals through --detach"
     if grep -qF 'gh pr comment N --body' "$rule"; then note "the manual comment command survives in the rule"; fi
 }
+docs_prep_job_launch_routes_through_refire() {
+    local skill="$REPO/.claude/skills/pr-burndown/SKILL.md"
+    OUT=""
+    if grep -qF 'nohup env CLAUDE_HEADLESS=1 claude -p' "$skill"; then note "the skill still launches prep jobs with nohup"; fi
+    grep -qxF 'bin/pr-refire-after-job N --launch "$D/jobs/pN.txt"' "$skill" \
+        || note "the skill does not launch prep jobs through --launch"
+}
 
 # ---------------------------------------------------------------------------
 # Carry cases: a plain approval follows a new head whose PR diff is unchanged
@@ -1166,10 +1192,44 @@ fix_first_missing_plan_exit_unchanged() {
     run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
     want_rc 6
     want_out "RESULT: fix-first-recorded"
-    want_out "owner amendment not recorded (exit 3); the approval comment is posted"
-    want_out "no plan file for branch amend-fix_first_missing_plan_exit_unchanged"
+    want_out "has no plan file (plan-blind)"
+    if command grep -qF 'owner amendment not recorded' <<< "$OUT"; then note "plan-blind run still warned"; fi
     [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
     [ -f "$FX/posted.1.md" ] || note "no approval comment posted"
+}
+record_plan_blind_result() {
+    fresh record_plan_blind_result
+    amend_pr
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 0
+    want_out "RESULT: plan-blind"
+    [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
+}
+record_plan_ambiguous_refused() {
+    fresh record_plan_ambiguous_refused
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-record_plan_ambiguous_refused.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-record_plan_ambiguous_refused.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+    want_out "but one may exist"
+}
+record_plans_dir_missing_refused() {
+    fresh record_plans_dir_missing_refused
+    amend_pr
+    run_oa_env HOME="$FX/home" PLAN_DIR="$FX/no-such-dir" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+}
+fix_first_plan_ambiguous_warns() {
+    fresh fix_first_plan_ambiguous_warns
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-fix_first_plan_ambiguous_warns.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-fix_first_plan_ambiguous_warns.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
+    want_rc 6
+    want_out "owner amendment not recorded (exit 3)"
 }
 record_amendments_backfills_once() {
     fresh record_amendments_backfills_once
@@ -1528,6 +1588,19 @@ run_prra_fg() { # [env assignment]: the whole waiter in the foreground, head mov
     want_rc 0
     grep -qF -- '--auto' "$FX/refire.log" 2>/dev/null || note "post-plan-now --auto did not run"
 }
+prra_claude_shim() { # <exit code> [sleep seconds]: per-case claude ahead of $TMP/shims
+    mkdir -p "$FX/bin"
+    { echo '#!/usr/bin/env bash'
+      echo 'printf "claude-shim headless=%s pwd=%s\n" "${CLAUDE_HEADLESS:-}" "$PWD"'
+      echo "sleep ${2:-0}"; echo "exit $1"; } > "$FX/bin/claude"
+    chmod +x "$FX/bin/claude"
+    printf 'prompt for #%s\n' "$PR" > "$FX/p$PR.txt"
+}
+run_prra_launch() { # [env assignments...]: --launch call with the per-case shim
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=1 "$@" \
+        "$PRRA" "$PR" --launch "$FX/p$PR.txt"
+}
+prra_wait_file() { local i=0; while [ ! -s "$1" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done; }
 prra_then_finish_chains() {
     fresh prra_then_finish_chains
     run_prra_fg
@@ -1544,6 +1617,261 @@ prra_rejects_then_finish_value() {
     run_prra --then-finish=x
     want_rc 2
     want_out "unknown arg"
+}
+prra_head_not_moved_dms() {
+    fresh prra_head_not_moved_dms
+    echo passed > "$FX/r.txt"
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/r.txt" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+    grep -qxF "PR #$PR: prep job ended, post-plan not fired (head did not move). See $FX/w$PR.out and $FX/r.txt" "$FX/dm.log" 2>/dev/null \
+        || note "the head-did-not-move DM changed: $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran although the head did not move"
+    grep -qF 'skip: head did not move (' "$FX/w$PR.out" 2>/dev/null || note "the waiter log lacks the head-did-not-move skip line"
+}
+prra_no_result_head_moved_fires() {
+    fresh prra_no_result_head_moved_fires
+    local pre=1111111
+    case "$H" in 1111111*) pre=2222222 ;; esac
+    rm -f "$FX/p$PR.result"
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/p$PR.result" --pre-sha "$pre" --wt "$WT"
+    want_rc 0
+    grep -qF -- '--auto' "$FX/refire.log" 2>/dev/null || note "a moved head with no .result did not fire post-plan"
+    if grep -qF 'no result' "$FX/dm.log" 2>/dev/null; then note "a moved head was reported as a no-result skip"; fi
+}
+prra_no_result_run() { # the waiter in the foreground, pid gone, result at p$PR.result, head unmoved
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/p$PR.result" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+}
+prra_want_dm() { # <exact DM line>: and post-plan never ran
+    grep -qxF "$1" "$FX/dm.log" 2>/dev/null || note "DM is not '$1': $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
+prra_no_result_dms_exit_code() {
+    fresh prra_no_result_dms_exit_code
+    rm -f "$FX/p$PR.result"
+    echo 137 > "$FX/p$PR.rc"
+    echo log > "$FX/p$PR.log"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code 137), post-plan not fired. Job log: $FX/p$PR.log. See $FX/w$PR.out"
+    grep -qF 'skip: job exited with no result (exit code 137); head did not move' "$FX/w$PR.out" 2>/dev/null || note "the waiter log lacks the no-result skip line"
+}
+prra_empty_result_no_rc_dms_unknown() {
+    fresh prra_empty_result_no_rc_dms_unknown
+    : > "$FX/p$PR.result"
+    rm -f "$FX/p$PR.rc" "$FX/p$PR.log"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired. See $FX/w$PR.out"
+}
+prra_no_result_garbage_rc_unknown() {
+    fresh prra_no_result_garbage_rc_unknown
+    rm -f "$FX/p$PR.result" "$FX/p$PR.log"
+    printf '12abc\n' > "$FX/p$PR.rc"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired. See $FX/w$PR.out"
+}
+prra_no_result_unreadable_head() {
+    fresh prra_no_result_unreadable_head
+    rm -f "$FX/p$PR.result" "$FX/p$PR.rc" "$FX/p$PR.log"
+    touch "$FX/fail.pr-view"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired (could not read the PR head). See $FX/w$PR.out"
+}
+prra_launch_hands_off_pid_and_rc() {
+    fresh prra_launch_hands_off_pid_and_rc
+    prra_claude_shim 5
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_out "prep job for #$PR started (launchd job com.ibl5.prburndown-job-$PR-"
+    local jp f
+    jp=$(cat "$FX/p$PR.pid" 2>/dev/null)
+    case "$jp" in ''|*[!0-9]*) note "the pid file is not numeric: '$jp'" ;; esac
+    want_out "pid $jp)"
+    prra_wait_file "$FX/p$PR.rc"
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 5 ] || note "the .rc file does not read 5"
+    grep -qE 'claude-shim headless=1 pwd=.*/fix$' "$FX/p$PR.log" 2>/dev/null || note "claude did not run headless from the caller's cwd: $(cat "$FX/p$PR.log" 2>/dev/null)"
+    sleep 0.5
+    for f in "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh; do
+        [ ! -e "$f" ] || note "the job script did not delete itself: $f"
+    done
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid "$jp" --result "$FX/p$PR.result" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+    grep -qF 'prep job exited with no result (exit code 5)' "$FX/dm.log" 2>/dev/null || note "the waiter did not DM exit code 5: $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
+prra_launch_submit_argv_env() {
+    fresh prra_launch_submit_argv_env
+    prra_claude_shim 0 2
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    local line script
+    line=$(grep -F "submit -l com.ibl5.prburndown-job-$PR-" "$FX/launchctl.log" 2>/dev/null)
+    [ -n "$line" ] || note "no prep-job submit line"
+    grep -qF '/opt/homebrew/bin' <<< "$line" || note "the submit PATH lacks /opt/homebrew/bin"
+    grep -qF "$FX/home/.local/bin" <<< "$line" || note "the submit PATH lacks the expanded .local/bin"
+    if grep -qF '$HOME' <<< "$line"; then note "the submit argv has a literal \$HOME"; fi
+    if grep -qF " ''" <<< "$line"; then note "the submit argv has an empty value"; fi
+    script=$(cat "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh 2>/dev/null)
+    grep -qF "$FX/bin/claude" <<< "$script" || note "the job script lacks the absolute claude path"
+    grep -qF 'CLAUDE_HEADLESS=1' <<< "$script" || note "the job script lacks CLAUDE_HEADLESS=1"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_clears_stale_files() {
+    fresh prra_launch_clears_stale_files
+    echo 'old passed' > "$FX/p$PR.result"
+    echo 0 > "$FX/p$PR.rc"
+    echo 1 > "$FX/p$PR.pid"
+    prra_claude_shim 3
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    local i=0
+    while [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" != 3 ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 3 ] || note "the .rc file does not read 3"
+    [ ! -e "$FX/p$PR.result" ] || note "the old result survived"
+    [ "$(cat "$FX/p$PR.pid" 2>/dev/null)" != 1 ] || note "the old pid survived"
+}
+prra_launch_refuses_live_job() {
+    fresh prra_launch_refuses_live_job
+    list_label "com.ibl5.prburndown-job-$PR-1700000000" 5
+    prra_claude_shim 0
+    # PRRA_POLL=0: a launcher that skips the live-job guard fails its pid wait at once instead of after 30s.
+    run_prra_launch PRRA_POLL=0
+    want_rc 7
+    want_out "a prep job for #$PR is already live"
+    refute_lc "submit"
+}
+prra_launch_busy_near_miss_other_pr() {
+    fresh prra_launch_busy_near_miss_other_pr
+    list_label "com.ibl5.prburndown-job-${PR}9-1700000000" 5
+    prra_claude_shim 0
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_refuses_live_waiter() { # the waiter has not read the last job's result yet
+    fresh prra_launch_refuses_live_waiter
+    list_label "com.ibl5.pr-refire-$PR" 5
+    prra_claude_shim 0
+    echo 'blocked: rebase conflict' > "$FX/p$PR.result"
+    run_prra_launch PRRA_POLL=0
+    want_rc 7
+    want_out "waiter com.ibl5.pr-refire-$PR is still live"
+    refute_lc "submit"
+    grep -qxF 'blocked: rebase conflict' "$FX/p$PR.result" 2>/dev/null || note "the unread result was removed"
+}
+prra_launch_waiter_near_miss_other_pr() {
+    fresh prra_launch_waiter_near_miss_other_pr
+    list_label "com.ibl5.pr-refire-${PR}9" 5
+    prra_claude_shim 0
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_starts_no_waiter() {
+    fresh prra_launch_starts_no_waiter
+    prra_claude_shim 0 1
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_out "pid $(cat "$FX/p$PR.pid" 2>/dev/null))"
+    refute_lc "submit -l com.ibl5.pr-refire-$PR "
+    [ ! -e "$(prra_job_script)" ] || note "a waiter script was written"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_start_timeout_removes_label() {
+    fresh prra_launch_start_timeout_removes_label
+    prra_claude_shim 0
+    run_prra_launch PRRA_POLL=0
+    want_rc 2
+    want_out "did not start"
+    want_lc "remove com.ibl5.prburndown-job-$PR-"
+}
+prra_rejects_launch_waiter_flags() {
+    fresh prra_rejects_launch_waiter_flags
+    prra_claude_shim 0
+    local flag
+    for flag in pid pre-sha then-finish wt log; do
+        case "$flag" in
+            pid) set -- --pid 1 ;;
+            pre-sha) set -- --pre-sha abcdef1 ;;
+            then-finish) set -- --then-finish ;;
+            wt) set -- --wt "$WT" ;;
+            log) set -- --log "$FX/w.out" ;;
+        esac
+        run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/p$PR.txt" "$@"
+        want_rc 2
+        want_out "takes only --result"
+        refute_lc "submit"
+    done
+}
+prra_rejects_launch_value_form() {
+    fresh prra_rejects_launch_value_form
+    prra_claude_shim 0
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch="$FX/p$PR.txt"
+    want_rc 2
+    want_out "unknown arg: --launch="
+    refute_lc "submit"
+}
+prra_rejects_launch_missing_prompt() {
+    fresh prra_rejects_launch_missing_prompt
+    prra_claude_shim 0
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/none.txt"
+    want_rc 2
+    want_out "missing or empty"
+    : > "$FX/empty.txt"
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/empty.txt"
+    want_rc 2
+    refute_lc "submit"
+}
+prra_launch_survives_descendant_kill() {
+    fresh prra_launch_survives_descendant_kill
+    if [ "$(uname -s)" != Darwin ]; then
+        # Off macOS, check the portable half: the job reaches launchd through launchctl submit
+        # (the stub), so it is never a child of the launcher. A nohup launch skips the submit.
+        echo "SKIP prra_launch_survives_descendant_kill: the real-launchd kill half needs macOS"
+        prra_claude_shim 6
+        touch "$FX/launchctl.run"
+        run_prra_launch
+        want_rc 0
+        want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+        prra_wait_file "$FX/p$PR.rc"
+        return 0
+    fi
+    prra_claude_shim 6 4
+    ( cd "$TMP/fix" && exec env HOME="$FX/home" PATH="$FX/bin:$PATH" LAUNCHCTL_CMD=/bin/launchctl \
+        PRRA_POLL=2 "$PRRA" "$PR" --launch "$FX/p$PR.txt" > "$FX/launcher.out" 2>&1 ) &
+    local lp=$! seen i jp f label=""
+    seen=" $lp "
+    # T3 Code's tracker: poll the process table and record every descendant of the launcher by ppid.
+    for i in $(seq 1 40); do
+        seen="$seen$(/bin/ps -A -o pid=,ppid= | awk -v s="$seen" 'BEGIN{n=split(s,a," "); for(k=1;k<=n;k++) t[a[k]]=1} {p[$1]=$2} END{do{c=0; for(x in p) if(!(x in t) && (p[x] in t)){t[x]=1; c=1; printf "%s ", x}} while(c)}')"
+        [ -s "$FX/p$PR.pid" ] && [ "$i" -gt 3 ] && break
+        sleep 0.25
+    done
+    jp=$(cat "$FX/p$PR.pid" 2>/dev/null)
+    [ -n "$jp" ] || note "the prep job wrote no pid: $(cat "$FX/launcher.out" 2>/dev/null)"
+    for i in $seen; do kill -KILL "$i" 2>/dev/null; done
+    wait "$lp" 2>/dev/null; sleep 1
+    case "$seen" in *" $jp "*) note "the prep job was a tracked descendant of the launcher" ;; esac
+    kill -0 "$jp" 2>/dev/null || note "the prep job died with the launcher's tracked descendants"
+    prra_wait_file "$FX/p$PR.rc"
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 6 ] || note "the prep job did not write its exit code after the kill"
+    for f in "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*; do
+        [ -e "$f" ] || continue
+        f=${f##*/}; label="com.ibl5.${f%%.sh*}"
+    done
+    [ -z "${label:-}" ] || /bin/launchctl remove "$label" 2>/dev/null
 }
 
 # --- re-fire after a worktree-DB prefire failure ---------------------------
@@ -1932,7 +2260,7 @@ body_literal body_option ids_unset ids_empty headless_refuses headless_empty_pro
 usage_unknown_flag usage_space_form no_repo_writes
 live_launchd_now live_launchd_fleet live_label live_pgrep_args live_pgrep_cwd live_near_miss live_timeout
 live_crash_fails_closed live_pgrep_args_bin_bash live_pgrep_cwd_bin_bash
-verdict_ready_arms verdict_notes_arms verdict_stale_tree verdict_none verdict_not_ready
+verdict_ready_arms verdict_notes_arms verdict_quotes_marker_arms verdict_stale_tree verdict_none verdict_not_ready
 verdict_unrecorded verdict_no_tree_line verdict_rereview_wins verdict_rereview_suffix verdict_banner_near_miss
 kept_scope_accepts kept_scope_no_heading kept_scope_empty_section kept_scope_no_phrase kept_scope_spoof_fence kept_scope_spoof_not_last kept_scope_unclosed_fence kept_scope_word_mismatch kept_scope_tree_word_near_miss kept_scope_terminal_near_miss kept_scope_replay_4214
 verdict_foreign_author verdict_ignores_approval_text verdict_gh_error
@@ -1944,16 +2272,19 @@ refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_un
 refire_ppn_fails refire_never_starts
 carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms
 finish_kept_refire_arms finish_no_kept_no_refire
-docs_route_through_script
+docs_route_through_script docs_prep_job_launch_routes_through_refire
 fix_first_appends_amendment fix_first_second_run_appends_none fix_first_missing_plan_exit_unchanged
 record_amendments_backfills_once record_amendments_rejects_value_form record_amendments_headless_refused
+record_plan_blind_result record_plan_ambiguous_refused record_plans_dir_missing_refused fix_first_plan_ambiguous_warns
 detach_rejects_value_form detach_rejects_combos detach_headless_launches_nothing detach_second_run_busy detach_busy_near_miss
 detach_launches_finish_child detach_finish_launches_no_post detach_submit_argv_env
 detach_child_not_self_live detach_child_refuse_dms detach_child_timeout_dms detach_child_arms_no_dm detach_child_crash_dms
 detach_child_fixfirst_wins detach_child_fixfirst_unread_head_wins detach_child_foreign_fixfirst_ignored
 detach_child_env_unset_arms detach_child_env_empty_arms
 prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses
-prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value
+prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value prra_head_not_moved_dms prra_no_result_head_moved_fires prra_no_result_dms_exit_code prra_empty_result_no_rc_dms_unknown prra_no_result_garbage_rc_unknown prra_no_result_unreadable_head
+prra_launch_hands_off_pid_and_rc prra_launch_submit_argv_env prra_launch_clears_stale_files prra_launch_refuses_live_job prra_launch_busy_near_miss_other_pr prra_launch_starts_no_waiter prra_launch_refuses_live_waiter prra_launch_waiter_near_miss_other_pr
+prra_launch_start_timeout_removes_label prra_rejects_launch_waiter_flags prra_rejects_launch_value_form prra_rejects_launch_missing_prompt prra_launch_survives_descendant_kill
 prra_other_rc10_no_retry prra_main_db_line_no_retry prra_non10_with_db_line_no_retry prra_stale_db_line_no_retry prra_quoted_db_line_no_retry
 prra_db_retry_starts_and_stops prra_db_retry_fails_dms_once prra_db_retry_start_fails prra_db_retry_stop_fails_no_dm prra_db_line_matches_prefire_verify
 carry_postplan_fix_carries carry_relabels_when_label_present carry_never_arms carry_comment_is_inert

@@ -158,3 +158,40 @@ def test_gate_path_growth_is_rule_drift(tmp_path):
                  "rule-drift: 1 ['live-drift-20261110-100000-11']",
                  "parity-break: 0", "MAX_DELTA_LINES=1000 unlock: 0"):
         assert want in lines(r)
+
+
+def _saved_id(run_dir: Path) -> str:
+    diff = (run_dir / "fidelity-packet" / "diff.patch").read_text()
+    out = subprocess.run(["git", "patch-id", "--verbatim"], input=diff,
+                         capture_output=True, text=True, check=True).stdout
+    return out.split()[0]
+
+
+def _log_id(run_dir: Path, diff_id: str) -> None:
+    with open(run_dir / "audit.log", "a") as fh:
+        fh.write(f"{LOG}review: full (carry-forward declined: diff-changed) "
+                 f"diff-id={diff_id} own-id=- own-arm=-\n")
+
+
+def test_saved_diff_differing_from_logged_id_is_unreplayable(tmp_path):
+    for who in ("current", "anchor"):
+        root = tmp_path / who
+        root.mkdir()
+        anchor = anchor_run(root, "moved", "20261101-100000-1", b=600)
+        cur = make_run(root, "live-moved-20261102-100000-2", LATE, a=20, b=600)
+        _log_id(anchor if who == "anchor" else cur, "f" * 40)
+        r = run(root)
+        assert "unreplayable: 1 ['live-moved-20261102-100000-2']" in lines(r)
+        assert "replayed: 0 (size-declined 0, admitted 0)" in lines(r)
+        assert "parity-break: 0" in lines(r) and r.returncode == 0
+        assert "MAX_DELTA_LINES=1000 unlock: 0" in lines(r)
+
+
+def test_saved_diff_matching_logged_id_is_replayed(tmp_path):
+    anchor = anchor_run(tmp_path, "same", "20261101-100000-1", b=600)
+    cur = make_run(tmp_path, "live-same-20261102-100000-2", LATE, a=250, b=600)
+    _log_id(anchor, _saved_id(anchor))
+    _log_id(cur, _saved_id(cur))
+    r = run(tmp_path)
+    assert "replayed: 1 (size-declined 1, admitted 0)" in lines(r)
+    assert "unreplayable: 0" in lines(r)

@@ -8,7 +8,9 @@ fidelity-packet/plan.md. The record and sticky inputs are synthesized to pass ev
 before delta-cap, which the live run had already passed. Under the current constants each
 replay must reproduce the logged outcome (parity-break 0, exit 0). One mismatch is expected
 and listed apart as rule-drift: a replay that now returns gate-surface, because the gate-path
-list grew after that run. Each candidate line varies one constant and lists the
+list grew after that run. A run whose logged diff-id differs from the patch-id of its saved diff.patch (runner.py
+saves the post-rebase diff), or whose anchor's does, is listed unreplayable and earns no
+unlock credit. Each candidate line varies one constant and lists the
 size-declined runs it would admit, leaving out parity breaks.
 
   python3 -I fidelity_delta_threshold_replay.py --harness-root <dir containing harness/> \
@@ -29,6 +31,7 @@ RUN_RE = re.compile(r"^live-(.+)-(\d{8}-\d{6})-\d+$")
 DECLINED_RE = re.compile(r"phase5\.5 fidelity: delta declined \(([a-z-]+)\)")
 ADMITTED_RE = re.compile(r"phase5\.5 fidelity: review: delta \(anchor ")
 ANCHOR_RE = re.compile(r"phase5\.5 fidelity: delta record: wrote anchor (\S+) \(")
+DIFF_ID_RE = re.compile(r" diff-id=([0-9a-f]{40})\b")
 UNTIL_RE = re.compile(r"^\d{8}-\d{6}$")
 CANDIDATES = (
     ("MAX_DELTA_LINES", (250, 300, 350, 400, 600, 700, 1000)),
@@ -62,6 +65,18 @@ def _outcome(log):
         if ADMITTED_RE.search(line):
             return "admitted"
     return None
+
+
+def _saved_diff_matches(fd, run_dir):
+    """False when the run logged a diff-id that differs from the patch-id of its saved
+    diff.patch. runner.py saves the post-rebase diff but checks the pre-rebase one, so such
+    a run replays on input the live run never saw. A run with no logged id passes."""
+    log = _read(os.path.join(run_dir, "audit.log")) or ""
+    logged = DIFF_ID_RE.search(log)
+    if not logged:
+        return True
+    saved = _read(os.path.join(run_dir, "fidelity-packet", "diff.patch")) or ""
+    return fd.fidelity.diff_patch_id(saved) == logged.group(1)
 
 
 def _runs(out_dir, until):
@@ -124,7 +139,10 @@ def main(argv=None) -> int:
         logged = _outcome(log)
         if logged in SIZE_REASONS or logged == "admitted":
             anchor = anchors.get(slug)
-            replay = anchor and _replayer(fd, rc, os.path.join(out_dir, anchor), run_dir)
+            anchor_dir = anchor and os.path.join(out_dir, anchor)
+            replay = (anchor and _saved_diff_matches(fd, anchor_dir)
+                      and _saved_diff_matches(fd, run_dir)
+                      and _replayer(fd, rc, anchor_dir, run_dir))
             if replay:
                 cases.append((name, logged, replay))
             else:

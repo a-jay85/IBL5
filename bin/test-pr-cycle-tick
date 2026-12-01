@@ -1842,7 +1842,9 @@ grep -qF "<string>$MAIN_REAL/bin/pr-cycle-tick</string>" <<< "$PLIST" \
 for want in /opt/homebrew/bin /usr/bin /bin "$HOME_DIR/.local/bin"; do
     grep -qF -- "$want" <<< "$PLIST" || fail "print-schedule-shape: PATH lacks $want"
 done
-grep -qF '$' <<< "$PLIST" && fail "print-schedule-shape: a literal \$ leaked into the plist"
+# The ADR-0285 exec wrap is the one `$` the plist may hold; any other is a leak.
+grep -qF '$' <<< "${PLIST//'<string>exec "$0" "$@"</string>'/}" \
+    && fail "print-schedule-shape: a literal \$ leaked into the plist"
 grep -qF '<string></string>' <<< "$PLIST" && fail "print-schedule-shape: empty <string>"
 if command -v plutil >/dev/null 2>&1; then
     plutil -lint - <<< "$PLIST" >/dev/null 2>&1 || fail "print-schedule-shape: plutil -lint failed"

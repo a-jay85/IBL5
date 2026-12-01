@@ -1,13 +1,16 @@
 """Tests for the reviewed-head marker on clean Code review summaries (review.py)."""
+import json
 import os
 import sys
+import unittest
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from harness.adapters import ghad
 from harness.review import ReviewPhase, _reviewed_head_marker
-from harness.state import Classification, PlanInfo
+from harness.state import Classification, Finding, HarnessError, PlanInfo
 
 
 class _EmptyLlm:
@@ -55,3 +58,51 @@ def test_clean_code_review_summary_carries_marker(tmp_path):
     assert len(code_posts) == 1
     assert code_posts[0].startswith("No issues found.")
     assert code_posts[0].endswith(f"<!-- reviewed-head: {sha} -->")
+
+
+COVER_HEAD = "a" * 40
+
+
+def _cover_finding(path, line):
+    return Finding(source="code-review", agent="A", path=path, line=line, body="x")
+
+
+def _cover_live(visible, *, fail_review=False, fail_comment_at=None):
+    """A LiveGh with stubbed transport. Returns (adapter, calls)."""
+    live = ghad.LiveGh.__new__(ghad.LiveGh)
+    calls = {"reviews": [], "comments": []}
+
+    def gh_landed(args, **kw):
+        if kw.get("input_text") is not None:
+            if fail_review:
+                raise HarnessError("gh", "422")
+            calls["reviews"].append((json.loads(kw["input_text"]), kw["landed"]))
+            return
+        if len(calls["comments"]) == fail_comment_at:
+            raise HarnessError("gh", "comment failed")
+        calls["comments"].append(args[args.index("--body") + 1])
+
+    live._gh_landed = gh_landed
+    live._count_increase_landed = lambda count: count
+    live._visible_right_lines = lambda pr: visible
+    live._repo = lambda: "o/r"
+    live.record = lambda action, **payload: None
+    return live, calls
+
+
+class DefaultReviewPostTest(unittest.TestCase):
+    def test_default_review_body_stays_bare_title(self):
+        live, calls = _cover_live(None)
+        live.post_review_findings(7, COVER_HEAD, "Code review", [_cover_finding("a.py", 3)])
+        payload = calls["reviews"][0][0]
+        self.assertEqual(payload["body"], "Code review")
+        self.assertEqual(payload["commit_id"], COVER_HEAD)
+
+    def test_default_summary_comments_carry_no_marker(self):
+        live, calls = _cover_live({"a.py": {3}}, fail_review=True)
+        live.post_review_findings(7, COVER_HEAD, "Code review",
+                                  [_cover_finding("a.py", 3), _cover_finding("b.py", 9)])
+        self.assertEqual(len(calls["comments"]), 2)
+        for comment in calls["comments"]:
+            self.assertTrue(comment.startswith("## Code review\n\n"))
+            self.assertNotIn("reviewed-head", comment)

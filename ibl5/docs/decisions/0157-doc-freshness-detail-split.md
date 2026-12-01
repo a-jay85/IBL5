@@ -1,6 +1,6 @@
 ---
 description: The always-loaded doc-freshness rule keeps only its operative rules; rationale, history, and gate mechanics move to a Read-on-demand companion, doc-freshness-detail.md, whose paths entry deliberately never matches.
-last_verified: 2026-10-01
+last_verified: 2026-11-30
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.
@@ -22,6 +22,10 @@ last_verified: 2026-10-01
 Keep the operative rules in `.claude/rules/doc-freshness.md` and move the rationale, history, and gate mechanics to `.claude/rules/doc-freshness-detail.md`. The parent states each rule in a few sentences and ends each section with a pointer of the form "Detail: `doc-freshness-detail.md` § <section>". The companion has four sections that match those pointers: `paths:` residency rationale, on-touch gate mechanics, source-comment scanning, and retired-figure rationale.
 
 The companion is Read-on-demand. Its `paths:` names a single out-of-repo hook file. A rule with no `paths:` is always-loaded, and an out-of-repo entry never matches, so this keeps the file out of every system prompt. The companion's `description` says this outright, as the parent's own residency rule requires. No new gate enforces the split. `bin/check-docs` still enforces every rule the parent states.
+
+## Addendum — parent rule `paths:` (2026-11-30) <!-- slop-ok -->
+
+The Context section records `.claude/rules/doc-freshness.md` carrying `paths: "**/*.md"`. PR #3878 replaced that single glob with a list. The list now has 8 entries, covering README files, `.claude/` rules, skills, agents and review-shared docs, `.github/*.md`, `ibl5/docs/`, and `engine/`.
 
 ## Alternatives Considered
 

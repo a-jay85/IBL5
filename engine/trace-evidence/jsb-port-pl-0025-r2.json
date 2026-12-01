@@ -1,0 +1,18 @@
+{
+  "branch": "jsb-port-pl-0025-r2",
+  "schema": 2,
+  "tests": [
+    {
+      "capture": "engine/testdata/jsb-captures/pl-0025.jsonl",
+      "capture_sha256": "13138ac403bf1ac54794263bdbfafb7da91e25fc4d58fc0a318e96c09efc82b9",
+      "file": "engine/internal/sim/tracepinned_pl0025_opening_team_test.go",
+      "package": "./internal/sim",
+      "ported_files": [
+        "engine/internal/sim/gameloop.go"
+      ],
+      "test": "TestTracePinnedPl0025OpeningTeam",
+      "test_blob": "5350ff6c29128257dbae0acd46271d6d62a75c2f"
+    }
+  ],
+  "token": "trace-pinned"
+}

@@ -93,9 +93,10 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// PRIOR possession's outcome below.
 	baseTime := resolveBaseTimeMid(opts)
 
-	// Tip-off winner starts on offense; possessions strictly alternate.
+	// Tip-off winner starts on offense; possessions strictly alternate. The tip
+	// index is 1 for the visitor and 2 for the home team.
 	offense, defense := visitor, home
-	if tipOffWinner(r) == 1 {
+	if tipOffWinner(r) == 2 {
 		offense, defense = home, visitor
 	}
 

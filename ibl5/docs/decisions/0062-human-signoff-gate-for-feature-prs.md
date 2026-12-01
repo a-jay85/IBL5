@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-11-28
+last_verified: 2026-11-29
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -193,3 +193,13 @@ An owner approval now survives post-plan's own fix commits. Each fix commit made
 **Unchanged.** Master's copy of the workflow judges and the stub decides nothing. `hs_trigger_trusted` still rejects a stub edit before the action is used. The label-time and record-time wait still applies, and a moved head still supersedes. A re-run reads the same stub run. The head check and the live label read keep it from approving a later push.
 
 **Rejected.** Switching to `types: [completed]` would leave the old `pass` live after `unlabeled` while the stub queues. Reading the newest label event from the PR timeline fails because a later label event can replace the one that started the run. Polling until the title differs from the PR title fails because a retitle during the poll defeats the comparison. Keying the group on the head SHA would let same-head events cancel the approving run.
+
+## Update 2026-11-29: owner-approve re-runs post-plan on a stale READY (backlog#2077)
+
+`bin/owner-approve` no longer refuses at once when a READY or READY WITH NOTES verdict covers an older tree than the PR head. On a plain approval that recorded a diff fingerprint, with no live post-plan run, it re-runs `bin/post-plan-now --state-changed` once, waits for that run, and arms only when the new verdict covers the head tree. A second stale verdict refuses. An approval with an unread fingerprint refuses as before, and a fix-first approval keeps its old handling.
+
+The plain-approval head carry now also applies the rules of the 2026-11-27 Update. The head may move only through post-plan's recorded ledger fix commits, the chain must start at the approved fingerprint and touch no gate file, and the PR may have no UI path. `_oa_chain_carry` holds these checks for both `--carry` and the head carry. A re-fired run that pushes another Phase 7 fix therefore keeps the approval.
+
+The wait after a re-fire allows 6000 seconds whatever `--timeout` says, because one post-plan pass may run 5400 seconds. When post-plan's own `--carry` has already re-added `human-approved` and auto-merge is on for the head, the call exits 0 with `RESULT: already-armed` and posts nothing.
+
+Incident: on 2026-11-29 post-plan Phase 7 pushed ci-fix commits to [PR #4320](https://github.com/a-jay85/IBL5/pull/4320) and [PR #4321](https://github.com/a-jay85/IBL5/pull/4321) after a READY WITH NOTES verdict. The owner approved both, and each detached waiter refused within 8 seconds. Arming on the stale verdict was rejected, because it would merge CI-fix code that no reviewer saw.

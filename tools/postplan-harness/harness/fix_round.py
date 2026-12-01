@@ -409,10 +409,15 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             raise _Reject("timeout")
         return remaining
 
+    thread_body_restored: list[dict] = []  # per-thread restores done inside disposition_thread
+
     def _restore_body() -> None:
-        if body_snapshot is None:  # no snapshot was requested
-            return
-        record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+        if body_snapshot is not None:
+            record["pr_body"] = restore_pr_body(gh, pr, body_snapshot, out_dir=out_dir, log=log)
+        if thread_body_restored and (record.get("pr_body") or {}).get("restored") is not True:
+            # a thread already wrote the old body back, so the round restore found it unchanged;
+            # report the undo so keep_declines_open still keeps the declines open
+            record["pr_body"] = {"restored": True, "reason": "restored"}
 
     def _discard(cause) -> None:
         _restore_body()  # before the undo: a failed undo must not skip it
@@ -439,6 +444,8 @@ def run_fix_round(*, decision, res, gh, llm, git, worktree, plan, pr, out_dir, l
             item, llm, git, worktree, pr, gh, log,
             commit=commit, push=lambda: "", defer=defer, info=info, body_out_dir=out_dir,
             timeout=max(1, int(min(remaining, llm_mod.TOOLED_TIMEOUT))))
+        if (info.get("pr_body") or {}).get("restored") is True:
+            thread_body_restored.append(info["pr_body"])
         record["items"].append({
             "commentId": item.get("commentId"), "outcome": outcome, "sha": None,
             "path": item.get("path"), "outdated": bool(item.get("outdated")),

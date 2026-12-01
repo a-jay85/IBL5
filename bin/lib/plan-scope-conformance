@@ -32,6 +32,17 @@
 # counts as present when it matches any changed path. A `## Plan gaps` bullet
 # clears only that label, never MISSING-FILE:.
 #
+# Number tolerance, both directions (mirrors tier 3 of _resolve in
+# tools/postplan-harness/harness/conformance.py): a planned
+# `ibl5/docs/decisions/NNNN-<suffix>` (or four digits) resolves to the changed
+# `ibl5/docs/decisions/<4 digits>-<suffix>`, and a planned
+# `ibl5/migrations/NNN_<suffix>` (or digits) to the changed
+# `ibl5/migrations/<digits>_<suffix>`. The suffix must be identical, the
+# placeholder is literal uppercase, the changed side must be numeric, and
+# exactly one changed path must qualify. A token that is itself in the changed
+# list, or carries `*`, `?` or `[`, gets no tolerance. A resolved token is not a
+# gap, and its resolved path is not unplanned. No other directory is tolerated.
+#
 # Generated `<!-- name:begin -->` .. `<!-- name:end -->` spans are stripped from
 # the body before either section is read, so the files-changed block can never
 # declare the paths it lists. The helper reads no environment variable.
@@ -170,8 +181,42 @@ if [ -n "$ADDED_ARG" ]; then
     strip_wt < "$ADDED_ARG" > "$TMP/added"
 fi
 
-# --- diff to plan ---
 strip_wt < "$CHANGED_ARG" | sed '/^[[:space:]]*$/d' | sort -u > "$TMP/changed"
+
+# resolve_numbered <planned-token> -> prints the one changed ADR or migration
+# that realises the token under another number; prints nothing for 0 or 2+.
+resolve_numbered() {
+    local tok="$1" suffix file_re f hit='' n=0
+    local adr_tok_re='^ibl5/docs/decisions/([0-9]{4}|NNNN)-(.+)$'
+    local mig_tok_re='^ibl5/migrations/([0-9]+|NNN)_(.+)$'
+    case "$tok" in *'*'* | *'?'* | *'['*) return 0 ;; esac
+    if [[ $tok =~ $adr_tok_re ]]; then
+        suffix=${BASH_REMATCH[2]}
+        file_re='^ibl5/docs/decisions/[0-9]{4}-(.+)$'
+    elif [[ $tok =~ $mig_tok_re ]]; then
+        suffix=${BASH_REMATCH[2]}
+        file_re='^ibl5/migrations/[0-9]+_(.+)$'
+    else
+        return 0
+    fi
+    # An exact match wins outright, so a committed placeholder file keeps a
+    # numbered sibling from counting as this token.
+    if grep -qxF -- "$tok" "$TMP/changed"; then return 0; fi
+    while IFS= read -r f; do
+        if [[ $f =~ $file_re ]] && [ "${BASH_REMATCH[1]}" = "$suffix" ]; then
+            hit=$f
+            n=$((n + 1))
+        fi
+    done < "$TMP/changed"
+    if [ "$n" -eq 1 ]; then printf '%s\n' "$hit"; fi
+    return 0
+}
+
+# --- diff to plan ---
+: > "$TMP/resolved"
+while IFS= read -r tok; do
+    resolve_numbered "$tok" >> "$TMP/resolved"
+done < "$TMP/planned"
 while IFS= read -r D; do
     grep -qxF -- "$D" "$TMP/planned" && continue
     grep -qF -- "$D" "$TMP/declared" && continue
@@ -189,6 +234,7 @@ while IFS= read -r D; do
         *)
             [ "$HAS_CF" -eq 1 ] || continue
             glob_hit "$D" "$TMP/globs" && continue
+            grep -qxF -- "$D" "$TMP/resolved" && continue
             if [ -s "$TMP/exempt" ] && grep -qxF -- "$D" "$TMP/added"; then
                 printf '%s\n' "$D" > "$TMP/probe"
                 grep -qEf "$TMP/exempt" "$TMP/probe" && continue
@@ -213,6 +259,7 @@ while IFS= read -r CF; do
             [ "$hit" -eq 1 ] && continue
             ;;
     esac
+    [ -n "$(resolve_numbered "$CF")" ] && continue
     grep -qF -- "$CF" "$TMP/gaps" && continue
     echo "SCOPE-NOTE: gap $CF (must-appear plan Critical File absent from the diff, and no PR-body '## Plan gaps' bullet explains why)"
 done < "$TMP/must"

@@ -1,7 +1,12 @@
 from __future__ import annotations
+import os
 import re
+import subprocess
+import tempfile
+from pathlib import Path
 from .adapters.llm import MODEL_MAP
-from .fidelity import GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATION_DENIED_TOOLS
+from .fidelity import (GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATION_DENIED_TOOLS,
+                       denied_gate_edits)
 from .rules_budget_carveout import carveout_prompt_text
 
 CI_FIX_MODEL = "opus"                       # alias; call_tooled allowlists it
@@ -199,6 +204,23 @@ def meta_skip_note(checks: list[str]) -> str:
             f"LLM attempt was spent")
 
 
+GATE_TEST_PREFIX = "bin/test-check-"
+CIFIX_GATE_TEST_DENY_TEXT = (
+    "Do NOT edit any bin/test-check-* file. Each one is a gate's self-test. When one "
+    "fails, a human decides whether the gate or its test is wrong, and the harness "
+    "refuses a fix commit that touches one."
+)
+
+
+def ci_fix_denied_edits(paths: list[str]) -> list[str]:
+    """Paths in a ci-fix commit the harness refuses: every gate-owning path
+    (fidelity.denied_gate_edits) plus every bin/test-check-* self-test. Only
+    ci-fix applies the second half (backlog#2079)."""
+    hits = list(denied_gate_edits(paths))
+    hits += [p for p in paths if p.startswith(GATE_TEST_PREFIX) and p not in hits]
+    return hits
+
+
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
                   proposal_path: str = "", rules_carveout: tuple[str, ...] = ()) -> str:
@@ -225,6 +247,8 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
         "Reply FLAKY (and make NO edits) only for an infrastructure failure: runner outage, network timeout, cancelled job. A dependency security advisory is never FLAKY, even when this diff did not touch the dependency.",
         "",
         GATE_EDIT_DENY_TEXT,
+        "",
+        CIFIX_GATE_TEST_DENY_TEXT,
         *(["", carveout_prompt_text(rules_carveout)] if rules_carveout else []),
         "",
         "The following Bash commands are denied: git push, git commit, gh pr merge, gh pr review, gh api, gh pr edit are denied; the harness commits and pushes.",
@@ -253,13 +277,136 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
     return "\n".join(lines) + "\n"
 
 
+PLAN_CHECK_NAME = "Plan checks"
+OWN_GATE_PREFIX = "bin/check-"
+# Reds allowed beside Meta checks for the own-gate skip. Plan checks also needs a
+# row the job runs for the same gate (plan_runs_gate, through plan-checks-block).
+OWN_GATE_COMPANIONS = frozenset({PLAN_CHECK_NAME})
+_PLAN_GATE_TOKEN = re.compile(r"(?<![\w./-])bin/(?:test-)?(check-[\w-]+)")
+
+
+def gate_for_recorded(name: str, gate_paths: list[str]) -> str | None:
+    """The bin/check-* path in gate_paths that phase-2 record `name` self-tests, or None.
+
+    Only `test-check-Y` maps, and only to bin/check-Y. A `check-Y` or
+    `check-Y-<suffix>` record (phase 2's check-prose-since) is the gate judging PR
+    content, which ci-fix may be able to fix, so it matches no gate. An empty,
+    missing or "unknown" record matches no gate."""
+    if not name or not name.startswith("test-check-"):
+        return None
+    by_stem = {p[len("bin/"):]: p for p in gate_paths if p.startswith(OWN_GATE_PREFIX)}
+    return by_stem.get(name[len("test-"):])
+
+
+PLAN_CHECKS_BLOCK = Path(__file__).resolve().parents[3] / "bin" / "lib" / "plan-checks-block"
+PLAN_CHECKS_TIMEOUT_S = 120
+
+
+def plan_ci_rows(plan_text: str, *, tool: Path | None = None, log=None) -> list[str] | None:
+    """Commands the Plan checks job runs for plan_text, or None when they cannot be read.
+
+    Runs bin/lib/plan-checks-block encode, then decode, so the rows are the job's
+    own selection: plan_matrix_rows, then row_runs_in_ci, deduped. The path comes
+    from this file, so the harness runs the main checkout's copy (ADR-0092) and a
+    PR cannot change its own verdict. A tool failure writes one line to log."""
+    if not (plan_text or "").strip():
+        return None
+    tool = tool or PLAN_CHECKS_BLOCK
+
+    def unread(why: str) -> None:
+        if log:
+            log(f"phase7 ci-fix: plan-checks-block could not read the plan rows ({why}); "
+                "no own-gate skip on a red Plan checks")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="cifix-plan-rows.") as tmp:
+            plan_path = os.path.join(tmp, "plan.md")
+            body_path = os.path.join(tmp, "body.md")
+            out_dir = os.path.join(tmp, "out")
+            os.mkdir(out_dir)
+            with open(plan_path, "w", encoding="utf-8") as fh:
+                fh.write(plan_text)
+            enc = subprocess.run([str(tool), "encode", plan_path], capture_output=True,
+                                 text=True, timeout=PLAN_CHECKS_TIMEOUT_S, check=False)
+            if enc.returncode != 0:
+                unread(f"encode exit {enc.returncode}")
+                return None
+            with open(body_path, "w", encoding="utf-8") as fh:
+                fh.write(enc.stdout)
+            dec = subprocess.run([str(tool), "decode", body_path, out_dir],
+                                 capture_output=True, text=True,
+                                 timeout=PLAN_CHECKS_TIMEOUT_S, check=False)
+            if dec.returncode != 0:
+                unread(f"decode exit {dec.returncode}")
+                return None
+            with open(os.path.join(out_dir, "rows.tsv"), encoding="utf-8") as fh:
+                return [line.split("\t", 1)[1] for line in fh.read().splitlines() if "\t" in line]
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        unread(exc.__class__.__name__)
+        return None
+
+
+def plan_runs_gate(plan_text: str, gate_paths: list[str], log=None) -> bool:
+    """True when a row the Plan checks job runs (plan_ci_rows) names bin/check-Y or
+    bin/test-check-Y for a gate in gate_paths. False when the rows cannot be read."""
+    stems = {p[len("bin/"):] for p in gate_paths}
+    rows = plan_ci_rows(plan_text, log=log)
+    if not rows:
+        return False
+    return any(tok in stems for cmd in rows for tok in _PLAN_GATE_TOKEN.findall(cmd))
+
+
+def own_gate_attribution(names: list[str], recorded: list[str], gate_paths: list[str],
+                         plan_text: str, log=None) -> list[str]:
+    """Sorted bin/check-* paths that explain the red, or [] to run ci-fix as today.
+
+    Fires only when Meta checks is red, every other actionable red is an aggregate
+    (META_SKIP_AGGREGATES) or a companion (OWN_GATE_COMPANIONS), and EVERY phase-2
+    record maps to a gate in gate_paths. A red Plan checks also needs plan_runs_gate."""
+    rest = [n for n in names if n not in META_SKIP_AGGREGATES]
+    if META_CHECK_NAME not in rest:
+        return []
+    if any(n != META_CHECK_NAME and n not in OWN_GATE_COMPANIONS for n in rest):
+        return []
+    gates: list[str] = []
+    for rec in recorded or []:
+        gate = gate_for_recorded(rec, gate_paths)
+        if gate is None:
+            return []
+        if gate not in gates:
+            gates.append(gate)
+    if PLAN_CHECK_NAME in rest and not plan_runs_gate(plan_text, gates, log=log):
+        return []
+    return sorted(gates)
+
+
+def gate_harness_path(gate: str) -> str:
+    """bin/test-check-Y for gate bin/check-Y: the self-test that phase 2 recorded."""
+    return "bin/test-" + gate[len("bin/"):]
+
+
+def own_gate_skip_note(gates: list[str], recorded: list[str]) -> str:
+    """Survivor-comment and log reason for an own-gate skip. Names every gate file."""
+    joined = ", ".join(f"{g} (self-test {gate_harness_path(g)})" for g in gates)
+    return (f"ci-fix skipped: {META_CHECK_NAME} failed on {', '.join(recorded)}, which "
+            f"phase 2 already reported locally. The failing gate {joined} is a file this "
+            f"PR changes, and ci-fix cannot edit gate-owned files or gate self-tests, so a "
+            f"human must patch the gate or its self-test: {joined}.")
+
+
+FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1,804
+FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below GitHub's 65,536
+
+
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
-                     refused: list[tuple[int, str, str]] = ()) -> str:
+                     refused: list[tuple[int, str, str]] = (),
+                     replies: list[tuple[int, str, str]] = ()) -> str:
     """Markdown PR comment body for surviving CI failures.
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
     harness refused; the caller redacts and fences the block.
+    `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
     Raises ValueError when survivors is empty.
     """
     if not survivors:
@@ -276,6 +423,11 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
         for attempt, reason, block in refused:
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
+    if replies:
+        lines += ["", "### Fixer reply (no fix shipped)"]
+        for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
+            lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
+                          "patch it proposed follow.", block]
     return "\n".join(lines) + "\n"
 
 

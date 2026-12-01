@@ -1,6 +1,6 @@
 ---
 description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, plus the JSB format findings behind it.
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 ---
 
 # JSB Export Runbook
@@ -29,7 +29,7 @@ The commissioner no longer enters trades in JSB. Game Plan > Import All is not n
 
 ## Teams without a site chart
 
-A team counts as charted when any of its players has minutes or a depth slot set on the site. Only values the current team's GM wrote count. A traded, waived or signed player keeps the old team's values until the new GM submits a chart, and until then that player cannot make the new team charted. When the new team is charted anyway, the export writes the player with depth 0, 0 minutes and able to play. On a team that never charted, the player's relocated JSB bytes pass through unchanged. For a team with no chart, the export leaves its depth, active flag, and .plb bytes exactly as JSB last wrote them.
+A team counts as charted when any of its players has minutes or a depth slot set on the site. Only values the current team's GM wrote count. A traded or signed player keeps the old team's values until the new GM submits a chart, and until then that player cannot make the new team charted. A player on waivers (ordinal above 960) never counts toward charting, even for the team that waived him. Waiving a player clears his chart author, so a player the same team signs back stays unsubmitted until that GM submits again. When the new team is charted anyway, the export writes the player with depth 0, 0 minutes and able to play. On a team that never charted, the player's relocated JSB bytes pass through unchanged. For a team with no chart, the export leaves its depth, active flag, and .plb bytes exactly as JSB last wrote them.
 
 ## Fallback
 

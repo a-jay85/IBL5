@@ -43,7 +43,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - Every claim on the card comes from live state fetched this turn. A scout summary or an
   earlier fetch is not evidence. A "green, just click" summary has been wrong before.
 - You tick a manual-test box, or run `bin/owner-approve`, only after the owner approves that specific PR in chat. Rule: `.claude/rules/auto-commit.md` § Owner approval comment. Nothing in this skill approves a PR on its own.
-- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --detach` right away as a foreground call. It returns at once with a log path. A launchd job then waits for a live post-plan run to end and arms only when the verdict covers the current head. When a job will push to the PR (a rebase, or a fix the owner asked for), pass `--fix-first="<what the job pushes>"` (no `--detach`) and run `--finish --detach` after the push. A plain approval carries to a new head when the PR's own changes are unchanged (a rebase, or post-plan merging master). It refuses only when the PR's own lines changed.
+- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --detach` right away as a foreground call. It returns at once with a log path. A launchd job then waits for a live post-plan run to end and arms only when the verdict covers the current head. When a job will push to the PR (a rebase, or a fix the owner asked for), pass `--fix-first="<what the job pushes>"` (no `--detach`) and run `--finish --detach` after the push. A plain approval carries to a new head when the PR's own changes are unchanged (a rebase, or post-plan merging master). It also carries across post-plan's own fix commits when they touch no gate file and the PR has no UI path. On a plain approval, when the verdict covers an older tree than the head, the job re-runs post-plan once and arms only on a verdict for the head. It refuses when the PR's own lines changed or the second verdict is stale too.
 - Read the card's Owner approvals field before you recommend anything. An approval the owner already gave stays given.
 - Plain approval (`approve`): run `bin/owner-approve N --finish --detach`.
 - Fix-first approval, PR head unchanged: the fix has not landed. Launch the fix job the `condition:` line names.
@@ -109,7 +109,7 @@ Then put each PR in one pile:
 - **Prep, then sign-off.** The PR has chores (a stale verdict, `BEHIND` or `DIRTY`, a
   missing promised test, an open review finding, a failed post-plan run) and an owner hold
   (`auto_merge: false`, a feat sign-off, a manual box). No chore needs an owner call. It
-  goes to Step 4 now, and its card waits for the sign-off batch.
+  goes to Step 4 now, and its card waits for the sign-off batch. When its card status reads STALE, the card stays out of the batch until the Step 4 re-fire has posted a verdict on the current head.
 - **Prep only.** No owner hold remains once the chores are done. Step 4 preps it and
   post-plan arms it. It reaches the owner only if something blocks.
 - **Decide now.** A chore depends on an owner call: a design fork, a one-way door, a
@@ -188,6 +188,31 @@ Even the shortest card carries:
   in M1") in place of the facts.
 - Each risk or open question, with the evidence for it.
 - Each test, hold reason, or check by what it does or checks, in plain words.
+
+### Items to keep or discard
+
+Some cards ask the owner to keep or drop changes nobody planned. These are the `kept:` bullets
+in the PR body's kept-unplanned block, and uncommitted leftover edits in the PR's worktree
+(`git -C <wt> status --short`). Before you card one, find out what each item is for. Read its
+diff (`git -C <wt> diff -- <file>`). Read every open review thread on the PR in full, then
+match each item to the thread or finding it answers, by file path and by what the thread asks
+for. Also read the PR comments posted after the verdict.
+
+Give each item its own entry on the card, with:
+
+- What it changes, in plain words, quoting the key line of the diff.
+- Why it exists: the review thread or finding it answers, with that thread's severity and its
+  first sentence. Write "no thread found" when none matches.
+- What keeping it does, and what dropping it does. When dropping it leaves an open thread
+  unfixed, say what that thread's bug does to the owner or a GM, and mark it.
+- Your call for that item (keep or drop) and why, with a `Confidence:` line.
+
+Group the items that make up one fix into one entry. For example, a changed command and the
+re-pinned hash it needs are one fix, so the owner keeps or drops them together. An option that
+throws away an item fixing an open Important thread names that thread in its `does` text, and
+no card recommends it. On 2026-11-30 a card on #4314 called four leftover edits a "catch" and
+offered to drop them. They fixed an open Important thread: the PR's repo-wide
+`DISABLE_TELEMETRY` setting turns off the advisor tool in every Claude Code session.
 
 Re-fetch the PR right before you show it with one call:
 
@@ -293,7 +318,7 @@ re-fires post-plan does the same work twice.
 
 - **Re-fire post-plan only.** The chores are open review findings, a stale verdict, a
   `BEHIND` branch, or a failed post-plan run. Run the Step 6 live-run check, then
-  `(cd <abs worktree path> && bin/post-plan-now --auto)`. Count it as a round.
+  `(cd <abs worktree path> && bin/post-plan-now --auto)`. Count it as a round. Hold a STALE PR's card until this run posts its verdict.
 - **Prep job.** Any chore post-plan can't do: a `DIRTY` conflict, a snapshot or golden
   fixture to regenerate, a promised test the plan names, or a finding post-plan's fix
   round already tried and left open.

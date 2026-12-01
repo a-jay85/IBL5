@@ -112,6 +112,7 @@ run_pass() {
             case "${entry#*:}" in
                 red)   why="failing check" ;;
                 dirty) why="conflict" ;;
+                threads) why="unresolved comments" ;;
                 *)     why="${entry#*:}" ;;
             esac
             list="${list:+$list, }#${entry%%:*} ($why)"

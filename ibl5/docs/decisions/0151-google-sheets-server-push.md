@@ -1,6 +1,6 @@
 ---
 description: Google Sheets export pushes from the server with no Google client library, sodium-encrypted refresh tokens, and a cron-drained refresh queue.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 ---
 
 # ADR-0151: Google Sheets Server-Push Export

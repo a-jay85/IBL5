@@ -71,14 +71,19 @@ mkdir -p "$TMP/hb5-bash" && ln -sf "$BASH" "$TMP/hb5-bash/bash"
 BARE_PATH="$TMP/hb5-bash:/usr/bin:/bin"
 # shellcheck source=bin/lib/usage-test-isolation.sh
 . "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$TMP/usage"
+# LSCHED_EXEC_WRAP and the wrap helpers come from the lib, the one owner of the literal.
+# shellcheck source=bin/lib/launchd-sched.sh
+. "$REPO_ROOT/bin/lib/launchd-sched.sh"
 
 MAIN_WT="$(git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / && !f {print $2; f=1}')"
 [ -n "$MAIN_WT" ] || MAIN_WT="$REPO_ROOT"
 
 PASS=0
 FAIL=0
+SKIP=0
 pass() { echo "PASS $1"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL $1"; FAIL=$((FAIL + 1)); }
+skip() { echo "SKIP $1"; SKIP=$((SKIP + 1)); }
 
 normalise_stdout() {
   local out="$1"
@@ -206,6 +211,175 @@ if [ -z "$uncovered" ]; then
 else
   echo "  setup scripts without a golden case:$uncovered" >&2
   fail "harness-coverage"
+fi
+
+# ── No plist leads with a repo-path executable (ADR-0285) ────────────────────
+# lead_verdict <plist file> — prints ok or bad:<reason>. A plist must start a system
+# binary (the allowlist below), never a path inside the repo or the user's home.
+# The golden node path is a stub the harness feeds through NODE_BIN.
+LEAD_ALLOWED=' /bin/bash /bin/sh /usr/bin/python3 /opt/homebrew/bin/node /opt/lsched-golden/bin/node /usr/bin/caffeinate '
+lead_verdict() {
+  local flat rest arr rest2 str
+  local -a s=()
+  flat="$(tr -d '\n\t' < "$1")"
+  case "$flat" in *'<key>Program</key>'*) echo 'bad:program-key'; return ;; esac
+  case "$flat" in
+    *'<key>ProgramArguments</key><array>'*) ;;
+    *) echo 'bad:no-program-arguments'; return ;;
+  esac
+  rest="${flat#*<key>ProgramArguments</key><array>}"
+  arr="${rest%%</array>*}"
+  while [[ "$arr" == *'<string>'* ]]; do
+    rest2="${arr#*<string>}"
+    str="${rest2%%</string>*}"
+    s+=("$str")
+    arr="${rest2#*</string>}"
+  done
+  case "$LEAD_ALLOWED" in *" ${s[0]:-} "*) ;; *) echo "bad:lead ${s[0]:-<none>}"; return ;; esac
+  if [ "${s[0]}" = /bin/bash ] && [ "${s[1]:-}" = -c ] && [ "${s[2]:-}" = "$LSCHED_EXEC_WRAP" ]; then
+    case "${s[3]:-}" in /*|@MAIN_WT@/*|@REPO_ROOT@/*|@HOME@/*) ;; *) echo 'bad:wrap-without-script'; return ;; esac
+  fi
+  echo ok
+}
+
+# (b) Every golden output plus the print-mode output of the two heredoc writers.
+PRINT_CHECKED="bin/docfix-poll bin/db-backups-pull"
+LEAD_FILES=""
+while IFS='|' read -r name _; do
+  [ -n "$name" ] || continue
+  LEAD_FILES="$LEAD_FILES $TMP/actual.$name"
+done <<< "$CASES"
+for pc in $PRINT_CHECKED; do
+  env -i HOME="$GOLDEN_HOME" PATH="$BARE_PATH" bash "$REPO_ROOT/$pc" --print-schedule \
+    > "$TMP/actual.print.${pc##*/}" 2>/dev/null || true
+  LEAD_FILES="$LEAD_FILES $TMP/actual.print.${pc##*/}"
+done
+lead_bad=""
+for lf in $LEAD_FILES; do
+  v="$(lead_verdict "$lf")"
+  [ "$v" = ok ] || lead_bad="$lead_bad ${lf#"$TMP"/actual.}($v)"
+done
+if [ -z "$lead_bad" ]; then
+  pass "lead-no-repo-executable"
+else
+  echo "  plists that do not lead with an allowed binary:$lead_bad" >&2
+  fail "lead-no-repo-executable"
+fi
+
+# (c) The cleanroom plist is wrapped. jsb-native is a private repo checked out beside
+# IBL5 (gitignored here), so it exists in the main checkout only. CI and a bare
+# worktree have no copy: the case is then counted as skipped, not passed or failed,
+# and the skip alone leaves the exit code at 0.
+CLEANROOM_PLIST=""
+if [ -f "$REPO_ROOT/jsb-native/cleanroom/bin/com.ibl5.cleanroom-nightly-validate.plist" ]; then
+  CLEANROOM_PLIST="$REPO_ROOT/jsb-native/cleanroom/bin/com.ibl5.cleanroom-nightly-validate.plist"
+fi
+if [ -z "$CLEANROOM_PLIST" ]; then
+  skip "cleanroom-plist-wrapped: jsb-native is not checked out here"
+elif [ "$(lead_verdict "$CLEANROOM_PLIST")" = ok ] \
+     && grep -qF "<string>$LSCHED_EXEC_WRAP</string>" "$CLEANROOM_PLIST"; then
+  pass "cleanroom-plist-wrapped"
+else
+  fail "cleanroom-plist-wrapped"
+fi
+
+# (d) Every output holding the wrap literal has /opt/homebrew/bin on PATH, ahead of
+# /usr/bin and /bin (.claude/rules/shell-portability.md). Other entries may come first.
+brew_bad=""
+for lf in $LEAD_FILES; do
+  flat="$(tr -d '\n\t' < "$lf")"
+  case "$flat" in
+    *"<string>$LSCHED_EXEC_WRAP</string>"*)
+      jobpath="${flat#*<key>PATH</key><string>}"
+      [ "$jobpath" != "$flat" ] || jobpath=""
+      jobpath=":${jobpath%%</string>*}:"
+      ahead="${jobpath%%:/opt/homebrew/bin:*}:"
+      case "$jobpath" in
+        *:/opt/homebrew/bin:*)
+          case "$ahead" in
+            *:/usr/bin:*|*:/bin:*) brew_bad="$brew_bad ${lf#"$TMP"/actual.}" ;;
+          esac ;;
+        *) brew_bad="$brew_bad ${lf#"$TMP"/actual.}" ;;
+      esac ;;
+  esac
+done
+if [ -z "$brew_bad" ]; then
+  pass "wrapped-path-has-brew"
+else
+  echo "  wrapped plists without Homebrew ahead of the system bin dirs:$brew_bad" >&2
+  fail "wrapped-path-has-brew"
+fi
+
+# (e) Synthetic negatives and a near miss.
+mkdir -p "$TMP/lead"
+# lead_plist <file> <string>... — a minimal plist whose argv is the strings.
+lead_plist() {
+  local f="$1" a; shift
+  { printf '<dict>\n\t<key>ProgramArguments</key>\n\t<array>\n'
+    for a in "$@"; do printf '\t\t<string>%s</string>\n' "$a"; done
+    printf '\t</array>\n</dict>\n'; } > "$f"
+}
+lead_plist "$TMP/lead/repo.plist" /Users/x/GitHub/IBL5/bin/wt-gc
+case "$(lead_verdict "$TMP/lead/repo.plist")" in
+  bad:lead*) pass "lead-rejects-repo-path" ;;
+  *) fail "lead-rejects-repo-path" ;;
+esac
+printf '<dict>\n\t<key>Program</key>\n\t<string>/x/y</string>\n</dict>\n' > "$TMP/lead/prog.plist"
+if [ "$(lead_verdict "$TMP/lead/prog.plist")" = "bad:program-key" ]; then
+  pass "lead-rejects-program-key"
+else
+  fail "lead-rejects-program-key"
+fi
+lead_plist "$TMP/lead/inline.plist" /bin/bash -c 'echo hi'
+if [ "$(lead_verdict "$TMP/lead/inline.plist")" = ok ]; then
+  pass "lead-accepts-inline-bash-c"
+else
+  fail "lead-accepts-inline-bash-c"
+fi
+lead_plist "$TMP/lead/noscript.plist" /bin/bash -c "$LSCHED_EXEC_WRAP"
+if [ "$(lead_verdict "$TMP/lead/noscript.plist")" = "bad:wrap-without-script" ]; then
+  pass "lead-wrap-needs-script"
+else
+  fail "lead-wrap-needs-script"
+fi
+
+# (f) Writer coverage: every file that writes a plist argv is converted, golden-checked,
+# print-checked or exempt with a reason.
+LEAD_EXEMPT="bin/automouse/run|one-shot /bin/bash -lc templates
+bin/burndown-loop|/bin/bash -lc
+bin/code-slice-review|/usr/bin/caffeinate lead
+bin/events-review|/usr/bin/caffeinate lead
+bin/jsb-parity-watch-setup|/bin/sh -c lead
+bin/fleet-status|reader"
+# writer_coverage <root> — prints the unclassified writer paths, space separated.
+writer_coverage() {
+  local root="$1" f rel unclassified=""
+  for f in "$root"/bin/* "$root"/bin/automouse/*; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in test-*) continue ;; esac
+    grep -qE '<key>ProgramArguments</key>|<key>Program</key>|lsched_program_arguments|lsched_wrapped_program_arguments|lsched_key_string Program' "$f" || continue
+    rel="${f#"$root"/}"
+    case "$CASES" in *"|$rel|"*) continue ;; esac
+    case " $PRINT_CHECKED " in *" $rel "*) continue ;; esac
+    case "$LEAD_EXEMPT" in
+      *"$rel|"*) ;;
+      *) unclassified="$unclassified $rel" ;;
+    esac
+  done
+  printf '%s\n' "$unclassified"
+}
+if [ -z "$(writer_coverage "$REPO_ROOT" | tr -d ' ')" ]; then
+  pass "writer-coverage"
+else
+  echo "  unclassified plist writers:$(writer_coverage "$REPO_ROOT")" >&2
+  fail "writer-coverage"
+fi
+mkdir -p "$TMP/fakeroot/bin"
+printf '#!/usr/bin/env bash\nlsched_key_string Program "$X"\n' > "$TMP/fakeroot/bin/fake-setup"
+if [ "$(writer_coverage "$TMP/fakeroot" | tr -d ' ')" = "bin/fake-setup" ]; then
+  pass "writer-coverage-rejects-unclassified"
+else
+  fail "writer-coverage-rejects-unclassified"
 fi
 
 # docfix-poll: the generated unit puts brew first on PATH, with nothing left for
@@ -339,6 +513,328 @@ err="$( ( set -uo pipefail; . "$LIB"; lsched_calendar_multi "Weekday=0,Hour=8" "
 ( set -uo pipefail; . "$LIB"; lsched_calendar_multi "Weekday=0,Hour=8" "" ) >/dev/null 2>&1
 rrc=$?
 if [ "$rrc" = "2" ] && [ -n "$err" ]; then pass "lib-reject: lsched_calendar_multi empty entry"; else fail "lib-reject: lsched_calendar_multi empty entry (rc=$rrc)"; fi
+
+# ── Wrap helper and installed-plist rewrap (ADR-0285) ────────────────────────
+expect_eq "helper-wrap-shape" "${TAB}<key>ProgramArguments</key>
+${TAB}<array>
+${TAB}${TAB}<string>/bin/bash</string>
+${TAB}${TAB}<string>-c</string>
+${TAB}${TAB}<string>exec \"\$0\" \"\$@\"</string>
+${TAB}${TAB}<string>/abs/x</string>
+${TAB}${TAB}<string>--once</string>
+${TAB}</array>" "$(emit lsched_wrapped_program_arguments /abs/x --once)"
+# helper_rejects <case name> <script path> — the helper must exit 2 and say why.
+helper_rejects() {
+  local hcase="$1" harg="$2" herr hrc
+  herr="$( ( set -uo pipefail; . "$LIB"; lsched_wrapped_program_arguments "$harg" ) 2>&1 >/dev/null )"
+  ( set -uo pipefail; . "$LIB"; lsched_wrapped_program_arguments "$harg" ) >/dev/null 2>&1
+  hrc=$?
+  if [ "$hrc" = "2" ] && [ -n "$herr" ]; then pass "$hcase"; else fail "$hcase (rc=$hrc)"; fi
+}
+helper_rejects "helper-rejects-relative" "rel/x"
+helper_rejects "helper-rejects-system-binary" "/bin/sh"
+
+# rw_plist <file> <program|-> <argv string>... — an installed-plist fixture. A "-" program
+# writes no Program key. Extra keys let the tests prove the rewrap keeps them.
+mkdir -p "$TMP/rw"
+rw_plist() {
+  local f="$1" prog="$2" a; shift 2
+  {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n'
+    printf '\t<key>Label</key>\n\t<string>com.ibl5.rw</string>\n'
+    [ "$prog" = "-" ] || printf '\t<key>Program</key>\n\t<string>%s</string>\n' "$prog"
+    printf '\t<key>ProgramArguments</key>\n\t<array>\n'
+    for a in "$@"; do printf '\t\t<string>%s</string>\n' "$a"; done
+    printf '\t</array>\n'
+    printf '\t<key>WorkingDirectory</key>\n\t<string>/abs</string>\n'
+    printf '\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/opt/homebrew/bin:/usr/bin</string>\n\t</dict>\n'
+    printf '\t<key>StartCalendarInterval</key>\n\t<dict>\n\t\t<key>Hour</key>\n\t\t<integer>3</integer>\n\t</dict>\n'
+    printf '\t<key>StandardOutPath</key>\n\t<string>/tmp/rw.out</string>\n'
+    printf '\t<key>StandardErrorPath</key>\n\t<string>/tmp/rw.err</string>\n'
+    printf '</dict>\n</plist>\n'
+  } > "$f"
+}
+# rw_argv <file> — prints the ProgramArguments list, one string per line, then
+# "program=<value|none>".
+rw_argv() {
+  python3 -I -c '
+import plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb"))
+print("\n".join(d.get("ProgramArguments", [])))
+print("program=" + str(d.get("Program", "none")))' "$1"
+}
+# rw_other_keys <file> — every key except the two argv keys, as sorted JSON.
+rw_other_keys() {
+  python3 -I -c '
+import json, plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb"))
+d.pop("Program", None); d.pop("ProgramArguments", None)
+print(json.dumps(d, sort_keys=True))' "$1"
+}
+rewrap() { ( set -uo pipefail; . "$LIB"; lsched_rewrap_plist "$@" ); }
+
+rw_plist "$TMP/rw/prog.plist" /abs/tick /abs/tick
+rw_before="$(rw_other_keys "$TMP/rw/prog.plist")"
+rw_out="$(rewrap "$TMP/rw/prog.plist")"
+expect_eq "rewrap-program-key" "wrapped|/bin/bash|-c|exec \"\$0\" \"\$@\"|/abs/tick|program=none" \
+  "$rw_out|$(rw_argv "$TMP/rw/prog.plist" | paste -sd'|' -)"
+expect_eq "rewrap-keeps-other-keys" "$rw_before" "$(rw_other_keys "$TMP/rw/prog.plist")"
+
+rw_plist "$TMP/rw/merge.plist" /abs/tick /ignored --tick
+rewrap "$TMP/rw/merge.plist" >/dev/null
+expect_eq "rewrap-merges-program-and-args" "/bin/bash|-c|exec \"\$0\" \"\$@\"|/abs/tick|--tick|program=none" \
+  "$(rw_argv "$TMP/rw/merge.plist" | paste -sd'|' -)"
+
+cp "$TMP/rw/prog.plist" "$TMP/rw/prog.once"
+rw_out="$(rewrap "$TMP/rw/prog.plist")"
+if [ "$rw_out" = "already-wrapped" ] && cmp -s "$TMP/rw/prog.plist" "$TMP/rw/prog.once"; then
+  pass "rewrap-idempotent"
+else
+  fail "rewrap-idempotent (got: $rw_out)"
+fi
+
+rw_plist "$TMP/rw/sh.plist" - /bin/sh -c 'echo hi'
+rw_plist "$TMP/rw/caff.plist" - /usr/bin/caffeinate -i /abs/x
+cp "$TMP/rw/sh.plist" "$TMP/rw/sh.orig"; cp "$TMP/rw/caff.plist" "$TMP/rw/caff.orig"
+rw_out="$(rewrap "$TMP/rw/sh.plist"),$(rewrap "$TMP/rw/caff.plist")"
+if [ "$rw_out" = "system-led,system-led" ] && cmp -s "$TMP/rw/sh.plist" "$TMP/rw/sh.orig" \
+   && cmp -s "$TMP/rw/caff.plist" "$TMP/rw/caff.orig"; then
+  pass "rewrap-system-led-untouched"
+else
+  fail "rewrap-system-led-untouched (got: $rw_out)"
+fi
+
+rw_plist "$TMP/rw/rel.plist" - relative/script
+cp "$TMP/rw/rel.plist" "$TMP/rw/rel.orig"
+rewrap "$TMP/rw/rel.plist" >/dev/null 2>&1
+rw_rc=$?
+if [ "$rw_rc" = "2" ] && cmp -s "$TMP/rw/rel.plist" "$TMP/rw/rel.orig"; then
+  pass "rewrap-rejects-relative"
+else
+  fail "rewrap-rejects-relative (rc=$rw_rc)"
+fi
+
+# ── After-merge rewrap step (bin/post-merge-steps/launchd-rewrap-installed) ───
+STEP="$REPO_ROOT/bin/post-merge-steps/launchd-rewrap-installed"
+mkdir -p "$TMP/stubbin"
+cat > "$TMP/stubbin/launchctl" <<'STUBEOF'
+#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$1" in
+  list)
+    [ "${STUB_LIST_FAIL:-0}" = 1 ] && exit 5
+    cat "$STUB_TABLE"; exit 0 ;;
+  bootstrap)
+    # Fail the first STUB_BOOTSTRAP_FAILS bootstrap calls (this one is already logged).
+    [ "$(grep -c '^bootstrap ' "$STUB_LOG")" -le "${STUB_BOOTSTRAP_FAILS:-0}" ] && exit 5
+    exit 0 ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$TMP/stubbin/launchctl"
+# step_agents — fresh fixture dir: idle, busy and unloaded repo-path agents, one system-led.
+step_agents() {
+  rm -rf "$TMP/agents"; mkdir -p "$TMP/agents"
+  rw_plist "$TMP/agents/com.ibl5.idle.plist" /abs/idle
+  rw_plist "$TMP/agents/com.ibl5.busy.plist" /abs/busy
+  rw_plist "$TMP/agents/com.ibl5.unloaded.plist" /abs/unloaded
+  rw_plist "$TMP/agents/com.ibl5.sys.plist" - /bin/sh -c 'echo hi'
+  printf '%s\n' "-	0	com.ibl5.idle" "4242	0	com.ibl5.busy" "-	0	com.ibl5.sys" > "$TMP/agents.table"
+  : > "$TMP/agents.log"
+}
+# run_step <env assignment>... -- <args> — prints nothing; sets STEP_RC and STEP_OUT.
+run_step() {
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  STEP_OUT="$(env HOME="$TMP/h" PATH="$TMP/stubbin:$PATH" STUB_LOG="$TMP/agents.log" STUB_TABLE="$TMP/agents.table" \
+    LSCHED_REWRAP_AGENTS_DIR="$TMP/agents" LSCHED_REWRAP_RETRY_SLEEP=0 ${envs[@]+"${envs[@]}"} bash "$STEP" "$@" 2>&1)"
+  STEP_RC=$?
+}
+agents_snapshot() { for f in "$TMP"/agents/*.plist; do printf '%s ' "$(cksum < "$f")"; done; }
+
+step_agents
+cp "$TMP/agents/com.ibl5.busy.plist" "$TMP/busy.orig"
+run_step --
+if [ "$STEP_RC" = 1 ] && cmp -s "$TMP/agents/com.ibl5.busy.plist" "$TMP/busy.orig" \
+   && ! grep -q 'bootout.*com.ibl5.busy' "$TMP/agents.log" \
+   && [ "$(lead_verdict "$TMP/agents/com.ibl5.unloaded.plist")" = ok ] \
+   && ! grep -q 'bootstrap.*com.ibl5.unloaded' "$TMP/agents.log" \
+   && grep -q 'bootout .*com.ibl5.idle' "$TMP/agents.log" \
+   && grep -q 'bootstrap .*com.ibl5.idle' "$TMP/agents.log" \
+   && [ "$(lead_verdict "$TMP/agents/com.ibl5.idle.plist")" = ok ]; then
+  pass "rewrap-step-guards-running-and-unloaded"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-guards-running-and-unloaded"
+fi
+
+# Rerun over a converted dir with the busy agent removed: nothing reloaded, exit 0.
+rm -f "$TMP/agents/com.ibl5.busy.plist"; : > "$TMP/agents.log"
+run_step --
+if [ "$STEP_RC" = 0 ] && ! grep -qE 'bootout|bootstrap' "$TMP/agents.log"; then
+  pass "rewrap-step-rerun-noop"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-rerun-noop"
+fi
+
+# A running agent that needs no rewrap (system-led or already wrapped) is not deferred.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+rw_plist "$TMP/agents/com.ibl5.done.plist" /abs/done
+rewrap "$TMP/agents/com.ibl5.done.plist" >/dev/null
+printf '%s\n' "-	0	com.ibl5.idle" "4243	0	com.ibl5.sys" "4244	0	com.ibl5.done" > "$TMP/agents.table"
+cp "$TMP/agents/com.ibl5.sys.plist" "$TMP/sys.orig"
+cp "$TMP/agents/com.ibl5.done.plist" "$TMP/done.orig"
+run_step --
+if [ "$STEP_RC" = 0 ] && ! grep -q deferred <<<"$STEP_OUT" \
+   && grep -qF 'system-led: com.ibl5.sys' <<<"$STEP_OUT" \
+   && grep -qF 'already-wrapped: com.ibl5.done' <<<"$STEP_OUT" \
+   && cmp -s "$TMP/agents/com.ibl5.sys.plist" "$TMP/sys.orig" \
+   && cmp -s "$TMP/agents/com.ibl5.done.plist" "$TMP/done.orig" \
+   && ! grep -qE '(bootout|bootstrap) .*com\.ibl5\.(sys|done)' "$TMP/agents.log"; then
+  pass "rewrap-step-running-without-need-not-deferred"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-running-without-need-not-deferred"
+fi
+
+# A transient bootstrap failure is retried and the wrapped plist is kept.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+run_step STUB_BOOTSTRAP_FAILS=1 --
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.idle.plist")" = ok ] \
+   && grep -qF 'wrapped and reloaded: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 2 ]; then
+  pass "rewrap-step-retries-transient-bootstrap-fail"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-retries-transient-bootstrap-fail"
+fi
+
+# All 5 tries fail: the original is restored and its reload succeeds.
+step_agents
+cp "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig"
+run_step STUB_BOOTSTRAP_FAILS=5 --
+if [ "$STEP_RC" = 1 ] && cmp -s "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig" \
+   && grep -qF 'original restored: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 6 ]; then
+  pass "rewrap-step-restores-on-bootstrap-fail"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-restores-on-bootstrap-fail"
+fi
+
+# The restore reload fails too: say the agent is not loaded.
+step_agents
+cp "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig"
+run_step STUB_BOOTSTRAP_FAILS=99 --
+if [ "$STEP_RC" = 1 ] && cmp -s "$TMP/agents/com.ibl5.idle.plist" "$TMP/idle.orig" \
+   && grep -qF 'original restored but NOT loaded: com.ibl5.idle' <<<"$STEP_OUT" \
+   && [ "$(grep -c 'bootstrap .*com.ibl5.idle' "$TMP/agents.log")" = 10 ]; then
+  pass "rewrap-step-reports-restore-not-loaded"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-reports-restore-not-loaded"
+fi
+
+step_agents
+before="$(agents_snapshot)"
+run_step STUB_LIST_FAIL=1 --
+if [ "$STEP_RC" = 1 ] && [ "$before" = "$(agents_snapshot)" ]; then
+  pass "rewrap-step-list-failure-aborts"
+else
+  fail "rewrap-step-list-failure-aborts (rc=$STEP_RC)"
+fi
+
+step_agents
+before="$(agents_snapshot)"
+run_step -- --bogus
+if [ "$STEP_RC" = 2 ] && [ "$before" = "$(agents_snapshot)" ]; then
+  pass "rewrap-step-rejects-unknown-flag"
+else
+  fail "rewrap-step-rejects-unknown-flag (rc=$STEP_RC)"
+fi
+
+# bin/post-merge-run calls a step as `bash <step> --pr <N>`.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+run_step -- --pr 4242
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.idle.plist")" = ok ] \
+   && grep -qF 'wrapped and reloaded: com.ibl5.idle' <<<"$STEP_OUT"; then
+  pass "rewrap-step-accepts-runner-pr-flag"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-accepts-runner-pr-flag"
+fi
+
+step_agents
+before="$(agents_snapshot)"
+run_step -- --pr
+if [ "$STEP_RC" = 2 ] && [ "$before" = "$(agents_snapshot)" ] \
+   && grep -qF -e '--pr needs a number' <<<"$STEP_OUT"; then
+  pass "rewrap-step-rejects-pr-without-number"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-rejects-pr-without-number"
+fi
+
+# An empty LSCHED_REWRAP_AGENTS_DIR means unset, so the default dir under HOME is read.
+mkdir -p "$TMP/h/Library/LaunchAgents"
+rw_plist "$TMP/h/Library/LaunchAgents/com.ibl5.homed.plist" /abs/homed
+printf '%s\n' "-	0	com.ibl5.homed" > "$TMP/agents.table"; : > "$TMP/agents.log"
+run_step LSCHED_REWRAP_AGENTS_DIR= -- --dry-run
+if grep -qF 'wrapped: com.ibl5.homed' <<<"$STEP_OUT"; then
+  pass "rewrap-step-empty-agents-dir-uses-home"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-empty-agents-dir-uses-home"
+fi
+
+step_agents
+before="$(agents_snapshot)"
+run_step -- --dry-run
+if [ "$before" = "$(agents_snapshot)" ] && grep -qF 'wrapped: com.ibl5.idle' <<<"$STEP_OUT" \
+   && ! grep -q bootout "$TMP/agents.log"; then
+  pass "rewrap-step-dry-run-writes-nothing"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-dry-run-writes-nothing"
+fi
+
+# The job running the step (an ancestor pid) is wrapped now and reloaded after it
+# exits. The wrapper shell stands in for bin/pr-cycle-tick: it lists its own pid,
+# runs the step, and records the launchctl log while it is still alive.
+step_agents
+rw_plist "$TMP/agents/com.ibl5.self.plist" /abs/self
+cat > "$TMP/selfjob" <<'SELFEOF'
+printf '%s\t0\tcom.ibl5.self\n' "$$" >> "$STUB_TABLE"
+bash "$1" --pr 4242; rc=$?
+sleep 2
+cp "$STUB_LOG" "$STUB_LOG.alive"
+exit "$rc"
+SELFEOF
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+STEP_OUT="$(env HOME="$TMP/h" PATH="$TMP/stubbin:$PATH" STUB_LOG="$TMP/agents.log" STUB_TABLE="$TMP/agents.table" \
+  LSCHED_REWRAP_AGENTS_DIR="$TMP/agents" LSCHED_REWRAP_RETRY_SLEEP=0 bash "$TMP/selfjob" "$STEP" 2>&1)"
+STEP_RC=$?
+# The waiter is detached, so poll up to 10s for its last action (removing the backup).
+for _try in $(seq 1 50); do
+  [ -f "$TMP/agents/com.ibl5.self.plist.pre-rewrap" ] || break
+  sleep 0.2
+done
+if [ "$STEP_RC" = 0 ] && [ "$(lead_verdict "$TMP/agents/com.ibl5.self.plist")" = ok ] \
+   && grep -qF 'reloads after this run exits' <<<"$STEP_OUT" \
+   && ! grep -qE '(bootout|bootstrap) .*com\.ibl5\.self' "$TMP/agents.log.alive" \
+   && grep -q 'bootout .*com.ibl5.self' "$TMP/agents.log" \
+   && grep -q 'bootstrap .*com.ibl5.self' "$TMP/agents.log" \
+   && [ ! -f "$TMP/agents/com.ibl5.self.plist.pre-rewrap" ]; then
+  pass "rewrap-step-reloads-own-job-after-exit"
+else
+  printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
+  fail "rewrap-step-reloads-own-job-after-exit"
+fi
 
 # lsched_plist wraps the body function.
 sample_body() { printf '\t<key>Label</key>\n\t<string>com.x</string>\n'; }
@@ -667,5 +1163,5 @@ else
 fi
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
+echo "Passed: $PASS  Failed: $FAIL  Skipped: $SKIP"
 [ "$FAIL" -eq 0 ]

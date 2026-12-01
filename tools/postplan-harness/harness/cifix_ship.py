@@ -106,12 +106,20 @@ def judge_proposal(current: str, proposed: str | None, *,
     return BodyVerdict("apply", "benign body edit", body=proposed)
 
 
-def quote_proposal(text: str, redact) -> str:
+def _fence_for(body: str) -> str:
+    """A tilde fence longer than any tilde run in body, so a quoted ~~~ cannot close it."""
+    longest = max((len(run) for run in re.findall(r"~+", body)), default=0)
+    return "~" * max(3, longest + 1)
+
+
+def quote_proposal(text: str, redact, *, limit: int = QUOTE_LIMIT) -> str:
     """Redacted, bounded proposal in a tilde fence (a PR body may hold backtick fences)."""
     body = redact(text or "")
-    if len(body) > QUOTE_LIMIT:
-        body = body[:QUOTE_LIMIT] + "\n… (truncated)"
-    return f"~~~\n{body.rstrip(chr(10))}\n~~~"
+    if len(body) > limit:
+        body = body[:limit] + "\n… (truncated)"
+    body = body.rstrip(chr(10))
+    fence = _fence_for(body)
+    return f"{fence}\n{body}\n{fence}"
 
 
 # ---------------------------------------------------------------------------

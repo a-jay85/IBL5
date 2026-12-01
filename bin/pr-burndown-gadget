@@ -612,7 +612,14 @@ def blocker_lines(row: Row) -> List[list]:
     fidelity = row.values.get("fidelity-evidence")
     if fidelity is not None:
         text = FIDELITY_STALE_RE.sub("", fidelity) if isinstance(fidelity, str) else "could not read"
-        if text.strip() != "pass":
+        # bin/pr-triage appends " | CURRENT" or " | STALE". A clean comparison from
+        # harness/fidelity_evidence.py starts with "same output on", compared every
+        # function and found no changed symbol outside them.
+        status, _, freshness = text.rpartition(" | ")
+        clean = status == "pass" or (
+            status.startswith("same output on ") and "static call tree: none." in status
+            and "Not comparable:" not in status)
+        if not (clean and freshness == "CURRENT"):
             lines.append(text_line("Plan-fidelity check: " + text))
     if row.cells["easy_undo"].icon != ICON_FINE:
         lines += merge_danger_lines(row)

@@ -40,6 +40,8 @@ want_gh() { grep -qF -- "$1" "$FX/gh.log" 2>/dev/null || note "gh.log lacks '$1'
 refute_gh() { if grep -qF -- "$1" "$FX/gh.log" 2>/dev/null; then note "gh.log unexpectedly has '$1'"; fi; }
 want_posted() { cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1" || note "no posted comment has '$1'"; }
 no_gh() { [ ! -e "$FX/gh.log" ] || note "gh ran but should not have"; }
+# Total fake seconds slept under $FX/clock. A --poll=0 pause logs a 0, so assert the total.
+slept() { if [ -f "$FX/sleep.log" ]; then awk '{s += $1} END {print s + 0}' "$FX/sleep.log"; else echo 0; fi; }
 want_order() { # <first> <second>: both in gh.log, first line number lower
     local a b
     a=$(grep -nF -- "$1" "$FX/gh.log" 2>/dev/null | head -n 1 | cut -d: -f1)
@@ -54,19 +56,45 @@ want_order() { # <first> <second>: both in gh.log, first line number lower
 cat > "$TMP/shims/gh" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FX/gh.log"
+# _rl <key>: while $FX/rl.<key> holds a count above 0, burn one and fail with a GraphQL rate limit
+# ($FX/rl.msg, when present, replaces the error line).
+_rl() {
+    local n=0
+    [ -f "$FX/rl.$1" ] && n=$(cat "$FX/rl.$1")
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > "$FX/rl.$1"
+        if [ -f "$FX/rl.msg" ]; then cat "$FX/rl.msg" >&2; else echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; fi
+        exit 1
+    fi
+    return 0
+}
+# _pr_src: sets src to the PR JSON this read sees. $FX/fail.read.after=N fails every PR read after the Nth.
+_pr_src() {
+    local left=0 reads=0
+    if [ -f "$FX/fail.read.after" ]; then
+        [ -f "$FX/reads" ] && reads=$(cat "$FX/reads")
+        reads=$((reads + 1))
+        echo "$reads" > "$FX/reads"
+        if [ "$reads" -gt "$(cat "$FX/fail.read.after")" ]; then
+            [ -f "$FX/fail.read.msg" ] && cat "$FX/fail.read.msg" >&2
+            exit 1
+        fi
+    fi
+    [ -f "$FX/pr.live.left" ] && left=$(cat "$FX/pr.live.left")
+    src="$FX/pr.json"
+    if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > "$FX/pr.live.left"
+        src="$FX/pr.live.json"
+    fi
+}
 case "${1:-} ${2:-}" in
     "pr view")
-        [ -e "$FX/fail.pr-view" ] && exit 1
+        _rl pr-view; [ -e "$FX/fail.pr-view" ] && { cat "$FX/fail.pr-view" >&2; exit 1; }
         case " $* " in
             *" --json author "*) if [ -f "$FX/author" ]; then cat "$FX/author"; else echo a-jay85; fi; exit 0 ;;
         esac
-        left=0
-        [ -f "$FX/pr.live.left" ] && left=$(cat "$FX/pr.live.left")
-        src="$FX/pr.json"
-        if [ "$left" -gt 0 ]; then
-            echo $((left - 1)) > "$FX/pr.live.left"
-            src="$FX/pr.live.json"
-        fi
+        _pr_src
         expr=""; prev=""
         for x in "$@"; do
             [ "$prev" = "--jq" ] && expr=$x
@@ -80,12 +108,24 @@ case "${1:-} ${2:-}" in
             prev=$x
         done
         [ -n "$f" ] || exit 1
+        _rl comment
+        if [ -e "$FX/rl.comment.landed" ]; then
+            # A write that landed before the rate-limit error came back.
+            rm -f "$FX/rl.comment.landed"
+            n=$(( $(ls "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' ') + 1 ))
+            cp "$f" "$FX/posted.$n.md"
+            jq -nc --rawfile b "$f" --argjson id "$((4000 + n))" --arg t "$(printf '2026-11-23T10:00:%02dZ' "$n")" \
+                '{id:$id,created_at:$t,author_association:"OWNER",user:{login:"owner",type:"User"},body:$b}' >> "$FX/comments.ndjson"
+            echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2
+            exit 1
+        fi
         n=$(( $(ls "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' ') + 1 ))
         cp "$f" "$FX/posted.$n.md"
         jq -nc --rawfile b "$f" --argjson id "$((4000 + n))" --arg t "$(printf '2026-11-23T10:00:%02dZ' "$n")" \
             '{id:$id,created_at:$t,author_association:"OWNER",user:{login:"owner",type:"User"},body:$b}' >> "$FX/comments.ndjson" ;;
     "pr edit")
-        [ -e "$FX/fail.edit" ] && exit 1
+        _rl edit
+        [ -e "$FX/fail.edit" ] && { cat "$FX/fail.edit" >&2; exit 1; }
         # A carry adds human-approved; CI then writes its record, and the head may move.
         case " $* " in
             *" --add-label human-approved "*)
@@ -93,16 +133,23 @@ case "${1:-} ${2:-}" in
                 [ -f "$FX/pr.after-label.json" ] && cp "$FX/pr.after-label.json" "$FX/pr.json" ;;
         esac
         exit 0 ;;
-    "pr merge") [ -e "$FX/fail.merge" ] && exit 1; exit 0 ;;
+    "pr merge") _rl merge; [ -e "$FX/fail.merge" ] && { cat "$FX/fail.merge" >&2; exit 1; }; exit 0 ;;
+    "api graphql") _rl graphql; if [ -f "$FX/rl.reset" ]; then cat "$FX/rl.reset"; else echo 2000-01-01T00:00:00Z; fi ;;
+    "api rate_limit") echo 0 ;;
     "api user") echo owner ;;
     "api --paginate")
-        [ -e "$FX/fail.comments" ] && exit 1
+        _rl paginate; [ -e "$FX/fail.comments" ] && { cat "$FX/fail.comments" >&2; exit 1; }
         jq -s . "$FX/comments.ndjson" ;;
     api\ repos/*/pulls/*)
         # .base.ref reads $FX/base; any other --jq (the PR body) reads $FX/body.
         case " $* " in
             *" .base.ref "*) [ -f "$FX/base" ] && cat "$FX/base" ;;
-            *) [ -f "$FX/body" ] && cat "$FX/body" ;;
+            *" --jq "*) [ -f "$FX/body" ] && cat "$FX/body" ;;
+            *)
+                # The REST PR read (no --jq): the REST shape of the PR JSON this read sees.
+                _rl pulls
+                _pr_src
+                jq '{state: (if .state == "OPEN" then "open" else "closed" end), merged: (.state == "MERGED"), head: {sha: .headRefOid, ref: .headRefName}, labels: [.labels[] | {name: .name}]}' "$src" ;;
         esac
         exit 0 ;;
     api\ repos/*) cat "$FX/tree" ;;
@@ -112,6 +159,11 @@ SHIM
 cat > "$TMP/shims/launchctl" <<'SHIM'
 #!/usr/bin/env bash
 printf '%q ' "$@" >> "$FX/launchctl.log"; printf '\n' >> "$FX/launchctl.log"
+if [ "${1:-}" = submit ] && [ "${3:-}" != "${3#com.ibl5.prburndown-job-}" ] && [ -f "$FX/launchctl.run" ]; then
+    a=("$@"); i=0
+    while [ "$i" -lt "${#a[@]}" ] && [ "${a[$i]}" != -- ]; do i=$((i + 1)); done
+    ( "${a[@]:$((i + 1))}" </dev/null >/dev/null 2>&1 & )
+fi
 if [ -x "$FX/launchctl.hook" ]; then "$FX/launchctl.hook"; rm -f "$FX/launchctl.hook"; fi
 printf 'PID\tStatus\tLabel\n'
 left=0
@@ -121,6 +173,11 @@ if [ "$left" -gt 0 ] && [ -f "$FX/launchctl.out" ]; then
     cat "$FX/launchctl.out"
 fi
 exit 0
+SHIM
+cat > "$TMP/shims/claude" <<'SHIM'
+#!/usr/bin/env bash
+echo "claude shim: a case launched claude without its own shim" >&2
+exit 99
 SHIM
 cat > "$TMP/shims/pgrep" <<'SHIM'
 #!/usr/bin/env bash
@@ -159,7 +216,29 @@ if [ "${1:-}" = "-o" ] && [ "${2:-}" = "command=" ] && [ "${3:-}" = "-p" ] && [ 
 fi
 exec /bin/ps "$@"
 SHIM
-chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps"
+# Clock shims, opt-in per case: with no $FX/clock they run the real tools, so other cases keep real time.
+# With $FX/clock, `date +%s` prints it and `sleep N` logs N to sleep.log and moves the clock on.
+cat > "$TMP/shims/sleep" <<'SHIM'
+#!/usr/bin/env bash
+clk="${FX:-/nonexistent}/clock"
+[ -f "$clk" ] || exec /bin/sleep "$@"
+echo "${1:-0}" >> "$FX/sleep.log"
+echo $(( $(cat "$clk") + ${1:-0} )) > "$clk"
+if [ -f "$FX/pr.on-sleep.json" ]; then mv "$FX/pr.on-sleep.json" "$FX/pr.json"; fi
+if [ -f "$FX/comments.on-sleep.ndjson" ]; then
+    cat "$FX/comments.on-sleep.ndjson" >> "$FX/comments.ndjson"
+    rm -f "$FX/comments.on-sleep.ndjson"
+fi
+exit 0
+SHIM
+cat > "$TMP/shims/date" <<'SHIM'
+#!/usr/bin/env bash
+clk="${FX:-/nonexistent}/clock"
+if [ -f "$clk" ] && [ "$#" -eq 1 ] && [ "$1" = +%s ]; then cat "$clk"; exit 0; fi
+exec /bin/date "$@"
+SHIM
+chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/pgrep" "$TMP/shims/lsof" "$TMP/shims/ps" "$TMP/shims/claude" \
+    "$TMP/shims/sleep" "$TMP/shims/date"
 
 # ---------------------------------------------------------------------------
 # Fixture repo: the script under test, bin/lib, and a prefire-verify stub.
@@ -444,6 +523,15 @@ verdict_notes_arms() {
     want_out "RESULT: armed"
     want_gh "pr merge $PR"
 }
+verdict_quotes_marker_arms() {
+    fresh verdict_quotes_marker_arms
+    seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40" \
+        'Watch: every owner-approve comment now has a hidden `<!-- owner-approve:post id=` line.'
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_gh "pr merge $PR"
+}
 verdict_stale_tree() {
     fresh verdict_stale_tree
     seed_sticky owner READY "**Reviewed tree:** $B40"
@@ -676,6 +764,46 @@ arm_merge_fail_rollback() {
     run_oa "$PR" "ok"
     want_rc 4
     want_order "pr merge $PR" "--remove-label human-approved"
+}
+# Characterization: non-rate-limit refusals keep today's text and never sleep.
+oa_poll_reread_fail_refuses() {
+    fresh oa_poll_reread_fail_refuses
+    seed_ready
+    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
+    echo 2 > "$FX/pr.live.left"
+    echo 1 > "$FX/fail.read.after"
+    # shellcheck disable=SC2046
+    run_oa "$PR" "ok" $(live_flags)
+    want_rc 4
+    want_out "could not re-read PR 777 while waiting for the post-plan run."
+    want_posted "<!-- owner-approve:refused -->"
+    refute_gh "pr merge"
+    want_gh "api repos/a-jay85/IBL5/pulls/777"
+}
+oa_merge_http_error_refuses() {
+    fresh oa_merge_http_error_refuses
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+    printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    want_gh "--remove-label human-approved"
+    refute_gh "--disable-auto"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept on a non-rate-limit error"
+}
+oa_edit_http_error_refuses() {
+    fresh oa_edit_http_error_refuses
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+    printf 'HTTP 500: Internal Server Error\n' > "$FX/fail.edit"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "adding the human-approved label failed, so auto-merge was not armed."
+    refute_gh "pr merge"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept on a non-rate-limit error"
 }
 pr_closed() {
     fresh pr_closed
@@ -1020,6 +1148,13 @@ docs_route_through_script() {
     grep -qF -- 'bin/owner-approve N "<words>" --detach' "$skill" || note "the skill does not route chat approvals through --detach"
     if grep -qF 'gh pr comment N --body' "$rule"; then note "the manual comment command survives in the rule"; fi
 }
+docs_prep_job_launch_routes_through_refire() {
+    local skill="$REPO/.claude/skills/pr-burndown/SKILL.md"
+    OUT=""
+    if grep -qF 'nohup env CLAUDE_HEADLESS=1 claude -p' "$skill"; then note "the skill still launches prep jobs with nohup"; fi
+    grep -qxF 'bin/pr-refire-after-job N --launch "$D/jobs/pN.txt"' "$skill" \
+        || note "the skill does not launch prep jobs through --launch"
+}
 
 # ---------------------------------------------------------------------------
 # Carry cases: a plain approval follows a new head whose PR diff is unchanged
@@ -1166,10 +1301,44 @@ fix_first_missing_plan_exit_unchanged() {
     run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
     want_rc 6
     want_out "RESULT: fix-first-recorded"
-    want_out "owner amendment not recorded (exit 3); the approval comment is posted"
-    want_out "no plan file for branch amend-fix_first_missing_plan_exit_unchanged"
+    want_out "has no plan file (plan-blind)"
+    if command grep -qF 'owner amendment not recorded' <<< "$OUT"; then note "plan-blind run still warned"; fi
     [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
     [ -f "$FX/posted.1.md" ] || note "no approval comment posted"
+}
+record_plan_blind_result() {
+    fresh record_plan_blind_result
+    amend_pr
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 0
+    want_out "RESULT: plan-blind"
+    [ -z "$(ls -A "$FX/home/claude-plans")" ] || note "something was created under claude-plans"
+}
+record_plan_ambiguous_refused() {
+    fresh record_plan_ambiguous_refused
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-record_plan_ambiguous_refused.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-record_plan_ambiguous_refused.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+    want_out "but one may exist"
+}
+record_plans_dir_missing_refused() {
+    fresh record_plans_dir_missing_refused
+    amend_pr
+    run_oa_env HOME="$FX/home" PLAN_DIR="$FX/no-such-dir" "$OA" "$PR" --record-amendments
+    want_rc 1
+    want_out "RESULT: refused"
+}
+fix_first_plan_ambiguous_warns() {
+    fresh fix_first_plan_ambiguous_warns
+    amend_pr
+    printf '# Plan\n' > "$FX/home/claude-plans/a-amend-fix_first_plan_ambiguous_warns.md"
+    printf '# Plan\n' > "$FX/home/claude-plans/b-amend-fix_first_plan_ambiguous_warns.md"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
+    want_rc 6
+    want_out "owner amendment not recorded (exit 3)"
 }
 record_amendments_backfills_once() {
     fresh record_amendments_backfills_once
@@ -1528,6 +1697,19 @@ run_prra_fg() { # [env assignment]: the whole waiter in the foreground, head mov
     want_rc 0
     grep -qF -- '--auto' "$FX/refire.log" 2>/dev/null || note "post-plan-now --auto did not run"
 }
+prra_claude_shim() { # <exit code> [sleep seconds]: per-case claude ahead of $TMP/shims
+    mkdir -p "$FX/bin"
+    { echo '#!/usr/bin/env bash'
+      echo 'printf "claude-shim headless=%s pwd=%s\n" "${CLAUDE_HEADLESS:-}" "$PWD"'
+      echo "sleep ${2:-0}"; echo "exit $1"; } > "$FX/bin/claude"
+    chmod +x "$FX/bin/claude"
+    printf 'prompt for #%s\n' "$PR" > "$FX/p$PR.txt"
+}
+run_prra_launch() { # [env assignments...]: --launch call with the per-case shim
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=1 "$@" \
+        "$PRRA" "$PR" --launch "$FX/p$PR.txt"
+}
+prra_wait_file() { local i=0; while [ ! -s "$1" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done; }
 prra_then_finish_chains() {
     fresh prra_then_finish_chains
     run_prra_fg
@@ -1544,6 +1726,261 @@ prra_rejects_then_finish_value() {
     run_prra --then-finish=x
     want_rc 2
     want_out "unknown arg"
+}
+prra_head_not_moved_dms() {
+    fresh prra_head_not_moved_dms
+    echo passed > "$FX/r.txt"
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/r.txt" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+    grep -qxF "PR #$PR: prep job ended, post-plan not fired (head did not move). See $FX/w$PR.out and $FX/r.txt" "$FX/dm.log" 2>/dev/null \
+        || note "the head-did-not-move DM changed: $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran although the head did not move"
+    grep -qF 'skip: head did not move (' "$FX/w$PR.out" 2>/dev/null || note "the waiter log lacks the head-did-not-move skip line"
+}
+prra_no_result_head_moved_fires() {
+    fresh prra_no_result_head_moved_fires
+    local pre=1111111
+    case "$H" in 1111111*) pre=2222222 ;; esac
+    rm -f "$FX/p$PR.result"
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/p$PR.result" --pre-sha "$pre" --wt "$WT"
+    want_rc 0
+    grep -qF -- '--auto' "$FX/refire.log" 2>/dev/null || note "a moved head with no .result did not fire post-plan"
+    if grep -qF 'no result' "$FX/dm.log" 2>/dev/null; then note "a moved head was reported as a no-result skip"; fi
+}
+prra_no_result_run() { # the waiter in the foreground, pid gone, result at p$PR.result, head unmoved
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/p$PR.result" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+}
+prra_want_dm() { # <exact DM line>: and post-plan never ran
+    grep -qxF "$1" "$FX/dm.log" 2>/dev/null || note "DM is not '$1': $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
+prra_no_result_dms_exit_code() {
+    fresh prra_no_result_dms_exit_code
+    rm -f "$FX/p$PR.result"
+    echo 137 > "$FX/p$PR.rc"
+    echo log > "$FX/p$PR.log"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code 137), post-plan not fired. Job log: $FX/p$PR.log. See $FX/w$PR.out"
+    grep -qF 'skip: job exited with no result (exit code 137); head did not move' "$FX/w$PR.out" 2>/dev/null || note "the waiter log lacks the no-result skip line"
+}
+prra_empty_result_no_rc_dms_unknown() {
+    fresh prra_empty_result_no_rc_dms_unknown
+    : > "$FX/p$PR.result"
+    rm -f "$FX/p$PR.rc" "$FX/p$PR.log"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired. See $FX/w$PR.out"
+}
+prra_no_result_garbage_rc_unknown() {
+    fresh prra_no_result_garbage_rc_unknown
+    rm -f "$FX/p$PR.result" "$FX/p$PR.log"
+    printf '12abc\n' > "$FX/p$PR.rc"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired. See $FX/w$PR.out"
+}
+prra_no_result_unreadable_head() {
+    fresh prra_no_result_unreadable_head
+    rm -f "$FX/p$PR.result" "$FX/p$PR.rc" "$FX/p$PR.log"
+    touch "$FX/fail.pr-view"
+    prra_no_result_run
+    prra_want_dm "PR #$PR: prep job exited with no result (exit code unknown), post-plan not fired (could not read the PR head). See $FX/w$PR.out"
+}
+prra_launch_hands_off_pid_and_rc() {
+    fresh prra_launch_hands_off_pid_and_rc
+    prra_claude_shim 5
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_out "prep job for #$PR started (launchd job com.ibl5.prburndown-job-$PR-"
+    local jp f
+    jp=$(cat "$FX/p$PR.pid" 2>/dev/null)
+    case "$jp" in ''|*[!0-9]*) note "the pid file is not numeric: '$jp'" ;; esac
+    want_out "pid $jp)"
+    prra_wait_file "$FX/p$PR.rc"
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 5 ] || note "the .rc file does not read 5"
+    grep -qE 'claude-shim headless=1 pwd=.*/fix$' "$FX/p$PR.log" 2>/dev/null || note "claude did not run headless from the caller's cwd: $(cat "$FX/p$PR.log" 2>/dev/null)"
+    sleep 0.5
+    for f in "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh; do
+        [ ! -e "$f" ] || note "the job script did not delete itself: $f"
+    done
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid "$jp" --result "$FX/p$PR.result" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+    grep -qF 'prep job exited with no result (exit code 5)' "$FX/dm.log" 2>/dev/null || note "the waiter did not DM exit code 5: $(cat "$FX/dm.log" 2>/dev/null)"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
+prra_launch_submit_argv_env() {
+    fresh prra_launch_submit_argv_env
+    prra_claude_shim 0 2
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    local line script
+    line=$(grep -F "submit -l com.ibl5.prburndown-job-$PR-" "$FX/launchctl.log" 2>/dev/null)
+    [ -n "$line" ] || note "no prep-job submit line"
+    grep -qF '/opt/homebrew/bin' <<< "$line" || note "the submit PATH lacks /opt/homebrew/bin"
+    grep -qF "$FX/home/.local/bin" <<< "$line" || note "the submit PATH lacks the expanded .local/bin"
+    if grep -qF '$HOME' <<< "$line"; then note "the submit argv has a literal \$HOME"; fi
+    if grep -qF " ''" <<< "$line"; then note "the submit argv has an empty value"; fi
+    script=$(cat "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh 2>/dev/null)
+    grep -qF "$FX/bin/claude" <<< "$script" || note "the job script lacks the absolute claude path"
+    grep -qF 'CLAUDE_HEADLESS=1' <<< "$script" || note "the job script lacks CLAUDE_HEADLESS=1"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_clears_stale_files() {
+    fresh prra_launch_clears_stale_files
+    echo 'old passed' > "$FX/p$PR.result"
+    echo 0 > "$FX/p$PR.rc"
+    echo 1 > "$FX/p$PR.pid"
+    prra_claude_shim 3
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    local i=0
+    while [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" != 3 ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 3 ] || note "the .rc file does not read 3"
+    [ ! -e "$FX/p$PR.result" ] || note "the old result survived"
+    [ "$(cat "$FX/p$PR.pid" 2>/dev/null)" != 1 ] || note "the old pid survived"
+}
+prra_launch_refuses_live_job() {
+    fresh prra_launch_refuses_live_job
+    list_label "com.ibl5.prburndown-job-$PR-1700000000" 5
+    prra_claude_shim 0
+    # PRRA_POLL=0: a launcher that skips the live-job guard fails its pid wait at once instead of after 30s.
+    run_prra_launch PRRA_POLL=0
+    want_rc 7
+    want_out "a prep job for #$PR is already live"
+    refute_lc "submit"
+}
+prra_launch_busy_near_miss_other_pr() {
+    fresh prra_launch_busy_near_miss_other_pr
+    list_label "com.ibl5.prburndown-job-${PR}9-1700000000" 5
+    prra_claude_shim 0
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_refuses_live_waiter() { # the waiter has not read the last job's result yet
+    fresh prra_launch_refuses_live_waiter
+    list_label "com.ibl5.pr-refire-$PR" 5
+    prra_claude_shim 0
+    echo 'blocked: rebase conflict' > "$FX/p$PR.result"
+    run_prra_launch PRRA_POLL=0
+    want_rc 7
+    want_out "waiter com.ibl5.pr-refire-$PR is still live"
+    refute_lc "submit"
+    grep -qxF 'blocked: rebase conflict' "$FX/p$PR.result" 2>/dev/null || note "the unread result was removed"
+}
+prra_launch_waiter_near_miss_other_pr() {
+    fresh prra_launch_waiter_near_miss_other_pr
+    list_label "com.ibl5.pr-refire-${PR}9" 5
+    prra_claude_shim 0
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_starts_no_waiter() {
+    fresh prra_launch_starts_no_waiter
+    prra_claude_shim 0 1
+    touch "$FX/launchctl.run"
+    run_prra_launch
+    want_rc 0
+    want_out "pid $(cat "$FX/p$PR.pid" 2>/dev/null))"
+    refute_lc "submit -l com.ibl5.pr-refire-$PR "
+    [ ! -e "$(prra_job_script)" ] || note "a waiter script was written"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_start_timeout_removes_label() {
+    fresh prra_launch_start_timeout_removes_label
+    prra_claude_shim 0
+    run_prra_launch PRRA_POLL=0
+    want_rc 2
+    want_out "did not start"
+    want_lc "remove com.ibl5.prburndown-job-$PR-"
+}
+prra_rejects_launch_waiter_flags() {
+    fresh prra_rejects_launch_waiter_flags
+    prra_claude_shim 0
+    local flag
+    for flag in pid pre-sha then-finish wt log; do
+        case "$flag" in
+            pid) set -- --pid 1 ;;
+            pre-sha) set -- --pre-sha abcdef1 ;;
+            then-finish) set -- --then-finish ;;
+            wt) set -- --wt "$WT" ;;
+            log) set -- --log "$FX/w.out" ;;
+        esac
+        run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/p$PR.txt" "$@"
+        want_rc 2
+        want_out "takes only --result"
+        refute_lc "submit"
+    done
+}
+prra_rejects_launch_value_form() {
+    fresh prra_rejects_launch_value_form
+    prra_claude_shim 0
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch="$FX/p$PR.txt"
+    want_rc 2
+    want_out "unknown arg: --launch="
+    refute_lc "submit"
+}
+prra_rejects_launch_missing_prompt() {
+    fresh prra_rejects_launch_missing_prompt
+    prra_claude_shim 0
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/none.txt"
+    want_rc 2
+    want_out "missing or empty"
+    : > "$FX/empty.txt"
+    run_oa_env HOME="$FX/home" PATH="$FX/bin:$PATH" PRRA_POLL=0 "$PRRA" "$PR" --launch "$FX/empty.txt"
+    want_rc 2
+    refute_lc "submit"
+}
+prra_launch_survives_descendant_kill() {
+    fresh prra_launch_survives_descendant_kill
+    if [ "$(uname -s)" != Darwin ]; then
+        # Off macOS, check the portable half: the job reaches launchd through launchctl submit
+        # (the stub), so it is never a child of the launcher. A nohup launch skips the submit.
+        echo "SKIP prra_launch_survives_descendant_kill: the real-launchd kill half needs macOS"
+        prra_claude_shim 6
+        touch "$FX/launchctl.run"
+        run_prra_launch
+        want_rc 0
+        want_lc "submit -l com.ibl5.prburndown-job-$PR-"
+        prra_wait_file "$FX/p$PR.rc"
+        return 0
+    fi
+    prra_claude_shim 6 4
+    ( cd "$TMP/fix" && exec env HOME="$FX/home" PATH="$FX/bin:$PATH" LAUNCHCTL_CMD=/bin/launchctl \
+        PRRA_POLL=2 "$PRRA" "$PR" --launch "$FX/p$PR.txt" > "$FX/launcher.out" 2>&1 ) &
+    local lp=$! seen i jp f label=""
+    seen=" $lp "
+    # T3 Code's tracker: poll the process table and record every descendant of the launcher by ppid.
+    for i in $(seq 1 40); do
+        seen="$seen$(/bin/ps -A -o pid=,ppid= | awk -v s="$seen" 'BEGIN{n=split(s,a," "); for(k=1;k<=n;k++) t[a[k]]=1} {p[$1]=$2} END{do{c=0; for(x in p) if(!(x in t) && (p[x] in t)){t[x]=1; c=1; printf "%s ", x}} while(c)}')"
+        [ -s "$FX/p$PR.pid" ] && [ "$i" -gt 3 ] && break
+        sleep 0.25
+    done
+    jp=$(cat "$FX/p$PR.pid" 2>/dev/null)
+    [ -n "$jp" ] || note "the prep job wrote no pid: $(cat "$FX/launcher.out" 2>/dev/null)"
+    for i in $seen; do kill -KILL "$i" 2>/dev/null; done
+    wait "$lp" 2>/dev/null; sleep 1
+    case "$seen" in *" $jp "*) note "the prep job was a tracked descendant of the launcher" ;; esac
+    kill -0 "$jp" 2>/dev/null || note "the prep job died with the launcher's tracked descendants"
+    prra_wait_file "$FX/p$PR.rc"
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 6 ] || note "the prep job did not write its exit code after the kill"
+    for f in "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*; do
+        [ -e "$f" ] || continue
+        f=${f##*/}; label="com.ibl5.${f%%.sh*}"
+    done
+    [ -z "${label:-}" ] || /bin/launchctl remove "$label" 2>/dev/null
 }
 
 # --- re-fire after a worktree-DB prefire failure ---------------------------
@@ -1927,16 +2364,280 @@ finish_fix_first_refire_head_moved() {
     refute_gh "--add-label"
 }
 
+# ---------------------------------------------------------------------------
+# GitHub rate limits: waits on a fake clock ($FX/clock), then re-checks
+# ---------------------------------------------------------------------------
+rl_fresh() { # <case>: a READY verdict on a fake clock
+    fresh "$1"
+    seed_ready
+    echo 1800000000 > "$FX/clock"
+}
+oa_rl_startup_read_waits_then_arms() {
+    rl_fresh oa_rl_startup_read_waits_then_arms
+    echo 1 > "$FX/rl.pr-view"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "gh-retry: rate limited (graphql): sleeping 30s"
+    want_gh "api graphql"
+    refute_out "Not armed"
+}
+oa_rl_carry_never_waits() {
+    carry_c oa_rl_carry_never_waits
+    echo 1800000000 > "$FX/clock"
+    echo 1 > "$FX/rl.pr-view"
+    run_carry
+    want_out "RESULT: not-carried"
+    want_out "reason=delta-error: could not read PR"
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "carry slept"
+}
+approvals_posted() { grep -l '^<!-- owner-approve mode=' "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' '; }
+oa_rl_approval_post_waits_once() {
+    rl_fresh oa_rl_approval_post_waits_once
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(approvals_posted)" = 1 ] || note "approval posted $(approvals_posted) times"
+    want_gh "api user"
+}
+oa_rl_post_landed_not_reposted() {
+    rl_fresh oa_rl_post_landed_not_reposted
+    : > "$FX/rl.comment.landed"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "rate limited (graphql)"
+    [ "$(approvals_posted)" = 1 ] || note "approval posted $(approvals_posted) times"
+}
+oa_rl_old_same_text_still_posts() { # an earlier run's identical refusal is not this run's copy
+    rl_fresh oa_rl_old_same_text_still_posts
+    seed_plain_approval
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $(cat "$FX/tree")"
+    jq -nc --arg b $'Not armed by bin/owner-approve: the verdict is NOT READY.\n\n<!-- owner-approve:refused -->' \
+        '{user:{login:"owner"},body:$b}' >> "$FX/comments.ndjson"
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" --finish --poll=0
+    want_rc 4
+    want_out "rate limited (graphql)"
+    want_posted "<!-- owner-approve:refused -->"
+}
+oa_post_one_line_body_once() { # no caller sends one line today; the text must still post once
+    fresh oa_post_one_line_body_once
+    local fn
+    fn=$(sed -n '/^_oa_post() {/,/^}/p' "$OA")
+    OUT=$(env tmpd="$FX" OA_PR="$PR" OA_REPO=a-jay85/IBL5 PATH="$TMP/shims:$PATH" \
+        bash -c "$fn"$'\n''_oa_post "only line"' 2>&1); RC=$?
+    want_rc 0
+    [ "$(grep -cF 'only line' "$FX/posted.1.md" 2>/dev/null)" = 1 ] || note "text not posted exactly once"
+    [ "$(sed -n '$p' "$FX/posted.1.md" 2>/dev/null)" = "only line" ] || note "text is not the last line"
+    grep -qF '<!-- owner-approve:post id=' <<< "$(sed -n 1p "$FX/posted.1.md" 2>/dev/null)" || note "id line is not first"
+}
+oa_rl_secondary_post_not_retried() {
+    rl_fresh oa_rl_secondary_post_not_retried
+    echo 'HTTP 403: You have exceeded a secondary rate limit' > "$FX/rl.msg"
+    echo 1 > "$FX/rl.comment"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "posting the approval comment failed. Nothing else was done."
+    refute_gh "api graphql"
+}
+on_sleep_pr() { # <head> [state] [labels json]: the PR the next fake sleep swaps in
+    jq -nc --arg h "$1" --arg b "case/$CASE" --arg s "${2:-OPEN}" --argjson l "${3:-[]}" \
+        '{state:$s,headRefOid:$h,headRefName:$b,labels:$l}' > "$FX/pr.on-sleep.json"
+}
+merges() { grep -c '^pr merge .*--squash' "$FX/gh.log" 2>/dev/null; } # arming merges only
+oa_rl_merge_waits_then_arms() {
+    rl_fresh oa_rl_merge_waits_then_arms
+    echo 1 > "$FX/rl.merge"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "re-checking PR 777 before arming"
+    [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    refute_gh "--disable-auto"
+}
+oa_rl_label_waits_then_arms() {
+    rl_fresh oa_rl_label_waits_then_arms
+    echo 1 > "$FX/rl.edit"
+    run_oa "$PR" "ok"
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_gh "--remove-label"
+}
+oa_rl_label_settle_refuses_removes() { # a rate-limited label write may have landed
+    rl_fresh oa_rl_label_settle_refuses_removes
+    echo 1 > "$FX/rl.edit"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 0 ] || note "merge ran $(merges) times, want 0"
+}
+oa_rl_label_deadline_removes() {
+    rl_fresh oa_rl_label_deadline_removes
+    echo 999 > "$FX/rl.edit"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_out "adding the human-approved label failed, so auto-merge was not armed."
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 0 ] || note "merge ran $(merges) times, want 0"
+}
+oa_rl_label_prior_label_kept() {
+    rl_fresh oa_rl_label_prior_label_kept
+    write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    echo 1 > "$FX/rl.edit"
+    on_sleep_pr "$B40" OPEN '[{"name":"human-approved"}]'
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    refute_gh "--remove-label"
+}
+oa_rl_settle_head_moved_refuses() {
+    rl_fresh oa_rl_settle_head_moved_refuses
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "during a GitHub rate-limit wait"
+    want_gh "--remove-label human-approved"
+    [ "$(merges)" = 1 ] || note "merge ran $(merges) times after the head moved"
+    # The rate-limited merge may have landed, so the refusal turns auto-merge off.
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_posted "<!-- owner-approve:refused -->"
+    refute_out "may still be on"
+}
+oa_rl_merge_deadline_disable_fails() { # the limit outlasts the deadline, so the disable fails too
+    rl_fresh oa_rl_merge_deadline_disable_fails
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_gh "--disable-auto"
+    want_out "turning auto-merge off failed; check it by hand"
+    want_posted "Auto-merge may still be on."
+}
+oa_rl_merge_retry_other_error_disables() { # rate limited once, then a different failure
+    rl_fresh oa_rl_merge_retry_other_error_disables
+    echo 1 > "$FX/rl.merge"
+    printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    [ "$(merges)" = 2 ] || note "merge ran $(merges) times, want 2"
+    want_gh "--disable-auto"
+}
+oa_rl_settle_new_verdict_refuses() {
+    local body
+    rl_fresh oa_rl_settle_new_verdict_refuses
+    echo 1 > "$FX/rl.merge"
+    body="**NOT READY** · 2026-11-12 · auto-merge held"$'\n'"**Reviewed tree:** $(cat "$FX/tree")"$'\n'"Reviewer: opus"$'\n''<!-- pr-ready-verdict -->'
+    jq -nc --arg u owner --arg b "$body" '{user:{login:$u},body:$b}' > "$FX/comments.on-sleep.ndjson"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "the verdict is NOT READY."
+    want_posted "<!-- owner-approve:refused -->"
+    want_gh "--remove-label human-approved"
+    refute_out "RESULT: armed"
+}
+oa_rl_settle_live_run_refuses() {
+    rl_fresh oa_rl_settle_live_run_refuses
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$H" OPEN '[{"name":"post-plan-running"}]'
+    run_oa "$PR" "ok" --poll=0 --timeout=1
+    want_rc 5
+    want_out "was still live after 1s"
+    want_gh "--remove-label human-approved"
+    refute_out "RESULT: armed"
+    [ "$(merges)" = 1 ] || note "merge ran $(merges) times, want 1"
+}
+poll_live() { # <case> <live reads left> [poll-read state]: the startup read sees a live
+    # OPEN PR; the poll reads after it see pr.json in the given state
+    fresh "$1"
+    seed_ready
+    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
+    echo "$2" > "$FX/pr.live.left"
+    write_pr "$H" "${3:-OPEN}"
+    # shellcheck disable=SC2046
+    run_oa "$PR" "ok" $(live_flags)
+}
+oa_poll_rest_state_mapping() {
+    local s
+    for s in OPEN CLOSED MERGED; do
+        poll_live "oa_poll_rest_state_mapping_$s" 1 "$s"
+        want_out "re-read PR 777: state $s"
+    done
+}
+oa_poll_skips_graphql() {
+    local one three
+    poll_live oa_poll_skips_graphql_1 1
+    one=$(grep -c '^pr view' "$FX/gh.log")
+    poll_live oa_poll_skips_graphql_3 3
+    three=$(grep -c '^pr view' "$FX/gh.log")
+    [ "$one" = "$three" ] || note "pr view ran $one times with 1 poll, $three with 3"
+    want_gh "api repos/a-jay85/IBL5/pulls/777"
+}
+oa_rl_cap_foreground_timeout() {
+    rl_fresh oa_rl_cap_foreground_timeout
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok" --timeout=30
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    want_out "no wait time left before the deadline"
+    [ "$(slept)" = 30 ] || note "slept $(slept)s, want 30"
+}
+oa_rl_cap_foreground_default() {
+    rl_fresh oa_rl_cap_foreground_default
+    echo 999 > "$FX/rl.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    [ "$(slept)" = 240 ] || note "slept $(slept)s, want 240"
+}
+oa_rl_cap_detached_child() {
+    rl_fresh oa_rl_cap_detached_child
+    seed_plain_approval
+    echo 999 > "$FX/rl.merge"
+    run_oa_env HOME="$FX/home" OA_DETACHED_CHILD=1 "$OA" "$PR" --finish --timeout=600 --poll=0
+    want_rc 4
+    [ "$(slept)" = 600 ] || note "slept $(slept)s, want 600"
+}
+oa_rl_near_miss_refuses() {
+    rl_fresh oa_rl_near_miss_refuses
+    printf 'GraphQL: Could not resolve to a PullRequest with the number of 777.\n' > "$FX/fail.merge"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_out "so the human-approved label was removed again."
+    refute_gh "api graphql"
+    [ "$(slept)" = 0 ] || note "slept $(slept)s on a non-rate-limit failure"
+}
+oa_no_wait_no_settle() {
+    rl_fresh oa_no_wait_no_settle
+    run_oa "$PR" "ok"
+    want_out "RESULT: armed"
+    refute_out "re-checking PR"
+    refute_gh "api graphql"
+}
+
 ALL_CASES="
 body_literal body_option ids_unset ids_empty headless_refuses headless_empty_proceeds
 usage_unknown_flag usage_space_form no_repo_writes
 live_launchd_now live_launchd_fleet live_label live_pgrep_args live_pgrep_cwd live_near_miss live_timeout
 live_crash_fails_closed live_pgrep_args_bin_bash live_pgrep_cwd_bin_bash
-verdict_ready_arms verdict_notes_arms verdict_stale_tree verdict_none verdict_not_ready
+verdict_ready_arms verdict_notes_arms verdict_quotes_marker_arms verdict_stale_tree verdict_none verdict_not_ready
 verdict_unrecorded verdict_no_tree_line verdict_rereview_wins verdict_rereview_suffix verdict_banner_near_miss
 kept_scope_accepts kept_scope_no_heading kept_scope_empty_section kept_scope_no_phrase kept_scope_spoof_fence kept_scope_spoof_not_last kept_scope_unclosed_fence kept_scope_word_mismatch kept_scope_tree_word_near_miss kept_scope_terminal_near_miss kept_scope_replay_4214
 verdict_foreign_author verdict_ignores_approval_text verdict_gh_error
 arm_label_fail arm_merge_fail_rollback pr_closed
+oa_poll_reread_fail_refuses oa_merge_http_error_refuses oa_edit_http_error_refuses
+oa_rl_startup_read_waits_then_arms oa_rl_carry_never_waits
+oa_rl_approval_post_waits_once oa_rl_post_landed_not_reposted oa_rl_secondary_post_not_retried
+oa_rl_old_same_text_still_posts oa_post_one_line_body_once
+oa_rl_merge_waits_then_arms oa_rl_label_waits_then_arms oa_rl_settle_head_moved_refuses
+oa_rl_settle_new_verdict_refuses oa_rl_settle_live_run_refuses oa_no_wait_no_settle
+oa_rl_merge_deadline_disable_fails oa_rl_merge_retry_other_error_disables
+oa_rl_label_settle_refuses_removes oa_rl_label_deadline_removes oa_rl_label_prior_label_kept
+oa_poll_rest_state_mapping oa_poll_skips_graphql
+oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
 finish_prefire_fail finish_prefire_prereq finish_arms finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
@@ -1944,16 +2645,19 @@ refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_un
 refire_ppn_fails refire_never_starts
 carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms
 finish_kept_refire_arms finish_no_kept_no_refire
-docs_route_through_script
+docs_route_through_script docs_prep_job_launch_routes_through_refire
 fix_first_appends_amendment fix_first_second_run_appends_none fix_first_missing_plan_exit_unchanged
 record_amendments_backfills_once record_amendments_rejects_value_form record_amendments_headless_refused
+record_plan_blind_result record_plan_ambiguous_refused record_plans_dir_missing_refused fix_first_plan_ambiguous_warns
 detach_rejects_value_form detach_rejects_combos detach_headless_launches_nothing detach_second_run_busy detach_busy_near_miss
 detach_launches_finish_child detach_finish_launches_no_post detach_submit_argv_env
 detach_child_not_self_live detach_child_refuse_dms detach_child_timeout_dms detach_child_arms_no_dm detach_child_crash_dms
 detach_child_fixfirst_wins detach_child_fixfirst_unread_head_wins detach_child_foreign_fixfirst_ignored
 detach_child_env_unset_arms detach_child_env_empty_arms
 prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses
-prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value
+prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value prra_head_not_moved_dms prra_no_result_head_moved_fires prra_no_result_dms_exit_code prra_empty_result_no_rc_dms_unknown prra_no_result_garbage_rc_unknown prra_no_result_unreadable_head
+prra_launch_hands_off_pid_and_rc prra_launch_submit_argv_env prra_launch_clears_stale_files prra_launch_refuses_live_job prra_launch_busy_near_miss_other_pr prra_launch_starts_no_waiter prra_launch_refuses_live_waiter prra_launch_waiter_near_miss_other_pr
+prra_launch_start_timeout_removes_label prra_rejects_launch_waiter_flags prra_rejects_launch_value_form prra_rejects_launch_missing_prompt prra_launch_survives_descendant_kill
 prra_other_rc10_no_retry prra_main_db_line_no_retry prra_non10_with_db_line_no_retry prra_stale_db_line_no_retry prra_quoted_db_line_no_retry
 prra_db_retry_starts_and_stops prra_db_retry_fails_dms_once prra_db_retry_start_fails prra_db_retry_stop_fails_no_dm prra_db_line_matches_prefire_verify
 carry_postplan_fix_carries carry_relabels_when_label_present carry_never_arms carry_comment_is_inert

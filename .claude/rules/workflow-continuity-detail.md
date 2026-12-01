@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and where the auto-merge arming decision is made.
-last_verified: 2026-11-29
+last_verified: 2026-11-30
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -23,10 +23,9 @@ branch; it survives you closing Claude Code. Engine selection:
 - **No fallback session** (ADR-0284). A harness exit outside 0, 3, 7 and 76 posts the failure
   PR comment, sends the crash DM and exits with the harness rc. No `claude -p` session starts.
   A missing `$HARNESS/run` refuses with exit **1** before any lock or launchd job.
-  The env switch that forced the skill path is gone.
 - **No partial resume.** The harness runs Phase 5.5's plan-intent review itself
   (`harness/fidelity.py`), posts the sticky `<!-- pr-ready-verdict -->` comment, and feeds the
-  verdict to arming condition (12). It exits **0**, **1** or **3** only. It has no exit 4 and no Phase-5.5 re-entry.
+  verdict to arming condition (12). It exits **0**, **1** or **3** only.
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten
   on GitHub), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
@@ -35,7 +34,7 @@ branch; it survives you closing Claude Code. Engine selection:
   bounded step past its timeout, git calls included) or `precommit-hang`
   (`bin/pre-commit-hook` past 300 s). The `RESULT:` line names the step. When
   `bin/post-plan-fleet`'s 90-minute timeout fires, its DM names the last step started.
-  A skill re-run would hit the same wall, so the run stops for a human. After a usage limit,
+  The run stops for a human. After a usage limit,
   re-run `bin/post-plan-now` once it resets. After an expired login, run `claude`, `/login`, then re-run.
   A remote head that only adds merged stacked child PRs is adopted after the phase 6 review. The harness disarms, then reviews, runs CI and arms once more. A second move is `remote-head-diverged`.
   A conflict on a generated file flagged `regen_on_conflict` in the ladder's `GENERATED_FILES`
@@ -122,7 +121,7 @@ suppresses re-runs. It never ticks a matrix row, arms a PR or changes an arming 
 or a full run if stale: `tools/postplan-harness/README.md`
 § Held-unchanged skip and § Rebase-only mode.
 
-**Conflict autofix.** When a fleet run ends in a rebase conflict, `bin/post-plan-fleet` runs one `bin/postplan-fix --headless <PR>` per (PR, head SHA), recorded under `conflict-fix/<pr>` in the pr-cycle-watch state dir. On `result=committed` it re-fires post-plan once. That run replays it onto a newer `origin/master`, then proves, reviews and pushes. Any other fix result gives up, restores the worktree to the pre-fix head when the bot rebase is unpublished, and DMs the paste line. That includes `result=clean` (`gave-up-clean-unproven`, since a clean rebase writes no pre-merge manifest). A re-fire gives up the same way when it ends in a rebase conflict again (`gave-up-refire-conflict`), times out (`gave-up-refire-timeout`) or prints no `RESULT:` line (`gave-up-refire-no-result`). A re-fire with any other `RESULT:` line, such as FAILED, DECLINED or PAUSED, keeps its own outcome and leaves the bot rebase in the worktree. Outcome words: `conflict-fixed` (reason = the re-fire's outcome) and `conflict-fix-gave-up` (reason = why). `bin/pr-cycle` passes `--conflict-fix-prs=` by default. `PR_CYCLE_CONFLICT_AUTOFIX=0` turns it off. The tick's DIRTY rescue goes through `bin/pr-cycle` and takes the same route.
+**Conflict autofix.** When a fleet run ends in a rebase conflict, `bin/post-plan-fleet` runs one `bin/postplan-fix --headless <PR>` per (PR, head SHA), recorded under `conflict-fix/<pr>` in the pr-cycle-watch state dir. On `result=committed` it re-fires post-plan once. That run replays it onto a newer `origin/master`, then proves, reviews and pushes. Any other fix result gives up, restores the worktree to the pre-fix head when the bot rebase is unpublished, and DMs the paste line. That includes `result=clean` (`gave-up-clean-unproven`, since a clean rebase writes no pre-merge manifest). A re-fire gives up the same way when it ends in a rebase conflict again (`gave-up-refire-conflict`), times out (`gave-up-refire-timeout`) or prints no `RESULT:` line (`gave-up-refire-no-result`). A re-fire with any other `RESULT:` line, such as FAILED, DECLINED or PAUSED, keeps its own outcome and leaves the bot rebase in the worktree. Outcome words: `conflict-fixed` (reason = the re-fire's outcome) and `conflict-fix-gave-up` (reason = why). `bin/pr-cycle` passes `--conflict-fix-prs=` by default. `PR_CYCLE_CONFLICT_AUTOFIX=0` turns it off. The tick's DIRTY rescue goes through `bin/pr-cycle` and takes the same route. The re-fire sets `POSTPLAN_CONFLICT_HEAD0` to the pre-fix head, and `bin/post-plan-now` then skips its `bin/wt-sync-tick --only` merge, which would replay the fixed conflict. It skips only while origin and the tracking ref still equal that head, local HEAD differs and the tree is clean; otherwise the sync runs and can refuse as before.
 
 ## What `--auto` adds
 

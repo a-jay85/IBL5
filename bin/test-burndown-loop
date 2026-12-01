@@ -230,7 +230,7 @@ make_tree() {
     mkdir -p "$TT/bin/lib"
     cp "$REPO_ROOT/bin/burndown-loop" "$TT/bin/burndown-loop"
     cp "$REPO_ROOT/bin/lib/usage-gate.sh" "$REPO_ROOT/bin/lib/usage-fetch.sh" \
-       "$REPO_ROOT/bin/lib/claim-file.sh" "$TT/bin/lib/"
+       "$REPO_ROOT/bin/lib/claim-file.sh" "$REPO_ROOT/bin/lib/branch-base.sh" "$TT/bin/lib/"
     chmod +x "$TT/bin/burndown-loop"
 }
 
@@ -2218,6 +2218,7 @@ ub_fixture() {
     ub_git "$UB/work" branch -q -f parent origin/parent
     ub_git "$UB/work" checkout -q -b child parent
     ub_git "$UB/work" config branch.child.iblBase parent
+    ub_git "$UB/work" config branch.child.iblBaseTip "$(ub_git "$UB/work" rev-parse parent)"
     ub_commit "$UB/work" c.txt c1 c1 1700000300
     ub_commit "$UB/work" c.txt c2 c2 1700000400
     UB_M1=$(ub_git "$UB/pub" rev-parse master)
@@ -2254,6 +2255,22 @@ ub_gh_open() { printf '%s\n' "$1" > "$T/ub-open.$1"; printf '0 %s\n' "$T/ub-open
 ub_gh_merged() { printf '%s\n' "$1" > "$T/ub-merged"; printf '0 %s\n' "$T/ub-merged" >> "$T/gh.queue"; }
 # ub_run <args...>: run the helper inside work, with the stub dir first on PATH.
 ub_run() { (cd "$UB/work" && PATH="$STUB:$PATH" "$LOOP" unblock-base "$@"); }
+ub_done() { (cd "$UB/work" && PATH="$STUB:$PATH" "$LOOP" unblock-base-done "$@"); }
+# ub_child_on_v2: parent gains v2 on the remote; child2 forks from origin/parent and records
+# it as its tip. Local parent stays at v1. Sets UB_V2 and UB_C3.
+ub_child_on_v2() {
+    ub_commit "$UB/pub" p.txt v2 "parent v2" 1700000910
+    ub_git "$UB/pub" push -q origin parent
+    ub_git "$UB/work" fetch -q origin
+    ub_git "$UB/work" checkout -q -b child2 origin/parent
+    ub_git "$UB/work" config branch.child2.iblBase parent
+    ub_git "$UB/work" config branch.child2.iblBaseTip "$(ub_git "$UB/work" rev-parse origin/parent)"
+    ub_commit "$UB/work" d.txt c3 c3 1700000920
+    UB_V2=$(ub_git "$UB/pub" rev-parse parent)
+    UB_C3=$(ub_git "$UB/work" rev-parse child2)
+}
+# ub_child_config: the child's branch config, for before/after comparison.
+ub_child_config() { ub_git "$UB/work" config --get-regexp '^branch\.child\.'; }
 
 # ---------------------------------------------------------------- unblock-base cases
 
@@ -2508,7 +2525,7 @@ test_unblock_base_no_parent_matches_old() {
     ub_git "$UB/work" config --unset branch.child.iblBase
     local out
     out=$(ub_run child)
-    assert_eq test_unblock_base_no_parent_matches_old:unset "UNBLOCK-BASE origin/master $UB_M1" "$out"
+    assert_eq test_unblock_base_no_parent_matches_old:unset "UNBLOCK-BASE SKIP no iblBase recorded for child; set branch.child.iblBase to its PR base" "$out"
     ub_git "$UB/work" config branch.child.iblBase master
     out=$(ub_run child)
     assert_eq test_unblock_base_no_parent_matches_old:master "UNBLOCK-BASE origin/master $UB_M1" "$out"
@@ -2555,6 +2572,172 @@ test_unblock_base_cli_rejects() {
     assert_contains test_unblock_base_cli_rejects:extra-err "$err" "unblock-base needs exactly one branch"
 }
 
+# ---------------------------------------------------------------- parent-tip record (backlog#2025)
+
+test_ub_r2_stale_local_parent() {
+    new_env
+    ub_fixture
+    ub_child_on_v2
+    ub_squash_merge_parent
+    ub_git "$UB/pub" push -q origin --delete parent
+    ub_git "$UB/work" fetch -q --prune origin
+    ub_git "$UB/work" reflog expire --expire=now --all
+    ub_gh_open 0
+    ub_gh_merged "$UB_V2"
+    local out
+    out=$(ub_run child2)
+    assert_eq test_ub_r2_stale_local_parent:line "UNBLOCK-BASE SKIP upstream ${UB_V1:0:12} sits below the recorded parent tip ${UB_V2:0:12}; the replay would carry parent commits" "$out"
+}
+
+test_ub_r3_reflog_expired() {
+    new_env
+    ub_fixture
+    ub_child_on_v2
+    ub_git "$UB/pub" reset -q --hard "$UB_V1"
+    ub_commit "$UB/pub" u.txt u unrelated 1700000930
+    ub_git "$UB/pub" push -q --force origin parent
+    ub_fetch
+    ub_git "$UB/work" reflog expire --expire=never --expire-unreachable=now refs/heads/parent refs/remotes/origin/parent
+    ub_gh_open 1
+    local out
+    out=$(ub_run child2)
+    assert_eq test_ub_r3_reflog_expired:line "UNBLOCK-BASE SKIP upstream ${UB_V1:0:12} sits below the recorded parent tip ${UB_V2:0:12}; the replay would carry parent commits" "$out"
+}
+
+test_ub_no_tip() {
+    new_env
+    ub_fixture
+    ub_git "$UB/work" config --unset branch.child.iblBaseTip
+    ub_gh_open 1
+    local out
+    out=$(ub_run child)
+    assert_eq test_ub_no_tip:line "UNBLOCK-BASE SKIP no recorded parent tip for child (branch.child.iblBaseTip); record it with unblock-base-done" "$out"
+}
+
+test_ub_tip_not_in_branch() {
+    new_env
+    ub_fixture
+    local stray out
+    stray=$(ub_git "$UB/work" commit-tree -m stray "$UB_M1^{tree}")
+    ub_git "$UB/work" config branch.child.iblBaseTip "$stray"
+    ub_gh_open 1
+    out=$(ub_run child)
+    assert_eq test_ub_tip_not_in_branch:line "UNBLOCK-BASE SKIP recorded parent tip ${stray:0:12} is not in child; the branch moved off it without recording a new tip" "$out"
+}
+
+test_ub_empty_key() {
+    new_env
+    ub_fixture
+    ub_git "$UB/work" config --unset branch.child.iblBase
+    local out
+    out=$(ub_run child)
+    assert_eq test_ub_empty_key:line "UNBLOCK-BASE SKIP no iblBase recorded for child; set branch.child.iblBase to its PR base" "$out"
+}
+
+test_ub_master_key_control() {
+    new_env
+    ub_fixture
+    ub_git "$UB/work" config branch.child.iblBase master
+    local out mb
+    mb=$(ub_git "$UB/work" merge-base child origin/master)
+    out=$(ub_run child)
+    assert_eq test_ub_master_key_control:line "UNBLOCK-BASE origin/master $mb" "$out"
+}
+
+test_ub_parent_moved_wording() {
+    new_env
+    ub_fixture
+    ub_commit "$UB/pub" p.txt v2 "parent v2" 1700000910
+    ub_git "$UB/pub" push -q origin parent
+    ub_fetch
+    local v2 out
+    v2=$(ub_git "$UB/pub" rev-parse parent)
+    ub_squash_merge_parent
+    ub_gh_open 0
+    out=$(ub_run child)
+    assert_eq test_ub_parent_moved_wording:line "UNBLOCK-BASE SKIP merged parent tip is not an ancestor of child (parent tip ${v2:0:12}); the parent moved after the branch forked (a rewrite or a later commit)" "$out"
+}
+
+test_ubd_master_switch() {
+    new_env
+    ub_fixture
+    ub_squash_merge_parent
+    ub_fetch
+    ub_git "$UB/work" rebase -q --onto origin/master "$UB_V1" child
+    local out rc=0 mb
+    out=$(ub_done child origin/master) || rc=$?
+    assert_eq test_ubd_master_switch:rc 0 "$rc"
+    assert_eq test_ubd_master_switch:line "UNBLOCK-BASE-DONE child master" "$out"
+    assert_eq test_ubd_master_switch:base master "$(ub_git "$UB/work" config --get branch.child.iblBase)"
+    assert_eq test_ubd_master_switch:no-tip unset "$(ub_git "$UB/work" config --get branch.child.iblBaseTip || echo unset)"
+    mb=$(ub_git "$UB/work" merge-base child origin/master)
+    assert_eq test_ubd_master_switch:next-unblock "UNBLOCK-BASE origin/master $mb" "$(ub_run child)"
+}
+
+test_ubd_parent_tip_moves() {
+    new_env
+    ub_fixture
+    ub_amend_parent
+    ub_fetch
+    ub_git "$UB/work" rebase -q --onto origin/parent "$UB_V1" child
+    local rc=0
+    ub_done child origin/parent >/dev/null || rc=$?
+    assert_eq test_ubd_parent_tip_moves:rc 0 "$rc"
+    assert_eq test_ubd_parent_tip_moves:tip "$(ub_git "$UB/work" rev-parse origin/parent)" "$(ub_git "$UB/work" config --get branch.child.iblBaseTip)"
+    assert_eq test_ubd_parent_tip_moves:base parent "$(ub_git "$UB/work" config --get branch.child.iblBase)"
+}
+
+test_ubd_refuses_outside() {
+    new_env
+    ub_fixture
+    local stray before rc=0
+    stray=$(ub_git "$UB/work" commit-tree -m stray "$UB_M1^{tree}")
+    before=$(ub_child_config)
+    ub_done child "$stray" >/dev/null 2>&1 || rc=$?
+    assert_eq test_ubd_refuses_outside:rc 1 "$rc"
+    assert_eq test_ubd_refuses_outside:config "$before" "$(ub_child_config)"
+}
+
+test_ubd_refuses_unmerged_parent() {
+    new_env
+    ub_fixture
+    local before rc=0
+    before=$(ub_child_config)
+    ub_done child "$UB_M1" >/dev/null 2>&1 || rc=$?
+    assert_eq test_ubd_refuses_unmerged_parent:rc 1 "$rc"
+    assert_eq test_ubd_refuses_unmerged_parent:config "$before" "$(ub_child_config)"
+}
+
+test_ubd_refuses_master_without_tip() {
+    new_env
+    ub_fixture
+    ub_squash_merge_parent
+    ub_fetch
+    ub_git "$UB/work" rebase -q --onto origin/master "$UB_V1" child
+    ub_git "$UB/work" config --unset branch.child.iblBaseTip
+    local before rc=0
+    before=$(ub_child_config)
+    ub_done child origin/master >/dev/null 2>&1 || rc=$?
+    assert_eq test_ubd_refuses_master_without_tip:rc 1 "$rc"
+    assert_eq test_ubd_refuses_master_without_tip:config "$before" "$(ub_child_config)"
+}
+
+test_ubd_cli_arity() {
+    new_env
+    ub_fixture
+    local n rc err
+    for n in 0 1 3; do
+        rc=0
+        case "$n" in
+            0) err=$(ub_done 2>&1 >/dev/null) || rc=$? ;;
+            1) err=$(ub_done child 2>&1 >/dev/null) || rc=$? ;;
+            3) err=$(ub_done child origin/master extra 2>&1 >/dev/null) || rc=$? ;;
+        esac
+        assert_eq "test_ubd_cli_arity:rc-$n" 2 "$rc"
+        assert_contains "test_ubd_cli_arity:msg-$n" "$err" "unblock-base-done needs a branch and the commit it now sits on"
+    done
+}
+
 test_unblock_prompt_parent_tip() {
     local prompt_line
     prompt_line=$(grep '^BL_UNBLOCK_PROMPT=' "$LOOP")
@@ -2567,6 +2750,8 @@ test_unblock_prompt_parent_tip() {
     assert_contains unblock_prompt:rebase-onto-target "$prompt_line" 'Then run `git rebase --onto <target> <up>`; at each stop resolve every conflict keeping the intent of both sides'
     assert_contains unblock_prompt:hard-rules "$prompt_line" 'Hard rules: never enable auto-merge; never run `gh pr merge` or `gh api` in any form;'
     assert_contains unblock_prompt:published-guard "$prompt_line" 'record <sha> as `git rev-parse origin/<branch>` and run `git merge-base --is-ancestor origin/<branch> HEAD`'
+    assert_contains unblock_prompt:done-call "$prompt_line" 'After that push succeeds, run `@LOOP@ unblock-base-done <branch> <onto>` in that worktree.'
+    assert_contains unblock_prompt:onto-record "$prompt_line" 'record <tip> as `git rev-parse HEAD` and <onto> as `git rev-parse <target>`;'
     assert_contains unblock_prompt:last-line "$prompt_line" 'end your final message with exactly one of these lines: BURNDOWN-UNBLOCK: pushed <n> (n = PRs you pushed a fix to), or BURNDOWN-UNBLOCK: none'
     assert_eq unblock_prompt:old-upstream 0 "$(printf '%s\n' "$prompt_line" | grep -cF 'git rebase --onto origin/master "$(git merge-base HEAD origin/master)"')"
     assert_eq unblock_prompt:quotes 2 "$(printf '%s' "$prompt_line" | tr -cd "'" | wc -c | tr -d ' ')"

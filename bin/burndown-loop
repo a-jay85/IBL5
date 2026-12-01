@@ -29,6 +29,7 @@
 #   bin/burndown-loop stop
 #   bin/burndown-loop status
 #   bin/burndown-loop unblock-base <branch>
+#   bin/burndown-loop unblock-base-done <branch> <onto>
 #   bin/burndown-loop run [--once] [--dry-run] [--no-dm]
 #   bin/burndown-loop --print-plist
 #   bin/burndown-loop --resume-paused <sid>
@@ -79,6 +80,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/usage-gate.sh
 . "$ROOT/bin/lib/usage-gate.sh"
+# shellcheck source=lib/branch-base.sh
+. "$ROOT/bin/lib/branch-base.sh"
 
 [ -n "${HOME:-}" ] || { echo "burndown-loop: HOME is unset" >&2; exit 2; }
 
@@ -154,7 +157,7 @@ BL_SCOUT_RECHECK=900
 BL_SCOUT_PROMPT='Invoke the /reset-ready skill now and run every step to completion. No human is present: never ask questions or wait for input; print what you would have told the user and continue. Step 1 has no usage hook line here and the caller already checked pace, so treat usage as allowing work. In Step 6, skip the burndown-loop stop/start bullet because the loop is your caller; keep the other bullets. Pick no new frontend features. For picks that touch SQL, auth or destructive changes, weigh plan-architect-xhigh with the tier hint as the skill says. The tier is an Opus judgment. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-SCOUT: fired <n> (n = prompts handed to bin/plan-now), BURNDOWN-SCOUT: none, or BURNDOWN-SCOUT: aborted'
 BL_UNBLOCK_MAX=5
 BL_UNBLOCK_DENY='Bash(gh pr merge:*),Bash(gh api:*),Bash(bin/post-plan-now:*),Bash(bin/post-plan-fleet:*),Bash(bin/pr-cycle:*),Bash(bin/pr-cycle-tick:*),Bash(bin/pr-triage:*),Bash(bin/postplan-fix:*)'
-BL_UNBLOCK_PROMPT='Unattended unblock pass for open pull requests in a-jay85/IBL5. No human is present: never ask questions or wait for input; make the safe choice and continue. Work only on these PRs (number:reason): @PRS@. For each one, read its head branch with `gh pr view <n> --json headRefName`, use its worktree from `git worktree list`, or create one with `bin/wt-new --existing <branch>`. reason=conflict: run `git fetch origin`, then record <sha> as `git rev-parse origin/<branch>` and run `git merge-base --is-ancestor origin/<branch> HEAD`; if that check fails the local branch lacks remote commits, so skip the PR. Also skip the PR when `git rev-list --merges origin/master..HEAD` prints anything: a plain rebase drops merge commits and any edits made inside them. Then pick the replay target <target> and upstream <up> by running `@LOOP@ unblock-base <branch>` in that worktree. It reads the declared parent from `git config --get branch.<branch>.iblBase`, checks the parent and master history for a parent rewritten after this branch forked, writes nothing, and prints one line. When that line starts with `UNBLOCK-BASE SKIP`, skip the PR. When the command exits nonzero or prints no line, skip the PR. Otherwise the line is `UNBLOCK-BASE <target> <up>`: use its second field as <target> and its third field as <up>, and never compute either one yourself. Before replaying, record <tip> as `git rev-parse HEAD`; when `git rev-list --count <up>..HEAD` prints more than 1, squash the commits of this branch into one with `git reset --soft <up>` followed by `git commit -C ORIG_HEAD`, so the replay stops at most once and leaves out the parent commits; if that commit fails, run `git reset --hard <tip>` and skip the PR. Then run `git rebase --onto <target> <up>`; at each stop resolve every conflict keeping the intent of both sides, `git add` it and run `GIT_EDITOR=true git rebase --continue`; run the tests that cover the touched files; then push with `git push --force-with-lease="refs/heads/<branch>:<sha>" origin HEAD:refs/heads/<branch>`, where <sha> is the value you recorded before rebasing; never re-read it at push time. Always pass that explicit refs/heads lease. reason=red: read the failures with `gh pr checks <n>` and `gh run view <run-id> --log-failed`, fix the cause, rerun the failing test locally, commit, and `git push` without force. Skip a PR whose fix needs a product or design decision. Skip a reason=conflict PR when the file /tmp/postplan-conflict-resolved-<branch> exists and is not empty, where <branch> is the head branch with every / and : replaced by -; that file marks a conflict resolution still awaiting review, and a rebase would rewrite the commit it names and drop the hold. Hard rules: never enable auto-merge; never run `gh pr merge` or `gh api` in any form; never run bin/post-plan-now, bin/post-plan-fleet, bin/pr-cycle, bin/pr-cycle-tick, bin/pr-triage or bin/postplan-fix; never invoke the /post-plan or /ship skills; never mark a draft ready, close a PR, or push to master. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-UNBLOCK: pushed <n> (n = PRs you pushed a fix to), or BURNDOWN-UNBLOCK: none'
+BL_UNBLOCK_PROMPT='Unattended unblock pass for open pull requests in a-jay85/IBL5. No human is present: never ask questions or wait for input; make the safe choice and continue. Work only on these PRs (number:reason): @PRS@. For each one, read its head branch with `gh pr view <n> --json headRefName`, use its worktree from `git worktree list`, or create one with `bin/wt-new --existing <branch>`. reason=conflict: run `git fetch origin`, then record <sha> as `git rev-parse origin/<branch>` and run `git merge-base --is-ancestor origin/<branch> HEAD`; if that check fails the local branch lacks remote commits, so skip the PR. Also skip the PR when `git rev-list --merges origin/master..HEAD` prints anything: a plain rebase drops merge commits and any edits made inside them. Then pick the replay target <target> and upstream <up> by running `@LOOP@ unblock-base <branch>` in that worktree. It reads the declared parent from `git config --get branch.<branch>.iblBase`, checks the parent and master history for a parent rewritten after this branch forked, writes nothing, and prints one line. When that line starts with `UNBLOCK-BASE SKIP`, skip the PR. When the command exits nonzero or prints no line, skip the PR. Otherwise the line is `UNBLOCK-BASE <target> <up>`: use its second field as <target> and its third field as <up>, and never compute either one yourself. Before replaying, record <tip> as `git rev-parse HEAD` and <onto> as `git rev-parse <target>`; when `git rev-list --count <up>..HEAD` prints more than 1, squash the commits of this branch into one with `git reset --soft <up>` followed by `git commit -C ORIG_HEAD`, so the replay stops at most once and leaves out the parent commits; if that commit fails, run `git reset --hard <tip>` and skip the PR. Then run `git rebase --onto <target> <up>`; at each stop resolve every conflict keeping the intent of both sides, `git add` it and run `GIT_EDITOR=true git rebase --continue`; run the tests that cover the touched files; then push with `git push --force-with-lease="refs/heads/<branch>:<sha>" origin HEAD:refs/heads/<branch>`, where <sha> is the value you recorded before rebasing; never re-read it at push time. Always pass that explicit refs/heads lease. After that push succeeds, run `@LOOP@ unblock-base-done <branch> <onto>` in that worktree. If it exits nonzero, say so in your final message. reason=red: read the failures with `gh pr checks <n>` and `gh run view <run-id> --log-failed`, fix the cause, rerun the failing test locally, commit, and `git push` without force. Skip a PR whose fix needs a product or design decision. Skip a reason=conflict PR when the file /tmp/postplan-conflict-resolved-<branch> exists and is not empty, where <branch> is the head branch with every / and : replaced by -; that file marks a conflict resolution still awaiting review, and a rebase would rewrite the commit it names and drop the hold. Hard rules: never enable auto-merge; never run `gh pr merge` or `gh api` in any form; never run bin/post-plan-now, bin/post-plan-fleet, bin/pr-cycle, bin/pr-cycle-tick, bin/pr-triage or bin/postplan-fix; never invoke the /post-plan or /ship skills; never mark a draft ready, close a PR, or push to master. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-UNBLOCK: pushed <n> (n = PRs you pushed a fix to), or BURNDOWN-UNBLOCK: none'
 
 bl_usage() {
     cat <<'USAGE_EOF'
@@ -163,6 +166,7 @@ Usage: bin/burndown-loop <subcommand>
   stop                               finish the current batch, then exit
   status                             lock pid, liveness, recent log
   unblock-base <branch>              replay target and upstream for unblock, or SKIP (read-only)
+  unblock-base-done <branch> <onto>  record the commit <branch> now sits on (writes git config)
   run [--once] [--dry-run] [--no-dm] the loop body (what launchd runs)
   --print-plist                      emit the launchd unit on stdout
   --resume-paused <sid>              coordinator entry
@@ -886,15 +890,17 @@ bl_ub_twins() {
 # <branch> and prints one line: `UNBLOCK-BASE <target> <up>` or `UNBLOCK-BASE SKIP <why>`.
 # A parent rewritten after the branch forked, or a merged parent whose tip the branch no
 # longer contains, prints SKIP (backlog#1952). So does a parent with no open PR whose tip is
-# neither on origin/master nor in a PR merged into master. It never fetches and writes no ref
-# or config.
+# neither on origin/master nor in a PR merged into master. It also SKIPs an empty iblBase, a
+# missing or off-branch parent tip (iblBaseTip), and an upstream below that tip
+# (backlog#2025). It never fetches and writes no ref or config.
 bl_cmd_unblock_base() {
-    local branch="$1" head parent open target up ptip r s twin entries merged
+    local branch="$1" head parent open target up ptip tip r s twin entries merged
     local side=()
     git check-ref-format --branch "$branch" >/dev/null 2>&1 || { bl_ub_skip "invalid branch name"; return 0; }
     head=$(git rev-parse --verify --quiet "refs/heads/$branch^{commit}") || { bl_ub_skip "no local branch $branch"; return 0; }
     parent=$(git config --get "branch.$branch.iblBase" || true)
-    if [ -z "$parent" ] || [ "$parent" = master ]; then
+    [ -n "$parent" ] || { bl_ub_skip "no iblBase recorded for $branch; set branch.$branch.iblBase to its PR base"; return 0; }
+    if [ "$parent" = master ]; then
         up=$(git merge-base "$head" origin/master) || { bl_ub_skip "no merge-base with origin/master"; return 0; }
         echo "UNBLOCK-BASE origin/master $up"
         return 0
@@ -916,7 +922,7 @@ bl_cmd_unblock_base() {
         [ "${#side[@]}" -gt 0 ] || { bl_ub_skip "merged parent tip not found"; return 0; }
         ptip=$(git rev-parse "${side[0]}^{commit}")
         if ! git merge-base --is-ancestor "$ptip" "$head"; then
-            bl_ub_skip "merged parent tip is not an ancestor of $branch; parent was rewritten after the branch forked"
+            bl_ub_skip "merged parent tip is not an ancestor of $branch (parent tip ${ptip:0:12}); the parent moved after the branch forked (a rewrite or a later commit)"
             return 0
         fi
         if git merge-base --is-ancestor "$ptip" origin/master; then
@@ -949,7 +955,25 @@ bl_cmd_unblock_base() {
         bl_ub_skip "commit ${twin:0:12} has a rewritten ${twin#* } on the parent or master side"
         return 0
     fi
+    # backlog#2025: the replay must start at or above the recorded parent tip. A stale, pruned
+    # or force-pushed parent ref can put <up> below it and carry parent commits as branch work.
+    tip=$(branch_base_tip_get . "$branch") || { bl_ub_skip "no recorded parent tip for $branch (branch.$branch.iblBaseTip); record it with unblock-base-done"; return 0; }
+    git merge-base --is-ancestor "$tip" "$head" || { bl_ub_skip "recorded parent tip ${tip:0:12} is not in $branch; the branch moved off it without recording a new tip"; return 0; }
+    git merge-base --is-ancestor "$tip" "$up" || { bl_ub_skip "upstream ${up:0:12} sits below the recorded parent tip ${tip:0:12}; the replay would carry parent commits"; return 0; }
     echo "UNBLOCK-BASE $target $up"
+}
+
+# bl_cmd_unblock_base_done <branch> <onto>: records that <branch> now sits on <onto> after an
+# unblock replay or a hand repair (branch_base_record_onto, backlog#2025). Writes git config only.
+bl_cmd_unblock_base_done() {
+    git check-ref-format --branch "$1" >/dev/null 2>&1 || { echo "burndown-loop: invalid branch name $1" >&2; return 1; }
+    if branch_base_record_onto . "$1" "$2"; then
+        echo "UNBLOCK-BASE-DONE $1 $(git config --get "branch.$1.iblBase" || echo unset)"
+        return 0
+    fi
+    echo "burndown-loop: unblock-base-done refused: $2 is not in $1, $1 has no recorded parent tip, or $1 still holds parent commits that master lacks" >&2
+    echo "burndown-loop: a branch already replayed onto master with no tip needs: git config branch.$1.iblBase master" >&2
+    return 1
 }
 
 bl_on_unblock() {
@@ -1377,6 +1401,7 @@ main() {
         stop) [ "$#" -eq 0 ] || bl_unknown "$1"; bl_cmd_stop ;;
         status) [ "$#" -eq 0 ] || bl_unknown "$1"; bl_cmd_status ;;
         unblock-base) [ "$#" -eq 1 ] || { echo "burndown-loop: unblock-base needs exactly one branch" >&2; bl_usage >&2; exit 2; }; bl_cmd_unblock_base "$1" ;;
+        unblock-base-done) [ "$#" -eq 2 ] || { echo "burndown-loop: unblock-base-done needs a branch and the commit it now sits on" >&2; bl_usage >&2; exit 2; }; bl_cmd_unblock_base_done "$1" "$2" || exit 1 ;;
         --print-plist) [ "$#" -eq 0 ] || bl_unknown "$1"; bl_render_plist ;;
         -h|--help) bl_usage ;;
         *) bl_unknown "$cmd" ;;

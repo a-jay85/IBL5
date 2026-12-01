@@ -181,6 +181,88 @@ abstract class DatabaseTestCase extends TestCase
         return $id;
     }
 
+    /**
+     * Two rows for one game with every quarter and OT column NULL. calc_points is
+     * game_2gm * 2 + 12 + 2 * 3, so 45 gives 108 and 59 gives 136.
+     *
+     * @return array{0: int, 1: int} visitor row id, home row id
+     */
+    protected function insertNullQuarterGamePair(
+        string $date,
+        int $gameOfDay,
+        int $visitorTid,
+        int $homeTid,
+        int $visitor2gm,
+        int $home2gm,
+    ): array {
+        // Quarter keys are omitted on purpose: the columns default to NULL, and
+        // insertRow() binds a PHP null as '', which strict mode rejects.
+        $common = $this->nullQuarterGameCommonColumns($date, $gameOfDay, $visitorTid, $homeTid);
+        $visitorId = $this->insertRow('ibl_box_scores_teams', $common + ['name' => 'NQ-V', 'game_2gm' => $visitor2gm]);
+        $homeId = $this->insertRow('ibl_box_scores_teams', $common + ['name' => 'NQ-H', 'game_2gm' => $home2gm]);
+        self::assertLessThan($homeId, $visitorId, 'visitor row must carry the lower id');
+
+        return [$visitorId, $homeId];
+    }
+
+    /**
+     * Quarters say home 104 beats visitor 85. calc_points says visitor 159 beats home 99.
+     */
+    protected function insertRealQuarterGameWithMisleadingCalcPoints(
+        string $date,
+        int $gameOfDay,
+        int $visitorTid,
+        int $homeTid,
+    ): void {
+        $quarters = [
+            'visitor_q1_points' => 20,
+            'visitor_q2_points' => 22,
+            'visitor_q3_points' => 18,
+            'visitor_q4_points' => 25,
+            'visitor_ot_points' => 0,
+            'home_q1_points' => 28,
+            'home_q2_points' => 24,
+            'home_q3_points' => 22,
+            'home_q4_points' => 30,
+            'home_ot_points' => 0,
+        ];
+        $common = $this->nullQuarterGameCommonColumns($date, $gameOfDay, $visitorTid, $homeTid) + $quarters;
+        $visitorId = $this->insertRow('ibl_box_scores_teams', $common + ['name' => 'NQ-V', 'game_2gm' => 60]);
+        $homeId = $this->insertRow('ibl_box_scores_teams', $common + ['name' => 'NQ-H', 'game_2gm' => 30]);
+        self::assertLessThan($homeId, $visitorId, 'visitor row must carry the lower id');
+    }
+
+    /**
+     * @return array<string, int|string>
+     */
+    protected function nullQuarterGameCommonColumns(string $date, int $gameOfDay, int $visitorTid, int $homeTid): array
+    {
+        return [
+            'game_date' => $date,
+            'game_of_that_day' => $gameOfDay,
+            'visitor_teamid' => $visitorTid,
+            'home_teamid' => $homeTid,
+            'attendance' => 10000,
+            'capacity' => 15000,
+            'visitor_wins' => 0,
+            'visitor_losses' => 0,
+            'home_wins' => 0,
+            'home_losses' => 0,
+            'game_ftm' => 12,
+            'game_fta' => 16,
+            'game_3gm' => 2,
+            'game_3ga' => 8,
+            'game_2ga' => 80,
+            'game_orb' => 10,
+            'game_drb' => 30,
+            'game_ast' => 20,
+            'game_stl' => 8,
+            'game_tov' => 12,
+            'game_blk' => 5,
+            'game_pf' => 18,
+        ];
+    }
+
     protected function insertGmTenureRow(int $franchiseId, string $gmName, int $startYear, ?int $endYear, int $isMidSeasonStart = 0): int
     {
         $data = [

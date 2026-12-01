@@ -1156,7 +1156,9 @@ seam_case_approve_schedule() {
     path_line="$(grep -A1 '<key>PATH</key>' <<< "$plist" | tail -1)"
     want "approve-schedule: PATH has /opt/homebrew/bin" "$path_line" "/opt/homebrew/bin"
     want "approve-schedule: PATH has /usr/bin" "$path_line" "/usr/bin"
-    want_not "approve-schedule: no unexpanded dollar sign" "$plist" '$'
+    # The ADR-0285 exec wrap is the one `$` the plist may hold.
+    want_not "approve-schedule: no unexpanded dollar sign" \
+        "${plist//'<string>exec "$0" "$@"</string>'/}" '$'
     want_not "approve-schedule: no empty string element" "$plist" '<string></string>'
     want "approve-schedule: StartInterval is 180" "$plist" '<integer>180</integer>'
     want "approve-schedule: AbandonProcessGroup is true" "$(grep -A1 '<key>AbandonProcessGroup</key>' <<< "$plist")" '<true/>'

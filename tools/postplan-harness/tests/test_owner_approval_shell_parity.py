@@ -68,6 +68,7 @@ eval "$(awk '/^_oa_verdict\(\) \{/ {p=1} p {print} p && /^\}/ {exit}' "$OWNER_AP
 _oa_comments() { me=owner; comments=$(cat "$COMMENTS"); }
 _oa_refuse() { printf 'REFUSE %s\n' "$2"; exit "$1"; }
 gh() { printf '%s\n' "$HEAD_TREE"; }
+_oa_gh() { gh "$@"; }   # bin/owner-approve's rate-limit wrapper; the stub gh never limits
 OA_KEPT_ACCEPTED=0; OA_REPO=r/r; OA_PR=1; head=0000000000000000000000000000000000000001
 _oa_verdict final && printf 'ACCEPT %s\n' "$head_tree_armed"
 """

@@ -66,6 +66,9 @@ type Report struct {
 	// zeroed); it does NOT affect Pass — a snapshot is still validatable on team
 	// stats without the per-player minutes signal.
 	MissingPlb []string
+	// MissingLge lists the stems whose snapshot had no .lge, so the coaching
+	// adjust stayed neutral. Visibility only; it does NOT affect Pass.
+	MissingLge []string
 	// Label is an optional human identifier for the snapshot/season this report
 	// covers (e.g. "04-05" or "04-05 (playoffs)"), stamped by the calibrate
 	// collectors so the season-aggregate output is attributable. Default "";
@@ -81,6 +84,8 @@ type triple struct {
 	sch  string
 	sco  string
 	plb  string
+	lge  string
+	fro  string
 }
 
 // findTriples groups the .plr/.sch/.sco files in dir by shared stem and returns
@@ -116,6 +121,10 @@ func findTriples(dir string) ([]triple, error) {
 			get(stem).sco = full
 		case ".plb":
 			get(stem).plb = full
+		case ".lge":
+			get(stem).lge = full
+		case ".fro":
+			get(stem).fro = full
 		}
 	}
 	stems := make([]string, 0, len(byStem))
@@ -160,7 +169,12 @@ func readTriple(t triple, gameType bundle.GameType) (bundle.Bundle, []backup.Sch
 			return bundle.Bundle{}, nil, nil, err
 		}
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Minutes: minutes})
+	// The .lge and .fro are optional; without a .lge every team stays neutral.
+	staff, err := backup.ReadStaffAdjFiles(t.lge, t.fro)
+	if err != nil {
+		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: staff options %q: %w", t.stem, err)
+	}
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Minutes: minutes, StrategyAdj: staff})
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: assemble %q: %w", t.stem, err)
 	}
@@ -244,6 +258,9 @@ func ValidateCorpusWith(dir string, runs int, baseSeed uint64, gameType bundle.G
 		if t.plb == "" {
 			rep.MissingPlb = append(rep.MissingPlb, t.stem)
 		}
+		if t.lge == "" {
+			rep.MissingLge = append(rep.MissingLge, t.stem)
+		}
 		consumed := make([]bool, len(sched))
 		for _, sg := range scoGames {
 			schIdx := matchSchedule(sched, consumed, sg)
@@ -316,6 +333,9 @@ func ValidateUnscheduledWith(dir string, runs int, baseSeed uint64, gameType bun
 		}
 		if t.plb == "" {
 			rep.MissingPlb = append(rep.MissingPlb, t.stem)
+		}
+		if t.lge == "" {
+			rep.MissingLge = append(rep.MissingLge, t.stem)
 		}
 		hasLineup := lineupTeams(b)
 		consumed := make([]bool, len(sched))

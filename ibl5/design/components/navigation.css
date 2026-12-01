@@ -412,22 +412,41 @@
     }
 }
 
-/* Mobile menu custom scrollbar */
-.mobile-menu-scroll::-webkit-scrollbar {
-    width: 4px;
+/* Mobile menu custom scrollbar.
+   Standard properties first. An engine that supports scrollbar-color ignores
+   ::-webkit-scrollbar, and the standard properties have no thumb hover state. */
+.mobile-menu-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(249, 115, 22, 0.4) var(--white-alpha-5);
+    /* The section slide-in starts 20px to the right. Hide that overflow so no
+       sideways scrollbar shows while it runs. */
+    overflow-x: hidden;
 }
 
-.mobile-menu-scroll::-webkit-scrollbar-track {
-    background: var(--white-alpha-5);
-}
+/* Legacy WebKit fallback for engines without scrollbar-color. The width reset
+   keeps an engine that has scrollbar-width but not scrollbar-color on the
+   webkit rules below. */
+@supports not (scrollbar-color: auto) {
+    .mobile-menu-scroll {
+        scrollbar-width: auto;
+    }
 
-.mobile-menu-scroll::-webkit-scrollbar-thumb {
-    background: rgba(249, 115, 22, 0.4);
-    border-radius: var(--radius-sm);
-}
+    .mobile-menu-scroll::-webkit-scrollbar {
+        width: 4px;
+    }
 
-.mobile-menu-scroll::-webkit-scrollbar-thumb:hover {
-    background: rgba(249, 115, 22, 0.6);
+    .mobile-menu-scroll::-webkit-scrollbar-track {
+        background: var(--white-alpha-5);
+    }
+
+    .mobile-menu-scroll::-webkit-scrollbar-thumb {
+        background: rgba(249, 115, 22, 0.4);
+        border-radius: var(--radius-sm);
+    }
+
+    .mobile-menu-scroll::-webkit-scrollbar-thumb:hover {
+        background: rgba(249, 115, 22, 0.6);
+    }
 }
 
 /* Mobile menu section animation */
@@ -437,15 +456,20 @@
     transition: opacity var(--transition-slow), transform var(--transition-slow);
 }
 
-.mobile-menu-open .mobile-section:nth-child(1) { transition-delay: 0.05s; }
-.mobile-menu-open .mobile-section:nth-child(2) { transition-delay: 0.1s; }
-.mobile-menu-open .mobile-section:nth-child(3) { transition-delay: 0.15s; }
-.mobile-menu-open .mobile-section:nth-child(4) { transition-delay: 0.2s; }
-.mobile-menu-open .mobile-section:nth-child(5) { transition-delay: 0.25s; }
-.mobile-menu-open .mobile-section:nth-child(6) { transition-delay: 0.3s; }
-.mobile-menu-open .mobile-section:nth-child(7) { transition-delay: 0.35s; }
-.mobile-menu-open .mobile-section:nth-child(8) { transition-delay: 0.4s; }
-.mobile-menu-open .mobile-section:nth-child(9) { transition-delay: 0.45s; }
+.mobile-menu-open .mobile-section { transition-delay: calc(sibling-index() * 0.05s); }
+
+/* Fallback for browsers without sibling-index() */
+@supports not (animation-delay: calc(sibling-index() * 0.1s)) {
+    .mobile-menu-open .mobile-section:nth-child(1) { transition-delay: 0.05s; }
+    .mobile-menu-open .mobile-section:nth-child(2) { transition-delay: 0.1s; }
+    .mobile-menu-open .mobile-section:nth-child(3) { transition-delay: 0.15s; }
+    .mobile-menu-open .mobile-section:nth-child(4) { transition-delay: 0.2s; }
+    .mobile-menu-open .mobile-section:nth-child(5) { transition-delay: 0.25s; }
+    .mobile-menu-open .mobile-section:nth-child(6) { transition-delay: 0.3s; }
+    .mobile-menu-open .mobile-section:nth-child(7) { transition-delay: 0.35s; }
+    .mobile-menu-open .mobile-section:nth-child(8) { transition-delay: 0.4s; }
+    .mobile-menu-open .mobile-section:nth-child(9) { transition-delay: 0.45s; }
+}
 
 .mobile-menu-open .mobile-section {
     opacity: 1;

@@ -1,6 +1,6 @@
 ---
 description: The Go sim engine defers home-court advantage until play-outcome bucket EVs are corpus-calibrated; ASG mode is an in-engine no-op until then.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 ---
 
 # ADR-0036: Engine defers home-court advantage pending bucket-EV calibration
@@ -15,6 +15,12 @@ PR7 ("game-type modes") set out to gate playoff and All-Star (ASG) behavior in t
 ## Decision
 
 The engine ships **playoff gating only** (net advantage ×1.25 and the fast-break `special_sub`, both `game_type==4`, decompile-confirmed and golden-stable). **HCA is deferred** until the play-outcome bucket EVs are corpus-calibrated — at which point HCA is implemented as the JSB ±0.2 bucket nudge on the then-O(1) buckets, correctly signed by construction. Until then **ASG (game_type 5/6) is a deliberate in-engine no-op**: it is accepted, validated, and tagged on output (`SimGameType`), but triggers no per-game behavioral change (its only effect, HCA-zeroing, is moot while HCA is unmodeled; coaching is already neutral). This deferral is enforced by the absence of any HCA code path, not by a rule.
+
+## Addendum — stand-in constants and ASG mode (2026-11-30) <!-- slop-ok -->
+
+- The Context section records `fgpToPermille=9`. `engine/internal/sim/shotdecision.go` now sets `fgpToPermille` to 9.4 after a later recalibration.
+- The Context section records a `leagueBaseline=233` constant. A later recalibration had moved it to 250.0 by the time the league-baseline port (commit d5757ffeb3, PR #1437) replaced it. The engine now carries a league baseline computed from `.plr` records, and `leagueBaselineFallback` (250.0) is only the fallback for a snapshot with no qualifying records, such as a synthetic test bundle.
+- The Decision section records ASG as an in-engine no-op. ADR-0084 implemented HCA, and `isASG` in `engine/internal/sim/gametype.go` now zeroes it for all-star games.
 
 ## Alternatives Considered
 
@@ -31,7 +37,7 @@ The engine ships **playoff gating only** (net advantage ×1.25 and the fast-brea
 ## References
 
 - `ibl5/docs/decisions/0035-native-go-sim-engine.md` — the engine this defers within.
-- `engine/internal/sim/gametype.go` — the playoff gating that did ship; documents the ASG no-op.
+- `engine/internal/sim/gametype.go`: the playoff gating that did ship, and the ASG gate (`isASG`) that zeroes the HCA delta.
 - `engine/internal/sim/netadvantage.go` — `playoffNetMultiplier` (×1.25) application site.
 - The RE trace establishing the bucket-scale/EV entanglement lives in the JSB decompile notes (`COMPOSITE_DOUBLES_TRACE.md`), outside this repo.
 - `ibl5/docs/decisions/0084-faithful-foul-bucket-live-composites-hca-rehoming.md` — supersedes this ADR; implements HCA with four half-court legs and the tuned `hcaSite2BasisScale = 2.85`.

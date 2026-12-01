@@ -722,12 +722,12 @@ FIX
 expect_class perm_printf_runner_fail "$T/perm_printf_runner_fail.sh" permission
 
 # Strings from the PR #3379 history, wrapped as the call's tool grant.
-perm_fix hist_1 "--permission-mode acceptEdits --allowedTools Read"
-expect_class perm_hist_1_fail "$T/perm_hist_1.sh" permission
-perm_fix hist_2 '--allowedTools "Bash(mysql:*)" "Bash(${SIM_RECAP_MYSQL_BIN}:*)" "Write"'
+perm_pass perm_hist_1_pass "--allowedTools 'Read'"
+# hist_2 holds a $, which the checker reads as non-static before any rule parsing, so only the class is asserted.
+perm_fix hist_2 "--allowedTools 'Bash(mysql:*) Bash(\${SIM_RECAP_MYSQL_BIN}:*) Write'"
 expect_class perm_hist_2_fail "$T/perm_hist_2.sh" permission
-perm_fix hist_3 '--allowedTools "Bash(mysql:*)" "Write"'
-expect_class perm_hist_3_fail "$T/perm_hist_3.sh" permission
+perm_hit perm_hist_3_fail "--allowedTools 'Bash(mysql:*) Write'" \
+    'permission: Bash rule binary is off the safe list: mysql'
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -76,7 +76,7 @@ plist_body() {
   fi
 
   lsched_key_string Label "$PLIST_LABEL"
-  lsched_program_arguments "$PROGRAM" "--at-reset"
+  lsched_wrapped_program_arguments "$PROGRAM" "--at-reset"
   lsched_key_string WorkingDirectory "$MAIN_WT"
   lsched_calendar_multi "Weekday=0,Hour=8,Minute=3" "Weekday=0,Hour=9,Minute=3"
   lsched_key_bool RunAtLoad false

@@ -220,7 +220,6 @@ _bpgh_ci_verdict() {
     # Exclude human-signoff at shell level (case-insensitive); stub bypasses jq
     checks="$(printf '%s\n' "$checks" | grep -viE 'human.?sign.?off' || true)"
     [ -n "$checks" ] || return 0
-    pending="$(grep -c '^PENDING ' <<< "$checks")" || pending=0
     # grep -c prints 0 and exits 1 on no match, so "|| true" keeps the single 0.
     pending="$(printf '%s\n' "$checks" | grep -cE '^(PENDING|QUEUED|IN_PROGRESS|WAITING|REQUESTED|EXPECTED) ' 2>/dev/null || true)"
     if [ "${pending:-0}" -gt 0 ]; then

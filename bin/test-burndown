@@ -850,6 +850,96 @@ grep -qE '^SKIP +#50 .*pair:' <<< "$OUT" && ok "C22b: #50 SKIP with pair:" || fa
 grep -qE '^SKIP +#51 .*pair:' <<< "$OUT" && ok "C22b: #51 SKIP with pair:" || fail "C22b: #51 SKIP with pair: (got: $OUT)"
 echo '[]' > "$T/fx/prs-open.json"
 
+# ── RS: repeat-skip park (backlog#2108) ───────────────────────────────────────
+# Fixture state here is C22's: issues #50 and #51, no open PR.
+RS_REPORTS="$T/home/claude-plans/_reports"
+RS_LIB="$(dirname "$SCRIPT")/lib/burndown.sh"
+RS_AT=1790596800   # 2026-09-28T12:00:00 UTC
+# rs_w <dir> <name> <issue> <created> <reason> <route> <skip_label>
+rs_w() {
+    jq -n --argjson n "$3" --arg c "$4" --arg r "$5" --arg ro "$6" --arg sl "$7" \
+        '{created:$c, items:[{issue_num:$n, status:"skipped", reason:$r, route:$ro, skip_label:$sl}]}' \
+        > "$1/burndown-batch-$2.json"
+}
+rs_dir() { RS_D="$(mktemp -d "$T/rs.XXXXXX")"; }
+# rs_two <reason> <route> <skip_label>: two skips of #7 on two days, in a fresh dir
+rs_two() {
+    rs_dir
+    rs_w "$RS_D" a 7 2026-09-26T10:00:00 "$1" "$2" "$3"
+    rs_w "$RS_D" b 7 2026-09-27T10:00:00 "$1" "$2" "$3"
+}
+# rs_scan <BURNDOWN_NOW value>: sets OUT and RC
+rs_scan() {
+    # shellcheck source=/dev/null
+    OUT="$( (. "$RS_LIB"; TZ=UTC BD_REPORTS_DIR="$RS_D" BURNDOWN_NOW="$1" bd_repeat_skips) 2>&1)"; RC=$?
+}
+rs_empty()  { if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
+rs_parked() { if [ "$RC" -eq 0 ] && [ -n "$OUT" ]; then ok "$1"; else fail "$1 (rc=$RC out=$OUT)"; fi; }
+
+# RS1 / RS14: selection parks the primary, and a parked partner skips the pair
+for rs_case in "50|RS1|^SKIP +#50 .*repeat-skip: free-text skips on 2 days" \
+               "51|RS14|^SKIP +#50 .*pair: #51 repeat-skip:"; do
+    IFS='|' read -r rs_num rs_id rs_re <<< "$rs_case"
+    rm -f "$RS_REPORTS"/burndown-batch-[0-9]*.json
+    rs_w "$RS_REPORTS" rs-a "$rs_num" 2026-09-26T10:00:00 "needs owner call" "" ""
+    rs_w "$RS_REPORTS" rs-b "$rs_num" 2026-09-27T10:00:00 "needs owner call" "" ""
+    OUT="$(TZ=UTC BURNDOWN_NOW="$RS_AT" bd burndown --pair 50,51 2>&1)"
+    if grep -qE "$rs_re" <<< "$OUT"; then ok "$rs_id: #$rs_num park skips the pair"
+    else fail "$rs_id: #$rs_num park skips the pair (got: $OUT)"; fi
+    rm -f "$RS_REPORTS"/burndown-batch-rs-*.json
+done
+
+rs_two "needs owner call" "" ""; rs_scan "$RS_AT"
+if [ "$OUT" = "$(printf '7\t2\t2026-09-27T10:00:00\t2026-09-30T10:00:00')" ]; then ok "RS2: park row"
+else fail "RS2: park row (rc=$RC out=$OUT)"; fi
+
+rs_dir
+rs_w "$RS_D" a 7 2026-09-27T09:00:00 "needs owner call" "" ""
+rs_w "$RS_D" b 7 2026-09-27T18:00:00 "needs owner call" "" ""
+rs_scan "$RS_AT"; rs_empty "RS3: same-day skips park nothing"
+
+rs_two "needs owner call" "" ""
+rs_scan 1791158400; rs_empty "RS4: park expires after the cooldown (clock 2026-10-05T00:00:00 UTC)"
+rs_scan 1790762400; rs_empty "RS5: free at the parked-until second"
+rs_scan 1790762399; rs_parked "RS5: parked one second earlier"
+
+rs_two "sweep: stale" "" "";               rs_scan "$RS_AT"; rs_empty  "RS6: sweep rows never count"
+rs_two "needs owner call" "" "blocked";    rs_scan "$RS_AT"; rs_empty  "RS7: label skips never count"
+rs_two "needs owner call" "ad-hoc" "";     rs_scan "$RS_AT"; rs_empty  "RS8: failed ad-hoc rows never count"
+rs_two "blocked by a sweep: rerun" "" "";  rs_scan "$RS_AT"; rs_parked "RS9: mid-string token still counts"
+
+rs_dir
+rs_w "$RS_D" b 7 2026-09-27T10:00:00 "needs owner call" "" ""
+jq -n '{items:[{issue_num:7,status:"skipped",reason:"needs owner call",route:"",skip_label:""}]}' \
+    > "$RS_D/burndown-batch-a.json"
+rs_scan "$RS_AT"; rs_empty "RS10: undated ledger adds no skip day"
+
+rs_two "needs owner call" "" ""
+rs_scan ""; rs_empty "RS11: empty BURNDOWN_NOW means real time"
+# shellcheck source=/dev/null
+OUT="$( (unset BURNDOWN_NOW; . "$RS_LIB"; TZ=UTC BD_REPORTS_DIR="$RS_D" bd_repeat_skips) 2>&1)"; RC=$?
+rs_empty "RS12: unset BURNDOWN_NOW means real time"
+rs_scan 2026-09-28T12:00:00
+if [ "$RC" -eq 3 ] && grep -qF "BURNDOWN_NOW must be a Unix epoch integer" <<< "$OUT"; then ok "RS13: date string rejected"
+else fail "RS13: date string rejected (rc=$RC out=$OUT)"; fi
+
+rs_dir
+RS_DOC='{"created":"2026-09-26T10:00:00","items":[{"issue_num":7,"status":"skipped","reason":"x"}]}'
+# shellcheck source=/dev/null
+OUT="$( (. "$RS_LIB"; printf '%s\n%s\n' "$RS_DOC" "${RS_DOC/09-26/09-27}" \
+    | TZ=UTC BD_REPORTS_DIR="$RS_D" BURNDOWN_NOW="$RS_AT" bd_repeat_skips) 2>&1)"; RC=$?
+rs_empty "RS0: no ledgers, stdin ignored"
+
+rs_dir
+printf '70\t2\t2026-09-27T10:00:00\t2026-09-30T10:00:00\n' > "$RS_D/parked.tsv"
+# shellcheck source=/dev/null
+OUT="$( (. "$RS_LIB"; bd_repeat_skip_reason 70 "$RS_D/parked.tsv") 2>&1)"
+if [ "$OUT" = "repeat-skip: free-text skips on 2 days, last 2026-09-27T10:00:00; parked until 2026-09-30T10:00:00" ]; then ok "RS15: reason text"
+else fail "RS15: reason text (got: $OUT)"; fi
+# shellcheck source=/dev/null
+OUT="$( (. "$RS_LIB"; bd_repeat_skip_reason 7 "$RS_D/parked.tsv") 2>&1)"; RC=$?
+rs_empty "RS15: #7 does not match #70"
+
 # ── C48: bare repo paths join the overlap key set ─────────────────────────────
 # Unit seam: run bd_load_repo_files + bd_paths_for in a subshell, print _bd_paths.
 bd_paths_probe() (

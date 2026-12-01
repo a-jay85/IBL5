@@ -796,8 +796,9 @@ def build_packet(out_dir: str, master_sha: str, reviewed_tree: str, plan, diff: 
                  plan_text: str | None = None) -> str:
     """Write the seven `_phase-5.5-fidelity.md` Step-2 inputs as files. Returns the dir.
 
-    `plan_text`, when given, is written as `plan.md` in place of the plan file's bytes. The
-    runner passes the plan with unbacked `## Owner amendments` entries stripped.
+    `plan_text`, when given, is written as `plan.md` in place of the plan file's bytes or the
+    plan-blind marker. The runner passes the plan with unbacked `## Owner amendments` entries
+    stripped, or on a plan-blind run the marker followed by the PR's fix-first amendments.
 
     `shadow_request` asks the reviewer for the procedure 6f `## SHADOW-ARMING` block and adds
     the `DIFF_FILES:` summary it needs. Off, `context.md` carries no shadow lines.
@@ -832,7 +833,7 @@ def build_packet(out_dir: str, master_sha: str, reviewed_tree: str, plan, diff: 
             except OSError:
                 _write("plan-index.txt", PLAN_INDEX_BLIND)
     else:
-        _write("plan.md", PLAN_BLIND_MARKER)
+        _write("plan.md", plan_text if plan_text is not None else PLAN_BLIND_MARKER)
         _write("plan-index.txt", PLAN_INDEX_BLIND)
 
     _write("diff.patch", diff or "")

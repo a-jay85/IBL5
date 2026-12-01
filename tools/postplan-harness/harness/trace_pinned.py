@@ -73,7 +73,8 @@ _DRAW_SITE_ENTRY = re.compile(r'^\s*"sim\.[A-Za-z0-9_.()*]+":\s*"(FUN_[0-9a-f]{8
 _COVER_LINE = re.compile(r"^(.+\.go):(\d+)\.\d+,(\d+)\.\d+ \d+ (\d+)$")
 # Markdown allows up to 3 leading spaces; a `=` or `-` run turns the text above into a heading
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t\r]*$")
-_MD_HEADING_LINE = re.compile(rf"^ {{0,3}}#|{_SETEXT_UNDERLINE.pattern}")
+_ATX_HEADING = re.compile(r"^ {0,3}#")
+_MD_HEADING_LINE = re.compile(rf"{_ATX_HEADING.pattern}|{_SETEXT_UNDERLINE.pattern}")
 
 
 def evidence_rel(branch) -> str:
@@ -465,14 +466,22 @@ def draw_sites_verdict(root, base) -> str:
 
 
 def _section_span(lines, heading):
-    """(first, last) 1-based body lines of the one `heading` section, or None."""
+    """(first, last) 1-based body lines of the one `heading` section, or None.
+
+    The next ATX heading or setext heading ends the section."""
     starts = [n for n, line in enumerate(lines, 1) if line.rstrip() == heading]
     if len(starts) != 1:
         return None
     start = starts[0]
-    end = next((n - 1 for n, line in enumerate(lines, 1)
-                if n > start and line.startswith("#")), len(lines))
-    return start, end
+    for n in range(start + 1, len(lines) + 1):
+        if _ATX_HEADING.match(lines[n - 1]):
+            return start, n - 1
+        if n - 1 > start and lines[n - 2].strip() and _SETEXT_UNDERLINE.match(lines[n - 1]):
+            first = n - 1  # walk up to the first text line of the setext heading
+            while first - 1 > start and lines[first - 2].strip():
+                first -= 1
+            return start, first - 1
+    return start, len(lines)
 
 
 def _inside(start, count, span) -> bool:

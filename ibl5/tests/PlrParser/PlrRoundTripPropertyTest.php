@@ -280,12 +280,15 @@ final class PlrRoundTripPropertyTest extends TestCase
     public function testSameSeedGeneratesIdenticalRecords(): void
     {
         foreach ($this->seeds() as $seed) {
-            $first = PlrRecordGenerator::buildLine(PlrRecordGenerator::generateRecordInput($seed));
+            $input = PlrRecordGenerator::generateRecordInput($seed);
+            $message = $this->describe($seed, $input);
+
+            $first = PlrRecordGenerator::buildLine($input);
             $second = PlrRecordGenerator::buildLine(PlrRecordGenerator::generateRecordInput($seed));
             $next = PlrRecordGenerator::buildLine(PlrRecordGenerator::generateRecordInput($seed + 1));
 
-            self::assertSame($first, $second, 'seed=' . $seed . ' must generate identical records');
-            self::assertNotSame($first, $next, 'seeds ' . $seed . ' and ' . ($seed + 1) . ' must differ');
+            self::assertSame($first, $second, $message . ' must generate identical records');
+            self::assertNotSame($first, $next, $message . ' seeds ' . $seed . ' and ' . ($seed + 1) . ' must differ');
         }
     }
 

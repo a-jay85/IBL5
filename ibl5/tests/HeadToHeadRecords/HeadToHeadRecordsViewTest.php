@@ -82,6 +82,139 @@ class HeadToHeadRecordsViewTest extends TestCase
     // Row label tests
     // ---------------------------------------------------------------------------
 
+    public function testExactMarkupForFilterForm(): void
+    {
+        $teams = $this->view->renderFilterForm('teams', 'playoffs', 'all');
+        self::assertSame(<<<'HTML'
+<h1 class="ibl-title">Head-to-Head Records</h1><form method="post" action="modules.php?name=HeadToHeadRecords" class="h2h-filter"><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Dimension</span><select name="dimension" class="ibl-select"><option value="franchises">Franchises</option><option value="teams" selected>Teams</option><option value="gms">GMs</option></select></label><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Phase</span><select name="phase" class="ibl-select"><option value="heat">HEAT</option><option value="regular">Regular Season</option><option value="playoffs" selected>Playoffs</option><option value="all">All Phases</option></select></label><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Scope</span><select name="scope" class="ibl-select"><option value="current">Current Season</option><option value="all" selected>All-Time</option></select></label><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--sm">Filter</button></form>
+HTML, $teams);
+
+        $franchises = $this->view->renderFilterForm('franchises', 'regular', 'current');
+        self::assertSame(<<<'HTML'
+<h1 class="ibl-title">Head-to-Head Records</h1><form method="post" action="modules.php?name=HeadToHeadRecords" class="h2h-filter"><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Dimension</span><select name="dimension" class="ibl-select"><option value="franchises" selected>Franchises</option><option value="teams">Teams</option><option value="gms">GMs</option></select></label><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Phase</span><select name="phase" class="ibl-select"><option value="heat">HEAT</option><option value="regular" selected>Regular Season</option><option value="playoffs">Playoffs</option><option value="all">All Phases</option></select></label><label class="h2h-filter__field"><span class="ibl-label ibl-label--sm">Scope</span><select name="scope" class="ibl-select"><option value="current" selected>Current Season</option><option value="all">All-Time</option></select></label><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--sm">Filter</button></form>
+HTML, $franchises);
+    }
+
+    public function testExactMarkupForMatrixWithUserTeamAndFallbackLogo(): void
+    {
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(['link_franchise_id' => 1]),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 2, 'label' => 'Lakers', 'logo' => '', 'sublabel' => '', 'color1' => '', 'color2' => '']),
+                $this->makeEntry(['key' => 'knicks', 'franchise_id' => 3, 'label' => 'Knicks', 'logo' => 'knicks.png']),
+            ],
+            [
+                'celtics' => ['lakers' => ['wins' => 12, 'losses' => 10], 'knicks' => ['wins' => 1, 'losses' => 1]],
+                'lakers'  => ['celtics' => ['wins' => 10, 'losses' => 12]],
+                'knicks'  => ['celtics' => ['wins' => 1, 'losses' => 1]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, ['celtics']);
+        self::assertSame(<<<'HTML'
+<div class="sticky-scroll-wrapper page-sticky"><div class="sticky-scroll-container"><table class="ibl-data-table sticky-table h2h-matrix" style="--h2h-col-chars: 5; --h2h-col-count: 3;"><thead><tr><th class="sticky-col sticky-corner h2h-corner"><span class="sr-only">Row versus column, shown as wins-losses for the row</span><span class="h2h-corner__cols" aria-hidden="true">&rarr;&rarr;</span><span class="h2h-corner__vs" aria-hidden="true">vs.</span><span class="h2h-corner__rows" aria-hidden="true">&uarr;</span></th><th class="h2h-col-header h2h-user-col" title="Celtics (2020-present)"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" aria-label="Celtics (2020-present)"><img src="images/logo/celtics.png" width="40" height="40" class="series-logo-img" alt="Celtics (2020-present)" loading="lazy"></a></th><th class="h2h-col-header" title="Lakers"><img src="images/logo/new2.png" width="40" height="40" class="series-logo-img" alt="Lakers" loading="lazy"></th><th class="h2h-col-header" title="Knicks (2020-present)"><img src="images/logo/knicks.png" width="40" height="40" class="series-logo-img" alt="Knicks (2020-present)" loading="lazy"></th></tr></thead><tbody><tr class="h2h-user-row"><th scope="row" class="sticky-col h2h-row-label ibl-team-cell--colored" style="--team-cell-bg: #00653A; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/celtics.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics <small>2020-present</small></span></a></th><td class="h2h-self h2h-user-col"></td><td class="series-record-cell h2h-winning" title="12-10 (55%)">12-10</td><td class="series-record-cell h2h-tied" title="1-1 (50%)">1-1</td></tr><tr><th scope="row" class="sticky-col h2h-row-label"><span class="ibl-team-cell__name"><img src="images/logo/new2.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Lakers</span></span></th><td class="series-record-cell h2h-losing h2h-user-col" title="10-12 (45%)">10-12</td><td class="h2h-self"></td><td class="series-record-cell h2h-tied h2h-unplayed" title="0-0 (0%)">0-0</td></tr><tr><th scope="row" class="sticky-col h2h-row-label ibl-team-cell--colored" style="--team-cell-bg: #00653A; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><span class="ibl-team-cell__name"><img src="images/logo/knicks.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Knicks <small>2020-present</small></span></span></th><td class="series-record-cell h2h-tied h2h-user-col" title="1-1 (50%)">1-1</td><td class="series-record-cell h2h-tied h2h-unplayed" title="0-0 (0%)">0-0</td><td class="h2h-self"></td></tr></tbody></table></div></div>
+HTML, $html);
+    }
+
+    public function testExactMarkupForLabeledMatrixWithDuplicateLogos(): void
+    {
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(['link_franchise_id' => 1, 'logo' => 'same.png']),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 2, 'label' => 'Lakers', 'logo' => 'same.png', 'sublabel' => '', 'color1' => '', 'color2' => '']),
+                $this->makeEntry(['key' => 'knicks', 'franchise_id' => 3, 'label' => 'Knicks', 'logo' => 'same.png']),
+            ],
+            [
+                'celtics' => ['lakers' => ['wins' => 12, 'losses' => 10], 'knicks' => ['wins' => 1, 'losses' => 1]],
+                'lakers'  => ['celtics' => ['wins' => 10, 'losses' => 12]],
+                'knicks'  => ['celtics' => ['wins' => 1, 'losses' => 1]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, []);
+        self::assertSame(<<<'HTML'
+<div class="sticky-scroll-wrapper page-sticky"><div class="sticky-scroll-container"><table class="ibl-data-table sticky-table h2h-matrix" style="--h2h-col-chars: 5; --h2h-col-count: 3;"><thead><tr><th class="sticky-col sticky-corner h2h-corner"><span class="sr-only">Row versus column, shown as wins-losses for the row</span><span class="h2h-corner__cols" aria-hidden="true">&rarr;&rarr;</span><span class="h2h-corner__vs" aria-hidden="true">vs.</span><span class="h2h-corner__rows" aria-hidden="true">&uarr;</span></th><th class="h2h-col-header h2h-col-header--labeled" title="Celtics (2020-present)"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" aria-label="Celtics (2020-present)"><span class="h2h-col-header__text">Celtics</span><img src="images/logo/same.png" width="40" height="40" class="series-logo-img" alt="" loading="lazy"></a></th><th class="h2h-col-header h2h-col-header--labeled" title="Lakers"><span class="h2h-col-header__text">Lakers</span><img src="images/logo/same.png" width="40" height="40" class="series-logo-img" alt="" loading="lazy"></th><th class="h2h-col-header h2h-col-header--labeled" title="Knicks (2020-present)"><span class="h2h-col-header__text">Knicks</span><img src="images/logo/same.png" width="40" height="40" class="series-logo-img" alt="" loading="lazy"></th></tr></thead><tbody><tr><th scope="row" class="sticky-col h2h-row-label ibl-team-cell--colored" style="--team-cell-bg: #00653A; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=1" class="ibl-team-cell__name"><img src="images/logo/same.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Celtics <small>2020-present</small></span></a></th><td class="h2h-self"></td><td class="series-record-cell h2h-winning" title="12-10 (55%)">12-10</td><td class="series-record-cell h2h-tied" title="1-1 (50%)">1-1</td></tr><tr><th scope="row" class="sticky-col h2h-row-label"><span class="ibl-team-cell__name"><img src="images/logo/same.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Lakers</span></span></th><td class="series-record-cell h2h-losing" title="10-12 (45%)">10-12</td><td class="h2h-self"></td><td class="series-record-cell h2h-tied h2h-unplayed" title="0-0 (0%)">0-0</td></tr><tr><th scope="row" class="sticky-col h2h-row-label ibl-team-cell--colored" style="--team-cell-bg: #00653A; --team-cell-color: #ffffff; --team-cell-shadow: #FFFFFF;"><span class="ibl-team-cell__name"><img src="images/logo/same.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Knicks <small>2020-present</small></span></span></th><td class="series-record-cell h2h-tied" title="1-1 (50%)">1-1</td><td class="series-record-cell h2h-tied h2h-unplayed" title="0-0 (0%)">0-0</td><td class="h2h-self"></td></tr></tbody></table></div></div>
+HTML, $html);
+    }
+
+    public function testExactFallbackLogoCollidesWithExplicitLogo(): void
+    {
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(['logo' => 'new5.png']),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 5, 'label' => 'Lakers', 'logo' => '']),
+            ],
+            [
+                'celtics' => ['lakers' => ['wins' => 1, 'losses' => 0]],
+                'lakers'  => ['celtics' => ['wins' => 0, 'losses' => 1]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, []);
+
+        self::assertStringContainsString('h2h-col-header--labeled', $html);
+    }
+
+    public function testExactDistinctFallbackLogosStayUnlabeled(): void
+    {
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(['franchise_id' => 5, 'logo' => '']),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 6, 'label' => 'Lakers', 'logo' => '']),
+            ],
+            [
+                'celtics' => ['lakers' => ['wins' => 1, 'losses' => 0]],
+                'lakers'  => ['celtics' => ['wins' => 0, 'losses' => 1]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, []);
+
+        self::assertStringNotContainsString('h2h-col-header--labeled', $html);
+        self::assertStringContainsString('images/logo/new5.png', $html);
+        self::assertStringContainsString('images/logo/new6.png', $html);
+    }
+
+    public function testExactAxisDropsTeamWithOnlyZeroGameRecords(): void
+    {
+        // The Knicks row comes first so its key is new when its row total is added.
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(['key' => 'knicks', 'franchise_id' => 3, 'label' => 'Knicks', 'logo' => 'knicks.png']),
+                $this->makeEntry(),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 2, 'label' => 'Lakers', 'logo' => 'lakers.png']),
+            ],
+            [
+                'knicks'  => ['celtics' => ['wins' => 0, 'losses' => 0]],
+                'celtics' => ['lakers' => ['wins' => 1, 'losses' => 0], 'knicks' => ['wins' => 0, 'losses' => 0]],
+                'lakers'  => ['celtics' => ['wins' => 0, 'losses' => 1]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, []);
+
+        self::assertStringContainsString('--h2h-col-count: 2;', $html);
+        self::assertStringNotContainsString('Knicks', $html);
+    }
+
+    public function testExactEmptyAxisMessage(): void
+    {
+        $payload = $this->makePayload(
+            [
+                $this->makeEntry(),
+                $this->makeEntry(['key' => 'lakers', 'franchise_id' => 2, 'label' => 'Lakers', 'logo' => 'lakers.png']),
+            ],
+            [
+                'celtics' => ['lakers' => ['wins' => 0, 'losses' => 0]],
+                'lakers'  => ['celtics' => ['wins' => 0, 'losses' => 0]],
+            ],
+        );
+
+        $html = $this->view->renderMatrix($payload, []);
+
+        self::assertSame('<p class="table-empty-message">No games recorded for this filter.</p>', $html);
+    }
+
     public function testRowLabelRendersTeamCellColorCustomProperties(): void
     {
         $payload = $this->makePlayedPayload(['color1' => '00653A', 'color2' => 'FFFFFF']);

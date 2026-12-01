@@ -531,7 +531,8 @@ card_main() {
         if [ -n "$oa_plan" ] && [ ! -f "$oa_plan" ]; then oa_plan=""; fi
         oa_out="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness import amendments; sys.exit(amendments.main(sys.argv[2:]))' \
             "$SCRIPT_DIR/../tools/postplan-harness" card --comments "$oa_file" --head "$sha" \
-            ${oa_plan:+--plan "$oa_plan"} --pr "$n" 2>/dev/null)" || oa_ok=0
+            ${oa_plan:+--plan "$oa_plan"} --pr "$n" \
+            --slug "$branch" --plans-dir "${PLAN_DIR:-$HOME/claude-plans}" 2>/dev/null)" || oa_ok=0
         rm -f "$oa_file"
     fi
     if [ "$oa_ok" = 1 ]; then printf '%s\n' "$oa_out"; else card_unknown "Owner approvals"; fi

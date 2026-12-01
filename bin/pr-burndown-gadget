@@ -42,7 +42,11 @@ from typing import Dict, List, NamedTuple, Optional
 
 ICON_FINE, ICON_RUNNING, ICON_BROKEN, ICON_RISKY = "✅", "⏳", "❌", "🚨"
 UNKNOWN_ICON = ICON_BROKEN
-COLUMNS = ("PR", "Tests", "Comments", "Bot review", "Easy undo", "Your OK", "Your call")
+# (header, hover text). Emoji headers keep the table narrow; the hover text says what each means.
+COLUMN_HEADS = (("#️⃣", "PR number"), ("💡", "What the PR is for"), ("🧪", "Tests"),
+                ("💬", "Comments"), ("📋", "Bot review"), ("↩️", "Easy undo"),
+                ("🆗", "Your OK"), ("Your call", ""))
+COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 # (note key, css class), in the order the five status columns appear.
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"), ("your_ok", "c-ok"))
@@ -97,8 +101,23 @@ STYLE = (
     ".note{color:var(--destructive)}"
     ".muted,.hidden-count{color:var(--muted-foreground)}"
     "tr.card td{background:var(--card)}"
+    "th[title]{cursor:help}"
+    "details>:not(summary){cursor:pointer}"
     "</style>"
 )
+# A click or tap anywhere in an open card, other than a link or a text selection,
+# closes the card again.
+SCRIPT = (
+    "<script>"
+    "document.addEventListener('click',function(e){"
+    "var d=e.target.closest('details');"
+    "if(!d||!d.open||e.target.closest('summary')||e.target.closest('a'))return;"
+    "if(String(window.getSelection())!=='')return;"
+    "d.open=false;});"
+    "</script>"
+)
+MERGE_DANGER_SPLIT_RE = re.compile(r"\s+·\s+(?=[A-Z][A-Za-z ]{0,24}:)")
+LABEL_RE = re.compile(r"^([A-Z][A-Za-z ]{0,24}:)\s*(.*)$")
 
 
 class Cell(NamedTuple):
@@ -532,8 +551,16 @@ def readable(value: object) -> str:
 
 
 def undo_lines(row: Row) -> List[list]:
-    lines = [text_line(row.entry["undo"])] if "undo" in row.entry else []
-    lines.append(text_line("Merge danger: " + readable(row.values.get("merge-danger"))))
+    return [text_line(row.entry["undo"])] if "undo" in row.entry else []
+
+
+def merge_danger_lines(row: Row) -> List[list]:
+    """One list item per "Label: text" part, with the label in bold."""
+    lines = []
+    for part in MERGE_DANGER_SPLIT_RE.split(readable(row.values.get("merge-danger")).strip()):
+        match = LABEL_RE.match(part)
+        lines.append([("b", match.group(1)), ("t", " " + match.group(2))] if match
+                     else text_line(part))
     return lines
 
 
@@ -618,7 +645,9 @@ def card_sections(row: Row) -> List[tuple]:
         does.append(text_line(size))
     if does:
         sections.append(("What it does", "ul", does))
-    sections.append(("What undo means", "p", undo_lines(row)))
+    if undo_lines(row):
+        sections.append(("What undo means", "p", undo_lines(row)))
+    sections.append(("Merge danger", "ul", merge_danger_lines(row)))
     if entry.get("risks"):
         sections.append(("Risks", "ul", [
             [("t", r["risk"]), ("sub", f"Evidence: {r['evidence']}")] for r in entry["risks"]]))
@@ -677,7 +706,8 @@ def html_cell(css: str, cell: Cell) -> str:
 
 def html_row(row: Row) -> str:
     n = int(row.number)
-    cells = [f'<td class="c-pr"><a href="{PR_URL.format(n)}">#{n}</a> {esc(row.title)}</td>']
+    cells = [f'<td class="c-pr"><a href="{PR_URL.format(n)}">#{n}</a></td>',
+             f'<td class="c-title">{esc(row.title)}</td>']
     cells += [html_cell(css, row.cells[key]) for key, css in STATUS_CELLS]
     call = []
     if row.owner_call:
@@ -693,8 +723,8 @@ def one_line(markup: str) -> str:
 
 def html_card(row: Row) -> str:
     n = int(row.number)
-    parts = [f'<tr class="card" id="card-{n}"><td colspan="7">',
-             f"<details><summary>Open the full card for #{n}</summary>"]
+    parts = [f'<tr class="card" id="card-{n}"><td colspan="{len(COLUMNS)}">',
+             "<details><summary>more</summary>"]
     for heading, kind, lines in card_sections(row):
         if heading:
             parts.append(f"<h4>{esc(heading)}</h4>")
@@ -708,13 +738,14 @@ def html_card(row: Row) -> str:
 
 def render_html(rows: List[Row], held_failed: bool) -> str:
     shown_rows = [r for r in rows if not r.hidden]
-    lines = ["<!doctype html>", '<meta charset="utf-8">', STYLE, "<table>",
-             "<tr>" + "".join(f"<th>{esc(column)}</th>" for column in COLUMNS) + "</tr>"]
+    heads = "".join(f'<th title="{esc(tip)}">{esc(head)}</th>' if tip else f"<th>{esc(head)}</th>"
+                    for head, tip in COLUMN_HEADS)
+    lines = ["<!doctype html>", '<meta charset="utf-8">', STYLE, "<table>", f"<tr>{heads}</tr>"]
     if not shown_rows:
-        lines.append(f'<tr><td colspan="7">{esc(EMPTY_TEXT)}</td></tr>')
+        lines.append(f'<tr><td colspan="{len(COLUMNS)}">{esc(EMPTY_TEXT)}</td></tr>')
     for row in shown_rows:
         lines += [html_row(row), html_card(row)]
-    lines.append("</table>")
+    lines += ["</table>", SCRIPT]
     lines += [f'<p class="{css}">{esc(text)}</p>' for css, text in footer_lines(rows, held_failed)]
     return "\n".join(lines) + "\n"
 
@@ -742,7 +773,7 @@ def md_line(line: list) -> str:
 
 def md_row(row: Row) -> str:
     n = int(row.number)
-    cells = [f"[#{n}]({PR_URL.format(n)}) {md_cell(row.title)}"]
+    cells = [f"[#{n}]({PR_URL.format(n)})", md_cell(row.title)]
     for key, _css in STATUS_CELLS:
         cell = row.cells[key]
         cells.append(" ".join(part for part in (cell.icon, md_cell(cell.note)) if part))
@@ -758,11 +789,17 @@ def markdown_header() -> str:
     return "| " + " | ".join(COLUMNS) + " |"
 
 
+def markdown_legend() -> str:
+    """Markdown has no hover text, so a line under the table names each emoji."""
+    return " · ".join(f"{head} {tip}" for head, tip in COLUMN_HEADS if tip)
+
+
 def render_markdown(rows: List[Row], held_failed: bool) -> str:
     shown_rows = [r for r in rows if not r.hidden]
     lines = [markdown_header(), "|" + " --- |" * len(COLUMNS)]
     empty_row = "| " + md_cell(EMPTY_TEXT) + " |" + "  |" * (len(COLUMNS) - 1)
     lines += [md_row(row) for row in shown_rows] or [empty_row]
+    lines += ["", markdown_legend()]
     for row in shown_rows:
         lines += ["", f"### #{int(row.number)} {md_cell(row.title)}"]
         for heading, kind, body in card_sections(row):
@@ -788,7 +825,7 @@ def assert_clean(doc: str, fmt: str) -> None:
         visible = MD_LINK_TARGET_RE.sub("]", visible)
         headers_ok = markdown_header() in doc.split("\n")
     else:
-        headers_ok = re.findall(r"<th>(.*?)</th>", doc) == list(COLUMNS)
+        headers_ok = [html.unescape(h) for h in re.findall(r"<th[^>]*>(.*?)</th>", doc)] == list(COLUMNS)
     if SHA_RE.search(visible):
         why = "a commit hash would be visible"
     elif "<button" in doc:

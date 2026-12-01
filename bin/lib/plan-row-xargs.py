@@ -284,14 +284,16 @@ def shell_script(run):
         arg = run[i]
         if arg == "--" or not arg or arg[0] not in "-+" or arg in ("-", "+"):
             break
-        if arg.startswith("--"):
+        if arg in ("--rcfile", "--init-file"):
+            i += 2
+        elif arg.startswith("--"):
             i += 1
-        elif arg[1:] and arg[1:][-1] == "o" and "c" not in arg[1:]:
+        elif arg[1:] and arg[1:][-1] in "oO" and "c" not in arg[1:]:
             i += 2
         else:
             if arg[0] == "-" and "c" in arg[1:]:
                 has_c = True
-            if arg[1:].endswith("o"):
+            if arg[1:].endswith(("o", "O")):
                 i += 1
             i += 1
     if arg_is_end(run, i):

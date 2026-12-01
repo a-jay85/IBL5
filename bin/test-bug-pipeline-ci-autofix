@@ -208,12 +208,34 @@ for st in null '"NEW_STATE"'; do   # a status off the pending list passes throug
     bpt_expect_eq "r-detect-20: FAILURE plus status $st → not read as pending, PR flagged" "72 odd-status sha72 phpunit|0" \
         "$(bpt_detect)|$(bpt_detect_err | grep -c 'pending check(s)')"
 done
+for st in QUEUED IN_PROGRESS WAITING REQUESTED; do   # the skip rows above can't tell these from PENDING
+    states="$(bpt_gql_page "$(bpt_gql_pr 70 running sha70 '"MERGEABLE"' '"CLEAN"' false false \
+        "[{\"__typename\":\"CheckRun\",\"name\":\"e2e\",\"status\":\"$st\",\"conclusion\":null,\"startedAt\":null,\"checkSuite\":null}]")" \
+        | jq -rs --argjson limit 50 "$(bash -c 'source "$1"; printf %s "$_BPGH_CI_ROLLUP_JQ"' bpt-jq "$GH_LIB")")"
+    bpt_expect_eq "r-jq-1: unfinished CheckRun keeps its own status $st" "$st e2e" "${states##*$'\037'}"
+done
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 71 settled)")"
 bpt_expect_eq "r-detect-19: no unfinished check → no integer-test error" "0" \
     "$(bpt_detect_err | grep -c 'integer')"
 bpt_reset; bpt_set_gh_graphql_ci "$(bpt_gql_page "$(bpt_red 61 page-one)")$(bpt_gql_page "$(bpt_red 62 page-two)")"
 bpt_expect_eq "r-detect-11: two pages printed back to back → both judged, in order" "61 page-one sha61 phpunit
 62 page-two sha62 phpunit" "$(bpt_detect)"
+bpt_reset   # a separate gh stub: page 2 comes back only for page 1's cursor
+bpt_gql_page "$(bpt_red 73 first-reply)" \
+    | jq -c '.data.repository.pullRequests.pageInfo = {hasNextPage: true, endCursor: "c0"}' > "$STUB/gql-first.json"
+bpt_gql_page "$(bpt_red 74 second-reply)" > "$STUB/gql-second.json"
+cat > "$STUB/gh-paged" <<'PAGED_EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" -f endCursor=c0 "*) cat "${0%/*}/gql-second.json" ;;
+  *) cat "${0%/*}/gql-first.json" ;;
+esac
+PAGED_EOF
+chmod +x "$STUB/gh-paged"
+out="$(BUG_PIPELINE_CODE_REPO="test/code-fake" GH_BIN="$STUB/gh-paged" \
+    bash -c 'log() { :; }; source "$1"; bpgh_pr_failing_checks' bpt-paged "$GH_LIB" 2>/dev/null)"
+bpt_expect_eq "r-detect-21: one page per gh call → PRs from every call are judged" "73 first-reply sha73 phpunit
+74 second-reply sha74 phpunit" "$out"
 bpt_reset; nodes=()   # 51 PRs over 2 pages; PR 101 is a draft, PRs 150 and 151 are red
 for i in $(seq 1 51); do
     c=SUCCESS; [ "$i" -ge 50 ] && c=FAILURE; d=false; [ "$i" = 1 ] && d=true

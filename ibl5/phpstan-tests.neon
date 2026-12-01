@@ -56,3 +56,7 @@ services:
         class: PHPStanRules\RequireNativeTypeDeclarationsRule
         tags:
             - phpstan.rules.rule
+    -
+        class: PHPStanRules\RequireMockSignatureMatchesRule
+        tags:
+            - phpstan.rules.rule

@@ -407,6 +407,8 @@ def resolve_one(
                 f"Read all three before deciding. If a stage file is too large to Read "
                 f"whole, Read only the regions that match the conflicts, with offset and "
                 f"limit.\n"
+                f"The merged result goes in `{worktree}/{path}`: "
+                f"fix its conflict hunks in place with Edit.\n"
             )
             locate = ("No line ranges are known, so Read consecutive windows to the end "
                       "of the file to find every block.")

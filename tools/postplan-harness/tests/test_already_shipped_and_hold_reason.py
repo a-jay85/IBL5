@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
+from harness import netretry
 from harness.adapters.gitad import ReplayGit
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.llm import FixtureLlm
@@ -345,3 +346,82 @@ def test_sigterm_appends_killed_result_line(tmp_path):
     assert lines[0].startswith("post-plan-now: started")
     assert lines[1] == "RESULT: post-plan KILLED (signal 15) at phase4"
     assert [l for l in lines if l.startswith("RESULT:")] == [lines[1]]
+
+
+# ---- #2137: a failed meta read is not cached; pr_create adopts an open PR ------
+
+_PR_MSG = "gh: unexpected server reply"
+_PR_URL = "https://github.com/a-jay85/IBL5/pull/4341"
+# gh's own stderr, copied from the #4341 post-plan run (2026-11-30), branch renamed.
+_EXISTS_HEAD = 'a pull request for branch "feat" into branch "master" already exists:'
+_EXISTS = f"{_EXISTS_HEAD}\n{_PR_URL}\n"
+
+
+def _pr_shim(tmp_path, monkeypatch):
+    # No retry may absorb the fake failure.
+    assert netretry.match_transient(_PR_MSG) is None
+    assert netretry.match_rate_limit(_PR_MSG) is None
+    d = tmp_path
+    return _shim(tmp_path, monkeypatch, f"""
+fail() {{ echo '{_PR_MSG}' >&2; exit 1; }}
+case "$1 $2" in
+  "pr view")
+    if [ -e '{d}/view.fail' ]; then rm '{d}/view.fail'; fail; fi
+    echo '{{"number":4341,"title":"t","body":"","headRefOid":"abc","labels":[],"state":"OPEN"}}' ;;
+  "pr list")
+    if [ -e '{d}/list.fail' ]; then fail; fi
+    cat '{d}/list.json' ;;
+  "pr create")
+    if [ -e '{d}/create.exists' ]; then cat '{d}/create.exists' >&2; exit 1; fi
+    echo 'https://github.com/a-jay85/IBL5/pull/4400' ;;
+esac
+""")
+
+
+def _live(tmp_path):
+    return LiveGh(str(tmp_path / "out"), str(tmp_path), "feat")
+
+
+def _count(log, verb):
+    return sum(1 for line in log.read_text().splitlines() if line.startswith(verb))
+
+
+def test_live_failed_meta_read_is_not_cached(tmp_path, monkeypatch):
+    log = _pr_shim(tmp_path, monkeypatch)
+    (tmp_path / "view.fail").touch()
+    gh = _live(tmp_path)
+    assert gh.pr_exists() is False
+    assert gh.pr_exists() is True
+    assert _count(log, "pr view") == 2
+
+
+def test_live_pr_create_adopts_open_pr_without_create(tmp_path, monkeypatch):
+    log = _pr_shim(tmp_path, monkeypatch)
+    (tmp_path / "list.json").write_text(f'[{{"number":4341,"url":"{_PR_URL}"}}]')
+    (tmp_path / "create.exists").write_text(_EXISTS)
+    assert _live(tmp_path).pr_create("t", "b", "master") == 4341
+    assert _count(log, "pr create") == 0
+
+
+def test_live_pr_create_already_exists_resolves_from_error(tmp_path, monkeypatch):
+    log = _pr_shim(tmp_path, monkeypatch)
+    (tmp_path / "list.fail").touch()
+    (tmp_path / "create.exists").write_text(_EXISTS)
+    assert _live(tmp_path).pr_create("t", "b", "master") == 4341
+    assert _count(log, "pr create") == 1
+
+
+def test_live_pr_create_already_exists_lookup_failure_raises(tmp_path, monkeypatch):
+    log = _pr_shim(tmp_path, monkeypatch)
+    (tmp_path / "list.fail").touch()
+    (tmp_path / "create.exists").write_text(_EXISTS_HEAD + "\n")
+    with pytest.raises(HarnessError):
+        _live(tmp_path).pr_create("t", "b", "master")
+    assert _count(log, "pr create") == 1
+
+
+def test_live_pr_create_creates_when_no_open_pr(tmp_path, monkeypatch):
+    log = _pr_shim(tmp_path, monkeypatch)
+    (tmp_path / "list.json").write_text("[]")
+    assert _live(tmp_path).pr_create("t", "b", "master") == 4400
+    assert _count(log, "pr create") == 1

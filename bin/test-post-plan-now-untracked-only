@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests bin/post-plan-now's "nothing to ship" guard: a worktree whose only change is an
 # untracked file must ship, while a clean tree or an ignored-only file must still refuse.
+# It also pins the RESULT: lines of the early exits (both divergence exits, usage-gate pause).
 #
-# Four cases, exit 0 iff all pass. Case 4 runs post-plan-now by a relative path from a subdirectory.
+# Exit 0 iff all cases pass. Case 4 runs post-plan-now by a relative path from a subdirectory.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
@@ -119,6 +120,80 @@ if ls "$TMP/runlog"/post-plan-now-feat-new-file-*.log >/dev/null 2>&1; then
     pass "runner log lands in POSTPLAN_LOG_DIR"
 else
     fail "runner log lands in POSTPLAN_LOG_DIR"
+fi
+
+# ---------------------------------------------------------------- early-exit RESULT lines
+# run_ppn_capture <wt> <logdir>: run_ppn with a private log dir; keeps stdout, stderr, rc.
+PPN_RC=0
+run_ppn_capture() {
+    PPN_RC=0
+    mkdir -p "$2"
+    set +e
+    (cd "$1" && POST_PLAN_MAIN_ROOT="$MAIN" POST_PLAN_SELF_BIN="$MAIN/bin" HOME="$TMP" \
+        POSTPLAN_LOG_DIR="$2" PLAN_NOW_LOG_DIR="$2" \
+        "$REPO/bin/post-plan-now" >"$TMP/ppn.out" 2>"$TMP/ppn.err")
+    PPN_RC=$?
+    set -e
+}
+
+# new_case_wt <branch> <sync-verdict|"">: fresh worktree with an untracked file and an
+# untracked bin/wt-sync-tick stub that prints the verdict. Sets CASE_WT.
+new_case_wt() {
+    CASE_WT="$TMP/IBL5-worktrees/$1"
+    git -C "$MAIN" worktree add --quiet -b "$1" "$CASE_WT" master
+    printf 'new\n' > "$CASE_WT/NewTest.php"
+    mkdir -p "$CASE_WT/bin"
+    printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$2" > "$CASE_WT/bin/wt-sync-tick"
+    chmod +x "$CASE_WT/bin/wt-sync-tick"
+}
+
+first_result() { grep -m1 '^RESULT:' "$TMP/ppn.out" || true; }
+log_has_line() { grep -qxF -- "$2" "$1"/post-plan-now-*.log 2>/dev/null; }
+
+new_case_wt feat-diverged-conflict DIVERGED-CONFLICT
+run_ppn_capture "$CASE_WT" "$TMP/log-conflict"
+LINE="$(first_result)"
+if [ "$PPN_RC" -eq 1 ] \
+    && grep -qE 'rebase conflict|rebase-conflict:' <<< "$LINE" \
+    && log_has_line "$TMP/log-conflict" "$LINE"; then
+    pass "diverged_conflict_result_line"
+else
+    fail "diverged_conflict_result_line: rc=$PPN_RC line='$LINE' err=$(cat "$TMP/ppn.err")"
+fi
+
+new_case_wt feat-diverged-dirty DIVERGED-DIRTY
+run_ppn_capture "$CASE_WT" "$TMP/log-dirty"
+LINE="$(first_result)"
+if [ "$PPN_RC" -eq 1 ] \
+    && [[ "$LINE" == "RESULT: post-plan BLOCKED"* ]] \
+    && ! grep -qE 'rebase conflict|rebase-conflict:' <<< "$LINE"; then
+    pass "diverged_dirty_result_line"
+else
+    fail "diverged_dirty_result_line: rc=$PPN_RC line='$LINE' err=$(cat "$TMP/ppn.err")"
+fi
+
+# The fleet routes on this regex; a change there must update the conflict text here.
+if grep -qF "grep -qE 'rebase conflict|rebase-conflict:'" "$REPO/bin/post-plan-fleet"; then
+    pass "fleet_conflict_regex_pinned"
+else
+    fail "fleet_conflict_regex_pinned: bin/post-plan-fleet no longer greps that regex"
+fi
+
+# Usage-gate pause: a fresh cache in the drain zone pauses a run that holds no token.
+PAUSE_GATE="$TMP/gate-pause"
+mkdir -p "$PAUSE_GATE/markers"
+jq -cn --argjson now "$(date +%s)" \
+    '{five_hour:null,seven_day:{utilization:95,resets_at:(($now+172800)|todate)},fetched_at:$now}' \
+    > "$PAUSE_GATE/cache.json"
+new_case_wt feat-usage-pause ""
+# The pause marker needs an executable resume bin at $ROOT/bin/post-plan-now.
+printf '#!/bin/sh\nexit 0\n' > "$CASE_WT/bin/post-plan-now"; chmod +x "$CASE_WT/bin/post-plan-now"
+IBL5_USAGE_GATE_STATE_DIR="$PAUSE_GATE" run_ppn_capture "$CASE_WT" "$TMP/log-pause"
+LINE="$(first_result)"
+if [ "$PPN_RC" -eq 75 ] && [[ "$LINE" == "RESULT: post-plan PAUSED"* ]]; then
+    pass "usage_pause_result_line"
+else
+    fail "usage_pause_result_line: rc=$PPN_RC line='$LINE' out=$(cat "$TMP/ppn.out") err=$(cat "$TMP/ppn.err") gate=$(cat "$PAUSE_GATE/usage-gate.log" 2>/dev/null)"
 fi
 
 h_done

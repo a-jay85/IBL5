@@ -1943,6 +1943,42 @@ prra_then_finish_headless_launches_nothing() {
     refute_lc "com.ibl5.owner-approve-$PR"
     grep -qF 'owner-approve --finish --detach rc=3' "$FX/w$PR.out" 2>/dev/null || note "owner-approve did not refuse with exit 3"
 }
+prra_moved_head_run() { # run_prra_fg's setup (head moved, job passed) with no fire assertion
+    local pre=1111111
+    case "$H" in 1111111*) pre=2222222 ;; esac
+    echo passed > "$FX/r.txt"
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid 999999 --result "$FX/r.txt" --pre-sha "$pre" --wt "$WT" --then-finish
+    want_rc 0
+}
+prra_head_reads() { grep -cE 'pr view .*headRefOid' "$FX/gh.log" 2>/dev/null; }
+# plan case: prra non-rate-limit failure skips at once
+prra_non_rate_limit_failure_skips_at_once() {
+    fresh prra_non_rate_limit_failure_skips_at_once
+    touch "$FX/fail.pr-view"
+    prra_moved_head_run
+    grep -qF 'skip: could not read the PR head' "$FX/w$PR.out" 2>/dev/null || note "the log lacks the unreadable-head skip line"
+    if grep -qF 'rate-limited' "$FX/w$PR.out" 2>/dev/null; then note "a non-rate-limit failure waited"; fi
+    [ "$(prra_head_reads)" = 1 ] || note "$(prra_head_reads) PR head reads, want 1"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
+# plan case: prra rate limit once then fires
+prra_rate_limit_once_then_fires() {
+    fresh prra_rate_limit_once_then_fires
+    echo 1 > "$FX/rl.pr-view"
+    run_prra_fg
+    grep -qF 'rate-limited reading the PR head (try 1)' "$FX/w$PR.out" 2>/dev/null || note "the log lacks the rate-limit wait line"
+    grep -qF 'firing post-plan-now on head' "$FX/w$PR.out" 2>/dev/null || note "the log lacks the firing line"
+}
+# plan case: prra rate limit never clears
+prra_rate_limit_never_clears() {
+    fresh prra_rate_limit_never_clears
+    echo 99 > "$FX/rl.pr-view"
+    prra_moved_head_run
+    grep -qF 'GitHub rate limit did not clear after 6 tries' "$FX/w$PR.out" 2>/dev/null || note "the log lacks the exhausted-limit skip line"
+    [ "$(prra_head_reads)" = 6 ] || note "$(prra_head_reads) PR head reads, want 6"
+    [ ! -s "$FX/refire.log" ] || note "post-plan-now ran"
+}
 prra_rejects_then_finish_value() {
     fresh prra_rejects_then_finish_value
     run_prra --then-finish=x
@@ -2993,6 +3029,7 @@ detach_child_fixfirst_wins detach_child_fixfirst_unread_head_wins detach_child_f
 detach_child_env_unset_arms detach_child_env_empty_arms
 prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses
 prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value prra_head_not_moved_dms prra_no_result_head_moved_fires prra_no_result_dms_exit_code prra_empty_result_no_rc_dms_unknown prra_no_result_garbage_rc_unknown prra_no_result_unreadable_head
+prra_non_rate_limit_failure_skips_at_once prra_rate_limit_once_then_fires prra_rate_limit_never_clears
 prra_launch_hands_off_pid_and_rc prra_launch_submit_argv_env prra_launch_clears_stale_files prra_launch_refuses_live_job prra_launch_busy_near_miss_other_pr prra_launch_starts_no_waiter prra_launch_refuses_live_waiter prra_launch_waiter_near_miss_other_pr
 prra_launch_start_timeout_removes_label prra_rejects_launch_waiter_flags prra_rejects_launch_value_form prra_rejects_launch_missing_prompt prra_launch_survives_descendant_kill
 prra_other_rc10_no_retry prra_main_db_line_no_retry prra_non10_with_db_line_no_retry prra_stale_db_line_no_retry prra_quoted_db_line_no_retry

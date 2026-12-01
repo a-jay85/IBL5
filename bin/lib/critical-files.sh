@@ -143,6 +143,36 @@ cf_bare_marker_entries() {
     return 0
 }
 
+# Gate [CR] support, spaced clause (a-jay85/IBL5-backlog#2032). CF_EXEMPT_PATTERN
+# honors only read-?only, so an entry written `path` (read only) parses
+# MUST_APPEAR and Phase 5.0 holds arming condition (3) with MISSING-FILE.
+# cf_spaced_readonly_entries prints the primary path of each MUST_APPEAR entry
+# with a paren group that OPENS with "read only" (any case, any whitespace
+# between the words) followed by ")" or a separator. Opening position only, so
+# prose such as "(make it read only the header)" or "(read only to confirm X)"
+# never fires. Reads only; never changes how an entry classifies.
+CF_SPACED_RO_PATTERN='[(][[:space:]]*read[[:space:]]+only[[:space:]]*([)]|[-:;,.]|—|–)'
+
+cf_spaced_readonly_entries() {
+    local _cfs_line _cfs_ann _cfs_path _cfs_nc=0
+    shopt -q nocasematch && _cfs_nc=1
+    shopt -s nocasematch # spaced read only scan
+    while IFS= read -r _cfs_line; do
+        [[ $_cfs_line =~ $CF_LINE_PATTERN ]] || continue
+        # Delete every backticked span, as cf_bare_marker_entries does.
+        _cfs_ann=$_cfs_line
+        while [[ $_cfs_ann == *'`'*'`'* ]]; do
+            _cfs_ann=${_cfs_ann%%\`*}${_cfs_ann#*\`*\`}
+        done
+        [[ $_cfs_ann =~ $CF_SPACED_RO_PATTERN ]] || continue
+        cf_is_exempt "$_cfs_ann" && continue
+        _cfs_path=${_cfs_line#*\`}
+        printf '%s\n' "${_cfs_path%%\`*}"
+    done < <(cf_section "$1")
+    [ "$_cfs_nc" -eq 1 ] || shopt -u nocasematch
+    return 0
+}
+
 # cf_table_detected <section-text> -> exit 0 when a markdown table row is present
 cf_table_detected() {
     printf '%s\n' "$1" | grep -qE '^[[:space:]]*\|'

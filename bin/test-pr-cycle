@@ -3206,6 +3206,11 @@ import os
 import sys
 if len(sys.argv) > 1 and sys.argv[1] == "rebase-eligible":
     sys.exit(int(os.environ.get("RO_STUB_RC", "10")))
+if len(sys.argv) > 1 and sys.argv[1] == "human-only-eligible":
+    print("7 plan-auto-merge-hold")
+    if os.environ.get("HO_STUB_ERR"):
+        print(os.environ["HO_STUB_ERR"], file=sys.stderr)
+    sys.exit(int(os.environ.get("HO_STUB_RC", "0")))
 sys.exit(0)
 PY
 
@@ -3325,6 +3330,100 @@ RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
 grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--rebase-only-prs=101' \
     || fail "rebase-only-dry-run-echo: would-run line lacks --rebase-only-prs=101 (out: $OUT)"
 end_case "rebase-only-dry-run-echo"
+fi
+
+# ==========================================================================================
+# Red-CI rescue: a BLOCKED-CHECK PR whose last hold was owner-only or human-only and whose
+# diff is unchanged. The stub answers `human-only-eligible` with $HO_STUB_RC (10 = eligible).
+# ==========================================================================================
+if should_run "red-ci-rescue-selected"; then
+begin_case
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+[[ $RC -eq 0 ]] || fail "red-ci-rescue-selected: exit $RC, want 0"
+grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-selected: argv lacks --red-ci-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-selected: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF -- '--rebase-only-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-selected: argv carries --rebase-only-prs: $(ro_argv)"
+grep -qF '#101 — BLOCKED-CHECK, last hold was owner-only or human-only and the diff is unchanged: red-CI rescue' <<< "$OUT" \
+    || fail "red-ci-rescue-selected: stdout lacks the red-CI rescue line (out: $OUT)"
+end_case "red-ci-rescue-selected"
+fi
+
+if should_run "red-ci-rescue-no-record-full-path"; then
+begin_case
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+HO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-no-record-full-path: argv carries --red-ci-rescue-prs: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-no-record-full-path: argv lacks --state-changed-prs=101: $(ro_argv)"
+end_case "red-ci-rescue-no-record-full-path"
+fi
+
+if should_run "red-ci-rescue-patch-id-moved"; then
+begin_case
+ro_setup 101 first-slug BLOCKED-CHECK "$DIFF_B"
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+[[ "$(calls ready)" == "1" ]] || fail "red-ci-rescue-patch-id-moved: ready calls $(calls ready), want 1"
+grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-patch-id-moved: argv carries --red-ci-rescue-prs: $(ro_argv)"
+end_case "red-ci-rescue-patch-id-moved"
+fi
+
+if should_run "red-ci-rescue-dirty-keeps-rebase-only"; then
+begin_case
+ro_setup 101 first-slug DIRTY
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+RO_STUB_RC=10 HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--rebase-only-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-dirty-keeps-rebase-only: argv lacks --rebase-only-prs=101: $(ro_argv)"
+grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-dirty-keeps-rebase-only: argv carries --red-ci-rescue-prs: $(ro_argv)"
+end_case "red-ci-rescue-dirty-keeps-rebase-only"
+fi
+
+# Unset and empty both mean enabled; only 0 disables (same `${VAR:-1}` seam as rebase-only).
+# The runner must export the variable so the worker sees it.
+if should_run "red-ci-rescue-env-seam"; then
+begin_case
+grep -qF 'PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_HARNESS_OUT' "$DRIVER" \
+    || fail "red-ci-rescue-env-seam: the runner env passthrough lacks PR_CYCLE_RED_CI_RESCUE_HELD"
+for _rc_mode in unset empty zero; do
+    ro_setup 101 first-slug BLOCKED-CHECK
+    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+    case "$_rc_mode" in
+        unset) HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
+        empty) PR_CYCLE_RED_CI_RESCUE_HELD="" HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
+        zero)  PR_CYCLE_RED_CI_RESCUE_HELD=0 HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker ;;
+    esac
+    if [[ "$_rc_mode" == zero ]]; then
+        grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-env-seam: 0 still selected: $(ro_argv)"
+        grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-env-seam: 0 dropped --state-changed-prs: $(ro_argv)"
+    else
+        grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "red-ci-rescue-env-seam: $_rc_mode did not select: $(ro_argv)"
+    fi
+done
+end_case "red-ci-rescue-env-seam"
+fi
+
+if should_run "red-ci-rescue-dry-run-echo"; then
+begin_case
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
+[[ "$(calls ready)" == "0" ]] || fail "red-ci-rescue-dry-run-echo: dry run fired $(calls ready) ready calls"
+grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--red-ci-rescue-prs=101' \
+    || fail "red-ci-rescue-dry-run-echo: would-run line lacks --red-ci-rescue-prs=101 (out: $OUT)"
+end_case "red-ci-rescue-dry-run-echo"
+fi
+
+if should_run "red-ci-rescue-check-error-loud"; then
+begin_case
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+HO_STUB_RC=0 HO_STUB_ERR=boom HRHARNESS="$RO_STUB" run --worker
+grep -qF 'red-CI rescue check wrote an error' <<< "$OUT" \
+    || fail "red-ci-rescue-check-error-loud: stdout lacks the loud error line (out: $OUT)"
+grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "red-ci-rescue-check-error-loud: argv carries --red-ci-rescue-prs: $(ro_argv)"
+end_case "red-ci-rescue-check-error-loud"
 fi
 
 # A newer rebased-held run keeps the earlier hold, so the held-unchanged skip still applies.

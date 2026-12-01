@@ -827,6 +827,15 @@ jobs:
       - name: Run-body expression interpolation
         if: ${{ !cancelled() }}
         run: bin/check-workflow-run-interpolation
+      # cron collision: two workflows on one identical cron that share a webhook
+      # secret post at the same moment, and a rate-limited send drops silently
+      # (backlog#1656, PR #3373). The harness runs first so a broken matcher fails
+      # loudly.
+      - name: Check workflows sharing a webhook have distinct crons
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-workflow-cron-collision
+          bin/check-workflow-cron-collision
       - name: Composite behavior contracts
         if: ${{ !cancelled() }}
         run: bin/check-composite-contracts

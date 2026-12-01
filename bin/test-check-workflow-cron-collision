@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# <!-- no-adr: harness for bin/check-workflow-cron-collision; no new architectural boundary -->
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-cron-collision — regression test for the shared-cron,
+# shared-webhook gate. Each case builds a throwaway workflows directory and asserts
+# the check's exit code and what it printed.
+#
+# Run: bin/test-check-workflow-cron-collision  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-cron-collision"
+h_tmp TMP
+
+REVIEWS='secrets.DISCORD_REVIEWS_WEBHOOK_URL'
+DEV='secrets.DISCORD_DEV_WEBHOOK_URL'
+
+# new_dir  → echoes a fresh empty directory. mktemp, not a counter: this runs in a
+# $(...) subshell, so a counter would not persist.
+new_dir() { mktemp -d "$TMP/case.XXXXXX"; }
+
+# mk_wf <path> <cron value, quotes included> <webhook expression>
+mk_wf() {
+  cat > "$1" <<EOF
+name: t
+on:
+  schedule:
+    - cron: $2
+  workflow_dispatch: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/notify-discord
+        with:
+          webhook-url: \${{ $3 }}
+          fail-on-delivery: 'false'
+EOF
+}
+
+# run_case <name> <want-exit> [check args...]  → sets $out and $err, asserts the exit.
+run_case() {
+  local name="$1" want="$2" rc=0
+  shift 2
+  out="$("$CHECK" "$@" 2>"$TMP/err")" || rc=$?
+  err="$(cat "$TMP/err")"
+  h_eq "$name: exit" "$want" "$rc"
+}
+
+out_lines() { grep -c . <<< "$out"; }
+
+# --- bad: the PR #3373 occurrence -------------------------------------------------
+d="$(new_dir)"
+mk_wf "$d/flake-report.yml" "'3 16 * * 0'" "$REVIEWS"
+mk_wf "$d/log-review.yml" "'3 16 * * 0'" "$REVIEWS"
+run_case "occurrence: flake-report + log-review collide" 1 "$d"
+h_eq "occurrence: message names both files, cron and secret" \
+  "$d/flake-report.yml and $d/log-review.yml share cron '3 16 * * 0' and webhook secrets.DISCORD_REVIEWS_WEBHOOK_URL" \
+  "$out"
+h_contains "occurrence: stderr carries the fix hint" "$err" "move one cron a few minutes"
+
+# --- mutations of the failing fixture: one change each turns it green -------------
+mk_wf "$d/flake-report.yml" "'7 16 * * 0'" "$REVIEWS"
+run_case "mutation: offset cron clears the occurrence" 0 "$d"
+h_eq "mutation: offset cron prints nothing" "" "$out"
+
+mk_wf "$d/flake-report.yml" "'3 16 * * 0'" "$DEV"
+run_case "mutation: other webhook clears the occurrence" 0 "$d"
+h_eq "mutation: other webhook prints nothing" "" "$out"
+
+mk_wf "$d/flake-report.yml" "'3 16 * * 0'" "$REVIEWS"
+run_case "mutation: restored fixture goes red again" 1 "$d"
+h_contains "mutation: restored message names the secret" "$out" "secrets.DISCORD_REVIEWS_WEBHOOK_URL"
+
+# --- good: commented-out cron -----------------------------------------------------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'3 16 * * 0'" "$REVIEWS"
+cat > "$d/b.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    # - cron: '3 16 * * 0'
+    - cron: '7 16 * * 0'   # was cron: '3 16 * * 0'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    env:
+      HOOK: ${{ secrets.DISCORD_REVIEWS_WEBHOOK_URL }}
+    steps:
+      - run: echo hi
+EOF
+run_case "accepts commented-out cron" 0 "$d"
+
+# --- good: duplicate cron inside one file -----------------------------------------
+d="$(new_dir)"
+cat > "$d/a.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    - cron: '3 16 * * 0'
+    - cron: '3 16 * * 0'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ secrets.DISCORD_REVIEWS_WEBHOOK_URL }}
+      - run: echo ${{ secrets.DISCORD_REVIEWS_WEBHOOK_URL }}
+EOF
+mk_wf "$d/b.yml" "'7 16 * * 0'" "$REVIEWS"
+run_case "accepts same-file duplicate" 0 "$d"
+
+# --- good: secret named only in a comment -----------------------------------------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'3 16 * * 0'" "$REVIEWS"
+cat > "$d/b.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    - cron: '3 16 * * 0'
+# posts nothing; see ${{ secrets.DISCORD_REVIEWS_WEBHOOK_URL }}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi # not secrets.DISCORD_REVIEWS_WEBHOOK_URL
+EOF
+run_case "accepts secret named only in comments" 0 "$d"
+
+# --- good: shared non-webhook secret ----------------------------------------------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'3 16 * * 0'" 'secrets.CI_PAT'
+mk_wf "$d/b.yml" "'3 16 * * 0'" 'secrets.CI_PAT'
+run_case "accepts shared non-webhook secret" 0 "$d"
+
+# --- good: cron: text outside the on: block is not a schedule ---------------------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'3 16 * * 0'" "$REVIEWS"
+cat > "$d/b.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    - cron: '7 16 * * 0'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat <<YML
+          - cron: '3 16 * * 0'
+          YML
+          echo ${{ secrets.DISCORD_REVIEWS_WEBHOOK_URL }}
+EOF
+run_case "accepts cron text outside on:" 0 "$d"
+
+# --- bad: single-quoted, double-quoted and unquoted values are one string ---------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'3 16 * * 0'" "$REVIEWS"
+mk_wf "$d/b.yml" '"3 16 * * 0"  # trailing comment' "$REVIEWS"
+mk_wf "$d/c.yml" '3 16 * * 0   # trailing comment' "$REVIEWS"
+run_case "flags all three quoting styles" 1 "$d"
+h_eq "quoting: one report per file pair" "3" "$(out_lines)"
+h_contains "quoting: single vs double" "$out" "$d/a.yml and $d/b.yml share cron '3 16 * * 0'"
+h_contains "quoting: single vs unquoted" "$out" "$d/a.yml and $d/c.yml share cron '3 16 * * 0'"
+h_contains "quoting: double vs unquoted" "$out" "$d/b.yml and $d/c.yml share cron '3 16 * * 0'"
+
+# --- bad: a later entry collides, across .yml and .yaml ---------------------------
+d="$(new_dir)"
+cat > "$d/a.yml" <<'EOF'
+name: t
+"on":
+  schedule:
+    - cron: '*/15 5-23 * * 0'
+    - cron: '*/15 0-3 * * 1'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ secrets.DISCORD_DEV_WEBHOOK_URL }}
+EOF
+mk_wf "$d/b.yaml" "'*/15 0-3 * * 1'" "$DEV"
+run_case "flags second entry against a .yaml file" 1 "$d"
+h_eq "second entry: only the shared cron is reported" \
+  "$d/a.yml and $d/b.yaml share cron '*/15 0-3 * * 1' and webhook secrets.DISCORD_DEV_WEBHOOK_URL" \
+  "$out"
+
+# --- bad: only the fallback side of A || B is shared ------------------------------
+d="$(new_dir)"
+mk_wf "$d/a.yml" "'0 8 * * *'" "secrets.DISCORD_ERRORS_WEBHOOK_URL || $DEV"
+mk_wf "$d/b.yml" "'0 8 * * *'" "$DEV"
+run_case "flags shared fallback secret" 1 "$d"
+h_eq "fallback: names only the shared secret" \
+  "$d/a.yml and $d/b.yml share cron '0 8 * * *' and webhook secrets.DISCORD_DEV_WEBHOOK_URL" \
+  "$out"
+
+# --- bad: env-passed secret, and a quoted # earlier on the same line --------------
+d="$(new_dir)"
+cat > "$d/a.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    - cron: '0 8 * * *'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    env:
+      SIM_RECAP_OPS_WEBHOOK_URL: ${{ secrets.SIM_RECAP_OPS_WEBHOOK_URL }}
+    steps:
+      - run: echo hi
+EOF
+cat > "$d/b.yml" <<'EOF'
+name: t
+on:
+  schedule:
+    - cron: '0 8 * * *'
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -d "posting to #ops" "${{ secrets.SIM_RECAP_OPS_WEBHOOK_URL }}"
+EOF
+run_case "flags env secret and secret after a quoted #" 1 "$d"
+h_contains "env secret: names the secret" "$out" "secrets.SIM_RECAP_OPS_WEBHOOK_URL"
+
+# --- default directory is .github/workflows under the current directory -----------
+d="$(new_dir)"
+mkdir -p "$d/.github/workflows"
+mk_wf "$d/.github/workflows/flake-report.yml" "'3 16 * * 0'" "$REVIEWS"
+mk_wf "$d/.github/workflows/log-review.yml" "'3 16 * * 0'" "$REVIEWS"
+rc=0
+out="$(cd "$d" && "$CHECK" 2>/dev/null)" || rc=$?
+h_eq "default dir: exit" "1" "$rc"
+h_contains "default dir: scans .github/workflows" "$out" ".github/workflows/log-review.yml"
+
+# --- fail closed ------------------------------------------------------------------
+run_case "closed: missing directory" 3 "$TMP/does-not-exist"
+h_contains "closed: missing directory message" "$err" "workflows directory not found"
+
+d="$(new_dir)"
+run_case "closed: empty directory" 3 "$d"
+h_contains "closed: empty directory message" "$err" "no workflow files"
+
+printf 'x\n' > "$d/README.md"
+run_case "closed: directory without workflow files" 3 "$d"
+
+run_case "closed: empty directory argument" 3 ""
+
+rc=0
+(cd "$d" && "$CHECK" >/dev/null 2>&1) || rc=$?
+h_eq "closed: default directory missing" "3" "$rc"
+
+# --- usage ------------------------------------------------------------------------
+run_case "rejects unknown option" 2 --bogus
+h_contains "unknown option message" "$err" "unknown option"
+
+run_case "rejects a second argument" 2 "$d" "$d"
+h_contains "second argument message" "$err" "at most one directory"
+
+run_case "--help exits 0" 0 --help
+h_contains "--help prints usage" "$out" "Usage: bin/check-workflow-cron-collision"
+
+h_done

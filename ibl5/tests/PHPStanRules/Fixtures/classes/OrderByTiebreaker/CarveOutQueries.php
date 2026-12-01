@@ -25,4 +25,14 @@ final class CarveOutQueries
     {
         return 'SELECT year FROM fx_awards';
     }
+
+    public function query5(): string
+    {
+        return 'SELECT year FROM fx_missing ORDER BY year, pid';
+    }
+
+    public function query6(): string
+    {
+        return 'SELECT m.year FROM fx_missing m ORDER BY m.year, m.`id`';
+    }
 }

@@ -47,6 +47,11 @@ func WriteReport(w io.Writer, rep Report) {
 	for _, stem := range rep.MissingPlb {
 		p("MISSING_PLB stem=%s: no .plb depth chart — dc_minutes defaulted to 0\n", stem)
 	}
+	// MISSING_LGE lines surface snapshots with no .lge, where every team stayed
+	// neutral. Emitted only when present; visibility only, no effect on Pass.
+	for _, stem := range rep.MissingLge {
+		p("MISSING_LGE stem=%s: no .lge file, coaching adjust stayed neutral\n", stem)
+	}
 	result := "PASS"
 	if !rep.Pass {
 		result = "FAIL"

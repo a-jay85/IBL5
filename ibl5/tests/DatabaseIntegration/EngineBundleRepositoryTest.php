@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\Group;
 
 use EngineBundle\Dto\Player;
 use EngineBundle\EngineBundleRepository;
+use PlrParser\PlrDepthChartSelector;
+use Tests\PlrParser\JsbExportFixtures;
 
 /**
  * Tests EngineBundleRepository against real MariaDB — player, team, and
@@ -17,6 +19,22 @@ use EngineBundle\EngineBundleRepository;
 #[Group('database')]
 class EngineBundleRepositoryTest extends DatabaseTestCase
 {
+    /** Non-default dc_* values, so a masked field always differs from the stored one. */
+    private const STORED_CHART = [
+        'dc_minutes' => 31,
+        'dc_pg_depth' => 1,
+        'dc_sg_depth' => 2,
+        'dc_sf_depth' => 3,
+        'dc_pf_depth' => 4,
+        'dc_c_depth' => 5,
+        'dc_can_play_in_game' => 0,
+        'dc_of' => 1,
+        'dc_df' => 2,
+        'dc_oi' => 1,
+        'dc_di' => 2,
+        'dc_bh' => 1,
+    ];
+
     private EngineBundleRepository $repo;
 
     protected function setUp(): void
@@ -42,6 +60,7 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200000100, 'Bundle Test Player', [
             'teamid' => 4,
+            'dc_teamid' => 4,
             'ordinal' => 50,
             'oo' => 7,
             'r_drive_off' => 6,
@@ -64,6 +83,108 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
         self::assertSame(7, $player->fields['oo']);
         self::assertSame(6, $player->fields['r_drive_off']);
         self::assertSame(34, $player->fields['dc_minutes']);
+    }
+
+    public function testGetPlayersKeepsFreshDepthChartValues(): void
+    {
+        $this->insertTestPlayer(200000110, 'Fresh Chart Player', [
+            'teamid' => 6,
+            'dc_teamid' => 6,
+            ...self::STORED_CHART,
+        ]);
+
+        $player = $this->findPlayer(200000110);
+        self::assertNotNull($player);
+
+        foreach (self::STORED_CHART as $field => $value) {
+            self::assertSame($value, $player->fields[$field], $field);
+        }
+    }
+
+    public function testGetPlayersMasksStaleDepthChartValues(): void
+    {
+        $this->insertTestPlayer(200000111, 'Stale Chart Player', [
+            'teamid' => 4,
+            'dc_teamid' => 9,
+            ...self::STORED_CHART,
+        ]);
+
+        $player = $this->findPlayer(200000111);
+        self::assertNotNull($player);
+
+        $stale = [
+            'dc_minutes' => 0,
+            'dc_pg_depth' => 0,
+            'dc_sg_depth' => 0,
+            'dc_sf_depth' => 0,
+            'dc_pf_depth' => 0,
+            'dc_c_depth' => 0,
+            'dc_can_play_in_game' => 1,
+            'dc_of' => 0,
+            'dc_df' => 0,
+            'dc_oi' => 0,
+            'dc_di' => 0,
+            'dc_bh' => 0,
+        ];
+        foreach ($stale as $field => $value) {
+            self::assertSame($value, $player->fields[$field], $field);
+        }
+    }
+
+    public function testGetPlayersMasksNullDcTeamid(): void
+    {
+        // No dc_teamid key, so the column keeps its NULL default
+        $this->insertTestPlayer(200000112, 'Unstamped Chart Player', [
+            'teamid' => 4,
+            'dc_minutes' => 30,
+            'dc_c_depth' => 1,
+        ]);
+
+        $player = $this->findPlayer(200000112);
+        self::assertNotNull($player);
+
+        self::assertSame(0, $player->fields['dc_minutes']);
+        self::assertSame(0, $player->fields['dc_c_depth']);
+    }
+
+    public function testGetPlayersKeepsStalePlayerWithContractFieldsOnly(): void
+    {
+        $this->insertTestPlayer(200000113, 'Traded Player', [
+            'teamid' => 4,
+            'dc_teamid' => 9,
+            'oo' => 7,
+        ]);
+
+        $player = $this->findPlayer(200000113);
+        self::assertNotNull($player, 'a stale chart must not drop the player from the bundle');
+
+        self::assertSame(Player::FIELDS, array_keys($player->fields));
+        self::assertSame(7, $player->fields['oo']);
+    }
+
+    public function testStaleMaskMatchesPlrDepthChartSelectorUnsubmitted(): void
+    {
+        $this->insertTestPlayer(200000114, 'Selector Parity Player', [
+            'teamid' => 4,
+            'dc_teamid' => 9,
+            ...self::STORED_CHART,
+        ]);
+
+        // The fresh pid 1 row makes team 4 charted, so the selector treats the stale row as unsubmitted
+        $rows = [
+            1 => JsbExportFixtures::chartRow(1, 4, ['dc_teamid' => 4, 'dc_c_depth' => 1]),
+            200000114 => JsbExportFixtures::chartRow(200000114, 4, ['dc_teamid' => 9, ...self::STORED_CHART]),
+        ];
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        $player = $this->findPlayer(200000114);
+        self::assertNotNull($player);
+
+        $dcFields = array_filter(Player::FIELDS, static fn (string $field): bool => str_starts_with($field, 'dc_'));
+        self::assertNotSame([], $dcFields);
+        foreach ($dcFields as $field) {
+            self::assertSame($charted[200000114][$field], $player->fields[$field], $field);
+        }
     }
 
     public function testGetPlayersExcludesHighOrdinals(): void

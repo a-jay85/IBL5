@@ -1204,6 +1204,31 @@ def test_generated_cmd_is_syntactically_valid_bash(tmp_path):
     assert subprocess.run(["bash", "-n", str(path)]).returncode == 0
 
 
+def _launched_session_id(cmd):
+    """The one session uuid in the generated harness env. The capture accepts uppercase,
+    so an uppercase id reaches the caller's assert."""
+    sids = re.findall(r"IBL5_USAGE_GATE_SESSION_ID='?([0-9A-Fa-f-]{36})'?(?=\s|$)", cmd)
+    assert len(sids) == 1, f"expected one session id in the CMD, got {sids}"
+    return sids[0]
+
+
+def test_session_id_matches_the_sidecar(tmp_path, _private_log_dir):
+    """bin/fleet-status reads the sidecar through session_sidecar_path, so it must sit
+    next to the run log and hold the uuid the harness is launched with."""
+    sid = _launched_session_id(_generate_cmd(tmp_path))
+    sidecars = list(_private_log_dir.glob("*.session"))
+    assert len(sidecars) == 1, f"expected one sidecar, got {sidecars}"
+    assert sidecars[0].with_suffix(".log").is_file(), f"no run log beside {sidecars[0]}"
+    assert sidecars[0].read_text() == f"{sid}\n"
+
+
+def test_session_id_is_lowercase_canonical(tmp_path):
+    """macOS uuidgen emits uppercase, which is_session_id rejects."""
+    sid = _launched_session_id(_generate_cmd(tmp_path))
+    assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", sid), \
+        f"session id {sid!r} is not lowercase canonical"
+
+
 def test_mint_failure_aborts_before_bootstrap(tmp_path):
     """Stub uuidgen and python3 to fail: post-plan-now must exit non-zero and write no plist.
 

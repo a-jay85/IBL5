@@ -30,6 +30,8 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" 2>/dev/null' EXIT
 
 # Root resolution only: keep the sandbox off the warm pool and launchd (bin/test-wt-pool covers them).
 export WT_POOL=0 WT_POOL_KICK=none
+# No case reaches real gh; cases with a gh stub set BRANCH_BASE_OFFLINE=0 themselves.
+export BRANCH_BASE_OFFLINE=1
 pass()     { h_pass "$1"; }
 failcase() { h_fail "$@"; }
 
@@ -170,6 +172,15 @@ new_env_base_branch() {
 
 sha() { git -C "$1" rev-parse "$2" 2>/dev/null; }
 
+# gh_stub <dir> <body> — write <dir>/gh, a stub to put first on PATH.
+gh_stub() {
+    mkdir -p "$1"
+    printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1/gh"
+    chmod +x "$1/gh"
+}
+# key_of <repo> <key> — the config value, or "unset".
+key_of() { git -C "$1" config --get "$2" 2>/dev/null || echo unset; }
+
 echo "== case 1: wt-new invoked through a DIVERGED worktree's own copy"
 ENV1="$(new_env)"
 ORIGIN_TIP="$(sha "$ENV1/IBL5" origin/master)"
@@ -240,7 +251,8 @@ ENV4="$(new_env_base_branch)"
 ORIGIN_FEATURE_A_TIP4="$(sha "$ENV4/IBL5" origin/feature-a)"
 MASTER_TIP4="$(sha "$ENV4/IBL5" master)"
 git_q -C "$ENV4/IBL5" branch -D feature-a >/dev/null 2>&1
-OUT4="$("$ENV4/IBL5/bin/wt-new" --existing feature-a 2>&1)"
+gh_stub "$ENV4/stub" 'echo master'
+OUT4="$(PATH="$ENV4/stub:$PATH" BRANCH_BASE_OFFLINE=0 "$ENV4/IBL5/bin/wt-new" --existing feature-a 2>&1)"
 assert_match "case 4: output mentions origin/feature-a" "origin/feature-a" "$OUT4"
 if [ -d "$ENV4/IBL5-worktrees/feature-a" ]; then
     pass "case 4: IBL5-worktrees/feature-a exists"
@@ -474,6 +486,52 @@ else
     failcase "case 19: worktree dir missing"
 fi
 assert_absent "case 19: no wt-remove line" "wt-remove:" "$OUT19"
+
+echo "== case existing-keeps-base: --existing without --base keeps a recorded base and tip"
+ENVK="$(new_env_base_branch)"
+TIPK="$(sha "$ENVK/IBL5" feature-a)"
+git -C "$ENVK/IBL5" config branch.feature-a.iblBase parent-x
+git -C "$ENVK/IBL5" config branch.feature-a.iblBaseTip "$TIPK"
+"$ENVK/IBL5/bin/wt-new" --existing feature-a >/dev/null 2>&1
+assert_eq "existing-keeps-base: iblBase unchanged" "parent-x" "$(key_of "$ENVK/IBL5" branch.feature-a.iblBase)"
+assert_eq "existing-keeps-base: iblBaseTip unchanged" "$TIPK" "$(key_of "$ENVK/IBL5" branch.feature-a.iblBaseTip)"
+
+echo "== case existing-no-key-gh-base: missing key takes the PR base"
+ENVG="$(new_env_base_branch)"
+gh_stub "$ENVG/stub" 'echo parent-x'
+PATH="$ENVG/stub:$PATH" BRANCH_BASE_OFFLINE=0 "$ENVG/IBL5/bin/wt-new" --existing feature-a >/dev/null 2>&1
+assert_eq "existing-no-key-gh-base: iblBase from gh" "parent-x" "$(key_of "$ENVG/IBL5" branch.feature-a.iblBase)"
+assert_eq "existing-no-key-gh-base: no iblBaseTip" "unset" "$(key_of "$ENVG/IBL5" branch.feature-a.iblBaseTip)"
+
+echo "== case existing-no-key-gh-down: GitHub cannot answer, key stays unset"
+ENVD="$(new_env_base_branch)"
+gh_stub "$ENVD/stub" 'echo "HTTP 502" >&2; exit 1'
+OUTD="$(PATH="$ENVD/stub:$PATH" BRANCH_BASE_OFFLINE=0 "$ENVD/IBL5/bin/wt-new" --existing feature-a 2>&1)"
+assert_eq "existing-no-key-gh-down: iblBase unset" "unset" "$(key_of "$ENVD/IBL5" branch.feature-a.iblBase)"
+assert_match "existing-no-key-gh-down: says left unset" "left unset" "$OUTD"
+
+echo "== case existing-no-key-offline: offline, key stays unset"
+ENVO="$(new_env_base_branch)"
+OUTO="$(BRANCH_BASE_OFFLINE=1 "$ENVO/IBL5/bin/wt-new" --existing feature-a 2>&1)"
+assert_eq "existing-no-key-offline: iblBase unset" "unset" "$(key_of "$ENVO/IBL5" branch.feature-a.iblBase)"
+assert_match "existing-no-key-offline: says left unset" "left unset" "$OUTO"
+
+echo "== case existing-base-change: --existing --base rewrites the key and drops the tip"
+ENVC="$(new_env_base_branch)"
+git -C "$ENVC/IBL5" config branch.feature-a.iblBase parent-x
+git -C "$ENVC/IBL5" config branch.feature-a.iblBaseTip "$(sha "$ENVC/IBL5" feature-a)"
+"$ENVC/IBL5/bin/wt-new" --existing feature-a --base master >/dev/null 2>&1
+assert_eq "existing-base-change: iblBase is master" "master" "$(key_of "$ENVC/IBL5" branch.feature-a.iblBase)"
+assert_eq "existing-base-change: tip key gone" "unset" "$(key_of "$ENVC/IBL5" branch.feature-a.iblBaseTip)"
+
+echo "== case base-records-tip: --base records the parent HEAD as iblBaseTip at fork"
+ENVT="$(new_env_base_branch)"
+"$ENVT/IBL5/bin/wt-new" slug-b --base feature-a >/dev/null 2>&1
+assert_eq "base-records-tip: iblBaseTip is the new worktree HEAD" \
+    "$(sha "$ENVT/IBL5-worktrees/slug-b" HEAD)" "$(key_of "$ENVT/IBL5" branch.slug-b.iblBaseTip)"
+"$ENVT/IBL5/bin/wt-new" slug-m >/dev/null 2>&1
+assert_eq "base-records-tip: master case records iblBase" "master" "$(key_of "$ENVT/IBL5" branch.slug-m.iblBase)"
+assert_eq "base-records-tip: master case has no tip key" "unset" "$(key_of "$ENVT/IBL5" branch.slug-m.iblBaseTip)"
 
 echo "----"
 h_done

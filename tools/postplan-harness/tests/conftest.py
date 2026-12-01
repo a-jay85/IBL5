@@ -5,7 +5,7 @@ Opt in per module with `pytestmark = pytest.mark.usefixtures("stub_ambient_git_s
 exercise the real `_git_show` through a `git` shim on PATH, and a repo-wide patch would
 defeat them. `standard_review_depth` and `pid_reap_witness` are opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
 `isolate_live_reviewcache`, `_private_verdict_files`, `_private_log_dir`, `no_ambient_usage_gate`,
-and `no_ambient_run_log`.
+`no_ambient_run_log`, and `_fresh_live_watch_registry`.
 """
 from __future__ import annotations
 
@@ -119,6 +119,28 @@ def stub_prefire_gate(monkeypatch):
     assert other post-plan-now behavior. `bin/test-prefire-verify` covers the gate itself.
     """
     monkeypatch.setenv("PREFIRE_VERIFY_SCRIPT", "/usr/bin/true")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_live_watch_registry():
+    """No background CI watch leaks into or out of a test; leftover watches are reaped.
+
+    A watch thread that outlives its test launches `gh pr checks --watch` against whatever
+    `gh` a later test put on PATH. This lives here so every test file is covered. The real
+    reap function is bound before the test body, so a test that patches it cannot skip the
+    cleanup.
+    """
+    from harness import ciwatch
+
+    reap = ciwatch.reap_background_watch
+    with ciwatch._LIVE_LOCK:
+        ciwatch._LIVE_WATCHES.clear()
+    yield
+    with ciwatch._LIVE_LOCK:
+        leftover = [w for ws in ciwatch._LIVE_WATCHES.values() for w in ws]
+        ciwatch._LIVE_WATCHES.clear()
+    for w in leftover:
+        reap(w, join_timeout=1.0)
 
 
 @pytest.fixture(autouse=True)

@@ -9,9 +9,16 @@
 #
 # Usage:
 #   bin/pr-refire-after-job N --pid P --result FILE --pre-sha SHA [--wt PATH] [--log FILE]
+#   bin/pr-refire-after-job N --launch PROMPT.txt [--result FILE]
 #
 #   N          PR number.
 #   --pid      the prep job's process id.
+#   --launch   start the prep job and exit; no waiter starts. claude -p "$(cat PROMPT.txt)" runs
+#              as its own launchd job from the caller's cwd with CLAUDE_HEADLESS=1. --result
+#              defaults to <PROMPT minus .txt>.result. The job writes its pid to <stem>.pid, its
+#              output to <stem>.log and its exit code to <stem>.rc (<stem> = --result minus
+#              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
+#              Start the waiter with a second call that reads <stem>.pid.
 #   --result   the file the job writes its outcome to.
 #   --pre-sha  the PR head before the job ran. The job pushes only after every
 #              check passes, so a moved head means it passed.
@@ -19,9 +26,11 @@
 #   --log      log file (default: <dir of --result>/wN.out).
 #   --then-finish  after post-plan-now exits 0, run bin/owner-approve N --finish --detach.
 #
-# It submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
+# Without --launch it submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
 #   1. waits until FILE is non-empty or the pid is gone, then 30s more;
-#   2. skips and DMs the owner if FILE starts with "blocked" or the head did not move;
+#   2. skips and DMs the owner if FILE starts with "blocked" or the head did not move. When FILE is
+#      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
+#      <FILE minus .result>.rc ("exit code unknown" when absent);
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
 #   4. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto);
 #   5. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
@@ -30,9 +39,11 @@
 #   6. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
 #   7. with --then-finish and the last post-plan-now exit 0, runs bin/owner-approve N --finish --detach (DM on non-zero).
 #
-# Exit codes (foreground call): 0 detached, 2 bad input or launch failure, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already live.
+# Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
+# job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
+# live (with --launch: a prep job or a waiter for N is already live).
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
-# PRRA_FOREGROUND=1 runs without detaching.
+# PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -42,10 +53,11 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 fi
 
 N="${1:-}"; shift || true
-PID=""; RESULT=""; PRE=""; WT=""; LOG=""; THEN_FINISH=0
+PID=""; RESULT=""; PRE=""; WT=""; LOG=""; THEN_FINISH=0; PROMPT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pid) PID="${2:-}"; shift 2 || exit 2 ;;
+    --launch) PROMPT="${2:-}"; shift 2 || exit 2 ;;
     --result) RESULT="${2:-}"; shift 2 || exit 2 ;;
     --pre-sha) PRE="${2:-}"; shift 2 || exit 2 ;;
     --wt) WT="${2:-}"; shift 2 || exit 2 ;;
@@ -55,6 +67,52 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$N" in ''|*[!0-9]*) echo "pr-refire-after-job: first arg must be a PR number" >&2; exit 2 ;; esac
+# launch_job: start the prep job as its own launchd job and wait for its pid file.
+# T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
+# after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
+launch_job() {
+  local snap jlabel jdir jscript claude_bin jpid i
+  snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
+  if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
+    echo "pr-refire-after-job: a prep job for #$N is already live. Nothing started." >&2
+    exit 7
+  fi
+  # A live waiter may not have read the last job's .result/.rc/.pid yet; the rm below would delete them.
+  if awk -F'\t' -v l="com.ibl5.pr-refire-$N" '$3 == l {f=1} END {exit !f}' <<< "$snap"; then
+    echo "pr-refire-after-job: waiter com.ibl5.pr-refire-$N is still live on #$N. Nothing started. Retry after it ends." >&2
+    exit 7
+  fi
+  claude_bin=$(command -v claude) || { echo "pr-refire-after-job: claude is not on PATH. Nothing started." >&2; exit 2; }
+  rm -f "$RESULT" "$STEM.rc" "$STEM.pid"
+  jlabel="com.ibl5.prburndown-job-$N-$(date +%s)"
+  jdir="$HOME/Library/Caches/com.ibl5.pr-refire"
+  jscript="$jdir/prburndown-job-$N-${jlabel##*-}.sh"
+  mkdir -p "$jdir" || exit 2
+  rm -rf "$jscript.once"
+  printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\nCLAUDE_HEADLESS=1 %s -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\nrc=$?\necho "$rc" > %s\nrm -f "$0"\nexit "$rc"\n' \
+    "$(shq "$PWD")" "$(shq "$STEM.pid")" "$(shq "$claude_bin")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" "$(shq "$STEM.rc")" > "$jscript" && chmod +x "$jscript" || exit 2
+  ljob_submit "$jlabel" "$STEM.launchd.log" "$jscript" || { echo "pr-refire-after-job: launchctl submit failed for $jlabel" >&2; exit 2; }
+  i=0
+  while [ "$i" -lt 30 ] && [ ! -s "$STEM.pid" ]; do sleep "${PRRA_POLL:-1}"; i=$((i + 1)); done
+  jpid=$(head -n 1 "$STEM.pid" 2>/dev/null)
+  case "$jpid" in ''|*[!0-9]*)
+    "${LAUNCHCTL_CMD:-launchctl}" remove "$jlabel" >/dev/null 2>&1
+    echo "pr-refire-after-job: prep job $jlabel did not start (no pid in $STEM.pid). Log: $STEM.launchd.log" >&2
+    exit 2 ;;
+  esac
+  echo "pr-refire-after-job: prep job for #$N started (launchd job $jlabel, pid $jpid). Log: $STEM.log"
+}
+if [ -n "$PROMPT" ]; then
+  [ -z "$PID$PRE$WT$LOG" ] && [ "$THEN_FINISH" -eq 0 ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
+  [ -s "$PROMPT" ] || { echo "pr-refire-after-job: --launch prompt file is missing or empty: $PROMPT" >&2; exit 2; }
+  case "$PROMPT" in /*) ;; *) PROMPT="$PWD/$PROMPT" ;; esac
+  [ -n "$RESULT" ] || RESULT="${PROMPT%.txt}.result"
+  case "$RESULT" in /*) ;; *) RESULT="$PWD/$RESULT" ;; esac
+  STEM="${RESULT%.result}"
+  # shellcheck source=bin/lib/launchd-job.sh
+  . "$(dirname "$0")/lib/launchd-job.sh"
+  launch_job; exit 0  # launch only: the caller starts the waiter
+fi
 case "$PID" in ''|*[!0-9]*) echo "pr-refire-after-job: --pid must be a number" >&2; exit 2 ;; esac
 [ -n "$RESULT" ] || { echo "pr-refire-after-job: --result is required" >&2; exit 2; }
 [ -n "$PRE" ] || { echo "pr-refire-after-job: --pre-sha is required" >&2; exit 2; }
@@ -66,12 +124,13 @@ fi
 [ -n "$WT" ] && [ -d "$WT" ] || { echo "pr-refire-after-job: no worktree for #$N (pass --wt)" >&2; exit 2; }
 [ -n "$LOG" ] || LOG="$(dirname "$RESULT")/w$N.out"
 case "$RESULT" in /*) ;; *) RESULT="$PWD/$RESULT" ;; esac
+STEM="${RESULT%.result}"  # owns the job's sibling files: $STEM.rc, $STEM.pid, $STEM.log
 case "$LOG" in /*) ;; *) LOG="$PWD/$LOG" ;; esac
 WT=$(cd "$WT" && pwd)
 SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 
 if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
-  # A nohup child dies with the Bash tool's process group; a launchctl submit job does not.
+  # T3 Code SIGKILLs every process a session started when it releases the idle session; a launchctl submit job has launchd as parent and is never tracked.
   # launchd drops CLAUDE_HEADLESS, so a detached --then-finish would get past owner-approve's headless guard.
   if [ "$THEN_FINISH" -eq 1 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
     echo "pr-refire-after-job: CLAUDE_HEADLESS is set. --then-finish needs an interactive session. Nothing started." >&2
@@ -104,6 +163,11 @@ dm() { "$WT/bin/discord-dm" "$1" >/dev/null 2>&1 || log "discord-dm failed"; }
 log "waiting for job pid $PID / $RESULT"
 while [ ! -s "$RESULT" ] && kill -0 "$PID" 2>/dev/null; do sleep "${PRRA_POLL:-60}"; done
 sleep "${PRRA_SETTLE:-30}"
+NORESULT=0; [ -s "$RESULT" ] || NORESULT=1
+JOBRC=$(head -n 1 "$STEM.rc" 2>/dev/null)
+case "$JOBRC" in ''|*[!0-9]*) JOBRC="" ;; esac
+JOBRC_TXT="exit code ${JOBRC:-unknown}"
+JOBLOG_TXT=""; [ -f "$STEM.log" ] && JOBLOG_TXT=" Job log: $STEM.log."
 
 if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
   log "skip: job reported blocked"
@@ -112,6 +176,11 @@ if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
 fi
 HEAD=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid 2>/dev/null)
 if [ -z "$HEAD" ]; then
+  if [ "$NORESULT" -eq 1 ]; then
+    log "skip: job exited with no result ($JOBRC_TXT); could not read the PR head"
+    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired (could not read the PR head).$JOBLOG_TXT See $LOG"
+    exit 0
+  fi
   log "skip: could not read the PR head"
   dm "PR #$N: prep job ended, post-plan not fired (could not read the PR head). See $LOG"
   exit 0
@@ -120,6 +189,11 @@ fi
 HEAD_LC=$(printf %s "$HEAD" | tr 'A-F' 'a-f')
 PRE_LC=$(printf %s "$PRE" | tr 'A-F' 'a-f')
 if [ "${HEAD_LC#"$PRE_LC"}" != "$HEAD_LC" ]; then
+  if [ "$NORESULT" -eq 1 ]; then
+    log "skip: job exited with no result ($JOBRC_TXT); head did not move ($HEAD)"
+    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired.$JOBLOG_TXT See $LOG"
+    exit 0
+  fi
   log "skip: head did not move ($HEAD)"
   dm "PR #$N: prep job ended, post-plan not fired (head did not move). See $LOG and $RESULT"
   exit 0
@@ -145,6 +219,7 @@ db_down_after() { # <byte offset>: the part of $LOG past the offset has the work
   grep -qE -- "$DB_DOWN_RE" <<< "$added"
 }
 
+[ "$NORESULT" -eq 1 ] && log "job left no result ($JOBRC_TXT) but the head moved; firing"
 log "firing post-plan-now on head $HEAD"
 offset=$(wc -c < "$LOG")
 fire

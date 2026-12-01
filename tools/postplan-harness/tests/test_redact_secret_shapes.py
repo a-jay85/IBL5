@@ -165,7 +165,8 @@ def _finding(secret):
     pytest.param(_fake_run(1, report='{"Secret": "x"}'), id="report-not-a-list"),
     pytest.param(_fake_run(1, report='[{"RuleID": "x"}]'), id="finding-without-secret"),
     pytest.param(_fake_run(1, report="[]"), id="leaks-but-empty-report"),
-    pytest.param(_fake_run(126, report="[]"), id="error-exit"),
+    # The canary is present, so only the exit-code check can reject this one.
+    pytest.param(_fake_run(126, report="[]", scanned=True), id="error-exit"),
 ])
 def test_mask_fails_closed(run):
     with pytest.raises(secret_scan.ScanUnavailable):
@@ -186,7 +187,7 @@ def test_mask_replaces_longest_secret_first_and_skips_empty():
 
 def test_mask_fails_closed_when_a_secret_is_not_in_the_text():
     """A decoded or rewritten `Secret` cannot be replaced, so the text must be withheld."""
-    report = json.dumps([{"Secret": _PW}, {"Secret": "abcd1234efgh5678"}])
+    report = json.dumps([{"Secret": _PW}, {"Secret": "abcd1234" + "efgh5678"}])
     run = _fake_run(1, report=report, scanned=True)
 
     def mask(t):

@@ -2600,7 +2600,7 @@ def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies
 def _keep_reply(replies, attempt, result, reply) -> None:
     """Queue a no-fix attempt's reply for the survivor comment, redacted and fenced."""
     if isinstance(reply, str) and reply.strip():
-        replies.append((attempt, result, cifix_ship.quote_bounded(
+        replies.append((attempt, result, cifix_ship.quote_proposal(
             reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
 
 

@@ -123,14 +123,9 @@ def _fence_for(body: str) -> str:
 QUOTE_WITHHELD = "(Proposal withheld: the gitleaks secret scan could not run.)"
 
 
-def quote_proposal(text: str, redact, mask=secret_scan.mask_secrets) -> str:
+def quote_proposal(text: str, redact, mask=secret_scan.mask_secrets, *, limit: int = QUOTE_LIMIT) -> str:
     """Redacted, secret-masked, bounded proposal in a tilde fence (a PR body may hold
     backtick fences). When the gitleaks scan fails, the text is withheld, never quoted."""
-    return quote_bounded(text, redact, mask, limit=QUOTE_LIMIT)
-
-
-def quote_bounded(text: str, redact, mask=secret_scan.mask_secrets, *, limit: int = QUOTE_LIMIT) -> str:
-    """quote_proposal with a caller-chosen length cap."""
     try:
         body = mask(redact(text or ""))
     except secret_scan.ScanUnavailable:

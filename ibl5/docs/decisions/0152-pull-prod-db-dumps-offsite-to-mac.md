@@ -1,6 +1,6 @@
 ---
 description: Why nightly prod DB dumps are pulled offsite to the owner's Mac by a launchd job, with grandfather-father-son retention and a freshness alert.
-last_verified: 2026-09-30
+last_verified: 2026-11-30
 ---
 
 # ADR-0152: Pull prod DB dumps offsite to the owner's Mac

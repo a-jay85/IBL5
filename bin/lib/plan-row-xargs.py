@@ -32,6 +32,8 @@ SEPARATORS = {"|", "||", "&", "&&", ";", ";;", "|&", "(", ")", "<(", ">(", "`"}
 REDIRECTS = {"<", ">", ">>", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|", "<>"}
 OPERATORS = sorted(SEPARATORS | REDIRECTS, key=len, reverse=True)
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Words that can sit before a command in a simple-command slot.
+PREFIX_WORDS = ("!", "{", "if", "then", "elif", "else", "while", "until", "do")
 MAX_DEPTH = 8
 UNSAFE_ENV = re.compile(r"(PATH|HOME|DYLD_[A-Za-z0-9_]*|LD_[A-Za-z0-9_]*)=")
 # These run another command, and this parser does not read their options.
@@ -180,9 +182,9 @@ def commands(text, depth=0):
 
 
 def strip_prefix(words):
-    """Drop a leading ! and NAME=value assignments."""
+    """Drop a leading !, reserved word and NAME=value assignments."""
     i = 0
-    while i < len(words) and (words[i] == "!" or ASSIGNMENT.match(words[i])):
+    while i < len(words) and (words[i] in PREFIX_WORDS or ASSIGNMENT.match(words[i])):
         i += 1
     return words[i:]
 
@@ -205,7 +207,9 @@ def unwrap(words):
                 words = words[1:]
             if words and words[0].startswith("-"):
                 raise RowError("unread env flag " + words[0])
-        elif words[0] == "command" and len(words) > 1 and not words[1].startswith("-"):
+        elif words[0] == "command" and len(words) > 1:
+            if words[1].startswith("-"):
+                raise RowError("unread command flag " + words[1])
             words = words[1:]
         elif words[0] in OPAQUE_WRAPPERS:
             raise RowError("unread wrapper " + words[0])
@@ -256,7 +260,7 @@ def xargs_runs(text, depth=0, under_xargs=False):
             continue
         if under_xargs:
             out.append(words[0])
-        if words[0] != "xargs":
+        if words[0].rsplit("/", 1)[-1] not in ("xargs", "gxargs"):
             continue
         run = unwrap(xargs_command(words[1:]))
         if not run:

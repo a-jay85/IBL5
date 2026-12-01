@@ -569,6 +569,7 @@ test_live_changed() {
     fx_claude 'add_block; echo appended-by-session >> "$HOME/claude-plans/demo.md"; fixed'
     fx_go
     post_has "live plan changed" "post holds live plan changed"
+    post_has "the session or another writer changed" "the check right after the session posted it, not the check after the gates"
     no_call 'post-plan-now' "no ship"
     plan_is_orig "live plan holds its original bytes"
     if grep -q appended-by-session "$RDIR/plan.moved.md" 2>/dev/null; then ok "plan.moved.md holds the appended line"; else bad "plan.moved.md lacks the appended line"; fi

@@ -899,7 +899,7 @@ rs_w "$RS_D" b 7 2026-09-27T18:00:00 "needs owner call" "" ""
 rs_scan "$RS_AT"; rs_empty "RS3: same-day skips park nothing"
 
 rs_two "needs owner call" "" ""
-rs_scan 1791158400; rs_empty "RS4: park expires after the cooldown"
+rs_scan 1791158400; rs_empty "RS4: park expires after the cooldown (clock 2026-10-05T00:00:00 UTC)"
 rs_scan 1790762400; rs_empty "RS5: free at the parked-until second"
 rs_scan 1790762399; rs_parked "RS5: parked one second earlier"
 

@@ -606,8 +606,15 @@ function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox) {
     if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
     for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a] }
 }
+# flag_word: the flag argv word a spells once bash removes its quotes, or "" when it spells none.
+function flag_word(a,    w) {
+    if (avt[a] == "W") return (avx[a] ~ /^-/) ? avx[a] : ""
+    w = dq(avx[a])
+    return (w ~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) ? w : ""
+}
+
 # site_finish: run the five checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag) {
+function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, vq) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -616,9 +623,10 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     }
     prompt_after_variadic = 0; vstate = 0; cnt = 0
     for (a = 1; a <= nav; a++) {
-        if (avt[a] == "W" && avx[a] ~ /^-/) {
-            fl = avx[a]; hq = (index(fl, "=") > 0); sub(/=.*/, "", fl)
-            if (fl in variadic) { vstate = 1; cnt = hq ? 1 : 0 } else vstate = 0
+        fw = flag_word(a)
+        if (fw != "" && (avt[a] == "W" || !vstate || vq)) {
+            fl = fw; hq = (index(fl, "=") > 0); sub(/=.*/, "", fl)
+            if (fl in variadic) { vstate = 1; vq = (avt[a] != "W"); cnt = hq ? 1 : 0 } else vstate = 0
             continue
         }
         if (!vstate) continue
@@ -631,8 +639,7 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
         if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
-        if (avt[a] == "W") { if (avx[a] !~ /^-/) continue; flag = avx[a] }
-        else { flag = dq(avx[a]); if (flag !~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) continue }
+        flag = flag_word(a); if (flag == "") continue
         sub(/=.*/, "", flag)
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)
@@ -681,7 +688,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         }
     }
     if (inner) return
-    # printf emitters: a quoted format holding claude -p is read as the runner it writes
+    # printf emitters: every quoted format is read as the runner it writes; analyze() decides whether it holds a call site
     for (i = 1; i <= ntk; i++) {
         if (tt[i] != "W" || tx[i] != "printf") continue
         s = stmt_start(i); ok = 1
@@ -691,7 +698,6 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         while (tt[k] == "W" && tx[k] ~ /^-/) k++
         if (tt[k] != "X") continue
         t = tx[k]
-        if (index(t, "claude -p") == 0 && index(t, "claude --print") == 0) continue
         if (substr(t, 1, 1) != sq && substr(t, 1, 1) != "\"") continue
         if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
         npf++

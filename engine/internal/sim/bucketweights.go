@@ -517,3 +517,40 @@ func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq float64, 
 	}
 	return base * shrink
 }
+
+// playerComposites is the per-player composite block that FUN_004cfa50 builds
+// on a stack copy of the player record (+0xD60 through +0xE27). The bucket
+// weights above read these values back out of the league record after
+// FUN_00405970 copies the block across.
+type playerComposites struct {
+	// ints holds the int32 fields +0xD60, +0xD64, +0xD68 and +0xD80, in that
+	// order (2P‰, putback-adjusted 2P‰, FT‰, 3P‰).
+	ints [4]int32
+	// w84 is the 4-byte word at +0xD84, between the +0xD80 int and the +0xD88
+	// double. FUN_00405970 does not copy it.
+	w84 uint32
+	// dbls holds the doubles at compositeDblOffsets, in that order.
+	dbls [21]float64
+	// wDF8 is the 8 bytes at +0xDF8, kept as raw bits. The copy moves them whole.
+	wDF8 uint64
+}
+
+// compositeIntOffsets and compositeDblOffsets name the record offset of each
+// playerComposites.ints and playerComposites.dbls slot.
+var (
+	compositeIntOffsets = [4]int{0xd60, 0xd64, 0xd68, 0xd80}
+	compositeDblOffsets = [21]int{
+		0xd70, 0xd78, 0xd88, 0xd90, 0xd98, 0xda0, 0xda8, 0xdb0, 0xdb8, 0xdc0, 0xdc8,
+		0xdd0, 0xdd8, 0xde0, 0xde8, 0xdf0, 0xe00, 0xe08, 0xe10, 0xe18, 0xe20,
+	}
+)
+
+// copyPlayerComposites ports FUN_00405970 over the composite block. It copies
+// every field from src to dst one by one and returns dst. The word at +0xD84
+// keeps dst's earlier value. The routine takes no random draws.
+func copyPlayerComposites(dst, src *playerComposites) *playerComposites {
+	dst.ints = src.ints
+	dst.dbls = src.dbls
+	dst.wDF8 = src.wDF8
+	return dst
+}

@@ -262,7 +262,7 @@ newer=$(find "$NDIR" -type f -newer "$TMP/marker14" 2>/dev/null || true)
 [ -z "$newer" ] || { h_fail "row14" "files modified after second run: $newer"; }
 h_pass "row14 — idempotent"
 # --- row15: PATH contains required dirs ---
-SCHEDULE_OUT=$(bin/automouse/morning-digest-cron-setup --print-schedule 2>&1)
+SCHEDULE_OUT=$("$SCRIPT_DIR/automouse/morning-digest-cron-setup" --print-schedule 2>&1)
 status=$?
 [ $status -eq 0 ] || { h_fail "row15" "--print-schedule failed with status $status: $SCHEDULE_OUT"; }
 assert_contains "row15: /opt/homebrew/bin" "/opt/homebrew/bin" "$SCHEDULE_OUT"
@@ -285,7 +285,7 @@ assert_contains "row18: Hour 7" "<integer>7</integer>" "$SCHEDULE_OUT"
 assert_not_contains "row18: no StartInterval" "StartInterval" "$SCHEDULE_OUT"
 h_pass "row18 — StartCalendarInterval Hour 7"
 # --- row19: bogus flag and install-refusal from worktree ---
-bin/automouse/morning-digest-cron-setup --bogus > /dev/null 2>"$TMP/err19a"
+"$SCRIPT_DIR/automouse/morning-digest-cron-setup" --bogus > /dev/null 2>"$TMP/err19a"
 status19a=$?
 err19a=$(cat "$TMP/err19a")
 [ $status19a -eq 1 ] || { h_fail "row19a" "expected exit 1 for --bogus, got $status19a"; }
@@ -293,7 +293,7 @@ assert_contains "row19a: Unknown option" "Unknown option" "$err19a"
 
 # Force REPO_ROOT to a worktree path to test the main-checkout refusal
 PLIST_FILE="$TMP/com.ibl5.automouse-morning-digest.plist"
-REPO_ROOT="$TMP/fake-worktree" MAIN_WT="$TMP/fake-main" bin/automouse/morning-digest-cron-setup --install-schedule > /dev/null 2>"$TMP/err19b"
+REPO_ROOT="$TMP/fake-worktree" MAIN_WT="$TMP/fake-main" "$SCRIPT_DIR/automouse/morning-digest-cron-setup" --install-schedule > /dev/null 2>"$TMP/err19b"
 status19b=$?
 [ $status19b -ne 0 ] || { h_fail "row19b" "expected non-zero exit for install from worktree"; }
 [ ! -f "$PLIST_FILE" ] || { h_fail "row19b" "plist file created despite refusal"; }
@@ -322,7 +322,7 @@ h_pass "row20 — --date shifts the collection window"
 # script before the `[ -n "$MAIN_WT" ] ||` fallback on the next line can run.
 NOGIT="$TMP/not-a-git-tree"
 mkdir -p "$NOGIT"
-out21=$(REPO_ROOT="$NOGIT" bin/automouse/morning-digest-cron-setup --print-schedule 2>"$TMP/err21")
+out21=$(REPO_ROOT="$NOGIT" "$SCRIPT_DIR/automouse/morning-digest-cron-setup" --print-schedule 2>"$TMP/err21")
 status21=$?
 [ $status21 -eq 0 ] || { h_fail "row21" "expected exit 0 outside a git tree, got $status21: $(cat "$TMP/err21")"; }
 assert_contains "row21: WorkingDirectory falls back to REPO_ROOT" "<string>${NOGIT}</string>" "$out21"
@@ -360,7 +360,7 @@ h_pass "row23 — date-prefixed-only done/ entry joins costs"
 # path under the wrong key (e.g. stdout/stderr swapped) fails too.
 FAKE_HOME24="$TMP/fake-home24"
 EXPECT_LOG_DIR="$FAKE_HOME24/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/logs"
-out24=$(HOME="$FAKE_HOME24" bin/automouse/morning-digest-cron-setup --print-schedule 2>"$TMP/err24")
+out24=$(HOME="$FAKE_HOME24" "$SCRIPT_DIR/automouse/morning-digest-cron-setup" --print-schedule 2>"$TMP/err24")
 status24=$?
 [ $status24 -eq 0 ] || { h_fail "row24" "--print-schedule failed with status $status24: $(cat "$TMP/err24")"; }
 plist_value() { printf '%s\n' "$2" | awk -v k="<key>$1</key>" '$0 ~ k {getline; print; exit}'; }

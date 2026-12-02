@@ -1,0 +1,940 @@
+#!/usr/bin/env python3
+#
+# bin/check-test-case-conventions: gate the case wrappers and repo-relative paths in bin/test-* harnesses.
+#
+# Three bugs recur in the shell harnesses (backlog#1611, found in review of PR #2000):
+#   pairing        a begin_case with no end_case, or an end_case with no begin_case, in a file
+#                  that defines both helpers. Nesting is legal. A helper that begins a case
+#                  (a function with more begin_case than end_case calls) counts as the opener.
+#   outside-case   an assertion command (fail, h_fail, h_eq, h_contains) at depth 0 after the
+#                  first case opened. A balance count passes a case that has no wrapper at all,
+#                  so this second rule catches it.
+#   bare-path      a repo-relative word (.claude/... or bin/...) that the script executes,
+#                  reads or file-tests. It resolves against the caller's cwd, so the harness
+#                  passes or fails by where it was started. Use "$SCRIPT_DIR/..." instead.
+#
+# Opt-out: end any physical line of the statement with a trailing comment
+#   # case-ok: <reason>
+# A marker with no reason suppresses nothing and is reported as opt-out-without-reason.
+#
+# Pairing and outside-case apply only to files that define both begin_case and end_case.
+# Bare-path applies to every file. The scan is whole-tree because a pairing defect is not
+# line-local. Blind spots, accepted: assignments, for lists, commands outside the read list
+# (cp, git), double-quoted command substitutions, helpers that call helpers, and the cwd
+# after a top-level cd.
+#
+# Modes:
+#   (no argument)       scan every tracked bin/test-* file, from any cwd.
+#   <file>...           scan exactly those files.
+#   --stats <file>      print begin=<N> end=<M> (begin_case / end_case command words), exit 0.
+#   -h, --help          usage.
+#
+# Findings go to stdout as <path>:<line>: <rule>: <detail>. A heredoc or quote that never
+# closes is a loud error (exit 2), never a silent skip.
+#
+# Python 3.9 compatible (the Mac system python).
+#
+# Exit codes: 0 = clean, 1 = finding, 2 = usage error or parse error.
+#
+# gate-backtest-argv:
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+NORMAL = "N"
+SQ = "S"
+DQ = "D"
+ANSIC = "C"
+BT = "B"
+ARITH = "A"
+BRACE = "E"
+
+ASSERT_WORDS = ("fail", "h_fail", "h_eq", "h_contains")
+BARE_PATH_RE = re.compile(r"(?:\.claude|bin)/[A-Za-z0-9_]")
+QUOTED_PATH_RE = re.compile(r"^(?:\.claude|bin)/[A-Za-z0-9_./-]+$")
+GLOB_CHARS = "*?["
+TEST_FLAGS = ("-f", "-e", "-x", "-d", "-r", "-s", "-L")
+
+KEYWORDS = ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "fi", "done")
+WRAPPERS = ("env", "timeout", "exec", "command", "time", "nohup")
+READERS = ("grep", "rg", "sed", "awk", "cat", "head", "tail", "wc", "diff", "cmp", "jq",
+           "source", ".", "bash", "sh", "python3", "perl", "shellcheck")
+ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+DATA_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=$")
+FN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_:.-]*$")
+NUM_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?[smhd]?$")
+CASE_OK_RE = re.compile(r"^\s*case-ok:(.*)$")
+ORDINARY_STOP = " \t\r\\'\"`$<>;&|()"
+
+USAGE = "usage: bin/check-test-case-conventions [--stats] [<file>...]"
+
+
+def die(msg):
+    print("check-test-case-conventions: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+class Word:
+    __slots__ = ("text", "line", "scope", "redir")
+
+    def __init__(self, text, line, scope, redir):
+        self.text = text
+        self.line = line
+        self.scope = scope
+        self.redir = redir
+
+
+class Segment:
+    __slots__ = ("words", "in_function", "fn_name", "fn_id")
+
+    def __init__(self, words, in_function, fn_name, fn_id):
+        self.words = words
+        self.in_function = in_function
+        self.fn_name = fn_name
+        self.fn_id = fn_id
+
+
+class Lexer:
+    """One pass over a shell file: command segments with word, line and scope data."""
+
+    def __init__(self, path, text):
+        self.path = path
+        self.lines = text.split("\n")
+        self.stack = [[NORMAL, None]]
+        self.arith_depth = 0
+        self.ln = 1
+        self.cont = False
+        self.parts = []
+        self.word_line = 1
+        self.redir_next = False
+        self.seg = []
+        self.segments = []
+        self.scope = ()
+        self.gid = 0
+        self.groups = []
+        self.data_depth = 0
+        self.data_saved = None
+        self.case_stack = []
+        self.in_dbl = False
+        self.brace_depth = 0
+        self.fn_stack = []
+        self.fn_seq = 0
+        self.fn_defs = set()
+        self.pending_fn = None
+        self.pending_op = False
+        self.heredocs = []
+        self.stmt = None
+        self.optout = []
+        self.suppressed = set()
+
+    # -- driver ---------------------------------------------------------
+
+    def run(self):
+        lines = self.lines
+        ln = 0
+        while ln < len(lines):
+            line = lines[ln]
+            self.ln = ln + 1
+            i = 0
+            while i < len(line):
+                state = self.stack[-1][0]
+                arith_depth = self.arith_depth
+                if state == NORMAL and line.startswith("<<", i) and not line.startswith("<<<", i) and arith_depth == 0:
+                    i = self.arm_heredoc(line, i)
+                    continue
+                i = self.dispatch(state, line, i)
+            ln = self.end_of_line(ln) + 1
+        if len(self.stack) > 1:
+            die("unterminated quote or substitution in " + self.path)
+        self.finish_word()
+        self.flush_segment()
+        self.end_statement(len(lines))
+
+    def dispatch(self, state, line, i):
+        top = self.stack[-1]
+        if state == NORMAL:
+            if top[1] is not None:
+                return self.step_nested(line, i)
+            return self.step_normal(line, i)
+        if state == SQ:
+            return self.step_sq(line, i)
+        if state == DQ:
+            return self.step_dq(line, i)
+        if state == ANSIC:
+            return self.step_ansic(line, i)
+        if state == BT:
+            return self.step_bt(line, i)
+        if state == ARITH:
+            return self.step_arith(line, i)
+        return self.step_brace(line, i)
+
+    # -- bookkeeping ----------------------------------------------------
+
+    def touch_stmt(self):
+        if self.stmt is None:
+            self.stmt = {"first": self.ln, "comments": []}
+
+    def begin_word(self):
+        if not self.parts:
+            self.word_line = self.ln
+        self.pending_op = False
+        self.touch_stmt()
+
+    def add_text(self, s):
+        self.begin_word()
+        self.parts.append(s)
+
+    def end_statement(self, last_ln):
+        st = self.stmt
+        if st is None:
+            return
+        self.stmt = None
+        for cln, ctext in st["comments"]:
+            m = CASE_OK_RE.match(ctext)
+            if not m:
+                continue
+            reason = m.group(1)
+            if not reason.strip():
+                self.optout.append((cln, "opt-out-without-reason", "case-ok marker has no reason"))
+            else:
+                self.suppressed.update(range(st["first"], last_ln + 1))
+
+    def flush_segment(self):
+        self.finish_word()
+        if not self.seg:
+            return
+        fn_stack = self.fn_stack
+        in_function = bool(fn_stack)
+        top = fn_stack[-1] if fn_stack else None
+        self.segments.append(Segment(self.seg, in_function,
+                                     top["name"] if top else None,
+                                     top["id"] if top else None))
+        self.seg = []
+
+    def finish_word(self):
+        if not self.parts:
+            return
+        text = "".join(self.parts)
+        wline = self.word_line
+        self.parts = []
+        redir = self.redir_next
+        self.redir_next = False
+        if self.data_depth > 0:
+            return
+        if self.case_stack and self.case_stack[-1][0] == "pattern":
+            if text == "esac" and self.case_stack[-1][1] == 0:
+                self.case_stack.pop()
+            else:
+                self.case_stack[-1][1] += 1
+            return
+        seg = self.seg
+        pending = self.pending_fn
+        self.pending_fn = None
+        if text == "{" and len(seg) == 2 and seg[0].text == "function":
+            self.fn_defs.add(seg[1].text)
+            pending = seg[1].text
+            seg = self.seg = []
+        at_cmd = all(w.text in KEYWORDS for w in seg)
+        if text == "{" and at_cmd:
+            if pending is not None:
+                self.fn_seq += 1
+                self.fn_stack.append({"name": pending, "kind": "{", "base": self.brace_depth, "id": self.fn_seq})
+            self.brace_depth += 1
+        elif text == "}" and at_cmd and self.brace_depth > 0:
+            self.brace_depth -= 1
+            if self.fn_stack and self.fn_stack[-1]["kind"] == "{" and self.brace_depth == self.fn_stack[-1]["base"]:
+                self.fn_stack.pop()
+        elif text == "in" and seg:
+            k = 0
+            while k < len(seg) and seg[k].text in KEYWORDS:
+                k += 1
+            if k < len(seg) and seg[k].text == "case" and len(seg) == k + 2:
+                self.case_stack.append(["pattern", 0])
+                self.flush_segment()
+                return
+        elif text == "esac" and at_cmd and self.case_stack and self.case_stack[-1][0] == "body":
+            self.case_stack.pop()
+        elif text == "[[" and at_cmd:
+            self.in_dbl = True
+        elif text == "]]":
+            self.in_dbl = False
+        seg.append(Word(text, wline, self.scope, redir))
+
+    # -- state stack ----------------------------------------------------
+
+    def push_state(self, kind, data):
+        self.stack.append([kind, data])
+
+    def pop_state(self):
+        kind, data = self.stack.pop()
+        if kind == ARITH:
+            self.arith_depth -= 1
+        if len(self.stack) == 1:
+            if kind == SQ:
+                content = "".join(data)
+                part = content if QUOTED_PATH_RE.match(content) else "_"
+            elif kind == DQ:
+                content = "".join(data)
+                part = "_" if "\0" in content else (content if QUOTED_PATH_RE.match(content) else "_")
+            else:
+                part = "_"
+            self.parts.append(part)
+        else:
+            parent = self.stack[-1]
+            if parent[0] == DQ:
+                parent[1].append("\0")
+
+    # -- heredocs -------------------------------------------------------
+
+    def arm_heredoc(self, line, i):
+        if self.in_dbl:
+            return i + 2
+        j = i + 2
+        strip = False
+        n = len(line)
+        if j < n and line[j] == "-":
+            strip = True
+            j += 1
+        while j < n and line[j] in " \t":
+            j += 1
+        delim = ""
+        if j < n and line[j] in "'\"":
+            q = line[j]
+            k = line.find(q, j + 1)
+            if k < 0:
+                k = n
+            delim = line[j + 1:k]
+            j = min(k + 1, n)
+        else:
+            k = j
+            while k < n and line[k] not in " \t;|&<>()":
+                if line[k] == "\\" and k + 1 < n:
+                    delim += line[k + 1]
+                    k += 2
+                else:
+                    delim += line[k]
+                    k += 1
+            j = k
+        if not delim:
+            return i + 2
+        raw = "".join(self.parts)
+        if raw.isdigit():
+            self.parts = []
+        else:
+            self.finish_word()
+        self.heredocs.append((delim, strip, self.ln))
+        return j
+
+    def consume_heredocs(self, ln):
+        path = self.path
+        lines = self.lines
+        j = ln + 1
+        for delim, strip, open_line in self.heredocs:
+            while True:
+                if j >= len(lines):
+                    die(f"unterminated heredoc '{delim}' opened at {path}:{open_line}")
+                body = lines[j]
+                j += 1
+                if (body.lstrip("\t") if strip else body) == delim:
+                    break
+        self.heredocs = []
+        return j - 1
+
+    # -- end of line ----------------------------------------------------
+
+    def end_of_line(self, ln):
+        top = self.stack[-1]
+        kind = top[0]
+        last = ln == len(self.lines) - 1
+        if kind in (SQ, DQ, ANSIC):
+            if self.cont:
+                self.cont = False
+            elif not last:
+                top[1].append("\n")
+            return ln
+        if kind in (BT, ARITH, BRACE):
+            return ln
+        if self.cont:
+            self.cont = False
+            return ln
+        end_ln = self.ln
+        if self.heredocs:
+            ln = self.consume_heredocs(ln)
+        if top[1] is not None:
+            return ln
+        self.finish_word()
+        if self.data_depth > 0 or (self.case_stack and self.case_stack[-1][0] == "pattern"):
+            return ln
+        if self.pending_op:
+            return ln
+        self.flush_segment()
+        self.end_statement(end_ln)
+        return ln
+
+    # -- steps ----------------------------------------------------------
+
+    def step_normal(self, line, i):
+        c = line[i]
+        n = len(line)
+        nxt = line[i + 1] if i + 1 < n else ""
+        if c in " \t\r":
+            self.finish_word()
+            return i + 1
+        if c == "\\":
+            if nxt == "":
+                self.cont = True
+                return n
+            self.add_text(nxt)
+            return i + 2
+        if c == "#" and not self.parts:
+            self.touch_stmt()
+            self.stmt["comments"].append((self.ln, line[i + 1:]))
+            return n
+        if c == "'":
+            self.begin_word()
+            self.push_state(SQ, [])
+            return i + 1
+        if c == '"':
+            self.begin_word()
+            self.push_state(DQ, [])
+            return i + 1
+        if c == "`":
+            self.begin_word()
+            self.push_state(BT, None)
+            return i + 1
+        if c == "$":
+            if line.startswith("$((", i):
+                self.begin_word()
+                self.push_state(ARITH, 0)
+                self.arith_depth += 1
+                return i + 3
+            if nxt == "(":
+                return self.open_sub(i + 2)
+            if nxt == "{":
+                self.begin_word()
+                self.push_state(BRACE, 1)
+                return i + 2
+            if nxt == "'":
+                self.begin_word()
+                self.push_state(ANSIC, [])
+                return i + 2
+            if nxt == '"':
+                self.begin_word()
+                self.push_state(DQ, [])
+                return i + 2
+            if nxt and (nxt.isalpha() or nxt == "_"):
+                j = i + 1
+                while j < n and (line[j].isalnum() or line[j] == "_"):
+                    j += 1
+                self.add_text(line[i:j])
+                return j
+            if nxt and (nxt.isdigit() or nxt in "#?$!@*-"):
+                self.add_text(line[i:i + 2])
+                return i + 2
+            self.add_text("$")
+            return i + 1
+        if c in "<>":
+            return self.step_redirect(line, i, c, nxt)
+        if c == ";":
+            self.finish_word()
+            if nxt in (";", "&"):
+                j = i + 3 if line.startswith(";;&", i) else i + 2
+                self.flush_segment()
+                if self.case_stack and self.case_stack[-1][0] == "body":
+                    self.case_stack[-1] = ["pattern", 0]
+                return j
+            self.flush_segment()
+            return i + 1
+        if c == "&":
+            if nxt == ">":
+                self.finish_word()
+                self.redir_next = True
+                return i + 3 if line.startswith("&>>", i) else i + 2
+            if self.in_dbl and nxt == "&":
+                self.finish_word()
+                self.add_text("&&")
+                self.finish_word()
+                return i + 2
+            self.finish_word()
+            self.flush_segment()
+            if nxt == "&":
+                self.pending_op = True
+                return i + 2
+            return i + 1
+        if c == "|":
+            if self.in_dbl and nxt == "|":
+                self.finish_word()
+                self.add_text("||")
+                self.finish_word()
+                return i + 2
+            if self.in_dbl:
+                self.add_text("|")
+                return i + 1
+            self.finish_word()
+            if self.case_stack and self.case_stack[-1][0] == "pattern":
+                return i + 1
+            self.flush_segment()
+            self.pending_op = True
+            return i + 2 if nxt in ("|", "&") else i + 1
+        if c == "(":
+            return self.step_open_paren(line, i, nxt)
+        if c == ")":
+            return self.step_close_paren(i)
+        j = i + 1
+        while j < n and line[j] not in ORDINARY_STOP:
+            j += 1
+        self.add_text(line[i:j])
+        return j
+
+    def step_redirect(self, line, i, c, nxt):
+        raw = "".join(self.parts)
+        if raw.isdigit():
+            self.parts = []
+        else:
+            self.finish_word()
+        if nxt == "(":
+            return self.open_sub(i + 2)
+        if line.startswith("<<<", i):
+            j = i + 3
+        elif line.startswith(">>", i):
+            j = i + 2
+        elif c == ">" and nxt in ("&", "|"):
+            j = i + 2
+        elif c == "<" and nxt in ("&", ">"):
+            j = i + 2
+        else:
+            j = i + 1
+        self.redir_next = "here" if line.startswith("<<<", i) else True
+        return j
+
+    def open_sub(self, j):
+        if self.data_depth > 0:
+            self.data_depth += 1
+            return j
+        self.begin_word()
+        self.gid += 1
+        self.groups.append({"kind": "sub", "parts": self.parts, "wline": self.word_line,
+                            "seg": self.seg, "fn": None, "scope": self.scope})
+        self.parts = []
+        self.seg = []
+        self.scope = self.scope + (self.gid,)
+        return j
+
+    def step_open_paren(self, line, i, nxt):
+        if self.in_dbl:
+            self.add_text("(")
+            return i + 1
+        if self.case_stack and self.case_stack[-1][0] == "pattern":
+            self.finish_word()
+            return i + 1
+        if self.data_depth > 0:
+            self.data_depth += 1
+            return i + 1
+        rest = line[i + 1:].lstrip(" \t")
+        if rest.startswith(")"):
+            seg = self.seg
+            name = None
+            if self.parts and (not seg or (len(seg) == 1 and seg[0].text == "function")):
+                name = "".join(self.parts)
+            elif not self.parts and ((len(seg) == 1 and seg[0].text not in KEYWORDS)
+                                     or (len(seg) == 2 and seg[0].text == "function")):
+                name = seg[-1].text
+            if name is not None and FN_NAME_RE.match(name):
+                self.parts = []
+                self.seg = []
+                self.fn_defs.add(name)
+                self.pending_fn = name
+                return line.index(")", i) + 1
+        if self.parts and DATA_NAME_RE.match("".join(self.parts)):
+            self.data_saved = (self.parts, self.word_line)
+            self.parts = []
+            self.data_depth = 1
+            return i + 1
+        if nxt == "(" and not self.parts and all(w.text in KEYWORDS or w.text == "for" for w in self.seg):
+            self.begin_word()
+            self.push_state(ARITH, 0)
+            self.arith_depth += 1
+            return i + 2
+        self.finish_word()
+        self.flush_segment()
+        self.gid += 1
+        entry = None
+        if self.pending_fn is not None:
+            self.fn_seq += 1
+            entry = {"name": self.pending_fn, "kind": "(", "base": 0, "id": self.fn_seq}
+            self.fn_stack.append(entry)
+            self.pending_fn = None
+        self.groups.append({"kind": "paren", "parts": [], "wline": self.ln,
+                            "seg": [], "fn": entry, "scope": self.scope})
+        self.scope = self.scope + (self.gid,)
+        self.pending_op = False
+        self.touch_stmt()
+        return i + 1
+
+    def step_close_paren(self, i):
+        if self.in_dbl:
+            self.add_text(")")
+            return i + 1
+        if self.case_stack and self.case_stack[-1][0] == "pattern":
+            self.finish_word()
+            if self.case_stack and self.case_stack[-1][0] == "pattern":
+                self.case_stack[-1] = ["body", 0]
+                return i + 1
+        if self.data_depth > 0:
+            self.data_depth -= 1
+            if self.data_depth == 0 and self.data_saved:
+                self.parts, self.word_line = self.data_saved
+                self.data_saved = None
+                self.parts.append("_")
+            return i + 1
+        if self.groups:
+            g = self.groups.pop()
+            self.finish_word()
+            self.flush_segment()
+            self.scope = g["scope"]
+            self.seg = g["seg"]
+            self.parts = g["parts"]
+            self.word_line = g["wline"]
+            if g["kind"] == "sub":
+                self.parts.append("_")
+            if g["fn"] is not None and self.fn_stack and self.fn_stack[-1] is g["fn"]:
+                self.fn_stack.pop()
+            return i + 1
+        self.finish_word()
+        self.flush_segment()
+        return i + 1
+
+    def step_nested(self, line, i):
+        top = self.stack[-1]
+        c = line[i]
+        nxt = line[i + 1] if i + 1 < len(line) else ""
+        if line.startswith("<<<", i):
+            return i + 3
+        if c == "\\":
+            if nxt == "":
+                self.cont = True
+            return i + 2
+        if c == "'":
+            self.push_state(SQ, [])
+            return i + 1
+        if c == '"':
+            self.push_state(DQ, [])
+            return i + 1
+        if c == "`":
+            self.push_state(BT, None)
+            return i + 1
+        if c == "$":
+            if line.startswith("$((", i):
+                self.push_state(ARITH, 0)
+                self.arith_depth += 1
+                return i + 3
+            if nxt == "(":
+                self.push_state(NORMAL, 0)
+                return i + 2
+            if nxt == "{":
+                self.push_state(BRACE, 1)
+                return i + 2
+            return i + 1
+        if c == "(":
+            top[1] += 1
+            return i + 1
+        if c == ")":
+            if top[1] == 0:
+                self.pop_state()
+            else:
+                top[1] -= 1
+            return i + 1
+        return i + 1
+
+    def step_sq(self, line, i):
+        top = self.stack[-1]
+        k = line.find("'", i)
+        if k < 0:
+            top[1].append(line[i:])
+            return len(line)
+        top[1].append(line[i:k])
+        self.pop_state()
+        return k + 1
+
+    def step_ansic(self, line, i):
+        top = self.stack[-1]
+        c = line[i]
+        if c == "\\":
+            top[1].append(line[i:i + 2])
+            return i + 2
+        if c == "'":
+            self.pop_state()
+            return i + 1
+        top[1].append(c)
+        return i + 1
+
+    def step_bt(self, line, i):
+        c = line[i]
+        if c == "\\":
+            return i + 2
+        if c == "`":
+            self.pop_state()
+        return i + 1
+
+    def step_dq(self, line, i):
+        top = self.stack[-1]
+        buf = top[1]
+        c = line[i]
+        n = len(line)
+        nxt = line[i + 1] if i + 1 < n else ""
+        if c == "\\":
+            if nxt == "":
+                self.cont = True
+                return n
+            if nxt in '$`"\\':
+                buf.append(nxt)
+            else:
+                buf.append("\\" + nxt)
+            return i + 2
+        if c == '"':
+            self.pop_state()
+            return i + 1
+        if c == "$":
+            if line.startswith("$((", i):
+                self.push_state(ARITH, 0)
+                self.arith_depth += 1
+                return i + 3
+            if nxt == "(":
+                self.push_state(NORMAL, 0)
+                return i + 2
+            if nxt == "{":
+                self.push_state(BRACE, 1)
+                return i + 2
+            buf.append("$")
+            return i + 1
+        if c == "`":
+            self.push_state(BT, None)
+            return i + 1
+        buf.append(c)
+        return i + 1
+
+    def step_arith(self, line, i):
+        top = self.stack[-1]
+        c = line[i]
+        if c == "(":
+            top[1] += 1
+        elif c == ")":
+            if top[1] > 0:
+                top[1] -= 1
+            else:
+                self.pop_state()
+                if line.startswith("))", i):
+                    return i + 2
+        return i + 1
+
+    def step_brace(self, line, i):
+        top = self.stack[-1]
+        c = line[i]
+        if c == "\\":
+            return i + 2
+        if c == "{":
+            top[1] += 1
+        elif c == "}":
+            top[1] -= 1
+            if top[1] == 0:
+                self.pop_state()
+        return i + 1
+
+
+def command_index(words):
+    """Index of the command word: first word that is not a keyword or a NAME=value."""
+    idx = 0
+    while idx < len(words) and (words[idx].text in KEYWORDS or ASSIGN_RE.match(words[idx].text)):
+        idx += 1
+    return idx
+
+
+def analyze(path, text):
+    """Return (findings, begin_count, end_count). A finding is (line, rule, detail)."""
+    lx = Lexer(path, text)
+    lx.run()
+    findings = []
+
+    def report(lineno, rule, detail):
+        findings.append((lineno, rule, detail))
+
+    segs = lx.segments
+    defines_begin = "begin_case" in lx.fn_defs
+    defines_end = "end_case" in lx.fn_defs
+
+    begin_n = 0
+    end_n = 0
+    effects = {}
+    for seg in segs:
+        idx = command_index(seg.words)
+        if idx >= len(seg.words):
+            continue
+        cmd = seg.words[idx].text
+        if cmd == "begin_case":
+            begin_n += 1
+        elif cmd == "end_case":
+            end_n += 1
+        else:
+            continue
+        if seg.fn_name is None or seg.fn_name in ("begin_case", "end_case"):
+            continue
+        delta = 1 if cmd == "begin_case" else -1
+        effects[seg.fn_name] = effects.get(seg.fn_name, 0) + delta
+
+    stack = []
+    seen_push = False
+
+    def pop_case(lineno):
+        if stack:
+            stack.pop()
+        else:
+            report(lineno, "end-without-begin", "end_case with no open begin_case")
+
+    if defines_begin and defines_end:
+        for seg in segs:
+            if seg.in_function:
+                continue
+            idx = command_index(seg.words)
+            if idx >= len(seg.words):
+                continue
+            word = seg.words[idx]
+            cmd = word.text
+            lineno = word.line
+            if cmd in ASSERT_WORDS and seen_push and not stack:
+                report(lineno, "assertion-outside-case", cmd + " runs outside any begin_case/end_case")
+            if cmd == "begin_case":
+                stack.append(lineno)
+                seen_push = True
+            elif cmd == "end_case":
+                pop_case(lineno)
+            elif effects.get(cmd, 0) > 0:
+                effect = effects[cmd]
+                stack.extend([lineno] * effect)
+                seen_push = True
+            elif effects.get(cmd, 0) < 0:
+                for _ in range(-effects[cmd]):
+                    pop_case(lineno)
+        for opened in stack:
+            report(opened, "begin-without-end", "begin_case never closed by end_case")
+
+    cds = []
+    for seg in segs:
+        words = seg.words
+        idx = command_index(words)
+        k = idx
+        while k < len(words) and words[k].text in WRAPPERS:
+            k += 1
+            while k < len(words) and (words[k].text.startswith("-") or NUM_RE.match(words[k].text)
+                                      or ASSIGN_RE.match(words[k].text)):
+                k += 1
+        if k >= len(words):
+            continue
+        cmd = words[k].text
+        cands = [words[k]]
+        if cmd in READERS:
+            skip_pattern = cmd in ("grep", "rg")
+            for w in words[k + 1:]:
+                if w.text.startswith("-") and len(w.text) > 1:
+                    continue
+                if skip_pattern and not w.redir:
+                    skip_pattern = False
+                    continue
+                cands.append(w)
+        elif cmd in ("[", "[[", "test"):
+            for j in range(k + 1, len(words)):
+                if words[j - 1].text in TEST_FLAGS:
+                    cands.append(words[j])
+        for w in cands:
+            if w.redir == "here" or not BARE_PATH_RE.match(w.text):
+                continue
+            if any(c in w.text for c in GLOB_CHARS):
+                continue
+            covered = False
+            word_scope = w.scope
+            for cd_scope, cd_fn in cds:
+                if cd_fn is not None and cd_fn != seg.fn_id:
+                    continue
+                if word_scope[:len(cd_scope)] == cd_scope:
+                    covered = True
+                    break
+            if not covered:
+                report(w.line, "bare-path",
+                       "'" + w.text + "' resolves against the caller's cwd; use \"$SCRIPT_DIR/...\"")
+        if cmd in ("cd", "pushd"):
+            cds.append((words[k].scope, seg.fn_id))
+
+    kept = []
+    for lineno, rule, detail in findings:
+        if lineno not in lx.suppressed:
+            kept.append((lineno, rule, detail))
+    kept.extend(lx.optout)
+    return sorted(set(kept)), begin_n, end_n
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        die(f"cannot read {path}: {exc}")
+
+
+def tracked_files():
+    root = Path(__file__).resolve().parent.parent
+    try:
+        out = subprocess.run(["git", "ls-files", "bin/test-*"], cwd=str(root), check=True,
+                             capture_output=True, text=True).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        die(f"git ls-files failed: {exc}")
+    found = []
+    for rel in out.splitlines():
+        full = root / rel
+        if not full.is_file():
+            continue
+        text = read_text(full)
+        first = text.split("\n", 1)[0]
+        if "bash" not in first and "sh" not in first:
+            continue
+        found.append((rel, text))
+    return found
+
+
+def main(argv):
+    stats = False
+    files = []
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        if arg == "--stats":
+            stats = True
+        elif arg.startswith("-"):
+            die(f"unknown option {arg}")
+        else:
+            files.append(arg)
+    if stats:
+        if not files:
+            die("--stats needs a file")
+        for path in files:
+            _, begin_n, end_n = analyze(path, read_text(path))
+            print(f"begin={begin_n} end={end_n}")
+        return 0
+    if files:
+        targets = [(path, read_text(path)) for path in files]
+    else:
+        targets = tracked_files()
+    total = 0
+    for path, text in targets:
+        found, _, _ = analyze(path, text)
+        for lineno, rule, detail in found:
+            print(f"{path}:{lineno}: {rule}: {detail}")
+            total += 1
+    if total:
+        print("end the line with '# case-ok: <reason>' to opt a statement out", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

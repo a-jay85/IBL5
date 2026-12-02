@@ -2560,7 +2560,7 @@ P_CLEAN="$(_pc_commit "$P_BASE" a.txt=base b.txt=base c.txt=base z.txt=clean)"
 P_BR="$(_pc_commit "$P_BASE" a.txt=branch b.txt=branch c.txt=branch z.txt=base)"
 P_BR2="$(_pc_commit "$P_BR" a.txt=branch b.txt=branch c.txt=branch z.txt=base y.txt=new)"
 for v in P_BASE P_M1 P_M2 P_M3 P_CLEAN P_BR P_BR2; do
-    [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || fail "probe-fixture: $v is not a commit: '${!v}'"
+    [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || fail "probe-fixture: $v is not a commit: '${!v}'"  # case-ok: fixture setup guard between cases
 done
 set_tip_raw() { printf '%s\n' "$1" > "$SCRATCH/master-tip"; }
 DIRTY_BR="101|branch-one|$P_BR|DIRTY|false"
@@ -2852,7 +2852,7 @@ P_QM1="$(_pc_commit "$P_QBASE" a.txt=master b.txt=master "$P_QP=base")"
 P_QM2="$(_pc_commit "$P_QM1" a.txt=master b.txt=master "$P_QP=master")"
 P_QBR="$(_pc_commit "$P_QBASE" a.txt=branch b.txt=branch "$P_QP=branch")"
 for v in P_QBASE P_QM1 P_QM2 P_QBR; do
-    [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || fail "cquoted-fixture: $v is not a commit: '${!v}'"
+    [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || fail "cquoted-fixture: $v is not a commit: '${!v}'"  # case-ok: fixture setup guard between cases
 done
 if should_run "conflict-cquoted-path-fallback-fired"; then
 reset; begin_case

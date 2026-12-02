@@ -670,7 +670,7 @@ _real_case real-sticky-no-marker "$TREE" "RUN-REVIEW no-verdict-comment" \
 _real_case real-sticky-two-markers "$TREE" "RUN-REVIEW multiple-sticky-comments" "" \
     '[dict(c, body=(c["body"] + "\n<!-- pr-ready-verdict -->") if "<!-- pr-ready-verdict -->" not in c["body"] else c["body"]) for c in comments]'
 [ "$(jq '.comments | length' "$SCRATCH/real-sticky-two-markers.json")" -eq 2 ] \
-    || fail "real-sticky-two-markers: fixture no longer has two comments"
+    || fail "real-sticky-two-markers: fixture no longer has two comments"  # case-ok: fixture sanity guard between _real_case calls
 
 # Step 11 admits exactly five labels then a rule.
 _real_case real-sticky-digest-rule-missing "$TREE" "RUN-REVIEW prior-digest-unparseable" \

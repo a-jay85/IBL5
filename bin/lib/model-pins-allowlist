@@ -27,4 +27,5 @@ bin/test-automouse-measure-delegate-cost  # historical ids in fixtures
 bin/test-automouse-morning-digest    # historical ids in fixtures
 bin/test-automouse-single            # historical ids in fixtures
 bin/test-check-plan                  # legacy impl_model inputs
+bin/test-check-test-case-conventions  # fixtures quote a historical test case verbatim
 bin/test-plan-now                    # historical ids in fixtures

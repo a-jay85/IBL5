@@ -34,13 +34,17 @@ PRF_FOOTER='Generated with [Claude Code](https://claude.ai/code)
 # only nit and pre-existing are the non-holding labels condition (11) skips).
 PRF_NIT_CAP="${PRF_NIT_CAP:-5}"
 # jq helpers shared by the inline and fallback renderers.
+# prf_safe breaks every "<!--" in LLM-written text (body, bug_class,
+# other_instances, fallback path and line) with a zero-width space, so finding
+# text cannot open an HTML comment or forge a writer marker.
 # shellcheck disable=SC2016  # jq program, not shell expansion
 PRF_JQ_LABEL='def prf_label: (.label // "important") as $l | if ($l == "nit" or $l == "pre-existing") then $l else "important" end;
 def prf_word: {"important":"Important","nit":"Nit","pre-existing":"Pre-existing"}[prf_label];
 def prf_rank: {"important":0,"nit":1,"pre-existing":2}[prf_label];
 def prf_score: (.score | if type == "number" then . else 0 end);
-def prf_bc: (.bug_class | if type == "string" then . else "" end);
-def prf_oi: (.other_instances | if type == "array" then map(select(type == "string")) else [] end);
+def prf_safe: gsub("<!--"; "<!\u200b--");
+def prf_bc: (.bug_class | if type == "string" then prf_safe else "" end);
+def prf_oi: (.other_instances | if type == "array" then map(select(type == "string") | prf_safe) else [] end);
 def prf_header: "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n**" + prf_word + "**"
   + (if (prf_bc | length) > 0 then " · bug class: `" + prf_bc + "`" else "" end)
   + (if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end)
@@ -198,7 +202,7 @@ ${PRF_FOOTER}"
         local payload_file="$tmp/payload.json"
         # The agent marker is written only for an allowlisted id, so a hostile
         # value cannot inject an HTML-comment terminator into the body.
-        local comments_prog="$PRF_JQ_LABEL"'[.[] | {path, line, side:"RIGHT", body: (prf_header + .body + ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "\n<!-- agent: " + . + " -->" else "" end))}]'
+        local comments_prog="$PRF_JQ_LABEL"'[.[] | {path, line, side:"RIGHT", body: (prf_header + ((.body // "") | tostring | prf_safe) + ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "\n<!-- agent: " + . + " -->" else "" end))}]'
         jq -n \
             --arg sha "$head_sha" \
             --arg ev "COMMENT" \
@@ -221,12 +225,12 @@ ${PRF_FOOTER}"
             printf 'Found %d issue(s) that could not be anchored to a diff line:\n\n' "$fallback_count"
             if [ "$file_count" -gt 0 ]; then
                 printf '**Whole-file findings**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path)` — " + (.value|prf_header) + .value.body + "\n"' "$file_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$file_file"
                 printf '\n'
             fi
             if [ "$off_count" -gt 0 ]; then
                 printf '**Findings on lines not present in the diff**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path):\(.value.line // "?")` — " + (.value|prf_header) + .value.body + "\n"' "$off_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_file"
                 printf '\n'
             fi
             printf '%s\n' "$PRF_FOOTER"
@@ -255,6 +259,7 @@ post_review_summary() {
     fi
 
     local out="$tmp/summary.txt"
+    body="$(printf '%s' "$body" | jq --raw-input --slurp --join-output "$PRF_JQ_LABEL"'prf_safe')" || return 1
     printf '<details><summary>✅ %s — no issues found</summary>\n\n### %s\n\n%s\n\n%s\n\n</details>\n' \
         "$title" "$title" "$body" "$PRF_FOOTER" > "$out"
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then

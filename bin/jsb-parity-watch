@@ -10,7 +10,7 @@
 #   ------------------------------------------------  ------------------------------
 #   porting, integration worktree port lock live     wait
 #   porting, lock gone, result file exists            FIRE webhook (port finished)
-#   porting, lock gone, no result file                STALL (#errors DM)
+#   porting, lock gone, no result file                FIRE webhook (loop retries the port)
 #   ported, port lock live or day PR open             wait
 #   ported, no port lock live and no day PR open      FIRE webhook
 #   captured, a port lock live                        wait
@@ -222,7 +222,9 @@ row_verdict() {
         porting)
             if port_live; then echo "WAIT:port-running"
             elif port_result_exists "$slug"; then echo "FIRE:port-finished"
-            else echo "STALL:port-stalled:none"; fi ;;
+            # The loop counts a dead runner as a failed try and re-ports the row,
+            # so wake it instead of messaging the owner.
+            else echo "FIRE:port-stalled"; fi ;;
         *)
             if port_live || day_pr_open; then echo "WAIT:ported-awaiting-day-pr"
             else echo "FIRE:ported-ready"; fi ;;

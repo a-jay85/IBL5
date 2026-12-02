@@ -21,7 +21,8 @@ usage() {
 Usage: bin/check-e2e-hygiene [--pr] [--base <ref>] [--help|-h]
 
 Scans E2E specs for anti-patterns (silent passes, body.toBeVisible,
-test.skip, weak assertions, comma-fallback locators). Every hit blocks.
+test.skip, weak assertions, comma-fallback locators, count() reads that
+never retry). Every hit blocks.
 
 Modes:
   (no args)  Scan all ibl5/tests/e2e/**/*.ts
@@ -195,6 +196,53 @@ check_visible_no_else() {
   done
 }
 
+# --- Non-retrying count: expect(await <locator>.count()) ---
+# The count is read once, so the assertion never retries and flakes when rows
+# render late. The statement may span lines: `expect(` alone on one line, then
+# `await rows.count(),` and a message on the next. For each line holding
+# `expect(` or `expect.soft(`, the text after the last such call is joined with
+# up to three following lines, cut at the first `;`, and tested. The hit
+# reports the `expect(` line, so the line-above allow comment works as for
+# every other label. `expect.poll(() => loc.count())` never matches because
+# `.poll(` is neither `(` nor `.soft(`. A count inside a toPass body is still
+# flagged: give it an allow comment. Comment lines (// or *) are skipped.
+# Bash [[ =~ ]] with POSIX classes only, so macOS and Linux agree. A trailing
+# CR is stripped from every line before matching and reporting.
+check_count_no_retry() {
+  local label="count-no-retry"
+  local open_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\('
+  local comment_re='^[[:space:]]*(//|\*)'
+  local count_re='^[[:space:]]*await[[:space:]].*\.count\(\)'
+  local cr=$'\r'
+  local f i j n line tail window rel
+  local -a lines
+  for f in "${SCAN_FILES[@]}"; do
+    grep -qF '.count()' "$f" || continue
+    mapfile -t lines < "$f"
+    n=${#lines[@]}
+    for ((i = 0; i < n; i++)); do
+      line="${lines[i]%"$cr"}"
+      [[ "$line" =~ $open_re ]] || continue
+      [[ "$line" =~ $comment_re ]] && continue
+      tail="${line//"expect.soft("/"expect("}"
+      tail="${tail##*"expect("}"
+      window="$tail"
+      for ((j = i + 1; j <= i + 3 && j < n; j++)); do
+        [[ "$window" == *';'* ]] && break
+        window+=" ${lines[j]%"$cr"}"
+      done
+      window="${window%%;*}"
+      [[ "$window" =~ $count_re ]] || continue
+      if has_inline_allow "$line" "$f" "$((i + 1))"; then
+        continue
+      fi
+      rel="${f#"$ROOT/"}"
+      BLOCKING_HITS+=("[$label] $rel:$((i + 1)): $line")
+      BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+    done
+  done
+}
+
 # === BLOCKING patterns (exit 1 if any found) ===
 
 run_pattern blocking "body.length" 'body\.length'
@@ -219,6 +267,7 @@ run_pattern blocking "weak-gt-neg1" \
 
 check_count_no_else
 check_visible_no_else
+check_count_no_retry
 
 # Comma-fallback locator: a selector list inside locator('...') hides which
 # element the page actually renders. The pattern walks the quoted selector

@@ -1,6 +1,6 @@
 ---
 description: Avoid printf-pipe-grep-q under set -o pipefail (herestring, no SIGPIPE), and keep pipeline-status traps out of errexit+pipefail bin/ scripts (two diff gates).
-last_verified: 2026-11-23
+last_verified: 2026-12-01
 paths: "bin/**"
 ---
 
@@ -14,7 +14,7 @@ Under `set -o pipefail`, never write:
 printf '%s' "$var" | grep -qF -- "$token"
 ```
 
-When grep finds a match and exits early, printf gets SIGPIPE (exit 141). Under pipefail, the pipeline's exit status is the rightmost non-zero — 141 — even though grep succeeded with 0. The `if !` check then enters the failure branch on macOS-passing, Linux-failing grounds.
+When grep finds a match and exits early, printf gets SIGPIPE (exit 141). Under pipefail, the pipeline's exit status is the rightmost non-zero value, 141, even though grep succeeded with 0. The `if !` check then enters the failure branch on macOS-passing, Linux-failing grounds.
 
 **Use a herestring instead:**
 
@@ -32,7 +32,7 @@ PR #2174's `bin/test-architect-contract-split` used the printf-pipe form under `
 
 Any shell script with `set -o pipefail` (or `set -euo pipefail`) that pipes `echo` or `printf` into a `grep -q`-family call (`-qF`, `-qE`, `-qP`, `--quiet`). The quiet flag may come after the pattern (`grep -F "$pat" -q`), and the pipe may pass through other stages first (`echo "$x" | tr A-Z a-z | grep -q y`). Both forms exit 141 under pipefail. A `-q` after `--` is a file operand, so it does not count. `grep -c` reads to EOF and is safe (`bin/test-sigpipe-grep-q-guard` case 2). `bin/check-pipefail-grep-q` fails a PR that adds a new instance under `bin/`. The gate also flags an aggregating middle stage such as `wc -l`, which drains the producer and cannot exit 141. Rewrite those lines the same way, since the fix costs one line.
 
-The gate reads text and does not parse quotes. It only sees `echo`, `printf` and `launchctl list` producers. `launchctl list` prints about 600 lines, so `launchctl list | grep -q` reads a live job as gone; read the table once with `ljob_snapshot` and test it with `ljob_listed` (`bin/lib/launchd-job.sh`). A quoted `;` `&` `(` `)` `|` or `#` inside a middle stage or a grep pattern ends the match early, so lines like `echo "$x" | sed -E 's/(a)/b/' | grep -q y` or `echo "$x" | grep -E "a|b" -q` pass the gate while still hitting SIGPIPE. A `2>&1` or `&>` redirect in a stage is fine. A gate pass is not proof the line is safe.
+The gate reads text. It only sees `echo`, `printf` and `launchctl list` producers. `launchctl list` prints about 600 lines, so `launchctl list | grep -q` reads a live job as gone; read the table once with `ljob_snapshot` and test it with `ljob_listed` (`bin/lib/launchd-job.sh`). The gate tracks quotes from the start of each line. It hides quoted text, so a quoted `;` `&` `(` `)` `|` or `#` in a middle stage or a grep pattern no longer ends the match: `echo "$x" | sed -E 's/(a)/b/' | grep -q y` and `echo "$x" | grep -E "a|b" -q` are flagged. It still misses a quoted special character inside a `"$(...)"` that holds the producer, or in a stage after producer arguments with an unquoted parenthesis such as `echo $(date)`. It also misses a backtick substitution and a line continued with a backslash, and it can misread quote state after a `$'...'` string that holds `\'`. A `2>&1` or `&>` redirect in a stage is fine. A gate pass is not proof the line is safe.
 
 With a middle stage, capture the stage's output first and feed the quiet grep a herestring:
 
@@ -41,7 +41,7 @@ lower=$(tr A-Z a-z <<< "$x")
 grep -q y <<< "$lower"
 ```
 
-ShellCheck does not catch this pattern — it passes SC lint.
+ShellCheck does not catch this pattern. The line passes SC lint.
 
 ## Early-exit awk and head
 
@@ -57,4 +57,4 @@ The same SIGPIPE hits any consumer that quits before its producer finishes: `awk
 
 To fix a hit, put the fallback on the statement (`v=$(cmd | filter) || v=''`), or capture first and apply the default after. When a site is safe, end the line with `# pipefail-ok: <reason>`. The reason must be non-empty.
 
-The gate reads only added lines, plus the whole file when the PR newly arms errexit and pipefail. It skips `local v=$(...)`, `if` or `while` conditions, and pipes inside a `<(...)` or `>(...)` process substitution, because the shell ignores their status. The matcher does not parse quotes or join continued lines, so a gate pass does not prove a line is safe. `bin/test-check-pipefail-assignment-guard` holds a fixture for each review finding behind backlog issue 1645.
+The gate reads only added lines, plus the whole file when the PR newly arms errexit and pipefail. It skips `local v=$(...)`, `if` or `while` conditions, and pipes inside a `<(...)` or `>(...)` process substitution, because the shell ignores their status. The matcher does not parse quotes or join continued lines or read backtick substitutions, so a gate pass does not prove a line is safe. `bin/test-check-pipefail-assignment-guard` holds a fixture for each review finding behind backlog issue 1645.

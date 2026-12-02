@@ -316,7 +316,6 @@ def test_bringup_failure_leaves_exit_code_unchanged(monkeypatch, tmp_path):
         "security-audit": [],
         "safety-verdict": {"holds": []},
         "manual-classify": [],
-        "retrospective": {"save": False},
     }
     out = str(tmp_path / "out")
     res = runner.run(fx, out, FixtureLlm(UsageLedger(), canned), mode="replay")

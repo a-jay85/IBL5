@@ -580,7 +580,6 @@ def test_run_passes_llm_to_meta_checks(monkeypatch):
         "security-audit": [],
         "safety-verdict": {"holds": []},
         "manual-classify": [],
-        "retrospective": {"save": False},
     }
     out = tempfile.mkdtemp(prefix="postplan-test-prosefix-")
     llm = FixtureLlm(UsageLedger(), canned)

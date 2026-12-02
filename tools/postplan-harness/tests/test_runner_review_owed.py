@@ -22,7 +22,6 @@ CANNED = {
     "security-audit": [],
     "safety-verdict": {"holds": []},
     "manual-classify": [],
-    "retrospective": {"save": False},
 }
 
 

@@ -61,7 +61,6 @@ CANNED = {
     "security-audit": [],
     "safety-verdict": {"holds": []},
     "manual-classify": [],
-    "retrospective": {"save": False},
 }
 
 
@@ -466,20 +465,6 @@ def test_clean_run_still_arms(tmp_path):
     assert res.terminal == TerminalState.SHIPPED_ARMED
     acts = _actions(out)
     assert any(a["action"] == "pr_merge_auto" for a in acts)
-
-
-def test_retrospective_usage_pause_keeps_shipped_armed(tmp_path):
-    out = str(tmp_path / "out")
-    llm = FixtureLlm(UsageLedger(), dict(CANNED, retrospective={"kind": "usage-pause"}))
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert res.error is None and res.error_kind is None
-    assert runner.exit_code_for(res) == 0
-    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
-    audit = _audit(out)
-    assert audit.count("phase9: retrospective skipped (usage-pause)") == 1
-    assert "phase9: no durable lesson" not in audit
-    assert "PAUSED:" not in audit
 
 
 def test_conflict_resolved_fixture_holds_condition_14(tmp_path):
@@ -1078,32 +1063,11 @@ def test_sticky_bodies_are_gitignored():
 
 
 # ---------------------------------------------------------------------------
-# Phase 9 / 10 / 11 tests
+# Phase 10 / 11 tests
 # ---------------------------------------------------------------------------
 
-def test_retrospective_failure_keeps_armed_terminal(tmp_path, sticky_tmp):
-    """Phase 9 HarnessError is non-fatal: terminal stays shipped-armed."""
-    pr = sticky_tmp(7107)
-    out = str(tmp_path / f"out{pr}")
-    canned = {k: v for k, v in CANNED.items() if k != "retrospective"}
-    canned["plan-fidelity-review"] = ""
-    llm = ScriptedToolLlm(UsageLedger(), canned,
-                          {"plan-fidelity-review": [_verdict_doc("READY")]})
-    fx = _fixture(pr_number=pr)
-    fx["pr_meta"] = dict(fx["pr_meta"], number=pr)
-    res = runner.run(fx, out, llm, mode="replay")
-
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    acts = _actions(out)
-    assert [a["action"] for a in acts].count("pr_merge_auto") == 1
-    assert runner.exit_code_for(res) == 0
-    with open(os.path.join(out, "result.json")) as fh:
-        blob = json.load(fh)
-    assert blob["retrospective"] == {"save": False, "error": "llm-fixture-missing"}
-
-
 def test_phase10_and_11_logged(tmp_path, sticky_tmp):
-    """Phase 10 log line follows Phase 9; Phase 11 logs even on a failed run."""
+    """Phase 10 log line precedes Phase 11; Phase 11 logs even on a failed run."""
     # (a) clean run
     pr = sticky_tmp(7108)
     res, out = _sticky_run(tmp_path, pr,
@@ -1111,12 +1075,11 @@ def test_phase10_and_11_logged(tmp_path, sticky_tmp):
     with open(os.path.join(out, "audit.log")) as fh:
         log_lines = fh.read().splitlines()
 
-    phase9_idx = next(i for i, l in enumerate(log_lines) if "phase9:" in l)
     phase10_idx = next(i for i, l in enumerate(log_lines)
                        if "phase10: preview environment skipped" in l)
     phase11_idx = next(i for i, l in enumerate(log_lines)
                        if "phase11: no adapter scratch to remove" in l)
-    assert phase9_idx < phase10_idx < phase11_idx
+    assert phase10_idx < phase11_idx
 
     # Failed run: pr-copy missing causes HarnessError -> FAILED terminal
     pr2 = sticky_tmp(7109)
@@ -1954,7 +1917,7 @@ def test_phase7_incident_red_ci_is_fixed_and_rewatched(monkeypatch, tmp_path):
 
 
 def test_phase7_ci_fix_usage_pause_still_fails_run(monkeypatch, tmp_path):
-    """The Phase 9 carve-out must not reach ci-fix: a pause there stays FAILED/75."""
+    """A usage pause in ci-fix stays FAILED/75."""
     out = str(tmp_path / "out")
     res, _ = _run_live_shaped_with(
         monkeypatch, out,
@@ -1968,7 +1931,6 @@ def test_phase7_ci_fix_usage_pause_still_fails_run(monkeypatch, tmp_path):
     assert runner.exit_code_for(res) == 75
     audit = _audit(out)
     assert "PAUSED: usage-pause: ci-fix" in audit
-    assert "phase9: retrospective skipped" not in audit
 
 
 def test_replay_pr_merged_before_cifix_ends_already_shipped(monkeypatch, tmp_path):

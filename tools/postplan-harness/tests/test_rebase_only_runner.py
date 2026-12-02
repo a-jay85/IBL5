@@ -31,7 +31,6 @@ CANNED = {
     "security-audit": [],
     "safety-verdict": {"holds": []},
     "manual-classify": [],
-    "retrospective": {"save": False},
 }
 
 CRITICAL = "ibl5/classes/RebaseOnlyMissing.php"

@@ -7,8 +7,8 @@ findings via bin/lib/pr-armable.sh, (12) the Phase 5.5 plan-fidelity verdict, (1
 plan-slug-drift hold, (14) the conflict-resolved flag, (15) already-red CI checks), the Phase 5.5 sticky verdict comment, the review-owed decision that follows it,
 CI-watch interpretation, terminal states,
 side-effect gating, and the audit log. Bounded LLM calls own: PR copy, review/security
-judgment, finding scoring, plan-blind manual-step classification, the add-only
-safety verdict, and the retrospective.
+judgment, finding scoring, plan-blind manual-step classification, and the add-only
+safety verdict.
 
 Modes:
   replay           — point-in-time fixture from a historical trace; gh mutations
@@ -1570,30 +1570,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                                            "indeterminate")
 
         res.terminal = _compute_terminal(res, decision.armed)
-
-        # ---- Phase 9: retrospective (bounded, record-only) -------------
-        # Never fatal: the PR is open and arming has executed, so FAILED here would
-        # hand an armed PR to the full skill fallback.
-        try:
-            retro = llm.call("retrospective", "haiku",
-                             llm_calls.retrospective_prompt(slug, res.terminal.value, decision,
-                                                            len(res.findings), phase5, res.fidelity),
-                             schemas.validate_retrospective)
-        except HarnessError as e:
-            retro = {"save": False, "error": e.kind}
-            log(f"phase9: retrospective unavailable ({e.kind}) — terminal unchanged")
-        except usage_pause.UsagePause:
-            # The PR is already shipped and arming has run; the retrospective is
-            # record-only bookkeeping. A usage pause here skips it and keeps the real
-            # terminal instead of reporting FAILED/usage-pause (ADR-0143 addendum).
-            retro = {"save": False, "skipped": "usage-pause"}
-            log(f"phase9: retrospective skipped (usage-pause) — terminal "
-                f"{res.terminal.value} unchanged")
-        res.retrospective = retro
-        if retro.get("save"):
-            log(f"phase9: memory-save intent recorded: {retro.get('name')}")
-        elif not retro.get("error") and not retro.get("skipped"):
-            log("phase9: no durable lesson — nothing saved")
 
         # ---- Phase 10: preview environment ------------------------------
         log("phase10: preview environment skipped — headless harness")

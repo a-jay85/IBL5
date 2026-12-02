@@ -1927,14 +1927,13 @@ echo "removed-guards cases: $_rg_pass passed, $_rg_fail failed"
 # --- zsh: Phase 5.5 blocks that source bin/lib/plan-resolve.sh (backlog#2154) ---
 # The skill runs these blocks in the Bash tool shell, which is zsh on the Mac. The plan
 # fixture is a bare <slug>.md only, so the lib's <slug>-*.md glob matches nothing: the
-# zsh nomatch case. IBL_TEST_ZSH works as in bin/test-plans-dir case 27, including the
-# skip: the Plan checks job (GITHUB_JOB=plan-checks) runs this file as a plan matrix row
-# and has no zsh, so an unset IBL_TEST_ZSH with no zsh on PATH skips there. The harness
-# job installs zsh and still runs these cases.
+# zsh nomatch case. IBL_TEST_ZSH works as in bin/test-plans-dir case 27: these cases
+# never skip, and ci_ensure_zsh installs zsh in a CI job that lacks it (Plan checks).
+# shellcheck source=lib/ci-ensure-zsh.sh
+source "$REPO_ROOT/bin/lib/ci-ensure-zsh.sh"
+ci_ensure_zsh
 ZSH_BIN="${IBL_TEST_ZSH-$(command -v zsh 2>/dev/null || true)}"
-if [ -z "$ZSH_BIN" ] && [ -z "${IBL_TEST_ZSH+set}" ] && [ "${GITHUB_JOB:-}" = plan-checks ]; then
-    echo "skip: zsh-p55 cases (no zsh in the Plan checks job; the harness job runs them)"
-elif [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
+if [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
     echo "FAIL: zsh-p55 — zsh not found (IBL_TEST_ZSH='${IBL_TEST_ZSH-<unset>}'); install zsh"
     FAILED=1
 else

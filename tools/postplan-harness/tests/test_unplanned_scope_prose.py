@@ -147,3 +147,9 @@ def test_skill_engine_honors_backed_entries_only():
     remediation = _read(REMEDIATION)
     assert "comes from a backed `## Owner amendments` entry is kept" in remediation
     assert "an unbacked entry changes no line" in remediation
+
+
+def test_remediation_prose_names_both_hold_causes():
+    text = _read(REMEDIATION)
+    assert "classifier hold at <path>" in text
+    assert "Must preserve conflict" not in text

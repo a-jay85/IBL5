@@ -6,7 +6,6 @@ namespace Tests\TrainingCampRatingsDiff;
 
 use PHPUnit\Framework\TestCase;
 use TrainingCampRatingsDiff\Contracts\TrainingCampRatingsDiffRepositoryInterface;
-use TrainingCampRatingsDiff\RatingRow;
 use TrainingCampRatingsDiff\TrainingCampRatingsDiffService;
 
 class TrainingCampRatingsDiffServiceTest extends TestCase

@@ -6,7 +6,6 @@ namespace Tests\SeasonHighs;
 
 use PHPUnit\Framework\TestCase;
 use SeasonHighs\Contracts\SeasonHighsRepositoryInterface;
-use SeasonHighs\Contracts\SeasonHighsServiceInterface;
 use SeasonHighs\SeasonHighsService;
 use Season\Season;
 

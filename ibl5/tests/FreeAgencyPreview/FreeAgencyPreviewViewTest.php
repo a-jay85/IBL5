@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\FreeAgencyPreview;
 
-use FreeAgencyPreview\Contracts\FreeAgencyPreviewViewInterface;
 use FreeAgencyPreview\FreeAgencyPreviewView;
 use PHPUnit\Framework\TestCase;
 

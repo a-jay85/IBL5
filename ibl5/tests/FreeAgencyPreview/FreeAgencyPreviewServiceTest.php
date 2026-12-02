@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\FreeAgencyPreview;
 
 use FreeAgencyPreview\Contracts\FreeAgencyPreviewRepositoryInterface;
-use FreeAgencyPreview\Contracts\FreeAgencyPreviewServiceInterface;
 use FreeAgencyPreview\FreeAgencyPreviewService;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;

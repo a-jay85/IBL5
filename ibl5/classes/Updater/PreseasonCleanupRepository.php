@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Updater;
 
-use Season\Season;
-
 /**
  * Database queries for the preseason cleanup pipeline step.
  */

@@ -1508,5 +1508,12 @@ want "inbox-only: inbox holds the message" "$(cat "$IO_DIR/inbox" 2>/dev/null)" 
 [ -s "$R_CAP" ] && fail "inbox-only: ssh was called" || ok "inbox-only: no Discord send"
 [ -e "$IO_DIR/sent" ] && fail "inbox-only: wrote a sent-log line" || ok "inbox-only: no sent-log line"
 
+IO_BAD="$IO_DIR/blocked"; : > "$IO_BAD"
+DISCORD_DM_TO="" DISCORD_DM_INBOX="$IO_BAD/inbox" DISCORD_DM_SENT_LOG="$IO_DIR/sent2" \
+    DISCORD_DM_WEBHOOK_FILE="$IO_DIR/none" DISCORD_DM_CALLER=tester \
+    "$DM" --inbox-only "x" >/dev/null 2>&1
+IO_BAD_RC=$?
+[ "$IO_BAD_RC" != 0 ] && ok "inbox-only: unwritable inbox exits non-zero" || fail "inbox-only: unwritable inbox exited 0"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 h_done

@@ -447,7 +447,8 @@ log_sent() {
 
 { resolve_target; } >/dev/null 2>&1 || { KIND="dm"; CALLER="unknown"; }
 if [ "$INBOX_ONLY" = 1 ]; then
-    { log_inbox inbox; } >/dev/null 2>&1 || true
+    # The inbox is the whole point here, so a failed write must exit non-zero.
+    { log_inbox inbox; } >/dev/null 2>&1 || exit 1
     exit 0
 fi
 if [ "$DELIVERED" = 1 ]; then

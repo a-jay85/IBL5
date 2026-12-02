@@ -1,8 +1,11 @@
 name: Armed push recheck
-# backlog#2069. pull_request_target runs master's copy of this file, so a PR cannot
-# edit its own recheck. Never check out, build or run PR-head code in this workflow.
+# backlog#2069. GitHub blocks pull_request_target by default in public repos (ADR-0223
+# addendum), so this runs on pull_request. The PR's own copy of this file runs, so an edit
+# to it or to bin/lib/armed-push-recheck.sh is an arming path and waits for the owner
+# (_ARMING_PATHS). The script itself always comes from master (ref: master below).
+# Never check out, build or run PR-head code in this workflow.
 on:
-  pull_request_target:
+  pull_request:
     types: [synchronize]
     branches: [master]
   workflow_dispatch:
@@ -17,6 +20,8 @@ permissions:
   pull-requests: read
 jobs:
   recheck:
+    # Dependabot runs get no CI_PAT, and dependabot PRs are exempt from the recheck anyway.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

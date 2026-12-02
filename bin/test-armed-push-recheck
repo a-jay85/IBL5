@@ -273,14 +273,15 @@ wf_lacks() {
     local label=$1; shift
     if grep -q "$@" "$WF"; then h_fail "workflow_structure: $label" "unexpected match"; else h_pass "workflow_structure: $label"; fi
 }
-wf_has "pull_request_target trigger" -x '  pull_request_target:'
+wf_has "pull_request trigger" -x '  pull_request:'
+wf_lacks "no pull_request_target trigger" -E '^  pull_request_target:'
+wf_has "dependabot runs skipped" -F "!= 'dependabot[bot]'"
 wf_has "synchronize only" -F 'types: [synchronize]'
 wf_has "master base only" -F 'branches: [master]'
 wf_has "checkout pins ref master" -x '          ref: master'
 wf_lacks "default read-only token kept" persist-credentials
 h_eq "workflow_structure: CI_PAT used once" 1 "$(grep -c 'secrets.CI_PAT' "$WF")"
 wf_lacks "no PR text in the workflow" -E 'pull_request\.(title|body|head\.ref|head\.sha)'
-wf_lacks "no pull_request: trigger" -E '^  pull_request:$'
 wf_lacks "no write permission" -E ':[[:space:]]*write'
 wf_has "MODE line maps dispatch to dry-run" -F "MODE: \${{ github.event_name == 'workflow_dispatch' && 'dry-run' || 'live' }}"
 

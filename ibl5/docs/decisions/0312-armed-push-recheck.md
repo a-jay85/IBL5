@@ -26,17 +26,17 @@ Disarm an armed PR when a push changes the PR's own diff.
 5. An equal `hs_diff_fingerprint` (the -U0 patch-id of base...head) keeps.
 6. Anything else disarms.
 
-The workflow `.github/workflows/armed-push-recheck.yml` runs master's copy on `pull_request_target`, checks out master only, passes every PR value through `env:`, and disarms with CI_PAT so follow-on workflows fire.
+The workflow `.github/workflows/armed-push-recheck.yml` runs on `pull_request` (GitHub blocks `pull_request_target` in this repo, see [ADR-0223](0223-hotfix-merge-lane.md)), checks out master only so the script is master's, passes every PR value through `env:`, and disarms with CI_PAT so follow-on workflows fire. The PR's own copy of the workflow file runs, so a PR could edit it away. Both new files are in `_ARMING_PATHS`, so such a PR is held for the owner.
 
 Inside post-plan, `_ci_fix_loop` runs a `before_push` hook that disarms an armed PR before each fix push. The run then ends held on arming condition 21, which no second-review seat can clear.
 
-Both new rule files join `_ARMING_PATHS`, so a later edit to either waits for the owner. `bin/test-armed-push-recheck` pins the rule, the workflow shape and a replay of the 100-PR corpus.
+`bin/test-armed-push-recheck` pins the rule, the workflow shape and a replay of the 100-PR corpus.
 
 ## Alternatives Considered
 
 - Disarm on every push. Rejected because 39 of 71 post-arm head changes were clean update-branch merges that must stay armed.
 - Re-check after the fix loop returns. Rejected because the loop watches CI after its push, and an armed PR can merge during that watch.
-- A `pull_request` or `workflow_run` trigger. Rejected because `pull_request` runs the PR's own copy, so a PR could edit away its own recheck, and `workflow_run` carries no before SHA.
+- `pull_request_target`. Rejected because GitHub blocks it by default in public repos from 2026-12-02, and `bin/check-workflow-run-interpolation` fails any workflow that names it. A `workflow_run` trigger was also rejected because it carries no before SHA.
 - The merge-commit flag or the pusher's identity as the keep test. Rejected because every push comes from one account, and a merge-commit flag lets a merge with extra edits through.
 - A new arming condition. Rejected because it renumbers the arming table, and condition 21 is add-only with no clearing seat.
 
@@ -47,6 +47,7 @@ Both new rule files join `_ARMING_PATHS`, so a later edit to either waits for th
 - An armed PR whose Phase 7 fix loop pushes now ends held and needs a re-run of `bin/post-plan-now`.
 - A disarmed PR waits for `bin/pr-cycle` or a hand run. If `gh pr merge --auto` on an already-armed PR does not refresh enabledAt, the check fails safe with a disarm and a comment.
 - The workflow is a privileged context. It stays safe by never running PR code.
+- A PR that edits the workflow or the rule library runs its own copy of the recheck, so those paths hold arming for the owner.
 
 ## References
 

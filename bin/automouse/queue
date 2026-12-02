@@ -3,11 +3,12 @@
 #
 # Creates a symlink NNN-<slug>.md in the automouse queue pointing to the
 # original plan in ~/claude-plans/. Run order is the lexical order of the NNN
-# prefixes; a new entry is appended last. The original plan stays in place;
+# prefixes; a new entry is appended last, or with --front placed ahead of
+# every waiting plan. The original plan stays in place;
 # the symlink moves to done/ or skipped/ (as bare <slug>.md) after execution.
 #
 # Usage:
-#   bin/automouse/queue [add] <plan-slug-or-filename> [--force]
+#   bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
 #   bin/automouse/queue                          # show current queue
 #   bin/automouse/queue requeue                  # move all skipped plans back to queue
 #   bin/automouse/queue remove <plan-slug>       # remove a plan from the queue
@@ -32,7 +33,7 @@ set -euo pipefail
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'HELP'
 Usage:
-  bin/automouse/queue [add] <plan-slug-or-filename> [--force]
+  bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
                                                 queue a plan; runs bin/check-plan --require-must-preserve first
   bin/automouse/queue                           show current queue
   bin/automouse/queue requeue                   move all skipped plans back to queue
@@ -55,6 +56,10 @@ Arguments:
                             Never bypasses the impl_model gates.
                             The only way to queue a plan that lacks a
                             `## Must preserve` section.
+  --front                   put the plan ahead of every waiting plan. Plans
+                            running now (a run lock in queue/) keep their names.
+                            Moves an already-queued plan up too.
+                            bin/plan-now --kick queues this way.
 
 Env vars:
   NIGHTLY_DIR   automouse state directory (default: ~/.claude/projects/.../automouse)
@@ -120,12 +125,13 @@ move_sidecars() {
 # from bin/lib/automouse-queue-order.sh). Every ordering change is a rename
 # inside queue/, so editing a queued plan's file never moves it.
 
-# append_entry <source-path> <name> — link <source-path> into the queue as the
-# LAST entry. Compacts once if the prefix band is exhausted. Holds the queue
-# lock from the membership check to the link, so a racing enqueue or a renumber
-# parked in the 900-999 band can never hand out the same prefix.
+# append_entry <source-path> <name> [front] — link <source-path> into the queue
+# as the LAST entry. Compacts once if the prefix band is exhausted. Holds the
+# queue lock from the membership check to the link, so a racing enqueue or a
+# renumber parked in the 900-999 band can never hand out the same prefix.
+# With front=1 the entry then moves ahead of every waiting plan (front_entry).
 append_entry() {
-    local source=$1 name=$2 prefix rc=1
+    local source=$1 name=$2 front=${3:-0} prefix rc=1
     if ! queue_lock "$QUEUE_DIR"; then
         echo "Error: could not queue $name — another queue rename holds $QUEUE_DIR/.normalize.lock." >&2
         return 1
@@ -143,8 +149,37 @@ append_entry() {
             rc=0
         fi
     fi
+    # The plan is queued by now, so a failed move only warns: the caller still
+    # sees success and bin/plan-now still kicks the run.
+    if [ "$rc" -eq 0 ] && [ "$front" = 1 ] && ! front_entry "$name"; then
+        echo "Warning: $name is queued last; could not move it to the front." >&2
+    fi
     queue_unlock "$QUEUE_DIR"
     return "$rc"
+}
+
+# front_entry <name> — renumber the waiting plans so <name> runs before all of
+# them. Plans with a run lock (queue/<name>.lock) are running or paused now. Their
+# entries keep their names, because bin/automouse/run reads a claimed entry's
+# path again after the impl phase. So only the waiting entries get renamed, to
+# 010, 020, … with <name> first. A waiting entry may then share a prefix with a
+# running one; their slugs differ, so the names never collide. The caller holds
+# the queue lock. A plan that is itself running stays put.
+front_entry() {
+    local name=$1 e en
+    local -a waiting=()
+    local target=''
+    [ -e "$QUEUE_DIR/$name.lock" ] && return 0
+    while IFS= read -r e; do
+        en=$(entry_to_name "$e")
+        if [ "$en" = "$name" ]; then
+            target=$e
+        elif [ ! -e "$QUEUE_DIR/$en.lock" ]; then
+            waiting+=("$e")
+        fi
+    done < <(queue_entries "$QUEUE_DIR")
+    [ -n "$target" ] || return 1
+    _renumber_queue_locked "$QUEUE_DIR" "$target" ${waiting[@]+"${waiting[@]}"}
 }
 
 # show_queue [dir] [header] — list a queue-shaped dir (queue/ by default, or icebox/).
@@ -542,18 +577,20 @@ if [ "$1" = "add" ]; then
     shift
 fi
 FORCE=0
+FRONT=0
 INPUT=""
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE=1 ;;
+        --front) FRONT=1 ;;
         -*)
             echo "Error: unknown option: $arg" >&2
-            echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force]" >&2
+            echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]" >&2
             exit 1 ;;
         *)
             if [ -n "$INPUT" ]; then
                 echo "Error: more than one plan given: $INPUT $arg" >&2
-                echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force]" >&2
+                echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]" >&2
                 exit 1
             fi
             INPUT="$arg" ;;
@@ -561,7 +598,7 @@ for arg in "$@"; do
 done
 if [ -z "$INPUT" ]; then
     echo "Error: no plan given." >&2
-    echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force]" >&2
+    echo "Usage: bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]" >&2
     exit 1
 fi
 
@@ -603,7 +640,22 @@ if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
         EXISTING_PHYS=$( (cd "$(dirname "$EXISTING")" && printf '%s/%s' "$(pwd)" "$(basename "$EXISTING")") 2>/dev/null || true )
     fi
     if [ "$EXISTING" = "$SOURCE" ] || [ "$EXISTING_PHYS" = "$SOURCE" ]; then
-        echo "Already queued (no change): $FILENAME"
+        if [ "$FRONT" = 1 ]; then
+            # Best effort, like append_entry: the plan is queued either way.
+            FRONT_RC=1
+            if queue_lock "$QUEUE_DIR"; then
+                FRONT_RC=0
+                front_entry "$FILENAME" || FRONT_RC=$?
+                queue_unlock "$QUEUE_DIR"
+            fi
+            if [ "$FRONT_RC" -eq 0 ]; then
+                echo "Already queued; moved to the front: $FILENAME"
+            else
+                echo "Warning: $FILENAME is already queued; could not move it to the front." >&2
+            fi
+        else
+            echo "Already queued (no change): $FILENAME"
+        fi
         show_queue
         exit 0
     fi
@@ -699,7 +751,7 @@ fi
 
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
-append_entry "$SOURCE" "$FILENAME" || exit 1
+append_entry "$SOURCE" "$FILENAME" "$FRONT" || exit 1
 evict_dispositions "$FILENAME"
 if [ "$CHECK_RC" -ne 0 ]; then
     FORCED_AT=$(date +%Y-%m-%dT%H:%M:%S%z)

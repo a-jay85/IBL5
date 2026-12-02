@@ -24,13 +24,14 @@ PENDING='[{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name"
 NEAR_MISS='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SKIPPED","name":"a"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"NEUTRAL","name":"b"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"c"}]'
 ERROR_CTX='[{"__typename":"StatusContext","context":"ci","state":"ERROR"}]'
 SUPERSEDED_OK='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"CANCELLED","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:01Z"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:09Z"}]'
+SUPERSEDED_FIXED='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:01Z"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:09Z"}]'
 SUPERSEDED_BAD='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:01Z"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"m","workflowName":"w","startedAt":"2026-01-01T00:00:09Z"}]'
 
 S=""
 
 # --- Sandbox ---------------------------------------------------------------------
 
-# ledger <id:status:slug>...: write the sandbox ledger.
+# ledger <id:status:slug>...: write the sandbox ledger (mode local).
 ledger() {
     local out='[]' t id st sl
     for t in "$@"; do
@@ -38,7 +39,7 @@ ledger() {
         out=$(jq -c --arg id "$id" --arg st "$st" --arg sl "$sl" \
             '. + [{id: $id, status: $st, plan_slug: (if $sl == "" then null else $sl end)}]' <<< "$out")
     done
-    jq -n --argjson r "$out" '{rows: $r}' > "$S/parity/ledger.json"
+    jq -n --argjson r "$out" '{mode: "local", rows: $r}' > "$S/parity/ledger.json"
 }
 
 write_stub() {
@@ -57,18 +58,16 @@ sandbox() {
     chmod 600 "$S/home/.config/jsb-parity/webhook-url"
     printf '{"current":"rec-1"}\n' > "$S/parity/recordings/index.json"
     ledger "pl-0001:captured:jsb-port-pl-0001"
+    # Default: another port is live, so captured and ported rows wait. Cases that
+    # want a wake-up set the lock dead or none.
+    port_lock live
 
     write_stub gh <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
 [ -e "$JSB_STUB_DIR/fix/gh-fail" ] && exit 1
-slug=""
-while [ $# -gt 0 ]; do
-    [ "$1" = "--head" ] && slug="$2"
-    shift
-done
-f="$JSB_STUB_DIR/fix/gh-$slug.json"
-if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi
+if [ "$1 $2" = "pr view" ] && [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
+exit 1
 STUB
     write_stub curl <<'STUB'
 #!/bin/sh
@@ -116,6 +115,7 @@ run_watch() {
         JSB_WATCH_BIN="${JSB_WATCH_BIN-$S/bin}" \
         JSB_WATCH_PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR-$S/plannow}" \
         JSB_WATCH_NOW="${JSB_WATCH_NOW-${NOW:-$BASE}}" \
+        JSB_PARITY_INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT-$S/integ}" \
         "$REPO/bin/jsb-parity-watch" "$@" > "$S/out" 2> "$S/err"
     rc=$?
     printf '%s\n' "$rc" > "$S/rc"
@@ -142,17 +142,30 @@ slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
 out() { slurp "$S/out"; }
 rc_is() { h_eq "$1" "$2" "$(tr -d '[:space:]' < "$S/rc")"; }
 
-# gh_pr <slug> <number> <state> <armed yes|no> <sha> <rollup-json> [labels csv] [mergeStateStatus]
-gh_pr() {
-    jq -n --argjson n "$2" --arg st "$3" --arg armed "$4" --arg sha "$5" --argjson roll "$6" \
-        --arg labels "${7:-}" --arg mss "${8:-CLEAN}" \
-        '[{number: $n, state: $st,
-           mergedAt: (if $st == "MERGED" then "2026-11-22T00:00:00Z" else null end),
-           url: ("https://github.com/a-jay85/IBL5/pull/" + ($n | tostring)),
-           autoMergeRequest: (if $armed == "yes" then {enabledAt: "2026-11-22T00:00:00Z", mergeMethod: "SQUASH"} else null end),
-           statusCheckRollup: $roll, headRefOid: $sha,
-           labels: ($labels | split(",") | map(select(. != "") | {name: .})),
-           mergeStateStatus: $mss}]' > "$S/fix/gh-$1.json"
+# gh_day_pr <sha> <rollup-json>: the answer to `gh pr view jsb-parity-integration`.
+gh_day_pr() {
+    jq -n --arg sha "$1" --argjson roll "$2" '{headRefOid: $sha, statusCheckRollup: $roll}' > "$S/fix/gh-view.json"
+}
+
+# day_pr_open: mark the sandbox ledger's day PR as set and unmerged.
+day_pr_open() {
+    jq '.day_pr = {recording: "rec-1", through: 3, fired_at: "2026-11-22T00:00:00Z", merged_at: null}' \
+        "$S/parity/ledger.json" > "$S/ledger.tmp"
+    mv "$S/ledger.tmp" "$S/parity/ledger.json"
+}
+
+# port_lock <live|dead|none>: build the integration worktree and its port lock.
+port_lock() {
+    local pid
+    if [ ! -d "$S/integ/.git" ]; then git init -q "$S/integ"; fi
+    rm -rf "$S/integ/.git/jsb-parity-port.lock"
+    case "$1" in
+        live) pid=$$ ;;
+        dead) pid=$(sh -c 'echo $$') ;;
+        *) return 0 ;;
+    esac
+    mkdir -p "$S/integ/.git/jsb-parity-port.lock"
+    printf '%s\n' "$pid" > "$S/integ/.git/jsb-parity-port.lock/pid"
 }
 
 no_actions() {
@@ -171,7 +184,7 @@ case_lock_held_exits_quiet() {
     printf '%s %s host\n' "$$" "$BASE" > "$S/parity/state/loop.lock/pid"
     run_watch
     rc_is "lock held: exit 0" 0
-    h_absent "lock held: gh never called" "$S/log/gh.argv"
+    h_not_contains "lock held: no row line" "$(out)" "row pl-0001"
     h_contains "lock held: says so" "$(out)" "run lock held"
 }
 
@@ -183,7 +196,7 @@ case_lock_stale_dead_pid_proceeds() {
     printf '%s %s host\n' "$dead" "$BASE" > "$S/parity/state/loop.lock/pid"
     run_watch
     rc_is "dead pid: exit 0" 0
-    h_exists "dead pid with a fresh epoch is stale: gh called" "$S/log/gh.argv"
+    h_contains "dead pid with a fresh epoch is stale: rows read" "$(out)" "row pl-0001"
 }
 
 case_lock_pid0_age_boundary() {
@@ -191,11 +204,11 @@ case_lock_pid0_age_boundary() {
     mkdir -p "$S/parity/state/loop.lock"
     printf '0 %s host\n' $((BASE - 14400)) > "$S/parity/state/loop.lock/pid"
     run_watch
-    h_absent "pid 0 at age 14400 is held" "$S/log/gh.argv"
+    h_not_contains "pid 0 at age 14400 is held" "$(out)" "row pl-0001"
     reset_logs
     printf '0 %s host\n' $((BASE - 14401)) > "$S/parity/state/loop.lock/pid"
     run_watch
-    h_exists "pid 0 at age 14401 is stale" "$S/log/gh.argv"
+    h_contains "pid 0 at age 14401 is stale" "$(out)" "row pl-0001"
 }
 
 case_lock_no_pidfile_mtime() {
@@ -204,123 +217,118 @@ case_lock_no_pidfile_mtime() {
     mkdir -p "$S/parity/state/loop.lock"
     real=$(date +%s)
     NOW=$real run_watch
-    h_absent "fresh lock dir with no pid file is held" "$S/log/gh.argv"
+    h_not_contains "fresh lock dir with no pid file is held" "$(out)" "row pl-0001"
     reset_logs
     NOW=$((real + 120)) run_watch
-    h_exists "lock dir with no pid file is stale past 60 s" "$S/log/gh.argv"
+    h_contains "lock dir with no pid file is stale past 60 s" "$(out)" "row pl-0001"
 }
 
 # --- Verdict cases (rows 7-13) ---------------------------------------------------
 
 case_merged_fires() {
-    local last
     sandbox merged
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    ledger "pl-0001:ported:jsb-port-pl-0001"
     run_watch
-    rc_is "merged: exit 0" 0
-    h_eq "merged: one webhook call" 1 "$(cnt curl)"
-    last=$(slurp "$S/home/.cache/jsb-parity-watch.last")
-    h_contains "merged: fingerprint names the PR" "$last" "pl-0001=7:MERGED:sha1"
-    h_contains "merged: fingerprint ends with the run time" "$last" " $BASE"
-    h_not_contains "merged: verdict is a fire, not WAIT:merged" "$(out)" "WAIT:merged"
+    rc_is "ported row: exit 0" 0
+    no_actions "ported row"
+    h_absent "ported row: gh never called" "$S/log/gh.argv"
+    h_contains "ported row: verdict is a wait" "$(out)" "row pl-0001 jsb-port-pl-0001 WAIT:ported-awaiting-day-pr"
+    h_not_contains "ported row: verdict is not a fire" "$(out)" "FIRE:merged"
 }
 
 case_open_failed_fires_once_per_sha() {
     sandbox failed_sha
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$ROLL_FAILED"
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
     run_watch
-    h_eq "failed check: fires" 1 "$(cnt curl)"
+    h_eq "failed day-PR check: fires" 1 "$(cnt curl)"
     reset_logs
     NOW=$((BASE + 25200)) run_watch
     h_eq "same sha past 6 h: stays quiet" 0 "$(cnt curl)"
-    gh_pr jsb-port-pl-0001 42 OPEN no bbb "$ROLL_FAILED"
+    gh_day_pr bbb "$ROLL_FAILED"
     NOW=$((BASE + 25200)) run_watch
     h_eq "new sha: fires again" 1 "$(cnt curl)"
 }
 
 case_open_pending_waits() {
     sandbox pending
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$PENDING"
+    day_pr_open
+    gh_day_pr aaa "$PENDING"
     run_watch
-    no_actions "pending checks"
-    h_contains "pending: verdict is a wait" "$(out)" "WAIT:checks-pending"
+    no_actions "pending day-PR checks"
+    h_exists "pending: the day PR was read" "$S/log/gh.argv"
 }
 
 case_check_verdict_near_miss() {
     sandbox near_green
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$NEAR_MISS"
+    day_pr_open
+    gh_day_pr aaa "$NEAR_MISS"
     run_watch
-    h_eq "SKIPPED and NEUTRAL count as green: held-for-owner DM" 1 "$(cnt discord-dm)"
-    h_eq "SKIPPED and NEUTRAL count as green: no webhook" 0 "$(cnt curl)"
+    h_eq "SKIPPED and NEUTRAL are not failures: no webhook" 0 "$(cnt curl)"
     sandbox near_error
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$ERROR_CTX"
+    day_pr_open
+    gh_day_pr aaa "$ERROR_CTX"
     run_watch
     h_eq "ERROR context counts as failed: webhook" 1 "$(cnt curl)"
-    sandbox superseded_ok
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$SUPERSEDED_OK"
+    sandbox near_timeout
+    day_pr_open
+    gh_day_pr aaa '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"TIMED_OUT","name":"t"}]'
     run_watch
-    h_eq "superseded CANCELLED run, later SUCCESS: held-for-owner DM" 1 "$(cnt discord-dm)"
+    h_eq "TIMED_OUT check counts as failed: webhook" 1 "$(cnt curl)"
+    sandbox superseded_ok
+    day_pr_open
+    gh_day_pr aaa "$SUPERSEDED_OK"
+    run_watch
     h_eq "superseded CANCELLED run, later SUCCESS: no webhook" 0 "$(cnt curl)"
     sandbox superseded_bad
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$SUPERSEDED_BAD"
+    day_pr_open
+    gh_day_pr aaa "$SUPERSEDED_BAD"
     run_watch
     h_eq "earlier SUCCESS, later FAILURE of one check: webhook" 1 "$(cnt curl)"
+    sandbox superseded_fixed
+    day_pr_open
+    gh_day_pr aaa "$SUPERSEDED_FIXED"
+    run_watch
+    h_eq "earlier FAILURE, later SUCCESS of one check: no webhook" 0 "$(cnt curl)"
 }
 
 case_open_green_armed_waits() {
     sandbox armed
-    gh_pr jsb-port-pl-0001 42 OPEN yes aaa "$GREEN"
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock live
     run_watch
-    no_actions "green and armed"
-    h_contains "armed: verdict is a wait" "$(out)" "WAIT:auto-merge-armed"
+    no_actions "porting with a live port lock"
+    h_contains "live port lock: verdict is a wait" "$(out)" "WAIT:port-running"
+    h_absent "live port lock: gh never called" "$S/log/gh.argv"
 }
 
 case_open_green_unarmed_stall_dm() {
     sandbox unarmed
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN"
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock dead
     run_watch
-    h_eq "green unarmed: one DM" 1 "$(cnt discord-dm)"
-    h_contains "DM names the PR" "$(slurp "$S/log/discord-dm.stdin")" "pull/42"
-    h_contains "DM opens with the owner's turn" "$(slurp "$S/log/discord-dm.stdin")" "your turn on pl-0001"
-    h_contains "DM says what to do" "$(slurp "$S/log/discord-dm.stdin")" 'merge it or say "ship it"'
-    h_contains "no hold label: DM points at the READY comment" "$(slurp "$S/log/discord-dm.stdin")" "READY comment"
-    h_not_contains "clean PR: no branch-update note" "$(slurp "$S/log/discord-dm.stdin")" "behind master"
-    h_not_contains "held-for-owner DM goes to #dev" "$(slurp "$S/log/discord-dm.argv")" "--error"
-    h_eq "stall key recorded" "pl-0001:held-for-owner:42" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    h_eq "dead port lock: one DM" 1 "$(cnt discord-dm)"
+    h_contains "DM names the row" "$(slurp "$S/log/discord-dm.stdin")" "pl-0001 is marked porting"
+    h_contains "DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
+    h_eq "stall key recorded" "pl-0001:port-stalled:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    h_eq "dead port lock: no webhook" 0 "$(cnt curl)"
     reset_logs
     run_watch
     h_eq "rerun sends no second DM" 0 "$(cnt discord-dm)"
-}
-
-case_held_for_owner_names_reason() {
-    sandbox held_plan_behind
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN" "plan-checks,auto-merge-held-by-plan" BEHIND
+    sandbox no_lock
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock none
     run_watch
-    h_eq "held by plan: one DM" 1 "$(cnt discord-dm)"
-    h_contains "held by plan: DM names the plan hold" "$(slurp "$S/log/discord-dm.stdin")" "the plan says a person must review and merge it"
-    h_contains "behind master: DM says update the branch" "$(slurp "$S/log/discord-dm.stdin")" "behind master, so update the branch first"
-    h_eq "held by plan: stall key unchanged" "pl-0001:held-for-owner:42" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    sandbox held_needs_human_dirty
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN" "needs-a-human" DIRTY
-    run_watch
-    h_contains "needs-a-human: DM names the check hold" "$(slurp "$S/log/discord-dm.stdin")" "a check marked it for a person to review"
-    h_contains "dirty: DM says fix conflicts" "$(slurp "$S/log/discord-dm.stdin")" "merge conflicts"
+    h_eq "missing port lock: one DM" 1 "$(cnt discord-dm)"
 }
 
 case_other_stall_still_goes_to_errors() {
-    sandbox no_trace_errors
+    sandbox port_stall_errors
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock dead
     run_watch
-    h_eq "no-trace stall: one DM" 1 "$(cnt discord-dm)"
-    h_contains "no-trace stall DM still goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
-}
-
-case_closed_fires() {
-    sandbox closed
-    gh_pr jsb-port-pl-0001 9 CLOSED no aaa "$GREEN"
-    run_watch
-    h_eq "closed unmerged: webhook" 1 "$(cnt curl)"
-    h_contains "closed: reason names it" "$(slurp "$S/log/curl.argv")" "pl-0001:closed"
-    h_not_contains "closed: verdict is a fire, not WAIT:closed" "$(out)" "WAIT:closed"
+    h_eq "port stall: one DM" 1 "$(cnt discord-dm)"
+    h_contains "port stall DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
 }
 
 # --- Capture-PR cases: a captured row with no port yet ----------------------------
@@ -328,54 +336,37 @@ case_closed_fires() {
 case_capture_pr_open_waits() {
     sandbox capture_open
     ledger "pl-0025:captured:"
-    gh_pr jsb-capture-pl-0025 4361 OPEN yes aaa "$GREEN"
     run_watch
-    no_actions "open capture PR, armed"
-    h_contains "open capture PR: verdict is a wait" "$(out)" "row pl-0025 jsb-capture-pl-0025 WAIT:capture-pr-open"
-    h_contains "open capture PR: gh asked for the capture branch" "$(slurp "$S/log/gh.argv")" "--head jsb-capture-pl-0025"
-    sandbox capture_open_failed
-    ledger "pl-0025:captured:"
-    gh_pr jsb-capture-pl-0025 4361 OPEN no aaa "$ROLL_FAILED"
-    run_watch
-    no_actions "open capture PR, failed check"
+    no_actions "captured row"
+    h_contains "captured row: verdict" "$(out)" "row pl-0025 jsb-capture-pl-0025 WAIT:port-running"
+    h_absent "captured row: gh never called" "$S/log/gh.argv"
 }
 
 case_capture_pr_green_unarmed_dms() {
     sandbox capture_unarmed
     ledger "pl-0025:captured:"
-    gh_pr jsb-capture-pl-0025 4361 OPEN no aaa "$GREEN"
     run_watch
-    h_eq "green unarmed capture PR: no webhook" 0 "$(cnt curl)"
-    h_eq "green unarmed capture PR: one DM" 1 "$(cnt discord-dm)"
-    h_contains "capture DM names the PR" "$(slurp "$S/log/discord-dm.stdin")" "pull/4361"
-    h_contains "capture DM names the branch" "$(slurp "$S/log/discord-dm.stdin")" "(jsb-capture-pl-0025)"
-    h_eq "capture stall key" "pl-0025:held-for-owner:4361" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    h_eq "captured row: no webhook" 0 "$(cnt curl)"
+    h_eq "captured row: no DM" 0 "$(cnt discord-dm)"
+    h_absent "captured row: no stall key" "$S/home/.cache/jsb-parity-stalls.txt"
 }
 
 case_capture_pr_merged_fires() {
     sandbox capture_merged
     ledger "pl-0025:captured:"
-    gh_pr jsb-capture-pl-0025 4361 MERGED no sha9 "$GREEN"
     run_watch
-    h_eq "merged capture PR: one webhook" 1 "$(cnt curl)"
-    h_contains "merged capture PR: reason names it" "$(slurp "$S/log/curl.argv")" "pl-0025:capture-merged"
-    h_contains "merged capture PR: fingerprint names it" "$(slurp "$S/home/.cache/jsb-parity-watch.last")" "pl-0025=capture:4361:MERGED:sha9"
+    h_eq "captured row: a capture PR never fires" 0 "$(cnt curl)"
+    h_contains "captured row: decision" "$(out)" "decision: no fire"
+    h_absent "captured row: no fingerprint" "$S/home/.cache/jsb-parity-watch.last"
 }
 
 case_capture_pr_missing_or_closed_stalls() {
     sandbox capture_none
     ledger "pl-0025:captured:"
     run_watch
-    h_eq "no capture PR: no webhook" 0 "$(cnt curl)"
-    h_eq "no capture PR: key" "pl-0025:capture-no-pr:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_contains "no capture PR: DM says how to ship" "$(slurp "$S/log/discord-dm.stdin")" "bin/post-plan-now --auto"
-    h_contains "no capture PR: DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
-    sandbox capture_closed
-    ledger "pl-0025:captured:"
-    gh_pr jsb-capture-pl-0025 4361 CLOSED no aaa "$GREEN"
-    run_watch
-    h_eq "closed capture PR: no webhook" 0 "$(cnt curl)"
-    h_eq "closed capture PR: key" "pl-0025:capture-closed:4361" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
+    h_eq "captured row, no capture PR: no webhook" 0 "$(cnt curl)"
+    h_eq "captured row, no capture PR: no DM" 0 "$(cnt discord-dm)"
+    h_not_contains "captured row: no ship-a-capture text" "$(slurp "$S/log/discord-dm.stdin")" "post-plan-now"
 }
 
 case_capture_gh_failure_aborts() {
@@ -383,19 +374,16 @@ case_capture_gh_failure_aborts() {
     ledger "pl-0025:captured:"
     : > "$S/fix/gh-fail"
     run_watch
-    no_actions "capture gh failure"
-    h_contains "capture gh failure: says so" "$(out)" "gh pr list failed for jsb-capture-pl-0025"
+    no_actions "gh failure with a captured row"
+    h_contains "gh failure does not stop the run" "$(out)" "WAIT:port-running"
 }
 
 case_capture_row_beside_merged_port_fires() {
     sandbox capture_beside_port
-    ledger "pl-0001:captured:jsb-port-pl-0001" "pl-0025:captured:"
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
-    gh_pr jsb-capture-pl-0025 4361 OPEN yes aaa "$GREEN"
+    ledger "pl-0001:ported:jsb-port-pl-0001" "pl-0025:captured:"
     run_watch
-    h_eq "merged port beside an open capture: one webhook" 1 "$(cnt curl)"
-    h_contains "merged port beside an open capture: reason is the port" "$(slurp "$S/log/curl.argv")" "pl-0001:merged"
-    h_not_contains "merged port beside an open capture: no no-row reason" "$(slurp "$S/log/curl.argv")" "no-row-in-flight"
+    h_eq "ported row beside a captured row: no webhook" 0 "$(cnt curl)"
+    h_not_contains "no no-row reason" "$(out)" "no-row-in-flight"
 }
 
 case_no_row_at_all_still_fires() {
@@ -408,207 +396,7 @@ case_no_row_at_all_still_fires() {
 
 # --- Queue and plan-now cases (rows 14-22) ----------------------------------------
 
-case_queued_idle_schedules() {
-    sandbox queued_idle
-    : > "$(AM)/queue/010-jsb-port-pl-0001.md"
-    NOW=1795429980 run_watch
-    h_eq "queued and idle: kick time is now + 120 s" "schedule 2026-11-23 10:35" "$(slurp "$S/log/automouse-run.argv" | tr -d '\r')"
-    h_eq "queued and idle: no DM" 0 "$(cnt discord-dm)"
-}
 
-case_queued_running_waits() {
-    sandbox queued_running
-    : > "$(AM)/queue/010-jsb-port-pl-0001.md"
-    : > "$S/fix/automouse-running"
-    run_watch
-    no_actions "queued and running"
-    h_contains "queued and running: verdict is a wait" "$(out)" "WAIT:automouse-running"
-}
-
-case_plannow_loaded_waits() {
-    sandbox plannow_loaded
-    printf -- '-\t0\tcom.ibl5.plan-now-20261123-012805-44230\n' > "$S/fix/launchctl-list"
-    printf 'Branch slug: jsb-port-pl-0001\n' > "$S/plannow/plan-now-20261123-012805-44230.log"
-    run_watch
-    no_actions "plan-now loaded"
-    h_contains "plan-now loaded: verdict is a wait" "$(out)" "WAIT:plan-now-running"
-}
-
-case_plannow_near_miss_slug() {
-    sandbox plannow_near
-    printf -- '-\t0\tcom.ibl5.plan-now-20261123-012805-44230\n' > "$S/fix/launchctl-list"
-    printf 'Branch slug: jsb-port-pl-00011\n' > "$S/plannow/plan-now-20261123-012805-44230.log"
-    run_watch
-    h_eq "near-miss slug: no-trace DM" 1 "$(cnt discord-dm)"
-    h_eq "near-miss slug: key" "pl-0001:no-trace:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-}
-
-case_plannow_unattributable_waits() {
-    sandbox plannow_missing
-    printf -- '-\t0\tcom.ibl5.plan-now-20261123-012805-44230\n' > "$S/fix/launchctl-list"
-    run_watch
-    no_actions "plan-now log missing"
-    h_contains "plan-now log missing: verdict is a wait" "$(out)" "WAIT:plan-now-unattributed"
-}
-
-case_plan_done_stall() {
-    sandbox plan_done
-    : > "$(AM)/done/010-jsb-port-pl-0001.md"
-    run_watch
-    h_eq "plan in done/: key" "pl-0001:plan-done:010-jsb-port-pl-0001.md" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_contains "plan in done/: DM names the file" "$(slurp "$S/log/discord-dm.stdin")" "010-jsb-port-pl-0001.md"
-}
-
-case_report_slug_attributed_to_own_pr() {
-    sandbox report_slug
-    ledger "pl-0001:captured:jsb-port-pl-0001-r1"
-    : > "$(AM)/done/010-jsb-port-pl-0001.md"
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
-    run_watch
-    h_not_contains "re-port: base plan in done/ is not its stall" \
-        "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")" "plan-done"
-    h_not_contains "re-port: base slug's PR is not its fingerprint" \
-        "$(slurp "$S/home/.cache/jsb-parity-watch.last")" "pl-0001=7:"
-    reset_logs
-    gh_pr jsb-port-pl-0001-r1 9 MERGED no sha2 "$GREEN"
-    run_watch
-    h_contains "re-port: own PR is its fingerprint" \
-        "$(slurp "$S/home/.cache/jsb-parity-watch.last")" "pl-0001=9:MERGED:sha2"
-}
-
-case_plan_skipped_stall() {
-    sandbox plan_skipped
-    : > "$(AM)/skipped/010-jsb-port-pl-0001.md"
-    run_watch
-    h_eq "plan in skipped/: key" "pl-0001:plan-skipped:010-jsb-port-pl-0001.md" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_contains "plan in skipped/: DM names the file" "$(slurp "$S/log/discord-dm.stdin")" "010-jsb-port-pl-0001.md"
-}
-
-case_plan_failed_report_stall() {
-    sandbox plan_failed
-    : > "$(AM)/reports/2026-11-22-failed-jsb-port-pl-0001.md"
-    run_watch
-    h_eq "failure report: key" "pl-0001:plan-failed:2026-11-22-failed-jsb-port-pl-0001.md" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_contains "failure report: DM names the file" "$(slurp "$S/log/discord-dm.stdin")" "2026-11-22-failed-jsb-port-pl-0001.md"
-    sandbox plan_failed_done
-    : > "$(AM)/reports/2026-11-22-done-jsb-port-pl-0001.md"
-    run_watch
-    h_eq "a -done- report alone is not a failure: no-trace key" "pl-0001:no-trace:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-}
-
-case_no_trace_stall_quotes_log_tail() {
-    sandbox no_trace
-    printf 'Branch slug: jsb-port-pl-0001\nFIRST-LOG-END\n' > "$S/plannow/plan-now-20261123-010000-1.log"
-    printf 'Branch slug: jsb-port-pl-0001\nmid line\nLAST-LINE-XYZ\n' > "$S/plannow/plan-now-20261123-020000-2.log"
-    run_watch
-    h_eq "no-trace: keys on the newest log" "pl-0001:no-trace:plan-now-20261123-020000-2.log" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_contains "no-trace: DM quotes the newest log's tail" "$(slurp "$S/log/discord-dm.stdin")" "LAST-LINE-XYZ"
-    h_not_contains "no-trace: DM does not quote the older log" "$(slurp "$S/log/discord-dm.stdin")" "FIRST-LOG-END"
-}
-
-# idline <slug>: the identity line bin/plan-now writes first in every log.
-idline() { printf 'plan-now: identity slug=%s resume_of=- brief=/tmp/port.md\n' "$1"; }
-STALLS_REL="home/.cache/jsb-parity-stalls.txt"
-
-case_no_plan_stall_quotes_reason() {
-    local log=plan-now-20261124-111400-23978.log
-    sandbox no_plan_reason
-    ledger "pl-0028:captured:jsb-port-pl-0028-r1"
-    {
-        idline jsb-port-pl-0028-r1
-        printf 'NO_PLAN: already merged as PR #4229\n'
-        printf 'plan-now: RESULT no-plan — already merged as PR #4229\n'
-        printf 'plan-now: the run halted by design and wrote no plan\n'
-        printf 'discord-dm: delivered\n'
-    } > "$S/plannow/$log"
-    run_watch
-    h_eq "no-plan: key" "pl-0028:no-plan:$log" "$(slurp "$S/$STALLS_REL")"
-    h_not_contains "no-plan: key is not no-trace" "$(slurp "$S/$STALLS_REL")" "no-trace"
-    h_contains "no-plan: DM quotes the NO_PLAN line" "$(slurp "$S/log/discord-dm.stdin")" "NO_PLAN: already merged as PR #4229"
-    h_contains "no-plan: DM says check whether done" "$(slurp "$S/log/discord-dm.stdin")" "already done"
-    h_contains "no-plan: DM names the log" "$(slurp "$S/log/discord-dm.stdin")" "$log"
-    h_contains "no-plan: DM names the row" "$(slurp "$S/log/discord-dm.stdin")" "pl-0028"
-    h_contains "no-plan: DM says the row stays stranded" "$(slurp "$S/log/discord-dm.stdin")" "status captured"
-    h_eq "no-plan: one DM on the first run" 1 "$(cnt discord-dm)"
-    run_watch
-    h_eq "no-plan: the same log DMs once" 1 "$(cnt discord-dm)"
-}
-
-case_no_plan_dm_falls_back_to_result_line() {
-    local log=plan-now-20261124-111400-23978.log
-    sandbox no_plan_fallback
-    ledger "pl-0028:captured:jsb-port-pl-0028-r1"
-    {
-        idline jsb-port-pl-0028-r1
-        printf 'plan-now: RESULT no-plan — already merged as PR #4229\n'
-        printf 'discord-dm: delivered\n'
-    } > "$S/plannow/$log"
-    run_watch
-    h_eq "no-plan fallback: key" "pl-0028:no-plan:$log" "$(slurp "$S/$STALLS_REL")"
-    h_contains "no-plan fallback: DM quotes the RESULT line" "$(slurp "$S/log/discord-dm.stdin")" \
-        "plan-now: RESULT no-plan — already merged as PR #4229"
-}
-
-case_failed_result_links_by_identity() {
-    local log=plan-now-20261124-120000-5.log
-    sandbox failed_result
-    {
-        idline jsb-port-pl-0001
-        printf 'plan-now: RESULT failed — claude exited 1\n'
-    } > "$S/plannow/$log"
-    run_watch
-    h_eq "failed: key" "pl-0001:plan-now-failed:$log" "$(slurp "$S/$STALLS_REL")"
-    h_contains "failed: DM quotes the RESULT line" "$(slurp "$S/log/discord-dm.stdin")" "RESULT failed — claude exited 1"
-}
-
-case_ok_result_keeps_no_trace() {
-    local log=plan-now-20261123-010000-1.log
-    sandbox ok_result
-    printf 'Branch slug: jsb-port-pl-0001\nplan-now: RESULT ok\n' > "$S/plannow/$log"
-    run_watch
-    h_eq "ok result: key stays no-trace" "pl-0001:no-trace:$log" "$(slurp "$S/$STALLS_REL")"
-}
-
-# near_miss_body <slug>: an identity-first no-plan log body.
-near_miss_body() { idline "$1"; printf 'NO_PLAN: x\nplan-now: RESULT no-plan — x\n'; }
-
-case_identity_near_miss_never_links() {
-    local log=plan-now-20261124-111400-23978.log
-    sandbox near_miss_short
-    ledger "pl-0028:captured:jsb-port-pl-0028"
-    near_miss_body jsb-port-pl-0028-r1 > "$S/plannow/$log"
-    run_watch
-    h_eq "near miss: a -r1 log never links to the base row" "pl-0028:no-trace:none" "$(slurp "$S/$STALLS_REL")"
-    sandbox near_miss_long
-    ledger "pl-0029:captured:jsb-port-pl-0028-r1"
-    near_miss_body jsb-port-pl-0028 > "$S/plannow/$log"
-    run_watch
-    h_eq "near miss: a base log never links to the -r1 row" "pl-0029:no-trace:none" "$(slurp "$S/$STALLS_REL")"
-}
-
-case_no_plan_newest_log_wins() {
-    sandbox newest_wins
-    { idline jsb-port-pl-0001; printf 'plan-now: RESULT no-plan — old\n'; } > "$S/plannow/plan-now-20261123-010000-1.log"
-    { idline jsb-port-pl-0001; printf 'plan-now: RESULT ok\n'; } > "$S/plannow/plan-now-20261123-020000-2.log"
-    run_watch
-    h_eq "newest log wins: an older no-plan under a newer ok is no-trace" \
-        "pl-0001:no-trace:plan-now-20261123-020000-2.log" "$(slurp "$S/$STALLS_REL")"
-}
-
-case_identity_live_label_waits() {
-    sandbox identity_live_own
-    printf -- '-\t0\tcom.ibl5.plan-now-20261123-012805-44230\n' > "$S/fix/launchctl-list"
-    idline jsb-port-pl-0001 > "$S/plannow/plan-now-20261123-012805-44230.log"
-    run_watch
-    no_actions "identity live label"
-    h_contains "identity live label: verdict is a wait" "$(out)" "WAIT:plan-now-running"
-    sandbox identity_live_other
-    printf -- '-\t0\tcom.ibl5.plan-now-20261123-012805-44230\n' > "$S/fix/launchctl-list"
-    idline some-other-slug > "$S/plannow/plan-now-20261123-012805-44230.log"
-    run_watch
-    h_not_contains "other slug's live log: row is not held unattributed" "$(out)" "WAIT:plan-now-unattributed"
-    h_eq "other slug's live log: row reaches no-trace" "pl-0001:no-trace:none" "$(slurp "$S/$STALLS_REL")"
-}
 
 # --- Aggregation, dedupe and failure cases (rows 23-29) ----------------------------
 
@@ -620,33 +408,19 @@ case_no_row_in_flight_fires() {
     h_contains "no row in flight: body names the reason" "$(slurp "$S/log/curl.argv")" "no-row-in-flight"
 }
 
-case_two_rows_one_fire() {
-    local argv
-    sandbox two_fire
-    ledger "pl-0011:captured:jsb-port-pl-0011" "pl-0025:captured:jsb-port-pl-0025"
-    gh_pr jsb-port-pl-0011 11 MERGED no s11 "$GREEN"
-    gh_pr jsb-port-pl-0025 25 CLOSED no s25 "$GREEN"
-    run_watch
-    h_eq "two firing rows: exactly one POST" 1 "$(cnt curl)"
-    argv=$(slurp "$S/log/curl.argv")
-    h_contains "POST names the merged row" "$argv" "pl-0011:merged"
-    h_contains "POST names the closed row" "$argv" "pl-0025:closed"
-}
-
 case_two_rows_mixed_actions() {
     sandbox two_mixed
-    ledger "pl-0011:captured:jsb-port-pl-0011" "pl-0025:captured:jsb-port-pl-0025"
-    : > "$(AM)/queue/010-jsb-port-pl-0011.md"
-    gh_pr jsb-port-pl-0025 25 OPEN no s25 "$GREEN"
+    ledger "pl-0011:porting:jsb-port-pl-0011" "pl-0025:porting:jsb-port-pl-0025" "pl-0026:captured:"
+    port_lock dead
     run_watch
-    h_eq "mixed: one schedule call" 1 "$(cnt automouse-run)"
-    h_eq "mixed: one DM" 1 "$(cnt discord-dm)"
-    h_eq "mixed: no webhook" 0 "$(cnt curl)"
+    h_eq "mixed: one DM per stalled row" 2 "$(cnt discord-dm)"
+    h_eq "mixed: the captured row fires one webhook" 1 "$(cnt curl)"
+    h_eq "mixed: three row lines" 3 "$(grep -c '^row ' "$S/out")"
 }
 
 case_fingerprint_dedupe_6h() {
     sandbox dedupe
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    ledger "pl-0001:pinned:"
     run_watch
     h_eq "first fire" 1 "$(cnt curl)"
     reset_logs
@@ -657,7 +431,7 @@ case_fingerprint_dedupe_6h() {
     NOW=$((BASE + 21600)) run_watch
     h_eq "unchanged state at 21600 s: fires" 1 "$(cnt curl)"
     reset_logs
-    ledger "pl-0001:captured:jsb-port-pl-0001" "pl-0099:pinned:"
+    ledger "pl-0001:pinned:" "pl-0099:pinned:"
     NOW=$((BASE + 21660)) run_watch
     h_eq "changed ledger: fires at once" 1 "$(cnt curl)"
 }
@@ -828,14 +602,14 @@ case_owner_blocker_old_cache_line() {
 
 case_gh_error_no_action() {
     sandbox gh_error
-    ledger "pl-0011:captured:jsb-port-pl-0011" "pl-0025:captured:jsb-port-pl-0025"
-    gh_pr jsb-port-pl-0011 11 MERGED no s11 "$GREEN"
+    ledger "pl-0011:captured:jsb-port-pl-0011" "pl-0025:captured:"
+    day_pr_open
     : > "$S/fix/gh-fail"
     run_watch
-    rc_is "gh failure: exit 0" 0
-    no_actions "gh failure"
-    h_eq "gh failure: exactly one log line" 1 "$(($(wc -l < "$S/out")))"
-    h_contains "gh failure: line says so" "$(out)" "gh pr list failed"
+    rc_is "day-PR gh failure: exit 0" 0
+    no_actions "day-PR gh failure"
+    h_contains "day-PR gh failure: the read was tried" "$(slurp "$S/log/gh.argv")" "pr view jsb-parity-integration"
+    h_contains "day-PR gh failure does not stop the verdicts" "$(out)" "decision: no fire"
 }
 
 case_bad_input_quiet() {
@@ -853,7 +627,7 @@ case_bad_input_quiet() {
     no_actions "invalid ledger"
     # A rows array of numbers passes the shape check, then breaks the row filter.
     # That failure reaches the ERR trap, which must exit 0 with a log line.
-    printf '{"rows":[1]}\n' > "$S/parity/ledger.json"
+    printf '{"mode":"local","rows":[1]}\n' > "$S/parity/ledger.json"
     run_watch
     rc_is "broken row filter: exit 0" 0
     h_contains "broken row filter: ERR trap logs it" "$(out)" "error at line"
@@ -864,7 +638,7 @@ case_bad_input_quiet() {
 
 case_curl_failure_no_fingerprint() {
     sandbox curl_fail
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    ledger "pl-0001:pinned:"
     printf '500' > "$S/fix/curl-code"
     run_watch
     h_absent "HTTP 500: no fingerprint written" "$S/home/.cache/jsb-parity-watch.last"
@@ -890,16 +664,17 @@ no_secret_in() {
 
 case_secret_never_leaks() {
     sandbox secret_merged
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    ledger "pl-0001:pinned:"
     run_watch
     no_secret_in "merged fire"
     h_contains "positive control: curl stdin holds the secret" "$(slurp "$S/log/curl.stdin")" "T3-SECRET"
-    sandbox secret_held
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN"
+    sandbox secret_stall
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock dead
     run_watch
-    no_secret_in "held-for-owner DM"
+    no_secret_in "port-stalled DM"
     sandbox secret_500
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
+    ledger "pl-0001:pinned:"
     printf '500' > "$S/fix/curl-code"
     run_watch
     no_secret_in "curl 500"
@@ -908,32 +683,32 @@ case_secret_never_leaks() {
 case_read_only_surfaces() {
     local before after
     sandbox read_only
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$ROLL_FAILED"
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
     before=$(find "$S/parity" -type f -exec cksum {} + | sort)
     run_watch
     after=$(find "$S/parity" -type f -exec cksum {} + | sort)
     h_eq "a fire leaves the parity dir byte-identical" "$before" "$after"
-    h_eq "the check-failed fire happened" 1 "$(cnt curl)"
+    h_eq "the day-PR check-failed webhook happened" 1 "$(cnt curl)"
 }
 
 case_gh_read_only() {
     local bad
     sandbox gh_ro
-    gh_pr jsb-port-pl-0001 42 OPEN no aaa "$GREEN"
+    day_pr_open
+    gh_day_pr aaa "$GREEN"
     run_watch
     h_exists "gh was called" "$S/log/gh.argv"
-    bad=$(grep -vc '^pr list' "$S/log/gh.argv" || true)
-    h_eq "every gh call is pr list" 0 "$bad"
+    bad=$(grep -vc '^pr view' "$S/log/gh.argv" || true)
+    h_eq "every gh call is pr view" 0 "$bad"
 }
 
 # --- CLI cases (rows 33-39) ---------------------------------------------------------
 
 case_dry_run_no_action() {
     sandbox dry_run
-    ledger "pl-0001:captured:jsb-port-pl-0001" "pl-0002:captured:jsb-port-pl-0002" "pl-0003:captured:jsb-port-pl-0003"
-    gh_pr jsb-port-pl-0001 7 MERGED no sha1 "$GREEN"
-    : > "$(AM)/queue/010-jsb-port-pl-0002.md"
-    gh_pr jsb-port-pl-0003 42 OPEN no aaa "$GREEN"
+    ledger "pl-0001:ported:jsb-port-pl-0001" "pl-0002:porting:jsb-port-pl-0002" "pl-0003:captured:"
+    port_lock dead
     run_watch --dry-run
     rc_is "dry-run: exit 0" 0
     h_contains "dry-run: config line" "$(out)" "config: parity_dir="
@@ -1002,6 +777,107 @@ case_env_invalid_now() {
     JSB_WATCH_NOW=abc run_watch
     rc_is "invalid now: exit 2" 2
     h_contains "invalid now: usage message" "$(slurp "$S/err")" "epoch seconds"
+}
+
+# --- Local-mode cases -----------------------------------------------------------------
+
+case_watch_switch_pending_quiet_exit() {
+    sandbox switch_pending
+    jq 'del(.mode)' "$S/parity/ledger.json" > "$S/ledger.tmp"
+    mv "$S/ledger.tmp" "$S/parity/ledger.json"
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
+    run_watch
+    rc_is "no mode: exit 0" 0
+    h_contains "no mode: log line says the switch is pending" "$(out)" "switch pending"
+    h_eq "no mode: zero gh calls" 0 "$(cnt gh)"
+    no_actions "no mode"
+    printf '{"mode":"master","rows":[{"id":"pl-0001","status":"porting"}]}\n' > "$S/parity/ledger.json"
+    run_watch
+    rc_is "mode master: exit 0" 0
+    h_contains "mode master: switch pending" "$(out)" "switch pending"
+    h_eq "mode master: zero gh calls" 0 "$(cnt gh)"
+}
+
+case_watch_local_inflight_from_ledger() {
+    sandbox local_inflight
+    ledger "pl-0001:porting:jsb-port-pl-0001" "pl-0002:ported:jsb-port-pl-0002" "pl-0003:captured:" "pl-0004:pinned:"
+    port_lock live
+    run_watch
+    rc_is "local inflight: exit 0" 0
+    h_absent "local inflight: gh never called" "$S/log/gh.argv"
+    h_contains "porting row counted" "$(out)" "row pl-0001 jsb-port-pl-0001 WAIT:port-running"
+    h_contains "ported row counted" "$(out)" "row pl-0002 jsb-port-pl-0002 WAIT:ported-awaiting-day-pr"
+    h_contains "captured row counted" "$(out)" "row pl-0003 jsb-capture-pl-0003 WAIT:port-running"
+    h_not_contains "pinned row is not in flight" "$(out)" "pl-0004"
+    h_not_contains "rows in flight, port live: no no-row fire" "$(out)" "no-row-in-flight"
+    no_actions "local inflight"
+    sandbox local_ready
+    ledger "pl-0002:ported:jsb-port-pl-0002" "pl-0003:captured:"
+    port_lock dead
+    run_watch --dry-run
+    h_contains "ported row, no live port, no day PR: fire" "$(out)" "row pl-0002 jsb-port-pl-0002 FIRE:ported-ready"
+    h_contains "captured row, no live port: fire" "$(out)" "row pl-0003 jsb-capture-pl-0003 FIRE:captured-ready"
+    day_pr_open
+    run_watch --dry-run
+    h_contains "ported row with an open day PR: wait" "$(out)" "WAIT:ported-awaiting-day-pr"
+    sandbox local_finished
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock dead
+    run_watch --dry-run
+    h_contains "porting, lock gone, no result: stall" "$(out)" "STALL:port-stalled"
+    mkdir -p "$S/integ/.git/jsb-parity-port-results"
+    printf '{}\n' > "$S/integ/.git/jsb-parity-port-results/jsb-port-pl-0001-r1.json"
+    run_watch --dry-run
+    h_contains "porting, lock gone, result file: fire" "$(out)" "row pl-0001 jsb-port-pl-0001 FIRE:port-finished"
+    h_not_contains "finished port is not a stall" "$(out)" "STALL"
+    sandbox local_inflight_none
+    ledger "pl-0004:pinned:"
+    run_watch
+    h_contains "only a pinned row: the no-row fire" "$(out)" "no-row-in-flight"
+}
+
+case_watch_day_pr_failed_checks_reported() {
+    local roll
+    roll='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"phpstan"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"unit"}]'
+    sandbox day_pr_failed
+    day_pr_open
+    gh_day_pr sha-one "$roll"
+    run_watch
+    h_eq "one FAILURE: one webhook" 1 "$(cnt curl)"
+    h_contains "webhook names the failed check" "$(slurp "$S/log/curl.argv")" "phpstan"
+    h_not_contains "webhook leaves the passing check out" "$(slurp "$S/log/curl.argv")" "unit"
+    h_contains "gh asked for the integration branch" "$(slurp "$S/log/gh.argv")" "pr view jsb-parity-integration"
+    reset_logs
+    run_watch
+    h_eq "rerun on the same sha: no webhook" 0 "$(cnt curl)"
+    gh_day_pr sha-two "$roll"
+    run_watch
+    h_eq "a new sha: one webhook" 1 "$(cnt curl)"
+    sandbox day_pr_merged
+    day_pr_open
+    jq '.day_pr.merged_at = "2026-11-22T00:00:00Z"' "$S/parity/ledger.json" > "$S/ledger.tmp"
+    mv "$S/ledger.tmp" "$S/parity/ledger.json"
+    gh_day_pr sha-one "$roll"
+    run_watch
+    h_absent "merged day PR: gh never called" "$S/log/gh.argv"
+    h_eq "merged day PR: no webhook" 0 "$(cnt curl)"
+}
+
+case_integration_branch_reaper_protected() {
+    local rc
+    # shellcheck source=bin/lib/wt-gc-reap.sh
+    . "$REPO/bin/lib/wt-gc-reap.sh"
+    _gc_protected_name refs/heads/jsb-parity-integration
+    rc=$?
+    h_eq "the integration branch is protected" 0 "$rc"
+    rc=0
+    _gc_protected_name refs/heads/jsb-port-pl-0001-r1 || rc=$?
+    h_eq "a port branch is not protected" 1 "$rc"
+    h_contains "bin/cleanup names the integration branch under the never-touch comment" \
+        "$(grep -A3 '# Never touch protected branches' "$REPO/bin/cleanup")" "jsb-parity-integration"
+    h_contains "bin/cleanup skips the integration branch in the branch sweep" \
+        "$(grep -A3 '# Skip protected branches' "$REPO/bin/cleanup")" "jsb-parity-integration"
 }
 
 # --- Installer cases (rows 40-49) ---------------------------------------------------
@@ -1114,6 +990,330 @@ case_setup_main_wt_empty() {
     # would keep the empty value above, so the first assertion would fail.
     env -u MAIN_WT HOME="$S/home" REPO_ROOT="$REPO" "$REPO/bin/jsb-parity-watch-setup" --print-schedule > "$S/print-unset.plist" 2> "$S/err"
     h_contains "unset MAIN_WT falls back to the first worktree" "$(plist_get "$S/print-unset.plist" 'd["ProgramArguments"][2]')" "$(main_checkout)/bin/jsb-parity-watch"
+}
+
+# --- Local mode: port runner (bin/jsb-port-local) and switch step ---------------------
+
+PORT_SLUG=jsb-port-pl-0001-r1
+PORT_TEST=TestTracePinnedRow
+
+# port_sandbox <name>: a scratch ROOT holding a copy of the runner, a scratch integration
+# worktree on branch jsb-parity-integration, and fake claude/go/make/gofmt on PATH.
+port_sandbox() {
+    S="$T/$1"
+    mkdir -p "$S/root/bin" "$S/stub" "$S/fix" "$S/home"
+    cp "$REPO/bin/jsb-port-local" "$S/root/bin/jsb-port-local"
+    ln -s "$REPO/bin/lib" "$S/root/bin/lib"
+    printf '#!/bin/sh\necho "$*" >> "$JSB_STUB_DIR/dm.log"\n' > "$S/root/bin/discord-dm"
+    printf '#!/bin/sh\necho "freeze $*" >> "$JSB_STUB_DIR/calls.log"\n' > "$S/root/bin/check-engine-freeze"
+    chmod 755 "$S/root/bin/discord-dm" "$S/root/bin/check-engine-freeze" "$S/root/bin/jsb-port-local"
+    h_git_repo "$S/wt"
+    git -C "$S/wt" checkout -q -b jsb-parity-integration
+    mkdir -p "$S/wt/engine"
+    : > "$S/wt/engine/.keep"
+    git -C "$S/wt" add engine/.keep
+    git -C "$S/wt" commit -q -m engine
+    printf 'Port the row.\n' > "$S/brief.md"
+    write_stub claude <<'STUB'
+#!/bin/sh
+echo "claude called" >> "$JSB_STUB_DIR/calls.log"
+[ -e "$JSB_STUB_DIR/fix/claude-nocommit" ] && exit 0
+echo ported > engine/pinned_test.go
+git add -A
+git commit -q -m "port the row"
+STUB
+    write_stub go <<'STUB'
+#!/bin/sh
+echo "go $*" >> "$JSB_STUB_DIR/calls.log"
+if [ "$1" = test ]; then
+    if [ -e "$JSB_STUB_DIR/fix/go-fail" ]; then
+        echo '{"Action":"fail","Test":"TestTracePinnedRow"}'
+        exit 1
+    fi
+    echo '{"Action":"pass","Test":"TestTracePinnedRow"}'
+    echo '{"Action":"pass","Package":"p"}'
+fi
+exit 0
+STUB
+    write_stub gofmt <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+    write_stub make <<'STUB'
+#!/bin/sh
+echo "make $*" >> "$JSB_STUB_DIR/calls.log"
+[ -e "$JSB_STUB_DIR/fix/make-fail" ] && exit 1
+exit 0
+STUB
+}
+
+# run_port <args...>: run the scratch runner; the exit code lands in $S/rc.
+run_port() {
+    local rc
+    env HOME="$S/home" PATH="$S/stub:$PATH" JSB_STUB_DIR="$S" \
+        "$S/root/bin/jsb-port-local" "$@" > "$S/out" 2> "$S/err"
+    rc=$?
+    printf '%s\n' "$rc" > "$S/rc"
+    return 0
+}
+
+port_args() { printf '%s\n' "--slug=$PORT_SLUG" "--brief=$S/brief.md" "--wt=$S/wt" "--test=$PORT_TEST"; }
+run_port_full() { local a; mapfile -t a < <(port_args); run_port "${a[@]}" "$@"; }
+
+case_port_local_commits_and_stops() {
+    local pre
+    port_sandbox port_ok
+    pre=$(git -C "$S/wt" rev-parse HEAD)
+    run_port_full
+    rc_is "runner exits 0" 0
+    h_eq "result status ok" ok "$(jq -r .status "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json")"
+    h_eq "result pre is the start HEAD" "$pre" "$(jq -r .pre "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json")"
+    h_eq "HEAD advanced by one commit" 1 "$(git -C "$S/wt" rev-list --count "$pre"..HEAD)"
+    h_not_contains "no post-plan-now call" "$(slurp "$S/calls.log")" post-plan-now
+    h_not_contains "no push call" "$(slurp "$S/calls.log")" push
+    h_absent "lock released" "$S/wt/.git/jsb-parity-port.lock"
+    h_absent "no DM on success" "$S/dm.log"
+}
+
+case_port_local_failure_resets_and_backs_up() {
+    local pre bad ref
+    port_sandbox port_fail
+    pre=$(git -C "$S/wt" rev-parse HEAD)
+    : > "$S/fix/go-fail"
+    run_port_full
+    rc_is "runner exits 1" 1
+    h_eq "HEAD is back at PRE" "$pre" "$(git -C "$S/wt" rev-parse HEAD)"
+    ref=$(git -C "$S/wt" for-each-ref --format='%(refname)' refs/jsb-parity/backup/)
+    h_contains "a backup ref exists for the slug" "$ref" "refs/jsb-parity/backup/$PORT_SLUG-"
+    bad=$(git -C "$S/wt" rev-parse "${ref%%$'\n'*}" 2> /dev/null)
+    h_eq "the backup holds the bad commit" 1 "$(git -C "$S/wt" rev-list --count "$pre".."${bad:-$pre}")"
+    h_contains "DM names the slug" "$(slurp "$S/dm.log")" "$PORT_SLUG"
+    h_eq "result status failed" failed "$(jq -r .status "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json")"
+    h_eq "tree is clean" "" "$(git -C "$S/wt" status --porcelain)"
+}
+
+case_port_local_rejects_space_form_flag() {
+    port_sandbox port_flags
+    run_port --slug "$PORT_SLUG" "--brief=$S/brief.md" "--wt=$S/wt" "--test=$PORT_TEST"
+    rc_is "space-form --slug exits 2" 2
+    run_port "--bogus=1"
+    rc_is "--bogus=1 exits 2" 2
+    run_port "--slug=jsb-port-pl-0001" "--brief=$S/brief.md" "--wt=$S/wt" "--test=$PORT_TEST" --print-schedule
+    rc_is "slug without -rN is accepted" 0
+    run_port "--slug=nope" "--brief=$S/brief.md" "--wt=$S/wt" "--test=$PORT_TEST"
+    rc_is "bad slug exits 2" 2
+    run_port "--slug=$PORT_SLUG" "--brief=$S/brief.md" "--wt=$S/wt" "--test=TestOther"
+    rc_is "bad test name exits 2" 2
+    run_port "--slug=$PORT_SLUG" "--brief=$S/missing.md" "--wt=$S/wt" "--test=$PORT_TEST"
+    rc_is "missing brief exits 2" 2
+}
+
+case_port_local_lock_dead_pid_reclaimed() {
+    local dead live
+    port_sandbox port_lock
+    sleep 0 &
+    dead=$!
+    wait "$dead"
+    mkdir "$S/wt/.git/jsb-parity-port.lock"
+    printf '%s\n' "$dead" > "$S/wt/.git/jsb-parity-port.lock/pid"
+    run_port_full
+    rc_is "dead-pid lock is reclaimed" 0
+    h_exists "the run produced a result" "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    sleep 60 &
+    live=$!
+    mkdir "$S/wt/.git/jsb-parity-port.lock"
+    printf '%s\n' "$live" > "$S/wt/.git/jsb-parity-port.lock/pid"
+    run_port_full
+    rc_is "live-pid lock exits 3" 3
+    h_eq "the live holder's pid file is kept" "$live" "$(tr -d '[:space:]' < "$S/wt/.git/jsb-parity-port.lock/pid")"
+    kill "$live" 2> /dev/null
+    wait "$live" 2> /dev/null
+}
+
+case_port_local_print_schedule_env() {
+    local o p
+    port_sandbox port_sched
+    run_port_full --print-schedule
+    rc_is "print-schedule exits 0" 0
+    o=$(out)
+    h_contains "names the label" "$o" "com.ibl5.jsb-port-local-$PORT_SLUG"
+    h_contains "names the log" "$o" "jsb-parity-run/$PORT_SLUG.log"
+    h_contains "names the wrapper" "$o" "jsb-parity-run/$PORT_SLUG.sh"
+    p="${o#*PATH=}"
+    case "${p%%/opt/homebrew/bin*}" in
+        *"/usr/bin"*) h_fail "PATH lists /opt/homebrew/bin before /usr/bin" "$p" ;;
+        *) h_contains "PATH holds /opt/homebrew/bin" "$p" "/opt/homebrew/bin"; h_pass "/opt/homebrew/bin comes before /usr/bin" ;;
+    esac
+    h_exists "wrapper written" "$S/wt/.git/jsb-parity-run/$PORT_SLUG.sh"
+    h_absent "nothing submitted (no once marker)" "$S/wt/.git/jsb-parity-run/$PORT_SLUG.sh.once"
+}
+
+case_port_local_engine_checks_exit_codes() {
+    port_sandbox port_engine
+    run_port --engine-checks "--wt=$S/wt"
+    rc_is "checks pass: exit 0" 0
+    h_contains "make ran lint cover" "$(slurp "$S/calls.log")" "make -C engine lint cover"
+    : > "$S/fix/make-fail"
+    run_port --engine-checks "--wt=$S/wt"
+    rc_is "make fails: exit 1" 1
+}
+
+case_port_local_refuses_wrong_branch_or_dirty_tree() {
+    port_sandbox port_refuse
+    git -C "$S/wt" checkout -q -b other
+    run_port_full
+    rc_is "wrong branch: exit 4" 4
+    run_port --engine-checks "--wt=$S/wt"
+    rc_is "wrong branch, engine checks: exit 4" 4
+    git -C "$S/wt" checkout -q jsb-parity-integration
+    : > "$S/wt/stray.txt"
+    run_port_full
+    rc_is "dirty tree: exit 4" 4
+    h_absent "no claude call on refusal" "$S/calls.log"
+}
+
+# switch_sandbox <name>: scratch IBL5 main checkout with the switch step copied in, fake
+# sibling scripts, a scratch jsb-native, an integration worktree, branch jsb-port-pl-0025-r2
+# on origin, a fake gh and a scratch T3 database under a scratch HOME.
+switch_sandbox() {
+    local m jn
+    S="$T/$1"
+    m="$S/IBL5"
+    jn="$m/jsb-native"
+    mkdir -p "$S/stub" "$S/fix" "$S/home/.t3/userdata" "$S/home/claude-plans/_scripts/jsb-parity-loop"
+    h_git_repo --bare-origin "$m"
+    mkdir -p "$m/bin/post-merge-steps"
+    cp "$REPO/bin/post-merge-steps/jsb-parity-switch" "$m/bin/post-merge-steps/"
+    printf '#!/bin/sh\necho "setup:$*" >> "$JSB_STUB_DIR/setup.log"\n' > "$m/bin/jsb-parity-watch-setup"
+    printf '#!/bin/sh\necho "$*" >> "$JSB_STUB_DIR/dm.log"\n' > "$m/bin/discord-dm"
+    printf '#!/bin/sh\necho "wt-new $*" >> "$JSB_STUB_DIR/setup.log"\n' > "$m/bin/wt-new"
+    chmod 755 "$m/bin/jsb-parity-watch-setup" "$m/bin/discord-dm" "$m/bin/wt-new"
+    git -C "$m" checkout -q -b jsb-port-pl-0025-r2
+    printf 'fold\n' > "$m/a.txt"
+    git -C "$m" add a.txt
+    git -C "$m" commit -q -m "fold one"
+    printf 'two\n' > "$m/b.txt"
+    git -C "$m" add b.txt
+    git -C "$m" commit -q -m "fold two"
+    git -C "$m" push -q origin jsb-port-pl-0025-r2
+    git -C "$m" checkout -q master
+    git -C "$m" worktree add -q -b jsb-parity-integration "$S/IBL5-worktrees/jsb-parity-integration"
+    h_git_repo --bare-origin "$jn"
+    git -C "$jn" branch -m main
+    mkdir -p "$jn/tools/parity_loop"
+    printf 'new prompt\n' > "$jn/tools/parity_loop/PROMPT.local.md"
+    cat > "$jn/tools/parity_loop/parity_loop.py" <<'PY'
+import json, os, sys
+with open(os.environ["JSB_STUB_DIR"] + "/py.log", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1] == "begin":
+    print(json.dumps({"status": "replayed", "matched_through": 3}))
+PY
+    git -C "$jn" add -A
+    git -C "$jn" commit -q -m tools
+    git -C "$jn" push -q origin main
+    git -C "$jn" push -q origin main:jsb-parity-local-mode
+    printf 'old prompt\n' > "$S/home/claude-plans/_scripts/jsb-parity-loop/PROMPT.md"
+    sqlite3 "$S/home/.t3/userdata/statev2.sqlite" \
+        "CREATE TABLE scheduled_tasks(task_id TEXT PRIMARY KEY, prompt TEXT, webhook_url TEXT); INSERT INTO scheduled_tasks VALUES('$TASK_ID','old prompt','x');"
+    printf 'OPEN\n' > "$S/fix/pr-state"
+    write_stub gh <<'STUB'
+#!/bin/sh
+echo "$*" >> "$JSB_STUB_DIR/gh.log"
+case "$1 $2" in
+    "pr view") cat "$JSB_STUB_DIR/fix/pr-state" ;;
+    "pr close") echo CLOSED > "$JSB_STUB_DIR/fix/pr-state" ;;
+esac
+exit 0
+STUB
+}
+
+TASK_ID='scheduled-task:04d5fc90-ec3a-4787-b415-6a372988da4c'
+
+# run_switch: run the scratch copy of the switch step; the exit code lands in $S/rc.
+run_switch() {
+    local rc
+    env HOME="$S/home" PATH="$S/stub:$PATH" JSB_STUB_DIR="$S" \
+        bash "$S/IBL5/bin/post-merge-steps/jsb-parity-switch" --pr 5000 > "$S/out" 2> "$S/err"
+    rc=$?
+    printf '%s\n' "$rc" > "$S/rc"
+    return 0
+}
+
+count_lines() { grep -c "$2" "$1" 2> /dev/null || true; }
+
+case_switch_skips_merged_4449() {
+    local wt head
+    switch_sandbox sw_merged
+    wt="$S/IBL5-worktrees/jsb-parity-integration"
+    head=$(git -C "$wt" rev-parse HEAD)
+    printf 'MERGED\n' > "$S/fix/pr-state"
+    run_switch
+    rc_is "switch exits 0" 0
+    h_eq "no cherry-pick: HEAD unchanged" "$head" "$(git -C "$wt" rev-parse HEAD)"
+    h_eq "no close call" 0 "$(count_lines "$S/gh.log" 'pr close')"
+    h_contains "watcher uninstalled first" "$(head -n1 "$S/setup.log")" "setup:--uninstall"
+    h_eq "watcher installed last" "setup:" "$(tail -n1 "$S/setup.log")"
+    h_eq "stored prompt replaced" "new prompt" "$(sqlite3 "$S/home/.t3/userdata/statev2.sqlite" "SELECT prompt FROM scheduled_tasks WHERE task_id='$TASK_ID'")"
+}
+
+case_switch_folds_open_4449_once() {
+    local wt head
+    switch_sandbox sw_open
+    wt="$S/IBL5-worktrees/jsb-parity-integration"
+    run_switch
+    rc_is "first run exits 0" 0
+    h_eq "both fold commits cherry-picked" 2 "$(git -C "$wt" rev-list --count origin/master..HEAD)"
+    h_contains "cherry-pick trailer present" "$(git -C "$wt" log -1 --format=%B)" "cherry picked from commit"
+    h_eq "one close call" 1 "$(count_lines "$S/gh.log" 'pr close')"
+    run_switch
+    rc_is "second run exits 0" 0
+    h_eq "still one close call" 1 "$(count_lines "$S/gh.log" 'pr close')"
+    head=$(git -C "$wt" rev-parse HEAD)
+    printf 'OPEN\n' > "$S/fix/pr-state"
+    run_switch
+    rc_is "rerun with PR reported open exits 0" 0
+    h_eq "trailer dedupe: nothing new picked" "$head" "$(git -C "$wt" rev-parse HEAD)"
+}
+
+case_switch_failure_leaves_watcher_paused() {
+    local wt
+    switch_sandbox sw_conflict
+    wt="$S/IBL5-worktrees/jsb-parity-integration"
+    printf 'other\n' > "$wt/a.txt"
+    git -C "$wt" add a.txt
+    git -C "$wt" commit -q -m "conflicting a.txt"
+    run_switch
+    rc_is "conflict exits 1" 1
+    h_eq "setup ran once" 1 "$(wc -l < "$S/setup.log" | tr -d ' ')"
+    h_contains "the one setup call is the uninstall" "$(slurp "$S/setup.log")" "setup:--uninstall"
+    h_eq "one DM" 1 "$(wc -l < "$S/dm.log" | tr -d ' ')"
+    h_contains "DM names the step" "$(slurp "$S/dm.log")" "step d"
+    h_eq "no close call" 0 "$(count_lines "$S/gh.log" 'pr close')"
+    if git -C "$wt" rev-parse -q --verify CHERRY_PICK_HEAD > /dev/null; then
+        h_fail "cherry-pick aborted"
+    else
+        h_pass "cherry-pick aborted"
+    fi
+}
+
+case_switch_prompt_update_on_real_db_copy() {
+    local db="$HOME/.t3/userdata/statev2.sqlite" d f changes
+    if [ ! -f "$db" ]; then
+        printf 'SKIP: %s is absent (CI or a fresh machine); the real-database UPDATE check did not run\n' "$db"
+        h_pass "SKIP: no T3 database, real-copy check not run"
+        return 0
+    fi
+    d=$(mktemp -d)
+    f="$d/prompt.txt"
+    printf 'test prompt\n' > "$f"
+    sqlite3 "$db" ".backup '$d/copy.sqlite'"
+    chmod 600 "$d/copy.sqlite"
+    # The same UPDATE the switch step runs (step g). Only the prompt column is touched.
+    changes=$(sqlite3 "$d/copy.sqlite" "UPDATE scheduled_tasks SET prompt = CAST(readfile('$f') AS TEXT) WHERE task_id='$TASK_ID'; SELECT changes();")
+    h_eq "UPDATE changed exactly one row" 1 "$changes"
+    rm -rf "$d"
+    h_absent "the database copy is deleted" "$d/copy.sqlite"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

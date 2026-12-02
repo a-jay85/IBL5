@@ -189,6 +189,7 @@ _gc_protected_name() {
     case "$1" in
         refs/t3/*|refs/remotes/origin/*|refs/heads/wt-pool/*) return 0 ;;
         refs/heads/master|refs/heads/main|refs/heads/production) return 0 ;;
+        refs/heads/jsb-parity-integration) return 0 ;;
     esac
     return 1
 }

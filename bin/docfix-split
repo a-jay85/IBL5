@@ -154,10 +154,14 @@ is_date_only() {
         && [ "$(grep -cE '^\+last_verified:' <<< "$body")" -eq 1 ]
 }
 # fm_paths <path>: the HEAD frontmatter paths: entries, one per line.
+# awk reads to EOF behind a stop flag. An early `exit` closes the pipe, and on a
+# doc larger than the pipe buffer git show then dies of SIGPIPE (rc 141), which
+# pipefail turns into a split crash at the entries= caller below.
 fm_paths() {
     git -C "$AUTO_WT" show "$ORIG:$1" 2>/dev/null | awk -v q="'" '
-        NR == 1 { if ($0 != "---") exit; next }
-        $0 == "---" { exit }
+        stop { next }
+        NR == 1 { if ($0 != "---") stop = 1; next }
+        $0 == "---" { stop = 1; next }
         function emit(v) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); gsub(/^"|"$/, "", v); gsub("^" q "|" q "$", "", v); if (v != "") print v }
         inlist && /^[[:space:]]*-[[:space:]]/ { v = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", v); emit(v); next }
         { inlist = 0 }

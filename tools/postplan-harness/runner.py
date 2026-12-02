@@ -1339,6 +1339,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _nit_rec = nit_round.maybe_run(
                 res=res, inputs=inputs, decision=decision, gh=gh, llm=llm, git=git, worktree=worktree,
                 pr=pr, log=log,
+                out_dir=out_dir,  # nit round saves replaced PR bodies here
                 commit=lambda msg: _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
                                                          llm=None, res=res, ledger=True),
                 push=lambda: _push_with_gate_fix(git, log, "phase6.5-fix", llm=None, worktree=worktree,
@@ -1489,7 +1490,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             else:
                 log("phase7: watching CI (gh pr checks --watch)…")
             outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg_ci,
-                                             verify_head=True)
+                                             verify_head=True,
+                                             allow_stacked_child=(stacked_restarts == 0))
+            if outcome.stacked_child is not None:
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True)
@@ -2338,7 +2342,9 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         bg = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                             **({'verify_head': True} if _live_wt else {}))
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
-                                         **({'verify_head': True} if _live_wt else {}))
+                                         **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
+        if outcome.stacked_child is not None:
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
@@ -2523,7 +2529,8 @@ def _rederive_unsettled(log, worktree, pr, sha, outcome, names, run_started):
                         ciwatch.snapshot_checks(worktree, pr), run_started, "restarted-check")
 
 
-def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
+def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
+                    stacked_restarts=0):
     """Re-watch CI on a freshly pushed Phase 7 head. Returns (outcome, sha). Too little
     budget left skips the watch and hands back an indeterminate outcome."""
     remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
@@ -2535,9 +2542,12 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started):
                                         timeout=int(remaining - 120), verify_head=True)
     try:
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
-                                         timeout=int(remaining - 120), verify_head=True)
+                                         timeout=int(remaining - 120), verify_head=True,
+                                         allow_stacked_child=(stacked_restarts == 0))
     finally:
         ciwatch.reap_background_watch(bg)
+    if outcome.stacked_child is not None:
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
     if outcome.head_sha and outcome.head_sha != sha:
@@ -2850,7 +2860,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     break
                 res.ci_head = sha
                 outcome, sha = _phase7_rewatch(gh, log, res, worktree, pr, sha,
-                                               out_dir, run_started)
+                                               out_dir, run_started,
+                                               stacked_restarts=stacked_restarts)
                 trail.append(f"dep catch-up: "
                              f"{'green' if outcome.exit_code == 0 else 'still-red'}")
                 log(f"phase7 ci-fix dep catch-up: exit={outcome.exit_code} "
@@ -3032,9 +3043,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     try:
                         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                                          timeout=int(remaining - 120),
-                                                         verify_head=True)
+                                                         verify_head=True,
+                                                         allow_stacked_child=(stacked_restarts == 0))
                     finally:
                         ciwatch.reap_background_watch(bg)
+                    if outcome.stacked_child is not None:
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7",
                                                    outcome.evidence, disarm=True)

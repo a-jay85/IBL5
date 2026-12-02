@@ -63,3 +63,7 @@ test file.
 
 A trace-pinned PR whose base predates this change replays the old driver, which does not build
 alone. That PR holds with `golden-replay-absent` until it rebases.
+
+## Addendum 2026-12-01: superseded in part by ADR-0300
+
+[ADR-0300](0300-jsb-parity-local-mode.md) supersedes the loop-driving parts of this ADR. The parity loop now opens one owner-held day PR instead of a trace-pinned port PR per row. The trace-pinned check in `harness/trace_pinned.py` stays in place for any PR that uses it.

@@ -84,7 +84,7 @@ def _summary_lines(fs: list) -> list[str]:
 
 
 class RecordingGh:
-    MUTATIONS = ("pr_create", "pr_comment", "pr_review_findings", "pr_edit_body",
+    MUTATIONS = ("pr_create", "pr_create_adopted", "pr_comment", "pr_review_findings", "pr_edit_body",
                  "pr_merge_auto", "label_add", "pr_status_label",
                  "pr_sticky_verdict", "issue_create", "followup_create",
                  "pr_disable_auto_merge",
@@ -426,15 +426,23 @@ class LiveGh(RecordingGh):
             before = self._open_prs_for_branch()
         except Exception:
             before = None
+        # An open PR already exists (a failed meta read sent the runner here): adopt it, never create twice.
+        if before and before[0].get("url"):
+            return self._adopt_open_pr(before[0]["url"])
         # Transient retry needs a clean baseline: with none, one attempt (today).
         landed = found if before == [] else None  # runner calls this only when no PR exists
         argv = ("pr", "create", "--title", title, "--body", body,
                 "--base", base, "--head", self.branch)
         # A rate-limit wait relists once the GraphQL probe clears, so a fresh
         # listing is the baseline even when the pre-create snapshot failed.
-        out = netretry.call_rate_limited(
-            lambda: self._gh_landed(argv, label="gh pr create", landed=landed),
-            label="gh pr create", landed=found, probe=self._graphql_probe)
+        try:
+            out = netretry.call_rate_limited(
+                lambda: self._gh_landed(argv, label="gh pr create", landed=landed),
+                label="gh pr create", landed=found, probe=self._graphql_probe)
+        except HarnessError as exc:
+            if "already exists" not in str(exc):
+                raise
+            return self._adopt_open_pr(str(exc))
         m = re.search(r"/pull/(\d+)", out)
         if not m:
             raise HarnessError("gh", f"pr create returned no PR URL: {out[:200]}")
@@ -442,6 +450,22 @@ class LiveGh(RecordingGh):
         self.record("pr_create", title=title, body=body[:8000], base=base,
                     pr=int(m.group(1)))
         return int(m.group(1))
+
+    def _adopt_open_pr(self, why: str) -> int:
+        """Return the branch's open PR without creating one. A failed or empty
+        lookup raises HarnessError: loud, and the create is never retried."""
+        m = re.search(r"/pull/(\d+)", why)
+        if m:
+            pr = int(m.group(1))
+        else:
+            listed = self._open_prs_for_branch()
+            if not listed:
+                raise HarnessError("gh", f"pr create: a PR exists for {self.branch} "
+                                         "but no open PR resolved")
+            pr = int(listed[0]["number"])
+        self._meta = None
+        self.record("pr_create_adopted", pr=pr, reason=why[:400])
+        return pr
 
     def unresolved_findings(self, pr: int) -> list[str]:
         """Condition (11) — every unresolved review thread (scored or `-`).
@@ -895,7 +919,8 @@ class LiveGh(RecordingGh):
                                "number,title,body,headRefOid,labels,state")
                 self._meta = json.loads(out)
             except (HarnessError, json.JSONDecodeError):
-                self._meta = {}
+                failed_read = {}  # not cached: the next call re-reads
+                return failed_read
         return self._meta
 
     def merged_pr(self) -> dict | None:

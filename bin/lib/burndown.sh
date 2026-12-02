@@ -16,6 +16,12 @@ BD_CODE_REPO="a-jay85/IBL5"
 BD_LABEL_BLOCKED="blocked"
 BD_LABEL_OUT_OF_REPO="out-of-repo"
 BD_SKIP_LABELS_JSON='["blocked","out-of-repo","deferred"]'
+# Repeat-skip park (backlog#2108). Selection skips an issue whose free-text
+# skips (why=, no skip label) fall on BD_REPEAT_SKIP_DAYS distinct days, until
+# BD_REPEAT_SKIP_COOLDOWN_DAYS after the latest one. bd_repeat_skips computes
+# the park from the ledgers on every run and writes nothing to GitHub.
+BD_REPEAT_SKIP_DAYS=2
+BD_REPEAT_SKIP_COOLDOWN_DAYS=3
 BD_WEBSITE_PATH_RE='^ibl5/(classes|modules|themes|migrations|includes|blocks|language|config|jslib|design)/|^ibl5/[^/]+\.php$'
 BD_RANKS='^P[1-4]$'
 # Live-item predicate over a jq -s slurp of ledgers. A live item holds its unit
@@ -28,6 +34,51 @@ bd_die() {
     local code="$1"; shift
     printf 'burndown: %s\n' "$*" >&2
     exit "$code"
+}
+
+# bd_repeat_skips: print one TSV row per parked issue on stdout:
+# issue_num, distinct free-text skip days, latest skip time, parked-until time.
+# Reads every ledger under $BD_REPORTS_DIR. BURNDOWN_NOW (Unix epoch seconds,
+# the same override bd_sweep_cutoff reads) replaces the clock; unset and empty
+# both mean real time. jq renders it as local time, the clock a ledger's
+# .created uses. Call it directly, never inside $(...), so bd_die exits the caller.
+bd_repeat_skips() {
+    local nowe="${BURNDOWN_NOW:-}"
+    [ -n "$nowe" ] || nowe="$(date +%s)"
+    [[ "$nowe" =~ ^[0-9]+$ ]] || bd_die 3 "BURNDOWN_NOW must be a Unix epoch integer, got: $nowe"
+    local ledgers=() f
+    for f in "$BD_REPORTS_DIR"/burndown-batch-*.json; do
+        [ -e "$f" ] && ledgers+=("$f")
+    done
+    [ "${#ledgers[@]}" -gt 0 ] || return 0
+    jq -rs --argjson nowe "$nowe" \
+        --argjson mindays "$BD_REPEAT_SKIP_DAYS" \
+        --argjson cool "$BD_REPEAT_SKIP_COOLDOWN_DAYS" '
+        def ep: strptime("%Y-%m-%dT%H:%M:%S") | mktime;
+        ($nowe | strflocaltime("%Y-%m-%dT%H:%M:%S")) as $now |
+        [ .[] | ((.created // "") | tostring) as $c
+          | select($c | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"))
+          | (.items // [])[]
+          | select(.status == "skipped"
+                   and (.route // "") != "ad-hoc"
+                   and (.skip_label // "") == ""
+                   and ((.reason // "") | length) > 0
+                   and ((.reason // "") | test("^(skip-label|sweep:|tracked by|burndown-prompt exit|pair:|over budget)") | not))
+          | {n: .issue_num, c: $c[0:19]} ]
+        | group_by(.n)[]
+        | (map(.c[0:10]) | unique | length) as $d
+        | (map(.c) | max) as $last
+        | select($d >= $mindays)
+        | (($last | ep) + $cool * 86400) as $until
+        | select(($now | ep) < $until)
+        | [.[0].n, $d, $last, ($until | strftime("%Y-%m-%dT%H:%M:%S"))] | @tsv
+    ' "${ledgers[@]}" || bd_die 3 "repeat-skip ledger scan failed"
+}
+
+# bd_repeat_skip_reason <num> <parked.tsv>: the SKIP-row text for a parked
+# issue, or nothing.
+bd_repeat_skip_reason() {
+    awk -F'\t' -v n="$1" '$1==n{printf "repeat-skip: free-text skips on %s days, last %s; parked until %s\n",$2,$3,$4; exit}' "$2"
 }
 
 bd_init() {
@@ -471,15 +522,24 @@ bd_website_first() {
 }
 
 # bd_has_overlap <paths> <held_tsv_file> — print "path<TAB>holder_num"; exit 1 if none
-# held_tsv_file has lines: path<TAB>issue_num
+# held_tsv_file has lines: path<TAB>issue_num. Field 1 is compared whole: a tracked
+# candidate matches only an equal held path; an untracked one (a partial path:line
+# ref) also matches a held path ending in "/<candidate>" (backlog#2102).
 bd_has_overlap() {
-    local p
+    [ -n "${BD_REPO_FILES:-}" ] \
+        || bd_die 3 "bd_has_overlap called before bd_load_repo_files"
+    local p hit t
     while IFS= read -r p; do
         [ -n "$p" ] || continue
-        local hit
-        hit="$(grep -F "$p"$'\t' "$2" 2>/dev/null | head -1)" || true
+        t=0
+        grep -qxF -- "$p" "$BD_REPO_FILES" 2>/dev/null && t=1
+        hit="$(BD_OVP="$p" BD_OVT="$t" LC_ALL=C awk -F'\t' '
+            BEGIN { p = ENVIRON["BD_OVP"]; t = ENVIRON["BD_OVT"] + 0 }
+            { f = $1; n = length(f) - length(p) }
+            f == p || (t == 0 && n > 0 && substr(f, n) == "/" p) { print $NF; exit }
+        ' "$2" 2>/dev/null)" || true
         if [ -n "$hit" ]; then
-            printf '%s\t%s' "$p" "${hit##*$'\t'}"
+            printf '%s\t%s' "$p" "$hit"
             return 0
         fi
     done <<< "$1"
@@ -631,6 +691,8 @@ bd_cmd_burndown() {
     local inflight_file="$BD_TMP/inflight.tsv"
     touch "$inflight_file"
     bd_inflight "$inflight_file"
+    local parked_file="$BD_TMP/parked.tsv"
+    bd_repeat_skips > "$parked_file"
     bd_load_repo_files
 
     # 3. Main selection loop — P1 first, then website items, then the rest by rank
@@ -740,6 +802,13 @@ bd_cmd_burndown() {
             [ -z "$ifr" ] || skip_reason="in-flight: $ifr"
         fi
 
+        # Check primary: parked after repeat free-text skips (backlog#2108)?
+        if [ -z "$skip_reason" ]; then
+            local rsr=""
+            rsr="$(bd_repeat_skip_reason "$num" "$parked_file")"
+            [ -z "$rsr" ] || skip_reason="$rsr"
+        fi
+
         # Check primary: paths?
         local paths=""
         if [ -z "$skip_reason" ]; then
@@ -781,6 +850,11 @@ bd_cmd_burndown() {
                     local p_ifr=""
                     p_ifr="$(bd_inflight_reason "$partner" "$inflight_file")" || true
                     [ -z "$p_ifr" ] || p_skip_reason="pair: #$partner in-flight: $p_ifr"
+                fi
+                if [ -z "$p_skip_reason" ]; then
+                    local p_rsr=""
+                    p_rsr="$(bd_repeat_skip_reason "$partner" "$parked_file")"
+                    [ -z "$p_rsr" ] || p_skip_reason="pair: #$partner $p_rsr"
                 fi
                 if [ -z "$p_skip_reason" ]; then
                     bd_paths_for "$p_body"

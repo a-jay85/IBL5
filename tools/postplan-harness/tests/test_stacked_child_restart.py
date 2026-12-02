@@ -149,6 +149,57 @@ def test_restart_log_names_child_prs(stacked):
     assert any("#41" in line for line in stacked.logs)
 
 
+# --- stacked child seen by the CI watch (BEHIND loop) -----------------------
+
+def _stub_behind_loop_ciwatch(monkeypatch):
+    """The pre-push reconcile sees no move, so only the CI watch reports the child.
+    Returns the kwargs each watch_or_reuse call received."""
+    monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
+                        lambda *a, **k: gitutil.Reconcile("match", SHA, ""))
+    monkeypatch.setattr(runner, "_refresh_and_reprove", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "_push_with_lease_retry", lambda *a, **k: SHA)
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: "behind-bg")
+    seen = []
+
+    def fake_watch(worktree, pr, sha, out_dir, bg, **kw):
+        seen.append(kw)
+        if kw.get("allow_stacked_child"):
+            child = gitutil.Reconcile("stacked-child", CHILD_SHA, "ev", child_prs=(4340,))
+            return CiOutcome(-1, [], "ev", head_sha=CHILD_SHA, stacked_child=child)
+        return CiOutcome(-1, [], "ev", head_sha=CHILD_SHA, diverged=True)
+
+    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse", fake_watch)
+    return seen
+
+
+def _behind_loop(stacked, gh, worktree, *, stacked_restarts):
+    return runner._resolve_behind(
+        FakeGit(), gh, stacked.logs.append, RunResult(terminal=TerminalState.SHIPPED_ARMED),
+        worktree, 7, SHA, CiOutcome(0, []), "/out", stacked_restarts=stacked_restarts)
+
+
+def test_ciwatch_stacked_child_restarts_review(stacked, monkeypatch, tmp_path):
+    seen = _stub_behind_loop_ciwatch(monkeypatch)
+    gh = FakeGh(states=("BEHIND",))
+    with pytest.raises(runner.StackedChildAdopted) as exc:
+        _behind_loop(stacked, gh, str(tmp_path), stacked_restarts=0)
+    assert exc.value.child_prs == (4340,)
+    assert exc.value.phase == "phase7"
+    assert [kw["allow_stacked_child"] for kw in seen] == [True]
+    assert gh.disarms == [7]
+    assert "behind-bg" in stacked.reaped
+
+
+def test_ciwatch_stacked_child_on_restart_pass_fails_closed(stacked, monkeypatch, tmp_path):
+    seen = _stub_behind_loop_ciwatch(monkeypatch)
+    gh = FakeGh(states=("BEHIND",))
+    with pytest.raises(HarnessError) as exc:
+        _behind_loop(stacked, gh, str(tmp_path), stacked_restarts=1)
+    assert exc.value.kind == "remote-head-diverged"
+    assert [kw["allow_stacked_child"] for kw in seen] == [False]
+    assert gh.disarms == [7]
+
+
 # --- run() wrapper ----------------------------------------------------------
 
 def _patch_passes(monkeypatch, results, out_dir=None, audit_line=None):

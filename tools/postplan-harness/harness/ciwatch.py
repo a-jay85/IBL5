@@ -101,6 +101,7 @@ class CiOutcome:
     evidence: str = ""
     head_sha: str = ""
     diverged: bool = False
+    stacked_child: object = None   # gitutil.Reconcile when a merged stacked child moved the head; caller restarts review
 
 
 CI_TERMINAL = ("success", "failure")     # statuses that may be reused at Phase 7
@@ -633,11 +634,23 @@ def regrace_verdict(rows: "list[dict] | None") -> str:
     return "unknown"
 
 
+def _head_is(worktree: str, sha: str, run_git=None) -> bool:
+    """True only when the worktree HEAD is exactly sha. The stacked-child path resets
+    the worktree, so an unpushed local commit or any git error turns it off."""
+    _run = run_git or gitutil._default_run_git
+    try:
+        r = _run(["rev-parse", "HEAD"], worktree)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == sha
+
+
 def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
                    bg: "BackgroundWatch | None" = None, timeout: int = 5400,
                    settle_tries: int = 10, settle_wait: int = 30, *,
                    verify_head: bool = False,
-                   gh_cmd=None, run_git=None) -> CiOutcome:
+                   gh_cmd=None, run_git=None,
+                   allow_stacked_child: bool = False) -> CiOutcome:
     """Phase 7 entry point: reuse the Phase-2 background watch when it applies.
 
     Ceiling contract: this function's total wall clock is bounded by `timeout`,
@@ -649,10 +662,13 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
     started = time.time()
 
     if verify_head and sha:
-        r = gitutil.reconcile_remote_head(pr, sha, sha, None, worktree,
-                                          gh_cmd=gh_cmd, run_git=run_git)
+        r = gitutil.reconcile_remote_head(
+            pr, sha, sha, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
+            allow_stacked_child=allow_stacked_child and _head_is(worktree, sha, run_git))
         if r.action == "diverged":
             return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, diverged=True)
+        if r.action == "stacked-child":  # worktree already reset to the child merge
+            return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, stacked_child=r)
         if r.action == "synced":
             sha = r.remote_sha      # stale bg no longer matches; falls through to restart
 
@@ -679,10 +695,13 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
             break
         else:
             timeout_restarted = True
-        r2 = gitutil.reconcile_remote_head(pr, sha, sha, None, worktree,
-                                           gh_cmd=gh_cmd, run_git=run_git)
+        r2 = gitutil.reconcile_remote_head(
+            pr, sha, sha, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
+            allow_stacked_child=allow_stacked_child and _head_is(worktree, sha, run_git))
         if r2.action == "diverged":
             return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, diverged=True)
+        if r2.action == "stacked-child":
+            return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, stacked_child=r2)
         new_sha = r2.remote_sha if r2.remote_sha else sha
         remaining2 = int(timeout - (time.time() - started))
         if cur_bg.status == "head-changed" and remaining2 <= 0:

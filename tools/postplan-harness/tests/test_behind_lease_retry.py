@@ -91,7 +91,7 @@ def _make_ci_patches(monkeypatch, outcomes=None):
         watched_shas.append(sha)
         return object()
 
-    def fake_watch(worktree, pr, sha, out_dir, bg):
+    def fake_watch(worktree, pr, sha, out_dir, bg, **_):
         idx = call_count[0]
         call_count[0] += 1
         return outcome_seq[min(idx, len(outcome_seq) - 1)]
@@ -242,7 +242,7 @@ def _make_clocked_ci_patches(monkeypatch, pass_secs, outcomes=None):
     outcome_seq = list(outcomes or [CiOutcome(0, [])])
     n = [0]
 
-    def fake_watch(worktree, pr, sha, out_dir, bg):
+    def fake_watch(worktree, pr, sha, out_dir, bg, **_):
         i = n[0]
         n[0] += 1
         clock[0] += pass_secs[min(i, len(pass_secs) - 1)]

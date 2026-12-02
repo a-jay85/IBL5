@@ -205,9 +205,10 @@ publicTest.describe('row-label th rule', () => {
 
   publicTest('api-keys row labels use body text color', async ({ page }) => {
     await gotoWithRetry(page, PROBE_PAGE);
-    // The e2e user has no key and no Google connection, so the real
-    // .api-keys-table never renders. Build its markup in-page against the real
-    // stylesheet instead.
+    // The real .api-keys-table renders only for a user with an API key or a Google
+    // connection. flows/google-sheet-card.spec.ts seeds both for the regular user in
+    // the mutators project and checks the label color there. This in-page copy keeps
+    // the color and padding check in the sharded chromium project.
     const result = await page.evaluate(() => {
       const wrapper = document.createElement('div');
       wrapper.innerHTML =

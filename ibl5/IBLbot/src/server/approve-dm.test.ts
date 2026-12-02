@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-const h = vi.hoisted(() => ({ state: { owner: 'OWNER_SNOWFLAKE' } }));
+const h = vi.hoisted(() => ({ state: { owner: 'OWNER_SNOWFLAKE', retireThrows: false } }));
 
 vi.mock('../config.js', () => ({
     config: {
@@ -15,8 +15,19 @@ vi.mock('../config.js', () => ({
     },
 }));
 
+vi.mock('./approve-click-store.js', async (importOriginal) => {
+    const real = await importOriginal<typeof import('./approve-click-store.js')>();
+    return {
+        ...real,
+        retireOlderTokens: (...args: Parameters<typeof real.retireOlderTokens>) => {
+            if (h.state.retireThrows) throw new Error('disk full');
+            return real.retireOlderTokens(...args);
+        },
+    };
+});
+
 import { handleApproveDM } from './approve-dm.js';
-import { APPROVE_CLICKS_FILE, foldState } from './approve-click-store.js';
+import { APPROVE_CLICKS_FILE, foldState, mintToken } from './approve-click-store.js';
 
 const SHA = 'c'.repeat(40);
 
@@ -106,6 +117,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    h.state.retireThrows = false;
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -161,15 +173,44 @@ describe('handleApproveDM', () => {
         }
     });
 
-    it('revokes the token and answers 502 when the send fails', async () => {
+    it('revokes only the new token and keeps the older button live when the send fails', async () => {
+        const older = mintToken(4242, SHA, Date.now() - 1000, dir);
         const { client } = clientWithSend(async () => { throw new Error('discord down'); });
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const res = await call(client, dir, { pr: 4242, head_sha: SHA });
         errSpy.mockRestore();
         expect(res.statusCode).toBe(502);
-        const states = [...foldState(dir).values()];
-        expect(states).toHaveLength(1);
-        expect(states[0]!.superseded).toBe(true);
+        const states = foldState(dir);
+        expect(states.size).toBe(2);
+        expect(states.get(older.nonce)!.superseded).toBe(false);
+        const other = [...states.entries()].find(([nonce]) => nonce !== older.nonce)![1];
+        expect(other.superseded).toBe(true);
+    });
+
+    it('retires the older button only after the send succeeds', async () => {
+        const older = mintToken(4242, SHA, Date.now() - 1000, dir);
+        const { client } = clientWithSend();
+        const res = await call(client, dir, { pr: 4242, head_sha: SHA });
+        expect(res.statusCode).toBe(200);
+        const { nonce } = res.body as { nonce: string };
+        expect(nonce).not.toBe(older.nonce);
+        const states = foldState(dir);
+        expect(states.get(older.nonce)!.superseded).toBe(true);
+        expect(states.get(nonce)!.superseded).toBe(false);
+    });
+
+    it('answers the nonce and keeps the new token when retiring older buttons throws', async () => {
+        h.state.retireThrows = true;
+        const older = mintToken(4242, SHA, Date.now() - 1000, dir);
+        const { client } = clientWithSend();
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const res = await call(client, dir, { pr: 4242, head_sha: SHA });
+        errSpy.mockRestore();
+        expect(res.statusCode).toBe(200);
+        const { nonce } = res.body as { nonce: string };
+        const states = foldState(dir);
+        expect(states.get(nonce)!.superseded).toBe(false);
+        expect(states.get(older.nonce)!.superseded).toBe(false);
     });
 
     it('renders fields in mock order with inline flags', async () => {

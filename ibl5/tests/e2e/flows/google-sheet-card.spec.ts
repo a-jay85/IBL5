@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/auth-regular';
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { expectButtonRowCentered } from '../helpers/centered-row';
 import { countGoogleRequests } from '../fixtures/google-request-counter';
 
@@ -11,6 +11,11 @@ import { countGoogleRequests } from '../fixtures/google-request-counter';
  *
  * Runs in the `mutators` project: it rewrites the regular user's connection row,
  * which security/google-sheets-oauth.spec.ts also reads.
+ *
+ * It also seeds and revokes an API key for the same user (test-state.php
+ * seed-api-key / revoke-api-key) to check the key card's row labels. An active
+ * key left behind would change the api-keys-guide VR baseline, so every test
+ * revokes it before and after.
  */
 
 const API_KEYS = 'modules.php?name=ApiKeys';
@@ -35,6 +40,39 @@ async function clear(request: APIRequestContext): Promise<void> {
 async function connection(request: APIRequestContext): Promise<{ status: number; body: { status?: string } }> {
   const response = await request.get(`test-state.php?action=get-google-sheet-connection&${USER}`);
   return { status: response.status(), body: response.ok() ? await response.json() : {} };
+}
+
+async function seedKey(request: APIRequestContext): Promise<void> {
+  const response = await request.post(`test-state.php?action=seed-api-key&${USER}`, { data: {} });
+  if (!response.ok()) {
+    throw new Error(`seed-api-key failed: ${response.status()} ${await response.text()}`);
+  }
+}
+
+async function clearKey(request: APIRequestContext): Promise<void> {
+  const response = await request.delete(`test-state.php?action=revoke-api-key&${USER}`);
+  if (!response.ok()) {
+    throw new Error(`revoke-api-key failed: ${response.status()} ${await response.text()}`);
+  }
+}
+
+/** Every row label in `table` has the computed color of a var(--gray-800) probe. */
+async function expectRowLabelsUseBodyText(page: Page, table: Locator): Promise<void> {
+  const probe = await page.evaluate(() => {
+    const span = document.createElement('span');
+    span.style.color = 'var(--gray-800)';
+    document.body.appendChild(span);
+    const style = getComputedStyle(span);
+    const result = { token: style.getPropertyValue('--gray-800').trim(), color: style.color };
+    span.remove();
+    return result;
+  });
+  expect(probe.token, '--gray-800 must resolve, or the probe falls back to the inherited color').not.toBe('');
+  const labels = table.locator('tbody th[scope="row"]');
+  await expect(labels.first()).toBeVisible();
+  for (const label of await labels.all()) {
+    await expect(label).toHaveCSS('color', probe.color);
+  }
 }
 
 /** The `_csrf_token` inside the form posting to `op`, read from a fresh render. */
@@ -70,10 +108,12 @@ test.describe('Google Sheets card', () => {
     const html = await (await page.request.get(API_KEYS)).text();
     expect(html, 'set GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_TOKEN_KEY for the PHP server').not.toContain('sync is not configured');
     await clear(page.request);
+    await clearKey(page.request);
   });
 
   test.afterEach(async ({ page }) => {
     await clear(page.request);
+    await clearKey(page.request);
   });
 
   test('no connection shows the sign-in button only', async ({ page }) => {
@@ -100,6 +140,35 @@ test.describe('Google Sheets card', () => {
     await expect(page.locator('#google-sheet-card .ibl-alert--warning')).toContainText('revoked or expired');
     await expect(page.locator('#google-sheet-reconnect')).toBeVisible();
     await expect(page.locator('#google-sheet-refresh')).toHaveCount(0);
+  });
+
+  test('active Google card row labels use body text color', async ({ page }) => {
+    await seed(page.request, 'active');
+    await page.goto(API_KEYS);
+
+    await expectRowLabelsUseBodyText(page, page.locator('#google-sheet-card .api-keys-table'));
+  });
+
+  test('API key card row labels use body text color', async ({ page }) => {
+    await page.goto(API_KEYS);
+    await expect(page.locator('#google-sheet-connect')).toBeVisible();
+    await expect(page.locator('.api-keys-table')).toHaveCount(0);
+
+    await seedKey(page.request);
+    await page.goto(API_KEYS);
+
+    const keyTable = page.locator('.api-keys-table');
+    await expect(keyTable).toHaveCount(1);
+    await expectRowLabelsUseBodyText(page, keyTable);
+  });
+
+  test('revoking the seeded key hides the key card', async ({ page }) => {
+    await seedKey(page.request);
+    await clearKey(page.request);
+    await page.goto(API_KEYS);
+
+    await expect(page.locator('#google-sheet-connect')).toBeVisible();
+    await expect(page.locator('.api-keys-table')).toHaveCount(0);
   });
 
   for (const status of ['active', 'broken'] as const) {

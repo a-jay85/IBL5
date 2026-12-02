@@ -7,7 +7,6 @@ namespace Tests\SeasonArchive;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\TestCase;
 use SeasonArchive\SeasonArchiveRepository;
-use SeasonArchive\Contracts\SeasonArchiveRepositoryInterface;
 
 /**
  * SeasonArchiveRepositoryTest - Tests for SeasonArchiveRepository

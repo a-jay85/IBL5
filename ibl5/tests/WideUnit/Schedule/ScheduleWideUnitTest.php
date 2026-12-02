@@ -6,7 +6,6 @@ namespace Tests\WideUnit\Schedule;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use Tests\WideUnit\WideUnitTestCase;
-use Tests\WideUnit\Mocks\TestDataFactory;
 use TeamSchedule\TeamScheduleRepository;
 use TeamSchedule\TeamScheduleService;
 use TeamSchedule\TeamScheduleView;

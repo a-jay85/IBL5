@@ -7,7 +7,6 @@ namespace Tests\OneOnOneGame;
 use PHPUnit\Framework\TestCase;
 use OneOnOneGame\OneOnOneGameView;
 use OneOnOneGame\OneOnOneGameResult;
-use OneOnOneGame\OneOnOneGamePlayerStats;
 
 /**
  * Tests for OneOnOneGameView

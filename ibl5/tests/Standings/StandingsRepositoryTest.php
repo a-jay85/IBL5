@@ -8,7 +8,6 @@ use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Standings\StandingsRepository;
-use Standings\Contracts\StandingsRepositoryInterface;
 use Tests\WideUnit\Mocks\MockDatabase;
 
 /**

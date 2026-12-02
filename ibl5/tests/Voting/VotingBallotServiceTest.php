@@ -7,7 +7,6 @@ namespace Tests\Voting;
 use PHPUnit\Framework\TestCase;
 use League\League;
 use Voting\VotingBallotService;
-use Voting\Contracts\VotingBallotServiceInterface;
 use Season\Season;
 
 class VotingBallotServiceTest extends TestCase

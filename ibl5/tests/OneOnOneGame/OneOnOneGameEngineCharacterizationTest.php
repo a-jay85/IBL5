@@ -7,7 +7,6 @@ namespace Tests\OneOnOneGame;
 use PHPUnit\Framework\TestCase;
 use OneOnOneGame\OneOnOneGameEngine;
 use OneOnOneGame\Contracts\OneOnOneGamePossessionResolverInterface;
-use OneOnOneGame\Contracts\OneOnOneGameShotResultResolverInterface;
 use OneOnOneGame\OneOnOneGamePossessionResolver;
 use OneOnOneGame\OneOnOneGameShotResultResolver;
 

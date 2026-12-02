@@ -4,7 +4,7 @@ The lines at the end of this prompt give SLUG, PLAN_FILE, REPORT, WORKTREE, VERD
 
 ## Step 1: read
 
-Read REPORT and PLAN_FILE. RULE names the defect kind and CAUSE is the first failing line. Trust the line just before `post-plan-now exited code=` or `impl exited`. Ignore `FAIL: checks still running` and `canary:` lines, which describe master. For RULE=unrealised run `bin/lib/plan-matrix-assertions --verdict "$PLAN_FILE"` to list the rows.
+Read REPORT and PLAN_FILE. RULE names the defect kind and CAUSE is the first failing line. Trust the line just before `post-plan-now exited code=` or `impl exited`. Ignore `FAIL: checks still running` and `canary:` lines, which describe master. For RULE=unrealised run `bin/lib/plan-matrix-assertions --verdict` with the PLAN_FILE path as its one argument to list the rows.
 
 ## Step 2: allowed edits
 

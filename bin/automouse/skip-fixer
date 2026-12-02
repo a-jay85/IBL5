@@ -310,7 +310,7 @@ WORK_SHA=$(git hash-object -- "$WORK") || fail_fix "work copy missing" "the sess
 verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
 [ "$verdict" = FIXED ] || fail_fix "fixer unsure" "${verdict:-no verdict written}"
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
-[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md and is left in place unless it equals the work copy"
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
 main_after=$(git -C "$MAIN" status --porcelain) || fail_fix "main checkout status unreadable" "git status failed in $MAIN"
 [ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
 [ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"

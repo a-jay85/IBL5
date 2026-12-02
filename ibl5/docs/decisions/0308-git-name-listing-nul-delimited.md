@@ -13,7 +13,7 @@ last_verified: 2026-12-02
 
 Reviews found the same defect three times. PR 3363 had two: `conflict_fix.py` split a `git diff --name-only` result on whitespace, and `bin/postplan-fix` captured two name listings with no `-z`. PR 3449 had one: `bin/lib/pr-cycle-watch.sh` read `git merge-tree --name-only` output line by line.
 
-Git quotes a path that holds non-ASCII bytes, a double quote or a backslash in name listings. On git 2.55 the default output prints `café.php` as `"caf\303\251.php"` and `q"u.sh` as `"q\"u.sh"`. Setting `core.quotepath=off` unquotes only the non-ASCII name. The quote and the backslash stay escaped, and a name with a space is never quoted, so a whitespace split breaks it. The tree holds about 90 latent sites.
+Git quotes a path that holds non-ASCII bytes, a double quote or a backslash in name listings. On git 2.55 the default output prints `café.php` as `"caf\303\251.php"` and `q"u.sh` as `"q\"u.sh"`. Setting `core.quotepath=off` unquotes only the non-ASCII name. The quote and the backslash stay escaped, and a name with a space is never quoted, so a whitespace split breaks it. A whole-tree run of the gate on 2026-12-02 reports 132 hits. Each hit is one unsafe git call, and one statement can hold two.
 
 ## Decision
 
@@ -25,14 +25,15 @@ Exempt: comments, quoted text outside `$(...)`, `[ -n "$(git ...)" ]` emptiness 
 
 ## Alternatives Considered
 
-- **A whole-tree gate.** Rejected because it needs about 90 edits at once, including two held Python files and files in four open PRs.
+- **A whole-tree gate.** Rejected because it needs 132 call fixes at once, including two held Python files and files in four open PRs.
 - **A committed baseline allowlist.** Rejected because its entries key on line positions that move on every edit, and two PRs merged together can turn master red.
 - **Extend `bin/check-loop-stdin-consumed-by-child`.** Rejected because it would mix two unrelated rules in one file.
 
 ## Consequences
 
 - Positive: a new unquoted name listing fails the PR with the file and line.
-- Positive: the existing sites never block an unrelated PR.
+- Positive: the existing sites never block an unrelated PR. A renamed file is diffed against its old path, so a plain `git mv` keeps its old sites quiet.
+- Negative: git cannot pair a copy, or a rename below its 50% similarity cut, with the old path. The gate reads that file as new, and every old site in it becomes a hit.
 - Negative: the existing sites stay until the follow-up sweep issue filed with this change lands.
 - Negative: the matcher reads text. It misses heredoc bodies, `eval`, a git binary held in a variable (`$GIT diff`), git aliases and `git status --porcelain`.
 

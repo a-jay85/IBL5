@@ -196,6 +196,16 @@ run awk_negated_flags
 want_rc "18 awk_negated_flags" 1
 want_count "18 awk_negated_flags" 2
 
+# 18b: negation shapes that do not start the awk pattern
+mkcase awk_negated_mid_pattern_flags <<'FIX'
+lsof -nP -i | awk '$1 != "node"'
+lsof -nP -i | awk '(!/node/)'
+lsof -nP -i | awk 'NR>1 && !/node/ {print}'
+FIX
+run awk_negated_mid_pattern_flags
+want_rc "18b awk_negated_mid_pattern_flags" 1
+want_count "18b awk_negated_mid_pattern_flags" 3
+
 # 19
 mkcase positive_filters_pass <<'FIX'
 pids=$(lsof -d cwd 2>/dev/null \

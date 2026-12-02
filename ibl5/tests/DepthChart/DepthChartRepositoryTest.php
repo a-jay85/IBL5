@@ -12,7 +12,7 @@ use Tests\WideUnit\Mocks\MockDatabase;
 
 class DepthChartRepositoryTest extends TestCase
 {
-    private object $mockDb;
+    private MockDatabase $mockDb;
     private DepthChartRepository $repository;
 
     protected function setUp(): void
@@ -262,7 +262,7 @@ class DepthChartRepositoryTest extends TestCase
         $this->assertStringContainsString("Team O\\'Brien", $lastQuery);
     }
 
-    private function createMockDatabase(): object
+    private function createMockDatabase(): MockDatabase
     {
         // Use the centralized MockDatabase that supports both legacy and mysqli interfaces
         return new MockDatabase();

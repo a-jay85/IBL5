@@ -43,8 +43,7 @@ class CapSpaceServiceTest extends TestCase
     /** @var CapSpaceRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject */
     private CapSpaceRepositoryInterface $mockRepository;
 
-    /** @var object&\PHPUnit\Framework\MockObject\MockObject */
-    private object $mockDb;
+    private \mysqli&\PHPUnit\Framework\MockObject\MockObject $mockDb;
 
     /** @var TeamQueryRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject */
     private TeamQueryRepositoryInterface $mockTeamQueryRepo;

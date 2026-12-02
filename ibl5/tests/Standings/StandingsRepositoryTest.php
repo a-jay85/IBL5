@@ -225,7 +225,7 @@ class StandingsRepositoryTest extends TestCase
     /**
      * Create a basic mock database object
      */
-    private function createMockDatabase(): object
+    private function createMockDatabase(): \mysqli&\PHPUnit\Framework\MockObject\MockObject
     {
         $mockDb = $this->createMock(\mysqli::class);
         return $mockDb;
@@ -236,14 +236,14 @@ class StandingsRepositoryTest extends TestCase
      *
      * @param array<string, mixed>|list<array<string, mixed>>|null $returnData Data to return from the query
      */
-    private function createMockDatabaseWithPreparedStatement($returnData): object
+    private function createMockDatabaseWithPreparedStatement(?array $returnData): \mysqli&\PHPUnit\Framework\MockObject\MockObject
     {
         $mockResult = $this->createMock(\mysqli_result::class);
 
         if ($returnData === null) {
             $mockResult->method('fetch_assoc')->willReturn(null);
             $mockResult->method('fetch_all')->willReturn([]);
-        } elseif (is_array($returnData) && !isset($returnData[0])) {
+        } elseif (!isset($returnData[0])) {
             // Single row result
             $mockResult->method('fetch_assoc')->willReturn($returnData);
             $mockResult->method('fetch_all')->willReturn([$returnData]);

@@ -22,9 +22,9 @@ final class OneOnOneGameServiceTest extends TestCase
 
     private OneOnOneGameService $service;
     /** @var OneOnOneGameRepository&\PHPUnit\Framework\MockObject\MockObject */
-    private $mockRepository;
+    private OneOnOneGameRepository&\PHPUnit\Framework\MockObject\MockObject $mockRepository;
     /** @var OneOnOneGameEngine&\PHPUnit\Framework\MockObject\MockObject */
-    private $mockGameEngine;
+    private OneOnOneGameEngine&\PHPUnit\Framework\MockObject\MockObject $mockGameEngine;
 
     protected function setUp(): void
     {

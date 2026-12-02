@@ -620,6 +620,7 @@ class TestableBaseMysqliRepository extends \Database\BaseMysqliRepository
         return $this->rewriteTableNames($query);
     }
 
+    // @phpstan-ignore ibl.bareObjectType (returns BaseMysqliRepository::executeQuery(), which is object because MockDatabase::prepare() is not a mysqli_stmt)
     public function callExecuteQuery(string $query, string $types = '', mixed ...$params): object
     {
         return $this->executeQuery($query, $types, ...$params);

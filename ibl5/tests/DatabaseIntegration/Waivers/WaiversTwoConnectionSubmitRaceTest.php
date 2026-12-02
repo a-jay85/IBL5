@@ -472,7 +472,7 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
      * @param array<int, resource> $pipes
      * @return array{exit: int, stdout: string, stderr: string}
      */
-    private function finishWorker($proc, array $pipes): array
+    private function finishWorker(mixed $proc, array $pipes): array
     {
         $stdout = stream_get_contents($pipes[1]);
         $stderr = stream_get_contents($pipes[2]);

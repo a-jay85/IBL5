@@ -35,6 +35,7 @@ class PlrParserRepositoryTest extends TestCase
         $db->method('prepare')->willReturn($stmt);
 
         $repository = new class ($db) extends PlrParserRepository {
+            // @phpstan-ignore ibl.bareObjectType (override must accept the parent's object parameter; narrowing a parameter is a PHP fatal)
             protected function getAffectedRows(object $stmt): int
             {
                 return 7;

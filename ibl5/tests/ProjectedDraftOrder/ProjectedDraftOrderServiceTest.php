@@ -18,7 +18,7 @@ class ProjectedDraftOrderServiceTest extends TestCase
 {
     use AuditLogAssertions;
 
-    private object $stubRepository;
+    private ProjectedDraftOrderRepositoryInterface&\PHPUnit\Framework\MockObject\Stub $stubRepository;
     private ProjectedDraftOrderService $service;
 
     protected function setUp(): void

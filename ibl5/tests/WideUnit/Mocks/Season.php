@@ -44,14 +44,14 @@ class Season
     const IBL_ALL_STAR_BREAK_END_DAY = 4;
     const IBL_POST_ALL_STAR_FIRST_DAY = 5;
     
-    protected object $db;
+    protected \mysqli $db;
     
     /**
      * Mock constructor for testing - accepts mysqli or legacy db object
      * 
-     * @param object $db Database connection (mysqli or legacy mock)
+     * @param \mysqli $db Database connection (mysqli or MockDatabase)
      */
-    public function __construct(object $db)
+    public function __construct(\mysqli $db)
     {
         $this->db = $db;
         // Initialize properties without database calls for testing

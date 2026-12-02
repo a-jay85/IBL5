@@ -982,7 +982,7 @@ sweep_dead_fixers() {
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi
         age=$(stat -c %Y "$claim" 2>/dev/null || stat -f %m "$claim" 2>/dev/null || echo "$now")
         [ $((now - age)) -gt 7200 ] || continue
-        : > "$claim.swept"
+        [ "$mode" = dry ] || : > "$claim.swept"
         msg="skip-fixer $slug: the fixer ended without an outcome. Run dir: ${run:-none} Owner step: read it, then bin/automouse/skip-fixer $slug"
         if [ "$mode" = dry ]; then
             printf 'WOULD-POST: %s\n' "$msg" >> "${LOG:-/dev/null}"

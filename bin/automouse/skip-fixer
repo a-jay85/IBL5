@@ -117,15 +117,10 @@ restore() {
     now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
     if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
         cp "$LIVE" "$RUN_DIR/plan.moved.md" 2>/dev/null || true
-        # A moved live plan may be the session's write or an owner edit. Only bytes
-        # equal to the work copy are surely the fixer's, so only those are put back.
-        # Anything else may be an owner edit and stays in place.
-        if [ -n "$WORK" ] && [ -n "$now" ] && [ "$now" = "$(git hash-object -- "$WORK" 2>/dev/null || true)" ]; then
-            echo "restore: live plan holds the work copy; original bytes put back. The moved bytes are in $RUN_DIR/plan.moved.md"
-            printf '%s' "$PLAN_ORIG" > "$LIVE"
-        else
-            echo "restore: live plan moved and may hold an owner edit; left in place. Original bytes: $RUN_DIR/plan.before.md"
-        fi
+        # The moved bytes are saved in plan.moved.md for the owner. The original
+        # bytes go back so no unchecked plan edit stays live.
+        echo "restore: live plan moved; original bytes put back. The moved bytes are in $RUN_DIR/plan.moved.md"
+        printf '%s' "$PLAN_ORIG" > "$LIVE"
     fi
 }
 on_exit() {

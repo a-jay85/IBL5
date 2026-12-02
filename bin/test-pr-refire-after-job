@@ -105,7 +105,8 @@ check "PRRA_COOLDOWN=0 exits 0" is_rc 0
 check "PRRA_COOLDOWN=0 submits once" nsub_is 1
 wait_for "$FX/p.rc"
 
-# cooldown_empty_is_default
+# cooldown_empty_is_default: an empty value acts as 300. Changing ${PRRA_COOLDOWN:-300} to
+# ${PRRA_COOLDOWN-300} makes the empty value mean 0, so this case fails.
 setup_case cooldown_empty_is_default
 fresh_stamp 101
 PRRA_COOLDOWN='' launch 101
@@ -140,7 +141,8 @@ wait_for "$FX/p.rc"
 sleep 0.5
 check "stamp fresh after the job exits" younger_than "$(stamp 101)" 10
 
-# stamp_is_pr_keyed
+# stamp_is_pr_keyed: a fresh stamp for PR 101 does not block PR 102. Renaming the stamp from
+# prburndown-$N.stamp to prburndown.stamp shares it across PRs, so this case fails.
 setup_case stamp_is_pr_keyed
 fresh_stamp 101
 launch 102

@@ -1,6 +1,6 @@
 ---
 description: A PHPStan rule, RequireNativeTypeDeclarationsRule, requires a native type on every method and function parameter, return, and property in production code, and bans a bare object type, so a PHPDoc tag can no longer stand in for a native type (backlog#1632).
-last_verified: 2026-11-21
+last_verified: 2026-12-01
 ---
 
 # ADR-0276: PHPStan Requires Native Type Declarations and Bans Bare object
@@ -47,3 +47,14 @@ No baseline entry was added.
 - `ibl5/classes/Database/BaseMysqliRepository.php`
 - `ibl5/classes/Module/ModuleServices.php`
 - `ibl5/classes/Player/Views/PlayerViewFactory.php`
+
+## Addendum — Test tree coverage (2026-12-01) <!-- slop-ok -->
+
+`ibl5/phpstan-tests.neon` now registers `PHPStanRules\RequireNativeTypeDeclarationsRule`, so the rule also covers `ibl5/tests/`. This replaces the Decision sentence saying the `tests/` directory is not covered, and the Consequences bullet saying test code is outside the rule. The rule fixtures under `ibl5/tests/PHPStanRules/Fixtures/` stay excluded, as they are for every rule.
+
+Test code follows four conventions:
+
+- A property that holds a PHPUnit double takes an intersection type. `createMock()` gives `Foo&MockObject` and `createStub()` gives `Foo&Stub`. A mismatch is a TypeError when the value is assigned.
+- A `proc_open` resource or a stream-wrapper `$context` takes `mixed`. A property also takes `= null`, because a typed property without a default starts uninitialized.
+- A reflection helper takes a `class-string`, and callers pass `$fixture::class`. This works for anonymous classes.
+- An override of a parent whose parameter or return is `object`, such as `BaseMysqliRepository::getAffectedRows()`, keeps `object` and carries a `@phpstan-ignore` with a reason. Narrowing an overridden parameter is a PHP fatal.

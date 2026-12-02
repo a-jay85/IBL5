@@ -25,7 +25,7 @@ class ProjectedDraftOrderServiceCharacterizationTest extends TestCase
 {
     use StandingsFixtures;
 
-    private object $stubRepository;
+    private ProjectedDraftOrderRepositoryInterface&\PHPUnit\Framework\MockObject\Stub $stubRepository;
     private ProjectedDraftOrderService $service;
 
     protected function setUp(): void

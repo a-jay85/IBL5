@@ -45,16 +45,16 @@ final class TradeRosterPreviewCashRowBuilderStateFreeTest extends TestCase
             }
         };
 
-        self::assertSame(['db'], $this->declaredPropertyNames($fixture));
-        self::assertSame(['__construct::db','run::conn'], $this->mysqliTypedParameters($fixture));
+        self::assertSame(['db'], $this->declaredPropertyNames($fixture::class));
+        self::assertSame(['__construct::db','run::conn'], $this->mysqliTypedParameters($fixture::class));
         self::assertNotNull((new \ReflectionClass($fixture))->getConstructor());
     }
 
     /**
-     * @param class-string|object $class
+     * @param class-string $class
      * @return list<string>
      */
-    private function declaredPropertyNames(string|object $class): array
+    private function declaredPropertyNames(string $class): array
     {
         $names = [];
         foreach ((new \ReflectionClass($class))->getProperties() as $property) {
@@ -65,10 +65,10 @@ final class TradeRosterPreviewCashRowBuilderStateFreeTest extends TestCase
     }
 
     /**
-     * @param class-string|object $class
+     * @param class-string $class
      * @return list<string> "method::param" for every parameter whose named type is mysqli
      */
-    private function mysqliTypedParameters(string|object $class): array
+    private function mysqliTypedParameters(string $class): array
     {
         $hits = [];
         foreach ((new \ReflectionClass($class))->getMethods() as $method) {

@@ -104,6 +104,7 @@ class LeagueControlPanelRepositoryTest extends TestCase
 
         // mysqli_stmt::$affected_rows is virtual and cannot be mocked; override the seam.
         $repository = new class ($mockDb) extends LeagueControlPanelRepository {
+            // @phpstan-ignore ibl.bareObjectType (override must accept the parent's object parameter; narrowing a parameter is a PHP fatal)
             protected function getAffectedRows(object $stmt): int
             {
                 return 1;

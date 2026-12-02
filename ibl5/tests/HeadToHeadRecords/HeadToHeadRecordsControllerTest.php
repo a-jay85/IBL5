@@ -77,7 +77,7 @@ class HeadToHeadRecordsControllerTest extends TestCase
         HeadToHeadRecordsRepositoryInterface $repo,
         HeadToHeadRecordsView $view,
         Season $season,
-        object $user,
+        \stdClass $user,
         ?string $ownerName
     ): HeadToHeadRecordsController {
         $teamRepo = self::createStub(TeamIdentityRepositoryInterface::class);

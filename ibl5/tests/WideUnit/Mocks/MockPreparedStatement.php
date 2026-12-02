@@ -37,7 +37,7 @@ class MockPreparedStatement
      * @param string $types Parameter types (s=string, i=integer, d=double, b=blob)
      * @param mixed ...$params Parameters to bind
      */
-    public function bind_param(string $types, &...$params): bool
+    public function bind_param(string $types, mixed &...$params): bool
     {
         foreach ($params as $index => $param) {
             $this->boundParams[$index] = $param;
@@ -76,7 +76,7 @@ class MockPreparedStatement
      * Get the result of the prepared statement
      * Returns the stored result from the last execute() call
      */
-    public function get_result(): object|false
+    public function get_result(): MockMysqliResult|false
     {
         // Return stored result from execute() instead of calling sql_query() again
         if ($this->lastResult instanceof MockDatabaseResult) {

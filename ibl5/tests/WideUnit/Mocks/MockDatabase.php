@@ -117,7 +117,7 @@ class MockDatabase extends \mysqli
         }
 
         $result = $this->sql_query($query);
-        return !($result instanceof MockDatabaseResult) && (bool) $result;
+        return $result === true;
     }
 
     /**
@@ -129,7 +129,7 @@ class MockDatabase extends \mysqli
         return true;
     }
 
-    public function sql_query(string $query): bool|object
+    public function sql_query(string $query): bool|MockDatabaseResult
     {
         // Track all executed queries for verification
         $this->executedQueries[] = $query;
@@ -279,7 +279,7 @@ class MockDatabase extends \mysqli
         return new MockDatabaseResult($this->mockData);
     }
     
-    public function sql_result(object $result, int $row, int|string|null $field = null): mixed
+    public function sql_result(mixed $result, int $row, int|string|null $field = null): mixed
     {
         if ($result instanceof MockDatabaseResult) {
             return $result->getResult($row, $field);
@@ -290,7 +290,7 @@ class MockDatabase extends \mysqli
     /**
      * @return array<int|string, mixed>|false
      */
-    public function sql_fetchrow(object $result): array|false
+    public function sql_fetchrow(mixed $result): array|false
     {
         if ($result instanceof MockDatabaseResult) {
             return $result->fetchRow();
@@ -301,7 +301,7 @@ class MockDatabase extends \mysqli
     /**
      * @return array<string, mixed>|false
      */
-    public function sql_fetch_assoc(object $result): array|false
+    public function sql_fetch_assoc(mixed $result): array|false
     {
         if ($result instanceof MockDatabaseResult) {
             return $result->fetchAssoc();
@@ -309,7 +309,7 @@ class MockDatabase extends \mysqli
         return false;
     }
     
-    public function sql_numrows(object $result): int
+    public function sql_numrows(mixed $result): int
     {
         // Allow manual override for testing
         if ($this->numRows !== null) {

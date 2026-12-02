@@ -12,6 +12,7 @@ import {
     lookupLive,
     mintToken,
     recordClick,
+    retireOlderTokens,
     revokeToken,
 } from './approve-click-store.js';
 
@@ -76,15 +77,59 @@ describe('approve-click-store', () => {
         expect(fileText()).toBe(before);
     });
 
-    it('refuses a superseded token after a newer mint for the same PR', () => {
+    it('keeps an older token live after a newer mint until retireOlderTokens runs', () => {
         const first = mintToken(4242, SHA, T0, dir);
+        const other = mintToken(77, SHA, T0 + 500, dir);
         const second = mintToken(4242, 'b'.repeat(40), T0 + 1000, dir);
-        expect(refusal(() => recordClick(first.nonce, 'ok', OWNER, null, T0 + 2000, dir))).toBe('superseded');
-        expect(() => lookupLive(second.nonce, T0 + 2000, dir)).not.toThrow();
-        // a different PR is untouched
-        const other = mintToken(77, SHA, T0 + 3000, dir);
+        expect(() => lookupLive(first.nonce, T0 + 2000, dir)).not.toThrow();
+        retireOlderTokens(second.nonce, T0 + 2000, dir);
+        expect(refusal(() => recordClick(first.nonce, 'ok', OWNER, null, T0 + 3000, dir))).toBe('superseded');
         expect(() => lookupLive(second.nonce, T0 + 3000, dir)).not.toThrow();
+        // a different PR is untouched
         expect(() => lookupLive(other.nonce, T0 + 3000, dir)).not.toThrow();
+    });
+
+    it('never retires a token minted after the target', () => {
+        const a = mintToken(4242, SHA, T0, dir);
+        const b = mintToken(4242, 'b'.repeat(40), T0 + 1000, dir);
+        retireOlderTokens(a.nonce, T0 + 2000, dir);
+        expect(() => lookupLive(a.nonce, T0 + 2000, dir)).not.toThrow();
+        expect(() => lookupLive(b.nonce, T0 + 2000, dir)).not.toThrow();
+    });
+
+    it('retireOlderTokens with an unknown nonce writes nothing', () => {
+        mintToken(4242, SHA, T0, dir);
+        const before = fileText();
+        expect(() => retireOlderTokens('f'.repeat(32), T0 + 5, dir)).not.toThrow();
+        expect(fileText()).toBe(before);
+    });
+
+    it('retireOlderTokens with a revoked nonce writes nothing', () => {
+        const a = mintToken(4242, SHA, T0, dir);
+        const b = mintToken(4242, 'b'.repeat(40), T0 + 1000, dir);
+        revokeToken(b.nonce, T0 + 1500, dir);
+        const before = fileText();
+        retireOlderTokens(b.nonce, T0 + 2000, dir);
+        expect(fileText()).toBe(before);
+        expect(() => lookupLive(a.nonce, T0 + 2000, dir)).not.toThrow();
+    });
+
+    it('retires the new token when an older button was pressed after its mint', () => {
+        const a = mintToken(4242, SHA, T0, dir);
+        const b = mintToken(4242, 'b'.repeat(40), T0 + 1000, dir);
+        recordClick(a.nonce, 'ok', OWNER, null, T0 + 1500, dir);
+        retireOlderTokens(b.nonce, T0 + 2000, dir);
+        expect(refusal(() => lookupLive(b.nonce, T0 + 2500, dir))).toBe('superseded');
+        // the older press stands
+        expect(claimClick(a.nonce, T0 + 2500, dir).status).not.toBe('unknown');
+    });
+
+    it('keeps the new token when the older press came before its mint', () => {
+        const a = mintToken(4242, SHA, T0, dir);
+        recordClick(a.nonce, 'ok', OWNER, null, T0 + 500, dir);
+        const b = mintToken(4242, 'b'.repeat(40), T0 + 1000, dir);
+        retireOlderTokens(b.nonce, T0 + 2000, dir);
+        expect(() => lookupLive(b.nonce, T0 + 2500, dir)).not.toThrow();
     });
 
     it('refuses a revoked token as superseded', () => {

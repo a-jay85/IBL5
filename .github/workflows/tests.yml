@@ -1058,6 +1058,11 @@ jobs:
           bin/run-shell-harnesses --check-coverage .github/workflows/harness-legs.txt
           --leg-count ${{ strategy.job-total }}
       # Parallel run: each script logs to its own ::group:: and the step fails if any fails.
+      # bin/test-plans-dir and bin/test-postplan-arm-conditions run the plan resolver and the
+      # Phase 5.5 skill blocks under zsh (the Mac's Bash tool shell). Both fail when zsh is
+      # missing, so every leg installs it (backlog#2154).
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
       # Only entries named by harness-select run; a leg with none selected exits 0 at once.
       - name: Shell harnesses (parallel)
         run: bin/run-shell-harnesses --list .github/workflows/harness-legs.txt --leg ${{ matrix.leg }} --only "$HARNESS_SELECTED"

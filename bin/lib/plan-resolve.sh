@@ -30,6 +30,9 @@
 #   PLAN_SLUG  (default: git rev-parse --abbrev-ref HEAD) — branch slug override for tests.
 #
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
+# bash (3.2 and up) and zsh can both source it: the /post-plan Phase 5.5 skill blocks run
+# in the Bash tool shell, which is zsh on the Mac. Keep bash-only syntax out of the function
+# bodies. bin/test-plans-dir cases 13 and 27 pin this.
 
 # plans_dir [SEAM_VAR ...]
 #   Print the plans directory. Each SEAM_VAR names an environment variable; they are read
@@ -44,7 +47,9 @@ plans_dir() {
                 printf 'plans_dir: invalid seam variable name: %s\n' "$_pd_name" >&2
                 return 2 ;;
         esac
-        _pd_val="${!_pd_name:-}"
+        # eval, because zsh has no bash indirect expansion. The case above already limits
+        # the name to [A-Za-z_][A-Za-z0-9_]*, so eval can run no other code.
+        eval "_pd_val=\${$_pd_name:-}"
         if [ -n "$_pd_val" ]; then
             printf '%s\n' "$_pd_val"
             return 0
@@ -61,6 +66,10 @@ PLAN_DIR="$(plans_dir PLAN_DIR 2>/dev/null)" || PLAN_DIR=""
 #   Set PLAN_FILE and PLAN_SLUG_DRIFT in the caller's shell.
 #   See header comment for the full resolution contract.
 resolve_plan_file() {
+    # zsh: run this body under sh rules, so an unmatched glob stays literal as in bash
+    # (zsh's nomatch would abort the caller) and the caller's glob options do not apply.
+    # emulate -L restores the caller's options when the function returns.
+    if [ -n "${ZSH_VERSION:-}" ]; then emulate -L sh; fi
     local slug f stem v best best_f ncands cand_list first_cand selected
 
     # Step 1/2: honor a pre-set PLAN_FILE (automouse handoff path or test seam).

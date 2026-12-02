@@ -333,13 +333,20 @@ COMMITTED=$(git -C "$WT" rev-parse HEAD)
 [ "$WORK_SHA" != "$PLAN_SHA" ] || [ "$committed" = 1 ] || fail_fix "fixer changed nothing" "the plan and the tree are unchanged"
 
 # Every gate runs from MAIN, so the worktree cannot supply its own checker.
-# The session can write $RUN_DIR; rebuild the baseline from memory and prove it before the gate.
+# The session can write $RUN_DIR, and a process it left behind could still write there.
+# So the gate reads a baseline rebuilt from memory into a fresh private dir the session
+# never saw, proven against the plan hash. $RUN_DIR/plan.before.md stays as the record.
 printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
-[ "$(git hash-object -- "$RUN_DIR/plan.before.md")" = "$PLAN_SHA" ] || fail_fix "baseline plan" "plan.before.md does not match the plan hash"
-if ! gate_out=$("$MAIN/bin/check-plan-no-loosen" --before "$RUN_DIR/plan.before.md" --after "$PLAN" --repo "$WT" --base "$BASE" --scope "$scope" --branch-base origin/master); then
+base_dir=$(mktemp -d) || fail_fix "baseline plan" "mktemp failed"
+chmod 700 "$base_dir"
+printf '%s' "$PLAN_ORIG" > "$base_dir/plan.before.md"
+[ "$(git hash-object -- "$base_dir/plan.before.md")" = "$PLAN_SHA" ] || { rm -rf "$base_dir"; fail_fix "baseline plan" "the rebuilt baseline does not match the plan hash"; }
+if ! gate_out=$("$MAIN/bin/check-plan-no-loosen" --before "$base_dir/plan.before.md" --after "$PLAN" --repo "$WT" --base "$BASE" --scope "$scope" --branch-base origin/master); then
+    rm -rf "$base_dir"
     reason=${gate_out%%$'\n'*}
     fail_fix "no-loosen gate" "${reason:-the gate gave no reason; see the log}"
 fi
+rm -rf "$base_dir"
 last=$( (cd "$WT" && "$MAIN/bin/lib/plan-matrix-assertions" --verdict "$PLAN") | tail -n 1) || last="MATRIX_VERDICT=error"
 [ "$last" = "MATRIX_VERDICT=clean" ] || fail_fix "matrix still unrealised" "$last"
 (cd "$MAIN/tools/postplan-harness" && python3 -m harness.conformance "$PLAN" "$WT") || fail_fix "conformance" "planned files or tests are missing"

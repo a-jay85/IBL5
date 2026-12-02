@@ -340,6 +340,14 @@ if [ "$NOSHIP" = 1 ]; then
     exit 0
 fi
 
+# A requeue or newer skip owns the plan now: leave the live plan alone, install nothing.
+if stamp_moved; then
+    cp "$WORK" "$RUN_DIR/plan.gated.md" 2>/dev/null || true
+    notify "skip-fixer $slug: fix passed every gate and did not ship; a newer skip or a requeue owns the plan now. The live plan is untouched. The gated copy is $RUN_DIR/plan.gated.md"
+    outcome superseded
+    exit 0
+fi
+
 # Install the gated plan in one rename, then prove the live bytes are the gated bytes.
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
 [ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "$LIVE changed during the gates; that copy is in $RUN_DIR/plan.moved.md"

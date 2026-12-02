@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-lsof-usage. Every fixture is an inline heredoc body.
+# The gate skips heredoc bodies, so this file holds no lsof command word and
+# case 32 scans a copy of it to prove that.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-lsof-usage"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkcase() { mkdir -p "$T/$1/bin"; { printf '#!/usr/bin/env bash\n'; cat; } > "$T/$1/bin/${2:-s.sh}"; }
+run() { local n="$1"; shift; OUT="$("$GATE" --root "$T/$n" "$@" </dev/null 2>&1)"; RC=$?; }
+nfind() { NF_COUNT="$(grep -c ': lsof table output' <<< "$OUT")"; }
+
+pass=0; fail=0
+ok() { pass=$((pass + 1)); }
+bad() { fail=$((fail + 1)); printf 'FAIL: %s\n' "$1"; }
+want() { # <label> <token>: OUT holds the token
+    if grep -qF -- "$2" <<< "$OUT"; then ok; else bad "$1: output lacks '$2' (got: $OUT)"; fi
+}
+refute() { # <label> <token>: OUT lacks the token
+    if grep -qF -- "$2" <<< "$OUT"; then bad "$1: output holds '$2' (got: $OUT)"; else ok; fi
+}
+want_rc() { # <label> <rc>
+    if [ "$RC" -eq "$2" ]; then ok; else bad "$1: want exit $2, got $RC (out: $OUT)"; fi
+}
+want_count() { # <label> <n>: findings printed
+    nfind
+    if [ "$NF_COUNT" -eq "$2" ]; then ok; else bad "$1: want $2 finding(s), got $NF_COUNT (out: $OUT)"; fi
+}
+
+# 1
+mkcase t1_grep_qv_flags <<'FIX'
+if lsof -nP -iTCP:50002 -sTCP:LISTEN 2>/dev/null | grep -qv 'ibl-bug-bot-test'; then :; fi
+FIX
+run t1_grep_qv_flags
+want_rc "1 t1_grep_qv_flags" 1
+want "1 t1_grep_qv_flags line" "bin/s.sh:2:"
+want "1 t1_grep_qv_flags advice" "lsof -t"
+want_count "1 t1_grep_qv_flags" 1
+
+# 2
+mkcase t2_header_strip_still_flags <<'FIX'
+if lsof -nP -iTCP:50002 -sTCP:LISTEN 2>/dev/null | awk 'NR>1' | grep -qv 'ibl-bug-bot-test'; then :; fi
+FIX
+run t2_header_strip_still_flags
+want_rc "2 t2_header_strip_still_flags" 1
+want "2 t2_header_strip_still_flags line" "bin/s.sh:2:"
+want_count "2 t2_header_strip_still_flags" 1
+
+# 3
+mkcase option_arg_t_not_terse_flags <<'FIX'
+lsof -itcp:80 | grep -v node
+lsof -nP -sTCP:LISTEN -iTCP:80 | grep -v node
+FIX
+run option_arg_t_not_terse_flags
+want_rc "3 option_arg_t_not_terse_flags" 1
+want_count "3 option_arg_t_not_terse_flags" 2
+
+# 4
+mkcase terse_t_passes <<'FIX'
+lsof -nP -iTCP:80 -sTCP:LISTEN -t | grep -vx "$$"
+lsof -ti :80 | grep -v 1
+FIX
+run terse_t_passes
+want_rc "4 terse_t_passes" 0
+want "4 terse_t_passes count" "ok: 2 lsof invocation(s)"
+
+# 5
+mkcase field_F_passes <<'FIX'
+lsof -d cwd -Fn | grep -v x
+lsof -Fpn -p 1 | grep -v x
+lsof -F p -- /tmp | grep -v x
+FIX
+run field_F_passes
+want_rc "5 field_F_passes" 0
+want "5 field_F_passes count" "ok: 3 lsof invocation(s)"
+
+# 6
+mkcase trailing_pipe_flags <<'FIX'
+lsof -nP -i |
+  grep -v node
+FIX
+run trailing_pipe_flags
+want_rc "6 trailing_pipe_flags" 1
+want "6 trailing_pipe_flags line" "bin/s.sh:2:"
+
+# 7
+mkcase backslash_continuation_flags <<'FIX'
+pids=$(lsof -nP -i 2>/dev/null \
+  | grep -v node)
+FIX
+run backslash_continuation_flags
+want_rc "7 backslash_continuation_flags" 1
+want "7 backslash_continuation_flags line" "bin/s.sh:2:"
+
+# 8
+mkcase separate_statement_passes <<'FIX'
+lsof -nP -i | grep -F node; grep -v x /etc/hosts
+lsof -nP -i >/dev/null && grep -v x /etc/hosts
+lsof -nP -i >/dev/null || grep -v x /etc/hosts
+FIX
+run separate_statement_passes
+want_rc "8 separate_statement_passes" 0
+want "8 separate_statement_passes count" "ok: 3 lsof invocation(s)"
+
+# 9
+mkcase dq_subst_flags <<'FIX'
+x="$(lsof -nP -i | grep -v node)"
+FIX
+run dq_subst_flags
+want_rc "9 dq_subst_flags" 1
+want "9 dq_subst_flags line" "bin/s.sh:2:"
+
+# 10
+mkcase abs_path_flags <<'FIX'
+/usr/sbin/lsof -nP -i | grep -qv x
+FIX
+run abs_path_flags
+want_rc "10 abs_path_flags" 1
+want_count "10 abs_path_flags" 1
+
+# 11
+mkcase lsof_var_flags <<'FIX'
+"$WT_GC_LSOF" -nP -i | grep -v x
+FIX
+run lsof_var_flags
+want_rc "11 lsof_var_flags" 1
+want_count "11 lsof_var_flags" 1
+
+# 12
+mkcase timeout_prefix_flags <<'FIX'
+if ! timeout 5 command lsof -nP -i | grep -qv x; then :; fi
+FIX
+run timeout_prefix_flags
+want_rc "12 timeout_prefix_flags" 1
+want_count "12 timeout_prefix_flags" 1
+
+# 13
+mkcase env_sudo_prefix_flags <<'FIX'
+FOO=1 sudo -u root lsof -nP -i | grep -v x
+env A=1 nice -n 5 lsof -nP -i | grep -v x
+FIX
+run env_sudo_prefix_flags
+want_rc "13 env_sudo_prefix_flags" 1
+want_count "13 env_sudo_prefix_flags" 2
+
+# 14
+mkcase heredoc_body_skipped <<'FIX'
+cat > "$d/lsof" <<'SH'
+lsof -nP -i | grep -v x
+SH
+cat <<EOF
+lsof -nP -i | grep -v x
+EOF
+FIX
+run heredoc_body_skipped
+want_rc "14 heredoc_body_skipped" 0
+want "14 heredoc_body_skipped count" "ok: 0 lsof invocation(s)"
+
+# 15
+mkcase comment_skipped <<'FIX'
+# lsof -nP -i | grep -v x
+  # if lsof -i | grep -qv y; then
+FIX
+run comment_skipped
+want_rc "15 comment_skipped" 0
+want "15 comment_skipped count" "ok: 0 lsof invocation(s)"
+
+# 16
+mkcase command_v_not_invocation <<'FIX'
+if command -v lsof >/dev/null; then :; fi
+command -V lsof | grep -v x
+FIX
+run command_v_not_invocation
+want_rc "16 command_v_not_invocation" 0
+want "16 command_v_not_invocation count" "ok: 0 lsof invocation(s)"
+
+# 17
+mkcase quoted_string_skipped <<'FIX'
+echo 'done; lsof -nP -i | grep -v node'
+echo "done; lsof -nP -i | grep -v node"
+grep -qF 'lsof -nP -iTCP:50002 -sTCP:LISTEN -t' /etc/hosts
+FIX
+run quoted_string_skipped
+want_rc "17 quoted_string_skipped" 0
+want "17 quoted_string_skipped count" "ok: 0 lsof invocation(s)"
+
+# 18
+mkcase awk_negated_flags <<'FIX'
+lsof -nP -i | awk '!/node/'
+lsof -nP -i | awk '$1 !~ /node/ {print}'
+FIX
+run awk_negated_flags
+want_rc "18 awk_negated_flags" 1
+want_count "18 awk_negated_flags" 2
+
+# 19
+mkcase positive_filters_pass <<'FIX'
+pids=$(lsof -d cwd 2>/dev/null \
+  | awk -v p="$d" '($1 == "node") && index($NF, p) == 1 {print}')
+lsof -d cwd | grep -qF "/tmp/x"
+FIX
+run positive_filters_pass
+want_rc "19 positive_filters_pass" 0
+want "19 positive_filters_pass count" "ok: 2 lsof invocation(s)"
+
+# 20: two files in one run
+mkcase smoke_both_paths bad.sh <<'FIX'
+if lsof -nP -iTCP:50002 -sTCP:LISTEN 2>/dev/null | grep -qv 'ibl-bug-bot-test'; then :; fi
+FIX
+mkcase smoke_both_paths good.sh <<'FIX'
+if lsof -nP -iTCP:50002 -sTCP:LISTEN -t 2>/dev/null | grep -qv 'ibl-bug-bot-test'; then :; fi
+FIX
+run smoke_both_paths
+want_rc "20 smoke_both_paths" 1
+want "20 smoke_both_paths bad file" "bin/bad.sh:2:"
+refute "20 smoke_both_paths good file" "bin/good.sh"
+want_count "20 smoke_both_paths" 1
+
+# 21
+mkcase marker_suppresses <<'FIX'
+if lsof -nP -iTCP:80 -sTCP:LISTEN | grep -qv x; then :; fi # lsof-ok: only the exit code of a fixture is read
+FIX
+run marker_suppresses
+want_rc "21 marker_suppresses" 0
+want "21 marker_suppresses count" "ok: 1 lsof invocation(s)"
+
+# 22
+mkcase short_marker_flags <<'FIX'
+if lsof -nP -iTCP:80 -sTCP:LISTEN | grep -qv x; then :; fi # lsof-ok: short
+FIX
+run short_marker_flags
+want_rc "22 short_marker_flags" 1
+want_count "22 short_marker_flags" 1
+
+# 23
+mkcase herestring_not_heredoc <<'FIX'
+grep -v x <<< "$y"
+if lsof -nP -i | grep -qv x; then :; fi
+FIX
+run herestring_not_heredoc
+want_rc "23 herestring_not_heredoc" 1
+want "23 herestring_not_heredoc line" "bin/s.sh:3:"
+
+# 24
+mkcase multiline_sq_program_skipped <<'FIX'
+awk '
+  lsof -nP -i | grep -v x
+' /dev/null
+FIX
+run multiline_sq_program_skipped
+want_rc "24 multiline_sq_program_skipped" 0
+want "24 multiline_sq_program_skipped count" "ok: 0 lsof invocation(s)"
+
+# 25
+mkcase function_def_not_invocation <<'FIX'
+lsof() { :; }
+FIX
+run function_def_not_invocation
+want_rc "25 function_def_not_invocation" 0
+want "25 function_def_not_invocation count" "ok: 0 lsof invocation(s)"
+
+# 26: a python script and a plain .sh
+mkcase non_shell_skipped ok.sh <<'FIX'
+true
+FIX
+{ printf '#!/usr/bin/env python3\n'; printf 'lsof -nP -i | grep -qv x\n'; } > "$T/non_shell_skipped/bin/p"
+run non_shell_skipped
+want_rc "26 non_shell_skipped" 0
+want "26 non_shell_skipped file count" "in 1 shell file(s)"
+
+# 27
+mkcase sites_lists_modes <<'FIX'
+lsof -t -i :80 | grep -vx 1
+lsof -Fn -d cwd
+lsof -d cwd | grep -qF x
+FIX
+run sites_lists_modes --sites
+want_rc "27 sites_lists_modes" 0
+want "27 sites_lists_modes terse" "site bin/s.sh:2 mode=terse verdict=pass"
+want "27 sites_lists_modes field" "site bin/s.sh:3 mode=field verdict=pass"
+want "27 sites_lists_modes table" "site bin/s.sh:4 mode=table verdict=pass"
+
+# 28
+run smoke_both_paths --bogus
+want_rc "28 bad_flag_exits_2" 2
+want "28 bad_flag_exits_2 usage" "usage:"
+OUT="$("$GATE" --root </dev/null 2>&1)"; RC=$?
+want_rc "28 root_without_value_exits_2" 2
+
+# 29
+mkdir -p "$T/empty_tree/bin" "$T/no_bin"
+run empty_tree
+want_rc "29 empty_tree_exits_2" 2
+want "29 empty_tree_exits_2 message" "no shell files"
+run no_bin
+want_rc "29 no_bin_exits_2" 2
+want "29 no_bin_exits_2 message" "no bin/ directory"
+
+# 30
+mkcase scanner_failure_exits_2 <<'FIX'
+if lsof -nP -i | grep -qv x; then :; fi
+FIX
+chmod 000 "$T/scanner_failure_exits_2/bin/s.sh"
+if [ -r "$T/scanner_failure_exits_2/bin/s.sh" ]; then
+    echo "SKIP: scanner_failure_exits_2 (running as root)"
+else
+    run scanner_failure_exits_2
+    want_rc "30 scanner_failure_exits_2" 2
+    want "30 scanner_failure_exits_2 message" "scanner failed"
+fi
+chmod 644 "$T/scanner_failure_exits_2/bin/s.sh"
+
+# 31
+OUT="$("$GATE" --help </dev/null 2>&1)"; RC=$?
+want_rc "31 help_prints_usage" 0
+want "31 help_prints_usage text" "Usage: bin/check-lsof-usage"
+
+# 32: the harness itself holds no lsof command word
+mkdir -p "$T/self/bin"
+cp "$0" "$T/self/bin/test-check-lsof-usage"
+run self
+want_rc "32 harness_self_scan_clean" 0
+want "32 harness_self_scan_clean ok" "ok:"
+
+# 33
+mkcase arithmetic_shift_not_heredoc <<'FIX'
+n=$((1 << (K - 1)))
+if lsof -nP -i | grep -qv x; then :; fi
+FIX
+run arithmetic_shift_not_heredoc
+want_rc "33 arithmetic_shift_not_heredoc" 1
+want "33 arithmetic_shift_not_heredoc line" "bin/s.sh:3:"
+want_count "33 arithmetic_shift_not_heredoc" 1
+
+# 34
+mkcase ansi_c_quote_stays_in_sync <<'FIX'
+x=$'it\'s here'
+if lsof -nP -i | grep -qv x; then :; fi
+FIX
+run ansi_c_quote_stays_in_sync
+want_rc "34 ansi_c_quote_stays_in_sync" 1
+want "34 ansi_c_quote_stays_in_sync line" "bin/s.sh:3:"
+want_count "34 ansi_c_quote_stays_in_sync" 1
+
+# 35
+mkcase unterminated_heredoc_exits_2 <<'FIX'
+cat <<NEVER
+text
+FIX
+run unterminated_heredoc_exits_2
+want_rc "35 unterminated_heredoc_exits_2" 2
+want "35 unterminated_heredoc_exits_2 reason" "unterminated"
+want "35 unterminated_heredoc_exits_2 verdict" "scanner failed"
+
+printf 'PASS %d / FAIL %d\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

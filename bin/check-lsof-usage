@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+
+# lsof's table output (no -t, no -F) starts with a COMMAND PID USER header
+# line. An inverted filter downstream (grep -v, grep -qv, awk '!/re/') keeps
+# that header, so `lsof ... | grep -qv NAME` is true whenever anything listens
+# (backlog#1631, PR 1950). Stripping the header with awk 'NR>1' does not save
+# the test: the COMMAND column shows the binary (node), never a PM2 app name.
+# -n and -P do not remove the header. Use -t (PIDs) or -F p and compare PIDs,
+# as bin/bug-pipeline-test-env does.
+#
+# Rule: an lsof call with table output whose pipeline reaches an inverted
+# filter at any later stage is a finding. Scans every shell file under bin/.
+# A line may end `# lsof-ok: <reason>` (15+ chars).
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/*
+#
+# Usage: bin/check-lsof-usage [--root DIR] [--sites]
+#   --root DIR  scan DIR/bin instead of ./bin
+#   --sites     also print one `site <path>:<line> mode=<m> verdict=<v>` line per lsof call
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error or scanner failure.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+MARKER_MIN_LEN=15
+usage() { echo "usage: bin/check-lsof-usage [--root DIR] [--sites]" >&2; exit 2; }
+root="."; sites=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root) [ $# -ge 2 ] || usage; root="$2"; shift 2 ;;
+        --sites) sites=1; shift ;;
+        --help|-h) sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) usage ;;
+    esac
+done
+[ -d "$root/bin" ] || { echo "check-lsof-usage: no bin/ directory under $root" >&2; exit 2; }
+mapfile -t files < <(find "$root/bin" -type f \( -name '*.sh' -o ! -name '*.*' \) | sort)
+[ "${#files[@]}" -gt 0 ] || { echo "check-lsof-usage: no shell files under $root/bin" >&2; exit 2; }
+AWK_PROG='
+BEGIN {
+    q1 = sprintf("%c", 39)
+    LSOF_ARG_LETTERS = "AcdDeEgikKLmoprsSTuxzZ"
+    GREP_ARG_LETTERS = "efmABCdD"
+    RE_PLAIN_RUN = "^[^#\\\\" q1 "\"$()`|&;< \t\r]+"
+    RE_DQ_RUN = "^[^\"\\\\$]+"
+    inv = 0; nfiles = 0; hits = 0; bad = 0; started = 0
+}
+
+FNR == 1 {
+    if (started) end_file()
+    started = 1
+    start_file()
+}
+
+{ if (scan) lexline($0, FNR) }
+
+END {
+    if (started) end_file()
+    if (bad) exit 2
+    print "SUMMARY " inv " " nfiles " " hits
+}
+
+# R1: per-file state, and the shell-file filter.
+function start_file() {
+    scan = (FILENAME ~ /\.sh$/ || $0 ~ "^#!.*(bash|[/ ]sh)([[:space:]]|$)")
+    nfiles += scan
+    rel = substr(FILENAME, length(root) + 2)
+    split("", marked)
+    d = 1; CTX[1] = "C"; fd = 1; nst[1] = 1; nw[1, 1] = 0
+    w = ""; inw = 0; wline = 0
+    in_sq = 0; in_ansi = 0
+    hd_delim = ""; hd_pending = ""; want_delim = 0
+    last_tok = ""; line_cont = 0
+}
+
+# R11: a lexer that lost its place must never report a clean file.
+function end_file(   j, open_d) {
+    if (!scan) return
+    flush_word()
+    open_d = 0
+    for (j = 1; j <= d; j++) if (CTX[j] == "D") open_d = 1
+    while (fd >= 1) { finish_frame(fd); fd-- }
+    if (hd_delim != "" || in_sq || in_ansi || open_d) { bad = 1; print "check-lsof-usage: unterminated quote or heredoc in " rel > "/dev/stderr" }
+}
+
+function wapp(c) {
+    if (!inw && w == "") wline = curln
+    w = w c
+    inw = 1
+}
+
+function startw() {
+    if (!inw && w == "") wline = curln
+    inw = 1
+}
+
+# End the word in progress and add it to the current stage.
+function flush_word(   k) {
+    if (!inw && w == "") return
+    if (want_delim) {
+        hd_pending = w; want_delim = 0
+    } else {
+        k = ++nw[fd, nst[fd]]
+        sw[fd, nst[fd], k] = w
+        sl[fd, nst[fd], k] = wline
+    }
+    last_tok = ""
+    w = ""; inw = 0; wline = 0
+}
+
+# R6: one frame per code depth. A double quote opens a context but no frame.
+function push(t) {
+    d++; CTX[d] = t
+    if (t != "D") {
+        SW[d] = w; SIN[d] = inw; SWL[d] = wline
+        w = ""; inw = 0; wline = 0
+        fd++; nst[fd] = 1; nw[fd, 1] = 0
+    }
+}
+
+function pop(   t) {
+    t = CTX[d]
+    if (t != "D") {
+        flush_word()
+        finish_frame(fd)
+        fd--
+        w = SW[d] "$()"
+        wline = SIN[d] ? SWL[d] : curln
+        inw = 1
+    }
+    d--
+}
+
+function is_sep(t) { return (t == ";" || t == ";;" || t == "&" || t == "&&" || t == "||" || t == "\n") }
+
+function emit(t) {
+    if (t == "$(" || t == "(" || t == "`") { last_tok = t; return }
+    flush_word()
+    last_tok = t
+    if (t == "|" || t == "|&") { nst[fd]++; nw[fd, nst[fd]] = 0; return }
+    if (t == ")") { nst[fd] = 1; nw[fd, 1] = 0; return }
+    if (is_sep(t)) { finish_frame(fd); nst[fd] = 1; nw[fd, 1] = 0 }
+}
+
+# R2-R5: lex one physical line.
+function lexline(line, ln,   n, i, j, ch, nx, prev, pre, a, b, tl) {
+    curln = ln
+    line_cont = 0
+    if (hd_delim != "") {
+        tl = line
+        sub(/^[ \t]+/, "", tl); sub(/[ \t\r]+$/, "", tl)
+        if (tl == hd_delim) hd_delim = ""
+        return
+    }
+    if (match(line, /#[[:space:]]*lsof-ok:[[:space:]]*/)) {
+        tl = substr(line, RSTART + RLENGTH)
+        sub(/[[:space:]]+$/, "", tl)
+        marked[ln] = (length(tl) >= min)
+    }
+    n = length(line)
+    for (i = 1; i <= n; i++) {
+        if (in_sq) {
+            j = index(substr(line, i), q1)
+            if (j == 0) { wapp(substr(line, i)); break }
+            wapp(substr(line, i, j - 1)); in_sq = 0; i += j - 1; continue
+        }
+        if (!in_ansi && CTX[d] == "D") {
+            if (match(substr(line, i), RE_DQ_RUN)) { wapp(substr(line, i, RLENGTH)); i += RLENGTH - 1; continue }
+        } else if (!in_ansi) {
+            if (match(substr(line, i), RE_PLAIN_RUN)) { wapp(substr(line, i, RLENGTH)); i += RLENGTH - 1; continue }
+        }
+        ch = substr(line, i, 1)
+        nx = substr(line, i + 1, 1)
+        prev = (i > 1) ? substr(line, i - 1, 1) : ""
+        if (in_ansi) {
+            if (ch == "\\") { wapp(nx); i++; continue }
+            if (ch == q1) { in_ansi = 0; continue }
+            wapp(ch); continue
+        }
+        if (CTX[d] == "D") {
+            if (ch == "\"") { pop(); continue }
+            if (ch == "\\") { wapp(nx); i++; continue }
+            if (ch == "$" && nx == "(") { push("C"); emit("$("); i++; continue } # dq-subst
+            wapp(ch); continue
+        }
+        if (ch == "#" && w == "" && (i == 1 || prev ~ /[[:space:];|&()]/)) break
+        if (ch == "\\") {
+            if (i == n) { line_cont = 1; break }
+            wapp(nx); i++; continue
+        }
+        if (ch == q1 || ch == "\"" || (ch == "$" && nx == q1)) startw()
+        if (ch == q1) { in_sq = 1; continue }
+        if (ch == "$" && nx == q1) { in_ansi = 1; i++; continue } # ansi-c
+        if (ch == "\"") { push("D"); continue }
+        if (ch == "$" && nx == "(") { push("C"); emit("$("); i++; continue } # code-subst
+        if (ch == "(") {
+            if (nx == ")") { flush_word(); nw[fd, nst[fd]] = 0; i++; continue }
+            push("C"); emit("("); continue
+        }
+        if (ch == ")") {
+            if (d > 1 && CTX[d] == "C") { pop(); continue }
+            emit(")"); continue
+        }
+        if (ch == "`") {
+            if (CTX[d] == "B") pop()
+            else { push("B"); emit("`") }
+            continue
+        }
+        if (ch == "|") {
+            if (prev == ">") { wapp(ch); continue }
+            flush_word()
+            if (nx == "|") { emit("||"); i++ }
+            else if (nx == "&") { emit("|&"); i++ }
+            else emit("|")
+            continue
+        }
+        if (ch == "&") {
+            if (prev == ">" || prev == "<" || nx == ">" || nx == "<") { wapp(ch); continue }
+            flush_word()
+            if (nx == "&") { emit("&&"); i++ }
+            else emit("&")
+            continue
+        }
+        if (ch == ";") {
+            flush_word()
+            if (nx == ";") { emit(";;"); i++ }
+            else emit(";")
+            continue
+        }
+        if (ch == "<") {
+            if (substr(line, i, 3) == "<<<") { wapp("<<<"); i += 2; continue }
+            if (nx == "<") {
+                pre = substr(line, 1, i - 1)
+                a = gsub(/[(][(]/, "", pre); b = gsub(/[)][)]/, "", pre)
+                if (a > b) { w = w "<<"; i++; continue } # arith-shift
+                flush_word()
+                i++
+                if (substr(line, i + 1, 1) == "-") i++
+                want_delim = 1
+                continue
+            }
+            wapp(ch); continue
+        }
+        if (ch == " " || ch == "\t" || ch == "\r") { flush_word(); continue }
+        wapp(ch)
+    }
+    if (in_sq || in_ansi || CTX[d] == "D") { wapp("\n"); return }
+    flush_word()
+    if (hd_pending != "") { hd_delim = hd_pending; hd_pending = "" }
+    if (last_tok == "|" || last_tok == "|&" || last_tok == "&&" || last_tok == "||") line_cont = 1
+    if (!line_cont) emit("\n")
+}
+
+# R7: index of the stage command word, or 0 when the stage is no command.
+function cmd_of(p, s,   k, n, w) {
+    n = nw[p, s]
+    k = 1
+    while (k <= n) {
+        w = sw[p, s, k]
+        if (w ~ /^[0-9]*(<|>|&>|<&|>&|<<<)/) {
+            if (w ~ /^[0-9]*(<|>|&>|<&|>&|<<<)$/) k++
+            k++; continue
+        }
+        if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
+        if (w == "!" || w == "if" || w == "elif" || w == "while" || w == "until" || w == "then" || w == "do" || w == "else" || w == "time" || w == "{" || w == "nohup") { k++; continue }
+        if (w == "exec") {
+            k++
+            while (k <= n && sw[p, s, k] ~ /^-/) k++
+            continue
+        }
+        if (w == "command") {
+            k++
+            while (k <= n && sw[p, s, k] ~ /^-/) {
+                w = sw[p, s, k]
+                if (w ~ /^-[pvV]*[vV]/) return 0
+                k++
+            }
+            continue
+        }
+        if (w == "timeout") {
+            k++
+            while (k <= n && sw[p, s, k] ~ /^-/) {
+                if (sw[p, s, k] == "-s" || sw[p, s, k] == "-k") k++
+                k++
+            }
+            k++
+            continue
+        }
+        if (w == "sudo") {
+            k++
+            while (k <= n && sw[p, s, k] ~ /^-/) {
+                if (sw[p, s, k] == "-u" || sw[p, s, k] == "-g" || sw[p, s, k] == "-h" || sw[p, s, k] == "-p" || sw[p, s, k] == "-C") k++
+                k++
+            }
+            continue
+        }
+        if (w == "env") {
+            k++
+            while (k <= n && (sw[p, s, k] ~ /^-/ || sw[p, s, k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) {
+                if (sw[p, s, k] == "-u") k++
+                k++
+            }
+            continue
+        }
+        if (w == "nice") {
+            k++
+            while (k <= n && sw[p, s, k] ~ /^-/) {
+                if (sw[p, s, k] == "-n") k++
+                k++
+            }
+            continue
+        }
+        return k
+    }
+    return 0
+}
+
+function is_lsof(w) {
+    if (w ~ /(^|\/)lsof$/) return 1
+    if (w ~ /^[$][{]?([A-Za-z0-9_]*_)?LSOF([}]|:-.*[}])?$/) return 1
+    return 0
+}
+
+# R8: terse (-t), field (-F) or table output.
+function lsof_mode(p, s, ci,   j, n, w, m, x, c) {
+    n = nw[p, s]
+    for (j = ci + 1; j <= n; j++) {
+        w = sw[p, s, j]
+        if (w == "--") break
+        if (w !~ /^-/ || w ~ /^--/) continue
+        m = length(w)
+        for (x = 2; x <= m; x++) {
+            c = substr(w, x, 1)
+            if (c == "t") return "terse"
+            if (c == "F") return "field"
+            if (index(LSOF_ARG_LETTERS, c)) break
+        }
+    }
+    return "table"
+}
+
+# R9: does stage k of frame p invert its input? Sets FWORD and FLN on a hit.
+function is_inverted(p, k,   ci, base, n, j, w, m, x, c, skipnext, prog, pat, b) {
+    ci = cmd_of(p, k)
+    if (ci == 0) return 0
+    base = sw[p, k, ci]
+    sub(/.*\//, "", base)
+    n = nw[p, k]
+    if (base == "grep" || base == "egrep" || base == "fgrep") {
+        skipnext = 0
+        for (j = ci + 1; j <= n; j++) {
+            w = sw[p, k, j]
+            if (skipnext) { skipnext = 0; continue }
+            if (w == "--") break
+            if (w == "--invert-match") { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+            if (w ~ /^--/ || w !~ /^-/) continue
+            m = length(w)
+            for (x = 2; x <= m; x++) {
+                c = substr(w, x, 1)
+                if (c == "v") { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+                if (index(GREP_ARG_LETTERS, c)) { if (x == m) skipnext = 1; break }
+            }
+        }
+        return 0
+    }
+    if (base == "awk" || base == "gawk" || base == "mawk" || base == "nawk") {
+        prog = ""
+        j = ci + 1
+        while (j <= n) {
+            w = sw[p, k, j]
+            if (w == "-f") return 0
+            if (w == "-F" || w == "-v") { j += 2; continue }
+            if (w ~ /^-[Fv]/) { j++; continue }
+            if (w == "--") { prog = sw[p, k, j + 1]; break }
+            if (w ~ /^-/) { j++; continue }
+            prog = w; break
+        }
+        pat = prog
+        b = index(pat, "{")
+        if (b) pat = substr(pat, 1, b - 1)
+        sub(/^[ \t\n]+/, "", pat); sub(/[ \t\n]+$/, "", pat)
+        if (pat ~ /!~/ || pat ~ /^!/) { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+    }
+    return 0
+}
+
+function inverted_after(p, s,   k) {
+    for (k = s + 1; k <= nst[p]; k++) if (is_inverted(p, k)) return k
+    return 0
+}
+
+# R10: judge every lsof stage of a finished frame.
+function finish_frame(p,   s, ci, mode, f, ln, verdict) {
+    for (s = 1; s <= nst[p]; s++) {
+        ci = cmd_of(p, s)
+        if (ci == 0) continue
+        if (!is_lsof(sw[p, s, ci])) continue
+        inv++
+        ln = sl[p, s, ci]
+        mode = lsof_mode(p, s, ci)
+        verdict = "pass"
+        if (mode == "table" && (f = inverted_after(p, s))) {
+            if (marked[ln] || marked[FLN]) verdict = "marked"
+            else {
+                verdict = "flag"
+                hits++
+                print rel ":" ln ": lsof table output (no -t or -F) reaches inverted filter " FWORD " at line " FLN "; its COMMAND PID USER header line passes the filter, so the test is true whenever anything listens. Use lsof -t (or -F p) and compare PIDs, or end the line with # lsof-ok: <reason of 15+ chars>"
+            }
+        }
+        if (sites) print "site " rel ":" ln " mode=" mode " verdict=" verdict
+    }
+}
+'
+if ! out="$(awk -v min="$MARKER_MIN_LEN" -v root="$root" -v sites="$sites" "$AWK_PROG" "${files[@]}" </dev/null)"; then
+    echo "check-lsof-usage: scanner failed" >&2; exit 2
+fi
+last="${out##*$'\n'}"; body="${out%"$last"}"
+[ "${last%% *}" = "SUMMARY" ] || { echo "check-lsof-usage: scanner failed (no summary)" >&2; exit 2; }
+read -r _ inv nfiles hits <<< "$last"
+[ "$nfiles" -gt 0 ] || { echo "check-lsof-usage: no shell scripts among the files under $root/bin" >&2; exit 2; }
+if [ -n "$body" ]; then printf '%s' "$body"; fi
+if [ "$hits" -gt 0 ]; then
+    echo "FAIL: $hits lsof pipeline(s) feed table output into an inverted filter ($inv invocation(s) scanned in $nfiles shell file(s))" >&2
+    exit 1
+fi
+echo "ok: $inv lsof invocation(s) in $nfiles shell file(s); no table output reaches an inverted filter"

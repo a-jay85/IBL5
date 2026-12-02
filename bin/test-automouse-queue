@@ -645,6 +645,7 @@ h_contains "row22b already-queued names the move" "$OUT" "moved to the front"
 assert_entries "row22b already-queued plan moves up, running entry kept" \
                "010-plan-c.md 020-plan-b.md 020-plan-k.md 030-plan-a.md plan-b.md.lock"
 rq plan-b --front
+h_contains "row22b running plan says left in place" "$OUT" "left in place"
 assert_entries "row22b running plan stays put" \
                "010-plan-c.md 020-plan-b.md 020-plan-k.md 030-plan-a.md plan-b.md.lock"
 rq plan-a

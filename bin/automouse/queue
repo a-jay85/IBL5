@@ -151,8 +151,12 @@ append_entry() {
     fi
     # The plan is queued by now, so a failed move only warns: the caller still
     # sees success and bin/plan-now still kicks the run.
-    if [ "$rc" -eq 0 ] && [ "$front" = 1 ] && ! front_entry "$name"; then
-        echo "Warning: $name is queued last; could not move it to the front." >&2
+    if [ "$rc" -eq 0 ] && [ "$front" = 1 ]; then
+        local frc=0
+        front_entry "$name" || frc=$?
+        if [ "$frc" -eq 1 ]; then
+            echo "Warning: $name is queued last; could not move it to the front." >&2
+        fi
     fi
     queue_unlock "$QUEUE_DIR"
     return "$rc"
@@ -164,12 +168,13 @@ append_entry() {
 # path again after the impl phase. So only the waiting entries get renamed, to
 # 010, 020, … with <name> first. A waiting entry may then share a prefix with a
 # running one; their slugs differ, so the names never collide. The caller holds
-# the queue lock. A plan that is itself running stays put.
+# the queue lock. A plan that is itself running stays put
+# and the function returns 2 (nothing moved); 1 means the move failed.
 front_entry() {
     local name=$1 e en
     local -a waiting=()
     local target=''
-    [ -e "$QUEUE_DIR/$name.lock" ] && return 0
+    [ -e "$QUEUE_DIR/$name.lock" ] && return 2
     while IFS= read -r e; do
         en=$(entry_to_name "$e")
         if [ "$en" = "$name" ]; then
@@ -650,6 +655,8 @@ if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
             fi
             if [ "$FRONT_RC" -eq 0 ]; then
                 echo "Already queued; moved to the front: $FILENAME"
+            elif [ "$FRONT_RC" -eq 2 ]; then
+                echo "Already queued and running; left in place: $FILENAME"
             else
                 echo "Warning: $FILENAME is already queued; could not move it to the front." >&2
             fi

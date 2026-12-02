@@ -69,9 +69,13 @@ class SimSummariesView
 
     /**
      * @param list<array<string, mixed>> $rows
+     * @param string|null                $githubRepo 'owner/repo' slug; copied onto each row as `github_repo` so runUrlFor() reads it from the row
      */
     private function renderSimIndex(array $rows, ?string $githubRepo): void
     {
+        foreach ($rows as $i => $r) {
+            $rows[$i]['github_repo'] = $githubRepo;
+        }
         ?>
     <table class="ibl-data-table">
         <thead>
@@ -93,7 +97,7 @@ class SimSummariesView
 <?php foreach ($rows as $row): ?>
             <tr>
                 <td><a href="simSummaries.php?sim=<?= HtmlSanitizer::e($row['sim'] ?? '') ?>"><?= HtmlSanitizer::e($row['sim'] ?? '') ?></a></td>
-<?php $runUrl = $this->runUrlFor($row, $githubRepo); ?>
+<?php $runUrl = $this->runUrlFor($row); ?>
                 <td><?php if ($runUrl !== null): ?><a href="<?= HtmlSanitizer::e($runUrl) ?>" target="_blank" rel="noopener"><?= HtmlSanitizer::e($row['status'] ?? '') ?></a><?php else: ?><?= HtmlSanitizer::e($row['status'] ?? '') ?><?php endif; ?></td>
                 <td><?= HtmlSanitizer::e($row['attempts'] ?? '') ?></td>
                 <td><?= HtmlSanitizer::e($row['generated_at'] ?? '—') ?></td>
@@ -211,11 +215,12 @@ class SimSummariesView
     }
 
     /**
-     * @param array<string, mixed> $row
+     * @param array<string, mixed> $row Sim row; `github_repo` ('owner/repo' slug or null) is set by renderSimIndex()
      */
-    private function runUrlFor(array $row, ?string $githubRepo): ?string
+    private function runUrlFor(array $row): ?string
     {
-        if ($githubRepo === null) {
+        $repo = $row['github_repo'] ?? null;
+        if (!is_string($repo)) {
             return null;
         }
 
@@ -228,7 +233,7 @@ class SimSummariesView
             return null;
         }
 
-        return QueuedAnnouncement::runUrl($githubRepo, $id);
+        return QueuedAnnouncement::runUrl($repo, $id);
     }
 
     /**

@@ -23,7 +23,7 @@ mkdir -p "$TMP/shims" "$TMP/fx" "$TMP/wt"
 export PATH="$TMP/shims:$PATH"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
-unset CLAUDE_HEADLESS T3CODE_THREAD_ID CLAUDE_CODE_SESSION_ID OA_DETACHED_CHILD LJOB_LOCK_DIR LAUNCHCTL_CMD PRRA_CHILD PRRA_FOREGROUND PRRA_POLL PRRA_SETTLE
+unset CLAUDE_HEADLESS T3CODE_THREAD_ID CLAUDE_CODE_SESSION_ID OA_DETACHED_CHILD LJOB_LOCK_DIR LAUNCHCTL_CMD PRRA_CHILD PRRA_FOREGROUND PRRA_POLL PRRA_SETTLE PRRA_JOB_TIMEOUT CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
 
 WHY=""      # failure reasons for the current case
 OUT=""      # combined stdout+stderr of the last run
@@ -2038,6 +2038,7 @@ prra_claude_shim() { # <exit code> [sleep seconds]: per-case claude ahead of $TM
     mkdir -p "$FX/bin"
     { echo '#!/usr/bin/env bash'
       echo 'printf "claude-shim headless=%s pwd=%s\n" "${CLAUDE_HEADLESS:-}" "$PWD"'
+      echo 'printf "claude-shim ceiling=%s\n" "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}"'
       echo "sleep ${2:-0}"; echo "exit $1"; } > "$FX/bin/claude"
     chmod +x "$FX/bin/claude"
     printf 'prompt for #%s\n' "$PR" > "$FX/p$PR.txt"
@@ -2175,6 +2176,7 @@ prra_launch_hands_off_pid_and_rc() {
     prra_wait_file "$FX/p$PR.rc"
     [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 5 ] || note "the .rc file does not read 5"
     grep -qE 'claude-shim headless=1 pwd=.*/fix$' "$FX/p$PR.log" 2>/dev/null || note "claude did not run headless from the caller's cwd: $(cat "$FX/p$PR.log" 2>/dev/null)"
+    grep -qxF 'claude-shim ceiling=0' "$FX/p$PR.log" 2>/dev/null || note "the prep job did not set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0: $(cat "$FX/p$PR.log" 2>/dev/null)"
     sleep 0.5
     for f in "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh; do
         [ ! -e "$f" ] || note "the job script did not delete itself: $f"
@@ -2199,9 +2201,75 @@ prra_launch_submit_argv_env() {
     if grep -qF '$HOME' <<< "$line"; then note "the submit argv has a literal \$HOME"; fi
     if grep -qF " ''" <<< "$line"; then note "the submit argv has an empty value"; fi
     script=$(cat "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh 2>/dev/null)
-    grep -qF "$FX/bin/claude" <<< "$script" || note "the job script lacks the absolute claude path"
+    grep -qF "'$FX/bin'/claude -p" <<< "$script" || note "the job script lacks the quoted claude dir before /claude -p"
+    grep -qF 'exit 127" 14400 ' <<< "$script" || note "the job script lacks the default 14400s perl alarm"
     grep -qF 'CLAUDE_HEADLESS=1' <<< "$script" || note "the job script lacks CLAUDE_HEADLESS=1"
     prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_timeout_writes_142() { # a claude call past PRRA_JOB_TIMEOUT dies on SIGALRM; the waiter DMs 142
+    fresh prra_launch_timeout_writes_142
+    prra_claude_shim 0 20
+    touch "$FX/launchctl.run"
+    run_prra_launch PRRA_JOB_TIMEOUT=1
+    want_rc 0
+    local jp
+    jp=$(cat "$FX/p$PR.pid" 2>/dev/null)
+    prra_wait_file "$FX/p$PR.rc"
+    [ "$(cat "$FX/p$PR.rc" 2>/dev/null)" = 142 ] || note "the .rc file does not read 142: '$(cat "$FX/p$PR.rc" 2>/dev/null)'"
+    sleep 0.5
+    run_oa_env HOME="$FX/home" PRRA_FOREGROUND=1 PRRA_POLL=0 PRRA_SETTLE=0 \
+        "$PRRA" "$PR" --pid "$jp" --result "$FX/p$PR.result" --pre-sha "${H:0:7}" --wt "$WT"
+    want_rc 0
+    grep -qF 'prep job exited with no result (exit code 142)' "$FX/dm.log" 2>/dev/null || note "the waiter did not DM exit code 142: $(cat "$FX/dm.log" 2>/dev/null)"
+}
+prra_launch_empty_timeout_uses_default() {
+    fresh prra_launch_empty_timeout_uses_default
+    prra_claude_shim 0 2
+    touch "$FX/launchctl.run"
+    run_prra_launch PRRA_JOB_TIMEOUT=
+    want_rc 0
+    local script
+    script=$(cat "$FX/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-$PR-"*.sh 2>/dev/null)
+    grep -qF 'exit 127" 14400 ' <<< "$script" || note "an empty PRRA_JOB_TIMEOUT did not fall back to 14400"
+    prra_wait_file "$FX/p$PR.rc"
+}
+prra_launch_rejects_bad_timeout() { # <value>: exit 2 before the old files go or a job is submitted
+    echo 'old passed' > "$FX/p$PR.result"
+    prra_claude_shim 0
+    run_prra_launch PRRA_POLL=0 "PRRA_JOB_TIMEOUT=$1"
+    want_rc 2
+    want_out "PRRA_JOB_TIMEOUT must be a whole number of seconds above 0"
+    refute_lc "submit"
+    [ -s "$FX/p$PR.result" ] || note "the old result was removed before the PRRA_JOB_TIMEOUT check"
+}
+prra_launch_rejects_zero_timeout() { fresh prra_launch_rejects_zero_timeout; prra_launch_rejects_bad_timeout 0; }
+prra_launch_rejects_nonnumeric_timeout() { fresh prra_launch_rejects_nonnumeric_timeout; prra_launch_rejects_bad_timeout 5m; }
+prra_launch_refuses_nonpath_claude() { # a shell function named claude: command -v prints no path
+    fresh prra_launch_refuses_nonpath_claude
+    echo 'old passed' > "$FX/p$PR.result"
+    prra_claude_shim 0
+    run_prra_launch PRRA_POLL=0 'BASH_FUNC_claude%%=() {  echo fn; }'
+    want_rc 2
+    want_out "not a file path ending in /claude"
+    refute_lc "submit"
+    [ -s "$FX/p$PR.result" ] || note "the old result was removed before the claude path check"
+}
+prra_launch_job_line_gate_visible() { # the gate counts the prep-job call and fails copies without the alarm or the marker
+    fresh prra_launch_job_line_gate_visible
+    local gate="$REPO/bin/check-claude-cli-invocation" src cut # $PRRA is a copy in the fixture; the gate lives in the repo
+    src=$(cat "$PRRA")
+    "$gate" --stats "$PRRA" > "$FX/gate.out" 2>&1 || note "the gate fails the real script: $(cat "$FX/gate.out")"
+    grep -qF ' 1 call sites, 0 escaped, 0 hits' "$FX/gate.out" || note "the gate does not count 1 clean call site: $(cat "$FX/gate.out")"
+    cut="${src//'perl -e "alarm shift; exec @ARGV or exit 127" %s '/}"
+    [ "$cut" != "$src" ] || note "the alarm text is not in the script, so the no-alarm copy is unchanged"
+    printf '%s\n' "$cut" > "$FX/noalarm"
+    if "$gate" "$FX/noalarm" > "$FX/gate.out" 2>&1; then note "the gate passed a copy without the alarm"; fi
+    grep -qF 'no-timeout' "$FX/gate.out" || note "the gate did not report no-timeout on the no-alarm copy: $(cat "$FX/gate.out")"
+    cut="${src//'# claude-perm-ok:'/# perm-dropped:}"
+    [ "$cut" != "$src" ] || note "the claude-perm-ok marker is not in the script"
+    printf '%s\n' "$cut" > "$FX/nomarker"
+    if "$gate" "$FX/nomarker" > "$FX/gate.out" 2>&1; then note "the gate passed a copy without the marker"; fi
+    grep -qF 'permission' "$FX/gate.out" || note "the gate did not report permission on the no-marker copy: $(cat "$FX/gate.out")"
 }
 prra_launch_clears_stale_files() {
     fresh prra_launch_clears_stale_files
@@ -3371,7 +3439,7 @@ prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses
 prra_then_finish_chains prra_then_finish_headless_launches_nothing prra_rejects_then_finish_value prra_head_not_moved_dms prra_no_result_head_moved_fires prra_no_result_dms_exit_code prra_empty_result_no_rc_dms_unknown prra_no_result_garbage_rc_unknown prra_no_result_unreadable_head
 prra_non_rate_limit_failure_skips_at_once prra_rate_limit_once_then_fires prra_rate_limit_never_clears
 prra_launch_hands_off_pid_and_rc prra_launch_submit_argv_env prra_launch_clears_stale_files prra_launch_refuses_live_job prra_launch_busy_near_miss_other_pr prra_launch_starts_no_waiter prra_launch_refuses_live_waiter prra_launch_waiter_near_miss_other_pr
-prra_launch_start_timeout_removes_label prra_rejects_launch_waiter_flags prra_rejects_launch_value_form prra_rejects_launch_missing_prompt prra_launch_survives_descendant_kill
+prra_launch_start_timeout_removes_label prra_rejects_launch_waiter_flags prra_rejects_launch_value_form prra_rejects_launch_missing_prompt prra_launch_survives_descendant_kill prra_launch_timeout_writes_142 prra_launch_empty_timeout_uses_default prra_launch_rejects_zero_timeout prra_launch_rejects_nonnumeric_timeout prra_launch_refuses_nonpath_claude prra_launch_job_line_gate_visible
 prra_other_rc10_no_retry prra_main_db_line_no_retry prra_non10_with_db_line_no_retry prra_stale_db_line_no_retry prra_quoted_db_line_no_retry
 prra_db_retry_starts_and_stops prra_db_retry_fails_dms_once prra_db_retry_start_fails prra_db_retry_stop_fails_no_dm prra_db_line_matches_prefire_verify
 carry_postplan_fix_carries carry_relabels_when_label_present carry_never_arms carry_comment_is_inert

@@ -38,6 +38,12 @@ If `PLAN_PATH` is empty (the plan has no entry in the queue), write an error rep
 If it is a symlink, resolve it first so the reads below hit the real file:
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
 PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
 ```
 
@@ -48,6 +54,12 @@ make a single edit. Read it in two moves instead.
 **Move 1 — index the sections. Run this and keep the output:**
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
 bin/plan-index "$PLAN_PATH"
 ```
 
@@ -56,6 +68,12 @@ It prints one tab-separated `<start>\t<end>\t<title>` record per `## ` section a
 **Move 2 — read only what you need, one `sed` range at a time:**
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
 sed -n '1,22p' "$PLAN_PATH"            # frontmatter + title + any context-budget marker
 sed -n 'START,ENDp' "$PLAN_PATH"       # ONE section, using line numbers from the index
 ```
@@ -105,6 +123,8 @@ It is a CAPPED tail of the previous attempt's log and may be truncated mid-line.
 Check if a handoff file already exists for THIS SPECIFIC plan:
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
 HANDOFF_FILE="$NIGHTLY_DIR/handoff/${PLAN_FILE}.json"
 if [ -f "$HANDOFF_FILE" ]; then
     echo "HANDOFF EXISTS — implementation already complete for $PLAN_FILE"
@@ -130,6 +150,12 @@ git -C /Users/ajaynicolas/GitHub/IBL5 pull origin master
 Then run the staleness check against the queue symlink path. The guard resolves repo paths against the freshly-pulled master:
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
 /Users/ajaynicolas/GitHub/IBL5/bin/check-plan-staleness "$PLAN_PATH"
 ```
 
@@ -151,6 +177,12 @@ This gate is DISTINCT from the Step 2.5 staleness gate and the Step 3 ambiguity 
 Master was already freshly pulled in Step 2.5. Cross-reference the plan title against merged PRs:
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
 PLAN_TITLE=$(grep -m1 '^# ' "$PLAN_PATH" | sed 's/^#[[:space:]]*//')
 gh pr list --state merged --limit 10 --search "$PLAN_TITLE in:title" \
     --json number,title,mergedAt
@@ -159,6 +191,7 @@ gh pr list --state merged --limit 10 --search "$PLAN_TITLE in:title" \
 If that returns nothing, also try the plan-slug words (hyphens → spaces) — plan titles and merged-PR titles often differ in wording (plan `roster-transaction-mutation-coverage` → PR "Roster & transaction mutation coverage + dead-test fixes"):
 
 ```bash
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
 SLUG_WORDS=$(basename "$PLAN_FILE" .md | tr '-' ' ')
 gh pr list --state merged --limit 10 --search "$SLUG_WORDS in:title" \
     --json number,title,mergedAt
@@ -226,6 +259,8 @@ is never recovered. Instead:
 3. Drop the retry sentinel, leaving the plan symlink where it is:
    ```bash
    # Sidecars stay keyed on the bare <slug>.md name, never the NNN- entry.
+   NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+   PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
    touch "$NIGHTLY_DIR/queue/$PLAN_FILE.wt-fail"
    ```
 4. STOP. The bash loop sees the sentinel, counts this as one attempt, and retries the plan on a later run. MAX_ATTEMPTS still retires a plan whose wt-new failure is permanent.
@@ -367,6 +402,12 @@ When the verdict is still `unrealised` or `unavailable` after your fix attempts,
 
    If all three hold, write the plan-defect sentinel with this exact block. It re-runs both checks so the sentinel carries their lines verbatim. Line 1 must be exactly `automouse-plan-defect: v1`; the runner ignores the file otherwise.
    ```bash
+   NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+   PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+   if [ -z "${PLAN_PATH:-}" ]; then
+       source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+       PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+   fi
    MAIN_CHECKOUT=$(git worktree list --porcelain | awk '/^worktree / && !f {print $2; f=1}')
    MATRIX_SCRIPT="${MATRIX_SCRIPT:-$MAIN_CHECKOUT/bin/lib/plan-matrix-assertions}"
    HARNESS="$MAIN_CHECKOUT/tools/postplan-harness"

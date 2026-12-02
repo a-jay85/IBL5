@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+#
+# bin/check-plan-path-resolution — flag skill and automouse prompt code that builds a plan
+# path from the branch name, reads a plan variable its own bash block never sets, or
+# falls back to a <...> placeholder (backlog#1635).
+#
+# Rules: branch-path, unset-plan-var, placeholder-fallback.
+# Escape: put "plan-path-ok: <reason of 15+ chars>" on the flagged line
+#         (a # comment inside a fence, an HTML comment in prose).
+# Usage:  bin/check-plan-path-resolution [FILE...]   (no FILE: scan the skill and prompt corpus)
+# Exit:   0 clean, 1 hits, 2 usage error.
+# Decision record: ibl5/docs/decisions/0306-plan-path-resolution-gate.md
+# gate-backtest-argv:
+# gate-backtest-reads: .claude/* bin/automouse/*
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+ROOT=$(git rev-parse --show-toplevel)
+export ROOT
+exec python3 - "$@" <<'PY'
+import os, re, subprocess, sys
+
+MIN_REASON = 15                                                    # [M]
+SHELL_TAGS = {"bash", "sh", "shell", "zsh"}                        # [M]
+PLAN_VARS = ("PLAN_PATH", "PLAN_FILE", "PLAN")
+PATHSPECS = [":(glob).claude/skills/**/*.md", ":(glob).claude/commands/**/*.md",
+             ":(glob).claude/agents/*.md", ":(glob).claude/review-shared/*.md",
+             ":(glob)bin/automouse/prompt*"]
+FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)")
+FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
+COMMENT_RE = re.compile(r"(^|\s)#.*$")                             # [M]
+SPAN_RE = re.compile(r"`([^`\n]+)`")
+GIT_BRANCH = r"\$\(\s*git\s+(?:rev-parse\s+--abbrev-ref|branch\s+--show-current|symbolic-ref)"
+BRANCH_PATH_RE = re.compile(r"claude-plans/[\"']?(?:\$\{?([A-Za-z_][A-Za-z0-9_]*)|(" + GIT_BRANCH + r"))")
+BRANCH_SRC_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=[\"']?" + GIT_BRANCH)
+PLACEHOLDER_RE = re.compile(r"\$\{([A-Z_]*PLAN(?:_PATH|_FILE)?):-<")
+RESOLVE_RE = re.compile(r"\bresolve_plan_file\b")
+ESCAPE_RE = re.compile(r"plan-path-ok:\s*(.*?)\s*(?:-->)?\s*$")
+USAGE = "usage: bin/check-plan-path-resolution [FILE...]"
+
+def die_usage(msg):
+    sys.stderr.write("check-plan-path-resolution: " + msg + "\n" + USAGE + "\n")
+    sys.exit(2)
+
+def ref_re(var):
+    return re.compile(r"\$\{?" + var + r"(?![A-Za-z0-9_])")
+
+def assigns(var, line):
+    if var == "PLAN_FILE" and RESOLVE_RE.search(line):            # [M]
+        return True
+    if (re.search(r"\$\{" + var + r":[?=]", line)
+            or re.search(r"\bfor\s+" + var + r"\s+in\b", line)
+            or re.search(r"\bread\b[^;|&]*\s" + var + r"\b", line)):
+        return True
+    m = re.search(r"(?:^|[\s;&|(!])(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)?)?" + var + "=", line)
+    if not m:
+        return False
+    rhs = line[m.end():]
+    self_ref = re.compile(r"\$" + var + r"(?![A-Za-z0-9_])|\$\{" + var + r"\}")
+    return not self_ref.search(rhs)                                # [M]
+
+def is_branch_var(name, branch_vars):
+    if "branch" in name.lower() or name in branch_vars:            # [M]
+        return True
+    return False
+
+BRANCH_DETAIL = ("plan path built from a branch-derived value; resolve it by running "
+                 "resolve_plan_file (bin/lib/plan-resolve.sh) under bash -c, because "
+                 "sourcing it into zsh fails")
+PLACEHOLDER_DETAIL = ("${<VAR>:-<...>} turns an unsubstituted placeholder into the plan path; "
+                      "assign the placeholder plainly or resolve the path")
+
+def split_file(text):
+    """Return (fences, prose). fences = [(tag, [(no, raw)])], prose = [(no, raw)]."""
+    fences, prose = [], []
+    cur = None
+    fch, flen = "", 0
+    for no, raw in enumerate(text.split("\n"), 1):
+        if cur is None:
+            m = FENCE_OPEN_RE.match(raw)
+            if m:
+                fch, flen = m.group(1)[0], len(m.group(1))
+                cur = (m.group(2).lower(), [])
+            else:
+                prose.append((no, raw))
+        else:
+            m = FENCE_CLOSE_RE.match(raw)
+            if m and m.group(1)[0] == fch and len(m.group(1)) >= flen:
+                fences.append(cur)
+                cur = None
+            else:
+                cur[1].append((no, raw))
+    if cur is not None:
+        fences.append(cur)
+    return fences, prose
+
+def scan(path, shown, hits):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    fences, prose = split_file(text)
+    branch_vars = set(BRANCH_SRC_RE.findall(text))
+
+    def report(no, raw, rule, detail):
+        m = ESCAPE_RE.search(raw)
+        if m and len(m.group(1)) >= MIN_REASON:
+            return
+        hits.append(f"{shown}:{no}: [{rule}] {detail}")
+
+    def code_checks(no, raw, code):
+        for m in BRANCH_PATH_RE.finditer(code):
+            if m.group(2) or is_branch_var(m.group(1), branch_vars):
+                report(no, raw, "branch-path", BRANCH_DETAIL)
+                break
+        if PLACEHOLDER_RE.search(code):
+            report(no, raw, "placeholder-fallback", PLACEHOLDER_DETAIL)
+
+    assigned = {v: False for v in PLAN_VARS}
+    for tag, lines in fences:
+        stripped = [(no, raw, COMMENT_RE.sub("", raw)) for no, raw in lines]
+        for no, raw, code in stripped:
+            code_checks(no, raw, code)
+            for v in PLAN_VARS:
+                if assigns(v, code):
+                    assigned[v] = True
+        if tag not in SHELL_TAGS:
+            continue
+        for v in PLAN_VARS:
+            rx = ref_re(v)
+            if any(assigns(v, code) for _, _, code in stripped):
+                continue
+            for no, raw, code in stripped:
+                if rx.search(code):
+                    report(no, raw, "unset-plan-var",
+                           v + " is read but this block never assigns it; each fence runs in a "
+                           "fresh shell, so re-derive it in the block")
+                    break
+
+    for no, line in prose:
+        for span in SPAN_RE.findall(line):
+            code_checks(no, line, span)
+            if not re.search(r"\s", span.strip()):                 # [M]
+                continue
+            for v in PLAN_VARS:
+                if ref_re(v).search(span) and not assigned[v]:
+                    report(no, line, "unset-plan-var",
+                           v + " is read in an inline command but no block in this file assigns it")
+
+def main():
+    args = sys.argv[1:]
+    root = os.environ["ROOT"]
+    hits = []
+    for arg in args:
+        if arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        if arg.startswith("-"):
+            die_usage("unknown flag: " + arg)                      # [M]
+        if not os.path.isfile(arg):
+            die_usage("no such file: " + arg)
+    if args:
+        for arg in args:
+            scan(arg, arg, hits)
+    else:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--"] + PATHSPECS,
+                             capture_output=True, check=False)
+        if out.returncode != 0:
+            die_usage("git ls-files failed")
+        for rel in sorted(p for p in out.stdout.decode().split("\0") if p):
+            scan(os.path.join(root, rel), rel, hits)
+    for h in hits:
+        print(h)
+    if hits:
+        sys.stderr.write(f"check-plan-path-resolution: {len(hits)} hit(s)\n")
+        return 1
+    return 0
+
+sys.exit(main())
+PY

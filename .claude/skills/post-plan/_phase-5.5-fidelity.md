@@ -1,6 +1,6 @@
 ---
 description: /post-plan Phase 5.5 — plan-intent fidelity review (a carry-forward gate that skips the spawn on an unchanged tree and plan, otherwise one Opus reviewer spawn, plus one bounded re-review after remediation), verdict parse, remediation, and sticky merge-digest comment.
-last_verified: 2026-11-29
+last_verified: 2026-12-01
 ---
 
 # /post-plan Phase 5.5: plan-intent fidelity review & merge digest
@@ -211,13 +211,13 @@ For findings tagged `[unplanned-scope]`, both engines use one classifier, but on
 
 On a plan-blind run the runner builds `plan.md` as the plan-blind marker plus the backed comment amendments. It writes the bare marker when there are none, when the comments are unreadable, or when a plan file may exist for the branch.
 
-On the skill engine, when the plan has an `## Owner amendments` section, run the backing check below before you act on any tagged line. Anyone who can edit the plan can write an entry there, so an entry alone proves nothing. `<plan>` is the same absolute path the classifier command takes. The `${VAR:-...}` defaults let a test drive the block. A live run never sets them.
+On the skill engine, when the plan has an `## Owner amendments` section, run the backing check below before you act on any tagged line. Anyone who can edit the plan can write an entry there, so an entry alone proves nothing. The block resolves the plan with resolve_plan_file from bin/lib/plan-resolve.sh, run under bash, and a run given a `--plan` override prefixes the block with `AMEND_PLAN=<that path>`. The `${VAR:-...}` defaults let a test drive the block. A live run never sets them.
 
 ```bash
 # phase 5.5 amendment backing
 PR_NUM=$(gh pr view --json number --jq '.number')
 WT=$(git rev-parse --show-toplevel)
-AMEND_PLAN="${AMEND_PLAN:-<plan>}"
+AMEND_PLAN="${AMEND_PLAN:-$(bash -c 'source "$(git rev-parse --show-toplevel)/bin/lib/plan-resolve.sh"; resolve_plan_file; printf %s "$PLAN_FILE"')}"
 AMEND_COMMENTS="${AMEND_COMMENTS:-/tmp/post-plan-amend-comments-$PR_NUM.json}"
 rm -f "$AMEND_COMMENTS"
 if gh api "repos/a-jay85/IBL5/issues/$PR_NUM/comments" --paginate --jq '.[]' > "$AMEND_COMMENTS" \

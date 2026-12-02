@@ -723,6 +723,13 @@ jobs:
       - name: Run bin/test-check-exit-code-handling
         if: ${{ !cancelled() }}
         run: bin/test-check-exit-code-handling
+      # plan-path-resolution harness + gate (backlog#1635)
+      - name: Run bin/test-check-plan-path-resolution
+        if: ${{ !cancelled() }}
+        run: bin/test-check-plan-path-resolution
+      - name: Check plan path resolution in skills and prompts
+        if: ${{ !cancelled() }}
+        run: bin/check-plan-path-resolution
       - name: Notify jobs alert on cancelled needs
         if: ${{ !cancelled() }}
         run: |

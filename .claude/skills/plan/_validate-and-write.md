@@ -96,6 +96,7 @@ Write the validated plan (with corrected matrix if Step 4 required fixes) to the
 Then run the mechanical linter on each plan file you wrote and fix anything it reports, in-place, until it exits clean:
 
 ```bash
+PLAN_PATH="$HOME/claude-plans/<slug>.md"
 bin/check-plan --require-must-preserve "$PLAN_PATH"
 ```
 
@@ -106,6 +107,7 @@ It enforces the deterministic gates from Step 4 (matrix present, no false manual
 `bin/check-plan` does not check that the paths a plan cites actually exist. Run the staleness guard on the same file:
 
 ```bash
+PLAN_PATH="$HOME/claude-plans/<slug>.md"
 bin/check-plan-staleness "$PLAN_PATH"
 ```
 

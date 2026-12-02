@@ -237,7 +237,9 @@ final class MigrationDownSqlIntegrationTest extends DatabaseTestCase
 
     /**
      * Run up text the way AswStaleRosterMigrationTest does: strip `--` comments,
-     * split on `;`, and skip CREATE TABLE statements (DDL would commit).
+     * split on `;`, and skip the statements that would commit the DatabaseTestCase
+     * transaction: CREATE TABLE (DDL), plus an up file's own START TRANSACTION and
+     * COMMIT. The rows those two wrap then run inside the test transaction.
      */
     private function runUp(string $upSql): void
     {
@@ -245,7 +247,7 @@ final class MigrationDownSqlIntegrationTest extends DatabaseTestCase
 
         foreach (explode(';', $upSql) as $statement) {
             $statement = trim($statement);
-            if ($statement === '' || stripos($statement, 'CREATE TABLE') === 0) {
+            if ($statement === '' || preg_match('/^(CREATE\s+TABLE|START\s+TRANSACTION|COMMIT)\b/i', $statement) === 1) {
                 continue;
             }
             $this->db->query($statement);

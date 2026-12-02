@@ -2197,7 +2197,7 @@ FROM (
         WHEN 'playoffs-rd1-gm4-7' THEN 10 WHEN 'playoffs-rd1-gm1-3' THEN 11
         WHEN 'heat-wb' THEN 12 WHEN 'heat-lb' THEN 13 ELSE 99
       END ASC, s.id DESC
-  ) AS rn FROM ibl_plr_snapshots s WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason'
+  ) AS rn FROM ibl_plr_snapshots s WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason' AND s.snapshot_phase NOT LIKE 'offseason%'
 ) snap
 LEFT JOIN ibl_franchise_seasons fs
   ON snap.teamid = fs.franchise_id AND snap.season_year = fs.season_ending_year

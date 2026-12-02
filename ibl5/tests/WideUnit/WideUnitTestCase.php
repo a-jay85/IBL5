@@ -19,7 +19,7 @@ use Tests\WideUnit\Mocks\MockDatabase;
  *   {
  *       public function testCompleteWorkflow(): void
  *       {
- *           $this->mockDb->setQueryResult('SELECT...', [['id' => 1]]);
+ *           $this->mockDb->onQuery('SELECT...', [['id' => 1]]);
  *           // ... run workflow
  *           $this->assertQueryExecuted('UPDATE...');
  *       }

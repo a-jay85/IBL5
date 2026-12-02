@@ -1,6 +1,6 @@
 ---
 description: Side-by-side comparison of two players' ratings, current season stats, and career stats with jQuery UI autocomplete search.
-last_verified: 2026-11-21
+last_verified: 2026-12-02
 ---
 
 # ComparePlayers Module
@@ -179,7 +179,7 @@ $service = new \ComparePlayers\ComparePlayersService($repository);
 $view = new \ComparePlayers\ComparePlayersView();
 
 // Get player names for autocomplete
-$playerNames = $service->getPlayerNames();
+$playerNames = $repository->getAllPlayerNames();
 
 // Display search form
 echo $view->renderSearchForm($playerNames);

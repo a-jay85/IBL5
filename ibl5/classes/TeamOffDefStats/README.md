@@ -1,6 +1,6 @@
 ---
 description: League-wide team offensive and defensive statistics via a single bulk JOIN query replacing per-team N+1 calls.
-last_verified: 2026-11-21
+last_verified: 2026-12-02
 ---
 
 # TeamOffDefStats Module
@@ -18,7 +18,7 @@ Displays comprehensive league statistics including:
 
 ## Performance Improvement
 
-**Before refactoring:** 30+ database queries (one per team via `TeamStats::withTeamName()`)
+**Before refactoring:** 30+ database queries (one per team via `TeamStats::withTeamName()`) <!-- symref-ok: names the removed procedural helper -->
 
 **After refactoring:** 1 database query (bulk JOIN across all teams)
 
@@ -171,7 +171,7 @@ vendor/bin/phpunit tests/TeamOffDefStats/
 
 When migrating from the old procedural code:
 
-1. The old code used `TeamStats::withTeamName()` in a loop (N+1 queries)
+1. The old code used `TeamStats::withTeamName()` in a loop (N+1 queries) <!-- symref-ok: names the removed procedural helper -->
 2. The new code uses `TeamOffDefStatsRepository::getAllTeamStats()` (1 query)
 3. Points are now calculated via `StatsFormatter::calculatePoints()` instead of relying on `TeamStats` properties
 4. All output is now sanitized via `HtmlSanitizer::safeHtmlOutput()`

@@ -1,6 +1,6 @@
 ---
 description: Testing philosophy, conventions, and requirements for IBL5.
-last_verified: 2026-10-23
+last_verified: 2026-12-02
 ---
 
 # IBL5 Testing Standards
@@ -89,6 +89,7 @@ public function testPrivateMethodLogic()
 ```
 
 ### ✅ GOOD - Testing behavior through public API
+<!-- symref-ok: illustrative test example code -->
 ```php
 public function testServiceProcessesDataCorrectly()
 {
@@ -99,6 +100,7 @@ public function testServiceProcessesDataCorrectly()
 ```
 
 ### ❌ BAD - Checking SQL query structure
+<!-- symref-ok: illustrative test example code -->
 ```php
 public function testUpdatePlayerContract()
 {
@@ -110,6 +112,7 @@ public function testUpdatePlayerContract()
 ```
 
 ### ✅ GOOD - Testing operation success
+<!-- symref-ok: illustrative test example code -->
 ```php
 public function testUpdatePlayerContractSucceeds()
 {
@@ -297,6 +300,7 @@ When writing tests that need database data:
 2. **Use transactions:** Wrap test operations in transactions that rollback
 3. **Static data preferred:** Cache frequently-used test data rather than querying repeatedly
 
+<!-- symref-ok: illustrative test example code -->
 ```php
 public function testPlayerFetch()
 {

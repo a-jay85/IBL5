@@ -145,7 +145,7 @@ Live correct form to compare against: `.github/workflows/main.yml`, the "Deploy 
 - `date -d '…'` / `date --date`: GNU-only. BSD wants `date -j -f`.
 - `readlink -f`: not on stock macOS `readlink` (it is on coreutils' `greadlink`).
 - GNU-only `stat` flags (`stat -c`) vs BSD (`stat -f`).
-- `awk` `gensub()`: gawk-only. macOS ships one-true-awk.
+- `awk` `gensub()`: gawk-only. macOS ships one-true-awk. <!-- symref-ok: gawk builtin, not repo code -->
 - `find -printf`: GNU-only.
 - `sort -V`, `xargs -r`, `cp --parents`, and `mktemp -d -t` argument shape belong to the same class.
 

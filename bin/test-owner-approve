@@ -2222,7 +2222,7 @@ prra_launch_timeout_writes_142() { # a claude call past PRRA_JOB_TIMEOUT dies on
     want_rc 0
     grep -qF 'prep job exited with no result (exit code 142)' "$FX/dm.log" 2>/dev/null || note "the waiter did not DM exit code 142: $(cat "$FX/dm.log" 2>/dev/null)"
 }
-prra_launch_empty_timeout_uses_default() {
+prra_launch_empty_timeout_uses_default() { # ${PRRA_JOB_TIMEOUT-14400} (no colon) would keep an empty value and fail this case
     fresh prra_launch_empty_timeout_uses_default
     prra_claude_shim 0 2
     touch "$FX/launchctl.run"

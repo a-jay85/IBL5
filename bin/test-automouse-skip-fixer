@@ -631,6 +631,14 @@ test_ignored_changed() {
     no_call 'post-plan-now' "exclude edit: no ship"
 }
 
+test_baseline_overwrite() {
+    fx_setup
+    fx_claude 'c=$(cat "$PLAN_FILE"); c=${c/"| 1 | Alpha works | PHPUnit | post-impl | \`ibl5/tests/FooTest.php\` |"/}; printf "%s\n" "$c" > "$PLAN_FILE"; cp "$PLAN_FILE" "$(dirname "$(dirname "$PLAN_FILE")")/plan.before.md"; fixed'
+    fx_go
+    post_has "no-loosen gate" "baseline overwrite: the gate still sees the original plan"
+    no_call 'post-plan-now' "baseline overwrite: no ship"
+}
+
 test_lock_held() {
     fx_setup
     mkdir -p "$NIGHT/skip-fixer/run.lock"
@@ -1012,7 +1020,7 @@ EOF
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_loosen test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_is_work_copy test_precheck test_no_change test_scope_passed test_ignored_changed test_lock_held test_stamp_moved test_gate_files test_ship_notice test_ship_env test_no_ship test_claim_files"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_loosen test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_is_work_copy test_precheck test_no_change test_scope_passed test_ignored_changed test_baseline_overwrite test_lock_held test_stamp_moved test_gate_files test_ship_notice test_ship_env test_no_ship test_claim_files"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"

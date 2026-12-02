@@ -94,8 +94,15 @@ ignored_snapshot() {
     local common
     common=$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir) || common=""
     {
-        git -C "$WT" ls-files --others --ignored --exclude-standard --directory \
-            | grep -vE '(^|/)(__pycache__|\.pytest_cache|\.phpunit\.cache)(/|$)|\.pyc$|\.phpunit\.result\.cache$' || true
+        # List every ignored file (no --directory fold) with its content hash, so an edit
+        # inside an ignored dir shows up. Symlinks record their target path.
+        git -C "$WT" ls-files --others --ignored --exclude-standard \
+            | grep -vE '(^|/)(__pycache__|\.pytest_cache|\.phpunit\.cache)(/|$)|\.pyc$|\.phpunit\.result\.cache$' \
+            | while IFS= read -r f; do
+                if [ -L "$WT/$f" ]; then printf '%s L %s\n' "$f" "$(readlink "$WT/$f")"
+                elif [ -f "$WT/$f" ]; then printf '%s %s\n' "$f" "$(git hash-object --no-filters -- "$WT/$f" 2>/dev/null)"
+                else printf '%s\n' "$f"; fi
+            done || true
         git hash-object -- "$common/info/exclude" 2>/dev/null || true
         git -C "$WT" config --get core.excludesFile || true
     } | LC_ALL=C sort
@@ -326,6 +333,9 @@ COMMITTED=$(git -C "$WT" rev-parse HEAD)
 [ "$WORK_SHA" != "$PLAN_SHA" ] || [ "$committed" = 1 ] || fail_fix "fixer changed nothing" "the plan and the tree are unchanged"
 
 # Every gate runs from MAIN, so the worktree cannot supply its own checker.
+# The session can write $RUN_DIR; rebuild the baseline from memory and prove it before the gate.
+printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
+[ "$(git hash-object -- "$RUN_DIR/plan.before.md")" = "$PLAN_SHA" ] || fail_fix "baseline plan" "plan.before.md does not match the plan hash"
 if ! gate_out=$("$MAIN/bin/check-plan-no-loosen" --before "$RUN_DIR/plan.before.md" --after "$PLAN" --repo "$WT" --base "$BASE" --scope "$scope" --branch-base origin/master); then
     reason=${gate_out%%$'\n'*}
     fail_fix "no-loosen gate" "${reason:-the gate gave no reason; see the log}"

@@ -32,8 +32,8 @@ Exempt: comments, quoted text outside `$(...)`, `[ -n "$(git ...)" ]` emptiness 
 ## Consequences
 
 - Positive: a new unquoted name listing fails the PR with the file and line.
-- Positive: the existing sites never block an unrelated PR. A renamed file is diffed against its old path, so a plain `git mv` keeps its old sites quiet.
-- Negative: git cannot pair a copy, or a rename below its 50% similarity cut, with the old path. The gate reads that file as new, and every old site in it becomes a hit.
+- Positive: the existing sites never block a PR that leaves their files in place.
+- Negative: the wrapper diffs each file by its new path only. A renamed or copied file reads as new, so a plain `git mv` of a script turns every old site in it into a hit. Harness case `since_rename_reports_old_sites` pins this until the wrapper passes both paths to `git diff -M`.
 - Negative: the existing sites stay until the follow-up sweep issue filed with this change lands.
 - Negative: the matcher reads text. It misses heredoc bodies, `eval`, a git binary held in a variable (`$GIT diff`), git aliases and `git status --porcelain`.
 

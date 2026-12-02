@@ -1,12 +1,14 @@
 ---
 description: Playwright E2E testing rules, Docker requirements, and actionability pitfalls.
 paths: ibl5/tests/e2e/**/*.ts
-last_verified: 2026-12-02
+last_verified: 2026-12-09
 ---
 
 # Playwright E2E Testing Rules
 
 Production-learned pitfalls (CSRF/session isolation, hx-boost waits, PRG `waitForURL` races, selector clashes, seed traps) live in the companion `playwright-gotchas.md`.
+
+CI notes, VR manifest rules and the auth-throttling reset: `playwright-ci-vr.md`.
 
 ## Commands
 
@@ -175,20 +177,10 @@ CI also runs `bin/check-playwright-weak-assertions` on PR lines. Rules and escap
 - **`helpers/navigation.ts`** `gotoWithRetry(page, url)` — retries up to 5× with back-off when PHP's built-in server returns blank pages under parallel load. Use instead of bare `page.goto()` in load-sensitive tests (e.g. mobile).
 - **`smoke/htmx.spec.ts`** nav-marker pattern — set `data-htmx-marker` on `nav.fixed` before an action, check it persists to verify an HTMX swap (no full reload). Only works for inline-rendering forms (search, depth chart), not `HX-Redirect` forms.
 
-## CI Workflow Notes
-
-E2E runs in `.github/workflows/e2e-tests.yml`:
-
-- **PHP built-in server** with `ibl5/router.php` replaces Apache (handles the single `api/v1/*` rewrite; returns `false` otherwise).
-- **Seed data** in `ibl5/tests/e2e/fixtures/ci-seed.sql` — update when new tests need new tables/rows.
-- **Bcrypt hashes contain `$`** that bash expands in unquoted heredocs. Use single-quoted heredocs (`<<'EOF'`) with `getenv()` in PHP, or pipe from PHP directly.
-- **Secrets:** `IBL_TEST_USER`, `IBL_TEST_PASS` as repo secrets.
-
 ## Worktree & Environment Gotchas
 
 - **`bin/test e2e`** is the front door. Inside a worktree it runs `bin/e2e-wt <slug>` with the slug derived for you; on the main checkout it runs `ibl5/bin/e2e-local`. Run `bin/wt-stack start <slug> --seed` first in a worktree, and stop it per `.claude/rules/workflow-continuity.md` § Worktree Setup.
 - **`bin/e2e-wt <name>`** runs Playwright from the worktree's `ibl5/`. Test files and `BASE_URL` both resolve to the worktree, so TS changes are picked up with no extra steps. Call it directly for agent and background runs: `bash-guard` allows `run_in_background` only for a command matching `e2e-wt`.
-- **Login/registration tests can trip auth throttling** (`auth_users_throttling` accumulates failures). If `auth.setup.ts` fails with "Too many login attempts": `DELETE FROM auth_users_throttling WHERE 1=1;`. CI is unaffected (fresh DB per run).
 
 ## Completion Criteria
 
@@ -198,19 +190,5 @@ E2E runs in `.github/workflows/e2e-tests.yml`:
 4. Public tests use empty storageState; authenticated tests import from `fixtures/auth`.
 
 ## Visual Regression Manifest
-
-`ibl5/tests/e2e/vr-manifest.ts` is the single source of truth for VR coverage; `visual-regression.spec.ts` consumes it — never add rows to the spec directly.
-
-**Filenames** are derived mechanically by `snapshotFilename()` (desktop suffix and `default` state are elided):
-```
-{name}.png · {name}-mobile.png · {name}-{state}.png · {name}-tab-{tab.key}.png
-{name}-{state}-mobile.png · {name}-tab-{tab.key}-mobile.png
-```
-
-**Add a module:** one `VrRow` in `VR_MANIFEST` (set `viewports`/`states`/`htmxTabs`), then run with `--update-snapshots` to generate the baseline PNG.
-
-**Running VR locally needs its own config.** `playwright.config.ts` excludes the spec (`testIgnore: [… /visual-regression/ …]`), so a plain `bunx playwright test` never runs it. Use `cd ibl5 && bunx playwright test --config=playwright.visual.config.ts`, against a stack from `bin/wt-stack start <name> --seed` (stop it per `.claude/rules/workflow-continuity.md` § Worktree Setup). Baselines built from dev data mismatch CI wholesale.
-
-**Coverage:** CI runs `bin/vr-changed-coverage` (`e2e-tests.yml`) to report VR rows missing for changed files.
 
 **Baseline regen via the `update-baselines` label — add the label AFTER creating the PR.** `.github/workflows/e2e-tests.yml` bypasses its path filter only when `github.event.action == 'labeled'`. A PR created *with* the label fires `opened`, the path filter finds no source change, Visual Regression is skipped entirely, and the regen never runs. So never `gh pr create --label update-baselines` — create the PR, then add the label as a separate action (or remove and re-add it). Prefer this CI flow over local `--update-snapshots`; baselines must come from the CI seed.

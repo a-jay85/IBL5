@@ -41,7 +41,7 @@ class BoxScoresTeamsNameColumnTest extends DatabaseTestCase
         $stmt->close();
 
         self::assertNotNull($row, "$table.name column not found");
-        self::assertSame(16, (int) $row['maxlen']);
+        self::assertSame(32, (int) $row['maxlen']);
         self::assertSame('NO', $row['IS_NULLABLE'], "$table.name must be NOT NULL");
         // MariaDB reports an empty-string default as the quoted literal ('').
         self::assertSame('', trim((string) $row['COLUMN_DEFAULT'], "'"), "$table.name must default to ''");

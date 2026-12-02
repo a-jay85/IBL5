@@ -133,7 +133,7 @@ class BoxscoreView implements BoxscoreViewInterface
                 <?php endforeach; ?>
             </div>
             <div class="all-star-rename__form">
-                <input type="text" class="all-star-rename__input" maxlength="16" placeholder="Team name&hellip;" />
+                <input type="text" class="all-star-rename__input" maxlength="32" placeholder="Team name&hellip;" />
                 <button type="button" class="ibl-btn ibl-btn--primary all-star-rename__btn">Rename</button>
             </div>
             <div class="all-star-rename__status"></div>

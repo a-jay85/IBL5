@@ -259,9 +259,10 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// Proof: jsb-native/re-artifacts/jsb-J24-transition-3pt-ADJUDICATION-20260723.md.
 		// Set UnfaithfulPutback3pt=true to restore the 2026-07-22-to-2026-07-23
 		// reachable-3pt behavior as an A/B arm only.
-		if origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback3pt {
-			threePtW = 0
-		}
+		// The selector keeps the 3pt weight in its roll total and rejects a
+		// putback's 3pt and turnover codes by rolling again (parity row pl-0011),
+		// so the putback flag goes to the selector and threePtW stays whole.
+		putback := origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback3pt
 		in := outcomeInputs{
 			twoPtWeight:    twoPtW,
 			threePtWeight:  threePtW,
@@ -269,15 +270,25 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			turnoverWeight: tovW,
 		}
 		if gs.outcomeDiag != nil {
-			// eligible3pt is false exactly when the OReb-continuation suppression zeroed
-			// threePtW above — the faithful default (UnfaithfulPutback3pt=false); true only
-			// when UnfaithfulPutback3pt is set (the A/B arm).
-			elig := origin != result.OriginOffReb || gs.freeze.UnfaithfulPutback3pt
-			gs.outcomeDiag.Add(twoPtW, threePtW, tovW, in.foulWeight, elig, false /*transition*/, bh.RealLifeMIN == 0)
+			// eligible3pt is false exactly when the selector rejects a putback 3pt —
+			// the faithful default (UnfaithfulPutback3pt=false); true only when
+			// UnfaithfulPutback3pt is set (the A/B arm). The diagnostic records the 3pt
+			// weight as 0 on an ineligible trip, as it did before the selector port.
+			diag3pt := threePtW
+			if putback {
+				diag3pt = 0
+			}
+			gs.outcomeDiag.Add(twoPtW, diag3pt, tovW, in.foulWeight, !putback, false /*transition*/, bh.RealLifeMIN == 0)
 		}
 
 		fm, sc := gs.lateGameForcing(scoreDiff, bh)
-		path := selectOutcome(in, fm, sc, false, gs.freeze.SuppressW4Rescale, gs.rng)
+		// JSB clears the shot-clock flag on a putback before the selector call:
+		// with both flags set the selector would reject every code. The forced-make
+		// flag never reaches the selector; the fm branch below overrides the path.
+		path := selectOutcome(in, putback, sc && !putback, false, gs.freeze.SuppressW4Rescale, gs.rng)
+		if path == outcomeOverride {
+			path = outcome2pt // code 5 (JSB's injury event) is not ported; play a 2pt attempt
+		}
 		if pathObserver != nil {
 			pathObserver(path, false)
 		}
@@ -288,6 +299,8 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// that shoots 2 FTs only in the bonus (foulvolume.go).
 			if path == outcomeFoul {
 				observePathEnd(path, pathEndFoul)
+			} else {
+				observePathEnd(path, pathEndForcedFoul)
 			}
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, true, periodIdx) {
 				retainedFoul = true

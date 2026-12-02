@@ -102,13 +102,15 @@ func TestLiveMap_Code3EndsInFoul(t *testing.T) {
 	t.Logf("LIVE_MAP code3 share=%.4f%% (trace 610/6507 = 9.37%%)", 100*float64(m.picks[outcomeFoul])/float64(m.pickSize))
 }
 
-// Every code-4 pick ends as an offensive foul, a steal, or a plain turnover.
+// Every code-4 pick ends as an offensive foul, a steal, or a plain turnover,
+// except on a forced-make trip: the forced-make flag sends any pick to the foul
+// handler, and the selector no longer bars code 4 there.
 func TestLiveMap_Code4EndsInTurnoverPath(t *testing.T) {
 	m := liveMap(t)
 	e := m.ends[outcomeTurnover]
-	sum := e[pathEndOffensiveFoul] + e[pathEndSteal] + e[pathEndTurnover]
+	sum := e[pathEndOffensiveFoul] + e[pathEndSteal] + e[pathEndTurnover] + e[pathEndForcedFoul]
 	if sum != m.picks[outcomeTurnover] {
-		t.Errorf("code 4: %d picks, %d offensive-foul + steal + turnover ends; want equal", m.picks[outcomeTurnover], sum)
+		t.Errorf("code 4: %d picks, %d offensive-foul + steal + turnover + forced-foul ends; want equal", m.picks[outcomeTurnover], sum)
 	}
 	if e[pathEndFoul] != 0 {
 		t.Errorf("code 4 reached the foul handler %d times, want 0", e[pathEndFoul])

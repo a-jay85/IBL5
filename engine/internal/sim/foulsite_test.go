@@ -9,12 +9,14 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/result"
 )
 
-// TestEveryFoulCarriesSite runs the golden fixture two seeds past its golden
-// seed and checks the J27 pass-3 foul-site tag: no EventFoul is left at
+// TestEveryFoulCarriesSite runs the golden fixture at its golden seed and
+// checks the J27 pass-3 foul-site tag: no EventFoul is left at
 // FoulSiteUnknown, and both a 2pt shooting foul and a non-shooting foul
 // appear, so the callers pass distinct sites rather than one constant. The
 // seed is the first offset where one game holds both sites. Re-picked
-// 2026-12-02 after the pl-0013 pass-target draw shifted the stream.
+// 2026-12-02 after the pl-0013 pass-target draw shifted the stream, and again
+// the same day (offset 2 to offset 0) after the pl-0011 play-outcome selector
+// port did.
 func TestEveryFoulCarriesSite(t *testing.T) {
 	in, err := os.ReadFile(filepath.Join("testdata", "bundle.json"))
 	if err != nil {
@@ -24,7 +26,7 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed+2)
+	res := Simulate(b, b.Seed)
 
 	counts := map[result.FoulSite]int{}
 	fouls := 0

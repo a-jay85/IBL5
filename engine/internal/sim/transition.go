@@ -99,7 +99,7 @@ func transitionNet(defender onCourt) float64 {
 // runTransitionPossession resolves a fired fast break (Stage 4).
 // bh is the player the opening roll picked, so this routine draws no handler.
 // The contesting transition defender supplies the 5.0−TD net. The outcome routes through the
-// standard four-bucket selector (stealPlay=false) — a code-7 fast break runs the
+// standard four-bucket selector with no putback or shot-clock flag — a code-7 fast break runs the
 // same selector as the half-court path, per the adjudication proof in
 // jsb-native/re-artifacts/jsb-J24-transition-3pt-ADJUDICATION-20260723.md. A defensive
 // rebound or steal ending the break re-arms the fast-break flag (returned as the
@@ -162,6 +162,9 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 
 		tpath := selectOutcome(in, false, false, false, false, gs.rng)
+		if tpath == outcomeOverride {
+			tpath = outcome2pt // code 5 (JSB's injury event) is not ported; play a 2pt attempt
+		}
 		if pathObserver != nil {
 			pathObserver(tpath, true)
 		}

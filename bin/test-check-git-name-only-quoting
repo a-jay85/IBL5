@@ -213,7 +213,7 @@ if [ -n "$(git diff --name-only)" ]; then :; fi
 n=$(git ls-files | wc -l)
 git diff --quiet --name-only || true
 git ls-files --error-unmatch "$p"
-git diff --name-only >/dev/null
+git diff --name-only >/dev/null  # exit-ok: fixture text for the gate under test, not a live call
 FIX
     cat >"$d/fp.py" <<'FIX'
 """Docs: git diff --name-only output."""
@@ -296,7 +296,7 @@ case_since_added_lines_only() {
     in_dir "$d" --stats --since=base
     want_rc 0
     want_err "hits=0"
-    printf '%s\n' 'git diff --name-only HEAD~1' >>"$d/bin/a.sh"
+    printf '%s\n' 'git diff --name-only HEAD~1' >>"$d/bin/a.sh"  # exit-ok: fixture text for the gate under test, not a live call
     commit_all "$d" three
     in_dir "$d" --stats --since=base
     want_rc 1
@@ -309,10 +309,10 @@ case_since_continuation_edit() {
     # sub-case A: delete the -z continuation line
     mkrepo "$d/a"
     mkdir -p "$d/a/bin"
-    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    -z \' '    --name-only HEAD' >"$d/a/bin/c.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    -z \' '    --name-only HEAD' >"$d/a/bin/c.sh"  # exit-ok: fixture text for the gate under test, not a live call
     commit_all "$d/a" base
     git -C "$d/a" tag base
-    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/a/bin/c.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/a/bin/c.sh"  # exit-ok: fixture text for the gate under test, not a live call
     commit_all "$d/a" drop-z
     in_dir "$d/a" --stats --since=base
     want_rc 1
@@ -320,10 +320,10 @@ case_since_continuation_edit() {
     # sub-case B: edit the continuation line of an unsafe statement
     mkrepo "$d/b"
     mkdir -p "$d/b/bin"
-    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/b/bin/d.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/b/bin/d.sh"  # exit-ok: fixture text for the gate under test, not a live call
     commit_all "$d/b" base
     git -C "$d/b" tag base
-    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD~1' >"$d/b/bin/d.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD~1' >"$d/b/bin/d.sh"  # exit-ok: fixture text for the gate under test, not a live call
     commit_all "$d/b" edit
     in_dir "$d/b" --stats --since=base
     want_rc 1

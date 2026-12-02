@@ -368,7 +368,7 @@ if grep -q 'post-postplan' "$D/run.log" && grep -q 'post-postplan' "$(report_of 
     echo "ok: d6-site-post-postplan"
 else
     echo "FAIL: d6-site-post-postplan"
-    cat "$D/run.log" "$(report_of "$D")" 2>&1 | head -10
+    cat "$D/run.log" "$(report_of "$D")" 2>&1 | sed -n '1,10p'
     FAILED=1
 fi
 rm -rf "$D"

@@ -331,6 +331,20 @@ case_fire_writes_no_inbox_note() {
     h_eq "fire: no inbox note" 0 "$(cnt inbox-note)"
 }
 
+case_engine_green_rewrite_does_not_refire() {
+    sandbox engine-green
+    ledger "pl-0001:pinned:"
+    run_watch
+    h_eq "first fire" 1 "$(cnt curl)"
+    reset_logs
+    jq '.engine_green = "abc123"' "$S/parity/ledger.json" > "$S/parity/l.tmp"
+    mv "$S/parity/l.tmp" "$S/parity/ledger.json"
+    NOW=$((BASE + 3600)) run_watch
+    h_eq "engine_green rewrite alone: no fire" 0 "$(cnt curl)"
+    h_eq "engine_green rewrite alone: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "the note says nothing changed" "$(slurp "$S/log/inbox-note.argv")" "nothing changed"
+}
+
 case_open_green_unarmed_stall_dm() {
     sandbox unarmed
     ledger "pl-0001:porting:jsb-port-pl-0001"

@@ -23,7 +23,8 @@
 # the ledger's day_pr is set without merged_at, `gh pr view jsb-parity-integration`
 # lists the failed checks, and one webhook names them per head sha.
 #
-# An unchanged fire refires after 6 hours. While every active id in blockers.json
+# An unchanged fire refires after 6 hours. The ledger's engine_green field is left
+# out of "unchanged": the loop rewrites it on its own runs. While every active id in blockers.json
 # is row-scoped ("<kind>:<row>"), at least one is in the owner bucket and no fixer
 # record is open, a rerun would stop on the same blocker, so it waits 24 hours
 # instead. Before then it fires again only when the ledger, the recording,
@@ -143,6 +144,17 @@ owner_blocked() {
           and ($a | to_entries | any(.value | type == "object" and .bucket == "owner"))
           and ((.fixer.open // {}) | length == 0)' \
         "$BLOCKERS_FILE" >/dev/null 2>&1
+}
+
+# ledger_fact <ledger>: a hash of the ledger without engine_green. The loop writes
+# that field on every run that re-checks the engine, so hashing it made each fire's
+# own run look like a state change and the next hourly check fired again.
+ledger_fact() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        jq -cS 'del(.engine_green)' "$1" | sha256sum | cut -d' ' -f1
+    else
+        jq -cS 'del(.engine_green)' "$1" | shasum -a 256 | cut -d' ' -f1
+    fi
 }
 
 # blockers_fact: a hash of blockers.json, or "none" when it is missing.
@@ -418,7 +430,7 @@ main() {
         wait_note "wait:${waits:-none}" "JSB parity: waiting (${waits:-no row}). No model run fired; will retry by itself."
         return 0
     fi
-    fp="$(sha256_of "$ledger")|${recording// /_}|$FACTS"
+    fp="$(ledger_fact "$ledger")|${recording// /_}|$FACTS"
     extra="$(blockers_fact)|engine=$(engine_rev)"
     if [ -f "$LAST" ]; then
         read -r last_fp last_at last_extra < "$LAST" || true

@@ -32,7 +32,7 @@ class WaiversProcessor implements WaiversProcessorInterface
     private \Repositories\Contracts\TeamIdentityRepositoryInterface $teamIdentityRepo;
     private \Repositories\Contracts\PlayerLookupRepositoryInterface $playerLookupRepo;
     private WaiversValidatorInterface $validator;
-    private \Topics\News\NewsRepository $newsService;
+    private \Topics\News\Contracts\NewsRepositoryInterface $newsService;
     private \mysqli $db;
 
     /**
@@ -58,7 +58,7 @@ class WaiversProcessor implements WaiversProcessorInterface
         \Repositories\Contracts\TeamIdentityRepositoryInterface $teamIdentityRepo,
         \Repositories\Contracts\PlayerLookupRepositoryInterface $playerLookupRepo,
         WaiversValidatorInterface $validator,
-        \Topics\News\NewsRepository $newsService,
+        \Topics\News\Contracts\NewsRepositoryInterface $newsService,
         \mysqli $db,
         ?\Psr\Log\LoggerInterface $logger = null,
         ?Season $season = null,

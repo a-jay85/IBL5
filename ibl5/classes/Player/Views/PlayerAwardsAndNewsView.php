@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Player\Views;
 
-use Player\PlayerRepository;
+use Player\Contracts\PlayerRepositoryInterface;
 use Player\Contracts\PlayerAwardsAndNewsViewInterface;
 use Security\HtmlSanitizer;
 
@@ -18,9 +18,9 @@ use Security\HtmlSanitizer;
  */
 class PlayerAwardsAndNewsView implements PlayerAwardsAndNewsViewInterface
 {
-    private PlayerRepository $repository;
+    private PlayerRepositoryInterface $repository;
 
-    public function __construct(PlayerRepository $repository)
+    public function __construct(PlayerRepositoryInterface $repository)
     {
         $this->repository = $repository;
     }

@@ -272,6 +272,15 @@ NIGHTLY_DIR="$D"; QUEUE_DIR="$D/queue"; HANDOFF_DIR="$D/handoff"; LOG="$D/run.lo
 export NIGHTLY_DIR QUEUE_DIR HANDOFF_DIR LOG
 dispose_plan_done p.md p OPEN https://example.invalid/pr/1 claim-time
 today=$(date +%Y-%m-%d)
+# The report name carries the date dispose_plan_done read, which can differ
+# from $today when a case runs across midnight. Find the report by glob.
+report_of() {
+    local f
+    for f in "$1"/reports/*-done-p.md; do
+        printf '%s' "$f"
+        return 0
+    done
+}
 if [ -e "$D/done/p.md" ] \
    && [ ! -e "$D/queue/010-p.md" ] \
    && [ ! -L "$D/queue/010-p.md" ] \
@@ -279,8 +288,8 @@ if [ -e "$D/done/p.md" ] \
    && [ ! -f "$D/queue/p.md.failure" ] \
    && [ ! -f "$D/queue/p.md.cap-refunds" ] \
    && [ ! -f "$D/handoff/p.md.json" ] \
-   && [ -f "$D/reports/${today}-done-p.md" ] \
-   && grep -q 'https://example.invalid/pr/1' "$D/reports/${today}-done-p.md"; then
+   && [ -f "$(report_of "$D")" ] \
+   && grep -q 'https://example.invalid/pr/1' "$(report_of "$D")"; then
     echo "ok: d1-all-side-effects"
 else
     echo "FAIL: d1-all-side-effects"
@@ -311,10 +320,10 @@ export NIGHTLY_DIR QUEUE_DIR HANDOFF_DIR LOG
 d3_rc=0
 (set -euo pipefail
  dispose_plan_done p.md p OPEN https://example.invalid/pr/1 claim-time) || d3_rc=$?
-if [ "$d3_rc" -eq 0 ] && [ -f "$D/reports/${today}-done-p.md" ]; then
+if [ "$d3_rc" -eq 0 ] && [ -f "$(report_of "$D")" ]; then
     echo "ok: d3-already-absent-ok"
 else
-    echo "FAIL: d3-already-absent-ok — rc=$d3_rc report_exists=$([ -f "$D/reports/${today}-done-p.md" ] && echo yes || echo no)"
+    echo "FAIL: d3-already-absent-ok — rc=$d3_rc report_exists=$([ -f "$(report_of "$D")" ] && echo yes || echo no)"
     FAILED=1
 fi
 rm -rf "$D"
@@ -355,11 +364,11 @@ D=$(make_fixture)
 NIGHTLY_DIR="$D"; QUEUE_DIR="$D/queue"; HANDOFF_DIR="$D/handoff"; LOG="$D/run.log"
 export NIGHTLY_DIR QUEUE_DIR HANDOFF_DIR LOG
 dispose_plan_done p.md p OPEN https://example.invalid/pr/2 post-postplan
-if grep -q 'post-postplan' "$D/run.log" && grep -q 'post-postplan' "$D/reports/${today}-done-p.md"; then
+if grep -q 'post-postplan' "$D/run.log" && grep -q 'post-postplan' "$(report_of "$D")"; then
     echo "ok: d6-site-post-postplan"
 else
     echo "FAIL: d6-site-post-postplan"
-    cat "$D/run.log" "$D/reports/${today}-done-p.md" 2>&1 | head -10
+    cat "$D/run.log" "$(report_of "$D")" 2>&1 | sed -n '1,10p'
     FAILED=1
 fi
 rm -rf "$D"

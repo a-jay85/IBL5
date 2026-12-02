@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#
+# bin/check-git-name-only-quoting: keep unsafe git path listings out of new code (backlog#1628).
+#
+# Git quotes a path that holds non-ASCII bytes, a double quote, a backslash or a control
+# character when it prints a name listing, so "café.php" arrives as "caf\303\251.php" in
+# quotes. A script that reads the listing line by line, or Python that calls .split() on it,
+# then misses or mangles that file. Spaces are never quoted, so a whitespace split also
+# breaks on them. The gate flags each git call that lists paths and passes no -z:
+#   --name-only, --name-status (any subcommand, merge-tree included) and ls-files.
+#
+# -z is the only complete fix: pass it and split on NUL. A -c core.quotepath=off before the
+# subcommand is accepted too, because backlog#1628 asks for it, but it fixes non-ASCII names
+# only and leaves quotes, backslashes, control characters and spaces unhandled.
+#
+# Opt-out: end the statement with "# git-names-ok: <reason>". An empty reason is a hit.
+# Exempt: comments, quoted text outside $(...), [ -n/-z "$(git ...)" ] emptiness tests,
+# "| wc -l" counts, --quiet, --exit-code, --error-unmatch, and stdout sent to /dev/null.
+# A -z outside the git call's own arguments ("| sort -z", xargs -0) does not count.
+#
+# Scope: shell, workflow YAML (run: lines and blocks) and Python argv lists under bin,
+# ibl5/bin, .claude/review-shared/scripts, .github/workflows and tools. Test harnesses,
+# fixtures/ and tests/ paths are excluded: they hold deliberate bad forms. In --since mode
+# only statements with an added or touched line are reported, so the ~90 existing sites
+# never block. A deleted continuation line counts as touching its statement.
+#
+# FILE mode scans the given files whole. --since=<ref> diffs the working tree against the
+# merge-base with <ref>; the base is passed in and never derived from repo state.
+#
+# gate-backtest-argv: --since={base}
+# gate-backtest-reads: bin ibl5/bin .claude/review-shared/scripts .github/workflows tools
+#
+# Bash 4+ (see .claude/rules/shell-portability.md). The matcher is bin/lib/git-name-only-quoting.py.
+#
+# Exit codes: 0 = pass, 1 = hit found, 2 = usage or git error.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/git-name-only-quoting.py"
+
+USAGE="usage: bin/check-git-name-only-quoting [--stats] (--since=<ref> | FILE...)"
+
+usage() {
+    echo "$USAGE"
+}
+
+usage_error() {
+    echo "$1" >&2
+    exit 2
+}
+
+STATS=0
+SINCE=""
+FILES=()
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h) usage; exit 0 ;;
+        --stats) STATS=1 ;;
+        --since=?*) SINCE="${arg#--since=}" ;;
+        --since|--since=) usage_error "use --since=<ref>" ;;
+        -*) usage_error "unknown flag: $arg" ;;
+        *) FILES+=("$arg") ;;
+    esac
+done
+
+if [ -z "$SINCE" ] && [ "${#FILES[@]}" -eq 0 ]; then
+    echo "$USAGE" >&2
+    exit 2
+fi
+if [ -n "$SINCE" ] && [ "${#FILES[@]}" -gt 0 ]; then
+    usage_error "--since and FILE arguments are exclusive"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+: >"$TMP/manifest"
+
+if [ -z "$SINCE" ]; then
+    for f in "${FILES[@]}"; do
+        [ -f "$f" ] || usage_error "no such file: $f"
+        printf '%s\0%s\0%s\0' "$f" "$f" ALL >>"$TMP/manifest"
+    done
+else
+    SCAN_PATHSPEC=(bin ibl5/bin .claude/review-shared/scripts .github/workflows tools
+        ':(exclude)bin/test-*' ':(exclude,glob)**/fixtures/**'
+        ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py')
+    ROOT="$(git rev-parse --show-toplevel)" || usage_error "not inside a git repository"
+    if ! git -C "$ROOT" rev-parse --verify --quiet "${SINCE}^{commit}" >/dev/null; then
+        usage_error "--since=$SINCE does not resolve to a commit"
+    fi
+    MB="$(git -C "$ROOT" merge-base "$SINCE" HEAD)" || usage_error "git merge-base failed"
+    git -C "$ROOT" diff -z --name-only --diff-filter=ACMR "$MB" -- "${SCAN_PATHSPEC[@]}" \
+        >"$TMP/names" || usage_error "git diff failed"
+    mapfile -d '' -t NAMES <"$TMP/names"
+    if [ "${#NAMES[@]}" -eq 0 ]; then
+        echo "check-git-name-only-quoting: 0 files touched since $SINCE" >&2
+        exit 0  # empty range: nothing touched
+    fi
+    i=0
+    for f in "${NAMES[@]}"; do
+        git -C "$ROOT" diff -U0 --no-color --no-ext-diff "$MB" -- ":(literal)$f" >"$TMP/hunks.$i" || usage_error "git diff failed"
+        printf '%s\0%s\0%s\0' "$f" "$ROOT/$f" "$TMP/hunks.$i" >>"$TMP/manifest"
+        i=$((i + 1))
+    done
+fi
+
+PYARGS=()
+if [ "$STATS" -eq 1 ]; then
+    PYARGS+=(--stats)
+fi
+rc=0
+python3 -I "$LIB" --manifest "$TMP/manifest" ${PYARGS[@]+"${PYARGS[@]}"} || rc=$?
+exit "$rc"

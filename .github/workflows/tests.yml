@@ -766,6 +766,13 @@ jobs:
         run: |
           bin/test-check-loop-stdin-consumed-by-child
           bin/check-loop-stdin-consumed-by-child --stats
+      # git-name-only-quoting: git quotes non-ASCII, quote and backslash names in
+      # --name-only, --name-status and ls-files output unless -z is passed
+      # (backlog#1628). This job checks out at depth 1, so the diff-only gate runs
+      # in pr-meta-checks.yml; this step runs its harness on every push and PR.
+      - name: Check git name-listing gate harness
+        if: ${{ !cancelled() }}
+        run: bin/test-check-git-name-only-quoting
       # claude-cli: a claude -p call with no timeout hangs its caller, 2>&1 inside a
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run

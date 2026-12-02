@@ -1,0 +1,3 @@
+# fence-blind-ok: per-row check, a fenced row can only add a finding
+_seen=1
+done < "$MATRIX_FILE"

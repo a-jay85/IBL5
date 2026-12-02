@@ -1,0 +1,5 @@
+# Pre-fix shape of gate XM in check-plan (PR #3267, occurrence 2).
+while IFS= read -r row; do
+    matrix_split "$row" || continue
+    _xm_rows+=("$MC_NUM")
+done < "$MATRIX_FILE"

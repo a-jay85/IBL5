@@ -148,7 +148,7 @@ if [ -n "$BODY_ARG" ] && [ ! -r "$BODY_ARG" ]; then
 fi
 
 # --- check for Verification Matrix header ---
-grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || exit 0
+grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || exit 0  # fence-blind-ok: presence probe, a fenced header only keeps this script running and rows come from the fence-aware walk below
 
 # --- working directory ---
 TMP=$(mktemp -d)
@@ -247,7 +247,7 @@ BEGIN { fence=0; inm=0; }
     next;
 }
 fence { next; }
-/\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+/\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: the fence toggle above skips fenced lines
 inm && /^[[:space:]]*\|/ {
     # escape literal \| so it does not split a cell
     line = $0;

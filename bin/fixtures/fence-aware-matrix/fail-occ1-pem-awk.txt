@@ -1,0 +1,6 @@
+# Pre-fix shape of the plan-exec-mutations row collector (PR #3267, occurrence 1).
+awk '
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+    inm && /^[[:space:]]*\|/ { print; next }
+    inm && !/^[[:space:]]*\|/ { inm=0 }
+' "$PLAN" > "$ROWS"

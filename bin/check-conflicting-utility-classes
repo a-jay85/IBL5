@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# <!-- no-adr: additive lint gate following the existing bin/check-* script plus static-guards step pattern (ADR-0186); no new architectural boundary -->
+#
+# bin/check-conflicting-utility-classes: fail when one element carries two Tailwind
+# utilities that set the same CSS property (backlog#1615). PR 3372 shipped
+# "gap-4 gap-3" on one div in ibl5/classes/PlayerSearch/PlayerSearchView.php until
+# review caught it. Which utility wins depends on stylesheet order, not class order.
+#
+# Scans class="..." values and single-line PHP string literals made only of
+# class-like tokens. A literal also needs one known utility with a hyphen or a
+# variant, so English prose such as "trading block table" is skipped. Two
+# different tokens clash only when they share the variant stack, the ! flag and
+# the property family. Shorthand beside longhand (p-4 px-2) is legal. Unknown
+# tokens and dynamic pieces (PHP tags, concatenation) fail open.
+#
+# Usage: bin/check-conflicting-utility-classes [--stats] [PATH...]
+#   no PATH  scan git-tracked PHP under ibl5, skipping its vendor, tests and node_modules dirs
+#   PATH     a file (any extension) or a directory (walked for *.php)
+# Exit: 0 clean, 1 conflicts found, 2 usage error or python3 missing.
+# Harness: bin/test-check-conflicting-utility-classes
+#
+# gate-backtest-argv: --stats
+# gate-backtest-reads: ibl5/*.php
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+py=$(command -v python3) || {
+    echo "check-conflicting-utility-classes: python3 not found; refusing to pass silently" >&2
+    exit 2
+}
+exec "$py" -I - "$@" <<'PYEOF'
+import os, re, subprocess, sys
+
+PROG = "check-conflicting-utility-classes"
+EXCLUDE = ("ibl5/vendor/", "ibl5/tests/", "ibl5/node_modules/")
+TOKEN_RE = re.compile(r"^[!A-Za-z0-9:_./%#\[\]()-]+$")
+PHP_TAG_RE = re.compile(r"<\?.*?\?>", re.S)
+CONCAT_RE = re.compile(r"(['\"])\s*\..*?\.\s*\1", re.S)
+ATTR_RE = re.compile(r'\bclass\s*=\s*\\?"(.*?)\\?"', re.S)
+LIT_RES = (re.compile(r"'((?:[^'\\\n]|\\.)*)'"), re.compile(r'"((?:[^"\\\n]|\\.)*)"'))
+COLOR = r"([a-z]+-(50|[1-9]00|950)|white|black|transparent|current|inherit)(/\d+)?$"
+VALUE = r"(\d+(\.\d+)?|\d+/\d+|px|auto|full|screen|min|max|fit|none|prose|first|last|[sld]v[hw]|3xs|2xs|xs|sm|md|lg|xl|[2-7]xl|\[[^\]]*\]|\([^)]*\))"
+TEXT_SIZE_RE = re.compile(r"^text-(xs|sm|base|lg|xl|[2-9]xl)$")
+TEXT_ALIGN_RE = re.compile(r"^text-(left|center|right|justify|start|end)$")
+TEXT_COLOR_RE = re.compile(r"^text-" + COLOR)
+BG_COLOR_RE = re.compile(r"^bg-" + COLOR)
+# Prefix families count only when the rest of the token is a Tailwind value, so a
+# custom class such as top-bar or w-card stays unknown.
+VALUED = [
+    ("padding", r"^p-"),
+    ("padding-x", r"^px-"),
+    ("padding-y", r"^py-"), ("padding-top", r"^pt-"), ("padding-right", r"^pr-"),
+    ("padding-bottom", r"^pb-"), ("padding-left", r"^pl-"), ("padding-start", r"^ps-"), ("padding-end", r"^pe-"),
+    ("margin", r"^m-"), ("margin-x", r"^mx-"), ("margin-y", r"^my-"), ("margin-top", r"^mt-"),
+    ("margin-right", r"^mr-"), ("margin-bottom", r"^mb-"), ("margin-left", r"^ml-"),
+    ("margin-start", r"^ms-"), ("margin-end", r"^me-"),
+    ("gap", r"^gap-"),
+    ("column-gap", r"^gap-x-"), ("row-gap", r"^gap-y-"),
+    ("width", r"^w-"), ("height", r"^h-"), ("size", r"^size-"), ("min-width", r"^min-w-"),
+    ("max-width", r"^max-w-"), ("min-height", r"^min-h-"), ("max-height", r"^max-h-"),
+    ("top", r"^top-"), ("right", r"^right-"), ("bottom", r"^bottom-"), ("left", r"^left-"),
+    ("inset", r"^inset-"), ("inset-x", r"^inset-x-"), ("inset-y", r"^inset-y-"),
+    ("z-index", r"^z-"), ("order", r"^order-"), ("opacity", r"^opacity-"),
+]
+EXACT = [
+    ("display", r"^(block|inline-block|inline|flex|inline-flex|grid|inline-grid|table|contents|flow-root|list-item)$"),
+    ("position", r"^(static|fixed|absolute|relative|sticky)$"),
+    ("flex-direction", r"^flex-(row|row-reverse|col|col-reverse)$"),
+    ("flex-wrap", r"^flex-(wrap|wrap-reverse|nowrap)$"),
+    ("justify-content", r"^justify-(start|end|center|between|around|evenly|stretch|normal)$"),
+    ("align-items", r"^items-(start|end|center|baseline|stretch)$"),
+    ("grid-template-columns", r"^grid-cols-(\d+|none|subgrid|\[[^\]]*\]|\([^)]*\))$"),
+    ("font-weight", r"^font-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$"),
+    ("line-height", r"^leading-(none|tight|snug|normal|relaxed|loose|\d+(\.\d+)?|\[[^\]]*\]|\([^)]*\))$"),
+    ("letter-spacing", r"^tracking-(tighter|tight|normal|wide|wider|widest|\[[^\]]*\]|\([^)]*\))$"),
+    ("border-radius", r"^rounded(-(none|xs|sm|md|lg|xl|2xl|3xl|full))?$"),
+    ("box-shadow", r"^shadow(-(none|2xs|xs|sm|md|lg|xl|2xl))?$"),
+    ("overflow", r"^overflow-(auto|hidden|visible|scroll|clip)$"),
+    ("overflow-x", r"^overflow-x-(auto|hidden|visible|scroll|clip)$"),
+    ("overflow-y", r"^overflow-y-(auto|hidden|visible|scroll|clip)$"),
+    ("white-space", r"^whitespace-(normal|nowrap|pre|pre-line|pre-wrap|break-spaces)$"),
+]
+FAMILY_RES = [(name, re.compile(prefix + VALUE + "$")) for name, prefix in VALUED]
+FAMILY_RES += [(name, re.compile(rx)) for name, rx in EXACT]
+
+def die_usage(msg):
+    print(f"{PROG}: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+def split_variants(tok):
+    parts, depth, cur = [], 0, ""
+    for ch in tok:
+        depth += (ch in "[(") - (ch in "])")
+        if ch == ":" and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return parts + [cur]
+
+def family_of(base):
+    if TEXT_SIZE_RE.match(base):
+        return "font-size"
+    if TEXT_ALIGN_RE.match(base):
+        return "text-align"
+    if TEXT_COLOR_RE.match(base):
+        return "text-color"
+    if BG_COLOR_RE.match(base):
+        return "background-color"
+    for name, rx in FAMILY_RES:
+        if rx.match(base):
+            return name
+    return None
+
+def key_of(tok):
+    parts = split_variants(tok)
+    variants, base = ":".join(parts[:-1]), parts[-1]
+    important = base.startswith("!") or base.endswith("!")
+    family = family_of(base.strip("!").lstrip("-"))
+    if family is None: return None
+    return (variants, important, family)
+
+def conflicts(tokens):
+    seen, out = {}, []
+    for tok in tokens:
+        key = key_of(tok)
+        if key is None:
+            continue
+        first = seen.setdefault(key, tok)
+        if first != tok:
+            out.append((key[-1], first, tok))
+    return out
+
+def scan_text(text):
+    hits, n_attr, n_lit = set(), 0, 0
+    for m in ATTR_RE.finditer(text):
+        n_attr += 1
+        line = text.count("\n", 0, m.start()) + 1
+        value = CONCAT_RE.sub("\0", PHP_TAG_RE.sub("\0", m.group(1)))
+        for seg in value.split("\0"):
+            toks = [t for t in seg.split() if TOKEN_RE.match(t)]
+            hits.update((line,) + c for c in conflicts(toks))
+    for lineno, raw in enumerate(text.split("\n"), 1):
+        for rx in LIT_RES:
+            for m in rx.finditer(raw):
+                toks = m.group(1).split()
+                if len(toks) < 2 or not all(TOKEN_RE.match(t) for t in toks):
+                    continue
+                n_lit += 1
+                # block, table and fixed are also English words. A literal counts as
+                # a class string only with a known utility holding a hyphen or variant.
+                if any(("-" in t or ":" in t) and key_of(t) for t in toks):
+                    hits.update((lineno,) + c for c in conflicts(toks))
+    return sorted(hits), n_attr, n_lit
+
+def list_files(paths):
+    if not paths:
+        try:
+            root = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+            out = subprocess.run(["git", "ls-files", "-z", "--", "ibl5/*.php"], cwd=root, capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            die_usage("cannot list tracked PHP files with git")
+        return [(f, os.path.join(root, f)) for f in out.split("\0") if f and not f.startswith(EXCLUDE)]
+    files = []
+    for p in paths:
+        if not os.path.isdir(p):
+            files.append((p, p))
+            continue
+        for d, dirs, names in os.walk(p):
+            dirs.sort()
+            files += [(os.path.join(d, n),) * 2 for n in sorted(names) if n.endswith(".php")]
+    return files
+
+def main(argv):
+    stats, paths = False, []
+    for arg in argv:
+        if arg == "--stats":
+            stats = True
+        elif arg.startswith("-"):
+            die_usage(f"unknown flag {arg}")
+        elif not os.path.exists(arg):
+            die_usage(f"no such path: {arg}")
+        else:
+            paths.append(arg)
+    files = list_files(paths)
+    findings, n_attr, n_lit = [], 0, 0
+    for label, path in files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError as exc:
+            die_usage(f"cannot read {label}: {exc}")
+        hits, a, lits = scan_text(text)
+        n_attr, n_lit = n_attr + a, n_lit + lits
+        findings += [f"{label}:{ln}: conflict {fam}: {x} {y}" for ln, fam, x, y in hits]
+    for line in findings:
+        print(line)
+    if findings:
+        print(f"{PROG}: {len(findings)} conflicting utility pair(s). Two utilities that set one CSS property on one element leave the winner to stylesheet order; delete one.", file=sys.stderr)
+    if stats:
+        print(f"stats: files={len(files)} class_attrs={n_attr} literals={n_lit} findings={len(findings)}")
+    sys.exit(1 if findings else 0)
+
+main(sys.argv[1:])
+PYEOF

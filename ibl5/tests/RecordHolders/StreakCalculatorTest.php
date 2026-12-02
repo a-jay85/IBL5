@@ -9,8 +9,8 @@ use RecordHolders\StreakCalculator;
 
 class StreakCalculatorTest extends TestCase
 {
-    /** @var callable(int): string */
-    private $resolver;
+    /** @var \Closure(int): string */
+    private \Closure $resolver;
 
     protected function setUp(): void
     {

@@ -759,6 +759,14 @@ jobs:
         run: |
           bin/test-check-claude-cli-invocation
           bin/check-claude-cli-invocation --stats
+      # conflicting-utility-classes: two Tailwind utilities that set one CSS property
+      # on one element leave the winner to stylesheet order (backlog#1615). The
+      # harness runs first so a broken matcher fails loudly.
+      - name: Check no element carries two utilities for one property
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-conflicting-utility-classes
+          bin/check-conflicting-utility-classes --stats
       # css-title-not-selector: styleTable() renames .player-view-table__title to
       # .stats-table-header, so a :not() naming only the first still hits the title
       # cell and overrides its padding (backlog#1616, PR #2897). The harness runs

@@ -23,9 +23,9 @@ final class PlayerSearchServiceTest extends TestCase
     private PlayerSearchService $service;
     private PlayerSearchValidator $validator;
     /** @var PlayerSearchRepository&\PHPUnit\Framework\MockObject\MockObject */
-    private $mockSearchRepository;
+    private PlayerSearchRepository&\PHPUnit\Framework\MockObject\MockObject $mockSearchRepository;
     /** @var PlayerRepository&\PHPUnit\Framework\MockObject\MockObject */
-    private $mockPlayerRepository;
+    private PlayerRepository&\PHPUnit\Framework\MockObject\MockObject $mockPlayerRepository;
 
     protected function setUp(): void
     {

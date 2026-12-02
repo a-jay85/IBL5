@@ -185,7 +185,7 @@ final class HttpRequestTest extends TestCase
             }
         };
 
-        $violations = $this->statelessnessViolations($stateful);
+        $violations = $this->statelessnessViolations($stateful::class);
 
         self::assertNotSame([], $violations);
         self::assertStringContainsString('db', implode("\n", $violations));
@@ -194,10 +194,10 @@ final class HttpRequestTest extends TestCase
     /**
      * Every way the statelessness invariant can be broken, as a list of reasons.
      *
-     * @param object|class-string $classOrObject
+     * @param class-string $classOrObject
      * @return list<string>
      */
-    private function statelessnessViolations(object|string $classOrObject): array
+    private function statelessnessViolations(string $classOrObject): array
     {
         $reflection = new \ReflectionClass($classOrObject);
         $violations = [];

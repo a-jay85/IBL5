@@ -87,7 +87,7 @@ stamp_moved() {
 # The row ids under the defect report's "## Failing rows" heading.
 report_rows() {
     awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$REPORT" \
-        | sed -nE 's/^UNREALISED-ASSERTION: row ([0-9]+).*/\1/p'
+        | sed -nE 's/^UNREALISED-ASSERTION: row ([^ ]+).*/\1/p'
 }
 # Ignored files the session could change outside git status, plus the ignore rules.
 ignored_snapshot() {

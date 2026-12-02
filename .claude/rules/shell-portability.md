@@ -1,6 +1,6 @@
 ---
 description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
-last_verified: 2026-11-23
+last_verified: 2026-12-02
 paths:
   - "bin/**"
   - ".claude/skills/**/*.md"
@@ -19,16 +19,19 @@ Every repo shell script runs on bash 4 or newer. macOS ships bash 3.2 at `/bin/b
 
 This allows bash 4 features but does not ask for them: existing 3.2-safe code stays as written.
 
-## BSD vs GNU `date`: use `_date_ago()`
+## BSD vs GNU `date`: pair every BSD flag with a GNU form
 
-macOS ships BSD `date`; Linux CI ships GNU `date`. Arithmetic date flags differ:
+macOS ships BSD `date`. Linux CI ships GNU `date`. The flags for date arithmetic and for parsing a date string differ:
 
 | GNU (Linux) | BSD (macOS) |
 |-------------|-------------|
-| `date -d '7 days ago'` | `date -v-7d` |
-| `date --date='...'` | no `--date` flag |
+| `date -d '7 days ago' +%F` | `date -v-7d +%F` |
+| `date -d "$s" +%s` | `date -j -f '%Y-%m-%d' "$s" +%s` |
+| `date --date="$s"` | no `--date` flag |
 
-**Fix:** use the `_date_ago <N>` helper in `bin/automouse/run` (N = number of days; days are hardcoded). It detects the platform and emits a portable timestamp. Never write raw `date -d` or `date -v` in scripts that run on both.
+Each side rejects the other's flags with empty stdout and exit 1. A fallback chain is safe in either order, unlike `stat`: `d=$(date -v-7d +%F 2>/dev/null || date -d '7 days ago' +%F)`.
+
+`bin/check-shell-portability` flags a `date` call whose flags hold `-v` or `-j` when no `date -d` or `date --date` call sits in the same statement. When the GNU form lives in another statement, such as an `else` branch, end the BSD line with `# portability-ok: <reason>`. `bin/automouse/run` defines `_date_ago <N>` for the days-ago case, and `bin/cleanup` carries a copy. Other scripts write the dual form inline.
 
 ## BSD vs GNU `stat`: GNU form first
 

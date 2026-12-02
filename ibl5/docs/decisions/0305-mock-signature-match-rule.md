@@ -1,6 +1,6 @@
 ---
 description: Decision to check every test mock against the production class it replaces, with a PHPStan rule that compares public method signatures.
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # ADR-0305: Mock Signature Match Rule
@@ -43,7 +43,7 @@ Add `PHPStanRules\RequireMockSignatureMatchesRule` (`ibl5/phpstan-rules/RequireM
 
 Production-only methods are allowed, because a mock may cover only part of the production class. A mock that extends the production class is skipped.
 
-**Escape hatch.** A mock method can carry a commented `@phpstan-ignore ibl.mockSignatureMismatch (reason)`. `reportIgnoresWithoutComments` already requires the reason.
+**Escape hatch.** The rule anchors every error to a single line. For a `class_alias()` pair that line is the `class_alias()` call in `TestAliasesBootstrap.php`. For a same-name stand-in it is the class start line. A commented `@phpstan-ignore ibl.mockSignatureMismatch (reason)` goes on that line and silences every drift for that mock. A comment on the mock method matches nothing. `reportIgnoresWithoutComments` already requires the reason.
 
 **First run.** The rule's first run found three drifts in `TestAliasesBootstrap.php`, all on the `Season` mock. The same PR fixes them. The mock constructor now matches production, and the mock-only `getSeasonPhase()` and `getSeasonEndingYear()` methods are gone. The PR also deletes the unused `Discord` mock under `tests/WideUnit/Mocks/`.
 
@@ -59,7 +59,7 @@ Production-only methods are allowed, because a mock may cover only part of the p
 - A production signature change that a mock does not follow now fails `composer run analyse:tests` with a message that names both methods.
 - Each new mock alias must use literal class names. A dynamic `class_alias()` call is reported.
 - The rule reads two files per mock pair on a cold run. The result cache skips them on a warm run.
-- A mock method added for a test helper must be non-public, or it needs a commented ignore.
+- A mock method added for a test helper must be non-public, or the mock's anchor line needs a commented ignore.
 
 ## References
 

@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-jq-index-context. Fixtures are inline: the bad lines are
+# rebuilt from the post-plan skill doc that PR 3386 shipped (line 336 of the
+# replayed doc) and its pre-change twin. No `git show` runs here, because CI's
+# checkout is shallow. Every bad fixture takes its dot from $D, so this file
+# never holds the flagged form itself and the gate passes a self-scan (H13).
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+case "${1:-}" in -h|--help) echo "usage: bin/test-check-jq-index-context"
+    echo "Runs the fixture cases for bin/check-jq-index-context."; exit 0 ;; esac
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-jq-index-context"
+SELF="$REPO_ROOT/bin/test-check-jq-index-context"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+D='.'   # every bad fixture takes its dot from $D, so this file never holds the flagged form
+mkroot() { mkdir -p "$1/bin" "$1/.claude/skills" "$1/.github/workflows"; printf 'echo ok\n' > "$1/bin/placeholder"; }
+run_case() { # <label> <want_rc> <needle or ""> <gate args...>
+    local label="$1" want="$2" pat="$3" out rc=0; shift 3
+    out="$("$GATE" "$@" 2>&1)" || rc=$?
+    if [ "$rc" -ne "$want" ]; then echo "FAIL: $label (want rc $want, got $rc)"; fail=1
+    elif [ -n "$pat" ] && ! grep -qF -- "$pat" <<< "$out"; then echo "FAIL: $label (output lacks: $pat)"; fail=1
+    else echo "ok: $label"; fi
+}
+
+# H1 the PR 3386 FSd spelling on line 336 of a deep markdown doc
+r="$T/h1"; mkroot "$r"
+{
+    n=1
+    while [ "$n" -le 334 ]; do echo "filler $n"; n=$((n + 1)); done
+    echo '     jq -r --arg ids "$ids" \'
+    echo '       '"'"'select((($ids | split("\n")) | index('"$D"'commentId|tostring)) != null) | . + {origin: "pre-existing"}'"'"' \'
+} > "$r/.claude/skills/audit.md"
+run_case "H1 FSd spelling on a deep .md continuation line flagged" 1 "audit.md:336:" --root "$r"
+
+# H2 the PR 3386 FSm spelling in bin
+r="$T/h2"; mkroot "$r"
+echo '($ids | split("\n") | index('"$D"'commentId|tostring))' > "$r/bin/tool"
+run_case "H2 FSm spelling in bin flagged" 1 "bin/tool:1:" --root "$r"
+
+# H3 the silent optional-field form
+r="$T/h3"; mkroot "$r"
+printf '%s\n' "x | index(${D}x?)" > "$r/bin/tool"
+run_case "H3 silent optional-field form flagged" 1 "bin/tool:1:" --root "$r"
+
+# H4 one root, six forms, one finding per line
+r="$T/h4"; mkroot "$r"
+{
+    printf '%s\n' "rindex(${D}x)"
+    printf '%s\n' "indices(${D}x)"
+    printf '%s\n' "index(${D}\"a b\")"
+    printf '%s\n' "index(${D}[\"a\"])"
+    printf '%s\n' "index((${D}x|tostring))"
+    printf '%s\n' "index( ${D}x)"
+} > "$r/bin/forms"
+run_case "H4 rindex flagged" 1 "bin/forms:1:" --root "$r"
+run_case "H4 indices flagged" 1 "bin/forms:2:" --root "$r"
+run_case "H4 quoted field flagged" 1 "bin/forms:3:" --root "$r"
+run_case "H4 bracket-quote field flagged" 1 "bin/forms:4:" --root "$r"
+run_case "H4 leading paren flagged" 1 "bin/forms:5:" --root "$r"
+run_case "H4 leading space flagged" 1 "bin/forms:6:" --root "$r"
+
+# H5 near misses
+r="$T/h5"; mkroot "$r"
+cat > "$r/bin/near" <<'EOF'
+x | index(.)
+x | index(.[0])
+. as $t | $a | index($t.x)
+awk '{ if (index(v, "x")) print }'
+obj.index(.x)
+load_index(.x)
+# inside `$live | index(...)` the `.` is the searched value
+x | index(..)
+EOF
+run_case "H5 near misses pass" 0 "ok: scanned" --root "$r"
+
+# H6 the pre-change line, with a bound row
+r="$T/h6"; mkroot "$r"
+cat > "$r/.claude/skills/g.md" <<'EOF'
+       '. as $t | select(($ids | split("\n") | index($t.commentId|tostring)) != null)' \
+EOF
+run_case "H6 bound-row good line passes" 0 "" --root "$r"
+
+# H7 allow marker: reason length and comment style
+r="$T/h7a"; mkroot "$r"
+printf '%s\n' "x | index(${D}x) # jq-index-ok: abcdefghijklmn" > "$r/bin/tool"
+run_case "H7 marker with 14-char reason flagged" 1 "" --root "$r"
+r="$T/h7b"; mkroot "$r"
+printf '%s\n' "x | index(${D}x) # jq-index-ok: abcdefghijklmno" > "$r/bin/tool"
+run_case "H7 marker with 15-char reason passes" 0 "" --root "$r"
+r="$T/h7c"; mkroot "$r"
+printf '%s\n' "x | index(${D}x) <!-- jq-index-ok: object input, the field holds a list -->" > "$r/.claude/skills/m.md"
+run_case "H7 html-comment marker in md passes" 0 "" --root "$r"
+
+# H8 skipped and scanned paths
+r="$T/h8a"; mkroot "$r"; mkdir -p "$r/tools/x/tests/fixtures"
+printf '%s\n' "x | index(${D}x)" > "$r/tools/x/tests/fixtures/a.txt"
+run_case "H8 fixtures dir skipped" 0 "" --root "$r"
+r="$T/h8b"; mkroot "$r"; mkdir -p "$r/tools/x"
+printf '%s\n' "x | index(${D}x)" > "$r/tools/x/data.json"
+run_case "H8 json file skipped" 0 "" --root "$r"
+r="$T/h8c"; mkroot "$r"; mkdir -p "$r/tools/x"
+printf '%s\n' "x | index(${D}x)" > "$r/tools/x/run.sh"
+run_case "H8 tools script flagged" 1 "tools/x/run.sh:1:" --root "$r"
+
+# H9 git mode reads tracked files only
+r="$T/h9"; mkroot "$r"
+git init -q "$r"
+git -C "$r" add -A
+printf '%s\n' "x | index(${D}x)" > "$r/bin/scratch"
+run_case "H9 untracked file ignored in git mode" 0 "" --root "$r"
+git -C "$r" add bin/scratch
+run_case "H9 staged file flagged in git mode" 1 "bin/scratch:1:" --root "$r"
+
+# H9b a failed git ls-files exits 2. The stub prints one real file before it
+# fails, so a gate that ignores the exit code scans that file and exits 0.
+r="$T/h9b"; mkroot "$r"
+git init -q "$r"
+git -C "$r" add -A
+mkdir -p "$T/fakegit"
+REAL_GIT="$(command -v git)"
+cat > "$T/fakegit/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${3:-}" = ls-files ]; then printf 'bin/placeholder\\0'; exit 1; fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$T/fakegit/git"
+PATH="$T/fakegit:$PATH" run_case "H9b failed git ls-files exits 2" 2 "git ls-files failed" --root "$r"
+
+# H10 find mode prunes the worktrees dir
+r="$T/h10"; mkroot "$r"; mkdir -p "$r/.claude/worktrees/wt/bin"
+printf '%s\n' "x | index(${D}x)" > "$r/.claude/worktrees/wt/bin/tool"
+run_case "H10 worktrees pruned in find mode" 0 "" --root "$r"
+
+# H11 fail closed
+r="$T/h11a"; mkdir -p "$r/bin" "$r/.github/workflows"; echo 'echo ok' > "$r/bin/p"
+run_case "H11 missing anchor exits 2" 2 "anchor missing: .claude/skills/" --root "$r"
+r="$T/h11b"; mkdir -p "$r/bin" "$r/.claude/skills" "$r/.github/workflows"
+run_case "H11 empty scan exits 2" 2 "scanned nothing" --root "$r"
+
+# H12 argument handling
+run_case "H12 unknown flag exits 2" 2 "usage:" --bogus
+run_case "H12 equals-form root exits 2" 2 "usage:" "--root=$T/h1"
+run_case "H12 bare root exits 2" 2 "usage:" --root
+run_case "H12 help exits 0" 0 "usage:" --help
+
+# H13 the new gate and harness pass a self-scan. In a git root the gate reads
+# git ls-files, and both files stay untracked until post-plan commits them, so
+# H14 alone cannot catch a line that trips the gate locally.
+r="$T/h13"; mkroot "$r"
+cp "$GATE" "$SELF" "$r/bin/"
+run_case "H13 new gate and harness pass a self-scan" 0 "" --root "$r"
+
+# H14 real tree. It includes bin/bug-pipeline-tick:402, a comment whose three
+# dots must pass because the second dot is not an identifier start.
+run_case "H14 real tree passes" 0 "ok: scanned" --root "$REPO_ROOT"
+
+# H15 the backtest reads header names every scan dir
+dirs="" reads=""
+dirs="$(grep -m1 '^SCAN_DIRS=' "$GATE")" || dirs=""
+reads="$(grep -m1 '^# gate-backtest-reads:' "$GATE")" || reads=""
+dirs="${dirs#SCAN_DIRS=}"; dirs="${dirs//\"/}"
+ok15=1
+[ -n "$dirs" ] && [ -n "$reads" ] || ok15=0
+for d in $dirs; do
+    grep -qF -- " $d/*" <<< "$reads" || ok15=0
+done
+if [ "$ok15" -eq 1 ]; then echo "ok: H15 reads header covers every scan dir"
+else echo "FAIL: H15 reads header covers every scan dir"; fail=1; fi
+
+exit "$fail"

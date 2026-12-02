@@ -7,7 +7,17 @@
 #
 # Boolean and number workflow inputs are exempt (read from `type:` in the same file):
 # their expansion is a fixed literal. Everything outside a `run:` body (with:, env:,
-# if:, name:, concurrency:) is out of scope, as are matrix/github/steps/needs/secrets.
+# if:, name:, concurrency:) is out of scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
+#
+# Deny-list: a github.* reference that overlaps an entry in the awk BEGIN block
+# fails in every run: or script: body, in workflows and composite actions alike.
+# The list covers github.head_ref, PR/issue/comment/review/discussion text, commit
+# messages, authors and committers, edit history, fork repo text, workflow_run
+# head fields, client_payload, event inputs, ref names, labels and releases.
+# Before matching, each expression is lower-cased, blanks around . and [ are
+# dropped, ['x'] and [0] are rewritten, and string literals are blanked. A
+# backslash inside an expression fails (a YAML escape can spell any field).
+# actionlint flags part of this list, in workflow files only.
 #
 # Strict mode: a workflow whose top-level on: block names pull_request_target runs
 # with a write token on PR-author-controlled event data, so there ANY ${{ }} inside
@@ -31,6 +41,7 @@ Pass the value through env: and use a quoted "$NAME" in the shell.
 Strict mode: in a workflow whose on: block names pull_request_target, any ${{ }}
 expression inside a run: body fails.
 Trigger deny: a workflow whose on: block names pull_request_target fails outright.
+Deny-list: untrusted github.* event fields fail in every run: and script: body.
 
 Arguments:
   [file ...]   workflow or action files to check
@@ -303,6 +314,7 @@ done
 if [ "$rc" -ne 0 ]; then
     echo "check-workflow-run-interpolation: pass the value through env: and read it as a quoted shell variable — see 'Select PRs to refresh' in .github/workflows/vr-refresh.yml (env: INPUT_PR: \${{ inputs.pr }} then \"\$INPUT_PR\")." >&2
     echo "check-workflow-run-interpolation: in a pull_request_target workflow every \${{ }} in a run: body fails, github.* included (ADR-0188 addendum)." >&2
+    echo "check-workflow-run-interpolation: untrusted github.* event fields (head_ref, PR/issue/comment text, workflow_run head fields, client_payload) fail in every run: and script: body (ADR-0188 addendum 2026-11-30)." >&2
     exit 1
 fi
 exit 0

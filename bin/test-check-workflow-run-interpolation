@@ -660,6 +660,10 @@ steps_case "leaves with: and if: out of scope" 0 '      - uses: actions/checkout
         with:
           ref: ${{ github.head_ref }}'
 
+help_out="$("$CHECK" --help)"
+grep -qF -- "untrusted github.* event fields" <<< "$help_out" \
+  || h_fail "--help names the deny-list" "got: $help_out"
+
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?
 expect "rejects unknown option" 2 "$rc"

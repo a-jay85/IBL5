@@ -141,7 +141,39 @@ for tool in gh jq git; do
 done
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/owner-approve.XXXXXX") || { printf 'owner-approve: mktemp failed. Nothing posted.\n' >&2; printf 'RESULT: refused\n'; exit 4; }
 _oa_detach_unlock() { if [ "$oa_lock_held" -eq 1 ]; then ljob_slot_unlock "owner-approve-$OA_PR-"; oa_lock_held=0; fi; }
-trap 'rm -rf "$tmpd"; _oa_detach_unlock' EXIT
+# _oa_exit_cleanup <status>: runs from the EXIT trap. When the run ends with an arming write
+# not yet undone (oa_label_added or oa_merge_maybe still 1: launchctl remove, a reboot's TERM,
+# Ctrl-C, or any exit that skipped _oa_refuse), it removes the label, turns auto-merge off and
+# posts a refusal. One raw attempt per write and no rate-limit waits, because launchd sends
+# SIGKILL after its grace period. Label and comment go over REST (the core bucket);
+# --disable-auto has only a GraphQL form.
+_oa_exit_cleanup() {
+    local rc=$1 notes="" how err
+    [ "${oa_label_added:-0}" = 1 ] || [ "${oa_merge_maybe:-0}" = 1 ] || return 0
+    trap '' TERM INT HUP
+    exec 1>&7 2>&7   # the signal may land inside a redirected call; fd 7 is the saved stderr
+    if [ "$oa_label_added" = 1 ]; then
+        err=$(gh api -X DELETE "repos/$OA_REPO/issues/$OA_PR/labels/human-approved" 2>&1 >/dev/null) \
+            || case "$err" in
+                *"HTTP 404"*) ;;
+                *) notes="$notes The human-approved label may still be on. Remove it with: gh pr edit $OA_PR -R $OA_REPO --remove-label human-approved" ;;
+            esac
+        oa_label_added=0
+    fi
+    if [ "$oa_merge_maybe" = 1 ]; then
+        gh pr merge "$OA_PR" -R "$OA_REPO" --disable-auto >/dev/null 2>&1 \
+            || notes="$notes Auto-merge may still be on. Turn it off with: gh pr merge $OA_PR -R $OA_REPO --disable-auto"
+        oa_merge_maybe=0
+    fi
+    if [ "$rc" -ge 128 ]; then how="was stopped by a signal (exit $rc)"; else how="ended (exit $rc)"; fi
+    printf 'Not armed by bin/owner-approve: the run %s before it finished arming, so it undid its own writes.%s\n\n<!-- owner-approve:refused -->\n' \
+        "$how" "$notes" > "$tmpd/exit-body.md"
+    gh api -X POST "repos/$OA_REPO/issues/$OA_PR/comments" -F "body=@$tmpd/exit-body.md" >/dev/null 2>&1 \
+        || printf 'owner-approve: posting the stop comment failed\n'
+    printf 'owner-approve: the run %s; cleanup finished.%s\n' "$how" "$notes"
+}
+trap '_oa_exit_cleanup "$?"; rm -rf "$tmpd"; _oa_detach_unlock' EXIT
+trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
 # GitHub rate limits wait for the reset (bin/lib/gh-retry.sh gh_retry_rl) instead of
 # refusing. One absolute deadline bounds every wait in this run, subshells included:
 # --carry never waits (its runner kills it at 900s), a foreground run waits at most
@@ -191,15 +223,18 @@ _oa_refuse() { # <exit code> <reason>: posts the reason comment, then exits
     if [ "$OA_CARRY" -eq 1 ]; then echo "owner-approve: not carried: $2"; echo "RESULT: not-carried"; exit 4; fi
     local reason=$2
     if [ "$oa_merge_maybe" -eq 1 ]; then
-        oa_merge_maybe=0
         if ! _oa_gh pr merge "$OA_PR" -R "$OA_REPO" --disable-auto >/dev/null 2>&1; then
             printf 'owner-approve: turning auto-merge off failed; check it by hand\n' >&2
             reason="$reason Auto-merge may still be on. Check it, and turn it off with: gh pr merge $OA_PR -R $OA_REPO --disable-auto"
         fi
+        oa_merge_maybe=0   # after the write returns: a kill during its wait leaves the flag for _oa_exit_cleanup
     fi
     if [ "$oa_label_added" -eq 1 ]; then
+        if ! _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1; then
+            printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
+            reason="$reason The human-approved label may still be on. Remove it with: gh pr edit $OA_PR -R $OA_REPO --remove-label human-approved"
+        fi
         oa_label_added=0
-        _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
     fi
     _oa_post "$(printf 'Not armed by bin/owner-approve: %s\n\n<!-- owner-approve:refused -->' "$reason")" \
         || printf 'owner-approve: posting the reason comment failed too\n' >&2
@@ -292,7 +327,7 @@ _oa_record_amendments() {
             "$br" "${PLAN_DIR:-$HOME/claude-plans}" >&2
         return 3
     fi
-    gh api --paginate "repos/$OA_REPO/issues/$pr/comments" > "$tmpd/amend-comments.json" 2>/dev/null || {
+    _oa_gh api --paginate "repos/$OA_REPO/issues/$pr/comments" > "$tmpd/amend-comments.json" 2>/dev/null || {
         printf 'owner-approve: could not read the comments on PR %s\n' "$pr" >&2
         return 5
     }
@@ -486,13 +521,19 @@ _oa_rl_settle() { # after a GitHub rate-limit wait, re-runs the pre-arm checks o
 }
 _oa_arm_write() { # <cmd...>: one arming gh write. A rate-limit failure waits for the
     # reset and re-runs the pre-arm checks (_oa_rl_settle) before the next try.
-    local rc
+    local rc prev_maybe=$oa_merge_maybe merge_write=0
+    [ "${2:-} ${3:-}" != "pr merge" ] || merge_write=1
     while :; do
         rc=0
+        # A merge write in flight may land, so a kill mid-write must turn auto-merge off.
+        [ "$merge_write" -eq 0 ] || oa_merge_maybe=1
         "$@" >/dev/null 2>"$tmpd/arm.err" || rc=$?
         [ "$rc" -ne 0 ] || return 0
         # A rate-limited merge can still land, so any later refusal turns auto-merge off.
-        if [ "${2:-} ${3:-}" = "pr merge" ] && gh_retry_rl_kind "$tmpd/arm.err" >/dev/null; then oa_merge_maybe=1; fi
+        if [ "$merge_write" -eq 1 ]; then
+            if gh_retry_rl_kind "$tmpd/arm.err" >/dev/null; then prev_maybe=1; fi
+            oa_merge_maybe=$prev_maybe
+        fi
         gh_retry_rl_sleep gh "$tmpd/arm.err" || return "$rc"
         _oa_rl_settle
     done
@@ -510,12 +551,16 @@ _oa_arm() {
     _oa_arm_write gh pr edit "$OA_PR" -R "$OA_REPO" --add-label human-approved \
         || _oa_refuse 4 "adding the human-approved label failed, so auto-merge was not armed."
     if ! _oa_arm_write gh pr merge "$OA_PR" -R "$OA_REPO" --squash --auto --match-head-commit "$head"; then
-        oa_label_added=0
         if [ "$had_label" -eq 1 ]; then
             _oa_refuse 4 "gh pr merge --auto failed on head $head. The human-approved label was already on the PR, so it was left in place."
         fi
-        _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 || printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
-        _oa_refuse 4 "gh pr merge --auto failed on head $head, so the human-approved label was removed again."
+        if _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1; then
+            oa_label_added=0
+            _oa_refuse 4 "gh pr merge --auto failed on head $head, so the human-approved label was removed again."
+        fi
+        oa_label_added=0
+        printf 'owner-approve: removing human-approved failed; remove it by hand\n' >&2
+        _oa_refuse 4 "gh pr merge --auto failed on head $head, and removing the human-approved label failed. Remove it by hand: gh pr edit $OA_PR -R $OA_REPO --remove-label human-approved"
     fi
     oa_label_added=0 oa_merge_maybe=0
     if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then

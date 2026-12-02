@@ -41,6 +41,7 @@ refute_out() { if grep -qF -- "$1" <<< "$OUT"; then note "output unexpectedly ha
 want_gh() { grep -qF -- "$1" "$FX/gh.log" 2>/dev/null || note "gh.log lacks '$1'"; }
 refute_gh() { if grep -qF -- "$1" "$FX/gh.log" 2>/dev/null; then note "gh.log unexpectedly has '$1'"; fi; }
 want_posted() { cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1" || note "no posted comment has '$1'"; }
+refute_posted() { if cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1"; then note "a posted comment unexpectedly has '$1'"; fi; }
 no_gh() { [ ! -e "$FX/gh.log" ] || note "gh ran but should not have"; }
 # Total fake seconds slept under $FX/clock. A --poll=0 pause logs a 0, so assert the total.
 slept() { if [ -f "$FX/sleep.log" ]; then awk '{s += $1} END {print s + 0}' "$FX/sleep.log"; else echo 0; fi; }
@@ -128,6 +129,7 @@ case "${1:-} ${2:-}" in
     "pr edit")
         _rl edit
         [ -e "$FX/fail.edit" ] && { cat "$FX/fail.edit" >&2; exit 1; }
+        case " $* " in *" --remove-label human-approved "*) [ -e "$FX/fail.remove-label" ] && { cat "$FX/fail.remove-label" >&2; exit 1; } ;; esac
         # A carry adds human-approved; CI then writes its record, and the head may move.
         case " $* " in
             *" --add-label human-approved "*)
@@ -135,7 +137,13 @@ case "${1:-} ${2:-}" in
                 [ -f "$FX/pr.after-label.json" ] && cp "$FX/pr.after-label.json" "$FX/pr.json" ;;
         esac
         exit 0 ;;
-    "pr merge") _rl merge; [ -e "$FX/fail.merge" ] && { cat "$FX/fail.merge" >&2; exit 1; }; exit 0 ;;
+    "pr merge")
+        # kill.on-merge: TERM the caller during the arming merge write; kill.on-disable: during --disable-auto.
+        case " $* " in
+            *" --auto "*) [ -e "$FX/kill.on-merge" ] && { rm -f "$FX/kill.on-merge"; kill -TERM "$PPID"; } ;;
+            *" --disable-auto "*) [ -e "$FX/kill.on-disable" ] && { rm -f "$FX/kill.on-disable"; kill -TERM "$PPID"; } ;;
+        esac
+        _rl merge; [ -e "$FX/fail.merge" ] && { cat "$FX/fail.merge" >&2; exit 1; }; exit 0 ;;
     "api graphql") _rl graphql; if [ -f "$FX/rl.reset" ]; then cat "$FX/rl.reset"; else echo 2000-01-01T00:00:00Z; fi ;;
     "api rate_limit") echo 0 ;;
     "api user") echo owner ;;
@@ -155,6 +163,17 @@ case "${1:-} ${2:-}" in
         esac
         exit 0 ;;
     api\ repos/*) cat "$FX/tree" ;;
+    "api -X")
+        # REST writes from _oa_exit_cleanup. fail.rest.delete holds the DELETE's error text.
+        case " $* " in
+            *" DELETE "*) [ -e "$FX/fail.rest.delete" ] && { cat "$FX/fail.rest.delete" >&2; exit 1; } ;;
+            *" POST "*)
+                f=""; for x in "$@"; do case "$x" in body=@*) f=${x#body=@} ;; esac; done
+                [ -n "$f" ] || exit 1
+                n=$(( $(ls "$FX"/posted.*.md 2>/dev/null | wc -l | tr -d ' ') + 1 ))
+                cp "$f" "$FX/posted.$n.md" ;;
+        esac
+        exit 0 ;;
     *) exit 0 ;;
 esac
 SHIM
@@ -250,6 +269,12 @@ if [ -f "$FX/pr.on-sleep.json" ]; then mv "$FX/pr.on-sleep.json" "$FX/pr.json"; 
 if [ -f "$FX/comments.on-sleep.ndjson" ]; then
     cat "$FX/comments.on-sleep.ndjson" >> "$FX/comments.ndjson"
     rm -f "$FX/comments.on-sleep.ndjson"
+fi
+# kill.on-sleep=N: the Nth rate-limit wait (30s or longer; poll pauses are shorter) sends
+# TERM to its caller, like launchctl remove during the wait.
+if [ -f "$FX/kill.on-sleep" ] && [ "${1:-0}" -ge 30 ]; then
+    k=$(( $(cat "$FX/kill.on-sleep") - 1 )); echo "$k" > "$FX/kill.on-sleep"
+    [ "$k" -ne 0 ] || kill -TERM "$PPID"
 fi
 exit 0
 SHIM
@@ -3130,6 +3155,176 @@ oa_no_wait_no_settle() {
     refute_gh "api graphql"
 }
 
+oa_merge_fail_remove_fail_says_so() { # gap a: a failed removal is reported, never "removed again"
+    fresh oa_merge_fail_remove_fail_says_so
+    seed_ready
+    : > "$FX/fail.merge"
+    echo 'HTTP 500: remove failed' > "$FX/fail.remove-label"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_posted "Remove it by hand: gh pr edit $PR -R a-jay85/IBL5 --remove-label human-approved"
+    refute_posted "removed again"
+}
+oa_refuse_remove_fail_says_so() { # _oa_refuse names a failed label removal in the comment
+    rl_fresh oa_refuse_remove_fail_says_so
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$B40"
+    echo 'HTTP 500: remove failed' > "$FX/fail.remove-label"
+    run_oa "$PR" "ok"
+    want_rc 4
+    want_posted "The human-approved label may still be on. Remove it with:"
+}
+oa_kill_in_merge_wait_cleans_up() { # backlog#2100: launchctl remove during the merge rate-limit wait
+    rl_fresh oa_kill_in_merge_wait_cleans_up
+    echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
+    run_oa "$PR" "ok"
+    want_rc 143
+    want_gh "api -X DELETE repos/a-jay85/IBL5/issues/$PR/labels/human-approved"
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_order "api -X DELETE" "--disable-auto"
+    want_posted "was stopped by a signal (exit 143)"
+    want_posted "<!-- owner-approve:refused -->"
+    refute_posted "may still be on"
+    refute_out "RESULT: armed"
+}
+oa_kill_with_prior_label_keeps_label() { # had_label=1: the label was not this run's to remove
+    rl_fresh oa_kill_with_prior_label_keeps_label
+    jq '.labels += [{"name":"human-approved"}]' "$FX/pr.json" > "$FX/pr.tmp" && mv "$FX/pr.tmp" "$FX/pr.json"
+    echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
+    run_oa "$PR" "ok"
+    want_rc 143
+    refute_gh "api -X DELETE"
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+}
+oa_kill_in_refusal_disable_wait_retries() { # flags stay set through _oa_refuse's own waits
+    rl_fresh oa_kill_in_refusal_disable_wait_retries
+    echo 2 > "$FX/rl.merge"; echo 2 > "$FX/kill.on-sleep"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 143
+    [ "$(grep -cF -- '--disable-auto' "$FX/gh.log")" = 2 ] || note "--disable-auto ran $(grep -cF -- '--disable-auto' "$FX/gh.log") times, want 2"
+}
+oa_kill_during_merge_write_disables_auto() { # kill while the merge write is in flight
+    rl_fresh oa_kill_during_merge_write_disables_auto
+    : > "$FX/kill.on-merge"
+    run_oa "$PR" "ok"
+    want_rc 143
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_gh "api -X DELETE"
+}
+oa_kill_disable_fails_says_so() {
+    rl_fresh oa_kill_disable_fails_says_so
+    echo 2 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
+    run_oa "$PR" "ok"
+    want_rc 143
+    want_posted "Auto-merge may still be on. Turn it off with: gh pr merge $PR -R a-jay85/IBL5 --disable-auto"
+}
+oa_kill_label_already_gone_no_hand_note() { # a 404 from the DELETE means the label is gone
+    rl_fresh oa_kill_label_already_gone_no_hand_note
+    echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
+    echo 'HTTP 404: Label does not exist' > "$FX/fail.rest.delete"
+    run_oa "$PR" "ok"
+    want_rc 143
+    want_posted "<!-- owner-approve:refused -->"
+    refute_posted "The human-approved label may still be on"
+}
+oa_kill_label_delete_fails_says_so() { # near miss: names 404 but is not an HTTP 404
+    rl_fresh oa_kill_label_delete_fails_says_so
+    echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
+    echo 'HTTP 500: label lookup returned 404 rows' > "$FX/fail.rest.delete"
+    run_oa "$PR" "ok"
+    want_rc 143
+    want_posted "The human-approved label may still be on. Remove it with: gh pr edit $PR -R a-jay85/IBL5 --remove-label human-approved"
+}
+oa_kill_twice_cleanup_completes() { # a second TERM during the cleanup does not cut it short
+    rl_fresh oa_kill_twice_cleanup_completes
+    echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"; : > "$FX/kill.on-disable"
+    run_oa "$PR" "ok"
+    want_gh "api -X POST repos/a-jay85/IBL5/issues/$PR/comments"
+    want_posted "<!-- owner-approve:refused -->"
+}
+oa_refusal_after_label_no_exit_cleanup() { # _oa_refuse already undid both writes: the trap stays quiet
+    rl_fresh oa_refusal_after_label_no_exit_cleanup
+    echo 1 > "$FX/rl.merge"
+    on_sleep_pr "$B40"
+    run_oa "$PR" "ok"
+    want_rc 4
+    refute_gh "api -X"
+}
+oa_launchd_cancel_cleans_up() { # real launchd: launchctl remove during a real rate-limit sleep
+    local use_launchd=1
+    if [ "$(uname -s)" != Darwin ] || [ ! -x /bin/launchctl ]; then
+        use_launchd=0
+        if ! command -v setsid >/dev/null 2>&1; then
+            echo "SKIP: oa_launchd_cancel_cleans_up needs macOS launchd or setsid"
+            return 0
+        fi
+    fi
+    fresh oa_launchd_cancel_cleans_up
+    seed_ready
+    echo 1 > "$FX/rl.merge" # no $FX/clock, so the rate-limit wait is a real sleep of 30s or more
+    if [ "$use_launchd" -eq 0 ]; then
+        # No launchd (Linux CI): launchctl remove sends TERM to the job's process group,
+        # so run the script as its own group leader and send TERM to that group.
+        local pid n=0
+        (cd "$TMP/fix" && exec setsid "$OA" "$PR" ok > "$FX/oa.out" 2>&1) &
+        pid=$!
+        while [ "$n" -lt 150 ]; do
+            grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null && break
+            sleep 0.2; n=$((n + 1))
+        done
+        grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null || note "the run never reached the rate-limit wait: $(cat "$FX/oa.out" 2>/dev/null)"
+        sleep 1
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || note "kill -TERM failed"
+        wait "$pid" 2>/dev/null
+        grep -qF 'cleanup finished' "$FX/oa.out" 2>/dev/null || note "no 'cleanup finished' line: $(cat "$FX/oa.out" 2>/dev/null)"
+        want_gh "api -X DELETE repos/a-jay85/IBL5/issues/$PR/labels/human-approved"
+        want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+        want_posted "was stopped by a signal (exit 143)"
+        want_posted "<!-- owner-approve:refused -->"
+        return 0
+    fi
+    local label="com.ibl5.oa-cancel-test-$$" n=0
+    # launchd starts the job with its own environment, so hand it only what the shims need.
+    { printf '#!/usr/bin/env bash\n'
+      for v in PATH HOME TMPDIR FX PF_LOG PF_RC GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+          printf 'export %s=%q\n' "$v" "${!v-/tmp}"
+      done
+      printf 'cd %q && exec %q %q ok > %q 2>&1\n' "$TMP/fix" "$OA" "$PR" "$FX/oa.out"
+    } > "$FX/job.sh"
+    chmod +x "$FX/job.sh"
+    bash -c '. "$1/bin/lib/launchd-job.sh"; LAUNCHCTL_CMD=/bin/launchctl ljob_submit "$2" "$3/job.log" "$3/job.sh"' \
+        _ "$REPO" "$label" "$FX" > "$FX/submit.log" 2>&1 || note "ljob_submit failed: $(cat "$FX/submit.log")"
+    while [ "$n" -lt 150 ]; do
+        grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null && break
+        sleep 0.2; n=$((n + 1))
+    done
+    grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null || note "the job never reached the rate-limit wait: $(cat "$FX/oa.out" "$FX/job.log" 2>/dev/null)"
+    sleep 1
+    /bin/launchctl remove "$label" >/dev/null 2>&1 || note "launchctl remove failed"
+    n=0
+    while [ "$n" -lt 100 ]; do
+        grep -qF 'cleanup finished' "$FX/oa.out" 2>/dev/null && break
+        sleep 0.2; n=$((n + 1))
+    done
+    want_gh "api -X DELETE repos/a-jay85/IBL5/issues/$PR/labels/human-approved"
+    want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+    want_posted "was stopped by a signal (exit 143)"
+    want_posted "<!-- owner-approve:refused -->"
+}
+oa_record_amendments_waits_on_rate_limit() { # gap b: a rate limit waits instead of refusing at once
+    fresh oa_record_amendments_waits_on_rate_limit
+    amend_home
+    run_oa_env HOME="$FX/home" "$OA" "$PR" "go" "--fix-first=rename the button"
+    want_rc 6
+    echo 1800000000 > "$FX/clock"; echo 1 > "$FX/rl.paginate"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --record-amendments
+    want_rc 0
+    want_out "amendments: appended 0, present 1"
+    want_out "gh-retry: rate limited (graphql): sleeping 30s"
+    refute_out "could not read the comments"
+}
+
 ALL_CASES="
 body_literal body_option ids_unset ids_empty headless_refuses headless_empty_proceeds
 usage_unknown_flag usage_space_form no_repo_writes
@@ -3189,6 +3384,11 @@ chain_carry_finish_arms chain_carry_gate_file_refuses chain_carry_ui_path_refuse
 already_armed_exits_zero already_armed_needs_carry_marker already_armed_other_head_marker
 finish_fix_first_refire_postplan_fix_carries finish_fix_first_refire_human_commit_refuses
 finish_fix_first_refire_ui_fix_refuses finish_fix_first_refire_carry_prefire_fails
+oa_merge_fail_remove_fail_says_so oa_refuse_remove_fail_says_so oa_kill_in_merge_wait_cleans_up
+oa_kill_with_prior_label_keeps_label oa_kill_in_refusal_disable_wait_retries oa_kill_during_merge_write_disables_auto
+oa_kill_disable_fails_says_so oa_kill_label_already_gone_no_hand_note oa_kill_label_delete_fails_says_so
+oa_kill_twice_cleanup_completes oa_refusal_after_label_no_exit_cleanup oa_launchd_cancel_cleans_up
+oa_record_amendments_waits_on_rate_limit
 "
 
 oa_mask() { sed -E -e "s#$TMP#<TMP>#g" -e 's#owner-approve\.[A-Za-z0-9]+#owner-approve.X#g' -e 's#[0-9a-f]{40}#<SHA>#g'; }

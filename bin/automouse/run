@@ -946,8 +946,10 @@ launch_skip_fixers() {
         if [ "$mode" = dry ]; then
             # A preview starts no fixer, so it must not keep the claim: a kept claim spends an attempt,
             # blocks the real launch for this stamp, and feeds a false dead-fixer post.
-            ljob_submit_print "$label" "$flog" "$runner" >> "$log" 2>&1 || { rm -f "$fx/launched/$slug.$stamp"; continue; }
+            # No fixer runs, so the skip stays in the run-end post: skip the owned count too.
+            ljob_submit_print "$label" "$flog" "$runner" >> "$log" 2>&1 || true
             rm -f "$fx/launched/$slug.$stamp"
+            continue
         elif ! ljob_submit "$label" "$flog" "$runner" >> "$log" 2>&1; then
             echo "skip-fixer launch failed for $slug; the run-end post keeps it." >> "$log"
             rm -f "$fx/launched/$slug.$stamp" # no fixer exists, so no dead-fixer post and no spent attempt

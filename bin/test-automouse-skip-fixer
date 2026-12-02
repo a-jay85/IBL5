@@ -851,6 +851,7 @@ test_runner_text() {
     if grep -qF '${' "$r"; then bad "runner holds \${"; else ok "runner holds no \${"; fi
     if grep -qF "''" "$r"; then bad "runner holds an empty argument"; else ok "runner holds no empty argument"; fi
     check_eq "dry mode calls launchctl 0 times" 0 "$(hk_lctl)"
+    case "$HKRESULT" in "OWNED=0 SLUGS=") ok "dry mode owns no skip" ;; *) bad "dry mode result [$HKRESULT]" ;; esac
 }
 
 test_account_guard() {

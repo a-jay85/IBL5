@@ -356,6 +356,18 @@ tmp_plan=$(mktemp "$HOME/claude-plans/.skip-fixer.XXXXXX") || fail_fix "plan ins
 [ "$(git hash-object -- "$LIVE")" = "$WORK_SHA" ] || fail_fix "plan install" "the installed plan differs from the gated copy"
 { diff -u "$RUN_DIR/plan.before.md" "$LIVE" || true; git -C "$WT" diff "$BASE" HEAD || true; } > "$RUN_DIR/fix.diff"
 
+# A requeue or newer skip that landed between the check above and the rename owns the
+# plan now: put the original bytes back so the requeued run never reads the edited plan.
+if stamp_moved; then
+    cp "$WORK" "$RUN_DIR/plan.gated.md" 2>/dev/null || true
+    if [ "$(git hash-object -- "$LIVE" 2>/dev/null || true)" = "$WORK_SHA" ]; then
+        printf '%s' "$PLAN_ORIG" > "$LIVE"
+    fi
+    notify "skip-fixer $slug: fix passed every gate and did not ship; a newer skip or a requeue owns the plan now. The live plan is back to its original bytes. The gated commit stays in $WT and the gated copy is $RUN_DIR/plan.gated.md. Diff: $RUN_DIR/fix.diff"
+    outcome superseded
+    exit 0
+fi
+
 # A branch that touches gate files ships only by the owner's hand.
 gated=$(git -C "$WT" diff --name-only origin/master...HEAD \
     | PYTHONPATH="$MAIN/tools/postplan-harness" python3 -c 'import sys
@@ -364,11 +376,6 @@ print(" ".join(denied_local_gate_edits(sys.stdin.read().split())))') || gated="(
 if [ -n "$gated" ]; then
     post "skip-fixer $slug: needs you (gate files). The fix passed every gate and is committed, but the branch touches $gated. Diff: $RUN_DIR/fix.diff Owner step: read it, then cd $WT && POSTPLAN_FIRED_BY=skip-fixer bin/post-plan-now --auto"
     outcome owner-ship
-    exit 0
-fi
-if stamp_moved; then
-    notify "skip-fixer $slug: fix passed every gate and did not ship; a newer skip or a requeue owns the plan now. The gated commit stays in $WT. Diff: $RUN_DIR/fix.diff"
-    outcome superseded
     exit 0
 fi
 

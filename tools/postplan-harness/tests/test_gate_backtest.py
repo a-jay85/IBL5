@@ -231,6 +231,8 @@ def test_registry_has_no_key_shadowed_by_script_header():
 
 def test_shadow_scan_flags_header_and_ignores_near_miss(tmp_path):
     (tmp_path / "bin" / "lib").mkdir(parents=True)
+    # check-near must stay unflagged: a _HEADER_ARGV_RE loosened to gate-backtest-arg[vs]:
+    # would count its "-args:" header and make this test fail.
     files = {
         "bin/check-hdr": "#!/usr/bin/env bash\n# gate-backtest-argv: --since={base}\n",
         "bin/check-near": "#!/usr/bin/env bash\n# gate-backtest-args: --since={base}\n",

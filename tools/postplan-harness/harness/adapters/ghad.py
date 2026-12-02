@@ -153,6 +153,18 @@ class RecordingGh:
         """Replay: the fixture's `auto_merge_armed` flag, default False."""
         return bool(self.fixture.get("auto_merge_armed"))
 
+    def pr_arm_state_fresh(self, pr: int) -> dict | None:
+        """Replay: the fixture's `arm_state_fresh` dict, or None when it is the string "error".
+
+        Absent key reads as {"head": "", "auto_merge": False}, so every existing fixture sees an unarmed PR.
+        """
+        st = self.fixture.get("arm_state_fresh")
+        if st == "error":
+            return None
+        if isinstance(st, dict):
+            return {"head": str(st.get("head") or ""), "auto_merge": bool(st.get("auto_merge"))}
+        return {"head": "", "auto_merge": False}
+
     def pr_edit_body(self, pr: int, body: str) -> None:
         self._body_override = body
         self.record("pr_edit_body", pr=pr, body=body[:8000])
@@ -626,6 +638,18 @@ class LiveGh(RecordingGh):
             return data["autoMergeRequest"] is not None
         except (HarnessError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
             return True
+
+    def pr_arm_state_fresh(self, pr: int) -> dict | None:
+        """One fresh read of headRefOid and autoMergeRequest. None on any error.
+
+        Callers treat None as not armed, the opposite fail direction from pr_auto_merge_armed.
+        """
+        try:
+            data = json.loads(self._gh("pr", "view", str(pr), "--json", "headRefOid,autoMergeRequest"))
+            return {"head": str(data["headRefOid"] or ""),
+                    "auto_merge": data["autoMergeRequest"] is not None}
+        except (HarnessError, ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+            return None  # gh read failed: caller sends the DM
 
     def pr_sticky_body(self, pr: int) -> str | None:
         """The PR's current Phase 5.5 sticky comment body, or None.

@@ -553,7 +553,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       fixture=fixture, run_started=run_started)
 
         if _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log,
-                              diff_body=diff, worktree=worktree):
+                              diff_body=diff, worktree=worktree, gh=gh):
             return _finish(res, out_dir)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
@@ -1355,7 +1355,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                 body_hash=reviewcache.body_hash_of(copy["summary_md"]))
         if (live or state_dir is not None) and res.hold_repeat is None:
             res.hold_repeat = _record_hold_repeat(res, decision, slug, worktree,
-                                                  _state_dir(out_dir, live, state_dir), log)
+                                                  _state_dir(out_dir, live, state_dir), log, gh=gh)
         if ((live or state_dir is not None)
                 and (res.fix_round or {}).get("status") in ("no-change", "accepted", "rejected")):
             holdrepeat.record_fix_round(
@@ -3181,7 +3181,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         # armed -> observe() clears the record and the held marker; a different hold set ->
         # a fresh record (and marker clear). Same set -> leave Phase 6.5's record alone, so a
         # single run never sends a second repeat DM.
-        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log)
+        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log, gh=gh)
     if callable(post_sticky):
         post_sticky(nd, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
                         "arming re-evaluated on the reviewed tree", "phase7 re-arm")
@@ -3959,7 +3959,7 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
                                      "HELD — " + "; ".join(f"({c.number}) {c.reason or c.name}"
                                                            for c in nd.holds)))
     if holdrepeat.structural_key(nd.conditions) != holdrepeat.structural_key(decision.conditions):
-        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log)
+        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log, gh=gh)
     post_sticky(nd, ci_line, "phase6.5 carry")
     return new, nd
 
@@ -6160,7 +6160,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
 
 
 def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log, *,
-                       diff_body: str = "", worktree: str = "") -> bool:
+                       diff_body: str = "", worktree: str = "", gh=None) -> bool:
     """Decline before any LLM call when condition 3's MISSING set or an UNREALISED-ASSERTION-only set repeats the prior hold.
 
     True means `res` now carries the HOLD_REPEAT_DECLINED terminal and the caller
@@ -6210,6 +6210,7 @@ def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, lo
             marker = None
         marker_path, marker_new = marker if marker else ("", False)
         dm_sent = False
+        skip = None
         if key and (rec.get("dm_sent_key") != key or marker_new):
             fix_line = ("Fix the missing files, or re-fire with:\n" if kind == "MISSING"
                         else "Push a test that realises these matrix rows, or re-fire with:\n")
@@ -6225,14 +6226,17 @@ def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, lo
                         f"Marker: {marker_path}\n"
                         "To clear it: edit the plan, or delete the marker file."
                         " bin/post-plan-now --force bypasses it for one run.")
-            dm_sent = _dm(msg)
-            if dm_sent:
-                holdrepeat.mark_dm_sent(hr_dir, slug, key)
+            pr_for_skip = res.pr_number or rec.get("pr") or _gh_pr_number(gh)
+            skip = _hold_repeat_dm_skip_reason(gh, pr_for_skip, log)
+            if skip is None:
+                dm_sent = _dm(msg)
+                if dm_sent:
+                    holdrepeat.mark_dm_sent(hr_dir, slug, key)
         res.terminal = TerminalState.HOLD_REPEAT_DECLINED
         res.hold_repeat = {"early_decline": True, "reason": reason,
                            "structural_key": key,
                            "repeat_count": rec.get("repeat_count") or 0,
-                           "dm_sent": dm_sent, "marker": marker_path}
+                           "dm_sent": dm_sent, "dm_skip": skip or "", "marker": marker_path}
         log(f"phase2 early hold-repeat: DECLINED, same {kind} set as last hold "
             f"({reason}) dm={'sent' if dm_sent else 'skipped'} "
             f"marker={'written' if marker_path else 'skipped'}")
@@ -6242,7 +6246,89 @@ def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, lo
         return False
 
 
-def _record_hold_repeat(res, decision, slug, worktree, state_dir, log) -> dict | None:
+OA_LAUNCHCTL = "launchctl"  # tests point this at a stub script; see tests/conftest.py
+OA_WAITER_LABEL = "com.ibl5.owner-approve-"  # bin/owner-approve OA_DETACH_LABEL prefix
+_OA_ARMED_MARK = "<!-- owner-approve:armed -->"
+_OA_REFUSED_MARK = "<!-- owner-approve:refused -->"
+_OA_HEAD_RE = re.compile(r"\bhead ([0-9a-f]{40})\b")
+
+
+def _owner_approve_waiter_live(pr) -> bool | None:
+    """True when launchd has the bin/owner-approve waiter for this PR loaded.
+
+    False on a non-zero launchctl exit (label absent). None when launchctl cannot run
+    (missing binary, OSError, timeout). The caller treats None as no waiter and sends the DM.
+    """
+    try:
+        proc = subprocess.run([OA_LAUNCHCTL, "list", f"{OA_WAITER_LABEL}{int(pr)}"],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None  # unknown: the caller sends the DM
+    return proc.returncode == 0  # 0: loaded, non-zero: label absent
+
+
+def _owner_armed_on_head(gh, pr) -> bool:
+    """True only when auto-merge is on and the newest authentic owner-approve comment armed the current head.
+
+    Every read failure returns False so the DM sends.
+    """
+    try:
+        state = gh.pr_arm_state_fresh(int(pr))
+        if not state or not state.get("auto_merge"):
+            return False
+        head = str(state.get("head") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            return False
+        newest = None
+        for c in gh.pr_comments_json(int(pr)):
+            body = (c.get("body") or "") if isinstance(c, dict) else ""
+            if not (_OA_ARMED_MARK in body or _OA_REFUSED_MARK in body):
+                continue
+            if not unplanned_scope._authentic(c):
+                continue
+            newest = c  # issue comments arrive oldest first
+        if newest is None:
+            return False
+        nb = newest.get("body") or ""
+        if _OA_ARMED_MARK not in nb or _OA_REFUSED_MARK in nb:
+            return False
+        m = _OA_HEAD_RE.search(nb)
+        return bool(m) and m.group(1) == head
+    except Exception:  # noqa: BLE001
+        return False  # read failure: send the DM
+
+
+def _gh_pr_number(gh) -> int | None:
+    """gh.pr_number() when it is a positive int, else None. Never raises."""
+    try:
+        n = gh.pr_number() if gh is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def _hold_repeat_dm_skip_reason(gh, pr, log) -> str | None:
+    """Why the repeat-hold DM should stay unsent, or None to send it. Never raises.
+
+    waiter-live: launchd has com.ibl5.owner-approve-<pr> loaded.
+    armed-on-head: auto-merge is on and an authentic bin/owner-approve armed comment names the current head.
+    """
+    try:
+        if not pr:
+            return None
+        reason = None
+        if _owner_approve_waiter_live(pr):
+            reason = "waiter-live"
+        elif gh is not None and _owner_armed_on_head(gh, pr):
+            reason = "armed-on-head"
+        if reason:
+            log(f"hold-repeat dm: skipped ({reason}) PR #{pr}")
+        return reason
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _record_hold_repeat(res, decision, slug, worktree, state_dir, log, *, gh=None) -> dict | None:
     """Advisory only: never raises, never reads or writes res.arm."""
     try:
         fp = _hold_fingerprint(res.plan, worktree)
@@ -6256,10 +6342,15 @@ def _record_hold_repeat(res, decision, slug, worktree, state_dir, log) -> dict |
         if obs.action in ("cleared", "recorded"):
             heldmarker.clear(state_dir, slug)  # new key or no hold: the marker no longer describes this hold
         if obs.action == "repeat-dm":
-            ok = _send_hold_repeat_dm(slug, res.pr_number, obs)
-            out["dm"] = "sent" if ok else "failed"
-            if ok:
-                holdrepeat.mark_dm_sent(state_dir, slug, obs.key)
+            skip = _hold_repeat_dm_skip_reason(gh, res.pr_number, log)
+            if skip:
+                out["dm"] = "skipped"
+                out["dm_skip"] = skip
+            else:
+                ok = _send_hold_repeat_dm(slug, res.pr_number, obs)
+                out["dm"] = "sent" if ok else "failed"
+                if ok:
+                    holdrepeat.mark_dm_sent(state_dir, slug, obs.key)
         elif obs.action == "repeat-silent":
             out["dm"] = "already-sent"
         log(f"phase6.5 hold-repeat: {obs.action} x{obs.repeat_count} dm={out['dm'] or '-'}")

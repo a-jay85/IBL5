@@ -69,6 +69,20 @@ def is_machine_commit(subject: str) -> bool:
 
 
 def cited_paths(item_text: str, changed_paths: Iterable[str]) -> list[str]:
+    """The changed paths a finding cites, in `changed_paths` order.
+
+    A path counts when its literal string occurs in the text (`_exact_cited`), or when
+    the finding names it by file name, path suffix, `./`, a `b/` diff prefix or an
+    absolute path (`_finding_names`). A name that fits two or more changed paths cites
+    none of them.
+    """
+    changed = [p for p in changed_paths if p]
+    named, _ = _finding_names(item_text, changed)
+    exact = set(_exact_cited(item_text, changed))
+    return [path for path in changed if path in exact or path in named]
+
+
+def _exact_cited(item_text: str, changed_paths: Iterable[str]) -> list[str]:
     """The changed paths whose literal path string occurs in the finding text."""
     return [path for path in changed_paths
             if path and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])", item_text)]
@@ -112,17 +126,30 @@ def classify(
     A finding that quotes a backed owner amendment is kept, so the fixer never reverts
     work the owner asked for. The check sits below `hold`: an amendment never licenses
     removing a `## Must preserve` guard.
+
+    Only a literal full-path cite (`_exact_cited`) can make a finding removable. When
+    every literally cited path is machine-only but a path named by file name, `./`, `b/`
+    or absolute form has a user commit, or a name fits two changed paths, the finding is
+    held: the fixer must not revert on a guess, and the arming downgrade must not open.
+    A wide or ambiguous name of a removed `## Must preserve` path also holds.
     """
     if not is_unplanned_scope(item_text):
         return None
-    paths = cited_paths(item_text, changed_paths)
+    changed = list(changed_paths)
+    exact = _exact_cited(item_text, changed)
+    _, ambiguous = _finding_names(item_text, changed)
+    paths = cited_paths(item_text, changed)
     preserved, removed = set(must_preserve), set(removed_guard_paths)
-    if any(path in removed and path in preserved for path in paths):
+    if any(path in removed and path in preserved for path in (*paths, *ambiguous)):
         return "hold"
     if amendment_covers(item_text, amendments):
         return "keep"
-    if paths and all(_only_machine_commits(subjects_by_path.get(path, ())) for path in paths):
-        return "remove"
+
+    def machine_only(group):
+        return all(_only_machine_commits(subjects_by_path.get(path, ())) for path in group)
+
+    if exact and machine_only(exact):
+        return "remove" if not ambiguous and machine_only(paths) else "hold"
     return "keep"
 
 
@@ -243,7 +270,7 @@ def _same_change_key(item_text: str, changed_paths: Iterable[str]) -> Optional[t
 
     Severity is left out because a re-review may move a finding from BLOCKING to NOTE.
     """
-    paths = cited_paths(item_text, changed_paths)
+    paths = _exact_cited(item_text, changed_paths)
     if not paths:
         return None
     lines = item_text.splitlines()
@@ -329,7 +356,7 @@ def render_kept_block(kept: Sequence[dict], ctx: Optional[dict]) -> str:
     changed = (ctx or {}).get("changed_paths", ())
     lines = [KEPT_BEGIN, "## Kept unplanned changes", _KEPT_VETO]
     for item in kept:
-        paths = cited_paths(item["text"], changed)
+        paths = _exact_cited(item["text"], changed)
         cited = ", ".join(f"`{path}`" for path in paths) or "no path cited"
         lines.append(f"- {title_of(item['text'])} ({cited})")
     lines.append(KEPT_END)
@@ -449,7 +476,7 @@ def approval_from_comments(comments: list, current_fp: Optional[str]) -> Optiona
 def _approval_cited(text: str, changed_paths: Iterable[str]) -> frozenset:
     """The changed paths `text` cites, for matching an owner approval.
 
-    Narrower than cited_paths: an occurrence followed by `.` and a word character is
+    Narrower than _exact_cited: an occurrence followed by `.` and a word character is
     not a citation, so `bin/x.sh` never cites `bin/x`. A sentence-ending `bin/x.` and
     a line suffix such as `a.py:2` still cite their path.
     """
@@ -467,23 +494,26 @@ def _path_parts(path: str) -> tuple:
     return tuple(c for c in path.split("/") if c)
 
 
-def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozenset]:
-    """The changed paths a finding names in any form, or None when a name is ambiguous.
+def _finding_names(text: str, changed_paths: Iterable[str]) -> tuple[frozenset, frozenset]:
+    """(named, ambiguous): the changed paths a finding names in any form.
 
     For the finding side only. A token names a changed path when the last components
     of one equal all components of the other: a file name, a path suffix, `./`, a `b/`
     diff prefix or an absolute path. In a relative or elided path (`../x`, `.../x`) the
     part after the last dot-only component counts. A token equal to a changed path
     names only that path. A slash-free token counts when it holds a `.` or fills a whole code span, so
-    a prose word such as `run` names nothing. A token that fits two or more changed
-    paths returns None, and every caller fails closed on None.
+    a prose word such as `run` names nothing.
+
+    `named` holds each path a token names alone. `ambiguous` holds every candidate of a
+    token that fits two or more changed paths.
     """
     parts = {p: _path_parts(p) for p in changed_paths if p and _path_parts(p)}
     tokens = [t.rstrip(".") for t in _PATH_TOKEN_RE.findall(text)]
     tokens = [t for t in tokens if "/" in t or "." in t]
     tokens += [s.strip() for s in _FINDING_SPAN_RE.findall(text)
                if _PATH_TOKEN_RE.fullmatch(s.strip())]
-    named = set()
+    named: set = set()
+    ambiguous: set = set()
     for tok in tokens:
         if tok in parts:
             named.add(tok)
@@ -495,9 +525,20 @@ def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozense
         hits = [p for p, pp in parts.items()
                 if tp and (tp[-len(pp):] == pp or pp[-len(tp):] == tp)]
         if len(hits) > 1:
-            return None
+            ambiguous.update(hits)
+            continue
         named.update(hits)
-    return frozenset(named)
+    return frozenset(named), frozenset(ambiguous)
+
+
+def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozenset]:
+    """The changed paths a finding names in any form, or None when a name is ambiguous.
+
+    A token that fits two or more changed paths returns None, and every caller fails
+    closed on None. Matching rules: `_finding_names`.
+    """
+    named, ambiguous = _finding_names(text, changed_paths)
+    return None if ambiguous else named
 
 
 def approval_covers(text: str, approval: Optional[OwnerApproval],

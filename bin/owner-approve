@@ -544,8 +544,20 @@ _oa_finish_record() { # sets rec_mode, rec_head and rec_diff from this login's n
         _oa_refuse 4 "the head is still $head, the commit the fix-first condition was recorded on. Push the fix, then run --finish again."
     fi
 }
+# prefire-verify's line for an unreachable worktree DB, copied from bin/pr-refire-after-job.
+# Its "main DB" form needs the main stack, which a worktree start cannot supply.
+# bin/test-owner-approve case oa_db_down_re_matches_prra pins both copies equal.
+DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
+_oa_prefire_run() { # one prefire-verify run (uses _oa_prefire's pf_args); output to $tmpd/prefire.out and stderr
+    local rc
+    # rc on its own line: a `|| rc=$?` tail hides ShellCheck SC2164 on the cd (plan matrix row 25).
+    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) > "$tmpd/prefire.out" 2>&1
+    rc=$?
+    cat "$tmpd/prefire.out" >&2
+    return "$rc"
+}
 _oa_prefire() {
-    local wt_head rc plan_file
+    local wt_head rc plan_file slug src why=""
     local -a pf_args=()
     [ -n "$OA_WT" ] || _oa_refuse 4 "no worktree is checked out on $branch, so prefire-verify cannot run on the fixed head."
     wt_head=$(git -C "$OA_WT" rev-parse HEAD 2>/dev/null)
@@ -553,8 +565,21 @@ _oa_prefire() {
     [ -z "$(git -C "$OA_WT" status --porcelain 2>/dev/null)" ] || _oa_refuse 4 "worktree $OA_WT has uncommitted changes, so prefire-verify would not test the pushed head."
     plan_file="$HOME/claude-plans/$branch.md"
     [ -f "$plan_file" ] && pf_args=(--plan "$plan_file")
-    (cd "$OA_WT" && bin/lib/prefire-verify ${pf_args[@]+"${pf_args[@]}"}) >&2; rc=$?
-    [ "$rc" -eq 0 ] || _oa_refuse 4 "bin/lib/prefire-verify exited $rc in $OA_WT (1 a check failed, 3 a prerequisite is missing, 4 the tree changed)."
+    rc=0; _oa_prefire_run || rc=$?
+    # backlog#2142: a worktree DB that is down gets one stack start and one retry, as in
+    # bin/pr-refire-after-job. bin/wt-stack stop acts only on a stack its start brought up.
+    if [ "$rc" -eq 3 ] && grep -qE -- "$DB_DOWN_RE" "$tmpd/prefire.out"; then
+        slug=${OA_WT##*/}
+        src=0; (cd "$OA_WT" && "$OA_ROOT/bin/wt-stack" start "$slug" --seed --force) >&2 || src=$?
+        if [ "$src" -eq 0 ]; then
+            rc=0; _oa_prefire_run || rc=$?
+        else
+            why=" (bin/wt-stack start exited $src, no retry)"
+        fi
+        (cd "$OA_WT" && "$OA_ROOT/bin/wt-stack" stop "$slug") >&2 \
+            || printf 'owner-approve: bin/wt-stack stop %s failed; stop it by hand\n' "$slug" >&2
+    fi
+    [ "$rc" -eq 0 ] || _oa_refuse 4 "bin/lib/prefire-verify exited $rc in $OA_WT (1 a check failed, 3 a prerequisite is missing, 4 the tree changed)$why."
 }
 
 # The newest sticky's "id:updated_at", or "none". Same selection as _oa_verdict.
@@ -765,6 +790,36 @@ _oa_finish_link() {  # <kind>: record the files the fix-first fix changed, from 
         --kind "$1" --from "$rec_diff" --to "$fp_now" --sha "$head" --files-file "$tmpd/fix-files") >/dev/null
 }
 
+# backlog#2136: the re-review of a fix-first --finish can push post-plan's own fix commits
+# (review-thread replies, Phase 5.5 fidelity, Phase 7 CI). Carry the fixed head across them
+# only when the ledger chain from this run's fix-first-scope link reaches the new head through
+# `fix` links alone, no gate file or UI path moved, and prefire-verify passes on the new head.
+# A human or unknown commit leaves the chain and still refuses.
+_oa_fixfirst_carry() {
+    local stem fix_fp now_fp out author ui_v
+    stem="the re-review moved the head from $fix_head to $head, so the fix was not checked"
+    git -C "$OA_WT" fetch --quiet origin "$branch" 2>/dev/null || true
+    fix_fp=$(_oa_diff_fp "$fix_head")
+    now_fp=$(_oa_diff_fp "$head")
+    { hs_is_fingerprint "$fix_fp" && hs_is_fingerprint "$now_fp"; } \
+        || _oa_refuse 4 "$stem (reason=delta-error). Run bin/owner-approve $OA_PR --finish again."
+    out=$(cd "$OA_HARNESS_DIR" && python3 -m harness.approval_carry fix-first-chain --worktree "$OA_WT" \
+        --branch "$branch" --from "$fix_fp" --to "$now_fp" --files-out "$tmpd/ff-chain-files" | tail -n 1)
+    case "$out" in
+        "CHAIN ok "*) ;;
+        "CHAIN no reason="*) _oa_refuse 4 "$stem (${out#CHAIN no }). Run bin/owner-approve $OA_PR --finish again." ;;
+        *) _oa_refuse 4 "$stem (reason=delta-error: approval_carry printed no decision)." ;;
+    esac
+    if [ -s "$tmpd/ff-chain-files" ]; then
+        author=$(gh pr view "$OA_PR" -R "$OA_REPO" --json author --jq .author.login 2>/dev/null) && [ -n "$author" ] \
+            || _oa_refuse 4 "$stem (reason=delta-error: PR author unreadable)."
+        ui_v=$(UI_BASE_DIR="" UI_HEAD_DIR="" UI_MEMO_PATHS_FILE="" ui_workflow_verdict "$tmpd/ff-chain-files" "$author" _oa_no_gallery labeled human-approved 2>/dev/null | tail -n 1)
+        [ "$ui_v" = not-ui ] || _oa_refuse 4 "$stem (reason=ui-path: the UI check said ${ui_v:-nothing} on the files post-plan changed, so only the owner can approve them)."
+    fi
+    printf 'owner-approve: the re-review moved the head from %s to %s through post-plan fix commits only (%s). Re-running prefire-verify on the new head.\n' "$fix_head" "$head" "$out" >&2
+    _oa_prefire  # re-check the moved head
+}
+
 if [ "$OA_CARRY" -eq 1 ]; then _oa_carry; fi
 
 # --detach. Claude Code kills the Bash tool's process group when a session ends, and a
@@ -916,7 +971,7 @@ if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
     _oa_wait "$OA_REFIRE_TIMEOUT"
     _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR after the re-review."
     if [ "$rec_mode" = fix-first ]; then
-        [ "$head" = "$fix_head" ] || _oa_refuse 4 "the re-review moved the head from $fix_head to $head, so the fix was not checked. Run bin/owner-approve $OA_PR --finish again."
+        [ "$head" = "$fix_head" ] || _oa_fixfirst_carry
     else
         _oa_head_carry "the re-review moved the head"
     fi

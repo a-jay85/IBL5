@@ -6,7 +6,6 @@ namespace Tests\TeamOffDefStats;
 
 use PHPUnit\Framework\TestCase;
 use TeamOffDefStats\TeamOffDefStatsView;
-use TeamOffDefStats\Contracts\TeamOffDefStatsViewInterface;
 
 /**
  * Tests for TeamOffDefStatsView

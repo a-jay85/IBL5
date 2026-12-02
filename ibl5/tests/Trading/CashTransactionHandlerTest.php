@@ -8,7 +8,6 @@ use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\CashTransactionHandler;
-use Trading\Contracts\CashTransactionHandlerInterface;
 use Tests\WideUnit\Mocks\MockDatabase;
 
 /**

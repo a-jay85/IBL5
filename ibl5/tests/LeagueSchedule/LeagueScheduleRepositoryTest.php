@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\LeagueSchedule;
 
 use LeagueSchedule\LeagueScheduleRepository;
-use LeagueSchedule\Contracts\LeagueScheduleRepositoryInterface;
 use PHPUnit\Framework\TestCase;
 use Tests\WideUnit\Mocks\MockDatabase;
 

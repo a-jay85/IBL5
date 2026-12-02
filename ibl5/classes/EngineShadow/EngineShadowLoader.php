@@ -25,22 +25,10 @@ final class EngineShadowLoader
     }
 
     /**
-     * The full ibl_plr pid => teamid map, fetched once and reused across every
-     * streamed game. Delegated to the repository so the step can resolve the map
-     * without depending on EngineShadowRepository directly.
-     *
-     * @return array<int, int>
-     */
-    public function getTeamIdMap(): array
-    {
-        return $this->repository->getAllTeamIdsByPid();
-    }
-
-    /**
      * Persist exactly one streamed game inside its own per-game transaction, so a
      * mid-game failure rolls back that game alone (and never touches canonical).
-     * The pid => teamid map is fetched once by the caller (see getTeamIdMap) and
-     * passed in, so no per-game DB lookup occurs.
+     * The caller fetches the pid => teamid map once and passes it in, so no
+     * per-game DB lookup occurs.
      *
      * @param array<array-key, mixed> $game
      * @param array<int, int>         $pidTeamMap

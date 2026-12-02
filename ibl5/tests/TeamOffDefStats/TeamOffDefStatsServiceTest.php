@@ -6,7 +6,6 @@ namespace Tests\TeamOffDefStats;
 
 use PHPUnit\Framework\TestCase;
 use TeamOffDefStats\TeamOffDefStatsService;
-use TeamOffDefStats\Contracts\TeamOffDefStatsServiceInterface;
 use BasketballStats\StatsFormatter;
 
 /**

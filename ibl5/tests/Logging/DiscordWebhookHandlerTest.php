@@ -6,7 +6,6 @@ namespace Tests\Logging;
 
 use Logging\DiscordWebhookHandler;
 use Monolog\Level;
-use Monolog\LogRecord;
 use Monolog\Logger;
 use PHPUnit\Framework\TestCase;
 

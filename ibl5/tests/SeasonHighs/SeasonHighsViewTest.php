@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\SeasonHighs;
 
 use PHPUnit\Framework\TestCase;
-use SeasonHighs\Contracts\SeasonHighsViewInterface;
 use SeasonHighs\SeasonHighsView;
 
 /**

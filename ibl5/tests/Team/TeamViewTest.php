@@ -6,7 +6,6 @@ namespace Tests\Team;
 
 use PHPUnit\Framework\TestCase;
 use Team\TeamView;
-use Team\Contracts\TeamViewInterface;
 use Discord\Discord;
 
 /**

@@ -324,3 +324,24 @@ def test_evidence_falls_back_to_carried_approval(repo, monkeypatch):
     assert got.kept_span == BULLET
     assert got.created_at == CREATED
     assert got.words == "ship it (card A)"
+
+
+def test_post_plan_fix_phases_record_ledger_links():
+    """backlog#2136: owner-approve --finish walks fix links, so every post-plan fix commit must record one."""
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "runner.py").read_text(encoding="utf-8"))
+    want = {"phase4.5", "phase4.5b", "phase5.0-fix", "phase5.5", "phase6.5-fix", "phase7"}
+    seen = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "_commit_with_gate_fix"):
+            continue
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        phase = kw.get("phase")
+        if not (isinstance(phase, ast.Constant) and phase.value in want):
+            continue
+        ledger = kw.get("ledger")
+        has = isinstance(ledger, ast.Constant) and ledger.value is True
+        seen.setdefault(phase.value, []).append(has)
+    assert set(seen) == want
+    missing = sorted(p for p, flags in seen.items() if not all(flags))
+    assert missing == []

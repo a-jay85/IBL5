@@ -117,10 +117,15 @@ restore() {
     now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
     if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
         cp "$LIVE" "$RUN_DIR/plan.moved.md" 2>/dev/null || true
-        # A moved live plan may be the session's write or an owner edit. Both are
-        # saved in plan.moved.md before the original bytes go back.
-        echo "restore: live plan moved; its bytes are saved in $RUN_DIR/plan.moved.md"
-        printf '%s' "$PLAN_ORIG" > "$LIVE"
+        # A moved live plan may be the session's write or an owner edit. Only bytes
+        # equal to the work copy are surely the fixer's, so only those are put back.
+        # Anything else may be an owner edit and stays in place.
+        if [ -n "$WORK" ] && [ -n "$now" ] && [ "$now" = "$(git hash-object -- "$WORK" 2>/dev/null || true)" ]; then
+            echo "restore: live plan holds the work copy; original bytes put back. The moved bytes are in $RUN_DIR/plan.moved.md"
+            printf '%s' "$PLAN_ORIG" > "$LIVE"
+        else
+            echo "restore: live plan moved and may hold an owner edit; left in place. Original bytes: $RUN_DIR/plan.before.md"
+        fi
     fi
 }
 on_exit() {
@@ -305,7 +310,7 @@ WORK_SHA=$(git hash-object -- "$WORK") || fail_fix "work copy missing" "the sess
 verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
 [ "$verdict" = FIXED ] || fail_fix "fixer unsure" "${verdict:-no verdict written}"
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
-[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md and is left in place unless it equals the work copy"
 main_after=$(git -C "$MAIN" status --porcelain) || fail_fix "main checkout status unreadable" "git status failed in $MAIN"
 [ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
 [ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"

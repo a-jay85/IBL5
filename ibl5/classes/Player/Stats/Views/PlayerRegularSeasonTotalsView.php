@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Player\Stats\Views;
 
-use Player\Stats\PlayerStatsRepository;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\Contracts\PlayerRegularSeasonTotalsViewInterface;
 use Player\Stats\Views\Contracts\PlayerSeasonTableRendererInterface;
 
@@ -21,7 +21,7 @@ use Player\Stats\Views\Contracts\PlayerSeasonTableRendererInterface;
 class PlayerRegularSeasonTotalsView implements PlayerRegularSeasonTotalsViewInterface
 {
     public function __construct(
-        private readonly PlayerStatsRepository $repository,
+        private readonly PlayerStatsRepositoryInterface $repository,
         private readonly PlayerSeasonTableRendererInterface $renderer,
     ) {
     }

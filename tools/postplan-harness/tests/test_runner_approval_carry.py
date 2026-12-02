@@ -214,7 +214,7 @@ def test_carry_rearm_refreshes_approval_and_arms(monkeypatch):
     monkeypatch.setattr(runner, "evaluate", fake_evaluate)
     monkeypatch.setattr(runner.llm_calls, "safety_verdict_prompt", lambda *a: "prompt")
     monkeypatch.setattr(runner.holdrepeat, "structural_key", lambda c: c)
-    monkeypatch.setattr(runner, "_record_hold_repeat", lambda *a: "recorded")
+    monkeypatch.setattr(runner, "_record_hold_repeat", lambda *a, **k: "recorded")
     llm = types.SimpleNamespace(call=lambda *a: {"holds": []})
     posted = []
 

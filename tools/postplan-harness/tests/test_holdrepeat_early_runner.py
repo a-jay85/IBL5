@@ -250,6 +250,25 @@ def test_early_decline_dm_once(tmp_path, dm):
     assert res1.terminal == TerminalState.SHIPPED_HELD
 
 
+def test_early_decline_skips_dm_when_waiter_live(tmp_path, dm, plan_file, monkeypatch):
+    """A live owner-approve waiter keeps the early decline but sends no DM."""
+    lc_log = tmp_path / "launchctl.log"
+    script = tmp_path / "fake-launchctl"
+    script.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{lc_log}"\nexit 0\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(runner, "OA_LAUNCHCTL", str(script))
+    _first_hold(tmp_path)
+    before = dm.count()
+    res, _, _ = _run(tmp_path, 2, fixture=_fixture(diff=DIFF_XY))
+    assert res.terminal == TerminalState.HOLD_REPEAT_DECLINED
+    assert res.hold_repeat["marker"]
+    assert res.hold_repeat["dm_skip"] == "waiter-live"
+    assert res.hold_repeat["dm_sent"] is False
+    assert "list com.ibl5.owner-approve-" in lc_log.read_text()
+    assert dm.count() == before
+    assert _record(tmp_path)["dm_sent_key"] is None
+
+
 def test_early_decline_dm_failure_still_declines(tmp_path, dm, monkeypatch):
     _first_hold(tmp_path)
     monkeypatch.setenv("HOLDREPEAT_FAKE_RC", "1")

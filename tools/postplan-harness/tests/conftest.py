@@ -75,6 +75,13 @@ def no_real_pr_review_now(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_launchctl(monkeypatch, tmp_path):
+    """Point the owner-approve waiter probe at a path that does not exist, so it reads as unknown."""
+    import runner
+    monkeypatch.setattr(runner, "OA_LAUNCHCTL", str(tmp_path / "no-launchctl"))
+
+
+@pytest.fixture(autouse=True)
 def no_ambient_usage_gate(monkeypatch):
     """Keep a live run's usage-gate context out of the tests.
 

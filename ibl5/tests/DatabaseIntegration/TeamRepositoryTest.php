@@ -604,6 +604,7 @@ class TeamRepositoryTest extends DatabaseTestCase
     {
         $this->seedParityFixture();
 
+        // Drift guard: StandingsRepository::getStandingsByRegion('Atlantic') owns the order the Team page must match.
         $teamOrder = self::idsInOrder($this->repo->getDivisionStandings('Atlantic'));
         $standingsOrder = self::idsInOrder((new StandingsRepository($this->db))->getStandingsByRegion('Atlantic'));
 

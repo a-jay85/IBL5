@@ -307,28 +307,16 @@ case_open_green_unarmed_stall_dm() {
     ledger "pl-0001:porting:jsb-port-pl-0001"
     port_lock dead
     run_watch
-    h_eq "dead port lock: one DM" 1 "$(cnt discord-dm)"
-    h_contains "DM names the row" "$(slurp "$S/log/discord-dm.stdin")" "pl-0001 is marked porting"
-    h_contains "DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
-    h_eq "stall key recorded" "pl-0001:port-stalled:none" "$(slurp "$S/home/.cache/jsb-parity-stalls.txt")"
-    h_eq "dead port lock: no webhook" 0 "$(cnt curl)"
-    reset_logs
-    run_watch
-    h_eq "rerun sends no second DM" 0 "$(cnt discord-dm)"
+    h_eq "dead port lock: no DM" 0 "$(cnt discord-dm)"
+    h_eq "dead port lock: wakes the loop" 1 "$(cnt curl)"
+    h_contains "dead port lock: webhook names the stall" "$(slurp "$S/log/curl.argv")" "pl-0001:port-stalled"
+    h_absent "dead port lock: no stall key recorded" "$S/home/.cache/jsb-parity-stalls.txt"
     sandbox no_lock
     ledger "pl-0001:porting:jsb-port-pl-0001"
     port_lock none
     run_watch
-    h_eq "missing port lock: one DM" 1 "$(cnt discord-dm)"
-}
-
-case_other_stall_still_goes_to_errors() {
-    sandbox port_stall_errors
-    ledger "pl-0001:porting:jsb-port-pl-0001"
-    port_lock dead
-    run_watch
-    h_eq "port stall: one DM" 1 "$(cnt discord-dm)"
-    h_contains "port stall DM goes to #errors" "$(slurp "$S/log/discord-dm.argv")" "--error"
+    h_eq "missing port lock: no DM" 0 "$(cnt discord-dm)"
+    h_eq "missing port lock: wakes the loop" 1 "$(cnt curl)"
 }
 
 # --- Capture-PR cases: a captured row with no port yet ----------------------------
@@ -413,8 +401,8 @@ case_two_rows_mixed_actions() {
     ledger "pl-0011:porting:jsb-port-pl-0011" "pl-0025:porting:jsb-port-pl-0025" "pl-0026:captured:"
     port_lock dead
     run_watch
-    h_eq "mixed: one DM per stalled row" 2 "$(cnt discord-dm)"
-    h_eq "mixed: the captured row fires one webhook" 1 "$(cnt curl)"
+    h_eq "mixed: no DM for stalled rows" 0 "$(cnt discord-dm)"
+    h_eq "mixed: all rows share one webhook" 1 "$(cnt curl)"
     h_eq "mixed: three row lines" 3 "$(grep -c '^row ' "$S/out")"
 }
 
@@ -825,7 +813,8 @@ case_watch_local_inflight_from_ledger() {
     ledger "pl-0001:porting:jsb-port-pl-0001"
     port_lock dead
     run_watch --dry-run
-    h_contains "porting, lock gone, no result: stall" "$(out)" "STALL:port-stalled"
+    h_contains "porting, lock gone, no result: fire" "$(out)" "row pl-0001 jsb-port-pl-0001 FIRE:port-stalled"
+    h_not_contains "dead port sends no stall DM" "$(out)" "send stall DM"
     mkdir -p "$S/integ/.git/jsb-parity-port-results"
     printf '{}\n' > "$S/integ/.git/jsb-parity-port-results/jsb-port-pl-0001-r1.json"
     run_watch --dry-run

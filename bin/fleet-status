@@ -1020,7 +1020,7 @@ automouse_daily_next() {
         # wall-clock, so across a DST boundary the two disagree by an hour and
         # only this form matches what launchd will actually do. BSD first, GNU
         # (CI) second.
-        day="$(date -v+1d +'%a %Y-%m-%d' 2>/dev/null)"
+        day="$(date -v+1d +'%a %Y-%m-%d' 2>/dev/null)"  # portability-ok: GNU date -d form on the next line
         [ -z "$day" ] && day="$(date -d '+1 day' +'%a %Y-%m-%d' 2>/dev/null)"
     fi
     [ -n "$day" ] || return 0

@@ -86,7 +86,7 @@ DATE_LIST=""
 for i in $(seq 0 $((DAYS - 1))); do
   if d=$(date -d "$i days ago" +%Y-%m-%d 2>/dev/null); then
     DATE_LIST="$DATE_LIST $d"
-  elif d=$(date -v-"${i}"d +%Y-%m-%d 2>/dev/null); then
+  elif d=$(date -v-"${i}"d +%Y-%m-%d 2>/dev/null); then  # portability-ok: GNU date -d form in the if branch above
     DATE_LIST="$DATE_LIST $d"
   else
     echo "FAILED: Cannot compute dates on this platform." >&2

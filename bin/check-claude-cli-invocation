@@ -432,12 +432,52 @@ function report(f, ln, cls, detail,    key) {
     hits++
 }
 
+# perm_dq_brace_end: the offset of the "}" closing the ${ whose "{" is at offset i, for a
+# ${...} inside "...", or length(w) when none does. Only ${ nests, and a brace inside nested
+# quotes does not count.
+function perm_dq_brace_end(w, i,    n, c, d, inq) {
+    n = length(w); d = 1; inq = 0
+    for (i++; i <= n; i++) {
+        c = substr(w, i, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "\"") { inq = !inq; continue }
+        if (inq) continue
+        if (c == "$" && substr(w, i + 1, 1) == "{") { d++; i++; continue }
+        if (c == "}" && --d == 0) return i
+    }
+    return n
+}
+# perm_unq_exp: 1 when word w holds a $ expansion outside every quote, as in ""$F, x$F,
+# ''${F}, --model=$F or $(cmd). A \$ is a literal dollar; $'..' and $".." open quotes.
+function perm_unq_exp(w,    n, i, c, q, nx) {
+    n = length(w); q = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1)
+        if (q == "s") { if (c == sq) q = ""; continue }
+        if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (q == "d") {   # a ${...} in "..." stays quoted whole, nested quotes included
+            if (c == "\\") i++
+            else if (c == "\"") q = ""
+            else if (c == "$" && substr(w, i + 1, 1) == "{") i = perm_dq_brace_end(w, i + 1)
+            continue
+        }
+        if (c == "\\") { i++; continue }   # \$ is a literal dollar
+        if (c == "\"") { q = "d"; continue }
+        if (c == sq) { q = "s"; continue }
+        if (c != "$") continue
+        nx = substr(w, i + 1, 1)
+        if (nx == sq) { q = "a"; i++; continue }
+        if (nx == "\"") { q = "d"; i++; continue }
+        if (nx ~ /[A-Za-z0-9_{(@*]/) return 1
+    }
+    return 0
+}
 # perm_splits: 1 when an argv word can expand to several words or to a flag: "$@", "$*",
-# "${@}", "${@:2}", an array NAME[@], or any unquoted expansion such as $FLAGS, $1,
-# ${FLAGS} or $(cmd).
+# "${@}", "${@:2}", an array NAME[@], or an unquoted expansion anywhere in the word:
+# $FLAGS, ""$FLAGS, x$FLAGS, ${FLAGS} or $(cmd).
 function perm_splits(v) {
     if (v ~ /^"?\$[@*]"?$/ || index(v, "[@]") > 0) return 1
-    return (v ~ /^\$[A-Za-z0-9_{(]/ || v ~ /^"?\$\{[@*]/)
+    return (perm_unq_exp(v) || v ~ /^"?\$\{[@*]/)
 }
 function perm_static(v) { return (index(v, "$") == 0 && index(v, "`") == 0) }
 function perm_bin_ok(b) {
@@ -483,6 +523,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
         }
         fl = v; hasv = (index(fl, "=") > 0); val = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl) }
+        if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { report(f, ln, "permission", "--dangerously-skip-permissions skips every permission check" sfx); continue }
         if (fl == "--allow-dangerously-skip-permissions") { report(f, ln, "permission", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
         if (fl == "--settings") { report(f, ln, "permission", "--settings loads a file that can grant permissions" sfx); continue }

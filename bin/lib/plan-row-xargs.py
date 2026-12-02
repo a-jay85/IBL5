@@ -239,15 +239,15 @@ def normalize(arg, required):
 def xargs_command(args):
     """Return xargs's arguments from its command word on.
 
-    Raises RowError on an option this parser does not know, such as the BSD
-    -J, -R and -S, so the row routes local instead of reading as no command.
+    An option this parser does not know, such as the BSD -J, -R and -S, gives
+    no command word: return an empty list.
     """
     required = {c for c, n in zip(XARGS_SHORT, XARGS_SHORT[1:] + " ") if n == ":"}
     try:
         _, rest = getopt.getopt([normalize(a, required) for a in args],
                                 XARGS_SHORT, XARGS_LONG)
-    except getopt.GetoptError as err:
-        raise RowError("unread xargs option: %s" % err)
+    except getopt.GetoptError:
+        return []
     return args[len(args) - len(rest):]
 
 
@@ -266,7 +266,7 @@ def xargs_runs(text, depth=0, under_xargs=False):
         if not run:
             continue
         out.append(run[0])
-        if run[0] in ("sh", "bash"):
+        if run[0].rsplit("/", 1)[-1] in ("sh", "bash"):
             script = shell_script(run)
             if script is not None:
                 out.extend(xargs_runs(script, depth + 1, True))

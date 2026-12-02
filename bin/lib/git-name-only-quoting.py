@@ -38,6 +38,7 @@ PY_PREFIX_RE = re.compile(r"^([A-Za-z]*)(['\"])")
 PY_SHELL_GIT_RE = re.compile(r"(?:^|[;&|(]\s*)git\s")
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHEBANG_RE = re.compile(r"^#!.*\b(ba|da|z)?sh\b")
+PY_SHEBANG_RE = re.compile(r"^#!.*\bpython[0-9.]*\b")
 BLOCK_SCALAR_RE = re.compile(r"^[|>][-+]?\s*(?:#.*)?$")
 HINT = ("Fix: pass -z to git and split on NUL. -c core.quotepath=off fixes "
         "non-ASCII names only. Opt out with '# git-names-ok: <reason>'.")
@@ -787,6 +788,8 @@ def classify(display, text):
     if display.endswith(".sh"):
         return "shell"
     first = text.split("\n", 1)[0]
+    if PY_SHEBANG_RE.match(first):
+        return "python"
     if SHEBANG_RE.match(first):
         return "shell"
     return None

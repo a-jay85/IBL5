@@ -36,6 +36,8 @@ CASES=(
     since_empty_range
     since_stacked_base
     since_quoted_filename
+    since_rename_keeps_old_sites
+    python_shebang_no_ext
     since_test_paths_excluded
     usage_errors
 )
@@ -429,6 +431,37 @@ case_since_stacked_base() {
     in_dir "$d" --stats --since=parent
     want_rc 1
     want_out "bin/k.sh:4:"
+}
+
+case_since_rename_keeps_old_sites() {
+    local d
+    d="$(casedir since_rename_keeps_old_sites)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/old.sh bin/new.sh
+    commit_all "$d" rename
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/new.sh"
+    commit_all "$d" add-unsafe
+    in_dir "$d" --since=base
+    want_rc 1
+    want_out "bin/new.sh:7:"
+}
+
+case_python_shebang_no_ext() {
+    local d
+    d="$(casedir python_shebang_no_ext)"
+    mkdir -p "$d"
+    printf '%s\n' '#!/usr/bin/env python3' 'import subprocess' \
+        "subprocess.run(['git', 'diff', '--name-only'])" >"$d/tool"
+    in_dir "$d" tool
+    want_rc 1
+    want_out "tool:3:"
 }
 
 case_since_quoted_filename() {

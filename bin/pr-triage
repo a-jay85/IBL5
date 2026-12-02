@@ -513,7 +513,7 @@ card_main() {
 
     # --- owner approvals: approve and fix-first markers, and whether each fix-first one
     # has an Owner amendments entry in the branch's plan. Parsing lives in harness/amendments.py.
-    local oa_ok="$c_ok" oa_file="" oa_plan="" oa_out=""
+    local oa_ok="$c_ok" oa_file="" oa_plan="" oa_out="" oa_fin=""
     if [ "$view_ok" != 1 ]; then oa_ok=0; fi
     if [ "$oa_ok" = 1 ]; then
         oa_file="$(mktemp)" || oa_ok=0
@@ -535,7 +535,15 @@ card_main() {
             --slug "$branch" --plans-dir "${PLAN_DIR:-$HOME/claude-plans}" 2>/dev/null)" || oa_ok=0
         rm -f "$oa_file"
     fi
-    if [ "$oa_ok" = 1 ]; then printf '%s\n' "$oa_out"; else card_unknown "Owner approvals"; fi
+    if [ "$oa_ok" = 1 ]; then
+        printf '%s\n' "$oa_out"
+        # The finish: line comes from the owner-approve pre-check (--check posts and fires nothing).
+        # PR_TRIAGE_OA_CMD overrides the command for tests; unset and empty both mean the repo script.
+        if [ "$oa_out" != "Owner approvals: none" ]; then
+            oa_fin=$("${PR_TRIAGE_OA_CMD:-$SCRIPT_DIR/owner-approve}" "$n" --finish --check 2>/dev/null | grep '^finish: ' | tail -n 1) || oa_fin=""
+            printf '     %s\n' "${oa_fin:-finish: unknown (bin/owner-approve --check printed no finish line)}"
+        fi
+    else card_unknown "Owner approvals"; fi
     return "$CARD_FAIL"
 }
 

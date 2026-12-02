@@ -395,3 +395,67 @@ if __name__ == "__main__":
     # The plan matrix cell is this file path alone, so the file runs itself.
     import pytest
     sys.exit(pytest.main(["-q", __file__]))
+
+
+def test_repeat_dm_skipped_when_owner_approve_pending(tmp_path, dm, monkeypatch):
+    monkeypatch.setattr(runner, "_owner_approve_pending", lambda pr, wt: "live")
+    _run(tmp_path, 1)
+    res2, _, line2, _ = _run(tmp_path, 2)
+    assert "dm=skipped" in line2
+    assert dm.count() == 0
+    assert res2.hold_repeat["dm_skip"] == "live"
+
+
+def test_repeat_dm_sent_when_no_owner_approve_pending(tmp_path, dm, monkeypatch):
+    monkeypatch.setattr(runner, "_owner_approve_pending", lambda pr, wt: "")
+    _run(tmp_path, 1)
+    _, _, line2, _ = _run(tmp_path, 2)
+    assert "dm=sent" in line2
+    assert dm.count() == 1
+
+
+def _fake_launchctl(tmp_path, monkeypatch, live_label):
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    script = bindir / "launchctl"
+    script.write_text(f'#!/bin/sh\n[ "$2" = "{live_label}" ] && exit 0\nexit 1\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+def test_owner_approve_pending_live_label(tmp_path, monkeypatch):
+    _fake_launchctl(tmp_path, monkeypatch, "com.ibl5.owner-approve-42")
+    monkeypatch.setattr(runner._armable_mod, "current_diff_fingerprint", lambda *a, **k: "")
+    assert "com.ibl5.owner-approve-42" in runner._owner_approve_pending(42, tmp_path)
+
+
+def test_owner_approve_pending_fails_open(tmp_path, monkeypatch):
+    _fake_launchctl(tmp_path, monkeypatch, "none")
+
+    def boom(*a, **k):
+        raise RuntimeError("pending probe failed")
+
+    # RuntimeError is neither OSError nor SubprocessError, so only the outer
+    # `except Exception` in _owner_approve_pending can turn it into "".
+    monkeypatch.setattr(runner, "_owner_approve_pending_unsafe", boom)
+    assert runner._owner_approve_pending(42, tmp_path) == ""
+
+
+@pytest.mark.parametrize("exc", [
+    FileNotFoundError("launchctl missing"),
+    OSError("launchctl not runnable"),
+    lambda: runner.subprocess.TimeoutExpired(cmd="launchctl", timeout=10),
+], ids=["launchctl-missing", "oserror", "timeout"])
+def test_owner_approve_pending_launchctl_failure_sends_dm(tmp_path, monkeypatch, exc):
+    err = exc() if callable(exc) else exc
+
+    def boom(*a, **k):
+        raise err
+
+    monkeypatch.setattr(runner.subprocess, "run", boom)
+    assert runner._owner_approve_pending(42, tmp_path) == ""
+
+
+def test_owner_approve_pending_no_live_waiter_sends_dm(tmp_path, monkeypatch):
+    _fake_launchctl(tmp_path, monkeypatch, "none")
+    assert runner._owner_approve_pending(42, tmp_path) == ""

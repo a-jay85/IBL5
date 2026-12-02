@@ -32,7 +32,7 @@
 # From a Claude chat session pass --detach. The call posts the approval (nothing for
 # --finish), starts launchd job com.ibl5.owner-approve-N running "N --finish", prints the
 # log path and returns. Without --detach it waits in the foreground (bin/approve-click-tick).
-# The last stdout line is RESULT: armed|already-armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
+# The last stdout line is RESULT: armed|already-armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried|checked.
 # --carry (ADR-0062 Update 2026-11-27) re-adds human-approved when the head moved only through
 # post-plan's own recorded fix commits that touch no gate file, the PR has no UI path, and the
 # verdict on the head is READY. It never arms and never waits. Exit 0 carried or carry-unchanged;
@@ -45,6 +45,12 @@
 # condition recorded, run --finish after the fix is pushed.
 # 7 --detach found a live detached waiter on this PR, nothing posted. With --detach, exit 0
 # prints RESULT: detached: the waiter started; it DMs the owner unless it arms.
+# Before it starts, --finish --detach runs the waiter's no-wait checks in the foreground.
+# A refusal there exits 4 with RESULT: refused and a reason comment, and starts no waiter,
+# so no DM follows. N --finish --check prints that decision as one finish: line, then
+# RESULT: checked, and exits 0. It posts, fires and submits nothing, and CLAUDE_HEADLESS
+# does not block it. A failed PR re-read while waiting gets two more tries, --poll and
+# 2x --poll apart, inside --timeout.
 # A GitHub rate limit on a gh call waits for the reset and tries again (any other gh failure refuses as before).
 # rate limit wait caps: 0 under --carry; 240s or --timeout, whichever is smaller, in the foreground;
 # rate limit wait caps: --timeout in the detached child (the --detach launchd job).
@@ -56,9 +62,8 @@
 # can follow that re-review. --finish on such an approval gets the same re-review.
 # A plain approval that recorded a diff fingerprint, and whose READY or READY WITH NOTES
 # verdict covers an older tree than the head, gets the same single re-review when no run is
-# live; an unread fingerprint never does. A fix-first --finish gets it too, after prefire
-# passes on the fixed head. One call re-fires at most once across all paths. The wait
-# after a re-fire allows OA_REFIRE_TIMEOUT
+# live, and so does a fix-first record; an unread fingerprint never does. One call re-fires at most
+# once across all paths. The wait after a re-fire allows OA_REFIRE_TIMEOUT
 # seconds, longer than one bin/post-plan-fleet pass, whatever --timeout says. A plain approval
 # also carries to a head moved only by post-plan's recorded fix commits that touch no gate
 # file, on a PR with no UI path (the --carry rules, ADR-0062 Update 2026-11-29).
@@ -84,10 +89,10 @@ OA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=bin/lib/gh-retry.sh
 . "$OA_ROOT/bin/lib/gh-retry.sh"
 
-OA_PR="" OA_WORDS="" OA_OPTION="" OA_FIX="" OA_FINISH=0 OA_TIMEOUT=3600 OA_POLL=20 OA_WT="" OA_KEPT_ACCEPTED=0 OA_RECORD=0 OA_DETACH=0 oa_lock_held=0 oa_rec_n=0 OA_CARRY=0
+OA_PR="" OA_WORDS="" OA_OPTION="" OA_FIX="" OA_FINISH=0 OA_TIMEOUT=3600 OA_POLL=20 OA_WT="" OA_KEPT_ACCEPTED=0 OA_RECORD=0 OA_DETACH=0 oa_lock_held=0 oa_rec_n=0 OA_CARRY=0 OA_CHECK=0 OA_PRECHECK=0
 OA_CARRY_TRIES=20 OA_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/postplan-harness"
 OA_REFIRE_TIMEOUT=6000  # post-refire wait budget; must exceed PPN_TIMEOUT_SECS in bin/post-plan-fleet (case refire_budget_outlasts_ppn)
-head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" rec_kept=false me="" comments="" verdict_word="" oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head="" oa_stale_why=""
+head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" rec_kept=false me="" comments="" verdict_word="" oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head="" oa_stale_why="" oa_pre="" oa_pre_why=""
 _oa_usage() { printf 'owner-approve: %s\n' "$1" >&2; printf 'RESULT: usage\n'; exit 2; }
 pos=0
 while [ $# -gt 0 ]; do
@@ -104,6 +109,8 @@ while [ $# -gt 0 ]; do
         --record-amendments=*) _oa_usage "--record-amendments takes no value" ;;
         --detach) OA_DETACH=1 ;;
         --detach=*) _oa_usage "--detach takes no value" ;;
+        --check) OA_CHECK=1 ;;
+        --check=*) _oa_usage "--check takes no value" ;;
         --option|--fix-first|--timeout|--poll) _oa_usage "$1 needs =<value>" ;;
         --*) _oa_usage "unknown flag: $1" ;;
         *)
@@ -116,7 +123,8 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ "$OA_CARRY" -eq 0 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
+if [ "$OA_CHECK" -eq 1 ] && { [ "$OA_FINISH" -eq 0 ] || [ "$OA_DETACH" -eq 1 ]; }; then _oa_usage "--check needs --finish and takes no --detach"; fi
+if [ "$OA_CARRY" -eq 0 ] && [ "$OA_CHECK" -eq 0 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
     printf 'owner-approve: CLAUDE_HEADLESS is set. An owner approval needs an interactive session. Nothing posted.\n' >&2
     printf 'RESULT: headless\n'
     exit 3
@@ -185,6 +193,7 @@ oa_rl_cap=240
 [ "$OA_TIMEOUT" -ge "$oa_rl_cap" ] || oa_rl_cap=$OA_TIMEOUT
 if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then oa_rl_cap=$OA_TIMEOUT; fi
 if [ "$OA_CARRY" -eq 1 ]; then oa_rl_cap=0; fi
+if [ "$OA_CHECK" -eq 1 ]; then oa_rl_cap=0; fi
 IBL5_GH_RL_DEADLINE=$(( $(date +%s) + oa_rl_cap ))
 IBL5_GH_RL_MARK="$tmpd/rl-waited"
 IBL5_GH_RL_NOTICE=/dev/fd/7
@@ -222,6 +231,7 @@ _oa_posted_already() { # 0 = this login already has a comment with this exact bo
     case "$rc" in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 _oa_refuse() { # <exit code> <reason>: posts the reason comment, then exits
+    if [ "$OA_PRECHECK" -eq 1 ]; then printf 'refuse\t%s\n' "$2" > "$tmpd/precheck"; exit "$1"; fi
     if [ "$OA_CARRY" -eq 1 ]; then echo "owner-approve: not carried: $2"; echo "RESULT: not-carried"; exit 4; fi
     local reason=$2
     if [ "$oa_merge_maybe" -eq 1 ]; then
@@ -415,6 +425,18 @@ _oa_live() {
 }
 _oa_pause() { sleep "$1"; }
 _oa_label_live() { launchctl list "$1" >/dev/null 2>&1; } # one launchd label, no GitHub call
+_oa_reread() { # <wait start> <budget>: _oa_read_pr_rest, with two more tries inside the wait budget
+    local try=1 pause
+    while :; do
+        _oa_read_pr_rest && return 0
+        [ "$try" -lt 3 ] || return 1
+        pause=$((OA_POLL * try))
+        [ $((SECONDS - $1 + pause)) -lt "$2" ] || return 1
+        printf 'owner-approve: re-reading PR %s failed; retrying in %ss\n' "$OA_PR" "$pause" >&2
+        _oa_pause "$pause"
+        try=$((try + 1))
+    done
+}
 _oa_wait() { # [budget seconds; default --timeout]
     local start=$SECONDS why rc skip=0 budget=${1:-$OA_TIMEOUT}
     while :; do
@@ -434,7 +456,7 @@ _oa_wait() { # [budget seconds; default --timeout]
         # _oa_live runs again: a return 0 never rests on the head or labels read before.
         skip=0
         case "$why" in "launchd label "*) _oa_label_live "${why#launchd label }" && skip=1 ;; esac
-        [ "$skip" -eq 1 ] || _oa_read_pr_rest || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
+        [ "$skip" -eq 1 ] || _oa_reread "$start" "$budget" || _oa_refuse 4 "could not re-read PR $OA_PR while waiting for the post-plan run."
     done
 }
 
@@ -502,13 +524,10 @@ _oa_verdict() {
     head_tree=$(_oa_gh api "repos/$OA_REPO/git/commits/$head" --jq .tree.sha 2>/dev/null) || _oa_refuse 4 "could not read the tree of head $head."
     if [ "$bound" != "$head_tree" ]; then
         oa_stale_why="the $verdict_word verdict covers tree $bound, but head $head has tree $head_tree. Wait for post-plan to review the new head"
-        # Stale-READY re-fire guard: a plain approval with a read diff fingerprint, or a
-        # fix-first --finish (prefire already passed on the fixed head), gets one re-review.
-        # An unread fingerprint keeps the refusal. The final pass never returns 11.
-        if [ "${1:-final}" = refire ]; then
-            [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff" && return 11
-            [ "$rec_mode" = fix-first ] && [ "$OA_FINISH" -eq 1 ] && return 11
-        fi
+        # Stale-READY re-fire guard: a fix-first record, or a plain approval with a read diff
+        # fingerprint, gets one re-review. An unread fingerprint keeps today's refusal.
+        # The final pass never returns 11.
+        [ "${1:-final}" = refire ] && { [ "$rec_mode" = fix-first ] || { [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff"; }; } && return 11
         _oa_refuse 4 "$oa_stale_why."
     fi
     head_tree_armed=$head_tree
@@ -607,13 +626,17 @@ _oa_prefire_run() { # one prefire-verify run (uses _oa_prefire's pf_args); outpu
     cat "$tmpd/prefire.out" >&2
     return "$rc"
 }
-_oa_prefire() {
-    local wt_head rc plan_file slug src why=""
-    local -a pf_args=()
+_oa_prefire_wt_checks() { # the git-only refusals of _oa_prefire; the pre-check runs them too
+    local wt_head
     [ -n "$OA_WT" ] || _oa_refuse 4 "no worktree is checked out on $branch, so prefire-verify cannot run on the fixed head."
     wt_head=$(git -C "$OA_WT" rev-parse HEAD 2>/dev/null)
     [ "$wt_head" = "$head" ] || _oa_refuse 4 "worktree $OA_WT is at ${wt_head:-an unreadable HEAD}, but the PR head is $head."
     [ -z "$(git -C "$OA_WT" status --porcelain 2>/dev/null)" ] || _oa_refuse 4 "worktree $OA_WT has uncommitted changes, so prefire-verify would not test the pushed head."
+}
+_oa_prefire() {
+    local rc plan_file slug src why=""
+    local -a pf_args=()
+    _oa_prefire_wt_checks
     plan_file="$HOME/claude-plans/$branch.md"
     [ -f "$plan_file" ] && pf_args=(--plan "$plan_file")
     rc=0; _oa_prefire_run || rc=$?
@@ -649,6 +672,7 @@ _oa_run_live() {
 # Post-plan commits the whole worktree (git add -A) and pushes it, and the approval does
 # not cover that content. So a re-fire needs a worktree with no uncommitted or untracked
 # files whose HEAD is exactly the PR head ($head). Fails closed when git cannot tell.
+_oa_refire_wt_ok() { [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || _oa_refuse 4 "$1, and no worktree was found to re-review from."; }
 _oa_refire_clean_wt() { # <refusal stem>
     local st wt_head ahead
     [ -n "$OA_WT" ] && [ -n "$head" ] \
@@ -667,7 +691,7 @@ _oa_refire_clean_wt() { # <refusal stem>
 _oa_refire() {
     local before rc waited=0 cap
     [ -z "${CLAUDE_HEADLESS:-}" ] || _oa_refuse 4 "$1."
-    [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || _oa_refuse 4 "$1, and no worktree was found to re-review from."
+    _oa_refire_wt_ok "$1"
     if _oa_run_live; then
         printf 'owner-approve: %s; a post-plan run is already live, so waiting for it\n' "$2" >&2
         return 0
@@ -944,6 +968,55 @@ _oa_child_recheck() { # a detached waiter yields to any approval or fix-first po
     [ "$n" -le "$oa_rec_n" ] || _oa_refuse 4 "a newer owner-approve record (for example a --fix-first condition) was posted on PR $OA_PR while this detached waiter ran, so it did not arm. Run bin/owner-approve $OA_PR --finish --detach once the fix is pushed."
 }
 
+# The --finish pre-check: every refusal the waiter reaches with no waiting. The foreground
+# of --finish --detach acts on it, and --check prints it. It runs in a subshell with
+# OA_PRECHECK=1, so _oa_refuse writes "refuse<TAB>reason" to $tmpd/precheck and exits
+# there: nothing is posted, fired or submitted. Order follows the main flow. The record
+# comes first, because the waiter reads it before _oa_wait. Carry, verdict and the re-fire
+# worktree run only with no live run, because a live run can still move the head.
+_oa_precheck() { # sets oa_pre (arm|wait|refire|refuse|unknown) and oa_pre_why
+    local rc=0
+    rm -f "$tmpd/precheck"
+    (
+        OA_PRECHECK=1
+        _oa_finish_record
+        OA_WT=$(_oa_find_wt)
+        why=$(_oa_live); lrc=$?
+        [ "$lrc" -ne 2 ] || _oa_refuse 4 "could not check for a live post-plan run ($why)."
+        if [ "$lrc" -eq 0 ] && [ "$why" != "$OA_NONE" ]; then printf 'wait\t%s\n' "$why" > "$tmpd/precheck"; exit 0; fi
+        if [ "$rec_mode" = approve ]; then _oa_head_carry "the head moved"; fi
+        # The waiter runs _oa_prefire for every fix-first record; its git-only refusals need no waiting.
+        if [ "$rec_mode" = fix-first ]; then _oa_prefire_wt_checks; fi
+        if [ "$rec_mode" = approve ] && [ "$rec_kept" = true ] && hs_is_fingerprint "$rec_diff"; then OA_KEPT_ACCEPTED=1; fi
+        # Read-only stand-in for _oa_finish_link, which writes the ledger: a fix-first record
+        # treats its kept items as accepted here, and a NOT READY on them prints unknown.
+        if [ "$rec_mode" = fix-first ]; then OA_KEPT_ACCEPTED=1; fi
+        vrc=0; _oa_verdict refire || vrc=$?
+        case "$vrc" in
+            0) printf 'arm\t\n' > "$tmpd/precheck"; exit 0 ;;
+            10) if [ "$rec_mode" = fix-first ]; then printf 'unknown\tthe waiter checks a NOT READY verdict against the files the fix changed\n' > "$tmpd/precheck"; exit 0; fi
+                stem="the verdict is NOT READY" ;;
+            11) stem=$oa_stale_why ;;
+            *) printf 'unknown\t_oa_verdict returned %s\n' "$vrc" > "$tmpd/precheck"; exit 0 ;;
+        esac
+        _oa_refire_wt_ok "$stem"
+        _oa_refire_clean_wt "$stem"
+        printf 'refire\t\n' > "$tmpd/precheck"
+    ) || rc=$?
+    IFS=$'\t' read -r oa_pre oa_pre_why < "$tmpd/precheck" 2>/dev/null \
+        || { oa_pre=unknown; oa_pre_why="the pre-check stopped without a decision (exit $rc)"; }
+    # A read error predicts nothing about the waiter's read seconds later, so it never refuses here.
+    case "$oa_pre:$oa_pre_why" in "refuse:could not "*) oa_pre=unknown ;; esac
+}
+_oa_precheck_line() { # the one finish: line that --check prints and pr-triage --card shows
+    case "$oa_pre" in
+        arm) printf 'finish: will arm\n' ;;
+        wait) printf 'finish: will wait for post-plan\n' ;;
+        refire) printf 'finish: will re-fire post-plan then wait\n' ;;
+        refuse) printf 'finish: will refuse (%s)\n' "${oa_pre_why%%. *}" ;;
+        *) printf 'finish: unknown (%s)\n' "${oa_pre_why%.}" ;;
+    esac
+}
 if [ "$OA_RECORD" -eq 1 ]; then
     _oa_read_pr || { printf 'owner-approve: could not read PR %s with gh pr view, so its branch is unknown. Nothing written.\n' "$OA_PR" >&2; printf 'RESULT: refused\n'; exit 1; }
     amend_rc=0
@@ -978,8 +1051,21 @@ if [ "$OA_FINISH" -eq 0 ]; then
     _oa_post "$(_oa_approval_body "$oa_diff_fp" "$oa_kept")" || { printf 'owner-approve: posting the approval comment failed. Nothing else was done.\n' >&2; printf 'RESULT: refused\n'; exit 4; }
     printf 'owner-approve: approval comment posted on PR %s\n' "$OA_PR" >&2
 fi
+if [ "$OA_CHECK" -eq 1 ]; then
+    if [ "$pr_ok" -ne 1 ]; then oa_pre=unknown; oa_pre_why="could not read PR $OA_PR with gh pr view"
+    elif [ "$state" != OPEN ]; then oa_pre=refuse; oa_pre_why="PR $OA_PR is $state"
+    else _oa_precheck; fi
+    _oa_precheck_line
+    printf 'RESULT: checked\n'
+    exit 0
+fi
 [ "$pr_ok" -eq 1 ] || _oa_refuse 4 "could not read PR $OA_PR with gh pr view, so its head and state are unknown."
 [ "$state" = "OPEN" ] || _oa_refuse 4 "PR $OA_PR is $state, so there is nothing to arm."
+if [ "$OA_DETACH" -eq 1 ] && [ "$OA_FINISH" -eq 1 ]; then
+    _oa_precheck
+    [ "$oa_pre" != refuse ] || _oa_refuse 4 "$oa_pre_why"
+    printf 'owner-approve: pre-check: %s\n' "$(_oa_precheck_line)" >&2
+fi
 if [ "$OA_DETACH" -eq 1 ]; then _oa_detach_launch; fi
 if [ "$OA_FINISH" -eq 0 ] && [ -n "$OA_FIX" ]; then
     amend_rc=0
@@ -1010,7 +1096,7 @@ fi
 if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = approve ] && [ "$rec_kept" = true ] && hs_is_fingerprint "$rec_diff"; then
     OA_KEPT_ACCEPTED=1
 fi
-# A NOT READY on kept items the owner approved, or a READY on an older tree under a plain or fix-first --finish approval, gets one re-review. The harness
+# A NOT READY on kept items the owner approved, or a READY on an older tree under a plain approval or a fix-first record, gets one re-review. The harness
 # reads the approval comment as owner evidence.
 rc=0; _oa_verdict refire || rc=$?
 if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then

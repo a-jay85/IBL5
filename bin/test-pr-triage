@@ -1469,6 +1469,10 @@ oa_branch() {
     jq --arg b "$2" '.headRefName = $b' "$FIX/view-$1.json" > "$FIX/v.tmp" && mv "$FIX/v.tmp" "$FIX/view-$1.json"
 }
 
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${OA_STUB_LINE-finish: will arm}"\necho "RESULT: checked"\n' > "$FIX/oa-check-stub"
+chmod +x "$FIX/oa-check-stub"
+export PR_TRIAGE_OA_CMD="$FIX/oa-check-stub"
+
 # OA1 card_owner_approvals_both_modes
 card_owner_approvals_both_modes() {
 k_fixture 320
@@ -1544,5 +1548,61 @@ assert_status "OA5 card_owner_approvals_plan_blind exit 0" 0 "$ST"
 assert_match  "OA5 plan-blind status"       '^     amendment: in approval comment \(plan-blind\)$' "$OUT"
 }
 card_owner_approvals_plan_blind
+
+# OA6 card_owner_approvals_finish_line
+card_owner_approvals_finish_line() {
+k_fixture 325
+oa_comments 325 OWNER User > "$FIX/comments-325.json"
+OA_STUB_LINE='finish: will refuse (the head moved from aaa to bbb)' run_triage "$FIX" --card 325
+assert_status "OA6 card_owner_approvals_finish_line exit 0" 0 "$ST"
+assert_match  "OA6 finish line under the field" '^     finish: will refuse \(the head moved' "$OUT"
+}
+card_owner_approvals_finish_line
+
+# OA7 card_owner_approvals_finish_empty
+card_owner_approvals_finish_empty() {
+k_fixture 326
+oa_comments 326 OWNER User > "$FIX/comments-326.json"
+OA_STUB_LINE='' run_triage "$FIX" --card 326
+assert_status "OA7 card_owner_approvals_finish_empty exit 0" 0 "$ST"
+assert_match  "OA7 fallback text" 'finish: unknown \(bin/owner-approve --check printed no finish line\)' "$OUT"
+}
+card_owner_approvals_finish_empty
+
+# OA8 card_owner_approvals_finish_env_unset
+card_owner_approvals_finish_env_unset() {
+local saved="$PR_TRIAGE_OA_CMD"
+k_fixture 327
+oa_comments 327 OWNER User > "$FIX/comments-327.json"
+unset PR_TRIAGE_OA_CMD
+run_triage "$FIX" --card 327
+export PR_TRIAGE_OA_CMD="$saved"
+assert_match  "OA8 unset runs the repo script" '^     finish: ' "$OUT"
+assert_absent "OA8 no fallback text" 'printed no finish line' "$OUT"
+}
+card_owner_approvals_finish_env_unset
+
+# OA9 card_owner_approvals_finish_env_empty
+card_owner_approvals_finish_env_empty() {
+local saved="$PR_TRIAGE_OA_CMD"
+k_fixture 328
+oa_comments 328 OWNER User > "$FIX/comments-328.json"
+export PR_TRIAGE_OA_CMD=''
+run_triage "$FIX" --card 328
+export PR_TRIAGE_OA_CMD="$saved"
+assert_match  "OA9 empty runs the repo script" '^     finish: ' "$OUT"
+assert_absent "OA9 no fallback text" 'printed no finish line' "$OUT"
+}
+card_owner_approvals_finish_env_empty
+
+# OA10 card_owner_approvals_none_has_no_finish
+card_owner_approvals_none_has_no_finish() {
+k_fixture 329
+echo '[]' > "$FIX/comments-329.json"
+run_triage "$FIX" --card 329
+assert_match  "OA10 none listed" '^Owner approvals: none$' "$OUT"
+assert_absent "OA10 no finish line" 'finish:' "$OUT"
+}
+card_owner_approvals_none_has_no_finish
 
 h_done

@@ -68,6 +68,10 @@ The script does not reuse `approval_carry check`. That query starts from a `fix-
 
 [backlog#2142](https://github.com/a-jay85/IBL5-backlog/issues/2142). When `bin/lib/prefire-verify` exits 3 and prints the line for an unreachable worktree DB, `_oa_prefire` starts the worktree stack with `bin/wt-stack start <slug> --seed --force` and runs prefire once more. This is the same sequence `bin/pr-refire-after-job` uses. The script stops the stack afterwards. When the stack fails to start, the script skips the retry and names the start exit code in its refusal. An exit 3 for any other reason, or for the main DB, refuses at once as before.
 
+## Update 2026-12-01: foreground pre-check, fix-first re-review, read retry
+
+`bin/owner-approve N --finish --detach` now runs the waiter's no-wait checks in the foreground before it starts the launchd job. A refusal there posts the same reason comment, exits 4 and starts no job, so the owner gets no DM for a PR the job would have refused at once. `N --finish --check` prints that decision as one `finish:` line and posts nothing, and `bin/pr-triage --card` shows it under Owner approvals. A fix-first record whose verdict covers an older tree now gets the one post-plan re-run that a plain approval already got. The waiter fires that re-run. The foreground pre-check only reports it. A failed PR re-read in the wait loop gets two more tries inside the timeout. The post-plan harness skips the repeated-hold DM while the `com.ibl5.owner-approve-N` launchd job is live. An approval comment alone does not skip it, because the comment stays on the PR after the job times out or exits.
+
 ## Update 2026-12-02: fix-first --finish re-runs post-plan on a stale tree
 
 A fix-first `--finish` on [PR #4397](https://github.com/a-jay85/IBL5/pull/4397) refused on 2026-12-01. The fix commit changed the tree, and nothing had fired post-plan on the new head, so the newest READY verdict covered the old tree. Before this update, `_oa_verdict` gave the single stale-tree re-review only to a plain approval with a read diff fingerprint. Every fix-first finish whose caller did not fire post-plan first refused and could never arm.

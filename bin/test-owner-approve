@@ -72,13 +72,16 @@ _rl() {
     fi
     return 0
 }
-# _pr_src: sets src to the PR JSON this read sees. $FX/fail.read.after=N fails every PR read after the Nth.
+# _pr_src: sets src to the PR JSON this read sees. $FX/fail.read.after=N fails every PR read after the Nth. $FX/fail.read.once=N fails only the Nth PR read.
 _pr_src() {
     local left=0 reads=0
-    if [ -f "$FX/fail.read.after" ]; then
+    if [ -f "$FX/fail.read.after" ] || [ -f "$FX/fail.read.once" ]; then
         [ -f "$FX/reads" ] && reads=$(cat "$FX/reads")
         reads=$((reads + 1))
         echo "$reads" > "$FX/reads"
+        if [ -f "$FX/fail.read.once" ] && [ "$reads" -eq "$(cat "$FX/fail.read.once")" ]; then exit 1; fi
+    fi
+    if [ -f "$FX/fail.read.after" ]; then
         if [ "$reads" -gt "$(cat "$FX/fail.read.after")" ]; then
             [ -f "$FX/fail.read.msg" ] && cat "$FX/fail.read.msg" >&2
             exit 1
@@ -1058,6 +1061,15 @@ ffstale_setup() { # <case>: a fix-first approval, the fix commit, and a READY ve
     new_commit
     seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
 }
+# The name predates the flip: a fix-first record with a stale READY now gets the one
+# re-review a plain approval gets, and arms on the new READY.
+fixfirst_stale_ready_no_refire() {
+    ffstale_setup fixfirst_stale_ready_no_refire
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+}
 # Fails when the fix-first stale-READY guard never returns 11 (rows 2, 3).
 fixfirst_stale_ready_refire_arms() {
     ffstale_setup fixfirst_stale_ready_refire_arms
@@ -1466,7 +1478,7 @@ stale_ready_diff_unread_no_refire() {
     seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
     run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
     want_rc 4
-    want_posted "Wait for post-plan to review the new head."
+    want_posted 'Wait for post-plan to review the new head.'
     no_refire
     command grep -qF 'diff=unread -->' "$FX/posted.1.md" 2>/dev/null || note "the approval marker is not diff=unread"
 }
@@ -1858,6 +1870,7 @@ detach_launches_finish_child() {
 }
 detach_finish_launches_no_post() {
     fresh detach_finish_launches_no_post
+    seed_ready; seed_plain_approval  # the foreground pre-check needs a record and a verdict
     run_detach --finish --detach
     want_rc 0
     want_out "RESULT: detached"
@@ -2115,6 +2128,7 @@ run_prra_launch() { # [env assignments...]: --launch call with the per-case shim
 prra_wait_file() { local i=0; while [ ! -s "$1" ] && [ "$i" -lt 75 ]; do sleep 0.2; i=$((i + 1)); done; }
 prra_then_finish_chains() {
     fresh prra_then_finish_chains
+    seed_ready; seed_plain_approval  # the foreground pre-check needs a record and a verdict
     run_prra_fg
     want_lc "submit -l com.ibl5.owner-approve-$PR "
 }
@@ -2560,6 +2574,7 @@ rt_want_retry_events() { # fire, stack start, fire, stack stop
 }
 prra_db_retry_starts_and_stops() {
     fresh prra_db_retry_starts_and_stops
+    seed_ready; seed_plain_approval  # the foreground pre-check needs a record and a verdict
     rt_ppn 1 10 "$(rt_db_line worktree)"
     rt_ppn 2 0
     run_prra_fg
@@ -2590,6 +2605,7 @@ prra_db_retry_start_fails() {
 }
 prra_db_retry_stop_fails_no_dm() { # a failed stop is logged and changes nothing else
     fresh prra_db_retry_stop_fails_no_dm
+    seed_ready; seed_plain_approval  # the foreground pre-check needs a record and a verdict
     rt_ppn 1 10 "$(rt_db_line worktree)"
     rt_ppn 2 0
     echo 1 > "$FX/wtstack.stop.rc"
@@ -3236,6 +3252,18 @@ oa_wait_label_gone_reread_fail_refuses() {
     want_out "could not re-read PR 777 while waiting for the post-plan run."
     refute_gh "pr merge"
 }
+# One failed wait-loop re-read, then a good one: the retry recovers and the PR arms.
+oa_wait_reread_transient_retries() {
+    fresh oa_wait_reread_transient_retries
+    seed_ready
+    list_label "com.ibl5.post-plan-fleet-$PR" 1
+    echo $((1 + 1)) > "$FX/fail.read.once"
+    run_oa "$PR" "ok" --poll=0 --timeout=5
+    want_rc 0
+    want_out "retrying in"
+    want_out "RESULT: armed"
+    refute_out "could not re-read"
+}
 # Fails when a non-launchd reason (the post-plan-running label) stops re-reading the PR.
 oa_wait_nonlaunchd_reads_each_poll() {
     fresh oa_wait_nonlaunchd_reads_each_poll
@@ -3457,6 +3485,176 @@ oa_record_amendments_waits_on_rate_limit() { # gap b: a rate limit waits instead
     want_out "gh-retry: rate limited (graphql): sleeping 30s"
     refute_out "could not read the comments"
 }
+# ---------------------------------------------------------------------------
+# Foreground pre-check: --finish --check prints the finish: line; --finish --detach
+# refuses a knowable case before it submits the launchd job.
+# ---------------------------------------------------------------------------
+plain_fx() { # <case>: a READY verdict on the head tree and a plain approval on the head
+    fresh "$1"
+    seed_ready
+    seed_plain_approval
+}
+no_refire_event() { if grep -qF 'post-plan-now' "$FX/events.log" 2>/dev/null; then note "post-plan-now ran"; fi; }
+check_ui_path_prints_refuse() {
+    carry_c check_ui_path_prints_refuse ibl5/design/components/fixture.css
+    write_pr "$HB"
+    run_oa "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will refuse (the head moved from"
+    want_out "RESULT: checked"
+}
+check_plain_unchanged_prints_arm() {
+    plain_fx check_plain_unchanged_prints_arm
+    run_oa "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will arm"
+    want_out "RESULT: checked"
+}
+check_live_run_prints_wait() {
+    plain_fx check_live_run_prints_wait
+    list_label "com.ibl5.post-plan-fleet-$PR" 5
+    run_oa "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will wait for post-plan"
+    want_out "RESULT: checked"
+}
+check_comments_fail_prints_unknown() {
+    plain_fx check_comments_fail_prints_unknown
+    : > "$FX/fail.comments"
+    run_oa "$PR" --finish --check
+    want_rc 0
+    want_out "finish: unknown ("
+    refute_out "will refuse"
+    want_out "RESULT: checked"
+}
+check_posts_nothing() {
+    carry_c check_posts_nothing ibl5/design/components/fixture.css
+    write_pr "$HB"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will refuse ("
+    no_post
+    refute_lc "submit"
+    refute_gh "pr edit"
+    refute_gh "pr merge"
+    no_refire_event
+}
+check_rejects_value() {
+    fresh check_rejects_value
+    run_oa "$PR" --finish --check=x
+    want_rc 2
+    want_out "RESULT: usage"
+    want_out "--check takes no value"
+    no_gh
+}
+check_rejects_bad_combos() {
+    fresh check_rejects_bad_combos
+    run_oa "$PR" --check
+    want_rc 2
+    want_out "--check needs --finish and takes no --detach"
+    run_oa_env HOME="$FX/home" "$OA" "$PR" --finish --check --detach
+    want_rc 2
+    want_out "--check needs --finish and takes no --detach"
+    no_gh
+    no_launchctl
+}
+check_runs_under_headless() {
+    plain_fx check_runs_under_headless
+    run_oa_env CLAUDE_HEADLESS=1 "$OA" "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will arm"
+    want_out "RESULT: checked"
+}
+fg_finish_detach_ui_path_refuses() {
+    carry_c fg_finish_detach_ui_path_refuses ibl5/design/components/fixture.css
+    write_pr "$HB"
+    run_detach --finish --detach
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "the PR's own changes are not the approved ones"
+    refute_lc "submit -l com.ibl5.owner-approve-$PR"
+    [ ! -e "$FX/dm.log" ] || note "a DM was sent"
+}
+fg_live_run_own_diff_changed_detaches() {
+    carry_c fg_live_run_own_diff_changed_detaches ibl5/design/components/fixture.css
+    write_pr "$HB"
+    list_label "com.ibl5.post-plan-fleet-$PR" 5
+    run_detach --finish --detach
+    want_rc 0
+    want_out "RESULT: detached"
+    want_out "pre-check: finish: will wait for post-plan"
+    want_lc "submit -l com.ibl5.owner-approve-$PR "
+    no_post
+}
+fg_plain_unchanged_detaches() {
+    plain_fx fg_plain_unchanged_detaches
+    run_detach --finish --detach
+    want_rc 0
+    want_out "RESULT: detached"
+    want_out "pre-check: finish: will arm"
+    want_lc "submit -l com.ibl5.owner-approve-$PR "
+    no_post
+}
+ff_stale_fx() { # <case>: a fix-first record, the fix pushed, a READY on an older tree, a clean worktree
+    fresh "$1"
+    use_origin
+    real_commit
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    new_commit
+    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+    rm -f "$FX/gh.log" "$FX/launchctl.log"
+}
+fg_fixfirst_stale_detaches_no_fire() {
+    ff_stale_fx fg_fixfirst_stale_detaches_no_fire
+    run_detach --finish --detach
+    want_rc 0
+    want_out "RESULT: detached"
+    want_out "pre-check: finish: will re-fire post-plan then wait"
+    want_lc "submit -l com.ibl5.owner-approve-$PR "
+    if grep -q post-plan-now "$FX/events.log" 2>/dev/null; then note "the foreground fired post-plan-now"; fi
+    no_refire
+}
+child_fixfirst_stale_refires_once_and_arms() {
+    ff_stale_fx child_fixfirst_stale_refires_once_and_arms
+    run_oa_env OA_DETACHED_CHILD=1 REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(grep -c post-plan-now "$FX/events.log" 2>/dev/null)" -eq 1 ] \
+        || note "post-plan-now ran $(grep -c post-plan-now "$FX/events.log" 2>/dev/null) times, want 1"
+}
+fg_fixfirst_stale_dirty_wt_refuses() {
+    ff_stale_fx fg_fixfirst_stale_dirty_wt_refuses
+    printf 'stray\n' > "$WT/stray-$CASE.txt"
+    run_detach --finish --detach
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "has uncommitted changes, so prefire-verify"
+    refute_lc "submit -l com.ibl5.owner-approve-$PR"
+    no_refire
+    # A plain approval with a stale READY reaches the pre-check's re-fire worktree check
+    # (_oa_refire_clean_wt); the fix-first record above never gets that far (row 17 mutation).
+    fresh fg_fixfirst_stale_dirty_wt_refuses_plain
+    use_origin
+    real_commit
+    seed_plain_approval
+    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+    printf 'stray\n' > "$WT/stray-$CASE.txt"
+    run_detach --finish --detach
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "has uncommitted or untracked files"
+    refute_lc "submit -l com.ibl5.owner-approve-$PR"
+    no_refire
+}
+check_fixfirst_stale_prints_refire() {
+    ff_stale_fx check_fixfirst_stale_prints_refire
+    run_oa "$PR" --finish --check
+    want_rc 0
+    want_out "finish: will re-fire post-plan then wait"
+    want_out "RESULT: checked"
+    no_refire
+}
 
 ALL_CASES="
 body_literal body_option ids_unset ids_empty headless_refuses headless_empty_proceeds
@@ -3477,7 +3675,7 @@ oa_rl_settle_new_verdict_refuses oa_rl_settle_live_run_refuses oa_no_wait_no_set
 oa_rl_merge_deadline_disable_fails oa_rl_merge_retry_other_error_disables
 oa_rl_label_settle_refuses_removes oa_rl_label_deadline_removes oa_rl_label_prior_label_kept
 oa_poll_rest_state_mapping oa_poll_skips_graphql
-oa_wait_label_probe_skips_read oa_wait_label_gone_rereads_head oa_wait_label_timeout_no_read oa_wait_probe_list_fail_refuses oa_wait_label_gone_reread_fail_refuses oa_wait_nonlaunchd_reads_each_poll
+oa_wait_label_probe_skips_read oa_wait_label_gone_rereads_head oa_wait_label_timeout_no_read oa_wait_probe_list_fail_refuses oa_wait_label_gone_reread_fail_refuses oa_wait_nonlaunchd_reads_each_poll oa_wait_reread_transient_retries
 oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
 finish_prefire_fail finish_prefire_prereq
@@ -3522,6 +3720,9 @@ oa_kill_with_prior_label_keeps_label oa_kill_in_refusal_disable_wait_retries oa_
 oa_kill_disable_fails_says_so oa_kill_label_already_gone_no_hand_note oa_kill_label_delete_fails_says_so
 oa_kill_twice_cleanup_completes oa_refusal_after_label_no_exit_cleanup oa_launchd_cancel_cleans_up
 oa_record_amendments_waits_on_rate_limit
+fg_fixfirst_stale_detaches_no_fire child_fixfirst_stale_refires_once_and_arms fg_fixfirst_stale_dirty_wt_refuses check_fixfirst_stale_prints_refire
+fg_finish_detach_ui_path_refuses fg_live_run_own_diff_changed_detaches fg_plain_unchanged_detaches
+check_ui_path_prints_refuse check_plain_unchanged_prints_arm check_live_run_prints_wait check_comments_fail_prints_unknown check_posts_nothing check_rejects_value check_rejects_bad_combos check_runs_under_headless
 "
 
 oa_mask() { sed -E -e "s#$TMP#<TMP>#g" -e 's#owner-approve\.[A-Za-z0-9]+#owner-approve.X#g' -e 's#[0-9a-f]{40}#<SHA>#g'; }

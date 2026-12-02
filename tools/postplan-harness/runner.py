@@ -6256,10 +6256,15 @@ def _record_hold_repeat(res, decision, slug, worktree, state_dir, log) -> dict |
         if obs.action in ("cleared", "recorded"):
             heldmarker.clear(state_dir, slug)  # new key or no hold: the marker no longer describes this hold
         if obs.action == "repeat-dm":
-            ok = _send_hold_repeat_dm(slug, res.pr_number, obs)
-            out["dm"] = "sent" if ok else "failed"
-            if ok:
-                holdrepeat.mark_dm_sent(state_dir, slug, obs.key)
+            skip = _owner_approve_pending(res.pr_number, worktree)
+            if skip:
+                out["dm"] = "skipped"
+                out["dm_skip"] = skip
+            else:
+                ok = _send_hold_repeat_dm(slug, res.pr_number, obs)
+                out["dm"] = "sent" if ok else "failed"
+                if ok:
+                    holdrepeat.mark_dm_sent(state_dir, slug, obs.key)
         elif obs.action == "repeat-silent":
             out["dm"] = "already-sent"
         log(f"phase6.5 hold-repeat: {obs.action} x{obs.repeat_count} dm={out['dm'] or '-'}")
@@ -6282,6 +6287,33 @@ def _dm(msg: str) -> bool:
 
 
 HOLD_REPEAT_PR_URL = "https://github.com/a-jay85/IBL5/pull/"
+
+
+def _owner_approve_pending(pr: int | None, worktree: Path | None) -> str:
+    """Why the repeated-hold DM should wait, or "" to send it.
+
+    A live bin/owner-approve waiter will arm or refuse with its own message, so a hold
+    DM would repeat it. An approval comment alone does not count: it stays on the PR
+    after a timed-out or exited waiter, and nothing would then tell the owner.
+    Fail-open: any error returns "" and the DM goes out as it did before.
+    """
+    if not pr or worktree is None:
+        return ""
+    try:
+        return _owner_approve_pending_unsafe(pr, worktree)
+    except Exception:  # noqa: BLE001  fail-open: any error sends the DM as today
+        return ""
+
+
+def _owner_approve_pending_unsafe(pr: int, worktree: Path) -> str:
+    label = f"com.ibl5.owner-approve-{pr}"
+    try:
+        lc = subprocess.run(["launchctl", "list", label], capture_output=True, text=True, timeout=10)
+        if lc.returncode == 0:
+            return f"owner-approve waiter {label} is live"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
 
 
 def _send_hold_repeat_dm(slug, pr, obs) -> bool:

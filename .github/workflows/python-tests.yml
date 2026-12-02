@@ -2,7 +2,7 @@ name: Python tests (post-plan harness)
 
 # Regression gate for the compiled post-plan harness (tools/postplan-harness/).
 # Kept separate from tests.yml so a dev-tool test flake never blocks the required
-# "Tests and Analysis" app gate (ADR-0092). Zero external deps: only pytest is installed.
+# "Tests and Analysis" app gate (ADR-0092). It installs pytest and a pinned gitleaks.
 # The tests scan all of bin/, so both paths: filters must cover it. They also read other
 # repo files listed below. Keep the pull_request and push lists identical.
 on:
@@ -37,6 +37,7 @@ on:
       - 'ibl5/bun.lock'
       - 'ibl5/package.json'
       - 'ibl5/phpstan-baseline.neon'
+      - '.gitleaks.toml'
   push:
     branches: [master]
     paths:
@@ -68,6 +69,7 @@ on:
       - 'ibl5/bun.lock'
       - 'ibl5/package.json'
       - 'ibl5/phpstan-baseline.neon'
+      - '.gitleaks.toml'
 
 permissions:
   contents: read
@@ -90,6 +92,21 @@ jobs:
           python-version: '3.12'
       - name: Install pytest
         run: python -m pip install --upgrade pip pytest pytest-xdist
+      # harness/secret_scan.py masks public quotes with gitleaks, and its tests run the real
+      # binary with no skip. Pinned release, checked against a hardcoded sha256.
+      - name: Install gitleaks 8.30.1
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$dir"
+          curl -sSfL -o "$dir/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $dir/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/gitleaks" version
       # test_ghad_live.py needs no live gh: it fakes gh on PATH, and ghad.py:364 strips GH_CMD so the shim wins.
       - name: Run harness tests
         run: |

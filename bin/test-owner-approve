@@ -280,6 +280,9 @@ cp -R "$REPO/tools/postplan-harness/harness" "$TMP/fix/tools/postplan-harness/ha
 cat > "$TMP/fix/bin/lib/prefire-verify" <<'STUB'
 #!/bin/sh
 git rev-parse HEAD >> "$PF_LOG"
+n=$(wc -l < "$PF_LOG" | tr -d ' ')
+[ ! -f "$PF_LOG.out.$n" ] || cat "$PF_LOG.out.$n"
+[ ! -f "$PF_LOG.rc.$n" ] || exit "$(cat "$PF_LOG.rc.$n")"
 exit "${PF_RC:-0}"
 STUB
 # post-plan-now stub for the re-fire cases. It logs its args, then by REFIRE_MODE posts a
@@ -305,6 +308,14 @@ case "${REFIRE_MODE:-none}" in
     chain) word=READY; cp "$FX/pr.after.json" "$FX/pr.json"
         # A real re-review pushes its fix commit, so the worktree lands on the new head.
         [ ! -f "$FX/chain.head" ] || git reset -q --hard "$(cat "$FX/chain.head")" ;;
+    # backlog#2136: post-plan commits in the worktree ($OA_WT is this stub's cwd) and pushes
+    # the new head. fixcommit records the commit in the approval ledger; humancommit does not.
+    fixcommit|humancommit) word=READY
+        git merge --ff-only --quiet "$(cat "$FX/next-head")"
+        [ "$REFIRE_MODE" != fixcommit ] || bash "$FX/add-fix-link"
+        git rev-parse "$(cat "$FX/next-head")^{tree}" | tr -d '\n' > "$FX/tree"
+        jq -c --arg h "$(cat "$FX/next-head")" '.headRefOid = $h' "$FX/pr.json" > "$FX/pr.moved.json"
+        mv "$FX/pr.moved.json" "$FX/pr.json" ;;
     *) exit "${REFIRE_RC:-0}" ;;
 esac
 n=$(( $(wc -l < "$FX/comments.ndjson") + 1 ))
@@ -918,6 +929,85 @@ finish_prefire_prereq() {
     want_rc 4
     want_posted "exited 3"
     refute_gh "pr edit"
+}
+# backlog#2142: a worktree DB that is down gets one bin/wt-stack start and one prefire retry.
+pf_setup() { # <case>: the finish_arms setup, run left to the case
+    fresh "$1"
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    new_commit
+    seed_ready
+}
+pf_count() { if [ -f "$FX/pf.log" ]; then wc -l < "$FX/pf.log" | tr -d ' '; else echo 0; fi; }
+stack_count() { # <start|stop>: wt-stack calls of that kind on this case's worktree
+    local n
+    n=$(grep -cE "^wt-stack $1 $CASE( |\$)" "$FX/events.log" 2>/dev/null) || n=0
+    printf '%s' "$n"
+}
+finish_prefire_db_down_retries() {
+    pf_setup finish_prefire_db_down_retries
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_out "RESULT: armed"
+    [ "$(pf_count)" = 2 ] || note "prefire-verify ran $(pf_count) times, want 2"
+    grep -qE "^wt-stack start $CASE --seed --force " "$FX/events.log" 2>/dev/null || note "no 'wt-stack start $CASE --seed --force' call"
+    [ "$(stack_count start)" = 1 ] || note "wt-stack start ran $(stack_count start) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+}
+finish_prefire_db_down_retry_fails() {
+    pf_setup finish_prefire_db_down_retry_fails
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    printf 3 > "$FX/pf.log.rc.2"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 2 ] || note "prefire-verify ran $(pf_count) times, want 2"
+    [ "$(stack_count start)" = 1 ] || note "wt-stack start ran $(stack_count start) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+    refute_gh "--add-label"
+}
+finish_prefire_db_down_start_fails() {
+    pf_setup finish_prefire_db_down_start_fails
+    rt_db_line worktree > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    printf 1 > "$FX/wtstack.start.rc"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "(bin/wt-stack start exited 1, no retry)"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    [ "$(stack_count stop)" = 1 ] || note "wt-stack stop ran $(stack_count stop) times, want 1"
+    refute_gh "--add-label"
+}
+finish_prefire_main_db_no_stack() {
+    pf_setup finish_prefire_main_db_no_stack
+    rt_db_line main > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    if grep -q '^wt-stack ' "$FX/events.log" 2>/dev/null; then note "wt-stack ran for the main-DB line"; fi
+}
+finish_prefire_non_db_exit3_no_stack() {
+    pf_setup finish_prefire_non_db_exit3_no_stack
+    printf '%s\n' 'prefire-verify: FAIL local-mutations prerequisite missing: mutation row 3 needs the DB (worktree DB: down)' > "$FX/pf.log.out.1"
+    printf 3 > "$FX/pf.log.rc.1"
+    run_oa "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 3"
+    [ "$(pf_count)" = 1 ] || note "prefire-verify ran $(pf_count) times, want 1"
+    if grep -q '^wt-stack ' "$FX/events.log" 2>/dev/null; then note "wt-stack ran for a non-DB exit 3"; fi
+}
+oa_db_down_re_matches_prra() { # drift check: owner-approve's DB_DOWN_RE copy equals pr-refire-after-job's
+    fresh oa_db_down_re_matches_prra
+    local oa prra
+    oa=$(sed -n "s/^DB_DOWN_RE='\(.*\)'\$/\1/p" "$TMP/fix/bin/owner-approve")
+    prra=$(sed -n "s/^DB_DOWN_RE='\(.*\)'\$/\1/p" "$TMP/fix/bin/pr-refire-after-job")
+    [ -n "$oa" ] || note "owner-approve has no DB_DOWN_RE assignment"
+    [ -n "$prra" ] || note "pr-refire-after-job has no DB_DOWN_RE assignment"
+    [ "$oa" = "$prra" ] || note "DB_DOWN_RE differs: owner-approve '$oa', pr-refire-after-job '$prra'"
 }
 finish_arms() {
     fresh finish_arms
@@ -2646,6 +2736,58 @@ finish_fix_first_refire_head_moved() {
     want_posted "the re-review moved the head"
     refute_gh "--add-label"
 }
+# backlog#2136: the re-review of a fix-first --finish pushes one post-plan commit on <path>.
+# The commit is built off to the side and the refire stub fast-forwards the worktree to it.
+FF_FH="" FF_NH=""
+ff_postplan_setup() { # <case> <path>
+    ff_setup "$1"
+    write_kept_body
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
+    FF_FH=$H
+    mkdir -p "$WT/$(dirname "$2")"
+    printf 'post-plan fix\n' >> "$WT/$2"
+    case_commit "fix(review): address thread 1"
+    FF_NH=$H
+    git -C "$WT" reset -q --hard "$FF_FH"
+    H=$FF_FH
+    printf '%s\n' "$FF_NH" > "$FX/next-head"
+    printf '%s\n' "$2" > "$FX/fix-link-files"
+    printf '#!/usr/bin/env bash\ncd "%s/fix/tools/postplan-harness" && python3 -m harness.approval_ledger append --worktree "%s" --branch "case/%s" --kind fix --from "%s" --to "%s" --sha "%s" --files-file "%s/fix-link-files"\n' \
+        "$TMP" "$WT" "$CASE" "$(case_fp "$FF_FH")" "$(case_fp "$FF_NH")" "$FF_NH" "$FX" > "$FX/add-fix-link"
+}
+pf_lines() { if [ -f "$FX/pf.log" ]; then wc -l < "$FX/pf.log" | tr -d ' '; else echo 0; fi; }
+finish_fix_first_refire_postplan_fix_carries() {
+    ff_postplan_setup finish_fix_first_refire_postplan_fix_carries docs/engine-notes.md
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_out "RESULT: armed"
+    [ "$(pf_lines)" = 2 ] || note "prefire-verify ran $(pf_lines) times, want 2"
+    [ "$(sed -n 2p "$FX/pf.log" 2>/dev/null)" = "$FF_NH" ] || note "the second prefire-verify run was not on the new head $FF_NH"
+}
+finish_fix_first_refire_human_commit_refuses() {
+    ff_postplan_setup finish_fix_first_refire_human_commit_refuses docs/engine-notes.md
+    run_oa_env REFIRE_MODE=humancommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "the re-review moved the head"
+    want_posted "reason=outside-commit"
+    refute_gh "--add-label"
+    [ "$(pf_lines)" = 1 ] || note "prefire-verify ran $(pf_lines) times, want 1"
+}
+finish_fix_first_refire_ui_fix_refuses() {
+    ff_postplan_setup finish_fix_first_refire_ui_fix_refuses ibl5/design/components/fixture.css
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "reason=ui-path"
+    refute_gh "--add-label"
+}
+finish_fix_first_refire_carry_prefire_fails() {
+    ff_postplan_setup finish_fix_first_refire_carry_prefire_fails docs/engine-notes.md
+    printf 1 > "$FX/pf.log.rc.2"
+    run_oa_env REFIRE_MODE=fixcommit REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "prefire-verify exited 1"
+    refute_gh "--add-label"
+    [ "$(pf_lines)" = 2 ] || note "prefire-verify ran $(pf_lines) times, want 2"
+}
 
 # ---------------------------------------------------------------------------
 # GitHub rate limits: waits on a fake clock ($FX/clock), then re-checks
@@ -3010,7 +3152,10 @@ oa_poll_rest_state_mapping oa_poll_skips_graphql
 oa_wait_label_probe_skips_read oa_wait_label_gone_rereads_head oa_wait_label_timeout_no_read oa_wait_probe_list_fail_refuses oa_wait_label_gone_reread_fail_refuses oa_wait_nonlaunchd_reads_each_poll
 oa_rl_cap_foreground_timeout oa_rl_cap_foreground_default oa_rl_cap_detached_child oa_rl_near_miss_refuses
 fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_wt_dirty
-finish_prefire_fail finish_prefire_prereq finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_prefire_fail finish_prefire_prereq
+finish_prefire_db_down_retries finish_prefire_db_down_retry_fails finish_prefire_db_down_start_fails
+finish_prefire_main_db_no_stack finish_prefire_non_db_exit3_no_stack oa_db_down_re_matches_prra
+finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
 refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts
@@ -3042,6 +3187,8 @@ finish_fix_first_records_fix_scope finish_refused_records_no_finish_link
 finish_fix_first_not_ready_refires finish_fix_first_refire_head_moved
 chain_carry_finish_arms chain_carry_gate_file_refuses chain_carry_ui_path_refuses
 already_armed_exits_zero already_armed_needs_carry_marker already_armed_other_head_marker
+finish_fix_first_refire_postplan_fix_carries finish_fix_first_refire_human_commit_refuses
+finish_fix_first_refire_ui_fix_refuses finish_fix_first_refire_carry_prefire_fails
 "
 
 oa_mask() { sed -E -e "s#$TMP#<TMP>#g" -e 's#owner-approve\.[A-Za-z0-9]+#owner-approve.X#g' -e 's#[0-9a-f]{40}#<SHA>#g'; }

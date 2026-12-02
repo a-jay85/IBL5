@@ -965,6 +965,11 @@ test_sweep() {
     : > "$L/q4.8"; age_touch "$L/q4.8" 10800
     printf '%s\n' "$T/run4" > "$L/q4.8.run"
     printf '%s\n' "$$" > "$T/run4/pid"
+    # Dry mode previews the post and writes no swept marker, so the live run still posts.
+    ACCT=$HKHOME MODE=dry hk_run
+    check_eq "dry run: no post" 0 "$(hk_posts)"
+    [ -e "$L/q1.5.swept" ] && bad "dry run wrote q1.5.swept" || ok "dry run wrote no swept marker"
+    if grep -qF 'WOULD-POST: skip-fixer q1:' "$T/log"; then ok "dry run logs the would-post"; else bad "dry run log lacks WOULD-POST for q1"; fi
     ACCT=$HKHOME MODE=on hk_run
     check_eq "run 1: one post" 1 "$(hk_posts)"
     if grep -qF 'skip-fixer q1:' "$T/hposts"; then ok "post names q1"; else bad "post lacks q1: $(cat "$T/hposts")"; fi

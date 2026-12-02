@@ -178,7 +178,7 @@ function lex_line(s, ln,    n, i, c, nx, nn, rest, k, j, fd, op, kd, tmp) {
             c = substr(rest, 1, 1)
             if (c == "\"") { app(c, ln); sp--; i++; continue }
             if (c == "\\") {
-                if (i == n) { i++; continue }
+                if (i == n) { cont = 1; i++; continue }   # bash deletes backslash-newline inside "..."
                 app(substr(rest, 1, 2), ln); i += 2; continue
             }
             i = dollar(s, i, ln, 1)
@@ -290,7 +290,7 @@ function lex_line(s, ln,    n, i, c, nx, nn, rest, k, j, fd, op, kd, tmp) {
         app(substr(rest, 1, RLENGTH), ln); i += RLENGTH
     }
     if (sqs) app(" ", ln)
-    else if (kind[sp] == "D" || kind[sp] == "B") app(" ", ln)
+    else if (kind[sp] == "D" || kind[sp] == "B") { if (!cont) app(" ", ln) }
     else if (!cont) {
         flush_word()
         if (kind[sp] != "A") emit("S", "NL", ln)

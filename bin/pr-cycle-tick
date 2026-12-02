@@ -685,7 +685,7 @@ fi
 # A green one is skipped as "checks green" every tick and nothing else names it.
 # STUCK_ROWS: "<pr>\t<sha>\t<reason>" for each PR whose dm-stuck ledger is due.
 STUCK_ROWS=()
-while IFS=$'\t' read -r pr branch sha; do
+while IFS=$'\t' read -r pr branch sha mss; do
     [[ -n "$pr" ]] || continue
     [[ " ${QUALIFY[*]-} " != *" $pr|"* ]] || continue   # a rescue launches this tick
     ! pcw_inflight "$pr" "$branch" "$SNAP" || continue
@@ -694,11 +694,20 @@ while IFS=$'\t' read -r pr branch sha; do
     [[ -n "$wt_out" ]] && out_dirs+=("$wt_out")
     reason="$(pcw_stuck_reason "$STATE" "$pr" "$branch" "${out_dirs[@]}")"
     [[ -n "$reason" ]] || continue
+    # A conflict reason comes from a past run or conflict-hold/, which outlive the conflict
+    # when a later push or another run clears it. GitHub's live state wins: only DIRTY (or
+    # UNKNOWN, still computing) keeps the PR in the stuck DM.
+    if [[ "$reason" == conflict ]]; then
+        case "$mss" in
+            DIRTY|UNKNOWN|"") ;;
+            *) log "stuck PR $pr: conflict record is stale (GitHub says $mss); not listed"; continue ;;
+        esac
+    fi
     pcw_kind_dm_due "$STATE" stuck "$pr" "$reason@$sha" || continue
     log "stuck PR $pr: $reason (head ${sha:0:7})"
     STUCK_ROWS+=("$pr"$'\t'"$sha"$'\t'"$reason")
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMergeRequest == null)
-                | [.number, .headRefName, .headRefOid] | @tsv' <<< "$PRS_JSON")
+                | [.number, .headRefName, .headRefOid, (.mergeStateStatus // "")] | @tsv' <<< "$PRS_JSON")
 
 # Armed PRs with an open review thread: auto-merge waits on GitHub's conversation-resolution
 # rule and the PR reads BLOCKED, like one waiting on checks. Nothing else names it between

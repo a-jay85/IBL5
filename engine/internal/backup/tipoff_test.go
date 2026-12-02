@@ -15,7 +15,7 @@ func TestTipoffEnergy_PL0014Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	players, err := ReadPlr(f)
 	if err != nil {
 		t.Fatalf("ReadPlr: %v", err)

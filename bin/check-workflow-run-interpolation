@@ -196,6 +196,7 @@ function check(e, lineno,    c, ref) {
 # scanbody(s, lineno): walk s for ${{ ... }}, skipping '...' literals, so a }
 # inside format('{0}', x) no longer ends the expression early.
 function scanbody(s, lineno,    i, j, n, ch, q, e) {
+  if (pend != "") { s = pend " " s; lineno = pendline; pend = "" }
   while ((i = index(s, "${{")) > 0) {
     n = length(s)
     q = 0
@@ -204,11 +205,18 @@ function scanbody(s, lineno,    i, j, n, ch, q, e) {
       if (ch == "'") q = !q
       else if (!q && ch == "}" && substr(s, j + 1, 1) == "}") break
     }
-    if (j > n) { check(substr(s, i) " }}", lineno); return }  # unterminated: judge the tail
+    if (j > n) { pend = substr(s, i); pendline = lineno; return }  # may close on a later line
     e = substr(s, i, j + 2 - i)
     s = substr(s, j + 2)
     if (check(e, lineno)) return  # one report per line
   }
+}
+
+# flush(): judge an expression left open when its body ended; report its start line.
+function flush() {
+  if (pend == "") return
+  check(pend " }}", pendline)
+  pend = ""
 }
 
 pass == 1 {
@@ -241,19 +249,43 @@ pass == 2 {
   if (inrun && $0 ~ /^[[:space:]]*$/) next
   if (inrun) {
     match($0, /^ */)
-    if (RLENGTH > runind) { scanbody($0, FNR); next }
+    if (RLENGTH > runind) {
+      if (inrun == 2 && $0 ~ /^[[:space:]]*#/) next
+      if (!(inrun == 2 && $0 ~ /^[[:space:]]*["']?[A-Za-z0-9_-]+["']?[[:space:]]*:([[:space:]]|$)/)) {
+        inrun = 1
+        scanbody($0, FNR)
+        next
+      }
+    }
     inrun = 0
+    flush()
   }
-  if ($0 ~ /^[[:space:]]*(- )?run:/) {
-    match($0, /run:/)
-    runind = RSTART - 1
+  if (match($0, /^[[:space:]]*(-[[:space:]]+)?["']?(run|script)["']?[[:space:]]*:/)) {
+    hdr = substr($0, RSTART, RLENGTH)
     r = substr($0, RSTART + RLENGTH)
-    if (r ~ /^[[:space:]]*[|>][-+]?[[:space:]]*(#.*)?$/) inrun = 1
-    else scanbody(r, FNR)
+    bkey = (hdr ~ /script/) ? "script" : "run"
+    match(hdr, /["']?(run|script)["']?[[:space:]]*:$/)
+    runind = RSTART - 1
+    if (r ~ /^[[:space:]]*\*/) {
+      printf "%s:%d: %s: value is a YAML alias; inline the script so this gate can read it\n", FILENAME, FNR, bkey
+      fail = 1
+      next
+    }
+    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(r, FNR)
+    inrun = (r ~ /^[[:space:]]*(#.*)?$/) ? 2 : 1
+    next
+  }
+  if (match($0, /[{,][[:space:]]*["']?(run|script)["']?[[:space:]]*:/)) {
+    bkey = (substr($0, RSTART, RLENGTH) ~ /script/) ? "script" : "run"
+    scanbody(substr($0, RSTART + RLENGTH), FNR)
+    match($0, /^ */)
+    runind = RLENGTH
+    inrun = 1
   }
 }
 
 END {
+  flush()
   # Trigger deny: GitHub blocks pull_request_target by default for public repos.
   if (strict && trigline) {
     printf "%s:%d: on: names pull_request_target, which GitHub blocks by default for public repos; use pull_request with an explicit permissions: block (ADR-0223 addendum)\n", FILENAME, trigline > "/dev/stderr"

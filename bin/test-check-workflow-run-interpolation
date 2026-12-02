@@ -598,6 +598,68 @@ for tok in ":6:" "untrusted event data" "deny-list entry github.head_ref"; do
   grep -qF -- "$tok" <<< "$out" || h_fail "composite deny report names $tok" "got: $out"
 done
 
+# --- body shapes: script:, scalar styles, key spellings, flow, split and aliased values ---
+steps_case "denies untrusted data in a github-script script: body" 1 '      - uses: actions/github-script@v7
+        with:
+          script: |
+            core.info("${{ github.event.issue.title }}")'
+grep -qF -- "script: body" <<< "$out" || h_fail "script: report names the body key" "got: $out"
+steps_case "allows github.repository in a script: body" 0 '      - uses: actions/github-script@v7
+        with:
+          script: core.info("${{ github.repository }}")'
+steps_case "scans a |2 body" 1 '      - run: |2
+           echo "${{ github.head_ref }}"'
+steps_case "scans a >- body" 1 '      - run: >-
+          echo
+          "${{ github.head_ref }}"'
+steps_case "scans a multi-line plain run value" 1 '      - run: echo
+          "${{ github.head_ref }}"'
+steps_case "scans a run value that starts on the next line" 1 '      - run:
+          echo "${{ github.head_ref }}"'
+steps_case "scans a quoted run key" 1 '      - "run": echo "${{ github.head_ref }}"'
+steps_case "scans a run key after a wide dash gap" 1 '      -   run: echo "${{ github.head_ref }}"'
+steps_case "scans a flow-style step" 1 '      - {name: x, run: "echo ${{ github.head_ref }}"}'
+steps_case "scans a flow-style step that wraps to the next line" 1 '      - { run: "echo
+          ${{ github.head_ref }}" }'
+steps_case "still scans a run: key nested under an empty run: key" 1 '      - run:
+          run: echo ${{ env.A }}'
+steps_case "joins an expression split across lines" 1 '      - run: |
+          echo "${{
+            github.head_ref }}"'
+grep -qF -- ":8:" <<< "$out" || h_fail "split expression reported at its start line" "got: $out"
+steps_case "flags an expression left open at body end" 1 '      - run: |
+          echo "${{ github.head_ref
+      - run: echo done'
+f="$(write_wf 'name: t
+on: [workflow_call]
+env:
+  S: &s echo hi
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: *s')"
+run_case "flags a run: value that is a YAML alias" 1 "$f"
+f="$(write_wf 'name: t
+on: [workflow_call]
+defaults:
+  run:
+    shell: bash
+    working-directory: ${{ env.WD }}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok')"
+run_case "leaves a defaults: run: mapping out of scope" 0 "$f"
+steps_case "leaves a sibling env: block out of scope" 0 '      - run: echo "$REF"
+        env:
+          REF: ${{ github.head_ref }}'
+steps_case "leaves with: and if: out of scope" 0 '      - uses: actions/checkout@v4
+        if: ${{ github.head_ref != '"''"' }}
+        with:
+          ref: ${{ github.head_ref }}'
+
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?
 expect "rejects unknown option" 2 "$rc"

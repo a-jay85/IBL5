@@ -196,6 +196,38 @@ run awk_negated_flags
 want_rc "18 awk_negated_flags" 1
 want_count "18 awk_negated_flags" 2
 
+# 18a: a negation after NR>1 && still inverts (the PR 1950 shape, rewritten)
+mkcase awk_and_negation_flags <<'FIX'
+if lsof -nP -iTCP:50002 -sTCP:LISTEN | awk 'NR>1 && !/ibl-bug-bot-test/'; then :; fi
+FIX
+run awk_and_negation_flags
+want_rc "18a awk_and_negation_flags" 1
+want_count "18a awk_and_negation_flags" 1
+
+# 18b: a != compare inverts
+mkcase awk_not_equal_flags <<'FIX'
+lsof -nP -iTCP:50002 -sTCP:LISTEN | awk '$1 != "pm2"'
+FIX
+run awk_not_equal_flags
+want_rc "18b awk_not_equal_flags" 1
+want_count "18b awk_not_equal_flags" 1
+
+# 18c: a !~ inside the action block inverts
+mkcase awk_action_negation_flags <<'FIX'
+lsof -nP -iTCP:50002 -sTCP:LISTEN | awk '{ if ($1 !~ /x/) print }'
+FIX
+run awk_action_negation_flags
+want_rc "18c awk_action_negation_flags" 1
+want_count "18c awk_action_negation_flags" 1
+
+# 18d: a plain filter with no negation passes
+mkcase awk_plain_passes <<'FIX'
+lsof -nP -iTCP:50002 -sTCP:LISTEN | awk 'NR>1 {print $2}'
+FIX
+run awk_plain_passes
+want_rc "18d awk_plain_passes" 0
+want "18d awk_plain_passes count" "ok: 1 lsof invocation(s)"
+
 # 19
 mkcase positive_filters_pass <<'FIX'
 pids=$(lsof -d cwd 2>/dev/null \

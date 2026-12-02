@@ -15,7 +15,7 @@ last_verified: 2026-12-02
 
 ## Decision
 
-Add `bin/check-lsof-usage`, a gate that scans every shell file under `bin/` with no diff mode. A lexer written in POSIX awk walks each file, splits pipelines into stages, and fails when an `lsof` stage in table mode feeds an inverted filter: `grep -v`, `grep -qv`, `awk '!/re/'` or `awk '$1 !~ /re/'`. An `lsof` stage with `-t` or `-F` passes. A line opts out with `# lsof-ok: <reason of 15 or more characters>`. The harness `bin/test-check-lsof-usage` holds 38 cases, including the PR 1950 shape. Both run in one step of the `static-guards` job in `.github/workflows/tests.yml`, harness first. `bin/check-lsof-usage --sites` lists every `lsof` call the lexer found, for audits.
+Add `bin/check-lsof-usage`, a gate that scans every shell file under `bin/` with no diff mode. A lexer written in POSIX awk walks each file, splits pipelines into stages, and fails when an `lsof` stage in table mode feeds an inverted filter: `grep -v`, `grep -qv`, or an awk program that holds `!/`, `!(`, `!=` or `!~` anywhere in its pattern or action, or starts with `!`. An `lsof` stage with `-t` or `-F` passes. A line opts out with `# lsof-ok: <reason of 15 or more characters>`. The harness `bin/test-check-lsof-usage` holds 42 cases, including the PR 1950 shape. Both run in one step of the `static-guards` job in `.github/workflows/tests.yml`, harness first. `bin/check-lsof-usage --sites` lists every `lsof` call the lexer found, for audits.
 
 The gate exits 0 on a pass, 1 on findings and 2 on a usage or scanner failure. An unterminated quote or heredoc is a scanner failure, so a lexer slip fails loud.
 
@@ -38,7 +38,7 @@ The gate exits 0 on a pass, 1 on findings and 2 on a usage or scanner failure. A
   - an `lsof` call inside a `( ... )` group that is piped onward;
   - `xargs lsof`;
   - `sed '/re/d'` and `rg -v` filters;
-  - awk negations that are not `!~` and do not start the pattern: `awk '$1 != "x"'`, `awk '(!/re/)'` and `awk 'NR>1 && !/re/'`;
+  - an awk `!` before a name, such as `!seen[$0]++` mid-program, and a `!=` inside an awk string literal, which the gate flags;
   - option words held in variables;
   - unquoted heredoc bodies that run `$(lsof ...)`;
   - a case-pattern `)` inside `$(...)`;

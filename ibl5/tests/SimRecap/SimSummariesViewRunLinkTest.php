@@ -29,7 +29,7 @@ final class SimSummariesViewRunLinkTest extends TestCase
 
     public function testStatusLinksToRunWhenRunIdPresent(): void
     {
-        $html = (new SimSummariesView(self::REPO))->render([$this->row('46956379176')], null, [], null);
+        $html = (new SimSummariesView())->render([$this->row('46956379176')], null, [], null, null, [], self::REPO);
 
         self::assertStringContainsString(
             '<a href="https://github.com/a-jay85/IBL5/actions/runs/46956379176" target="_blank" rel="noopener">pending</a>',
@@ -39,7 +39,7 @@ final class SimSummariesViewRunLinkTest extends TestCase
 
     public function testStatusIsPlainWhenRunIdNull(): void
     {
-        $html = (new SimSummariesView(self::REPO))->render([$this->row(null)], null, [], null);
+        $html = (new SimSummariesView())->render([$this->row(null)], null, [], null, null, [], self::REPO);
 
         self::assertStringNotContainsString('/actions/runs/', $html);
         self::assertStringContainsString('<td>pending</td>', $html);
@@ -47,7 +47,7 @@ final class SimSummariesViewRunLinkTest extends TestCase
 
     public function testStatusIsPlainWhenRepoUnconfigured(): void
     {
-        $html = (new SimSummariesView(null))->render([$this->row('46956379176')], null, [], null);
+        $html = (new SimSummariesView())->render([$this->row('46956379176')], null, [], null, null, [], null);
 
         self::assertStringNotContainsString('/actions/runs/', $html);
         self::assertStringContainsString('<td>pending</td>', $html);
@@ -55,7 +55,7 @@ final class SimSummariesViewRunLinkTest extends TestCase
 
     public function testNonNumericRunIdRendersPlainAndEscapesStatus(): void
     {
-        $html = (new SimSummariesView(self::REPO))->render([$this->row('12x<b>', '<b>')], null, [], null);
+        $html = (new SimSummariesView())->render([$this->row('12x<b>', '<b>')], null, [], null, null, [], self::REPO);
 
         self::assertStringNotContainsString('/actions/runs/', $html);
         self::assertStringNotContainsString('<b>', $html);

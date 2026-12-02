@@ -3,7 +3,7 @@ import type { Client } from 'discord.js';
 import type { Request, Response } from 'express';
 import { config } from '../config.js';
 import { DECISIONS_DIR } from './decision-store.js';
-import { claimClick, listPending, mintToken, revokeToken } from './approve-click-store.js';
+import { claimClick, listPending, mintToken, retireOlderTokens, revokeToken } from './approve-click-store.js';
 import { CELL_KEYS, CELL_NAMES, EMPTY_DISPLAY, parseDisplay } from './approve-dm-display.js';
 import type { Display } from './approve-dm-display.js';
 
@@ -58,6 +58,7 @@ function safeDisplay(raw: unknown): Display {
  * `POST /discordApproveDM` — `{ pr, head_sha, display? }`. Mints a token, then DMs the
  * owner the embed and button row. The optional `display` object is display text only.
  * On a send failure the token is revoked and the answer is 502.
+ * Older buttons for the PR are retired only after the send succeeds.
  */
 export function handleApproveDM(client: Client, dir: string = DECISIONS_DIR) {
     return (req: Request, res: Response): void => {
@@ -103,14 +104,26 @@ export function handleApproveDM(client: Client, dir: string = DECISIONS_DIR) {
             components: [buildApproveRow(nonce)],
             allowedMentions: { parse: [] },
         })
-            .then(() => {
-                console.log(`Approve buttons sent for PR #${pr}`);
-                res.json({ nonce });
-            })
+            .then(
+                () => {
+                    console.log(`Approve buttons sent for PR #${pr}`);
+                    res.json({ nonce });
+                    // Retire the PR's older buttons only now that this one is delivered. A failed
+                    // retire is logged and never revokes the delivered token.
+                    try {
+                        retireOlderTokens(nonce, Date.now(), dir);
+                    } catch (error: unknown) {
+                        console.error('Failed to retire older approve buttons for PR #%s:', String(pr), error);
+                    }
+                },
+                (error: unknown) => {
+                    console.error('Failed to send approve DM for PR #%s:', String(pr), error);
+                    revokeToken(nonce, Date.now(), dir);
+                    res.status(502).json({ error: 'failed to send approve DM' });
+                },
+            )
             .catch((error: unknown) => {
-                console.error('Failed to send approve DM for PR #%s:', String(pr), error);
-                revokeToken(nonce, Date.now(), dir);
-                res.status(502).json({ error: 'failed to send approve DM' });
+                console.error('Approve DM handler failed for PR #%s:', String(pr), error);
             });
     };
 }

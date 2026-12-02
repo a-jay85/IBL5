@@ -31,7 +31,7 @@ The method rule skips private methods, magic methods, and methods that implement
 - Imports before the cleanup: Slevomat reported 60 and the gate reported 49. The gate found nothing Slevomat missed. It stayed silent on 11 Slevomat lines. In 5 of them the alias word also sits in a comment, so the gate counts it as used. The other 6 are Slevomat false positives in `scripts/jsbExport.php`.
 - Methods before the cleanup: shipmonk reported 661 and the gate reported 2, both of which shipmonk also reported. The other 659 shipmonk methods share a name with a call somewhere in the tree, so the gate stays silent on them by design.
 - Cleanup in this change: 49 unused imports removed across 44 files, and 2 unreferenced methods deleted (`Season2008Finals4Restore::generateFromRec` and `EngineShadowLoader::getTeamIdMap`). No method needed `@api`. Both baseline files are unchanged.
-- Negative: PHPStan's result cache can hide a change in callers. The unreferenced-method rule only re-runs when a declaring file changes. A probe file that added a caller left the old finding in place. Deleting `ibl5/tmp/resultCache.php` clears it. CI keys its cache on `phpstan-rules/**`, so a rule change starts fresh.
+- Negative: PHPStan's result cache can hide a change in callers. The unreferenced-method rule only re-runs when a declaring file changes. A probe file that added a caller left the old finding in place. Deleting the resultCache.php file in PHPStan's tmp dir clears it. CI keys its cache on `phpstan-rules/**`, so a rule change starts fresh.
 
 ## References
 

@@ -22,7 +22,7 @@ use PHPStan\Rules\RuleErrorBuilder;
  *
  * PHPStan re-runs this rule only when collected declarations change, so a finding
  * from a warm result cache can outlive the caller that fixes it. Delete
- * `ibl5/tmp/resultCache.php` when a finding looks stale.
+ * the resultCache.php file in PHPStan's tmp dir when a finding looks stale.
  *
  * @implements Rule<CollectedDataNode>
  */

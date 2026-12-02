@@ -11,6 +11,7 @@
 # Run: bin/test-human-signoff-classifier  (exit 0 = all pass, 1 = a case failed)
 # HS_ONLY=composer runs only the composer exemption block.
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
+# HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -1306,6 +1307,110 @@ wr_mk l3
 printf 'not json' > "$T/wr-l3/e.json"
 run_label_at "$T/wr-l3/e.json"
 want "label-at: invalid json -> rc 2" "$LAST_OUT" "LABEL_RC=2"
+
+# ---- drop hold at write time (backlog#2157) ----
+# run_hold <fixture_dir> <reason> <fp> <self_id> <title> — prints HOLD_RC=<rc> HOLD=<value> END.
+run_hold() {
+    # shellcheck disable=SC2016  # expands in the child bash
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; d="$1"; shift
+        hs_fx() { [ -f "$d/$1.json" ] && cp "$d/$1.json" "$2"; }
+        mkdir -p "$d/w"; rc=0; hs_drop_hold "$@" hs_fx "$d/w" || rc=$?
+        echo "HOLD_RC=$rc HOLD=${HS_DROP_HOLD:-} END"' "$LIB" "$@" 2>&1)
+}
+# run_stale <labels_csv> — prints STALE_RC=<rc> END.
+run_stale() {
+    # shellcheck disable=SC2016  # expands in the child bash
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; rc=0; hs_automerge_label_stale "$1" || rc=$?; echo "STALE_RC=$rc END"' "$LIB" "$@" 2>&1)
+}
+DH_TITLE="feat: add widget"
+# dh_run_json <id> <status> <title> <created_at> — one REST-shaped workflow run.
+dh_run_json() { jq -n --argjson i "$1" --arg s "$2" --arg t "$3" --arg c "$4" '{id:$i,status:$s,display_title:$t,created_at:$c}'; }
+DH_INFLIGHT=$(dh_run_json 200 in_progress "$DH_TITLE" "2026-11-02T23:01:00Z")
+# dh_mk <case> — the base fixture: label held, label event at LBL_AT, no comments, no runs.
+dh_mk() {
+    mkdir -p "$T/dh-$1"
+    printf '[{"name":"human-approved"}]' > "$T/dh-$1/labels.json"
+    event_json labeled human-approved "$LBL_AT" | jq -s . > "$T/dh-$1/events.json"
+    printf '[]' > "$T/dh-$1/comments.json"
+    printf '[]' > "$T/dh-$1/runs.json"
+}
+# dh_record <case> <fp> [created_at] — one bot record comment for <fp>.
+dh_record() { comment_json "$BOT" Bot "${3:-2026-11-02T23:01:00Z}" "$(record_body "$2")" | jq -s . > "$T/dh-$1/comments.json"; }
+# dh_runs <case> <run_json> — the runs list holds that one run.
+dh_runs() { printf '%s' "$2" | jq -s . > "$T/dh-$1/runs.json"; }
+
+dh_mk a; dh_record a "$A"
+run_hold "$T/dh-a" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: (a) record after the wait holds as rescued" "$LAST_OUT" "HOLD_RC=0 HOLD=rescued END"
+dh_mk b
+run_hold "$T/dh-b" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: (b) no record and no run in flight revokes" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk inf; dh_runs inf "$DH_INFLIGHT"
+run_hold "$T/dh-inf" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: approving run in flight defers" "$LAST_OUT" "HOLD_RC=0 HOLD=deferred END"
+dh_mk own; dh_runs own "$(dh_run_json 100 in_progress "$DH_TITLE" "2026-11-02T23:01:00Z")"
+run_hold "$T/dh-own" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: own run never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk fin; dh_runs fin "$(dh_run_json 200 completed "$DH_TITLE" "2026-11-02T23:01:00Z")"
+run_hold "$T/dh-fin" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: completed run never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk near; dh_runs near "$(dh_run_json 200 in_progress "feat: add widget v2" "2026-11-02T23:01:00Z")"
+run_hold "$T/dh-near" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: near-miss title never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk old; dh_runs old "$(dh_run_json 200 in_progress "$DH_TITLE" "2026-11-02T22:50:00Z")"
+run_hold "$T/dh-old" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: run older than the label never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+# The record predates the label, so the bot-marker check cannot return first.
+dh_mk mm; dh_record mm "$B" "2026-11-02T22:40:00Z"; dh_runs mm "$DH_INFLIGHT"
+run_hold "$T/dh-mm" mismatch "$A" 100 "$DH_TITLE"
+want "drop-hold: (c) mismatch never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk mmr; dh_record mmr "$A"
+run_hold "$T/dh-mmr" mismatch "$A" 100 "$DH_TITLE"
+want "drop-hold: mismatch with a matching record holds as rescued" "$LAST_OUT" "HOLD_RC=0 HOLD=rescued END"
+dh_mk rerr; rm -f "$T/dh-rerr/runs.json"
+run_hold "$T/dh-rerr" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: (d) runs read error is rc 2" "$LAST_OUT" "HOLD_RC=2 HOLD= END"
+dh_mk cerr; printf '{}' > "$T/dh-cerr/comments.json"
+run_hold "$T/dh-cerr" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: (d) comments not an array is rc 2" "$LAST_OUT" "HOLD_RC=2 HOLD= END"
+dh_mk lerr; rm -f "$T/dh-lerr/labels.json"
+run_hold "$T/dh-lerr" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: (d) labels read error is rc 2" "$LAST_OUT" "HOLD_RC=2 HOLD= END"
+dh_mk rer; dh_record rer "$A"
+run_hold "$T/dh-rer" error "$A" 100 "$DH_TITLE"
+want "drop-hold: reason error revokes" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk rex; dh_record rex "$A"
+run_hold "$T/dh-rex" missingx "$A" 100 "$DH_TITLE"
+want "drop-hold: near-miss reason missingx revokes" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk disp; dh_runs disp "$(dh_run_json 200 in_progress "" "2026-11-02T23:01:00Z")"
+run_hold "$T/dh-disp" missing "$A" 100 ""
+want "drop-hold: dispatch run never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk dispr; dh_record dispr "$A"
+run_hold "$T/dh-dispr" missing "$A" 100 ""
+want "drop-hold: dispatch run still rescues" "$LAST_OUT" "HOLD_RC=0 HOLD=rescued END"
+dh_mk gone; dh_record gone "$A"; printf '[{"name":"needs-a-human"}]' > "$T/dh-gone/labels.json"
+run_hold "$T/dh-gone" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: label already gone revokes" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk forged; comment_json "$BOT" User "2026-11-02T23:01:00Z" "$(record_body "$A")" | jq -s . > "$T/dh-forged/comments.json"
+run_hold "$T/dh-forged" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: forged non-bot record never rescues" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+dh_mk mark; comment_json "$BOT" Bot "2026-11-02T23:01:00Z" "$(drop_body missing)" | jq -s . > "$T/dh-mark/comments.json"
+dh_runs mark "$DH_INFLIGHT"
+run_hold "$T/dh-mark" missing "$A" 100 "$DH_TITLE"
+want "drop-hold: bot marker newer than the label never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
+
+run_stale auto-mergeable
+want "am-stale: (e) auto-mergeable without human-approved is stale" "$LAST_OUT" "STALE_RC=0 END"
+run_stale auto-mergeable,human-approved
+want "am-stale: (e) auto-mergeable with human-approved stays" "$LAST_OUT" "STALE_RC=1 END"
+run_stale human-approved
+want "am-stale: no auto-mergeable is not stale" "$LAST_OUT" "STALE_RC=1 END"
+run_stale auto-mergeable-x
+want "am-stale: near-miss auto-mergeable-x is not stale" "$LAST_OUT" "STALE_RC=1 END"
+run_stale ""
+want "am-stale: empty list is not stale" "$LAST_OUT" "STALE_RC=1 END"
+
+if [ "${HS_ONLY:-}" = drophold ]; then h_done; fi
 
 # E11: an unlabeled not-ui PR skips the fingerprint entirely
 run_approval synchronize "" not-ui "" "" /nonexistent; rc=$?

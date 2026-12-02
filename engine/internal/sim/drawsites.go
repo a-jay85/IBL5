@@ -25,6 +25,7 @@ var DrawSites = map[string]string{
 	"sim.selectBallHandlerJSB":                 "",
 	"sim.selectDefender":                       "",
 	"sim.selectOutcome":                        "",
+	"sim.selectPassTarget":                     "FUN_005c6100",
 	"sim.selectRebounder":                      "",
 	"sim.simGameWith":                          "",
 	"sim.usageDominanceFlagsFor":               "",

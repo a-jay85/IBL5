@@ -111,12 +111,13 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
 		pt := selectShotType(bh, matched, gs.rng)
+		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
 		def := selectDefender(defense, pt, gs.rng)
 
 		net := transitionNet(def)
 		// Phase 4 stays INERT (J-fgpct-re): usage-dominance flag RE-pinned + MEASURED
 		// not to move FG% (0.0005% fire rate → +0.01pp). Pass [6]bool{} so phase4 == 0.
-		mq := matchupQuality(bh, defense.players, gs.leagueAST48ByPos, [6]bool{}, [6]bool{})
+		mq := matchupQuality(bh, pass, defense.players, gs.leagueAST48ByPos, [6]bool{}, [6]bool{})
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
 		// applies to fast-break FGA — not only the half-court loop.

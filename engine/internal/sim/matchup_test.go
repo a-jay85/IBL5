@@ -22,12 +22,12 @@ func TestMatchupQuality_DefaultComposite(t *testing.T) {
 	// The aggregates are 0 because the fixture carries zero DefAST48/
 	// NonMatchedTerm and a zero league array — not because the phase is
 	// unimplemented (see TestMatchupQualityPhase3 for the live-aggregate path).
-	got := matchupQuality(oc(slotPG, bundle.Player{FGP: 50, Stamina: 50}), threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{})
+	got := matchupQuality(oc(slotPG, bundle.Player{FGP: 50, Stamina: 50}), slotPG, threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{})
 	if math.Abs(got-(-0.02)) > 1e-9 {
 		t.Errorf("matchupQuality(50) = %v, want -0.02", got)
 	}
 	// Deterministic: identical inputs reproduce the result exactly.
-	if again := matchupQuality(oc(slotPG, bundle.Player{FGP: 50, Stamina: 50}), threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); again != got {
+	if again := matchupQuality(oc(slotPG, bundle.Player{FGP: 50, Stamina: 50}), slotPG, threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); again != got {
 		t.Errorf("non-deterministic: %v vs %v", got, again)
 	}
 }
@@ -36,13 +36,13 @@ func TestMatchupQuality_DefaultComposite(t *testing.T) {
 
 func TestMatchupQuality_Boundaries(t *testing.T) {
 	// Zero composite defaults to 50 → same −0.02.
-	if got := matchupQuality(oc(slotPG, bundle.Player{FGP: 0, Stamina: 50}), threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); math.Abs(got-(-0.02)) > 1e-9 {
+	if got := matchupQuality(oc(slotPG, bundle.Player{FGP: 0, Stamina: 50}), slotPG, threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); math.Abs(got-(-0.02)) > 1e-9 {
 		t.Errorf("zero composite = %v, want -0.02 (defaults to 50)", got)
 	}
 	// Fatigue caps at 1.0 even for very high energy — Phase-3 aggregates are 0
 	// (fixture carries zero DefAST48/NonMatchedTerm/league array), so the
 	// result is unaffected and stays finite.
-	if got := matchupQuality(oc(slotPG, bundle.Player{FGP: 99, Stamina: 100000}), threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); math.IsNaN(got) || math.IsInf(got, 0) {
+	if got := matchupQuality(oc(slotPG, bundle.Player{FGP: 99, Stamina: 100000}), slotPG, threeDefenders(), [6]float64{}, [6]bool{}, [6]bool{}); math.IsNaN(got) || math.IsInf(got, 0) {
 		t.Errorf("result not finite for huge energy: %v", got)
 	}
 	// fatigueFactor itself must cap at 1.0.
@@ -68,7 +68,7 @@ func TestMatchupQualityPhase3(t *testing.T) {
 	// matched  = (8.0 − 5.0)·0.8·1.0 = 2.4
 	// nonMatch = (1.0 + 2.0 − 1.0 + 0.5)·1.0·1.0 = 2.5
 	// acc = 4.9 ; return (4.9 + 0 − 2.1)·0.2 = 0.56
-	got := matchupQuality(bh, defs, league, [6]bool{}, [6]bool{})
+	got := matchupQuality(bh, bh.slot, defs, league, [6]bool{}, [6]bool{})
 	if math.Abs(got-0.56) > 1e-9 {
 		t.Errorf("matchupQuality Phase3 = %v, want 0.56", got)
 	}
@@ -90,7 +90,7 @@ func TestMatchupQualityPhase3_NoMatchedDefender(t *testing.T) {
 	// normalized = 60·0.2 − 9.9 = 2.1. fatigue = 1.0.
 	// nonMatch = (1.0 + 2.0 − 1.0 + 0.5)·1.0·1.0 = 2.5
 	// return (2.5 + 0 − 2.1)·0.2 = 0.08
-	got := matchupQuality(bh, defs, league, [6]bool{}, [6]bool{})
+	got := matchupQuality(bh, bh.slot, defs, league, [6]bool{}, [6]bool{})
 	want := 0.08
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("matchupQuality (no matched defender) = %v, want %v", got, want)
@@ -109,7 +109,7 @@ func TestMatchupQualityPhase3_ZeroLeagueBucket(t *testing.T) {
 	// matched = (8.0 − 0)·0.8·1.0 = 6.4
 	// normalized = 2.1
 	// return (6.4 + 0 − 2.1)·0.2 = 0.86
-	got := matchupQuality(bh, defs, league, [6]bool{}, [6]bool{})
+	got := matchupQuality(bh, bh.slot, defs, league, [6]bool{}, [6]bool{})
 	want := 0.86
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("matchupQuality (zero league bucket) = %v, want %v", got, want)
@@ -153,7 +153,7 @@ func TestMatchupQualityPhase4_BHFlagGate(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		defFlags[i] = true // all defenders flagged (gate would fire if open)
 	}
-	got := matchupQuality(bh, defs, league, offFlags, defFlags)
+	got := matchupQuality(bh, bh.slot, defs, league, offFlags, defFlags)
 	want := 0.56
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("BH flag gate: got %v, want %v", got, want)
@@ -171,7 +171,7 @@ func TestMatchupQualityPhase4_DefenderFlagPositive(t *testing.T) {
 	defFlags[slotSG] = true // SG NonMatchedTerm=2.0 → accumulates
 	// C (0.5) and PF (−1.0) unflagged; SF matched defender: Phase 4 uses its
 	// NonMatchedTerm=3.0 when defFlags[slotSF]=false (it stays unflagged here).
-	got := matchupQuality(bh, defs, league, offFlags, defFlags)
+	got := matchupQuality(bh, bh.slot, defs, league, offFlags, defFlags)
 	want := 1.16
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("defender positive flags: got %v, want %v", got, want)
@@ -186,7 +186,7 @@ func TestMatchupQualityPhase4_NegativeExcluded(t *testing.T) {
 	bh, defs, league := phase4Fixture()
 	var offFlags, defFlags [6]bool
 	defFlags[slotPF] = true // PF NonMatchedTerm=−1.0 → must NOT accumulate
-	got := matchupQuality(bh, defs, league, offFlags, defFlags)
+	got := matchupQuality(bh, bh.slot, defs, league, offFlags, defFlags)
 	want := 0.56
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("negative excluded: got %v, want %v (wrong: %.2f if negatives summed)", got, want, 0.36)
@@ -205,9 +205,28 @@ func TestMatchupQualityPhase4_CombinedPhase3And4(t *testing.T) {
 	defFlags[slotSF] = true // matched defender, NonMatchedTerm=3.0 → Phase 4 accumulates it
 	defFlags[slotPG] = true // PG NonMatchedTerm=1.0
 	defFlags[slotPF] = true // PF NonMatchedTerm=−1.0 → excluded (negative)
-	got := matchupQuality(bh, defs, league, offFlags, defFlags)
+	got := matchupQuality(bh, bh.slot, defs, league, offFlags, defFlags)
 	want := 1.36
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("combined Phase3+4: got %v, want %v", got, want)
+	}
+}
+
+// TestMatchupQualityPassSlotFloor pins the no-pass floor: a pass target of 0
+// matches the slot-1 defender, the same result as passing slot 1.
+func TestMatchupQualityPassSlotFloor(t *testing.T) {
+	bh := oc(slotSF, bundle.Player{FGP: 50, Stamina: 50})
+	defs := []onCourt{
+		oc(slotPG, bundle.Player{DefAST48: 8.0, NonMatchedTerm: 1.0, Stamina: 50}),
+		oc(slotSF, bundle.Player{DefAST48: 3.0, NonMatchedTerm: 2.0, Stamina: 50}),
+	}
+	league := [6]float64{}
+	got := matchupQuality(bh, 0, defs, league, [6]bool{}, [6]bool{})
+	if want := matchupQuality(bh, slotPG, defs, league, [6]bool{}, [6]bool{}); got != want {
+		t.Errorf("passSlot 0 gives %v, passSlot 1 gives %v; want equal", got, want)
+	}
+	// matched PG = 8.0·0.8 = 6.4, non-matched SF = 2.0; (8.4 − 0.1)·0.2 = 1.66
+	if math.Abs(got-1.66) > 1e-9 {
+		t.Errorf("matchupQuality(passSlot 0) = %v, want 1.66", got)
 	}
 }

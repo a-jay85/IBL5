@@ -160,8 +160,8 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			prev:      possDRB,
 			raws:      []int{0, 0, 0, 100, 200},
 			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt"},
-			nextAPI:   "float64",
-			nextCall:  "sim.selectDefender",
+			nextAPI:   "raw",
+			nextCall:  "sim.selectPassTarget",
 			nextIndex: 5,
 		},
 		{

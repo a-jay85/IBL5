@@ -234,17 +234,25 @@ func TestSimulate_SubstitutionsFire(t *testing.T) {
 // foul-out reachable in this iron-man fixture, so the conservation assertion is
 // split: exact equality for everyone who finishes, and strictly-not-more for
 // anyone who fouls out (its exact short-minutes value is locked by
-// TestSimulate_FoulOutStopsMinutes).
+// TestSimulate_FoulOutStopsMinutes). An in-game injury (maybeInjure) also takes
+// a player off for good, so an injured player gets the same strictly-not-more
+// check.
 func TestSimulate_MinutesConservation(t *testing.T) {
 	b := richBundle()
 
 	res := Simulate(b, 1988)
 	g := res.Games[0]
 
+	injured := map[int]bool{}
+	for _, inj := range g.Injuries {
+		injured[inj.PID] = true
+	}
+	leftEarly := func(pb result.PlayerBox) bool { return pb.GamePF >= 6 || injured[pb.PID] }
+
 	sharedMin := -1
 	for _, pb := range g.PlayerBoxes {
-		if pb.GamePF >= 6 {
-			continue // fouled out — checked separately below
+		if leftEarly(pb) {
+			continue // fouled out or injured — checked separately below
 		}
 		if sharedMin == -1 {
 			sharedMin = pb.GameMIN
@@ -263,10 +271,10 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 	}
 
 	for _, pb := range g.PlayerBoxes {
-		if pb.GamePF >= 6 {
-			// Fouled out → left the court early → cannot have accrued the full game.
+		if leftEarly(pb) {
+			// Fouled out or injured → left the court early → cannot have accrued the full game.
 			if pb.GameMIN > sharedMin {
-				t.Errorf("fouled-out player %d GameMIN = %d, want <= full-game %d", pb.PID, pb.GameMIN, sharedMin)
+				t.Errorf("early-exit player %d GameMIN = %d, want <= full-game %d", pb.PID, pb.GameMIN, sharedMin)
 			}
 		}
 	}

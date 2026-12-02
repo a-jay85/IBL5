@@ -59,7 +59,7 @@ func loadPl0009OpeningRecords(t *testing.T) []pl0009OpeningRec {
 // TestTracePinnedPl0009Opening pins the possession opening on the capture: the
 // order and bounds of the coin, slot and roll draws, the values transitionOpening
 // returns from the captured raws, and the draws a game makes up to the first
-// defender pick.
+// pass-target pick.
 func TestTracePinnedPl0009Opening(t *testing.T) {
 	recs := loadPl0009OpeningRecords(t)
 	assertPl0009CaptureStructure(t, recs)
@@ -114,7 +114,7 @@ func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
 // assertPl0009GameStart drives a whole game over the first captured records:
 // tip, the game-start handler draw (absent from the capture, so 0), then the
 // armed opening and the shot-type re-pick and pick. The replay runs out at the
-// defender pick.
+// pass-target pick.
 func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 	t.Helper()
 	if len(recs) < 6 {
@@ -151,8 +151,8 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 			t.Fatalf("game draw %d = %d, want %d", i, d.Value, values[i])
 		}
 	}
-	if exhausted.Index != len(values) || exhausted.API != "float64" || exhausted.Caller != "sim.selectDefender" {
-		t.Fatalf("exhausted at draw %d (%s) in %s, want draw %d (float64) in sim.selectDefender",
+	if exhausted.Index != len(values) || exhausted.API != "raw" || exhausted.Caller != "sim.selectPassTarget" {
+		t.Fatalf("exhausted at draw %d (%s) in %s, want draw %d (raw) in sim.selectPassTarget",
 			exhausted.Index, exhausted.API, exhausted.Caller, len(values))
 	}
 }

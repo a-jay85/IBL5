@@ -22,16 +22,18 @@ const (
 // with a floor of ±0.05. Re-capture them only on an
 // intended output change.
 // Re-captured 2026-11-28: the pl-0009 port of the possession-opening draws.
+// Re-captured 2026-12-02: the pl-0013 pass-target draw. Late-game fouls are
+// rare (0.018 to 0.081 across 400-game seed blocks), so that band is noise-wide.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.738, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.295, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.777, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.253, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.777, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.068, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.237, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.010, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.363, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.735, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.007, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.342, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.013, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.365, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

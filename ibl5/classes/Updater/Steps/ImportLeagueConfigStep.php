@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Updater\Steps;
 
 use League\LeagueContext;
-use LeagueConfig\LeagueConfigRepository;
+use LeagueConfig\Contracts\LeagueConfigRepositoryInterface;
 use LeagueConfig\LeagueConfigService;
 use LeagueConfig\LeagueConfigView;
 use Updater\Contracts\JsbSourceResolverInterface;
@@ -21,7 +21,7 @@ use Updater\StepResult;
 class ImportLeagueConfigStep implements PipelineStepInterface
 {
     public function __construct(
-        private readonly LeagueConfigRepository $repository,
+        private readonly LeagueConfigRepositoryInterface $repository,
         private readonly LeagueConfigService $service,
         private readonly LeagueConfigView $view,
         private readonly int $seasonEndingYear,

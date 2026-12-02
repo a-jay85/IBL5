@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Boxscore;
 
+use Boxscore\Contracts\BoxscoreRepositoryInterface;
 use JsbParser\ScoFileParser;
 use Player\Stats\PlayerStats;
 use Utilities\UuidGenerator;
@@ -15,7 +16,7 @@ class GameLineWriter
 {
     public function __construct(
         private \mysqli $db,
-        private BoxscoreRepository $repository,
+        private BoxscoreRepositoryInterface $repository,
     ) {
     }
 

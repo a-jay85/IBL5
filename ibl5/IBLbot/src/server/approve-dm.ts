@@ -118,7 +118,12 @@ export function handleApproveDM(client: Client, dir: string = DECISIONS_DIR) {
                 },
                 (error: unknown) => {
                     console.error('Failed to send approve DM for PR #%s:', String(pr), error);
-                    revokeToken(nonce, Date.now(), dir);
+                    // Answer the caller even if the revoke write fails (full disk, EACCES).
+                    try {
+                        revokeToken(nonce, Date.now(), dir);
+                    } catch (revokeError: unknown) {
+                        console.error('Failed to revoke approve token for PR #%s:', String(pr), revokeError);
+                    }
                     res.status(502).json({ error: 'failed to send approve DM' });
                 },
             )

@@ -26,7 +26,7 @@ Disarm an armed PR when a push changes the PR's own diff.
 5. An equal `hs_diff_fingerprint` (the -U0 patch-id of base...head) keeps.
 6. Anything else disarms.
 
-The workflow `.github/workflows/armed-push-recheck.yml` runs on `pull_request` (GitHub blocks `pull_request_target` in this repo, see [ADR-0223](0223-hotfix-merge-lane.md)), checks out master only so the script is master's, passes every PR value through `env:`, and disarms with CI_PAT so follow-on workflows fire. The PR's own copy of the workflow file runs, so a PR could edit it away. Both new files are in `_ARMING_PATHS`, so such a PR is held for the owner.
+The workflow `.github/workflows/armed-push-recheck.yml` runs on `pull_request` (GitHub blocks `pull_request_target` in this repo, see [ADR-0223](0223-hotfix-merge-lane.md)), checks out master only so the script is master's, passes every PR value through `env:`, and disarms with CI_PAT so follow-on workflows fire. The PR's own copy of the workflow file runs, so a PR could edit it away. Both new files are in `_ARMING_PATHS`, but post-plan checks that hold only at arm time. A push made after arming that edits or deletes the workflow, or the script it sources, runs the PR's own workflow copy and can turn off the recheck meant to catch that push. The script comes from master (the checkout uses `ref: master`), so an edit to the script alone changes nothing until merge. Residual risk: a post-arm edit to the workflow file. Nothing disarms on that push yet.
 
 Inside post-plan, `_ci_fix_loop` runs a `before_push` hook that disarms an armed PR before each fix push. The run then ends held on arming condition 21, which no second-review seat can clear.
 

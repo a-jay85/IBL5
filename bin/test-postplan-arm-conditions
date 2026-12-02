@@ -1957,6 +1957,7 @@ else
         if [ "$1" = zsh ]; then set -- "$2" "$ZSH_BIN" -f -c "$blk"; else set -- "$2" bash -c "$blk"; fi
         local slug="$1"; shift
         ( cd "$REPO_ROOT" && env -i PATH="$ZD/shim:$PATH" HOME="$ZD" PLAN_DIR="$ZD/plans" \
+            IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" \
             PLAN_SLUG="$slug" "$@" 2>/dev/null )
     }
     p55_expect() { # <case> <rc:stdout pattern> <rc> <stdout>

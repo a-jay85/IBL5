@@ -355,10 +355,14 @@ check "26d no bin test outside the allowlist hard-codes a /tmp runner log" \
 # The /post-plan Phase 5.5 skill blocks source this lib in the Bash tool shell, which
 # is zsh on the Mac. IBL_TEST_ZSH unset: look zsh up on PATH. Set but empty, or not
 # executable: case 27 fails. CI installs zsh in the harness job, so a skip there
-# would hide a regression.
+# would hide a regression. The Plan checks job (GITHUB_JOB=plan-checks) runs this
+# file as a plan matrix row and has no zsh, so there an unset IBL_TEST_ZSH with no
+# zsh on PATH skips case 27; the harness job still runs it.
 ZSH_BIN="${IBL_TEST_ZSH-$(command -v zsh 2>/dev/null || true)}"
 LIB="$ROOT/bin/lib/plan-resolve.sh"
-if [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
+if [ -z "$ZSH_BIN" ] && [ -z "${IBL_TEST_ZSH+set}" ] && [ "${GITHUB_JOB:-}" = plan-checks ]; then
+    h_skip "27 zsh cases (no zsh in the Plan checks job; the harness job runs them)"
+elif [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
     check "27 zsh found (IBL_TEST_ZSH='${IBL_TEST_ZSH-<unset>}'; install zsh)" "found" "missing"
 else
     zrun() { env -i PATH="$PATH" HOME="$HOME" "$@"; }

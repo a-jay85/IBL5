@@ -359,7 +359,7 @@ class QueueSimSummaryStepTest extends TestCase
     public function testRecordFailureStillPostsAndSucceeds(): void
     {
         $this->seedQueuedSim();
-        $summaries = $this->createStub(\SimRecap\SimSummaryRepository::class);
+        $summaries = self::createStub(\SimRecap\SimSummaryRepository::class);
         $summaries->method('queuePendingIfAbsent')->willReturn(true);
         $summaries->method('recordGithubRunId')->willThrowException(new \RuntimeException('Unknown column'));
         $lines = [];

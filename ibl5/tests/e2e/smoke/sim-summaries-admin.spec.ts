@@ -56,6 +56,18 @@ test.describe('Sim recap admin viewer', () => {
     await assertNoPhpErrors(page);
   });
 
+  test('index shows every seeded status and no run links', async ({ page }) => {
+    // The CI seed stores no github_run_id and CI has no github-dispatch config,
+    // so every status stays plain text.
+    const response = await page.goto('simSummaries.php');
+
+    expect(response?.status()).toBe(200);
+    const statuses = page.locator('table.ibl-data-table tbody tr td:nth-child(2)');
+    await expect(statuses).toHaveText(['done', 'done', 'done', 'pending', 'failed']);
+    await expect(page.locator('a[href*="/actions/runs/"]')).toHaveCount(0);
+    await assertNoPhpErrors(page);
+  });
+
   test('index is ordered newest sim first', async ({ page }) => {
     await page.goto('simSummaries.php');
 

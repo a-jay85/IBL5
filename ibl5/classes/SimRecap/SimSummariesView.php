@@ -21,6 +21,10 @@ use Security\HtmlSanitizer;
  */
 class SimSummariesView
 {
+    public function __construct(private readonly ?string $githubRepo = null)
+    {
+    }
+
     /**
      * @param list<array<string, mixed>> $rows          From SimSummaryRepository::listAll()
      * @param array<string, mixed>|null  $recap         From SimSummaryRepository::find(), or null
@@ -92,7 +96,8 @@ class SimSummariesView
 <?php foreach ($rows as $row): ?>
             <tr>
                 <td><a href="simSummaries.php?sim=<?= HtmlSanitizer::e($row['sim'] ?? '') ?>"><?= HtmlSanitizer::e($row['sim'] ?? '') ?></a></td>
-                <td><?= HtmlSanitizer::e($row['status'] ?? '') ?></td>
+<?php $runUrl = $this->runUrlFor($row); ?>
+                <td><?php if ($runUrl !== null): ?><a href="<?= HtmlSanitizer::e($runUrl) ?>" target="_blank" rel="noopener"><?= HtmlSanitizer::e($row['status'] ?? '') ?></a><?php else: ?><?= HtmlSanitizer::e($row['status'] ?? '') ?><?php endif; ?></td>
                 <td><?= HtmlSanitizer::e($row['attempts'] ?? '') ?></td>
                 <td><?= HtmlSanitizer::e($row['generated_at'] ?? '—') ?></td>
                 <td><?= HtmlSanitizer::e($row['created_at'] ?? '—') ?></td>
@@ -206,6 +211,27 @@ class SimSummariesView
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "</head>\n";
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private function runUrlFor(array $row): ?string
+    {
+        if ($this->githubRepo === null) {
+            return null;
+        }
+
+        $raw = $row['github_run_id'] ?? null;
+        if (is_int($raw)) {
+            $id = $raw;
+        } elseif (is_string($raw) && ctype_digit($raw)) {
+            $id = (int) $raw;
+        } else {
+            return null;
+        }
+
+        return QueuedAnnouncement::runUrl($this->githubRepo, $id);
     }
 
     /**

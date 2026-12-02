@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, data retention and account deletion, the admin-only faprep.php report, and running the app without the Claude Code harness.
-last_verified: 2026-11-17
+last_verified: 2026-12-02
 ---
 
 # IBL5 Operations Runbook
@@ -424,7 +424,7 @@ php ibl5/bin/validate-schema   # config in ibl5/config/schema-assertions.php
 | Sim recap SSH key | GitHub Actions secret `SIM_RECAP_SSH_KEY` | Private half of the restricted `sim-recap-actions` ed25519 key (§ 8). The public half is installed on prod through `bin/sim-recap-ssh-gate --print-key-line`. |
 | Sim recap prod paths and DB | GitHub Actions secrets `SIM_RECAP_REMOTE_ROOT`, `SIM_RECAP_DB_USER`, `SIM_RECAP_DB_NAME`, `SIM_RECAP_DB_PASSWORD` | `SIM_RECAP_DB_PASSWORD` is the SELECT-only agent credential from ADR-0093. |
 | Sim recap ops alerts | GitHub Actions secrets `SIM_RECAP_OPS_WEBHOOK_URL`, `SIM_RECAP_OPS_ALERT_THREAD_ID` | Optional. The webhook alone turns ops alerts on and posts them to its own channel. Add the thread ID to post into a thread instead. Without the webhook the tick sends no ops alerts. |
-| Sim recap dispatch PAT | `ibl5/config/github-dispatch.config.php` on the production box | Untracked. Template: `ibl5/config/github-dispatch.config.example.php`. Fine-grained PAT for `a-jay85/IBL5` with Contents read and write. An empty token disables dispatch and the hourly schedule still drains the queue. |
+| Sim recap dispatch PAT | `ibl5/config/github-dispatch.config.php` on the production box | Untracked. Template: `ibl5/config/github-dispatch.config.example.php`. Fine-grained PAT for `a-jay85/IBL5` with Contents read and write. Actions read and write is optional and enables the run link and the stored run id. An empty token disables dispatch and the hourly schedule still drains the queue. |
 | Discord notification target | GitHub Actions secret `OWNER_DISCORD_ID` | Snowflake ID for DM delivery |
 | CI PAT (auto-revert push) | GitHub Actions secret `CI_PAT`, and the Dependabot secret of the same name | Scoped to push `production` branch. Duplicated because `dependabot-auto-merge.yml` fires on Dependabot's `pull_request`, and that run resolves `secrets.CI_PAT` from the Dependabot store. |
 | E2E test login (admin) | GitHub Actions secrets `IBL_TEST_USER`, `IBL_TEST_PASS`, and the Dependabot secrets of the same names | Credentials Playwright's `auth.setup.ts` logs in with. Duplicated because `e2e-tests.yml` runs on `pull_request`, and a Dependabot PR's run reads the Dependabot store. Both fall back to non-secret literals when unset (`ci-e2e-user` / `ci-e2e-pass-not-secret` in `e2e-tests.yml`), and the same fallback seeds the test user in `setup-docker-e2e/action.yml`, so a missing secret is **silent**: the E2E job passes on the non-secret credentials rather than failing. Verify presence with `gh secret list`. |
@@ -439,7 +439,7 @@ None of the sim recap secrets is needed in the Dependabot store, because `sim-re
 3. **Discord webhook.** Regenerate in Discord server settings, update `ibl5/config/logging.config.php` on the production box.
 4. **CI PAT.** Generate a new token in GitHub (scoped to `contents: write` for this repo), update the `CI_PAT` secret in **both** the GitHub Actions and Dependabot stores, then revoke the old token. Skipping the Dependabot copy leaves every Dependabot PR arming auto-merge with a revoked token, and the run still reports success.
 5. **Sim recap SSH key.** Generate a new ed25519 key pair. Run `bin/sim-recap-ssh-gate --print-key-line <new-public-key-file>` on the production box and append the printed line to `authorized_keys`. Update the `SIM_RECAP_SSH_KEY` Actions secret, then remove the old line. See section 8 for the install check.
-6. **Sim recap dispatch PAT.** Create a new fine-grained token for `a-jay85/IBL5` with Contents read and write. Put it in `ibl5/config/github-dispatch.config.php` on the production box, then revoke the old token. Until it is replaced, dispatch fails quietly and the hourly schedule drains the queue.
+6. **Sim recap dispatch PAT.** Create a new fine-grained token for `a-jay85/IBL5` with Contents read and write, plus Actions read and write if you want the run link and the stored run id (optional). Put it in `ibl5/config/github-dispatch.config.php` on the production box, then revoke the old token. Until it is replaced, dispatch fails quietly and the hourly schedule drains the queue.
 
 All config files are `.gitignore`d — never commit them. See the `.example` templates for the expected structure.
 
@@ -447,7 +447,7 @@ All config files are `.gitignore`d — never commit them. See the `.example` tem
 
 ## 8. Sim Recap (GitHub Actions primary, Mac poller second host)
 
-Recaps run on a GitHub Actions runner from `.github/workflows/sim-recap.yml`. Prod posts a `repository_dispatch` when the updater queues a sim. A schedule every 10 minutes covers a lost dispatch and picks up rows whose wait has ended. The Mac poller below is the second host. Both hosts can run at once because the queue claim is an atomic conditional UPDATE scoped by host. The design is in ADR-0154 and ADR-0196.
+Recaps run on a GitHub Actions runner from `.github/workflows/sim-recap.yml`. Prod dispatches the workflow when the updater queues a sim. A schedule every 10 minutes covers a lost dispatch and picks up rows whose wait has ended. The Mac poller below is the second host. Both hosts can run at once because the queue claim is an atomic conditional UPDATE scoped by host. The design is in ADR-0154 and ADR-0196.
 
 With no secrets set, the workflow skips every real step and ends green. Merging it before the setup below is safe.
 
@@ -465,7 +465,7 @@ Nine Actions secrets switch the workflow on: `CLAUDE_CODE_OAUTH_TOKEN`, `SIM_REC
 
 ### Dispatch from prod
 
-Copy `ibl5/config/github-dispatch.config.example.php` to `ibl5/config/github-dispatch.config.php` on the production box. Fill in the repo and a fine-grained PAT with Contents read and write. The updater's `QueueSimSummaryStep` then adds `GitHub Actions run dispatched.` to its message when a sim is queued. An empty token turns dispatch off.
+Copy `ibl5/config/github-dispatch.config.example.php` to `ibl5/config/github-dispatch.config.php` on the production box. Fill in the repo and a fine-grained PAT with Contents read and write. Also grant Actions read and write if you want the run link in #admin-chat and on the simSummaries page. It is optional: the client tries `workflow_dispatch` first, which needs Actions, and falls back to `repository_dispatch` when GitHub refuses it. The updater's `QueueSimSummaryStep` then adds `GitHub Actions run dispatched.` to its message when a sim is queued. An empty token turns dispatch off.
 
 ### Manual rerun
 

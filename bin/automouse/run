@@ -929,7 +929,10 @@ launch_skip_fixers() {
         fi
         attempts=0
         for c in "$fx/launched/$slug".*; do
-            [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] && attempts=$((attempts + 1))
+            [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] || continue
+            # A class c fixer only logs, so its claim spends no attempt.
+            [ "$(cat "$c.outcome" 2>/dev/null || true)" = c ] && continue
+            attempts=$((attempts + 1))
         done
         if [ "$attempts" -ge 2 ]; then
             echo "skip-fixer: $slug already had two fixer attempts; the run-end post keeps it." >> "$log"

@@ -1520,6 +1520,13 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         def _disarm_before_fix_push() -> None:
             if decision.armed and pr and not fix_push_disarmed:
                 gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
+                still_armed = getattr(gh, "pr_auto_merge_armed", None)
+                if still_armed is not None and still_armed(pr):
+                    gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
+                    if still_armed(pr):
+                        # Unconfirmed: leave the flag unset so the post-push recheck disarms.
+                        log("phase7 armed recheck: disarm before a fix push NOT confirmed")
+                        return
                 fix_push_disarmed.append(True)
                 log("phase7 armed recheck: disarmed before a fix push")
 

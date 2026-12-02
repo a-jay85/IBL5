@@ -306,9 +306,9 @@ func TestPickStealerFromRoll_ScalesBinsToCap(t *testing.T) {
 	}
 }
 
-// A steal possession and a no-steal possession from the same seed leave the RNG
-// at the same position. Both draw the offensive-foul roll and the steal roll
-// only, so the stealer pick consumes nothing.
+// A steal possession and a no-steal possession from the same seed draw the
+// offensive-foul roll and the steal roll. The steal then adds only the three
+// steal-text draws, so the stealer pick consumes nothing.
 func TestResolveTurnoverPath_StealDrawsOneRoll(t *testing.T) {
 	build := func(stl int) (*teamState, *teamState) {
 		off, _ := stealLineups(40, 30)
@@ -342,6 +342,9 @@ func TestResolveTurnoverPath_StealDrawsOneRoll(t *testing.T) {
 	if !gsB.resolveTurnoverPath(offB, defB, offB.players[0], outcomeTurnover) {
 		t.Fatal("a steal pool above the turnover pool must steal")
 	}
+	// The steal adds stealTextDraws' three draws. Skip as many on the no-steal
+	// side, so any further gap would come from the stealer pick.
+	stealTextDraws(gsA.rng)
 	if a, b := gsA.rng.Float64(), gsB.rng.Float64(); a != b {
 		t.Errorf("next draw after no-steal %v != after steal %v; the stealer pick drew from the RNG", a, b)
 	}

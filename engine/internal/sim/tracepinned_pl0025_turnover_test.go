@@ -14,6 +14,9 @@ const (
 	pl0025StealCaller   = 5125000 // steal roll, scale = the offense's turnover pool
 )
 
+// pl0025TextPad stands in for the three steal-text draws a steal adds.
+var pl0025TextPad = []int{0, 0, 0}
+
 type pl0025TurnoverIn struct {
 	Caller int     `json:"caller"`
 	Param  float64 `json:"param"`
@@ -56,7 +59,7 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 		}
 	}
 
-	var fouls, steals int
+	var fouls, steals, stolen int
 	for i, in := range ins {
 		if in.Caller != pl0025OffFoulCaller {
 			continue
@@ -81,19 +84,33 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 			fouls++
 		}
 		off, def := stealLineups(40, 30)
-		r, err := rng.NewReplay(raws)
+		// A steal adds the three play-by-play draws of stealTextDraws after
+		// the steal roll. pl-0025 does not log them, so the replay pads them.
+		pathDraws := len(raws)
+		r, err := rng.NewReplay(append(append([]int(nil), raws...), pl0025TextPad...))
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		gs := &gameState{rng: r, period: 1, clock: 500}
-		gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover)
+		stole := gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover)
+		want := pathDraws
+		if stole {
+			want += len(pl0025TextPad)
+			stolen++
+		}
 		d := r.Draws()
-		if len(d) != len(raws) {
-			t.Fatalf("record %d: turnover path made draws %v, want %d draws %v", i, d, len(raws), raws)
+		if len(d) != want {
+			t.Fatalf("record %d: turnover path made draws %v, want %d draws", i, d, want)
 		}
 		for k, dr := range d {
-			if dr.API != "raw" || dr.Value != raws[k] || dr.Caller != "sim.(*gameState).resolveTurnoverPath" {
-				t.Fatalf("record %d: draw %d = %+v, want raw %d from resolveTurnoverPath", i, k, dr, raws[k])
+			if k < pathDraws {
+				if dr.API != "raw" || dr.Value != raws[k] || dr.Caller != "sim.(*gameState).resolveTurnoverPath" {
+					t.Fatalf("record %d: draw %d = %+v, want raw %d from resolveTurnoverPath", i, k, dr, raws[k])
+				}
+				continue
+			}
+			if dr.API != "raw" || dr.Caller != "sim.stealTextDraws" {
+				t.Fatalf("record %d: draw %d = %+v, want a raw draw from stealTextDraws", i, k, dr)
 			}
 		}
 		if fires != (off.teamFouls == 1) {
@@ -102,5 +119,8 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 	}
 	if fouls == 0 || steals == 0 {
 		t.Fatalf("capture must hold both turnover branches, got %d offensive fouls and %d steal rolls", fouls, steals)
+	}
+	if stolen == 0 {
+		t.Fatal("no steal roll credited a steal, so the steal-text draws went unchecked")
 	}
 }

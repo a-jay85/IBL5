@@ -58,7 +58,8 @@ func turnoverPool(offense *teamState) float64 {
 // reports whether it ended in a steal (which arms the defense's fast break).
 // Draw order: the offensive-foul draw, then the steal roll right after it, with
 // no draw between them. An offensive foul ends the path after its one draw. On
-// a steal the stealer pick reuses the steal roll and draws nothing. An offensive foul charges bh a turnover and a personal foul
+// a steal the stealer pick reuses the steal roll and draws nothing, and then
+// stealTextDraws makes JSB's three play-by-play draws. An offensive foul charges bh a turnover and a personal foul
 // tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
 // toward the offense's team fouls, and shoots no free throws. JSB picks the
 // stealer from the same steal roll, and so does this port (pickStealerFromRoll).
@@ -84,12 +85,28 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 		return false
 	}
 	stealer, _ := pickStealerFromRoll(defense, roll)
+	stealTextDraws(gs.rng)
 	gs.emit(result.Event{
 		Kind: result.EventSteal, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID, DefenderID: stealer.PID,
 	})
 	observePathEnd(code, pathEndSteal)
 	return true
+}
+
+// stealTextDraws ports the RNG use of FUN_004eefd0, the routine JSB runs right
+// after a steal to write the steal's play-by-play lines. It makes three raw
+// draws, each scaled to [0, 1) as raw × 1/32768, and stores them in order. The
+// first picks the steal sentence, the other two pick the follow-up line. The
+// routine changes no game state beyond those three values, and this engine
+// writes no play-by-play text, so the port only consumes the draws and returns
+// them to keep the stream in step with JSB.
+func stealTextDraws(r *rng.RNG) [3]float64 {
+	var u [3]float64
+	for i := range u {
+		u[i] = float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+	}
+	return u
 }
 
 // pickStealerFromRoll credits the steal from the steal roll itself, the way

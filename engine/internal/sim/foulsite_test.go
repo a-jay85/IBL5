@@ -16,7 +16,7 @@ import (
 // seed is the first offset where one game holds both sites. Re-picked
 // 2026-12-02 after the pl-0013 pass-target draw shifted the stream, and again
 // the same day (offset 2 to offset 0) after the pl-0011 play-outcome selector
-// port did.
+// port did, and to offset 1 after the pl-0030 steal-text draws did.
 func TestEveryFoulCarriesSite(t *testing.T) {
 	in, err := os.ReadFile(filepath.Join("testdata", "bundle.json"))
 	if err != nil {
@@ -26,7 +26,7 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed)
+	res := Simulate(b, b.Seed+1)
 
 	counts := map[result.FoulSite]int{}
 	fouls := 0

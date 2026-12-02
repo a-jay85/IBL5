@@ -769,6 +769,47 @@ date
 ssh after
 FIX
 expect c159-backtick-straddle-piped-loop "$T/c159.sh" 1 3
+# Backlog#2034: a cut at $( or a backtick, or word_at stopping at < or >, split one word
+# that starts with done or do. Each is an ordinary word, so the fed loop stays open.
+probe c160-done-cmdsub-in-arm 1 3 $'ssh before\ncase $l in a) done$(x) ;; esac'
+probe c161-done-backtick-in-arm 1 3 $'ssh before\ncase $l in a) done`x` ;; esac'
+probe c162-done-procsub-in-in-arm 1 3 $'ssh before\ncase $l in a) done<(x) ;; esac'
+probe c163-done-procsub-out-in-arm 1 3 $'ssh before\ncase $l in a) done>(x) ;; esac'
+probe c164-done-arith-in-arm 1 3 $'ssh before\ncase $l in a) done$((1)) ;; esac'
+probe c165-done-brace-word-in-arm 1 3 $'ssh before\ncase $l in a) done}x ;; esac'
+probe c166-done-cmdsub-own-line 1 3 $'ssh before\ndone$(x)'
+probe c167-done-backtick-own-line 1 3 $'ssh before\ndone`x`'
+probe c168-done-cmdsub-after-and 1 3 $'ssh before\ntrue && done$(x)'
+probe c169-done-cmdsub-in-if 1 3 $'ssh before\nif true; then done$(x); fi'
+probe c170-do-cmdsub-in-arm 1 3 $'ssh before\ncase $l in a) do$(x) ;; esac'
+probe c171-do-backtick-in-arm 1 3 $'ssh before\ncase $l in a) do`x` ;; esac'
+probe c172-do-procsub-in-arm 1 3 $'ssh before\ncase $l in a) do<(x) ;; esac'
+probe c173-do-cmdsub-own-line 1 3 $'ssh before\ndo$(x)'
+probe c174-done-brace-cmdsub-in-arm 1 3 $'ssh before\ncase $l in a) done}$(x) ;; esac'
+# Intended change: bash reads each word below as a command inside the body, so the
+# redirect after it feeds that command. The loop closes at the bare done and is unfed.
+probe_unfed() { # NAME WORD
+    printf '#!/usr/bin/env bash\nwhile read -r l; do\nssh h\n%s < f\ndone\n' "$2" > "$T/$1.sh"
+    expect "$1" "$T/$1.sh" 0
+}
+probe_unfed c175-done-procsub-in-redir-unfed 'done<(x)'
+probe_unfed c176-done-procsub-out-redir-unfed 'done>(x)'
+probe_unfed c177-done-brace-word-redir-unfed 'done}x'
+probe_unfed c178-done-brace-procsub-in-redir-unfed 'done}<(x)'
+probe_unfed c179-done-brace-procsub-out-redir-unfed 'done}>(x)'
+# The unbalanced-backtick flag restarts at each file.
+printf '#!/usr/bin/env bash\necho `\n' > "$T/c180a.sh"
+printf '#!/usr/bin/env bash\nwhile read -r l; do\nssh before\ncase $l in a) done`x` ;; esac\ndone < f\n' > "$T/c180.sh"
+run_gate "$T/c180a.sh" "$T/c180.sh"
+case "$RC:$OUT" in
+    1:*c180.sh:3:*) pass c180-backtick-flag-resets-per-file ;;
+    *) fail "c180-backtick-flag-resets-per-file (rc=$RC; output: $OUT)" ;;
+esac
+# A backtick that opens after done and closes on a later line is part of the word.
+probe c181-done-backtick-runs-on 1 3 $'ssh before\ncase $l in a) done`x\n` ;; esac'
+# The masker hides the closing backtick of `echo a # b`, so that line reads as odd. A
+# later straddle line must still read its closer, so the flag never flips back.
+probe c182-stray-then-straddle 1 3 $'ssh before\nx=`echo a # b`\ny=`for i in 1; do\n:\ndone`; z=`\ndate\n`'
 
 echo ""
 echo "$PASS passed, $FAIL failed"

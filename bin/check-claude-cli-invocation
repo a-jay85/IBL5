@@ -24,7 +24,8 @@
 #                         --dangerously-skip-permissions, --allow-dangerously-skip-permissions,
 #                         --permission-mode other than default/plan/dontAsk, --settings,
 #                         --mcp-config or --add-dir. An argv expansion is "$@", "$*", NAME[@]
-#                         or any unquoted $NAME, ${NAME} or $(...). The tool value default
+#                         or an unquoted $NAME, ${NAME} or $(...) anywhere in the word
+#                         (""$F, x$F, --model=$F). The tool value default
 #                         turns on Bash, so it is a finding. Only Bash rules are read: other
 #                         tool names (Read, Write, Edit, WebFetch, mcp__*) pass. Deny-list
 #                         values are never read, but "$@", "$*" or an unquoted expansion
@@ -33,7 +34,8 @@
 # A call site is `claude -p` (or --print) at a real command position: the start of a
 # simple command, after timeout/caffeinate/env/exec/nohup/command/nice/perl wrappers,
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
-# printf whose format string holds `claude -p` is read as the runner script it emits.
+# printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
+# \xHH, %%) and read as the runner script it emits.
 # Comments, usage strings, heredoc bodies and other quoted text are never call sites.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the

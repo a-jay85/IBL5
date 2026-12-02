@@ -648,7 +648,8 @@ done < <(awk '
 # The isolation awk consumes the header row, but gate V needs its column count to
 # tell an escaped pipe from a raw one. Grab it separately; 0 means "unknown, skip
 # that sub-check". A legal trailing `| PR |` column simply raises the number.
-_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || true)
+# Reads the fence-stripped body so a fenced example header never sets the width.
+_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
 _mhdr_t="${_mhdr_line//[!|]/}"; MHDR_PIPES=${#_mhdr_t}
 [ -n "$MHDR_PIPES" ] || MHDR_PIPES=0
 _v_mainhost_esc=0; grep -qF 'documents main.localhost gate' "$PLAN_FILE" && _v_mainhost_esc=1

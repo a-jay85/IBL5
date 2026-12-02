@@ -416,3 +416,93 @@ def test_cli_usage_error_exits_2(capsys):
     with pytest.raises(SystemExit) as caught:
         us.main(["--verdict", "x"])
     assert caught.value.code == 2
+
+
+P2105 = "tools/postplan-harness/harness/unplanned_scope.py"
+PNG2105 = "ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/home.png"
+
+
+def test_cited_paths_names_short_name_and_path_forms():
+    for form in ("unplanned_scope.py", f"./{P2105}", f"b/{P2105}", f"/Users/x/wt/{P2105}"):
+        text = f"- [BLOCKING] [unplanned-scope] Edits {form} beyond the plan."
+        assert us.cited_paths(text, [P2105, "bin/other"]) == [P2105], form
+
+
+def test_cited_paths_keeps_changed_paths_order():
+    text = "- [NOTE] [unplanned-scope] Touches `alpha.sh` and `zeta.sh`."
+    assert us.cited_paths(text, ["bin/zeta.sh", "bin/alpha.sh"]) == ["bin/zeta.sh", "bin/alpha.sh"]
+
+
+def test_cited_paths_ambiguous_name_cites_neither():
+    text = "- [NOTE] [unplanned-scope] Touches `x.py` and c/y.py."
+    assert us.cited_paths(text, ["a/x.py", "b/x.py", "c/y.py"]) == ["c/y.py"]
+
+
+def test_cited_paths_prose_word_cites_nothing():
+    text = "- [BLOCKING] [unplanned-scope] None of these run steps changed checks 3 and 4."
+    assert us.cited_paths(text, ["bin/run", "bin/checks"]) == []
+
+
+def test_finding_cited_still_none_on_ambiguous_name():
+    text = "Touches `x.py` and c/y.py."
+    assert us._finding_cited(text, ["a/x.py", "b/x.py", "c/y.py"]) is None
+    assert us._finding_cited("Touches c/y.py.", ["a/x.py", "c/y.py"]) == frozenset({"c/y.py"})
+
+
+def test_kept_block_and_approval_stay_literal():
+    other = "ibl5/classes/Foo.php"
+    changed = [P2105, other]
+    text = f"- [BLOCKING] [unplanned-scope] Edits {other} and unplanned_scope.py."
+    block = us.render_kept_block([{"hold": "12", "text": text}], {"changed_paths": changed})
+    line = next(ln for ln in block.splitlines() if ln.startswith("- "))
+    assert line.endswith(f"(`{other}`)")
+    approval = us.OwnerApproval(words="ship it", kept_span=line, created_at="2026-11-30T00:00:00Z")
+    assert not us.approval_covers(text, approval, changed)
+    assert us._same_change_key("- [BLOCKING] [unplanned-scope] Edits unplanned_scope.py.", changed) is None
+
+
+def _ctx2105(changed, subjects, preserved=(), removed=()):
+    return {"changed_paths": changed, "subjects_by_path": subjects,
+            "must_preserve": set(preserved), "removed_guard_paths": set(removed)}
+
+
+def test_classify_short_name_machine_only_stays_keep():
+    text = "- [BLOCKING] [unplanned-scope] Regenerated home.png outside the plan."
+    ctx = _ctx2105([PNG2105, "bin/other"], {PNG2105: [us.VR_BASELINE_SUBJECT]})
+    assert us.cited_paths(text, ctx["changed_paths"]) == [PNG2105]
+    assert us.classify(text, **ctx) == "keep"
+
+
+def test_classify_short_name_user_commit_blocks_remove():
+    foo = "ibl5/classes/Foo.php"
+    text = f"- [BLOCKING] [unplanned-scope] Regenerated {PNG2105} after editing Foo.php."
+    ctx = _ctx2105([PNG2105, foo], {PNG2105: [us.VR_BASELINE_SUBJECT], foo: ["feat: add foo"]})
+    assert us.classify(text, **ctx) == "hold"
+
+
+def test_classify_ambiguous_name_never_removes():
+    vr = [us.VR_BASELINE_SUBJECT]
+    text = f"- [BLOCKING] [unplanned-scope] Regenerated {PNG2105} and x.png."
+    ctx = _ctx2105([PNG2105, "a/x.png", "b/x.png"], {PNG2105: vr, "a/x.png": vr, "b/x.png": vr})
+    assert us.classify(text, **ctx) == "hold"
+
+
+def test_classify_ambiguous_candidate_preserved_holds():
+    text = "- [BLOCKING] [unplanned-scope] Dropped the check in guard.sh."
+    ctx = _ctx2105(["a/guard.sh", "b/guard.sh"],
+                   {"a/guard.sh": ["fix: x"], "b/guard.sh": ["fix: y"]},
+                   preserved={"a/guard.sh"}, removed={"a/guard.sh"})
+    assert us.classify(text, **ctx) == "hold"
+
+
+def test_classify_short_name_preserved_removed_holds():
+    g = "bin/lib/guard.sh"
+    text = "- [BLOCKING] [unplanned-scope] Dropped the check in guard.sh."
+    ctx = _ctx2105([g, "bin/other"], {g: ["fix: x"]}, preserved={g}, removed={g})
+    assert us.classify(text, **ctx) == "hold"
+
+
+def test_classify_exact_machine_only_still_removes():
+    text = f"- [BLOCKING] [unplanned-scope] Regenerated {PNG2105} outside the plan."
+    ctx = _ctx2105([PNG2105, "bin/other"], {PNG2105: [us.VR_BASELINE_SUBJECT]})
+    assert us.classify(text, **ctx) == "remove"

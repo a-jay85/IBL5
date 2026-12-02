@@ -3126,15 +3126,31 @@ out_has 'stuck PR 101: gate-path-edit' || fail "stuck-failed-after-decline: no s
 end_case stuck-failed-after-decline
 fi
 
-# stuck-conflict-hold: a conflict-held PR with no run dir is listed with reason conflict.
+# stuck-conflict-hold: a conflict-held PR with no run dir is listed with reason conflict while
+# GitHub has not ruled it mergeable (UNKNOWN; a DIRTY PR would launch a rescue instead).
 if should_run "stuck-conflict-hold"; then
 reset; begin_case; set_out_root
-set_prs "$UNARMED101"; set_checks aaa1111 green
+set_prs '101|branch-one|aaa1111|UNKNOWN|false|master|false'; set_checks aaa1111 green
 mkdir -p "$STATE_DIR/conflict-hold"; echo unknown > "$STATE_DIR/conflict-hold/101"
 run_tick --dry-run
-out_has 'stuck PR 101: conflict' || fail "stuck-conflict-hold: no stuck line: $OUT"
+out_has 'stuck PR 101: conflict (head aaa1111)' || fail "stuck-conflict-hold: no stuck line: $OUT"
 end_case stuck-conflict-hold
 fi
+
+# stuck-conflict-hold-stale (negative): the hold outlived the conflict. GitHub says the PR
+# merges (BEHIND, CLEAN), so the PR is not listed and the log names the stale record.
+for mss in BEHIND CLEAN; do
+    should_run "stuck-conflict-hold-stale" || break
+    reset; begin_case; set_out_root
+    set_prs "101|branch-one|aaa1111|$mss|false|master|false"; set_checks aaa1111 green
+    mkdir -p "$STATE_DIR/conflict-hold"; echo unknown > "$STATE_DIR/conflict-hold/101"
+    run_tick --dry-run
+    ! out_has 'stuck PR 101: conflict (head' || fail "stuck-conflict-hold-stale($mss): listed: $OUT"
+    out_has "stuck PR 101: conflict record is stale (GitHub says $mss)" \
+        || fail "stuck-conflict-hold-stale($mss): no stale line: $OUT"
+    ! out_has 'Stuck (1)' || fail "stuck-conflict-hold-stale($mss): row in the DM block: $OUT"
+    end_case stuck-conflict-hold-stale
+done
 
 # stuck-result-unparseable (negative): junk result.json lists nothing and the tick finishes.
 if should_run "stuck-result-unparseable"; then

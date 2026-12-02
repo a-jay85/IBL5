@@ -126,6 +126,18 @@ def test_fix_first_scope_drops_line_with_ambiguous_basename(repo):
     assert got is None
 
 
+@pytest.mark.parametrize("decorated", ["_Other.php_", "OTHER.PHP", "Other​.php", "Other.php@HEAD"])
+def test_fix_first_scope_drops_line_with_decorated_non_fix_name(repo, decorated):
+    _scope_ledger(repo, [FIX_A])
+    links = al.read_links(str(repo), BRANCH)
+    mixed = f"- Edit (`{FIX_A}`) and {decorated}"
+    clean = f"- Edit (`{FIX_A}`)"
+    only_mixed = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(mixed), [FIX_A, OTHER])
+    assert only_mixed is None
+    got = ac.fix_scope_evidence([_approval("fix-first")], links, F1, _pr_body(mixed, clean), [FIX_A, OTHER])
+    assert got is not None and got.kept_span == clean
+
+
 def test_fix_first_scope_applies_before_finish_arms(repo, monkeypatch):
     _scope_ledger(repo, [FIX_A])  # a scope link and no finish link yet
     monkeypatch.setattr(ac, "_changed_paths", lambda wt, base: [FIX_A, OTHER])

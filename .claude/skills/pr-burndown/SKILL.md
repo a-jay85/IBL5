@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # /pr-burndown
@@ -519,7 +519,11 @@ can do it, and stop any watcher this session started (`TaskStop`).
   with no `.result`, the DM says "prep job exited with no result" and gives the exit code
   from `pN.rc`. It DMs the owner on every skip but a live post-plan run, and on a non-zero
   `post-plan-now` exit. The script header lists each case. Never hand-write a waiter or
-  wait with Monitor here.
+  wait with Monitor here. The Bash guard hook (`~/.claude/hooks/bash-guard.sh`) denies a
+  typed `launchctl submit` unless the submitted program is a repo `bin/` helper, because
+  launchd re-runs a submitted script each time it exits. Start a prep-job follow-up with
+  `bin/pr-refire-after-job`. For a step that waits until PR X merges, schedule a one-shot
+  CronCreate (or `schedule_task`) task that checks the merge and acts once.
   `~/.claude/hooks/wait-guard.py` blocks a Monitor or background Bash wait on a
   `$D/jobs/` file.
 - **The next `/pr-burndown` run.** Use it when the follow-up needs judgment and no owner

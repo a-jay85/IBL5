@@ -40,6 +40,28 @@ run_case() {
   expect "$1" "$2" "$rc"
 }
 
+# expr_case <name> <want-exit> <expression>  -> wraps it in a one-line run body (line 7).
+expr_case() {
+  run_case "$1" "$2" "$(write_wf "name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo \"\${{ $3 }}\"")"
+}
+
+# steps_case <name> <want-exit> <steps>  -> wraps steps (6-space indent, from line 7) in one job.
+steps_case() {
+  run_case "$1" "$2" "$(write_wf "name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+$3")"
+}
+
 # --- bad: env.VRCTX in a block run ---------------------------------------------
 f="$(write_wf 'name: t
 on: [workflow_call]
@@ -475,6 +497,33 @@ jobs:
     steps:
       - run: echo ${{ github.event.pull_request.number }}')"
 run_case "trigger: on: [pull_request] keeps github.* allowed" 0 "$f"
+
+# --- expression extraction and canonical env/inputs pass (ADR-0188 addendum 2026-11-30) ---
+expr_case "flags env.FOO inside a }-holding format()" 1 "format('{0}', env.FOO)"
+expr_case "flags mixed-case Env.FOO" 1 "Env.FOO"
+expr_case "flags bracket env[ 'FOO' ]" 1 "env[ 'FOO' ]"
+f="$(write_wf 'name: t
+on:
+  workflow_dispatch:
+    inputs:
+      flag:
+        type: boolean
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ Inputs.Flag }}"')"
+run_case "passes mixed-case boolean Inputs.Flag" 0 "$f"
+f="$(write_wf 'name: t
+on: pull_request_target
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ format('"'"'{0}'"'"', github.sha) }}"')"
+run_case "strict mode flags a }-holding expression" 1 "$f"
+grep -qF -- "format('{0}', github.sha)" <<< "$out" \
+  || h_fail "strict report names the whole expression" "got: $out"
 
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?

@@ -1924,6 +1924,32 @@ fi
 echo "removed-guards cases: $_rg_pass passed, $_rg_fail failed"
 # --- end removed-guards shared case table ---
 
+# --- zsh-p55: the two Phase 5.5 blocks that source plan-resolve.sh run under zsh ---
+# The Bash tool shell is zsh on the Mac (backlog#2154). A missing zsh fails here, never
+# skips. IBL_TEST_ZSH overrides the PATH lookup; set-but-empty means "no zsh".
+if [ -n "${IBL_TEST_ZSH+x}" ]; then _ZSH_BIN="$IBL_TEST_ZSH"; else _ZSH_BIN="$(command -v zsh || true)"; fi
+if [ -z "$_ZSH_BIN" ] || [ ! -x "$_ZSH_BIN" ]; then
+    echo "FAIL: zsh-p55 setup — zsh is not installed (CI installs it; the Mac has it)"; FAILED=1
+else
+    _ZP_DIR="$BASE_TMP/zsh-p55-plans"; mkdir -p "$_ZP_DIR"
+    printf -- '---\nauto_merge: false\n---\n# zsh plan\n' > "$_ZP_DIR/zsh-p55-slug.md"
+    printf '{"number":2154}' > "$BASE_TMP/zsh-p55-fixture.json"
+    _ZP_STEP1="$(extract_block 'PLAN_SHA256=none' "$P55_SKILL")"
+    _ZP_GATE="$(extract_block '# phase 5.5 re-review skip gate' "$P55_SKILL")"
+    if [ -z "$_ZP_STEP1" ] || [ -z "$_ZP_GATE" ]; then
+        echo "FAIL: zsh-p55 setup — a Phase 5.5 block was not found in $P55_SKILL"; FAILED=1
+    else
+        _zp_out="$(cd "$REPO_ROOT" && PATH="$SHIMD:$PATH" GH_PR_FIXTURE="$BASE_TMP/zsh-p55-fixture.json" \
+            PLAN_DIR="$_ZP_DIR" PLAN_SLUG=zsh-p55-slug "$_ZSH_BIN" -f -c "$_ZP_STEP1" 2>&1)"
+        if grep -qE 'PLAN_SHA256=[0-9a-f]{64}( |$)' <<< "$_zp_out"; then echo "ok: zsh-p55-step1-resolves-plan"
+        else echo "FAIL: zsh-p55-step1-resolves-plan — got: $_zp_out"; FAILED=1; fi
+        _zp_out="$(cd "$REPO_ROOT" && PLAN_DIR="$_ZP_DIR" PLAN_SLUG=zsh-p55-slug "$_ZSH_BIN" -f -c "$_ZP_GATE" 2>&1)"
+        if grep -qxF 'RE_REVIEW=skip' <<< "$_zp_out"; then echo "ok: zsh-p55-skip-gate-reads-plan"
+        else echo "FAIL: zsh-p55-skip-gate-reads-plan — got: $_zp_out"; FAILED=1; fi
+    fi
+fi
+# --- end zsh-p55 ---
+
 if [ "$FAILED" -eq 0 ]; then
     echo "All post-plan block checks passed."
 else

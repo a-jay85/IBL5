@@ -48,7 +48,7 @@ test.describe('Contract Extension flow', () => {
 
       // Should not render offer inputs for a player not on user's team
       const formInputs = page.locator('input[name^="offerYear"]');
-      expect(await formInputs.count()).toBe(0);
+      await expect(formInputs).toHaveCount(0);
     });
 
     test('extension result banner renders on team page', async ({ page }) => {

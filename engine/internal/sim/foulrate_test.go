@@ -29,16 +29,21 @@ const (
 // Re-captured 2026-12-02: the pl-0009 port moved the turnover path's
 // offensive-foul draw to a raw draw. The odds stay 0.1, but the seeded stream
 // shifts, so every later draw moves.
+// Re-captured 2026-12-02: the pl-0025 port dropped the turnover path's injury
+// draw and read the steal roll raw. Across five 200-game seed blocks the tree
+// before this change already spanned 0.193 to 0.258 (shooting-three) and 0.950
+// to 1.075 (offensive-turnover). After it the same blocks span 0.195 to 0.268
+// and 1.060 to 1.080, so most of the move is seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.865, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.193, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.880, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.268, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.815, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.050, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.458, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(0.950, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.780, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.422, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.013, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.075, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

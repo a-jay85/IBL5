@@ -98,13 +98,12 @@ func gamesMissedFromU(severity int, u2 float64) int {
 	return gm
 }
 
-// maybeInjure runs the per-turnover injury check for the turnover-committing
-// ball-handler. It is the single shared entry point called identically from both
-// turnover branches (possession.go, transition.go), so the two paths cannot
-// diverge. It does its RNG draws in FIXED ORDER inside the turnover branch (where
-// gs.rng is already in scope): exactly 1 draw when no injury, exactly 3 when one
-// fires. checkSubstitutions never draws, so the marked-injured player's forced
-// removal stays deterministic.
+// maybeInjure runs an injury check for the ball-handler. No live path calls it:
+// the JSB draw log shows no injury draw on the code-4 turnover path, so
+// resolveTurnoverPath dropped its call, and the in-game injury stays unsimulated
+// until JSB's own injury site is ported. It does its RNG draws in FIXED ORDER:
+// exactly 1 draw when no injury, exactly 3 when one fires. checkSubstitutions
+// never draws, so the marked-injured player's forced removal stays deterministic.
 func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
 	if gs.rng.Float64() >= injuryProbability {
 		return // no injury: exactly 1 draw consumed

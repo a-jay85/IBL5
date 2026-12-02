@@ -702,40 +702,14 @@ func findBox(boxes []result.PlayerBox, pid int) *result.PlayerBox {
 	return nil
 }
 
-// --- matrix #16: injury rate over a season-sized run ------------------------
+// --- matrix #16: turnovers never injure over a season-sized run --------------
 //
-// Three assertions over a fixed-seed, season-sized schedule:
-//  1. Mechanical invariant (always true): injuries ≤ total turnovers — an injury
-//     can only fire on a turnover possession.
-//  2. Statistical, fixture-INDEPENDENT: the injury count is Binomial(turnovers,
-//     injuryProbability), so |injuries − p·turnovers| ≤ 4σ where σ =
-//     sqrt(p·(1−p)·turnovers). The fixed seed makes this deterministic; 4σ is a
-//     principled bound, not a cuff around the observed value.
-//  3. Calibration, fixture-DEPENDENT: injuries/game lands in the fixture band
-//     [0.15, 0.38]. The band bounds the synthetic richBundle fixture. It is not
-//     the corpus injury rate, which injury.go cites as about 0.2/game.
-//     Upper bound WIDENED for J24 Phase 3 (0.25 -> 0.30): the
-//     steal-transition step class (gameloop.go, possession.go's possOutcome)
-//     drains the clock faster after a steal, so a season-sized run now packs
-//     more possessions/game — and, since turnovers are steal-dominant
-//     (ADR-0045), proportionally more turnovers/game too. Measured directly on
-//     this fixture/seed: turnovers/game rose from the previously-documented
-//     ~34/game to ~35.5/game, pushing the expected injury rate
-//     (injuryProbability · turnovers/game) from ~0.2/game to ~0.25/game — right
-//     at the old upper bound. 0.30 restores headroom around that new center
-//     without loosening assertions 1-2 (the mechanical and statistical gates,
-//     unaffected by the possession-count shift).
-//     Upper bound WIDENED for backlog#1923 (0.30 -> 0.38): after the J27 code-4
-//     port this fixture runs ~44.5 turnovers/game, so the expected rate is
-//     0.007 × 44.55 = 0.312/game, already above 0.30. Master passed at 0.2917
-//     by a low draw. At PR #4134, removing the stealer's RNG draw shifted the
-//     stream and landed 0.3083, inside assertion 2's 4σ. On 2026-11-27 the tree
-//     measured 0.3417 (410 injuries over 1200 games, 44.72 turnovers/game).
-//     That is about 1.8σ above the expected 0.313. 0.38 is the expected value
-//     plus 4σ per game (σ ≈ 0.016 over 1200 games), rounded up. See
-//     engine/docs/j27-live-outcome-map-port.md.
-func TestSimulate_InjuryRateBand(t *testing.T) {
-	const n = 1200
+// JSB makes no injury draw on the code-4 turnover path (pl-0025 capture: the
+// steal roll follows the offensive-foul draw with nothing between), so the
+// path no longer calls maybeInjure. A season-sized run must still turn the
+// ball over and must emit no injury until JSB's own injury site is ported.
+func TestSimulate_TurnoversNeverInjure(t *testing.T) {
+	const n = 200
 	base := richBundle()
 	sched := make([]bundle.Game, 0, n)
 	for i := 0; i < n; i++ {
@@ -755,37 +729,11 @@ func TestSimulate_InjuryRateBand(t *testing.T) {
 			}
 		}
 	}
-
-	if injuries > turnovers {
-		t.Fatalf("injuries (%d) exceed turnovers (%d) — impossible", injuries, turnovers)
-	}
 	if turnovers == 0 {
 		t.Fatal("no turnovers over a season-sized run")
 	}
-
-	expected := injuryProbability * float64(turnovers)
-	sigma := math.Sqrt(injuryProbability * (1 - injuryProbability) * float64(turnovers))
-	if math.Abs(float64(injuries)-expected) > 4*sigma {
-		t.Errorf("injuries = %d, expected ≈ %.1f ± %.1f (4σ) over %d turnovers — rate gate off",
-			injuries, expected, 4*sigma, turnovers)
-	}
-
-	perGame := float64(injuries) / float64(n)
-	// J25 faithful 16.0 re-center (baseTimeMid 17.7 -> 16.0, tempo.go) check:
-	// at J25 the result was within that day's Phase-3 band [0.15, 0.30], so J25
-	// needed no re-baseline.
-	// At the retired 17.7 center this fixture/seed measured turnovers/game 27.71
-	// and injuries/game 0.1783 (the previously-documented ~31.9/~0.21 pair was
-	// stale). The J25 walkback to the faithful 16.0 raises them to
-	// turnovers/game 30.40, injuries/game 0.1833 — turnovers rise with possession
-	// count, as expected. Both J25 values sat comfortably inside the [0.15,0.30]
-	// band of that time, with margin on both sides. The current upper bound is
-	// 0.38 (see the header comment). See below for the observed value.
-	t.Logf("injuries/game = %.4f (turnovers/game = %.2f) — J25 faithful 16.0 center, band [0.15, 0.38]",
-		perGame, float64(turnovers)/float64(n))
-	if perGame < 0.15 || perGame > 0.38 {
-		t.Errorf("injuries/game = %.4f (%d over %d games), want corpus band [0.15, 0.38] "+
-			"(turnovers/game = %.2f)", perGame, injuries, n, float64(turnovers)/float64(n))
+	if injuries != 0 {
+		t.Errorf("injuries = %d over %d turnovers, want 0: the turnover path must not injure", injuries, turnovers)
 	}
 }
 

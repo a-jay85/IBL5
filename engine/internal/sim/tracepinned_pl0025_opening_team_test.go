@@ -18,9 +18,11 @@ type pl0025TeamIn struct {
 	Rand   []int   `json:"rand"`
 }
 
+// pl0025TeamOut is one capture output. The recapture at bf41fec7 records only
+// ret, so Value is nil there.
 type pl0025TeamOut struct {
-	Ret   int     `json:"ret"`
-	Value float64 `json:"value"`
+	Ret   int      `json:"ret"`
+	Value *float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025OpeningTeam holds every capture record to scaledDraw,
@@ -47,15 +49,27 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		if got := scaledDraw(r.Float64(), in.Param); got != out.Value {
-			t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, out.Value)
+		if got := r.Raw(); got != out.Ret {
+			t.Fatalf("record %d: raw draw %d, capture ret %d", i, got, out.Ret)
+		}
+		if out.Value != nil {
+			rv, err := rng.NewReplay(in.Rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			if got := scaledDraw(rv.Float64(), in.Param); got != *out.Value {
+				t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, *out.Value)
+			}
 		}
 		if in.Caller == pl0025PickCaller && len(picks) < 2 {
 			picks, pickOuts, pickAt = append(picks, in), append(pickOuts, out), append(pickAt, i)
 		}
 	}
-	if len(picks) != 2 || pickAt[1] != pickAt[0]+1 || picks[0].Param != picks[1].Param {
-		t.Fatalf("capture must open with two adjacent picks of one scale, got records %v", pickAt)
+	// The recapture at bf41fec7 puts a full possession between the first two
+	// picks, so only their shared scale is checked; the drive below uses their
+	// raw values.
+	if len(picks) != 2 || picks[0].Param != picks[1].Param {
+		t.Fatalf("capture must hold two picks of one scale, got records %v", pickAt)
 	}
 
 	const visitorID, homeID = 7, 3

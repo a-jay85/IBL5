@@ -56,28 +56,29 @@ func turnoverPool(offense *teamState) float64 {
 
 // resolveTurnoverPath runs the code-4 turnover path for ball handler bh and
 // reports whether it ended in a steal (which arms the defense's fast break).
-// Draw order: the offensive-foul draw, then the steal roll. On a steal the
-// stealer pick reuses the steal roll and draws nothing. An offensive foul charges bh a turnover and a personal foul
+// Draw order: the offensive-foul draw, then the steal roll right after it, with
+// no draw between them. An offensive foul ends the path after its one draw. On
+// a steal the stealer pick reuses the steal roll and draws nothing. An offensive foul charges bh a turnover and a personal foul
 // tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
 // toward the offense's team fouls, and shoots no free throws. JSB picks the
 // stealer from the same steal roll, and so does this port (pickStealerFromRoll).
-// The offensive-foul draw comes from FUN_005c6100 and reads r.Raw(), so a
-// replay logs api "raw", the form the JSB draw log matches. It scales the raw
-// value to [0, 1) the way that routine does.
+// Both draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
+// "raw", the form the JSB draw log matches. Each scales the raw value the way
+// that routine does: raw × 1/32768 × scale, with scale 1 for the offensive-foul
+// draw and the offense's turnover pool for the steal roll. JSB makes no injury
+// draw on this path, so the path does not call maybeInjure.
 func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt, code outcomeCode) bool {
 	gs.emit(result.Event{
 		Kind: result.EventTurnover, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID,
 	})
-	offensiveFoul := float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover
-	gs.maybeInjure(offense, bh) // per-turnover injury check on the committer
-	if offensiveFoul {
+	if float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover {
 		offense.teamFouls++
 		gs.chargeFoul(offense, bh, result.FoulSiteOffensiveTurnover)
 		observePathEnd(code, pathEndOffensiveFoul)
 		return false
 	}
-	roll := gs.rng.Float64() * turnoverPool(offense)
+	roll := float64(gs.rng.Raw()) * (1.0 / (rng.RawMax + 1)) * turnoverPool(offense)
 	if roll >= stealPool(defense) {
 		observePathEnd(code, pathEndTurnover)
 		return false

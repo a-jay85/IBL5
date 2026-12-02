@@ -29,13 +29,13 @@ test.describe('Free Agency Preview flow', () => {
 
   test('table has at least 20 column headers', async ({ page }) => {
     const headers = page.locator('.sticky-table thead th');
-    expect(await headers.count()).toBeGreaterThanOrEqual(20);
+    await expect.poll(() => headers.count()).toBeGreaterThanOrEqual(20);
   });
 
   test('at least 3 player rows present', async ({ page }) => {
     // CI seed has 3 players with expiring contracts (pid=10,11,12)
     const rows = page.locator('.sticky-table tbody tr[data-team-id]');
-    expect(await rows.count()).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(3);
   });
 
   test('position cells contain basketball positions', async ({ page }) => {

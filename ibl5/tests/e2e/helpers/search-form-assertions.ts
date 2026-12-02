@@ -14,7 +14,7 @@ export async function assertSearchFormPresent(page: Page): Promise<void> {
  */
 export async function assertFilterDropdownsPresent(page: Page): Promise<void> {
   const selects = page.locator('.search-form__select');
-  expect(await selects.count()).toBeGreaterThanOrEqual(5);
+  await expect.poll(() => selects.count()).toBeGreaterThanOrEqual(5);
   await expect(page.locator('select[name="preset"].search-form__select').first()).toBeVisible();
 }
 
@@ -23,7 +23,7 @@ export async function assertFilterDropdownsPresent(page: Page): Promise<void> {
  */
 export async function assertSearchTypeRadiosPresent(page: Page): Promise<void> {
   const radios = page.locator('input[name="type"]');
-  expect(await radios.count()).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => radios.count()).toBeGreaterThanOrEqual(2);
 
   const storiesRadio = page.locator('input[name="type"][value="stories"]');
   await expect(storiesRadio).toBeChecked();

@@ -29,7 +29,7 @@ test.describe('Record Holders flow', () => {
     expect(tableCount).toBeGreaterThan(0);
 
     const firstTableRows = tables.first().locator('tbody tr');
-    expect(await firstTableRows.count()).toBeGreaterThan(0);
+    await expect.poll(() => firstTableRows.count()).toBeGreaterThan(0);
   });
 
   test('no PHP errors', async ({ page }) => {

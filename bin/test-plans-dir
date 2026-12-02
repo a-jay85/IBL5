@@ -99,7 +99,9 @@ for banned in 'local -n' 'declare -n' 'declare -A' 'typeset -n'; do
     check "13 body has no '$banned'" "0" "$hit"
 done
 hit=0; case "$BODY" in *'${!'*) hit=1 ;; esac
-check "13 body uses \${! indirection" "1" "$hit"
+check "13 body has no \${! indirection (zsh has none)" "0" "$hit"
+hit=0; case "$BODY" in *'eval "_pd_val='*) hit=1 ;; esac
+check "13 body reads the seam through eval" "1" "$hit"
 
 # --- 14. File-scope pin: PLAN_DIR after sourcing ------------------------------
 out="$( env -i PATH="$PATH" HOME="$HOME" bash -c 'source "$1"; printf %s "$PLAN_DIR"' _ "$ROOT/bin/lib/plan-resolve.sh" )"
@@ -278,7 +280,7 @@ check "24 fleet PLAN column: seam-only file ignored" "" \
 
 # --- 25. Mutation guard: the indirection is load-bearing ---
 # Shadow plans_dir with a mutated copy of its own body; the cases above must then fail.
-MUT="$(sed 's/\${!_pd_name:-}/${_pd_name:-}/' <<<"$BODY")"
+MUT="$(sed -E 's/^( *)eval "_pd_val=.*$/\1_pd_val="${_pd_name:-}"/' <<<"$BODY")"
 check "25 mutation drops the indirection" "1" "$([ "$MUT" != "$BODY" ] && echo 1 || echo 0)"
 out="$( unset $SEAMS; eval "$MUT"; export PLANS_DIR=/tmp/over; plans_dir PLANS_DIR 2>&1 )"
 check "25 without indirection the seam value is lost" "no" "$([ "$out" = /tmp/over ] && echo yes || echo no)"
@@ -348,5 +350,38 @@ for f in "$ROOT"/bin/test-*; do
 done
 check "26d no bin test outside the allowlist hard-codes a /tmp runner log" \
     "none" "${SHARED_LOG_LEAKS:-none}"
+
+# --- 27. zsh: the resolver must source and run under zsh (backlog#2154) -----------
+# The /post-plan Phase 5.5 blocks run in the Bash tool shell, which is zsh on the Mac.
+# A missing zsh is a failure, never a skip. IBL_TEST_ZSH overrides the PATH lookup;
+# set-but-empty means "no zsh" so the fail branch stays testable.
+if [ -n "${IBL_TEST_ZSH+x}" ]; then ZSH_BIN="$IBL_TEST_ZSH"; else ZSH_BIN="$(command -v zsh || true)"; fi
+if [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
+    check "27 zsh is installed (CI installs it; Mac has it)" "found" "missing"
+else
+    LIB="$ROOT/bin/lib/plan-resolve.sh"
+    PD="$TMP/z-plans"; mkdir -p "$PD"
+    : > "$PD/20260101-demo-slug.md"
+    : > "$PD/real-slug.md"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR=/tmp/zseam "$ZSH_BIN" -f -c 'source "$1"; plans_dir PLAN_DIR' _ "$LIB" 2>&1)"
+    check "27a zsh plans_dir reads the seam" "/tmp/zseam" "$out"
+    out="$(env -i PATH="$PATH" HOME="$HOME" "$ZSH_BIN" -f -c 'source "$1"; plans_dir PLAN_DIR' _ "$LIB" 2>&1)"
+    check "27a zsh plans_dir default" "$HOME/claude-plans" "$out"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=real-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>&1; printf "%s|%s" "$PLAN_FILE" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
+    check "27b zsh resolves a bare plan (unmatched variant glob stays literal)" "$PD/real-slug.md|" "$out"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=demo-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; printf "%s|%s" "$PLAN_FILE" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
+    check "27d zsh adopts a slug-drift plan" "$PD/20260101-demo-slug.md|20260101-demo-slug.md" "$out"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=nothing-here "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; printf "[%s]" "$PLAN_FILE"' _ "$LIB")"
+    check "27d zsh no match stays plan-blind" "[]" "$out"
+    rm -f "$TMP/pwned"
+    out="$(env -i PATH="$PATH" HOME="$HOME" "$ZSH_BIN" -f -c 'source "$1"; plans_dir "X; touch $2" 2>/dev/null; printf "%s" "$?"' _ "$LIB" "$TMP/pwned")"
+    check "27c hostile seam name returns 2" "2" "$out"
+    check "27c hostile seam name runs nothing" "no" "$([ -e "$TMP/pwned" ] && echo yes || echo no)"
+    : > "$PD/.hidden-demo-slug.md"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=demo-slug "$ZSH_BIN" -f -c 'setopt glob_dots; source "$1"; resolve_plan_file 2>/dev/null; printf "%s" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
+    check "27f caller glob_dots does not change the drift verdict" "20260101-demo-slug.md" "$out"
+    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=real-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; [[ -o nomatch ]] && printf on || printf off' _ "$LIB")"
+    check "27e emulate -L restores the caller's options" "on" "$out"
+fi
 
 h_done

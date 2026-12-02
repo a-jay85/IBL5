@@ -35,8 +35,7 @@ class VotingWideUnitTest extends TestCase
     private VotingResultsView $renderer;
     private StubVotingRepository $stubRepository;
 
-    /** @var \Tests\WideUnit\Mocks\Season */
-    private object $season;
+    private \Tests\WideUnit\Mocks\Season $season;
 
     protected function setUp(): void
     {

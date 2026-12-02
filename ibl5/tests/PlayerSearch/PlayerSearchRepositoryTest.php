@@ -15,7 +15,7 @@ use PlayerSearch\PlayerSearchRepository;
 final class PlayerSearchRepositoryTest extends TestCase
 {
     /** @var \mysqli&\PHPUnit\Framework\MockObject\MockObject */
-    private $mockDb;
+    private \mysqli&\PHPUnit\Framework\MockObject\MockObject $mockDb;
     private PlayerSearchRepository $repository;
 
     protected function setUp(): void

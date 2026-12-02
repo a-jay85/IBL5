@@ -190,7 +190,7 @@ class DepthChartSubmissionHandlerSplitCharacterizationTest extends WideUnitTestC
         $audit = new class extends \Psr\Log\AbstractLogger {
             /** @var list<array{0: string, 1: string, 2: array<string, mixed>}> */
             public array $records = [];
-            public function log($level, string|\Stringable $message, array $context = []): void
+            public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 $this->records[] = [(string) $level, (string) $message, $context];
             }
@@ -232,7 +232,7 @@ class DepthChartSubmissionHandlerSplitCharacterizationTest extends WideUnitTestC
         $audit = new class extends \Psr\Log\AbstractLogger {
             /** @var list<array{0: string, 1: string, 2: array<string, mixed>}> */
             public array $records = [];
-            public function log($level, string|\Stringable $message, array $context = []): void
+            public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 $this->records[] = [(string) $level, (string) $message, $context];
             }
@@ -269,7 +269,7 @@ class DepthChartSubmissionHandlerSplitCharacterizationTest extends WideUnitTestC
         $audit = new class extends \Psr\Log\AbstractLogger {
             /** @var list<array{0: string, 1: string, 2: array<string, mixed>}> */
             public array $records = [];
-            public function log($level, string|\Stringable $message, array $context = []): void
+            public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 $this->records[] = [(string) $level, (string) $message, $context];
             }
@@ -321,7 +321,7 @@ class DepthChartSubmissionHandlerSplitCharacterizationTest extends WideUnitTestC
         $audit = new class extends \Psr\Log\AbstractLogger {
             /** @var list<array{0: string, 1: string, 2: array<string, mixed>}> */
             public array $records = [];
-            public function log($level, string|\Stringable $message, array $context = []): void
+            public function log(mixed $level, string|\Stringable $message, array $context = []): void
             {
                 $this->records[] = [(string) $level, (string) $message, $context];
             }

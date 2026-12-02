@@ -222,7 +222,7 @@ final class OnThisDayMomentBuilderTest extends TestCase
     public function testCollectDropsGuardedTablesWhenACollectorThrows(): void
     {
         $failing = new class extends MockDatabase {
-            public function sql_query(string $query): bool|object
+            public function sql_query(string $query): bool|\Tests\WideUnit\Mocks\MockDatabaseResult
             {
                 if (str_contains($query, 'ibl_playoff_series_results')) {
                     throw new \RuntimeException('clincher query failed');

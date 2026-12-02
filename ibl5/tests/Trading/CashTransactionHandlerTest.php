@@ -113,8 +113,7 @@ class CashTransactionHandlerTest extends TestCase
         return new \Trading\CashTransactionHandler($this->legacyMockDb, $this->mockCommonRepo);
     }
 
-    /** @var MockDatabase|null */
-    private $legacyMockDb = null;
+    private ?MockDatabase $legacyMockDb = null;
 
     /**
      * @group contract-calculations

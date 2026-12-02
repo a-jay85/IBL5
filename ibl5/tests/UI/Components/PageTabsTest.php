@@ -290,12 +290,15 @@ final class PageTabsTest extends TestCase
 
     // --- Phase 5: security-discharge structural assertions ---
 
-    /** @return list<string> */
-    private function detectDbOrActorViolations(object $obj): array
+    /**
+     * @param class-string $class
+     * @return list<string>
+     */
+    private function detectDbOrActorViolations(string $class): array
     {
         $violations = [];
         $forbidden = ['db', 'loggedInTeamID', 'userId', 'username', 'session'];
-        foreach ((new ReflectionClass($obj))->getProperties() as $prop) {
+        foreach ((new ReflectionClass($class))->getProperties() as $prop) {
             if (in_array($prop->getName(), $forbidden, true)) {
                 $violations[] = $prop->getName();
             }
@@ -312,7 +315,7 @@ final class PageTabsTest extends TestCase
 
     public function testPageTabsHoldsNoDbOrActorIdentity(): void
     {
-        $violations = $this->detectDbOrActorViolations(new PageTabs(['x' => 'X'], 'x'));
+        $violations = $this->detectDbOrActorViolations(PageTabs::class);
         $this->assertSame([], $violations, 'PageTabs must not hold $db, actor identity, or database types');
     }
 
@@ -321,7 +324,7 @@ final class PageTabsTest extends TestCase
         $fixture = new class {
             public \stdClass $db;
         };
-        $violations = $this->detectDbOrActorViolations($fixture);
+        $violations = $this->detectDbOrActorViolations($fixture::class);
         $this->assertContains('db', $violations, 'Helper must detect $db on the fixture class');
     }
 

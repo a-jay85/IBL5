@@ -1172,7 +1172,8 @@ class FreeAgencyAdminProcessorTest extends TestCase
             /** @var list<int> */
             public array $recordCountsAtDispatch = [];
 
-            public function __construct(private object $logger)
+            /** @param \Psr\Log\AbstractLogger&object{records: list<array{level: mixed, message: string, context: array<mixed>}>} $logger */
+            public function __construct(private \Psr\Log\AbstractLogger $logger)
             {
             }
 
@@ -1247,7 +1248,7 @@ class FreeAgencyAdminProcessorTest extends TestCase
      *
      * @return FreeAgencyDiscordDispatcherInterface&object{messages: list<string>}
      */
-    private function dispatchDay12Story(): object
+    private function dispatchDay12Story(): FreeAgencyDiscordDispatcherInterface
     {
         $signings = [$this->makeSigning(1, 10, 'Miami', 500, 0, 0, 0, 0, 0, 1, false, false)];
         $dispatcher = $this->makeRecordingDispatcher();
@@ -1352,7 +1353,7 @@ class FreeAgencyAdminProcessorTest extends TestCase
     /**
      * @return FreeAgencyDiscordDispatcherInterface&object{messages: list<string>}
      */
-    private function makeRecordingDispatcher(): object
+    private function makeRecordingDispatcher(): FreeAgencyDiscordDispatcherInterface
     {
         return new class implements FreeAgencyDiscordDispatcherInterface {
             /** @var list<string> */
@@ -1370,7 +1371,7 @@ class FreeAgencyAdminProcessorTest extends TestCase
      *
      * @return \Psr\Log\AbstractLogger&object{records: list<array{level: mixed, message: string, context: array<mixed>}>}
      */
-    private function makeContextRecordingLogger(): object
+    private function makeContextRecordingLogger(): \Psr\Log\AbstractLogger
     {
         return new class extends \Psr\Log\AbstractLogger {
             /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
@@ -1420,7 +1421,7 @@ class FreeAgencyAdminProcessorTest extends TestCase
      *
      * @return FreeAgencyDiscordDispatcherInterface&object{messages: list<string>}
      */
-    private function makeDispatcherFailingAfter(int $succeedFor): object
+    private function makeDispatcherFailingAfter(int $succeedFor): FreeAgencyDiscordDispatcherInterface
     {
         return new class ($succeedFor) implements FreeAgencyDiscordDispatcherInterface {
             /** @var list<string> */

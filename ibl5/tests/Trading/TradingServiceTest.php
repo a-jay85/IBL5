@@ -1001,7 +1001,7 @@ class TradingServiceTest extends TestCase
  */
 class QueryAwareMockDatabase extends MockDatabase
 {
-    public function sql_query(string $query): object|bool
+    public function sql_query(string $query): bool|MockDatabaseResult
     {
         // Track all executed queries
         $queries = $this->getExecutedQueries();

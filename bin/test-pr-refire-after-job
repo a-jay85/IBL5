@@ -99,7 +99,8 @@ check "live job submits nothing" nsub_is 0
 
 # cooldown_zero_disables
 setup_case cooldown_zero_disables
-fresh_stamp 101
+# A stamp an hour in the future has a negative age, so only the "$cool" -gt 0 guard lets it launch.
+touch -t "$(ago -3600)" "$(stamp 101)"
 PRRA_COOLDOWN=0 launch 101
 check "PRRA_COOLDOWN=0 exits 0" is_rc 0
 check "PRRA_COOLDOWN=0 submits once" nsub_is 1

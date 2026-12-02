@@ -3,7 +3,7 @@ description: Lighthouse CI runs after merge only (master-push baseline plus week
 paths:
   - ".github/workflows/lighthouse*"
   - "ibl5/.lighthouserc.json"
-last_verified: 2026-10-18
+last_verified: 2026-12-02
 ---
 
 # Lighthouse CI (post-merge)
@@ -42,7 +42,7 @@ The PR workflow was removed on 2026-09-29 to free runner slots for the four requ
 
 ## NO_FCP — Empty Module Bodies
 
-`NO_FCP ("The page did not paint any content")` means an audited URL returned HTTP 200 with a 0-byte body. An action-dispatch-only module whose `index.php` has no `default` case in its `switch ($pa)` / `switch ($op)` echoes nothing when the action param is absent → blank 200 → NO_FCP. The audit aborts on the first failure; alphabetical order means one blank module masks every module after it.
+`NO_FCP ("The page did not paint any content")` means an audited URL returned HTTP 200 with a 0-byte body. An action-dispatch-only module whose `index.php` has no `default` case in its `switch ($pa)` / `switch ($op)` echoes nothing when the action param is absent → blank 200 → NO_FCP. The audit aborts on the first failure; alphabetical order means one blank module masks every module after it. <!-- symref-ok: external API: Lighthouse error code -->
 
 **Diagnostic sweep** (run against main stack):
 ```bash

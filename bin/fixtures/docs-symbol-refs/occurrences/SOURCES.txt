@@ -1,0 +1,28 @@
+Case table for the docs symbol-reference gate (bin/check-docs-symbol-refs, backlog#1621).
+One block per occurrence. The fixture docs sit beside this file as occ1.md to occ5.md.
+Quotes for occ1 to occ3 come from PR 159 head commit 3918bfaedca09c7a3ac10102cca64c3fd2ecf358.
+
+occ1  PR159 r2684082457  expect PASS
+  source: DEVELOPMENT_GUIDE.md:36 at 3918bfae
+  line:   - Added 7 new fixture helper methods (setupMockFreeAgentOffer, setupMockTradeScenario, etc.)
+  reason: unbackticked prose; the gate reads code spans and php fences only
+
+occ2  PR159 r2684082648  expect PASS
+  source: .github/skills/phpunit-testing/SKILL.md:174 at 3918bfae
+  line:   Factory includes **all** fields required by `PlayerRepository`, including rating fields (r_fga, r_fgp, etc.) and positional data (oo, od, do, dd).
+  reason: prose column names; no call or member shape
+
+occ3  PR159 r2684082665  expect FAIL
+  source: .github/skills/phpunit-testing/SKILL.md:142 at 3918bfae
+  line:   $this->mockDb->setQueryResult(
+  reason: php-fenced call to setQueryResult, a name found only in a docblock
+
+occ4  PR2244 r4028974421 expect PASS
+  source: shared-context artifact (PR 2244 not re-fetched)
+  line:   Use the `_date_ago <N> <unit>` helper in bin/automouse/run.
+  reason: _date_ago exists; arity is outside an existence check
+
+occ5  PR3366 r4345050583 expect PASS
+  source: shared-context artifact (PR 3366 not re-fetched)
+  line:   `fidelity.body_only_findings()` filters findings to the PR body.
+  reason: body_only_findings exists; "only tests call it" is outside an existence check

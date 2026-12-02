@@ -205,6 +205,7 @@ class GitHubDispatchClientTest extends TestCase
         $this->clientWith([['status' => 204, 'body' => '']], $calls)->dispatch(1);
         self::assertSame(1, preg_match('#/actions/workflows/([^/]+)/dispatches$#', $calls[0]['url'], $m));
 
+        // Renaming the client's workflow constant to sim-recap.yaml points at a file that does not exist, so the read below fails.
         // phpunit-hygiene-allow: the workflow file's trigger shape is the property under test; the client talks to it only over HTTP
         $workflow = file_get_contents(__DIR__ . '/../../../.github/workflows/' . $m[1]);
 

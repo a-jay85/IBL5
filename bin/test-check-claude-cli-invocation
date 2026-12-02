@@ -407,17 +407,17 @@ perm_pass perm_tools_readonly_pass "--tools Read,Grep,Glob"
 perm_pass perm_allow_ends_at_next_flag_pass "--allowedTools Read --disallowedTools 'Bash(python3:*)'"
 perm_pass perm_strict_mcp_pass "--strict-mcp-config"
 
-# Verdicts the quoted-flag fix (backlog 1998) must keep: each exits 1 on master today.
+# Verdicts the quoted-flag fix (backlog 1998) must keep. Each perm_hit below exits 1.
 perm_hit perm_char_v1_unquoted_hit '--permission-mode=bypassPermissions' \
     'permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_char_v5_quoted_value_hit '--permission-mode "bypassPermissions"' \
     'permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_char_allow_quoted_model_bash_hit '--allowedTools Read "--model=x Bash"' \
     'permission: bare Bash rule grants every shell command'
-perm_hit perm_char_allow_quoted_model_variadic_hit '--allowedTools Read "--model" sonnet' \
-    'prompt-after-variadic'
-perm_hit perm_char_v13_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
-    'prompt-after-variadic'
+# Bash removes the quotes, so a quoted flag word ends the --allowedTools list, as the CLI reads it.
+perm_pass perm_char_allow_quoted_model_variadic_pass '--allowedTools Read "--model" sonnet'
+perm_hit perm_char_v13_quoted_mode_after_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
+    'permission: --permission-mode bypassPermissions is off the safe mode list'
 # Quoted and escaped flag spellings (backlog 1998). Pass 2 reads each one unquoted.
 OFF='permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_q_v2_dquote_mode_hit '"--permission-mode=bypassPermissions"' "$OFF"
@@ -751,6 +751,7 @@ i2061_r3a_dquote_eq_variadic_hit|prompt-after-variadic||timeout 600 claude -p "-
 i2061_r3a_prompt_first_pass|pass||timeout 600 claude -p "do the thing" "--allowedTools" Read
 i2061_r3a_quoted_model_pass|pass||timeout 600 claude -p "--model" sonnet "do the thing"
 i2061_r3a_quoted_run_closed_pass|pass||timeout 600 claude -p "$p" "--allowedTools" "Read" "--model" "sonnet"
+i2061_r3a_quoted_flag_closes_unquoted_run_pass|pass||timeout 600 claude -p --allowedTools Read "--model" sonnet "do it"
 i2061_r3b_printf_dquote_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 "claude" -p x --dangerously-skip-permissions\n' > r.sh
 i2061_r3b_printf_backslash_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 \claude -p x --dangerously-skip-permissions\n' > r.sh
 i2061_r3b_printf_split_quote_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf "timeout 600 cl''aude -p x --dangerously-skip-permissions\n" > r.sh

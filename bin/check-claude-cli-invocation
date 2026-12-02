@@ -657,7 +657,7 @@ function flag_word(a,    w) {
 }
 
 # site_finish: run the five checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, vq) {
+function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -667,9 +667,9 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     prompt_after_variadic = 0; vstate = 0; cnt = 0
     for (a = 1; a <= nav; a++) {
         fw = flag_word(a)
-        if (fw != "" && (avt[a] == "W" || !vstate || vq)) {
+        if (fw != "") {   # bash removes quotes, so a quoted flag word ends a variadic run too
             fl = fw; hq = (index(fl, "=") > 0); sub(/=.*/, "", fl)
-            if (fl in variadic) { vstate = 1; vq = (avt[a] != "W"); cnt = hq ? 1 : 0 } else vstate = 0
+            if (fl in variadic) { vstate = 1; cnt = hq ? 1 : 0 } else vstate = 0
             continue
         }
         if (!vstate) continue

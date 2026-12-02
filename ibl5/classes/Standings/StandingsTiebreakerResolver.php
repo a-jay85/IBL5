@@ -7,7 +7,7 @@ namespace Standings;
 /**
  * StandingsTiebreakerResolver - H2H tiebreaker logic for standings groups
  *
- * Resolves groups of teams tied on GB, clinch tier, and wins by sorting each
+ * Resolves groups of teams tied on GB, win%, clinch tier, and wins by sorting each
  * group by aggregate head-to-head win percentage.
  *
  * @phpstan-import-type StandingsRow from \Standings\Contracts\StandingsRepositoryInterface
@@ -15,13 +15,13 @@ namespace Standings;
 final class StandingsTiebreakerResolver
 {
     /**
-     * Resolve H2H tie-breaking for groups of teams tied on GB, clinch tier, and wins
+     * Resolve H2H tie-breaking for groups of teams tied on GB, win%, clinch tier, and wins
      *
      * Walks the sorted standings list, identifies groups of teams with the same
-     * games-back, clinch tier, and wins, then sorts each group by aggregate H2H
+     * games-back, win%, clinch tier, and wins, then sorts each group by aggregate H2H
      * win percentage (best H2H first for standings).
      *
-     * @param list<StandingsRow> $teams Standings sorted by SQL (GB, clinch, wins)
+     * @param list<StandingsRow> $teams Standings sorted by SQL (GB, win%, clinch, wins)
      * @param array<int, array<int, array{wins: int, losses: int}>>|null $seriesMatrix Pre-loaded H2H series matrix
      * @return list<StandingsRow> Re-sorted standings with H2H tie-breaking applied
      */
@@ -39,6 +39,7 @@ final class StandingsTiebreakerResolver
         for ($i = 1; $i <= $count; $i++) {
             if ($i < $count
                 && $teams[$i]['gamesBack'] === $teams[$groupStart]['gamesBack']
+                && (float) $teams[$i]['pct'] === (float) $teams[$groupStart]['pct']
                 && StandingsRowView::getClinchTierScore($teams[$i]) === StandingsRowView::getClinchTierScore($teams[$groupStart])
                 && $teams[$i]['wins'] === $teams[$groupStart]['wins']
             ) {
@@ -64,7 +65,7 @@ final class StandingsTiebreakerResolver
      * For each team, computes aggregate H2H record against all other teams in the
      * group, then sorts descending by H2H win pct.
      *
-     * @param list<StandingsRow> $group Teams tied on GB/clinch/wins
+     * @param list<StandingsRow> $group Teams tied on GB/win%/clinch/wins
      * @param array<int, array<int, array{wins: int, losses: int}>> $seriesMatrix Pre-loaded H2H series matrix
      * @return list<StandingsRow> Sorted group (best H2H first)
      */

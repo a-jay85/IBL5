@@ -148,6 +148,7 @@ class StandingsRepository extends \Database\BaseMysqliRepository implements Stan
             // @phpstan-ignore ibl.orderByMissingTiebreaker (fragment is cut at the allowlisted $gbColumn identifier; the full clause ends in s.teamid ASC on the last fragment)
             . " = ?
             ORDER BY s." . $gbColumn . " ASC,
+                s.pct DESC,
                 (COALESCE(s.clinched_league, 0) * 4
                  + COALESCE(s.clinched_conference, 0) * 3
                  + COALESCE(s.clinched_division, 0) * 2

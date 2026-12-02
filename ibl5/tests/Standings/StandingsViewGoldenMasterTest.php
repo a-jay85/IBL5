@@ -496,4 +496,43 @@ class StandingsViewGoldenMasterTest extends TestCase
         $teamOrder = array_map(static fn (array $t): int => $t['teamid'], $result);
         $this->assertSame([1, 2], $teamOrder, 'Missing matrix entry must fall back to 0 wins/losses and preserve input order');
     }
+
+    public function testRenderBreaksGamesBackTieByWinPctBeforeClinchAndWins(): void
+    {
+        // Both teams sit 0.0 GB. Team A has more wins and a higher clinch tier,
+        // but Team B has the better win% (fewer games played), so B ranks first.
+        $teamA = $this->bulkTeamA();
+        $teamB = array_merge($this->bulkTeamB(), [
+            'league_record' => '48-28',
+            'pct' => '0.632',
+            'wins' => 48,
+        ]);
+        $html = $this->buildView([], [], [$teamA, $teamB])->render();
+
+        $easternStart = strpos($html, 'Eastern Conference');
+        $this->assertNotFalse($easternStart);
+        $nextH2Pos = strpos($html, '<h2', $easternStart + 1);
+        $block = $nextH2Pos !== false
+            ? substr($html, $easternStart, $nextH2Pos - $easternStart)
+            : substr($html, $easternStart);
+
+        preg_match_all('/data-team-id="(\d+)"/', $block, $matches);
+        $this->assertSame([2, 1], array_map('intval', $matches[1]), 'Higher win% must rank first when GB is tied');
+    }
+
+    public function testTiebreakerResolverDoesNotGroupTeamsWithDifferentWinPct(): void
+    {
+        // Same GB, wins, and clinch tier, but A has the better win%.
+        // B owns the H2H series, which must not lift B above A.
+        $teamA = array_merge($this->tiedTeamA(), ['pct' => '0.625']);
+        $teamB = $this->tiedTeamB();
+        $matrix = [
+            1 => [2 => ['wins' => 0, 'losses' => 3]],
+            2 => [1 => ['wins' => 3, 'losses' => 0]],
+        ];
+
+        $result = (new \Standings\StandingsTiebreakerResolver())->resolveH2HTiedGroups([$teamA, $teamB], $matrix);
+        $teamOrder = array_map(static fn (array $t): int => $t['teamid'], $result);
+        $this->assertSame([1, 2], $teamOrder, 'H2H must only reorder teams tied on win%');
+    }
 }

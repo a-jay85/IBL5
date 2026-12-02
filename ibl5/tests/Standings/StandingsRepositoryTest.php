@@ -103,6 +103,7 @@ class StandingsRepositoryTest extends TestCase
         $this->assertStringContainsString('s.`conf_gb` AS gamesBack', $sql);
         $this->assertStringContainsString('s.`conf_magic_number` AS magicNumber', $sql);
         $this->assertStringContainsString('ORDER BY s.`conf_gb` ASC', $sql);
+        $this->assertMatchesRegularExpression('/ORDER BY s\.`conf_gb` ASC,\s+s\.pct DESC,/', $sql);
         $this->assertStringNotContainsString('`division`', $sql);
         $this->assertStringNotContainsString('div_gb', $sql);
         $this->assertStringNotContainsString('div_magic_number', $sql);
@@ -117,6 +118,7 @@ class StandingsRepositoryTest extends TestCase
         $this->assertStringContainsString('s.`div_gb` AS gamesBack', $sql);
         $this->assertStringContainsString('s.`div_magic_number` AS magicNumber', $sql);
         $this->assertStringContainsString('ORDER BY s.`div_gb` ASC', $sql);
+        $this->assertMatchesRegularExpression('/ORDER BY s\.`div_gb` ASC,\s+s\.pct DESC,/', $sql);
         $this->assertStringNotContainsString('`conference`', $sql);
         $this->assertStringNotContainsString('conf_gb', $sql);
         $this->assertStringNotContainsString('conf_magic_number', $sql);

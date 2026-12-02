@@ -182,13 +182,20 @@ class StandingsView implements StandingsViewInterface
                 return $gbCmp;
             }
 
-            // 2. Clinch priority DESC
+            // 2. Win% DESC (pct is a numeric string; PHP 8 compares two
+            // numeric strings by value, so no float cast is needed)
+            $pctCmp = $b['pct'] <=> $a['pct'];
+            if ($pctCmp !== 0) {
+                return $pctCmp;
+            }
+
+            // 3. Clinch priority DESC
             $clinchCmp = StandingsRowView::getClinchTierScore($b) <=> StandingsRowView::getClinchTierScore($a);
             if ($clinchCmp !== 0) {
                 return $clinchCmp;
             }
 
-            // 3. Wins DESC
+            // 4. Wins DESC
             $winsCmp = $b['wins'] <=> $a['wins'];
             if ($winsCmp !== 0) {
                 return $winsCmp;

@@ -695,11 +695,51 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         if (substr(t, 1, 1) != sq && substr(t, 1, 1) != "\"") continue
         if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
         npf++
-        pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]
+        pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]; pf_q[npf] = substr(t, 1, 1)
         site_marker = 0; reason_len = 0; perm_marker = 0; perm_rl = 0
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
     }
+}
+
+# pf_decode: the text printf writes for format s, read from a shell word quoted with q.
+# A "..." word first loses the backslash before \ " $ and ` (bash double-quote rules).
+# printf then decodes \\ \a \b \e \E \f \n \r \t \v \" \' \?, octal \NNN, \xHH,
+# \uHHHH, \UHHHHHHHH and %%. An escape for NUL or a code point above 127 stays as
+# written, since it cannot spell an ASCII flag character. Any other escape stays as written.
+function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
+    hex = "0123456789abcdef"
+    if (q == "\"") {
+        out = ""; n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+            if (c == "\\" && nx != "" && index("\\\"$`", nx) > 0) { out = out nx; i++; continue }
+            out = out c
+        }
+        s = out
+    }
+    out = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "%" && substr(s, i + 1, 1) == "%") { out = out "%"; i++; continue }
+        if (c != "\\" || i == n) { out = out c; continue }
+        nx = substr(s, i + 1, 1)
+        if (nx in PF_ESC) { out = out PF_ESC[nx]; i++; continue }
+        if (nx ~ /[0-7]/) { base = 8; mx = 3; j = i + 1 }
+        else if (nx == "x") { base = 16; mx = 2; j = i + 2 }
+        else if (nx == "u") { base = 16; mx = 4; j = i + 2 }
+        else if (nx == "U") { base = 16; mx = 8; j = i + 2 }
+        else { out = out c; continue }
+        v = 0; digs = 0
+        while (digs < mx && j <= n) {
+            d = index(substr(hex, 1, base), tolower(substr(s, j, 1)))
+            if (d == 0) break
+            v = v * base + d - 1; digs++; j++
+        }
+        if (digs == 0 || v == 0 || v > 127) { out = out c; continue }
+        out = out sprintf("%c", v); i = j - 1
+    }
+    return out
 }
 
 function finish_file(    p, m, lines, q) {
@@ -709,7 +749,7 @@ function finish_file(    p, m, lines, q) {
     for (p = 1; p <= npf; p++) {
         reset_lexer()
         force_ln = pf_line[p]
-        m = split(pf_text[p], lines, "\n")
+        m = split(pf_decode(pf_text[p], pf_q[p]), lines, "\n")
         for (q = 1; q <= m; q++) lex_line(lines[q], pf_line[p])
         finish_lex()
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
@@ -732,6 +772,10 @@ BEGIN {
     _n = split(PERM_OK_MODES, _pm, " "); for (_i = 1; _i <= _n; _i++) okmode[_pm[_i]] = 1
     n = split("timeout gtimeout caffeinate env exec nohup command nice perl", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
+    PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
+    PF_ESC["e"] = sprintf("%c", 27); PF_ESC["E"] = PF_ESC["e"]; PF_ESC["f"] = sprintf("%c", 12)
+    PF_ESC["n"] = "\n"; PF_ESC["r"] = "\r"; PF_ESC["t"] = "\t"; PF_ESC["v"] = sprintf("%c", 11)
+    PF_ESC["\""] = "\""; PF_ESC[sq] = sq; PF_ESC["?"] = "?"
     force_ln = 0
 }
 

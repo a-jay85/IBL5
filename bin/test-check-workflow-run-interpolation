@@ -498,7 +498,7 @@ jobs:
       - run: echo ${{ github.event.pull_request.number }}')"
 run_case "trigger: on: [pull_request] keeps github.* allowed" 0 "$f"
 
-# --- expression extraction and canonical env/inputs pass (ADR-0188 addendum 2026-11-30) ---
+# --- expression extraction and canonical env/inputs pass (ADR-0188 addendum 2026-12-02) ---
 expr_case "flags env.FOO inside a }-holding format()" 1 "format('{0}', env.FOO)"
 expr_case "flags mixed-case Env.FOO" 1 "Env.FOO"
 expr_case "flags bracket env[ 'FOO' ]" 1 "env[ 'FOO' ]"
@@ -576,7 +576,7 @@ jobs:
   j:
     runs-on: ubuntu-latest
     steps:
-      - run: "echo ${{ github.head_ref }}"')"
+      - run: "echo ${{ github.head\u005fref }}"')"
 run_case "flags a \\u005f escape that spells a denied field" 1 "$f"
 f="$(write_wf 'name: t
 on: [workflow_call]
@@ -586,6 +586,14 @@ jobs:
     steps:
       - run: "echo ${{ format('"'"'\x27{0}\x27'"'"', github.sha) }}"')"
 run_case "flags a \\x27 escape that reopens a literal" 1 "$f"
+f="$(write_wf 'name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "echo \u0024{{ github.head_ref }}"')"
+run_case "flags a \\u0024 escape that spells the expression opener" 1 "$f"
 
 f="$(write_wf 'name: c
 runs:

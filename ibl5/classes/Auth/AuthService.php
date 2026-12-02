@@ -42,7 +42,11 @@ class AuthService implements AuthServiceInterface
     /** @var (\Closure(): \PDO)|null */
     private ?\Closure $pdoFactory;
 
-    public const NUL_PASSWORD_ERROR = 'The password cannot contain the sequence \0. Please choose a different password.';
+    /**
+     * Shown through HtmlSanitizer::e(), which runs stripslashes(). The doubled backslash
+     * (two backslash characters in the string) survives that and displays as the typed \0.
+     */
+    public const NUL_PASSWORD_ERROR = 'The password cannot contain the sequence \\\\0. Please choose a different password.';
 
     private ?string $lastError = null;
 

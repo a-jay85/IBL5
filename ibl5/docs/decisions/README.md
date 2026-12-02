@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # IBL5 Architecture Decision Records
@@ -136,6 +136,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0295](0295-ban-direct-season-construction-in-factory.md) | Module factories do not build Season with `new` | Accepted | `BanDirectSeasonConstructionInFactoryRule` (`ibl.factoryDirectSeasonConstruction`) flags `new Season\Season(...)` under `classes/Module/Factories/`; a factory uses `ModuleServices::season()` for the IBL Season or `SharedSeason::get($db, $leagueContext)` for the league's Season. |
 | [0296](0296-stacked-parent-tip-record.md) | Recorded parent tip for stacked branches | Accepted | A stacked branch records its parent boundary in `branch.<b>.iblBaseTip`; `bin/lib/branch-base.sh` owns it and readers stop without a proven tip. |
 | [0300](0300-jsb-parity-local-mode.md) | JSB parity local mode | Accepted | The parity loop commits captures and ports to one local branch, `jsb-parity-integration`, and opens one owner-held PR per fully matched sim day; supersedes the loop-driving parts of ADR-0292 and ADR-0266. |
+| [0301](0301-adr-index-duplicates-gate-1713.md) | CI gate for duplicate ADR numbers in the decisions index | Accepted | `bin/check-adr-index-duplicates` fails when one ADR number is the first-cell id of more than one index row; a fixture harness runs before it in the tests workflow. |
 | [0303](0303-ban-date-format-in-where.md) | Ban `DATE_FORMAT()` around a column in WHERE or HAVING | Accepted | `BanDateFormatInWhereRule` (`ibl.dateFormatInWhere`) flags a `DATE_FORMAT(` call on a bare column when the nearest clause keyword to its left is WHERE or HAVING, or, in a fragment with no keyword, when AND, OR, NOT or XOR precedes it; a wrapped column, a placeholder and a `NOW()` argument stay clean. |
 | [0304](0304-query-call-in-loop-rule.md) | Ban export and repository fetch calls that run once per loop iteration | Accepted | `BanQueryCallInLoopRule` (`ibl.queryCallInLoop`) flags an export-build name or `$this->fetchAll`/`$this->fetchOne` in a `BaseMysqliRepository` subclass inside a loop's per-iteration region; a justified call takes an inline `@phpstan-ignore` with a reason. |
 

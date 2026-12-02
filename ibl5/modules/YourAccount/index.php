@@ -62,7 +62,7 @@ switch ($op) {
             die();
         }
         $loginUsername = $username;
-        $loginPassword = $user_password !== '' ? stripslashes($user_password) : '';
+        $loginPassword = $user_password !== '' ? \Auth\SubmittedPassword::normalize($user_password) : '';
         $redirectQuery = $_POST['redirect_query'] ?? '';
         if (is_string($redirectQuery) && $redirectQuery !== '') {
             $_SESSION['redirect_after_login'] = $redirectQuery;
@@ -92,8 +92,8 @@ switch ($op) {
         $regUsername = substr(htmlspecialchars(str_replace("\'", "'", trim($regUsername)), ENT_QUOTES, 'UTF-8'), 0, 25);
         $regUsername = rtrim($regUsername, '\\');
         $regEmail = isset($_POST['user_email']) && is_string($_POST['user_email']) ? trim($_POST['user_email']) : '';
-        $regPw1 = isset($_POST['user_password']) && is_string($_POST['user_password']) ? stripslashes($_POST['user_password']) : '';
-        $regPw2 = isset($_POST['user_password2']) && is_string($_POST['user_password2']) ? stripslashes($_POST['user_password2']) : '';
+        $regPw1 = isset($_POST['user_password']) && is_string($_POST['user_password']) ? \Auth\SubmittedPassword::normalize($_POST['user_password']) : '';
+        $regPw2 = isset($_POST['user_password2']) && is_string($_POST['user_password2']) ? \Auth\SubmittedPassword::normalize($_POST['user_password2']) : '';
         $result = $service->registerUser($regUsername, $regEmail, $regPw1, $regPw2);
         PageLayout\PageLayout::header();
         if ($result['success']) {
@@ -128,8 +128,8 @@ switch ($op) {
         }
         $rpSelector = isset($_POST['selector']) && is_string($_POST['selector']) ? trim($_POST['selector']) : '';
         $rpToken = isset($_POST['token']) && is_string($_POST['token']) ? trim($_POST['token']) : '';
-        $rpPw1 = isset($_POST['new_password']) && is_string($_POST['new_password']) ? $_POST['new_password'] : '';
-        $rpPw2 = isset($_POST['new_password2']) && is_string($_POST['new_password2']) ? $_POST['new_password2'] : '';
+        $rpPw1 = isset($_POST['new_password']) && is_string($_POST['new_password']) ? \Auth\SubmittedPassword::normalize($_POST['new_password']) : '';
+        $rpPw2 = isset($_POST['new_password2']) && is_string($_POST['new_password2']) ? \Auth\SubmittedPassword::normalize($_POST['new_password2']) : '';
         $result = $service->resetPassword($rpSelector, $rpToken, $rpPw1, $rpPw2);
         PageLayout\PageLayout::header();
         if ($result['success']) {

@@ -52,6 +52,23 @@ test.describe('Password reset flow', () => {
     await assertNoPhpErrors(page, 'after nonexistent email submission');
   });
 
+  test('POST do_reset_password without a CSRF token redirects to pass_lost', async ({
+    request,
+  }) => {
+    const res = await request.post('modules.php?name=YourAccount', {
+      form: {
+        op: 'do_reset_password',
+        selector: 'x',
+        token: 'y',
+        new_password: 'Bad\\0Pass12',
+        new_password2: 'Bad\\0Pass12',
+      },
+      maxRedirects: 0,
+    });
+    expect(res.status()).toBe(302);
+    expect(res.headers()['location']).toContain('op=pass_lost');
+  });
+
   test('POST mailpasswd with empty email returns validation error', async ({
     page,
   }) => {
@@ -95,12 +112,15 @@ test.describe('Password reset flow', () => {
 
 // Full do_reset_password round-trip against a real, library-minted reset token.
 // A dedicated e2e_reset_* user (seeded VERIFIED so forgotPassword can issue a
-// token) keeps the shared IBL_TEST_USER password untouched. Serial: the three
+// token) keeps the shared IBL_TEST_USER password untouched. Serial: the four
 // tests share one seeded account whose password Test 1 changes.
 test.describe('Password reset round-trip', () => {
   test.describe.configure({ mode: 'serial' });
 
-  const NEW_PASSWORD = 'ResetNewPass456!';
+  // Typed value is Reset\New456! (13 chars; LoginView caps the login input at 20).
+  const NEW_PASSWORD = 'Reset\\New456!';
+  // Typed value is Bad\0Pass12; stripslashes turns it into a NUL byte.
+  const NUL_PASSWORD = 'Bad\\0Pass12';
   let seeded: SeedResetUser;
 
   test.beforeAll(async ({ request }) => {
@@ -109,6 +129,23 @@ test.describe('Password reset round-trip', () => {
 
   test.afterAll(async ({ request }) => {
     await deleteTestUser(request, seeded.username);
+  });
+
+  test('do_reset_password rejects a \\0 password and keeps the token usable', async ({
+    page,
+  }) => {
+    await page.goto(
+      `modules.php?name=YourAccount&op=reset_password&selector=${seeded.selector}&token=${seeded.token}`,
+    );
+    await page.locator('#reset-new-password').fill(NUL_PASSWORD);
+    await page.locator('#reset-confirm-password').fill(NUL_PASSWORD);
+    await page
+      .locator('form:has(input[name="op"][value="do_reset_password"]) button[type="submit"]')
+      .click();
+
+    await expect(page.locator('body')).toContainText('cannot contain the sequence \\0');
+    await expect(page.locator('body')).not.toContainText(/password has been reset/i);
+    await assertNoPhpErrors(page, 'after do_reset_password with a \\0 password');
   });
 
   test('do_reset_password with valid token sets the new password', async ({

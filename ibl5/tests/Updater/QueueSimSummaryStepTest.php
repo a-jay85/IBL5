@@ -210,9 +210,9 @@ class QueueSimSummaryStepTest extends TestCase
         $this->mockDb->setAffectedRows(1);
 
         $bodies = [];
-        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body) use (&$bodies): int {
+        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body) use (&$bodies): array {
             $bodies[] = $body;
-            return 204;
+            return ['status' => 204, 'body' => ''];
         });
 
         $result = $this->buildStep($dispatcher)->execute();
@@ -220,7 +220,7 @@ class QueueSimSummaryStepTest extends TestCase
         self::assertCount(1, $bodies);
         $decoded = json_decode($bodies[0], true);
         self::assertIsArray($decoded);
-        self::assertSame(['sim' => '731'], $decoded['client_payload']);
+        self::assertSame('master', $decoded['ref']);
         self::assertStringEndsWith('GitHub Actions run dispatched.', $result->detail);
     }
 
@@ -230,7 +230,7 @@ class QueueSimSummaryStepTest extends TestCase
         $this->mockDb->onQuery('ibl_sim_dates', [['sim' => 731, 'start_date' => '2026-01-01', 'end_date' => '2026-01-07']]);
         $this->mockDb->setAffectedRows(1);
 
-        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body): int {
+        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body): array {
             throw new \RuntimeException('network down');
         });
 
@@ -247,9 +247,9 @@ class QueueSimSummaryStepTest extends TestCase
         $this->mockDb->setAffectedRows(0);
 
         $calls = 0;
-        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body) use (&$calls): int {
+        $dispatcher = $this->buildDispatcher(static function (string $url, array $headers, string $body) use (&$calls): array {
             $calls++;
-            return 204;
+            return ['status' => 204, 'body' => ''];
         });
 
         $result = $this->buildStep($dispatcher)->execute();
@@ -269,16 +269,166 @@ class QueueSimSummaryStepTest extends TestCase
         self::assertSame('Queued sim 731 for recap generation.', $result->detail);
     }
 
-    /** @param callable(string, list<string>, string): int $transport */
+    /** @param callable(string, list<string>, string): array{status: int, body: string} $transport */
     private function buildDispatcher(callable $transport): \SimRecap\GitHubDispatchClient
     {
         return new \SimRecap\GitHubDispatchClient('t0k', 'a-jay85/IBL5', 'sim-recap', $transport);
     }
 
-    private function buildStep(?\SimRecap\GitHubDispatchClient $dispatcher = null): QueueSimSummaryStep
-    {
-        $summaries = new \SimRecap\SimSummaryRepository($this->mockDb);
+    private function buildStep(
+        ?\SimRecap\GitHubDispatchClient $dispatcher = null,
+        ?\Closure $poster = null,
+        ?\SimRecap\SimSummaryRepository $summaries = null,
+    ): QueueSimSummaryStep {
+        $summaries ??= new \SimRecap\SimSummaryRepository($this->mockDb);
         $seasonQuery = new \Season\SeasonQueryRepository($this->mockDb);
-        return new QueueSimSummaryStep($summaries, $seasonQuery, $dispatcher);
+        return new QueueSimSummaryStep($summaries, $seasonQuery, $dispatcher, $poster);
+    }
+
+    private function seedQueuedSim(): void
+    {
+        $this->mockDb->onQuery('ibl_settings', [['setting_value' => 'Regular Season']]);
+        $this->mockDb->onQuery('ibl_sim_dates', [['sim' => 731, 'start_date' => '2026-01-01', 'end_date' => '2026-01-07']]);
+        $this->mockDb->setAffectedRows(1);
+    }
+
+    /** @return \SimRecap\GitHubDispatchClient a client whose workflow_dispatch returns run 46956379176 */
+    private function runIdDispatcher(): \SimRecap\GitHubDispatchClient
+    {
+        return $this->buildDispatcher(static fn (string $url, array $headers, string $body): array => [
+            'status' => 200,
+            'body' => '{"workflow_run_id":46956379176}',
+        ]);
+    }
+
+    /** @return \SimRecap\GitHubDispatchClient a client whose workflow_dispatch fails and whose fallback succeeds */
+    private function fallbackDispatcher(): \SimRecap\GitHubDispatchClient
+    {
+        $calls = 0;
+        return $this->buildDispatcher(static function (string $url, array $headers, string $body) use (&$calls): array {
+            $calls++;
+            return $calls === 1 ? ['status' => 403, 'body' => ''] : ['status' => 204, 'body' => ''];
+        });
+    }
+
+    /** @return \SimRecap\GitHubDispatchClient a client whose two calls both fail */
+    private function failingDispatcher(): \SimRecap\GitHubDispatchClient
+    {
+        return $this->buildDispatcher(static fn (string $url, array $headers, string $body): array => ['status' => 500, 'body' => '']);
+    }
+
+    public function testSavesRunIdWhenDispatchReturnsOne(): void
+    {
+        $this->seedQueuedSim();
+        $summaries = $this->createMock(\SimRecap\SimSummaryRepository::class);
+        $summaries->method('queuePendingIfAbsent')->willReturn(true);
+        $summaries->expects(self::once())->method('recordGithubRunId')->with(731, 46956379176)->willReturn(true);
+
+        $this->buildStep($this->runIdDispatcher(), null, $summaries)->execute();
+    }
+
+    public function testPostsRunLinkLineToAdminChat(): void
+    {
+        $this->seedQueuedSim();
+        $lines = [];
+        $poster = static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        };
+
+        $this->buildStep($this->runIdDispatcher(), $poster)->execute();
+
+        self::assertSame(
+            ['Sim 731 recap is queued on GitHub Actions. It usually starts within a few minutes. Watch it: https://github.com/a-jay85/IBL5/actions/runs/46956379176'],
+            $lines,
+        );
+    }
+
+    public function testThrowingPosterLeavesStepResultUnchanged(): void
+    {
+        $this->seedQueuedSim();
+        $poster = static function (string $line): void {
+            throw new \RuntimeException('discord down');
+        };
+
+        $result = $this->buildStep($this->runIdDispatcher(), $poster)->execute();
+
+        self::assertTrue($result->success);
+        self::assertSame('Queued sim 731 for recap generation. GitHub Actions run dispatched.', $result->detail);
+    }
+
+    public function testRecordFailureStillPostsAndSucceeds(): void
+    {
+        $this->seedQueuedSim();
+        $summaries = $this->createStub(\SimRecap\SimSummaryRepository::class);
+        $summaries->method('queuePendingIfAbsent')->willReturn(true);
+        $summaries->method('recordGithubRunId')->willThrowException(new \RuntimeException('Unknown column'));
+        $lines = [];
+        $poster = static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        };
+
+        $result = $this->buildStep($this->runIdDispatcher(), $poster, $summaries)->execute();
+
+        self::assertTrue($result->success);
+        self::assertSame('Queued sim 731 for recap generation. GitHub Actions run dispatched.', $result->detail);
+        self::assertCount(1, $lines);
+    }
+
+    public function testFallbackPostsLineWithoutLinkAndSavesNothing(): void
+    {
+        $this->seedQueuedSim();
+        $summaries = $this->createMock(\SimRecap\SimSummaryRepository::class);
+        $summaries->method('queuePendingIfAbsent')->willReturn(true);
+        $summaries->expects(self::never())->method('recordGithubRunId');
+        $lines = [];
+        $poster = static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        };
+
+        $this->buildStep($this->fallbackDispatcher(), $poster, $summaries)->execute();
+
+        self::assertSame(['Sim 731 recap is queued on GitHub Actions. It usually starts within a few minutes.'], $lines);
+    }
+
+    public function testDispatchFailurePostsHourlyCheckLine(): void
+    {
+        $this->seedQueuedSim();
+        $lines = [];
+        $poster = static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        };
+
+        $result = $this->buildStep($this->failingDispatcher(), $poster)->execute();
+
+        self::assertSame(["Sim 731 recap is queued. GitHub didn't start a run, so the hourly check will pick it up."], $lines);
+        self::assertStringEndsWith('Dispatch failed; the hourly fallback will pick it up.', $result->detail);
+    }
+
+    public function testNullDispatcherPostsNothing(): void
+    {
+        $this->seedQueuedSim();
+        $lines = [];
+        $poster = static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        };
+
+        $this->buildStep(null, $poster)->execute();
+
+        self::assertSame([], $lines);
+    }
+
+    public function testFactorySiteWiresAdminChatPoster(): void
+    {
+        $src = (string) file_get_contents(__DIR__ . '/../../scripts/updateAllTheThings.php');
+
+        self::assertSame(1, substr_count($src, 'QueueSimSummaryStep'));
+        $posQueue = strpos($src, 'QueueSimSummaryStep');
+        $posPoster = strpos($src, "postToChannel('admin-chat'");
+        $posController = strpos($src, 'UpdaterController');
+        self::assertIsInt($posQueue);
+        self::assertIsInt($posPoster, 'the factory site must pass an admin-chat poster');
+        self::assertIsInt($posController);
+        self::assertGreaterThan($posQueue, $posPoster);
+        self::assertLessThan($posController, $posPoster);
     }
 }

@@ -348,6 +348,9 @@ try {
             new \SimRecap\SimSummaryRepository($mysqli_db),
             new \Season\SeasonQueryRepository($mysqli_db),
             \SimRecap\GitHubDispatchClient::fromConfig(),
+            static function (string $line): void {
+                \Discord\Discord::postToChannel('admin-chat', $line);
+            },
         ));
         $updaterService->addStep(new Updater\Steps\QueueGoogleSheetRefreshStep(
             new GoogleSheets\GoogleSheetConnectionRepository($mysqli_db)

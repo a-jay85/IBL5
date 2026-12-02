@@ -28,33 +28,31 @@ class GitHubDispatchClientTest extends TestCase
         $this->tempDirs = [];
     }
 
-    public function testDispatchPostsRepositoryDispatchWithSimAsString(): void
+    /**
+     * @param list<array{status: int, body: string}|\Throwable> $responses queued per call; a Throwable is thrown
+     * @param list<array{url: string, headers: list<string>, body: string}> $calls
+     */
+    private function clientWith(array $responses, array &$calls, ?AbstractLogger $logger = null): GitHubDispatchClient
     {
-        $calls = [];
-        $client = new GitHubDispatchClient(
+        return new GitHubDispatchClient(
             't0k',
             'a-jay85/IBL5',
             'sim-recap',
-            static function (string $url, array $headers, string $body) use (&$calls): int {
+            static function (string $url, array $headers, string $body) use (&$calls, &$responses): array {
                 $calls[] = ['url' => $url, 'headers' => $headers, 'body' => $body];
-                return 204;
+                $next = array_shift($responses);
+                if ($next instanceof \Throwable) {
+                    throw $next;
+                }
+                return $next ?? ['status' => 0, 'body' => ''];
             },
+            $logger,
         );
-
-        self::assertTrue($client->dispatch(731));
-        self::assertCount(1, $calls);
-        self::assertSame('https://api.github.com/repos/a-jay85/IBL5/dispatches', $calls[0]['url']);
-        self::assertSame(
-            ['event_type' => 'sim-recap', 'client_payload' => ['sim' => '731']],
-            json_decode($calls[0]['body'], true),
-        );
-        self::assertContains('Authorization: Bearer t0k', $calls[0]['headers']);
-        self::assertContains('Accept: application/vnd.github+json', $calls[0]['headers']);
     }
 
-    public function testDispatchReturnsFalseOnNon204WithoutThrowing(): void
+    private function recordingLogger(): AbstractLogger
     {
-        $logger = new class extends AbstractLogger {
+        return new class extends AbstractLogger {
             /** @var list<array{level: string, message: string, context: array<mixed>}> */
             public array $records = [];
 
@@ -63,44 +61,153 @@ class GitHubDispatchClientTest extends TestCase
                 $this->records[] = ['level' => (string) $level, 'message' => (string) $message, 'context' => $context];
             }
         };
-        $client = new GitHubDispatchClient(
-            't0k',
-            'a-jay85/IBL5',
-            'sim-recap',
-            static fn (string $url, array $headers, string $body): int => 401,
+    }
+
+    public function testWorkflowDispatchReturnsRunIdOn200(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 200, 'body' => '{"workflow_run_id":46956379176,"run_url":"x"}']], $calls);
+
+        $result = $client->dispatch(731);
+
+        self::assertTrue($result->ok);
+        self::assertSame(46956379176, $result->runId);
+        self::assertCount(1, $calls);
+        self::assertContains('Authorization: Bearer t0k', $calls[0]['headers']);
+        self::assertContains('Accept: application/vnd.github+json', $calls[0]['headers']);
+    }
+
+    public function testWorkflowDispatchBodyHasRefMasterAndNoInputs(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 204, 'body' => '']], $calls);
+
+        $client->dispatch(731);
+
+        self::assertSame(
+            'https://api.github.com/repos/a-jay85/IBL5/actions/workflows/sim-recap.yml/dispatches',
+            $calls[0]['url'],
+        );
+        $body = json_decode($calls[0]['body'], true);
+        self::assertIsArray($body);
+        self::assertSame('master', $body['ref']);
+        self::assertArrayNotHasKey('inputs', $body);
+    }
+
+    public function testFallsBackToRepositoryDispatchOnNon2xx(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 403, 'body' => ''], ['status' => 204, 'body' => '']], $calls);
+
+        $result = $client->dispatch(731);
+
+        self::assertTrue($result->ok);
+        self::assertNull($result->runId);
+        self::assertCount(2, $calls);
+        self::assertSame('https://api.github.com/repos/a-jay85/IBL5/dispatches', $calls[1]['url']);
+        self::assertSame(
+            ['event_type' => 'sim-recap', 'client_payload' => ['sim' => '731']],
+            json_decode($calls[1]['body'], true),
+        );
+    }
+
+    public function testFallsBackToRepositoryDispatchWhenTransportThrows(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([new \RuntimeException('boom'), ['status' => 204, 'body' => '']], $calls);
+
+        $result = $client->dispatch(731);
+
+        self::assertTrue($result->ok);
+        self::assertNull($result->runId);
+        self::assertCount(2, $calls);
+    }
+
+    public function testAcceptedWithoutRunIdDoesNotFallBack(): void
+    {
+        $noId = [
+            '204 empty body' => ['status' => 204, 'body' => ''],
+            '200 body without id' => ['status' => 200, 'body' => '{"run_url":"x"}'],
+            '200 string id' => ['status' => 200, 'body' => '{"workflow_run_id":"123"}'],
+            '200 zero id' => ['status' => 200, 'body' => '{"workflow_run_id":0}'],
+            '200 not json' => ['status' => 200, 'body' => 'nope'],
+        ];
+        foreach ($noId as $label => $response) {
+            $calls = [];
+            $client = $this->clientWith([$response], $calls);
+
+            $result = $client->dispatch(731);
+
+            self::assertTrue($result->ok, $label);
+            self::assertNull($result->runId, $label);
+            self::assertCount(1, $calls, $label);
+        }
+    }
+
+    public function testBothDispatchesFailingReturnsFailureWithoutThrowing(): void
+    {
+        $calls = [];
+        $client = $this->clientWith(
+            [['status' => 401, 'body' => ''], ['status' => 422, 'body' => '']],
+            $calls,
+            $this->recordingLogger(),
+        );
+
+        $result = $client->dispatch(731);
+
+        self::assertFalse($result->ok);
+        self::assertNull($result->runId);
+        self::assertCount(2, $calls);
+    }
+
+    public function testDispatchFailsWhenBothTransportCallsThrow(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([new \RuntimeException('a'), new \RuntimeException('b')], $calls);
+
+        self::assertFalse($client->dispatch(731)->ok);
+    }
+
+    public function testDispatchFailsOnTransportErrorStatusZero(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 0, 'body' => ''], ['status' => 0, 'body' => '']], $calls);
+
+        self::assertFalse($client->dispatch(731)->ok);
+    }
+
+    public function testTokenNeverAppearsInLogs(): void
+    {
+        $calls = [];
+        $logger = $this->recordingLogger();
+        $client = $this->clientWith(
+            [['status' => 401, 'body' => 'Bearer t0k'], ['status' => 401, 'body' => 'Bearer t0k']],
+            $calls,
             $logger,
         );
 
-        self::assertFalse($client->dispatch(731));
-        self::assertCount(1, $logger->records);
-        self::assertSame('warning', $logger->records[0]['level']);
-        self::assertStringNotContainsString('t0k', (string) json_encode($logger->records[0]['context']));
+        $client->dispatch(731);
+
+        self::assertNotSame([], $logger->records);
+        foreach ($logger->records as $record) {
+            self::assertSame('warning', $record['level']);
+            self::assertStringNotContainsString('t0k', $record['message'] . json_encode($record['context']));
+            self::assertStringNotContainsString('Authorization', $record['message'] . json_encode($record['context']));
+        }
     }
 
-    public function testDispatchReturnsFalseWhenTransportThrows(): void
+    public function testWorkflowFileAcceptsWorkflowDispatchWithOptionalSim(): void
     {
-        $client = new GitHubDispatchClient(
-            't0k',
-            'a-jay85/IBL5',
-            'sim-recap',
-            static function (string $url, array $headers, string $body): int {
-                throw new \RuntimeException('boom');
-            },
-        );
+        $calls = [];
+        $this->clientWith([['status' => 204, 'body' => '']], $calls)->dispatch(1);
+        self::assertSame(1, preg_match('#/actions/workflows/([^/]+)/dispatches$#', $calls[0]['url'], $m));
 
-        self::assertFalse($client->dispatch(731));
-    }
+        // phpunit-hygiene-allow: the workflow file's trigger shape is the property under test; the client talks to it only over HTTP
+        $workflow = file_get_contents(__DIR__ . '/../../../.github/workflows/' . $m[1]);
 
-    public function testDispatchReturnsFalseOnTransportErrorStatusZero(): void
-    {
-        $client = new GitHubDispatchClient(
-            't0k',
-            'a-jay85/IBL5',
-            'sim-recap',
-            static fn (string $url, array $headers, string $body): int => 0,
-        );
-
-        self::assertFalse($client->dispatch(731));
+        self::assertIsString($workflow);
+        self::assertStringContainsString('workflow_dispatch:', $workflow);
+        self::assertSame(1, preg_match('/^\s+sim:\s*\{[^}]*required:\s*false/m', $workflow));
     }
 
     public function testFromConfigReturnsNullWhenTokenEmpty(): void
@@ -110,9 +217,9 @@ class GitHubDispatchClientTest extends TestCase
 
         $client = GitHubDispatchClient::fromConfig(
             $dir,
-            static function (string $url, array $headers, string $body) use (&$calls): int {
+            static function (string $url, array $headers, string $body) use (&$calls): array {
                 $calls++;
-                return 204;
+                return ['status' => 204, 'body' => ''];
             },
         );
 
@@ -132,14 +239,14 @@ class GitHubDispatchClientTest extends TestCase
 
         $client = GitHubDispatchClient::fromConfig(
             $dir,
-            static function (string $url, array $headers, string $body) use (&$calls): int {
+            static function (string $url, array $headers, string $body) use (&$calls): array {
                 $calls[] = $headers;
-                return 204;
+                return ['status' => 204, 'body' => ''];
             },
         );
 
         self::assertInstanceOf(GitHubDispatchClient::class, $client);
-        self::assertTrue($client->dispatch(5));
+        self::assertTrue($client->dispatch(5)->ok);
         self::assertCount(1, $calls);
         self::assertContains('Authorization: Bearer abc', $calls[0]);
     }

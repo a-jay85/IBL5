@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # /burndown
@@ -78,9 +78,13 @@ bin/backlog burndown-refresh "$W/ranks.md"
 On exit 2, fix the named defect (usually an omitted issue) and retry once. A second
 failure stops the run.
 
-**3. Pairs (judgment).** Scan the P1 and P2 lines of the refreshed report for two
-issues that one fix resolves together. Pass each as `--pair A,B`. With no pairs, pass
-nothing.
+**3. Pairs (judgment).** Selection now groups issues by itself. Two issues whose
+bodies cite 2 or more shared files, outside `bin/lib/plan-overlap-exclude.txt`, with
+the same review hold, become one plan of up to 3 issues and print a `GROUP` row.
+`--pair A,B` stays as a manual override for two issues that one fix resolves together
+and that share no files. Scan the P1 and P2 lines of the refreshed report for two such
+issues and pass each as `--pair A,B`. Sharing no files is never enough to pair two
+issues. With no pairs, pass nothing.
 
 **4. Select.** Run the selection:
 
@@ -106,6 +110,8 @@ delta issues are in flight or over budget. Show the SKIP rows and stop. On a lat
 round it means the run is full or out of candidates. Go to step 6.
 
 A plan file, a queue entry or a worktree's plan holds an issue in flight only when it commits to it. That means a ref right after a closing keyword (`closes`, `fixes`, `resolves` or `refs`, in any case or tense), or any ref inside the plan's `## Backlog issues` section. Fenced lines never count, unless the fence is still open at the end of the file. A bare mention, such as a deferral under `## Deferred Security Gaps` or `## Out of Scope`, leaves the issue free to pick. An open PR body still holds every issue it mentions.
+
+A picked issue that shares 2+ real files with an unstarted queued plan prints `fold-into <slug>`. Its prompt re-plans both under a new slug that takes the queued plan's slot through `bin/automouse/queue swap`. A started plan (`.attempts`, `.failure` or `.lock`) keeps its entry and the new plan gets `depends_on`.
 
 Under `bin/burndown-loop`, a first-round `LEDGER: none` also writes the batch's empty
 sentinel (the path in `IBL5_BURNDOWN_EMPTY_SENTINEL`). The loop calls a batch empty only
@@ -133,7 +139,11 @@ If already fixed: `bin/backlog close <n> "<command + excerpt>"`, then:
 bin/backlog burndown-record <ledger> <n> status=closed-fixed
 ```
 
-**Route.** Apply `.claude/rules/work-triage.md` (cite it; do not restate its bar). An
+**Route.** First read the item's `.fold_into` and `.depends_on`. If either is non-empty, the item
+cannot ship ad-hoc, because it shares files with a queued plan. Send it to the plan route,
+where `burndown-prompt` reads both fields. The skip forms below still apply.
+
+For every other item, apply `.claude/rules/work-triage.md` (cite it; do not restate its bar). An
 item you cannot do gets one of four skip forms, then report why:
 
 - Already tracked by a different issue `<m>`: close this one with a comment that points
@@ -180,7 +190,8 @@ from `burndown-prompt` stops this item: record `status=skipped why=burndown-prom
 An item with empty `.paths` claims no files and shares the batch like any other item.
 Its `Do not touch` list carries the paths of every other live item. No other item's
 list names it, so a collision with it surfaces as a merge conflict, fixed when the
-later PR rebases.
+later PR rebases. A group is one ledger item, so its members never appear in each
+other's list.
 
 `burndown-fire` runs `bin/plan-now` in its default queue mode and records the item. Never start automouse early.
 Exit 0 means the plan is queued, and the script recorded `route=plan slug=<slug> status=queued`.
@@ -192,7 +203,8 @@ Never pass `--tier-ok` yourself, and never fire an item a second time.
 A run that prints `burndown-fire: plan-now accepted` and no `burndown-fire: recorded` line fired the plan and then failed the ledger write. Report it, and never record that item as skipped.
 A run that prints neither line stopped before firing. Record `status=skipped why=burndown-fire exit <code>` for it.
 
-**Ad-hoc route.** `bin/wt-new <slug>` (base master). Spawn one
+**Ad-hoc route.** Never use it for an item with a non-empty `.fold_into` or `.depends_on`.
+`bin/wt-new <slug>` (base master). Spawn one
 `Agent(subagent_type: "sonnet-5-5")` per ad-hoc item with `model` omitted. Items with path refs hold
 disjoint paths, so spawn them in one message. The helper prompt carries: the absolute
 worktree path, the issue body, the liveness evidence, the paths it may touch, and these

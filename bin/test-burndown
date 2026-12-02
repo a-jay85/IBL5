@@ -833,6 +833,8 @@ want "C21: #40 stale-rank" "$OUT" "stale-rank"
 want "C21: #999 unranked" "$OUT" "unranked"
 
 # ── C22: pair semantics ───────────────────────────────────────────────────────
+# The plan calls the pair selector bd_cmd_select; the real function is bd_cmd_burndown.
+# Mutation: if it stops marking a pair partner processed, "paired with #50" below fails.
 cat > "$T/fx/issues.json" <<'JSON'
 [
   {"number":50,"title":"Fifty","body":"bin/p1:1 pair test","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]},
@@ -859,6 +861,422 @@ OUT="$(bd burndown --pair 50,51 2>&1)"; RC=$?
 grep -qE '^SKIP +#50 .*pair:' <<< "$OUT" && ok "C22b: #50 SKIP with pair:" || fail "C22b: #50 SKIP with pair: (got: $OUT)"
 grep -qE '^SKIP +#51 .*pair:' <<< "$OUT" && ok "C22b: #51 SKIP with pair:" || fail "C22b: #51 SKIP with pair: (got: $OUT)"
 echo '[]' > "$T/fx/prs-open.json"
+
+# ── GRP: file-overlap grouping (two+ shared files, group cap 3) ──────────────
+# grp_issue <num> <paths...>: one issue JSON object citing each path as path:1.
+grp_issue() {
+    local n="$1" body="" p; shift
+    for p in "$@"; do body="$body$p:1 "; done
+    printf '{"number":%s,"title":"Grp %s","body":"%sgrp","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]}' \
+        "$n" "$n" "$body"
+}
+
+# A newer triage report ranks #800-#809 (removed again after GRP4).
+GRP_REPORT="$T/home/claude-plans/_reports/backlog-triage-2026-09-30.md"
+{
+    printf '# GRP triage\n\n## P2 (many)\n\n'
+    for n in 800 801 802 803 804 805 806 807 808 809; do
+        printf -- '- [#%s](u%s) Grp %s — ref\n' "$n" "$n" "$n"
+    done
+} > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+
+# GRP1: two issues sharing two files fold into one ledger item
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 800 bin/g1 bin/g2),$(grp_issue 801 bin/g1 bin/g2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "GRP1: exits 0" || fail "GRP1: exits 0 (got $RC)"
+grep -qE '^PICK +#800 ' <<< "$OUT" && ok "GRP1: #800 PICK" || fail "GRP1: #800 PICK (got: $OUT)"
+grep -qE '^GROUP +#801 .*with #800' <<< "$OUT" && ok "GRP1: #801 GROUP with #800" || fail "GRP1: #801 GROUP with #800 (got: $OUT)"
+GRP1_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -c '[.items[] | select(.issue_num == 800) | .also_closes] | .[0]' "$GRP1_LEDGER" 2>/dev/null)" = "[801]" ] \
+    && ok "GRP1: item 800 also_closes [801]" || fail "GRP1: item 800 also_closes [801]"
+[ "$(jq -c '[.items[] | select(.issue_num == 800) | .paths] | .[0]' "$GRP1_LEDGER" 2>/dev/null)" = '["bin/g1","bin/g2"]' ] \
+    && ok "GRP1: item 800 carries merged paths" || fail "GRP1: item 800 carries merged paths"
+
+# GRP2: one shared file is below the threshold, so the old skip stays
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 802 bin/h1 bin/h2),$(grp_issue 803 bin/h1)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#803 .*overlap with #802 on bin/h1' <<< "$OUT" && ok "GRP2: #803 SKIP overlap with #802" || fail "GRP2: #803 SKIP overlap with #802 (got: $OUT)"
+! grep -qE '^GROUP +#803' <<< "$OUT" && ok "GRP2: no GROUP row for #803" || fail "GRP2: no GROUP row for #803"
+
+# GRP3: group cap of 3 members
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 804 bin/k1 bin/k2),$(grp_issue 805 bin/k1 bin/k2),$(grp_issue 806 bin/k1 bin/k2),$(grp_issue 807 bin/k1 bin/k2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+[ "$(grep -cE '^GROUP ' <<< "$OUT")" -eq 2 ] && ok "GRP3: two GROUP rows" || fail "GRP3: two GROUP rows (got: $OUT)"
+grep -qE 'SKIP +#807 .*overlap with #804' <<< "$OUT" && ok "GRP3: #807 SKIP at the cap" || fail "GRP3: #807 SKIP at the cap (got: $OUT)"
+
+# GRP4: a UI-touching issue never groups with a non-UI one
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 808 ibl5/design/x.css bin/m1 bin/m2),$(grp_issue 809 bin/m1 bin/m2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#809 .*overlap with #808' <<< "$OUT" && ok "GRP4: mixed-hold #809 SKIP" || fail "GRP4: mixed-hold #809 SKIP (got: $OUT)"
+! grep -qE '^GROUP ' <<< "$OUT" && ok "GRP4: no GROUP row" || fail "GRP4: no GROUP row"
+
+# GRP6: an xhigh member raises the default-tier row to xhigh
+GRP6_MEMBER="$(grp_issue 801 bin/g1 bin/g2)"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 800 bin/g1 bin/g2),${GRP6_MEMBER/Grp 801/XHIGH Grp 801}]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#801 .*with #800' <<< "$OUT" && ok "GRP6: #801 GROUP with #800" || fail "GRP6: #801 GROUP with #800 (got: $OUT)"
+GRP6_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+GRP6_GOT="$(jq -c '.items[] | select(.issue_num == 800) | [.tier, .cost]' "$GRP6_LEDGER" 2>/dev/null)"
+[ "$GRP6_GOT" = '["xhigh",3]' ] && ok "GRP6: item 800 is xhigh, cost 3" || fail "GRP6: item 800 is xhigh, cost 3 (got: $GRP6_GOT)"
+
+# GRP5: a pair primary sharing two files with an earlier pick never groups.
+# Mutation: dropping the is_pair guard on the grouping branch fails both lines.
+{
+    printf '# GRP triage\n\n## P2 (many)\n\n'
+    for n in 810 811 812; do
+        printf -- '- [#%s](u%s) Grp %s — ref\n' "$n" "$n" "$n"
+    done
+} > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 810 bin/n1 bin/n2),$(grp_issue 811 bin/n1 bin/n2),$(grp_issue 812 bin/n3)]
+JSON
+OUT="$(bd_b --pair 811,812 2>&1)"; RC=$?
+grep -qE 'SKIP +#811 .*overlap with #810' <<< "$OUT" && ok "GRP5: pair primary #811 SKIP overlap" || fail "GRP5: pair primary #811 SKIP overlap (got: $OUT)"
+! grep -qE '^GROUP ' <<< "$OUT" && ok "GRP5: no GROUP row for a pair" || fail "GRP5: no GROUP row for a pair (got: $OUT)"
+
+# GRP7: an issue overlapping only a pair partner's files joins the pair row.
+{
+    printf '# GRP triage\n\n## P2 (many)\n\n'
+    for n in 813 814 815; do
+        printf -- '- [#%s](u%s) Grp %s — ref\n' "$n" "$n" "$n"
+    done
+} > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 813 bin/n1),$(grp_issue 814 bin/g1 bin/g2),$(grp_issue 815 bin/g1 bin/g2)]
+JSON
+OUT="$(bd_b --pair 813,814 2>&1)"; RC=$?
+grep -qE '^GROUP +#815 .*with #813' <<< "$OUT" && ok "GRP7: #815 GROUP with #813" || fail "GRP7: #815 GROUP with #813 (got: $OUT)"
+GRP7_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+GRP7_GOT="$(jq -c '.items[] | select(.issue_num == 813) | .also_closes' "$GRP7_LEDGER" 2>/dev/null)"
+[ "$GRP7_GOT" = "[814,815]" ] && ok "GRP7: item 813 also_closes [814,815]" || fail "GRP7: item 813 also_closes [814,815] (got: $GRP7_GOT)"
+
+# FOLD1/FOLD2: an issue sharing two real files with a queued plan folds into it.
+FOLD_Q="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue"
+mkdir -p "$FOLD_Q"
+cat > "$T/home/claude-plans/q-alpha.md" <<'PLAN'
+---
+impl_model: sonnet
+---
+
+# Queued alpha
+
+## Backlog issues
+
+- closes a-jay85/IBL5-backlog#79
+
+## Critical Files
+
+- `bin/f1` (edit)
+- `bin/f2` (edit)
+
+## Next
+PLAN
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD1: PICK holds fold-into q-alpha" || fail "FOLD1: PICK holds fold-into q-alpha (got: $OUT)"
+FOLD1_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+# Mutation: a jq literal that writes fold_into:"" makes the next assertion fail.
+[ "$(jq -r '.items[0].fold_into' "$FOLD1_LEDGER" 2>/dev/null)" = "q-alpha" ] \
+    && ok "FOLD1: ledger fold_into is q-alpha" || fail "FOLD1: ledger fold_into is q-alpha"
+FOLD1_P="$(bd burndown-prompt "$FOLD1_LEDGER" 80 fold-one 2>&1)"
+want "FOLD1: prompt names the reference plan" "$FOLD1_P" "Reference plan:"
+want "FOLD1: prompt carries the supersedes marker" "$FOLD1_P" "<!-- supersedes-queued: q-alpha -->"
+# Mutation: dropping the depends_on copy line from the fold branch fails this.
+want "FOLD1: prompt says to copy the reference plan's depends_on" "$FOLD1_P" "Copy every \`depends_on\` entry in the reference plan"
+if grep -qiE 'overwrit|rewrit|replac|in place' <<< "$FOLD1_P"; then
+    fail "FOLD1: prompt avoids replace/rewrite/overwrite/in-place wording"
+else
+    ok "FOLD1: prompt avoids replace/rewrite/overwrite/in-place wording"
+fi
+
+# FOLD2: a started queued plan is never superseded; the new plan depends on it.
+touch "$FOLD_Q/q-alpha.md.attempts"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD2: PICK holds depends-on q-alpha" || fail "FOLD2: PICK holds depends-on q-alpha (got: $OUT)"
+FOLD2_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[0].depends_on' "$FOLD2_LEDGER" 2>/dev/null)" = "q-alpha" ] \
+    && ok "FOLD2: ledger depends_on is q-alpha" || fail "FOLD2: ledger depends_on is q-alpha"
+[ "$(jq -r '.items[0].fold_into' "$FOLD2_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD2: ledger fold_into is empty" || fail "FOLD2: ledger fold_into is empty"
+FOLD2_P="$(bd burndown-prompt "$FOLD2_LEDGER" 80 fold-two 2>&1)"
+want "FOLD2: prompt carries depends_on: q-alpha" "$FOLD2_P" "depends_on: q-alpha"
+
+# FOLD2b: the group cap limits folding only; a full started plan still orders.
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n- closes a-jay85/IBL5-backlog#78\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD2b: full started plan gives depends-on" || fail "FOLD2b: full started plan gives depends-on (got: $OUT)"
+
+# FOLD2c: a pair never folds but still depends on a started plan.
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1),$(grp_issue 81 bin/f2)]
+JSON
+OUT="$(bd_b --pair 80,81 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD2c: pair depends on a started plan" || fail "FOLD2c: pair depends on a started plan (got: $OUT)"
+rm -f "$FOLD_Q/q-alpha.md.attempts"
+OUT="$(bd_b --pair 80,81 2>&1)"; RC=$?
+grep -qE '^PICK +#80 ' <<< "$OUT" && ! grep -qE 'fold-into|depends-on' <<< "$OUT" && ok "FOLD2c: pair never folds" || fail "FOLD2c: pair never folds (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD3: queued issues plus group members never pass the group cap of 3.
+mkdir -p "$FOLD_Q"
+cat > "$T/home/claude-plans/q-alpha.md" <<'PLAN'
+---
+impl_model: sonnet
+---
+
+# Queued alpha
+
+## Backlog issues
+
+- closes a-jay85/IBL5-backlog#78
+- closes a-jay85/IBL5-backlog#79
+
+## Critical Files
+
+- `bin/f1` (edit)
+- `bin/f2` (edit)
+
+## Next
+PLAN
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD3: #80 folds into a plan with 2 issues" || fail "FOLD3: #80 folds (got: $OUT)"
+! grep -qE '^GROUP +#81' <<< "$OUT" && ok "FOLD3: #81 does not join a folded row past the cap" || fail "FOLD3: #81 joined past the cap (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with #80' <<< "$OUT" && ok "FOLD3: #81 SKIP overlap with #80" || fail "FOLD3: #81 SKIP overlap (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD4/FOLD5/FOLD6: only one pick per run may fold into a queued plan.
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD4: #80 claims q-alpha" || fail "FOLD4: #80 claims q-alpha (got: $OUT)"
+FOLD4_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[] | select(.issue_num == 81) | .fold_into' "$FOLD4_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD4: #81 does not fold into the claimed plan" || fail "FOLD4: #81 folded twice (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with queued plan q-alpha' <<< "$OUT" && ok "FOLD4: #81 waits on the claimed plan" || fail "FOLD4: #81 not held (got: $OUT)"
+
+# FOLD5: a live fold in an --after ledger keeps the slug claimed.
+cp "$FOLD4_LEDGER" "$T/fold5-prior.json"
+jq '.items |= map(select(.issue_num == 80))' "$T/fold5-prior.json" > "$T/fold5-after.json"
+OUT="$(bd_b --after "$T/fold5-after.json" 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*overlap with queued plan q-alpha' <<< "$OUT" && ok "FOLD5: --after claim holds #81" || fail "FOLD5: #81 not held (got: $OUT)"
+! grep -qF 'fold-into q-alpha' <<< "$OUT" && ok "FOLD5: --after claim blocks a second fold" || fail "FOLD5: folded twice (got: $OUT)"
+
+# FOLD5b: a live fold in an on-disk ledger keeps the slug claimed without --after.
+# The non-timestamp name survives bd_b's cleanup.
+cp "$T/fold5-after.json" "$T/home/claude-plans/_reports/burndown-batch-foldclaim.json"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*overlap with queued plan q-alpha' <<< "$OUT" && ok "FOLD5b: prior-run claim holds #81" || fail "FOLD5b: #81 not held (got: $OUT)"
+! grep -qF 'fold-into q-alpha' <<< "$OUT" && ok "FOLD5b: prior-run claim blocks a second fold" || fail "FOLD5b: folded twice (got: $OUT)"
+rm -f "$T/home/claude-plans/_reports/burndown-batch-foldclaim.json"
+
+# FOLD4b: a group join whose merged paths reach another row's claimed plan is refused.
+printf '# GRP triage\n\n## P2 (3)\n\n- [#80](u80) Fold one — ref\n- [#82](u82) Other — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 82 bin/p1 bin/p2),$(grp_issue 81 bin/p1 bin/p2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*overlap with #82' <<< "$OUT" && ! grep -qE '^GROUP +#81' <<< "$OUT" && ok "FOLD4b: join into claimed plan refused" || fail "FOLD4b: #81 joined (got: $OUT)"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+
+# FOLD6: a row may still take a group member into the plan it claimed itself.
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#81 .*with #80' <<< "$OUT" && ok "FOLD6: #81 joins the folded row" || fail "FOLD6: #81 GROUP (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD7: an unstarted plan with dependents is never superseded (swap refuses it).
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+printf -- '---\ndepends_on: q-alpha\n---\n\n# Queued beta\n' > "$FOLD_Q/020-q-beta.md"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD7: plan with a queued dependent gives depends-on" || fail "FOLD7: queued dependent (got: $OUT)"
+FOLD7_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[0].fold_into' "$FOLD7_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD7: ledger fold_into is empty" || fail "FOLD7: ledger fold_into is empty"
+# List form, and a dependent parked in skipped/ under its bare name.
+rm -f "$FOLD_Q/020-q-beta.md"
+mkdir -p "${FOLD_Q%/*}/skipped"
+printf -- '---\ndepends_on:\n  - other\n  - q-alpha\n---\n\n# Skipped beta\n' > "${FOLD_Q%/*}/skipped/q-beta.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD7: skipped list-form dependent gives depends-on" || fail "FOLD7: skipped dependent (got: $OUT)"
+rm -rf "$FOLD_Q" "${FOLD_Q%/*}/skipped/q-beta.md" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD9: an unstarted plan that cannot take a fold still orders the pick.
+mkdir -p "$FOLD_Q"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+for _case in cap hold; do
+    if [ "$_case" = cap ]; then
+        printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n- closes a-jay85/IBL5-backlog#78\n- closes a-jay85/IBL5-backlog#79\n\n' > "$T/home/claude-plans/q-alpha.md"
+    else
+        printf -- '---\nauto_merge: false\n---\n\n# Queued alpha\n\n' > "$T/home/claude-plans/q-alpha.md"
+    fi
+    printf '## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' >> "$T/home/claude-plans/q-alpha.md"
+    OUT="$(bd_b 2>&1)"; RC=$?
+    grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD9 $_case: pick depends on q-alpha" || fail "FOLD9 $_case: pick depends on q-alpha (got: $OUT)"
+    FOLD9_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+    [ "$(jq -r '.items[0] | "\(.fold_into)|\(.depends_on)"' "$FOLD9_LEDGER" 2>/dev/null)" = "|q-alpha" ] \
+        && ok "FOLD9 $_case: ledger records depends_on only" || fail "FOLD9 $_case: ledger records depends_on only"
+done
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD8: every overlapping queued plan is checked, in either queue order.
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-alpha.md"
+printf '# Queued beta\n\n## Critical Files\n\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n- `bin/f5` (edit)\n- `bin/f6` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-beta.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+ln -s "$T/home/claude-plans/q-beta.md" "$FOLD_Q/020-q-beta.md"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+# FOLD8a: a later claimed plan wins over an earlier started one.
+touch "$FOLD_Q/q-alpha.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f3 bin/f4),$(grp_issue 81 bin/f1 bin/f2 bin/f5 bin/f6)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*queued plan q-beta \(claimed by a live fold\)' <<< "$OUT" && ok "FOLD8a: later claimed plan holds #81" || fail "FOLD8a: #81 not held (got: $OUT)"
+# FOLD8b: an earlier foldable plan plus a later started one cannot both be recorded.
+rm -f "$FOLD_Q/q-alpha.md.attempts"
+touch "$FOLD_Q/q-beta.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#80 ' <<< "$OUT" && ! grep -qF 'fold-into' <<< "$OUT" && ok "FOLD8b: two overlapping plans skip the pick" || fail "FOLD8b: #80 not skipped (got: $OUT)"
+want "FOLD8b: skip names the single slot" "$OUT" "one fold or dep slot"
+# FOLD8c: a join that adds a second queued plan to a dep row is refused.
+rm -f "$FOLD_Q/q-beta.md.attempts"
+touch "$FOLD_Q/q-alpha.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD8c: #80 depends on q-alpha" || fail "FOLD8c: #80 dep (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with #80' <<< "$OUT" && ! grep -qE '^GROUP +#81' <<< "$OUT" && ok "FOLD8c: join reaching a second plan refused" || fail "FOLD8c: #81 joined (got: $OUT)"
+# FOLD8d: a dep row still takes a join that adds no other plan.
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#81 .*with #80' <<< "$OUT" && ok "FOLD8d: #81 joins the dep row" || fail "FOLD8d: #81 GROUP (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md" "$T/home/claude-plans/q-beta.md"
+
+# FOLD10: a plan another pick depends on is never folded away.
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2 ibl5/design/x.css),$(grp_issue 81 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD10: UI #80 depends on q-alpha" || fail "FOLD10: #80 dep (got: $OUT)"
+grep -qE '^PICK +#81 .*depends-on q-alpha' <<< "$OUT" && ! grep -qF 'fold-into' <<< "$OUT" \
+    && ok "FOLD10: #81 does not fold a plan #80 waits on" || fail "FOLD10: #81 folded a dep target (got: $OUT)"
+FOLD10_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+# FOLD10b: a live dep in an on-disk ledger blocks the fold in a later run.
+jq '.items |= map(select(.issue_num == 80))' "$FOLD10_LEDGER" > "$T/home/claude-plans/_reports/burndown-batch-depclaim.json"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 81 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#81 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD10b: prior-run dep blocks the fold" || fail "FOLD10b: #81 folded (got: $OUT)"
+rm -f "$T/home/claude-plans/_reports/burndown-batch-depclaim.json"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#81 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD10b: without the dep, #81 folds" || fail "FOLD10b: control fold (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
+# FOLD11: a --pair row stays fold-free after a third issue joins it.
+mkdir -p "$FOLD_Q"
+printf '# Queued plain\n\n## Critical Files\n\n- `bin/g1` (edit)\n- `bin/g2` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-plain.md"
+ln -s "$T/home/claude-plans/q-plain.md" "$FOLD_Q/010-q-plain.md"
+printf '# GRP triage\n\n## P2 (3)\n\n- [#813](u813) A — ref\n- [#814](u814) B — ref\n- [#815](u815) C — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 813 bin/n1),$(grp_issue 814 bin/g1 bin/g2),$(grp_issue 815 bin/g1 bin/g2)]
+JSON
+OUT="$(bd_b --pair 813,814 2>&1)"; RC=$?
+grep -qE '^GROUP +#815 .*with #813' <<< "$OUT" && ok "FOLD11: #815 joins the pair row" || fail "FOLD11: #815 GROUP (got: $OUT)"
+FOLD11_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[] | select(.issue_num == 813) | .fold_into' "$FOLD11_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD11: the pair row never gains fold_into" || fail "FOLD11: pair row folds (got: $(jq -c '.items' "$FOLD11_LEDGER" 2>/dev/null))"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-plain.md"
+
+# FOLD12: a queued plan whose files touch UI is held, so a non-UI issue does not fold.
+mkdir -p "$FOLD_Q"
+printf '# Queued ui\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `ibl5/design/x.css` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-ui.md"
+ln -s "$T/home/claude-plans/q-ui.md" "$FOLD_Q/010-q-ui.md"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-ui' <<< "$OUT" && ok "FOLD12: non-UI issue depends on a UI plan" || fail "FOLD12: #80 dep (got: $OUT)"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2 ibl5/design/y.css)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-ui' <<< "$OUT" && ok "FOLD12: UI issue folds into a UI plan" || fail "FOLD12: #80 fold (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-ui.md"
+
+rm -f "$GRP_REPORT"
+# Restore C22's fixture: the RS section below reads issues #50 and #51.
+cat > "$T/fx/issues.json" <<'JSON'
+[
+  {"number":50,"title":"Fifty","body":"bin/p1:1 pair test","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]},
+  {"number":51,"title":"Fifty-one","body":"bin/p2:1 pair test","url":"u","updatedAt":"2026-09-27T00:00:00Z","labels":[]}
+]
+JSON
 
 # ── RS: repeat-skip park (backlog#2108) ───────────────────────────────────────
 # Fixture state here is C22's: issues #50 and #51, no open PR.
@@ -3437,6 +3855,25 @@ for n in 95 96 97; do want "BP5: closes span for #$n" "$OUT" "closes a-jay85/IBL
 [ "$(grep -o 'closes a-jay85/IBL5-backlog#' <<< "$BP1_OUT" | wc -l | tr -d ' ')" = "1" ] \
     && ok "BP5: no also_closes yields one closes span" || fail "BP5: no also_closes yields one closes span"
 
+for n in 96 97; do want "BP5: grouped prompt reads #$n" "$OUT" "gh issue view $n -R a-jay85/IBL5-backlog"; done
+want "BP5: grouped prompt verifies each member" "$OUT" "Verify each member's premise"
+want "BP5: grouped prompt offers refs for an unresolved member" "$OUT" 'refs a-jay85/IBL5-backlog#<n>'
+if grep -qF '## Grouped issues' <<< "$BP1_OUT"; then fail "BP5: ungrouped prompt has no member section"; else ok "BP5: ungrouped prompt has no member section"; fi
+
+# DNT1: a grouped item's prompt hides its own members' files and shows a
+# separate item's files; the separate item's prompt shows both group files.
+DNT1_L="$(af_ledger dnt1 "[$(bp_item 70 picked plan default '[71]' '["bin/n1","bin/n2"]'),$(bp_item 72 queued plan default '[]' '["bin/c1"]')]")"
+OUT="$(bdl burndown-prompt "$DNT1_L" 70 dnt-one 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "DNT1: group prompt exits 0" || fail "DNT1: group prompt exits 0 (got $RC: $OUT)"
+want "DNT1: group prompt closes the member" "$OUT" "closes a-jay85/IBL5-backlog#71"
+DNT1_A="$(grep '^- Do not touch' <<< "$OUT" || true)"
+want "DNT1: group prompt lists the separate item's bin/c1" "$DNT1_A" "bin/c1"
+if grep -qF "bin/n2" <<< "$DNT1_A"; then fail "DNT1: group prompt omits its own bin/n2"; else ok "DNT1: group prompt omits its own bin/n2"; fi
+OUT="$(bdl burndown-prompt "$DNT1_L" 72 dnt-two 2>&1)"
+DNT1_C="$(grep '^- Do not touch' <<< "$OUT" || true)"
+want "DNT1: separate prompt lists group bin/n1" "$DNT1_C" "bin/n1"
+want "DNT1: separate prompt lists group bin/n2" "$DNT1_C" "bin/n2"
+
 # BP6: pathless item alone in its ledger
 BP6_L="$(af_ledger bp6 "[$(bp_item 98 picked plan default '[]' '[]')]")"
 OUT="$(bdl burndown-prompt "$BP6_L" 98 bp-six 2>&1)"; RC=$?
@@ -3830,5 +4267,60 @@ if grep -qF "frozen until" <<< "$OUT"; then fail "FZ-B2: no frozen rows (got: $O
 for n in 60 61; do
     grep -qE "^PICK +#$n " <<< "$OUT" && ok "FZ-B2: #$n PICK" || fail "FZ-B2: #$n PICK (got: $OUT)"
 done
+
+# --- PO1..PO5: plan-overlap helper (bin/lib/plan-overlap.sh) ---
+PO_LIBFILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/plan-overlap.sh"
+PO_REAL_EXCLUDE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/plan-overlap-exclude.txt"
+po_run() { PO_EXCLUDE_FILE="$PO_REAL_EXCLUDE" bash -c ". \"$PO_LIBFILE\"; $1"; }
+
+po_run 'po_overlaps "$(printf "bin/a\nbin/b\nbin/c\n")" "$(printf "bin/a\nbin/b\n")"' \
+    && ok "PO1: two sets sharing bin/a and bin/b overlap" \
+    || fail "PO1: two sets sharing bin/a and bin/b overlap"
+
+PO2_SETA=$'.github/workflows/tests.yml\n.github/workflows/harness-legs.txt\nbin/only-a'
+PO2_SETB=$'.github/workflows/tests.yml\n.github/workflows/harness-legs.txt\nbin/only-b'
+if po_run "po_overlaps \"$PO2_SETA\" \"$PO2_SETB\""; then
+    fail "PO2: sets sharing only registry files do not overlap"
+else
+    ok "PO2: sets sharing only registry files do not overlap"
+fi
+PO2_OUT="$(PO_EXCLUDE_FILE="$PO_REAL_EXCLUDE" bash -c ". \"$PO_LIBFILE\"; po_shared \"\$1\" \"\$2\"" _ "$PO2_SETA" "$PO2_SETB" 2>&1)"
+[ -z "$PO2_OUT" ] \
+    && ok "PO2: po_shared prints neither registry path" \
+    || fail "PO2: po_shared prints neither registry path (got: $PO2_OUT)"
+PO2_POS="$(PO_EXCLUDE_FILE="$PO_REAL_EXCLUDE" bash -c ". \"$PO_LIBFILE\"; po_shared \"\$1\" \"\$2\"" _ $'bin/real\n.github/workflows/tests.yml' $'bin/real\n.github/workflows/tests.yml' 2>&1)"
+[ "$PO2_POS" = "bin/real" ] \
+    && ok "PO2: a real shared path still prints" \
+    || fail "PO2: a real shared path still prints (got: $PO2_POS)"
+
+if po_run 'po_overlaps "$(printf "bin/a\nbin/x\n")" "$(printf "bin/a\nbin/y\n")"'; then
+    fail "PO3: sets sharing exactly bin/a do not overlap"
+else
+    ok "PO3: sets sharing exactly bin/a do not overlap"
+fi
+
+PO4_PLAN="$T/po4-plan.md"
+cat > "$PO4_PLAN" <<'PLAN_EOF'
+# Fixture plan
+
+## Critical Files
+
+- `bin/x` (changed: first target)
+- `bin/y` — second target
+- `bin/z` (reference)
+
+## Next
+PLAN_EOF
+PO4_OUT="$(PO_EXCLUDE_FILE="$PO_REAL_EXCLUDE" bash -c ". \"$PO_LIBFILE\"; po_plan_files \"\$1\"" _ "$PO4_PLAN" 2>&1)"
+[ "$PO4_OUT" = $'bin/x\nbin/y' ] \
+    && ok "PO4: po_plan_files prints the two changed entries and omits the reference one" \
+    || fail "PO4: po_plan_files prints the two changed entries and omits the reference one (got: $PO4_OUT)"
+
+PO5_OUT="$(bash "$PO_LIBFILE" --bogus 2>&1)"; PO5_RC=$?
+[ "$PO5_RC" -eq 2 ] \
+    && ok "PO5: helper CLI rejects an unknown flag with exit 2" \
+    || fail "PO5: helper CLI rejects an unknown flag with exit 2 (got $PO5_RC)"
+want "PO5: helper CLI prints a usage line" "$PO5_OUT" "Usage:"
+
 
 h_done

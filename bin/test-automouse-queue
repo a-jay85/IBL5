@@ -2109,6 +2109,288 @@ STUB
     h_pass "row49 — claimed plan identifiers never carry the NNN- prefix"
 fi
 
+# ---------------------------------------------------------------------------
+# overlap-warn / overlap-quiet — `add` names queued plans sharing 2+ real files
+# ---------------------------------------------------------------------------
+# mkplan_cf <name> <path…> — a plan whose ## Critical Files lists each path as a changed entry.
+mkplan_cf() {
+    local f=$1 p
+    shift
+    {
+        printf -- '---\nimpl_model: sonnet\n---\n\n# fixture plan %s\n\n## Critical Files\n\n' "$f"
+        for p in "$@"; do printf -- '- `%s` (edit)\n' "$p"; done
+        printf '\n## Next\n'
+    } > "$PDIR/$f"
+}
+if [ "$AQ_ONLY" != judge ]; then
+    setup
+    mkplan_cf plan-oa.md bin/x bin/y bin/z .github/workflows/tests.yml
+    mkplan_cf plan-ob.md bin/x bin/y
+    mkplan_cf plan-oc.md bin/z bin/q .github/workflows/tests.yml
+    rq plan-oa
+    rq plan-ob
+    h_eq "overlap-warn: add exits 0" "0" "$RC"
+    if grep -qF -- "Warning: plan-ob.md overlaps queued plan-oa.md on 2 files: bin/x,bin/y" <<< "$OUT"; then
+        h_pass "overlap-warn: warning names the queued plan and both files"
+    else
+        h_fail "overlap-warn: warning names the queued plan and both files" "$OUT"
+    fi
+    assert_order "overlap-warn: new plan queued last" "plan-oa.md plan-ob.md"
+    rq plan-oc
+    h_eq "overlap-quiet: add exits 0" "0" "$RC"
+    if grep -qF -- "overlaps queued" <<< "$OUT"; then
+        h_fail "overlap-quiet: one real shared file plus tests.yml prints no warning" "$OUT"
+    else
+        h_pass "overlap-quiet: one real shared file plus tests.yml prints no warning"
+    fi
+    assert_order "overlap-quiet: new plan queued last" "plan-oa.md plan-ob.md plan-oc.md"
+fi
+
+# ---------------------------------------------------------------------------
+# swap-unstarted / swap-started-refused / swap-usage — `swap <old> <new>`
+# ---------------------------------------------------------------------------
+if [ "$AQ_ONLY" != judge ]; then
+    setup
+    mkplan plan-sa.md plan-sb.md
+    enq plan-sa plan-sb
+    rq swap plan-sa plan-sb
+    h_eq "swap-unstarted: exits 0" "0" "$RC"
+    assert_entries "swap-unstarted: B takes A's slot, A has no entry" "010-plan-sb.md"
+    if [ -f "$PDIR/plan-sa.md" ]; then
+        h_pass "swap-unstarted: A's plan file still exists"
+    else
+        h_fail "swap-unstarted: A's plan file still exists" "plan-sa.md is gone"
+    fi
+
+    setup
+    mkplan plan-sa.md plan-sb.md
+    enq plan-sa plan-sb
+    touch "$NDIR/queue/plan-sa.md.attempts"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: .attempts exits 1" "1" "$RC"
+    if grep -qF -- "has started" <<< "$OUT"; then
+        h_pass "swap-started-refused: .attempts message says has started"
+    else
+        h_fail "swap-started-refused: .attempts message says has started" "$OUT"
+    fi
+    assert_entries "swap-started-refused: .attempts keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md plan-sa.md.attempts"
+    rm -f "$NDIR/queue/plan-sa.md.attempts"
+    mkdir -p "$NDIR/handoff"
+    touch "$NDIR/handoff/plan-sa.md.json"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: handoff alone exits 1" "1" "$RC"
+    h_contains "swap-started-refused: handoff message says has started" "$OUT" "has started"
+    assert_entries "swap-started-refused: handoff keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md"
+    rm -f "$NDIR/handoff/plan-sa.md.json"
+    touch "$NDIR/queue/plan-sa.md.cap-refunds"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: .cap-refunds alone exits 1" "1" "$RC"
+    h_contains "swap-started-refused: .cap-refunds message says has started" "$OUT" "has started"
+    assert_entries "swap-started-refused: .cap-refunds keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md plan-sa.md.cap-refunds"
+    rm -f "$NDIR/queue/plan-sa.md.cap-refunds"
+    touch "$NDIR/queue/plan-sa.md.lock"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: .lock exits 1" "1" "$RC"
+    if grep -qF -- "has started" <<< "$OUT"; then
+        h_pass "swap-started-refused: .lock message says has started"
+    else
+        h_fail "swap-started-refused: .lock message says has started" "$OUT"
+    fi
+    assert_entries "swap-started-refused: .lock keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md plan-sa.md.lock"
+
+    setup
+    mkplan plan-sa.md
+    enq plan-sa
+    rq swap plan-sa
+    h_eq "swap-usage: one argument exits 1" "1" "$RC"
+    if grep -qF -- "Usage:" <<< "$OUT"; then
+        h_pass "swap-usage: prints Usage:"
+    else
+        h_fail "swap-usage: prints Usage:" "$OUT"
+    fi
+
+    setup
+    mkplan plan-sa.md plan-sb.md
+    enq plan-sa plan-sb
+    rq swap plan-sa plan-sa
+    h_eq "swap-self-refused: same slug exits 1" "1" "$RC"
+    h_contains "swap-self-refused: message names the self-swap" "$OUT" "with itself"
+    assert_entries "swap-self-refused: same slug keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md"
+    rq swap plan-sa plan-sa.md
+    h_eq "swap-self-refused: mixed spelling exits 1" "1" "$RC"
+    assert_entries "swap-self-refused: mixed spelling keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md"
+fi
+
+# swap-dependents-refused — removing a depended-on entry would leave the
+# dependent unmet forever.
+if [ "$AQ_ONLY" != judge ]; then
+    for _dep in 'depends_on: plan-sa' $'depends_on:\n  - other\n  - plan-sa'; do
+        setup
+        mkplan plan-sa.md plan-sb.md
+        printf -- '---\nimpl_model: sonnet\n%s\n---\n\n# fixture plan\n' "$_dep" > "$PDIR/plan-sd.md"
+        enq plan-sa plan-sd plan-sb
+        rq swap plan-sa plan-sb
+        h_eq "swap-dependents-refused: exits 1" "1" "$RC"
+        h_contains "swap-dependents-refused: message names the dependent" "$OUT" "has dependents (plan-sd.md)"
+        assert_entries "swap-dependents-refused: keeps all entries" \
+            "010-plan-sa.md 020-plan-sd.md 030-plan-sb.md"
+    done
+fi
+
+# ---------------------------------------------------------------------------
+# add-supersedes / add-supersedes-nearmiss / add-supersedes-started
+# ---------------------------------------------------------------------------
+# mkplan_body <name> <body line> — a plan whose body carries one extra line.
+mkplan_body() {
+    printf -- '---\nimpl_model: sonnet\n---\n\n# fixture plan %s\n\n%s\n' "$1" "$2" > "$PDIR/$1"
+}
+if [ "$AQ_ONLY" != judge ]; then
+    setup
+    mkplan plan-xa.md plan-xc.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    touch -t 200001010000 "$PDIR/plan-xc.md"
+    enq plan-xa
+    rq plan-xb
+    h_eq "add-supersedes: exits 0" "0" "$RC"
+    assert_entries "add-supersedes: B carries A's old prefix, A has no entry" "010-plan-xb.md"
+    rq plan-xc
+    assert_entries "add-supersedes: C lands last by insertion order" "010-plan-xb.md 020-plan-xc.md"
+
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md 'The marker `<!-- supersedes-queued: plan-xa -->` is written in prose here.'
+    enq plan-xa
+    rq plan-xb
+    h_eq "add-supersedes-nearmiss: exits 0" "0" "$RC"
+    assert_entries "add-supersedes-nearmiss: B lands last, A keeps its entry" "010-plan-xa.md 020-plan-xb.md"
+
+    # add-supersedes-fenced: only a same-character fence at least as wide as the
+    # opener closes it, so these quoted markers stay quoted.
+    for _body in $'````\n```\n<!-- supersedes-queued: plan-xa -->\n````' \
+                 $'```\n~~~\n<!-- supersedes-queued: plan-xa -->\n```' \
+                 $'```\n```bash\n<!-- supersedes-queued: plan-xa -->\n```'; do
+        setup
+        mkplan plan-xa.md
+        mkplan_body plan-xb.md "$_body"
+        enq plan-xa
+        rq plan-xb
+        h_eq "add-supersedes-fenced: exits 0" "0" "$RC"
+        assert_entries "add-supersedes-fenced: B lands last, A keeps its entry" "010-plan-xa.md 020-plan-xb.md"
+    done
+
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md $'````\n```\n`````\n<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq plan-xb
+    h_eq "add-supersedes-after-fence: exits 0" "0" "$RC"
+    assert_entries "add-supersedes-after-fence: B takes A's slot" "010-plan-xb.md"
+
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    touch "$NDIR/queue/plan-xa.md.attempts"
+    rq plan-xb
+    h_eq "add-supersedes-started: exits 0" "0" "$RC"
+    if grep -qF -- "keeps its own slot" <<< "$OUT"; then
+        h_pass "add-supersedes-started: warning says the new plan keeps its own slot"
+    else
+        h_fail "add-supersedes-started: warning says the new plan keeps its own slot" "$OUT"
+    fi
+    assert_entries "add-supersedes-started: both entries present" \
+        "010-plan-xa.md 020-plan-xb.md plan-xa.md.attempts"
+    h_eq "add-supersedes-started: new plan waits on the started one" \
+        "depends_on: plan-xa" "$(sed -n 2p "$PDIR/plan-xb.md")"
+    # Remove first: a plain re-add stops at "Already queued" and never
+    # reaches add_depends_on.
+    rq remove plan-xb
+    rq plan-xb
+    h_contains "add-supersedes-started: the re-add reaches add_depends_on" \
+        "$OUT" "added depends_on: plan-xa"
+    h_eq "add-supersedes-started: a re-add writes depends_on once" \
+        "1" "$(grep -c "^depends_on: plan-xa$" "$PDIR/plan-xb.md")"
+
+    # add-supersedes-iced: an iced old plan thaws later, so the new plan waits.
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq ice plan-xa
+    rq plan-xb
+    h_eq "add-supersedes-iced: exits 0" "0" "$RC"
+    h_eq "add-supersedes-iced: new plan waits on the iced one" \
+        "depends_on: plan-xa" "$(sed -n 2p "$PDIR/plan-xb.md")"
+
+    # add-supersedes-twice: the old plan is already swapped away, so the second
+    # superseder waits on the first. A re-add of the first must not wait back.
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    mkplan_body plan-xc.md '<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq plan-xb
+    rq plan-xc
+    h_eq "add-supersedes-twice: exits 0" "0" "$RC"
+    h_eq "add-supersedes-twice: second superseder waits on the first" \
+        "depends_on: plan-xb" "$(sed -n 2p "$PDIR/plan-xc.md")"
+    h_eq "add-supersedes-twice: no wait on the swapped-away plan" \
+        "0" "$(grep -c "^depends_on: plan-xa$" "$PDIR/plan-xc.md")"
+    rq remove plan-xb
+    rq plan-xb
+    h_eq "add-supersedes-twice: a re-add of the first builds no cycle" \
+        "0" "$(grep -c "^depends_on:" "$PDIR/plan-xb.md")"
+
+    # add-supersedes-full: 89 entries leave no free prefix. The queue state is
+    # hand-built here; the add under test is the real one.
+    fill_queue() {
+        local i
+        for i in $(seq 2 89); do
+            ln -s "$PDIR/plan-xa.md" "$NDIR/queue/$(printf "%03d" $((i * 10)))-filler-$i.md"
+        done
+    }
+    setup
+    mkplan plan-xa.md plan-xc.md
+    mkplan_body plan-xb.md "<!-- supersedes-queued: plan-xa -->"
+    enq plan-xa
+    fill_queue
+    rq plan-xc
+    h_eq "add-supersedes-full: a plain add to a full queue is refused" "1" "$RC"
+    rq plan-xb
+    h_eq "add-supersedes-full: a superseding add exits 0" "0" "$RC"
+    FULL_LIST=" $(qls) "
+    h_contains "add-supersedes-full: new plan takes the old slot" "$FULL_LIST" " 010-plan-xb.md "
+    if grep -qF -- "-plan-xa.md " <<< "$FULL_LIST"; then
+        h_fail "add-supersedes-full: old entry is gone" "$FULL_LIST"
+    else
+        h_pass "add-supersedes-full: old entry is gone"
+    fi
+
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md "<!-- supersedes-queued: plan-xa -->"
+    enq plan-xa
+    fill_queue
+    touch "$NDIR/queue/plan-xa.md.attempts"
+    rq plan-xb
+    h_eq "add-supersedes-full: a started old plan lends no slot" "1" "$RC"
+
+    setup
+    mkplan plan-xf.md plan-xa.md
+    mkplan_body plan-xb.md "<!-- supersedes-queued: plan-xa -->"
+    enq plan-xf plan-xa
+    rq plan-xb --front
+    h_eq "add-supersedes-front: exits 0" "0" "$RC"
+    assert_entries "add-supersedes-front: new plan runs first, old entry gone" \
+        "010-plan-xb.md 020-plan-xf.md"
+fi
+
 # Lying-mkdir characterization: _queue_lock_take claims by its owner file, so two takers
 # that both see mkdir succeed still produce one owner. Green on master by design.
 # shellcheck source=bin/lib/claim-file.sh

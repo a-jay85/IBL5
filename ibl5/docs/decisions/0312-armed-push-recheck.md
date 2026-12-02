@@ -47,7 +47,7 @@ Inside post-plan, `_ci_fix_loop` runs a `before_push` hook that disarms an armed
 - An armed PR whose Phase 7 fix loop pushes now ends held and needs a re-run of `bin/post-plan-now`.
 - A disarmed PR waits for `bin/pr-cycle` or a hand run. If `gh pr merge --auto` on an already-armed PR does not refresh enabledAt, the check fails safe with a disarm and a comment.
 - The workflow is a privileged context. It stays safe by never running PR code.
-- A PR that edits the workflow or the rule library runs its own copy of the recheck, so those paths hold arming for the owner.
+- A PR that edits the workflow file runs its own copy of the workflow. The script always comes from master. Both paths are in `_ARMING_PATHS`, so an edit made before arming waits for the owner.
 
 ## References
 

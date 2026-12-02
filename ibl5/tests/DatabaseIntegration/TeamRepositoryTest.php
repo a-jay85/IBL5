@@ -7,6 +7,7 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use League\League;
+use Standings\StandingsRepository;
 use Team\TeamRepository;
 
 #[Group('database')]
@@ -519,6 +520,134 @@ class TeamRepositoryTest extends DatabaseTestCase
         self::assertSame([1, 2], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
     }
 
+    public function testGetDivisionStandingsBreaksDivGbTieByWinPct(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 2.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 25, 15, 0.625, 2.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getDivisionStandings('B9TieDiv'), 'teamid'));
+    }
+
+    public function testGetConferenceStandingsBreaksConfGbTieByWinPct(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 2.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 25, 15, 0.625, 2.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
+    }
+
+    public function testGetDivisionStandingsRanksBetterLosingRecordFirstOnDivGbTie(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 15, 25, 0.375, 15.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 17, 27, 0.386, 15.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getDivisionStandings('B9TieDiv'), 'teamid'));
+    }
+
+    public function testGetConferenceStandingsRanksBetterLosingRecordFirstOnConfGbTie(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 15, 25, 0.375, 15.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 17, 27, 0.386, 15.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
+    }
+
+    public function testGetDivisionStandingsBreaksSameRecordTieByClinchTier(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 0.0, 0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 0.0, 1);
+
+        self::assertSame([2, 1], array_column($this->repo->getDivisionStandings('B9TieDiv'), 'teamid'));
+    }
+
+    public function testGetConferenceStandingsBreaksSameRecordTieByClinchTier(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 0.0, 0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 0.0, 1);
+
+        self::assertSame([2, 1], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
+    }
+
+    public function testGetDivisionStandingsBreaksEvenRecordTieByWins(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 20, 20, 0.500, 3.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 25, 25, 0.500, 3.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getDivisionStandings('B9TieDiv'), 'teamid'));
+    }
+
+    public function testGetConferenceStandingsBreaksEvenRecordTieByWins(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 20, 20, 0.500, 3.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 25, 25, 0.500, 3.0);
+
+        self::assertSame([2, 1], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
+    }
+
+    public function testGetDivisionStandingsKeepsDivGbAheadOfWinPct(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 22, 18, 0.550, 0.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 1.0);
+
+        self::assertSame([1, 2], array_column($this->repo->getDivisionStandings('B9TieDiv'), 'teamid'));
+    }
+
+    public function testGetConferenceStandingsKeepsConfGbAheadOfWinPct(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'B9TieDiv', 'B9TieConf', 22, 18, 0.550, 0.0);
+        $this->ensureStandingsAndPowerExist(2, 'B9TieDiv', 'B9TieConf', 30, 20, 0.600, 1.0);
+
+        self::assertSame([1, 2], array_column($this->repo->getConferenceStandings('B9TieConf'), 'teamid'));
+    }
+
+    public function testDivisionStandingsOrderMatchesStandingsRepositoryOrder(): void
+    {
+        $this->seedParityFixture();
+
+        // Drift guard: StandingsRepository::getStandingsByRegion('Atlantic') owns the order the Team page must match.
+        $teamOrder = self::idsInOrder($this->repo->getDivisionStandings('Atlantic'));
+        $standingsOrder = self::idsInOrder((new StandingsRepository($this->db))->getStandingsByRegion('Atlantic'));
+
+        self::assertSame([4, 2, 3, 1], $teamOrder);
+        self::assertSame($standingsOrder, $teamOrder);
+    }
+
+    public function testConferenceStandingsOrderMatchesStandingsRepositoryOrder(): void
+    {
+        $this->seedParityFixture();
+
+        $teamOrder = self::idsInOrder($this->repo->getConferenceStandings('Eastern'));
+        $standingsOrder = self::idsInOrder((new StandingsRepository($this->db))->getStandingsByRegion('Eastern'));
+
+        self::assertSame([4, 2, 3, 1], $teamOrder);
+        self::assertSame($standingsOrder, $teamOrder);
+    }
+
+    private function seedParityFixture(): void
+    {
+        $this->ensureStandingsAndPowerExist(1, 'Atlantic', 'Eastern', 10, 30, 0.250, 99.5);
+        $this->ensureStandingsAndPowerExist(2, 'Atlantic', 'Eastern', 12, 28, 0.300, 99.5);
+        $this->ensureStandingsAndPowerExist(3, 'Atlantic', 'Eastern', 12, 28, 0.300, 99.5);
+        $this->ensureStandingsAndPowerExist(4, 'Atlantic', 'Eastern', 20, 20, 0.500, 99.5);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return list<int>
+     */
+    private static function idsInOrder(array $rows): array
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = $row['teamid'] ?? null;
+            if (is_int($id) && in_array($id, [1, 2, 3, 4], true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
+    }
+
     public function testGetChampionshipBannersBreaksYearTieById(): void
     {
         $firstId = $this->insertRow('ibl_banners', ['year' => 2099, 'currentname' => 'B9TieBanner', 'bannername' => 'B9TieBanner', 'bannertype' => 1]);
@@ -661,7 +790,16 @@ class TeamRepositoryTest extends DatabaseTestCase
         self::assertSame([9099, 9099, 9098], array_column($result, 'year'));
     }
 
-    private function ensureStandingsAndPowerExist(int $teamid, string $division, string $conference): void
+    private function ensureStandingsAndPowerExist(
+        int $teamid,
+        string $division,
+        string $conference,
+        int $wins = 30,
+        int $losses = 20,
+        float $pct = 0.600,
+        float $gb = 0.0,
+        int $clinchedDivision = 0,
+    ): void
     {
         // Use REPLACE to ensure data exists within transaction regardless of DB state
         $this->db->query("DELETE FROM ibl_power WHERE teamid = $teamid");
@@ -669,19 +807,20 @@ class TeamRepositoryTest extends DatabaseTestCase
         $this->insertRow('ibl_standings', [
             'teamid' => $teamid,
             'team_name' => 'TestTeam',
-            'wins' => 30,
-            'losses' => 20,
-            'pct' => 0.600,
-            'league_record' => '30-20',
+            'wins' => $wins,
+            'losses' => $losses,
+            'pct' => $pct,
+            'league_record' => $wins . '-' . $losses,
             'conference' => $conference,
             'division' => $division,
             'conf_record' => '18-12',
-            'conf_gb' => 0.0,
+            'conf_gb' => $gb,
             'div_record' => '8-4',
-            'div_gb' => 0.0,
+            'div_gb' => $gb,
             'home_record' => '18-7',
             'away_record' => '12-13',
             'games_unplayed' => 32,
+            'clinched_division' => $clinchedDivision,
         ]);
         $this->insertRow('ibl_power', [
             'teamid' => $teamid,

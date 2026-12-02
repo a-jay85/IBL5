@@ -117,6 +117,9 @@ restore() {
     now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
     if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
         cp "$LIVE" "$RUN_DIR/plan.moved.md" 2>/dev/null || true
+        # A moved live plan may be the session's write or an owner edit. Both are
+        # saved in plan.moved.md before the original bytes go back.
+        echo "restore: live plan moved; its bytes are saved in $RUN_DIR/plan.moved.md"
         printf '%s' "$PLAN_ORIG" > "$LIVE"
     fi
 }

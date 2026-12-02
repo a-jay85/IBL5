@@ -1,0 +1,5 @@
+done < "$GATEP_MATRIX"
+done < "$MATRIX_FILE"  # fence-blind-ok: per-row check, a fenced row can only add a finding
+# fence-aware: reads $GATEP_BODY, stripped by the gate T fence walk
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+        if any(_norm_cell(c).lower() == "what to verify" for c in cells):  # fence-aware: parse_matrix strips fences first

@@ -921,6 +921,11 @@ jobs:
       - name: Check path-unscoped rules byte budget
         if: ${{ !cancelled() }}
         run: bin/check-rules-byte-budget
+      # fence-aware-matrix: every Verification Matrix reader in the plan gates
+      # states its code-fence handling (a-jay85/IBL5-backlog#1626).
+      - name: Check matrix readers declare fence handling
+        if: ${{ !cancelled() }}
+        run: bin/check-fence-aware-matrix --self-test && bin/check-fence-aware-matrix
       # claude-dir-placement: a worktree's cwd is <worktree>/ibl5, so a skill or
       # agent def authored relative to cwd lands at ibl5/.claude/... — one level
       # too deep. The harness discovers neither, so the file merges CI-green and

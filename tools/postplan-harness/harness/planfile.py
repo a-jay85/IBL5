@@ -209,7 +209,7 @@ _TRULY_MANUAL_CELL = re.compile(r"truly.?manual", re.IGNORECASE)
 # Header cells that open a table whose rows may declare a Test type. "what to
 # verify" is the house matrix (bin/check-plan's GATEP_MATRIX); "test type" keeps
 # the legacy `| Behavior | Test type | Test |` matrices the harness still reads.
-_MANUAL_TABLE_HEADERS = frozenset({"what to verify", "test type"})
+_MANUAL_TABLE_HEADERS = frozenset({"what to verify", "test type"})  # fence-aware: parse_matrix reads the _strip_fenced output
 
 # A backticked token that names a test file or test method. Matched per CELL, so
 # a description cell's bare method name (`testFoo`) or command never hides the
@@ -524,7 +524,7 @@ def parse_matrix(
             in_typed_table = False
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if any(_norm_cell(c).lower() == "what to verify" for c in cells):
+        if any(_norm_cell(c).lower() == "what to verify" for c in cells):  # fence-aware: parse_matrix reads the _strip_fenced output
             in_matrix = True
         if any(_norm_cell(c).lower() in _MANUAL_TABLE_HEADERS for c in cells):
             in_typed_table = True

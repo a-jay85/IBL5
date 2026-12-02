@@ -7610,4 +7610,25 @@ assert_viol "gateCW-timeout-s-value-root-tool-ok" 0 '[CW]' "$FM"'
 fi
 [ "$TCP_ONLY" != gateCW ] || h_done
 
+# Fence halves of gates [1] and [Y] (backlog#1626). Each case runs check-plan
+# on a committed fixture and greps its output for the finding text.
+# _fence_case <name> <fixture> <want-count> <finding-text>
+_fence_case() {
+    local name="$1" fix="$SCRIPT_DIR/fixtures/$2" wantn="$3" text="$4" out n
+    h_shard_take || return 0
+    out="$("$SCRIPT_DIR/check-plan" "$fix" 2>&1)" || true
+    n="$(grep -cF -- "$text" <<< "$out" || true)"
+    if { [ "$wantn" = 1 ] && [ "$n" -ge 1 ]; } || { [ "$wantn" = 0 ] && [ "$n" -eq 0 ]; }; then
+        h_pass "$name"
+    else
+        h_fail "$name" "expected $wantn finding(s) of '$text', saw $n"
+    fi
+}
+_fence_case "gate1-fence-swallowed-matrix-rejected" check-plan-fence-swallowed-matrix.md 1 \
+    '[1] every Verification Matrix row sits inside a code fence'
+_fence_case "gate1-fenced-example-plus-real-matrix-clean" check-plan-fenced-example-and-real-matrix.md 0 \
+    '[1] every Verification Matrix row sits inside a code fence'
+_fence_case "gateY-fenced-denominator-rejected" check-plan-y-fenced-denominator.md 1 \
+    'matrix rows outside code fences carry'
+
 h_done

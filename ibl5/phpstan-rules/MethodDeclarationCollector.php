@@ -48,7 +48,7 @@ final class MethodDeclarationCollector implements Collector
         }
 
         $classReflection = $scope->getClassReflection();
-        if ($classReflection === null || $classReflection->isAnonymous()) {
+        if ($classReflection->isAnonymous()) {
             return null;
         }
 

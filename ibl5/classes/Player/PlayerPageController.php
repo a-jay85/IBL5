@@ -17,7 +17,6 @@ use Http\HttpRequest;
 use Player\Contracts\PlayerPageServiceInterface;
 use Player\Contracts\PlayerRepositoryInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
-use Security\HtmlSanitizer;
 use Team\Team;
 use Season\Season;
 

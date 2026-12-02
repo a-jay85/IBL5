@@ -6,13 +6,9 @@ namespace Tests\Extension;
 
 use PHPUnit\Framework\TestCase;
 use Extension\ExtensionService;
-use Extension\Contracts\ExtensionRepositoryInterface;
-use Extension\Contracts\ExtensionValidatorInterface;
-use Extension\Contracts\ExtensionOfferEvaluatorInterface;
 use Player\Player;
 use Team\Contracts\TeamCapCalculatorInterface;
 use Team\Contracts\TeamQueryRepositoryInterface;
-use Team\Team;
 use Tests\WideUnit\Mocks\MockDatabase;
 use Extension\ExtensionOfferEvaluator;
 use PHPUnit\Framework\Attributes\DataProvider;

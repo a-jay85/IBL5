@@ -37,7 +37,7 @@ final class BanUnusedImportRule implements Rule
             return [];
         }
 
-        $tokens = \PhpToken::tokenize($source);
+        $tokens = array_values(\PhpToken::tokenize($source));
         $count = count($tokens);
 
         /** @var list<array{kind: string, alias: string, label: string, line: int}> $imports */

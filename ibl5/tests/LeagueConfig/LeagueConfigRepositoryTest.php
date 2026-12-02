@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\LeagueConfig;
 
 use League\LeagueContext;
-use LeagueConfig\Contracts\LeagueConfigRepositoryInterface;
 use LeagueConfig\LeagueConfigRepository;
 use Tests\WideUnit\WideUnitTestCase;
 

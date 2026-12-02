@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Search;
 
 use PHPUnit\Framework\TestCase;
-use Search\Contracts\SearchViewInterface;
 use Search\SearchView;
 
 // PHP-Nuke language constants used by SearchView

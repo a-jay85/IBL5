@@ -7,8 +7,6 @@ namespace Tests\AwardHistory;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\TestCase;
 use AwardHistory\AwardHistoryService;
-use AwardHistory\AwardHistoryValidator;
-use AwardHistory\AwardHistoryRepository;
 use AwardHistory\Contracts\AwardHistoryValidatorInterface;
 use AwardHistory\Contracts\AwardHistoryRepositoryInterface;
 

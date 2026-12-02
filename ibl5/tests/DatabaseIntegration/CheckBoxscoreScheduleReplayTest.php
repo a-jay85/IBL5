@@ -6,7 +6,6 @@ namespace Tests\DatabaseIntegration;
 
 use Boxscore\BoxscoreAuditRepository;
 use Boxscore\BoxscoreRepository;
-use Boxscore\ScheduleAuditReport;
 use Boxscore\ScheduleMembershipGuard;
 use Boxscore\ScheduleReconciliationAudit;
 use Boxscore\RejectedGame;

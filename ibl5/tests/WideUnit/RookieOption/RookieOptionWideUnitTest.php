@@ -6,7 +6,6 @@ namespace Tests\WideUnit\RookieOption;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use Tests\WideUnit\WideUnitTestCase;
-use Tests\WideUnit\Mocks\TestDataFactory;
 use Player\Player;
 use RookieOption\RookieOptionRepository;
 use RookieOption\RookieOptionValidator;

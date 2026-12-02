@@ -12,6 +12,10 @@
 BD_BUDGET=5
 # shellcheck source=bin/lib/gh-retry.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-retry.sh"
+# shellcheck source=bin/lib/plan-overlap.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plan-overlap.sh"
+# shellcheck source=bin/lib/automouse-queue-order.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse-queue-order.sh"
 BD_CODE_REPO="a-jay85/IBL5"
 BD_LABEL_BLOCKED="blocked"
 BD_LABEL_OUT_OF_REPO="out-of-repo"
@@ -642,6 +646,68 @@ bd_autoclear_blocked() {
     done <<< "$nums"
 }
 
+# bd_group_try <num> <paths> <holder> <cost> — fold issue <num> into the picked
+# row that holds <holder>. Reads the caller's picked_rows, held_file and rank
+# through bash dynamic scope (bd_cmd_burndown's locals) and rewrites picked_rows
+# in place. Returns 1, changing nothing, unless: the holder sits in a picked row
+# of THIS round (column 1, or inside the column 2 also_closes list); the group
+# is below PO_GROUP_CAP; the new paths overlap the group's paths by
+# PO_MIN_SHARED real files; and both carry the same review hold.
+bd_group_try() {
+    local num="$1" paths="$2" holder="$3" cost="$4"
+    local g_row g_num g_also g_raw g_paths g_size new_also shared merged _hp
+    g_row="$(printf '%s' "$picked_rows" | awk -F'\t' -v h="$holder" '
+        $1 == h { print; exit }
+        { n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == h) { print; exit } }')"
+    [ -n "$g_row" ] || return 1
+    g_num="$(awk -F'\t' '{print $1}' <<< "$g_row")"
+    g_also="$(awk -F'\t' '{print $2}' <<< "$g_row")"
+    g_raw="$(awk -F'\t' '{print $7}' <<< "$g_row")"
+    if [ "$g_also" = "0" ]; then g_size=1; else g_size=$((2 + $(tr -cd ',' <<< "$g_also" | wc -c))); fi
+    [ "$g_size" -lt "$PO_GROUP_CAP" ] || return 1
+    # Every new path must be free or held by this group row. A path held by
+    # another row would leave two live items editing one file.
+    local _cp _ch
+    while IFS= read -r _cp; do
+        [ -n "$_cp" ] || continue
+        _ch="$(bd_has_overlap "$_cp" "$held_file")" || _ch=""
+        [ -z "$_ch" ] || [ "${_ch##*	}" = "$g_num" ] || return 1
+    done <<< "$paths"
+    g_paths="${g_raw//|/$'\n'}"
+    po_overlaps "$paths" "$g_paths" || return 1
+    [ "$(po_paths_hold "$paths")" = "$(po_paths_hold "$g_paths")" ] || return 1
+    shared="$(po_shared "$paths" "$g_paths" | paste -sd, -)"
+    if [ "$g_also" = "0" ]; then new_also="$num"; else new_also="$g_also,$num"; fi
+    merged="$(printf '%s\n%s\n' "$g_paths" "$paths" | grep -v '^$' | LC_ALL=C sort -u | paste -sd'|' -)"
+    # The merged paths may now overlap a queued plan the head's paths did not.
+    # Recompute the fold column when the row has none.
+    local g_fold _mk _ms
+    g_fold="$(awk -F'\t' '{print $8}' <<< "$g_row")"
+    # The combined plan closes the queued plan's issues plus every member, so
+    # the target check counts the row's members after this join. A row already
+    # folding into a plan refuses a join that would pass PO_GROUP_CAP.
+    if [ "$g_fold" = "-" ] || [ "${g_fold#fold:}" != "$g_fold" ]; then
+        IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$((g_size + 1))")" || true
+        if [ "${g_fold#fold:}" != "$g_fold" ]; then
+            [ "$_mk" = "fold" ] && [ "fold:$_ms" = "$g_fold" ] || return 1
+        else
+            case "$_mk" in
+                fold) g_fold="fold:$_ms" ;;
+                dep)  g_fold="dep:$_ms" ;;
+            esac
+        fi
+    fi
+    picked_rows="$(printf '%s' "$picked_rows" | BD_G="$g_num" BD_ALSO="$new_also" BD_COST="$cost" BD_PATHS="$merged" BD_FOLD="$g_fold" \
+        awk -F'\t' -v OFS='\t' '
+            $1 == ENVIRON["BD_G"] { $2 = ENVIRON["BD_ALSO"]; $4 = $4 + ENVIRON["BD_COST"]; $7 = ENVIRON["BD_PATHS"]; $8 = ENVIRON["BD_FOLD"] }
+            { print }')"$'\n'
+    while IFS= read -r _hp; do
+        [ -n "$_hp" ] || continue
+        printf '%s\t%s\n' "$_hp" "$g_num" >> "$held_file"
+    done <<< "$paths"
+    printf '%-5s #%-5s %-3s %-4s %s\n' "GROUP" "$num" "$rank" "$cost" "with #$g_num; shared: $shared"
+}
+
 bd_cmd_burndown() {
     # 1. Argument parsing — --pair A,B and --after <ledger> (both repeatable)
     local pairs=""   # newline-sep "A,B" strings
@@ -780,6 +846,7 @@ bd_cmd_burndown() {
 
         # --- Verdicts for primary candidate (and partner if pair) ---
         local skip_reason=""
+        local grouped=0
         local p_skip_reason=""  # partner's skip reason
 
         # Check primary: skip label, then stale?
@@ -823,8 +890,25 @@ bd_cmd_burndown() {
             if [ -n "$conflict" ]; then
                 local c_path c_holder
                 c_path="${conflict%%	*}"; c_holder="${conflict##*	}"
-                skip_reason="overlap with #$c_holder on $c_path"
+                local cost=1
+                if [ "$is_pair" -eq 0 ]; then
+                    bd_cost_for "$title" "$body"
+                    cost="$_bd_cost"
+                fi
+                if [ "$is_pair" -eq 0 ] && [ "$((used + cost))" -le "$budget" ] &&
+                   bd_group_try "$num" "$paths" "$c_holder" "$cost"; then
+                    grouped=1
+                    used=$((used + cost))
+                else
+                    skip_reason="overlap with #$c_holder on $c_path"
+                fi
             fi
+        fi
+
+        # A grouped issue rides the group row; it never gets its own pick.
+        if [ "$grouped" -eq 1 ]; then
+            [ "$used" -lt "$budget" ] || done_flag=1
+            continue
         fi
 
         # Pair partner checks (if applicable)
@@ -909,9 +993,20 @@ bd_cmd_burndown() {
             continue
         fi
 
+        # Fold target: a queued plan this issue overlaps. fold:<slug> when the
+        # plan has not started, dep:<slug> when it has, `-` for none.
+        local fold_col="-" fold_note="" _ft_kind="" _ft_slug=""
+        if [ "$is_pair" -eq 0 ]; then
+            IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$paths")" || true
+            case "$_ft_kind" in
+                fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug" ;;
+                dep)  fold_col="dep:$_ft_slug";  fold_note=" depends-on $_ft_slug" ;;
+            esac
+        fi
+
         # PICK
         printf '%-5s #%-5s %-3s %-4s %s\n' "PICK" "$num" "$rank" "$cost" \
-            "tier=${tier}${partner:+ +#$partner}"
+            "tier=${tier}${partner:+ +#$partner}${fold_note}"
         if [ "$is_pair" -eq 1 ]; then
             local p_rank
             p_rank="$(awk -F'\t' -v n="$partner" '$1==n{print $2;exit}' <<< "$BD_REPORT_TSV")"
@@ -938,7 +1033,11 @@ bd_cmd_burndown() {
         if [ "$is_pair" -eq 1 ] && [ -n "${p_paths:-}" ]; then
             all_paths="$(printf '%s\n%s' "$paths" "${p_paths}" | sort -u)"
         fi
-        picked_rows="${picked_rows}${num}	${also_c}	${rank}	${cost}	${tier}	${title}	${all_paths//$'\n'/|}"$'\n'
+        # `-` stands in for an empty paths column: tab is IFS whitespace, so an
+        # empty field would collapse and shift fold_col left.
+        local paths_col="${all_paths//$'\n'/|}"
+        [ -n "$paths_col" ] || paths_col="-"
+        picked_rows="${picked_rows}${num}	${also_c}	${rank}	${cost}	${tier}	${title}	${paths_col}	${fold_col}"$'\n'
 
         [ "$used" -lt "$budget" ] || done_flag=1
     done <<< "$sorted_tsv"
@@ -982,8 +1081,14 @@ bd_cmd_burndown() {
 
     # Build items JSON array
     local items_json=""
-    while IFS=$'\t' read -r _n _ac _rk _co _ti _tl _ps; do
+    while IFS=$'\t' read -r _n _ac _rk _co _ti _tl _ps _fd; do
         [ -n "$_n" ] || continue
+        [ "$_ps" != "-" ] || _ps=""
+        local _fi="" _dp=""
+        case "${_fd:--}" in
+            fold:*) _fi="${_fd#fold:}" ;;
+            dep:*)  _dp="${_fd#dep:}" ;;
+        esac
         local _ac_arr="[]"
         [ "$_ac" = "0" ] || _ac_arr="[$_ac]"
         local _ps_arr
@@ -992,7 +1097,8 @@ bd_cmd_burndown() {
         items_json="${items_json}$(jq -n \
             --argjson n "$_n" --argjson ac "$_ac_arr" --arg tl "$_tl" \
             --arg rk "$_rk" --arg ti "$_ti" --argjson co "$_co" --argjson ps "$_ps_arr" \
-            '{issue_num:$n,also_closes:$ac,issue_title:$tl,rank:$rk,tier:$ti,cost:$co,paths:$ps,route:"",slug:"",pr_url:"",status:"picked"}')"$'\n'
+            --arg 'fi' "$_fi" --arg dp "$_dp" \
+            '{issue_num:$n,also_closes:$ac,issue_title:$tl,rank:$rk,tier:$ti,cost:$co,paths:$ps,route:"",slug:"",pr_url:"",status:"picked",fold_into:$fi,depends_on:$dp}')"$'\n'
     done <<< "$picked_rows"
     local items_arr
     items_arr="$(printf '%s' "$items_json" | jq -sc '.')"
@@ -1332,6 +1438,18 @@ bd_cmd_prompt() {
     if [ -n "$evidence" ] && grep -q '[^[:space:]]' "$evidence"; then
         printf '\n## Liveness evidence\n'; cat "$evidence"; printf '\n'
     fi
+    local fold_into depends_on
+    fold_into="$(jq -r '.fold_into // ""' <<< "$item")"
+    depends_on="$(jq -r '.depends_on // ""' <<< "$item")"
+    if [ -n "$fold_into" ]; then
+        printf '\n## Fold into a queued plan\n'
+        printf -- '- Reference plan: `~/claude-plans/%s.md`. It is queued and unstarted. Plan this issue and the reference plan'"'"'s issues together, under the branch slug above.\n' "$fold_into"
+        printf -- '- Copy every `closes` and `refs` line of the reference plan'"'"'s `## Backlog issues` into this plan'"'"'s `## Backlog issues`.\n'
+        printf -- '- Put the line `<!-- supersedes-queued: %s -->` in this plan'"'"'s body, alone on its line, so `bin/automouse/queue add` hands this plan the reference plan'"'"'s queue slot.\n' "$fold_into"
+    elif [ -n "$depends_on" ]; then
+        printf '\n## Queued plan already started\n'
+        printf -- '- The queued plan %s has started. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
+    fi
     printf '\n## Hard constraints\n'
     printf -- "- Verify the issue's premise with a real scan or run before designing.\n"
     printf -- '- Resolve migration numbers at implement time.\n- Base on master.\n'
@@ -1666,6 +1784,37 @@ bd_slug_queued() {
         if [ -L "$f" ] || [ -e "$f" ]; then return 0; fi
     done
     return 1
+}
+
+# bd_fold_target <paths> [members] — find the first queued plan this issue should fold into.
+# Walks the queue in order. An entry qualifies when its Critical Files share
+# PO_MIN_SHARED+ real files with <paths>, its hold key matches, and its
+# `## Backlog issues` count plus <members> (default 1, the pick's own issues)
+# stays within PO_GROUP_CAP. Prints
+# `fold<TAB><slug>` when the entry has not started, `dep<TAB><slug>` when it
+# has, and nothing when no entry qualifies.
+bd_fold_target() {
+    local paths="$1" members="${2:-1}" entry name plan files n
+    [ -d "$BD_QUEUE_DIR" ] || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        plan="$BD_QUEUE_DIR/$entry"
+        [ -r "$plan" ] || continue
+        files="$(po_plan_files "$plan" 2>/dev/null)" || continue
+        po_overlaps "$paths" "$files" || continue
+        [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || continue
+        n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
+        [ "$((n + members))" -le "$PO_GROUP_CAP" ] || continue
+        name="$(entry_to_name "$entry")"
+        name="${name%.md}"
+        if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
+            printf 'dep\t%s\n' "$name"
+        else
+            printf 'fold\t%s\n' "$name"
+        fi
+        return 0
+    done < <(queue_entries "$BD_QUEUE_DIR")
+    return 0
 }
 
 # bd_sweep_queued <ledger> <item> <issue_num> — flip a zombie queued plan item to skipped,

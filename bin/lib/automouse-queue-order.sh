@@ -104,6 +104,14 @@ queue_entry_for_slug() {
     return 1
 }
 
+# queue_entry_started <queue_dir> <name> — exit 0 when the entry has started:
+# a run left .attempts or .failure, or a runner holds <name>.lock. An iced or
+# removed plan has no queue entry, so callers check membership first.
+queue_entry_started() {
+    local dir=$1 name=$2
+    [ -e "$dir/$name.attempts" ] || [ -e "$dir/$name.failure" ] || [ -e "$dir/$name.lock" ]
+}
+
 # queue_entries [dir] — entry filenames in run order. The one place order is read.
 queue_entries() {
     local dir="${1:-$QUEUE_DIR}" f

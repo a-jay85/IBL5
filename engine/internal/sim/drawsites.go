@@ -11,7 +11,7 @@ var DrawSites = map[string]string{
 	"sim.(*gameState).maybeInjure":             "",
 	"sim.(*gameState).rebound":                 "",
 	"sim.(*gameState).resolveFoulAt":           "",
-	"sim.(*gameState).resolveTurnoverPath":     "",
+	"sim.(*gameState).resolveTurnoverPath":     "FUN_005c6100",
 	"sim.(*gameState).runTransitionPossession": "",
 	"sim.(*gameState).threePtShot":             "",
 	"sim.bucket3Weight":                        "",

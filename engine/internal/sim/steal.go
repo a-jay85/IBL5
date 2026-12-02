@@ -2,6 +2,7 @@ package sim
 
 import (
 	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // The live JSB 5.60 code-4 turnover path (live trace
@@ -60,12 +61,15 @@ func turnoverPool(offense *teamState) float64 {
 // tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
 // toward the offense's team fouls, and shoots no free throws. JSB picks the
 // stealer from the same steal roll, and so does this port (pickStealerFromRoll).
+// The offensive-foul draw comes from FUN_005c6100 and reads r.Raw(), so a
+// replay logs api "raw", the form the JSB draw log matches. It scales the raw
+// value to [0, 1) the way that routine does.
 func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt, code outcomeCode) bool {
 	gs.emit(result.Event{
 		Kind: result.EventTurnover, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID,
 	})
-	offensiveFoul := gs.rng.Float64() < offensiveFoulOnTurnover
+	offensiveFoul := float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover
 	gs.maybeInjure(offense, bh) // per-turnover injury check on the committer
 	if offensiveFoul {
 		offense.teamFouls++

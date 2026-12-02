@@ -304,6 +304,9 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 // the first qualifying seed to 1216, so the bound was raised 1000 → 1500.
 // The pl-0025 opening-team fix swapped the start side again. The scan still
 // finds a qualifying seed under the 1500 bound.
+// The pl-0009 port moved the turnover path's offensive-foul draw to a raw draw,
+// which pushed the first qualifying seed to 1977, so the bound was raised
+// 1500 → 2500.
 //
 // Guard against a broken removal: if a fouled-out C kept playing it would log
 // GameMIN == max in every foul-out game, so no seed would ever qualify and the
@@ -311,7 +314,7 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 // proof that removal fired. (Stub-validated: disabling foul-out removal in
 // substitution.go makes this test fail, confirming the guard is live.)
 func TestSimulate_FoulOutStopsMinutes(t *testing.T) {
-	for seed := uint64(1); seed <= 1500; seed++ {
+	for seed := uint64(1); seed <= 2500; seed++ {
 		g := Simulate(rotationBundle(), seed).Games[0]
 
 		maxMin := 0
@@ -329,7 +332,7 @@ func TestSimulate_FoulOutStopsMinutes(t *testing.T) {
 			}
 		}
 	}
-	t.Fatal("no seed in [1,1500] produced a lone-C foul-out that reduced minutes below " +
+	t.Fatal("no seed in [1,2500] produced a lone-C foul-out that reduced minutes below " +
 		"the whole-game max (foul-out removal broken, or the fixture no longer forces a " +
 		"mid-game center foul-out — re-scan and re-tune the bound as prior RNG shifts did)")
 }

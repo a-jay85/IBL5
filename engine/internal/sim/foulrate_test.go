@@ -26,16 +26,19 @@ const (
 // rare (0.018 to 0.081 across 400-game seed blocks), so that band is noise-wide.
 // Re-captured 2026-12-02: the pl-0011 play-outcome selector port. Putbacks now
 // retry a 3pt or turnover pick, and each selector pass draws a fallback roll.
+// Re-captured 2026-12-02: the pl-0009 port moved the turnover path's
+// offensive-foul draw to a raw draw. The odds stay 0.1, but the seeded stream
+// shifts, so every later draw moves.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.802, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.210, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.865, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.193, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.848, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.033, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.013, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.065, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.815, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.050, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.458, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(0.950, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

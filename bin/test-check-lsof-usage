@@ -358,5 +358,30 @@ want_rc "35 unterminated_heredoc_exits_2" 2
 want "35 unterminated_heredoc_exits_2 reason" "unterminated"
 want "35 unterminated_heredoc_exits_2 verdict" "scanner failed"
 
+# 36: the marker sits only on the grep line of a two-line pipeline
+mkcase marker_on_grep_line <<'FIX'
+if lsof -nP -iTCP:80 -sTCP:LISTEN \
+    | grep -qv x; then :; fi # lsof-ok: only the exit code of a fixture is read
+FIX
+run marker_on_grep_line
+want_rc "36 marker_on_grep_line" 0
+want "36 marker_on_grep_line count" "ok: 1 lsof invocation(s)"
+
+# 37: an unterminated single quote exits 2
+mkcase unterminated_single_quote <<'FIX'
+echo 'never closed
+FIX
+run unterminated_single_quote
+want_rc "37 unterminated_single_quote" 2
+want "37 unterminated_single_quote reason" "unterminated"
+
+# 38: an unterminated double quote exits 2
+mkcase unterminated_double_quote <<'FIX'
+echo "never closed
+FIX
+run unterminated_double_quote
+want_rc "38 unterminated_double_quote" 2
+want "38 unterminated_double_quote reason" "unterminated"
+
 printf 'PASS %d / FAIL %d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -63,3 +63,5 @@ Each entry also denies its descendants. Reading an ancestor as a whole object, s
 actionlint in `bin/lint-workflows` already flags its own list in workflow files. This gate adds the fields actionlint misses, the composite actions actionlint cannot lint, and `actions/github-script` bodies.
 
 `steps.*.outputs.*` and `needs.*.outputs.*` still pass. Expressions outside `run:` and `script:` bodies stay out of scope.
+
+The gate has one known gap. It looks for a literal `${{` opener. A double-quoted YAML value can spell the opener with an escape such as `${{`, and YAML decodes that to `$` before GitHub reads expressions. The gate never sees an expression there, so the backslash rule never runs. The harness has no case for this shape. A follow-up backlog issue covers closing it.

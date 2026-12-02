@@ -101,4 +101,5 @@ func TestTracePinnedPl0030StealTextDraws(t *testing.T) {
 			t.Fatalf("record %d: ret %d, want the third argument %d", i, *out.Ret, in.Args[2])
 		}
 	}
+	t.Logf("pinned %d capture records", len(c.Records))
 }

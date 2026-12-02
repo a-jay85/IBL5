@@ -21,7 +21,9 @@ permissions:
 jobs:
   recheck:
     # Dependabot runs get no CI_PAT, and dependabot PRs are exempt from the recheck anyway.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login != 'dependabot[bot]'
+    # Fork PR runs on pull_request get no secrets either, so they skip too. A same-repo PR
+    # that still lacks the token fails at the CI_PAT check below.
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

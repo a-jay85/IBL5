@@ -276,6 +276,7 @@ wf_lacks() {
 wf_has "pull_request trigger" -x '  pull_request:'
 wf_lacks "no pull_request_target trigger" -E '^  pull_request_target:'
 wf_has "dependabot runs skipped" -F "!= 'dependabot[bot]'"
+wf_has "fork PR runs skipped" -F "&& github.event.pull_request.head.repo.full_name == github.repository)"
 wf_has "synchronize only" -F 'types: [synchronize]'
 wf_has "master base only" -F 'branches: [master]'
 wf_has "checkout pins ref master" -x '          ref: master'

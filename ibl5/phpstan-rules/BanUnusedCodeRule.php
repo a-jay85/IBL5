@@ -20,6 +20,10 @@ use PHPStan\Rules\RuleErrorBuilder;
  * based: a dead method whose name is used elsewhere goes unreported, and a call
  * the rule can read never produces a false positive.
  *
+ * PHPStan re-runs this rule only when collected declarations change, so a finding
+ * from a warm result cache can outlive the caller that fixes it. Delete
+ * `ibl5/tmp/resultCache.php` when a finding looks stale.
+ *
  * @implements Rule<CollectedDataNode>
  */
 final class BanUnusedCodeRule implements Rule

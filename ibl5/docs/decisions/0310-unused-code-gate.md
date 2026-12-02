@@ -29,9 +29,14 @@ The method rule skips private methods, magic methods, and methods that implement
 - Positive: the escape sits on the method, so it cannot drift from the code it excuses.
 - Negative: the name-based check misses a dead method whose name is used elsewhere, for example `toArray` and `reset` in production. It also misses a method that only a test calls, a never-overridden default, and shell code.
 - Baselines taken before the cleanup: Slevomat reported 60 unused imports and shipmonk reported 661 methods.
+- Negative: PHPStan's result cache can hide a new caller. The unreferenced-method rule only re-runs when a declaring file changes, so a finding from a warm cache can outlive the caller that fixes it. A probe that deleted a caller still showed the old finding. Deleting `ibl5/tmp/resultCache.php` clears it. CI keys its cache on `phpstan-rules/**`, so a rule change starts fresh.
 
 ## References
 
 - `ibl5/phpstan-rules/BanUnusedImportRule.php`
 - `ibl5/tests/PHPStanRules/BanUnusedImportRuleTest.php`
+- `ibl5/phpstan-rules/BanUnusedCodeRule.php`
+- `ibl5/phpstan-rules/MethodDeclarationCollector.php`
+- `ibl5/tests/PHPStanRules/BanUnusedCodeRuleTest.php`
 - `ibl5/phpstan.neon`
+- `ibl5/phpstan-tests.neon`

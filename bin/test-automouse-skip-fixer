@@ -645,6 +645,7 @@ test_stamp_moved() {
     check_eq "touched link: one notice" 1 "$(notices_n)"
     if grep -q 'did not ship' "$T/notices"; then ok "notice holds did not ship"; else bad "no did-not-ship notice: $(cat "$T/notices")"; fi
     no_call 'post-plan-now' "touched link: no ship"
+    if [ "$(cat "$PLANF"; printf x)" = "${FX_BASE_PLAN}x" ]; then ok "touched link: live plan untouched"; else bad "touched link: the fixer changed the live plan"; fi
     outcome_is superseded "touched link: outcome superseded"
 }
 
@@ -852,6 +853,7 @@ test_runner_text() {
     if grep -qF "''" "$r"; then bad "runner holds an empty argument"; else ok "runner holds no empty argument"; fi
     check_eq "dry mode calls launchctl 0 times" 0 "$(hk_lctl)"
     case "$HKRESULT" in "OWNED=0 SLUGS=") ok "dry mode owns no skip" ;; *) bad "dry mode result [$HKRESULT]" ;; esac
+    check_eq "dry mode keeps no launched claim" 0 "$(hk_claims p1)"
 }
 
 test_account_guard() {

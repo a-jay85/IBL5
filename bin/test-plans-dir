@@ -351,37 +351,70 @@ done
 check "26d no bin test outside the allowlist hard-codes a /tmp runner log" \
     "none" "${SHARED_LOG_LEAKS:-none}"
 
-# --- 27. zsh: the resolver must source and run under zsh (backlog#2154) -----------
-# The /post-plan Phase 5.5 blocks run in the Bash tool shell, which is zsh on the Mac.
-# A missing zsh is a failure, never a skip. IBL_TEST_ZSH overrides the PATH lookup;
-# set-but-empty means "no zsh" so the fail branch stays testable.
-if [ -n "${IBL_TEST_ZSH+x}" ]; then ZSH_BIN="$IBL_TEST_ZSH"; else ZSH_BIN="$(command -v zsh || true)"; fi
+# --- 27. zsh can source the lib and resolve plans (backlog#2154) ---------------
+# The /post-plan Phase 5.5 skill blocks source this lib in the Bash tool shell, which
+# is zsh on the Mac. IBL_TEST_ZSH unset: look zsh up on PATH. Set but empty, or not
+# executable: case 27 fails. CI installs zsh in the harness job, so a skip there
+# would hide a regression.
+ZSH_BIN="${IBL_TEST_ZSH-$(command -v zsh 2>/dev/null || true)}"
+LIB="$ROOT/bin/lib/plan-resolve.sh"
 if [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
-    check "27 zsh is installed (CI installs it; Mac has it)" "found" "missing"
+    check "27 zsh found (IBL_TEST_ZSH='${IBL_TEST_ZSH-<unset>}'; install zsh)" "found" "missing"
 else
-    LIB="$ROOT/bin/lib/plan-resolve.sh"
-    PD="$TMP/z-plans"; mkdir -p "$PD"
-    : > "$PD/20260101-demo-slug.md"
-    : > "$PD/real-slug.md"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR=/tmp/zseam "$ZSH_BIN" -f -c 'source "$1"; plans_dir PLAN_DIR' _ "$LIB" 2>&1)"
-    check "27a zsh plans_dir reads the seam" "/tmp/zseam" "$out"
-    out="$(env -i PATH="$PATH" HOME="$HOME" "$ZSH_BIN" -f -c 'source "$1"; plans_dir PLAN_DIR' _ "$LIB" 2>&1)"
-    check "27a zsh plans_dir default" "$HOME/claude-plans" "$out"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=real-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>&1; printf "%s|%s" "$PLAN_FILE" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
-    check "27b zsh resolves a bare plan (unmatched variant glob stays literal)" "$PD/real-slug.md|" "$out"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=demo-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; printf "%s|%s" "$PLAN_FILE" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
-    check "27d zsh adopts a slug-drift plan" "$PD/20260101-demo-slug.md|20260101-demo-slug.md" "$out"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=nothing-here "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; printf "[%s]" "$PLAN_FILE"' _ "$LIB")"
-    check "27d zsh no match stays plan-blind" "[]" "$out"
-    rm -f "$TMP/pwned"
-    out="$(env -i PATH="$PATH" HOME="$HOME" "$ZSH_BIN" -f -c 'source "$1"; plans_dir "X; touch $2" 2>/dev/null; printf "%s" "$?"' _ "$LIB" "$TMP/pwned")"
-    check "27c hostile seam name returns 2" "2" "$out"
-    check "27c hostile seam name runs nothing" "no" "$([ -e "$TMP/pwned" ] && echo yes || echo no)"
-    : > "$PD/.hidden-demo-slug.md"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=demo-slug "$ZSH_BIN" -f -c 'setopt glob_dots; source "$1"; resolve_plan_file 2>/dev/null; printf "%s" "$PLAN_SLUG_DRIFT"' _ "$LIB")"
-    check "27f caller glob_dots does not change the drift verdict" "20260101-demo-slug.md" "$out"
-    out="$(env -i PATH="$PATH" HOME="$HOME" PLAN_DIR="$PD" PLAN_SLUG=real-slug "$ZSH_BIN" -f -c 'source "$1"; resolve_plan_file 2>/dev/null; [[ -o nomatch ]] && printf on || printf off' _ "$LIB")"
-    check "27e emulate -L restores the caller's options" "on" "$out"
+    zrun() { env -i PATH="$PATH" HOME="$HOME" "$@"; }
+    b() { zrun bash -c "$@"; }
+    z() { zrun "$ZSH_BIN" -f -c "$@"; }
+    # 27a. File-scope PLAN_DIR under zsh, the same three states as case 14.
+    check "27a zsh PLAN_DIR unset -> default" "$DEFAULT" \
+        "$(zrun "$ZSH_BIN" -f -c 'source "$1"; print -r -- "$PLAN_DIR"' _ "$LIB")"
+    check "27a zsh PLAN_DIR preset kept" "/tmp/pre" \
+        "$(zrun PLAN_DIR=/tmp/pre "$ZSH_BIN" -f -c 'source "$1"; print -r -- "$PLAN_DIR"' _ "$LIB")"
+    check "27a zsh PLAN_DIR empty -> default" "$DEFAULT" \
+        "$(zrun PLAN_DIR= "$ZSH_BIN" -f -c 'source "$1"; print -r -- "$PLAN_DIR"' _ "$LIB")"
+    # 27b. Seams are read in order; the first non-empty one wins. Sourcing sets PLAN_DIR,
+    # so unset it to make the second seam the first non-empty one.
+    check "27b zsh second seam wins" "/tmp/second" \
+        "$(zrun PLANS_DIR=/tmp/second "$ZSH_BIN" -f -c 'source "$1"; unset PLAN_DIR; plans_dir PLAN_DIR PLANS_DIR' _ "$LIB")"
+    # 27c. A seam name that would inject code through eval is refused before eval runs.
+    for runner in b z; do
+        rm -f "$TMP/pwned"
+        out="$("$runner" 'source "$1"; plans_dir "$2" 2>/dev/null; echo "rc=$?"' _ "$LIB" "x:-}; touch $TMP/pwned; : \${x")"
+        check "27c $runner hostile seam name -> rc 2" "rc=2" "$out"
+        check "27c $runner hostile seam name runs nothing" "absent" \
+            "$([ -e "$TMP/pwned" ] && echo present || echo absent)"
+    done
+    # 27d. resolve_plan_file fixtures: bash and zsh print the same expected table.
+    # Only bare alpha.md exists for alpha, so alpha-*.md matches nothing (zsh nomatch).
+    D="$TMP/zplans"; mkdir -p "$D"
+    for f in alpha beta beta-2 beta-10 beta-shared-context pre-gamma .dot-gamma \
+             x-delta y-delta -eps; do
+        : > "$D/$f.md"
+    done
+    RUNNER='PLAN_DIR=$2; . "$1"; shift 2; while [ $# -gt 0 ]; do PLAN_SLUG=$1; PLAN_FILE=$2; shift 2; resolve_plan_file 2>/dev/null; printf "%s:%s:%s\n" "$PLAN_SLUG" "$PLAN_FILE" "$PLAN_SLUG_DRIFT"; done'
+    CASES=(alpha "" beta "" gamma "" delta "" eps "" none-here "" \
+           delta "$D/missing.md" delta "$D/alpha.md")
+    EXPECT="alpha:$D/alpha.md:
+beta:$D/beta-10.md:
+gamma:$D/pre-gamma.md:pre-gamma.md
+delta::
+eps::
+none-here::
+delta::
+delta:$D/alpha.md:"
+    for runner in b z; do
+        out="$("$runner" "$RUNNER" _ "$LIB" "$D" "${CASES[@]}")"; rc=$?
+        check "27d $runner resolve exit" "0" "$rc"
+        check "27d $runner resolve table" "$EXPECT" "$out"
+    done
+    # 27e. The caller's zsh options survive the call (emulate -L scopes them).
+    check "27e zsh caller options survive resolve_plan_file" "nomatch-on
+shwordsplit-off" \
+        "$(z 'PLAN_DIR=$2; . "$1"; PLAN_SLUG=none-here; resolve_plan_file 2>/dev/null; [[ -o nomatch ]] && print nomatch-on; [[ -o shwordsplit ]] || print shwordsplit-off' _ "$LIB" "$D")"
+    # 27f. Interactive-profile options in the caller do not change the result.
+    # glob_dots would let *-gamma.md match .dot-gamma.md and make gamma ambiguous.
+    out="$(z 'setopt extended_glob glob_dots warn_create_global; '"$RUNNER" _ "$LIB" "$D" "${CASES[@]}")"; rc=$?
+    check "27f zsh with profile options: exit" "0" "$rc"
+    check "27f zsh with profile options: table" "$EXPECT" "$out"
 fi
 
 h_done

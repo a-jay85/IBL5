@@ -1924,31 +1924,58 @@ fi
 echo "removed-guards cases: $_rg_pass passed, $_rg_fail failed"
 # --- end removed-guards shared case table ---
 
-# --- zsh-p55: the two Phase 5.5 blocks that source plan-resolve.sh run under zsh ---
-# The Bash tool shell is zsh on the Mac (backlog#2154). A missing zsh fails here, never
-# skips. IBL_TEST_ZSH overrides the PATH lookup; set-but-empty means "no zsh".
-if [ -n "${IBL_TEST_ZSH+x}" ]; then _ZSH_BIN="$IBL_TEST_ZSH"; else _ZSH_BIN="$(command -v zsh || true)"; fi
-if [ -z "$_ZSH_BIN" ] || [ ! -x "$_ZSH_BIN" ]; then
-    echo "FAIL: zsh-p55 setup — zsh is not installed (CI installs it; the Mac has it)"; FAILED=1
+# --- zsh: Phase 5.5 blocks that source bin/lib/plan-resolve.sh (backlog#2154) ---
+# The skill runs these blocks in the Bash tool shell, which is zsh on the Mac. The plan
+# fixture is a bare <slug>.md only, so the lib's <slug>-*.md glob matches nothing: the
+# zsh nomatch case. IBL_TEST_ZSH works as in bin/test-plans-dir case 27.
+ZSH_BIN="${IBL_TEST_ZSH-$(command -v zsh 2>/dev/null || true)}"
+if [ -z "$ZSH_BIN" ] || [ ! -x "$ZSH_BIN" ]; then
+    echo "FAIL: zsh-p55 — zsh not found (IBL_TEST_ZSH='${IBL_TEST_ZSH-<unset>}'); install zsh"
+    FAILED=1
 else
-    _ZP_DIR="$BASE_TMP/zsh-p55-plans"; mkdir -p "$_ZP_DIR"
-    printf -- '---\nauto_merge: false\n---\n# zsh plan\n' > "$_ZP_DIR/zsh-p55-slug.md"
-    printf '{"number":2154}' > "$BASE_TMP/zsh-p55-fixture.json"
-    _ZP_STEP1="$(extract_block 'PLAN_SHA256=none' "$P55_SKILL")"
-    _ZP_GATE="$(extract_block '# phase 5.5 re-review skip gate' "$P55_SKILL")"
-    if [ -z "$_ZP_STEP1" ] || [ -z "$_ZP_GATE" ]; then
-        echo "FAIL: zsh-p55 setup — a Phase 5.5 block was not found in $P55_SKILL"; FAILED=1
-    else
-        _zp_out="$(cd "$REPO_ROOT" && PATH="$SHIMD:$PATH" GH_PR_FIXTURE="$BASE_TMP/zsh-p55-fixture.json" \
-            PLAN_DIR="$_ZP_DIR" PLAN_SLUG=zsh-p55-slug "$_ZSH_BIN" -f -c "$_ZP_STEP1" 2>&1)"
-        if grep -qE 'PLAN_SHA256=[0-9a-f]{64}( |$)' <<< "$_zp_out"; then echo "ok: zsh-p55-step1-resolves-plan"
-        else echo "FAIL: zsh-p55-step1-resolves-plan — got: $_zp_out"; FAILED=1; fi
-        _zp_out="$(cd "$REPO_ROOT" && PLAN_DIR="$_ZP_DIR" PLAN_SLUG=zsh-p55-slug "$_ZSH_BIN" -f -c "$_ZP_GATE" 2>&1)"
-        if grep -qxF 'RE_REVIEW=skip' <<< "$_zp_out"; then echo "ok: zsh-p55-skip-gate-reads-plan"
-        else echo "FAIL: zsh-p55-skip-gate-reads-plan — got: $_zp_out"; FAILED=1; fi
-    fi
+    ZD="$(mktemp -d)"
+    mkdir -p "$ZD/plans" "$ZD/shim"
+    printf -- '---\nauto_merge: false\n---\n# fixture\n' > "$ZD/plans/zsh-fixture.md"
+    printf '#!/bin/sh\necho 4242\n' > "$ZD/shim/gh"; chmod +x "$ZD/shim/gh"
+    ZSHA="$(shasum -a 256 "$ZD/plans/zsh-fixture.md" | cut -c1-64)"
+    B55S1="$(extract_block 'PLAN_SHA256=none' "$P55_SKILL")"
+    B55RR="$(extract_block '# phase 5.5 re-review skip gate' "$P55_SKILL")"
+    # extract_block joins every fence that holds the marker, so each marker must select
+    # exactly one block, starting where expected, that calls the resolver once.
+    p55_shape() { # <name> <first-line-prefix> <block>
+        local first n
+        first="$(printf '%s\n' "$3" | head -n 1)"
+        n="$(printf '%s\n' "$3" | grep -c '^resolve_plan_file$')"
+        case "$first" in "$2"*) ;; *) n="first-line:$first" ;; esac
+        if [ "$n" = 1 ]; then echo "ok: zsh-p55-$1 block shape"
+        else echo "FAIL: zsh-p55-$1 block shape — marker drifted ($n)"; FAILED=1; fi
+    }
+    p55_shape s1 'PR_NUM=$(gh pr view' "$B55S1"
+    p55_shape rr '# phase 5.5 re-review skip gate' "$B55RR"
+    p55_run() { # <bash|zsh> <slug> <block>; runs from the repo root so the block sources this tree's lib
+        local blk="$3"
+        if [ "$1" = zsh ]; then set -- "$2" "$ZSH_BIN" -f -c "$blk"; else set -- "$2" bash -c "$blk"; fi
+        local slug="$1"; shift
+        ( cd "$REPO_ROOT" && env -i PATH="$ZD/shim:$PATH" HOME="$ZD" PLAN_DIR="$ZD/plans" \
+            PLAN_SLUG="$slug" "$@" 2>/dev/null )
+    }
+    p55_expect() { # <case> <rc:stdout pattern> <rc> <stdout>
+        # shellcheck disable=SC2254  # $2 is a glob pattern on purpose
+        case "$3:$4" in $2) echo "ok: zsh-p55-$1" ;;
+            *) echo "FAIL: zsh-p55-$1 — rc $3, stdout '$4'"; FAILED=1 ;; esac
+    }
+    for sh in bash zsh; do
+        out="$(p55_run "$sh" zsh-fixture "$B55S1")"; rc=$?
+        p55_expect "s1-$sh-plan" "0:PR_NUM=4242 *PLAN_SHA256=$ZSHA" "$rc" "$out"
+        out="$(p55_run "$sh" no-such-slug "$B55S1")"; rc=$?
+        p55_expect "s1-$sh-blind" "0:PR_NUM=4242 *PLAN_SHA256=none" "$rc" "$out"
+        out="$(p55_run "$sh" zsh-fixture "$B55RR")"; rc=$?
+        p55_expect "rr-$sh-plan" "0:RE_REVIEW=skip" "$rc" "$out"
+        out="$(p55_run "$sh" no-such-slug "$B55RR")"; rc=$?
+        p55_expect "rr-$sh-blind" "0:RE_REVIEW=spawn" "$rc" "$out"
+    done
+    rm -rf "$ZD"
 fi
-# --- end zsh-p55 ---
 
 if [ "$FAILED" -eq 0 ]; then
     echo "All post-plan block checks passed."

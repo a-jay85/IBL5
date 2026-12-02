@@ -143,7 +143,18 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           bin/check-prose --self-test
-          bin/check-prose --since=${{ github.event.pull_request.base.sha }}
+          # HEAD^1 is the master the PR merge commit was built on; the stored
+          # base.sha can be older and would read master's newer lines as the PR's.
+          bin/check-prose --since=HEAD^1
+
+      # --- doc-count gate: on-touch only. Checks the line, test and byte counts a
+      # PR adds to docs and bin/ comments against the tree (backlog#1619). Hard gate.
+      # The checkout is the PR merge commit, so HEAD^1 is the master it was built on.
+      # The stored base.sha can be older than that, and then master's newer lines
+      # would be read as this PR's own. ---
+      - name: Run bin/check-doc-counts (added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: bin/check-doc-counts --since=HEAD^1
 
       # --- PR body shape gate: UNCONDITIONAL (no path filter). Must run on every
       # PR regardless of which files changed — a prose ## Manual Testing section

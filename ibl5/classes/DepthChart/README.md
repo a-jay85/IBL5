@@ -149,7 +149,7 @@ vendor/bin/phpunit
 ```
 
 ### Test Coverage
-- PHPUnit reports 204 tests and 758 assertions across the 14 files in `tests/DepthChart/` (December 2026)
+- Tests live in `ibl5/tests/DepthChart/`. Run `vendor/bin/phpunit tests/DepthChart` from `ibl5/` for the current count.
 - Covers validation, processing, repository writes, submission ownership and roster checks, and view rendering
 - Tests for regular season and playoff validation rules
 - Tests for detecting invalid configurations

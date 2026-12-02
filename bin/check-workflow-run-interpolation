@@ -68,6 +68,34 @@ read -r -d '' PROG <<'AWK_EOF' || true
 # typed[] holds only inputs declared type: boolean or type: number.
 FNR == 1 { pass++; inrun = 0; collecting = 1; lastkey = ""; bkey = "run"; pend = "" }
 
+BEGIN {
+  # Untrusted event data. Each entry denies itself and every descendant, and
+  # denies each ancestor read as a whole object, such as toJSON(github.event).
+  # actionlint 1.7.12 BuiltinUntrustedInputs:
+  d = "github.head_ref github.event.issue.title github.event.issue.body"
+  d = d " github.event.pull_request.title github.event.pull_request.body"
+  d = d " github.event.pull_request.head.ref github.event.pull_request.head.label"
+  d = d " github.event.pull_request.head.repo.default_branch github.event.comment.body"
+  d = d " github.event.review.body github.event.review_comment.body"
+  d = d " github.event.pages.*.page_name github.event.commits.*.message"
+  d = d " github.event.commits.*.author.email github.event.commits.*.author.name"
+  d = d " github.event.head_commit.message github.event.head_commit.author.email"
+  d = d " github.event.head_commit.author.name github.event.discussion.title"
+  d = d " github.event.discussion.body"
+  # Fields actionlint does not flag:
+  d = d " github.event.workflow_run.head_branch github.event.workflow_run.display_title"
+  d = d " github.event.workflow_run.head_commit github.event.workflow_run.pull_requests.*.head.ref"
+  d = d " github.event.check_suite.head_branch github.event.check_run.check_suite.head_branch"
+  d = d " github.event.workflow_job.head_branch github.event.client_payload github.event.inputs"
+  d = d " github.ref github.ref_name github.event.ref github.event.label"
+  d = d " github.event.release.name github.event.release.body github.event.release.tag_name"
+  d = d " github.event.head_commit.committer github.event.commits.*.committer"
+  d = d " github.event.changes github.event.answer.body"
+  d = d " github.event.pull_request.head.repo.description github.event.pull_request.head.repo.homepage"
+  d = d " github.event.workflow_run.head_repository.description github.event.workflow_run.head_repository.homepage"
+  ndeny = split(d, DENY, " ")
+}
+
 # envref(x, lc): first env.* or string inputs.* reference in x, else "".
 # lc=1 reads typedl[] (lower-cased names) for the canonical pass.
 function envref(x, lc,    rest, off, abs, pc, ref, name) {
@@ -108,10 +136,50 @@ function canon(e,    c, inner) {
   return c
 }
 
+# overlap(p, d): 1 when one dotted path is a prefix of the other; * matches any segment.
+function overlap(p, d,    P, D, np, nd, n, i) {
+  np = split(p, P, ".")
+  nd = split(d, D, ".")
+  n = (np < nd) ? np : nd
+  for (i = 1; i <= n; i++)
+    if (P[i] != D[i] && P[i] != "*" && D[i] != "*") return 0
+  return 1
+}
+
+# denyref(c): first github.* reference in canonical c that overlaps a DENY entry.
+function denyref(c,    rest, off, abs, pre, post, ref, i) {
+  rest = c
+  off = 0
+  while (match(rest, /github(\.[a-z0-9_*-]+)*/)) {
+    abs = off + RSTART
+    pre = (abs > 1) ? substr(c, abs - 1, 1) : ""
+    ref = substr(rest, RSTART, RLENGTH)
+    post = substr(rest, RSTART + RLENGTH, 1)
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    if (pre ~ /[a-z0-9_.-]/ || post ~ /[a-z0-9_-]/) continue
+    for (i = 1; i <= ndeny; i++)
+      if (overlap(ref, DENY[i])) { hitd = DENY[i]; return ref }
+  }
+  return ""
+}
+
 # check(e, lineno): judge one ${{ }} expression. Returns 1 when it reported.
 function check(e, lineno,    c, ref) {
   if (strict) {
     printf "%s:%d: %s in a %s: body of a pull_request_target workflow; any ${{ }} there is shell-injectable, pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, e, bkey
+    fail = 1
+    return 1
+  }
+  if (index(e, "\\")) {
+    printf "%s:%d: %s holds a backslash in a %s: body expression; a YAML escape there can spell any field, write it without one\n", FILENAME, lineno, e, bkey
+    fail = 1
+    return 1
+  }
+  c = canon(e)
+  ref = denyref(c)
+  if (ref != "") {
+    printf "%s:%d: ${{ %s }} reads untrusted event data (deny-list entry %s) inside a %s: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref, hitd, bkey
     fail = 1
     return 1
   }

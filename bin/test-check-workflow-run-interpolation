@@ -302,7 +302,7 @@ jobs:
     steps:
       - name: A
         run: |
-          echo ${{ github.event.inputs.x }} ${{ steps.a.outputs.env }}')"
+          echo ${{ needs.a.outputs.inputs.x }} ${{ steps.a.outputs.env }}')"
 run_case "skips dotted prefix" 0 "$f"
 
 # --- one report per offending line ----------------------------------------------
@@ -524,6 +524,79 @@ jobs:
 run_case "strict mode flags a }-holding expression" 1 "$f"
 grep -qF -- "format('{0}', github.sha)" <<< "$out" \
   || h_fail "strict report names the whole expression" "got: $out"
+
+# --- deny-list: every entry and every spelling fails ---
+deny_forms=(
+  github.head_ref github.event.issue.title github.event.issue.body
+  github.event.pull_request.title github.event.pull_request.body
+  github.event.pull_request.head.ref github.event.pull_request.head.label
+  github.event.pull_request.head.repo.default_branch github.event.comment.body
+  github.event.review.body github.event.review_comment.body
+  "github.event.pages[0].page_name" "github.event.commits[0].message"
+  "github.event.commits.*.author.email" "github.event.commits[1].author.name"
+  github.event.head_commit.message github.event.head_commit.author.email
+  github.event.head_commit.author.name github.event.discussion.title github.event.discussion.body
+  github.event.workflow_run.head_branch github.event.workflow_run.display_title
+  github.event.workflow_run.head_commit.message "github.event.workflow_run.pull_requests[0].head.ref"
+  github.event.check_suite.head_branch github.event.check_run.check_suite.head_branch
+  github.event.workflow_job.head_branch github.event.client_payload.sim github.event.inputs.x
+  github.ref github.ref_name github.event.ref github.event.label.name
+  github.event.release.name github.event.release.body github.event.release.tag_name
+  "github['head_ref']" "github.event['pull_request']['title']" "github [ 'head_ref' ]"
+  "GitHub.Head_Ref" "github . head_ref" "format('{0}', github.head_ref)"
+  github "toJSON(github)" "toJSON(github.event)" "toJSON(github.event.pull_request)"
+  "github.event.*.body" "fromJSON(toJSON(github)).head_ref"
+  "github.event.commits[github.run_attempt].message"
+  "contains(github.event.pull_request.title, 'x')"
+  github.event.head_commit.committer.name "github.event.commits[0].committer.email"
+  github.event.changes.title.from github.event.answer.body
+  github.event.pull_request.head.repo.description github.event.pull_request.head.repo.homepage
+  github.event.workflow_run.head_repository.description
+  github.event.workflow_run.head_repository.homepage
+)
+for x in "${deny_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
+
+# --- near-misses: trusted fields stay allowed in every spelling ---
+allow_forms=(
+  github.base_ref github.event.before github.event.pull_request.base.sha
+  github.event.pull_request.number github.event.repository.default_branch
+  github.event_name github.repository github.run_attempt github.run_id
+  github.server_url github.sha github.workspace github.event.pull_request.head.sha
+  job.status matrix.os runner.os secrets.GITHUB_TOKEN steps.github.outputs.head_ref
+  "format('github.head_ref {0}', github.sha)" "github['sha']" "github . sha"
+  "github.event.workflow_run.pull_requests[0].number"
+  github.event.pull_request.head.repo.full_name
+  github.event.workflow_run.head_repository.full_name
+)
+for x in "${allow_forms[@]}"; do expr_case "allows $x" 0 "$x"; done
+
+f="$(write_wf 'name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "echo ${{ github.head_ref }}"')"
+run_case "flags a \\u005f escape that spells a denied field" 1 "$f"
+f="$(write_wf 'name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "echo ${{ format('"'"'\x27{0}\x27'"'"', github.sha) }}"')"
+run_case "flags a \\x27 escape that reopens a literal" 1 "$f"
+
+f="$(write_wf 'name: c
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "${{ github.head_ref }}"')"
+run_case "denies github.head_ref in a composite action" 1 "$f"
+for tok in ":6:" "untrusted event data" "deny-list entry github.head_ref"; do
+  grep -qF -- "$tok" <<< "$out" || h_fail "composite deny report names $tok" "got: $out"
+done
 
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?

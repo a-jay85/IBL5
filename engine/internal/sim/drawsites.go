@@ -18,7 +18,7 @@ var DrawSites = map[string]string{
 	"sim.dayStartScaledPass":                   "FUN_005c6100",
 	"sim.foulBucketWeightDefQ":                 "FUN_004e3860",
 	"sim.possession":                           "",
-	"sim.possessionTime":                       "",
+	"sim.possessionTime":                       "FUN_005c6100",
 	"sim.randInt":                              "FUN_0047f5a0",
 	"sim.rollMake":                             "",
 	"sim.selectBallHandler":                    "FUN_005c6100",

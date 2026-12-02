@@ -34,16 +34,20 @@ const (
 // before this change already spanned 0.193 to 0.258 (shooting-three) and 0.950
 // to 1.075 (offensive-turnover). After it the same blocks span 0.195 to 0.268
 // and 1.060 to 1.080, so most of the move is seed noise.
+// Re-captured 2026-12-02: the pl-0014 round read the clock jitter draw raw,
+// moved its redraw onto rand_int and took the full-precision steal cap. Across
+// five 200-game seed blocks the shooting-three rate averaged 0.235 before and
+// 0.230 after (0.175 to 0.268), so the fixture block's drop is seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.880, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.268, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.175, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.780, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.422, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.805, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.055, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.460, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.013, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.075, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.022, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

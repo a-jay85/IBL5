@@ -15,16 +15,23 @@ import (
 // offensiveFoulOnTurnover is the share of code-4 turnovers that become offensive fouls.
 const offensiveFoulOnTurnover = 0.1 // const 0.1 at 0x4da7a0, live trace 2026-11-16
 
-// stealCapLeagueSTL48 is the league STL/48 the steal cap reads at runtime,
-// 2.043 in the live trace of the steal roll (row league STL/48, see
-// engine/docs/j27-live-outcome-map-port.md Residuals). JSB keeps one league
-// STL/48 value; the foul-bucket baseline still reads leagueSTL48 (1.834)
-// until that file's owner moves it, so the two stay separate here.
-const stealCapLeagueSTL48 = 2.043
+// stealCapLeagueSTL48 is the league STL/48 the steal cap reads at runtime, at
+// full precision. The live trace of the steal roll rounded it to 2.043 (row
+// league STL/48, see engine/docs/j27-live-outcome-map-port.md Residuals); the
+// pl-0014 capture carries the exact double, and the cap operand on every
+// record equals it × 5 bit for bit. JSB keeps one league STL/48 value; the
+// foul-bucket baseline still reads leagueSTL48 (1.834) until that file's owner
+// moves it, so the two stay separate here.
+const stealCapLeagueSTL48 = 2.043037974683544
 
 // stealCapParam is the steal routine's cap operand: league STL/48 × 5. The
-// steal pool's ceiling is stealCap(stealCapParam).
-const stealCapParam = defQualityCapTeamMult * stealCapLeagueSTL48
+// steal pool's ceiling is stealCap(stealCapParam). JSB multiplies two doubles,
+// so the product rounds once in float64. A Go constant expression is exact and
+// lands one bit away, so stealCapParam is a variable built from float64 values.
+var stealCapParam = stealCapProduct(defQualityCapTeamMult, stealCapLeagueSTL48)
+
+// stealCapProduct returns mult × league rounded once in float64.
+func stealCapProduct(mult, league float64) float64 { return mult * league }
 
 // stealCap is the steal pool's ceiling for cap operand param: param × 1.5.
 func stealCap(param float64) float64 { return param * defQualityCapMultiplier }

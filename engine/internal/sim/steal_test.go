@@ -80,19 +80,20 @@ func TestStealPool_CappedAtDefQualityCeiling(t *testing.T) {
 		def.players[i].RealLifeSTL = 100 // 4400 per 44: far past the cap
 		def.players[i].fatigue = 1
 	}
-	want := defQualityCapMultiplier * defQualityCapTeamMult * stealCapLeagueSTL48
+	want := stealCap(stealCapParam)
 	if got := stealPool(def); got != want {
 		t.Errorf("stealPool = %v, want the cap %v", got, want)
 	}
 }
 
 // Over the cap, stealPool returns the cap built from the live league STL/48,
-// 2.043. The literal pins it so a revert to leagueSTL48 (1.834) fails.
+// 2.043037974683544 (the pl-0014 capture's value). The literal pins it so a
+// revert to leagueSTL48 (1.834) or to the rounded 2.043 fails.
 func TestStealPool_CapUsesLiveLeagueSTL48(t *testing.T) {
 	def := realSTLDefense(5000, 5000, 5000, 5000, 5000)
-	want := defQualityCapMultiplier * defQualityCapTeamMult * 2.043
+	want := defQualityCapMultiplier * defQualityCapTeamMult * 2.043037974683544
 	if got := stealPool(def); math.Abs(got-want) > 1e-12 {
-		t.Errorf("stealPool = %v, want the 2.043 cap %v", got, want)
+		t.Errorf("stealPool = %v, want the 2.043037974683544 cap %v", got, want)
 	}
 }
 

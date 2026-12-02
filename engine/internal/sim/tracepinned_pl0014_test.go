@@ -135,3 +135,64 @@ func TestTracePinnedPl0014StealRoll(t *testing.T) {
 		t.Fatalf("capture must cover a miss, a steal and a capped defense, got %d misses, %d steals, %d capped", misses, steals, capped)
 	}
 }
+
+// pl0014League is the league STL/48 a capture record carries beside the cap
+// operand.
+type pl0014League struct {
+	LeagueSTL48 *float64 `json:"league_stl48"`
+}
+
+// TestTracePinnedPl0014LiveCapOperand pins the steal roll as the live engine
+// runs it. TestTracePinnedPl0014StealRoll feeds stealSlot the captured cap
+// operand, so it passes even when the engine's own operand drifts. This test
+// asserts, per record, that the captured league STL/48 equals
+// stealCapLeagueSTL48, that the captured operand equals stealCapParam bit for
+// bit, and that stealSlot run with the engine's stealCapParam returns the
+// captured ret. It also pins the DrawSites label of the possession-clock draw
+// that follows the steal roll's turn in the week replay: JSB makes that draw
+// through the rand wrapper, so the engine label must be that wrapper too.
+func TestTracePinnedPl0014LiveCapOperand(t *testing.T) {
+	if got := DrawSites["sim.possessionTime"]; got != "FUN_005c6100" {
+		t.Fatalf("DrawSites[sim.possessionTime] = %q, want FUN_005c6100", got)
+	}
+	c := jsbtrace.MustLoad(t, "pl-0014.jsonl")
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
+	}
+	for i, rec := range c.Records {
+		in, out, err := decodePl0014Record(rec.In, rec.Out)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		var lg pl0014League
+		if err := json.Unmarshal(rec.In, &lg); err != nil {
+			t.Fatalf("record %d: decode league: %v", i, err)
+		}
+		if lg.LeagueSTL48 == nil {
+			t.Fatalf("record %d: capture in carries no league_stl48; port blocked", i)
+		}
+		if *lg.LeagueSTL48 != stealCapLeagueSTL48 {
+			t.Fatalf("record %d: league STL/48 %v, engine %v", i, *lg.LeagueSTL48, stealCapLeagueSTL48)
+		}
+		param := pl0014Param(in.Args)
+		if math.Float64bits(param) != math.Float64bits(stealCapParam) {
+			t.Fatalf("record %d: cap operand %v, engine stealCapParam %v", i, param, stealCapParam)
+		}
+
+		def := make([]stealRollInput, 5)
+		off := make([]stealRollInput, 5)
+		for k := range def {
+			d, o := in.Players[k], in.Players[k+5]
+			def[k] = stealRollInput{rate: *d.Stl, energy: *d.Energy}
+			off[k] = stealRollInput{rate: *o.Tov, energy: *o.Energy}
+		}
+		r, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: replay: %v", i, err)
+		}
+		if got := stealSlot(def, off, stealCapParam, r.Raw()); got != *out.Ret {
+			t.Fatalf("record %d: steal slot %d, capture ret %d", i, got, *out.Ret)
+		}
+	}
+	t.Logf("pinned %d capture records", len(c.Records))
+}

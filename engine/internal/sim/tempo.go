@@ -64,25 +64,24 @@ const (
 // itself, each CALL now draws its OWN jittered step from pt, so possessions
 // within a game no longer share one shared length.
 //
-// ROUND-HALF-UP PROVENANCE (5.60-faithful, J23): FUN_004e42e0 (the possession-
-// clock update, jsb560_decompiled.c:98386-98438) truncates its float step via
-// __ftol then adds 1 when the fractional part ≥ 0.5 (`_DAT_00669ef0` = 0.5,
-// confirmed from the raw .rdata bytes 0x3fe0000000000000). This engine uses the
-// `int(x + 0.5)` idiom for that round-half-up throughout.
-//
-// J24 PHASE 2 — HALF-COURT JITTER (RE-derived from FUN_004e42e0's half-court
-// step class, code 6; full derivation in jsb-native/re-artifacts/
+// HALF-COURT JITTER (J24 Phase 2, the clock routine's half-court step class,
+// code 6; full derivation in jsb-native/re-artifacts/
 // jsb-J24-pace-dispersion-RE-20260716.md):
 //
 //	step = round-half-up(pt/2 + U[0,pt))
 //
-// U[0,pt) ports 5.60's `rand() × (1/32768) × pt` — this engine's r.Float64()
-// stands in for that normalized rand() draw. When the draw truncates to
-// exactly pt (i.e. step lands on trunc(pt), which happens for ~1/pt of draws),
-// 5.60 redraws ONCE into {3..23} via r.IntN(21)+3; that single redraw may
-// land back on trunc(pt) again — faithful to the binary, which does not loop.
+// U[0,pt) is JSB's uniform helper: raw × 1/32768 × pt on one raw rand() draw.
+// Round-half-up copies JSB's __ftol truncation plus 1 when the fraction is at
+// least 0.5 (J23). When the step lands on trunc(pt) (about 1/pt of draws), JSB
+// redraws ONCE with rand_int(21)+3. rand_int returns 1..bound (randInt), so the
+// redraw lands in {4..24}. That single redraw may land back on trunc(pt) again;
+// the binary does not loop.
 //
-// OPEN RE SUB-STEP: the binary also gates this redraw on a CEngine+0x30 flag.
+// The jitter draw comes from FUN_005c6100 and reads r.Raw(), so a replay logs
+// api "raw" under the wrapper label the JSB draw log uses. The redraw goes
+// through randInt, which carries rand_int's own label.
+//
+// OPEN RE SUB-STEP: the binary also forces this redraw on a CEngine+0x30 flag.
 // The WRITER is now identified (J17b, objdump 2026-07-20, jsb-native/re-artifacts/
 // jsb-J17-forcing-gate-RE-20260720.md): three direct movb $imm8,0x30(esi) sites
 // at VA 0x4d88a0/0x4d88cf (=1 when the possessing team is leading and forcedMake
@@ -92,15 +91,22 @@ const (
 // be designed + re-validated against the pace gates alongside the fast-class
 // share gap. See the NO-GO block above.
 func possessionTime(baseTime float64, r *rng.RNG) int {
+	// Ports the half-court step of the possession-clock update FUN_004e42e0
+	// (jsb560_decompiled.c:98386-98438); the 0.5 threshold is _DAT_00669ef0,
+	// confirmed from the raw .rdata bytes 0x3fe0000000000000.
 	pt := (2.0 - tempoFactor) * baseTime
 	if pt < 1.0 || pt > 24.0 {
 		pt = 24.0 // JSB out-of-range fallback
 	}
-	step := int(pt/2.0 + r.Float64()*pt + 0.5) // round-half-up(pt/2 + U[0,pt))
+	u := float64(float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * pt)
+	x := float64(pt/2.0 + u)
+	step := int(x)
+	if x-float64(step) >= 0.5 {
+		step++
+	}
 	if step == int(pt) {
-		// trunc(pt) hit: single redraw into {3..23}, no loop (faithful to
-		// FUN_004e42e0 — see docblock above).
-		step = r.IntN(21) + 3
+		// trunc(pt) hit: single redraw, no loop.
+		step = randInt(r, 21) + 3
 	}
 	return step
 }

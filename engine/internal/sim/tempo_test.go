@@ -30,20 +30,20 @@ import (
 func TestPossessionTime_FallbackBounds(t *testing.T) {
 	r := rng.New(1)
 	// In-range base_time: pt = 14.0, so step = round-half-up(7.0 + U[0,14)),
-	// landing in [7,21] pre-redraw (redraw only fires on the pt==14 exact hit,
-	// widening the floor to 3).
-	if got := possessionTime(14.0, r); got < 3 || got > 21 {
-		t.Fatalf("in-range possessionTime(14.0, r) = %d, want in [3,21]", got)
+	// landing in [7,21] pre-redraw. The redraw only fires on the pt==14 exact
+	// hit; rand_int(21)+3 lands in {4..24} because rand_int returns 1..bound.
+	if got := possessionTime(14.0, r); got < 4 || got > 24 {
+		t.Fatalf("in-range possessionTime(14.0, r) = %d, want in [4,24]", got)
 	}
 	// Over-range base_time resets pt to the JSB fallback of 24: step =
 	// round-half-up(12.0 + U[0,24)), landing in [12,36] pre-redraw (redraw
-	// widens the floor to 3 on the pt==24 exact hit).
-	if got := possessionTime(25.0, r); got < 3 || got > 36 {
-		t.Fatalf("over-range possessionTime(25.0, r) = %d, want in [3,36]", got)
+	// widens the floor to 4 on the pt==24 exact hit).
+	if got := possessionTime(25.0, r); got < 4 || got > 36 {
+		t.Fatalf("over-range possessionTime(25.0, r) = %d, want in [4,36]", got)
 	}
 	// Under-range base_time likewise resets pt to 24.
-	if got := possessionTime(0.5, r); got < 3 || got > 36 {
-		t.Fatalf("under-range possessionTime(0.5, r) = %d, want in [3,36]", got)
+	if got := possessionTime(0.5, r); got < 4 || got > 36 {
+		t.Fatalf("under-range possessionTime(0.5, r) = %d, want in [4,36]", got)
 	}
 }
 
@@ -78,12 +78,12 @@ func TestPossessionTime_JitterSupportAndRedraw(t *testing.T) {
 	r := rng.New(2)
 	const n = 100000
 	const baseTime = 13.65
-	sawBelowFloor := false // only reachable via the {3..23} redraw
+	sawBelowFloor := false // only reachable via the {4..24} redraw
 	sawOrdinary := false
 	for i := 0; i < n; i++ {
 		step := possessionTime(baseTime, r)
-		if step < 3 || step > 23 {
-			t.Fatalf("possessionTime(%.2f, r) = %d, want in [3,23]", baseTime, step)
+		if step < 4 || step > 24 {
+			t.Fatalf("possessionTime(%.2f, r) = %d, want in [4,24]", baseTime, step)
 		}
 		if step < 7 {
 			sawBelowFloor = true
@@ -136,11 +136,50 @@ func TestPossessionTime_ProgressBoundary(t *testing.T) {
 			}
 			// Out-of-range base_time clamps pt to 24: round-half-up(12 +
 			// U[0,24)) ∈ {12..36}, and the trunc(pt)=24 redraw widens the
-			// floor to {3..23} — so the full support at the fallback is
-			// [3,36].
+			// floor to {4..24} — so the full support at the fallback is
+			// [4,36].
 			if (baseTime == 0.5 || baseTime == 25.0) && step > 36 {
 				t.Fatalf("possessionTime(%.2f, r) = %d, want <= 36 at the 24.0 fallback", baseTime, step)
 			}
 		}
+	}
+}
+
+// TestPossessionTime_RawDrawShape pins how possessionTime takes its draws in a
+// replay. The jitter draw reads Raw() under possessionTime's own frame, which
+// DrawSites maps to the rand wrapper JSB's draw log names. At pt=16, raw 16384
+// gives 8 + 16384/32768 × 16 = 16, which is trunc(pt), so the redraw fires and
+// takes its one raw draw through randInt (rand_int). Raw 0 then gives
+// rand_int(21) = 1, so the step is 4.
+func TestPossessionTime_RawDrawShape(t *testing.T) {
+	r, err := rng.NewReplay([]int{16384, 0})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if got := possessionTime(16.0, r); got != 4 {
+		t.Fatalf("possessionTime(16.0) = %d, want 4 (redraw rand_int(21)=1, +3)", got)
+	}
+	d := r.Draws()
+	if len(d) != 2 {
+		t.Fatalf("took %d draws, want 2", len(d))
+	}
+	if d[0].API != "raw" || d[0].Caller != "sim.possessionTime" {
+		t.Errorf("draw 0 = %+v, want raw from sim.possessionTime", d[0])
+	}
+	if d[1].API != "raw" || d[1].Caller != "sim.randInt" {
+		t.Errorf("draw 1 = %+v, want raw from sim.randInt", d[1])
+	}
+
+	// Raw 2047 gives 8 + 2047/2048 = 8.9995..., whose fraction is at least 0.5,
+	// so round-half-up gives 9 and no redraw fires.
+	r, err = rng.NewReplay([]int{2047})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if got := possessionTime(16.0, r); got != 9 {
+		t.Fatalf("possessionTime(16.0) on raw 2047 = %d, want 9", got)
+	}
+	if d := r.Draws(); len(d) != 1 || d[0].API != "raw" {
+		t.Fatalf("draws %+v, want one raw draw", d)
 	}
 }

@@ -239,6 +239,10 @@ services:
         tags:
             - phpstan.rules.rule
     -
+        class: PHPStanRules\BanQueryCallInLoopRule
+        tags:
+            - phpstan.rules.rule
+    -
         class: PHPStanRules\BanUnknownCliOptionRule
         tags:
             - phpstan.rules.rule

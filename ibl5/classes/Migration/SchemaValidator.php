@@ -31,7 +31,7 @@ class SchemaValidator extends \Database\BaseMysqliRepository
             $expectedKeys[] = $assertion->toKey();
 
             /** @var list<array{TABLE_NAME: string, COLUMN_NAME: string}> $rows */
-            $rows = $this->fetchAll(
+            $rows = $this->fetchAll( // @phpstan-ignore ibl.queryCallInLoop (one INFORMATION_SCHEMA lookup per schema assertion; batching would change how validator results are assembled)
                 'SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
                 'ss',
                 $assertion->table,

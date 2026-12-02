@@ -266,7 +266,10 @@ want "25 function_def_not_invocation count" "ok: 0 lsof invocation(s)"
 mkcase non_shell_skipped ok.sh <<'FIX'
 true
 FIX
-{ printf '#!/usr/bin/env python3\n'; printf 'lsof -nP -i | grep -qv x\n'; } > "$T/non_shell_skipped/bin/p"
+cat > "$T/non_shell_skipped/bin/p" <<'FIX'
+#!/usr/bin/env python3
+lsof -nP -i | grep -qv x
+FIX
 run non_shell_skipped
 want_rc "26 non_shell_skipped" 0
 want "26 non_shell_skipped file count" "in 1 shell file(s)"

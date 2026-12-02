@@ -13,6 +13,10 @@ use const I\LIMIT;
 use K\L;
 use Z\SomeTrait;
 
+$topLevel = function () use ($argv) {
+    return $argv;
+};
+
 #[Marker]
 final class UnusedImportUsedForms
 {

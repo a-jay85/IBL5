@@ -245,6 +245,11 @@ if stamp_moved; then
     outcome superseded
     exit 0
 fi
+# The lock wait can last hours, so the owner may have edited the tree since the first check.
+if [ -z "$WT_OVERRIDE" ]; then
+    wt_status=$(git -C "$WT" status --porcelain) || fail_pre "worktree status unreadable"
+    [ -z "$wt_status" ] || fail_pre "worktree dirty after the lock wait"
+fi
 
 # No new claude session in the drain or stop usage zone, the rule bin/post-plan-now applies.
 # No usable usage data lets the session start.

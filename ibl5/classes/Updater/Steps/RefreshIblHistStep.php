@@ -17,6 +17,10 @@ use Updater\StepResult;
  * Preseason snapshots never feed ibl_hist: their stats_gm holds games that are
  * not regular-season games, so a preseason-only player gets no row for that season.
  *
+ * Offseason snapshots (snapshot_phase 'offseason-*') never feed ibl_hist either. They
+ * carry the prior season's stat line, so an offseason-only player gets no row for that
+ * season, and an offseason row never outranks the season's own in-season rows.
+ *
  * IBL-only — Olympics league does not use this step.
  */
 final class RefreshIblHistStep implements PipelineStepInterface
@@ -46,7 +50,33 @@ final class RefreshIblHistStep implements PipelineStepInterface
             return StepResult::failure($this->getLabel(), $e->getMessage());
         }
 
-        return StepResult::success($this->getLabel(), $rowCount . ' rows');
+        $copyCheck = $this->checkPriorYearCopies();
+
+        return StepResult::success(
+            $this->getLabel(),
+            $rowCount . ' rows',
+            messages: $copyCheck['messages'],
+            messageErrorCount: $copyCheck['errorCount'],
+        );
+    }
+
+    /**
+     * Runs after the refresh commits, so a copy-check failure never rolls back ibl_hist.
+     *
+     * @return array{messages: list<string>, errorCount: int}
+     */
+    private function checkPriorYearCopies(): array
+    {
+        try {
+            $copiesByYear = (new IblHistPriorYearCopyCheck($this->db))->countCopiesByYear();
+        } catch (\Throwable $e) {
+            return [
+                'messages' => ['ibl_hist prior-season copy check did not run: ' . $e->getMessage()],
+                'errorCount' => 1,
+            ];
+        }
+
+        return IblHistPriorYearCopyCheck::summarize($copiesByYear);
     }
 
     /**
@@ -148,7 +178,7 @@ FROM (
         s.id DESC
     ) AS rn
   FROM `ibl_plr_snapshots` s
-  WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason'
+  WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason' AND s.snapshot_phase NOT LIKE 'offseason%'
 ) snap
 LEFT JOIN `ibl_franchise_seasons` fs
   ON snap.teamid = fs.franchise_id

@@ -50,6 +50,9 @@ class GitHubDispatchClientTest extends TestCase
         );
     }
 
+    /**
+     * @return AbstractLogger&object{records: list<array{level: string, message: string, context: array<mixed>}>}
+     */
     private function recordingLogger(): AbstractLogger
     {
         return new class extends AbstractLogger {

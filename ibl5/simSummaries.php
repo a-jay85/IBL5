@@ -92,4 +92,4 @@ if ($simError === 'malformed') {
 }
 
 // $sim is passed so the 'notfound' notice can name the sim it could not find.
-echo (new \SimRecap\SimSummariesView())->render($rows, $row, $gameRecaps, $simError, $sim, $orphanedGames);
+echo (new \SimRecap\SimSummariesView(\SimRecap\GitHubDispatchClient::fromConfig()?->repo()))->render($rows, $row, $gameRecaps, $simError, $sim, $orphanedGames);

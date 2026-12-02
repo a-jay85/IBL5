@@ -137,13 +137,13 @@ final class GitHubDispatchClient
         $url = 'https://api.github.com/repos/' . $this->repo . '/dispatches';
 
         try {
-            $response = ($this->transport)($url, $this->headers(), $body);
+            $status = ($this->transport)($url, $this->headers(), $body)['status'];
         } catch (\Throwable) {
-            $response = ['status' => 0, 'body' => ''];
+            $status = 0;
         }
 
-        if ($response['status'] !== 204) {
-            $this->logger?->warning('sim recap dispatch failed', ['sim' => $sim, 'status' => $response['status']]);
+        if ($status !== 204) {
+            $this->logger?->warning('sim recap dispatch failed', ['sim' => $sim, 'status' => $status]);
             return false;
         }
 
@@ -166,7 +166,11 @@ final class GitHubDispatchClient
 
     private static function parseRunId(string $body): ?int
     {
-        $decoded = json_decode($body, true);
+        try {
+            $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
         if (!is_array($decoded)) {
             return null;
         }

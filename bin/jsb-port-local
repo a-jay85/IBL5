@@ -154,7 +154,9 @@ fail_run() {
     git reset --hard "$PRE"
     git clean -fd
     write_result failed "$1"
-    "$ROOT/bin/discord-dm" "jsb-port-local: $SLUG failed at step: $1. Work kept under refs/jsb-parity/backup/." || true
+    # #errors, not a DM, while the webhook files are set up: the loop re-ports a failed row by itself, so a
+    # failure needs no owner action.
+    "$ROOT/bin/discord-dm" --quiet --error "jsb-port-local: $SLUG failed at step: $1. Work kept under refs/jsb-parity/backup/." || true
     exit 1
 }
 

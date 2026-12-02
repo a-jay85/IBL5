@@ -478,3 +478,87 @@ def test_line_reference_to_approved_file_still_covered():
 def test_short_name_inside_approved_set_still_covered():
     approval = _ok(f"- Edit (`{RULES}`, `{SIGNOFF}`)")
     assert us.approval_covers(_bypass("human-signoff.yml"), approval, [RULES, SIGNOFF]) is True
+
+
+# --- backlog#2107: every form of an unapproved changed file's name -----------------------
+
+_G1 = ["README.md", "ibl5/docs/README.md", "bin/ok.sh"]
+_G2 = [".github/workflows/human-signoff.yml", "bin/ok.sh"]
+_H = "human-signoff.yml"
+_G1_APPROVED = "`bin/ok.sh` `README.md`"
+
+
+def _probe(name, changed, approved="`bin/ok.sh`"):
+    text = _finding(f"edits to `bin/ok.sh` and {name} are unplanned")
+    return us.approval_covers(text, _ok(f"- Edit ({approved})"), changed)
+
+
+@pytest.mark.parametrize("name", [
+    _H, f"**{_H}**", f"*{_H}*", f"`{_H}`-based", f"{_H}.", f"{_H}:12", f"{_H}#L12",
+    f"{_H}'s", f"({_H})", "human-signoff.yml–based",
+])
+def test_probe_held_forms_stay_held(name):
+    assert _probe(name, _G2) is False
+    assert _probe("…/docs/README.md", _G1, _G1_APPROVED) is False
+
+
+def test_probe_controls_stay_covered():
+    assert _probe("__init__.py", _G2) is True
+    assert _probe("`README.md`", _G1, _G1_APPROVED) is True
+    assert _probe("README.md", _G1, _G1_APPROVED) is True
+
+
+@pytest.mark.parametrize("name", [
+    f"_{_H}_", f"~~{_H}~~", f"{_H}@HEAD", f"{_H}-based", f"...{_H}", f"{_H}~", f"+{_H}",
+    f"@{_H}", f"a/b_{_H}", f"{_H}/x", "human​-signoff.yml", _H.upper(),
+    "human‑signoff.yml", "the human-signoff workflow", "human&#45;signoff.yml",
+    "human%2Dsignoff.yml", "human\\-signoff.yml", "human－signoff.yml",
+    "human-⁠signoff.yml", "human-signoff­.yml",
+])
+def test_decorated_name_of_unapproved_file_not_covered(name):
+    assert _probe(name, _G2) is False
+
+
+@pytest.mark.parametrize("name", ["owner-approve@HEAD", "_owner-approve_", "OWNER-APPROVE",
+                                  "_run_", "`run`@HEAD", "**run**"])
+def test_decorated_extensionless_name_not_covered(name):
+    assert _probe(name, ["bin/owner-approve", "bin/run", "bin/ok.sh"]) is False
+
+
+def test_prose_word_basename_names_nothing():
+    text = _finding("edits to `bin/ok.sh` are unplanned; we run the suite again")
+    assert us.approval_covers(text, _ok("- Edit (`bin/ok.sh`)"), ["bin/run", "bin/ok.sh"]) is True
+
+
+def test_name_inside_longer_word_names_nothing():
+    changed = ["ibl5/classes/Repository.php", "bin/owner-approve", "bin/ok.sh"]
+    text = _finding("edits to `bin/ok.sh` call TeamRepository.php once owner-approved")
+    assert us.approval_covers(text, _ok("- Edit (`bin/ok.sh`)"), changed) is True
+
+
+def test_longer_changed_name_shadows_contained_name():
+    approval = _ok("- Edit (`bin/ok.sh`, `bin/test-owner-approve`)")
+    changed = ["bin/owner-approve", "bin/test-owner-approve", "bin/ok.sh"]
+    text = _finding("edits to `bin/ok.sh` and `test-owner-approve` are unplanned")
+    assert us.approval_covers(text, approval, changed) is True
+
+
+def test_stem_inside_path_or_longer_name_names_nothing():
+    changed = [".github/workflows/tests.yml", "engine/trace-evidence/jsb-port-pl-0028.json",
+               "bin/ok.sh"]
+    text = _finding("edits to `bin/ok.sh` quote tools/x/tests/a.py and "
+                    "2026-11-24-jsb-port-pl-0028-stop.md")
+    assert us.approval_covers(text, _ok("- Edit (`bin/ok.sh`)"), changed) is True
+
+
+@pytest.mark.parametrize("name", ["b/README.md", "/abs/x/README.md"])
+def test_shared_basename_prefixed_form_names_both(name):
+    assert us._finding_cited(f"see {name}", _G1) == frozenset({"README.md", "ibl5/docs/README.md"})
+
+
+@pytest.mark.parametrize("name", ["../docs/README.md", "./docs/README.md", ".../docs/README.md",
+                                  "ibl5/.../docs/README.md", "./README.md", "../README.md",
+                                  "docs/../README.md"])
+def test_relative_or_elided_nested_form_fails_closed(name):
+    assert us._finding_cited(f"see {name}", _G1) is None
+    assert _probe(name, _G1, "`bin/ok.sh` `README.md` `ibl5/docs/README.md`") is False

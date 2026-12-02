@@ -217,7 +217,11 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		matched := defenderAtSlot(defense, bh.slot)
 		pt := selectShotType(bh, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
-		def := selectDefender(defense, pt, gs.rng)
+		// The JSB draw stream holds no defender roll between the pass pick and
+		// the outcome roll: the play-outcome selector's first draw is the
+		// defensive lineup sum's randInt (parity row pl-0029). The slot-matched
+		// defender stands in until the foul-time defender pick is ported.
+		def := matched
 
 		penalty := positionPenalty(bh)
 		// Playoff net×1.25 lives in netAdvantage and feeds shot_value only — matching

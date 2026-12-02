@@ -136,8 +136,7 @@ type defMatchupResult struct {
 // cap/total, so the returned last slot is (cap/total)·total. That product can
 // differ from the cap in the last bit. leagueSTL48 is the live league
 // value the caller reads; the leagueSTL48 const stays the foul-bucket baseline.
-// No game code calls this yet: the live foul bucket still uses defQuality,
-// which takes no draw.
+// The live outcome step calls it through liveDefMatchupQuality.
 func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatchupResult {
 	randInt(r, 5)
 	var slots [5]float64
@@ -156,6 +155,19 @@ func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatch
 		return defMatchupResult{total: total, value: slots[4], capped: true}
 	}
 	return defMatchupResult{total: total, value: total}
+}
+
+// liveDefMatchupQuality runs defMatchupQuality on the defending lineup in
+// lineup order. The play-outcome selector calls it once per call, before any
+// other draw it makes, so its randInt(5) lands just ahead of the bucket
+// redraws and the outcome roll. The cap reads stealCapLeagueSTL48, the runtime
+// league STL/48 that the steal cap also reads from the same engine field.
+func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
+	var stl [5]float64
+	for i := 0; i < len(stl) && i < len(defenders); i++ {
+		stl[i] = stlRate(defenders[i])
+	}
+	return defMatchupQuality(stl, stealCapLeagueSTL48, r).value
 }
 
 // offQuality reimplements the 5.60 offensive composite offQ = Σ_{offense} TOV/MIN×48

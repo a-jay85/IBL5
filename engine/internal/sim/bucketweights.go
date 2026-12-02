@@ -399,7 +399,10 @@ func bucket3InputsFor(bh onCourt, offense []onCourt, def *bundle.Team) (bucket3I
 // ported e88-e90 chain when the defending team's DF0 and the lineup D78 sum are
 // both defined. Otherwise it keeps the rating path (halfCourtAndOneWeight on a
 // half-court trip, andOneBucketWeight on transition), which never draws.
+// The defensive lineup sum (liveDefMatchupQuality) runs first and takes one
+// randInt(5) draw ahead of both indexes; its value is the foul coupling's defQ.
 func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.Team, hca, hcaRaw, hcaScaled, mq float64, halfCourt bool, r *rng.RNG) (andOneW, foulW float64) {
+	defQ := liveDefMatchupQuality(defenders, r)
 	ported := false
 	if in, ok := bucket3InputsFor(bh, offense, def); ok {
 		if e88, ok := bucket3E88(in); ok {
@@ -414,7 +417,7 @@ func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.
 	default:
 		andOneW = andOneBucketWeight(mq, bh)
 	}
-	foulW = foulBucketWeight(bh, offense, defenders, hca, mq, r)
+	foulW = foulBucketWeightDefQ(bh, offense, defQ, hca, mq, r)
 	return andOneW, foulW
 }
 
@@ -482,6 +485,13 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 // The redraw threshold (mq > 13.4126, J16 §4) stays unreachable at stub values —
 // exactly 5.60's behavior, where realistic rosters never reach it either.
 func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64, r *rng.RNG) float64 {
+	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, r)
+}
+
+// foulBucketWeightDefQ is foulBucketWeight with defQ supplied by the caller,
+// so it holds the FUN_004e3860 foul-bucket body and its floor redraw. The live
+// outcome step passes liveDefMatchupQuality's value.
+func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq float64, r *rng.RNG) float64 {
 	// leg B (site-2 e80, decompile :97160): the foul BASE is reduced by the RAW s·hca
 	// BEFORE the coupling factor. Home (hca>0) → smaller base → home draws FEWER fouls
 	// (anti-home). RAW, not scaled: the base is on the faithful CEngine TOV48 basis.
@@ -499,7 +509,7 @@ func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64,
 	// a non-positive weight redraws. Both paths share the one unscaled return.
 	if offQ > 0 {
 		baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
-		base *= 1.0 + (defQuality(defenders)-baseline)/offQ // × factor (:97163)
+		base *= 1.0 + (defQ-baseline)/offQ // × factor (:97163)
 		if base*shrink <= 0 {
 			// faithful floor redraw (:97170) — reachable symmetrically.
 			return r.Float64() * foulFloor

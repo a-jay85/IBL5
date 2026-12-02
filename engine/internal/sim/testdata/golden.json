@@ -206,7 +206,7 @@
           "clock_seconds": 588,
           "team_id": 7,
           "player_id": 102,
-          "defender_id": 201
+          "defender_id": 202
         },
         {
           "kind": "rebound",
@@ -501,7 +501,7 @@
           "period": 1,
           "clock_seconds": 499,
           "team_id": 7,
-          "player_id": 105
+          "player_id": 103
         },
         {
           "kind": "free_throw",
@@ -660,7 +660,7 @@
           "period": 1,
           "clock_seconds": 433,
           "team_id": 3,
-          "player_id": 203
+          "player_id": 202
         },
         {
           "kind": "free_throw",
@@ -825,7 +825,7 @@
           "period": 1,
           "clock_seconds": 333,
           "team_id": 7,
-          "player_id": 102
+          "player_id": 101
         },
         {
           "kind": "free_throw",
@@ -1531,7 +1531,7 @@
           "period": 1,
           "clock_seconds": 36,
           "team_id": 3,
-          "player_id": 205
+          "player_id": 203
         },
         {
           "kind": "free_throw",
@@ -1572,7 +1572,7 @@
           "period": 1,
           "clock_seconds": 15,
           "team_id": 7,
-          "player_id": 105
+          "player_id": 103
         },
         {
           "kind": "free_throw",
@@ -2311,7 +2311,7 @@
           "clock_seconds": 427,
           "team_id": 7,
           "player_id": 102,
-          "defender_id": 203
+          "defender_id": 202
         },
         {
           "kind": "rebound",
@@ -2485,7 +2485,7 @@
           "period": 2,
           "clock_seconds": 372,
           "team_id": 7,
-          "player_id": 102
+          "player_id": 103
         },
         {
           "kind": "free_throw",
@@ -4083,7 +4083,7 @@
           "clock_seconds": 506,
           "team_id": 3,
           "player_id": 205,
-          "defender_id": 101
+          "defender_id": 105
         },
         {
           "kind": "rebound",
@@ -4434,7 +4434,7 @@
           "period": 3,
           "clock_seconds": 375,
           "team_id": 3,
-          "player_id": 202
+          "player_id": 205
         },
         {
           "kind": "free_throw",
@@ -6327,7 +6327,7 @@
           "period": 4,
           "clock_seconds": 416,
           "team_id": 3,
-          "player_id": 202
+          "player_id": 205
         },
         {
           "kind": "free_throw",
@@ -6650,7 +6650,7 @@
           "clock_seconds": 248,
           "team_id": 3,
           "player_id": 202,
-          "defender_id": 104
+          "defender_id": 102
         },
         {
           "kind": "rebound",
@@ -6827,7 +6827,7 @@
           "clock_seconds": 201,
           "team_id": 3,
           "player_id": 203,
-          "defender_id": 102
+          "defender_id": 103
         },
         {
           "kind": "rebound",
@@ -6889,7 +6889,7 @@
           "period": 4,
           "clock_seconds": 183,
           "team_id": 7,
-          "player_id": 101
+          "player_id": 102
         },
         {
           "kind": "free_throw",
@@ -7355,7 +7355,7 @@
           "gameAST": 0,
           "gameSTL": 2,
           "gameTOV": 3,
-          "gameBLK": 1,
+          "gameBLK": 0,
           "gamePF": 1
         },
         {
@@ -7374,7 +7374,7 @@
           "gameSTL": 0,
           "gameTOV": 2,
           "gameBLK": 2,
-          "gamePF": 3
+          "gamePF": 2
         },
         {
           "pid": 103,
@@ -7391,8 +7391,8 @@
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 4,
-          "gameBLK": 0,
-          "gamePF": 1
+          "gameBLK": 1,
+          "gamePF": 4
         },
         {
           "pid": 104,
@@ -7409,7 +7409,7 @@
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 3,
-          "gameBLK": 2,
+          "gameBLK": 1,
           "gamePF": 0
         },
         {
@@ -7427,8 +7427,8 @@
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 2,
-          "gameBLK": 1,
-          "gamePF": 3
+          "gameBLK": 2,
+          "gamePF": 1
         },
         {
           "pid": 106,
@@ -7463,7 +7463,7 @@
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 3,
-          "gameBLK": 1,
+          "gameBLK": 0,
           "gamePF": 1
         },
         {
@@ -7481,8 +7481,8 @@
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 1,
-          "gameBLK": 0,
-          "gamePF": 4
+          "gameBLK": 2,
+          "gamePF": 3
         },
         {
           "pid": 203,
@@ -7499,7 +7499,7 @@
           "gameAST": 0,
           "gameSTL": 0,
           "gameTOV": 3,
-          "gameBLK": 1,
+          "gameBLK": 0,
           "gamePF": 1
         },
         {
@@ -7536,7 +7536,7 @@
           "gameSTL": 3,
           "gameTOV": 2,
           "gameBLK": 0,
-          "gamePF": 1
+          "gamePF": 2
         }
       ],
       "team_boxes": [

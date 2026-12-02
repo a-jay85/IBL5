@@ -110,9 +110,13 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
-		pt := selectShotType(bh, matched, gs.rng)
+		// The shot-type draw stays in the stream; a fast break reads no play
+		// type once the defender roll is gone.
+		selectShotType(bh, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
-		def := selectDefender(defense, pt, gs.rng)
+		// No defender roll before the outcome roll, as on the half-court path
+		// (possession.go): the slot-matched defender stands in.
+		def := matched
 
 		net := transitionNet(def)
 		// Phase 4 stays INERT (J-fgpct-re): usage-dominance flag RE-pinned + MEASURED

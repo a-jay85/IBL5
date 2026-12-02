@@ -179,3 +179,40 @@ func TestPl0029DecodeRejectsMissingFields(t *testing.T) {
 		}
 	}
 }
+
+// TestTracePinnedPl0029LiveDraw pins the live wiring of the defensive lineup
+// sum. For every capture record it replays the record's draws through
+// andOneAndFoulWeights on the rating path (no DF0, so no and-one redraw and
+// no foul floor redraw). The call must take exactly the one capture draw,
+// as a raw draw from sim.randInt, whose DrawSites label is FUN_0047f5a0.
+func TestTracePinnedPl0029LiveDraw(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0029.jsonl")
+	off, defenders, def := team18VsTeam2(t)
+	noDF0 := *def
+	noDF0.DF0 = nil
+	for i, rec := range c.Records {
+		in, _, err := decodePl0029Record(rec.In, rec.Out)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		for _, halfCourt := range []bool{true, false} {
+			r, err := rng.NewReplay(in.Rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			andOneAndFoulWeights(off[0], off, defenders, &noDF0, 0.2, 0.2, 0.5, 0.1, halfCourt, r)
+			d := r.Draws()
+			if len(d) != len(in.Rand) {
+				t.Fatalf("record %d halfCourt=%v: took %d draws, capture holds %d", i, halfCourt, len(d), len(in.Rand))
+			}
+			for j := range d {
+				if d[j].API != "raw" || d[j].Value != in.Rand[j] || d[j].Caller != "sim.randInt" {
+					t.Fatalf("record %d halfCourt=%v: draw %d = %+v, want raw %d from sim.randInt", i, halfCourt, j, d[j], in.Rand[j])
+				}
+				if got := DrawSites[d[j].Caller]; got != "FUN_0047f5a0" {
+					t.Fatalf("record %d: DrawSites[%q] = %q, want FUN_0047f5a0", i, d[j].Caller, got)
+				}
+			}
+		}
+	}
+}

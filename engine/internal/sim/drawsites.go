@@ -16,7 +16,7 @@ var DrawSites = map[string]string{
 	"sim.(*gameState).threePtShot":             "",
 	"sim.bucket3Weight":                        "",
 	"sim.dayStartScaledPass":                   "FUN_005c6100",
-	"sim.foulBucketWeight":                     "FUN_004e3860",
+	"sim.foulBucketWeightDefQ":                 "FUN_004e3860",
 	"sim.possession":                           "",
 	"sim.possessionTime":                       "",
 	"sim.randInt":                              "FUN_0047f5a0",

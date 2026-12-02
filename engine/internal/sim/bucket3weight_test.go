@@ -193,28 +193,28 @@ func TestBucket3InputsFor_OffenseFiveFromComposites(t *testing.T) {
 }
 
 // TestAndOneAndFoulWeights_DrawOrder: with both weights forced to redraw,
-// index 3 (and-one, ×0.03) takes the first draw and index 4 (foul, ×0.6)
-// the second.
+// the defensive lineup sum takes the first draw (raw, discarded), index 3
+// (and-one, ×0.03) the second and index 4 (foul, ×0.6) the third.
 func TestAndOneAndFoulWeights_DrawOrder(t *testing.T) {
 	off, defenders, def := team18VsTeam2(t)
 	// mq = 1000 drives the foul shrink negative (w <= 0); hcaRaw = −1e4 on the
 	// half-court leg drives e90 negative.
 	r, twin := rng.New(1988), rng.New(1988)
 	andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, def, 0, -1e4, 0, 1000, true, r)
+	twin.Raw()
 	if want := twin.Float64() * andOneBucketFloor; andOneW != want {
-		t.Errorf("andOneW = %.17g, want first draw ×0.03 = %.17g", andOneW, want)
+		t.Errorf("andOneW = %.17g, want second draw ×0.03 = %.17g", andOneW, want)
 	}
 	if want := twin.Float64() * foulFloor; foulW != want {
-		t.Errorf("foulW = %.17g, want second draw ×0.6 = %.17g", foulW, want)
+		t.Errorf("foulW = %.17g, want third draw ×0.6 = %.17g", foulW, want)
 	}
 	if a, b := r.Float64(), twin.Float64(); a != b {
-		t.Error("andOneAndFoulWeights consumed other than exactly two draws")
+		t.Error("andOneAndFoulWeights consumed other than exactly three draws")
 	}
 }
 
 // TestAndOneAndFoulWeights_FallbackMatchesOldPath: with no DF0 the and-one
-// weight is the rating path, and the RNG advances exactly as a bare
-// foulBucketWeight call does.
+// weight is the rating path, and the RNG advances exactly as the live defensive lineup sum followed by a bare foul-bucket call does.
 func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 	off, defenders, def := team18VsTeam2(t)
 	noDF0 := *def
@@ -230,11 +230,12 @@ func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 		if andOneW != wantAndOne {
 			t.Errorf("halfCourt=%v: andOneW = %.17g, want rating path %.17g", halfCourt, andOneW, wantAndOne)
 		}
-		if want := foulBucketWeight(off[0], off, defenders, hca, mq, twin); foulW != want {
+		defQ := liveDefMatchupQuality(defenders, twin)
+		if want := foulBucketWeightDefQ(off[0], off, defQ, hca, mq, twin); foulW != want {
 			t.Errorf("halfCourt=%v: foulW = %.17g, want %.17g", halfCourt, foulW, want)
 		}
 		if a, b := r.Float64(), twin.Float64(); a != b {
-			t.Errorf("halfCourt=%v: RNG advanced differently from a bare foulBucketWeight", halfCourt)
+			t.Errorf("halfCourt=%v: RNG advanced differently from the lineup sum plus a bare foul bucket", halfCourt)
 		}
 	}
 }

@@ -26,6 +26,11 @@ func typeDefense(p onCourt, pt playType) float64 {
 // term, so offense is steered toward them; in PR3a fatigue ≈ 1.0, so the pick
 // is driven by the type-specific defensive rating. The chosen defender supplies
 // the net-advantage defense rating and is charged any foul on the possession.
+//
+// No game path calls it now: the JSB draw stream holds no defender roll
+// between the pass pick and the outcome roll, so the half-court and
+// transition paths use the slot-matched defender until the foul-time
+// defender pick is ported.
 func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt {
 	weights := make([]float64, len(d.players))
 	var sum float64

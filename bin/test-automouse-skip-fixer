@@ -629,6 +629,14 @@ test_ignored_changed() {
     fx_go
     post_has "ignored files changed" "exclude edit: post holds ignored files changed"
     no_call 'post-plan-now' "exclude edit: no ship"
+    # An edit inside an ignored dir that already exists must show up too.
+    fx_setup
+    mkdir -p "$WTD/cache.local"
+    printf 'old\n' > "$WTD/cache.local/a"
+    fx_claude 'add_block; echo new > "$WORKTREE/cache.local/a"; fixed'
+    fx_go
+    post_has "ignored files changed" "edit inside ignored dir: post holds ignored files changed"
+    no_call 'post-plan-now' "edit inside ignored dir: no ship"
 }
 
 test_baseline_overwrite() {

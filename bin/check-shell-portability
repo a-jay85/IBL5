@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# bin/check-shell-portability — keep BSD-first stat calls out of bin/ shell scripts.
+# bin/check-shell-portability — keep BSD-first stat calls and BSD-only date calls out of bin/ shell scripts.
 #
 # On Linux, stat -f is filesystem-status mode. Given a format operand it prints text to
 # stdout and then exits 1, so a BSD-first fallback such as stat -f %m F || stat -c %Y F
@@ -10,6 +10,12 @@
 #
 # What the gate flags: a stat call with -f and a format operand (a % after the flag,
 # optionally quoted) when no stat -c call comes earlier in the same statement.
+#
+# Date rule: it also flags a date call whose flag cluster holds -v or -j (BSD only)
+# when no GNU date -d or date --date call sits anywhere in the same statement. GNU date
+# rejects -v and -j with empty stdout and exit 1, and BSD date rejects -d and --date the
+# same way, so a dual form is safe in either order. Only a BSD call with no GNU half
+# breaks on Linux. A GNU half in another statement (an else branch) needs the marker.
 # It also flags two bash-floor problems (.claude/rules/shell-portability.md):
 #   - an absolute-path bash shebang on line 1, such as /bin/bash or /usr/bin/bash.
 #     macOS /bin/bash is 3.2; use #!/usr/bin/env bash so PATH finds Homebrew bash 5.
@@ -26,7 +32,7 @@
 # A marker with no reason, or without the colon, does not count. Use it when the site
 # is correct another way, such as a caller that validates the value.
 #
-# Scope: the stat check reads every file under bin/ whose name ends in .sh or .bash, or
+# Scope: the stat and date checks read every file under bin/ whose name ends in .sh or .bash, or
 # whose first line is a shebang naming a shell. The shebang and guard checks read every
 # tracked file under bin, ibl5/bin, tools and .github whose first line is a #! naming
 # bash. Python and other scripts are skipped. The scan is the whole tree, not a diff,
@@ -55,6 +61,10 @@ die() {
 # operand (optional space, optional quote, then %). Covers the attached -f%z form.
 BSD_RE="(^|[^[:alnum:]_.-])stat[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*-f[[:space:]]*[\"']?%"
 GNU_RE="(^|[^[:alnum:]_.-])stat[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*-c"
+# A date call whose last scanned flag cluster holds -v or -j (BSD), and the GNU half:
+# a date call with -d or --date after optional flags.
+DATE_BSD_RE="(^|[^[:alnum:]_.-])date[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*-[[:alpha:]]*[vj]"
+DATE_GNU_RE="(^|[^[:alnum:]_.-])date[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*(-d|--date)"
 
 # Any absolute-path bash on line 1. #!/usr/bin/env bash never matches: its path ends in /env.
 SHEBANG_RE='^#![[:space:]]*/[^[:space:]]*/bash([[:space:]]|$)'
@@ -160,13 +170,18 @@ fi
 
 read -r -d '' AWK_PROG <<'AWK' || true
 function report(f, n, t) { printf "%s:%d: %s\n", f, n, t; hits++ }
-function check(    b, pre) {
-    if (marked) return
+function check() { if (marked) return; check_stat(); check_date() }
+function check_stat(    b, pre) {
     if (!match(buf, bsd_re)) return
     b = RSTART
     pre = substr(buf, 1, b)
     if (pre ~ gnu_re) return
     report(sfile, start, text)
+}
+function check_date() {
+    if (!match(buf, date_bsd_re)) return
+    if (buf ~ date_gnu_re) return
+    report(sfile, start, "BSD date with no GNU fallback: " text)
 }
 FNR == 1 {
     if (cont) check()
@@ -195,13 +210,20 @@ END {
 }
 AWK
 
-if out=$(awk -v bsd_re="$BSD_RE" -v gnu_re="$GNU_RE" "$AWK_PROG" "${files[@]}"); then rc=0; else rc=$?; fi
+if out=$(awk -v bsd_re="$BSD_RE" -v gnu_re="$GNU_RE" \
+    -v date_bsd_re="$DATE_BSD_RE" -v date_gnu_re="$DATE_GNU_RE" \
+    "$AWK_PROG" "${files[@]}"); then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && [ "$bash_hits" -gt 0 ]; then exit 1; fi
 case "$rc" in
     0) echo "check-shell-portability: OK (${#files[@]} files scanned)"; exit 0 ;;
     1)
         printf '%s\n' "$out"
-        echo "fix: put the GNU form first: stat -c <fmt> FILE || stat -f <fmt> FILE"
+        if grep -qvF ': BSD date with no GNU fallback: ' <<< "$out"; then
+            echo "fix: put the GNU form first: stat -c <fmt> FILE || stat -f <fmt> FILE"
+        fi
+        if grep -qF ': BSD date with no GNU fallback: ' <<< "$out"; then
+            echo "fix: add the GNU form to the same statement: date -v-1d +%F || date -d '1 day ago' +%F"
+        fi
         echo "fix: or end the line with # portability-ok: <reason> when the site is correct another way"
         echo "see .claude/rules/shell-portability.md"
         exit 1

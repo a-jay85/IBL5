@@ -3252,13 +3252,38 @@ oa_refusal_after_label_no_exit_cleanup() { # _oa_refuse already undid both write
     refute_gh "api -X"
 }
 oa_launchd_cancel_cleans_up() { # real launchd: launchctl remove during a real rate-limit sleep
+    local use_launchd=1
     if [ "$(uname -s)" != Darwin ] || [ ! -x /bin/launchctl ]; then
-        echo "SKIP: oa_launchd_cancel_cleans_up needs macOS launchd"
-        return 0
+        use_launchd=0
+        if ! command -v setsid >/dev/null 2>&1; then
+            echo "SKIP: oa_launchd_cancel_cleans_up needs macOS launchd or setsid"
+            return 0
+        fi
     fi
     fresh oa_launchd_cancel_cleans_up
     seed_ready
     echo 1 > "$FX/rl.merge" # no $FX/clock, so the rate-limit wait is a real sleep of 30s or more
+    if [ "$use_launchd" -eq 0 ]; then
+        # No launchd (Linux CI): launchctl remove sends TERM to the job's process group,
+        # so run the script as its own group leader and send TERM to that group.
+        local pid n=0
+        (cd "$TMP/fix" && exec setsid "$OA" "$PR" ok > "$FX/oa.out" 2>&1) &
+        pid=$!
+        while [ "$n" -lt 150 ]; do
+            grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null && break
+            sleep 0.2; n=$((n + 1))
+        done
+        grep -qF 'gh-retry: rate limited' "$FX/oa.out" 2>/dev/null || note "the run never reached the rate-limit wait: $(cat "$FX/oa.out" 2>/dev/null)"
+        sleep 1
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || note "kill -TERM failed"
+        wait "$pid" 2>/dev/null
+        grep -qF 'cleanup finished' "$FX/oa.out" 2>/dev/null || note "no 'cleanup finished' line: $(cat "$FX/oa.out" 2>/dev/null)"
+        want_gh "api -X DELETE repos/a-jay85/IBL5/issues/$PR/labels/human-approved"
+        want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
+        want_posted "was stopped by a signal (exit 143)"
+        want_posted "<!-- owner-approve:refused -->"
+        return 0
+    fi
     local label="com.ibl5.oa-cancel-test-$$" n=0
     # launchd starts the job with its own environment, so hand it only what the shims need.
     { printf '#!/usr/bin/env bash\n'

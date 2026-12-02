@@ -52,3 +52,7 @@ services:
         class: PHPStanRules\BanRedeclaredMockDbQueryHelperRule
         tags:
             - phpstan.rules.rule
+    -
+        class: PHPStanRules\RequireNativeTypeDeclarationsRule
+        tags:
+            - phpstan.rules.rule

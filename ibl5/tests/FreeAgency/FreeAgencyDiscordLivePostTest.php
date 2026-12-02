@@ -131,7 +131,7 @@ class FreeAgencyDiscordLivePostTest extends TestCase
      *
      * @return FreeAgencyDiscordDispatcherInterface&object{lengths: list<int>, statuses: list<int>}
      */
-    private function makeLiveDispatcher(string $webhookUrl): object
+    private function makeLiveDispatcher(string $webhookUrl): FreeAgencyDiscordDispatcherInterface
     {
         return new class ($webhookUrl) implements FreeAgencyDiscordDispatcherInterface {
             /** @var list<int> */

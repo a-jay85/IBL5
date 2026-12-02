@@ -51,17 +51,17 @@ final class MentionMapBuilderStateFreeTest extends TestCase
             }
         };
 
-        $types = $this->constructorParameterTypes($fixture);
+        $types = $this->constructorParameterTypes($fixture::class);
 
         self::assertContains('mysqli', $types);
         self::assertNotSame([TeamIdentityRepositoryInterface::class], $types);
     }
 
     /**
-     * @param class-string|object $class
+     * @param class-string $class
      * @return list<string>
      */
-    private function constructorParameterTypes(string|object $class): array
+    private function constructorParameterTypes(string $class): array
     {
         $constructor = (new \ReflectionClass($class))->getConstructor();
         self::assertNotNull($constructor);

@@ -1355,7 +1355,7 @@ final class UnreadableScheduleHtmStreamWrapper
     public const SCHEME = 'schunreadable';
 
     /** @var resource|null */
-    public $context;
+    public mixed $context = null;
 
     /** @return array<string, int> */
     public function url_stat(string $path, int $flags): array

@@ -15,7 +15,7 @@ use DraftPickLocator\Contracts\DraftPickLocatorRepositoryInterface;
 #[AllowMockObjectsWithoutExpectations]
 class DraftPickLocatorServiceTest extends TestCase
 {
-    private object $mockRepository;
+    private DraftPickLocatorRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $mockRepository;
     private DraftPickLocatorService $service;
 
     protected function setUp(): void

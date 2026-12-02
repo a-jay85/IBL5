@@ -1093,6 +1093,20 @@ fixfirst_stale_headless_no_refire() {
     want_out "RESULT: headless"
     no_refire
 }
+# Fails when _oa_refire drops its own CLAUDE_HEADLESS refusal (row 7). The up-front gate exits 3
+# before any run reaches it, so this runs the extracted function with _oa_refuse stubbed.
+refire_headless_guard_direct() {
+    fresh refire_headless_guard_direct
+    local fn
+    fn=$(sed -n '/^_oa_refire() {/,/^}/p' "$OA")
+    [ -n "$fn" ] || note "_oa_refire not found in $OA"
+    OUT=$(CLAUDE_HEADLESS=1 OA_WT="" bash -c '_oa_refuse() { printf "refused: %s\n" "$2"; exit 4; }
+'"$fn"'
+_oa_refire "stale tree" "stale tree"' 2>&1)
+    RC=$?
+    want_rc 4
+    [ "$OUT" = "refused: stale tree." ] || note "headless refusal printed '$OUT', want 'refused: stale tree.'"
+}
 # Fails when the fix-first prefire no longer runs before the re-fire (row 8).
 fixfirst_stale_prefire_fail_no_refire() {
     ffstale_setup fixfirst_stale_prefire_fail_no_refire
@@ -3467,7 +3481,7 @@ fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_
 finish_prefire_fail finish_prefire_prereq
 finish_prefire_db_down_retries finish_prefire_db_down_retry_fails finish_prefire_db_down_start_fails
 finish_prefire_main_db_no_stack finish_prefire_non_db_exit3_no_stack oa_db_down_re_matches_prra
-finish_arms fixfirst_stale_ready_refire_arms fixfirst_stale_refire_still_stale fixfirst_stale_refire_not_ready fixfirst_stale_headless_no_refire fixfirst_stale_prefire_fail_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_arms fixfirst_stale_ready_refire_arms fixfirst_stale_refire_still_stale fixfirst_stale_refire_not_ready fixfirst_stale_headless_no_refire refire_headless_guard_direct fixfirst_stale_prefire_fail_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
 refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts

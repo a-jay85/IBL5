@@ -32,6 +32,10 @@
 # or checkout) or an open fixer record keeps the 6-hour timer, because only a later
 # loop run clears either one.
 #
+# When it holds off (every row waits, or a repeat fire is suppressed), it writes one
+# "will retry" note to the dev inbox (bin/discord-dm --inbox-only, no Discord post).
+# It writes again only when the reason changes, and a fire resets it.
+#
 # One loop webhook POST and one DM per new stall key per run. Any unexpected error
 # logs one line and exits 0, so launchd never throttles the job.
 #
@@ -101,6 +105,7 @@ CACHE_DIR="$HOME/.cache"
 FIRED_SHAS="$CACHE_DIR/jsb-parity-watch.fired-shas"
 STALLS="$CACHE_DIR/jsb-parity-stalls.txt"
 LAST="$CACHE_DIR/jsb-parity-watch.last"
+WAIT_NOTE="$CACHE_DIR/jsb-parity-watch.wait-note"
 WEBHOOK_FILE="$HOME/.config/jsb-parity/webhook-url"
 
 FIRE_REASONS=""
@@ -276,6 +281,21 @@ stall_message() {
     esac
 }
 
+# wait_note <key> <text>: one dev-inbox note per wait reason. The same key stays quiet.
+wait_note() {
+    local key="$1" text="$2" prev=""
+    [ -f "$WAIT_NOTE" ] && prev=$(head -n 1 "$WAIT_NOTE" 2>/dev/null)
+    [ "$key" != "$prev" ] || return 0
+    dry_guard "write inbox note ($key)" || return 0
+    if DISCORD_DM_CALLER=jsb-parity-watch "$JSB_BIN/discord-dm" --inbox-only "$text" >/dev/null 2>&1; then
+        mkdir -p "$CACHE_DIR"
+        printf '%s\n' "$key" > "$WAIT_NOTE"
+    else
+        log "inbox note failed for $key; will retry next run"
+    fi
+    return 0
+}
+
 # fire_webhook <reasons>: POST once. The URL goes to curl only through its stdin config.
 fire_webhook() {
     local reasons="$1" nolast="${2:-}" url body code
@@ -294,6 +314,7 @@ fire_webhook() {
     case "$code" in [0-9][0-9][0-9]) ;; *) code=000 ;; esac
     case "$code" in 2??) ;; *) log "webhook POST failed (HTTP $code)"; return 0 ;; esac
     WEBHOOK_OK=1
+    rm -f "$WAIT_NOTE"
     if [ -z "$nolast" ]; then
         mkdir -p "$CACHE_DIR"
         printf '%s %s %s\n' "$fp" "$NOW" "$extra" > "$LAST.tmp"
@@ -303,7 +324,7 @@ fire_webhook() {
 }
 
 main() {
-    local lockdir ledger inflight captures rows recording id slug kind out verdict fact key msg route last_fp="" last_at=0 last_extra=""
+    local lockdir ledger inflight captures rows recording id slug kind out verdict fact key msg route waits last_fp="" last_at=0 last_extra=""
 
     if [ "$DRY_RUN" = 1 ]; then
         echo "config: parity_dir=$PARITY_DIR bin=$JSB_BIN plannow_dir=$PLANNOW_DIR now=$NOW"
@@ -393,6 +414,8 @@ main() {
 
     if [ -z "$FIRE_REASONS" ]; then
         echo "decision: no fire"
+        waits=$(sed -n 's/^row \([^ ]*\) [^ ]* WAIT:\(.*\)$/\1 \2/p' <<< "$ROW_LINES" | paste -sd ',' -) || waits=""
+        wait_note "wait:${waits:-none}" "JSB parity: waiting (${waits:-no row}). No model run fired; will retry by itself."
         return 0
     fi
     fp="$(sha256_of "$ledger")|${recording// /_}|$FACTS"
@@ -411,10 +434,12 @@ main() {
             mv "$LAST.tmp" "$LAST"
         fi
         echo "decision: fire suppressed (owner blocker active; waiting for a ledger, blocker or engine change, or the 24 h retry)"
+        wait_note "owner:$extra" "JSB parity: an owner blocker is active. No model run fired; will retry on a change or in 24 h."
         return 0
     fi
     if [ "$fp" = "$last_fp" ] && ! owner_blocked && [ $((NOW - last_at)) -lt "$REFIRE_S" ]; then
         echo "decision: fire suppressed (unchanged state, last fire $((NOW - last_at))s ago)"
+        wait_note "unchanged:$fp" "JSB parity: nothing changed since the last run. No model run fired; will retry on a change or in 6 h."
         return 0
     fi
     echo "decision: fire ($FIRE_REASONS)"

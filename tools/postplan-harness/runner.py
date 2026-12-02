@@ -1507,13 +1507,22 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         res.final_pr_state = gh.pr_state() if (mode == "replay" or live) else "N/A"
         log(f"phase7 ci: exit={outcome.exit_code} failed={outcome.failed} ({outcome.evidence})")
 
-        # Phase 7 fix loop: runs after Phase 6.5 arming has executed; `_ci_fix_loop` never
-        # reads or writes `decision`, and `_rearm_after_ci_fix` below is the only place
-        # Phase 7 may replace it. Replay enters only when the fixture scripts the
+        # Phase 7 fix loop: runs after Phase 6.5 arming has executed. `_ci_fix_loop` never
+        # reads or writes `decision`. Its `before_push` hook disarms an armed PR.
+        # `_rearm_after_ci_fix` (held runs) and `_recheck_armed_after_fix` (armed runs)
+        # are the only places Phase 7 may replace it. Replay enters only when the fixture scripts the
         # re-watches, so every legacy red-CI fixture keeps its pass-through.
         fix_loop_ran = False
         fix_enabled = ("ci_fix_rewatch" in (fixture or {}) if mode == "replay"
                        else bool(live and pr))
+        fix_push_disarmed: list[bool] = []
+
+        def _disarm_before_fix_push() -> None:
+            if decision.armed and pr and not fix_push_disarmed:
+                gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
+                fix_push_disarmed.append(True)
+                log("phase7 armed recheck: disarmed before a fix push")
+
         if fix_enabled and outcome.exit_code == 8:
             sha, outcome = _ci_fix_loop(git, gh, llm, log, res, worktree=worktree, pr=pr,
                                         sha=sha, outcome=outcome, out_dir=out_dir,
@@ -1523,6 +1532,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                                       if (live or state_dir is not None) else None),
                                         slug=slug,
                                         diff_base=None if review.parent is None else review.ref,
+                                        before_push=_disarm_before_fix_push,
                                         stacked_restarts=stacked_restarts)
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
@@ -1537,6 +1547,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 worktree=worktree, pr=pr, sha=sha, live=live, fixture=fixture,
                 out_dir=out_dir, state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                 flag=_mc_flag, post_sticky=_post_sticky, plan=plan, master_sha=master_sha)
+        elif fix_loop_ran and decision.armed and pr:
+            decision = _recheck_armed_after_fix(
+                git, gh, log, res, state, inputs, decision, live=live, fixture=fixture,
+                pr=pr, sha=sha, post_sticky=_post_sticky,
+                disarmed=bool(fix_push_disarmed))
 
         if _should_resolve_behind(live, pr, decision, outcome):
             sha, outcome = _resolve_behind(git, gh, log, res, worktree, pr, sha,
@@ -2652,10 +2667,11 @@ def _keep_reply(replies, attempt, result, reply) -> None:
 
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
-                 stacked_restarts=0, diff_base=None):
+                 stacked_restarts=0, diff_base=None, before_push=None):
     """Phase 7 CI fix loop — attempts to fix red CI with Opus.
 
     Returns (sha, outcome) where outcome reflects the post-fix CI state.
+    `before_push` runs just before each push (backlog#2069).
     """
     # 1. Entry guards
     if outcome.exit_code != 8:
@@ -2849,6 +2865,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             else:
                 try:
                     _refresh_and_reprove(git, log, "phase7-dep", _DEP_CATCHUP_KEY)
+                    if before_push:
+                        before_push()      # armed PR: disarm before the dep catch-up push
                     sha = _push_with_gate_fix(
                         git, log, "phase7", llm=llm, worktree=worktree, out_dir=out_dir,
                         res=res, gh=gh,
@@ -3008,6 +3026,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             else:
                 pre_push_head, head_before = new, git.head()
                 try:
+                    if before_push:
+                        before_push()      # armed PR: disarm before the ci-fix push
                     pushed = _push_with_gate_fix(
                         git, log, "phase7", llm=llm, worktree=worktree,
                         out_dir=out_dir, res=res, gh=gh,
@@ -3162,6 +3182,39 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         gh.pr_merge_auto(pr)          # AFTER the sticky re-post: merge-digest-notify reads the last marker
     state.checkpoint("arm", res)
     return nd
+
+
+_FIX_PUSH_HOLD = "phase7 fix loop moved the branch past the reviewed tree"
+
+
+def _recheck_armed_after_fix(git, gh, log, res, state, inputs, decision, *, live, fixture,
+                             pr, sha, post_sticky, disarmed):
+    """Phase 7: an armed PR whose fix loop pushed, or moved the reviewed tree, ends held.
+
+    The rule `_rearm_after_ci_fix` applies to a held PR, applied to an armed one: review,
+    conformance and fidelity evidence covers the Phase 6.5 tree only (backlog#2069).
+    """
+    cur_tree = git.head_tree()
+    if not live and (fixture or {}).get("current_tree"):
+        cur_tree = fixture["current_tree"]        # replay-only seam, parity with Phase 6.5
+    if not disarmed:
+        if cur_tree == inputs.current_tree:
+            log("phase7 armed recheck: no fix push and the tree is unchanged, stays armed")
+            return decision
+        gh.pr_disable_auto_merge(pr)      # the tree moved without a fix-loop push
+    held = evaluate(dataclasses.replace(
+        inputs, current_tree=cur_tree,
+        reviewer_arming_holds=[*inputs.reviewer_arming_holds, _FIX_PUSH_HOLD]))
+    res.arm = held
+    res.rearm = {"outcome": "disarmed-fix-push", "tree_65": inputs.current_tree,
+                 "tree_now": cur_tree}
+    log(f"phase7 armed recheck: HELD, HEAD tree {inputs.current_tree[:12]} -> "
+        f"{cur_tree[:12]}; hold (21) stands")
+    if callable(post_sticky):
+        post_sticky(held, f"CI: fix loop moved {(sha or '')[:8]} past the reviewed tree; "
+                          "auto-merge is off", "phase7 armed recheck")
+    state.checkpoint("arm", res)
+    return held
 
 
 def _should_resolve_behind(live: bool, pr, decision, outcome) -> bool:

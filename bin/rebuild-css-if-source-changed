@@ -97,10 +97,10 @@ lock_acquire() {
         if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
             if reap_lock "$holder"; then
                 echo "$(date): removed stale css lock from dead pid $holder ($slug)" >> "$LOG"
-            else
-                sleep 1
+                continue
             fi
-            continue
+            # Reap failed (leftover $LOCK_DIR.reap): fall through so the wait
+            # counts toward LOCK_WAIT_SECS and the timeout takeover clears it.
         fi
         if [ "$logged" = 0 ]; then
             echo "$(date): css lock held by pid ${holder:-unknown}, waiting up to ${LOCK_WAIT_SECS}s ($slug)" >> "$LOG"

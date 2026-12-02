@@ -71,7 +71,7 @@ class GoogleSheetRefreshWorker
             // A build failure is a server-side glitch, not a GM's fault. Re-flag this
             // row and leave the rest pending so the next tick retries them.
             try {
-                $exportRows = $this->export->buildRows();
+                $exportRows = $this->export->buildRows(); // @phpstan-ignore ibl.queryCallInLoop (per-GM rebuild is deliberate so markRefreshed never clears a sim that landed mid-tick)
             } catch (\Throwable $e) {
                 $this->connections->markPending($row['user_id']);
                 $this->logger?->error('google sheet export rows build failed', ['exception' => $e::class]);

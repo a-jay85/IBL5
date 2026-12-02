@@ -1,6 +1,6 @@
 ---
 description: ADR-0302. A whole-tree CI gate, bin/check-test-case-conventions, flags unpaired begin_case/end_case, assertions outside a case, and cwd-dependent bare paths in bin/test-* harnesses
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # ADR-0302: Gate case wrappers and bare paths in bin/test-* harnesses
@@ -30,7 +30,7 @@ Blind spots, accepted: assignments, `for` lists, commands outside the read list 
 ## Alternatives Considered
 
 - **Extend `bin/check-relative-path-used-after-cd`.** Rejected because that gate arms only after a repo-root `cd`, which is the opposite condition, and it has no notion of a test case.
-- **Flag every bare path word.** Rejected because a plan-time prototype reported about 204 hits, mostly labels, temp-repo arguments, array items and case patterns. The narrow rule reports 14 and each is real.
+- **Flag every bare path word.** Rejected because a plan-time prototype reported about 204 hits, mostly labels, temp-repo arguments, array items and case patterns. The narrow rule reports 11 and each is real.
 - **A `--since` added-lines mode.** Rejected because a pairing defect is not line-local. A deleted `begin_case` leaves no added line to scan.
 - **A begin/end count only.** Rejected because it passes the case 21 shape from PR #2000, which had neither call.
 

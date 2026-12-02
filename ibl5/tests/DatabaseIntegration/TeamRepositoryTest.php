@@ -631,12 +631,20 @@ class TeamRepositoryTest extends DatabaseTestCase
     }
 
     /**
-     * @param list<array{teamid: int}> $rows
+     * @param list<array<string, mixed>> $rows
      * @return list<int>
      */
     private static function idsInOrder(array $rows): array
     {
-        return array_values(array_intersect(array_column($rows, 'teamid'), [1, 2, 3, 4]));
+        $ids = [];
+        foreach ($rows as $row) {
+            $id = $row['teamid'] ?? null;
+            if (is_int($id) && in_array($id, [1, 2, 3, 4], true)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
     }
 
     public function testGetChampionshipBannersBreaksYearTieById(): void

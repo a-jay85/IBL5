@@ -1,6 +1,6 @@
 ---
 description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; a Removed guards block lists every flagged guard removal with a one-line reason; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
-last_verified: 2026-11-28
+last_verified: 2026-12-01
 ---
 
 # PR Body Claims
@@ -262,7 +262,7 @@ under `tools/postplan-harness/harness/`), so both engines emit identical lines.
 <!-- backlog-closes-snippet:start -->
 ```bash
 BODY_FILE="${BODY_FILE:?set BODY_FILE to the composed PR body file}"
-PLAN="${PLAN:-$HOME/claude-plans/$(git rev-parse --abbrev-ref HEAD).md}"
+PLAN="${PLAN:-$(bash -c 'source "$(git rev-parse --show-toplevel)/bin/lib/plan-resolve.sh"; resolve_plan_file; printf %s "$PLAN_FILE"')}"
 PYTHONPATH="$(git rev-parse --show-toplevel)/tools/postplan-harness" \
   python3 - "$PLAN" "$BODY_FILE" <<'PY'
 import os, sys

@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-plan-path-resolution. It holds the six PR #3382
+# occurrences (occ1-occ6), more positive cases (p1-p5), near misses (nm*), the
+# escape cases (e1, e2) and the usage cases (u1, u2). Fixtures live in a mktemp
+# dir; the harness never scans the repo corpus (CI's gate step does that).
+
+GATE="$(git rev-parse --show-toplevel)/bin/check-plan-path-resolution"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0
+FAIL=0
+pass() { echo "PASS $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL $1: $2"; FAIL=$((FAIL + 1)); }
+
+OUT=""
+ERR=""
+RC=0
+run_gate() {
+    RC=0
+    OUT=$("$BASH" "$GATE" "$@" 2>"$TMP/stderr") || RC=$?
+    ERR=$(cat "$TMP/stderr")
+}
+
+# expect_hit <case> <file> <line> <rule>
+expect_hit() {
+    run_gate "$TMP/$2"
+    if [ "$RC" -eq 1 ] && grep -qF -- "$TMP/$2:$3: [$4]" <<< "$OUT"; then
+        pass "$1"
+    else
+        fail "$1" "wanted rc 1 and a '$3: [$4]' line, got rc $RC and: $OUT"
+    fi
+}
+
+# expect_clean <case> <file>
+expect_clean() {
+    run_gate "$TMP/$2"
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then
+        pass "$1"
+    else
+        fail "$1" "wanted rc 0 and no output, got rc $RC and: $OUT"
+    fi
+}
+
+# expect_usage <case> <stderr-text> <args...>
+expect_usage() {
+    local name="$1" text="$2"
+    shift 2
+    run_gate "$@"
+    if [ "$RC" -eq 2 ] && grep -qF -- "$text" <<< "$ERR"; then
+        pass "$name"
+    else
+        fail "$name" "wanted rc 2 and stderr holding '$text', got rc $RC and: $ERR"
+    fi
+}
+
+# --- the six PR #3382 occurrences ---------------------------------------
+
+cat > "$TMP/occ1.md" <<'FX'
+```bash
+PLAN_FILE="$HOME/claude-plans/example.md"
+```
+> Run `bin/lib/deleted-guards --diff <(git diff "origin/$BASE"...HEAD) --plan "$PLAN_PATH"` before arming. # exit-ok: fixture text for the gate, never executed
+FX
+expect_hit occ1 occ1.md 4 unset-plan-var
+
+cat > "$TMP/occ2.md" <<'FX'
+```bash
+RG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+RG_PLAN="$HOME/claude-plans/$RG_BRANCH.md"
+```
+FX
+expect_hit occ2 occ2.md 3 branch-path
+
+cat > "$TMP/occ3.md" <<'FX'
+```bash
+RG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+RG_PLAN="${PLAN_FILE:-$HOME/claude-plans/$RG_BRANCH.md}"
+```
+FX
+expect_hit occ3 occ3.md 3 branch-path
+
+cat > "$TMP/occ4-prompt" <<'FX'
+```bash
+PLAN_FILE="${PLAN_FILE:-<the PLAN_FILE value from the end of this prompt>}"
+```
+FX
+expect_hit occ4 occ4-prompt 2 placeholder-fallback
+
+cat > "$TMP/occ5-prompt" <<'FX'
+```bash
+[ -f "${PLAN_PATH:-}" ] || echo "deleted-guards: WARNING plan not found at ${PLAN_PATH:-}; running plan-less"
+```
+FX
+expect_hit occ5 occ5-prompt 2 unset-plan-var
+
+cat > "$TMP/occ6-prompt" <<'FX'
+```bash
+DG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+PLAN_PATH="${PLAN_PATH:-$HOME/claude-plans/$DG_BRANCH.md}"
+```
+FX
+expect_hit occ6 occ6-prompt 3 branch-path
+
+# --- positive cases ------------------------------------------------------
+
+cat > "$TMP/p1.md" <<'FX'
+```bash
+PLAN="$HOME/claude-plans/$branch.md"
+```
+FX
+expect_hit p1 p1.md 2 branch-path
+
+cat > "$TMP/p2.md" <<'FX'
+```bash
+ls ~/claude-plans/"$(git rev-parse --abbrev-ref HEAD)".md
+```
+FX
+expect_hit p2 p2.md 2 branch-path
+
+cat > "$TMP/p3.md" <<'FX'
+```bash
+PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
+```
+FX
+expect_hit p3 p3.md 2 unset-plan-var
+
+cat > "$TMP/p4.md" <<'FX'
+```bash
+AMEND_PLAN="${AMEND_PLAN:-<plan>}"
+```
+FX
+expect_hit p4 p4.md 2 placeholder-fallback
+
+cat > "$TMP/p5.md" <<'FX'
+1. Drop the sentinel:
+   ```bash
+   touch "$NIGHTLY_DIR/queue/$PLAN_FILE.wt-fail"
+   ```
+FX
+expect_hit p5 p5.md 3 unset-plan-var
+
+# --- near misses ----------------------------------------------------------
+
+cat > "$TMP/nm1.md" <<'FX'
+```bash
+SLUG=$(basename "$X" .md)
+PLAN_PATH="$HOME/claude-plans/$SLUG.md"
+OTHER="$HOME/claude-plans/<slug>.md"
+```
+FX
+expect_clean nm1 nm1.md
+
+cat > "$TMP/nm2.md" <<'FX'
+The phase reads `$PLAN_FILE` from Step 1.
+FX
+expect_clean nm2 nm2.md
+
+cat > "$TMP/nm2b.md" <<'FX'
+```bash
+PLAN_FILE="x.md"
+```
+Run `bin/x --plan "$PLAN_FILE"` next.
+FX
+expect_clean nm2b nm2b.md
+
+cat > "$TMP/nm3.md" <<'FX'
+```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-/tmp/n}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
+cat "$PLAN_PATH"
+```
+FX
+expect_clean nm3 nm3.md
+
+cat > "$TMP/nm4.md" <<'FX'
+```bash
+CUR_PLAN_HASH="${CUR_PLAN_HASH:-<PLAN_SHA256>}"
+```
+FX
+expect_clean nm4 nm4.md
+
+cat > "$TMP/nm5.md" <<'FX'
+```bash
+resolve_plan_file
+cat "$PLAN_FILE"
+```
+FX
+expect_clean nm5 nm5.md
+
+cat > "$TMP/nm6.md" <<'FX'
+```text
+cat "$PLAN_PATH"
+```
+FX
+expect_clean nm6 nm6.md
+
+cat > "$TMP/nm7.md" <<'FX'
+```bash
+# PLAN_PATH="$HOME/claude-plans/$BRANCH.md"
+```
+FX
+expect_clean nm7 nm7.md
+
+# --- the escape -----------------------------------------------------------
+
+cat > "$TMP/e1.md" <<'FX'
+```bash
+RG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+RG_PLAN="$HOME/claude-plans/$RG_BRANCH.md" # plan-path-ok: fixture proves the escape path
+```
+FX
+expect_clean e1 e1.md
+
+cat > "$TMP/e2.md" <<'FX'
+```bash
+RG_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+RG_PLAN="$HOME/claude-plans/$RG_BRANCH.md" # plan-path-ok: too short
+```
+FX
+expect_hit e2 e2.md 3 branch-path
+
+# --- usage ----------------------------------------------------------------
+
+expect_usage u1 "unknown flag" --bogus
+expect_usage u2 "no such file" "$TMP/missing.md"
+
+echo ""
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

@@ -69,8 +69,12 @@ in_scope() {
     # check-conflicting-utility-classes is a CI lint gate whose header comment
     # is its help; any -* argument but --stats prints an error to stderr and
     # exits 2.
+    # check-plan-path-resolution is a CI lint gate. Its --help prints the usage
+    # line and exits 0, but it runs `git rev-parse --show-toplevel` before it
+    # reads its arguments, so the git stub here makes it fail.
     case "$base" in
-        test-*|*.md|*.txt|check-composite-contracts|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-conflicting-utility-classes) return 1 ;;
+        test-*|*.md|*.txt|check-composite-contracts|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-plan-path-resolution) return 1 ;;
+        check-conflicting-utility-classes) return 1 ;;
     esac
     [ "$(head -c 2 "$f")" = "#!" ] || return 1
     return 0

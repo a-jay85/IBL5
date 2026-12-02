@@ -192,6 +192,7 @@ def test_owner_armed_on_current_head_suppresses_repeat_dm(tmp_path, dm, launchct
 
 
 def test_owner_armed_replay_threads_gh(tmp_path, dm, launchctl):
+    """RecordingGh.pr_arm_state_fresh serves the fixture's arm state; the run must pass gh through."""
     fx = _fixture(arm_state_fresh=dict(ARMED_STATE), pr_comments_json=[_armed(HEAD)])
     _run(tmp_path, 1, fx)
     res2 = _run(tmp_path, 2, fx)
@@ -229,11 +230,11 @@ def test_launchctl_failure_still_dms(tmp_path, dm, monkeypatch, kind):
 
 def test_waiter_probe_reads_exit_codes(tmp_path, launchctl, monkeypatch):
     launchctl.set_rc(0)
-    assert runner._owner_approve_waiter_live(PR) is True
+    assert runner._owner_approve_waiter_live(4242) is True
     launchctl.set_rc(113)
-    assert runner._owner_approve_waiter_live(PR) is False
+    assert runner._owner_approve_waiter_live(4242) is False
     monkeypatch.setattr(runner, "OA_LAUNCHCTL", str(tmp_path / "does-not-exist"))
-    assert runner._owner_approve_waiter_live(PR) is None
+    assert runner._owner_approve_waiter_live(4242) is None
 
 
 def test_comment_read_failure_still_dms(tmp_path, dm, launchctl):

@@ -592,6 +592,8 @@ def scan_shell_file(display, lines, touched, out_hits, counters):
                 sc, text = scan_lines(buf)
                 if (sc.balanced and not sc.cont) or len(buf) >= MAX_JOIN or i >= len(group):
                     break
+                if sc.heredoc_delimiters():
+                    break  # the body starts on the next line, even inside an open $(
             counters["statements"] += 1
             stmt_lines = [ln for ln, _ in buf]
             skip_delims.extend(sc.heredoc_delimiters())
@@ -636,6 +638,7 @@ def scan_python_file(display, text, touched, out_hits, counters):
     except (tokenize.TokenError, SyntaxError) as exc:
         print(f"{display}: skipped, python tokenize failed: {exc}", file=sys.stderr)
         return False
+    source_lines = text.splitlines()
     for toks in groups:
         significant = [t for t in toks if t.type not in SIGNIFICANT_SKIP]
         if not significant:
@@ -677,8 +680,9 @@ def scan_python_file(display, text, touched, out_hits, counters):
         if any(v in OUTPUT_UNREAD_FLAGS for v in names):
             continue
         ln = min(trigger_lines)
+        shown = source_lines[ln - 1].strip()[:200] if ln <= len(source_lines) else ""
         out_hits.append((ln, 0, "%s:%d: git name listing read without -z: %s"
-                         % (display, ln, "python argv list")))
+                         % (display, ln, shown)))
     return True
 
 

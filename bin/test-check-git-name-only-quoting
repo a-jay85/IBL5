@@ -22,6 +22,7 @@ CASES=(
     occ2_conflicted
     occ2_branch_paths
     occ3_merge_tree_continuation
+    heredoc_in_subst
     fixed_forms_pass
     z_outside_git_args
     near_misses
@@ -146,6 +147,25 @@ FIX
     in_dir "$d" --stats pr-cycle-watch.sh
     want_rc 1
     want_out "pr-cycle-watch.sh:2:"
+    want_err "hits=1"
+}
+
+# A heredoc opened inside $( leaves the statement unbalanced. The body must not swallow
+# the rest of the file: the later unsafe call is still flagged (found by the corpus run).
+case_heredoc_in_subst() {
+    local d
+    d="$(casedir heredoc_in_subst)"
+    cat >"$d/tmpl.sh" <<'FIX'
+#!/usr/bin/env bash
+TMPL=$(cat <<'GUARD'
+it's a "quoted body that names --name-only
+GUARD
+)
+files=$(git diff --name-only HEAD)
+FIX
+    in_dir "$d" --stats tmpl.sh
+    want_rc 1
+    want_out "tmpl.sh:6:"
     want_err "hits=1"
 }
 

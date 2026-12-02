@@ -155,6 +155,8 @@ case "$*" in
       jq -r "$filt" "$STUB/gh-issue-$inum.json" ;;
   *"api graphql"*)
       [ "${GH_FAIL:-0}" = 1 ] && exit 1
+      # STUB_CI_LIST_FAIL=1: only the CI scan's graphql read fails, with gh-style text on stderr (backlog#2123)
+      if [ "${STUB_CI_LIST_FAIL:-0}" = 1 ]; then echo "HTTP 403: API rate limit exceeded (stub)" >&2; exit 1; fi
       if [ -f "$STUB/gh-graphql-ci.json" ]; then cat "$STUB/gh-graphql-ci.json"; exit 0; fi
       while read -r n b s; do   # no raw page set: build one from the legacy fixtures
           [ -n "$n" ] || continue
@@ -406,7 +408,7 @@ bpt_reset() {
           "$STUB"/verdicts "$STUB"/verdict-idx \
           "$STUB"/gh-pr-list.out "$STUB"/gh-pr-list-*.out "$STUB"/gh-pr-view.out \
           "$STUB"/gh-pr-list-ci.out "$STUB"/gh-pr-checks-*.out \
-          "$STUB"/ledger.json 2>/dev/null
+          "$STUB"/ledger.json "$STUB"/ci-autofix-scan-state* 2>/dev/null
     rm -rf "$STUB"/wt/* 2>/dev/null
     rm -rf "$STUB"/notices "$STUB"/gh-issue-*.json 2>/dev/null
     mkdir -p "$STUB/notices"

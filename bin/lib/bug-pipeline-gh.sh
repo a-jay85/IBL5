@@ -9,6 +9,8 @@
 # LOAD-BEARING INVARIANTS:
 #   1. Best-effort — every function logs a warning and returns 0 on any gh failure;
 #      it NEVER aborts a tick, blocks a DB transition, or blocks a Discord post.
+#      One exception: bpgh_pr_failing_checks returns 2 when its scan could not read
+#      GitHub, so the caller can count failed scans (backlog#2123).
 #   2. No-op when BUG_PIPELINE_ISSUE_REPO is empty or gh is unresolvable
 #      (guard: bpgh_available). The DB, not the issue, is authoritative.
 #   3. Idempotent creation — bpgh_ensure_issue creates only when issue_number IS NULL.
@@ -232,19 +234,26 @@ _bpgh_ci_verdict() {
 # bpgh_pr_failing_checks — emit one line per open, non-draft PR with settled red checks.
 # One gh api graphql --paginate call reads every open PR's merge state and latest-commit check contexts;
 # a PR whose contexts stopped at 100 is re-read with gh pr checks. Any gh, GraphQL or parse failure prints nothing.
+# Returns 0 when the scan ran (rows or none). Returns 2 when it could not read GitHub:
+# gh not resolvable, the graphql read failed or did not parse, or no listed PR had a merge
+# state. gh's own graphql error text is left on stderr so the caller can log it.
 bpgh_pr_failing_checks() {
-    bpgh_code_repo_available || return 0
-    local raw rows num branch sha ms more packed checks
+    [ -n "${BUG_PIPELINE_CODE_REPO:-}" ] || return 0   # scan configured off: not a failure
+    command -v "$GH_BIN" >/dev/null 2>&1 || {
+        _bpgh_log "bpgh_pr_failing_checks: gh not found ('$GH_BIN'): scan failed"; return 2; }
+    local raw rows num branch sha ms more packed checks listed=0 viewed=0
     raw="$("$GH_BIN" api graphql --paginate \
              -f owner="${BUG_PIPELINE_CODE_REPO%%/*}" -f name="${BUG_PIPELINE_CODE_REPO#*/}" \
-             -F first="$_BPGH_CI_PAGE_SIZE" -f query="$_BPGH_CI_QUERY" 2>/dev/null)" || {
-        _bpgh_log "bpgh_pr_failing_checks: graphql scan failed (best-effort)"; return 0; }
+             -F first="$_BPGH_CI_PAGE_SIZE" -f query="$_BPGH_CI_QUERY")" || {
+        _bpgh_log "bpgh_pr_failing_checks: graphql scan failed (best-effort)"; return 2; }
     rows="$(printf '%s\n' "$raw" \
               | jq -rs --argjson limit "$_BPGH_CI_PR_LIMIT" "$_BPGH_CI_ROLLUP_JQ" 2>/dev/null)" || {
-        _bpgh_log "bpgh_pr_failing_checks: graphql response parse failed (best-effort)"; return 0; }
+        _bpgh_log "bpgh_pr_failing_checks: graphql response parse failed (best-effort)"; return 2; }
     [ -n "$rows" ] || return 0
     while IFS=$'\037' read -r num branch sha ms more packed; do
         [ -n "${num:-}" ] || continue
+        listed=$((listed + 1))
+        [ -n "$ms" ] && viewed=$((viewed + 1))
         case "$ms" in
           *CONFLICTING*|*DIRTY*|"")  # ci-scan merge-state skip
               _bpgh_log "bpgh_pr_failing_checks: PR #$num merge state '${ms:-unreadable}' — checks unreliable, skipping"
@@ -261,5 +270,9 @@ bpgh_pr_failing_checks() {
     done <<INNER_EOF
 $rows
 INNER_EOF
+    if [ "$listed" -gt 0 ] && [ "$viewed" -eq 0 ]; then
+        _bpgh_log "bpgh_pr_failing_checks: no merge state for all $listed listed PR(s): scan failed"
+        return 2
+    fi
     return 0
 }

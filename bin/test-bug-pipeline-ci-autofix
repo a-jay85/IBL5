@@ -22,6 +22,8 @@ export BUG_PIPELINE_CI_AUTOFIX_ENABLED=1
 # giveup row below would silently become a no-op and still pass. Rows that mean to test the
 # dry-run path set it to 1 themselves and reset it to 0 (never `unset`) afterwards.
 export BUG_PIPELINE_CI_AUTOFIX_DRY_RUN=0
+SCAN_STATE="$(dirname "${BUG_PIPELINE_CI_AUTOFIX_LEDGER:?bpt_setup must point the ledger at the stub dir}")/ci-autofix-scan-state"
+case "$SCAN_STATE" in "$STUB"/*) ;; *) echo "FATAL: scan state $SCAN_STATE is outside $STUB" >&2; exit 1 ;; esac
 
 # Add a git worktree to the fake-repo so ci_wt_for_branch can resolve a branch.
 # Reuses an existing branch on subsequent calls (after bpt_reset prunes the worktree).
@@ -43,6 +45,7 @@ bpt_add_wt() {
 
 # Run bpgh_pr_failing_checks in a subshell (sources only the gh lib — no full driver).
 # Prints whatever the function emits to stdout.
+# stderr lands in $STUB/detect.err; the function's exit code is bpt_detect's exit code.
 #
 # The shim DEFINES log() writing to stdout, exactly as bin/bug-pipeline-tick does. That is
 # load-bearing, not scenery: _bpgh_log once preferred an in-scope log(), so under the real
@@ -52,11 +55,11 @@ bpt_add_wt() {
 # assert the production stream, and see r-detect-6 for the explicit regression.
 GH_LIB="$(cd "$(dirname "$0")" && pwd)/lib/bug-pipeline-gh.sh"
 bpt_detect() {
-    BUG_PIPELINE_CODE_REPO="test/code-fake" \
-    GH_BIN="$STUB/bin/gh" \
+    BUG_PIPELINE_CODE_REPO="${BPT_DETECT_REPO-test/code-fake}" \
+    GH_BIN="${BPT_DETECT_GH:-$STUB/bin/gh}" \
         bash -c 'log() { printf "[%s] %s\n" "$(date "+%Y-%m-%dT%H:%M:%S")" "$*"; }
                  source "$1"; bpgh_pr_failing_checks' bpt-unit-shim \
-        "$GH_LIB" 2>/dev/null
+        "$GH_LIB" 2>"$STUB/detect.err"
 }
 
 # ═══════════════════════════════════════════════════════════════════
@@ -96,7 +99,7 @@ unset STUB_MERGE_STATE
 bpt_expect_eq "r-detect-4: CONFLICTING → skip" "" "$out"
 
 # r-detect-6 — ★ REGRESSION: every stdout line is a PR row, never a diagnostic.
-# The caller does red_prs="$(bpgh_pr_failing_checks 2>/dev/null)" and splits each line on
+# The caller does red_prs="$(bpgh_pr_failing_checks 2>"$scan_err")" and splits each line on
 # spaces into num/branch/sha/failing, so a diagnostic on stdout becomes a phantom PR row
 # (num="[2026-08-09T23:03:23]", branch="bpgh_pr_failing_checks:"). Observed in production
 # on 2026-08-09; same class as the 84-hunters-against-report-id-"" outage of 2026-08-04.
@@ -247,6 +250,229 @@ q="$(bash -c 'log() { :; }; source "$1"; printf %s "$_BPGH_CI_QUERY"' bpt-query 
 bpt_expect_eq "r-query-1: query has 18 balanced brace pairs" "18 18" "${#o} ${#c}"
 bpt_set_gh_graphql_ci '{}'; bpt_reset
 bpt_expect_eq "r-reset-1: bpt_reset removes the raw GraphQL fixture" "absent" "$([ -e "$STUB/gh-graphql-ci.json" ] && echo present || echo absent)"
+
+# ═══════════════════════════════════════════════════════════════════
+# SCAN-FAILURE ROWS (backlog#2123)
+# ═══════════════════════════════════════════════════════════════════
+# The scan makes one gh api graphql read (it replaced the separate pr list and pr view reads).
+# r-scan-1 fails that read. r-scan-4 returns PRs with no readable merge state.
+bpt_dm_count() { local n; n="$(grep -c -- '---END---' "$STUB/dm.stdin.log" 2>/dev/null)" || true; printf '%s\n' "${n:-0}"; }
+bpt_scan_state() { tr '\n' ' ' < "$SCAN_STATE" 2>/dev/null | sed 's/ $//'; }
+bpt_scan_reset() {
+    bpt_reset
+    rm -f "$SCAN_STATE" "$STUB/dm.args.log" "$STUB/dm.stdin.log" "$STUB/ci-autofix.log" "$STUB/detect.err"
+    unset STUB_CI_LIST_FAIL STUB_DM_RC STUB_MERGE_STATE BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER
+}
+
+# r-scan-1 — the graphql read fails → rc 2, no rows, gh's own error text kept on stderr
+bpt_scan_reset
+bpt_set_gh_pr_list_ci "42 feature-tests abc123"
+export STUB_CI_LIST_FAIL=1
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-1: graphql read failure returns 2" 2 "$rc"
+bpt_expect_eq "r-scan-1: no stdout rows" "" "$out"
+bpt_log_has "$STUB" detect.err "HTTP 403: API rate limit exceeded (stub)" "r-scan-1: gh error text reaches stderr"
+bpt_log_has "$STUB" detect.err "graphql scan failed" "r-scan-1: diagnostic names the failure"
+
+# r-scan-1b — a response that does not parse (shape change) is a failed scan too
+bpt_scan_reset
+bpt_set_gh_graphql_ci 'not json {'
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-1b: unparseable response returns 2" 2 "$rc"
+bpt_expect_eq "r-scan-1b: no stdout rows" "" "$out"
+bpt_log_has "$STUB" detect.err "graphql response parse failed" "r-scan-1b: diagnostic names the parse failure"
+
+# r-scan-2 — gh not resolvable
+bpt_scan_reset
+out="$(BPT_DETECT_GH="$STUB/no-such-gh" bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-2: missing gh returns 2" 2 "$rc"
+bpt_log_has "$STUB" detect.err "gh not found" "r-scan-2: diagnostic names missing gh"
+
+# r-scan-3 — empty code repo is a deliberate off switch
+bpt_scan_reset
+out="$(BPT_DETECT_REPO="" bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-3: empty code repo returns 0" 0 "$rc"
+bpt_expect_eq "r-scan-3: no stderr" "" "$(cat "$STUB/detect.err")"
+
+# r-scan-4 — every listed PR has a null merge state → the read is unusable → rc 2
+bpt_scan_reset
+bpt_set_gh_graphql_ci "$(bpt_gql_page \
+    "$(bpt_gql_pr 42 feature-tests abc123 null null false false "[$(bpt_gql_run phpunit FAILURE)]")" \
+    "$(bpt_gql_pr 43 other-branch def456 null null false false "[$(bpt_gql_run phpunit FAILURE)]")")"
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-4: no readable merge state on any PR returns 2" 2 "$rc"
+bpt_expect_eq "r-scan-4: no stdout rows" "" "$out"
+bpt_log_has "$STUB" detect.err "no merge state for all 2 listed PR(s)" "r-scan-4: diagnostic names the unreadable merge state"
+
+# r-scan-5 — a CONFLICTING answer is still a read
+bpt_scan_reset
+bpt_set_gh_pr_list_ci "42 feature-tests abc123"
+bpt_set_gh_pr_checks_for 42 "FAILURE phpunit"
+export STUB_MERGE_STATE=CONFLICTING
+out="$(bpt_detect)"; rc=$?
+unset STUB_MERGE_STATE
+bpt_expect_eq "r-scan-5: readable CONFLICTING state returns 0" 0 "$rc"
+
+# r-scan-6 — no open PRs
+bpt_scan_reset
+bpt_set_gh_pr_list_ci ""
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-6: no open PRs returns 0" 0 "$rc"
+
+# r-scan-7 — no PENDING line → one integer, no shell noise
+bpt_scan_reset
+bpt_set_gh_pr_list_ci "42 feature-tests abc123"
+bpt_set_gh_pr_checks_for 42 "SUCCESS lint
+FAILURE phpunit"
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-7: row emitted" "42 feature-tests abc123 phpunit" "$out"
+bpt_log_lacks "$STUB" detect.err "integer expected" "r-scan-7: pending count prints one integer"
+
+# r-scan-7b — near miss: a check NAMED PENDING-review is not pending
+bpt_scan_reset
+bpt_set_gh_pr_list_ci "42 feature-tests abc123"
+bpt_set_gh_pr_checks_for 42 "SUCCESS PENDING-review
+FAILURE phpunit"
+out="$(bpt_detect)"; rc=$?
+bpt_expect_eq "r-scan-7b: check named PENDING-review is not pending" "42 feature-tests abc123 phpunit" "$out"
+
+# r-scan-8 — a failed scan reaches both logs; one failure below the threshold sends no DM
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=2
+bpt_run
+bpt_expect_eq "r-scan-8: tick exit 0" 0 "$BPT_RC"
+bpt_log_has "$STUB" ci-autofix.log "scan: HTTP 403: API rate limit exceeded (stub)" "r-scan-8: gh error kept in the CI-autofix log"
+bpt_log_has "$STUB" ci-autofix.log "scan: failed (rc=2), 1 in a row (alarm at 2)" "r-scan-8: streak logged"
+bpt_log_has "$STUB" tick.out "ci-autofix: scan failed (rc=2), 1 in a row (alarm at 2)" "r-scan-8: tick log keeps the failure"
+bpt_expect_eq "r-scan-8: no DM below threshold" 0 "$(bpt_dm_count)"
+bpt_expect_eq "r-scan-8: state after 1 failure" "fails=1 alarmed=0" "$(bpt_scan_state)"
+
+# r-scan-9 (continues) — one DM at the threshold, none while alarmed
+bpt_run
+bpt_expect_eq "r-scan-9: one DM at threshold" 1 "$(bpt_dm_count)"
+bpt_log_has "$STUB" dm.stdin.log "CI-autofix scan failed 2 times in a row" "r-scan-9: DM names the streak"
+bpt_log_has "$STUB" dm.stdin.log "HTTP 403: API rate limit exceeded (stub)" "r-scan-9: DM carries the gh error"
+bpt_log_has "$STUB" ci-autofix.log "scan: alarm DM sent (discord-dm rc=0)" "r-scan-9: DM result logged"
+bpt_run
+bpt_expect_eq "r-scan-9: no second DM while alarmed" 1 "$(bpt_dm_count)"
+bpt_expect_eq "r-scan-9: state after 3 failures" "fails=3 alarmed=1" "$(bpt_scan_state)"
+
+# r-scan-10 (continues) — first good scan resets the streak and sends a recovery note
+unset STUB_CI_LIST_FAIL
+bpt_run
+bpt_log_has "$STUB" ci-autofix.log "scan: recovered after 3 failed scan(s)" "r-scan-10: recovery logged"
+bpt_expect_eq "r-scan-10: recovery DM sent" 2 "$(bpt_dm_count)"
+bpt_log_has "$STUB" dm.stdin.log "CI-autofix scan recovered after 3 failed scan(s)" "r-scan-10: recovery DM text"
+bpt_expect_eq "r-scan-10: streak reset" "fails=0 alarmed=0" "$(bpt_scan_state)"
+
+# r-scan-11 — discord-dm rc 2 delivered nothing, so the next failed scan retries
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=1 STUB_DM_RC=2
+bpt_run
+bpt_log_has "$STUB" ci-autofix.log "scan: alarm DM failed (discord-dm rc=2)" "r-scan-11: failed DM logged"
+bpt_expect_eq "r-scan-11: undelivered DM leaves streak unalarmed" "fails=1 alarmed=0" "$(bpt_scan_state)"
+bpt_run
+bpt_expect_eq "r-scan-11: next failed scan retries the DM" 2 "$(bpt_dm_count)"
+
+# r-scan-12 — a spooled DM (rc 1) is delivered later, so it is not resent
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=1 STUB_DM_RC=1
+bpt_run
+bpt_run
+bpt_expect_eq "r-scan-12: spooled DM is not resent" 1 "$(bpt_dm_count)"
+bpt_expect_eq "r-scan-12: spooled DM marks the streak alarmed" "fails=2 alarmed=1" "$(bpt_scan_state)"
+
+# r-scan-13 — unset threshold means 5
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1
+printf 'fails=3\nalarmed=0\n' > "$SCAN_STATE"
+bpt_run
+bpt_expect_eq "r-scan-13: unset threshold: 4 failures send no DM" 0 "$(bpt_dm_count)"
+bpt_run
+bpt_expect_eq "r-scan-13: unset threshold: 5th failure DMs" 1 "$(bpt_dm_count)"
+
+# r-scan-14 — empty threshold is legal and means 5
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=""
+printf 'fails=4\nalarmed=0\n' > "$SCAN_STATE"
+bpt_run
+bpt_expect_eq "r-scan-14: empty threshold uses 5" 1 "$(bpt_dm_count)"
+bpt_log_lacks "$STUB" ci-autofix.log "not a positive integer" "r-scan-14: empty threshold is legal"
+
+# r-scan-15 — non-numeric threshold warns and uses 5
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=abc
+bpt_run
+bpt_log_has "$STUB" ci-autofix.log "BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER='abc' is not a positive integer, using 5" "r-scan-15: non-numeric threshold warns"
+bpt_expect_eq "r-scan-15: non-numeric threshold: no DM at 1 failure" 0 "$(bpt_dm_count)"
+
+# r-scan-16 — zero threshold is rejected
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=0
+bpt_run
+bpt_expect_eq "r-scan-16: zero threshold rejected: no DM at 1 failure" 0 "$(bpt_dm_count)"
+bpt_log_has "$STUB" ci-autofix.log "ALARM_AFTER='0' is not a positive integer" "r-scan-16: zero threshold warns"
+
+# r-scan-17 — the alarm is detection health, so dry-run soak does not gate it
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=1 BUG_PIPELINE_CI_AUTOFIX_DRY_RUN=1
+bpt_run
+export BUG_PIPELINE_CI_AUTOFIX_DRY_RUN=0
+bpt_expect_eq "r-scan-17: alarm fires in dry-run soak" 1 "$(bpt_dm_count)"
+
+# r-scan-18 — near-miss state values read as 0
+bpt_scan_reset
+export STUB_CI_LIST_FAIL=1 BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER=9
+printf 'fails=3abc\nalarmed=yes\n' > "$SCAN_STATE"
+bpt_run
+bpt_expect_eq "r-scan-18: garbled state reads as 0" "fails=1 alarmed=0" "$(bpt_scan_state)"
+
+# r-scan-19 — mktemp failing for the scan files is logged; the failure still counts
+bpt_scan_reset
+mkdir -p "$STUB/nomktemp"
+printf '#!/usr/bin/env bash\ncase "$*" in *ci-autofix-scan*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mktemp)" > "$STUB/nomktemp/mktemp"
+chmod +x "$STUB/nomktemp/mktemp"
+export STUB_CI_LIST_FAIL=1
+PATH="$STUB/nomktemp:$PATH" bpt_run
+bpt_expect_eq "r-scan-19: tick survives mktemp failure" 0 "$BPT_RC"
+bpt_log_has "$STUB" ci-autofix.log "scan: mktemp failed, scan stderr not kept this tick" "r-scan-19: mktemp failure logged"
+bpt_log_has "$STUB" ci-autofix.log "scan: failed (rc=2), 1 in a row" "r-scan-19: failure still counted"
+bpt_log_has "$STUB" ci-autofix.log "scan: state write failed" "r-scan-19: state write failure logged"
+bpt_file_absent "$SCAN_STATE" "r-scan-19: no state file"
+
+# r-scan-20 — forwarded lines stop at 60. One scan judges at most 50 PRs, so 31 PRs
+# that each log two lines (re-read with gh pr checks, then pending) make 62 lines.
+bpt_scan_reset
+scan_nodes=()
+for i in $(seq 1 31); do
+    scan_nodes+=("$(bpt_gql_pr "$i" "b$i" "s$i" '"MERGEABLE"' '"CLEAN"' false true '[]')")
+    bpt_set_gh_pr_checks_for "$i" "PENDING phpunit"
+done
+bpt_set_gh_graphql_ci "$(bpt_gql_page "${scan_nodes[@]}")"
+bpt_run
+bpt_log_has "$STUB" ci-autofix.log "scan: 2 more stderr line(s) dropped" "r-scan-20: overflow noted"
+bpt_expect_eq "r-scan-20: cap holds" 61 "$(grep -c 'ci-autofix: scan: ' "$STUB/ci-autofix.log")"
+
+# r-scan-21: the real bin/discord-dm accepts ci_scan_dm's argv.
+bpt_scan_reset
+rm -rf "$STUB/dm-home"; mkdir -p "$STUB/dm-home"
+printf '#!/usr/bin/env bash\ncat > "%s/dm-home/ssh.stdin"\nprintf "HTTP=200 curl_rc=0\\n"\n' "$STUB" > "$STUB/dm-home/ssh"
+chmod +x "$STUB/dm-home/ssh"
+dm_fn="$(sed -n '/^ci_scan_dm() {$/,/^}$/p' "$BPT_DRIVER")"
+printf 'contract body' | HOME="$STUB/dm-home" \
+    BUG_PIPELINE_APPROVER_ID=770000000000000007 \
+    DISCORD_DM_BIN="$(dirname "$BPT_DRIVER")/discord-dm" \
+    DISCORD_DM_SSH_BIN="$STUB/dm-home/ssh" DISCORD_DM_OSASCRIPT_BIN=/usr/bin/true \
+    DISCORD_DM_WEBHOOK_FILE="$STUB/dm-home/none" DISCORD_DM_ERRORS_WEBHOOK_FILE="$STUB/dm-home/none" \
+    DISCORD_DM_SPOOL="$STUB/dm-home/spool" DISCORD_DM_INBOX="$STUB/dm-home/inbox" \
+    DISCORD_DM_SENT_LOG="$STUB/dm-home/sent" \
+    bash -c "$dm_fn"$'\n''ci_scan_dm' >/dev/null 2>&1
+rc=$?
+bpt_expect_eq "r-scan-21: real discord-dm accepts the argv" 0 "$rc"
+bpt_expect_eq "r-scan-21: payload carries recipient and body" "770000000000000007 contract body" \
+    "$(jq -r '.content | "\(.receivingUserDiscordID) \(.message)"' "$STUB/dm-home/ssh.stdin" 2>/dev/null)"
+
+bpt_scan_reset
 
 # ═══════════════════════════════════════════════════════════════════
 # DISPATCH ROWS — integration via bpt_run

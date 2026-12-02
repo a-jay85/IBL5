@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Fixture harness for bin/check-adr-index-duplicates. Each case writes a small
+# index file in a mktemp dir and asserts the gate's exit code and an output
+# substring. Nothing is written inside the IBL5 tree.
+#
+# Usage: bin/test-check-adr-index-duplicates [case_name ...]
+#   No arguments runs every case. An unknown case name exits 2.
+
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-adr-index-duplicates"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+RESULT_OUT=""
+RESULT_RC=0
+
+HEADER='| ADR | Title | Status | Summary |
+|-----|-------|--------|---------|'
+
+# run_gate <file>: run the gate, capture combined output and exit code.
+run_gate() {
+    RESULT_RC=0
+    RESULT_OUT=$("$SCRIPT" "$@" 2>&1) || RESULT_RC=$?
+}
+
+# report <case> <want_rc> <want_substring> [<unwanted_substring>]
+report() {
+    local name="$1" want_rc="$2" want_sub="$3" bad_sub="${4:-}" msg=""
+    [ "$RESULT_RC" -eq "$want_rc" ] || msg="exit $RESULT_RC, want $want_rc"
+    if [ -n "$want_sub" ] && ! grep -qF -- "$want_sub" <<<"$RESULT_OUT"; then
+        msg="${msg:+$msg; }output lacks '$want_sub'"
+    fi
+    if [ -n "$bad_sub" ] && grep -qF -- "$bad_sub" <<<"$RESULT_OUT"; then
+        msg="${msg:+$msg; }output has unwanted '$bad_sub'"
+    fi
+    if [ -z "$msg" ]; then
+        PASS=$((PASS + 1))
+        echo "PASS  $name"
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL  $name: $msg"
+        printf '%s\n' "$RESULT_OUT" | sed 's/^/      | /'
+    fi
+}
+
+# write_index <name> <rows...>: write HEADER plus rows to $WORK/<name>.md, echo the path.
+write_index() {
+    local f="$WORK/$1.md"
+    shift
+    { printf '# Index\n\nProse mentioning [0001](0001-a.md) outside the table.\n\n%s\n' "$HEADER"
+      printf '%s\n' "$@"; } >"$f"
+    printf '%s' "$f"
+}
+
+case_clean_passes() {
+    local f
+    f=$(write_index clean \
+        '| [0001](0001-a.md) | First | Accepted | One. |' \
+        '| [0002](0002-b.md) | Second | Accepted | Two. |' \
+        '| [0003](0003-c.md) | Third | Accepted | Three. |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 0 "OK"
+}
+
+case_duplicate_first_cell_fails() {
+    local f
+    f=$(write_index dup \
+        '| [0001](0001-a.md) | First | Accepted | One. |' \
+        '| [0002](0002-b.md) | Second | Accepted | Two. |' \
+        '| [0002](0002-other.md) | Second again | Accepted | Clash. |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 1 "ADR 0002"
+}
+
+case_duplicate_names_line_numbers() {
+    local f
+    f=$(write_index duplines \
+        '| [0007](0007-a.md) | A | Accepted | One. |' \
+        '| [0008](0008-b.md) | B | Accepted | Two. |' \
+        '| [0007](0007-z.md) | Z | Accepted | Clash. |')
+    # Rows land on lines 7, 8 and 9 (four prose lines and a two-line header precede them).
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 1 "lines 7, 9"
+}
+
+case_status_cross_reference_not_counted() {
+    local f
+    f=$(write_index xref \
+        '| [0226](0226-a.md) | Old | Superseded by [0236](0236-b.md) | Replaced. |' \
+        '| [0236](0236-b.md) | New | Accepted | Replaces [0226](0226-a.md). |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 0 "OK"
+}
+
+case_summary_cross_reference_to_own_row_not_counted() {
+    local f
+    f=$(write_index selfxref \
+        '| [0005](0005-a.md) | A | Accepted | Amends [0005](0005-a.md) addendum. |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 0 "OK"
+}
+
+case_non_row_mentions_ignored() {
+    local f
+    f=$(write_index prose \
+        '| [0010](0010-a.md) | A | Accepted | One. |')
+    printf '%s\n' '' 'See [0010](0010-a.md) again, and [0010](0010-a.md).' >>"$f"
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 0 "OK"
+}
+
+case_duplicate_with_blank_after_pipe() {
+    local f
+    f=$(write_index spacing \
+        '| [0003](0003-a.md) | A | Accepted | One. |' \
+        '|[0003](0003-b.md) | B | Accepted | Two. |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 1 "ADR 0003"
+}
+
+case_two_duplicates_both_named() {
+    local f
+    f=$(write_index twodup \
+        '| [0001](0001-a.md) | A | Accepted | x |' \
+        '| [0001](0001-b.md) | B | Accepted | x |' \
+        '| [0002](0002-a.md) | C | Accepted | x |' \
+        '| [0002](0002-b.md) | D | Accepted | x |')
+    run_gate "$f"
+    report "${FUNCNAME[0]}" 1 "ADR 0002"
+    if ! grep -qF "ADR 0001" <<<"$RESULT_OUT"; then
+        FAIL=$((FAIL + 1)); echo "FAIL  ${FUNCNAME[0]}: ADR 0001 not named"
+    fi
+}
+
+case_missing_file() {
+    run_gate "$WORK/does-not-exist.md"
+    report "${FUNCNAME[0]}" 2 "index file not found"
+}
+
+case_unknown_flag() {
+    run_gate --bogus
+    report "${FUNCNAME[0]}" 2 "unknown option"
+}
+
+case_help() {
+    run_gate --help
+    report "${FUNCNAME[0]}" 0 "Usage:"
+}
+
+case_real_index_passes() {
+    local top
+    top="$(cd "$(dirname "$0")/.." && pwd)"
+    run_gate "$top/ibl5/docs/decisions/README.md"
+    report "${FUNCNAME[0]}" 0 "OK"
+}
+
+ALL_CASES=(
+    case_clean_passes case_duplicate_first_cell_fails case_duplicate_names_line_numbers
+    case_status_cross_reference_not_counted
+    case_summary_cross_reference_to_own_row_not_counted case_non_row_mentions_ignored
+    case_duplicate_with_blank_after_pipe case_two_duplicates_both_named
+    case_missing_file case_unknown_flag case_help case_real_index_passes
+)
+
+SELECTED=("$@")
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+    SELECTED=("${ALL_CASES[@]}")
+else
+    for want in "${SELECTED[@]}"; do
+        known=0
+        for c in "${ALL_CASES[@]}"; do
+            [ "$c" = "$want" ] && known=1
+        done
+        if [ "$known" -eq 0 ]; then
+            echo "test-check-adr-index-duplicates: unknown case '$want'" >&2
+            exit 2
+        fi
+    done
+fi
+
+for c in "${SELECTED[@]}"; do
+    "$c"
+done
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

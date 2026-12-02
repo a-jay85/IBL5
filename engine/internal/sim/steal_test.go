@@ -105,16 +105,24 @@ func TestStealPool_BelowCapReturnsSum(t *testing.T) {
 	}
 }
 
-// turnoverPool weights each offensive player's tovRate by (2.0 − fatigue).
+// turnoverPool weights each offensive player's tovRate by (2.0 − fatigue) on
+// live energy, with no 1.0 cap and no floor at 0 energy: 1500 energy weighs
+// 0.5, -300 weighs 1.1, and 3600 weighs -0.2.
 func TestTurnoverPool_FatigueWeighting(t *testing.T) {
-	off, _ := stealLineups(40, 30)
-	var want float64
-	for i := range off.players {
-		off.players[i].fatigue = 0.5
-		want += 1.5 * tovRate(off.players[i])
-	}
-	if got := turnoverPool(off); got != want {
-		t.Errorf("turnoverPool = %v, want %v", got, want)
+	cases := []struct {
+		energy int
+		weight float64
+	}{{1500, 0.5}, {-300, 1.1}, {3600, -0.2}}
+	for _, c := range cases {
+		off, _ := stealLineups(40, 30)
+		var want float64
+		for i := range off.players {
+			off.players[i].energy = c.energy
+			want += c.weight * tovRate(off.players[i])
+		}
+		if got := turnoverPool(off); math.Abs(got-want) > 1e-12 {
+			t.Errorf("energy %d: turnoverPool = %v, want %v", c.energy, got, want)
+		}
 	}
 }
 

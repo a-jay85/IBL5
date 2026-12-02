@@ -22,36 +22,131 @@ const offensiveFoulOnTurnover = 0.1 // const 0.1 at 0x4da7a0, live trace 2026-11
 // until that file's owner moves it, so the two stay separate here.
 const stealCapLeagueSTL48 = 2.043
 
-// stealTermSum is the uncapped steal total from FUN_004e2fc0: Σ over defenders of
-// stlRate (+0xDD0, STL/MIN×44) × fatigue.
-func stealTermSum(defense *teamState) float64 {
+// stealCapParam is the steal routine's cap operand: league STL/48 × 5. The
+// steal pool's ceiling is stealCap(stealCapParam).
+const stealCapParam = defQualityCapTeamMult * stealCapLeagueSTL48
+
+// stealCap is the steal pool's ceiling for cap operand param: param × 1.5.
+func stealCap(param float64) float64 { return param * defQualityCapMultiplier }
+
+// stealRollInput is one player's input to the steal roll: a rate and the live
+// energy. For a defender the rate is stlRate; for an offensive player it is
+// tovRate.
+type stealRollInput struct {
+	rate   float64
+	energy int
+}
+
+// rollInputs lists a team's on-court players in slot order with rate(p) and
+// their live energy.
+func rollInputs(t *teamState, rate func(onCourt) float64) []stealRollInput {
+	in := make([]stealRollInput, len(t.players))
+	for i, p := range t.players {
+		in[i] = stealRollInput{rate: rate(p), energy: p.energy}
+	}
+	return in
+}
+
+// turnoverFatigue is the fatigue the turnover pool weights by: (energy × 1/30 +
+// 100) × 0.01, with no cap and no floor. A fresh player (energy above zero)
+// scores above 1.0, so (2.0 − turnoverFatigue) shrinks below 1.0, and past
+// 3000 energy it turns negative. JSB multiplies by the reciprocal of 30, and
+// the capture matches that bit for bit. The shared fatigueFactor caps at 1.0
+// and floors energy at 0, so the turnover pool cannot use it.
+func turnoverFatigue(energy int) float64 {
+	// Each float64 conversion rounds a product, so Go never fuses it into a
+	// multiply-add (here or in an inlined caller) and the turnover pool matches
+	// JSB bit for bit.
+	return float64((float64(float64(energy)*(1.0/30.0)) + 100.0) * 0.01)
+}
+
+// stealTerms lists each defender's steal-pool bin width, rate × fatigueFactor,
+// in slot order, and their sum.
+func stealTerms(def []stealRollInput) ([]float64, float64) {
+	terms := make([]float64, len(def))
 	var total float64
-	for _, d := range defense.players {
-		total += stlRate(d) * d.fatigue
+	for i, d := range def {
+		terms[i] = float64(d.rate * fatigueFactor(d.energy))
+		total += terms[i]
+	}
+	return terms, total
+}
+
+// turnoverRange is the offense's turnover pool, the steal roll's range: Σ over
+// the offense of (2.0 − turnoverFatigue) × rate.
+func turnoverRange(off []stealRollInput) float64 {
+	var total float64
+	for _, p := range off {
+		total += float64((foulBaseFatigueRef - turnoverFatigue(p.energy)) * p.rate)
 	}
 	return total
 }
 
-// stealPool is the defense's steal pool from FUN_004e2fc0: stealTermSum capped at
-// defQualityCapMultiplier·defQualityCapTeamMult·stealCapLeagueSTL48 (the
-// def_matchup_quality ceiling, 0x4e3222).
+// stealBin scans the defenders' half-open bins (prev, cum] of width terms[i]
+// for roll. When total passes ceiling, every bin edge is scaled by
+// ceiling/total, so the bins split the capped pool. A zero-width bin never
+// matches. No match returns the last index with false; no terms returns -1.
+func stealBin(terms []float64, total, ceiling, roll float64) (int, bool) {
+	if len(terms) == 0 {
+		return -1, false
+	}
+	scale := 1.0
+	if total > ceiling {
+		scale = ceiling / total
+	}
+	var raw, prev float64
+	for i, t := range terms {
+		raw += t
+		cum := raw * scale
+		if roll > prev && roll <= cum {
+			return i, true
+		}
+		prev = cum
+	}
+	return len(terms) - 1, false
+}
+
+// stealSlot runs the steal roll on one raw draw and returns 0 for no steal or
+// the stealer's 1-based slot in def. The roll is raw × 1/32768 × the offense's
+// turnover pool. It is a steal when the roll falls below the defense's steal
+// pool, capped at stealCap(param). The stealer is the defender whose bin holds
+// the same roll (stealBin), and a roll no bin holds credits the last defender.
+func stealSlot(def, off []stealRollInput, param float64, raw int) int {
+	roll := float64(raw) * (1.0 / (rng.RawMax + 1)) * turnoverRange(off)
+	terms, total := stealTerms(def)
+	ceiling := stealCap(param)
+	pool := total
+	if pool > ceiling {
+		pool = ceiling
+	}
+	if roll >= pool {
+		return 0
+	}
+	i, _ := stealBin(terms, total, ceiling, roll)
+	return i + 1
+}
+
+// stealTermSum is the defense's uncapped steal total: Σ over defenders of
+// stlRate × fatigue.
+func stealTermSum(defense *teamState) float64 {
+	_, total := stealTerms(rollInputs(defense, stlRate))
+	return total
+}
+
+// stealPool is the defense's steal pool: stealTermSum capped at
+// stealCap(stealCapParam).
 func stealPool(defense *teamState) float64 {
 	total := stealTermSum(defense)
-	ceiling := defQualityCapMultiplier * defQualityCapTeamMult * stealCapLeagueSTL48
-	if total > ceiling {
+	if ceiling := stealCap(stealCapParam); total > ceiling {
 		return ceiling
 	}
 	return total
 }
 
-// turnoverPool is the offense's turnover pool from FUN_004e2fc0: Σ over the
-// offense of (2.0 − fatigue) × tovRate (TOV/MIN×48). It is the steal roll's range.
+// turnoverPool is the offense's turnover pool, the steal roll's range
+// (turnoverRange over the on-court offense).
 func turnoverPool(offense *teamState) float64 {
-	var total float64
-	for _, p := range offense.players {
-		total += (foulBaseFatigueRef - p.fatigue) * tovRate(p)
-	}
-	return total
+	return turnoverRange(rollInputs(offense, tovRate))
 }
 
 // resolveTurnoverPath runs the code-4 turnover path for ball handler bh and
@@ -62,7 +157,7 @@ func turnoverPool(offense *teamState) float64 {
 // stealTextDraws makes JSB's three play-by-play draws. An offensive foul charges bh a turnover and a personal foul
 // tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
 // toward the offense's team fouls, and shoots no free throws. JSB picks the
-// stealer from the same steal roll, and so does this port (pickStealerFromRoll).
+// stealer from the same steal roll, and so does this port (stealSlot).
 // Both draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
 // "raw", the form the JSB draw log matches. Each scales the raw value the way
 // that routine does: raw × 1/32768 × scale, with scale 1 for the offensive-foul
@@ -79,12 +174,12 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 		observePathEnd(code, pathEndOffensiveFoul)
 		return false
 	}
-	roll := float64(gs.rng.Raw()) * (1.0 / (rng.RawMax + 1)) * turnoverPool(offense)
-	if roll >= stealPool(defense) {
+	slot := stealSlot(rollInputs(defense, stlRate), rollInputs(offense, tovRate), stealCapParam, gs.rng.Raw())
+	if slot == 0 {
 		observePathEnd(code, pathEndTurnover)
 		return false
 	}
-	stealer, _ := pickStealerFromRoll(defense, roll)
+	stealer := defense.players[slot-1]
 	stealTextDraws(gs.rng)
 	gs.emit(result.Event{
 		Kind: result.EventSteal, Period: gs.period, Clock: gs.clock,
@@ -111,30 +206,15 @@ func stealTextDraws(r *rng.RNG) [3]float64 {
 	return u
 }
 
-// pickStealerFromRoll credits the steal from the steal roll itself, the way
-// FUN_004e2fc0 does: defenders own consecutive half-open bins (prev, cum] of
-// width stlRate × fatigue in lineup order, and the bin holding roll wins. When
-// the uncapped total passes the cap, JSB scales every bin edge by
-// stealPool/total, so the bins split the capped pool in proportion to each
-// defender's term. A zero-width bin never matches. No bin matching (roll beyond
-// the bins, or roll == 0 on a zero first bin) returns the last defender with
-// false; an empty defense returns the zero onCourt with false. It draws no RNG.
+// pickStealerFromRoll credits the steal from a steal roll the way stealSlot
+// does: the defender whose bin holds roll wins (stealBin, with the bins scaled
+// to the capped pool). No bin matching returns the last defender with false;
+// an empty defense returns the zero onCourt with false. It draws no RNG.
 func pickStealerFromRoll(defense *teamState, roll float64) (onCourt, bool) {
-	if len(defense.players) == 0 {
+	terms, total := stealTerms(rollInputs(defense, stlRate))
+	i, ok := stealBin(terms, total, stealCap(stealCapParam), roll)
+	if i < 0 {
 		return onCourt{}, false
 	}
-	scale := 1.0
-	if total, pool := stealTermSum(defense), stealPool(defense); total > pool {
-		scale = pool / total
-	}
-	var raw, prev float64
-	for _, d := range defense.players {
-		raw += stlRate(d) * d.fatigue
-		cum := raw * scale
-		if roll > prev && roll <= cum {
-			return d, true
-		}
-		prev = cum
-	}
-	return defense.players[len(defense.players)-1], false
+	return defense.players[i], ok
 }

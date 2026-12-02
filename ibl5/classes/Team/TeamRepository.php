@@ -69,6 +69,7 @@ class TeamRepository extends \Database\BaseMysqliRepository implements TeamRepos
 
     /**
      * @see TeamRepositoryInterface::getDivisionStandings()
+     * Tie order matches StandingsRepository::getStandingsByRegion(): games back, win %, clinch tier, wins, teamid. Head-to-head is not applied.
      * @return list<PowerRow>
      */
     public function getDivisionStandings(string $division): array
@@ -83,7 +84,14 @@ class TeamRepository extends \Database\BaseMysqliRepository implements TeamRepos
             FROM `ibl_standings` s
             JOIN `ibl_power` p ON s.teamid = p.teamid
             WHERE s.division = ?
-            ORDER BY s.div_gb ASC, s.teamid ASC",
+            ORDER BY s.div_gb ASC,
+                s.pct DESC,
+                (COALESCE(s.clinched_league, 0) * 4
+                 + COALESCE(s.clinched_conference, 0) * 3
+                 + COALESCE(s.clinched_division, 0) * 2
+                 + COALESCE(s.clinched_playoffs, 0)) DESC,
+                s.wins DESC,
+                s.teamid ASC",
             "s",
             $division
         );
@@ -91,6 +99,7 @@ class TeamRepository extends \Database\BaseMysqliRepository implements TeamRepos
 
     /**
      * @see TeamRepositoryInterface::getConferenceStandings()
+     * Tie order matches StandingsRepository::getStandingsByRegion(): games back, win %, clinch tier, wins, teamid. Head-to-head is not applied.
      * @return list<PowerRow>
      */
     public function getConferenceStandings(string $conference): array
@@ -105,7 +114,14 @@ class TeamRepository extends \Database\BaseMysqliRepository implements TeamRepos
             FROM `ibl_standings` s
             JOIN `ibl_power` p ON s.teamid = p.teamid
             WHERE s.conference = ?
-            ORDER BY s.conf_gb ASC, s.teamid ASC",
+            ORDER BY s.conf_gb ASC,
+                s.pct DESC,
+                (COALESCE(s.clinched_league, 0) * 4
+                 + COALESCE(s.clinched_conference, 0) * 3
+                 + COALESCE(s.clinched_division, 0) * 2
+                 + COALESCE(s.clinched_playoffs, 0)) DESC,
+                s.wins DESC,
+                s.teamid ASC",
             "s",
             $conference
         );

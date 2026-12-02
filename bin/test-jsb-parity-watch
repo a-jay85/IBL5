@@ -519,6 +519,8 @@ case_owner_blocker_no_timed_refire() {
     JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
     h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
     h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
+    h_eq "owner blocker: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "owner blocker: note names the blocker" "$(slurp "$S/log/inbox-note.argv")" "owner blocker"
     reset_logs
     JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
     h_eq "owner blocker just under a day: still quiet" 0 "$(cnt curl)"

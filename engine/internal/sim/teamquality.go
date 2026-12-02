@@ -1,5 +1,7 @@
 package sim
 
+import "github.com/a-jay85/IBL5/engine/internal/rng"
+
 // Team-quality lineup aggregators for the faithful JSB 5.60 foul bucket (J6/J16,
 // 2026-07-10; site-3 HCA leg restored 2026-07-11, J15 Phase 5). The 5.60 foul
 // weight e80 is coupled to a defense/offense quality factor — NOT the ADR-0082
@@ -115,6 +117,45 @@ func defQuality(defenders []onCourt) float64 {
 		return ceiling
 	}
 	return total
+}
+
+// defMatchupResult is defMatchupQuality's result: the running total over the
+// five defenders before the cap, the value the routine returns, and whether
+// the cap fired.
+type defMatchupResult struct {
+	total  float64
+	value  float64
+	capped bool
+}
+
+// defMatchupQuality is the faithful 5.60 defensive lineup sum (parity row
+// pl-0029). It takes one randInt(r, 5) draw first and never reads it. Then it
+// builds a running sum over the five defenders' STL/MIN×44 values in lineup
+// order. The cap is defQualityCapMultiplier·(leagueSTL48·defQualityCapTeamMult).
+// When the total passes the cap, every running-sum slot is scaled by
+// cap/total, so the returned last slot is (cap/total)·total. That product can
+// differ from the cap in the last bit. leagueSTL48 is the live league
+// value the caller reads; the leagueSTL48 const stays the foul-bucket baseline.
+// No game code calls this yet: the live foul bucket still uses defQuality,
+// which takes no draw.
+func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatchupResult {
+	randInt(r, 5)
+	var slots [5]float64
+	prev := 0.0
+	for i, v := range stl {
+		prev = v + prev
+		slots[i] = prev
+	}
+	total := slots[4]
+	capBase := leagueSTL48 * defQualityCapTeamMult
+	ceiling := capBase * defQualityCapMultiplier
+	if ceiling < total {
+		for i := range slots {
+			slots[i] = (ceiling / total) * slots[i]
+		}
+		return defMatchupResult{total: total, value: slots[4], capped: true}
+	}
+	return defMatchupResult{total: total, value: total}
 }
 
 // offQuality reimplements the 5.60 offensive composite offQ = Σ_{offense} TOV/MIN×48

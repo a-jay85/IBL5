@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # JSB per-call trace capture
@@ -88,6 +88,8 @@ When a replay result blocks a row, the parity loop parks that row and starts the
 ## Rows blocked on a richer capture
 
 A capture can be too thin to pin a port. Some records hold only the call's raw `args` and its `rand` draws in `in`, and only `ret` in `out`. Those records carry none of the record values the routine reads or writes. No Go port can be checked against such a capture, so the row stays at `captured` and gets no trace-pinned evidence.
+
+Row pl-0029 is pinned only in part. `defMatchupQuality` in `engine/internal/sim/teamquality.go` ports the routine. `TestTracePinnedPl0029DefMatchupQuality` in `engine/internal/sim/tracepinned_pl0029_test.go` checks four things on every record: the cap base matches exactly, the routine takes one raw draw, the pre-cap total equals `dd0_sum`, and the record falls on the capped or uncapped path. The routine returns a double on the FPU stack, and the hook logged only the integer return register as `ret`. That register holds two values in the whole capture, one per path, so it carries no returned value. A recapture that logs the FPU-stack return as `out.value`, as pl-0025 does, would pin the returned double. Two further things stay open until then. The first running-sum slot adds the stack double just below the five zeroed slots, and only the returned value can show whether that double is 0. `dd0_sum` comes from the hook, so it cannot settle that point. No game code calls the port yet. The live foul bucket still calls `defQuality`, which takes no draw, so wiring the port in would shift every seeded game's draw stream.
 
 The pl-0027 recapture added the record block that the routine copies out and writes back, and `TestTracePinnedPl0027DayStartPass` in `engine/internal/sim/tracepinned_pl0027_test.go` now pins the Go port in `engine/internal/sim/daystartpass.go`. The Go engine still has no sim-day loop, so no game code calls that port.
 

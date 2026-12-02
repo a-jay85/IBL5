@@ -126,7 +126,7 @@ make_repo() {
 
     # Stub every script the runner invokes. Each stub reads STUB_RC_<name>,
     # defaulting to 0. Uses indirect expansion which bash 3.2 supports via ${!}.
-    for sname in check-docs check-prose check-pr-manual-testing check-post-merge-recipe \
+    for sname in check-docs check-prose check-doc-counts check-pr-manual-testing check-post-merge-recipe \
                  check-registry-trigger-rows check-numbering check-e2e-hygiene \
                  check-e2e-fa-offers-owner check-e2e-mutator-isolation \
                  check-hot-files check-orphan-css adr-check refactor-flag \
@@ -683,6 +683,7 @@ PASS  check-docs-no-staleness
 PASS  check-docs-since
 PASS  check-prose-self-test
 PASS  check-prose-since
+PASS  check-doc-counts-since
 PASS  check-registry-trigger-rows
 PASS  check-model-pins
 PASS  test-check-model-pins
@@ -715,12 +716,12 @@ DEFER adr-check (deferred to post-pr for PR bypass check)
 DEFER refactor-flag (deferred to post-pr for PR bypass check)
 META-CHECK-DEFERRED: adr-check
 META-CHECK-DEFERRED: refactor-flag
-META-CHECKS: OK stage=pre-push hard=27 failed=0 warn=0 skip=3 defer=2'
+META-CHECKS: OK stage=pre-push hard=28 failed=0 warn=0 skip=3 defer=2'
 CONTRACT_FAIL_GOLDEN='FAIL  test-check-engine-freeze
 META-CHECK-FAILED: test-check-engine-freeze
 META-CHECK-DEFERRED: adr-check
 META-CHECK-DEFERRED: refactor-flag
-META-CHECKS: FAILED stage=pre-push hard=27 failed=1 warn=0 skip=3 defer=2'
+META-CHECKS: FAILED stage=pre-push hard=28 failed=1 warn=0 skip=3 defer=2'
 
 # contract_run <env-assignments...>: all-rc-0 stubs unless overridden; sets
 # _LAST_OUT and _LAST_RC from the pre-push stage on a throwaway fixture.

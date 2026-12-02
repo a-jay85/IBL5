@@ -719,6 +719,12 @@ jobs:
         run: |
           bin/test-check-jq-index-context
           bin/check-jq-index-context
+      # doc-count claims: a line or test count written into a doc that the tree
+      # does not match (backlog#1619). The on-touch scan needs the PR base, so it
+      # runs in pr-meta-checks.yml; the fixtures run here on every push.
+      - name: Test the doc-count claim gate
+        if: ${{ !cancelled() }}
+        run: bin/check-doc-counts --self-test
       # relative-path-used-after-cd: a path argument or dirname "$0" read after a
       # repo-root cd resolves against the wrong directory (PRs #3702 and #3857).
       # The harness runs first in the same step, so it never goes unwired.

@@ -1,0 +1,878 @@
+#!/usr/bin/env python3
+# gate-backtest-argv: --since={base}
+"""check-doc-counts: flag line, test and byte counts that a doc states wrongly.
+
+A doc that says "index.php: 69 lines" or "20 tests" goes stale the next time
+the file changes. This gate checks such a claim against the tree on the day
+its line is written, the one day a history line is also a statement about the
+current state. It reads markdown files and the `#` comment lines of bin/ files.
+
+Modes (same CLI shape as bin/check-prose):
+  bin/check-doc-counts --since=<ref>     added lines vs <ref>, working tree view
+  bin/check-doc-counts --files P [P ...] scan every line of each named file
+  bin/check-doc-counts --root=<dir>      resolve claimed files against <dir>
+  bin/check-doc-counts --self-test       inline fixtures; exit 1 on any miss
+
+Exit 0 = clean, 1 = stale claims found, 2 = usage error.
+
+Claims it reads (narrow shapes on purpose; a wider shape blocks plain prose):
+  line count   "462 -> 69 lines", "file.php: 69 lines", "(~70 lines)"
+  test count   "FooTest (12)", "FooTest.php - 12 tests"
+  suite total  "781 tests", "Test Count: 1425" (never verified, see below)
+  percent      "85% code reduction", "(-85%)"
+  byte size    "(30151 of 30208 B)": the first number is checked, the cap is not
+
+History vs current state. Three rules let true history pass:
+  1. A delta claim ("Added 133 tests", "+120 lines") is history.
+  2. In --since mode, a claim whose text also sits on a removed line of the same
+     file is carried over, so a typo fix beside an old claim passes.
+  3. A suite total on a line with an ISO date is a dated snapshot.
+
+The gate never verifies a suite total, because the DB-less CI job cannot run
+PHPUnit. A new undated total fails and points at `composer test`.
+
+Escape: a line with `count-ok: <reason of 10+ chars>` is skipped.
+
+Hosted by CI in the pr-meta-checks workflow (--since) and the static-guards job
+of the tests workflow (--self-test). Policy: backlog#1619.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set, Tuple
+
+APPROX_TOLERANCE = 0.10
+HISTORY_VERBS = ("added", "adds", "adding", "removed", "deleted", "dropped", "new", "introduced")
+ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+FILE_TOKEN_RE = re.compile(r"[\w./-]*[\w-]\.(?:php|md|sh|js|ts|py|go|css|json|yml)\b")
+PAIR_RE = re.compile(r"(?P<a>\d[\d,]*)\s*(?:→|->)\s*~?(?P<b>\d[\d,]*)")
+ARROW_LINES_RE = re.compile(r"(?P<a>\d[\d,]*)\s*(?:→|->)\s*(?P<approx>~?)(?P<n>\d[\d,]*)\s+lines\b")
+ADJACENT_LINES_RE = re.compile(r"(?P<file>[\w./-]+\.(?:php|md|sh|js|ts|py|go|css))`?\s*(?:\(|:|—|-|\bis\b)\s*(?P<approx>~?)(?P<n>\d[\d,]*)\s+lines\b")
+PAREN_LINES_RE = re.compile(r"\((?P<approx>~|about |approx\.? )?(?P<n>\d[\d,]*)(?P<plus>\+?) lines\)")
+TEST_COUNT_RE = re.compile(r"\b(?P<test>\w+Test(?:\.php)?)\b[`*]*\s*(?:\(|:|-|—|\|)\s*\**(?P<n>\d+)(?P<plus>\+?)\s*(?:\)|(?:\w+ )?(?:tests|test cases|test methods))")
+SUITE_TOTAL_RE = re.compile(
+    r"Test Count:\**\s*\d+"
+    r"|\b\d[\d,]*\+?\s+(?:total|project)\s+tests\b"
+    r"|•\s*\d[\d,]*\+?\s+tests\b"
+    r"|(?<![\w.#,])(?:\d{3,}|\d{1,3},\d{3})\+?\s+tests\b", re.I)
+PERCENT_RE = re.compile(r"(?P<n>\d+(?:\.\d+)?)%\s+(?P<code>code\s+)?reduction\b|\(-(?P<m>\d+)%\)", re.I)
+LINES_WORD_RE = re.compile(r"\blines?\b", re.I)
+BYTE_RE = re.compile(r"\((?P<size>\d[\d,]*) of (?P<cap>\d[\d,]*) B\)")
+
+ALL_CLAIM_RES = (
+    ARROW_LINES_RE, ADJACENT_LINES_RE, PAREN_LINES_RE, TEST_COUNT_RE,
+    SUITE_TOTAL_RE, PERCENT_RE, BYTE_RE,
+)
+HISTORY_RE = re.compile(
+    r"\b(?:" + "|".join(HISTORY_VERBS) + r")\b(?:\W+\w+){0,2}\W+$", re.I
+)
+AFTER_VERB_RE = re.compile(r"\W*(?:added|removed|changed|deleted)\b", re.I)
+SUITE_GUARD_RE = re.compile(r"\w+Test\b")
+ESCAPE_MARK = "count-ok:"
+ESCAPE_HINT = "To keep a true historical figure, append `count-ok: <reason of 10+ chars>`."
+UNBOUND_HINT = "Write the file's repo path on the same line as the count."
+
+SELF_PATH = "bin/check-doc-counts"
+SKIP_PREFIXES = ("ibl5/docs/decisions/",)
+SKIP_SEGMENTS = ("archive", ".archive", "vendor", "node_modules")
+SKIP_LANGS = {"php", "bash", "sh", "sql", "json", "yaml", "yml", "ts", "js", "python", "py"}
+COMMENT_RULES = {"line-count-stale", "test-count-stale", "byte-size-stale"}
+WALK_SKIP_DIRS = {".git", "vendor", "node_modules"}
+
+# Set by the self-test so its git calls ignore the caller's git environment.
+_GIT_ENV: Optional[Dict[str, str]] = None
+
+
+@dataclass
+class Hit:
+    path: str
+    line: int
+    rule: str
+    claim: str
+    actual: str
+    hint: str
+
+    def render(self) -> str:
+        return (
+            f'{self.path}:{self.line}: {self.rule}: "{self.claim}" '
+            f"(actual {self.actual}). Fix: {self.hint}"
+        )
+
+
+def _git(root: str, *args: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(
+        ["git", "-C", root] + list(args),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_GIT_ENV,
+    )
+
+
+# --- tree facts -------------------------------------------------------------
+
+class Tree:
+    """Files under a root, with cached sizes, line counts and test-method counts."""
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.files = self._list_files()
+        self.by_base: Dict[str, List[str]] = {}
+        for rel in self.files:
+            self.by_base.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+        self._bytes: Dict[str, bytes] = {}
+
+    def _list_files(self) -> Set[str]:
+        r = subprocess.run(
+            ["git", "-C", self.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            env=_GIT_ENV,
+        )
+        if r.returncode == 0 and r.stdout:
+            return {p for p in r.stdout.decode("utf-8", "replace").split("\0") if p}
+        found: Set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = [d for d in dirnames if d not in WALK_SKIP_DIRS]
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                found.add(os.path.relpath(full, self.root).replace(os.sep, "/"))
+        return found
+
+    def data(self, rel: str) -> bytes:
+        if rel not in self._bytes:
+            try:
+                with open(os.path.join(self.root, rel), "rb") as fh:
+                    self._bytes[rel] = fh.read()
+            except OSError:
+                self._bytes[rel] = b""
+        return self._bytes[rel]
+
+    def line_count(self, rel: str) -> int:
+        return self.data(rel).count(b"\n")
+
+    def byte_size(self, rel: str) -> int:
+        return len(self.data(rel))
+
+    def test_methods(self, rel: str) -> Tuple[int, bool]:
+        text = self.data(rel).decode("utf-8", "replace")
+        # Key every method on the offset of its `function` keyword, so a method that
+        # carries both #[Test] and a test* name is counted once.
+        positions = {m.start(1) for m in re.finditer(r"public\s+(function)\s+test\w*\s*\(", text)}
+        for m in re.finditer(r"#\[Test\]", text):
+            nxt = re.search(r"function\s+\w+\s*\(", text[m.end():])
+            if nxt:
+                positions.add(m.end() + nxt.start())
+        provider = "#[DataProvider" in text or "@dataProvider" in text
+        return len(positions), provider
+
+    def resolve_token(self, token: str) -> Optional[str]:
+        tok = token
+        while tok.startswith("./"):
+            tok = tok[2:]
+        tok = tok.lstrip("/")
+        if "/" in tok:
+            for cand in (tok, "ibl5/" + tok):
+                if cand in self.files:
+                    return cand
+            return None
+        found = self.by_base.get(tok, [])
+        return found[0] if len(found) == 1 else None
+
+    def resolve_test(self, doc: str, line: str, m: "re.Match[str]") -> Tuple[str, Optional[str]]:
+        """Return ("ok", path), ("missing", None) or ("ambiguous", None)."""
+        start = m.start("test")
+        k = start
+        while k > 0 and re.match(r"[\w./-]", line[k - 1]):
+            k -= 1
+        prefix = line[k:start]
+        token = m.group("test")
+        if "/" in prefix:
+            whole = self.resolve_token(prefix + token)
+            if whole:
+                return "ok", whole
+        base = token if "." in token else token + ".php"
+        cands = [c for c in self.by_base.get(base, []) if c.startswith("ibl5/tests/")]
+        if not cands:
+            return "missing", None
+        if len(cands) == 1:
+            return "ok", cands[0]
+        loc = re.match(r"ibl5/(?:classes|tests)/([^/]+)/", doc)
+        if loc:
+            near = [c for c in cands if c.startswith("ibl5/tests/" + loc.group(1) + "/")]
+            if len(near) == 1:
+                return "ok", near[0]
+        return "ambiguous", None
+
+
+# --- claim rules ------------------------------------------------------------
+
+def _to_int(text: str) -> int:
+    return int(text.replace(",", ""))
+
+
+def _carried(span: str, removed_spans: Dict[str, int]) -> bool:
+    """True when the same claim text sat on a removed line; consume it once."""
+    if span in removed_spans:
+        removed_spans[span] -= 1
+        if removed_spans[span] <= 0:
+            del removed_spans[span]
+        return True
+    return False
+
+
+def _is_history(line: str, m: "re.Match[str]", num_start: int) -> bool:
+    if HISTORY_RE.search(line[: m.start()]):
+        return True
+    if num_start > 0 and line[num_start - 1] in "+-":
+        return True
+    return bool(AFTER_VERB_RE.match(line[m.end():]))
+
+
+def _nearest_token(tokens: List[Tuple[int, int, str]], pos: int) -> Optional[str]:
+    before = [t for t in tokens if t[1] <= pos]
+    if before:
+        return before[-1][2]
+    after = [t for t in tokens if t[0] >= pos]
+    return after[0][2] if after else None
+
+
+def _count_ok(n: int, actual: int, approx: bool, plus: bool) -> bool:
+    if plus:
+        return actual >= n
+    if approx:
+        return abs(actual - n) <= APPROX_TOLERANCE * actual
+    return n == actual
+
+
+def _has_escape(line: str) -> bool:
+    if ESCAPE_MARK not in line:
+        return False
+    reason = line.split(ESCAPE_MARK, 1)[1].replace("-->", "").strip()
+    return len(reason) >= 10
+
+
+def check_line(
+    tree: Tree, doc: str, lineno: int, line: str, mode: str, removed_spans: Dict[str, int]
+) -> Tuple[List[Hit], int]:
+    md = mode == "md"
+    hits: List[Hit] = []
+    checked = 0
+    tokens = [(m.start(), m.end(), m.group(0)) for m in FILE_TOKEN_RE.finditer(line)]
+
+    def add(rule: str, claim: str, actual: object, hint: str) -> None:
+        hits.append(Hit(doc, lineno, rule, claim, str(actual), hint + " " + ESCAPE_HINT))
+
+    # Line counts. Two shapes on the same digits count as one claim.
+    seen: Set[Tuple[int, int]] = set()
+    for rx in (ARROW_LINES_RE, ADJACENT_LINES_RE, PAREN_LINES_RE):
+        for m in rx.finditer(line):
+            ns = m.span("n")
+            if ns in seen:
+                continue
+            seen.add(ns)
+            if rx is PAREN_LINES_RE and not tokens:
+                continue
+            span = m.group(0)
+            if _carried(span, removed_spans) or _is_history(line, m, ns[0]):
+                continue
+            checked += 1
+            token = m.group("file") if rx is ADJACENT_LINES_RE else _nearest_token(tokens, m.start())
+            target = tree.resolve_token(token) if token else None
+            if target is None:
+                if md:
+                    add("line-count-unbound", span, "n/a", UNBOUND_HINT)
+                continue
+            n = _to_int(m.group("n"))
+            actual = tree.line_count(target)
+            groups = m.groupdict()
+            approx = bool(groups.get("approx"))
+            plus = bool(groups.get("plus"))
+            if not _count_ok(n, actual, approx, plus):
+                add(
+                    "line-count-stale", span, actual,
+                    f"{target} has {actual} lines. Update the figure or drop it.",
+                )
+
+    # Reduction percent (markdown only). The `-` in "(-85%)" is part of the shape.
+    if md:
+        for m in PERCENT_RE.finditer(line):
+            span = m.group(0)
+            if _carried(span, removed_spans):
+                continue
+            # "40% reduction in page load time" is no line-count claim. Count the
+            # percent only when it says "code reduction" or the line names lines or a file.
+            if not (m.group("code") or tokens or LINES_WORD_RE.search(line)):
+                continue
+            checked += 1
+            pair = PAIR_RE.search(line)
+            if pair is None:
+                add(
+                    "reduction-percent-unbound", span, "n/a",
+                    "Give the before and after counts as `A → B` on the same line, or drop the percent.",
+                )
+                continue
+            a, b = _to_int(pair.group("a")), _to_int(pair.group("b"))
+            n = float(m.group("n") or m.group("m"))
+            expected = round((a - b) / a * 100) if a else 0
+            if abs(expected - n) > 1:
+                add(
+                    "reduction-percent-mismatch", span, f"{expected}%",
+                    f"{a} → {b} is a {expected}% reduction.",
+                )
+
+    # Per-file test counts.
+    for m in TEST_COUNT_RE.finditer(line):
+        span = m.group(0)
+        if _carried(span, removed_spans) or _is_history(line, m, m.start("n")):
+            continue
+        checked += 1
+        status, target = tree.resolve_test(doc, line, m)
+        if target is None:
+            if md and status == "missing":
+                add("test-file-missing", span, "n/a", f"No test file named {m.group('test')} exists.")
+            elif md:
+                add("test-basename-ambiguous", span, "n/a", UNBOUND_HINT)
+            continue
+        n = _to_int(m.group("n"))
+        methods, provider = tree.test_methods(target)
+        if m.group("plus"):
+            ok = methods >= n
+        elif provider:
+            ok = n >= methods
+        else:
+            ok = n == methods
+        if not ok:
+            add(
+                "test-count-stale", span, methods,
+                f"{target} has {methods} test methods. Update the figure or drop it.",
+            )
+
+    # Suite totals (markdown only): never verified, so a new undated one fails.
+    if md and not SUITE_GUARD_RE.search(line):
+        for m in SUITE_TOTAL_RE.finditer(line):
+            span = m.group(0)
+            digit = re.search(r"\d", span)
+            num_start = m.start() + (digit.start() if digit else 0)
+            if _carried(span, removed_spans):
+                continue
+            if ISO_DATE_RE.search(line) or _is_history(line, m, num_start):
+                continue
+            checked += 1
+            add(
+                "suite-total", span, "n/a",
+                "See `composer test` for current test count. A dated snapshot may stay if the line carries an ISO date.",
+            )
+
+    # Byte sizes: the claimed size is checked, the cap never is.
+    for m in BYTE_RE.finditer(line):
+        span = m.group(0)
+        if _carried(span, removed_spans):
+            continue
+        checked += 1
+        token = _nearest_token(tokens, m.start())
+        target = tree.resolve_token(token) if token else None
+        if target is None:
+            continue
+        claimed_size = _to_int(m.group("size"))
+        actual_size = tree.byte_size(target)
+        if claimed_size != actual_size:
+            add(
+                "byte-size-stale", span, actual_size,
+                f"{target} is {actual_size} bytes. Drop the figure or update it.",
+            )
+
+    if not md:
+        hits = [h for h in hits if h.rule in COMMENT_RULES]
+    return hits, checked
+
+
+def scan_text(
+    tree: Tree,
+    doc: str,
+    text: str,
+    mode: str,
+    only_lines: Optional[Set[int]] = None,
+    removed_spans: Optional[Dict[str, int]] = None,
+) -> Tuple[List[Hit], int]:
+    spans: Dict[str, int] = dict(removed_spans) if removed_spans else {}
+    hits: List[Hit] = []
+    checked = 0
+    in_front = False
+    in_fence = False
+    fence_skip = False
+    for i, line in enumerate(text.split("\n"), 1):
+        stripped = line.lstrip()
+        if mode == "md":
+            if i == 1 and line.strip() == "---":
+                in_front = True
+                continue
+            if in_front:
+                if line.strip() == "---":
+                    in_front = False
+                continue
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                if in_fence:
+                    in_fence = False
+                    fence_skip = False
+                else:
+                    in_fence = True
+                    info = stripped.lstrip("`~").strip().split()
+                    fence_skip = bool(info) and info[0].lower() in SKIP_LANGS
+                continue
+            if in_fence and fence_skip:
+                continue
+        else:
+            if not stripped.startswith("#") or (i == 1 and stripped.startswith("#!")):
+                continue
+        if only_lines is not None and i not in only_lines:
+            continue
+        if _has_escape(line):
+            continue
+        h, c = check_line(tree, doc, i, line, mode, spans)
+        hits.extend(h)
+        checked += c
+    return hits, checked
+
+
+def mode_for(rel: str) -> Optional[str]:
+    if rel.endswith(".md"):
+        return "md"
+    if rel.startswith("bin/"):
+        return "comment"
+    return None
+
+
+def is_skipped(rel: str) -> bool:
+    rel = rel.replace(os.sep, "/")
+    if rel == SELF_PATH or rel.startswith(SKIP_PREFIXES):
+        return True
+    parts = rel.split("/")[:-1]
+    return any(p in SKIP_SEGMENTS or p.endswith("-snapshots") for p in parts)
+
+
+def scan_file_text(
+    tree: Tree, rel: str, text: str,
+    only_lines: Optional[Set[int]] = None,
+    removed_spans: Optional[Dict[str, int]] = None,
+) -> Tuple[List[Hit], int]:
+    """The one scan entry point shared by --files, --since and the self-test."""
+    mode = mode_for(rel)
+    if mode is None or is_skipped(rel):
+        return [], 0
+    return scan_text(tree, rel, text, mode, only_lines, removed_spans)
+
+
+# --- git diff collection (copied from bin/check-prose, plus removed lines) ---
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _diff_vs(ref: str, root: str) -> Tuple[Dict[str, Set[int]], Dict[str, List[str]]]:
+    """Map path -> working-tree lines added vs `ref`, and path -> removed line texts."""
+    diff = _git(
+        root, "-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff",
+        # -M pairs a moved doc with its old path, so a pure move adds no lines and a
+        # moved-and-edited doc adds only its edited lines.
+        "-M", "--diff-filter=AMR", ref, "--", "*.md", "bin/*",
+    )
+    if diff.returncode != 0:
+        sys.exit(f"check-doc-counts: git diff failed: {diff.stderr.strip()}")
+    added: Dict[str, Set[int]] = {}
+    removed: Dict[str, List[str]] = {}
+    path: Optional[str] = None
+    in_hunk = False
+    for line in diff.stdout.split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+            path = None
+            continue
+        if not in_hunk:
+            if line.startswith("+++ b/"):
+                path = line[6:].rstrip("\t")
+                added.setdefault(path, set())
+                removed.setdefault(path, [])
+            elif line.startswith("+++ /dev/null"):
+                path = None
+        m = _HUNK.match(line)
+        if m:
+            in_hunk = True
+            if path is not None:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                added[path].update(range(start, start + count))
+            continue
+        if in_hunk and path is not None and line.startswith("-"):
+            removed[path].append(line[1:])
+    return added, removed
+
+
+def _merge_base(ref: str, root: str) -> Optional[str]:
+    r = _git(root, "merge-base", ref, "HEAD")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _resolve(ref: str, root: str) -> Optional[str]:
+    r = _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def changes_since(ref: str, root: str) -> Tuple[Dict[str, Set[int]], Dict[str, List[str]]]:
+    """Lines the branch itself added vs `ref`, with the merge-base intersection."""
+    vs_ref, removed = _diff_vs(ref, root)
+    base = _merge_base(ref, root)
+    if base is None or base == _resolve(ref, root):
+        return vs_ref, removed
+    own, _ = _diff_vs(base, root)
+    out: Dict[str, Set[int]] = {}
+    for path in own.keys() & vs_ref.keys():
+        lines = own[path] & vs_ref[path]
+        if lines:
+            out[path] = lines
+    return out, removed
+
+
+def span_counter(lines: List[str]) -> Dict[str, int]:
+    counter: Counter = Counter()
+    for line in lines:
+        for rx in ALL_CLAIM_RES:
+            for m in rx.finditer(line):
+                counter[m.group(0)] += 1
+    return dict(counter)
+
+
+def _read(root: str, rel: str) -> Optional[str]:
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError as exc:
+        print(f"check-doc-counts: skip {rel}: {exc}", file=sys.stderr)
+        return None
+
+
+def scan_since(ref: str, root: str) -> Tuple[List[Hit], int]:
+    tree = Tree(root)
+    added, removed = changes_since(ref, root)
+    hits: List[Hit] = []
+    checked = 0
+    for path in sorted(added):
+        if not added[path] or mode_for(path) is None or is_skipped(path):
+            continue
+        text = _read(root, path)
+        if text is None:
+            continue
+        h, c = scan_file_text(tree, path, text, added[path], span_counter(removed.get(path, [])))
+        hits.extend(h)
+        checked += c
+    return hits, checked
+
+
+def scan_files(paths: List[str], root: str) -> Tuple[List[Hit], int]:
+    tree = Tree(root)
+    hits: List[Hit] = []
+    checked = 0
+    for path in paths:
+        full = os.path.abspath(path)
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        if rel.startswith("../"):
+            rel = path
+        if not os.path.isfile(full):
+            continue
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        h, c = scan_file_text(tree, rel, text)
+        hits.extend(h)
+        checked += c
+    return hits, checked
+
+
+def report(hits: List[Hit], checked: int) -> int:
+    for h in hits:
+        print(h.render())
+    print(f"check-doc-counts: {checked} claims checked, {len(hits)} stale")
+    return 1 if hits else 0
+
+
+# --- self-test --------------------------------------------------------------
+
+def _php_tests(count: int, extra: str = "") -> str:
+    body = "".join(f"    public function test{i}(): void {{}}\n" for i in range(count))
+    return "<?php\n" + extra + body
+
+
+def _build_fake_root(root: str) -> None:
+    def put(rel: str, content: str) -> None:
+        full = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as fh:
+            fh.write(content)
+
+    put("ibl5/modules/Player_Search/index.php", "x\n" * 73)
+    put("ibl5/modules/Trade/index.php", "x\n" * 10)
+    put(".claude/skills/plan/_architect-contract.md", "a" * 30204 + "\n")
+    put("ibl5/tests/PlayerSearch/PlayerSearchValidatorTest.php", _php_tests(19))
+    put("ibl5/tests/PlayerSearch/PlayerSearchRepositoryTest.php", _php_tests(9))
+    put("ibl5/tests/DatabaseIntegration/PlayerSearchRepositoryTest.php", _php_tests(20))
+    put("ibl5/tests/Trade/TradeIntegrationTest.php", _php_tests(9))
+    put("ibl5/tests/Negotiation/NegotiationIntegrationTest.php", _php_tests(3))
+    put("ibl5/tests/Foo/FooProviderTest.php", _php_tests(3, "#[DataProvider('cases')]\n"))
+    put("ibl5/tests/Foo/FooAttrTest.php", "<?php\n" + "".join(
+        f"    #[Test]\n    public function testAttr{i}(): void {{}}\n" for i in range(4)))
+
+
+_PS_DOC = "ibl5/classes/PlayerSearch/README.md"
+_STRATEGIC = "ibl5/docs/STRATEGIC_PRIORITIES.md"
+_DEV_GUIDE = "ibl5/docs/DEVELOPMENT_GUIDE.md"
+_PS_INDEX = "`ibl5/modules/Player_Search/index.php`"
+_PS_VALIDATOR = "ibl5/tests/PlayerSearch/PlayerSearchValidatorTest.php"
+
+
+def _cases() -> List[Tuple[str, str, str, List[str]]]:
+    return [
+        ("occ1_strategic_unbound", _STRATEGIC,
+         "- Reduced module code: 462 → 69 lines (85% reduction)", ["line-count-unbound"]),
+        ("occ2_history_stale", "ibl5/docs/REFACTORING_HISTORY.md",
+         "`modules/Player_Search/index.php`: 462 → 69 lines (-85%)", ["line-count-stale"]),
+        ("occ3_readme_unbound", _PS_DOC,
+         "**Code Reduction:** 462 → 69 lines in module file (-85%)", ["line-count-unbound"]),
+        ("occ4_percent_unbound", _STRATEGIC,
+         "The Player_Search module is now complete, achieving 85% code reduction.",
+         ["reduction-percent-unbound"]),
+        ("occ5_status_total", _DEV_GUIDE,
+         "**Status:** 21/23 IBL modules refactored (91% complete) • 781 tests • ~56% coverage • Goal: 80%",
+         ["suite-total"]),
+        ("occ6_total_test_count", _DEV_GUIDE,
+         "**Total Test Count:** 1425 → 1477 (Jan 12 master), currently 1444 after TestDataFactory refactoring",
+         ["suite-total"]),
+        ("occ7_status_plus_total", _DEV_GUIDE,
+         "**Status:** 23/23 IBL modules refactored • 1444+ tests • ~56% coverage", ["suite-total"]),
+        ("occ8_contract_bytes", "bin/test-architect-contract-split",
+         "# The bullet and its pointer live in _architect-contract.md (30151 of 30208 B), the counter-example",
+         ["byte-size-stale"]),
+        ("per_file_pair_stale", _PS_DOC,
+         "TradeIntegrationTest (9) + NegotiationIntegrationTest (4)", ["test-count-stale"]),
+        ("history_added_tests_passes", _STRATEGIC,
+         "- Added 133 tests across the Trade module", []),
+        ("history_added_52_passes", _STRATEGIC, "Added 52 integration tests", []),
+        ("near_miss_checks_3_and_4", _STRATEGIC, "Gate checks 3 and 4 both run", []),
+        ("label_phase_3_tests_passes", _STRATEGIC, "Phase 3 tests the parser", []),
+        ("threshold_unbound_passes", _STRATEGIC, "Keep each plan under 500 lines", []),
+        ("approx_within_tolerance_passes", _STRATEGIC, _PS_INDEX + " is ~70 lines", []),
+        ("approx_outside_tolerance_fails", _STRATEGIC, _PS_INDEX + " is ~60 lines", ["line-count-stale"]),
+        ("lower_bound_passes", _STRATEGIC, f"`{_PS_VALIDATOR}` (15+ tests)", []),
+        ("lower_bound_fails", _STRATEGIC, f"`{_PS_VALIDATOR}` (25+ tests)", ["test-count-stale"]),
+        ("dataprovider_lower_bound_passes", _STRATEGIC, "FooProviderTest (8)", []),
+        ("dataprovider_below_methods_fails", _STRATEGIC, "FooProviderTest (2)", ["test-count-stale"]),
+        ("test_attribute_counted_once_passes", _STRATEGIC, "FooAttrTest (4)", []),
+        ("test_attribute_double_count_fails", _STRATEGIC, "FooAttrTest (8)", ["test-count-stale"]),
+        ("duplicate_basename_locality_passes", _PS_DOC, "PlayerSearchRepositoryTest.php - 9 tests", []),
+        ("duplicate_basename_ambiguous_fails", "ibl5/docs/X.md",
+         "PlayerSearchRepositoryTest.php - 9 tests", ["test-basename-ambiguous"]),
+        ("test_file_missing_fails", _STRATEGIC, "GhostTest (5)", ["test-file-missing"]),
+        ("suite_total_dated_snapshot_passes", _STRATEGIC,
+         "647 tests in the Player suite (run 2026-11-28)", []),
+        ("count_ok_marker_passes", _STRATEGIC,
+         "- 781 tests <!-- count-ok: quoting the 2025 status line -->", []),
+        ("byte_kb_near_miss_passes", "bin/test-architect-contract-split",
+         "# a 14 KB request was pasted 10 times", []),
+        ("byte_current_passes", "bin/test-architect-contract-split",
+         "# _architect-contract.md (30205 of 30208 B)", []),
+        ("fenced_php_skipped_passes", _STRATEGIC, "```php\n// 462 → 69 lines\n```", []),
+        ("percent_mismatch_fails", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines (-90%)", ["reduction-percent-mismatch"]),
+        ("arrow_current_passes", _STRATEGIC, _PS_INDEX + ": 462 → 73 lines", []),
+        ("leading_slash_path_passes", _STRATEGIC,
+         f"**Tests**: `/{_PS_VALIDATOR}` (19 test cases)", []),
+        ("paren_ambiguous_basename_fails", _PS_DOC,
+         "└── index.php - Controller (~70 lines)", ["line-count-unbound"]),
+        ("prose_line_count_passes", _STRATEGIC,
+         "Read the last 3 lines of " + _PS_INDEX + " first", []),
+        ("engine_reference_prose_passes", _STRATEGIC,
+         "- `bin/jsb-ref 'foul'` (master-reference prose): 1120 lines.", []),
+        ("engine_topic_counts_passes", _STRATEGIC,
+         "- `bin/jsb-ref` topic counts: rebound 104 lines, substitution 43.", []),
+        ("adr_dir_skipped_passes", "ibl5/docs/decisions/0001-x.md", "- 900 tests", []),
+        ("frontmatter_skipped_passes", _STRATEGIC, "---\ndescription: 900 tests\n---\nok", []),
+        ("percent_page_load_passes", _STRATEGIC,
+         "We saw a 40% reduction in page load time.", []),
+        ("percent_latency_paren_passes", _STRATEGIC,
+         "Query latency dropped (-12%) after the index change.", []),
+        ("percent_lines_word_unbound_fails", _STRATEGIC,
+         "The module lost a lot of lines (-40%).", ["reduction-percent-unbound"]),
+    ]
+
+
+def _run_cli(*args: str) -> int:
+    r = subprocess.run(
+        [sys.executable, os.path.abspath(__file__)] + list(args),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return r.returncode
+
+
+def _since_case(base: str, name: str, before: str, after: str, expect_rules: List[str]) -> Tuple[str, str, bool]:
+    root = os.path.join(base, name)
+    os.makedirs(root)
+    _git(root, "init", "-q")
+    path = os.path.join(root, "notes.md")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(before)
+    _git(root, "add", "notes.md")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(after)
+    hits, checked = scan_since("HEAD", root)
+    got = sorted(h.rule for h in hits)
+    return name, f"expected {sorted(expect_rules)} got {got}", got == sorted(expect_rules)
+
+
+def mode_self_test() -> int:
+    global _GIT_ENV
+    passed = failed = 0
+
+    def record(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            print(f"PASS {name}")
+        else:
+            failed += 1
+            print(f"FAIL {name}: {detail}")
+
+    with tempfile.TemporaryDirectory() as base:
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+        }
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join({base, os.path.realpath(base)})
+        _GIT_ENV = env
+        try:
+            fake = os.path.join(base, "fake")
+            _build_fake_root(fake)
+            tree = Tree(fake)
+            for name, doc, text, expected in _cases():
+                hits, _ = scan_file_text(tree, doc, text)
+                got = sorted(h.rule for h in hits)
+                record(name, got == sorted(expected), f"expected {sorted(expected)} got {got}")
+
+            since = [
+                ("since_carry_over_passes", "- 781 tests in total\n", "- 781 tests total\n", []),
+                ("since_new_stale_claim_fails", "- 781 tests in total\n",
+                 "- 781 tests in total\n- 900 tests\n", ["suite-total"]),
+            ]
+            for name, before, after, expected in since:
+                n, detail, ok = _since_case(base, name, before, after, expected)
+                record(n, ok, detail)
+
+            root = os.path.join(base, "since_empty_range_passes")
+            os.makedirs(root)
+            _git(root, "init", "-q")
+            with open(os.path.join(root, "notes.md"), "w", encoding="utf-8") as fh:
+                fh.write("- 781 tests in total\n")
+            _git(root, "add", "notes.md")
+            _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+            hits, checked = scan_since("HEAD", root)
+            record("since_empty_range_passes", not hits and checked == 0, f"hits={len(hits)} checked={checked}")
+
+            # A pure `git mv` of a doc adds no lines, so its old claims stay carried.
+            root = os.path.join(base, "since_pure_move_passes")
+            os.makedirs(os.path.join(root, "docs"))
+            _git(root, "init", "-q")
+            with open(os.path.join(root, "docs", "old.md"), "w", encoding="utf-8") as fh:
+                fh.write("# Notes\n\n- index.php: 462 -> 69 lines\n- Controller (3 lines)\n- 781 tests total\n")
+            _git(root, "add", "docs/old.md")
+            _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+            _git(root, "mv", "docs/old.md", "docs/new.md")
+            hits, checked = scan_since("HEAD", root)
+            got = sorted(h.rule for h in hits)
+            record("since_pure_move_passes", not hits, f"expected [] got {got}")
+
+            # A moved doc that also gains a stale claim still fails on the new line.
+            with open(os.path.join(root, "docs", "new.md"), "a", encoding="utf-8") as fh:
+                fh.write("- 900 tests\n")
+            hits, checked = scan_since("HEAD", root)
+            got = sorted(h.rule for h in hits)
+            record("since_move_with_new_claim_fails", got == ["suite-total"],
+                   f"expected ['suite-total'] got {got}")
+        finally:
+            _GIT_ENV = None
+
+    record("rejects_unknown_flag", _run_cli("--bogus") == 2, "expected exit 2")
+    record("rejects_space_form_since", _run_cli("--since", "HEAD") == 2, "expected exit 2")
+    print(f"self-test: {passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+# --- CLI --------------------------------------------------------------------
+
+def _toplevel() -> Optional[str]:
+    r = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", errors="replace"
+    )
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def main(argv: List[str]) -> int:
+    since: Optional[str] = None
+    files: List[str] = []
+    root: Optional[str] = None
+    self_test = False
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        idx += 1
+        if arg.startswith("--since="):
+            since = arg.split("=", 1)[1]
+        elif arg == "--since":
+            print("check-doc-counts: --since needs the --since=<ref> form", file=sys.stderr)
+            return 2
+        elif arg.startswith("--root="):
+            root = arg.split("=", 1)[1]
+        elif arg == "--files":
+            while idx < len(argv) and not argv[idx].startswith("--"):
+                files.append(argv[idx])
+                idx += 1
+            if not files:
+                print("check-doc-counts: --files needs at least one path", file=sys.stderr)
+                return 2
+        elif arg == "--self-test":
+            self_test = True
+        elif arg in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            print(f"check-doc-counts: unknown argument {arg}", file=sys.stderr)
+            return 2
+    if self_test:
+        return mode_self_test()
+    if not since and not files:
+        print(__doc__, file=sys.stderr)
+        return 2
+    if root is None:
+        root = _toplevel()
+        if root is None:
+            print("check-doc-counts: not inside a git repository", file=sys.stderr)
+            return 2
+    root = os.path.abspath(root)
+    if since:
+        hits, checked = scan_since(since, root)
+    else:
+        hits, checked = scan_files(files, root)
+    return report(hits, checked)
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        pass
+    sys.exit(main(sys.argv[1:]))

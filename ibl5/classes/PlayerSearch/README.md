@@ -6,7 +6,7 @@ last_verified: 2026-12-02
 # PlayerSearch Module
 
 **Status:** ✅ Complete (November 2025)
-**Code Reduction:** 462 → 73 lines in module file (-84%)
+**Code Reduction:** the November 2025 refactor moved the module controller's query and rendering logic into the classes below.
 **Security:** SQL injection vulnerability **FIXED** using prepared statements
 
 ## Overview
@@ -47,15 +47,15 @@ classes/PlayerSearch/
 └── PlayerSearchView.php        - HTML rendering (output buffering)
 
 modules/PlayerSearch/
-└── index.php                   - Controller (~70 lines)
+└── index.php                   - Controller
 
 tests/PlayerSearch/
-├── PlayerSearchValidatorTest.php     - 19 tests
-├── PlayerSearchRepositoryTest.php    - 9 tests
-├── PlayerSearchServiceTest.php       - 4 tests
-├── PlayerSearchViewTest.php          - 16 tests
-├── PlayerSearchViewGoldenTest.php    - 4 tests
-└── PlayerSearchViewStructureTest.php - 4 tests
+├── PlayerSearchRepositoryTest.php
+├── PlayerSearchServiceTest.php
+├── PlayerSearchValidatorTest.php
+├── PlayerSearchViewGoldenTest.php
+├── PlayerSearchViewStructureTest.php
+└── PlayerSearchViewTest.php
 ```
 
 ## Key Features
@@ -124,8 +124,7 @@ if ($_POST !== []) {
 
 ## Test Coverage
 
-- **56 total tests** covering all four classes
-- **222 assertions** verifying behavior
+- Tests for all four classes live in `ibl5/tests/PlayerSearch/`. Run `vendor/bin/phpunit tests/PlayerSearch` from `ibl5/` for the current count.
 - **SQL injection prevention tests** validate security
 - **XSS prevention tests** verify HTML escaping
 

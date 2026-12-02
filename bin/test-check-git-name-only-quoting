@@ -23,6 +23,7 @@ CASES=(
     occ2_branch_paths
     occ3_merge_tree_continuation
     heredoc_in_subst
+    scanner_edge_forms
     fixed_forms_pass
     z_outside_git_args
     near_misses
@@ -167,6 +168,51 @@ FIX
     want_rc 1
     want_out "tmpl.sh:6:"
     want_err "hits=1"
+}
+
+# Forms the first corpus review found the scanner missing or misreading.
+case_scanner_edge_forms() {
+    local d
+    d="$(casedir scanner_edge_forms)"
+    cat >"$d/edge.sh" <<'FIX'
+#!/usr/bin/env bash
+(( mask = 1 << 3 ))
+let x=1<<2
+X=${Y:-$(git ls-files)}
+git ls-files -oz --exclude-standard
+timeout 5 git ls-files
+xargs -n1 git ls-files
+sudo git diff --name-only HEAD
+FIX
+    in_dir "$d" --stats edge.sh
+    want_rc 1
+    want_out "edge.sh:4:"
+    want_out "edge.sh:6:"
+    want_out "edge.sh:7:"
+    want_out "edge.sh:8:"
+    want_err "hits=4"
+    cat >"$d/edge.yml" <<'FIX'
+jobs:
+  a:
+    steps:
+      - run: "git ls-files | xargs echo"
+      - run: git ls-files -z | xargs -0 echo
+FIX
+    in_dir "$d" --stats edge.yml
+    want_rc 1
+    want_out "edge.yml:4:"
+    want_err "hits=1"
+    cat >"$d/edge.py" <<'FIX'
+import subprocess
+a = subprocess.run(f"git diff --name-only {ref}", shell=True)
+b = subprocess.run("cd x && git ls-files", shell=True)
+c = subprocess.run(["git", "ls-files", "-oz"])
+FIX
+    in_dir "$d" --stats edge.py
+    want_rc 1
+    want_out "edge.py:2:"
+    want_out "edge.py:3:"
+    want_err "hits=2"
 }
 
 case_fixed_forms_pass() {
@@ -405,7 +451,8 @@ case_since_test_paths_excluded() {
     mkrepo "$d"
     git -C "$d" commit -q --allow-empty -m base
     git -C "$d" tag base
-    mkdir -p "$d/bin" "$d/tools/x/fixtures" "$d/tools/x/tests"
+    mkdir -p "$d/bin" "$d/ibl5/bin" "$d/tools/x/fixtures" "$d/tools/x/tests"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/ibl5/bin/test-bar"
     printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/test-foo"
     printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/tools/x/fixtures/y.sh"
     printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/tools/x/tests/t.sh"

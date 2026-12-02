@@ -84,7 +84,7 @@ if [ -z "$SINCE" ]; then
 else
     SCAN_PATHSPEC=(bin ibl5/bin .claude/review-shared/scripts .github/workflows tools
         ':(exclude)bin/test-*' ':(exclude,glob)**/fixtures/**'
-        ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py')
+        ':(exclude,glob)**/tests/**' ':(exclude,glob)**/test_*.py' ':(exclude,glob)ibl5/bin/test-*')
     ROOT="$(git rev-parse --show-toplevel)" || usage_error "not inside a git repository"
     if ! git -C "$ROOT" rev-parse --verify --quiet "${SINCE}^{commit}" >/dev/null; then
         usage_error "--since=$SINCE does not resolve to a commit"

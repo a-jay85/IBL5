@@ -32,6 +32,10 @@ YAML_RUN_PREFIX = "run:"
 MAX_JOIN = 20
 
 KEYWORDS = ("if", "then", "elif", "else", "do", "while", "until", "time", "command", "exec")
+WRAPPERS = ("timeout", "sudo", "xargs", "nice", "nohup", "stdbuf", "ionice", "setsid")
+LS_CLUSTER_Z_RE = re.compile(r"^-[cdmoiskuztvfe]*z[cdmoiskuztvfe]*$")
+PY_PREFIX_RE = re.compile(r"^([A-Za-z]*)(['\"])")
+PY_SHELL_GIT_RE = re.compile(r"(?:^|[;&|(]\s*)git\s")
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHEBANG_RE = re.compile(r"^#!.*\b(ba|da|z)?sh\b")
 BLOCK_SCALAR_RE = re.compile(r"^[|>][-+]?\s*(?:#.*)?$")
@@ -108,6 +112,22 @@ class Scanner:
                     return self.text[start:self.pos]
             self.pos += 1
         return self.text[start:self.pos]
+
+    def scan_brace_substs(self, start, end):
+        """A $(...) inside the ${...} text [start, end) is live code: scan it as a frame."""
+        keep = self.pos
+        at = start
+        while True:
+            q = self.text.find("$(", at, end)
+            if q < 0:
+                break
+            if self.text[q + 2:q + 3] == "(":
+                at = q + 2
+                continue
+            self.pos = q
+            self.open_subst(q, 2)
+            at = max(self.pos, q + 2)
+        self.pos = keep
 
     def skip_arith(self):
         """pos is at '((' of $((...)): return the literal text through the matching '))'."""
@@ -203,7 +223,9 @@ class Scanner:
                 continue
             if c == "$" and nxt == "{":
                 self.pos += 1
+                begin = self.pos
                 lit = "$" + self.skip_braces()
+                self.scan_brace_substs(begin, self.pos)
                 out.append(lit)
                 cur.append(lit)
                 continue
@@ -299,7 +321,10 @@ class Scanner:
                     continue
                 if nxt == "{":
                     self.pos += 1
-                    add("$" + self.skip_braces())
+                    begin = self.pos
+                    lit = "$" + self.skip_braces()
+                    self.scan_brace_substs(begin, self.pos)
+                    add(lit)
                     continue
                 if nxt == "'":
                     self.pos += 2
@@ -425,8 +450,33 @@ def is_command_position(frame, idx):
     if isinstance(prev, Word):
         if prev.text in ("{", "!") or prev.text in KEYWORDS:
             return True
-        return ASSIGN_RE.match(prev.text) is not None
+        if ASSIGN_RE.match(prev.text) is not None:
+            return True
+        return after_wrapper(frame, idx)
     return False
+
+
+def after_wrapper(frame, idx):
+    """True for `timeout 5 git ...`, `sudo git ...`, `xargs -n1 git ...`: only flags,
+    numbers and assignments sit between the wrapper and git."""
+    j = idx - 1
+    while j >= 0:
+        it = frame.items[j]
+        if not isinstance(it, Word):
+            return False
+        if it.text in WRAPPERS:
+            return True
+        if not (it.text.startswith("-") or it.text[:1].isdigit() or ASSIGN_RE.match(it.text)):
+            return False
+        j -= 1
+    return False
+
+
+def has_safe_z(subcommand, args):
+    """-z, or an ls-files short-flag cluster such as -oz that carries it."""
+    if SAFE_ARG in args:
+        return True
+    return subcommand == "ls-files" and any(LS_CLUSTER_Z_RE.match(a) for a in args)  # git-names-ok: matcher logic, not a git call
 
 
 def analyze_call(frame, idx, text):
@@ -478,7 +528,7 @@ def analyze_call(frame, idx, text):
     trigger = subcommand in NAME_SUBCOMMANDS or any(a in NAME_FLAGS for a in args)
     if not trigger:
         return False
-    if SAFE_ARG in args or any(QUOTEPATH_RE.match(c) for c in config):
+    if has_safe_z(subcommand, args) or any(QUOTEPATH_RE.match(c) for c in config):
         return False
     if any(a in OUTPUT_UNREAD_FLAGS for a in args):
         return False
@@ -571,6 +621,8 @@ def yaml_groups(lines):
             groups.append(group)
             block = (col, group)
         elif rest:
+            if len(rest) >= 2 and rest[0] in "'\"" and rest[-1] == rest[0]:
+                rest = rest[1:-1]
             groups.append([(lineno, rest)])
     return groups
 
@@ -596,7 +648,9 @@ def scan_shell_file(display, lines, touched, out_hits, counters):
                     break  # the body starts on the next line, even inside an open $(
             counters["statements"] += 1
             stmt_lines = [ln for ln, _ in buf]
-            skip_delims.extend(sc.heredoc_delimiters())
+            for delim in sc.heredoc_delimiters():
+                if any(t.strip() == delim for _, t in group[i:]):
+                    skip_delims.append(delim)
             hit_lines = shell_statement_hits(buf, (sc, text))
             stmt_hits = []
             suppressed = apply_opt_out(sc.comments, display, stmt_hits, hit_lines)
@@ -632,6 +686,24 @@ def python_logical_lines(text):
     return groups
 
 
+def string_values(tok):
+    """Literal text of a STRING token. An f-string keeps its {fields} as text."""
+    try:
+        value = ast.literal_eval(tok.string)
+        return [value] if isinstance(value, str) else []
+    except (ValueError, SyntaxError):
+        pass
+    m = PY_PREFIX_RE.match(tok.string)
+    if m and "f" in m.group(1).lower():
+        prefix = m.group(1).replace("f", "").replace("F", "")
+        try:
+            value = ast.literal_eval(prefix + tok.string[len(m.group(1)):])
+        except (ValueError, SyntaxError):
+            return []
+        return [value] if isinstance(value, str) else []
+    return []
+
+
 def scan_python_file(display, text, touched, out_hits, counters):
     try:
         groups = python_logical_lines(text)
@@ -647,19 +719,19 @@ def scan_python_file(display, text, touched, out_hits, counters):
         if all(t.type == tokenize.STRING for t in significant):
             continue  # docstring or bare string expression
         values = []  # (value, line)
+        fstring_middle = getattr(tokenize, "FSTRING_MIDDLE", None)
         for t in significant:
-            if t.type != tokenize.STRING:
+            if t.type == tokenize.STRING:
+                found = string_values(t)
+            elif fstring_middle is not None and t.type == fstring_middle:
+                found = [t.string]
+            else:
                 continue
-            try:
-                value = ast.literal_eval(t.string)
-            except (ValueError, SyntaxError):
-                continue
-            if not isinstance(value, str):
-                continue
-            values.append((value, t.start[0]))
-            if value.startswith("git "):
-                for word in value.split():
-                    values.append((word, t.start[0]))
+            for value in found:
+                values.append((value, t.start[0]))
+                if PY_SHELL_GIT_RE.search(value):
+                    for word in value.split():
+                        values.append((word, t.start[0]))
         names = [v for v, _ in values]
         trigger_lines = [ln for v, ln in values if v in NAME_FLAGS or v in NAME_SUBCOMMANDS]
         if not trigger_lines:
@@ -675,7 +747,8 @@ def scan_python_file(display, text, touched, out_hits, counters):
         out_hits.extend(marker_hits)
         if suppressed:
             continue
-        if SAFE_ARG in names or any(QUOTEPATH_RE.match(v) for v in names):
+        sub = "ls-files" if "ls-files" in names else None  # git-names-ok: matcher logic, not a git call
+        if has_safe_z(sub, names) or any(QUOTEPATH_RE.match(v) for v in names):
             continue
         if any(v in OUTPUT_UNREAD_FLAGS for v in names):
             continue

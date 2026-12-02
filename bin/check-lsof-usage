@@ -348,18 +348,19 @@ function is_inverted(p, k,   ci, base, n, j, w, m, x, c, skipnext, prog, pat, b)
     base = sw[p, k, ci]
     sub(/.*\//, "", base)
     n = nw[p, k]
+    FWORD = base; FLN = sl[p, k, ci]
     if (base == "grep" || base == "egrep" || base == "fgrep") {
         skipnext = 0
         for (j = ci + 1; j <= n; j++) {
             w = sw[p, k, j]
             if (skipnext) { skipnext = 0; continue }
             if (w == "--") break
-            if (w == "--invert-match") { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+            if (w == "--invert-match") return 1
             if (w ~ /^--/ || w !~ /^-/) continue
             m = length(w)
             for (x = 2; x <= m; x++) {
                 c = substr(w, x, 1)
-                if (c == "v") { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+                if (c == "v") return 1
                 if (index(GREP_ARG_LETTERS, c)) { if (x == m) skipnext = 1; break }
             }
         }
@@ -381,7 +382,7 @@ function is_inverted(p, k,   ci, base, n, j, w, m, x, c, skipnext, prog, pat, b)
         b = index(pat, "{")
         if (b) pat = substr(pat, 1, b - 1)
         sub(/^[ \t\n]+/, "", pat); sub(/[ \t\n]+$/, "", pat)
-        if (pat ~ /!~/ || pat ~ /^!/) { FWORD = base; FLN = sl[p, k, ci]; return 1 }
+        if (pat ~ /!~/ || pat ~ /^!/) return 1
     }
     return 0
 }

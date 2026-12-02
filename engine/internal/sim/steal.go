@@ -94,13 +94,15 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 	return true
 }
 
-// stealTextDraws ports the RNG use of FUN_004eefd0, the routine JSB runs right
-// after a steal to write the steal's play-by-play lines. It makes three raw
-// draws, each scaled to [0, 1) as raw × 1/32768, and stores them in order. The
-// first picks the steal sentence, the other two pick the follow-up line. The
-// routine changes no game state beyond those three values, and this engine
+// stealTextDraws ports the RNG use of the routine JSB runs right after a steal
+// to write the steal's play-by-play lines (parity row pl-0030). It makes three
+// raw draws, each scaled to [0, 1) as raw × 1/32768, and stores them in order.
+// The first picks the steal sentence, the other two pick the follow-up line.
+// The routine changes no game state beyond those three values, and this engine
 // writes no play-by-play text, so the port only consumes the draws and returns
 // them to keep the stream in step with JSB.
+// Its three draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
+// "raw" under the wrapper label the JSB draw log uses.
 func stealTextDraws(r *rng.RNG) [3]float64 {
 	var u [3]float64
 	for i := range u {

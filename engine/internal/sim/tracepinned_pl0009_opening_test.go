@@ -9,8 +9,13 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0009OpeningIn is one rand_int record of pl-0005.jsonl: the return address of
-// the call, the bound, and the raw draws it consumed, in draw order.
+// pl0009OpeningCapture is the older pl-0005 capture, taken at jsb-native commit
+// 06fe31c. Its records carry the caller's return address. The re-capture in
+// pl-0005.jsonl dropped that field, and these tests sort records by it.
+const pl0009OpeningCapture = "pl-0005-06fe31c.jsonl"
+
+// pl0009OpeningIn is one rand_int record of pl0009OpeningCapture: the return
+// address of the call, the bound, and the raw draws it consumed, in draw order.
 type pl0009OpeningIn struct {
 	Caller int   `json:"caller"`
 	Max    int   `json:"max"`
@@ -24,11 +29,11 @@ const (
 	pl0005CallerRoll   = 5080740 // 0x4d86a4
 	pl0005CallerRepick = 5082062 // 0x4d8bce
 
-	pl0005CoinCount = 961 // counted on the committed pl-0005.jsonl
-	pl0005PairCount = 348 // counted on the committed pl-0005.jsonl
+	pl0005CoinCount = 961 // counted on pl0009OpeningCapture
+	pl0005PairCount = 348 // counted on pl0009OpeningCapture
 )
 
-// pl0009OpeningRec is one decoded pl-0005.jsonl record.
+// pl0009OpeningRec is one decoded pl0009OpeningCapture record.
 type pl0009OpeningRec struct {
 	in  pl0009OpeningIn
 	ret int
@@ -36,7 +41,7 @@ type pl0009OpeningRec struct {
 
 func loadPl0009OpeningRecords(t *testing.T) []pl0009OpeningRec {
 	t.Helper()
-	c := jsbtrace.MustLoad(t, "pl-0005.jsonl")
+	c := jsbtrace.MustLoad(t, pl0009OpeningCapture)
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}

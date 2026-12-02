@@ -303,7 +303,13 @@ row_runs_in_ci() {
     if [[ "$c" == *xargs* ]]; then
         grep -Eq -- "$PLAN_ROW_SCHEME_RE" <<< "$c" && return 1
         grep -Eq -- "$PLAN_ROW_CURL_WORD_RE" <<< "$c" && return 1
-        _row_xargs_words "$c" >/dev/null || return 1
+        # A path such as /usr/bin/curl dodges the word test above, so check the
+        # basename of each command xargs runs. wget is caught by the local list.
+        local xcw xcmds
+        xcmds=$(_row_xargs_words "$c") || return 1
+        while IFS= read -r xcw; do
+            [ "${xcw##*/}" = curl ] && return 1
+        done <<< "$xcmds"
     fi
     # A curl row aimed at a remote host stays local: ci_host_rewrite leaves
     # such a URL alone, so CI would test production instead of the PR.

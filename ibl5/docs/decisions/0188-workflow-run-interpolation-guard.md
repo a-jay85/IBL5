@@ -1,6 +1,6 @@
 ---
 description: ADR-0188. Ban env.* and string-typed inputs.* expressions inside workflow run bodies, and every expression in a pull_request_target workflow's run bodies, enforced by bin/check-workflow-run-interpolation in Static guards.
-last_verified: 2026-11-12
+last_verified: 2026-12-02
 ---
 
 # ADR-0188: Ban env and string-input expressions inside workflow run: bodies
@@ -49,3 +49,17 @@ A deny-list of untrusted event fields was considered and left for a later change
 ## Addendum: strict mode unreachable on the real tree (2026-11-09)
 
 The dispatcher moved to `pull_request` (ADR-0223 addendum of 2026-11-09). The checker now fails any workflow whose `on:` block names `pull_request_target`, so no file in the tree can reach strict mode. Strict mode stays as defence in depth, and its fixtures in `bin/test-check-workflow-run-interpolation` still run. Case W7b in `bin/test-merge-line-select` no longer runs the row-29 mutation. It now proves the trigger deny on a copy of the dispatcher with its trigger reverted. Case W7 still pins that no run line carries an expression.
+
+## Addendum 2026-12-02: untrusted-context deny-list
+
+The first addendum left a deny-list of untrusted event fields for a later change. This addendum adds it (backlog issue 1809).
+
+`bin/check-workflow-run-interpolation` now fails any `github.*` reference in a `run:` or `script:` body that reads untrusted event data. This applies to every workflow and every composite action. The list lives in the `BEGIN` block of the gate's awk program, and that block is its only copy. It starts from actionlint 1.7.12's `BuiltinUntrustedInputs` and adds fields actionlint does not flag: `workflow_run` head fields, the `check_suite`, `check_run` and `workflow_job` head branches, `client_payload`, `github.event.inputs`, ref names, labels, release text, commit committers, `github.event.changes`, discussion answers and the fork repository's description and homepage.
+
+Each entry also denies its descendants. Reading an ancestor as a whole object, such as `toJSON(github.event)`, fails too. Before matching, the gate lower-cases each expression, drops blanks around `.` and `[`, rewrites `['name']` to `.name` and `[0]` to `.*`, and blanks string literals. A backslash inside an expression fails, because a YAML escape can spell any field. A `run:` value that is a YAML alias fails, because the gate cannot read the anchored text. The gate also reads `script:` bodies, quoted and wide-dash `run` keys, flow-style steps, multi-line plain values and expressions split across lines.
+
+`contains()`, `startsWith()` and `endsWith()` get no exemption, unlike in actionlint. Their result is a boolean, but the `env:` route costs one line and keeps the gate simple.
+
+actionlint in `bin/lint-workflows` already flags its own list in workflow files. This gate adds the fields actionlint misses, the composite actions actionlint cannot lint, and `actions/github-script` bodies.
+
+`steps.*.outputs.*` and `needs.*.outputs.*` still pass. Expressions outside `run:` and `script:` bodies stay out of scope.

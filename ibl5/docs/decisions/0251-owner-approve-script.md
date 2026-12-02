@@ -1,6 +1,6 @@
 ---
 description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first and then arms only when a post-plan READY verdict covers the PR head's tree.
-last_verified: 2026-11-13
+last_verified: 2026-11-30
 ---
 
 # ADR-0251: Arm owner-approved PRs through `bin/owner-approve`, bound to the head's tree
@@ -50,3 +50,20 @@ The human-signoff hold and its classifiers do not change. The script adds `human
 - `.claude/skills/pr-burndown/SKILL.md`
 - `bin/lib/held-prs.sh`
 - `bin/lib/prefire-verify`
+
+## Update 2026-11-30: fix-first carry and a prefire DB retry
+
+[backlog#2136](https://github.com/a-jay85/IBL5-backlog/issues/2136). A fix-first `--finish` asks post-plan to re-review the fixed head. That re-review can push its own fix commits, which moves the head. Before this update, `bin/owner-approve` refused every moved head and asked the owner to run `--finish` again.
+
+Now `bin/owner-approve` carries the fixed head to the new head when four checks pass:
+
+- `harness.approval_carry fix-first-chain` finds a path of post-plan `fix` ledger links from the fingerprint that this run's `fix-first-scope` link recorded to the new head's fingerprint. It walks only links recorded at or after that scope link.
+- The chain moved no gate file and no UI path.
+- `bin/lib/prefire-verify` passes on the new head.
+- The final verdict on the new head is READY.
+
+A commit by a human, or any commit with no `fix` link, leaves the chain. The script then refuses with the same message as before.
+
+The script does not reuse `approval_carry check`. That query starts from a `fix-first-finish` link, and `_oa_arm` writes that link only after `gh pr merge --auto` succeeds. Writing it earlier would let `--carry` treat an unchecked fix as finished.
+
+[backlog#2142](https://github.com/a-jay85/IBL5-backlog/issues/2142). When `bin/lib/prefire-verify` exits 3 and prints the line for an unreachable worktree DB, `_oa_prefire` starts the worktree stack with `bin/wt-stack start <slug> --seed --force` and runs prefire once more. This is the same sequence `bin/pr-refire-after-job` uses. The script stops the stack afterwards. When the stack fails to start, the script skips the retry and names the start exit code in its refusal. An exit 3 for any other reason, or for the main DB, refuses at once as before.

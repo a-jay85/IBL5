@@ -16,15 +16,16 @@ test.describe('Waivers: add player', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes' });
+    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
     await page.goto('modules.php?name=Waivers');
 
     await expect(page.locator('form[name="Waiver_Move"]')).toBeVisible();
     const playerSelect = page.locator('select[name="Player_ID"]');
     await expect(playerSelect).toBeVisible();
 
-    const options = playerSelect.locator('option');
-    await expect(options.first()).toBeAttached();
+    // Excludes the empty-value placeholder, so only real free agents count
+    const playerOptions = playerSelect.locator('option[value]:not([value=""])');
+    await expect.poll(() => playerOptions.count()).toBeGreaterThan(0);
   });
 
   test('submit add: sign free agent', async ({ appState, page }) => {

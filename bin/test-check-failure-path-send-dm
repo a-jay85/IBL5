@@ -205,6 +205,50 @@ expect string_dm 1 1 "$(at string_dm 'STATUS=1')"
 fx heredoc_dm < <(body_b $'cat <<\'EOF\'\nif [ "$STATUS" -ne 0 ]; then\n  send_dm "x"\nfi\nEOF')
 expect heredoc_dm 1 1 "$(at heredoc_dm 'STATUS=1')"
 
+# A heredoc body inside $( ) is data. An apostrophe in it must not open a quote
+# that hides the code up to the next apostrophe.
+fx subst_heredoc_hides <<'FX'
+a=$(cat <<EOF
+it's data
+EOF
+)
+if bad; then
+  STATUS=1
+fi
+b=$(cat <<-'EOF'
+	it's data
+	EOF
+)
+exit "$STATUS"
+FX
+expect subst_heredoc_hides 1 1 "$(at subst_heredoc_hides 'STATUS=1')"
+
+fx subst_heredoc_one_apos <<'FX'
+msg="$(cat <<\EOF
+it's data )
+EOF
+)"
+if bad; then
+  STATUS=1
+  send_dm "$msg"
+fi
+exit "$STATUS"
+FX
+expect subst_heredoc_one_apos 0 0
+
+# Shifts and here-strings inside $( ) open no heredoc.
+fx subst_not_heredoc <<'FX'
+n=$(( 1 << width ))
+m=$(echo $((n<<width)))
+o=$(cat <<<word)
+if bad; then
+  STATUS=1
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect subst_not_heredoc 0 0
+
 fx else_branch_dm <<'FX'
 if c; then
   STATUS=1

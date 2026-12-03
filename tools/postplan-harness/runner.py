@@ -731,7 +731,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         restored, interdiff = _review_reuse(restored, interdiff, stacked_restarts)
         carried = None
         if restored is None and interdiff is None:  # carry-after-cache
-            carried, carry_run_id = _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log)
+            carried, carry_run_id = _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log, git)
         if carried is not None:
             log(f"prefire-carry: review carried from pre-fire run {carry_run_id} ({len(carried[0])} findings); posting")
             res.prefire_carry = carry_run_id  # carry-attribution
@@ -2279,7 +2279,14 @@ def _review_reuse(restored, interdiff, stacked_restarts):
     return restored, interdiff
 
 
-def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log):
+def _hunk_positions(diff: str) -> dict:
+    """{path: [new-side hunk range]} per file section. The patch-id the carry keys on
+    ignores these, so a rebase can move every line under an unchanged id."""
+    return {path: re.findall(r"^@@ -\S+ \+(\S+) @@", section, re.M)
+            for path, section in reviewcache.split_diff_by_file(diff).items()}
+
+
+def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log, git):
     """(review 4-tuple, pre-fire run id) when the pre-fire record may stand in for this
     run's review, else (None, ""). Every decline logs its reason, drops the stale record
     and leaves today's full review to run. The carried findings were never posted, so
@@ -2306,6 +2313,18 @@ def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, 
     restored = reviewcache.restore_review(arm, record_gates)
     if restored is None:
         return _decline("restore_review rejected the carried arm")
+    # The carried findings post their pre-fire line numbers, so their files must not have moved.
+    reviewed = record.get("hunks")
+    if not isinstance(reviewed, dict):
+        return _decline("record has no hunk positions")
+    try:
+        positions = _hunk_positions(git.diff_vs_base())
+    except (HarnessError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return _decline(f"hunk positions unreadable: {e}")
+    moved = sorted({f.path for f in restored[0]
+                    if f.path and reviewed.get(f.path) != positions.get(f.path)})
+    if moved:  # carry-hunk-positions
+        return _decline("hunk positions changed since pre-fire review: " + ", ".join(moved))
     for d in record.get("dispositions") or []:
         if isinstance(d, dict):
             log(f"prefire-carry: implementer marked {d.get('path')}:{d.get('line')} "
@@ -4699,6 +4718,7 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
         return 3
     doc = {"schema": prefire_review.SCHEMA_VERSION, "slug": slug, "branch": branch,
            "diff_id": diff_id, "per_file": per_file, "plan_hash": plan_hash,
+           "hunks": _hunk_positions(diff),
            "review_version": review_version, "depth": phase.depth,
            "root_cause_checked": _is_fix_title(meta), "run_id": run_id,
            "written_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

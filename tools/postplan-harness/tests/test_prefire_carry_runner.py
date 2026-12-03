@@ -63,6 +63,7 @@ def _prefire_record(findings=None, *, dispositions=None, **over):
            "degraded_agents": []}
     doc = {"schema": prefire_review.SCHEMA_VERSION, "slug": SLUG, "branch": SLUG,
            "diff_id": KEY["diff_id"], "per_file": dict(FILES), "plan_hash": KEY["plan_hash"],
+           "hunks": runner._hunk_positions(DIFF),
            "review_version": KEY["review_version"], "depth": review_depth.DEEP,
            "root_cause_checked": True, "run_id": PREFIRE_RUN, "written_at": "2026-12-02T00:00:00Z",
            "run_count": 1, "review": arm, "dispositions": dispositions or []}
@@ -148,6 +149,37 @@ def test_carry_declined_runs_full_review(monkeypatch, tmp_path):
     assert "review-agent-a" in _purposes(res)
     assert "prefire-carry: declined (diff changed since pre-fire review)" in _audit(res)
     assert res.prefire_carry == ""
+
+
+@pytest.mark.parametrize("hunks, reason", [
+    (dict(runner._hunk_positions(DIFF), **{ALPHA: ["999,1"]}),
+     f"hunk positions changed since pre-fire review: {ALPHA}"),
+    (None, "record has no hunk positions"),
+])
+def test_carry_declined_when_lines_may_have_moved(monkeypatch, tmp_path, hunks, reason):
+    _seed_prefire(tmp_path, "moved", _prefire_record(hunks=hunks))
+    res, _ = _drive(monkeypatch, tmp_path, name="moved", canned=CANNED_FINDINGS)
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert "review-agent-a" in _purposes(res)
+    assert f"prefire-carry: declined ({reason})" in _audit(res)
+    assert res.prefire_carry == ""
+
+
+def test_carry_ignores_moved_hunks_in_files_without_findings(monkeypatch, tmp_path):
+    hunks = dict(runner._hunk_positions(DIFF), **{BETA: ["999,1"]})
+    _seed_prefire(tmp_path, "other", _prefire_record([_fd(ALPHA, 85)], hunks=hunks))
+    res, _ = _drive(monkeypatch, tmp_path, name="other", canned=_no_review_canned())
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert res.prefire_carry == PREFIRE_RUN
+
+
+def test_hunk_positions_track_new_side_lines_only():
+    def diff(header):
+        return f"diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n{header}\n+y\n"
+    base = runner._hunk_positions(diff("@@ -40,0 +41 @@ def f():"))
+    assert base == {"x.py": ["41"]}
+    assert runner._hunk_positions(diff("@@ -30,0 +41 @@ def g():")) == base
+    assert runner._hunk_positions(diff("@@ -60,0 +61 @@ def f():")) != base
 
 
 def test_carry_declined_on_malformed_record(monkeypatch, tmp_path):

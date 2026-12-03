@@ -40,8 +40,9 @@ want_out() { grep -qF -- "$1" <<< "$OUT" || note "output lacks '$1'"; }
 refute_out() { if grep -qF -- "$1" <<< "$OUT"; then note "output unexpectedly has '$1'"; fi; }
 want_gh() { grep -qF -- "$1" "$FX/gh.log" 2>/dev/null || note "gh.log lacks '$1'"; }
 refute_gh() { if grep -qF -- "$1" "$FX/gh.log" 2>/dev/null; then note "gh.log unexpectedly has '$1'"; fi; }
-want_posted() { cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1" || note "no posted comment has '$1'"; }
-refute_posted() { if cat "$FX"/posted.*.md 2>/dev/null | grep -qF -- "$1"; then note "a posted comment unexpectedly has '$1'"; fi; }
+# A herestring, not a pipe: grep -q exits early, and cat then dies of SIGPIPE under pipefail.
+want_posted() { local all; all=$(cat "$FX"/posted.*.md 2>/dev/null); grep -qF -- "$1" <<< "$all" || note "no posted comment has '$1'"; }
+refute_posted() { local all; all=$(cat "$FX"/posted.*.md 2>/dev/null); if grep -qF -- "$1" <<< "$all"; then note "a posted comment unexpectedly has '$1'"; fi; }
 no_gh() { [ ! -e "$FX/gh.log" ] || note "gh ran but should not have"; }
 # Total fake seconds slept under $FX/clock. A --poll=0 pause logs a 0, so assert the total.
 slept() { if [ -f "$FX/sleep.log" ]; then awk '{s += $1} END {print s + 0}' "$FX/sleep.log"; else echo 0; fi; }
@@ -90,6 +91,9 @@ _pr_src() {
         echo $((left - 1)) > "$FX/pr.live.left"
         src="$FX/pr.live.json"
     fi
+    # GitHub keeps refs/pull/N/head on the head it reports.
+    h=$(jq -r .headRefOid "$src" 2>/dev/null) || h=""
+    if [ ! -e "$FX/pullref.freeze" ] && git -C "$FX/../../fix" cat-file -e "$h^{commit}" 2>/dev/null; then git -C "$FX/../../fix" update-ref "refs/pull/777/head" "$h"; fi
 }
 case "${1:-} ${2:-}" in
     "pr view")
@@ -375,6 +379,7 @@ C40=$(printf '%040d' 0 | tr 0 c)
 write_pr() { # <head> [state] [labels json]
     jq -nc --arg h "$1" --arg b "case/$CASE" --arg s "${2:-OPEN}" --argjson l "${3:-[]}" \
         '{state:$s,headRefOid:$h,headRefName:$b,labels:$l}' > "$FX/pr.json"
+    if git -C "$TMP/fix" cat-file -e "$1^{commit}" 2>/dev/null; then git -C "$TMP/fix" update-ref "refs/pull/$PR/head" "$1"; fi
 }
 fresh() { # <case>
     CASE=$1
@@ -460,6 +465,7 @@ usage_space_form() {
 # Fails when _oa_post writes $OA_ROOT/body.md instead of its mktemp -d file (row 36).
 no_repo_writes() {
     fresh no_repo_writes
+    armable
     seed_ready
     run_oa "$PR" "ok"
     want_rc 0
@@ -470,15 +476,18 @@ no_repo_writes() {
 # ---------------------------------------------------------------------------
 # Phase 2 cases
 # ---------------------------------------------------------------------------
+# invocation-2-only: seeds a fix-first approval and runs --finish, the one path that still waits.
 live_ok() { # <signal text>
+    seed_ff
     seed_ready
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "waiting 0s: $1"
     want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
 }
 live_launchd_now() {
     fresh live_launchd_now
+    armable
     printf '4242\t0\tcom.ibl5.postplan-now-case-live_launchd_now-20261112-101010-4242\n' > "$FX/launchctl.out"
     echo 2 > "$FX/launchctl.left"
     live_ok "launchd label com.ibl5.postplan-now-case-live_launchd_now-20261112-101010-4242"
@@ -486,24 +495,28 @@ live_launchd_now() {
 # Fails when _oa_live matches post-plan-fleet-X$OA_PR instead of post-plan-fleet-$OA_PR (row 12).
 live_launchd_fleet() {
     fresh live_launchd_fleet
+    armable
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
     echo 2 > "$FX/launchctl.left"
     live_ok "launchd label com.ibl5.post-plan-fleet-$PR"
 }
 live_label() {
     fresh live_label
+    armable
     jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
     echo 2 > "$FX/pr.live.left"
     live_ok "post-plan-running label"
 }
 live_pgrep_args() {
     fresh live_pgrep_args
+    armable
     printf '555 bash bin/post-plan-now --auto %s\n' "$WT" > "$FX/pgrep.lf"
     echo 2 > "$FX/pgrep.left"
     live_ok "a post-plan process names $WT"
 }
 live_pgrep_cwd() {
     fresh live_pgrep_cwd
+    armable
     echo 556 > "$FX/pgrep.f"
     printf 'p556\nn%s\n' "$WT" > "$FX/lsof.out"
     echo 2 > "$FX/pgrep.left"
@@ -513,20 +526,24 @@ live_pgrep_cwd() {
 # "none" status) before it checks anything, so the script must wait, time out, and not arm.
 live_crash_fails_closed() {
     fresh live_crash_fails_closed
+    armable
     sed 's/^_oa_live() {/_oa_live() { exit 1;/' "$OA" > "$TMP/fix/bin/owner-approve-crash"
     chmod +x "$TMP/fix/bin/owner-approve-crash"
     grep -qF '_oa_live() { exit 1;' "$TMP/fix/bin/owner-approve-crash" || note "crash seam did not apply"
+    seed_ff
     seed_ready
-    run_oa_env "$TMP/fix/bin/owner-approve-crash" "$PR" "ok" --poll=0 --timeout=0
+    run_oa_env "$TMP/fix/bin/owner-approve-crash" "$PR" --finish --poll=0 --timeout=0
     want_rc 5
     want_out "liveness check crashed (exit 1)"
     refute_gh "pr edit"
     refute_gh "pr merge"
 }
 # Runs the pgrep cases under the running bash (bash 4+; /bin/bash 3.2 is refused by the version guard).
+# invocation-2-only: fix-first --finish, the path that still waits.
 live_ok_bin_bash() { # <signal text>
+    seed_ff
     seed_ready
-    run_oa_env "$BASH" "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env "$BASH" "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "waiting 0s: $1"
     want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
@@ -534,6 +551,7 @@ live_ok_bin_bash() { # <signal text>
 live_pgrep_args_bin_bash() {
     [ -x /bin/bash ] || return 0
     fresh live_pgrep_args_bin_bash
+    armable
     printf '555 bash bin/post-plan-now --auto %s\n' "$WT" > "$FX/pgrep.lf"
     echo 2 > "$FX/pgrep.left"
     live_ok_bin_bash "a post-plan process names $WT"
@@ -541,6 +559,7 @@ live_pgrep_args_bin_bash() {
 live_pgrep_cwd_bin_bash() {
     [ -x /bin/bash ] || return 0
     fresh live_pgrep_cwd_bin_bash
+    armable
     echo 556 > "$FX/pgrep.f"
     printf 'p556\nn%s\n' "$WT" > "$FX/lsof.out"
     echo 2 > "$FX/pgrep.left"
@@ -548,22 +567,26 @@ live_pgrep_cwd_bin_bash() {
 }
 live_near_miss() {
     fresh live_near_miss
+    armable
     printf '77\t0\tcom.ibl5.postplan-now-case-live_near_miss-old-20261112-101010-77\n-\t0\tcom.ibl5.post-plan-fleet-7770\n' > "$FX/launchctl.out"
     echo 9 > "$FX/launchctl.left"
+    seed_ff
     seed_ready
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     refute_out "waiting"
 }
 live_timeout() {
     fresh live_timeout
+    armable
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
     echo 99 > "$FX/launchctl.left"
+    seed_ff
     seed_ready
-    run_oa "$PR" "ok" --poll=0 --timeout=0
+    run_oa "$PR" --finish --poll=0 --timeout=0
     want_rc 5
     want_out "RESULT: timeout"
-    grep -qF 'still live after 0s' "$FX/posted.2.md" 2>/dev/null || note "posted.2.md lacks 'still live after 0s'"
+    grep -qF 'still live after 0s' "$FX/posted.1.md" 2>/dev/null || note "posted.1.md lacks 'still live after 0s'"
     refute_gh "pr edit"
     refute_gh "pr merge"
 }
@@ -573,8 +596,10 @@ live_timeout() {
 # ---------------------------------------------------------------------------
 verdict_ready_arms() {
     fresh verdict_ready_arms
+    armable
+    seed_ff
     seed_ready
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
     want_order "pr edit $PR -R a-jay85/IBL5 --add-label human-approved" "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
@@ -582,57 +607,72 @@ verdict_ready_arms() {
 }
 verdict_notes_arms() {
     fresh verdict_notes_arms
+    armable
+    seed_ff
     seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
     want_gh "pr merge $PR"
 }
 verdict_quotes_marker_arms() {
     fresh verdict_quotes_marker_arms
+    armable
+    seed_ff
     seed_sticky owner "READY WITH NOTES" "**Reviewed tree:** $A40" \
         'Watch: every owner-approve comment now has a hidden `<!-- owner-approve:post id=` line.'
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
     want_gh "pr merge $PR"
 }
 verdict_stale_tree() {
     fresh verdict_stale_tree
+    armable
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** $B40"
     # --poll=0: a wrongly started re-review (diff=unread) fails fast instead of polling 300s.
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "covers tree bbbb"
-    no_refire
+    # A fix-first --finish gets one re-review on a stale READY; the stub starts none, so it refuses.
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
     refute_gh "pr edit"
     refute_gh "pr merge"
 }
 verdict_none() {
     fresh verdict_none
-    run_oa "$PR" "ok"
+    armable
+    seed_ff
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "has no post-plan verdict comment"
 }
 verdict_not_ready() {
     fresh verdict_not_ready
+    armable
+    seed_ff
     seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "is NOT READY"
     refute_gh "pr merge"
 }
 verdict_unrecorded() {
     fresh verdict_unrecorded
+    armable
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** unrecorded"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "names no reviewed tree"
 }
 verdict_no_tree_line() {
     fresh verdict_no_tree_line
+    armable
+    seed_ff
     seed_sticky owner READY "no tree here"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "names no reviewed tree"
 }
@@ -655,16 +695,20 @@ kept_refused() { # <case> <posted token> <kept_sticky args...>
     local c=$1 tok=$2
     shift 2
     fresh "$c"
+    armable
+    seed_ff
     kept_sticky "$@"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "$tok"
 }
 kept_scope_accepts() { # (i)
     fresh kept_scope_accepts
+    armable
+    seed_ff
     kept_sticky "READY WITH NOTES" "NOT READY" "READY WITH NOTES — $KEPT_PHRASE" \
         "" "$KEPT_HEAD" "$KEPT_ITEM" ""
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
 }
@@ -710,6 +754,8 @@ kept_scope_terminal_near_miss() { # (vi-c) terminal line carries trailing text
 kept_scope_replay_4214() { # the live PR 4214 sticky's structural line order, generic text
     local body
     fresh kept_scope_replay_4214
+    armable
+    seed_ff
     body=$(printf '%s\n' \
         "**READY WITH NOTES** (re-review, round 1) — 2026-11-24 14:07:17 PST · auto-merge held" \
         "" \
@@ -757,67 +803,86 @@ kept_scope_replay_4214() { # the live PR 4214 sticky's structural line order, ge
         "READY WITH NOTES — $KEPT_PHRASE" \
         "<!-- pr-ready-verdict -->")
     seed_raw owner "$body"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
 }
 verdict_rereview_wins() {
     fresh verdict_rereview_wins
+    armable
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** $B40" "**Re-reviewed tree:** $A40"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
 }
 verdict_rereview_suffix() {
     fresh verdict_rereview_suffix
+    armable
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** $B40" "**Re-reviewed tree:** $A40 (READY)"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
     rm -f "$FX"/posted.*.md "$FX/gh.log"
     : > "$FX/comments.ndjson"
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** $B40" "**Re-reviewed tree:** $A40 (NOT READY)"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "not READY"
 }
 verdict_banner_near_miss() {
     fresh verdict_banner_near_miss
+    armable
+    seed_ff
     seed_sticky owner "READY-ish" "**Reviewed tree:** $A40"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "banner is missing or unreadable"
     rm -f "$FX"/posted.*.md "$FX/gh.log"
     : > "$FX/comments.ndjson"
+    seed_ff
     seed_sticky owner READY "**Reviewed tree:** $A40" "NOT READY was the old verdict"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
 }
 verdict_foreign_author() {
     fresh verdict_foreign_author
+    armable
+    seed_ff
     seed_sticky someone-else READY "**Reviewed tree:** $A40"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "posted by someone-else"
 }
+# invocation-2-only for the verdict read: a fix-first approval whose words hold the marker is
+# the newest comment; --finish must still read the seeded READY sticky, not the approval.
 verdict_ignores_approval_text() {
     fresh verdict_ignores_approval_text
+    armable
     seed_ready
-    run_oa "$PR" "go <!-- pr-ready-verdict -->"
+    run_oa "$PR" "go <!-- pr-ready-verdict -->" "--fix-first=fix it"
+    want_rc 6
+    new_commit
+    run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
 }
 verdict_gh_error() {
     fresh verdict_gh_error
+    armable
+    seed_ff
     seed_ready
     : > "$FX/fail.comments"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_posted "could not read the comments"
 }
 arm_label_fail() {
     fresh arm_label_fail
+    armable
     seed_ready
     : > "$FX/fail.edit"
     run_oa "$PR" "ok"
@@ -826,6 +891,7 @@ arm_label_fail() {
 }
 arm_merge_fail_rollback() {
     fresh arm_merge_fail_rollback
+    armable
     seed_ready
     : > "$FX/fail.merge"
     run_oa "$PR" "ok"
@@ -835,12 +901,14 @@ arm_merge_fail_rollback() {
 # Characterization: non-rate-limit refusals keep today's text and never sleep.
 oa_poll_reread_fail_refuses() {
     fresh oa_poll_reread_fail_refuses
+    armable
+    seed_ff
     seed_ready
     jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
     echo 2 > "$FX/pr.live.left"
     echo 1 > "$FX/fail.read.after"
     # shellcheck disable=SC2046
-    run_oa "$PR" "ok" $(live_flags)
+    run_oa "$PR" --finish $(live_flags)
     want_rc 4
     want_out "could not re-read PR 777 while waiting for the post-plan run."
     want_posted "<!-- owner-approve:refused -->"
@@ -849,6 +917,7 @@ oa_poll_reread_fail_refuses() {
 }
 oa_merge_http_error_refuses() {
     fresh oa_merge_http_error_refuses
+    armable
     seed_ready
     echo 1800000000 > "$FX/clock"
     printf 'HTTP 422: Validation Failed\n' > "$FX/fail.merge"
@@ -862,6 +931,7 @@ oa_merge_http_error_refuses() {
 }
 oa_edit_http_error_refuses() {
     fresh oa_edit_http_error_refuses
+    armable
     seed_ready
     echo 1800000000 > "$FX/clock"
     printf 'HTTP 500: Internal Server Error\n' > "$FX/fail.edit"
@@ -1118,52 +1188,20 @@ fixfirst_stale_prefire_fail_no_refire() {
     no_refire
     refute_gh "pr merge"
 }
+# invocation-2-only: a fix-first approval, since only --finish on one waits for post-plan.
 finish_after_plain() {
     fresh finish_after_plain
+    armable
+    seed_ff
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
     echo 99 > "$FX/launchctl.left"
     seed_ready
-    run_oa "$PR" "go" --poll=1 --timeout=0
+    run_oa "$PR" --finish --poll=1 --timeout=0
     want_rc 5
     : > "$FX/launchctl.out"
     run_oa "$PR" --finish
     want_rc 0
     want_out "RESULT: armed"
-    [ ! -e "$FX/pf.log" ] || note "prefire-verify ran after a plain approval"
-}
-# Fails when a plain approval arms whatever head _oa_wait re-reads. The first
-# pr view shows the approved head H with post-plan running; the re-read shows C.
-plain_head_moved_wait() {
-    fresh plain_head_moved_wait
-    local approved=$H
-    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
-    echo 1 > "$FX/pr.live.left"
-    new_commit
-    seed_ready
-    run_oa "$PR" "go" --poll=0 --timeout=30
-    want_rc 4
-    want_posted "the head moved from $approved"
-    want_posted "Approve the new head again"
-    refute_gh "pr edit"
-    refute_gh "pr merge"
-}
-# Fails when --finish after a plain approval arms a head that moved after it.
-finish_after_plain_head_moved() {
-    fresh finish_after_plain_head_moved
-    local approved=$H
-    printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
-    echo 99 > "$FX/launchctl.left"
-    seed_ready
-    run_oa "$PR" "go" --poll=1 --timeout=0
-    want_rc 5
-    : > "$FX/launchctl.out"
-    new_commit
-    run_oa "$PR" --finish
-    want_rc 4
-    want_posted "the head moved from $approved"
-    refute_gh "pr edit"
-    refute_gh "pr merge"
-    [ ! -e "$FX/pf.log" ] || note "prefire-verify ran after a plain approval"
 }
 finish_extra_args() {
     fresh finish_extra_args
@@ -1186,6 +1224,8 @@ real_commit() { # commits a real file change in the case worktree, points pr.jso
     H=$(git -C "$WT" rev-parse HEAD)
     write_pr "$H"
 }
+armable() { use_origin; real_commit; }
+seed_ff() { seed_approval fix-first "$B40" unread; }
 marker_line() { tail -n 1 "$FX/posted.1.md" 2>/dev/null; }
 kept_span() {
     awk '/^<!-- owner-approve:kept:begin -->$/ {on=1; next}
@@ -1271,20 +1311,20 @@ finish_old_marker() {
 # ---------------------------------------------------------------------------
 # Re-fire cases: one bin/post-plan-now --state-changed after a kept-span approval
 # ---------------------------------------------------------------------------
-refire_setup() { # <case>: a kept block, a real diff= value, and a NOT READY sticky
-    fresh "$1"
-    use_origin
-    real_commit
+# invocation-2-only for the verdict: a fix-first approval and its fix commit (ff_setup, real
+# invocation 1), a kept block, and a NOT READY sticky. Only a fix-first --finish re-fires.
+refire_setup() { # <case>
+    ff_setup "$1"
     write_kept_body
     seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
 }
-stale_setup() { fresh "$1"; use_origin; real_commit; seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"; }
+stale_setup() { ffstale_setup "$1"; }
 refire_lines() { if [ -f "$FX/refire.log" ]; then wc -l < "$FX/refire.log" | tr -d ' '; else echo 0; fi; }
 no_refire() { [ ! -e "$FX/refire.log" ] || note "post-plan-now ran: $(cat "$FX/refire.log")"; }
 # Fails when --state-changed is dropped from the re-fire call (row 25).
 refire_kept_arms() {
     refire_setup refire_kept_arms
-    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
     [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed --allow-test-only" ] \
@@ -1293,7 +1333,7 @@ refire_kept_arms() {
 # Fails when the final verdict pass may re-fire again (row 26).
 refire_still_not_ready() {
     refire_setup refire_still_not_ready
-    run_oa_env REFIRE_MODE=notready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=notready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "the verdict is NOT READY."
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
@@ -1301,12 +1341,10 @@ refire_still_not_ready() {
 }
 # Fails when OA_KEPT_ACCEPTED is set without a kept span (row 27).
 no_refire_without_kept() {
-    fresh no_refire_without_kept
-    use_origin
-    real_commit
+    ff_setup no_refire_without_kept
     printf 'Summary only\n' > "$FX/body"
     seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
-    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "the verdict is NOT READY."
     no_refire
@@ -1317,16 +1355,20 @@ no_refire_diff_unread() {
     use_origin
     write_pr "$C40"
     write_kept_body
-    seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
-    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
-    want_rc 4
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
     grep -qF 'diff=unread -->' "$FX/posted.1.md" 2>/dev/null || note "the approval marker is not diff=unread"
+    new_commit
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
+    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
     no_refire
 }
 # Fails when the top-of-script headless exit is removed (row 29).
 headless_never_refires() {
     refire_setup headless_never_refires
-    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    rm -f "$FX/gh.log"
+    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 3
     want_out "RESULT: headless"
     no_refire
@@ -1335,7 +1377,7 @@ headless_never_refires() {
 # Fails when _oa_refire ignores the stub's exit code (row 30).
 refire_ppn_fails() {
     refire_setup refire_ppn_fails
-    run_oa_env REFIRE_MODE=none REFIRE_RC=9 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=none REFIRE_RC=9 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "bin/post-plan-now exit 9"
     refute_gh "pr merge"
@@ -1343,41 +1385,42 @@ refire_ppn_fails() {
 # Fails when the start-wait loop is removed (row 31).
 refire_never_starts() {
     refire_setup refire_never_starts
-    run_oa_env REFIRE_MODE=none REFIRE_RC=0 "$OA" "$PR" "ok" --poll=0 --timeout=0
+    run_oa_env REFIRE_MODE=none REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=0
     want_rc 4
     want_posted "did not start"
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
 }
-# Fails when _oa_refire skips the dirty-worktree check (NOT READY site; review thread 4734736988).
+# Fails when the dirty-worktree guard before a re-fire is skipped (NOT READY site; review thread 4734736988).
+# A fix-first --finish runs prefire first, so its "uncommitted changes" refusal comes before _oa_refire.
 refire_untracked_wt_refuses() {
     refire_setup refire_untracked_wt_refuses
     printf 'stray\n' > "$WT/stray-$CASE.txt"
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_out "RESULT: refused"
-    want_posted "has uncommitted or untracked files"
+    want_posted "has uncommitted changes"
     no_refire
     refute_gh "pr merge"
 }
-# Fails when _oa_refire skips the dirty-worktree check (stale-READY site).
+# Fails when the dirty-worktree guard before a re-fire is skipped (stale-READY site).
 stale_refire_dirty_wt_refuses() {
     stale_setup stale_refire_dirty_wt_refuses
     printf 'edit\n' >> "$WT/$CASE.txt"
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_out "RESULT: refused"
-    want_posted "has uncommitted or untracked files"
+    want_posted "has uncommitted changes"
     no_refire
     refute_gh "pr merge"
 }
-# Fails when _oa_refire skips the local-commit check: the worktree is one commit past the PR head.
+# Fails when the guard misses a local commit: the worktree is one commit past the PR head.
 stale_refire_local_commit_refuses() {
     stale_setup stale_refire_local_commit_refuses
     git -C "$WT" commit -q --allow-empty -m "unpushed $CASE"
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_out "RESULT: refused"
-    want_posted "1 local commit(s) the PR head"
+    want_posted "but the PR head is"
     no_refire
     refute_gh "pr merge"
 }
@@ -1385,7 +1428,7 @@ stale_refire_local_commit_refuses() {
 stale_refire_behind_head_refuses() {
     stale_setup stale_refire_behind_head_refuses
     git -C "$WT" reset -q --hard HEAD~1
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_out "RESULT: refused"
     want_posted "but the PR head is $H"
@@ -1395,7 +1438,7 @@ stale_refire_behind_head_refuses() {
 # Fails when _oa_refire drops --allow-test-only: a test-only PR's re-review exits 5 (review thread 4734737008).
 stale_refire_test_only_starts() {
     stale_setup stale_refire_test_only_starts
-    run_oa_env REFIRE_MODE=ready REFIRE_TEST_ONLY=1 "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready REFIRE_TEST_ONLY=1 "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
     refute_out "exit 5"
@@ -1403,7 +1446,7 @@ stale_refire_test_only_starts() {
 # Fails when the stale-READY re-fire guard never returns 11 (row 6).
 stale_ready_refire_arms() {
     stale_setup stale_ready_refire_arms
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
@@ -1412,7 +1455,7 @@ stale_ready_refire_arms() {
 # Fails when the stale-tree refusal in _oa_verdict is a no-op (row 7).
 stale_ready_refire_still_stale() {
     stale_setup stale_ready_refire_still_stale
-    run_oa_env REFIRE_MODE=stale "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=stale "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "Wait for post-plan to review the new head."
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
@@ -1420,60 +1463,22 @@ stale_ready_refire_still_stale() {
 # Fails when a NOT READY re-fire that comes back stale may re-fire again (row 8).
 not_ready_refire_then_stale() {
     refire_setup not_ready_refire_then_stale
-    run_oa_env REFIRE_MODE=stale "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env REFIRE_MODE=stale "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "Wait for post-plan to review the new head."
-    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
-}
-# Fails when the re-review's ledger fix commit cannot carry the approval (row 9).
-stale_ready_refire_chain_arms() {
-    local ha fa hb fb
-    fresh stale_ready_refire_chain_arms
-    use_origin
-    mkdir -p "$WT/docs"
-    printf '%s\n' "$CASE" > "$WT/docs/$CASE.md"  # a root-level file reads as a UI path
-    case_commit "approved $CASE"
-    ha=$H
-    fa=$(case_fp "$ha")
-    printf 'fixed\n' >> "$WT/docs/$CASE.md"
-    case_commit "post-plan fix $CASE"
-    hb=$H
-    fb=$(case_fp "$hb")
-    add_link fix "$fa" "$fb" "$hb" "docs/$CASE.md"
-    write_pr "$hb"
-    cp "$FX/pr.json" "$FX/pr.after.json"
-    write_pr "$ha"
-    # Before the re-review the worktree sits on the PR head; the stub moves it to $hb.
-    printf '%s\n' "$hb" > "$FX/chain.head"
-    git -C "$WT" reset -q --hard "$ha"
-    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
-    run_oa_env REFIRE_MODE=chain "$OA" "$PR" "ok" --poll=0 --timeout=30
-    want_rc 0
-    want_out "RESULT: armed"
-    want_out "the re-review moved the head"
     [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
 }
 # Fails when the top-of-script headless exit is removed (row 10).
 stale_ready_headless_no_refire() {
     stale_setup stale_ready_headless_no_refire
-    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
+    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 3
     no_refire
-}
-# Fails when hs_is_fingerprint is dropped from the stale re-fire guard (row 21).
-stale_ready_diff_unread_no_refire() {
-    fresh stale_ready_diff_unread_no_refire
-    seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
-    run_oa_env REFIRE_MODE=ready "$OA" "$PR" "ok" --poll=0 --timeout=30
-    want_rc 4
-    want_posted "Wait for post-plan to review the new head."
-    no_refire
-    command grep -qF 'diff=unread -->' "$FX/posted.1.md" 2>/dev/null || note "the approval marker is not diff=unread"
 }
 # Fails when the post-refire _oa_wait gets no budget and falls back to --timeout (row 11).
 stale_ready_refire_wait_outlasts_timeout() {
     stale_setup stale_ready_refire_wait_outlasts_timeout
-    run_oa_env REFIRE_MODE=ready REFIRE_LIVE_POLLS=4 "$OA" "$PR" "ok" --poll=0 --timeout=0
+    run_oa_env REFIRE_MODE=ready REFIRE_LIVE_POLLS=4 "$OA" "$PR" --finish --poll=0 --timeout=0
     want_rc 0
     want_out "RESULT: armed"
     refute_out "still live after 0s"
@@ -1488,10 +1493,13 @@ refire_budget_outlasts_ppn() {
     if [ -z "$oa" ] || [ -z "$ppn" ]; then note "could not read the budgets ($OUT)"; return 0; fi
     [ "$oa" -gt "$ppn" ] || note "OA_REFIRE_TIMEOUT $oa does not exceed PPN_TIMEOUT_SECS $ppn"
 }
-# Already-armed exit: post-plan's --carry armed the head before this waiter woke.
+# Already-armed exit: post-plan's --carry armed the head before this --finish ran.
+# invocation-2-only: the plain approval record is hand-seeded (seed_approval) and --finish reads it.
 armed_setup() { # <case> [carry marker head: "head" for the case head]: READY on the head, label and auto-merge on
     local mark=${2:-}
     fresh "$1"
+    armable
+    seed_approval approve "$H" "$(case_fp "$H")"
     jq -nc --arg h "$H" --arg b "case/$CASE" \
         '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"human-approved"}],autoMergeRequest:{enabledAt:"2026-11-29T00:00:00Z"}}' > "$FX/pr.json"
     seed_ready
@@ -1504,7 +1512,7 @@ no_refused_post() { if cat "$FX"/posted.*.md 2>/dev/null | grep -qF 'owner-appro
 # Fails when the already-armed condition is replaced with false (row 12).
 already_armed_exits_zero() {
     armed_setup already_armed_exits_zero head
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: already-armed"
     refute_gh "pr merge"
@@ -1514,7 +1522,7 @@ already_armed_exits_zero() {
 # Fails when the marker grep accepts any owner-approve comment (row 13).
 already_armed_needs_carry_marker() {
     armed_setup already_armed_needs_carry_marker
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
     want_gh "pr merge"
@@ -1522,7 +1530,7 @@ already_armed_needs_carry_marker() {
 # Fails when the head is dropped from the marker regex (row 14).
 already_armed_other_head_marker() {
     armed_setup already_armed_other_head_marker "$C40"
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_out "RESULT: armed"
     refute_out "already-armed"
 }
@@ -1540,7 +1548,7 @@ docs_route_through_script() {
     grep -qF "When the owner's own words approve a named PR (any shape:" "$rule" || note "the rule lost its trigger sentence"
     grep -qF 'bin/owner-approve N' "$rule" || note "the rule does not point at bin/owner-approve N"
     grep -qF -- '--option="<the option picked>" --detach' "$rule" || note "the rule does not route chat approvals through --detach"
-    grep -qF -- 'bin/owner-approve N "<words>" --detach' "$skill" || note "the skill does not route chat approvals through --detach"
+    grep -qF -- 'run `bin/owner-approve N "<words>"` right away as a foreground call' "$skill" || note "the skill does not route chat approvals through a foreground plain call"
     if grep -qF 'gh pr comment N --body' "$rule"; then note "the manual comment command survives in the rule"; fi
 }
 docs_prep_job_launch_routes_through_refire() {
@@ -1554,7 +1562,7 @@ docs_prep_job_launch_routes_through_refire() {
 docs_fixfirst_stale_refire_named() {
     local skill="$REPO/.claude/skills/pr-burndown/SKILL.md"
     OUT=""
-    grep -qF 'On a fix-first `--finish` this happens after the prefire check passes on the fixed head' "$skill" \
+    grep -qF 'A fix-first `--finish` still waits for a READY verdict. When the verdict covers an older tree than the head, it re-runs post-plan once after the prefire check passes on the fixed head' "$skill" \
         || note "pr-burndown SKILL.md lacks the fix-first stale-tree re-run sentence"
 }
 
@@ -1578,17 +1586,21 @@ rebase_case() { # moves the base branch on, then rebases the PR onto it; pr.json
     H=$(git -C "$WT" rev-parse HEAD)
     write_pr "$H"
 }
-live_then_moved() { # the first pr view shows the approved head with post-plan running
-    jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
-    echo 1 > "$FX/pr.live.left"
+# The plain approval is real (invocation 1): its arm fails on a label error, so the record is
+# posted and nothing is armed. Invocation 2 is --finish on that record.
+carry_approve() { # <case>
+    carry_setup "$1"
+    : > "$FX/fail.edit"
+    run_oa "$PR" "go"
+    want_rc 4
+    rm -f "$FX/fail.edit"
+    rm -f "$FX/gh.log"
 }
 # Fails when a rebase-only head move still asks the owner to approve again.
 carry_rebase_arms() {
-    carry_setup carry_rebase_arms
-    live_then_moved
+    carry_approve carry_rebase_arms
     rebase_case
-    seed_ready
-    run_oa "$PR" "go" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: armed"
     want_out "The approval carries"
@@ -1596,66 +1608,53 @@ carry_rebase_arms() {
 }
 # Fails when the carry ignores a change to the PR's own lines after the approval.
 carry_changed_diff_refuses() {
-    carry_setup carry_changed_diff_refuses
-    live_then_moved
+    carry_approve carry_changed_diff_refuses
     rebase_case
     printf 'edited after approval\n' >> "$WT/$CASE.txt"
     git -C "$WT" commit -q -am "edit $CASE"
     H=$(git -C "$WT" rev-parse HEAD)
     write_pr "$H"
-    seed_ready
-    run_oa "$PR" "go" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "the PR's own changes are not the approved ones"
     refute_out "The approval carries"
     refute_gh "pr merge"
 }
-# Fails when --finish after a plain approval drops the recorded diff= value.
+# Fails when --finish waits on a live post-plan run for a carried plain approval.
 carry_finish_rebase_arms() {
-    carry_setup carry_finish_rebase_arms
+    carry_approve carry_finish_rebase_arms
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
     echo 99 > "$FX/launchctl.left"
-    run_oa "$PR" "go" --poll=1 --timeout=0
-    want_rc 5
-    : > "$FX/launchctl.out"
     rebase_case
-    seed_ready
-    run_oa "$PR" --finish
+    run_oa "$PR" --finish --poll=1 --timeout=0
     want_rc 0
     want_out "RESULT: armed"
     want_out "The approval carries"
 }
-# Fails when --finish ignores the kept span of the approval it resumes: a NOT READY
-# on kept items the owner approved must get its one re-review, then arm.
-finish_kept_refire_arms() {
-    refire_setup finish_kept_refire_arms
+# Fails when --finish on a plain approval waits for a live post-plan run, or reads a verdict.
+# The head moved by an empty commit, so the PR's own diff is unchanged.
+finish_plain_no_wait() {
+    carry_approve finish_plain_no_wait
     printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
     echo 99 > "$FX/launchctl.left"
-    run_oa "$PR" "go" --poll=1 --timeout=0
-    want_rc 5
-    : > "$FX/launchctl.out"
-    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+    new_commit
+    run_oa "$PR" --finish --poll=1 --timeout=0
     want_rc 0
     want_out "RESULT: armed"
-    [ "$(cat "$FX/refire.log" 2>/dev/null)" = "--state-changed --allow-test-only" ] \
-        || note "refire.log is '$(cat "$FX/refire.log" 2>/dev/null)', want exactly --state-changed --allow-test-only"
+    refute_out "waiting"
+    want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
+    [ ! -e "$FX/pf.log" ] || note "prefire-verify ran after a plain approval"
 }
-# Fails when --finish re-fires for an approval that listed no kept items.
-finish_no_kept_no_refire() {
-    fresh finish_no_kept_no_refire
-    use_origin
-    real_commit
-    printf 'Summary only\n' > "$FX/body"
-    seed_sticky owner "NOT READY" "**Reviewed tree:** $A40"
-    printf -- '-\t0\tcom.ibl5.post-plan-fleet-%s\n' "$PR" > "$FX/launchctl.out"
-    echo 99 > "$FX/launchctl.left"
-    run_oa "$PR" "go" --poll=1 --timeout=0
-    want_rc 5
-    : > "$FX/launchctl.out"
-    run_oa_env REFIRE_MODE=ready REFIRE_RC=0 "$OA" "$PR" --finish --poll=0 --timeout=30
+# Fails when --finish arms a head whose own diff is not the approved one: the seeded approval
+# names a different 40-hex diff= value. invocation-2-only (the record is hand-seeded).
+finish_plain_changed_refuses() {
+    fresh finish_plain_changed_refuses
+    armable
+    seed_approval approve "$H" "$C40"
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 4
-    want_posted "the verdict is NOT READY."
-    no_refire
+    want_posted "is not the approved one"
+    refute_gh "pr merge"
 }
 
 # ---------------------------------------------------------------------------
@@ -1826,7 +1825,7 @@ detach_headless_launches_nothing() {
 detach_second_run_busy() {
     fresh detach_second_run_busy
     list_label "com.ibl5.owner-approve-$PR" 5
-    run_detach "ok" --detach
+    run_detach --finish --detach
     want_rc 7
     want_out "RESULT: busy"
     no_gh
@@ -1835,19 +1834,20 @@ detach_second_run_busy() {
 detach_busy_near_miss() {
     fresh detach_busy_near_miss
     list_label "com.ibl5.owner-approve-7777" 5 # PR 777 plus one digit
-    run_detach "ok" --detach
+    run_detach --finish --detach
     want_rc 0
     want_out "RESULT: detached"
 }
+# invocation-2-only: a plain --detach arms in the foreground, so the launchd job exists only for --finish --detach.
 detach_launches_finish_child() {
     fresh detach_launches_finish_child
     local script
     script=$(oa_job_script)
-    run_detach "ok" --detach --poll=0 --timeout=30
+    run_detach --finish --detach --poll=0 --timeout=30
     want_rc 0
     want_out "RESULT: detached"
     want_out "Log: ${script%.sh}.log"
-    want_posted "Owner approved"
+    no_post
     refute_gh "pr merge"
     refute_gh "pr edit"
     want_lc "submit -l com.ibl5.owner-approve-$PR "
@@ -1867,7 +1867,7 @@ detach_finish_launches_no_post() {
 detach_submit_argv_env() {
     fresh detach_submit_argv_env
     local line
-    run_detach "ok" --detach
+    run_detach --finish --detach
     want_rc 0
     line=$(grep '^submit ' "$FX/launchctl.log" 2>/dev/null)
     grep -qF 'PATH=/usr/local/bin:/opt/homebrew/bin' <<< "$line" || note "submit argv lacks the job PATH"
@@ -1914,12 +1914,13 @@ sleep 60' _ "$REPO" "$label" "$d" > "$d/leader.log" 2>&1 &
 # ---------------------------------------------------------------------------
 # Detached child: it DMs on any non-zero exit and yields to a newer record
 # ---------------------------------------------------------------------------
-seed_plain_approval() { # a real plain approval that times out, leaving its marker comment
-    list_label "com.ibl5.post-plan-fleet-$PR" 99
-    run_oa "$PR" "go" --poll=1 --timeout=0
-    want_rc 5
-    : > "$FX/launchctl.out"
-    echo 0 > "$FX/launchctl.left"
+# invocation-2-only: a real fix-first approval (invocation 1) and its fix commit; the detached
+# child then runs --finish, the one path that still waits.
+seed_plain_approval() {
+    armable
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    new_commit
     rm -f "$FX/gh.log" "$FX/launchctl.log" "$FX"/posted.*.md
 }
 detach_child_not_self_live() {
@@ -1941,8 +1942,9 @@ detach_child_not_self_live() {
     want_out "RESULT: armed"
     refute_out "waiting"
 }
-write_job() { # runs --detach so the job script exists
-    run_detach "ok" --detach --poll=0 --timeout=0
+write_job() { # a fix-first approval, then --finish --detach so the job script exists
+    seed_plain_approval
+    run_detach --finish --detach --poll=0 --timeout=0
     want_rc 0
     [ -x "$(oa_job_script)" ] || note "no job script was written"
 }
@@ -2706,6 +2708,131 @@ chain_carry_ui_path_refuses() { # a PR with a UI path never carries
     want_out "reason=ui-path"
     refute_gh "--add-label human-approved"
 }
+# ---------------------------------------------------------------------------
+# Arm-at-once cases: a plain approval arms in one call, with no wait and no verdict
+# ---------------------------------------------------------------------------
+armed_pr() { # [labels json]: pr.json with auto-merge on for the case head
+    jq --argjson l "${1:-[]}" '.labels = $l | .autoMergeRequest = {enabledAt:"2026-11-29T00:00:00Z"}' "$FX/pr.json" > "$FX/pr.tmp" \
+        && mv "$FX/pr.tmp" "$FX/pr.json"
+}
+# Fails when a fetched refs/pull/777/head that is not the reported head still gives a fingerprint.
+diff_fp_head_mismatch() {
+    fresh diff_fp_head_mismatch
+    armable
+    : > "$FX/pullref.freeze"
+    git -C "$TMP/fix" update-ref "refs/pull/$PR/head" "$(git -C "$TMP/fix" rev-parse master)"
+    run_oa "$PR" "go"
+    want_rc 4
+    want_out "RESULT: refused"
+    refute_gh "--squash"
+}
+# Fails when a plain approval leaves an older auto-merge and a stale label in place.
+reset_disarms_stale_arm() {
+    fresh reset_disarms_stale_arm
+    armable
+    write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    armed_pr '[{"name":"human-approved"}]'
+    bot_record "$C40" >> "$FX/comments.ndjson"
+    run_oa "$PR" "go"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_gh "--disable-auto"
+    want_gh "--remove-label human-approved"
+    want_gh "--add-label human-approved"
+    want_order "--disable-auto" "--remove-label human-approved"
+    want_order "--remove-label human-approved" "--add-label human-approved"
+    want_order "--add-label human-approved" "--squash --auto --match-head-commit $H"
+}
+# Fails when the label comes off although the CI record equals the current fingerprint.
+reset_keeps_label_on_matching_record() {
+    fresh reset_keeps_label_on_matching_record
+    armable
+    write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    bot_record "$(case_fp "$H")" >> "$FX/comments.ndjson"
+    run_oa "$PR" "go"
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_gh "--remove-label"
+}
+# Fails when a plain approval waits for a live post-plan run.
+arm_at_once_plain() {
+    fresh arm_at_once_plain
+    armable
+    list_label "com.ibl5.post-plan-fleet-$PR" 99
+    run_oa "$PR" "go" --poll=1 --timeout=0
+    want_rc 0
+    want_out "RESULT: armed"
+    refute_out "waiting"
+    want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
+    want_gh "--add-label human-approved"
+    want_posted "owner approval alone"
+    want_posted "<!-- owner-approve:armed -->"
+}
+# Fails when --detach on a plain approval submits a job, or the busy check refuses it.
+arm_at_once_detach() {
+    fresh arm_at_once_detach
+    armable
+    list_label "com.ibl5.owner-approve-$PR" 99
+    run_oa "$PR" "go" --detach
+    want_rc 0
+    want_out "RESULT: armed"
+    if grep -qF 'submit' "$FX/launchctl.log" 2>/dev/null; then note "a job was submitted"; fi
+}
+# Fails when an unreadable diff fingerprint still arms.
+arm_at_once_fp_unread() {
+    fresh arm_at_once_fp_unread
+    use_origin
+    write_pr "$C40"
+    run_oa "$PR" "go"
+    want_rc 4
+    want_out "RESULT: refused"
+    want_posted "Owner approved"
+    refute_gh "--squash"
+}
+# Fails when a rate-limited arming write waits on the post-plan lock, or never waits out the limit.
+arm_at_once_rl_no_wait() {
+    fresh arm_at_once_rl_no_wait
+    armable
+    echo 1800000000 > "$FX/clock"
+    list_label "com.ibl5.post-plan-fleet-$PR" 99
+    echo 1 > "$FX/rl.merge"
+    run_oa "$PR" "go"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_out "rate limited (graphql)"
+    refute_out "waiting"
+}
+# Fails when a plain approval drops the kept block from the approval comment.
+arm_at_once_kept_block() {
+    fresh arm_at_once_kept_block
+    armable
+    write_kept_body
+    run_oa "$PR" "go"
+    want_rc 0
+    want_out "RESULT: armed"
+    want_posted "$KEPT_B1"
+    want_posted "$KEPT_B2"
+}
+# Fails when a chain carry arms on a head whose verdict is NOT READY.
+chain_carry_needs_ready() {
+    carry_c chain_carry_needs_ready
+    seed_sticky owner "NOT READY" "**Reviewed tree:** $(cat "$FX/tree")"
+    write_pr "$HB"
+    run_oa "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    refute_gh "--squash"
+}
+# Fails when --fix-first leaves an existing arm and label in place.
+fixfirst_disarms_existing_arm() {
+    fresh fixfirst_disarms_existing_arm
+    armable
+    write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    armed_pr '[{"name":"human-approved"}]'
+    run_oa "$PR" "go" "--fix-first=fix it"
+    want_rc 6
+    want_gh "--disable-auto"
+    want_gh "--remove-label human-approved"
+}
 run_carry() { run_oa "$PR" --carry --poll=0; }
 want_not_carried() { # <reason text>
     want_rc 4
@@ -2952,6 +3079,7 @@ finish_fix_first_refire_carry_prefire_fails() {
 # ---------------------------------------------------------------------------
 rl_fresh() { # <case>: a READY verdict on a fake clock
     fresh "$1"
+    armable
     seed_ready
     echo 1800000000 > "$FX/clock"
 }
@@ -3071,6 +3199,7 @@ oa_rl_label_deadline_removes() {
 oa_rl_label_prior_label_kept() {
     rl_fresh oa_rl_label_prior_label_kept
     write_pr "$H" OPEN '[{"name":"human-approved"}]'
+    bot_record "$(case_fp "$H")" >> "$FX/comments.ndjson"
     echo 1 > "$FX/rl.edit"
     on_sleep_pr "$B40" OPEN '[{"name":"human-approved"}]'
     run_oa "$PR" "ok"
@@ -3113,10 +3242,11 @@ oa_rl_merge_retry_other_error_disables() { # rate limited once, then a different
 oa_rl_settle_new_verdict_refuses() {
     local body
     rl_fresh oa_rl_settle_new_verdict_refuses
+    seed_ff
     echo 1 > "$FX/rl.merge"
     body="**NOT READY** · 2026-11-12 · auto-merge held"$'\n'"**Reviewed tree:** $(cat "$FX/tree")"$'\n'"Reviewer: opus"$'\n''<!-- pr-ready-verdict -->'
     jq -nc --arg u owner --arg b "$body" '{user:{login:$u},body:$b}' > "$FX/comments.on-sleep.ndjson"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 4
     want_out "the verdict is NOT READY."
     want_posted "<!-- owner-approve:refused -->"
@@ -3125,9 +3255,10 @@ oa_rl_settle_new_verdict_refuses() {
 }
 oa_rl_settle_live_run_refuses() {
     rl_fresh oa_rl_settle_live_run_refuses
+    seed_ff
     echo 1 > "$FX/rl.merge"
     on_sleep_pr "$H" OPEN '[{"name":"post-plan-running"}]'
-    run_oa "$PR" "ok" --poll=0 --timeout=1
+    run_oa "$PR" --finish --poll=0 --timeout=1
     want_rc 5
     want_out "was still live after 1s"
     want_gh "--remove-label human-approved"
@@ -3137,12 +3268,14 @@ oa_rl_settle_live_run_refuses() {
 poll_live() { # <case> <live reads left> [poll-read state]: the startup read sees a live
     # OPEN PR; the poll reads after it see pr.json in the given state
     fresh "$1"
+    armable
+    seed_ff
     seed_ready
     jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
     echo "$2" > "$FX/pr.live.left"
     write_pr "$H" "${3:-OPEN}"
     # shellcheck disable=SC2046
-    run_oa "$PR" "ok" $(live_flags)
+    run_oa "$PR" --finish $(live_flags)
 }
 oa_poll_rest_state_mapping() {
     local s
@@ -3169,9 +3302,11 @@ oa_pr_views() { grep -c '^pr view' "$FX/gh.log" 2>/dev/null || true; }
 # `launchctl list <label>` costs no GitHub call, so the one poll read comes after it ends.
 probe_wait() { # <case> <list calls that see the label>
     fresh "$1"
+    armable
+    seed_ff
     seed_ready
     list_label "com.ibl5.postplan-now-case-$1-20261112-101010-4242" "$2"
-    run_oa "$PR" "ok" --poll=0 --timeout=30
+    run_oa "$PR" --finish --poll=0 --timeout=30
     want_rc 0
     want_out "waiting 0s: launchd label com.ibl5.postplan-now-case-$1-20261112-101010-4242"
     want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
@@ -3188,23 +3323,28 @@ oa_wait_label_probe_skips_read() {
 # NONE on the startup labels and head, and a plain approval would arm a moved head.
 oa_wait_label_gone_rereads_head() {
     fresh oa_wait_label_gone_rereads_head
+    armable
+    seed_ff
     local approved=$H
     jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[]}' > "$FX/pr.live.json"
     echo 1 > "$FX/pr.live.left"
     new_commit
     seed_ready
     list_label "com.ibl5.post-plan-fleet-$PR" 1
-    run_oa "$PR" "go" --poll=0 --timeout=5
-    want_rc 4
-    want_posted "the head moved from $approved"
-    refute_gh "pr merge"
+    run_oa "$PR" --finish --poll=0 --timeout=5
+    # a fix-first approval expects the head to move: the re-read supplies the new head
+    want_rc 0
+    want_gh "--match-head-commit $H"
+    [ "$H" != "$approved" ] || note "the head did not move"
 }
 # Fails when the timeout stops firing while the probe skips reads, or when a read happens.
 oa_wait_label_timeout_no_read() {
     fresh oa_wait_label_timeout_no_read
+    armable
+    seed_ff
     seed_ready
     list_label "com.ibl5.post-plan-fleet-$PR" 99
-    run_oa "$PR" "ok" --poll=1 --timeout=3 # 3, because $SECONDS counts whole seconds
+    run_oa "$PR" --finish --poll=1 --timeout=3 # 3, because $SECONDS counts whole seconds
     want_rc 5
     want_out "still live after 3s (launchd label com.ibl5.post-plan-fleet-$PR)"
     want_lc "list com.ibl5.post-plan-fleet-$PR"
@@ -3214,11 +3354,13 @@ oa_wait_label_timeout_no_read() {
 # still refuse 4 through the full list call in _oa_live.
 oa_wait_probe_list_fail_refuses() {
     fresh oa_wait_probe_list_fail_refuses
+    armable
+    seed_ff
     seed_ready
     list_label "com.ibl5.post-plan-fleet-$PR" 2
     printf '#!/bin/sh\n: > "$FX/launchctl.fail"\n' > "$FX/launchctl.hook"
     chmod +x "$FX/launchctl.hook"
-    run_oa "$PR" "ok" --poll=0 --timeout=5
+    run_oa "$PR" --finish --poll=0 --timeout=5
     want_rc 4
     # proves the failure hit inside the wait loop, after one good liveness call
     want_out "waiting 0s: launchd label com.ibl5.post-plan-fleet-$PR"
@@ -3228,10 +3370,12 @@ oa_wait_probe_list_fail_refuses() {
 # Fails when the read after the label ends no longer refuses on a failed read.
 oa_wait_label_gone_reread_fail_refuses() {
     fresh oa_wait_label_gone_reread_fail_refuses
+    armable
+    seed_ff
     seed_ready
     list_label "com.ibl5.post-plan-fleet-$PR" 1
     echo 1 > "$FX/fail.read.after"
-    run_oa "$PR" "ok" --poll=0 --timeout=5
+    run_oa "$PR" --finish --poll=0 --timeout=5
     want_rc 4
     want_out "could not re-read PR 777 while waiting for the post-plan run."
     refute_gh "pr merge"
@@ -3239,10 +3383,12 @@ oa_wait_label_gone_reread_fail_refuses() {
 # Fails when a non-launchd reason (the post-plan-running label) stops re-reading the PR.
 oa_wait_nonlaunchd_reads_each_poll() {
     fresh oa_wait_nonlaunchd_reads_each_poll
+    armable
+    seed_ff
     seed_ready
     jq -nc --arg h "$H" --arg b "case/$CASE" '{state:"OPEN",headRefOid:$h,headRefName:$b,labels:[{name:"post-plan-running"}]}' > "$FX/pr.live.json"
     echo 2 > "$FX/pr.live.left"
-    run_oa "$PR" "ok" --poll=0 --timeout=3
+    run_oa "$PR" --finish --poll=0 --timeout=3
     want_rc 0
     want_out "waiting 0s: post-plan-running label"
     [ "$(oa_rest_reads)" -ge 1 ] || note "no REST PR read while the post-plan-running label held"
@@ -3290,6 +3436,7 @@ oa_no_wait_no_settle() {
 
 oa_merge_fail_remove_fail_says_so() { # gap a: a failed removal is reported, never "removed again"
     fresh oa_merge_fail_remove_fail_says_so
+    armable
     seed_ready
     : > "$FX/fail.merge"
     echo 'HTTP 500: remove failed' > "$FX/fail.remove-label"
@@ -3322,6 +3469,7 @@ oa_kill_in_merge_wait_cleans_up() { # backlog#2100: launchctl remove during the 
 }
 oa_kill_with_prior_label_keeps_label() { # had_label=1: the label was not this run's to remove
     rl_fresh oa_kill_with_prior_label_keeps_label
+    bot_record "$(case_fp "$H")" >> "$FX/comments.ndjson"
     jq '.labels += [{"name":"human-approved"}]' "$FX/pr.json" > "$FX/pr.tmp" && mv "$FX/pr.tmp" "$FX/pr.json"
     echo 1 > "$FX/rl.merge"; echo 1 > "$FX/kill.on-sleep"
     run_oa "$PR" "ok"
@@ -3339,8 +3487,9 @@ oa_kill_in_refusal_disable_wait_retries() { # flags stay set through _oa_refuse'
 }
 oa_kill_during_merge_write_disables_auto() { # kill while the merge write is in flight
     rl_fresh oa_kill_during_merge_write_disables_auto
+    seed_ff # invocation-2-only: the fix-first --finish path keeps a kill-cleanup case
     : > "$FX/kill.on-merge"
-    run_oa "$PR" "ok"
+    run_oa "$PR" --finish
     want_rc 143
     want_gh "pr merge $PR -R a-jay85/IBL5 --disable-auto"
     want_gh "api -X DELETE"
@@ -3394,6 +3543,7 @@ oa_launchd_cancel_cleans_up() { # real launchd: launchctl remove during a real r
         fi
     fi
     fresh oa_launchd_cancel_cleans_up
+    armable
     seed_ready
     echo 1 > "$FX/rl.merge" # no $FX/clock, so the rate-limit wait is a real sleep of 30s or more
     if [ "$use_launchd" -eq 0 ]; then
@@ -3483,14 +3633,14 @@ fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_
 finish_prefire_fail finish_prefire_prereq
 finish_prefire_db_down_retries finish_prefire_db_down_retry_fails finish_prefire_db_down_start_fails
 finish_prefire_main_db_no_stack finish_prefire_non_db_exit3_no_stack oa_db_down_re_matches_prra
-finish_arms fixfirst_stale_ready_refire_arms fixfirst_stale_refire_still_stale fixfirst_stale_refire_not_ready fixfirst_stale_headless_no_refire refire_headless_guard_direct fixfirst_stale_prefire_fail_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_arms fixfirst_stale_ready_refire_arms fixfirst_stale_refire_still_stale fixfirst_stale_refire_not_ready fixfirst_stale_headless_no_refire refire_headless_guard_direct fixfirst_stale_prefire_fail_no_refire finish_after_plain finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
 refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts
-stale_ready_refire_arms stale_ready_refire_still_stale not_ready_refire_then_stale stale_ready_refire_chain_arms
-stale_ready_headless_no_refire stale_ready_diff_unread_no_refire stale_ready_refire_wait_outlasts_timeout refire_budget_outlasts_ppn
-carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms
-finish_kept_refire_arms finish_no_kept_no_refire
+stale_ready_refire_arms stale_ready_refire_still_stale not_ready_refire_then_stale 
+stale_ready_headless_no_refire stale_ready_refire_wait_outlasts_timeout refire_budget_outlasts_ppn
+carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms finish_plain_no_wait finish_plain_changed_refuses
+
 docs_route_through_script docs_prep_job_launch_routes_through_refire docs_fixfirst_stale_refire_named
 fix_first_appends_amendment fix_first_second_run_appends_none fix_first_missing_plan_exit_unchanged
 record_amendments_backfills_once record_amendments_rejects_value_form record_amendments_headless_refused
@@ -3514,6 +3664,7 @@ headless_plain_approval_refused headless_carry_not_blocked
 finish_fix_first_records_fix_scope finish_refused_records_no_finish_link
 finish_fix_first_not_ready_refires finish_fix_first_refire_head_moved
 chain_carry_finish_arms chain_carry_gate_file_refuses chain_carry_ui_path_refuses
+diff_fp_head_mismatch reset_disarms_stale_arm reset_keeps_label_on_matching_record arm_at_once_plain arm_at_once_detach arm_at_once_fp_unread arm_at_once_rl_no_wait arm_at_once_kept_block chain_carry_needs_ready fixfirst_disarms_existing_arm
 already_armed_exits_zero already_armed_needs_carry_marker already_armed_other_head_marker
 finish_fix_first_refire_postplan_fix_carries finish_fix_first_refire_human_commit_refuses
 finish_fix_first_refire_ui_fix_refuses finish_fix_first_refire_carry_prefire_fails

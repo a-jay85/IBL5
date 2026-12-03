@@ -3754,12 +3754,17 @@ fi
 for uf_mode in unset empty; do
 if should_run "usage_fetch_seam_$uf_mode"; then
 reset; begin_case
-rm -f "$SCRATCH/usage-gate/cache.json"
+rm -f "$SCRATCH/usage-gate/cache.json" "$SCRATCH/usage-gate/usage-gate.log"
 E_ZONE="$UNSET"; E_USAGETEST=1
 if [[ "$uf_mode" == empty ]]; then E_USAGEFETCH=""; fi
 run_tick
 out_has 'usage read failed (usage_fetch exit 1); falling back to zone=normal' \
     || fail "usage_fetch_seam_$uf_mode: the real usage_fetch did not run: $OUT"
+# An unbound or empty seam run as a command also exits 1 (set -u kills the subshell), so the
+# log line alone cannot tell it apart. The real usage_fetch leaves its own log line.
+grep -qF 'fetch-skipped reason=test-mode' "$SCRATCH/usage-gate/usage-gate.log" 2>/dev/null \
+    || fail "usage_fetch_seam_$uf_mode: usage_fetch left no fetch-skipped log line"
+err_has 'unbound variable' && fail "usage_fetch_seam_$uf_mode: the seam ran an unset variable: $(cat "$ERR")"
 end_case "usage_fetch_seam_$uf_mode"
 fi
 done

@@ -6548,7 +6548,8 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     def cleanup():
         info["ci_fix_ran"] = True
         if live and _owner_arm_stays(gh, git, log, worktree=worktree, pr=pr, res=res):
-            info["arm_kept"] = True
+            # The rescue runs ci-fix only when auto-merge was off, so "stays on" needs a fresh read.
+            info["arm_kept"] = gh.pr_auto_merge_armed(pr)
         else:
             gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()

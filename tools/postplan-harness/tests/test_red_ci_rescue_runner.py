@@ -276,7 +276,7 @@ def dm_log(tmp_path, monkeypatch):
 
 
 def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
-            commits=("b" * 40,), seed=True, git=None):
+            commits=("b" * 40,), seed=True, git=None, live=False):
     """Run `_red_ci_rescue` with every external call faked. `watch` is the list of
     CiOutcomes the CI watch hands back: the rescue's own watch first, then the ci-fix
     loop's re-watches."""
@@ -308,7 +308,7 @@ def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
     res = RunResult(terminal=TerminalState.FAILED)
     out = runner._red_ci_rescue(
         res, git if git is not None else RescueGit(), gh, llm, PR, "7", None, "diff", lines.append,
-        str(tmp_path / "out"), slug=SLUG, live=False, state_dir=str(state), plan=None,
+        str(tmp_path / "out"), slug=SLUG, live=live, state_dir=str(state), plan=None,
         mode="live", fixture={}, run_started=time.time())
     return types.SimpleNamespace(res=out, gh=gh, llm=llm, lines=lines, state=str(state))
 
@@ -521,6 +521,26 @@ STICKY = "\n".join([
     "READY",
     "<!-- marker -->",
 ])
+
+
+@pytest.mark.parametrize("armed_after_fix", [False, True])
+def test_rescue_kept_arm_reports_live_auto_merge_state(monkeypatch, tmp_path, dm_log,
+                                                       armed_after_fix):
+    monkeypatch.setattr(runner, "_owner_arm_stays", lambda *a, **k: True)
+    monkeypatch.setattr(runner, "_first_parent_commits",
+                        lambda *a, **k: ["bbbbbbb fix: lint"])
+    gh = RescueGh(checks=SETTLED_RED)
+
+    def fake_loop(*a, **k):
+        gh.armed = armed_after_fix  # the owner's detached waiter may arm during ci-fix
+        return "b" * 40, CiOutcome(0, [], "green")
+    monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
+    r = _rescue(monkeypatch, tmp_path, gh=gh, watch=[CiOutcome(8, ["Lint"], "red")], live=True)
+    assert r.res.red_ci_rescue["arm_kept"] is armed_after_fix
+    assert gh.disarmed == []
+    dms = _dms(dm_log)
+    assert ("auto-merge stays on" in dms) is armed_after_fix
+    assert ("auto-merge stays on" in gh.comments[0][2]) is armed_after_fix
 
 
 def test_rescue_ci_fix_posts_unreviewed_comment_and_dm(monkeypatch, tmp_path, dm_log):

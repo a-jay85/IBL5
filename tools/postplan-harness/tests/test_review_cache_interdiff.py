@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import fidelity, review, reviewcache
+from harness import fidelity, fix_round, review, reviewcache, same_run_threads
 from harness.adapters.llm import FixtureLlm
 from harness.review import VERIFIER_PURPOSES
 from harness.review import ReviewPhase
@@ -270,6 +270,7 @@ class _DeltaGh:
         return "fresh body"
 
     def post_review_findings(self, pr, sha, title, findings, covers_head=False):
+        self.__dict__.setdefault("findings_covers", []).append(covers_head)
         self.findings_posts.append((pr, sha, title, list(findings)))
 
     def post_review_summary(self, pr, title, body):
@@ -384,6 +385,47 @@ def test_same_run_delta_clean_non_review_degradation_keeps_marker(monkeypatch, t
     body = _last_code_body(gh)
     assert body.startswith("No issues found.")
     assert "<!-- reviewed-head: " + "a" * 40 + " -->" in body
+
+
+def _assert_withheld(body, gap):
+    assert "<!-- reviewed-head:" not in body
+    assert gap in body
+    assert "No issues found" not in body
+
+
+def test_same_run_delta_after_degraded_first_review_withholds_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-a"])
+    _assert_withheld(_last_code_body(gh), "review-agent-a")
+
+
+def test_same_run_delta_after_failed_45b_delta_withholds_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path,
+                              degraded=[same_run_threads.DELTA_DEGRADED_PURPOSE])
+    _assert_withheld(_last_code_body(gh), "same-run-delta-review")
+
+
+def test_same_run_delta_findings_after_degraded_first_review_claim_no_coverage(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-d"],
+                              delta_agent_findings=[{"path": BETA, "line": 1, "body": "new on b"}])
+    assert len(gh.findings_posts) == 1
+    assert gh.findings_covers == [False]
+
+
+def test_fix_round_replay_after_degraded_first_review_has_no_marker(monkeypatch, tmp_path):
+    phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-a"],
+                             wrap_gh=fix_round.DeferredPosts)
+    assert gh.summary_posts == []                      # held until the replay
+    phase.gh.replay("b" * 40, lambda m: None)
+    bodies = [body for _pr, title, body in gh.summary_posts if title == "Code review"]
+    assert bodies, gh.summary_posts
+    assert not any("<!-- reviewed-head:" in body for _pr, _title, body in gh.summary_posts)
+
+
+def test_head_coverage_gaps_filters_review_purposes():
+    degraded = ["pr-copy", "review-agent-a", "body-check", "review-agents", "same-run-delta-reviewer",
+                "security-audit", "same-run-delta-review", "review-agent-a"]
+    assert runner._head_coverage_gaps(degraded) == ["review-agent-a", "same-run-delta-review"]
+    assert runner._head_coverage_gaps(None) == []
 
 
 def _repin_args(res, logs):

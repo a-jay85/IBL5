@@ -344,6 +344,17 @@ exit "$STATUS"
 FX
 expect case_arms 1 1 "$(at case_arms 'STATUS=2')"
 
+# Array elements are data, even when they spell a keyword or send_dm. This case
+# fails if the gate reads an array assignment as a subshell.
+fx array_words <<'FX'
+if c; then
+  STATUS=1
+  arr=( send_dm fi done )
+fi
+exit "$STATUS"
+FX
+expect array_words 1 1 "$(at array_words 'STATUS=1')"
+
 fx parse_heredoc < <(body_b 'cat <<EOF')
 expect parse_heredoc 1 0 'cannot parse: unterminated heredoc'
 

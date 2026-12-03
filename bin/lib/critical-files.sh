@@ -143,15 +143,21 @@ cf_bare_marker_entries() {
     return 0
 }
 
-# Gate [CR] support, spaced clause (a-jay85/IBL5-backlog#2032). CF_EXEMPT_PATTERN
-# honors only read-?only, so an entry written `path` (read only) parses
-# MUST_APPEAR and Phase 5.0 holds arming condition (3) with MISSING-FILE.
+# Gate [CR] support, spaced clause (a-jay85/IBL5-backlog#2032, #2133).
+# CF_EXEMPT_PATTERN honors only read-?only, so an entry written `path` (read only),
+# `path` (anchor 12; read only) or `path`: read only. parses MUST_APPEAR and
+# Phase 5.0 holds arming condition (3) with MISSING-FILE.
 # cf_spaced_readonly_entries prints the primary path of each MUST_APPEAR entry
-# with a paren group that OPENS with "read only" (any case, any whitespace
-# between the words) followed by ")" or a separator. Opening position only, so
-# prose such as "(make it read only the header)" or "(read only to confirm X)"
-# never fires. Reads only; never changes how an entry classifies.
-CF_SPACED_RO_PATTERN='[(][[:space:]]*read[[:space:]]+only[[:space:]]*([)]|[-:;,.]|—|–)'
+# that holds "read only" (any case, any whitespace between the words) as a whole
+# clause: opened by "(", a separator (: ; , . em-dash en-dash), a spaced hyphen
+# or the list bullet when only the path precedes it,
+# and closed by ")", a separator or end of line. Prose such as "(make it read
+# only the header)" or "(anchor; read only to confirm X)" never fires, because
+# the phrase runs on into more words. An entry whose annotation leads with a
+# bare exempt word is left to cf_bare_marker_entries, so it gets one message.
+# Measured 2026-11-30 on 4584 plans: no corpus entry newly flagged.
+# Reads only; never changes how an entry classifies.
+CF_SPACED_RO_PATTERN='(^[[:space:]]*-|[(:;,.]|—|–|[[:space:]]-{1,2})[[:space:]]*read[[:space:]]+only[[:space:]]*([)]|[-:;,.]|—|–|$)'
 
 cf_spaced_readonly_entries() {
     local _cfs_line _cfs_ann _cfs_path _cfs_nc=0
@@ -166,6 +172,9 @@ cf_spaced_readonly_entries() {
         done
         [[ $_cfs_ann =~ $CF_SPACED_RO_PATTERN ]] || continue
         cf_is_exempt "$_cfs_ann" && continue
+        # Leave a bare-lead entry to cf_bare_marker_entries: one message per entry.
+        [[ $_cfs_ann =~ $CF_BARE_STRIP_PATTERN ]] &&
+            [[ ${BASH_REMATCH[2]} =~ $CF_BARE_LEAD_PATTERN ]] && continue # bare clause reports it
         _cfs_path=${_cfs_line#*\`}
         printf '%s\n' "${_cfs_path%%\`*}"
     done < <(cf_section "$1")

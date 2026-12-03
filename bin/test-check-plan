@@ -271,6 +271,51 @@ assert_msg "gate-CR-spaced-message-names-fix" 1 'Write `bin/check-plan` (read-on
 ## Critical Files
 - `bin/check-plan` (read only)
 '
+assert_viol "gate-CR-spaced-later-position-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (anchor line 12; read only)
+'
+assert_viol "gate-CR-spaced-later-em-dash-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (owned by a peer — Read Only)
+'
+assert_viol "gate-CR-spaced-bare-colon-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan`: read only.
+'
+assert_viol "gate-CR-spaced-bare-em-dash-eol-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` — READ ONLY
+'
+assert_viol "gate-CR-spaced-bare-no-separator-fires" 1 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` read only
+'
+assert_viol "gate-CR-spaced-later-prose-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (anchor 12; make it read only the header)
+- `bin/lib/critical-files.sh` (anchor 12; read only to confirm the header)
+- `bin/test-check-plan` (anchor 12; bread only)
+'
+assert_viol "gate-CR-spaced-bare-prose-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` — the file is read only in this PR
+- `bin/lib/critical-files.sh`: read only the matrix sections.
+- `bin/test-check-plan` — re-read only the header
+- `bin/check-plan-staleness` read only the header
+'
+assert_viol "gate-CR-spaced-later-already-exempt-clean" 0 "[CR]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (anchor 12; read only; reference)
+'
+assert_msg "gate-CR-spaced-bare-message-names-fix" 1 'Write `bin/check-plan` (read-only)' 'Wrap the word in parentheses' "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan`: read only.
+'
+assert_msg "gate-CR-bare-lead-and-spaced-one-message" 1 'Wrap the word in parentheses' 'spaced "read only"' "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan`: reference; read only
+'
 assert_msg "gate-CR-message-names-path" 1 '[CR] ## Critical Files entry `bin/check-plan` leads' '' "$FM$CF_MATRIX"'
 ## Critical Files
 - `bin/check-plan`: reference.

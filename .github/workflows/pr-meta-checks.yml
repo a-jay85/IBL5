@@ -145,6 +145,12 @@ jobs:
           bin/check-prose --self-test
           bin/check-prose --since=${{ github.event.pull_request.base.sha }}
 
+      # --- doc-count gate: on-touch only. Checks the line, test and byte counts a
+      # PR adds to docs and bin/ comments against the tree (backlog#1619). Hard gate. ---
+      - name: Run bin/check-doc-counts (added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: bin/check-doc-counts --since=${{ github.event.pull_request.base.sha }}
+
       # --- PR body shape gate: UNCONDITIONAL (no path filter). Must run on every
       # PR regardless of which files changed — a prose ## Manual Testing section
       # is invisible to pr_manual_testing_clearance in bin/lib/pr-armable.sh and

@@ -563,6 +563,7 @@ if [ "$STAGE" = "pre-push" ]; then
     queue_step "check-docs-since"              hard "$BIN/check-docs" "--since=$BASE"
     queue_step "check-prose-self-test"         hard "$BIN/check-prose" --self-test
     queue_step "check-prose-since"             hard "$BIN/check-prose" "--since=$BASE_TIP_SHA"
+    queue_step "check-doc-counts-since"        hard "$BIN/check-doc-counts" "--since=$BASE_TIP_SHA"
     queue_step "check-registry-trigger-rows"   hard "$BIN/check-registry-trigger-rows"
     queue_step "check-model-pins"              hard "$BIN/check-model-pins"
     queue_step "test-check-model-pins"         hard "$BIN/test-check-model-pins"

@@ -272,8 +272,14 @@ func TestPossessionCountLoopPin_Current(t *testing.T) {
 	// slightly above the step-mean ratio because the unchanged fast classes
 	// occupy a marginally smaller share of a longer possession list. Measured
 	// directly at seed=1..40 on richBundle: 109.0000.
+	//
+	// Re-baselined AGAIN for the pl-0033 made-shot text draw: 109.0000 ->
+	// 105.7000. Later draw-order ports had already moved the measured mean to
+	// 107.0000 inside the band. The text draw adds one raw draw after each
+	// made-2 and-one, which shifts every later draw in the game; no step rule
+	// changed. Measured directly at seed=1..40 on richBundle: 105.7000.
 	const (
-		center = 109.0000
+		center = 105.7000
 		band   = 3.0
 	)
 	if math.Abs(mean-center) > band {

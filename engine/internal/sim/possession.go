@@ -312,6 +312,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			gs.liveBlockLineupSum(defense.players)
 			made, _ := gs.shotAttempt(offense, defense, bh, sv2, result.ShotTwoPoint, origin, periodIdx)
 			if made && andOneMadeTwoRoll(gs.rng) { // JSB made-2pt roll: and-one
+				madeShotTextDraw(gs.rng, true, true) // play-by-play line for the and-one make
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
 				observePathEnd(path, pathEndAndOne)
 			}

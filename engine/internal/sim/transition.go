@@ -173,6 +173,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			// stays half-court-only for the ADR-0042 empty-FGA split).
 			made, _ := gs.shotAttempt(offense, defense, bh, sv2, result.ShotTwoPoint, result.OriginTransition, periodIdx)
 			if made && andOneMadeTwoRoll(gs.rng) { // JSB made-2pt roll: and-one
+				madeShotTextDraw(gs.rng, true, true) // play-by-play line for the and-one make
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
 				observePathEnd(tpath, pathEndAndOne)
 			}

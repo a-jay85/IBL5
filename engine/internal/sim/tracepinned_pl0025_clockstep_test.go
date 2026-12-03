@@ -25,17 +25,17 @@ type pl0025ClockStepIn struct {
 }
 
 type pl0025ClockStepOut struct {
-	Ret   int      `json:"ret"`
-	Value *float64 `json:"value"`
+	Ret int `json:"ret"`
 }
 
 // TestTracePinnedPl0025ClockStep holds every capture record to one raw draw
-// equal to the capture's ret and a scaled value equal to the capture's value.
-// Every half-court clock-step record then replays through possessionTime with
-// the captured pt. The port must take the jitter as one raw draw labeled
+// equal to the capture's ret. The capture records no scaled value, so the test
+// scales the raw draw by the captured param as FUN_005c6100 does. Every
+// half-court clock-step record then replays through possessionTime with the
+// captured pt. The port must take the jitter as one raw draw labeled
 // FUN_005c6100, add pt/2, round half up and, on a hit of trunc(pt), take one
 // rand_int(21) redraw. The test checks the returned step against the step the
-// captured value gives. The transition-push step of the same routine draws
+// scaled value gives. The transition-push step of the same routine draws
 // through rand_int, so the capture holds none of its draws.
 // TestTransitionPushStepDraw pins that path.
 func TestTracePinnedPl0025ClockStep(t *testing.T) {
@@ -56,9 +56,6 @@ func TestTracePinnedPl0025ClockStep(t *testing.T) {
 		if len(in.Rand) != 1 {
 			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(in.Rand))
 		}
-		if out.Value == nil {
-			t.Fatalf("record %d: capture holds no value", i)
-		}
 		r, err := rng.NewReplay(in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
@@ -68,16 +65,13 @@ func TestTracePinnedPl0025ClockStep(t *testing.T) {
 			t.Fatalf("record %d: raw draw %d, capture ret %d", i, raw, out.Ret)
 		}
 		value := float64(raw) * (1.0 / (rng.RawMax + 1)) * in.Param
-		if value != *out.Value {
-			t.Fatalf("record %d: scaled value %v, capture value %v", i, value, *out.Value)
-		}
 		if in.Caller != pl0025ClockStepCaller {
 			continue
 		}
 		steps++
 
 		pt := in.Param
-		x := pt/2 + *out.Value
+		x := pt/2 + value
 		want := int(x)
 		if x-float64(want) >= 0.5 {
 			want++
@@ -93,7 +87,7 @@ func TestTracePinnedPl0025ClockStep(t *testing.T) {
 			t.Fatalf("record %d: step replay: %v", i, err)
 		}
 		if got := possessionTime(pt, rp); got != want {
-			t.Fatalf("record %d: possessionTime(%v) = %d, captured value %v gives %d", i, pt, got, *out.Value, want)
+			t.Fatalf("record %d: possessionTime(%v) = %d, scaled value %v gives %d", i, pt, got, value, want)
 		}
 		d := rp.Draws()
 		wantDraws := 1

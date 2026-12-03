@@ -206,31 +206,68 @@ func teamReboundStrength(t *teamState, offensive bool) float64 {
 	return sum
 }
 
-// selectRebounder picks which player on the rebounding team is credited, by
-// weighted random over reb_rating × fatigue (ORB on an offensive board, DRB on
-// a defensive one).
+// reboundRating is the per-slot rebound rate the rebounder pick weighs: the ORB
+// rating on an offensive board and the DRB rating on a defensive one, floored
+// at 1. It is a stand-in. JSB weighs a per-game double copied from the player
+// record, and the pl-0025 capture shows the five-slot totals are not whole
+// numbers (20.847, 42.014, 46.119), so the integer rating is not the true
+// source. Per-48 real-life ORB, DRB and REB rates over every five-man subset
+// of each team in a week-replay day-1 .plr match none of those totals either,
+// so the source stays open.
+func reboundRating(p onCourt, offensive bool) float64 {
+	if offensive {
+		return floor1(p.ORB)
+	}
+	return floor1(p.DRB)
+}
+
+// reboundWeights returns the running rebounder-pick weight after each slot,
+// with cum[0] = 0 and cum[5] the total. A slot adds rating × the
+// bucket3E88Initial energy clamp, the same clamp the defender pick uses, so
+// only a player with negative energy weighs less than its rating. An empty
+// slot adds 0.
+func reboundWeights(t *teamState, offensive bool) [6]float64 {
+	var w [6]float64
+	for _, p := range t.players {
+		if p.slot < slotPG || p.slot > slotC {
+			continue
+		}
+		w[p.slot] = reboundRating(p, offensive) * bucket3E88Initial(float64(p.energy))
+	}
+	var cum [6]float64
+	for s := 1; s <= 5; s++ {
+		cum[s] = w[s] + cum[s-1]
+	}
+	return cum
+}
+
+// rebounderSlot picks the rebounder slot (1 to 5) from the running weights
+// cum. It draws twice: a FUN_005c6100 roll through r.Raw() scaled to
+// [0, cum[5]), then a randInt(5) default. The pick is the slot whose band
+// (cum[s-1], cum[s]] holds the roll; the scan has no break, so the last band
+// that matches wins. When no band holds the roll (a zero roll, or a total of
+// zero), the randInt draw is the pick. Both draws happen on every call.
+func rebounderSlot(cum [6]float64, r *rng.RNG) int {
+	roll := float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * cum[5]
+	pick := randInt(r, 5)
+	for s := 1; s <= 5; s++ {
+		if roll <= cum[s] && cum[s-1] < roll {
+			pick = s
+		}
+	}
+	return pick
+}
+
+// selectRebounder picks which player on the rebounding team is credited: the
+// player in the slot rebounderSlot picks over reboundWeights. It always makes
+// both rebounderSlot draws, even for a short lineup. When the picked slot is
+// empty (a lineup under five), the first on-court player is credited.
 func selectRebounder(t *teamState, offensive bool, r *rng.RNG) onCourt {
-	weights := make([]float64, len(t.players))
-	var sum float64
-	for i, p := range t.players {
-		rating := floor1(p.DRB)
-		if offensive {
-			rating = floor1(p.ORB)
-		}
-		w := rating * p.fatigue
-		weights[i] = w
-		sum += w
-	}
-	if sum <= 0 || len(t.players) == 0 {
-		return t.players[0]
-	}
-	roll := r.Float64() * sum
-	var acc float64
-	for i, w := range weights {
-		acc += w
-		if roll <= acc {
-			return t.players[i]
+	pick := rebounderSlot(reboundWeights(t, offensive), r)
+	for _, p := range t.players {
+		if p.slot == pick {
+			return p
 		}
 	}
-	return t.players[len(t.players)-1]
+	return t.players[0]
 }

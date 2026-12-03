@@ -1457,8 +1457,8 @@ bd_cmd_prompt() {
         printf -- '- Copy every `closes` and `refs` line of the reference plan'"'"'s `## Backlog issues` into this plan'"'"'s `## Backlog issues`.\n'
         printf -- '- Put the line `<!-- supersedes-queued: %s -->` in this plan'"'"'s body, alone on its line, so `bin/automouse/queue add` hands this plan the reference plan'"'"'s queue slot.\n' "$fold_into"
     elif [ -n "$depends_on" ]; then
-        printf '\n## Queued plan already started\n'
-        printf -- '- The queued plan %s has started. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
+        printf '\n## Wait for a queued plan\n'
+        printf -- '- The queued plan %s has started or has dependents, so it keeps its queue entry. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
     fi
     printf '\n## Hard constraints\n'
     printf -- "- Verify the issue's premise with a real scan or run before designing.\n"
@@ -1796,12 +1796,37 @@ bd_slug_queued() {
     return 1
 }
 
+# bd_has_dependents <slug> — true when a queued, iceboxed or skipped plan's
+# frontmatter depends_on names <slug>. Same scan as slug_dependents in
+# bin/automouse/queue, whose swap_entry refuses to replace such a plan.
+bd_has_dependents() {
+    local dir e
+    for dir in "$BD_QUEUE_DIR" "${BD_QUEUE_DIR%/*}/icebox" "${BD_QUEUE_DIR%/*}/skipped"; do
+        while IFS= read -r e; do
+            [ -r "$dir/$e" ] || continue
+            if awk -v want="$1" '
+                function check(v) { sub(/[[:space:]]+$/, "", v); if (v == want) found = 1 }
+                NR==1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+                /^---[[:space:]]*$/ { exit }
+                /^depends_on:[[:space:]]*/ { sub(/^depends_on:[[:space:]]*/, ""); check($0); inlist = 1; next }
+                inlist && /^[[:space:]]+-[[:space:]]*/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); check($0); next }
+                /^[^[:space:]]/ { inlist = 0 }
+                END { exit !found }
+            ' "$dir/$e"; then
+                return 0
+            fi
+        done < <(queue_entries "$dir")
+    done
+    return 1
+}
+
 # bd_fold_target <paths> [members] [own] [dep-only] — find the first queued plan
 # this issue should fold into or depend on. Walks the queue in order and looks at
 # entries whose Critical Files share PO_MIN_SHARED+ real files with <paths>.
 # A started entry prints `dep<TAB><slug>`. An unstarted entry prints
 # `fold<TAB><slug>` when its hold key matches and its `## Backlog issues` count
 # plus <members> (default 1, the pick's own issues) stays within PO_GROUP_CAP.
+# An entry that would fold but has dependents prints `dep<TAB><slug>` instead.
 # Prints nothing when no entry qualifies. A fold slug listed in
 # $BD_TMP/fold_claimed.txt is passed over unless it equals <own>, the slug the
 # calling row already claimed. A non-empty 4th argument skips every unstarted
@@ -1828,6 +1853,10 @@ bd_fold_target() {
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || continue
         [ "$name" = "$own" ] || ! grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null || continue
+        if bd_has_dependents "$name"; then
+            printf 'dep\t%s\n' "$name"
+            return 0
+        fi
         printf 'fold\t%s\n' "$name"
         return 0
     done < <(queue_entries "$BD_QUEUE_DIR")

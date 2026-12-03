@@ -1071,6 +1071,30 @@ OUT="$(bd_b 2>&1)"; RC=$?
 grep -qE '^GROUP +#81 .*with #80' <<< "$OUT" && ok "FOLD6: #81 joins the folded row" || fail "FOLD6: #81 GROUP (got: $OUT)"
 rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
 
+# FOLD7: an unstarted plan with dependents is never superseded (swap refuses it).
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+printf -- '---\ndepends_on: q-alpha\n---\n\n# Queued beta\n' > "$FOLD_Q/020-q-beta.md"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD7: plan with a queued dependent gives depends-on" || fail "FOLD7: queued dependent (got: $OUT)"
+FOLD7_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[0].fold_into' "$FOLD7_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD7: ledger fold_into is empty" || fail "FOLD7: ledger fold_into is empty"
+# List form, and a dependent parked in skipped/ under its bare name.
+rm -f "$FOLD_Q/020-q-beta.md"
+mkdir -p "${FOLD_Q%/*}/skipped"
+printf -- '---\ndepends_on:\n  - other\n  - q-alpha\n---\n\n# Skipped beta\n' > "${FOLD_Q%/*}/skipped/q-beta.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD7: skipped list-form dependent gives depends-on" || fail "FOLD7: skipped dependent (got: $OUT)"
+rm -rf "$FOLD_Q" "${FOLD_Q%/*}/skipped/q-beta.md" "$T/home/claude-plans/q-alpha.md"
+
 rm -f "$GRP_REPORT"
 # Restore C22's fixture: the RS section below reads issues #50 and #51.
 cat > "$T/fx/issues.json" <<'JSON'

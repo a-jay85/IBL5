@@ -472,6 +472,19 @@ ln -sf "$REPO_ROOT/bin/automouse/prompt-judge" "$E2_NDIR/prompt-judge"
 mkdir -p "$E2_ROOT/lib"
 printf '#!/bin/sh\nexec "%s/bin/lib/plan-model-consistency" "$@"\n' "$REPO_ROOT" > "$E2_ROOT/lib/plan-model-consistency"
 chmod +x "$E2_ROOT/lib/plan-model-consistency"
+# The runner sources $SELF_DIR/../lib/backlog-freeze.sh when it exists (cases FZ1-FZ5).
+ln -sf "$REPO_ROOT/bin/lib/backlog-freeze.sh" "$E2_ROOT/lib/backlog-freeze.sh"
+# Backlog label stub, reached via BACKLOG_GH. Argument 3 is the issue number.
+cat > "$E2_ROOT/gh-labels" <<LABELSTUB
+#!/usr/bin/env bash
+[ "\$(cat "$E2_ROOT/gh-labels.mode" 2>/dev/null)" = "fail" ] && exit 1
+case "\${3:-}" in
+  2144) echo maintenance ;;
+  2162) echo bug ;;
+esac
+exit 0
+LABELSTUB
+chmod +x "$E2_ROOT/gh-labels"
 
 # Rewritten runner: REPO→worktree, NIGHTLY_DIR→temp, PATH→stub first
 E2_RUNNER="$E2_NDIR/run"
@@ -859,6 +872,96 @@ assert_present "P4: claim at cap → plan moved to skipped/" "$E2_NDIR/skipped/p
 assert_not_queued "P4: claim at cap → plan gone from queue/" "$E2_NDIR/queue" ppslow
 assert_eq "P4: post-plan invoked exactly MAX_ATTEMPTS=3 times across all runs" \
     "$(grep -c 'ppslow.md postplan-fail' "$E2_TRACE" 2>/dev/null)" "3"
+
+# ── FZ1-FZ5: gate-work freeze park in claim_next_plan ─────────────────────────
+# write_frz_plan <slug> <issue>: a queued plan with a "## Backlog issues" section.
+write_frz_plan() {
+    write_e2_plan "$1"
+    printf '\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#%s — x\n' "$2" >> "$E2_PLANS/$1.md"
+}
+# run_e2_frz <today>: run_e2 with the label stub and an injected date. The
+# between-plans canary is skipped so a second claim call happens without network.
+run_e2_frz() {
+    BACKLOG_GH="$E2_ROOT/gh-labels" BACKLOG_FREEZE_TODAY="$1" AUTOMOUSE_SKIP_CANARY=1 run_e2
+}
+
+# FZ1 — a frozen plan is parked; the bug plan behind it is claimed
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-park" 2144     # no number in the name: only the section parks it
+write_frz_plan "frz-run-2162" 2162
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+TRACE_FZ1="$(cat "$E2_TRACE" 2>/dev/null)"
+LOGTXT_FZ1="$(e2_logtxt)"
+want "FZ1: the bug plan behind the parked one is claimed" "$TRACE_FZ1" "frz-run-2162.md impl"
+if grep -qF 'frz-park.md impl' <<< "$TRACE_FZ1"; then
+    fail "FZ1: frozen plan must not be claimed (trace: $TRACE_FZ1)"
+else
+    ok "FZ1: frozen plan not claimed"
+fi
+assert_queued "FZ1: frozen plan stays in queue/" "$E2_NDIR/queue" frz-park
+assert_absent "FZ1: frozen plan takes no lock" "$E2_NDIR/queue/frz-park.md.lock"
+assert_absent "FZ1: frozen plan writes no .depends-hold" "$E2_NDIR/queue/frz-park.md.depends-hold"
+assert_absent "FZ1: frozen plan not in skipped/" "$E2_NDIR/skipped/frz-park.md"
+assert_absent "FZ1: frozen plan not in done/" "$E2_NDIR/done/frz-park.md"
+FZ1_LINES="$(grep -E '\[freeze\] FROZEN ([0-9]{3}-)?frz-park\.md' <<< "$LOGTXT_FZ1" || true)"
+assert_eq "FZ1: exactly one [freeze] FROZEN line across two claim calls" \
+    "$(grep -c . <<< "$FZ1_LINES")" "1"
+want "FZ1: the freeze line names the end date" "$FZ1_LINES" "frozen until 2026-12-17"
+
+# FZ2 — nothing touched since FZ1: on the end date the parked plan is claimed
+run_e2_frz 2026-12-17 > /dev/null 2>&1
+want "FZ2: parked plan claimed on the end date" "$(cat "$E2_TRACE" 2>/dev/null)" "frz-park.md impl"
+
+# FZ3 — unreadable labels: fail-open, the plan is claimed and the failure is logged
+reset_e2_clean
+echo fail > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-fail-2144" 2144
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+LOGTXT_FZ3="$(e2_logtxt)"
+want "FZ3: plan with unreadable labels is claimed" "$(cat "$E2_TRACE" 2>/dev/null)" "frz-fail-2144.md impl"
+want "FZ3: log names the failed check" "$LOGTXT_FZ3" "FREEZE-CHECK-FAILED backlog#2144"
+want "FZ3: log says fail-open" "$LOGTXT_FZ3" "fail-open"
+
+# FZ4 — an all-frozen queue stops with the freeze message, not the concurrency one
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-only-2144" 2144
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+LOGTXT_FZ4="$(e2_logtxt)"
+want "FZ4: stop message names the freeze" "$LOGTXT_FZ4" "No claimable plan left. Frozen until 2026-12-17"
+if grep -qF 'claimed by a concurrent runner' <<< "$LOGTXT_FZ4"; then
+    fail "FZ4: all-frozen queue must not blame a concurrent runner"
+else
+    ok "FZ4: no concurrent-runner message"
+fi
+
+# FZ5 — an interrupted impl (stale lock) is exempt: started work is never parked
+reset_e2_clean
+write_frz_plan "frz-stale-2144" 2144
+mkdir -p "$E2_NDIR/queue/frz-stale-2144.md.lock"
+echo 999999 > "$E2_NDIR/queue/frz-stale-2144.md.lock/pid"
+touch -t 202001010000 "$E2_NDIR/queue/frz-stale-2144.md.lock"
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+want "FZ5: frozen plan with a stale lock is stolen and claimed" \
+    "$(cat "$E2_TRACE" 2>/dev/null)" "frz-stale-2144.md impl"
+
+# FZ6 — one dependency-held plan beside one frozen plan: the stop names both
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_e2_plan "frz-dep" "depends_on: missing-dep"
+write_frz_plan "frz-beside-2144" 2144
+OUT_FZ6="$(run_e2_frz 2026-12-03)"
+LOGTXT_FZ6="$(e2_logtxt)"
+FZ6_STOP="$(grep -F 'No claimable plan left.' <<< "$LOGTXT_FZ6" || true)"
+want "FZ6: stop line names the dependency-held plan" "$FZ6_STOP" "frz-dep.md"
+want "FZ6: stop line names the freeze" "$FZ6_STOP" "Also frozen until 2026-12-17"
+want "FZ6: stop line names the frozen plan" "$FZ6_STOP" "frz-beside-2144.md"
+if grep -qF 'every queued plan is waiting' <<< "$OUT_FZ6$LOGTXT_FZ6"; then
+    fail "FZ6: must not claim the whole queue waits on a dependency"
+else
+    ok "FZ6: no whole-queue dependency claim"
+fi
 
 # ── Final summary ─────────────────────────────────────────────────────────────
 

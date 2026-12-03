@@ -567,6 +567,12 @@ REPO="/Users/ajaynicolas/GitHub/IBL5"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/automouse/lib-queue-order
 source "$SELF_DIR/lib-queue-order"
+# Gate-work freeze filter. Guarded: a runner copy with no ../lib/backlog-freeze.sh
+# (other harnesses' temp layouts) parks nothing, which is the fail-open direction.
+if [ -f "$SELF_DIR/../lib/backlog-freeze.sh" ]; then
+    # shellcheck source=bin/lib/backlog-freeze.sh
+    source "$SELF_DIR/../lib/backlog-freeze.sh"
+fi
 # Usage gate (ADR-0143): pause markers, drain token, session-id helpers. The coordinator
 # re-enters this script through AUTOMOUSE_BIN with `--resume-paused <sid>`.
 # A copy of this script run outside the tree (the tests do) finds the libs via $REPO.
@@ -2491,7 +2497,7 @@ archive_stale() {
 # and stolen — covering a runner that crashed mid-plan. Only ever called as
 # `NEXT_PLAN=$(claim_next_plan) || NEXT_PLAN=""`, so the return-1 is set -e safe.
 claim_next_plan() {
-    local plan plan_name lock owner now lock_epoch held rlock rheld
+    local plan plan_name lock owner now lock_epoch held rlock rheld fz fz_line
     # Resuming a paused impl: take over that one plan's held lock before anything else.
     if [ -n "${RESUME_PLAN:-}" ] && RESUME_PLAN=$(queue_path_for "$RESUME_PLAN"); then
         rlock="$QUEUE_DIR/$(entry_to_name "$RESUME_PLAN").lock"
@@ -2516,6 +2522,19 @@ claim_next_plan() {
         # before locking so a sibling runner stays free, and so the pick loop
         # falls through instead of re-picking the same held plan forever.
         case "${DEPENDS_HELD:- }" in *" $plan_name "*) continue ;; esac
+        # Gate-work freeze (bin/lib/backlog-freeze.sh): a plan whose every backlog issue
+        # is tooling-only stays in queue/ unclaimed until the freeze end date. Judged once
+        # per run via FREEZE_CACHE. A plan that already has a lock (an interrupted impl)
+        # is exempt, so started work is never stranded. Skip before locking, like DEPENDS_HELD.
+        if declare -F freeze_plan_check >/dev/null && [ ! -d "$QUEUE_DIR/${plan_name}.lock" ]; then
+            fz=$(awk -F'\t' -v p="$plan_name" '$1 == p { print $2; exit }' "$FREEZE_CACHE" 2>/dev/null) || fz=""
+            if [ -z "$fz" ]; then
+                if fz_line=$(freeze_plan_check "$plan"); then fz=PARK; else fz=RUN; fi
+                printf '%s\t%s\n' "$plan_name" "$fz" >> "$FREEZE_CACHE"
+                [ -z "$fz_line" ] || printf '[%s] [freeze] %s\n' "$(date +%H:%M:%S)" "$fz_line" >> "$LOG"
+            fi
+            if [ "$fz" = PARK ]; then continue; fi
+        fi
         lock="$QUEUE_DIR/${plan_name}.lock"
         # Fast path: unlocked plan — claim atomically.
         if mkdir "$lock" 2>/dev/null && claim_file "$lock/pid" printf '%s\n' "$$"; then
@@ -2577,6 +2596,7 @@ _plan_lock_stale() {
 # (regenerate_weekly_section via day_logs, bin/automouse/backfill-costs) merge
 # every runner's file for a date.
 LOG="$LOG_DIR/$(date +%Y-%m-%d)-$$.log"
+FREEZE_CACHE="$LOG.freeze"  # per-run gate-work-freeze verdicts (<entry><TAB>PARK|RUN); no later run reads it
 
 cd "$REPO"
 
@@ -2681,17 +2701,31 @@ while true; do
         WT_REFUSE_LOCK=""   # re-claimed via the resume takeover; the normal lock lifecycle owns it again
     fi
     if [ -z "$NEXT_PLAN" ]; then
+        # Freeze-parked plans can sit beside deferred or dependency-held ones, so
+        # those two stop messages name them too instead of claiming the whole queue.
+        FZ_PARKED=$(awk -F'\t' '$2 == "PARK" { printf " %s", $1 }' "$FREEZE_CACHE" 2>/dev/null) || FZ_PARKED=""
+        FZ_QUAL="queued"
+        FZ_NOTE=""
+        if [ -n "$FZ_PARKED" ]; then
+            FZ_QUAL="unfrozen queued"
+            FZ_NOTE=" Also frozen until ${BACKLOG_FREEZE_UNTIL:-?} (gate-work freeze):$FZ_PARKED."
+        fi
         if [ -n "${SINGLE_PLAN:-}" ]; then
             echo "Plan ${SINGLE_PLAN%.md} is being processed by another runner — nothing to do." >> "$LOG"
         elif [ "$CAP_DEFERRED" != " " ]; then
-            echo "No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure):${CAP_DEFERRED% } — stopping." >> "$LOG"
+            echo "No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure):${CAP_DEFERRED% } — stopping.$FZ_NOTE" >> "$LOG"
             if [ "$PLANS_RUN" -eq 0 ]; then
-                note_stop "No plan was started: every queued plan was deferred to the next run (${CAP_DEFERRED% })." "They retry on the next scheduled run. Read $LOG for why each was deferred."
+                note_stop "No plan was started: every $FZ_QUAL plan was deferred to the next run (${CAP_DEFERRED% }).$FZ_NOTE" "They retry on the next scheduled run. Read $LOG for why each was deferred."
             fi
         elif [ "$DEPENDS_HELD" != " " ]; then
-            echo "No claimable plan left. Dependency-held this run:${DEPENDS_HELD% } — stopping." >> "$LOG"
+            echo "No claimable plan left. Dependency-held this run:${DEPENDS_HELD% } — stopping.$FZ_NOTE" >> "$LOG"
             if [ "$PLANS_RUN" -eq 0 ]; then
-                note_stop "No plan was started: every queued plan is waiting on a dependency (${DEPENDS_HELD% })." "Merge or fix the named dependencies, then rerun."
+                note_stop "No plan was started: every $FZ_QUAL plan is waiting on a dependency (${DEPENDS_HELD% }).$FZ_NOTE" "Merge or fix the named dependencies, then rerun."
+            fi
+        elif [ -n "$FZ_PARKED" ]; then
+            echo "No claimable plan left. Frozen until ${BACKLOG_FREEZE_UNTIL:-?} (gate-work freeze):$FZ_PARKED — stopping." >> "$LOG"
+            if [ "$PLANS_RUN" -eq 0 ]; then
+                note_stop "No plan was started: every unclaimed queued plan is tooling-only work frozen until ${BACKLOG_FREEZE_UNTIL:-?}." "They run on their own once the freeze ends. Add the blocks-league-pr label to a backlog issue to let its plan through now."
             fi
         else
             echo "All queued plans are claimed by a concurrent runner — nothing to do." >> "$LOG"

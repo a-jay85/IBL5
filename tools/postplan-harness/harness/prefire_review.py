@@ -119,6 +119,17 @@ def consume(state_dir: str, slug: str) -> None:
         pass
 
 
+def same_cycle(record: dict, diff_id: str, plan_hash: str, rerun: bool) -> bool:
+    """True when this run continues the record's fire attempt, so its cap and findings apply.
+
+    The record can outlive its attempt. A later run belongs to it only under the same plan,
+    and only as a `--dispositions` rerun or on the identical diff.
+    """
+    if record.get("plan_hash") != plan_hash:  # cycle-plan
+        return False
+    return rerun or record.get("diff_id") == diff_id  # cycle-diff
+
+
 def decline_reason_for(record: dict | None, current: CarryKey) -> str:
     if record is None:  # decline-missing
         return "no pre-fire record"

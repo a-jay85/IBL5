@@ -438,6 +438,43 @@ def test_prefire_run_cap_refuses_third_run(tmp_path, capsys):
     assert llm.calls == []
 
 
+@pytest.mark.parametrize("runs", [1, 2])
+def test_prefire_stale_record_starts_new_cycle(tmp_path, runs):
+    _main, wt = _wt(tmp_path)
+    for _ in range(runs):
+        assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
+    (wt / "x.php").write_text("<?php\necho 1;\necho 2;\n")
+    llm = _PrefireLlm(_canned(0))
+    assert _prefire(tmp_path, wt, llm) == 0
+    assert llm.calls
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["run_count"] == 1 and doc["review"]["findings"] == []
+
+
+def test_prefire_dispositions_rerun_keeps_cycle_on_changed_diff(tmp_path, capsys):
+    _main, wt = _wt(tmp_path)
+    disp = tmp_path / "disp.json"
+    disp.write_text("[]")
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
+    (wt / "x.php").write_text("<?php\necho 1;\necho 2;\n")
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0)), dispositions=str(disp)) == 1
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["run_count"] == 2 and len(doc["review"]["findings"]) == 1
+    (wt / "x.php").write_text("<?php\necho 1;\necho 3;\n")
+    llm = _PrefireLlm(_canned(1))
+    assert _prefire(tmp_path, wt, llm, dispositions=str(disp)) == 0
+    assert "cap reached" in capsys.readouterr().out
+    assert llm.calls == []
+
+
+def test_same_cycle_requires_same_plan():
+    record = {"plan_hash": "p1", "diff_id": "d1"}
+    assert pr.same_cycle(record, "d1", "p1", False)
+    assert pr.same_cycle(record, "d2", "p1", True)
+    assert not pr.same_cycle(record, "d2", "p1", False)
+    assert not pr.same_cycle(record, "d1", "p2", True)
+
+
 def test_prefire_mode_rejects_bad_args(tmp_path):
     main, wt = _wt(tmp_path)
     llm = _PrefireLlm(_canned(1))

@@ -4637,13 +4637,6 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
         print("stacked branch: pre-fire review skipped, no record; post-plan reviews in full")
         prefire_review.consume(state_dir, slug)
         return 0
-    prior, _ = prefire_review.load(state_dir, slug)
-    prior_runs = prior.get("run_count", 0) if prior else 0
-    if prior_runs >= MAX_PREFIRE_RUNS:  # prefire-run-cap
-        print(f"pre-fire review cap reached ({prefire_review.MAX_PREFIRE_RUNS} runs); "
-              "keeping the existing record")
-        return 0
-
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out_dir = out_dir or os.path.join(HARNESS_ROOT, "out",
                                       f"prefire-{statefile.safe_slug(slug)}-{stamp}")
@@ -4666,6 +4659,17 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
     plan = locate_plan(slug, explicit_path=args.plan) if args.plan else PlanInfo()
     plan_hash = _plan_hash(plan)
     review_version = _harness_versions(worktree, _master_sha(worktree), HARNESS_ROOT, log)[0]
+
+    prior, _ = prefire_review.load(state_dir, slug)
+    if prior and not prefire_review.same_cycle(prior, diff_id, plan_hash,
+                                               bool(args.dispositions)):  # prefire-new-cycle
+        prefire_review.consume(state_dir, slug)
+        prior = None
+    prior_runs = prior.get("run_count", 0) if prior else 0
+    if prior_runs >= MAX_PREFIRE_RUNS:  # prefire-run-cap
+        print(f"pre-fire review cap reached ({prefire_review.MAX_PREFIRE_RUNS} runs); "
+              "keeping the existing record")
+        return 0
 
     if llm is None:
         llm = ClaudeCli(UsageLedger(), out_dir=out_dir)

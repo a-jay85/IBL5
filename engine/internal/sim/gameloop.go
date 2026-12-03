@@ -280,7 +280,7 @@ func rosterMetaOf(t *teamState) rosterMeta {
 // period, overtime included, opens unarmed. That later-period claim rests on
 // the static read: no capture record carries a period.
 func periodOpeningOutcome(period int) possOutcome {
-	if period == 1 {
+	if period == 1 && newEngineInit().fastBreakArmed {
 		return possGameStart // armed by the constructor
 	}
 	return possNormal // cleared by the period-advance block

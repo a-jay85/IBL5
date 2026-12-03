@@ -57,6 +57,38 @@ const (
 	hcaSite2BasisScale = 2.85
 )
 
+// engineInit is the game state the JSB engine constructor (FUN_004cee00) sets
+// before the first possession, field by field as capture pl-0006 records it.
+// The constructor reads no ratings and draws no randoms, so every field is a
+// fixed value.
+//
+// hcaDelta reads hcaGuard and hcaMagnitude, and periodOpeningOutcome reads
+// fastBreakArmed. The other three fields have no Go reader. deadBallFlag (+0x6300)
+// is rewritten at the start of every possession before anything reads it.
+// flag3400 (+0x3400) has no sim reader. scratchRand3 (+0x4C00) is a per-event
+// scratch random that the constructor leaves at zero.
+type engineInit struct {
+	hcaGuard       bool    // +0x4C18: home-court advantage applies
+	hcaMagnitude   float64 // +0x18B58: home-court delta size
+	fastBreakArmed bool    // +0x4BE4: the first possession finds the fast-break flag set
+	deadBallFlag   bool    // +0x6300
+	flag3400       bool    // +0x3400
+	scratchRand3   float64 // +0x4C00
+}
+
+// newEngineInit returns the constructor's game state. ASG init later zeroes
+// the magnitude; hcaDelta applies that through isASG.
+func newEngineInit() engineInit {
+	return engineInit{
+		hcaGuard:       true,
+		hcaMagnitude:   hcaMagnitude,
+		fastBreakArmed: true,
+		deadBallFlag:   true,
+		flag3400:       true,
+		scratchRand3:   0,
+	}
+}
+
 // isPlayoff reports whether the game type is a playoff game (the only type that
 // triggers the net×1.25 amplifier and the fast-break special_sub).
 func isPlayoff(gt bundle.GameType) bool { return gt == bundle.GameTypePlayoff }
@@ -89,11 +121,12 @@ func isASG(gt bundle.GameType) bool {
 // pro-home FTA split is an emergent (home-lead-driven) effect this per-possession
 // bucket does not model. The transition path (param_5==0) is fully symmetric, receives 0.
 func hcaDelta(gt bundle.GameType, isHome bool) float64 {
-	if isASG(gt) {
+	ei := newEngineInit()
+	if isASG(gt) || !ei.hcaGuard {
 		return 0
 	}
 	if isHome {
-		return hcaMagnitude
+		return ei.hcaMagnitude
 	}
-	return -hcaMagnitude
+	return -ei.hcaMagnitude
 }

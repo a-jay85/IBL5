@@ -1692,11 +1692,13 @@ STUB
     chmod +x "$d/bin/gh"
     printf '%s\n' "$5" > "$d/live"
     : > "$d/gh.log"
+    : > "$d/out"
     # shellcheck disable=SC2016  # expands in the child bash
     env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x GH_REPO=a-jay85/IBL5 \
-        HEAD_SHA=h2 PR=7 HELD="$2" STATE="$3" VERDICT="$4" RUN_URL=u \
+        HEAD_SHA=h2 PR=7 HELD="$2" STATE="$3" VERDICT="$4" RUN_URL=u GITHUB_OUTPUT="$d/out" \
         bash -c 'set -euo pipefail; source "$0"' "$PS_STEP" >/dev/null 2>&1 || echo "rc=$?"
     command grep -F '/statuses/' "$d/gh.log" || true
+    command grep -F 'rescued_success=' "$d/out" || true
 }
 ps_case() { # name expected-substring-or-NONE actual
     if [ "$2" = NONE ]; then
@@ -1706,10 +1708,19 @@ ps_case() { # name expected-substring-or-NONE actual
 PS_OUT=$(ps_run rescued-live rescued failure drop true)
 ps_case "post-status: rescued drop posts keep's success on its own head" \
     'statuses/h2 -f state=success -f context=human-signoff -f description=verdict: keep' "$PS_OUT"
+ps_case "post-status: rescued drop sets rescued_success" 'rescued_success=true' "$PS_OUT"
 ps_case "post-status: rescued drop with the label gone posts nothing" NONE "$(ps_run rescued-gone rescued failure drop false)"
 ps_case "post-status: deferred drop posts nothing" NONE "$(ps_run deferred deferred failure drop true)"
 ps_case "post-status: unheld drop posts failure" \
     'statuses/h2 -f state=failure -f context=human-signoff -f description=verdict: drop' "$(ps_run unheld '' failure drop true)"
+PS_SETTLE=$(hs_job_block post-status)
+if command grep -qF 'RESCUED_SUCCESS: ${{ steps.post.outputs.rescued_success }}' <<< "$PS_SETTLE" \
+    && command grep -qF '[ "$SIGNOFF_STATE" = success ] || [ "${RESCUED_SUCCESS:-}" = true ]; then line_force=(--line-dispatch-force); fi' <<< "$PS_SETTLE" \
+    && command grep -qxF '        id: post' <<< "$PS_SETTLE"; then
+    h_pass "wf: a rescued success forces the merge-line dispatch"
+else
+    h_fail "wf: a rescued success forces the merge-line dispatch" "settle step lacks the rescued_success wiring"
+fi
 
 if [ "${HS_ONLY:-}" = drophold ]; then h_done; fi
 

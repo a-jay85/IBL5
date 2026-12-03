@@ -463,6 +463,7 @@ jobs:
       checks: read
     steps:
       - name: Post the verdict on the PR head
+        id: post
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -495,6 +496,8 @@ jobs:
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
             -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
             echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+          elif [ "${HELD:-}" = rescued ]; then
+            echo "rescued_success=true" >> "$GITHUB_OUTPUT"
           fi
       # All checks settled no longer hears this gate finish: this run belongs to
       # master's tip, so the aggregator's workflow_run trigger never sees it.
@@ -514,7 +517,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}
-          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}
+          RESCUED_SUCCESS: ${{ steps.post.outputs.rescued_success }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR: ${{ needs.human-signoff.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -527,7 +530,7 @@ jobs:
           # settled and the script's change test never fires. A success verdict
           # forces the merge-line dispatch instead (backlog#1990).
           line_force=()
-          if [ "$SIGNOFF_STATE" = success ] || [ "${HELD:-}" = rescued ]; then line_force=(--line-dispatch-force); fi
+          if [ "$SIGNOFF_STATE" = success ] || [ "${RESCUED_SUCCESS:-}" = true ]; then line_force=(--line-dispatch-force); fi
           if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA" \
             --context='All checks settled' --target-url="$RUN_URL" \
             --line-dispatch=update-behind-prs.yml \
@@ -678,7 +681,7 @@ jobs:
               mkdir -p "$RUNNER_TEMP/hs-hold"
               if hs_drop_hold "${REASON:-}" "${FP:-}" "$GITHUB_RUN_ID" "$SELF_TITLE" hs_drop_fetch "$RUNNER_TEMP/hs-hold"; then
                 echo "held=$HS_DROP_HOLD" >> "$GITHUB_OUTPUT"
-                echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and the status"
+                if [ "$HS_DROP_HOLD" = rescued ]; then echo "Revoke held (rescued): a matching record exists; post-status posts keep's success on this head"; else echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and posts the status on its own head"; fi
                 exit 0
               fi
             else

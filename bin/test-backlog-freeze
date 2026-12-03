@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-backlog-freeze — offline unit harness for bin/lib/backlog-freeze.sh.
+# Every case injects the date; gh is a stub that logs each call.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+ok()   { h_pass "$1"; }
+fail() { h_fail "$1"; }
+want() {
+    local label="$1" output="$2" token="$3"
+    if grep -qF -- "$token" <<< "$output"; then
+        ok "$label"
+    else
+        fail "$label (missing: $token)"
+    fi
+}
+# eq <label> <got> <expected>: exact string match.
+eq() {
+    if [ "$2" = "$3" ]; then
+        ok "$1"
+    else
+        fail "$1 (got [$2], expected [$3])"
+    fi
+}
+
+# shellcheck source=bin/lib/backlog-freeze.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/backlog-freeze.sh"
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"; h_cleanup' EXIT
+mkdir -p "$T/labels" "$T/plans" "$T/queue"
+: > "$T/gh.log"
+
+cat > "$T/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/gh.log"
+[ "\$(cat "$T/gh.mode" 2>/dev/null)" != fail ] || exit 1
+cat "$T/labels/\$3" 2>/dev/null
+exit 0
+STUB
+chmod +x "$T/gh"
+BACKLOG_GH="$T/gh"
+
+# labels <num> [label...]
+labels() {
+    local n="$1"
+    shift
+    : > "$T/labels/$n"
+    [ "$#" -eq 0 ] || printf '%s\n' "$@" > "$T/labels/$n"
+}
+# plan <path> <num...>: a plan with a "## Backlog issues" section.
+plan() {
+    local f="$1" n
+    shift
+    {
+        printf '# Plan\n\n## Backlog issues\n\n'
+        for n in "$@"; do
+            printf -- '- closes a-jay85/IBL5-backlog#%s — x\n' "$n"
+        done
+    } > "$f"
+}
+
+# F1: the three tooling labels freeze the day before the end date.
+BACKLOG_FREEZE_TODAY=2026-12-16
+for l in maintenance loop-engineering dev-efficiency; do
+    out="$(freeze_labels_frozen "$l")"; rc=$?
+    eq "F1: $l frozen on 2026-12-16 (rc)" "$rc" 0
+    eq "F1: $l frozen on 2026-12-16 (label)" "$out" "$l"
+done
+
+# F2: the freeze ends on the end date.
+for d in 2026-12-17 2027-01-05; do
+    BACKLOG_FREEZE_TODAY="$d"
+    out="$(freeze_labels_frozen maintenance)"; rc=$?
+    eq "F2: maintenance not frozen on $d" "$rc" 1
+done
+
+# F3-F6: never-frozen labels, the override, and no labels.
+BACKLOG_FREEZE_TODAY=2026-12-16
+freeze_labels_frozen bug maintenance >/dev/null; eq "F3: bug + maintenance not frozen" "$?" 1
+freeze_labels_frozen security maintenance >/dev/null; eq "F4: security + maintenance not frozen" "$?" 1
+freeze_labels_frozen maintenance blocks-league-pr >/dev/null; eq "F5: override label lets maintenance through" "$?" 1
+freeze_labels_frozen >/dev/null; eq "F6: zero labels not frozen" "$?" 1
+labels 3000
+freeze_issue_check 3000 >/dev/null; eq "F6: issue with no labels not frozen" "$?" 1
+
+# F7: a failed lookup is rc 2, and the plan check fails open with one line.
+plan "$T/plans/001-x-2144.md" 2144
+labels 2144 maintenance
+echo fail > "$T/gh.mode"
+freeze_issue_check 2144 >/dev/null; eq "F7: lookup failure returns 2" "$?" 2
+out="$(freeze_plan_check "$T/plans/001-x-2144.md")"; rc=$?
+eq "F7: plan check not parked on lookup failure" "$rc" 1
+eq "F7: fail-open line" "$out" "FREEZE-CHECK-FAILED backlog#2144: labels unreadable, treated as not frozen (fail-open; freeze ends 2026-12-17)"
+rm -f "$T/gh.mode"
+
+# F8-F9: unset and empty both mean the clock.
+unset BACKLOG_FREEZE_TODAY
+eq "F8: unset today is the clock" "$(freeze_today)" "$(date +%F)"
+BACKLOG_FREEZE_TODAY=""
+eq "F9: empty today is the clock" "$(freeze_today)" "$(date +%F)"
+
+# F10: a malformed injected date turns the freeze off.
+BACKLOG_FREEZE_TODAY=12/03/2026
+freeze_labels_frozen maintenance >/dev/null; eq "F10: malformed date is fail-open" "$?" 1
+
+# F11: after the end date nothing calls gh.
+BACKLOG_FREEZE_TODAY=2026-12-17
+: > "$T/gh.log"
+freeze_issue_check 2144 >/dev/null; eq "F11: issue check not frozen after end date" "$?" 1
+freeze_plan_check "$T/plans/001-x-2144.md" >/dev/null; eq "F11: plan check not parked after end date" "$?" 1
+eq "F11: no gh call after end date" "$(cat "$T/gh.log")" ""
+
+# F12: only the "## Backlog issues" section is read.
+BACKLOG_FREEZE_TODAY=2026-12-03
+printf '# Plan\n\nSee a-jay85/IBL5-backlog#999 for history.\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#2144 — x\n\n## Approach\n\nText.\n' > "$T/plans/section.md"
+out="$(freeze_plan_issues "$T/plans/section.md")"
+eq "F12: section ref returned, prose ref ignored" "$out" "2144"
+printf '# Plan\n\n## Backlog issues\n\nNone.\n\n## Approach\n' > "$T/plans/012-empty-2144.md"
+eq "F12: empty section blocks the name fallback" "$(freeze_plan_issues "$T/plans/012-empty-2144.md")" ""
+
+# F13: name fallback needs 3+ digit trailing groups.
+for f in 012-foo-bar-2172-2183.md 012-thing-v2.md 012-foo-part-2.md; do
+    printf '# Plan\n' > "$T/plans/$f"
+done
+eq "F13: trailing issue groups resolve" "$(freeze_plan_issues "$T/plans/012-foo-bar-2172-2183.md")" $'2172\n2183'
+eq "F13: -v2 is not an issue" "$(freeze_plan_issues "$T/plans/012-thing-v2.md")" ""
+eq "F13: -part-2 is not an issue" "$(freeze_plan_issues "$T/plans/012-foo-part-2.md")" ""
+
+# F14: a multi-issue plan parks only when every issue is frozen.
+labels 2172 bug dev-efficiency
+labels 2183 maintenance
+labels 2177 maintenance
+labels 2090 loop-engineering
+plan "$T/plans/mixed.md" 2172 2183
+freeze_plan_check "$T/plans/mixed.md" >/dev/null; eq "F14: one bug issue keeps the plan running" "$?" 1
+plan "$T/plans/allfrozen.md" 2177 2090
+freeze_plan_check "$T/plans/allfrozen.md" >/dev/null; eq "F14: two frozen issues park the plan" "$?" 0
+
+# F15: the exact plan skip line.
+out="$(freeze_plan_check "$T/plans/001-x-2144.md")"
+eq "F15: plan skip line" "$out" "FROZEN 001-x-2144.md: backlog#2144(maintenance) frozen until 2026-12-17; label blocks-league-pr on the issue lets it through"
+
+# F16: the issue-listing filter.
+cat > "$T/issues.json" <<'JSON'
+[
+ {"number":1,"title":"one","labels":[{"name":"maintenance"}]},
+ {"number":2,"title":"two","labels":[{"name":"bug"},{"name":"maintenance"}]},
+ {"number":3,"title":"three","labels":[]},
+ {"number":4,"title":"four","labels":[{"name":"dev-efficiency"}]}
+]
+JSON
+out="$(freeze_filter_issues_json "$T/issues.json")"
+want "F16: bug issue listed" "$out" "backlog#2 two"
+want "F16: unlabelled issue listed" "$out" "backlog#3 three"
+eq "F16: exactly two FROZEN lines" "$(grep -c '^FROZEN backlog#' <<< "$out")" 2
+want "F16: #1 reported frozen" "$out" "FROZEN backlog#1 (maintenance)"
+want "F16: #4 reported frozen" "$out" "FROZEN backlog#4 (dev-efficiency)"
+eq "F16: no title line for a frozen issue" "$(grep -cE '^backlog#(1|4) ' <<< "$out")" 0
+
+# F17: the queue dry run.
+labels 2200 bug
+plan "$T/queue/001-frozen.md" 2144
+plan "$T/queue/002-bugfix.md" 2200
+out="$(freeze_queue_report "$T/queue")"
+want "F17: frozen plan prints PARK" "$out" "PARK FROZEN 001-frozen.md"
+want "F17: bug plan prints RUN" "$out" "RUN  002-bugfix.md"
+eq "F17: one PARK line" "$(grep -c '^PARK ' <<< "$out")" 1
+eq "F17: one RUN line" "$(grep -c '^RUN  ' <<< "$out")" 1
+
+h_done

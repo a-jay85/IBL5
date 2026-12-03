@@ -4537,14 +4537,28 @@ def _review_phase_for(llm, gh, copy: dict, meta: dict | None, log, worktree: str
     return ReviewPhase(llm, gh, depth=depth, log=log, worktree=worktree)
 
 
+def _head_coverage_gaps(degraded_agents) -> list[str]:
+    """Earlier review gaps that stop a same-run delta review from claiming the head.
+
+    A code-review agent with unparseable output, or a 4.5b delta review that raised,
+    left files without a full review in this run (backlog#2101). Other degraded
+    purposes (pr-copy, merge-danger, body-check, security-audit) make no code-review claim.
+    """
+    return list(dict.fromkeys(
+        p for p in (degraded_agents or ())
+        if p.startswith("review-agent-") or p == same_run_threads.DELTA_DEGRADED_PURPOSE))
+
+
 def _interdiff_review(review_phase, meta, cls, plan, delta, keep_findings, keep_scored, log,
-                      security_model=None):
+                      security_model=None, prior_gaps=()):
     sub = dataclasses.replace(cls, filtered_diff=reviewcache.subset_diff(cls.filtered_diff, delta))
-    if security_model is None:
-        findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings)
-    else:
-        findings, gates, scored, degraded = review_phase.run(
-            meta, sub, plan, reused=keep_findings, security_model=security_model)
+    # Optional keywords reach run() only when set, so fakes of run() without them keep working.
+    kw = {}
+    if security_model is not None:
+        kw["security_model"] = security_model
+    if prior_gaps:
+        kw["prior_gaps"] = list(prior_gaps)
+    findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings, **kw)
     log(f"reviewcache: interdiff reviewed {len(delta)} file(s), merged {len(keep_findings)} reused finding(s)")
     return (keep_findings + findings, gates, keep_scored + scored, degraded)
 
@@ -4575,9 +4589,13 @@ def _same_run_delta_review(review_phase, meta, cls, plan, git, gh, res, delta, w
         seat_out["seat"] = security_model   # the seat really re-reviewed the delta
     keep_f, keep_s = reviewcache.reusable_by_path(res.findings, res.scored_findings, delta,
                                                   set(cache_files))
+    gaps = _head_coverage_gaps(res.degraded_agents)
+    if gaps:
+        log(f"delta-review: head coverage withheld (earlier gaps: {', '.join(gaps)})")
     findings, _gates, scored, degraded = _interdiff_review(review_phase, meta, review_cls, plan, delta,
                                                            keep_f, keep_s, log,
-                                                           security_model=security_model)
+                                                           security_model=security_model,
+                                                           prior_gaps=gaps)
     res.findings, res.scored_findings = findings, scored
     res.degraded_agents = list(res.degraded_agents) + list(degraded)
     res.review_delta = sorted(set(res.review_delta or ()) | set(delta))

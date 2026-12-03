@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import fidelity, review, reviewcache
+from harness import fidelity, fix_round, review, reviewcache, same_run_threads
 from harness.adapters.llm import FixtureLlm
 from harness.review import VERIFIER_PURPOSES
 from harness.review import ReviewPhase
@@ -258,17 +258,19 @@ def test_degraded_interdiff_propagates(monkeypatch, tmp_path):
 class _DeltaGh:
     """Records review posts; serves a fixed PR meta and body."""
 
-    def __init__(self):
+    def __init__(self, head="newhead"):
+        self.head = head
         self.findings_posts = []
         self.summary_posts = []
 
     def pr_meta(self):
-        return {"number": 7, "title": TITLE, "headRefOid": "newhead"}
+        return {"number": 7, "title": TITLE, "headRefOid": self.head}
 
     def pr_body_fresh(self):
         return "fresh body"
 
     def post_review_findings(self, pr, sha, title, findings, covers_head=False):
+        self.__dict__.setdefault("findings_covers", []).append(covers_head)
         self.findings_posts.append((pr, sha, title, list(findings)))
 
     def post_review_summary(self, pr, title, body):
@@ -280,7 +282,7 @@ def _scored_row(f):
             "score": f.score, "body_head": f.body[:160]}
 
 
-def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings):
+def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings, head="newhead"):
     monkeypatch.setattr(runner, "_harness_versions", lambda *a, **k: ("v" * 64, "f" * 64))
     pre_diff = _php_section(ALPHA, 3) + _php_section(BETA, 3)
     post_diff = _php_section(ALPHA, 3) + _php_section(BETA, 4)
@@ -289,7 +291,7 @@ def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings):
     canned["security-audit"] = []
     canned.update({p: _all_real(len(delta_agent_findings)) for p in VERIFIER_PURPOSES})
     llm = FixtureLlm(UsageLedger(), canned)
-    gh = _DeltaGh()
+    gh = _DeltaGh(head=head)
     phase = ReviewPhase(llm, gh, worktree=str(tmp_path))
     kept = Finding(source="code-review", agent="A", path=ALPHA, line=3, body="kept on a", score=90)
     dropped = Finding(source="code-review", agent="A", path=BETA, line=3, body="old on b", score=85)
@@ -348,6 +350,82 @@ def test_same_run_delta_review_skips_when_delta_is_filtered_out(monkeypatch, tmp
     assert [f.body for f in res.findings] == ["kept on a", "old on b"]    # untouched
     assert res.review_delta == []
     assert cache_key["diff_id"] == fidelity.diff_patch_id(post_diff)
+
+
+def _clean_delta(monkeypatch, tmp_path, *, degraded, delta_agent_findings=(), wrap_gh=None):
+    """Run a same-run delta on a 40-hex head with no reused findings and `degraded` seeded."""
+    phase, _llm, gh, res, _pre, post_diff = _same_run_setup(
+        monkeypatch, tmp_path, delta_agent_findings=list(delta_agent_findings), head="a" * 40)
+    res.findings, res.scored_findings = [], []
+    res.degraded_agents = list(degraded)
+    if wrap_gh is not None:
+        phase.gh = wrap_gh(gh)
+    runner._same_run_delta_review(
+        phase, {"number": 7, "title": TITLE}, None, PlanInfo(), ReplayGit({"diff": post_diff}), gh,
+        res, {BETA}, None, "m", lambda m: None)
+    return phase, gh
+
+
+def _last_code_body(gh):
+    bodies = [body for _pr, title, body in gh.summary_posts if title == "Code review"]
+    assert bodies, gh.summary_posts
+    return bodies[-1]
+
+
+def test_same_run_delta_clean_no_prior_gap_stamps_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=[])
+    body = _last_code_body(gh)
+    assert body.startswith("No issues found.")
+    assert "<!-- reviewed-head: " + "a" * 40 + " -->" in body
+
+
+def test_same_run_delta_clean_non_review_degradation_keeps_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path,
+                              degraded=["pr-copy", "merge-danger", "body-check", "security-audit"])
+    body = _last_code_body(gh)
+    assert body.startswith("No issues found.")
+    assert "<!-- reviewed-head: " + "a" * 40 + " -->" in body
+
+
+def _assert_withheld(body, gap):
+    assert "<!-- reviewed-head:" not in body
+    assert gap in body
+    assert "No issues found" not in body
+
+
+def test_same_run_delta_after_degraded_first_review_withholds_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-a"])
+    _assert_withheld(_last_code_body(gh), "review-agent-a")
+
+
+def test_same_run_delta_after_failed_45b_delta_withholds_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path,
+                              degraded=[same_run_threads.DELTA_DEGRADED_PURPOSE])
+    _assert_withheld(_last_code_body(gh), "same-run-delta-review")
+
+
+def test_same_run_delta_findings_after_degraded_first_review_claim_no_coverage(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-d"],
+                              delta_agent_findings=[{"path": BETA, "line": 1, "body": "new on b"}])
+    assert len(gh.findings_posts) == 1
+    assert gh.findings_covers == [False]
+
+
+def test_fix_round_replay_after_degraded_first_review_has_no_marker(monkeypatch, tmp_path):
+    phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=["review-agent-a"],
+                             wrap_gh=fix_round.DeferredPosts)
+    assert gh.summary_posts == []                      # held until the replay
+    phase.gh.replay("b" * 40, lambda m: None)
+    bodies = [body for _pr, title, body in gh.summary_posts if title == "Code review"]
+    assert bodies, gh.summary_posts
+    assert not any("<!-- reviewed-head:" in body for _pr, _title, body in gh.summary_posts)
+
+
+def test_head_coverage_gaps_filters_review_purposes():
+    degraded = ["pr-copy", "review-agent-a", "body-check", "review-agents", "same-run-delta-reviewer",
+                "security-audit", "same-run-delta-review", "review-agent-a"]
+    assert runner._head_coverage_gaps(degraded) == ["review-agent-a", "same-run-delta-review"]
+    assert runner._head_coverage_gaps(None) == []
 
 
 def _repin_args(res, logs):

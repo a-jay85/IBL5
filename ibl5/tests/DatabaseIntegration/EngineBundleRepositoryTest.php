@@ -187,6 +187,80 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
         }
     }
 
+    public function testGetPlayersMasksWaivedRowOnOwnTeam(): void
+    {
+        $this->insertTestPlayer(200000130, 'Waived Own Team', [
+            'teamid' => 4,
+            'dc_teamid' => 4,
+            'ordinal' => 1000,
+            ...self::STORED_CHART,
+        ]);
+
+        $player = $this->findPlayer(200000130);
+        self::assertNotNull($player);
+
+        $stale = [
+            'dc_minutes' => 0,
+            'dc_pg_depth' => 0,
+            'dc_sg_depth' => 0,
+            'dc_sf_depth' => 0,
+            'dc_pf_depth' => 0,
+            'dc_c_depth' => 0,
+            'dc_can_play_in_game' => 1,
+            'dc_of' => 0,
+            'dc_df' => 0,
+            'dc_oi' => 0,
+            'dc_di' => 0,
+            'dc_bh' => 0,
+        ];
+        foreach ($stale as $field => $value) {
+            self::assertSame($value, $player->fields[$field], $field);
+        }
+    }
+
+    public function testGetPlayersKeepsFreshChartAtWaiversOrdinalBoundary(): void
+    {
+        $this->insertTestPlayer(200000131, 'Boundary Ordinal Player', [
+            'teamid' => 4,
+            'dc_teamid' => 4,
+            'ordinal' => 960,
+            ...self::STORED_CHART,
+        ]);
+
+        $player = $this->findPlayer(200000131);
+        self::assertNotNull($player);
+
+        foreach (self::STORED_CHART as $field => $value) {
+            self::assertSame($value, $player->fields[$field], $field);
+        }
+    }
+
+    public function testStaleMaskMatchesSelectorForWaivedRowOnOwnTeam(): void
+    {
+        $this->insertTestPlayer(200000132, 'Waived Parity Player', [
+            'teamid' => 4,
+            'dc_teamid' => 4,
+            'ordinal' => 1000,
+            ...self::STORED_CHART,
+        ]);
+
+        // The fresh pid 1 row makes team 4 charted, so the selector treats the waived row as unsubmitted
+        $rows = [
+            1 => JsbExportFixtures::chartRow(1, 4, ['dc_teamid' => 4, 'dc_c_depth' => 1]),
+            200000132 => JsbExportFixtures::chartRow(200000132, 4, ['dc_teamid' => 4, 'ordinal' => 1000, ...self::STORED_CHART]),
+        ];
+        $charted = PlrDepthChartSelector::chartedByPid($rows);
+
+        $player = $this->findPlayer(200000132);
+        self::assertNotNull($player);
+
+        $dcFields = array_filter(Player::FIELDS, static fn (string $field): bool => str_starts_with($field, 'dc_'));
+        self::assertNotSame([], $dcFields);
+        foreach ($dcFields as $field) {
+            self::assertSame($charted[200000132][$field], $player->fields[$field], $field);
+        }
+    }
+
     public function testGetPlayersExcludesHighOrdinals(): void
     {
         $this->insertTestPlayer(200000101, 'High Ordinal', ['ordinal' => 1500]);

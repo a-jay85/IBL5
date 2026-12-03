@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import subprocess
 import types
+from pathlib import Path
 
 import pytest
 
 import runner
-from harness import cifix, cifix_ship, fidelity
+from harness import cifix, cifix_plan, cifix_ship, fidelity
 from harness.ciwatch import CiOutcome
-from harness.state import RunResult, TerminalState
+from harness.state import HarnessError, RunResult, TerminalState
 
 from test_cifix_ship import (META_CHECKS_ROW, CiFixGit, MetaLogGh, ScriptedLlm, _has,
                              _run, _trail_text)
@@ -510,3 +511,34 @@ def test_ci_fix_loop_carries_gate_path_edit_reply(monkeypatch, tmp_path):
     assert FIXER_REPLY in body
     assert "ended error:gate-path-edit" in body
     assert git.pushes == 0
+
+
+class _PlanEditThenFailLlm(ScriptedLlm):
+    """Writes a row note and edits the plan, then the same attempt dies."""
+
+    def __init__(self, plan_file):
+        super().__init__()
+        self.plan_file = plan_file
+
+    def call_tooled(self, purpose, model, prompt, **kw):
+        super().call_tooled(purpose, model, prompt, **kw)
+        (Path(kw["add_dirs"][0]) / cifix_plan.ROW_NOTE).write_text("row 7 needs a new match\n")
+        self.plan_file.write_text(self.plan_file.read_text() + "fixer plan line\n")
+        raise HarnessError("llm-timeout", "timed out")
+
+
+def test_ci_fix_loop_keeps_plan_row_change_when_attempt_fails(monkeypatch, tmp_path):
+    res, gh = _loop_setup(monkeypatch, tmp_path)
+    gh.logs["9001"] = "Meta checks\tRun bin/check-other\t2026-10-11T09:30:00Z failed\n"
+    plan_file = Path(res.plan.path)
+    original = plan_file.read_bytes()
+    llm = _PlanEditThenFailLlm(plan_file)
+    _run(monkeypatch, tmp_path, _OwnDiffGit([]), gh, llm, failed=["Meta checks"], res=res)
+    assert len(llm.calls) == 1
+    body = _trail_text(gh)
+    assert "### Plan row change needed" in body
+    assert "row 7 needs a new match" in body
+    assert "plan row edit reverted: attempt stopped at llm" in body
+    assert "+fixer plan line" in body
+    assert plan_file.read_bytes() == original
+

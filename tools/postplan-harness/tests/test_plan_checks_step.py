@@ -120,3 +120,27 @@ def test_plan_checks_step_replay_reads_fixture():
     assert runner._plan_checks_step(None, None, None, None, False, lambda m: None,
                                     {"plan_checks_holding": ["x"]}) == ("x",)
     assert runner._plan_checks_step(None, None, None, None, False, lambda m: None, None) == ()
+
+
+def test_plan_checks_step_recovers_crashed_ci_fix_edit_before_encode(tmp_path):
+    from harness import cifix_plan
+
+    plan = _plan(tmp_path)
+    orig = open(plan.path, "rb").read()
+    state = tmp_path / "state"
+    cifix_plan.snapshot(plan.path, str(state), "demo", None)   # sidecar + orig copy
+    with open(plan.path, "w") as fh:
+        fh.write("# plan\ncrashed ci-fix edit\n")
+    seen = tmp_path / "seen.md"
+    enc = tmp_path / "encoder-rec"
+    out_file = tmp_path / "encoder.out"
+    out_file.write_text(BLOCK)
+    enc.write_text(f"#!/bin/sh\ncat \"$2\" > '{seen}'\ncat '{out_file}'\n")
+    enc.chmod(enc.stat().st_mode | stat.S_IEXEC)
+    logs: list[str] = []
+    out = runner._plan_checks_step(FakeGh(), plan, str(tmp_path), 7, True, logs.append, None,
+                                   recover_dir=str(state), slug="demo", encoder=str(enc))
+    assert out == ()
+    assert seen.read_bytes() == orig
+    assert open(plan.path, "rb").read() == orig
+    assert any("reverted unproven ci-fix plan edit" in ln for ln in logs)

@@ -120,7 +120,7 @@ h1{font-size:16px;margin:0 0 8px;word-break:break-all}
 <h1 id="vr-title">Before/after slider</h1>
 <p id="vr-status" role="status"></p>
 <div id="vr-view" hidden>
-<div id="vr-stage"><img id="vr-before" alt="Before"><img id="vr-after" alt="After"><div id="vr-line"></div><span class="vr-tag" id="vr-tag-before">Before</span><span class="vr-tag" id="vr-tag-after">After</span></div>
+<div id="vr-stage"><img id="vr-before" alt="Before" draggable="false"><img id="vr-after" alt="After" draggable="false"><div id="vr-line"></div><span class="vr-tag" id="vr-tag-before">Before</span><span class="vr-tag" id="vr-tag-after">After</span></div>
 <input id="vr-pos" type="range" min="0" max="100" value="50" aria-label="Divider position">
 <p><a id="vr-before-link">Before image</a> · <a id="vr-after-link">After image</a></p>
 </div>

@@ -10,6 +10,7 @@
 import type { Viewport } from './vr-manifest';
 import { STALE_BANNER_MARKER, staleBannerLine } from './vr-refresh';
 import { manualRowMarkup, type ManualRowResult } from './vr-manual-rows';
+import { changedSpotShot, compareShotUrl, sliderLine } from './vr-compare-page';
 
 export type LeanCell = { module: string; viewport: Viewport; title: string };
 
@@ -50,12 +51,12 @@ export interface ChangedSpot {
 // Desktop-wide screens get the side-by-side composite (before left), narrow ones
 // the stacked composite (before above). GitHub's sanitizer keeps <source media>
 // with a width query (checked on PR #2950). One line, its own paragraph. The
-// link opens the full-size side-by-side, since the column scales it down.
+// link opens href (default: the full-size side-by-side; spots pass the slider page).
 export const PAIR_MEDIA = '(min-width: 768px)';
 export const PAIR_CAPTION = '_Before: left or top, red band · After: right or bottom, green band_';
 
-export function pairPicture(sideUrl: string, stackUrl: string, alt: string): string {
-  return `<a href="${sideUrl}"><picture><source media="${PAIR_MEDIA}" srcset="${sideUrl}"><img src="${stackUrl}" alt="${alt}"></picture></a>`;
+export function pairPicture(sideUrl: string, stackUrl: string, alt: string, href: string = sideUrl): string {
+  return `<a href="${href}"><picture><source media="${PAIR_MEDIA}" srcset="${sideUrl}"><img src="${stackUrl}" alt="${alt}"></picture></a>`;
 }
 
 // Lowercase, collapse runs outside [a-z0-9] to '-', trim '-', cut to 60; empty => null.
@@ -163,6 +164,8 @@ function spotRegion(spot: ChangedSpot): string {
 function spotLines(spot: ChangedSpot, pagesUrl: string): string[] {
   const module = sanitizeLabel(spot.module) ?? 'unknown';
   const title = sanitizeLabel(spot.title) ?? 'unknown';
+  const shot = changedSpotShot(spot);
+  const compare = shot === null ? null : compareShotUrl(pagesUrl, shot);
   if (spot.sideFile !== undefined && spot.stackFile !== undefined) {
     const side = pagesFileUrl(pagesUrl, spot.sideFile);
     const stack = pagesFileUrl(pagesUrl, spot.stackFile);
@@ -171,7 +174,7 @@ function spotLines(spot: ChangedSpot, pagesUrl: string): string[] {
       '',
       PAIR_CAPTION,
       '',
-      pairPicture(side, stack, `${title} before and after`),
+      pairPicture(side, stack, `${title} before and after`, compare ?? side),
       '',
     ];
   }
@@ -186,6 +189,7 @@ function spotLines(spot: ChangedSpot, pagesUrl: string): string[] {
     '',
     `![${title} after](${pagesFileUrl(pagesUrl, spot.afterFile)})`,
     '',
+    ...sliderLine(compare),
   ];
 }
 

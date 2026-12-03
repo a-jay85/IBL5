@@ -340,7 +340,7 @@ describe('manual-row before/after', () => {
       PAGES_URL
     );
     expect(md).toContain(
-      `<a href="${PAGES_URL}manual-rows/team-page.side.png">` +
+      `<a href="${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page">` +
         '<picture><source media="(min-width: 768px)" ' +
         `srcset="${PAGES_URL}manual-rows/team-page.side.png">` +
         `<img src="${PAGES_URL}manual-rows/team-page.stack.png" alt="team-page before and after"></picture></a>`
@@ -356,6 +356,23 @@ describe('manual-row before/after', () => {
       PAGES_URL
     );
     expect(md).toBe(PINNED_AFTER_ONLY);
+  });
+
+  it('11g an ok before without composites adds one slider link', () => {
+    const md = buildManualSection(
+      [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'ok', composed: false }],
+      PAGES_URL
+    );
+    const link = `[Open the before/after drag slider](${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page)`;
+    expect(md.split(link)).toHaveLength(2);
+  });
+
+  it('11h a failed before pass gets no slider link', () => {
+    const md = buildManualSection(
+      [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'failed', composed: false }],
+      PAGES_URL
+    );
+    expect(md).not.toContain('compare.html');
   });
 });
 

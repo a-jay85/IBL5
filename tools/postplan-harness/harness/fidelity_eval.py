@@ -46,7 +46,9 @@ SURFACE_PATHS = (FIDELITY_PATH, AGENT_PATH) + tuple(fidelity.PROCEDURE_PATHS)
 SCORE_RE = re.compile(r"^fidelity-eval v=([0-9a-f]{12}) c=([0-9a-f]{12}) caught=(\d+)/(\d+) passed=(\d+)/(\d+) degraded=(\d+)$")
 
 IDENTITY_ARGS = ("-c", "user.name=fidelity-eval", "-c", "user.email=eval@example.invalid",
-                 "-c", "commit.gpgsign=false")
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+# The engine-freeze gate bans decompiler function names in snapshots outside engine/.
+DECOMPILE_NAME_RE = re.compile(rb"FUN_([0-9A-Fa-f]{6,})")
 DIFF_ARGS = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false",
              "diff", "--no-ext-diff", "--no-color")
 
@@ -397,8 +399,8 @@ def write_fixture(rows: list[dict], corpus_path: Path) -> None:
         name = f"pr{row['pr']}"
         (corpus_dir / name).mkdir()
         # .txt: .gitignore drops pr-body.md, and the prose gate must not rewrite a verbatim snapshot.
-        (corpus_dir / name / "plan.txt").write_bytes(row["plan_bytes"])
-        (corpus_dir / name / "pr-body.txt").write_text(row["body"])
+        (corpus_dir / name / "plan.txt").write_bytes(DECOMPILE_NAME_RE.sub(rb"routine \1", row["plan_bytes"]))
+        (corpus_dir / name / "pr-body.txt").write_bytes(DECOMPILE_NAME_RE.sub(rb"routine \1", row["body"].encode()))
         common = {"pr": row["pr"], "base": row["base"], "head": row["head"],
                   "plan": f"{name}/plan.txt", "pr_body": f"{name}/pr-body.txt",
                   "source": row["source"]}

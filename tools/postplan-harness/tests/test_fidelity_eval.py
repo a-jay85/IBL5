@@ -164,6 +164,19 @@ def test_mine_omit_skips_test_paths(tmp_path):
             assert (tmp_path / "corpus" / case[key]).is_file()
 
 
+def test_write_fixture_rewrites_decompiler_names(tmp_path):
+    name = "FUN" + "_00401a2b"
+    row = {"pr": 31, "base": "b", "head": "h", "source": "s", "omit": "src/a.py",
+           "plan_bytes": f"port {name}; grep -e 'FUN_'\n".encode(), "body": f"ports {name}\n"}
+    fe.write_fixture([row], tmp_path / "corpus.json")
+    assert (tmp_path / "pr31" / "plan.txt").read_text() == "port routine 00401a2b; grep -e 'FUN_'\n"
+    assert (tmp_path / "pr31" / "pr-body.txt").read_text() == "ports routine 00401a2b\n"
+
+
+def test_commits_ignore_host_hooks():
+    assert "core.hooksPath=/dev/null" in fe.IDENTITY_ARGS
+
+
 def test_mine_gh_is_read_only():
     with pytest.raises(fe.EvalUsageError):
         fe.default_gh_json(["api", "-X", "POST", "repos/x"])

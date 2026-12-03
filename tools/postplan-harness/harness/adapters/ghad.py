@@ -39,6 +39,13 @@ PRF_LIB = ARMABLE_LIB.parent / "post-review-findings.sh"
 # phase modules. tests/test_fidelity_carryforward.py asserts the two stay equal.
 PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
 
+# Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
+# phase modules. tests/test_sticky_summary_upsert.py asserts the two stay equal.
+CI_SURVIVOR_MARKER = "<!-- ci-fix-survivor -->"
+# A summary comment whose LAST line is one of these markers is edited in place by its
+# poster (post_review_summary) instead of posted again. A marker anywhere else never counts.
+_STICKY_TAIL_RE = re.compile(r"\n(<!-- reviewed-head: [0-9a-f]{40} -->|" + re.escape(CI_SURVIVOR_MARKER) + r")\Z")
+
 # The heading `.claude/review-shared/scripts/4b-probe.sh` scans comments for. `\b` keeps
 # `## Code reviewer notes` from matching.
 CODE_REVIEW_RE = re.compile(r"(?m)^#{1,6} +Code review\b")
@@ -65,6 +72,36 @@ def _last_code_review(data) -> dict:
     except (AttributeError, TypeError):
         found = None
     return {"scanned": True, "comment": found}
+
+
+def _sticky_tail(comment: str) -> str:
+    """The upsert marker on the comment's last line, or "" when it carries none."""
+    m = _STICKY_TAIL_RE.search((comment or "").replace("\r\n", "\n").rstrip())
+    return m.group(1) if m else ""
+
+
+def _sticky_target_id(comments, login: str, title: str, comment: str) -> str:
+    """Id of the newest comment this post should PATCH, or "" to create one.
+
+    A peer is by `login`, opens with the same `## <title>` heading line, and ends with
+    the same marker line. Malformed data selects nothing, so the caller creates.
+    """
+    tail = _sticky_tail(comment)
+    if not tail or not login:
+        return ""
+    heading = f"## {title}\n"
+    found = ""
+    try:
+        for c in comments or []:
+            body = (c.get("body") or "").replace("\r\n", "\n")
+            if ((c.get("user") or {}).get("login") == login
+                    and body.startswith(heading)
+                    and _sticky_tail(body) == tail
+                    and c.get("id") is not None):
+                found = str(c["id"])
+    except (AttributeError, TypeError):
+        return ""
+    return found
 
 
 _LABEL_WORDS = {"important": "Important", "nit": "Nit", "pre-existing": "Pre-existing"}

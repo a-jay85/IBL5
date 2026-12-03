@@ -1,6 +1,9 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/result"
+import (
+	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
 
 // JSB 5.60 team-foul bonus (J27, a-jay85/IBL5-backlog#265). Decompile refs:
 // FUN_004d8570 in jsb560_decompiled.c: shooting draw 93469-93480, team-foul
@@ -24,6 +27,14 @@ func isShootingFoul(draw float64, andOne, threePt, forced bool) bool {
 		shooting = false
 	}
 	return shooting
+}
+
+// shootingFoulDraw makes the uniform draw isShootingFoul tests. Its one draw
+// comes from FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under
+// the wrapper label the JSB draw log uses. The draw is scaled to [0, 1) as
+// raw × 1/32768.
+func shootingFoulDraw(r *rng.RNG) float64 {
+	return float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
 }
 
 // foulAwardsFreeThrows ports the 93647 guard. No one-and-one, no double bonus.
@@ -74,7 +85,7 @@ func (gs *gameState) resolveFoulShot(offense, defense *teamState, shooter, defen
 // bonus is retagged FoulSiteNonShootingBonus. Tags never touch the RNG, so the
 // draw count and order match resolveFoulShot exactly.
 func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defender onCourt, n int, andOne, threePt, forced bool, periodIdx int, tag result.FoulSite) bool {
-	draw := gs.rng.Float64() // consumed on every foul, forced or not
+	draw := shootingFoulDraw(gs.rng) // consumed on every foul, forced or not
 	shooting := isShootingFoul(draw, andOne, threePt, forced)
 	site := tag
 	if site == result.FoulSiteUnknown {

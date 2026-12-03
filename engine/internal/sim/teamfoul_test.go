@@ -171,7 +171,7 @@ func TestResolveFoulShotThreePtShootsBelowBonus(t *testing.T) {
 	seed := uint64(0)
 	for s := uint64(1); s <= 200; s++ {
 		ref := rng.New(s)
-		if ref.Float64() <= shootingFoulDrawCut {
+		if shootingFoulDraw(ref) <= shootingFoulDrawCut {
 			seed = s
 			break
 		}
@@ -216,12 +216,12 @@ func TestResolveFoulShotThreePtShootsBelowBonus(t *testing.T) {
 	}
 }
 
-// nonShootingDrawSeed returns a seed whose first Float64 is at or under
+// nonShootingDrawSeed returns a seed whose first shooting-foul draw is at or under
 // shootingFoulDrawCut, so the next foul resolves as a non-shooting draw.
 func nonShootingDrawSeed(t *testing.T) uint64 {
 	t.Helper()
 	for s := uint64(1); s <= 200; s++ {
-		if rng.New(s).Float64() <= shootingFoulDrawCut {
+		if shootingFoulDraw(rng.New(s)) <= shootingFoulDrawCut {
 			return s
 		}
 	}

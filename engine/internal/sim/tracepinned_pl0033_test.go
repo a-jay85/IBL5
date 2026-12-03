@@ -175,8 +175,8 @@ func TestTracePinnedPl0033LiveDraw(t *testing.T) {
 			if got := d[andOne+1]; got.API != "raw" || got.Value != v || got.Caller != "sim.madeShotTextDraw" || DrawSites[got.Caller] != "FUN_005c6100" {
 				t.Fatalf("%s: draw %d = %+v, want raw %d from sim.madeShotTextDraw (FUN_005c6100)", p.name, andOne+1, got, v)
 			}
-			if got := d[andOne+2]; got.Caller != "sim.(*gameState).resolveFoulAt" {
-				t.Fatalf("%s: draw %d = %+v, want the foul draw from resolveFoulAt", p.name, andOne+2, got)
+			if got := d[andOne+2]; got.API != "raw" || got.Caller != "sim.shootingFoulDraw" || DrawSites[got.Caller] != "FUN_005c6100" {
+				t.Fatalf("%s: draw %d = %+v, want the raw foul draw from sim.shootingFoulDraw (FUN_005c6100)", p.name, andOne+2, got)
 			}
 		}
 	}

@@ -48,16 +48,21 @@ const (
 // bucket. Across six 200-game seed blocks, shooting-three averaged 0.220
 // before (0.180 to 0.255) and 0.226 after (0.195 to 0.287), so the fixture
 // block's drop is seed noise.
+// Re-captured 2026-12-02: the pl-0009 round read the shooting-foul draw raw.
+// The odds stay 0.5, but the seeded stream shifts. Across six 200-game seed
+// blocks, shooting-two spanned 0.807 to 0.870 before and 0.782 to 0.855 after,
+// and late-game 0.030 to 0.068 before and 0.035 to 0.095 after, so the
+// fixture block's moves are seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.917, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.200, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.782, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.195, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.825, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.048, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.010, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.125, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.843, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.095, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.317, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.058, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

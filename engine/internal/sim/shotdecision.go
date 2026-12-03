@@ -188,6 +188,65 @@ func applyClutch(shotValue float64, clutch, period, scoreDiff int) float64 {
 	return shotValue
 }
 
+// shotVarietyRowLen is the width of one shooter's row in the shot-variety
+// tracker: one byte per roll bucket, 0 = free, 1 = used.
+const shotVarietyRowLen = 100
+
+// shotVarietyRow is one shooter's shot-variety tracker row. The game keeps one
+// row per player identity across shots, so a bucket used by one roll is
+// skipped by the next rolls until the row resets.
+type shotVarietyRow [shotVarietyRowLen]byte
+
+// shotDecision is the faithful 5.60 field-goal make roll with shot variety
+// (parity row pl-0032). It is the faithful form of rollMake; the live shot
+// paths still call rollMake.
+//
+//   - fatigue = (dfc × (1/30) + 100) × 0.01, set to 1.0 when above 1.0. dfc is
+//     the shooter's base stamina. There is no clamp on a negative dfc.
+//   - The window top is ((5 − consistency) / 2) × span − 1 in integer math,
+//     raised to 3 when below 3. The window is buckets 0..top.
+//   - When every bucket in the window is non-zero, the window resets to zero.
+//     Bytes above the window keep their values.
+//   - The roll loop draws roll = randInt(1000) and maps it to the bucket
+//     (roll − 1) / (1000 / (top + 1)), truncated. It redraws while that bucket
+//     holds 1, then marks it 1.
+//   - The shot is made when shotValue × fatigue ≥ the last roll.
+//
+// shotValue is the integer make value the caller passes; span is the caller's
+// per-shooter window multiplier. row is updated in place.
+func shotDecision(shotValue, span, consistency, dfc int, row *shotVarietyRow, r *rng.RNG) bool {
+	fatigue := (float64(float64(dfc)*(1.0/30)) + 100) * 0.01
+	if fatigue > 1.0 {
+		fatigue = 1.0
+	}
+	top := (5-consistency)/2*span - 1
+	if top < 3 {
+		top = 3
+	}
+	full := true
+	for i := 0; i <= top; i++ {
+		if row[i] == 0 {
+			full = false
+		}
+	}
+	if full {
+		for i := 0; i <= top; i++ {
+			row[i] = 0
+		}
+	}
+	bucketWidth := 1000.0 / float64(top+1)
+	var roll, bucket int
+	for {
+		roll = randInt(r, 1000)
+		bucket = int(float64(roll-1) / bucketWidth)
+		if row[bucket] != 1 {
+			break
+		}
+	}
+	row[bucket] = 1
+	return float64(shotValue)*fatigue >= float64(roll)
+}
+
 // rollMake performs the final make/miss roll: effective = shot_value × fatigue;
 // made if effective ≥ rand_int(1,1000). FG make uses base-stamina fatigue
 // (≈1.0 in PR3a); free throws pass their own energy-based fatigue.

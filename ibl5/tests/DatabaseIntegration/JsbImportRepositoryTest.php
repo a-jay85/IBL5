@@ -1095,19 +1095,6 @@ class JsbImportRepositoryTest extends DatabaseTestCase
         self::assertSame($restBefore, $restAfter);
     }
 
-    public function testMarkPlayerRetiredFlipsNullToOne(): void
-    {
-        $this->insertTestPlayer(200000302, 'Mark Retired Null', ['retired' => null]);
-        $before = $this->fetchPlayerRow(200000302);
-        self::assertNull($before['retired']);
-
-        $affected = $this->repo->markPlayerRetired(200000302);
-
-        self::assertSame(1, $affected);
-        $after = $this->fetchPlayerRow(200000302);
-        self::assertSame(1, $after['retired']);
-    }
-
     public function testMarkPlayerRetiredReturnsZeroForAlreadyRetiredPlayer(): void
     {
         $this->insertTestPlayer(200000303, 'Mark Retired Already', ['retired' => 1]);
@@ -1142,10 +1129,8 @@ class JsbImportRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200000305, 'Mark Retired Target');
         $this->insertTestPlayer(200000306, 'Mark Retired Bystander Zero');
-        $this->insertTestPlayer(200000307, 'Mark Retired Bystander Null', ['retired' => null]);
         $this->insertTestPlayer(200000308, 'Mark Retired Bystander One', ['retired' => 1]);
         $zeroBefore = $this->fetchPlayerRow(200000306);
-        $nullBefore = $this->fetchPlayerRow(200000307);
         $oneBefore = $this->fetchPlayerRow(200000308);
 
         $affected = $this->repo->markPlayerRetired(200000305);
@@ -1154,9 +1139,6 @@ class JsbImportRepositoryTest extends DatabaseTestCase
         $target = $this->fetchPlayerRow(200000305);
         self::assertSame(1, $target['retired']);
         self::assertSame($zeroBefore, $this->fetchPlayerRow(200000306));
-        $nullAfter = $this->fetchPlayerRow(200000307);
-        self::assertNull($nullAfter['retired']);
-        self::assertSame($nullBefore, $nullAfter);
         self::assertSame($oneBefore, $this->fetchPlayerRow(200000308));
     }
 

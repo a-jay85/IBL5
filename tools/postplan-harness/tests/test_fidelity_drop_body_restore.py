@@ -192,3 +192,32 @@ def test_usage_pause_after_push_reverts_only_manual_testing(tmp_path, git_shim, 
     gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99610, fake,
                                       expect_raise="usage-pause", with_push=True)
     assert gh.live == _CLAIM
+
+
+def test_partial_strip_drops_only_fixer_lines_naming_stripped_path(tmp_path, git_shim,
+                                                                   monkeypatch):
+    claim = f"Fixer also edited `{_GATE_PATH}`."
+    kept = "Fixer fixed `ibl5/x.php`."
+    after = _PRE.replace("Original summary.", f"Original summary.\n{claim}\n{kept}")
+    monkeypatch.setattr(runner, "_push_with_gate_fix", lambda *a, **kw: "b" * 40)
+
+    def fake(n, gh, git, outcome, push):
+        gh.live = after
+        _strip(outcome)
+        outcome["reason"] = "committed"
+        return push()
+
+    gh, res, lines, _calls = _drive(tmp_path, monkeypatch, 99611, fake, with_push=True)
+    assert res.fidelity["rounds"][0]["remediation_sha"] == "b" * 40
+    assert claim not in gh.live
+    assert kept in gh.live
+    assert "Original summary." in gh.live
+    assert any("dropped 1 fixer body line(s)" in ln for ln in lines)
+
+
+def test_stripped_path_claim_filter_keeps_preexisting_and_lookalike_lines():
+    before = f"Diff edits `{_GATE_PATH}`.\n"
+    body = before + "Added test_agent-tiering.md.\nSee agent-tiering.md too.\n"
+    out, dropped = runner._drop_stripped_path_claims(body, before, [_GATE_PATH])
+    assert out == before + "Added test_agent-tiering.md.\n"
+    assert dropped == 1

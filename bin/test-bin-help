@@ -89,7 +89,7 @@ in_scope() {
 targets=()
 if [ "$#" -gt 0 ]; then
     # A named script out of scope (a harness, an exempt gate) is skipped, so a
-    # caller such as bin/lib/prefire-verify can pass every new bin/ file.
+    # caller such as the prefire shell stage can pass every new bin/ file.
     for name in "$@"; do
         if in_scope "$SRC_BIN/$name"; then targets+=("$name"); else h_skip "$name (out of scope)"; fi
     done

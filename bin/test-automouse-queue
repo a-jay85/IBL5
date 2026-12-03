@@ -2283,6 +2283,36 @@ if [ "$AQ_ONLY" != judge ]; then
     h_eq "add-supersedes-started: a re-add writes depends_on once" \
         "1" "$(grep -c "^depends_on: plan-xa$" "$PDIR/plan-xb.md")"
 
+    # add-supersedes-iced: an iced old plan thaws later, so the new plan waits.
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq ice plan-xa
+    rq plan-xb
+    h_eq "add-supersedes-iced: exits 0" "0" "$RC"
+    h_eq "add-supersedes-iced: new plan waits on the iced one" \
+        "depends_on: plan-xa" "$(sed -n 2p "$PDIR/plan-xb.md")"
+
+    # add-supersedes-twice: the old plan is already swapped away, so the second
+    # superseder waits on the first. A re-add of the first must not wait back.
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'
+    mkplan_body plan-xc.md '<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq plan-xb
+    rq plan-xc
+    h_eq "add-supersedes-twice: exits 0" "0" "$RC"
+    h_eq "add-supersedes-twice: second superseder waits on the first" \
+        "depends_on: plan-xb" "$(sed -n 2p "$PDIR/plan-xc.md")"
+    h_eq "add-supersedes-twice: no wait on the swapped-away plan" \
+        "0" "$(grep -c "^depends_on: plan-xa$" "$PDIR/plan-xc.md")"
+    rq remove plan-xb
+    rq plan-xb
+    h_eq "add-supersedes-twice: a re-add of the first builds no cycle" \
+        "0" "$(grep -c "^depends_on:" "$PDIR/plan-xb.md")"
+
     # add-supersedes-full: 89 entries leave no free prefix. The queue state is
     # hand-built here; the add under test is the real one.
     fill_queue() {

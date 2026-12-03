@@ -278,6 +278,33 @@ add_depends_on() {
     return "$rc"
 }
 
+# supersedes_target <plan-file> — print the entry name from the plan's first
+# `<!-- supersedes-queued: <old-slug> -->` line outside a code fence. Prints
+# nothing when there is none.
+supersedes_target() {
+    local t
+    t=$(awk '/^[[:space:]]*(```|~~~)/ { fence = !fence; next } !fence' "$1" \
+          | grep -oE '^<!-- supersedes-queued: ([a-z0-9][a-z0-9-]*) -->$' \
+          | sed -nE '1s/^<!-- supersedes-queued: ([a-z0-9-]+) -->$/\1/p') || t=""
+    [ -z "$t" ] || entry_to_name "$t"
+}
+
+# superseders_of <old-name> <self-name> — print each other queued, iceboxed or
+# done plan that supersedes <old-name>. Skips a plan that already depends on
+# <self-name>, so a re-add never builds a cycle.
+superseders_of() {
+    local old=$1 self=$2 dir e name waiting
+    waiting=$(slug_dependents "$self") || waiting=""
+    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$DONE_DIR"; do
+        while IFS= read -r e; do
+            name=$(entry_to_name "$e")
+            if [ "$name" = "$self" ] || [ ! -r "$dir/$e" ]; then continue; fi
+            if grep -qxF -- "$name" <<< "$waiting"; then continue; fi
+            if [ "$(supersedes_target "$dir/$e")" = "$old" ]; then echo "$name"; fi
+        done < <(queue_entries "$dir")
+    done
+}
+
 # show_queue [dir] [header] — list a queue-shaped dir (queue/ by default, or icebox/).
 show_queue() {
     local dir=${1:-$QUEUE_DIR}
@@ -878,10 +905,7 @@ fi
 # Supersede marker: a plan that carries `<!-- supersedes-queued: <old-slug> -->`
 # alone on a line takes the named queued plan's slot. Read it before the append,
 # so a full queue can still accept the replacement.
-_sq=$(awk '/^[[:space:]]*(```|~~~)/ { fence = !fence; next } !fence' "$SOURCE" \
-      | grep -oE '^<!-- supersedes-queued: ([a-z0-9][a-z0-9-]*) -->$' \
-      | sed -nE '1s/^<!-- supersedes-queued: ([a-z0-9-]+) -->$/\1/p') || _sq=""
-[ -z "$_sq" ] || _sq=$(entry_to_name "$_sq")
+_sq=$(supersedes_target "$SOURCE")
 [ "$_sq" != "$FILENAME" ] || _sq=""
 
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
@@ -908,11 +932,13 @@ if [ "$CHECK_RC" -ne 0 ]; then
         "$CHECK_RC" "$FIRST_GATE" >> "$NIGHTLY_DIR/force-overrides.log"
     echo "Force override logged: $FORCE_SIDECAR"
 fi
-# Hand over the superseded plan's slot. A refused swap leaves both entries
-# queued: the old plan started or has dependents, the queue lock was held, or
-# the old plan left the queue. Both plans cover the same issues and files, so while the old plan
-# is still queued (started or not) or in done/, the new plan waits for it
-# through depends_on. A refusal never leaves two live plans with no order.
+# Hand over the superseded plan's slot. A refused swap leaves the new plan in
+# its own slot: the old plan started or has dependents, the queue lock was held,
+# or the old plan left the queue. Both plans cover the same issues and files, so
+# while the old plan is in queue/, icebox/ or done/, the new plan waits for it
+# through depends_on. If the old plan is in none of those, the new plan waits for
+# each other plan there that supersedes it. A skipped or removed old plan with no
+# such successor gets no depends_on.
 if [ -n "$_sq" ]; then
     if swap_entry "$_sq" "$FILENAME"; then
         # The swap moved the new plan to the old slot, so apply --front again.
@@ -930,13 +956,20 @@ if [ -n "$_sq" ]; then
     else
         echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
         if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
+            || queue_entry_for_slug "$ICEBOX_DIR" "$_sq" >/dev/null \
             || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
-            if add_depends_on "$SOURCE" "${_sq%.md}"; then
-                echo "Warning: added depends_on: ${_sq%.md} to $FILENAME so it waits for that plan." >&2
-            else
-                echo "Warning: could not add depends_on: ${_sq%.md} to $FILENAME; add it by hand." >&2
-            fi
+            _wait_for=$_sq
+        else
+            _wait_for=$(superseders_of "$_sq" "$FILENAME")
         fi
+        while IFS= read -r _dep; do
+            [ -n "$_dep" ] || continue
+            if add_depends_on "$SOURCE" "${_dep%.md}"; then
+                echo "Warning: added depends_on: ${_dep%.md} to $FILENAME so it waits for that plan." >&2
+            else
+                echo "Warning: could not add depends_on: ${_dep%.md} to $FILENAME; add it by hand." >&2
+            fi
+        done <<< "$_wait_for"
     fi
 fi
 QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME")

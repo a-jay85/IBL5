@@ -52,6 +52,30 @@ class DepthChartRepositoryTest extends DatabaseTestCase
         self::assertNotContains(200080004, $pids);
     }
 
+    public function testGetPlayersOnTeamKeepsStoredChartForTradedPlayer(): void
+    {
+        // The edit page shows stored values so the GM reviews them before saving (backlog#2124).
+        $this->insertTestPlayer(200080020, 'DC Traded Stored', [
+            'teamid' => 1,
+            'dc_teamid' => 2,
+            'ordinal' => 100,
+            'dc_pg_depth' => 1,
+            'dc_can_play_in_game' => 0,
+            'dc_minutes' => 30,
+        ]);
+
+        $players = $this->repo->getPlayersOnTeam(1);
+
+        $matching = array_values(array_filter(
+            $players,
+            static fn (array $row): bool => $row['pid'] === 200080020,
+        ));
+        self::assertCount(1, $matching);
+        self::assertSame(1, $matching[0]['dc_pg_depth']);
+        self::assertSame(0, $matching[0]['dc_can_play_in_game']);
+        self::assertSame(30, $matching[0]['dc_minutes']);
+    }
+
     // ── updatePlayerDepthChart ──────────────────────────────────
 
     public function testUpdatePlayerDepthChartSetsAllColumns(): void

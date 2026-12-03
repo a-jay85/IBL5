@@ -219,8 +219,15 @@ def diff_sections_for(diff: str, paths: set[str], cap: int = 40_000) -> str:
     return _cap("".join(picked) if picked else diff, cap)
 
 
+_OMISSION_RESOLVED_RULE = (
+    "Some findings say the body leaves something out. Such a finding is resolved when the "
+    "new body states the missing fact and the diff evidence supports it. It stays open when "
+    "the new body still leaves it out, or states it without diff support.\n")
+
+
 def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str,
-                           new_body: str, name_status: str, evidence: str) -> str:
+                           new_body: str, name_status: str, evidence: str,
+                           notes_mode: bool = False) -> str:
     """Single-turn, no-tools recheck of a PR body after a body-only remediation round.
 
     Every prior finding is enumerated F1..Fn and every added or changed body hunk
@@ -232,6 +239,9 @@ def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str
         lines = [f"- {ln}" for ln in h["old"]] + [f"+ {ln}" for ln in h["new"]]
         h_parts.append(f"{h['id']} ({h['op']}):\n" + "\n".join(lines))
     h_block = "\n\n".join(h_parts) if h_parts else "(none)"
+    omission_rule = ""
+    if notes_mode:
+        omission_rule = _OMISSION_RESOLVED_RULE + "\n"
     return (
         "You are rechecking a PR body after a body-only remediation. The code tree is "
         "unchanged since the prior review and every prior finding was about the PR body. "
@@ -246,6 +256,7 @@ def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str
         "When the packet does not let you ground a claim, answer `unresolved` / "
         "`unsupported`. A wrong `resolved` arms a merge; a wrong `unresolved` only costs "
         "a fuller review.\n\n"
+        + omission_rule +
         "## PRIOR FINDINGS\n" + _cap(f_block, _RECHECK_CAPS["findings"])
         + "\n\n## ADDED OR CHANGED BODY HUNKS\n" + _cap(h_block, _RECHECK_CAPS["hunks"])
         + "\n\n## OLD BODY\n" + _cap(strip_runner_blocks(old_body), _RECHECK_CAPS["old_body"])

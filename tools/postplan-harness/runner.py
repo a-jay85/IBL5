@@ -45,6 +45,7 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
                      manual_rows, manual_testing, metafix, nit_round, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
                      reviewcache, same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import fidelity_delta
+from harness import body_edits
 from harness import conflict, conflict_report, fidelity_filefix
 from harness import armable as _armable_mod
 from harness import approval_ledger
@@ -1755,7 +1756,7 @@ def _mark_notes_round_remediation(fid: dict) -> None:
 
 def _notes_body_round(llm, git, gh, out_dir, worktree, plan, master_sha, pr, res,
                       prior_verdict_path, findings, round_num, log):
-    """One PR-body-only pass for a READY WITH NOTES verdict whose notes are all pr-copy.
+    """One PR-body-only pass for a READY WITH NOTES verdict with notes that include pr-copy notes.
 
     ("READY", verdict_path) on a passed bounded recheck; (None, None) otherwise. On
     (None, None) the PR body reads what the READY WITH NOTES review read."""
@@ -1770,46 +1771,70 @@ def _notes_body_round(llm, git, gh, out_dir, worktree, plan, master_sha, pr, res
     if not raw_before or prior_body is None:
         rec["outcome"] = "body-unreadable"
         return None, None
-    fixed = fidelity.fix_pr_copy_notes(llm, raw_before, findings, out_dir,
-                                       round_num=round_num, log=log)
-    if fixed is None:
-        rec["outcome"] = "fix-unavailable"
+    if body_edits.protected_spans(raw_before) is None:
+        rec["outcome"] = "machine-block-unbalanced"
+        log("phase5.5 notes round: a machine marker pair in the body is unbalanced; body left as is")
         return None, None
-    fixed, restored = restore_manual_testing_section(fixed, raw_before)
-    if restored:
-        log("phase5.5 notes round: reverted fixer edit to ## Manual Testing")
-    if _protected_lines_dropped(raw_before, fixed):
-        rec["outcome"] = "protected-line-dropped"
-        log("phase5.5 notes round: fixer dropped a heading or marker line; body left as is")
-        return None, None
-    body = strip_change_blocks(fixed)
-    body = _apply_backlog_closes(body, plan, log)
-    body = _upsert_no_adr_markers(body, plan)
     name_status = name_status_text(git.diff_vs_base())
-    gh.pr_edit_body(pr, body)
-    # try/finally (no BaseException handler): any error, a UsagePause included,
-    # restores the original body and still propagates unchanged.
-    recheck_done = False
-    try:
-        v_n, _tree, path_n, reason = fidelity.body_recheck(
-            llm, git, out_dir, worktree or ".", plan, master_sha, body, prior_body,
-            pr, prior_verdict_path, name_status,
-            res.fidelity.get("plan_hash"), _plan_hash(plan),
-            round_num=round_num, log=log, notes=findings)
-        recheck_done = True
-    finally:
-        if not recheck_done:
-            rec["outcome"] = "recheck-raised"
-            try:
-                gh.pr_edit_body(pr, raw_before)
-            except Exception as restore_err:  # keep the original error visible
-                log(f"phase5.5 notes round: body restore failed after recheck error: {restore_err}")
-    if v_n == "READY":
-        rec["outcome"] = "ready"
-        return v_n, path_n
-    rec["outcome"] = reason or "recheck-declined"
-    gh.pr_edit_body(pr, raw_before)
-    log(f"phase5.5 notes round: recheck declined ({rec['outcome']}); body restored, notes file as before")
+    evidence: dict = {}
+    for attempt in (0, 1):
+        rec["attempts"] = attempt + 1
+        edits = fidelity.fix_pr_copy_notes(
+            llm, raw_before, findings, out_dir, round_num=round_num, name_status=name_status,
+            retry_evidence=evidence or None, attempt=attempt, log=log)
+        if edits is None:
+            rec["outcome"] = "fix-unavailable"
+            return None, None
+        fixed, why = body_edits.apply_edits(raw_before, edits)
+        if fixed is None:
+            rec["outcome"] = f"edit-refused:{why}"
+            log(f"phase5.5 notes round: edit set refused ({why}); body left as is")
+            return None, None
+        added = body_edits.added_comment_markers(raw_before, fixed)
+        if added:
+            rec["outcome"] = "bypass-marker-added"
+            log(f"phase5.5 notes round: edits added {len(added)} HTML comment(s); body left as is")
+            return None, None
+        fixed, restored = restore_manual_testing_section(fixed, raw_before)
+        if restored:
+            log("phase5.5 notes round: reverted fixer edit to ## Manual Testing")
+        if _protected_lines_dropped(raw_before, fixed):
+            rec["outcome"] = "protected-line-dropped"
+            log("phase5.5 notes round: fixer dropped a heading or marker line; body left as is")
+            return None, None
+        body = strip_change_blocks(fixed)
+        body = _apply_backlog_closes(body, plan, log)
+        body = _upsert_no_adr_markers(body, plan)
+        gh.pr_edit_body(pr, body)
+        evidence = {}
+        # try/finally (no BaseException handler): any error, a UsagePause included,
+        # restores the original body and still propagates unchanged.
+        recheck_done = False
+        try:
+            v_n, _tree, path_n, reason = fidelity.body_recheck(
+                llm, git, out_dir, worktree or ".", plan, master_sha, body, prior_body,
+                pr, prior_verdict_path, name_status,
+                res.fidelity.get("plan_hash"), _plan_hash(plan),
+                round_num=round_num, log=log, notes=findings,
+                evidence=evidence, attempt=attempt)
+            recheck_done = True
+        finally:
+            if not recheck_done:
+                rec["outcome"] = "recheck-raised"
+                try:
+                    gh.pr_edit_body(pr, raw_before)
+                except Exception as restore_err:  # keep the original error visible
+                    log(f"phase5.5 notes round: body restore failed after recheck error: {restore_err}")
+        if v_n == "READY":
+            rec["outcome"] = "ready"
+            return v_n, path_n
+        rec["outcome"] = reason or "recheck-declined"
+        gh.pr_edit_body(pr, raw_before)  # restore after decline
+        log(f"phase5.5 notes round: recheck declined ({rec['outcome']}); body restored")
+        if not evidence:
+            break
+        if attempt == 0:
+            log("phase5.5 notes round: retrying once with the recheck evidence")
     return None, None
 _MAX_BEHIND_RETRIES = 3
 _DEP_CATCHUP_KEY = 9   # lost-work key outside the 1..3 push/BEHIND attempt keys
@@ -5537,24 +5562,36 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
     # Notes come from whichever review produced the final verdict: the initial one or
     # a re-review round. current_verdict_path tracks that review's verdict file.
     if final_verdict == "READY WITH NOTES":
-        notes = fidelity.extract_notes(llm, current_verdict_path, log=log, pr_number=pr)
-        note_findings = fidelity.pr_copy_round_findings(notes) if pr else None
+        note_sets: dict = {}
+        notes = fidelity.extract_notes(llm, current_verdict_path, log=log, pr_number=pr,
+                                       sets=note_sets)
+        res.fidelity["bypass_notes"] = [{"title": n["title"], "detail": n.get("detail", "")}
+                                        for n in note_sets.get("bypass", [])]
+        note_findings = (fidelity.pr_copy_round_findings(note_sets.get("rewrite", []))
+                         if pr else None)
         if note_findings is not None:
             v_notes, path_notes = _notes_body_round(
                 llm, git, gh, out_dir, worktree, plan, master_sha, pr, res,
                 current_verdict_path, note_findings, len(rounds) + 1, log)
             if v_notes == "READY":
-                final_verdict = "READY"
-                current_verdict_path = path_notes
-                # Arming reads verdict 2 (tree-gated) over verdict 1, so a READY here
-                # has to land in the verdict-2 slots the way a re-review round's does.
-                res.fidelity["verdict_2"] = v_notes
-                res.fidelity["reviewed_tree_2"] = fidelity.read_reviewed_tree(path_notes)
-                res.fidelity["verdict_path"] = path_notes
-                res.fidelity["review_items"].append(
-                    {**fidelity.verdict_items(path_notes), "remediation_sha": BODY_ONLY_SHA})
-                log("phase5.5 notes round: every pr-copy note resolved; verdict READY")
-                _mark_notes_round_remediation(res.fidelity)
+                notes = [n for n in notes if n.get("kind") == "followup"]
+                if not notes and not note_sets.get("bypass"):
+                    final_verdict = "READY"
+                    current_verdict_path = path_notes
+                    # Arming reads verdict 2 (tree-gated) over verdict 1, so a READY here
+                    # has to land in the verdict-2 slots the way a re-review round's does.
+                    res.fidelity["verdict_2"] = v_notes
+                    res.fidelity["reviewed_tree_2"] = fidelity.read_reviewed_tree(path_notes)
+                    res.fidelity["verdict_path"] = path_notes
+                    res.fidelity["review_items"].append(
+                        {**fidelity.verdict_items(path_notes), "remediation_sha": BODY_ONLY_SHA})
+                    log("phase5.5 notes round: every pr-copy note resolved; verdict READY")
+                    _mark_notes_round_remediation(res.fidelity)
+                else:
+                    res.fidelity["notes_round"]["body_fixed"] = True
+                    log(f"phase5.5 notes round: pr-copy notes resolved in the body; {len(notes)} "
+                        f"followup and {len(note_sets.get('bypass', []))} bypass-request note(s) "
+                        "keep READY WITH NOTES")
         if final_verdict == "READY WITH NOTES":
             filed_notes: list = []
             nums = fidelity.file_note_issues(gh, notes, pr, log=log, filed=filed_notes)

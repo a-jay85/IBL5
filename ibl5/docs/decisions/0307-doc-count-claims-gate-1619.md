@@ -1,6 +1,6 @@
 ---
 description: ADR-0307. A CI gate, bin/check-doc-counts, checks the line, test and byte counts that a PR adds to docs and bin/ comments against the tree. It is on-touch only, like bin/check-prose --since, and a built-in self-test runs in the static-guards job.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # ADR-0307: CI gate for line, test and byte counts in docs
@@ -34,7 +34,7 @@ CI placement has two parts. `--self-test` runs in the `static-guards` job of `.g
 ## Alternatives Considered
 
 - **Full-tree scan with a per-doc allowlist.** Check every doc on every run. Rejected because master holds `96` stale per-file claims, mostly in history docs, so the gate would fail master on day one and the allowlist would drift.
-- **Extend `bin/check-docs`.** Add the rules to the existing doc gate. Rejected because it is a `2669`-line PHP full-scan gate keyed on frontmatter docs. This gate needs removed-line pairing, `bin/` comment scanning and PHP test-method counting. `bin/check-prose` already has the matching on-touch CLI and inline-fixture shape.
+- **Extend `bin/check-docs`.** Add the rules to the existing doc gate. Rejected because it is a PHP full-scan gate keyed on frontmatter docs. This gate needs removed-line pairing, `bin/` comment scanning and PHP test-method counting. `bin/check-prose` already has the matching on-touch CLI and inline-fixture shape.
 
 ## Consequences
 

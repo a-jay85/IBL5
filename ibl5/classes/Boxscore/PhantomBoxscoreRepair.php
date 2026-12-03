@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Boxscore;
 
 use BasketballStats\StatsSanitizer;
+use Boxscore\Contracts\BoxscoreAuditRepositoryInterface;
 
 /**
  * One-shot repair for phantom season-2008 boxscore rows.
@@ -211,7 +212,7 @@ final class PhantomBoxscoreRepair extends \Database\BaseMysqliRepository
         . 'WHERE b2.`game_date` = b.`game_date` AND b2.`visitor_teamid` = b.`visitor_teamid` '
         . 'AND b2.`home_teamid` = b.`home_teamid` AND b2.`game_of_that_day` = b.`game_of_that_day`)';
 
-    private readonly BoxscoreAuditRepository $repository;
+    private readonly BoxscoreAuditRepositoryInterface $repository;
 
     private readonly bool $manageTransaction;
 
@@ -252,7 +253,7 @@ final class PhantomBoxscoreRepair extends \Database\BaseMysqliRepository
      */
     public function __construct(
         \mysqli $db,
-        BoxscoreAuditRepository $repository,
+        BoxscoreAuditRepositoryInterface $repository,
         bool $manageTransaction = true,
         ?array $expectedOverride = null,
     ) {

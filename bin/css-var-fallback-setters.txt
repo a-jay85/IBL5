@@ -1,0 +1,28 @@
+# Reviewed allowlist for bin/check-css-var-fallback.
+# Each property here is set at runtime by PHP (an inline style attribute),
+# so no ibl5/design CSS declares it and its var() calls may omit a fallback.
+# Format: one entry per line, "<--name> <repo-relative setter file>".
+# The gate fails when the setter no longer mentions the name as a whole token.
+# '#' starts a comment. Blank lines are ignored.
+# Never list --page-bg. Pages that skip themeheader() never set it, so its
+# var() calls carry a fallback instead (backlog#1617).
+--team-color-primary ibl5/classes/UI/TableStyles.php
+--team-color-secondary ibl5/classes/UI/TableStyles.php
+--card-border ibl5/classes/Player/Views/CardBaseStyles.php
+--card-accent ibl5/classes/Player/Views/CardBaseStyles.php
+--card-grad-start ibl5/classes/Player/Views/CardBaseStyles.php
+--card-grad-mid ibl5/classes/Player/Views/CardBaseStyles.php
+--card-grad-end ibl5/classes/Player/Views/CardBaseStyles.php
+--card-text ibl5/classes/Player/Views/CardBaseStyles.php
+--card-text-muted ibl5/classes/Player/Views/CardBaseStyles.php
+--team-cell-bg ibl5/classes/UI/TeamCellHelper.php
+--team-cell-color ibl5/classes/UI/TeamCellHelper.php
+--rivalry-color-a ibl5/classes/Rivalries/RivalriesView.php
+--rivalry-color-b ibl5/classes/Rivalries/RivalriesView.php
+--rivalry-text ibl5/classes/Rivalries/RivalriesView.php
+--rivalry-text-shadow ibl5/classes/Rivalries/RivalriesView.php
+--h2h-col-chars ibl5/classes/HeadToHeadRecords/HeadToHeadRecordsView.php
+--h2h-col-count ibl5/classes/HeadToHeadRecords/HeadToHeadRecordsView.php
+--pick-bg ibl5/classes/DraftPickLocator/DraftPickLocatorView.php
+--preview-user-color ibl5/classes/Trading/TradeOfferFormView.php
+--preview-partner-color ibl5/classes/Trading/TradeOfferFormView.php

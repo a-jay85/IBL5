@@ -106,7 +106,7 @@ test.describe('Sortable table functionality', () => {
         const customKeyCells = firstTable.locator(
           `tbody td:nth-child(${streakIdx + 1})[sorttable_customkey]`,
         );
-        expect(await customKeyCells.count()).toBeGreaterThan(0);
+        await expect.poll(() => customKeyCells.count()).toBeGreaterThan(0);
       }
     });
 

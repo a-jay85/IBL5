@@ -34,7 +34,7 @@ test.describe('Homepage flow', () => {
     // Seed/wtdb disagree on story titles — using structural invariant per §1.2 rule 3
     await expect(main.locator('article a[href*="sid="]').first()).not.toBeEmpty();
     // A stray chrome-only render would put zero articles inside the content area.
-    expect(await main.locator('article').count()).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => main.locator('article').count()).toBeGreaterThanOrEqual(1);
   });
 
   test('no PHP errors on homepage', async ({ page }) => {

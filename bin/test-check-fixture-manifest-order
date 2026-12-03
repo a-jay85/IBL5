@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Tests bin/check-fixture-manifest-order (backlog#1627).
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+GATE="$ROOT/bin/check-fixture-manifest-order"
+cd "$ROOT" || exit 2
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+pass=0
+failn=0
+ok() { pass=$((pass + 1)); echo "ok   $1"; }
+fail() { failn=$((failn + 1)); echo "FAIL $1"; }
+check() { # <label> <want-exit> <want-token or -> <got-exit> <output>
+    if [ "$4" = "$2" ]; then ok "$1: exit $2"; else fail "$1: want exit $2, got $4: $5"; fi
+    if [ "$3" != "-" ]; then
+        if grep -qF -- "$3" <<< "$5"; then ok "$1: names '$3'"; else fail "$1: output lacks '$3': $5"; fi
+    fi
+}
+run_body() { # <label> <want-exit> <want-token or -> <manifest body>
+    local f="$TMP/case$((pass + failn)).txt" out rc
+    printf '%s\n' "$4" > "$f"
+    out="$("$GATE" --manifest "$f" 2>&1)"; rc=$?
+    check "$1" "$2" "$3" "$rc" "$out"
+}
+out="$("$GATE" 2>&1)"; rc=$?
+check "C1 real manifest" 0 "5 row(s) fully ordered" "$rc" "$out"
+# C2 and C3 are the two PR 1317 occurrences.
+run_body "C2 PR 1317 fa_offers" 1 "ibl_fa_offers: order-by misses selected column(s): teamid,offer2,offer3,offer4,offer5,offer6" \
+    "ibl_fa_offers | pid,teamid,offer1,offer2,offer3,offer4,offer5,offer6,offer_type | pid,offer_type,offer1 | 1=1"
+run_body "C3 PR 1317 trade_info" 1 "ibl_trade_info: order-by misses selected column(s): itemtype,trade_from,trade_to,approval" \
+    "ibl_trade_info | tradeofferid,itemid,itemtype,trade_from,trade_to,approval | tradeofferid,itemid | tradeofferid IN (7,8)"
+run_body "C4 substring near-miss" 1 "order-by misses selected column(s): offer1" "t | pid,offer1 | pid,offer10,offer_type | 1=1"
+run_body "C5 ASC/DESC and spacing" 0 "1 row(s) fully ordered" "t | pid , teamid |  pid DESC ,teamid   asc | 1=1"
+run_body "C6 letter case" 0 - "t | PID | pid | 1=1"
+run_body "C7 expression column" 1 "not a bare column name: column 'COUNT(*)'" "t | COUNT(*) | pid | 1=1"
+run_body "C8 alias column" 1 "column 'pid AS p'" "t | pid AS p | pid | 1=1"
+run_body "C9 order-by expression" 1 "order-by term 'FIELD(pid'" "t | pid | FIELD(pid,1,2) | 1=1"
+run_body "C10 keyword near-miss" 1 "order-by term 'pid DESCENDING'" "t | pid | pid DESCENDING | 1=1"
+run_body "C11 three fields" 1 "expected 4 pipe-delimited fields, found 3" "t | pid | pid"
+run_body "C12 five fields" 1 "found 5" "t | pid | pid | 1=1 | extra"
+run_body "C13 commented near-miss" 0 "1 row(s) fully ordered" $'# t | pid,teamid | pid | 1=1\n   # indented | a | b\nt | pid | pid | 1=1'
+run_body "C14 zero data rows" 2 "no data rows" $'# only a comment\n'
+out="$("$GATE" --manifest "$TMP/nope.txt" 2>&1)"; rc=$?
+check "C15 missing manifest" 2 "manifest missing" "$rc" "$out"
+for arg in --bogus --manifest; do
+    out="$("$GATE" "$arg" 2>&1)"; rc=$?
+    check "C16 $arg" 2 "usage:" "$rc" "$out"
+done
+run_body "C17 empty order-by" 1 "not a bare column name" "t | pid |   | 1=1"
+run_body "C18 line number of 2nd row" 1 ":2 t2: order-by misses selected column(s): x" $'t1 | pid | pid | 1=1\nt2 | pid,x | pid | 1=1'
+echo "$pass passed, $failn failed"
+[ "$failn" -eq 0 ]

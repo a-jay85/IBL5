@@ -12,7 +12,7 @@ test.describe('Draft Pick Locator flow', () => {
 
   test('has at least 28 team rows', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    expect(await teamRows.count()).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('own picks and traded picks are distinguished', async ({ page }) => {

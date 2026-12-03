@@ -53,6 +53,21 @@ A_PSUB_MIX="diff <(git ls-files $PIPE sort) b $PIPE grep x" # exit-ok: fixture t
 A_REDIR_OUT="cat < <(a) $PIPE grep x" # exit-ok: fixture text for a grep pipe after a redirected process substitution
 N_CONT1="X=\$(git ls-files $PIPE sort) \\"
 N_CONT2="    $PIPE$PIPE X=''"
+T_ASSIGN="x=\$(grep -n anchor \"\$FILE\" $PIPE cut -d: -f1)"
+T_EARLY="x=\$(grep -n anchor \"\$FILE\" $PIPE head -1 $PIPE cut -d: -f1)"
+H_TRUE="Y=\$(git ls-files $PIPE head -n1 $PIPE$PIPE true)"
+H_COLON="Y=\$(git ls-files $PIPE head -n 1 $PIPE$PIPE :)"
+H_QUOTED="line=\"\$(grep '^summary ' \"\$vlog\" $PIPE head -n 1 $PIPE$PIPE true)\""
+H_ECHO="Y=\$(git ls-files $PIPE head -n1 $PIPE$PIPE echo none)"
+H_SEMI="git ls-files $PIPE head -1; git status $PIPE$PIPE true"
+H_AND="git ls-files $PIPE head -1 && git status $PIPE$PIPE true"
+H_TWO="X=\$(git ls-files $PIPE head -1); Y=\$(git ls-files $PIPE head -1 $PIPE$PIPE true)"
+H_DEFAULT="V=\"\${V:-\$(git ls-files $PIPE head -1 $PIPE$PIPE true)}\""
+H_FALL="A=\"\${A:-\$(date)}\"; Y=\$(git ls-files $PIPE head -1 $PIPE$PIPE true)"
+H_CHAIN="Y=\$(git ls-files $PIPE head -1 $PIPE$PIPE echo none $PIPE$PIPE true)"
+TP1="_hr_word=\$(grep '^postplan-fix: holdrepeat result=' \"\$_hr_log\" 2>/dev/null $PIPE tail -n 1 $PIPE sed 's/.*result=//')"
+TP2="    _hr_refire_rc=\$(grep '^postplan-fix: holdrepeat refire rc=' \"\$_hr_log\" 2>/dev/null $PIPE tail -n 1 $PIPE sed 's/.*rc=//')"
+TP3="        $PIPE grep -cE '^[[:space:]]*[0-9]+\\.[[:space:]]+[^[:space:]]')"
 
 REPO=$(mktemp -d)
 NOREPO=$(mktemp -d)
@@ -81,6 +96,11 @@ printf '%s\n' '#!/bin/bash' 'set -euo pipefail' "$A1" >"$REPO/bin/old.sh"
 printf '%s\n' '#!/bin/bash' 'set -eu' "$A1" >"$REPO/bin/arm.sh"
 printf '%s\n' '#!/usr/bin/env python3' '# set -o pipefail' 'x = 1' >"$REPO/bin/tool.py"
 printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/scripts/s.sh"
+mkdir -p "$REPO/bin/test-d"
+printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/bin/test-t"
+printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/bin/tester.sh"
+printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/bin/test-d/a.sh"
+printf '%s\n' '#!/bin/bash' 'set -eu' "$A1" >"$REPO/bin/test-arm"
 git -C "$REPO" add -A
 git -C "$REPO" commit -q -m base
 BASE=$(git -C "$REPO" rev-parse HEAD)
@@ -178,6 +198,26 @@ case_line old-site-not-flagged 0 'OK' bin/old.sh 'y=2'
 case_line outside-bin-passes 0 'OK' scripts/s.sh "$A1"
 case_line non-shell-passes 0 'OK' bin/tool.py "$A1"
 case_line fix-names-rule-doc 1 '.claude/rules/shell-pipefail-grep.md' bin/p.sh "$A1"
+case_line test-path-pipeline-status-passes 0 'OK' bin/test-t "$A1"
+case_line test-path-liveness-probe-passes 0 'OK' bin/test-t "$T_ASSIGN"
+case_line test-path-early-exit-flagged 1 'bin/test-t:4: [early-exit]' bin/test-t "$T_EARLY"
+case_line test-path-default-form-flagged 1 'bin/test-t:4: [default-form]' bin/test-t "$DF1"
+case_line test-prefix-near-miss-flagged 1 'bin/tester.sh:4: [pipeline-status]' bin/tester.sh "$A1"
+case_line test-subdir-near-miss-flagged 1 'bin/test-d/a.sh:4: [pipeline-status]' bin/test-d/a.sh "$A1"
+case_line head-or-true-passes 0 'OK' bin/p.sh "$H_TRUE"
+case_line head-or-colon-passes 0 'OK' bin/p.sh "$H_COLON"
+case_line head-or-true-quoted-passes 0 'OK' bin/p.sh "$H_QUOTED"
+case_line head-or-echo-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_ECHO"
+case_line head-semicolon-or-true-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_SEMI"
+case_line head-and-or-true-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_AND"
+case_line two-heads-last-guarded-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_TWO"
+case_line sed-q-or-true-still-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$E_SED $PIPE$PIPE true"
+case_line default-form-head-or-true-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_DEFAULT"
+case_line guarded-head-falls-through-to-default-form 1 'bin/p.sh:4: [default-form]' bin/p.sh "$H_FALL"
+case_line head-chained-echo-or-true-flagged 1 'bin/p.sh:4: [early-exit]' bin/p.sh "$H_CHAIN"
+case_line tp-post-plan-fleet-result-flagged 1 'bin/p.sh:4: [pipeline-status] _hr_word=' bin/p.sh "$TP1"
+case_line tp-post-plan-fleet-refire-flagged 1 '[pipeline-status] _hr_refire_rc=' bin/p.sh "$TP2"
+case_line tp-plan-now-continuation-flagged 1 "[pipeline-status] $PIPE grep -cE" bin/p.sh "$TP3"
 
 reset_repo
 add bin/p.sh "$N_CONT1"
@@ -189,6 +229,11 @@ reset_repo
 add bin/arm.sh 'set -o pipefail'
 commit_all
 expect newly-armed-full-scan 1 'bin/arm.sh:3: [pipeline-status]' --since="$BASE"
+
+reset_repo
+add bin/test-arm 'set -o pipefail'
+commit_all
+expect newly-armed-test-path-passes 0 'OK' --since="$BASE"
 
 reset_repo
 printf '%s\n' '#!/bin/bash' 'set -Eeuo pipefail' "$A1" >"$REPO/bin/old.sh"

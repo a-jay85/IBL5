@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Player\Stats\Views;
 
-use Player\Stats\PlayerStatsRepository;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\Contracts\PlayerRatingsAndSalaryViewInterface;
 
 /**
@@ -17,9 +17,9 @@ use Player\Stats\Contracts\PlayerRatingsAndSalaryViewInterface;
  */
 class PlayerRatingsAndSalaryView implements PlayerRatingsAndSalaryViewInterface
 {
-    private PlayerStatsRepository $repository;
+    private PlayerStatsRepositoryInterface $repository;
 
-    public function __construct(PlayerStatsRepository $repository)
+    public function __construct(PlayerStatsRepositoryInterface $repository)
     {
         $this->repository = $repository;
     }

@@ -155,6 +155,8 @@ case "${1:-} ${2:-}" in
         _rl paginate; [ -e "$FX/fail.comments" ] && { cat "$FX/fail.comments" >&2; exit 1; }
         jq -s . "$FX/comments.ndjson" ;;
     api\ repos/*/pulls/*)
+        # baseref.hook runs once, on the first .base.ref read after a case creates it.
+        case " $* " in *" .base.ref "*) if [ -x "$FX/baseref.hook" ]; then "$FX/baseref.hook"; rm -f "$FX/baseref.hook"; fi ;; esac
         # .base.ref reads $FX/base; any other --jq (the PR body) reads $FX/body.
         case " $* " in
             *" .base.ref "*) [ -f "$FX/base" ] && cat "$FX/base" ;;
@@ -1644,6 +1646,23 @@ finish_plain_no_wait() {
     refute_out "waiting"
     want_gh "pr merge $PR -R a-jay85/IBL5 --squash --auto --match-head-commit $H"
     [ ! -e "$FX/pf.log" ] || note "prefire-verify ran after a plain approval"
+}
+# Fails when a detached child on a plain approval arms over a --fix-first posted while it
+# reads the diff. That path never waits, so the record lands on a .base.ref read.
+detach_child_plain_fixfirst_wins() {
+    carry_approve detach_child_plain_fixfirst_wins
+    new_commit
+    rm -f "$FX/gh.log"
+    jq -nc --arg b "fix this first"$'\n'"<!-- owner-approve mode=fix-first head=$H -->" \
+        '{user:{login:"owner"},body:$b}' > "$FX/hook.comment"
+    printf '#!/bin/sh\ncat "$FX/hook.comment" >> "$FX/comments.ndjson"\n' > "$FX/baseref.hook"
+    chmod +x "$FX/baseref.hook"
+    run_oa_env HOME="$FX/home" OA_DETACHED_CHILD=1 "$OA" "$PR" --finish --poll=0 --timeout=30
+    [ ! -e "$FX/baseref.hook" ] || note "the base.ref hook never ran"
+    want_rc 4
+    want_out "a newer owner-approve record"
+    refute_gh "--add-label human-approved"
+    refute_gh "--squash --auto"
 }
 # Fails when --finish arms a head whose own diff is not the approved one: the seeded approval
 # names a different 40-hex diff= value. invocation-2-only (the record is hand-seeded).
@@ -3649,7 +3668,7 @@ record_amendments_backfills_once record_amendments_rejects_value_form record_ame
 record_plan_blind_result record_plan_ambiguous_refused record_plans_dir_missing_refused fix_first_plan_ambiguous_warns
 detach_rejects_value_form detach_rejects_combos detach_headless_launches_nothing detach_second_run_busy detach_busy_near_miss
 detach_launches_finish_child detach_finish_launches_no_post detach_submit_argv_env
-detach_child_not_self_live detach_child_refuse_dms detach_child_timeout_dms detach_child_arms_no_dm detach_child_crash_dms
+detach_child_not_self_live detach_child_refuse_dms detach_child_timeout_dms detach_child_arms_no_dm detach_child_crash_dms detach_child_plain_fixfirst_wins
 detach_child_fixfirst_wins detach_child_fixfirst_unread_head_wins detach_child_foreign_fixfirst_ignored
 detach_child_env_unset_arms detach_child_env_empty_arms
 prra_submits_launchd_job prra_busy prra_then_finish_headless_detached_refuses

@@ -596,6 +596,8 @@ _oa_arm_now() {
     if [ "$oa_chain" -eq 1 ]; then _oa_verdict final; fi
     oa_no_wait=1
     _oa_reset "$arm_fp"
+    # No wait runs on this path, so a detached child looks again right before it arms.
+    if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then _oa_child_recheck; fi
     _oa_arm
 }
 _oa_arm() {

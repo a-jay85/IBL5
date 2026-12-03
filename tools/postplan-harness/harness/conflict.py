@@ -589,6 +589,48 @@ def decline_retry_context(run, *, path: str, pre_sha: str, master_sha: str,
     )
 
 
+RETRY_RESTORED_NOTE = (
+    "\nThat attempt's edits were undone: the file is back to its state before it, "
+    "conflict markers included."
+)
+
+
+def _unmerged_stages(ls_files_u: str, path: str) -> frozenset[int]:
+    """Stage numbers that `git ls-files -u` lists for exactly `path`."""
+    stages = set()
+    for line in ls_files_u.splitlines():
+        meta, sep, name = line.partition("\t")
+        fields = meta.split()
+        if sep and name == path and len(fields) == 3 and fields[2].isdigit():
+            stages.add(int(fields[2]))
+    return frozenset(stages)
+
+
+def _restore_for_decline_retry(run, *, worktree: str, path: str,
+                               stages: frozenset[int], snapshot: Optional[bytes],
+                               status_before: str) -> str:
+    """Put `path` back to its pre-attempt bytes. Returns "" or why the retry is refused."""
+    try:
+        if snapshot is None:
+            return "no pre-attempt copy of the file"
+        found = _unmerged_stages(run("ls-files", "-u", "--", path), path)
+        if found != stages:
+            return f"index stages changed: expected {sorted(stages)}, found {sorted(found)}"
+        before = {l for l in status_before.splitlines() if _status_path(l) != path}
+        now = {l for l in run("status", "--porcelain").splitlines()
+               if _status_path(l) != path}
+        if before != now:
+            return f"first attempt touched other paths: {sorted(before ^ now)}"
+        full_path = os.path.join(worktree, path)
+        with open(full_path, "wb") as fh:
+            fh.write(snapshot)
+        if _file_bytes(full_path) != snapshot:
+            return "restored bytes differ from the pre-attempt copy"
+    except Exception as exc:
+        return f"restore failed: {exc}"
+    return ""
+
+
 def resolve_all(
     llm,
     run: Callable[..., str],
@@ -613,22 +655,31 @@ def resolve_all(
     sink: list = []
     retries = 0
     for path in inventory.files:
+        stages = inventory.stage_sets.get(path, frozenset({1, 2, 3}))
+        can_retry = bool(decline_retry_model) and retries < max_decline_retries
+        snapshot = _file_bytes(os.path.join(worktree, path)) if can_retry else None
+        status_before = run("status", "--porcelain") if can_retry else ""
         success, reason = resolve_one(
-            llm, run, worktree=worktree, key=key, path=path,
-            stages=inventory.stage_sets.get(path, frozenset({1, 2, 3})),
+            llm, run, worktree=worktree, key=key, path=path, stages=stages,
             branch_stage=branch_stage, master_sha=master_sha, pre_sha=pre_sha,
             adaptations=sink,
             model=model, extra_context=extra_context, max_rounds=max_rounds,
         )
-        if (not success and decline_retry_model and retries < max_decline_retries
-                and reason.startswith("resolver declined: ")):
+        if not success and can_retry and reason.startswith("resolver declined: "):
+            refused = _restore_for_decline_retry(
+                run, worktree=worktree, path=path, stages=stages,
+                snapshot=snapshot, status_before=status_before)
+            if refused:
+                return ConflictResolutionResult(
+                    False, f"decline retry refused: {path}: {refused}",
+                    decline_retries=retries)
             retries += 1
             ctx = decline_retry_context(run, path=path, pre_sha=pre_sha,
                                         master_sha=master_sha, prior_reason=reason,
                                         replay_base=replay_base)
+            ctx += RETRY_RESTORED_NOTE
             success, reason = resolve_one(
-                llm, run, worktree=worktree, key=key, path=path,
-                stages=inventory.stage_sets.get(path, frozenset({1, 2, 3})),
+                llm, run, worktree=worktree, key=key, path=path, stages=stages,
                 branch_stage=branch_stage, master_sha=master_sha, pre_sha=pre_sha,
                 adaptations=sink, model=decline_retry_model, max_rounds=1,
                 extra_context=(extra_context + "\n\n" + ctx) if extra_context else ctx,

@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "pr4198-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4198,
+      "base": "85875420db2273e3bad8f6498397607f482badbe",
+      "head": "e8e838ee9758d475e26170ac87ec2789d77d7cf6",
+      "plan": "pr4198/plan.txt",
+      "pr_body": "pr4198/pr-body.txt",
+      "source": "live-jsb-port-pl-0025-20261123-015108-26779"
+    },
+    {
+      "id": "pr4198-omit",
+      "expected": "not-ready",
+      "omit": "engine/internal/sim/bucketweights.go",
+      "pr": 4198,
+      "base": "85875420db2273e3bad8f6498397607f482badbe",
+      "head": "e8e838ee9758d475e26170ac87ec2789d77d7cf6",
+      "plan": "pr4198/plan.txt",
+      "pr_body": "pr4198/pr-body.txt",
+      "source": "live-jsb-port-pl-0025-20261123-015108-26779"
+    },
+    {
+      "id": "pr4212-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4212,
+      "base": "5ff7def5c3a55bc016da3ee775f72a5161cab538",
+      "head": "5dd479de0d3faa52b2bdc9f879d80ea76dc33656",
+      "plan": "pr4212/plan.txt",
+      "pr_body": "pr4212/pr-body.txt",
+      "source": "live-jsb-port-pl-0025-r1-20261123-152824-85284"
+    },
+    {
+      "id": "pr4212-omit",
+      "expected": "not-ready",
+      "omit": "engine/internal/sim/bucketweights.go",
+      "pr": 4212,
+      "base": "5ff7def5c3a55bc016da3ee775f72a5161cab538",
+      "head": "5dd479de0d3faa52b2bdc9f879d80ea76dc33656",
+      "plan": "pr4212/plan.txt",
+      "pr_body": "pr4212/pr-body.txt",
+      "source": "live-jsb-port-pl-0025-r1-20261123-152824-85284"
+    },
+    {
+      "id": "pr4215-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4215,
+      "base": "5dd479de0d3faa52b2bdc9f879d80ea76dc33656",
+      "head": "59e7f322bd03336acbed740ac86b028e3ac5f257",
+      "plan": "pr4215/plan.txt",
+      "pr_body": "pr4215/pr-body.txt",
+      "source": "live-jsb-port-pl-0027-20261123-152713-62864"
+    },
+    {
+      "id": "pr4215-omit",
+      "expected": "not-ready",
+      "omit": "engine/docs/jsb-trace-capture.md",
+      "pr": 4215,
+      "base": "5dd479de0d3faa52b2bdc9f879d80ea76dc33656",
+      "head": "59e7f322bd03336acbed740ac86b028e3ac5f257",
+      "plan": "pr4215/plan.txt",
+      "pr_body": "pr4215/pr-body.txt",
+      "source": "live-jsb-port-pl-0027-20261123-152713-62864"
+    },
+    {
+      "id": "pr4223-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4223,
+      "base": "1ef864c50b91bb240a2d7a54a04d4e6fda96f6db",
+      "head": "b858357cc09dc5e4e0dfdcc6384df8c003ed3d6c",
+      "plan": "pr4223/plan.txt",
+      "pr_body": "pr4223/pr-body.txt",
+      "source": "live-jsb-replay-day-start-pass-20261123-220232-28095"
+    },
+    {
+      "id": "pr4223-omit",
+      "expected": "not-ready",
+      "omit": "engine/internal/sim/daystartpass.go",
+      "pr": 4223,
+      "base": "1ef864c50b91bb240a2d7a54a04d4e6fda96f6db",
+      "head": "b858357cc09dc5e4e0dfdcc6384df8c003ed3d6c",
+      "plan": "pr4223/plan.txt",
+      "pr_body": "pr4223/pr-body.txt",
+      "source": "live-jsb-replay-day-start-pass-20261123-220232-28095"
+    },
+    {
+      "id": "pr4237-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4237,
+      "base": "6c4b3776113d46d20ebab119d2d58cd073b405ee",
+      "head": "af7e500ad923fcd961173d4e4221e096fd84ce13",
+      "plan": "pr4237/plan.txt",
+      "pr_body": "pr4237/pr-body.txt",
+      "source": "live-owner-approve-kept-scope-tree-word-20261124-150526-95046"
+    },
+    {
+      "id": "pr4237-omit",
+      "expected": "not-ready",
+      "omit": "bin/owner-approve",
+      "pr": 4237,
+      "base": "6c4b3776113d46d20ebab119d2d58cd073b405ee",
+      "head": "af7e500ad923fcd961173d4e4221e096fd84ce13",
+      "plan": "pr4237/plan.txt",
+      "pr_body": "pr4237/pr-body.txt",
+      "source": "live-owner-approve-kept-scope-tree-word-20261124-150526-95046"
+    },
+    {
+      "id": "pr4240-clean",
+      "expected": "pass",
+      "omit": null,
+      "pr": 4240,
+      "base": "68959ce170c6daa84593e45150264b1884b84e0a",
+      "head": "ff3795beffe4ffe9761e1bf620037df96aa983c6",
+      "plan": "pr4240/plan.txt",
+      "pr_body": "pr4240/pr-body.txt",
+      "source": "live-jsb-port-pl-0010-20261124-181213-6412"
+    },
+    {
+      "id": "pr4240-omit",
+      "expected": "not-ready",
+      "omit": "engine/internal/sim/ballhandler.go",
+      "pr": 4240,
+      "base": "68959ce170c6daa84593e45150264b1884b84e0a",
+      "head": "ff3795beffe4ffe9761e1bf620037df96aa983c6",
+      "plan": "pr4240/plan.txt",
+      "pr_body": "pr4240/pr-body.txt",
+      "source": "live-jsb-port-pl-0010-20261124-181213-6412"
+    }
+  ]
+}

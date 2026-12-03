@@ -1,0 +1,62 @@
+<!-- merge-digest:begin -->
+## Merge digest
+
+**What changed:** The sim engine's and-one floor redraw now goes through a small helper that scales one random draw, and a new test replays the native JSB capture to prove the floor takes exactly one draw with the captured value.
+
+**Why:** The plan ports parity row pl-0025 and pins it to the native capture so the trace-pinned evidence check can clear the hold with no reviewer.
+
+**Watch:** `TestTracePinnedPl0025ScaledDraw` skips when `JSB_TRACE_CAPTURE_DIR` is unset, per plan Verification Matrix row 4, so a run without the capture checks only `TestBucket3WeightFloorUsesScaledDraw`.
+
+**Touches:** engine/internal/sim/bucketweights.go, engine/internal/sim/tracepinned_pl0025_test.go, engine/trace-evidence/jsb-port-pl-0025.json
+
+**Machine-authored fixes:** pending — Phase 6.5 has not run
+<!-- merge-digest:end -->
+
+## Summary
+- Adds an unexported `scaledDraw(u, scale)` helper in `engine/internal/sim/bucketweights.go`. It multiplies a uniform draw by a scale.
+- The floor branch of `bucket3Weight` now calls `scaledDraw(r.Float64(), andOneBucketFloor)`. The caller still takes the draw itself, so the draw count and arithmetic stay the same.
+- Replaces the old trailing comment on that line with a plain one, `floor redraw: U[0, andOneBucketFloor)`.
+- Adds `engine/internal/sim/tracepinned_pl0025_test.go`. It replays each record of the native capture `pl-0025.jsonl` through `scaledDraw`. It checks the draw count and the raw draw value against the capture.
+- Capture records at the and-one floor scale also replay through `bucket3Weight`, so the real call site is held to the same one-draw contract.
+- Adds a unit test for the floor branch of `bucket3Weight`. It covers the half-court floor case and the positive branch, which takes no draw.
+- Adds the trace evidence file for this branch, which records the capture hash, the test file and the ported file.
+- No GM-visible behavior change. Sim output should be identical, since only the helper and a comment move.
+
+## Declared scope
+- `engine/internal/sim/bucketweights.go`
+- `engine/internal/sim/tracepinned_pl0025_test.go`
+
+<!-- scope-notes:begin -->
+## Unplanned changes
+The plan did not name these changed paths. A path counts as named when a plan Critical File, a Verification Matrix test path or a `## Declared scope` bullet covers it. Auto-merge is not held on them. Riskiest first.
+- `engine/trace-evidence/jsb-port-pl-0025.json` +20/-0: records the capture hash and test blob that prove the trace-pinned test for this port.
+<!-- scope-notes:end -->
+
+**Merge danger:** Door: two-way · Blast radius: module · Why: mechanical: no one-way trigger in the realized diff
+**How to revert:** Open a PR with `git revert <merge-sha>`.
+
+<!-- manual-confirmation:begin -->
+## Manual confirmation needed
+
+> **Decision:** Merge once the trace-pinned evidence check reports ok; that check clears this hold with no reviewer.
+<!-- manual-confirmation:end -->
+
+## Manual Testing
+
+No manual testing needed — all changes are covered by automated tests.
+
+<!-- plan-checks:begin -->
+<details><summary>Plan checks for CI (read by the Plan checks job)</summary>
+
+```text
+plan-checks v1 sha256=00090c08508a012e9432fafccdb4f55c312df4eee1aeeb478f43400207b9284a rows=3 mutations=1
+eNqlkFtLwzAYhv9KCLIDbN3BTXDgxU6Cgji7Di9ES0w+27D0i+SwXoz9d0Mnguio4F1I8r7Pw7un
+hXfMSY2WTp72lOfAt3RCuSCAmUQgjQbJNHFgHely7dFdDUjXeCTNlyRczjzfgjt/BJnl7lppbTYW
+7JozBWJhWHnWJFFPogODTPWsLGiHvkkFgXEEfHvsvVZ1ZdVmo0yH3wVzPA/fDThvkNiv6paJApC5
+i1Gr3SEMxT3CUafyaIesgXfFONSnxWX/jm1hnTMDD56ZoFTldRmyQ3p4rs6fGxWifqHdf0dCXxzR
+nV+JgIHgye16libxdL5M59NVsomX6eImrtNJTNhkJRFBrFS/Pxz/xWR0yuQH7ETBuFpxRyeDwwf4
+ptCF
+```
+
+</details>
+<!-- plan-checks:end -->

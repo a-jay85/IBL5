@@ -1,0 +1,54 @@
+<!-- merge-digest:begin -->
+## Merge digest
+
+**What changed:** The engine now has a test that fails when the pl-0027 capture starts carrying record values, and the capture runbook says this row is blocked until then.
+
+**Why:** The pl-0027 capture holds only raw args and draws, so no Go port can be checked against it, and the plan chose to record the stop.
+
+**Watch:** `TestCaptureLimitPl0027NoFieldInputs` skips in CI because `JSB_TRACE_CAPTURE_DIR` is unset there, so only a local run with the private capture exercises it.
+
+**Touches:** engine/internal/sim/capturelimit_pl0027_test.go, engine/docs/jsb-trace-capture.md
+
+**Machine-authored fixes:** pending — Phase 6.5 has not run
+<!-- merge-digest:end -->
+
+## Summary
+- Adds a "Rows blocked on a richer capture" section to `engine/docs/jsb-trace-capture.md`. It explains that the pl-0027 capture holds only raw `args` and `rand` draws on entry and only `ret` on exit, so no Go port can be pinned against it yet.
+- The section notes that the Go engine has no sim-day record loop to host a port. The fix belongs on the jsb-native side: recapture with record values read on entry and written on exit.
+- Bumps `last_verified` in that doc to 2026-11-23.
+- Adds `engine/internal/sim/capturelimit_pl0027_test.go`. It holds no port.
+- A key-check helper, `extraCaptureKeys`, is covered by synthetic cases: allowed keys only, extra keys, sorted output, an empty object and a non-object. These run without the private capture.
+- A live test, `TestCaptureLimitPl0027NoFieldInputs`, reads `pl-0027.jsonl`. It skips when the capture is absent. It fails if a recapture adds field keys to `in` or `out`, which signals that pl-0027 is ready for a trace-pinned port that replaces this file.
+- No PHP, CSS or migration changes. A league GM sees no difference.
+
+**Merge danger:** Door: two-way · Blast radius: module · Why: Adds one Go test file and a docs section. No runtime code, data or schema changes.
+**How to revert:** `git revert <merge-sha>`. No migration, prod sync or config is touched.
+
+<!-- manual-confirmation:begin -->
+## Manual confirmation needed
+
+> **Decision:** Merge if you accept recording pl-0027 as blocked on a richer jsb-native capture, with no Go port and no trace-pinned evidence in this PR.
+<!-- manual-confirmation:end -->
+
+## Manual Testing
+
+No manual testing needed — all changes are covered by automated tests.
+
+<!-- plan-checks:begin -->
+<details><summary>Plan checks for CI (read by the Plan checks job)</summary>
+
+```text
+plan-checks v1 sha256=53177527f1ddaa9fd8466589e04181c026578321c07ee6221ffe779a9b749825 rows=6 mutations=4
+eNrVU91v2jAQ/1dOblVaCZNSdUND6gNjncRaTQjY01ij4Bypi2NntpNu6/jf53wApSwd0vqwvUSO
+7+73cb57IHFqA8uVNKT7+YGwW2QL0iUsBJQRlwhHRxApsGgsUKZSaS/aQHUqoXEzcZf9ILGpxmse
+czsUp6dnnSv83s9RDhvQ8ri0qGUgPMNjjzTJnAt08CX2dpSVSCJH8pMCys9pW5FyhXFg2a2r1OiS
+JOA3q4MmSC5cTGMiAoabqLtex9S9u2+TZfP/MVfIR633snZWbw1lBjSFD+O3/mTU61/6/d5w8ml0
+6b8bjH7jO3ve+kf1nqMIBzJJrdn1Dz8hcmqBfgVKoUHdZ3w1GDZeoi93Zuaem2FrvODJYN6bGZT2
+2DZhShJB86LWnVFSTMnJVs88D4yrAI2xyjBc9+x8q2cr2Y2bgwMYqXsDM6HYAkNQEgLQ3CVqqJQ6
+45WPUDHjOWW0kEareCsOdxw/l7myuAf1lrUn+WtrHbL8UpyrfXYkfxz47C9mXqbxZr92yf6VESxl
+ntfJ3FFSZ/RVHUJZ/sNN5OFxpOax+xGw76ifTEmlIkNby/36EfdLz2xBv8Lco/l7bUEpu/NI9oxL
+r1g7mmhl0D2T4ZLhRRwY5zgXscnIkZ8mUCoVNTYQKNGYNcWbYugz0m0vfwGs2Dwe
+```
+
+</details>
+<!-- plan-checks:end -->

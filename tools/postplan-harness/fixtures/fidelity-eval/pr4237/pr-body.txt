@@ -1,0 +1,62 @@
+<!-- merge-digest:begin -->
+## Merge digest
+
+**What changed:** The owner-approve script can now arm a PR whose re-review said NOT READY, but only when post-plan marked every remaining blocker as new scope the owner asked for.
+
+**Why:** The plan wants owner-approved PRs like PR 4214 to arm after a kept-scope downgrade, while the re-review tree line keeps the reviewer's real word for audit.
+
+**Watch:** `_oa_kept_scope_fingerprint` in `bin/owner-approve` is now the only thing between a NOT READY re-review and auto-merge, so any change to the kept-scope text in `harness/fidelity.py` needs the coupling test to stay green.
+
+**Touches:** bin/owner-approve, bin/test-owner-approve, tools/postplan-harness/tests/test_owner_approve_kept_scope_coupling.py
+
+**Machine-authored fixes:** pending — Phase 6.5 has not run
+<!-- merge-digest:end -->
+
+## Summary
+- `bin/owner-approve` used to refuse any sticky verdict whose re-reviewed tree word was `NOT READY`. It now accepts that word in one case: the sticky matches the shape post-plan writes when it downgrades a verdict for new scope the owner asked for.
+- Adds `_oa_kept_scope_fingerprint`, which checks that shape. The comment above it names `_apply_kept_downgrade` in `tools/postplan-harness/runner.py` as the only writer. The sticky must end with the `pr-ready-verdict` marker. The last line before the marker must be exactly the banner word plus the kept-scope phrase. A `### Kept new scope (you asked for this)` heading must sit outside any code fence and be followed by an item line. An unclosed fence is refused.
+- Every other `NOT READY` tree word still refuses with the same message as before.
+- `bin/test-owner-approve` gains fixture cases for the accepted shape and for refusals. The refusals cover a missing heading, an empty section, a missing terminal phrase, a heading or phrase spoofed inside a fence or item quote, an unclosed fence, a banner/terminal word mismatch, and near-miss tree and terminal wording. It also gains a replay of the PR 4214 sticky's line order.
+- The test file hardcodes its own copy of the heading and phrase, so a drifted constant in `bin/owner-approve` turns the accept case and the replay red.
+- `bin/test-owner-approve` now loops over `${OA_TEST_CASES:-$CASES}`, so a single case can be run on its own. With the variable unset, every case runs as before.
+- Adds `tools/postplan-harness/tests/test_owner_approve_kept_scope_coupling.py`. It pins the shell heading and phrase to what `harness/fidelity.py` renders. It also checks that the shell function accepts a rendered sticky and refuses a phrase spoofed mid-body.
+- This loosens an approval gate, so the plan marks it for a human to review and merge.
+
+**Merge danger:** Door: two-way · Blast radius: site-wide · Why: Loosens one owner-approve refusal rule in a dev script; a revert restores the old strict refusal and nothing persistent is written.
+**How to revert:** `git revert <merge-sha>` restores the strict refusal of every `NOT READY` re-review; no migration, prod sync or config is touched.
+
+<!-- manual-confirmation:begin -->
+## Manual confirmation needed
+
+> **Decision:** Merge if you accept that owner-approve may arm a PR whose re-review said NOT READY when post-plan's kept-scope downgrade wrote the verdict for new scope you asked for.
+<!-- manual-confirmation:end -->
+
+## Manual Testing
+
+No manual testing needed — all changes are covered by automated tests.
+
+<!-- plan-checks:begin -->
+<details><summary>Plan checks for CI (read by the Plan checks job)</summary>
+
+```text
+plan-checks v1 sha256=5b0fdf97b56efda95bc680886e81c8d1e39d9436668a7b4f40ff27942cd539dd rows=17 mutations=15
+eNrNV2tP2zAU/St3QYKVNWtT+gCmfECsGggJEK00TZRlaXJLoqZ2FjuUCthvn+OkNC2lNWvV8SkP
+O+eee66de/ygDWJuc58Sph1eP2iOh05fO9Qujqx2s9W2jo9azZbZx5BbzKEhWrbjiAcGXZ+UODKu
+0yHBSLfDMKJ3qBW1nh+gAEjGZ4cGNnc8MdbRzi/acNU8+vqjoxXEQIRhYDs4PaTTXi8bpkMxtKc9
+FRUIEmp5aLs+uV2Jo9+DjwyRFID2JSCYYExRnXkvOVbVOOIg5COLoZMIvzLNwCd47d+AacI48+1t
+SN/CJzBu4A+Ufurwq1SAJKUXmcwHmZ4s06splyD0IpvhSqkJfTlGA0EgJccluSGNXOho0IkrZaOa
+3KWhCrO1yb6dkK+rkWchpT2rh8TBlSsjUQrgUMJ9EuMUxTSCCfL6TLLxFpKEciuwGV/bCvpgCkHF
+noMH4IKa/wW6Edp9eFq0XF6tyFwUmeW+WpYxcQLK0F1vNfDe5zMbYFyL8jPDAzWGSe7WwGcyzDtY
+7flvO5r8jb74Fh4fYc6076ftExA/32ZrfjQpi1FW04VHmIlD0I4ShTbRMTrabo6qoUhVKOcTO1gT
+0zXV0Scu3o8Rigv2mAA3cklX1JKWMUdWtSLAVslWBDhrXrat1vHFZdM6EUU4Pf9m7mxtbcGZiAYE
+hyAjwscRjcFmfXShRyPgns8KO1PZv4qlDJVKMO0THBc4pQErhZRxEYronh0RFFUWPTIccY+SPdAH
+ya3QAPTfkFyZVMSSaVtZ2lZOP4fGoSjO7edwBHo/K8a/SHZ5ciVqY+5wD4GSYATdgDr9pIX3xBIQ
+VwZ2hAt0Wgow/j4Vp7Z5cTI78Y4W1AKs/EKqb16rzF2L/Sn2f4SummjzrN6UErMTOp3dbEqaaWPz
+mUoHo5rg//AohjApN/IhOxkN3JXORSQeTA4xi7FUjjApXFUFTvG0kSLWFAkuM/gpWl0FTclxp3gN
+dbzl5jiF3FeBVHWiKeSBCqSidUwRx75rMeSbXFcGbCgBv8EjZbgVFVwlG5IB5nfOsrn5bbFZA5AR
+qG2awKTJZgzqm2Ywp3VlVBqbpjLpLRmD/B5nHgaBbHWg6wzvMPL5yBwKFsn/VrxKxs2uzTzxgPdO
+ELtoto4r5b1qsXVslA/K4lKplBvwomMtW8OVsmwpd9qh8fQXGNSGCg==
+```
+
+</details>
+<!-- plan-checks:end -->

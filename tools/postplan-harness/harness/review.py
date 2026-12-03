@@ -389,6 +389,13 @@ def aggregate_votes(findings: list[Finding], seat_votes: list[dict]) -> list[dic
     return records
 
 
+def _withheld_note(gaps: list[str]) -> str:
+    """Body for a clean delta review that must not claim the head (backlog#2101)."""
+    return ("Delta review: the files changed since the last review have no new issues. "
+            "This head is not marked as reviewed, because an earlier review in this run "
+            "was incomplete: " + ", ".join(gaps) + ".")
+
+
 def _reused_note(reused: list[Finding]) -> str:
     if not reused:
         return ""
@@ -540,7 +547,8 @@ class ReviewPhase:
 
     def run(self, meta: dict, cls: Classification, plan: PlanInfo,
             reused: list[Finding] | None = None, *,
-            security_model: str | None = None) -> tuple[list[Finding], dict, list[dict], list[str]]:
+            security_model: str | None = None,
+            prior_gaps: list[str] | tuple[str, ...] = ()) -> tuple[list[Finding], dict, list[dict], list[str]]:
         gates = self.gates(cls)
         # A fix-round security recheck: the seat runs on `security_model` even when the
         # gate is off, and reused security findings are not counted as already reviewed.
@@ -639,14 +647,22 @@ class ReviewPhase:
         # Interdiff mode: findings on unchanged files were posted by the run that produced
         # them; they are never re-posted, and their presence rules out "No issues found.".
         reused_code = [f for f in (reused or []) if f.source == "code-review"]
+        # Earlier review gaps in this run (backlog#2101): a degraded first review or a
+        # 4.5b delta review that raised left files unreviewed, so a delta review that
+        # saw only the changed files cannot claim the whole head.
+        gaps = list(dict.fromkeys(prior_gaps))
+        head_covered = not code_degraded and not gaps
         reused_sec = kept_sec
         if code:
             self.gh.post_review_findings(pr, sha, "Code review", code,
-                                         covers_head=not code_degraded)
+                                         covers_head=head_covered)
         elif code_degraded:
             _post_code_review_summary("Review unavailable - unparseable output from: "
                                       + ", ".join(code_degraded) + _reused_note(reused_code),
                                       covers_head=False)
+        elif gaps:
+            withheld = _withheld_note(gaps) + _reused_note(reused_code)
+            _post_code_review_summary(withheld, covers_head=False)
         elif reused_code:
             _post_code_review_summary(_reused_note(reused_code).strip())
         else:

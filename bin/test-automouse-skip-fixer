@@ -440,6 +440,7 @@ test_main_changed() {
 }
 
 test_head_moved() {
+    local other_log
     fx_setup
     fx_claude 'add_block; cd "$WORKTREE" && echo c > c.txt && git add c.txt && git commit -q -m session; fixed'
     fx_go
@@ -449,7 +450,8 @@ test_head_moved() {
     fx_claude 'add_block; cd "$WORKTREE" && git checkout -q -b other && echo c > c.txt && git add c.txt && git commit -q -m session; fixed'
     fx_go
     post_has "session left the branch" "post holds session left the branch"
-    if git -C "$WTD" log other --format=%s 2>/dev/null | grep -qx session; then ok "other branch keeps its commit"; else bad "other branch lost its commit"; fi
+    other_log=$(git -C "$WTD" log other --format=%s 2>/dev/null) || other_log=""
+    if grep -qx session <<< "$other_log"; then ok "other branch keeps its commit"; else bad "other branch lost its commit"; fi
 }
 
 test_loosen() {
@@ -494,7 +496,7 @@ test_ship_fails() {
     printf 'exit 9\n' > "$T/mode.post-plan-now"
     fx_go
     post_has "verified but not shipped" "post holds verified but not shipped"
-    if git -C "$WTD" log -1 --format=%s | grep -q 'skip fixer additions'; then ok "worktree keeps the test commit"; else bad "worktree lost the commit: $(git -C "$WTD" log -1 --format=%s)"; fi
+    if grep -q 'skip fixer additions' <<< "$(git -C "$WTD" log -1 --format=%s)"; then ok "worktree keeps the test commit"; else bad "worktree lost the commit: $(git -C "$WTD" log -1 --format=%s)"; fi
     [ -f "$WTD/ibl5/tests/Foo/FooTest.php" ] && ok "added test file is in the worktree" || bad "added test file is gone"
 }
 

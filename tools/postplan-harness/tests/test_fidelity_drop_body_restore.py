@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import fix_round
+from harness import fix_round, usage_pause
 from harness.classify import MANUAL_TESTING_SENTINEL
 from harness.adapters.ghad import RecordingGh
 from harness.state import HarnessError, UsageLedger
@@ -61,9 +61,9 @@ def _drive(tmp_path, monkeypatch, pr, fake, expect_raise=None, with_push=False):
         args = (llm, str(tmp_path), str(tmp_path), git, gh, _plan(), "diff", _PRE, pr,
                 "dead" * 10, TREE_1, False, lines.append, res)
         if expect_raise:
-            with pytest.raises(HarnessError) as ei:
+            with pytest.raises((HarnessError, usage_pause.UsagePause)) as ei:
                 runner._run_fidelity(*args)
-            assert ei.value.kind == expect_raise
+            assert getattr(ei.value, "kind", "usage-pause") == expect_raise
         else:
             runner._run_fidelity(*args)
     finally:
@@ -169,3 +169,26 @@ def test_dropped_body_saved_under_phase55_attempt_dir(tmp_path, git_shim, monkey
     saved = tmp_path / "phase5.5-round1-attempt1" / fix_round.BODY_DISCARD_BASENAME
     assert saved.read_text() == _CLAIM
     assert not (tmp_path / fix_round.BODY_DISCARD_BASENAME).exists()
+
+
+def test_usage_pause_restores_full_body_before_propagating(tmp_path, git_shim, monkeypatch):
+    def fake(n, gh, git, outcome):
+        gh.live = _CLAIM
+        raise usage_pause.UsagePause("fidelity-remediation")
+
+    gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99609, fake,
+                                      expect_raise="usage-pause")
+    assert gh.live == _PRE
+
+
+def test_usage_pause_after_push_reverts_only_manual_testing(tmp_path, git_shim, monkeypatch):
+    monkeypatch.setattr(runner, "_push_with_gate_fix", lambda *a, **kw: "b" * 40)
+
+    def fake(n, gh, git, outcome, push):
+        push()
+        gh.live = _CLAIM_MT
+        raise usage_pause.UsagePause("fidelity-remediation")
+
+    gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99610, fake,
+                                      expect_raise="usage-pause", with_push=True)
+    assert gh.live == _CLAIM

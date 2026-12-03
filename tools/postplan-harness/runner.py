@@ -4281,6 +4281,26 @@ def _restore_round_body(gh, pr, raw_before_round, *, out_dir, round_num, attempt
     return r.get("reason") in ("restored", "unchanged")
 
 
+def _undo_dropped_attempt(gh, pr, raw_before_round, *, pushed, out_dir, round_num,
+                          attempt, log, why) -> None:
+    """Undo a Phase 5.5 fixer's body edits after its attempt raised.
+
+    Only a successful push lands a fix: a local commit the remote never saw leaves the
+    fixer's body edits describing nothing on the PR, so the whole body goes back. After
+    a push, or when that restore fails, only ## Manual Testing is reverted."""
+    if not pushed and _restore_round_body(
+            gh, pr, raw_before_round, out_dir=out_dir, round_num=round_num,
+            attempt=attempt, log=log, why=why):
+        return
+    if raw_before_round and "## Manual Testing" in raw_before_round:
+        live = gh.pr_body_fresh()
+        if live:
+            fixed, reverted = restore_manual_testing_section(live, raw_before_round)
+            if reverted:
+                gh.pr_edit_body(pr, fixed)
+                log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+
+
 def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
     """One headless fixer attempt for a local-gate denial, or None when ineligible.
 
@@ -5044,19 +5064,20 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     push=_round_push,
                     pr_number=pr, model=model, work_list=work, outcome=outcome,
                     withheld=withheld, prior_denial=gate_denial)
+            except usage_pause.UsagePause:
+                # A pause is a BaseException, so the HarnessError branch never sees it.
+                # The resumed run would snapshot the fixer's body as its baseline.
+                try:
+                    _undo_dropped_attempt(gh, pr, raw_before_round, pushed=bool(pushed_shas),
+                                          out_dir=out_dir, round_num=round_num,
+                                          attempt=attempt, log=log, why="usage-pause")
+                except Exception as undo_err:  # noqa: BLE001 - the pause must propagate
+                    log(f"phase5.5 round {round_num}: body restore failed on pause: {undo_err}")
+                raise
             except HarnessError as e:
-                # Only a successful push lands a fix: a local commit the remote never
-                # saw leaves the fixer's body edits describing nothing on the PR.
-                _dropped = (not pushed_shas) and _restore_round_body(
-                    gh, pr, raw_before_round, out_dir=out_dir, round_num=round_num,
-                    attempt=attempt, log=log, why=e.kind)
-                if not _dropped and raw_before_round and "## Manual Testing" in raw_before_round:
-                    _live = gh.pr_body_fresh()
-                    if _live:
-                        _fixed, _rev = restore_manual_testing_section(_live, raw_before_round)
-                        if _rev:
-                            gh.pr_edit_body(pr, _fixed)
-                            log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+                _undo_dropped_attempt(gh, pr, raw_before_round, pushed=bool(pushed_shas),
+                                      out_dir=out_dir, round_num=round_num,
+                                      attempt=attempt, log=log, why=e.kind)
                 if e.kind in ("push-failed", "remote-unreachable"):
                     raise
                 # Keep the hook's own words: "local-gate" alone does not say which hook

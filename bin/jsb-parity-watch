@@ -293,12 +293,31 @@ route_field() {
 
 # route_slug: the record's slug, else the slug in the log's last automouse kick
 # line. Anything outside the slug alphabet counts as no slug.
+route_latest_log() {
+    trap - ERR
+    local lf="$1" base ts f next
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        base="${lf##*/}"
+        ts="${base#plan-now-}"; ts="${ts%.log}"
+        [ "$base" = "plan-now-$ts.log" ] || break
+        next=""
+        for f in "$PLANNOW_DIR"/plan-now-*.log; do
+            if [ "$f" = "$lf" ] || [ ! -f "$f" ]; then continue; fi
+            if grep -q "^plan-now: identity [^ ]* resume_of=$ts " "$f" 2>/dev/null; then next="$f"; fi
+        done
+        [ -n "$next" ] || break
+        lf="$next"
+    done
+    printf '%s' "$lf"
+    return 0
+}
+
 route_slug() {
     trap - ERR
     local slug lf
     slug=$(route_field slug)
     if [ -z "$slug" ]; then
-        lf=$(route_field log)
+        lf=$(route_latest_log "$(route_field log)")
         if [ -f "$lf" ]; then
             slug=$(sed -n 's/^plan-now: automouse kick started: run plan \([^ ,]*\),.*$/\1/p' "$lf" 2>/dev/null | tail -n 1) || slug=""
         fi
@@ -390,7 +409,7 @@ route_active() {
 # route_verdict: one line "<verdict> <action> <reason>" for the route record.
 route_verdict() {
     trap - ERR
-    local row fired attempt slug lf label age out verdict action reason done_fresh=0
+    local row fired attempt slug lf latest label age out verdict action reason done_fresh=0
     if [ ! -f "$ROUTE_FILE" ]; then echo "none - -"; return 0; fi
     row=$(route_field row)
     fired=$(route_field fired_at)
@@ -406,6 +425,12 @@ route_verdict() {
     slug=$(route_slug)
     lf=$(route_field log)
     label=$(route_field label)
+    # plan-now resumes a paused run under a new log and label. Judge the newest one.
+    latest=$(route_latest_log "$lf")
+    if [ "$latest" != "$lf" ]; then
+        lf="$latest"
+        label="${latest##*/}"; label="com.ibl5.${label%.log}"
+    fi
     age=$((NOW - fired))
     if [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; then
         done_fresh=1

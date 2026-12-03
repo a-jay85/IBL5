@@ -821,6 +821,14 @@ jobs:
         run: |
           bin/test-check-loop-stdin-consumed-by-child
           bin/check-loop-stdin-consumed-by-child --stats
+      # failure-path-send-dm: a script that defines send_dm sets a nonzero status
+      # it later exits with, but sends no DM on that path (backlog#1642). Whole-tree
+      # scan of bin/; the harness runs first so a broken parser fails loudly.
+      - name: Check failure statuses send a DM
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-failure-path-send-dm
+          bin/check-failure-path-send-dm --all
       # git-name-only-quoting: git quotes non-ASCII, quote and backslash names in
       # --name-only, --name-status and ls-files output unless -z is passed
       # (backlog#1628). This job checks out at depth 1, so the diff-only gate runs

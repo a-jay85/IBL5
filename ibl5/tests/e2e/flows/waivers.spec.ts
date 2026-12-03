@@ -79,7 +79,7 @@ test.describe('Waivers: view switcher tabs', () => {
 
   test('view switcher tabs are present', async ({ page }) => {
     const tabs = page.locator('.ibl-tab');
-    expect(await tabs.count()).toBeGreaterThanOrEqual(4);
+    await expect.poll(() => tabs.count()).toBeGreaterThanOrEqual(4);
   });
 
   test('clicking tab switches displayed table', async ({ page }) => {

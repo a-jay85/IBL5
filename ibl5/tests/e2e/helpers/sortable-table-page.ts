@@ -19,7 +19,7 @@ export async function assertSortableTablePage(
   await expect(page.locator('.ibl-data-table').first()).toBeVisible();
   await expect(page.locator('.ibl-data-table tbody tr')).not.toHaveCount(0);
   // minRows is a hard lower bound on team/data rows
-  expect(await page.locator('.ibl-data-table tbody tr').count())
+  await expect.poll(() => page.locator('.ibl-data-table tbody tr').count())
     .toBeGreaterThanOrEqual(opts.minRows);
   await assertNoPhpErrors(page, `on ${opts.url}`);
 }
@@ -37,7 +37,7 @@ export async function assertColumnSorts(
   await expect(table).toHaveAttribute('data-sorttable', 'true');
 
   const cells = table.locator(`tbody tr td:nth-child(${opts.columnIndex})`);
-  expect(await cells.count()).toBeGreaterThanOrEqual(opts.minRows);
+  await expect.poll(() => cells.count()).toBeGreaterThanOrEqual(opts.minRows);
   const before = await cells.allTextContents();
 
   const header = table.locator(`thead th:nth-child(${opts.columnIndex})`);

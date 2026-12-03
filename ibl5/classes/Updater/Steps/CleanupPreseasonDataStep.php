@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Updater\Steps;
 
-use Boxscore\BoxscoreRepository;
+use Boxscore\Contracts\BoxscoreRepositoryInterface;
 use League\LeagueContext;
 use Season\Season;
 use Updater\Contracts\PipelineStepInterface;
@@ -25,7 +25,7 @@ final class CleanupPreseasonDataStep implements PipelineStepInterface
     private PreseasonCleanupRepository $cleanupRepo;
 
     public function __construct(
-        private readonly BoxscoreRepository $boxscoreRepo,
+        private readonly BoxscoreRepositoryInterface $boxscoreRepo,
         private readonly Season $season,
         \mysqli $db,
         ?LeagueContext $leagueContext = null,

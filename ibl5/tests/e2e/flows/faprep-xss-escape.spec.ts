@@ -41,6 +41,6 @@ test('faprep.php escapes a script-tag player name', async ({ page }) => {
   // Escaped output reads back as literal text in the cell.
   await expect(page.locator('table')).toContainText(XSS);
   // It never became an element and never executed.
-  expect(await page.locator('script').count()).toBe(0);
+  await expect(page.locator('script')).toHaveCount(0);
   expect(dialogs).toBe(0);
 });

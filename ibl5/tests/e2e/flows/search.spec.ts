@@ -188,7 +188,7 @@ test.describe('Search flow', () => {
     await page.waitForLoadState('domcontentloaded');
     await assertNoPhpErrors(page);
     const results = page.locator('.search-result');
-    expect(await results.count()).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => results.count()).toBeGreaterThanOrEqual(3);
     const titles = await page.locator('.search-result__title').allTextContents();
     for (const title of titles) {
       expect(title).toMatch(/waiv/i);

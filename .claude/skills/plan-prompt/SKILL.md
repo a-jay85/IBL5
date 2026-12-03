@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-11-27
+last_verified: 2026-12-02
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -241,7 +241,7 @@ step 3.
    bin/plan-now --kick --model opus "$f"  # when Step 4 said the ORCHESTRATOR wants Opus
    ```
 
-   Only this skill passes `--kick`, so its plan starts implementing as soon as it queues unless a kick guard skips it. Automated callers such as `/reset-ready`, `/burndown` and the parity loop must not pass it. JSB parity port plans still kick by slug name without the flag. With several blocks, a kick skips while another automouse runner is live, and a skipped plan waits for the nightly run.
+   Only this skill passes `--kick`, so its plan starts implementing as soon as it queues unless a kick guard skips it. Automated callers such as `/reset-ready`, `/burndown` and the parity loop must not pass it. JSB parity port plans still kick by slug name without the flag. A `--kick` plan starts even while another automouse runner is live. Each run claims a plan through its own lock, so two runs never take the same plan. Each `--kick` plan queues ahead of every waiting plan, so the last block to finish planning runs first among the waiting ones.
 
    This runs `/plan` in a **detached headless Sonnet 5.5 session** (launchd; it
    survives closing Claude Code), then runs `bin/check-plan` on the produced plan and

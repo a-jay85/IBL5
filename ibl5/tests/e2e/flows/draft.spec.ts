@@ -63,7 +63,7 @@ test.describe('Draft board: renders', () => {
   test('drafted players have drafted class', async ({ page }) => {
     // Already Drafted PG and PF should have .drafted class
     const draftedRows = page.locator('tr.drafted');
-    expect(await draftedRows.count()).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => draftedRows.count()).toBeGreaterThanOrEqual(2);
   });
 
   test('submit button visible when user owns current pick', async ({

@@ -4680,8 +4680,7 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
     review_version = _harness_versions(worktree, _master_sha(worktree), HARNESS_ROOT, log)[0]
 
     prior, _ = prefire_review.load(state_dir, slug)
-    if prior and not prefire_review.same_cycle(prior, diff_id, plan_hash,
-                                               bool(args.dispositions)):  # prefire-new-cycle
+    if prior and not prefire_review.same_cycle(prior, plan_hash):  # prefire-new-cycle
         prefire_review.consume(state_dir, slug)
         prior = None
     prior_runs = prior.get("run_count", 0) if prior else 0

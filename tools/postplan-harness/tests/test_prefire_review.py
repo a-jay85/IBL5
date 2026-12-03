@@ -451,14 +451,31 @@ def test_prefire_run_cap_refuses_third_run(tmp_path, capsys):
     assert llm.calls == []
 
 
-@pytest.mark.parametrize("runs", [1, 2])
-def test_prefire_stale_record_starts_new_cycle(tmp_path, runs):
+def test_prefire_changed_diff_without_dispositions_keeps_findings_and_cap(tmp_path, capsys):
     _main, wt = _wt(tmp_path)
-    for _ in range(runs):
-        assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
     (wt / "x.php").write_text("<?php\necho 1;\necho 2;\n")
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0))) == 1
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["run_count"] == 2
+    assert [(f["path"], f["line"]) for f in doc["review"]["findings"]] == [("x.php", 3)]
+    (wt / "x.php").write_text("<?php\necho 1;\necho 3;\n")
     llm = _PrefireLlm(_canned(0))
     assert _prefire(tmp_path, wt, llm) == 0
+    assert "cap reached" in capsys.readouterr().out
+    assert llm.calls == []
+    assert pr.load(str(tmp_path / "state"), "feat-x")[0] == doc
+
+
+def test_prefire_changed_plan_starts_new_cycle(tmp_path):
+    _main, wt = _wt(tmp_path)
+    plan = tmp_path / "plan.md"
+    plan.write_text("# plan one\n")
+    for _ in range(2):
+        assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1)), plan=str(plan)) == 1
+    plan.write_text("# plan two\n")
+    llm = _PrefireLlm(_canned(0))
+    assert _prefire(tmp_path, wt, llm, plan=str(plan)) == 0
     assert llm.calls
     doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
     assert doc["run_count"] == 1 and doc["review"]["findings"] == []
@@ -482,10 +499,8 @@ def test_prefire_dispositions_rerun_keeps_cycle_on_changed_diff(tmp_path, capsys
 
 def test_same_cycle_requires_same_plan():
     record = {"plan_hash": "p1", "diff_id": "d1"}
-    assert pr.same_cycle(record, "d1", "p1", False)
-    assert pr.same_cycle(record, "d2", "p1", True)
-    assert not pr.same_cycle(record, "d2", "p1", False)
-    assert not pr.same_cycle(record, "d1", "p2", True)
+    assert pr.same_cycle(record, "p1")
+    assert not pr.same_cycle(record, "p2")
 
 
 def test_prefire_mode_rejects_bad_args(tmp_path):

@@ -119,15 +119,13 @@ def consume(state_dir: str, slug: str) -> None:
         pass
 
 
-def same_cycle(record: dict, diff_id: str, plan_hash: str, rerun: bool) -> bool:
+def same_cycle(record: dict, plan_hash: str) -> bool:
     """True when this run continues the record's fire attempt, so its cap and findings apply.
 
-    The record can outlive its attempt. A later run belongs to it only under the same plan,
-    and only as a `--dispositions` rerun or on the identical diff.
+    Only a changed plan starts a new cycle. A changed diff never does, with or without
+    `--dispositions`, so an edit cannot drop findings or reset the run cap.
     """
-    if record.get("plan_hash") != plan_hash:  # cycle-plan
-        return False
-    return rerun or record.get("diff_id") == diff_id  # cycle-diff
+    return record.get("plan_hash") == plan_hash  # cycle-plan
 
 
 def decline_reason_for(record: dict | None, current: CarryKey) -> str:

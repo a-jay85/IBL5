@@ -156,6 +156,14 @@ bdl() {
     "$SCRIPT" "$@"
 }
 
+# Helper: same stubs as bd(), isolated HOME + fixtures for the gate-work freeze tests
+bdf() {
+    GH_LOG="$T/frz/gh.log" GH_FX_DIR="$T/frz/fx" \
+    BACKLOG_GH="$T/gh" BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" \
+    HOME="${FRZ_HOME:-$T/frz/home}" \
+    "$SCRIPT" "$@"
+}
+
 # ── C1: --help lists new subcommands ──────────────────────────────────────────
 OUT="$("$SCRIPT" --help 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ok "--help exits 0" || fail "--help exits 0 (got $RC)"
@@ -3749,5 +3757,57 @@ OUT="$(bdl burndown-record "$L" 42 status=skipped "why=duplicate of a merged fix
 
 OUT="$("$SCRIPT" --help 2>&1)"
 want "SR26: help lists why=" "$OUT" "blocked_by=, why= on ledger item"
+
+# ══ Gate-work freeze region: isolated HOME + fixtures ($T/frz) ════════════════
+# Each case gets its own never-used HOME, so no earlier ledger makes items in-flight.
+mkdir -p "$T/frz/home/claude-plans/_reports" "$T/frz/fx"
+echo '[]' > "$T/frz/fx/prs-open.json"
+touch "$T/frz/fx/worktrees.txt"
+cat > "$T/frz/home/claude-plans/_reports/backlog-triage-2026-09-26.md" <<'REPORT'
+# Backlog triage 2026-09-26
+
+## P2 (5)
+
+- [#60](u60) Sixty — r60
+- [#61](u61) Sixty-one — r61
+- [#62](u62) Sixty-two — r62
+- [#63](u63) Sixty-three — r63
+- [#64](u64) Sixty-four — r64
+REPORT
+touch -t 202609260000 "$T/frz/home/claude-plans/_reports/backlog-triage-2026-09-26.md"
+cp -Rp "$T/frz/home" "$T/frz/home-post"
+# #60 and #61 are tooling-only; #62 is also a bug; #63 carries the override; #64 has no labels
+cat > "$T/frz/fx/issues.json" <<'JSON'
+[
+  {"number":60,"title":"Sixty","body":"bin/a.sh:1","url":"u60","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"maintenance"}]},
+  {"number":61,"title":"Sixty-one","body":"bin/b.sh:1","url":"u61","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"dev-efficiency"}]},
+  {"number":62,"title":"Sixty-two","body":"bin/c.sh:1","url":"u62","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"bug"},{"name":"maintenance"}]},
+  {"number":63,"title":"Sixty-three","body":"bin/d.sh:1","url":"u63","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"blocks-league-pr"},{"name":"maintenance"}]},
+  {"number":64,"title":"Sixty-four","body":"bin/e.sh:1","url":"u64","updatedAt":"2026-09-20T00:00:00Z","labels":[]}
+]
+JSON
+
+# ── FZ-B1: during the freeze, tooling-only issues are skipped, the rest picked ─
+OUT="$(BACKLOG_FREEZE_TODAY=2026-12-03 bdf burndown 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "FZ-B1: frozen run exits 0" || fail "FZ-B1: frozen run exits 0 (got $RC: $OUT)"
+FZ_ROWS="$(grep -E '^SKIP +#.*frozen until 2026-12-17' <<< "$OUT")"
+[ "$(grep -c . <<< "$FZ_ROWS")" -eq 2 ] && ok "FZ-B1: exactly two frozen SKIP rows" \
+    || fail "FZ-B1: exactly two frozen SKIP rows (got: $OUT)"
+for n in 60 61; do
+    grep -qE "^SKIP +#$n .*frozen until 2026-12-17" <<< "$FZ_ROWS" && ok "FZ-B1: #$n frozen SKIP row" \
+        || fail "FZ-B1: #$n frozen SKIP row (got: $OUT)"
+done
+for n in 62 63 64; do
+    grep -qE "^PICK +#$n " <<< "$OUT" && ok "FZ-B1: #$n PICK" || fail "FZ-B1: #$n PICK (got: $OUT)"
+    if grep -qE "^SKIP +#$n .*frozen" <<< "$OUT"; then fail "FZ-B1: #$n must not be frozen"; else ok "FZ-B1: #$n no frozen SKIP row"; fi
+done
+
+# ── FZ-B2: on the end date the same list has no frozen rows ───────────────────
+OUT="$(FRZ_HOME="$T/frz/home-post" BACKLOG_FREEZE_TODAY=2026-12-17 bdf burndown 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "FZ-B2: post-freeze run exits 0" || fail "FZ-B2: post-freeze run exits 0 (got $RC: $OUT)"
+if grep -qF "frozen until" <<< "$OUT"; then fail "FZ-B2: no frozen rows (got: $OUT)"; else ok "FZ-B2: no frozen rows"; fi
+for n in 60 61; do
+    grep -qE "^PICK +#$n " <<< "$OUT" && ok "FZ-B2: #$n PICK" || fail "FZ-B2: #$n PICK (got: $OUT)"
+done
 
 h_done

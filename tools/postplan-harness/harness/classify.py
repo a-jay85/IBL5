@@ -1060,6 +1060,20 @@ _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
 _DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
+# Wording that says the copy itself saw only part of the diff.
+_HEDGE_CUE_RE = re.compile(
+    r"\b(?:covers?|reflects?|describes?) only\b"
+    r"|\bonly (?:covers?|reflects?|describes?)\b"
+    r"|\bfiles? shown\b|\bshown files?\b|\bvisible (?:part|portion)\b"
+    r"|\b(?:summary|description) is based on\b"
+    # a sentence that opens by announcing the truncation
+    r"|^(?:note:\s*)?the diff (?:was|is) truncated\b",
+    re.I)
+
+
+def _is_truncation_hedge(sentence: str) -> bool:
+    return all(r.search(sentence)
+               for r in (_TRUNC_WORD_RE, _DIFF_WORD_RE, _HEDGE_CUE_RE))
 
 
 def strip_truncation_hedge(body: str) -> tuple[str, int]:
@@ -1069,22 +1083,21 @@ def strip_truncation_hedge(body: str) -> tuple[str, int]:
     PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
     shown because the diff was truncated"). The fidelity reviewer reads the full
     diff and flags every such sentence as a false body claim. A sentence counts
-    when it holds both a `truncat*` word and the word `diff`; a line left with only
-    a bullet marker is removed. The runner calls this only when the prompt's diff
-    was truncated, so a PR about table truncation keeps its wording otherwise.
-    Returns `(new_body, sentences_dropped)`.
+    when it holds a `truncat*` word, the word `diff` and a `_HEDGE_CUE_RE` phrase,
+    so a real change description about diff truncation survives. A line left with
+    only a bullet marker is removed. The runner calls this only when the prompt's
+    diff was truncated. Returns `(new_body, sentences_dropped)`.
     """
     out: list[str] = []
     dropped = 0
     for line in body.split("\n"):
-        if not (_TRUNC_WORD_RE.search(line) and _DIFF_WORD_RE.search(line)):
-            out.append(line)
-            continue
         # Split off the indent and list marker so dropping the first sentence keeps them.
         prefix = _LINE_PREFIX_RE.match(line).group()
         parts = _SENTENCE_SPLIT_RE.split(line[len(prefix):])
-        kept = [p for p in parts
-                if not (_TRUNC_WORD_RE.search(p) and _DIFF_WORD_RE.search(p))]
+        kept = [p for p in parts if not _is_truncation_hedge(p)]
+        if len(kept) == len(parts):
+            out.append(line)
+            continue
         dropped += len(parts) - len(kept)
         text = " ".join(kept)
         if not text.strip():

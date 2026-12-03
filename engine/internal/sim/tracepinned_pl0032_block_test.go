@@ -127,7 +127,7 @@ func TestBlockRollDrawScalesRaw(t *testing.T) {
 
 // TestThreePtMissBlockDraws pins the block step on a 3pt miss: right after the
 // make roll's draws come a raw draw from sim.randInt and a raw draw from
-// sim.blockRollDraw, then the shooting-foul roll from threePtShot.
+// sim.blockRollDraw, then the raw shooting-foul roll from sim.threePtFoulRoll.
 func TestThreePtMissBlockDraws(t *testing.T) {
 	values := make([]int, 64)
 	for i := range values {
@@ -147,12 +147,12 @@ func TestThreePtMissBlockDraws(t *testing.T) {
 		t.Fatalf("took %d draws, want at least 3", len(d))
 	}
 	tail := d[len(d)-3:]
-	for k, want := range []string{"sim.randInt", "sim.blockRollDraw", "sim.(*gameState).threePtShot"} {
+	for k, want := range []string{"sim.randInt", "sim.blockRollDraw", "sim.threePtFoulRoll"} {
 		if tail[k].Caller != want {
 			t.Fatalf("draw %d from the end = %+v, want caller %s", 3-k, tail[k], want)
 		}
 	}
-	if tail[0].API != "raw" || tail[1].API != "raw" {
-		t.Fatalf("block draws %+v, want two raw draws", tail[:2])
+	if tail[0].API != "raw" || tail[1].API != "raw" || tail[2].API != "raw" {
+		t.Fatalf("block and foul draws %+v, want three raw draws", tail)
 	}
 }

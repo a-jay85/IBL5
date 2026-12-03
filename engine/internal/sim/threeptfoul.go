@@ -1,6 +1,9 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/result"
+import (
+	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
 
 // JSB 5.60 shooting fouls on 3-point attempts (J27, a-jay85/IBL5-backlog#1838).
 // FUN_004d8570 in jsb560_decompiled.c: made-3 four-point roll 94054-94060
@@ -22,6 +25,14 @@ const (
 
 func threePtFoulFires(draw float64) bool { return draw < threePtFoulCut }
 
+// threePtFoulRoll makes one 3-point shooting-foul roll and reports whether it
+// fires. Its one draw comes from FUN_005c6100 and reads r.Raw(), so a replay
+// logs api "raw" under the wrapper label the JSB draw log uses. The draw is
+// scaled to [0, 1) as raw × 1/32768, so raw 327 fires and raw 328 does not.
+func threePtFoulRoll(r *rng.RNG) bool {
+	return threePtFoulFires(float64(r.Raw()) * (1.0 / (rng.RawMax + 1)))
+}
+
 // threePtShot resolves one 3-point attempt with JSB's 1% shooting-foul rolls.
 // It rolls the make itself so a fouled miss books no FGA (JSB writes no
 // attempt stat on the 94147-94148 branch). On an unfouled miss the event order
@@ -34,7 +45,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	if gs.fieldGoalMade(shooter, sv, shotVarietySpan(shooter, result.ShotThree)) {
 		gs.emit(shot)
 		gs.creditMadeFieldGoal(offense, shooter, result.ShotThree, origin, periodIdx)
-		if threePtFoulFires(gs.rng.Float64()) { // 94054-94060: four-point play
+		if threePtFoulRoll(gs.rng) { // 94054-94060: four-point play
 			gs.resolveFoulShot(offense, defense, shooter, defender, 1, true, false, false, periodIdx)
 			observePathEnd(outcome3pt, pathEndAndOne)
 		}
@@ -47,7 +58,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	// if (cVar6 == '\0') block (94108-94127) on both paths. No block-stat write is
 	// visible in the decompile, so the plan keeps the !blocked guard until a
 	// debugger read (engine/docs/x32dbg-foul-divisor-pin-runbook.md) settles it.
-	if !blocked && threePtFoulFires(gs.rng.Float64()) { // 94102-94150: fouled missed 3
+	if !blocked && threePtFoulRoll(gs.rng) { // 94102-94150: fouled missed 3
 		gs.resolveFoulShot(offense, defense, shooter, defender, 3, false, true, false, periodIdx)
 		return threePtFouled
 	}

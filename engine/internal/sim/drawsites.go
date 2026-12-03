@@ -9,7 +9,6 @@ package sim
 var DrawSites = map[string]string{
 	"sim.(*gameState).maybeInjure":         "",
 	"sim.(*gameState).resolveTurnoverPath": "FUN_005c6100",
-	"sim.(*gameState).threePtShot":         "",
 	"sim.andOneMadeTwoRoll":                "FUN_005c6100",
 	"sim.blockRollDraw":                    "FUN_005c6100",
 	"sim.bucket3Weight":                    "",
@@ -33,5 +32,6 @@ var DrawSites = map[string]string{
 	"sim.shootingFoulDraw":                 "FUN_005c6100",
 	"sim.stealTextDraws":                   "FUN_005c6100",
 	"sim.subSweepDraws":                    "FUN_005c6100",
+	"sim.threePtFoulRoll":                  "FUN_005c6100",
 	"sim.usageDominanceFlagsFor":           "",
 }

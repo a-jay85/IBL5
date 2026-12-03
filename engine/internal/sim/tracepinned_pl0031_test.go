@@ -23,8 +23,10 @@ type pl0031In struct {
 	Players []map[string]float64 `json:"players"`
 }
 
-// pl0031Out is one capture output: the five running-sum slots after the cap,
-// the pre-cap total, and whether the cap fired.
+// pl0031Out is one capture output: the five running-sum slots before the cap,
+// the pre-cap total, and whether the cap fired. The capture logs the slots
+// before the rescale even on a capped record, and it logs no value after the
+// cap, so the rescale itself is pinned by TestBlockLineupSumCapRescale.
 type pl0031Out struct {
 	Prefix   []float64 `json:"prefix"`
 	PreTotal *float64  `json:"pre_total"`
@@ -69,14 +71,16 @@ func decodePl0031Record(inRaw, outRaw json.RawMessage) (pl0031In, pl0031Out, [5]
 
 // TestTracePinnedPl0031BlockLineupSum replays every capture record through
 // blockLineupSum. Per record it asserts exact equality on the one raw draw,
-// all five running-sum slots after the cap, the pre-cap total, and the cap
-// flag. No record in the capture passes the cap, so
-// TestBlockLineupSumCapRescale covers the rescale path.
+// all five running-sum slots before the cap, the pre-cap total, and the cap
+// flag. A capped record must also return the ceiling-scaled total. The
+// capture logs no value after the cap, so TestBlockLineupSumCapRescale pins
+// the rescale of every slot.
 func TestTracePinnedPl0031BlockLineupSum(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0031.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
+	capped := 0
 	for i, rec := range c.Records {
 		in, out, blk, err := decodePl0031Record(rec.In, rec.Out)
 		if err != nil {
@@ -97,9 +101,9 @@ func TestTracePinnedPl0031BlockLineupSum(t *testing.T) {
 				t.Fatalf("record %d: draw %d = %+v, want raw %d", i, j, d[j], in.Rand[j])
 			}
 		}
-		for j := range got.slots {
-			if got.slots[j] != out.Prefix[j] {
-				t.Fatalf("record %d: slot %d = %v, capture %v", i, j, got.slots[j], out.Prefix[j])
+		for j := range got.pre {
+			if got.pre[j] != out.Prefix[j] {
+				t.Fatalf("record %d: pre-cap slot %d = %v, capture %v", i, j, got.pre[j], out.Prefix[j])
 			}
 		}
 		if got.total != *out.PreTotal {
@@ -108,8 +112,24 @@ func TestTracePinnedPl0031BlockLineupSum(t *testing.T) {
 		if got.capped != *out.Capped {
 			t.Fatalf("record %d: capped %v, capture %v", i, got.capped, *out.Capped)
 		}
+		if want := pl0031Value(*in.CapBase, out); got.value() != want {
+			t.Fatalf("record %d: value %v, want %v from the capture total", i, got.value(), want)
+		}
+		if got.capped {
+			capped++
+		}
 	}
-	t.Logf("pinned %d capture records", len(c.Records))
+	t.Logf("pinned %d capture records, %d capped", len(c.Records), capped)
+}
+
+// pl0031Value is the routine's return built from a capture record: the
+// pre-cap total, or (ceiling/total)·total when the cap fired.
+func pl0031Value(capBase float64, out pl0031Out) float64 {
+	total := *out.PreTotal
+	if !*out.Capped {
+		return total
+	}
+	return (capBase * defQualityCapMultiplier / total) * total
 }
 
 func TestBlockLineupSumCapRescale(t *testing.T) {
@@ -188,8 +208,9 @@ func TestPl0031DecodeRejectsMissingFields(t *testing.T) {
 // every capture record it runs liveBlockLineupSum on the capture's five
 // defenders with a league BLK/48 that rebuilds the capture's cap base. The
 // call must take exactly the one capture draw, as a raw draw from
-// sim.randInt whose DrawSites label is FUN_0047f5a0, and return the capture's
-// last running-sum slot, the same value defBlockSum gives without a draw.
+// sim.randInt whose DrawSites label is FUN_0047f5a0. It must return the
+// capture's pre-cap total, scaled to the ceiling on a capped record, the same
+// value defBlockSum gives without a draw.
 func TestTracePinnedPl0031LiveDraw(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0031.jsonl")
 	for i, rec := range c.Records {
@@ -210,11 +231,12 @@ func TestTracePinnedPl0031LiveDraw(t *testing.T) {
 			defenders[j].DE8 = v
 		}
 		gs := &gameState{rng: r, leagueBlk48: league}
-		if got := gs.liveBlockLineupSum(defenders); got != out.Prefix[4] {
-			t.Fatalf("record %d: live value %v, capture %v", i, got, out.Prefix[4])
+		want := pl0031Value(*in.CapBase, out)
+		if got := gs.liveBlockLineupSum(defenders); got != want {
+			t.Fatalf("record %d: live value %v, want %v from the capture total", i, got, want)
 		}
-		if got := gs.defBlockSum(defenders); got != out.Prefix[4] {
-			t.Fatalf("record %d: defBlockSum %v, capture %v", i, got, out.Prefix[4])
+		if got := gs.defBlockSum(defenders); got != want {
+			t.Fatalf("record %d: defBlockSum %v, want %v from the capture total", i, got, want)
 		}
 		d := r.Draws()
 		if len(d) != len(in.Rand) {

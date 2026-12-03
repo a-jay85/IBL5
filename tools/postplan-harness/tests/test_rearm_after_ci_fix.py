@@ -6,6 +6,7 @@ the live-shaped replay path and pin that flow.
 """
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 import types
@@ -305,3 +306,85 @@ def test_post_fix_meta_checks_live_oserror_is_unknown(tmp_path):
         rc, flag, _ = _post_fix(tmp_path, {}, live=True, pr=7)
     assert rc == 2
     assert os.path.exists(flag)
+
+
+# ---------------------------------------------------------------------------
+# Armed run whose Phase 7 fix loop pushes (backlog#2069)
+# ---------------------------------------------------------------------------
+
+def _armed_fix_fixture(monkeypatch, tmp_path, **extra):
+    extra.setdefault("ci_fix_rewatch", [{"exit": 0, "failed": []}])
+    return _armable_fixture(monkeypatch, tmp_path, **extra)
+
+
+def _acts(out):
+    return [a["action"] for a in _actions(out)]
+
+
+def test_armed_fix_push_disarms_once(monkeypatch, tmp_path):
+    fx = _armed_fix_fixture(monkeypatch, tmp_path)
+    out = str(tmp_path / "out")
+    res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
+    assert _acts(out).count("pr_disable_auto_merge") == 1
+    assert res.rearm["outcome"] == "disarmed-fix-push"
+
+
+def test_armed_fix_push_holds_on_21(monkeypatch, tmp_path):
+    fx = _armed_fix_fixture(monkeypatch, tmp_path)
+    out = str(tmp_path / "out")
+    res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
+    assert res.arm.armed is False
+    assert 21 in [c.number for c in res.arm.holds]
+    assert _acts(out).count("pr_merge_auto") == 1  # the Phase 6.5 arm only
+
+
+def test_armed_fix_push_red_ci_stays_held(monkeypatch, tmp_path):
+    fx = _armed_fix_fixture(
+        monkeypatch, tmp_path,
+        ci_fix_rewatch=[{"exit": 8, "failed": ["Tests and Analysis"]}])
+    out = str(tmp_path / "out")
+    res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
+    assert _acts(out).count("pr_disable_auto_merge") == 1
+    assert res.arm.armed is False
+
+
+def test_armed_fix_loop_without_push_stays_armed(monkeypatch, tmp_path):
+    fx = _armed_fix_fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        runner, "_ci_fix_loop",
+        lambda *a, **k: (k["sha"], ciwatch.CiOutcome(0, [], "stub: no push")))
+    out = str(tmp_path / "out")
+    res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
+    assert _acts(out).count("pr_disable_auto_merge") == 0
+    assert res.arm.armed is True
+
+
+def test_armed_fix_push_disarm_precedes_push(monkeypatch, tmp_path):
+    fx = _armed_fix_fixture(monkeypatch, tmp_path)
+    out = str(tmp_path / "out")
+    seen = []
+    real_push = runner._push_with_gate_fix
+
+    def spy(*a, **k):
+        seen.append(_acts(out).count("pr_disable_auto_merge"))
+        return real_push(*a, **k)
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", spy)
+    _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
+    assert seen, "the fix loop never reached a push"
+    assert seen[-1] == 1
+
+
+def test_held_fix_push_disarms_only_once(monkeypatch, tmp_path):
+    res, out, fx, flag, _ = _scenario(
+        monkeypatch, tmp_path, same_tree=False, meta_checks_post_rc_after_fix=0)
+    assert res.rearm["outcome"] == "refused-tree-moved"
+    assert _acts(out).count("pr_disable_auto_merge") == 1
+
+
+def test_every_fix_loop_push_runs_before_push():
+    lines = inspect.getsource(runner._ci_fix_loop).splitlines()
+    pushes = [i for i, ln in enumerate(lines) if "_push_with_gate_fix(" in ln]
+    assert len(pushes) >= 2
+    for i in pushes:
+        assert any("before_push()" in ln for ln in lines[max(0, i - 4):i]), lines[i]

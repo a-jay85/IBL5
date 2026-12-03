@@ -785,12 +785,12 @@
 
 .page-sticky-header-clone::before {
     left: 0;
-    background: radial-gradient(circle at 100% 100%, transparent 0, transparent var(--radius-lg), var(--page-bg) var(--radius-lg));
+    background: radial-gradient(circle at 100% 100%, transparent 0, transparent var(--radius-lg), var(--page-bg, transparent) var(--radius-lg));
 }
 
 .page-sticky-header-clone::after {
     right: 0;
-    background: radial-gradient(circle at 0% 100%, transparent 0, transparent var(--radius-lg), var(--page-bg) var(--radius-lg));
+    background: radial-gradient(circle at 0% 100%, transparent 0, transparent var(--radius-lg), var(--page-bg, transparent) var(--radius-lg));
 }
 
 /* Remove table border (causes line artifact at top edge) */
@@ -833,12 +833,12 @@
    --page-bg is set on <body> via inline style from PHP (see theme.php). */
 .sticky-header thead th:first-child {
     border-top-left-radius: var(--radius-lg);
-    box-shadow: -4px -4px 0 4px var(--page-bg);
+    box-shadow: -4px -4px 0 4px var(--page-bg, transparent);
 }
 
 .sticky-header thead th:last-child {
     border-top-right-radius: var(--radius-lg);
-    box-shadow: 4px -4px 0 4px var(--page-bg);
+    box-shadow: 4px -4px 0 4px var(--page-bg, transparent);
 }
 
 /* Rounded bottom corners on last row's first/last cells */

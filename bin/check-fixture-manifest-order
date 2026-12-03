@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+
+# The E2E fixture-drift gate (bin/check-e2e-fixture-drift) dumps each line of
+# ibl5/tests/e2e/fixtures/shared-fixture-manifest.txt before and after the
+# chromium run and diffs the two dumps. Rows that tie on the order-by print in
+# whatever order MariaDB returns them, so an order-by that leaves out a
+# selected column can flap the diff with no real mutation (backlog#1627,
+# PR 1317 review comments 3522414081 and 3522414082).
+#
+# Rule: every column in `columns` appears in `order-by`. Two rows can then tie
+# only when they print identical text, so their order cannot change the dump.
+# Both fields hold bare column names. An order-by term may end in ASC or DESC.
+# Anything else (an expression, an alias, a backtick) fails closed.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: ibl5/tests/e2e/fixtures/shared-fixture-manifest.txt
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error, missing manifest or no data rows.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+MANIFEST_REL="ibl5/tests/e2e/fixtures/shared-fixture-manifest.txt"
+IDENT_RE='^[A-Za-z_][A-Za-z0-9_]*$'
+ORDER_TERM_RE='^([A-Za-z_][A-Za-z0-9_]*)([[:space:]]+([Aa][Ss][Cc]|[Dd][Ee][Ss][Cc]))?$'
+
+usage() { echo "usage: bin/check-fixture-manifest-order [--manifest FILE]" >&2; exit 2; }
+manifest="$MANIFEST_REL"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --manifest) [ $# -ge 2 ] || usage; manifest="$2"; shift 2 ;;
+        *) usage ;;
+    esac
+done
+[ -f "$manifest" ] || { echo "manifest missing: $manifest" >&2; exit 2; }
+
+trim() { # <text>: prints <text> without leading or trailing whitespace
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+declare -A ordered
+hits=0
+rows=0
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    stripped="$(trim "$line")"
+    [ -z "$stripped" ] && continue
+    [ "${stripped:0:1}" = "#" ] && continue
+    rows=$((rows + 1))
+    pipes="${line//[^|]/}"
+    if [ "${#pipes}" -ne 3 ]; then
+        echo "FAIL $manifest:$lineno: expected 4 pipe-delimited fields, found $(( ${#pipes} + 1 ))"
+        hits=$((hits + 1))
+        continue
+    fi
+    IFS='|' read -r table columns orderby _where <<< "$line"
+    table="$(trim "$table")"
+    ordered=()
+    bad=""
+    missing=""
+    IFS=',' read -r -a terms <<< "$orderby"
+    for term in "${terms[@]}"; do
+        term="$(trim "$term")"
+        if [[ "$term" =~ $ORDER_TERM_RE ]]; then
+            ordered["${BASH_REMATCH[1],,}"]=1
+        else
+            bad+=" order-by term '$term'"
+        fi
+    done
+    [ "${#terms[@]}" -gt 0 ] || bad+=" empty order-by"
+    IFS=',' read -r -a cols <<< "$columns"
+    for col in "${cols[@]}"; do
+        col="$(trim "$col")"
+        if ! [[ "$col" =~ $IDENT_RE ]]; then
+            bad+=" column '$col'"
+        elif [ -z "${ordered[${col,,}]:-}" ]; then
+            missing+="${missing:+,}$col"
+        fi
+    done
+    [ "${#cols[@]}" -gt 0 ] || bad+=" empty columns"
+    if [ -n "$bad" ]; then
+        echo "FAIL $manifest:$lineno $table: not a bare column name:$bad"
+        hits=$((hits + 1))
+    fi
+    if [ -n "$missing" ]; then
+        echo "FAIL $manifest:$lineno $table: order-by misses selected column(s): $missing"
+        hits=$((hits + 1))
+    fi
+done < "$manifest"
+
+if [ "$rows" -eq 0 ]; then
+    echo "no data rows in $manifest" >&2
+    exit 2
+fi
+if [ "$hits" -gt 0 ]; then
+    echo "check-fixture-manifest-order: $hits finding(s). Add every selected column to order-by (backlog#1627)." >&2
+    exit 1
+fi
+echo "check-fixture-manifest-order: $rows row(s) fully ordered"

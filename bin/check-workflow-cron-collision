@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# <!-- no-adr: lint gate that follows the existing bin/check-* pattern; no new architectural boundary -->
+# gate-backtest-argv:
+# gate-backtest-reads: .github/workflows/*
+#
+# bin/check-workflow-cron-collision — CI gate: two workflows that post to the same
+# webhook must not share an identical cron string. They would fire at the same moment,
+# hit Discord's per-webhook rate limit, and a send with fail-on-delivery: 'false'
+# drops silently (PR #3373: flake-report.yml and log-review.yml).
+#
+# A webhook secret is any secrets.<NAME> whose NAME contains WEBHOOK, anywhere in the
+# file outside comments, so both sides of `A || B` count and so does an env: entry.
+# Cron entries are read from the top-level on: block and compared as exact strings.
+# Different strings that overlap in time are not compared. Repeats inside one file
+# never count. A secret reached only through `secrets: inherit` is not traced.
+#
+# Usage: bin/check-workflow-cron-collision [workflows-dir]
+#   default: .github/workflows (relative to the current directory)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    cat <<'EOF'
+Usage: bin/check-workflow-cron-collision [workflows-dir]
+
+CI gate: two workflows that use the same webhook secret (secrets.*WEBHOOK*) must
+not share an identical cron string.
+
+Arguments:
+  [workflows-dir]   directory holding *.yml and *.yaml workflows
+                    (default: .github/workflows)
+
+Exit codes: 0 = clean, 1 = collision found, 2 = bad usage,
+            3 = cannot verify (directory missing, no workflow files, or scan failed)
+EOF
+    exit 0
+fi
+
+die_usage()  { echo "check-workflow-cron-collision: $*" >&2; exit 2; }
+die_closed() { echo "check-workflow-cron-collision: $*; cannot verify" >&2; exit 3; }
+
+[ "$#" -le 1 ] || die_usage "expected at most one directory argument, got $#"
+case "${1:-}" in
+    -*) die_usage "unknown option: $1" ;;
+esac
+
+# No colon in the default: an explicitly empty argument fails closed below.
+dir="${1-.github/workflows}"
+[ -d "$dir" ] || die_closed "workflows directory not found: '$dir'"
+
+shopt -s nullglob
+files=("$dir"/*.yml "$dir"/*.yaml)
+[ "${#files[@]}" -gt 0 ] || die_closed "no workflow files in '$dir'"
+for f in "${files[@]}"; do
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+        die_closed "not a readable file: '$f'"
+    fi
+done
+
+# POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
+read -r -d '' PROG <<'AWK_EOF' || true
+# Drop a YAML or shell comment: a # at line start or after blank space, outside quotes.
+# A quote opens only at the start of a token, so the apostrophe in "don't" does not.
+function uncomment(s,    i, c, prev, q) {
+  q = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (q != "") {
+      if (c == q) q = ""
+      continue
+    }
+    prev = (i > 1) ? substr(s, i - 1, 1) : " "
+    if ((c == "\"" || c == "'") && index(" \t[{(,:=", prev)) q = c
+    else if (c == "#" && index(" \t", prev)) return substr(s, 1, i - 1)
+  }
+  return s
+}
+
+function add_secrets(s,    prev, name) {
+  while (match(s, /secrets\.[A-Za-z_][A-Za-z0-9_]*/)) {
+    prev = (RSTART > 1) ? substr(s, RSTART - 1, 1) : ""
+    name = toupper(substr(s, RSTART + 8, RLENGTH - 8))  # secret names ignore case
+    s = substr(s, RSTART + RLENGTH)
+    if (prev ~ /[A-Za-z0-9_.]/ || !index(name, "WEBHOOK")) continue
+    if (!((n, name) in hassec)) {
+      hassec[n, name] = 1
+      sec[n, ++nsec[n]] = name
+    }
+  }
+}
+
+function add_crons(s,    q, end, val) {
+  while (match(s, /(^|[[:space:]{,-])cron[[:space:]]*:[[:space:]]*/)) {
+    s = substr(s, RSTART + RLENGTH)
+    q = substr(s, 1, 1)
+    if (q == "\"" || q == "'") {
+      s = substr(s, 2)
+      end = index(s, q)
+      if (!end) return
+      val = substr(s, 1, end - 1)
+      s = substr(s, end + 1)
+    } else {
+      val = s
+      sub(/[[:space:]]+$/, "", val)
+      s = ""
+    }
+    if (val != "" && !((n, val) in hascron)) {
+      hascron[n, val] = 1
+      cron[n, ++ncron[n]] = val
+    }
+  }
+}
+
+FNR == 1 { file[++n] = FILENAME; inon = 0 }
+
+{
+  line = uncomment($0)
+  add_secrets(line)
+  if (line ~ /^[^[:space:]]/) inon = (line ~ /^["']?on["']?[[:space:]]*:/)
+  if (inon) add_crons(line)
+}
+
+# Indexed loops keep the report order the same on every awk.
+END {
+  for (i = 1; i <= n; i++)
+    for (j = i + 1; j <= n; j++)
+      for (k = 1; k <= ncron[i]; k++) {
+        c = cron[i, k]
+        if (!((j, c) in hascron)) continue
+        for (m = 1; m <= nsec[i]; m++) {
+          name = sec[i, m]
+          if (!((j, name) in hassec)) continue
+          printf "%s and %s share cron '%s' and webhook secrets.%s\n", file[i], file[j], c, name
+          found = 1
+        }
+      }
+  # 10, not 1: an awk crash must never read as a finding or as clean.
+  exit (found ? 10 : 0)
+}
+AWK_EOF
+
+rc=0
+awk "$PROG" "${files[@]}" || rc=$?
+
+case "$rc" in
+    0) exit 0 ;;
+    10)
+        echo "check-workflow-cron-collision: move one cron a few minutes so the two posts to one webhook do not collide — see the schedule comment in .github/workflows/flake-report.yml." >&2
+        exit 1
+        ;;
+    *) die_closed "awk scan failed (exit $rc)" ;;
+esac

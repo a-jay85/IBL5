@@ -93,7 +93,7 @@ class _NullGh:
     def __init__(self):
         self.calls: list[tuple] = []
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         self.calls.append(("post_review_findings", pr, title))
 
     def post_review_summary(self, pr, title, body):

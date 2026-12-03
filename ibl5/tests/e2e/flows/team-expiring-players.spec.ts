@@ -18,7 +18,7 @@ test.describe('Team page expiring-player fade', () => {
       const fadedRows = page.locator('table.team-table tbody tr.player-fa-expiring-row');
       await expect(fadedRows.first()).toBeVisible();
       // CI seed gives team 1 four players whose contract year equals its total.
-      expect(await fadedRows.count()).toBeGreaterThanOrEqual(1);
+      await expect.poll(() => fadedRows.count()).toBeGreaterThanOrEqual(1);
 
       await assertNoPhpErrors(page, TEAM_RATINGS_URL);
     });

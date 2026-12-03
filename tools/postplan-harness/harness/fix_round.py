@@ -174,18 +174,23 @@ class DeferredPosts:
     def __getattr__(self, name):
         return getattr(self._gh, name)
 
-    def post_review_findings(self, pr, head_sha, title, findings):
-        self.held.append(("findings", pr, title, findings))
+    def post_review_findings(self, pr, head_sha, title, findings, *, covers_head=False):
+        self.held.append(("findings", pr, title, findings, covers_head))
 
     def post_review_summary(self, pr, title, body):
-        self.held.append(("summary", pr, title, body))
+        self.held.append(("summary", pr, title, body, False))
 
     def replay(self, pushed_sha: str, log) -> int:
         n = 0
-        for kind, pr, title, payload in self.held:
+        for kind, pr, title, payload, covers_head in self.held:
             try:
                 if kind == "findings":
-                    self._gh.post_review_findings(pr, pushed_sha, title, payload)
+                    # No head claim on a replay: the delta review read the local fix commit,
+                    # and the push can add a gate-fix commit that review never saw.
+                    if covers_head:
+                        log(f"fix-round: held review '{title}' replays without a head claim")
+                    self._gh.post_review_findings(
+                        pr, pushed_sha, title, payload, covers_head=False)
                 else:
                     self._gh.post_review_summary(pr, title, payload)
                 n += 1

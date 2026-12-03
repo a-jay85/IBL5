@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Boxscore;
 
+use Boxscore\Contracts\AllStarTeamRepositoryInterface;
+use Boxscore\Contracts\BoxscoreRepositoryInterface;
 use Boxscore\Contracts\GameTypeProcessorInterface;
 use JsbParser\ScoFileParser;
 use Season\Season;
@@ -25,8 +27,8 @@ class AllStarGameProcessor implements GameTypeProcessorInterface
     public function __construct(
         private GameUpsertResolver $resolver,
         private GameLineWriter $writer,
-        private BoxscoreRepository $repository,
-        private AllStarTeamRepository $allStarRepository,
+        private BoxscoreRepositoryInterface $repository,
+        private AllStarTeamRepositoryInterface $allStarRepository,
     ) {
     }
 

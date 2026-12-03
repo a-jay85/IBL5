@@ -602,7 +602,7 @@ test.describe('Trade submission: accept and reject', () => {
       has: page.locator('.ibl-btn--success'),
     });
 
-    expect(await acceptableCard.count(), 'CI seed must provide offers with Accept button').toBeGreaterThan(0);
+    await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
 
     const acceptBtn = acceptableCard.first().locator('.ibl-btn--success');
     const acceptedOfferId = await acceptableCard.first().locator('[data-preview-offer]').getAttribute('data-preview-offer');

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Player\Views;
 
 use Player\Player;
-use Player\Stats\PlayerStatsRepository;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\PlayerStats;
 use Player\Contracts\PlayerOverviewViewInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -23,11 +23,11 @@ use Season\Season;
  */
 class PlayerOverviewView implements PlayerOverviewViewInterface
 {
-    private PlayerStatsRepository $statsRepository;
+    private PlayerStatsRepositoryInterface $statsRepository;
     private TeamIdentityRepositoryInterface $commonRepository;
 
     public function __construct(
-        PlayerStatsRepository $statsRepository,
+        PlayerStatsRepositoryInterface $statsRepository,
         TeamIdentityRepositoryInterface $commonRepository
     ) {
         $this->statsRepository = $statsRepository;

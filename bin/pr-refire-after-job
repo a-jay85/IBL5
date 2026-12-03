@@ -19,6 +19,9 @@
 #              output to <stem>.log and its exit code to <stem>.rc (<stem> = --result minus
 #              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
 #              Start the waiter with a second call that reads <stem>.pid.
+#              Refuses with exit 8 while the PR's cooldown stamp
+#              ($HOME/Library/Caches/com.ibl5.pr-refire/prburndown-N.stamp, touched once the job
+#              writes its pid and again when it exits) is younger than PRRA_COOLDOWN seconds.
 #              perl alarm stops the claude call after PRRA_JOB_TIMEOUT seconds (default 14400, a
 #              whole number above 0; any other value exits 2 before any file is touched). A stopped
 #              call writes 142 to <stem>.rc. CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 lets the call
@@ -45,10 +48,13 @@
 #
 # Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
 # job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
-# live (with --launch: a prep job or a waiter for N is already live).
+# live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
+# (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
 # PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there),
 # and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
+# PRRA_COOLDOWN (default 300; unset or empty means 300; 0 disables; anything but whole seconds exits 2)
+# sets --launch's cooldown. Set PRRA_COOLDOWN=0 to relaunch on purpose inside the window.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -76,7 +82,7 @@ case "$N" in ''|*[!0-9]*) echo "pr-refire-after-job: first arg must be a PR numb
 # T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
 # after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
 launch_job() {
-  local snap jlabel jdir jscript claude_bin jpid i
+  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age
   snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
   if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
     echo "pr-refire-after-job: a prep job for #$N is already live. Nothing started." >&2
@@ -87,11 +93,19 @@ launch_job() {
     echo "pr-refire-after-job: waiter com.ibl5.pr-refire-$N is still live on #$N. Nothing started. Retry after it ends." >&2
     exit 7
   fi
+  jdir="$HOME/Library/Caches/com.ibl5.pr-refire"
+  stamp="$jdir/prburndown-$N.stamp"  # PR-keyed: survives the rm below, which only knows $STEM
+  cool="${PRRA_COOLDOWN:-300}"
+  case "$cool" in *[!0-9]*) echo "pr-refire-after-job: PRRA_COOLDOWN must be whole seconds (got '$cool'). Nothing started." >&2; exit 2 ;; esac
+  if [ "$cool" -gt 0 ] && [ -e "$stamp" ]; then
+    smt=$(stat -c %Y "$stamp" 2>/dev/null || stat -f %m "$stamp" 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - smt ))
+    if [ "$age" -lt "$cool" ]; then echo "pr-refire-after-job: a prep job for #$N started or ended ${age}s ago (cooldown ${cool}s). Nothing started. Retry in $((cool - age))s, or set PRRA_COOLDOWN=0 to relaunch now." >&2; exit 8; fi
+  fi
   claude_bin=$(command -v claude) || { echo "pr-refire-after-job: claude is not on PATH. Nothing started." >&2; exit 2; }
   case "$claude_bin" in */claude) ;; *) echo "pr-refire-after-job: claude resolves to '$claude_bin', not a file path ending in /claude. Nothing started." >&2; exit 2 ;; esac
   rm -f "$RESULT" "$STEM.rc" "$STEM.pid"
   jlabel="com.ibl5.prburndown-job-$N-$(date +%s)"
-  jdir="$HOME/Library/Caches/com.ibl5.pr-refire"
   jscript="$jdir/prburndown-job-$N-${jlabel##*-}.sh"
   mkdir -p "$jdir" || exit 2
   rm -rf "$jscript.once"
@@ -100,7 +114,7 @@ launch_job() {
     # reads a format starting with # as one comment line and finds no call in it.
     printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\n' \
       "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
-    printf 'rc=$?\necho "$rc" > %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")"
+    printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
   } > "$jscript" && chmod +x "$jscript" || exit 2
   ljob_submit "$jlabel" "$STEM.launchd.log" "$jscript" || { echo "pr-refire-after-job: launchctl submit failed for $jlabel" >&2; exit 2; }
   i=0
@@ -111,6 +125,7 @@ launch_job() {
     echo "pr-refire-after-job: prep job $jlabel did not start (no pid in $STEM.pid). Log: $STEM.launchd.log" >&2
     exit 2 ;;
   esac
+  touch "$stamp" 2>/dev/null || true
   echo "pr-refire-after-job: prep job for #$N started (launchd job $jlabel, pid $jpid). Log: $STEM.log"
 }
 if [ -n "$PROMPT" ]; then

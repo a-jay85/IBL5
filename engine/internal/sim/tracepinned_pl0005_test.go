@@ -80,3 +80,59 @@ func TestTracePinnedPl0005RandInt(t *testing.T) {
 		}
 	}
 }
+
+// TestTracePinnedPl0005FreeThrowRoll replays every bound-1000 capture record
+// through rollMake, the free-throw make roll. JSB rolls both make rolls (field
+// goal and free throw) through rand_int with bound 1000, so each such record
+// is one roll. The capture holds no free-throw rating, so the test pins the
+// draw and the make edge: one raw draw logged under sim.randInt, labeled
+// FUN_0047f5a0 in DrawSites, and at fatigue 1.0 a shot value equal to the
+// captured roll makes while one point below it misses.
+func TestTracePinnedPl0005FreeThrowRoll(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0005.jsonl")
+	if got := DrawSites["sim.randInt"]; got != "FUN_0047f5a0" {
+		t.Fatalf("DrawSites[sim.randInt] = %q, want FUN_0047f5a0", got)
+	}
+	if _, ok := DrawSites["sim.rollMake"]; ok {
+		t.Fatal("DrawSites lists sim.rollMake; the free-throw roll must draw through randInt")
+	}
+	rolls := 0
+	for i, rec := range c.Records {
+		requireKeys(t, i, "in", rec.In, "max", "rand")
+		requireKeys(t, i, "out", rec.Out, "ret")
+		var in pl0005In
+		var out pl0005Out
+		if err := json.Unmarshal(rec.In, &in); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if err := json.Unmarshal(rec.Out, &out); err != nil {
+			t.Fatalf("record %d: decode out: %v", i, err)
+		}
+		if in.Max != 1000 {
+			continue
+		}
+		if len(in.Rand) != 1 {
+			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(in.Rand))
+		}
+		rolls++
+		for _, edge := range []struct {
+			value float64
+			made  bool
+		}{{float64(out.Ret), true}, {float64(out.Ret - 1), false}} {
+			r, err := rng.NewReplay(in.Rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			if got := rollMake(edge.value, 1.0, r); got != edge.made {
+				t.Fatalf("record %d: rollMake(%v, 1.0) = %v with captured roll %d, want %v", i, edge.value, got, out.Ret, edge.made)
+			}
+			d := r.Draws()
+			if len(d) != 1 || d[0].API != "raw" || d[0].Value != in.Rand[0] || d[0].Caller != "sim.randInt" {
+				t.Fatalf("record %d: draws %+v, want one raw draw %d from sim.randInt", i, d, in.Rand[0])
+			}
+		}
+	}
+	if rolls == 0 {
+		t.Fatal("capture holds no bound-1000 records")
+	}
+}

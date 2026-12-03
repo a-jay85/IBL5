@@ -276,10 +276,12 @@ func (gs *gameState) fieldGoalMade(shooter onCourt, shotValue float64, span int)
 }
 
 // rollMake performs the final make/miss roll: effective = shot_value × fatigue;
-// made if effective ≥ rand_int(1,1000). Only free throws still call it; they
+// made if effective ≥ randInt(1000). Only free throws still call it; they
 // pass their own energy-based fatigue. Field goals go through fieldGoalMade.
+// The roll is one raw draw through randInt, so a replay logs it under
+// sim.randInt, the same way the field-goal roll in shotDecision draws.
 func rollMake(shotValue, fatigue float64, r *rng.RNG) bool {
 	effective := shotValue * fatigue
-	roll := r.IntN(1000) + 1 // 1..1000
+	roll := randInt(r, 1000) // 1..1000
 	return effective >= float64(roll)
 }

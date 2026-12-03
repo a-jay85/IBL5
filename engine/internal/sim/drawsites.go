@@ -19,7 +19,6 @@ var DrawSites = map[string]string{
 	"sim.madeShotTextDraw":                 "FUN_005c6100",
 	"sim.possessionTime":                   "FUN_005c6100",
 	"sim.randInt":                          "FUN_0047f5a0",
-	"sim.rollMake":                         "",
 	"sim.selectBallHandler":                "FUN_005c6100",
 	"sim.selectBallHandlerJSB":             "",
 	"sim.selectDefender":                   "FUN_005c6100",

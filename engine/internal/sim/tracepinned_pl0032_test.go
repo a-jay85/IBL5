@@ -112,12 +112,26 @@ func pl0032WindowFull(rec pl0032Record) bool {
 	return true
 }
 
-// TestTracePinnedPl0032ShotDecision replays every capture record through
-// shotDecision. Per record it asserts exact equality on every raw draw
-// (count and value, including redraws), all 100 bytes of the shooter's
-// variety row after the call, and the make flag.
+// pl0032Captures are the two pl-0032 captures the pinned tests replay. The
+// plain name is the current capture, one game. pl0032MultiGameCapture is the
+// earlier capture, kept at IBL5 commit c36b6a1. It spans four games, so it
+// covers the per-game row reset that a one-game capture cannot show.
+const pl0032MultiGameCapture = "pl-0032-c36b6a1.jsonl"
+
+var pl0032Captures = []string{"pl-0032.jsonl", pl0032MultiGameCapture}
+
+// TestTracePinnedPl0032ShotDecision replays every record of each pl-0032
+// capture through shotDecision. Per record it asserts exact equality on every
+// raw draw (count and value, including redraws), all 100 bytes of the
+// shooter's variety row after the call, and the make flag.
 func TestTracePinnedPl0032ShotDecision(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0032.jsonl")
+	for _, name := range pl0032Captures {
+		t.Run(name, func(t *testing.T) { pinPl0032ShotDecision(t, name) })
+	}
+}
+
+func pinPl0032ShotDecision(t *testing.T, name string) {
+	c := jsbtrace.MustLoad(t, name)
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
@@ -209,15 +223,32 @@ func TestShotDecisionResetKeepsBytesAboveWindow(t *testing.T) {
 }
 
 // TestTracePinnedPl0032LiveDraw pins the live field-goal make roll. It runs
-// every capture record through gameState.fieldGoalMade with one gameState per
-// game, so each shooter's row is the one fieldGoalMade kept from that
-// shooter's earlier shots in the game, never the capture's. Per record it
-// asserts the kept row equals the capture's row before the call, every draw
-// is a raw draw from sim.randInt whose DrawSites label is FUN_0047f5a0 with
-// the capture's value and count, the row after equals the capture's, and the
-// make flag matches.
+// every record of each pl-0032 capture through gameState.fieldGoalMade with
+// one gameState per game, so each shooter's row is the one fieldGoalMade kept
+// from that shooter's earlier shots in the game, never the capture's. Per
+// record it asserts the kept row equals the capture's row before the call,
+// every draw is a raw draw from sim.randInt whose DrawSites label is
+// FUN_0047f5a0 with the capture's value and count, the row after equals the
+// capture's, and the make flag matches. The multi-game capture must span at
+// least two games, so the per-game row reset stays covered.
 func TestTracePinnedPl0032LiveDraw(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0032.jsonl")
+	for _, name := range pl0032Captures {
+		t.Run(name, func(t *testing.T) {
+			games := pinPl0032LiveDraw(t, name)
+			if name == pl0032MultiGameCapture && games < 2 {
+				t.Fatalf("capture spans %d games, want at least 2 to cover the per-game row reset", games)
+			}
+		})
+	}
+}
+
+// pinPl0032LiveDraw runs one capture through fieldGoalMade and returns the
+// number of games it spans.
+func pinPl0032LiveDraw(t *testing.T, name string) int {
+	c := jsbtrace.MustLoad(t, name)
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
+	}
 	games := map[int]*gameState{}
 	for i, raw := range c.Records {
 		rec, err := decodePl0032Record(raw.In, raw.Out)
@@ -266,9 +297,7 @@ func TestTracePinnedPl0032LiveDraw(t *testing.T) {
 			t.Fatalf("record %d: made %v, capture %v", i, made, rec.made)
 		}
 	}
-	if len(games) < 2 {
-		t.Fatalf("capture spans %d games, want at least 2 to cover the per-game row reset", len(games))
-	}
+	return len(games)
 }
 
 // TestFieldGoalMadeTruncatesShotValue covers the integer cut of the make

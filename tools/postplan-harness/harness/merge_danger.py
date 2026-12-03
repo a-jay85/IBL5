@@ -61,8 +61,9 @@ _LINE_RE = re.compile(r"^\*\*Merge danger:\*\*")
 _EXTERNAL_PATHS = ("bin/db-sync-prod", ".github/workflows/promote-to-production.yml", "bin/discord-dm")
 _EXTERNAL_PREFIXES = (".github/actions/notify-discord/", "ibl5/classes/Mail/")
 # Narrowed external paths: their own changed hunks decide (harness/external_scope.py). Every other
-# _EXTERNAL_PATHS member, today .github/workflows/promote-to-production.yml, fires on any touch.
-_NARROWED_EXTERNAL_PATHS = ("bin/db-sync-prod", "bin/discord-dm")
+# _EXTERNAL_PATHS member fires on any touch: today .github/workflows/promote-to-production.yml and
+# bin/discord-dm. The owner chose a path-only hold for bin/discord-dm (backlog#2134).
+_NARROWED_EXTERNAL_PATHS = ("bin/db-sync-prod",)
 # Notify text a workflow carries. No floor trigger reads it now; test_workflow_scope does.
 _NOTIFY_TEXT_RE = re.compile(r"notify-discord|DISCORD_")
 _SITE_WIDE_PATHS = ("ibl5/.htaccess", "ibl5/router.php", "ibl5/composer.json")

@@ -2,7 +2,9 @@
 
 PR #3804 and #3830 touched `bin/db-sync-prod` without changing what the sync reads from prod,
 and PR #4009 added a sent-message log to `bin/discord-dm` without changing what it sends, yet
-the floor held all three one-way on the path touch alone. The fixtures are the
+the floor held all three one-way on the path touch alone. The two `bin/db-sync-prod` PRs now
+stay two-way. Every `bin/discord-dm` edit is one-way on the path alone (backlog#2134), and the
+#4009 fixture is pinned one-way. The fixtures are the
 `bin/db-sync-prod` and `bin/discord-dm` sections of each PR diff, captured once with
 `gh pr diff`. Tests never call `gh`. The synthetic sections pin the true positives and the
 fail-closed shapes.
@@ -50,7 +52,7 @@ def _assert_two_way_quiet(d):
     assert not any(t.startswith("external-path:") for t in d.triggers)
 
 
-# Shared by the missing-section fail-closed test and the comment-only quiet test.
+# Shared by the missing-section fail-closed test and the comment-only hold test.
 _DM_COMMENT_SECTION = _section(DM, 2, [
     "-# discord-dm — send an owner notice to the #dev webhook, or a Discord DM through IBLbot, with retries.",
     "+# discord-dm sends an owner notice to the #dev webhook, or a Discord DM through IBLbot, with retries.",
@@ -262,8 +264,8 @@ def test_replay_pr3804_herestring_rewrite_is_two_way():
     _assert_two_way_quiet(_replay_text(_load("pr3804-db-sync-prod.diff")))
 
 
-def test_replay_pr4009_discord_dm_is_two_way():
-    _assert_two_way_quiet(_replay_text(_load("pr4009-discord-dm.diff")))
+def test_replay_pr4009_discord_dm_is_one_way():
+    _assert_one_way(_replay_text(_load("pr4009-discord-dm.diff")), f"external-path:{DM}")
 
 
 def test_replay_pr3804_blast_radius_is_not_external():
@@ -274,16 +276,21 @@ def test_replay_pr3830_local_container_lines_are_two_way():
     _assert_two_way_quiet(_replay_text(_load("pr3830-db-sync-prod.diff")))
 
 
-# Quiet edits to narrowed paths.
+# bin/discord-dm holds on any touch (backlog#2134). Other narrowed paths stay quiet on these edits.
 
-def test_quiet_discord_dm_comment_only_is_two_way():
-    _assert_two_way_quiet(_replay_text(_DM_COMMENT_SECTION))
+def test_discord_dm_comment_only_is_one_way():
+    _assert_one_way(_replay_text(_DM_COMMENT_SECTION), f"external-path:{DM}")
 
 
-def test_quiet_discord_dm_reindent_is_two_way():
+def test_discord_dm_reindent_is_one_way():
     line = r"""say() { [ "$QUIET" = 1 ] || printf 'discord-dm: %s\n' "$1" >&2; }"""
     body = [" set -euo pipefail", "-" + line, "+    " + line, " "]
-    _assert_two_way_quiet(_replay_text(_section(DM, 20, body)))
+    _assert_one_way(_replay_text(_section(DM, 20, body)), f"external-path:{DM}")
+
+
+def test_quiet_sync_comment_only_is_two_way():
+    body = [" set -euo pipefail", "-# old sync note", "+# new sync note", " "]
+    _assert_two_way_quiet(_replay_text(_section(SYNC, 5, body)))
 
 
 def test_quiet_mail_docblock_only_is_two_way():

@@ -1000,16 +1000,19 @@ bd_cmd_burndown() {
         fi
 
         # Fold target: a queued plan this issue overlaps. fold:<slug> when the
-        # plan has not started, dep:<slug> when it has, `-` for none.
-        local fold_col="-" fold_note="" _ft_kind="" _ft_slug=""
-        if [ "$is_pair" -eq 0 ]; then
-            IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$paths")" || true
-            case "$_ft_kind" in
-                fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug"
-                      printf '%s\n' "$_ft_slug" >> "$BD_TMP/fold_claimed.txt" ;;
-                dep)  fold_col="dep:$_ft_slug";  fold_note=" depends-on $_ft_slug" ;;
-            esac
+        # plan has not started, dep:<slug> when it has, `-` for none. A pair
+        # never folds but still takes dep: against a started plan.
+        local fold_col="-" fold_note="" _ft_kind="" _ft_slug="" _ft_paths="$paths" _ft_dep_only=""
+        if [ "$is_pair" -eq 1 ]; then
+            _ft_paths="$(printf '%s\n%s\n' "$paths" "${p_paths:-}" | grep -v '^$' | LC_ALL=C sort -u)" || _ft_paths=""
+            _ft_dep_only=1
         fi
+        IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$_ft_paths" 1 "" "$_ft_dep_only")" || true
+        case "$_ft_kind" in
+            fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug"
+                  printf '%s\n' "$_ft_slug" >> "$BD_TMP/fold_claimed.txt" ;;
+            dep)  fold_col="dep:$_ft_slug";  fold_note=" depends-on $_ft_slug" ;;
+        esac
 
         # PICK
         printf '%-5s #%-5s %-3s %-4s %s\n' "PICK" "$num" "$rank" "$cost" \
@@ -1793,17 +1796,18 @@ bd_slug_queued() {
     return 1
 }
 
-# bd_fold_target <paths> [members] [own] — find the first queued plan this issue should fold into.
-# Walks the queue in order. An entry qualifies when its Critical Files share
-# PO_MIN_SHARED+ real files with <paths>, its hold key matches, and its
-# `## Backlog issues` count plus <members> (default 1, the pick's own issues)
-# stays within PO_GROUP_CAP. Prints
-# `fold<TAB><slug>` when the entry has not started, `dep<TAB><slug>` when it
-# has, and nothing when no entry qualifies. A fold slug listed in
+# bd_fold_target <paths> [members] [own] [dep-only] — find the first queued plan
+# this issue should fold into or depend on. Walks the queue in order and looks at
+# entries whose Critical Files share PO_MIN_SHARED+ real files with <paths>.
+# A started entry prints `dep<TAB><slug>`. An unstarted entry prints
+# `fold<TAB><slug>` when its hold key matches and its `## Backlog issues` count
+# plus <members> (default 1, the pick's own issues) stays within PO_GROUP_CAP.
+# Prints nothing when no entry qualifies. A fold slug listed in
 # $BD_TMP/fold_claimed.txt is passed over unless it equals <own>, the slug the
-# calling row already claimed.
+# calling row already claimed. A non-empty 4th argument skips every unstarted
+# entry (pairs never fold).
 bd_fold_target() {
-    local paths="$1" members="${2:-1}" own="${3:-}" entry name plan files n
+    local paths="$1" members="${2:-1}" own="${3:-}" dep_only="${4:-}" entry name plan files n
     [ -d "$BD_QUEUE_DIR" ] || return 0
     while IFS= read -r entry; do
         [ -n "$entry" ] || continue
@@ -1811,17 +1815,20 @@ bd_fold_target() {
         [ -r "$plan" ] || continue
         files="$(po_plan_files "$plan" 2>/dev/null)" || continue
         po_overlaps "$paths" "$files" || continue
+        name="$(entry_to_name "$entry")"
+        name="${name%.md}"
+        # Hold key and group cap only limit folding, so a started entry is
+        # decided before them.
+        if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
+            printf 'dep\t%s\n' "$name"
+            return 0
+        fi
+        [ -z "$dep_only" ] || continue
         [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || continue
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || continue
-        name="$(entry_to_name "$entry")"
-        name="${name%.md}"
-        if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
-            printf 'dep\t%s\n' "$name"
-        else
-            [ "$name" = "$own" ] || ! grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null || continue
-            printf 'fold\t%s\n' "$name"
-        fi
+        [ "$name" = "$own" ] || ! grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null || continue
+        printf 'fold\t%s\n' "$name"
         return 0
     done < <(queue_entries "$BD_QUEUE_DIR")
     return 0

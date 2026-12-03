@@ -989,6 +989,24 @@ FOLD2_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
     && ok "FOLD2: ledger fold_into is empty" || fail "FOLD2: ledger fold_into is empty"
 FOLD2_P="$(bd burndown-prompt "$FOLD2_LEDGER" 80 fold-two 2>&1)"
 want "FOLD2: prompt carries depends_on: q-alpha" "$FOLD2_P" "depends_on: q-alpha"
+
+# FOLD2b: the group cap limits folding only; a full started plan still orders.
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n- closes a-jay85/IBL5-backlog#78\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD2b: full started plan gives depends-on" || fail "FOLD2b: full started plan gives depends-on (got: $OUT)"
+
+# FOLD2c: a pair never folds but still depends on a started plan.
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1),$(grp_issue 81 bin/f2)]
+JSON
+OUT="$(bd_b --pair 80,81 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD2c: pair depends on a started plan" || fail "FOLD2c: pair depends on a started plan (got: $OUT)"
+rm -f "$FOLD_Q/q-alpha.md.attempts"
+OUT="$(bd_b --pair 80,81 2>&1)"; RC=$?
+grep -qE '^PICK +#80 ' <<< "$OUT" && ! grep -qE 'fold-into|depends-on' <<< "$OUT" && ok "FOLD2c: pair never folds" || fail "FOLD2c: pair never folds (got: $OUT)"
 rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
 
 # FOLD3: queued issues plus group members never pass the group cap of 3.

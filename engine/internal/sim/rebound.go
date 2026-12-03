@@ -157,6 +157,21 @@ func gate1Probability(off, def, baseline float64) float64 {
 	return p
 }
 
+// reboundTeamRollDraw is the team pick's uniform roll. Its one draw comes from
+// FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under the wrapper
+// label the JSB draw log uses. The draw is scaled to [0, 100) as
+// raw × 1/32768 × 100, the same scale as the gate-1 value it is compared with.
+func reboundTeamRollDraw(r *rng.RNG) float64 {
+	return float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * 100
+}
+
+// offenseWinsBoard is the team pick's compare: the offense wins the board when
+// the roll is at or below the gate-1 value (both on the 0 to 100 scale), and
+// the defense wins when the value is below the roll.
+func offenseWinsBoard(roll, value float64) bool {
+	return roll <= value
+}
+
 // leagueReboundBaseline is gate-1's baseline term: the league offensive-rebound
 // share × 100, leagueORB/(leagueORB+leagueDRB) × 100, where leagueORB/leagueDRB are
 // the mean floor1(ORB)/floor1(DRB) across EVERY player in the bundle. Because it is a

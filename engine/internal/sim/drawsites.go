@@ -8,7 +8,6 @@ package sim
 // TestDrawSitesAddressesMatchDocComments pins each value to the doc comment.
 var DrawSites = map[string]string{
 	"sim.(*gameState).maybeInjure":         "",
-	"sim.(*gameState).rebound":             "",
 	"sim.(*gameState).resolveTurnoverPath": "FUN_005c6100",
 	"sim.(*gameState).threePtShot":         "",
 	"sim.andOneMadeTwoRoll":                "FUN_005c6100",
@@ -20,6 +19,7 @@ var DrawSites = map[string]string{
 	"sim.madeShotTextDraw":                 "FUN_005c6100",
 	"sim.possessionTime":                   "FUN_005c6100",
 	"sim.randInt":                          "FUN_0047f5a0",
+	"sim.reboundTeamRollDraw":              "FUN_005c6100",
 	"sim.selectBallHandler":                "FUN_005c6100",
 	"sim.selectBallHandlerJSB":             "",
 	"sim.selectDefender":                   "FUN_005c6100",

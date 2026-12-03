@@ -455,8 +455,10 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	// below) unchanged and goldens stay byte-identical.
 	gs.accumulateGateCont(offense.teamID, offStr, defStr)
 	// ORB-continuation arm routes through the freeze wrapper (freeze.go); shared by
-	// the half-court and transition rebound paths, so one site covers both.
-	if gs.rng.Float64() < gs.orebProb(offStr, defStr) {
+	// the half-court and transition rebound paths, so one site covers both. The
+	// team pick takes one raw draw scaled to [0, 100) and compares it with the
+	// gate-1 value, which is 100 × the probability orebProb returns.
+	if offenseWinsBoard(reboundTeamRollDraw(gs.rng), 100*gs.orebProb(offStr, defStr)) {
 		reb := selectRebounder(offense, true, gs.rng)
 		gs.emit(result.Event{
 			Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,

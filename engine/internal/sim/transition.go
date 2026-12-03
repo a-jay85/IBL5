@@ -128,14 +128,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// OriginTransition: the ADR-0053 MakePutback arm is OriginOffReb-scoped, so a
 		// fast-break shot (and any rebound continuation within the break, which the
 		// transition path also tags OriginTransition) keeps its live make-value.
-		var defBlkSum float64
-		for _, dp := range defense.players {
-			defBlkSum += dp.DE8
-		}
-		blkCap := 1.5 * 5 * gs.leagueBlk48
-		if defBlkSum > blkCap {
-			defBlkSum = blkCap
-		}
+		defBlkSum := gs.defBlockSum(defense.players)
 		sv2 := applyClutch(gs.makeValue2pt(net, bh, mq, result.OriginTransition, gs.leagueBlk48, defBlkSum), bh.Clutch, gs.period, scoreDiff)
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2
@@ -170,6 +163,10 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 		switch tpath {
 		case outcome2pt:
+			// The fast break runs the half-court selector and shot code, so the
+			// block sum's draw sits between the outcome roll and the make roll
+			// here too (parity row pl-0031).
+			gs.liveBlockLineupSum(defense.players)
 			// Every shot on a fired fast break is tagged transition — including a
 			// putback after an offensive rebound within the break (the possession
 			// ORIGIN is the fast break, so the half-court oreb_continuation bucket
@@ -190,6 +187,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			return possNormal // made shot
 		case outcome3pt:
 			// Faithful fast-break 3pt resolution — mirrors possession.go:311-332.
+			defBlkSum = gs.liveBlockLineupSum(defense.players)
 			sv3 := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv3, result.OriginTransition, periodIdx)
 			if res == threePtFouled {

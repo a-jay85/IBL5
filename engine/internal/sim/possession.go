@@ -185,19 +185,14 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 	}
 
-	// defBlkSum is the defending lineup's cumulative DE8 (BLK/MIN×48), capped at
-	// 1.5×5×leagueBlk48 when the sum exceeds that ceiling. Computed ONCE per
-	// possession since the defending lineup is constant within a trip. When
-	// gs.leagueBlk48==0 (unwired bundle), the cap forces defBlkSum=0 so
-	// blockMod returns 0 — graceful no-op.
-	var defBlkSum float64
-	for _, dp := range defense.players {
-		defBlkSum += dp.DE8
-	}
-	blkCap := 1.5 * 5 * gs.leagueBlk48
-	if defBlkSum > blkCap {
-		defBlkSum = blkCap
-	}
+	// defBlkSum is the defending lineup's block sum (parity row pl-0031): the
+	// running sum of DE8 (BLK/MIN×48), rescaled when it passes
+	// 1.5×(5×leagueBlk48). The defending lineup is constant within a
+	// possession, so the value is read once here. The routine's draw comes
+	// later, from liveBlockLineupSum on each 2pt and 3pt attempt. When
+	// gs.leagueBlk48==0 (unwired bundle), the cap forces defBlkSum to 0 so
+	// blockMod returns 0, a graceful no-op.
+	defBlkSum := gs.defBlockSum(defense.players)
 
 	bh := selectBallHandler(offense, gs.rng)
 	// retainedFoul marks a trip re-entered after a below-bonus non-shooting foul
@@ -311,6 +306,10 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 		switch path {
 		case outcome2pt:
+			// JSB runs the block sum between the outcome roll and the make roll.
+			// sv2 already holds its value; this call adds its one draw. A code-5
+			// override plays as a 2pt attempt here, so it draws too.
+			gs.liveBlockLineupSum(defense.players)
 			made, _ := gs.shotAttempt(offense, defense, bh, sv2, result.ShotTwoPoint, origin, periodIdx)
 			if made && andOneMadeTwoFires(gs.rng.Float64()) { // JSB made-2pt roll: and-one
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
@@ -330,6 +329,8 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// "diag sv differs from roll sv" branch. Diag recorded AFTER the roll so it
 			// captures the roll's actual make verdict and fatigue (it issues no rng draw,
 			// so post-roll ordering keeps the GameResult byte-identical).
+			// JSB runs the block sum between the outcome roll and the make roll.
+			defBlkSum = gs.liveBlockLineupSum(defense.players)
 			sv := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)
 			if res == threePtFouled {

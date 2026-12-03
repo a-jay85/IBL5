@@ -139,22 +139,9 @@ type defMatchupResult struct {
 // The live outcome step calls it through liveDefMatchupQuality.
 func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatchupResult {
 	randInt(r, 5)
-	var slots [5]float64
-	prev := 0.0
-	for i, v := range stl {
-		prev = v + prev
-		slots[i] = prev
-	}
-	total := slots[4]
 	capBase := leagueSTL48 * defQualityCapTeamMult
-	ceiling := capBase * defQualityCapMultiplier
-	if ceiling < total {
-		for i := range slots {
-			slots[i] = (ceiling / total) * slots[i]
-		}
-		return defMatchupResult{total: total, value: slots[4], capped: true}
-	}
-	return defMatchupResult{total: total, value: total}
+	pre, slots, capped := cappedRunningSum(stl, capBase*defQualityCapMultiplier)
+	return defMatchupResult{total: pre[4], value: slots[4], capped: capped}
 }
 
 // liveDefMatchupQuality runs defMatchupQuality on the defending lineup in

@@ -27,6 +27,7 @@ _BYPASS_ASK_RE = re.compile(
     r"\b(?:add|adds|adding|insert|include|put|append|carry|carries|needs?|requires?|missing|lacks?)\s+"
     r"(?:(?:a|an|the)\s+)?`?"
     r"(?:<!--\s*[a-z0-9][a-z0-9-]*(?=:|\s*-->)|(?:<!--\s*)?(?:" + _NAMES + r")(?![\w-]))", re.I)
+_PR_BODY_RE = re.compile(r"\b(?:PR|pull[ -]request)(?:'s)?[ -](?:body|description)\b", re.I)
 
 
 def protected_spans(body: str) -> list[tuple[int, int]] | None:
@@ -133,5 +134,8 @@ def added_comment_markers(before: str, after: str) -> list[str]:
 def is_bypass_request(note: dict) -> bool:
     """True when a note is about a check-bypass marker that only the owner may write."""
     text = f"{note.get('title', '')} {note.get('detail', '')}"
-    pattern = _BYPASS_RE if note.get("kind") == "pr-copy" else _BYPASS_ASK_RE
-    return pattern.search(text) is not None
+    if note.get("kind") == "pr-copy":
+        return _BYPASS_RE.search(text) is not None
+    # A followup can ask for code work in a check that reads a marker. That one gets filed.
+    asks = [m.group(0) for m in _BYPASS_ASK_RE.finditer(text)]
+    return bool(asks) and (_PR_BODY_RE.search(text) is not None or any("<!--" in a for a in asks))

@@ -112,7 +112,9 @@ def test_added_comment_markers_compares_whole_bodies():
 @pytest.mark.parametrize("kind,text,expected", [
     ("pr-copy", "the no-adr line is stale", True),
     ("followup", "add <!-- no-adr: x -->", True),
-    ("followup", "needs adr-edit-ok", True),
+    ("followup", "the PR body needs adr-edit-ok", True),
+    ("followup", "add a no-adr line to the pull request description", True),
+    ("followup", "Make bin/adr-check require a no-adr reason", False),
     ("followup", "add <!-- some-new-marker: x --> to the body", True),
     ("pr-copy", "no adr needed here", False),
     ("pr-copy", "bin/check-column-rename-sweep reports two hits", False),

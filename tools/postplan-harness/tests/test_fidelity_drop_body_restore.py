@@ -134,7 +134,7 @@ def test_transient_harness_error_restores_body_before_retry(tmp_path, git_shim, 
     assert not any("body-only fix detected" in ln for ln in lines)
 
 
-def test_harness_error_after_pushed_commit_reverts_only_manual_testing(tmp_path, git_shim,
+def test_harness_error_after_landed_commit_reverts_only_manual_testing(tmp_path, git_shim,
                                                                        monkeypatch):
     monkeypatch.setattr(runner, "_push_with_gate_fix", lambda *a, **kw: "b" * 40)
 

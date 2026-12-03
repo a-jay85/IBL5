@@ -40,7 +40,7 @@ test.describe('DraftInfo: tab navigation', () => {
     await expect(page).toHaveURL(/name=DraftInfo&tab=picks/);
 
     await expect(page.locator('.draft-pick-locator-container')).toBeVisible();
-    expect(await page.locator('tr[data-team-id]').count()).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => page.locator('tr[data-team-id]').count()).toBeGreaterThanOrEqual(28);
   });
 
   test('clicking History loads the League sub-tab', async ({ page }) => {

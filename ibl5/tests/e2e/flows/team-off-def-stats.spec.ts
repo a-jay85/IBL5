@@ -43,13 +43,10 @@ test.describe('Team Stats flow', () => {
 
     test('each section has a data table with rows', async ({ page }) => {
       const tables = page.locator('.ibl-data-table');
-      expect(await tables.count()).toBeGreaterThanOrEqual(5);
+      await expect.poll(() => tables.count()).toBeGreaterThanOrEqual(5);
       for (let i = 0; i < 5; i++) {
         const rows = tables.nth(i).locator('tbody tr');
-        expect(
-          await rows.count(),
-          `Table ${i} should have at least one row`,
-        ).toBeGreaterThan(0);
+        await expect.poll(() => rows.count(), { message: `Table ${i} should have at least one row` }).toBeGreaterThan(0);
       }
     });
 
@@ -57,7 +54,7 @@ test.describe('Team Stats flow', () => {
       const firstTable = page.locator('.ibl-data-table').first();
       await expect(firstTable).toBeVisible();
       const rows = firstTable.locator('tbody tr');
-      expect(await rows.count()).toBeGreaterThanOrEqual(20);
+      await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(20);
     });
 
     test('no PHP errors', async ({ page }) => {

@@ -66,7 +66,7 @@ test.describe('Draft History flow', () => {
 
   test('year dropdown has multiple options', async ({ page }) => {
     const options = page.locator('#draft-year-select option');
-    expect(await options.count()).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(2);
   });
 
   test('default page shows no-data message or draft table', async ({ page }) => {

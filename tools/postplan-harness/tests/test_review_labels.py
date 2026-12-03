@@ -73,7 +73,7 @@ class _Gh:
         self.findings: dict = {}
         self.summaries: list = []
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         self.findings[title] = list(findings)
 
     def post_review_summary(self, pr, title, body):

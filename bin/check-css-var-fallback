@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# <!-- no-adr: lint gate that follows the existing bin/check-* pattern; no new architectural boundary -->
+#
+# bin/check-css-var-fallback — a var(--x) with no fallback must name a property that is set somewhere.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: ibl5/design/*.css ibl5/classes/*.php bin/css-var-fallback-setters.txt
+#
+# A var(--x) call with no fallback renders as unset when nothing sets --x on the page.
+# --page-bg did this on pages that skip themeheader() (backlog a-jay85/IBL5-backlog#1617,
+# two review threads on PR #2515).
+#
+# Rule: a var(--x) call with no fallback (no comma after the name) is reported when
+#   1. no CSS declaration anywhere under ibl5/design declares --x (any rule, :root,
+#      @theme, or @property), and
+#   2. --x is not listed in bin/css-var-fallback-setters.txt.
+# Every var() call is judged on its own, inner calls of a fallback included.
+# CSS comments and string contents are ignored.
+#
+# Allowlist: bin/css-var-fallback-setters.txt, one "<--name> <repo-relative setter>" per
+# line, '#' comments. The setter is a PHP file that sets the property at runtime. The gate
+# fails when the setter no longer mentions the name as a whole token. A .css setter is
+# rejected.
+#
+# Exit codes: 0 = clean, 1 = violation or stale allowlist entry, 2 = usage error, missing
+# or unreadable input, malformed allowlist, or CSS this parser cannot read (open comment,
+# open string, or a var( it cannot parse).
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: bin/check-css-var-fallback [--root=DIR]
+
+CI gate: a var(--x) call with no fallback must name a custom property that some
+ibl5/design CSS declares or that bin/css-var-fallback-setters.txt lists with its PHP setter.
+
+Options:
+  --root=DIR   Scan DIR instead of the repo root (DIR holds ibl5/design, bin/css-var-fallback-setters.txt)
+  -h, --help   Show this help
+
+Exit codes: 0 = clean, 1 = violation or stale allowlist entry, 2 = usage error,
+missing or unreadable input, malformed allowlist, or unparseable CSS
+EOF
+}
+
+die2() { printf 'check-css-var-fallback: %s\n' "$1" >&2; exit 2; }
+die_usage() { printf 'check-css-var-fallback: %s\n' "$1" >&2; usage >&2; exit 2; }
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+root_set=0
+for arg in "$@"; do
+    case "$arg" in
+        -h | --help) usage; exit 0 ;;
+        --root=*) ROOT="${arg#--root=}"; root_set=1 ;;
+        -*) die_usage "unknown option: $arg" ;;
+        *) die_usage "unexpected argument: $arg" ;;
+    esac
+done
+if [ "$root_set" -eq 1 ]; then
+    [ -n "$ROOT" ] || die_usage "--root= needs a directory"
+    [ -d "$ROOT" ] || die2 "root is not a directory: $ROOT"
+    ROOT=$(cd "$ROOT" && pwd)
+fi
+[ -d "$ROOT/ibl5/design" ] || die2 "missing directory: $ROOT/ibl5/design"
+
+files=()
+while IFS= read -r -d '' f; do
+    [ -r "$f" ] || die2 "unreadable CSS file: ${f#"$ROOT"/}"
+    files+=("$f")
+done < <(find "$ROOT/ibl5/design" -type f -name '*.css' -print0 | LC_ALL=C sort -z)
+[ "${#files[@]}" -gt 0 ] || die2 "no CSS files under ibl5/design"
+
+allowlist="$ROOT/bin/css-var-fallback-setters.txt"
+[ -f "$allowlist" ] && [ -r "$allowlist" ] || die2 "allowlist is missing or unreadable: bin/css-var-fallback-setters.txt"
+
+declare -A seen=()
+names=()
+stale=0
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    line="${line%%#*}"
+    [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+    name="" setter="" extra=""
+    read -r name setter extra <<< "$line" || true
+    if [ -z "$setter" ] || [ -n "$extra" ]; then
+        die2 "malformed allowlist line $lineno: $line"
+    fi
+    [[ "$name" =~ ^--[A-Za-z0-9_-]+$ ]] || die2 "allowlist line $lineno: bad property name $name"
+    [ -z "${seen[$name]:-}" ] || die2 "allowlist line $lineno: duplicate entry $name"
+    seen[$name]=1
+    case "$setter" in
+        /* | *..*) die2 "allowlist entry $name: setter path must be repo-relative" ;;
+        *.css) die2 "allowlist entry $name: setter $setter is a CSS file" ;;
+    esac
+    setter_abs="$ROOT/$setter"
+    [ -f "$setter_abs" ] && [ -r "$setter_abs" ] || die2 "allowlist entry $name: setter $setter is missing or unreadable"
+    if ! grep -qE -- "${name}([^A-Za-z0-9_-]|\$)" "$setter_abs"; then
+        printf 'bin/css-var-fallback-setters.txt: %s: setter %s no longer mentions %s\n' "$name" "$setter" "$name"
+        stale=$((stale + 1))
+    fi
+    names+=("$name")
+done < "$allowlist"
+
+# One line at a time, POSIX awk only (BSD awk on macOS, mawk on CI).
+# shellcheck disable=SC2016 # awk program text, nothing for the shell to expand
+PROG='
+function die(msg) { printf "check-css-var-fallback: %s\n", msg > "/dev/stderr"; dead = 2; exit 2 }
+function lineof(t, p,    pre) { pre = substr(t, 1, p - 1); return 1 + gsub(/\n/, "\n", pre) }
+function die_parse(f, t, p, why) { die("cannot parse var() at " disp[f] ":" lineof(t, p) ": " why) }
+function add_decl(nm) { declared[nm] = 1 }
+function finish_file() {
+    if (nf == 0) return
+    if (mode != "normal") {
+        die("unterminated " mode " in " disp[nf])
+    }
+}
+BEGIN { mode = "normal"; nf = 0; k = split(allowed_names, a, " "); for (i = 1; i <= k; i++) allowed[a[i]] = 1 }
+FNR == 1 { finish_file(); nf++; disp[nf] = substr(FILENAME, length(root) + 2); mode = "normal" }
+{
+    s = $0; out = ""; L = length(s)
+    for (i = 1; i <= L; i++) {
+        c = substr(s, i, 1); n = substr(s, i + 1, 1)
+        if (mode == "comment") {
+            if (c == "*" && n == "/") { mode = "normal"; out = out "  "; i++ } else out = out " "
+            continue
+        }
+        if (mode == "string") {
+            if (c == "\\") { out = out "  "; i++; continue }
+            if (c == q) { mode = "normal"; out = out c } else out = out " "
+            continue
+        }
+        if (c == "/" && n == "*") { mode = "comment"; out = out "  "; i++; continue }
+        if (c == "\"" || c == "\047") { mode = "string"; q = c; out = out c; continue }
+        out = out c
+    }
+    buf[nf] = (FNR == 1) ? out : (buf[nf] "\n" out)
+}
+END {
+    if (dead) exit dead
+    finish_file()
+    NAME_RE = "^[[:space:]]*--[A-Za-z0-9_-]+[[:space:]]*"
+    for (f = 1; f <= nf; f++) {
+        d = " " buf[f]
+        while (match(d, /[{;[:space:]]--[A-Za-z0-9_-]+[[:space:]]*:/)) {
+            nm = substr(d, RSTART + 1, RLENGTH - 1); sub(/[[:space:]]*:$/, "", nm)
+            add_decl(nm); d = substr(d, RSTART + RLENGTH)
+        }
+        pr = buf[f]
+        while (match(pr, /@property[[:space:]]+--[A-Za-z0-9_-]+/)) {
+            nm = substr(pr, RSTART, RLENGTH); sub(/^@property[[:space:]]+/, "", nm)
+            add_decl(nm); pr = substr(pr, RSTART + RLENGTH)
+        }
+    }
+    bad = 0
+    for (f = 1; f <= nf; f++) {
+        t = buf[f]; v = " " t; base = -1
+        while (match(v, /[^A-Za-z0-9_-]var\(/)) {
+            p = base + RSTART + RLENGTH
+            v = substr(v, RSTART + RLENGTH); base = p - 1
+            if (!match(v, NAME_RE)) die_parse(f, t, p, "no custom property name")
+            tok = substr(v, 1, RLENGTH); nx = substr(v, RLENGTH + 1, 1)
+            name = tok; gsub(/[[:space:]]/, "", name)
+            if (nx != "," && nx != ")") die_parse(f, t, p, "expected , or )")
+            if (nx == ")" && !(name in declared) && !(name in allowed)) {
+                printf "%s:%d: var(%s) has no fallback; %s is declared in no ibl5/design CSS and has no allowlisted setter\n", disp[f], lineof(t, p), name, name
+                bad++
+            }
+        }
+    }
+    exit (bad > 0 ? 1 : 0)
+}
+'
+
+set +e
+LC_ALL=C awk -v root="$ROOT" -v allowed_names="${names[*]:-}" "$PROG" "${files[@]}"
+rc=$?
+set -e
+
+[ "$rc" -le 1 ] || exit 2
+if [ "$rc" -eq 1 ] || [ "$stale" -gt 0 ]; then
+    printf 'check-css-var-fallback: FAIL. Add a fallback, var(--x, <value>), or list a runtime-set property with its setter in bin/css-var-fallback-setters.txt\n' >&2
+    exit 1
+fi
+printf 'check-css-var-fallback: OK (%d CSS files, %d allowlisted properties)\n' "${#files[@]}" "${#names[@]}" >&2
+exit 0

@@ -15,7 +15,7 @@ export async function assertScheduleStructure(
   await assertNoPhpErrors(page, 'on Schedule');
   await expect(page.locator('.sos-legend__item')).toHaveCount(5);
   await expect(page.locator('.schedule-months__link').first()).toBeVisible();
-  expect(await page.locator('.schedule-game').count())
+  await expect.poll(() => page.locator('.schedule-game').count())
     .toBeGreaterThanOrEqual(opts.minGames);
 }
 

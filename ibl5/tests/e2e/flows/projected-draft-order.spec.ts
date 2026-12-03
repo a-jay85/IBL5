@@ -38,7 +38,7 @@ test.describe('Projected Draft Order flow', () => {
     // CI seed has 28 teams in standings — all should appear in round 1
     const table = page.locator(TABLE_SEL).first();
     const rows = table.locator('tbody tr:not(.projected-draft-order-separator)');
-    expect(await rows.count()).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('pick numbers start at 1', async ({ page }) => {

@@ -14,9 +14,13 @@
 #     auto-increment PK, NEVER a wall-clock / NOW() column. Including a PK or a
 #     timestamp makes the snapshot drift on EVERY run (false positive → gate gets
 #     disabled). See bin/test-check-e2e-fixture-drift Case 5 (manifest hygiene).
-#   - `order-by` must FULLY order the result set so identical snapshots are
-#     byte-identical (determinism). Include every column needed to break ties
-#     (e.g. a shared itemid namespace needs itemtype too — see ibl_trade_info).
+#   - `order-by` must list EVERY column in `columns` (any order; a term may end
+#     in ASC or DESC). Two rows can then tie only when they print identical
+#     text, so identical snapshots stay byte-identical (determinism). Lead with
+#     the columns that identify a row (e.g. a shared itemid namespace needs
+#     itemtype too — see ibl_trade_info). Both fields hold bare column names
+#     only: no expression, alias or backtick. bin/check-fixture-manifest-order
+#     enforces this rule in CI (static-guards job, backlog#1627).
 #   - Exclude rows a chromium-project spec is EXPECTED to durably mutate (a
 #     submission test accepting/rejecting a trade, signing a free agent, etc.).
 #     ci-seed.sql's trade-offer block documents which tradeofferids 1-6 are
@@ -33,8 +37,8 @@
 # future PR re-seeds any of these, re-derive the column list from BOTH files — do
 # not guess. Enforces ADR-0052 (mutator isolation) at runtime.
 #
-ibl_plr | pid,teamid,cy,cyt,salary_yr1,salary_yr2,salary_yr3,salary_yr4,salary_yr5,salary_yr6,ordinal,droptime,fa_signing_flag | pid | pid IN (10,11,12,30,200000031,200000032)
-ibl_fa_offers | pid,teamid,offer1,offer2,offer3,offer4,offer5,offer6,offer_type | pid,offer_type,offer1,teamid | 1=1
-ibl_trade_info | tradeofferid,itemid,itemtype,trade_from,trade_to,approval | tradeofferid,itemid,itemtype | tradeofferid IN (7,8)
-ibl_schedule | uuid,visitor_score,home_score,box_id | uuid | uuid LIKE 'c0000000-%'
-ibl_settings | setting_key,setting_value | setting_key | league = 'ibl' AND setting_key IN ('Current Season Phase','Allow Trades','Allow Waiver Moves','Show Draft Link','Free Agency Notifications','Sim Length in Days','Current Season Ending Year')
+ibl_plr | pid,teamid,cy,cyt,salary_yr1,salary_yr2,salary_yr3,salary_yr4,salary_yr5,salary_yr6,ordinal,droptime,fa_signing_flag | pid,teamid,cy,cyt,salary_yr1,salary_yr2,salary_yr3,salary_yr4,salary_yr5,salary_yr6,ordinal,droptime,fa_signing_flag | pid IN (10,11,12,30,200000031,200000032)
+ibl_fa_offers | pid,teamid,offer1,offer2,offer3,offer4,offer5,offer6,offer_type | pid,offer_type,offer1,teamid,offer2,offer3,offer4,offer5,offer6 | 1=1
+ibl_trade_info | tradeofferid,itemid,itemtype,trade_from,trade_to,approval | tradeofferid,itemid,itemtype,trade_from,trade_to,approval | tradeofferid IN (7,8)
+ibl_schedule | uuid,visitor_score,home_score,box_id | uuid,visitor_score,home_score,box_id | uuid LIKE 'c0000000-%'
+ibl_settings | setting_key,setting_value | setting_key,setting_value | league = 'ibl' AND setting_key IN ('Current Season Phase','Allow Trades','Allow Waiver Moves','Show Draft Link','Free Agency Notifications','Sim Length in Days','Current Season Ending Year')

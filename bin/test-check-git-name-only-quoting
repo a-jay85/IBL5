@@ -1,0 +1,569 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# Test harness for bin/check-git-name-only-quoting (backlog#1628).
+# No -e: one failing case must never hide another.
+#
+# Usage: bin/test-check-git-name-only-quoting [--list] [CASE...]
+#
+# Every fixture lives under a mktemp dir outside the repo. Fixtures are written
+# with quoted heredocs, so the harness holds deliberate bad git forms in text only.
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GATE="$ROOT/bin/check-git-name-only-quoting"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+CASES=(
+    occ1_python_split
+    occ2_conflicted
+    occ2_branch_paths
+    occ3_merge_tree_continuation
+    heredoc_in_subst
+    scanner_edge_forms
+    fixed_forms_pass
+    z_outside_git_args
+    near_misses
+    false_positive_classes
+    opt_out_marker
+    yaml_run_step
+    python_tokenize_error
+    since_added_lines_only
+    since_continuation_edit
+    since_empty_range
+    since_stacked_base
+    since_quoted_filename
+    since_rename_reports_old_sites
+    python_shebang_no_ext
+    since_test_paths_excluded
+    usage_errors
+)
+
+RC=0
+OUT=""
+ERR=""
+CASE_FAIL=0
+CUR=""
+
+bad() {
+    CASE_FAIL=1
+    echo "FAIL $CUR: $1"
+}
+
+# run_gate ARGS...  -- run the gate in the current directory, capture rc and both streams
+run_gate() {
+    "$GATE" "$@" >"$WORK/stdout" 2>"$WORK/stderr"
+    RC=$?
+    OUT="$(<"$WORK/stdout")"
+    ERR="$(<"$WORK/stderr")"
+}
+
+want_rc() {
+    [ "$RC" -eq "$1" ] || bad "exit $RC, want $1 (stdout: $OUT; stderr: $ERR)"
+}
+
+want_out() {
+    local tok
+    for tok in "$@"; do
+        grep -qF -- "$tok" <<<"$OUT" || bad "stdout lacks '$tok' (stdout: $OUT)"
+    done
+}
+
+want_err() {
+    local tok
+    for tok in "$@"; do
+        grep -qF -- "$tok" <<<"$ERR" || bad "stderr lacks '$tok' (stderr: $ERR)"
+    done
+}
+
+mkrepo() {
+    local dir="$1"
+    git init -q -b master "$dir"
+    git -C "$dir" config user.name t
+    git -C "$dir" config user.email t@example.com
+    git -C "$dir" config commit.gpgsign false
+}
+
+commit_all() {
+    local dir="$1" msg="$2"
+    git -C "$dir" add -A
+    git -C "$dir" commit -qm "$msg"
+}
+
+# fixture dir for a case, created fresh
+casedir() {
+    local d="$WORK/$1"
+    mkdir -p "$d"
+    printf '%s' "$d"
+}
+
+# ---------------------------------------------------------------- file-mode cases
+
+case_occ1_python_split() {
+    local d
+    d="$(casedir occ1_python_split)"
+    cat >"$d/ladder.py" <<'FIX'
+def touched_paths(ctx):
+    touched = tuple(ctx.run("diff", "--name-only", "HEAD").split())
+    return touched
+FIX
+    in_dir "$d" --stats ladder.py
+    want_rc 1
+    want_out "ladder.py:2:"
+}
+
+case_occ2_conflicted() {
+    local d
+    d="$(casedir occ2_conflicted)"
+    cat >"$d/postplan-fix.sh" <<'FIX'
+#!/usr/bin/env bash
+    CONFLICTED0="$(git -C "$WT" diff --name-only --diff-filter=U)"
+FIX
+    in_dir "$d" --stats postplan-fix.sh
+    want_rc 1
+    want_out "postplan-fix.sh:2:"
+}
+
+case_occ2_branch_paths() {
+    local d
+    d="$(casedir occ2_branch_paths)"
+    cat >"$d/postplan-fix.sh" <<'FIX'
+#!/usr/bin/env bash
+    BRANCH_PATHS="$(git -C "$WT" diff --name-only "origin/master...$HEAD0")"
+FIX
+    in_dir "$d" --stats postplan-fix.sh
+    want_rc 1
+    want_out "postplan-fix.sh:2:"
+}
+
+case_occ3_merge_tree_continuation() {
+    local d
+    d="$(casedir occ3_merge_tree_continuation)"
+    cat >"$d/pr-cycle-watch.sh" <<'FIX'
+#!/usr/bin/env bash
+    out="$(git -C "$root" merge-tree --write-tree --name-only "$tip" "$head" 2>/dev/null)" \
+        && mrc=0 || mrc=$?
+FIX
+    in_dir "$d" --stats pr-cycle-watch.sh
+    want_rc 1
+    want_out "pr-cycle-watch.sh:2:"
+    want_err "hits=1"
+}
+
+# A heredoc opened inside $( leaves the statement unbalanced. The body must not swallow
+# the rest of the file: the later unsafe call is still flagged (found by the corpus run).
+case_heredoc_in_subst() {
+    local d
+    d="$(casedir heredoc_in_subst)"
+    cat >"$d/tmpl.sh" <<'FIX'
+#!/usr/bin/env bash
+TMPL=$(cat <<'GUARD'
+it's a "quoted body that names --name-only
+GUARD
+)
+files=$(git diff --name-only HEAD)
+FIX
+    in_dir "$d" --stats tmpl.sh
+    want_rc 1
+    want_out "tmpl.sh:6:"
+    want_err "hits=1"
+}
+
+# Forms the first corpus review found the scanner missing or misreading.
+case_scanner_edge_forms() {
+    local d
+    d="$(casedir scanner_edge_forms)"
+    cat >"$d/edge.sh" <<'FIX'
+#!/usr/bin/env bash
+(( mask = 1 << 3 ))
+let x=1<<2
+X=${Y:-$(git ls-files)}
+git ls-files -oz --exclude-standard
+timeout 5 git ls-files
+xargs -n1 git ls-files
+sudo git diff --name-only HEAD
+FIX
+    in_dir "$d" --stats edge.sh
+    want_rc 1
+    want_out "edge.sh:4:"
+    want_out "edge.sh:6:"
+    want_out "edge.sh:7:"
+    want_out "edge.sh:8:"
+    want_err "hits=4"
+    cat >"$d/edge.yml" <<'FIX'
+jobs:
+  a:
+    steps:
+      - run: "git ls-files | xargs echo"
+      - run: git ls-files -z | xargs -0 echo
+FIX
+    in_dir "$d" --stats edge.yml
+    want_rc 1
+    want_out "edge.yml:4:"
+    want_err "hits=1"
+    cat >"$d/edge.py" <<'FIX'
+import subprocess
+a = subprocess.run(f"git diff --name-only {ref}", shell=True)
+b = subprocess.run("cd x && git ls-files", shell=True)
+c = subprocess.run(["git", "ls-files", "-oz"])
+FIX
+    in_dir "$d" --stats edge.py
+    want_rc 1
+    want_out "edge.py:2:"
+    want_out "edge.py:3:"
+    want_err "hits=2"
+}
+
+case_fixed_forms_pass() {
+    local d
+    d="$(casedir fixed_forms_pass)"
+    cat >"$d/fixed.sh" <<'FIX'
+#!/usr/bin/env bash
+    CONFLICTED0="$(git -C "$WT" -c core.quotepath=off diff --name-only --diff-filter=U)"
+    out="$(git -C "$root" -c core.quotePath=false merge-tree --write-tree --name-only "$tip" "$head" 2>/dev/null)" \
+        && mrc=0 || mrc=$?
+git diff \
+    -z \
+    --name-only HEAD
+FIX
+    cat >"$d/fixed.py" <<'FIX'
+out = ctx.run(
+    "diff", "--name-only", "-z",
+    "HEAD",
+)
+FIX
+    in_dir "$d" --stats fixed.sh fixed.py
+    want_rc 0
+    want_err "hits=0"
+}
+
+case_z_outside_git_args() {
+    local d
+    d="$(casedir z_outside_git_args)"
+    cat >"$d/z.sh" <<'FIX'
+#!/usr/bin/env bash
+git diff --name-only | sort -z
+git ls-files | xargs -0 rm
+FIX
+    in_dir "$d" --stats z.sh
+    want_rc 1
+    want_out "z.sh:2:" "z.sh:3:"
+    want_err "hits=2"
+}
+
+case_near_misses() {
+    local d
+    d="$(casedir near_misses)"
+    cat >"$d/near.sh" <<'FIX'
+#!/usr/bin/env bash
+git -c core.quotepath=true ls-files
+git diff -c core.quotepath=off --name-only
+n=$(git ls-files | grep -c '\.php$')
+FIX
+    in_dir "$d" --stats near.sh
+    want_rc 1
+    want_out "near.sh:2:" "near.sh:3:" "near.sh:4:"
+    want_err "hits=3"
+}
+
+case_false_positive_classes() {
+    local d
+    d="$(casedir false_positive_classes)"
+    cat >"$d/fp.sh" <<'FIX'
+#!/usr/bin/env bash
+# git diff --name-only in a comment
+die "run git diff --name-only first"
+echo 'git ls-files prints names'
+if [ -n "$(git diff --name-only)" ]; then :; fi
+n=$(git ls-files | wc -l)
+git diff --quiet --name-only || true
+git ls-files --error-unmatch "$p"
+git diff --name-only >/dev/null  # exit-ok: fixture text for the gate under test, not a live call
+FIX
+    cat >"$d/fp.py" <<'FIX'
+"""Docs: git diff --name-only output."""
+subprocess.run(["git", "ls-files", "--error-unmatch", p], check=True)
+log("run git diff --name-only first")
+FIX
+    in_dir "$d" --stats fp.sh fp.py
+    want_rc 0
+    want_err "hits=0"
+}
+
+case_opt_out_marker() {
+    local d
+    d="$(casedir opt_out_marker)"
+    cat >"$d/opt.sh" <<'FIX'
+#!/usr/bin/env bash
+git ls-files | sort  # git-names-ok: fixture, names are ASCII by construction
+git ls-files | sort  # git-names-ok:
+FIX
+    in_dir "$d" --stats opt.sh
+    want_rc 1
+    want_out "opt.sh:3: git-names-ok marker has an empty reason" \
+        "opt.sh:3: git name listing read without -z"
+    want_err "hits=2"
+}
+
+case_yaml_run_step() {
+    local d
+    d="$(casedir yaml_run_step)"
+    cat >"$d/wf.yml" <<'FIX'
+jobs:
+  x:
+    steps:
+      - name: Check git diff --name-only output
+        run: git diff --name-only origin/master
+      - run: |
+          echo hi
+          git ls-files | sort
+FIX
+    in_dir "$d" --stats wf.yml
+    want_rc 1
+    want_out "wf.yml:5:" "wf.yml:8:"
+    want_err "hits=2"
+    case "$OUT" in
+        *"wf.yml:4:"*) bad "prose line 4 was flagged (stdout: $OUT)" ;;
+        *) ;;
+    esac
+}
+
+case_python_tokenize_error() {
+    local d
+    d="$(casedir python_tokenize_error)"
+    printf 'x = (\n' >"$d/bad.py"
+    in_dir "$d" --stats bad.py
+    want_rc 0
+    want_err "bad.py: skipped, python tokenize failed"
+}
+
+# in_dir DIR ARGS...  -- run the gate with DIR as cwd
+in_dir() {
+    local dir="$1"
+    shift
+    cd "$dir" || { bad "cannot cd to $dir"; return 0; }
+    run_gate "$@"
+    cd "$ROOT" || true
+}
+
+# ---------------------------------------------------------------- since-mode cases
+
+case_since_added_lines_only() {
+    local d
+    d="$(casedir since_added_lines_only)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/a.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    printf '%s\n' 'echo ok' >>"$d/bin/a.sh"
+    commit_all "$d" two
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' 'git diff --name-only HEAD~1' >>"$d/bin/a.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d" three
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/a.sh:4:"
+}
+
+case_since_continuation_edit() {
+    local d
+    d="$(casedir since_continuation_edit)"
+    # sub-case A: delete the -z continuation line
+    mkrepo "$d/a"
+    mkdir -p "$d/a/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    -z \' '    --name-only HEAD' >"$d/a/bin/c.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d/a" base
+    git -C "$d/a" tag base
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/a/bin/c.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d/a" drop-z
+    in_dir "$d/a" --stats --since=base
+    want_rc 1
+    want_out "bin/c.sh:2:"
+    # sub-case B: edit the continuation line of an unsafe statement
+    mkrepo "$d/b"
+    mkdir -p "$d/b/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD' >"$d/b/bin/d.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d/b" base
+    git -C "$d/b" tag base
+    printf '%s\n' '#!/usr/bin/env bash' 'git diff \' '    --name-only HEAD~1' >"$d/b/bin/d.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d/b" edit
+    in_dir "$d/b" --stats --since=base
+    want_rc 1
+    want_out "bin/d.sh:2:"
+}
+
+case_since_empty_range() {
+    local d
+    d="$(casedir since_empty_range)"
+    mkrepo "$d"
+    printf '%s\n' 'x' >"$d/x.txt"
+    commit_all "$d" base
+    git -C "$d" tag base
+    in_dir "$d" --since=base
+    want_rc 0
+    want_err "0 files touched since base"
+}
+
+case_since_stacked_base() {
+    local d
+    d="$(casedir since_stacked_base)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo ok' >"$d/bin/k.sh"
+    commit_all "$d" base
+    git -C "$d" checkout -qb parent
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/p.sh"
+    commit_all "$d" parent
+    git -C "$d" checkout -qb child
+    printf '%s\n' 'echo two' >>"$d/bin/k.sh"
+    commit_all "$d" child
+    in_dir "$d" --stats --since=parent
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/k.sh"
+    commit_all "$d" child-unsafe
+    in_dir "$d" --stats --since=parent
+    want_rc 1
+    want_out "bin/k.sh:4:"
+}
+
+# Known gap: the wrapper diffs a renamed file by its new path only, so git
+# cannot pair it with the old path. The whole file reads as added, and an
+# old site in it is a hit. This case pins that behavior until the wrapper
+# passes both paths to git diff -M.
+case_since_rename_reports_old_sites() {
+    local d
+    d="$(casedir since_rename_reports_old_sites)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/old.sh bin/new.sh
+    commit_all "$d" rename
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:6:"
+    want_err "hits=1"
+}
+
+case_python_shebang_no_ext() {
+    local d
+    d="$(casedir python_shebang_no_ext)"
+    mkdir -p "$d"
+    printf '%s\n' '#!/usr/bin/env python3' 'import subprocess' \
+        "subprocess.run(['git', 'diff', '--name-only'])" >"$d/tool"
+    in_dir "$d" tool
+    want_rc 1
+    want_out "tool:3:"
+}
+
+case_since_quoted_filename() {
+    local d
+    d="$(casedir since_quoted_filename)"
+    mkrepo "$d"
+    git -C "$d" commit -q --allow-empty -m base
+    git -C "$d" tag base
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/caf é.sh"
+    commit_all "$d" accent
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/caf é.sh:2:"
+}
+
+case_since_test_paths_excluded() {
+    local d
+    d="$(casedir since_test_paths_excluded)"
+    mkrepo "$d"
+    git -C "$d" commit -q --allow-empty -m base
+    git -C "$d" tag base
+    mkdir -p "$d/bin" "$d/ibl5/bin" "$d/tools/x/fixtures" "$d/tools/x/tests"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/ibl5/bin/test-bar"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/test-foo"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/tools/x/fixtures/y.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/tools/x/tests/t.sh"
+    printf '%s\n' 'ctx.run("ls-files")' >"$d/tools/x/tests/test_z.py"
+    commit_all "$d" excluded
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "0 files touched since base"
+}
+
+case_usage_errors() {
+    local d
+    d="$(casedir usage_errors)"
+    mkrepo "$d"
+    printf '%s\n' 'echo ok' >"$d/x.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    in_dir "$d"
+    want_rc 2
+    want_err "usage:"
+    in_dir "$d" --since base
+    want_rc 2
+    want_err "use --since=<ref>"
+    in_dir "$d" --bogus
+    want_rc 2
+    want_err "unknown flag: --bogus"
+    in_dir "$d" --since=nope
+    want_rc 2
+    want_err "--since=nope does not resolve to a commit"
+    in_dir "$d" --since=base x.sh
+    want_rc 2
+    want_err "exclusive"
+    in_dir "$d" missing.sh
+    want_rc 2
+    want_err "no such file: missing.sh"
+}
+
+# ---------------------------------------------------------------- driver
+
+if [ "${1:-}" = "--list" ]; then
+    printf '%s\n' "${CASES[@]}"
+    exit 0
+fi
+
+SELECTED=("$@")
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+    SELECTED=("${CASES[@]}")
+fi
+
+for c in "${SELECTED[@]}"; do
+    found=0
+    for known in "${CASES[@]}"; do
+        [ "$known" = "$c" ] && found=1
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "unknown case: $c" >&2
+        exit 2
+    fi
+done
+
+FAILED=0
+for c in "${SELECTED[@]}"; do
+    CUR="$c"
+    CASE_FAIL=0
+    if [ ! -x "$GATE" ]; then
+        bad "gate missing"
+    else
+        "case_$c"
+    fi
+    if [ "$CASE_FAIL" -eq 0 ]; then
+        echo "ok $c"
+    else
+        FAILED=$((FAILED + 1))
+    fi
+done
+
+if [ "$FAILED" -gt 0 ]; then
+    echo "$FAILED case(s) failed" >&2
+    exit 1
+fi
+exit 0

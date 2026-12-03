@@ -1,5 +1,6 @@
 """The JSB parity lane (ADR-0292): the path fence in harness/parity_lane.py and the lift
 rule in harness/armable.py."""
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,11 +24,40 @@ def _write(root, rel, size=10):
     return rel
 
 
+def _commit_all(root):
+    _sh(root, "init", "-q")
+    _sh(root, "add", "-A")
+    _sh(root, "commit", "-q", "--allow-empty", "-m", "c")
+
+
+NON_REGULAR_SHAPES = ("symlink", "folder", "gitlink", "gitlink-no-dir")
+
+
+def _commit_non_regular(root, rel, shape):
+    """Commit `rel` as a non-regular HEAD entry of the given shape."""
+    _write(root, "keep.txt")
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if shape == "symlink":
+        os.symlink("keep.txt", path)
+    elif shape == "folder":
+        path.mkdir()
+        (path / "inner.txt").write_text("x\n")
+    _sh(root, "init", "-q")
+    _sh(root, "add", "-A")
+    if shape.startswith("gitlink"):
+        _sh(root, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{rel}")
+    _sh(root, "commit", "-q", "-m", "c")
+    if shape == "gitlink":
+        path.mkdir()
+
+
 # ---- row 3 ----
 
 def test_port_and_capture_paths_in_lane(tmp_path):
-    assert pl.verdict(tmp_path, PORT, PR_4229_FILES) == "ok"
     _write(tmp_path, CAPTURE_FILE)
+    _commit_all(tmp_path)
+    assert pl.verdict(tmp_path, PORT, PR_4229_FILES) == "ok"
     assert pl.verdict(tmp_path, CAPTURE, [CAPTURE_FILE]) == "ok"
     for t in ((), ("trace-pinned",), ("golden-snapshot",), ("golden-new",)):
         assert armable.parity_lane_lifts(
@@ -90,11 +120,66 @@ def test_port_near_miss_gets_no_lane(tmp_path, path):
 
 def test_capture_size_cap_and_missing_file(tmp_path):
     big = _write(tmp_path, f"{CAPTURE_DIR}/big.jsonl", MAX_CAPTURE_BYTES + 1)
-    assert pl.verdict(tmp_path, CAPTURE, [big]) == f"outside-lane: {big}"
     empty = _write(tmp_path, f"{CAPTURE_DIR}/empty.jsonl", 0)
+    _commit_all(tmp_path)
+    assert pl.verdict(tmp_path, CAPTURE, [big]) == f"outside-lane: {big}"
     assert pl.verdict(tmp_path, CAPTURE, [empty]) == f"outside-lane: {empty}"
     gone = f"{CAPTURE_DIR}/gone.jsonl"
-    assert pl.arm_input_value(tmp_path, CAPTURE, lambda: [gone]) == "error: FileNotFoundError"
+    assert pl.arm_input_value(tmp_path, CAPTURE, lambda: [gone]) == f"outside-lane: {gone}"
+
+
+@pytest.mark.parametrize("shape", NON_REGULAR_SHAPES)
+def test_non_regular_capture_gets_no_lane(tmp_path, shape):
+    rel = f"{CAPTURE_DIR}/odd.jsonl"
+    _commit_non_regular(tmp_path, rel, shape)
+    assert pl.verdict(tmp_path, CAPTURE, [rel]) == f"outside-lane: {rel}"
+
+
+@pytest.mark.parametrize("shape", NON_REGULAR_SHAPES)
+def test_non_regular_port_go_gets_no_lane(tmp_path, shape):
+    rel = "engine/internal/sim/odd.go"
+    _commit_non_regular(tmp_path, rel, shape)
+    assert pl.verdict(tmp_path, PORT, [rel]) == f"outside-lane: {rel}"
+
+
+def test_port_deletion_stays_in_lane(tmp_path):
+    _write(tmp_path, "keep.txt")
+    _commit_all(tmp_path)
+    assert pl.verdict(tmp_path, PORT, ["engine/internal/sim/gone.go"]) == "ok"
+
+
+def test_executable_port_file_stays_in_lane(tmp_path):
+    rel = _write(tmp_path, "engine/internal/sim/run.go")
+    _commit_all(tmp_path)
+    _sh(tmp_path, "update-index", "--chmod=+x", rel)
+    _sh(tmp_path, "commit", "-q", "-m", "x")
+    assert pl.head_entries(tmp_path, [rel])[rel][0] == "100755"
+    assert pl.verdict(tmp_path, PORT, [rel]) == "ok"
+
+
+def test_capture_name_with_space_parses_from_tree(tmp_path):
+    rel = _write(tmp_path, f"{CAPTURE_DIR}/a b.jsonl")
+    _commit_all(tmp_path)
+    assert pl.verdict(tmp_path, CAPTURE, [rel]) == "ok"
+
+
+def test_fence_fails_closed_outside_a_git_repo(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    assert pl.arm_input_value(tmp_path, PORT, lambda: ["engine/internal/sim/a.go"]) \
+        == "error: CalledProcessError"
+
+
+def test_fence_git_call_is_bounded(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw)
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+    monkeypatch.setattr(pl.subprocess, "run", fake_run)
+    assert pl.arm_input_value("/nowhere", PORT, lambda: ["engine/internal/sim/a.go"]) \
+        == "error: TimeoutExpired"
+    assert seen["timeout"] == pl.GIT_TIMEOUT_S
 
 
 # ---- row 12 ----
@@ -114,6 +199,7 @@ LANE_CODE = (
 @pytest.mark.parametrize("path", LANE_CODE)
 def test_lane_code_outside_allowlist(tmp_path, branch, path):
     _write(tmp_path, path)
+    _commit_all(tmp_path)
     assert pl.arm_input_value(tmp_path, branch, lambda: [path]) != "ok"
 
 

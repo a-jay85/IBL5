@@ -63,9 +63,9 @@ func TestDrainAndRecover_GoesNegativeNoPanic(t *testing.T) {
 	}
 }
 
-// --- matrix #5: bench recovers by step*recoveryMultiple, capped at Stamina ---
+// --- matrix #5: bench recovers by step*recoveryMultiple, uncapped (JSB has no bench ceiling) ---
 
-func TestDrainAndRecover_BenchRecoversCapped(t *testing.T) {
+func TestDrainAndRecover_BenchRecoversUncapped(t *testing.T) {
 	tm := energyTeam()
 	tm.energy[6] = 0 // drop the bench PG below its ceiling
 
@@ -73,9 +73,31 @@ func TestDrainAndRecover_BenchRecoversCapped(t *testing.T) {
 	if got := tm.energy[6]; got != 45 {
 		t.Errorf("bench energy = %v, want 45", got)
 	}
-	tm.drainAndRecover(15) // 45+45 = 90, capped at Stamina 50
-	if got := tm.energy[6]; got != 50 {
-		t.Errorf("bench energy = %v, want 50 (capped at Stamina)", got)
+	tm.drainAndRecover(15) // 45+45 = 90, above Stamina 50: no ceiling
+	if got := tm.energy[6]; got != 90 {
+		t.Errorf("bench energy = %v, want 90 (no ceiling at Stamina)", got)
+	}
+}
+
+// TestTeamState_SeedsTipoffEnergy: an eligible player starts the game at their
+// Stamina (JSB's +0xDFC tip-off energy), and an ineligible player
+// (DCCanPlayInGame 0) gets no energy entry at all.
+func TestTeamState_SeedsTipoffEnergy(t *testing.T) {
+	players := []bundle.Player{
+		{PID: 1, TeamID: 7, DCPGDepth: 1, DCMinutes: 30, Stamina: 614, DCCanPlayInGame: 1},
+		{PID: 2, TeamID: 7, DCSGDepth: 1, DCMinutes: 30, Stamina: 50, DCCanPlayInGame: 1},
+		{PID: 3, TeamID: 7, DCSFDepth: 1, DCMinutes: 30, Stamina: 50, DCCanPlayInGame: 1},
+		{PID: 4, TeamID: 7, DCPFDepth: 1, DCMinutes: 30, Stamina: 50, DCCanPlayInGame: 1},
+		{PID: 5, TeamID: 7, DCCDepth: 1, DCMinutes: 30, Stamina: 50, DCCanPlayInGame: 1},
+		{PID: 6, TeamID: 7, DCPGDepth: 2, DCMinutes: 10, Stamina: 50, DCCanPlayInGame: 1}, // bench PG
+		{PID: 7, TeamID: 7, DCPGDepth: 3, DCMinutes: 0, Stamina: 593, DCCanPlayInGame: 0}, // ineligible
+	}
+	tm := newTeamState(players, 7, true)
+	if got := tm.energy[1]; got != 614 {
+		t.Errorf("tip-off energy for PID 1 = %v, want 614 (its Stamina)", got)
+	}
+	if e, ok := tm.energy[7]; ok {
+		t.Errorf("ineligible PID 7 has an energy entry %v, want none", e)
 	}
 }
 
@@ -99,7 +121,7 @@ func TestDrainAndRecover_RecoveryOnReturn(t *testing.T) {
 	}
 }
 
-// --- matrix #7: restoreFull sets every PID to its Stamina ceiling -----------
+// --- matrix #7: restoreFull sets every PID to its tip-off energy (Stamina) ---
 
 func TestRestoreFull_AllToStaminaCeiling(t *testing.T) {
 	tm := energyTeam()

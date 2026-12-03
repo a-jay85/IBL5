@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Module\EntryPoints;
 
-use Tests\WideUnit\Mocks\TestDataFactory;
-
 class TeamEntryPointTest extends ModuleEntryPointTestCase
 {
     protected function setUp(): void

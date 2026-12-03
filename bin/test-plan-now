@@ -244,7 +244,7 @@ cat > "$QUEUE_STUB" <<'QUEUE_EOF'
 #!/usr/bin/env bash
 [ -n "${QUEUE_FAIL:-}" ] && { echo "automouse-queue (stub): refused $1" >&2; exit 1; }
 [ -n "${QUEUE_ALREADY:-}" ] && { printf 'Already queued (no change): %s\n' "$(basename "$1")"; exit 0; }
-printf 'automouse-queue (stub): queued %s\n' "$1"
+printf 'automouse-queue (stub): queued %s\n' "$*"
 QUEUE_EOF
 chmod +x "$QUEUE_STUB"
 
@@ -2678,6 +2678,7 @@ kick_reset
 kick_run jsb-port-pl-0042
 want    "K1 port plan: log names the kick"           "$KOUT" "$KICK_STARTED_0042"
 want    "K1 port plan: the queue stub saw the plan"  "$KOUT" "automouse-queue (stub): queued $PLANS/jsb-port-pl-0042.md"
+want_no "K1 port plan: no --kick, plain append"      "$KOUT" "--front"
 want    "K1 port plan: DM names the kicked run"      "$(dm)" "queued for automouse; kicked run plan jsb-port-pl-0042"
 [ "$(kick_args)" = "jsb-port-pl-0042" ] && ok "K1 port plan: exactly one kick for the slug" \
     || fail "K1 port plan: exactly one kick for the slug (got: $(kick_args))"
@@ -2828,6 +2829,7 @@ want_no "K9 the bake never keys on the seam being set"       "$PLAN_NOW_SRC_TEXT
 kick_reset
 KFLAG=--kick kick_run demo-slug
 want    "K10 --kick: plan still queues"      "$KOUT" "automouse-queue (stub): queued $PLANS/demo-slug.md"
+want    "K10 --kick: queues at the front"    "$KOUT" "automouse-queue (stub): queued $PLANS/demo-slug.md --front"
 want    "K10 --kick: start line"             "$KOUT" "plan-now: automouse kick started: run plan demo-slug, detached; the plan stays queued until that run claims it."
 want    "K10 --kick: DM names the kick"      "$(dm)" "kicked run plan demo-slug"
 want    "K10 --kick: runner bakes the flag"  "$KRUNNER_TEXT" "KICK_REQUESTED=1"
@@ -2843,13 +2845,22 @@ want    "K11 --kick disarmed: skip line"     "$KOUT" "plan-now: automouse kick s
 want    "K11 --kick disarmed: plan queued"   "$KOUT" "automouse-queue (stub): queued $PLANS/demo-slug.md"
 kick_ran && fail "K11 --kick disarmed: kicked" || ok "K11 --kick disarmed: no kick"
 
-# K12 --kick skips while another runner is live.
+# K12 --kick starts even while another runner is live; the per-plan lock
+# stops a double run.
 kick_reset
 printf '/bin/bash /Users/x/GitHub/IBL5/bin/automouse/run plan jsb-port-pl-0007\n' > "$KT/procs"
 KFLAG=--kick kick_run demo-slug
-want    "K12 --kick runner live: skip line"  "$KOUT" "plan-now: automouse kick skipped: another automouse runner is live (pgrep exit 0); the plan stays queued."
-want    "K12 --kick runner live: plan queued" "$KOUT" "automouse-queue (stub): queued $PLANS/demo-slug.md"
-kick_ran && fail "K12 --kick runner live: kicked" || ok "K12 --kick runner live: no kick"
+want_no "K12 --kick runner live: no skip line" "$KOUT" "automouse kick skipped"
+want    "K12 --kick runner live: plan queued at the front" "$KOUT" "automouse-queue (stub): queued $PLANS/demo-slug.md --front"
+[ "$(kick_args)" = "demo-slug" ] && ok "K12 --kick runner live: still kicks once" \
+    || fail "K12 --kick runner live: still kicks once (got: $(kick_args))"
+
+# K12b --kick starts even while the nightly job is mid-run.
+kick_reset
+KFLAG=--kick kick_run demo-slug PLAN_NOW_KICK_LAUNCHCTL="$LAUNCHCTL_BUSY"
+want_no "K12b --kick nightly live: no skip line" "$KOUT" "automouse kick skipped"
+[ "$(kick_args)" = "demo-slug" ] && ok "K12b --kick nightly live: still kicks once" \
+    || fail "K12b --kick nightly live: still kicks once (got: $(kick_args))"
 
 # K13 --kick with --implement is a usage error, in either order.
 for k13args in "--kick --implement" "--implement --kick"; do

@@ -119,7 +119,7 @@ test.describe('player view tables (post-conversion)', () => {
     await expect(table.locator('tbody th')).toHaveCount(0);
 
     const headerCells = table.locator('thead tr:last-child > *');
-    expect(await headerCells.count(), 'header cells present').toBeGreaterThan(1);
+    await expect.poll(() => headerCells.count(), { message: 'header cells present' }).toBeGreaterThan(1);
     const roles = await headerCells.evaluateAll((cells) => cells.map((c) => c.getAttribute('role')));
     for (const role of roles) {
       expect(role, 'thead header cell role').toBe('columnheader');
@@ -205,7 +205,7 @@ test.describe('player view tables (post-conversion)', () => {
       await assertNoPhpErrors(page, 'on player averages page (mobile)');
 
       const tables = page.locator('.player-stats-card table.ibl-data-table');
-      expect(await tables.count(), 'card data tables present').toBeGreaterThan(0);
+      await expect.poll(() => tables.count(), { message: 'card data tables present' }).toBeGreaterThan(0);
 
       const states = await tables.evaluateAll((ts) => ts.map((t) => ({
         responsiveInit: t.getAttribute('data-responsive-init'),

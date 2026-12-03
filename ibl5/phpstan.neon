@@ -57,6 +57,18 @@ parameters:
 
 services:
     -
+        class: PHPStanRules\BanUnusedImportRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: PHPStanRules\MethodDeclarationCollector
+        tags:
+            - phpstan.collector
+    -
+        class: PHPStanRules\BanUnusedCodeRule
+        tags:
+            - phpstan.rules.rule
+    -
         class: PHPStanRules\RequireNativeTypeDeclarationsRule
         tags:
             - phpstan.rules.rule
@@ -186,6 +198,10 @@ services:
             - phpstan.rules.rule
     -
         class: PHPStanRules\BanServiceExtendsBaseRepositoryRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: PHPStanRules\BanConcreteRepositoryTypeHintRule
         tags:
             - phpstan.rules.rule
     -

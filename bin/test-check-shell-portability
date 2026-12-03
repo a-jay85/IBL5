@@ -2,7 +2,7 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
-# Test harness for bin/check-shell-portability (the BSD-first stat gate).
+# Test harness for bin/check-shell-portability (the BSD-first stat and BSD-only date gate).
 # Follows bin/test-check-pipefail-grep-q style.
 #
 # Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
@@ -70,6 +70,53 @@ case_fx comment-only 0 "$OKMSG" "    # old form: $ST -f %m \"\$f\""
 case_fx trailing-comment 0 "$OKMSG" "x=1  # was $ST -f %m \"\$f\""
 case_fx quoted-message 0 "$OKMSG" "echo \"SKIP: needs $ST -f and BSD date\""
 case_fx lstat-near-miss 0 "$OKMSG" "x=\$(lstat -f %m \"\$f\")"
+# Date rule: a BSD date flag (-v or -j) needs a GNU -d or --date call in the same
+# statement. Either order is safe, unlike stat. DT is split so the self-scan passes.
+DT='da''te'
+DMSG="BSD date with no GNU fallback"
+# Positive: flagged (matrix row 3).
+case_fx date-v-only 1 "fixture.sh:2: $DMSG" "x=\$($DT -v-1d +%F)"
+case_fx date-jf-echo-zero 1 "fixture.sh:2: $DMSG" "x=\$($DT -j -f '%Y-%m-%dT%H:%M:%S' \"\$c\" +%s 2>/dev/null || echo 0)"
+case_fx date-uj-cluster 1 "fixture.sh:2: $DMSG" "x=\$($DT -u -j -v-2d +%F)"
+case_fx date-jf-attached 1 "fixture.sh:2: $DMSG" "x=\$($DT -jf '%F' \"\$d\" +%s)"
+case_fx date-tz-prefix 1 "fixture.sh:2: $DMSG" "x=\$(TZ=UTC $DT -j -f '%F' \"\$d\" +%s)"
+# Dual forms pass in either order (matrix row 4).
+case_fx date-bsd-first-dual 0 "$OKMSG" "x=\$($DT -v-1d +%F 2>/dev/null || $DT -d '1 day ago' +%F)"
+case_fx date-gnu-first-dual 0 "$OKMSG" "x=\$($DT -d '1 day ago' +%F 2>/dev/null || $DT -v-1d +%F)"
+case_fx date-u-d-half 0 "$OKMSG" "x=\$($DT -u -j -f '%F' \"\$d\" +%s 2>/dev/null || $DT -u -d \"\$d\" +%s)"
+case_fx date-long-flag-half 0 "$OKMSG" "x=\$($DT -j -f '%F' \"\$d\" +%s 2>/dev/null || $DT --date=\"\$d\" +%s)"
+# Near-misses stay unflagged (matrix row 5).
+case_fx date-near-update 0 "$OKMSG" "up$DT -v x"
+case_fx date-near-suffix 0 "$OKMSG" "last_$DT -j x"
+case_fx date-near-r-flag 0 "$OKMSG" "x=\$($DT -r \"\$e\" +%F)"
+case_fx date-near-gnu-only 0 "$OKMSG" "x=\$($DT -d '1 day ago' +%F)"
+case_fx date-near-plain 0 "$OKMSG" "x=\$($DT -u +%s)"
+case_fx date-near-version 0 "$OKMSG" "x=\$($DT --version)"
+case_fx date-comment-only 0 "$OKMSG" "    # old form: $DT -v-1d +%F"
+# Marker (matrix row 6).
+case_fx date-marker 0 "$OKMSG" "x=\$($DT -v-1d +%F)  # portability-ok: GNU form in the else branch"
+case_fx date-marker-empty 1 "fixture.sh:2: $DMSG" "x=\$($DT -v-1d +%F)  # portability-ok:"
+# Fix line follows the hit kind (matrix row 7).
+case_fx date-fix-line 1 "fix: add the GNU form to the same statement" "x=\$($DT -v-1d +%F)"
+mk "$FX" "$SB" "x=\$($DT -v-1d +%F)"
+run_gate --files "$FX"
+case "$OUT" in
+    *"fix: put the GNU form first"*) fail "date-only-no-stat-fix (output: $OUT)" ;;
+    *) expect date-only-no-stat-fix 1 "$DMSG" ;;
+esac
+mk "$FX" "$SB" "x=\$($ST -f %m \"\$f\")"
+run_gate --files "$FX"
+case "$OUT" in
+    *"fix: add the GNU form"*) fail "stat-only-no-date-fix (output: $OUT)" ;;
+    *) expect stat-only-no-date-fix 1 "fix: put the GNU form first" ;;
+esac
+# Continuation lines join into one statement (matrix row 8).
+case_fx date-continued-gnu-first 0 "$OKMSG" \
+    "x=\$($DT -d \"\$d\" +%s 2>/dev/null || \\" \
+    "      $DT -j -f '%F' \"\$d\" +%s)"
+case_fx date-continued-bsd-only 1 "fixture.sh:2: $DMSG" \
+    "x=\$($DT -v-1d +%F 2>/dev/null || \\" \
+    "      echo none)"
 
 # Bash-floor checks. GL is the exact guard line, read from this harness's own line 2,
 # so the file holds one literal copy of it.

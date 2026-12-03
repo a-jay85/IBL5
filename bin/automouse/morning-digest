@@ -69,7 +69,7 @@ D="${DATE_OVERRIDE:-$(date +%F)}"
 
 # --- Collection window --------------------------------------------------------
 # Prior date (BSD date first, then GNU date).
-if PRIOR_D=$(date -v-1d -j -f %F "$D" +%F 2>/dev/null); then
+if PRIOR_D=$(date -v-1d -j -f %F "$D" +%F 2>/dev/null); then  # portability-ok: GNU date -d form in the else branch
   :
 else
   PRIOR_D=$(date -d "$D - 1 day" +%F 2>/dev/null || echo "")

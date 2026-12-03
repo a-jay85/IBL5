@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\SeasonRosterChanges;
 
 use SeasonRosterChanges\SeasonRosterChangesRepository;
-use SeasonRosterChanges\Contracts\SeasonRosterChangesRepositoryInterface;
 use PHPUnit\Framework\TestCase;
 use Tests\WideUnit\Mocks\MockDatabase;
 

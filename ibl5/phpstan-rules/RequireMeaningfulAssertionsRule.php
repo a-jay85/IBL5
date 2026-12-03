@@ -12,7 +12,6 @@ use PhpParser\Node\Identifier;
 use PhpParser\Node\Scalar\Int_ as IntLiteral;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Catch_;
-use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Nop;
 use PhpParser\Node\Stmt\TryCatch;
 use PhpParser\NodeFinder;

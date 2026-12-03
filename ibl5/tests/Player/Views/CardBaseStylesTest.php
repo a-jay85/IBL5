@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Player\Views;
 
 use PHPUnit\Framework\TestCase;
-use Player\Player;
 use Player\PlayerImageHelper;
 use Player\Views\CardBaseStyles;
 use Player\Views\TeamColorHelper;

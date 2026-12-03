@@ -6,8 +6,6 @@ namespace Tests\Injuries;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use Tests\WideUnit\WideUnitTestCase;
-use Tests\WideUnit\Mocks\TestDataFactory;
-use Injuries\InjuriesService;
 use Injuries\InjuriesView;
 
 /**

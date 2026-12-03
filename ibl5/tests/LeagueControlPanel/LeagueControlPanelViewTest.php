@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\LeagueControlPanel;
 
-use LeagueControlPanel\Contracts\LeagueControlPanelViewInterface;
 use LeagueControlPanel\LeagueControlPanelView;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;

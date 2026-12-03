@@ -537,7 +537,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     await mockRosterPreviewApi(page);
 
     const cards = page.locator('.trade-offer-card');
-    expect(await cards.count(), 'CI seed must provide trade offers').toBeGreaterThan(0);
+    await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     const previewBtn = page.locator('[data-preview-offer]').first();
     const offerId = await previewBtn.getAttribute('data-preview-offer');
@@ -558,7 +558,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     await mockRosterPreviewApi(page);
 
     const cards = page.locator('.trade-offer-card');
-    expect(await cards.count(), 'CI seed must provide trade offers').toBeGreaterThan(0);
+    await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     let apiRequestCount = 0;
     page.on('request', (req) => {
@@ -591,7 +591,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     await mockRosterPreviewApi(page);
 
     const buttons = page.locator('[data-preview-offer]');
-    expect(await buttons.count(), 'CI seed must provide at least 2 trade offers').toBeGreaterThanOrEqual(2);
+    await expect.poll(() => buttons.count(), { message: 'CI seed must provide at least 2 trade offers' }).toBeGreaterThanOrEqual(2);
 
     // Open first panel, switch to Totals tab
     const btn1 = buttons.first();
@@ -624,7 +624,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     page,
   }) => {
     const cards = page.locator('.trade-offer-card');
-    expect(await cards.count(), 'CI seed must provide trade offers').toBeGreaterThan(0);
+    await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
 
     // The CSS fix sets width: fit-content so the card constrains its
     // intrinsic size and doesn't stretch to match sibling elements

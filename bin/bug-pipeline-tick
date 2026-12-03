@@ -36,6 +36,7 @@ positional arguments; all tuning is via environment variables.
 Key environment overrides (all have production defaults):
   BUG_PIPELINE_CI_AUTOFIX_DRY_RUN      1 = soak (default); 0 = live CI-autofix
   BUG_PIPELINE_CI_AUTOFIX_ENABLED      0 = kill switch for CI-autofix path
+  BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER  failed scans in a row before a DM (default 5)
   BUG_PIPELINE_PLAN_REVIEW_DRAIN_ENABLED  0 = skip plan-review drain
 
 Exit codes: 0 success, 1 tick failure.
@@ -204,6 +205,8 @@ CI_AUTOFIX_BACKOFF_SECS="${BUG_PIPELINE_CI_AUTOFIX_BACKOFF_SECS:-1800}"
 CI_AUTOFIX_LEDGER="${BUG_PIPELINE_CI_AUTOFIX_LEDGER:-$HOME/.claude/logs/ci-autofix-ledger.json}"
 CI_AUTOFIX_LOG="${BUG_PIPELINE_CI_AUTOFIX_LOG:-$HOME/.claude/logs/ci-autofix.log}"
 CI_AUTOFIX_LOCK="${BUG_PIPELINE_CI_AUTOFIX_LOCK:-$HOME/.claude/logs/ci-autofix.lock}"
+CI_AUTOFIX_SCAN_STATE="$(dirname "$CI_AUTOFIX_LEDGER")/ci-autofix-scan-state"   # failed-scan streak: fails=N, alarmed=0|1
+CI_AUTOFIX_SCAN_ALARM_AFTER="${BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER:-5}"   # DM after N failed scans in a row; unset or empty = 5
 CI_AUTOFIX_TIMEOUT_SECS="${BUG_PIPELINE_CI_AUTOFIX_TIMEOUT:-1800}"
 CI_AUTOFIX_SONNET_MODEL="${BUG_PIPELINE_CI_AUTOFIX_SONNET_MODEL:-claude-sonnet-5-5}"
 CI_AUTOFIX_OPUS_MODEL="${BUG_PIPELINE_CI_AUTOFIX_OPUS_MODEL:-claude-opus-5-5}"
@@ -1524,18 +1527,110 @@ ci_budget_state() {
     printf 'eligible\n'; return 0
 }
 
+# ci_scan_forward_stderr <file> — copy the scan's stderr into CI_AUTOFIX_LOG, one
+# "scan: <line>" entry per non-empty line, capped at 60 lines per tick (backlog#2123).
+ci_scan_forward_stderr() {
+    local f="$1" line n=0 max=60
+    [ -s "$f" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        n=$((n + 1))
+        [ "$n" -le "$max" ] && ci_log "scan: $line"
+    done < "$f"
+    [ "$n" -le "$max" ] || ci_log "scan: $((n - max)) more stderr line(s) dropped"
+    return 0
+}
+
+# ci_scan_state_get <fails|alarmed> — integer from CI_AUTOFIX_SCAN_STATE; 0 when absent or garbled.
+ci_scan_state_get() {
+    local v=""
+    [ -s "$CI_AUTOFIX_SCAN_STATE" ] && v="$(sed -n "s/^$1=//p" "$CI_AUTOFIX_SCAN_STATE" 2>/dev/null | tail -n 1)"
+    case "$v" in ''|*[!0-9]*) v=0 ;; esac
+    printf '%s\n' "$v"
+}
+
+# ci_scan_state_put <fails> <alarmed> — atomic rewrite (mktemp + mv), best-effort.
+ci_scan_state_put() {
+    local tmp
+    tmp="$(mktemp "${CI_AUTOFIX_SCAN_STATE}.tmp.XXXXXX" 2>/dev/null)" || { ci_log "scan: state write failed"; return 0; }
+    if printf 'fails=%s\nalarmed=%s\n' "$1" "$2" > "$tmp" && mv "$tmp" "$CI_AUTOFIX_SCAN_STATE" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp"; ci_log "scan: state write failed"; return 0
+}
+
+# ci_scan_alarm_threshold — positive integer from BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER, else 5.
+ci_scan_alarm_threshold() {
+    case "$CI_AUTOFIX_SCAN_ALARM_AFTER" in
+      ''|*[!0-9]*|0*) ci_log "scan: BUG_PIPELINE_CI_AUTOFIX_SCAN_ALARM_AFTER='$CI_AUTOFIX_SCAN_ALARM_AFTER' is not a positive integer, using 5"; printf '5\n' ;;
+      *) printf '%s\n' "$CI_AUTOFIX_SCAN_ALARM_AFTER" ;;
+    esac
+}
+
+# ci_scan_dm — DM the approver; body on stdin. Same --to rule as dm_escalation; no --chunk (one DM).
+# Returns discord-dm's code: 0 delivered, 1 spooled, 2 usage/config error.
+ci_scan_dm() {
+    local -a args=()
+    [ -n "$BUG_PIPELINE_APPROVER_ID" ] && args+=(--to "$BUG_PIPELINE_APPROVER_ID")
+    args+=(--attempts 3 --quiet -)
+    "$DISCORD_DM_BIN" "${args[@]}"
+}
+
+# ci_scan_record <scan_rc> <stderr_file_or_empty> — count failed scans in a row, DM once per
+# streak at the threshold, reset (and DM a recovery note if alarmed) on the next good scan.
+# Runs in dry-run soak too: it reports detection health and spawns nothing (backlog#2123).
+ci_scan_record() {
+    local rc="$1" errf="${2:-}" fails alarmed threshold dm_rc body
+    fails="$(ci_scan_state_get fails)"; alarmed="$(ci_scan_state_get alarmed)"
+    if [ "$rc" -eq 0 ]; then
+        [ "$fails" -gt 0 ] || return 0
+        ci_log "scan: recovered after $fails failed scan(s)"
+        if [ "$alarmed" = 1 ]; then
+            printf 'CI-autofix scan recovered after %s failed scan(s). Red-PR detection is running again.\n' "$fails" \
+                | ci_scan_dm >/dev/null 2>&1 || ci_log "scan: recovery DM not delivered (rc=$?)"
+        fi
+        ci_scan_state_put 0 0
+        return 0
+    fi
+    fails=$((fails + 1))
+    threshold="$(ci_scan_alarm_threshold)"
+    ci_log "scan: failed (rc=$rc), $fails in a row (alarm at $threshold)"
+    log "ci-autofix: scan failed (rc=$rc), $fails in a row (alarm at $threshold); detail in $CI_AUTOFIX_LOG"
+    if [ "$alarmed" != 1 ] && [ "$fails" -ge "$threshold" ]; then
+        body="$(printf 'CI-autofix scan failed %s times in a row (bpgh_pr_failing_checks rc=%s). CI-autofix sees no red PRs until a scan succeeds.\n\nLast scan stderr:\n%s\n\nLog: %s\n' \
+            "$fails" "$rc" "$( [ -n "$errf" ] && tail -n 5 "$errf" 2>/dev/null )" "$CI_AUTOFIX_LOG")"
+        printf '%s' "$body" | ci_scan_dm >/dev/null 2>&1; dm_rc=$?
+        case "$dm_rc" in
+          0|1) alarmed=1; ci_log "scan: alarm DM sent (discord-dm rc=$dm_rc)" ;;
+          *)   ci_log "scan: alarm DM failed (discord-dm rc=$dm_rc), retrying on the next failed scan" ;;
+        esac
+    fi
+    ci_scan_state_put "$fails" "$alarmed"
+}
+
 # ── CI-autofix orchestrator (ADR-0099, Phase 8) ──────────────────────────────
 
 # ci_autofix_main — detect red PRs, acquire lock, gate (budget/wt/idle/head),
 # dispatch at most one fix agent per tick, or call giveup when ceiling reached.
 # Returns 0 ONLY when a fix agent was dispatched (caller ends the tick).
 # Returns 1 on every non-dispatch path so the tick falls through to the bug-report loop.
+# A failed scan (bpgh_pr_failing_checks rc 2) is logged, counted by ci_scan_record, and returns 1.
 ci_autofix_main() {
     [ "$CI_AUTOFIX_ENABLED" = "1" ] || {
         ci_log "kill switch off — skipping CI-autofix"; return 1; }
 
-    local red_prs
-    red_prs="$(bpgh_pr_failing_checks 2>/dev/null || true)"
+    local red_prs scan_rc=0 scan_err
+    scan_err="$(mktemp "${TMPDIR:-/tmp}/ci-autofix-scan.XXXXXX" 2>/dev/null)" || scan_err=""
+    if [ -n "$scan_err" ]; then
+        red_prs="$(bpgh_pr_failing_checks 2>"$scan_err")" || scan_rc=$?
+        ci_scan_forward_stderr "$scan_err"
+    else
+        ci_log "scan: mktemp failed, scan stderr not kept this tick"
+        red_prs="$(bpgh_pr_failing_checks 2>/dev/null)" || scan_rc=$?
+    fi
+    ci_scan_record "$scan_rc" "$scan_err"
+    [ -n "$scan_err" ] && rm -f "$scan_err"
+    [ "$scan_rc" -eq 0 ] || return 1
     [ -n "$red_prs" ] || return 1
 
     local best_pr="" best_branch="" best_sha="" best_failing="" wt_root=""

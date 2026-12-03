@@ -6,7 +6,6 @@ namespace Tests\WideUnit\Standings;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use Tests\WideUnit\WideUnitTestCase;
-use Tests\WideUnit\Mocks\TestDataFactory;
 use Standings\StandingsRepository;
 use League\League;
 use Standings\StandingsView;

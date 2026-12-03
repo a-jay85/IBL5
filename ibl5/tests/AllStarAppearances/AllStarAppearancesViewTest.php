@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\AllStarAppearances;
 
 use AllStarAppearances\AllStarAppearancesView;
-use AllStarAppearances\Contracts\AllStarAppearancesViewInterface;
 use PHPUnit\Framework\TestCase;
 
 /**

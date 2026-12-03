@@ -657,6 +657,19 @@ assert_contains "ADR-0226 records the full-brief update" \
 assert_contains "fable rule says what the judge reads" \
     '.claude/rules/agent-tiering-fable.md' 'tier-routing lines removed'
 
+# Every skill that calls the hint passes the prompt file as --brief, the way
+# bin/plan-now does; without it the hint reads the task line alone and can say
+# xhigh where plan-now says default (exits 4).
+for f in .claude/skills/plan/SKILL.md .claude/skills/plan-prompt/SKILL.md \
+    .claude/skills/reset-ready/SKILL.md; do
+    # Count hint invocations (bin/plan-tier-hint followed by --flag text) vs those on a line or
+    # continuation carrying --brief.
+    want=$(grep -cE 'bin/plan-tier-hint (--|\$)' "$ROOT/$f" || true)
+    got=$(grep -E -A1 'bin/plan-tier-hint (--|\$)' "$ROOT/$f" | grep -c -- '--brief' || true)
+    expect_eq "$f passes --brief on every hint call" "$want" "$got"
+    [ "$want" -gt 0 ] || h_fail "$f hint-call scan" "found no bin/plan-tier-hint invocation"
+done
+
 # No regex survives as a vote of any kind.
 for re in WEAKEN_RE GATE_RE SECURITY_RE; do
     assert_absent "hint holds no regex vote ($re)" 'bin/plan-tier-hint' "$re"

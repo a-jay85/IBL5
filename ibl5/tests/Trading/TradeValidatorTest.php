@@ -9,7 +9,6 @@ use League\League;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Season\Season;
 use Tests\WideUnit\Mocks\MockDatabase;
-use Tests\WideUnit\Mocks\MockPreparedStatement;
 
 /**
  * Comprehensive unit tests for Trading\TradeValidator class

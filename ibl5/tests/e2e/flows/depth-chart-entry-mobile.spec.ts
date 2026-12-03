@@ -36,7 +36,7 @@ test.describe('Depth Chart Entry: mobile card view', () => {
   test('each card has a player photo', async ({ page }) => {
     const photos = page.locator('.dc-card__photo');
     await expect(photos.first()).toBeVisible();
-    expect(await photos.count()).toBeGreaterThan(0);
+    await expect.poll(() => photos.count()).toBeGreaterThan(0);
   });
 
   test('each card has a position badge', async ({ page }) => {
@@ -56,7 +56,7 @@ test.describe('Depth Chart Entry: mobile card view', () => {
   test('active toggle checkbox renders in each card', async ({ page }) => {
     const toggles = page.locator('.dc-card__active-cb');
     await expect(toggles.first()).toBeAttached();
-    expect(await toggles.count()).toBeGreaterThan(0);
+    await expect.poll(() => toggles.count()).toBeGreaterThan(0);
   });
 
   test('active checkbox changes card opacity', async ({ page }) => {

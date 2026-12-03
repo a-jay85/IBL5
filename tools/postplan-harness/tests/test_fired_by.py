@@ -63,7 +63,6 @@ def test_fired_by_lands_in_result_json_and_audit_log(monkeypatch, tmp_path):
         "security-audit": [],
         "safety-verdict": {"holds": []},
         "manual-classify": [],
-        "retrospective": {"save": False},
     }
     out = tmp_path / "out"
     runner.run(fx, str(out), FixtureLlm(UsageLedger(), canned), mode="replay")

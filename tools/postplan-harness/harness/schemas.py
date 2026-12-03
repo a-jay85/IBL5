@@ -642,11 +642,3 @@ def shadow_condition_states(record: dict) -> dict:
         "18": "hold" if fields["merge_danger"]["hold"] else "clear",
         "body_numbers": "consistent" if fields["body_numbers"]["consistent"] else "mismatch",
     }
-
-
-def validate_retrospective(data) -> None:
-    """{save: bool, name?, body?} — Phase 9 typed output."""
-    if not isinstance(data, dict) or not isinstance(data.get("save"), bool):
-        raise HarnessError("schema", "retrospective must be {save: bool, ...}")
-    if data["save"] and not (data.get("name") and data.get("body")):
-        raise HarnessError("schema", "save=true requires name and body")

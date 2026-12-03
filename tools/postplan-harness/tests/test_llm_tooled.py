@@ -314,61 +314,6 @@ def test_close_removes_only_owned_workdir(tmp_path):
     assert os.path.exists(str(tmp_path))
 
 
-# --- Phase 9 retrospective envelope variations (forced-integration) ---------------
-
-def test_retrospective_envelope_variation(shim, tmp_path, monkeypatch):
-    """Covers all four schema outcomes for the retrospective call path."""
-    import sys
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from harness import schemas
-
-    # Case 1: ```json-fenced {"save": false} -> returns {"save": False}
-    monkeypatch.setenv("CLAUDE_SHIM_REPLY", json.dumps({
-        "result": '```json\n{"save": false}\n```', "subtype": "success",
-    }))
-    result = ClaudeCli(UsageLedger(), workdir=str(tmp_path)).call(
-        "retrospective", "haiku", "p", schemas.validate_retrospective)
-    assert result == {"save": False}
-
-    def _new_calls(before_count):
-        lines = [l for l in shim.read_text().splitlines() if l.strip()]
-        return len(lines) - before_count
-
-    def _before():
-        return len([l for l in shim.read_text().splitlines() if l.strip()])
-
-    # Case 2: {"save": "false"} (string value) -> llm-invalid-output, 2 invocations
-    monkeypatch.setenv("CLAUDE_SHIM_REPLY", json.dumps({
-        "result": '{"save": "false"}', "subtype": "success",
-    }))
-    b = _before()
-    with pytest.raises(HarnessError) as exc:
-        ClaudeCli(UsageLedger(), workdir=str(tmp_path)).call(
-            "retrospective", "haiku", "p", schemas.validate_retrospective)
-    assert exc.value.kind == "llm-invalid-output"
-    assert _new_calls(b) == 2
-
-    # Case 3: {"save": true, "name": "x"} with no body -> llm-invalid-output, 2 invocations
-    monkeypatch.setenv("CLAUDE_SHIM_REPLY", json.dumps({
-        "result": '{"save": true, "name": "x"}', "subtype": "success",
-    }))
-    b = _before()
-    with pytest.raises(HarnessError) as exc:
-        ClaudeCli(UsageLedger(), workdir=str(tmp_path)).call(
-            "retrospective", "haiku", "p", schemas.validate_retrospective)
-    assert exc.value.kind == "llm-invalid-output"
-    assert _new_calls(b) == 2
-
-    # Case 4: non-JSON stdout -> llm-invalid-output, 2 invocations
-    monkeypatch.setenv("CLAUDE_SHIM_REPLY", "not json at all")
-    b = _before()
-    with pytest.raises(HarnessError) as exc:
-        ClaudeCli(UsageLedger(), workdir=str(tmp_path)).call(
-            "retrospective", "haiku", "p", schemas.validate_retrospective)
-    assert exc.value.kind == "llm-invalid-output"
-    assert _new_calls(b) == 2
-
-
 # --- Phase 4: envelope error detail (subtype + bounded result text) -------------
 
 def test_error_envelope_names_subtype_and_result(shim, tmp_path, monkeypatch):

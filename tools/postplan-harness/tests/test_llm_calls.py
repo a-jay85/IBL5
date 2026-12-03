@@ -8,7 +8,6 @@ import pytest
 from harness.llm_calls import (
     PR_COPY_DIFF_CAP,
     pr_copy_prompt,
-    retrospective_prompt,
 )
 from harness.state import Classification, HarnessError, PlanInfo
 
@@ -115,15 +114,6 @@ def test_pr_copy_prompt_omits_truncation_note_at_or_below_cap():
     assert ("x" * PR_COPY_DIFF_CAP) in prompt
     short = pr_copy_prompt("some-slug", _cls(), PlanInfo(), "")
     assert "DIFF TRUNCATED" not in short
-
-
-def test_retrospective_prompt_carries_fidelity_outcome():
-    fidelity = {"verdict_1": "NOT READY", "verdict_2": "READY", "remediation_sha": "abc"}
-    prompt = retrospective_prompt("my-slug", "shipped-armed", None, 0, None, fidelity)
-    assert "fidelity=NOT READY->READY remediated=True" in prompt
-
-    prompt_none = retrospective_prompt("my-slug", "shipped-armed", None, 0, None, None)
-    assert "fidelity=none" in prompt_none
 
 
 def test_pr_copy_prompt_lists_unplanned_paths():

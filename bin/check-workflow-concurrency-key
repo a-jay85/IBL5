@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# gate-backtest-argv:
+# gate-backtest-reads: .github/workflows/*
+#
+# bin/check-workflow-concurrency-key — CI gate: in a workflow that runs on
+# workflow_run, a concurrency group that cancels in progress must be keyed finely
+# enough. A coarse key lets a sibling run the job `if:` skips, or a late event for
+# an old head, cancel the live run (backlog#1655, PR #3425).
+#
+# Leading-operand rule: the group splits into segments, one per ${{ }} expression
+# and one per format() argument. A segment counts only for its first `||` operand,
+# compared as an exact string. A fallback operand counts for nothing, and so does
+# github.sha, which under workflow_run is the default-branch head.
+#   head dimension:  a segment led by github.event.workflow_run.head_sha
+#   event dimension: a segment led by github.event.workflow_run.event
+#
+# Level policy: a workflow-level block needs both dimensions. A job-level block
+# needs the head dimension only, because a job skipped by `if:` never joins its
+# group. A block is out of scope when cancel-in-progress is absent or literally
+# false. A concurrency block the gate cannot read fails.
+#
+# Allowlist: job human-signoff in human-signoff.yml is exempt while its group is
+# byte-identical to the pinned string below. A changed group fails, and so does a
+# default run in which the entry matches nothing.
+#
+# Usage: bin/check-workflow-concurrency-key [file ...]
+#   default: .github/workflows/*.yml
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -eu
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    cat <<'EOF'
+Usage: bin/check-workflow-concurrency-key [file ...]
+
+CI gate: in a workflow_run workflow, every concurrency group that cancels in
+progress must lead a segment with github.event.workflow_run.head_sha. A
+workflow-level group must also lead a segment with github.event.workflow_run.event.
+
+Arguments:
+  [file ...]   workflow files to check (default: .github/workflows/*.yml)
+
+Exit codes: 0 = clean, 1 = violation found, 2 = bad usage
+EOF
+    exit 0
+fi
+
+for arg in "$@"; do
+    case "$arg" in
+        -*)
+            echo "check-workflow-concurrency-key: unknown option: $arg" >&2
+            exit 2
+            ;;
+    esac
+    if [ ! -f "$arg" ]; then
+        echo "check-workflow-concurrency-key: no such file: $arg" >&2
+        exit 2
+    fi
+done
+
+if [ "$#" -eq 0 ]; then
+    default_mode=1
+    for f in .github/workflows/*.yml; do
+        [ -f "$f" ] && set -- "$@" "$f"
+    done
+else
+    default_mode=0
+fi
+
+# The one exempt group. A run whose head is no longer the open PR head gets a
+# per-run `-stale-<run id>` group, so it cannot cancel the current head's run.
+# Any edit to the workflow's group line fails the gate until it is re-reviewed.
+ALLOW_GROUP=$(cat <<'ALLOW_EOF'
+${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
+ALLOW_EOF
+)
+
+# POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
+read -r -d '' PROG <<'AWK_EOF' || true
+# One file per awk run, passed twice. Pass 1 decides scope, pass 2 judges blocks.
+BEGIN {
+  HEAD = "github.event.workflow_run.head_sha"
+  EVT = "github.event.workflow_run.event"
+}
+
+FNR == 1 { pass++ }
+
+function trim(s) {
+  sub(/^[[:space:]]+/, "", s)
+  sub(/[[:space:]]+$/, "", s)
+  return s
+}
+
+# unquote(s): drop one pair of matching outer quotes.
+function unquote(s,    a) {
+  a = substr(s, 1, 1)
+  if (length(s) > 1 && (a == "\"" || a == "'") && substr(s, length(s), 1) == a)
+    return substr(s, 2, length(s) - 2)
+  return s
+}
+
+# groupval(s): the group scalar. A plain scalar ends at a comment. A quoted scalar
+# that does not close at the end of the line is unreadable and comes back empty.
+function groupval(s,    a) {
+  s = trim(s)
+  a = substr(s, 1, 1)
+  if (a == "\"" || a == "'") {
+    if (length(s) < 2 || substr(s, length(s), 1) != a) return ""
+    return unquote(s)
+  }
+  if (a == "#") return ""
+  sub(/[[:space:]]+#.*$/, "", s)
+  return s
+}
+
+# split_args(e, out): the top-level arguments of one whole format() call. Leaves
+# out untouched and returns 1 when e is anything else.
+function split_args(e, out,    inner, n, i, ch, q, d, start, cnt, parts) {
+  if (substr(e, length(e), 1) != ")") return 1
+  inner = substr(e, 8, length(e) - 8)
+  n = length(inner)
+  q = 0; d = 0; cnt = 0; start = 1
+  for (i = 1; i <= n; i++) {
+    ch = substr(inner, i, 1)
+    if (ch == "'") q = !q
+    else if (q) continue
+    else if (ch == "(") d++
+    else if (ch == ")") {
+      d--
+      if (d < 0) return 1
+    } else if (ch == "," && d == 0) {
+      parts[++cnt] = trim(substr(inner, start, i - start))
+      start = i + 1
+    }
+  }
+  parts[++cnt] = trim(substr(inner, start))
+  for (i = 1; i <= cnt; i++) out[i] = parts[i]
+  return cnt
+}
+
+# leading(s): the first || operand of s, cut outside quotes and parentheses.
+function leading(s,    n, i, ch, q, d) {
+  n = length(s)
+  q = 0; d = 0
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (ch == "'") q = !q
+    else if (q) continue
+    else if (ch == "(") d++
+    else if (ch == ")") d--
+    else if (d == 0 && ch == "|" && substr(s, i + 1, 1) == "|") return trim(substr(s, 1, i - 1))
+  }
+  return trim(s)
+}
+
+# scan(s): set has_head and has_evt from every ${{ }} expression in s.
+function scan(s,    i, j, n, ch, q, expr, nseg, segs, k, lead) {
+  while ((i = index(s, "${{")) > 0) {
+    n = length(s)
+    q = 0
+    for (j = i + 3; j <= n; j++) {
+      ch = substr(s, j, 1)
+      if (ch == "'") q = !q
+      else if (!q && ch == "}" && substr(s, j + 1, 1) == "}") break
+    }
+    if (j > n) return
+    expr = trim(substr(s, i + 3, j - i - 3))
+    s = substr(s, j + 2)
+    nseg = 1
+    segs[1] = expr
+    if (expr ~ /^format\(/) nseg = split_args(expr, segs)
+    for (k = 1; k <= nseg; k++) {
+      lead = leading(segs[k])
+      if (lead == HEAD) has_head = 1
+      if (lead == EVT) has_evt = 1
+    }
+  }
+}
+
+function verdict(v) {
+  printf "%s: %s concurrency: %s\n", FILENAME, where, v
+}
+
+function judge(    unparse, base, reason) {
+  if (cval ~ /^\{/ || gval == "" || gval ~ /^[|>]/) unparse = 1
+  if (unparse) {
+    verdict("FAIL (unparseable concurrency: the gate reads only a one-line group in a block mapping)")
+    fail = 1
+    return
+  }
+  if (cancel == "" || cancel == "false") return
+  base = FILENAME
+  sub(/^.*\//, "", base)
+  if (base == "human-signoff.yml" && where == "job human-signoff") {
+    if (gval == ENVIRON["ALLOW_GROUP"]) {
+      verdict("allowlisted")
+    } else {
+      verdict("FAIL (allowlist drift: group changed since the exemption was pinned; re-review it)")
+      fail = 1
+    }
+    return
+  }
+  has_head = 0
+  has_evt = 0
+  scan(gval)
+  if (!has_head) reason = reason "; missing head dimension"
+  if (where == "workflow" && !has_evt) reason = reason "; missing event dimension"
+  if (reason == "") {
+    verdict("pass")
+    return
+  }
+  sub(/^; /, "", reason)
+  verdict("FAIL (" reason ")")
+  fail = 1
+}
+
+function finalize() {
+  judge()
+  inblock = 0
+  gval = ""
+  cval = ""
+  cancel = ""
+}
+
+pass == 1 {
+  if ($0 ~ /^jobs:/) donescope = 1
+  if (donescope) next
+  # Scope: only the top-level on: block counts; comments are stripped.
+  line = $0
+  sub(/^#.*$/, "", line)
+  sub(/[[:space:]]#.*$/, "", line)
+  if (line ~ /^[^[:space:]]/) {
+    inon = (line ~ /^["']?on["']?:/)
+    sub(/^["']?on["']?:/, "", line)
+  }
+  if (inon && (" " line " ") ~ /[^A-Za-z0-9_]workflow_run[^A-Za-z0-9_]/) inscope = 1
+  next
+}
+
+pass == 2 {
+  if (!inscope) next
+  if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+  match($0, /^ */)
+  ind = RLENGTH
+  if (inblock && ind <= cind) finalize()
+  if (inblock) {
+    if ($0 ~ /^[[:space:]]+group:/) {
+      val = $0
+      sub(/^[[:space:]]+group:/, "", val)
+      gval = groupval(val)
+    } else if ($0 ~ /^[[:space:]]+cancel-in-progress:/) {
+      cancel = $0
+      sub(/^[[:space:]]+cancel-in-progress:/, "", cancel)
+      sub(/[[:space:]]+#.*$/, "", cancel)
+      cancel = unquote(trim(cancel))
+    }
+    next
+  }
+  if ($0 ~ /^[^[:space:]]/) {
+    injobs = ($0 ~ /^jobs:/)
+    job = ""
+  }
+  if (injobs && $0 ~ /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/) {
+    job = $0
+    sub(/^  /, "", job)
+    sub(/:.*$/, "", job)
+    next
+  }
+  if ($0 ~ /^concurrency:/ || (injobs && $0 ~ /^[[:space:]]+concurrency:/)) {
+    where = ($0 ~ /^concurrency:/) ? "workflow" : "job " job
+    cind = ind
+    cval = $0
+    sub(/^[[:space:]]*concurrency:/, "", cval)
+    cval = trim(cval)
+    if (cval == "" || cval ~ /^#/) {
+      cval = ""
+      inblock = 1
+    } else if (cval ~ /^[{&*]/) {
+      # A flow mapping, anchor or alias can carry cancel-in-progress unseen.
+      finalize()
+    }
+    # Any other value is the string shorthand: cancel-in-progress defaults to false.
+  }
+}
+
+END {
+  if (inblock) finalize()
+  exit (fail ? 1 : 0)
+}
+AWK_EOF
+
+rc=0
+blocks=0
+allow_hit=0
+for f in "$@"; do
+    if ! out=$(ALLOW_GROUP="$ALLOW_GROUP" awk "$PROG" "$f" "$f"); then rc=1; fi
+    [ -n "$out" ] || continue
+    printf '%s\n' "$out"
+    while IFS= read -r l; do
+        case "$l" in
+            *"concurrency: "*) blocks=$((blocks + 1)) ;;
+        esac
+    done <<< "$out"
+    if [[ $out == *": allowlisted"* ]]; then allow_hit=1; fi
+done
+
+if [ "$default_mode" -eq 1 ] && [ "$allow_hit" -eq 0 ]; then
+    echo "check-workflow-concurrency-key: stale allowlist entry: human-signoff.yml job human-signoff matched no block" >&2
+    rc=1
+fi
+
+echo "check-workflow-concurrency-key: scanned $# files, $blocks in-scope blocks"
+
+if [ "$rc" -ne 0 ]; then
+    echo "check-workflow-concurrency-key: key the group on github.event.workflow_run.head_sha (and at workflow level github.event.workflow_run.event) as the LEADING operand of a segment, see .github/workflows/all-checks-settled.yml" >&2
+    exit 1
+fi
+exit 0

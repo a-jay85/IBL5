@@ -160,6 +160,7 @@
 2 bin/test-post-merge-agent-row
 2 bin/test-playwright-version
 2 bin/test-check-workflow-checkout
+2 bin/test-check-workflow-concurrency-key
 2 bin/test-check-workflow-run-interpolation
 2 bin/test-default-branch-agnostic
 2 bin/test-check-e2e-fixture-drift

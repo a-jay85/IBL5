@@ -4281,6 +4281,22 @@ def _restore_round_body(gh, pr, raw_before_round, *, out_dir, round_num, attempt
     return r.get("reason") in ("restored", "unchanged")
 
 
+def _drop_stripped_path_claims(body, raw_before_round, paths) -> tuple[str, int]:
+    """Drop body lines the fixer added that name a gate path stripped from its commit.
+
+    A line already in the pre-round body stays. A claim that names neither the full
+    path nor the file name is left for the re-review. Returns (body, dropped count)."""
+    if not raw_before_round or not paths:
+        return body, 0
+    names = {n for p in paths for n in (p, os.path.basename(p))}
+    cited = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-])" for n in sorted(names)))
+    before = set(raw_before_round.splitlines())
+    lines = body.splitlines(keepends=True)
+    kept = [ln for ln in lines
+            if ln.rstrip("\r\n") in before or not cited.search(ln)]
+    return "".join(kept), len(lines) - len(kept)
+
+
 def _undo_dropped_attempt(gh, pr, raw_before_round, *, pushed, out_dir, round_num,
                           attempt, log, why) -> None:
     """Undo a Phase 5.5 fixer's body edits after its attempt raised.
@@ -5188,6 +5204,11 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         live_body, restored = restore_manual_testing_section(live_body, raw_before_round)
         if restored:
             log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+        live_body, dropped = _drop_stripped_path_claims(live_body, raw_before_round,
+                                                        rec.get("gate_reverted"))
+        if dropped:
+            log(f"phase5.5 round {round_num}: dropped {dropped} fixer body line(s) naming "
+                "stripped gate path(s)")
         body = strip_change_blocks(live_body)
         body = _apply_backlog_closes(body, plan, log)
         body = _upsert_no_adr_markers(body, plan)

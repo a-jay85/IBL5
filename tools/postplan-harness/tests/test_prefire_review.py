@@ -240,3 +240,151 @@ def test_retain_prior_keeps_fixed_when_file_unchanged():
     # an unmarked finding on a changed file still survives
     out_f, _ = pr.retain_prior(prior, {"a.php": "changed"}, [], [], [])
     assert [(f.path, f.line) for f in out_f] == [("a.php", 1)]
+
+
+# --- runner --mode prefire-review ----------------------------------------------
+
+import argparse  # noqa: E402
+
+import runner  # noqa: E402
+from harness.adapters.gitad import ReviewBase  # noqa: E402
+from harness.review import VERIFIER_PURPOSES  # noqa: E402
+from harness.state import HarnessError, UsageLedger  # noqa: E402
+
+
+class _PrefireLlm:
+    """Canned review output by purpose; None raises llm-invalid-output. Counts every call."""
+
+    def __init__(self, canned):
+        self.canned = canned
+        self.calls: list[str] = []
+        self.ledger = UsageLedger()
+
+    def call(self, purpose, model, prompt, validate, max_retries=1, normalizer=None):
+        self.calls.append(purpose)
+        data = self.canned.get(purpose, [])
+        if data is None:
+            raise HarnessError("llm-invalid-output", purpose)
+        if normalizer is not None:
+            data = normalizer(data)
+        validate(data)
+        return data
+
+    def call_tooled(self, purpose, model, prompt, *, cwd, **kw):
+        self.calls.append(purpose)
+        return self.canned[purpose]
+
+
+def _wt(tmp_path, branch="feat-x"):
+    """A linked worktree (never the main checkout) with a dirty PHP edit vs origin/master."""
+    repo = tmp_path / "main"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "commit.gpgsign", "false")
+    (repo / "x.php").write_text("<?php\necho 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", branch, str(wt))
+    (wt / "x.php").write_text("<?php\necho 1;\necho $_GET['a'];\n")
+    return repo, wt
+
+
+def _canned(n_findings):
+    found = [{"path": "x.php", "line": 3, "body": "unescaped output", "severity": "important"}]
+    found = found[:n_findings]
+    verdicts = json.dumps([{"n": i, "verdict": "real", "reason": "ok"}
+                           for i in range(1, len(found) + 1)])
+    return {"review-agent-a": found, "security-audit": [],
+            **{p: verdicts for p in VERIFIER_PURPOSES}}
+
+
+def _args(wt, **kw):
+    base = dict(worktree=str(wt), plan=None, dispositions=None)
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def _prefire(tmp_path, wt, llm, **kw):
+    return runner._run_prefire_review(_args(wt, **kw), llm=llm, state_dir=str(tmp_path / "state"),
+                                      out_dir=str(tmp_path / "out"))
+
+
+def test_prefire_mode_exit_codes(tmp_path):
+    _main, wt = _wt(tmp_path)
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["depth"] == review_depth.DEEP
+    assert [(f["path"], f["line"]) for f in doc["review"]["findings"]] == [("x.php", 3)]
+    assert doc["run_count"] == 1 and doc["branch"] == doc["slug"] == "feat-x"
+    pr.consume(str(tmp_path / "state"), "feat-x")
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0))) == 0
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["review"]["findings"] == []
+
+
+@pytest.mark.parametrize("branch,expected", [("x-fix-y", True), ("feature-x", False),
+                                             ("prefix-table", False)])
+def test_prefire_mode_root_cause_flag(tmp_path, branch, expected):
+    _main, wt = _wt(tmp_path, branch)
+    _prefire(tmp_path, wt, _PrefireLlm(_canned(0)))
+    doc, _ = pr.load(str(tmp_path / "state"), branch)
+    assert doc["root_cause_checked"] is expected
+
+
+def test_prefire_mode_degraded_writes_no_record(tmp_path, capsys):
+    _main, wt = _wt(tmp_path)
+    canned = _canned(0)
+    canned["review-agent-a"] = None
+    assert _prefire(tmp_path, wt, _PrefireLlm(canned)) == 3
+    assert "review-agent-a" in capsys.readouterr().err
+    assert pr.load(str(tmp_path / "state"), "feat-x") == (None, "no pre-fire record")
+
+
+def test_prefire_mode_skips_stacked(tmp_path, monkeypatch, capsys):
+    _main, wt = _wt(tmp_path)
+    monkeypatch.setattr(runner.LiveGit, "review_base",
+                        lambda self: ReviewBase("deadbeef", "parent-branch"))
+    llm = _PrefireLlm(_canned(1))
+    assert _prefire(tmp_path, wt, llm) == 0
+    assert "stacked branch: pre-fire review skipped" in capsys.readouterr().out
+    assert llm.calls == []
+    assert pr.load(str(tmp_path / "state"), "feat-x") == (None, "no pre-fire record")
+
+
+def test_prefire_run_cap_refuses_third_run(tmp_path, capsys):
+    _main, wt = _wt(tmp_path)
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0))) == 0
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0))) == 0
+    doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
+    assert doc["run_count"] == 2
+    llm = _PrefireLlm(_canned(1))
+    assert _prefire(tmp_path, wt, llm) == 0
+    assert "cap reached" in capsys.readouterr().out
+    assert llm.calls == []
+
+
+def test_prefire_mode_rejects_bad_args(tmp_path):
+    main, wt = _wt(tmp_path)
+    llm = _PrefireLlm(_canned(1))
+    assert _prefire(tmp_path, wt, llm, worktree=None) == 2
+    assert _prefire(tmp_path, main, llm) == 2
+    bad = tmp_path / "disp.json"
+    bad.write_text(json.dumps({"dispositions": []}))
+    assert _prefire(tmp_path, wt, llm, dispositions=str(bad)) == 2
+    assert llm.calls == []
+
+
+def test_prefire_mode_posts_nothing(tmp_path, monkeypatch):
+    _main, wt = _wt(tmp_path)
+
+    def _boom(*a, **k):
+        raise AssertionError("prefire-review built a live gh adapter")
+
+    monkeypatch.setattr(runner, "LiveGh", _boom)
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1))) == 1
+    actions = (tmp_path / "out" / "actions.jsonl").read_text().splitlines()
+    assert any(json.loads(a)["action"] == "pr_review_findings" for a in actions)

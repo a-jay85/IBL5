@@ -93,6 +93,10 @@ exit 0
 STUB
     cat > "$S/bin/discord-dm" <<'STUB'
 #!/bin/sh
+# An --inbox-only note posts nothing to Discord, so it logs apart from the DMs.
+case " $* " in
+    *" --inbox-only "*) echo "$*" >> "$JSB_STUB_DIR/log/inbox-note.argv"; exit 0 ;;
+esac
 echo "$*" >> "$JSB_STUB_DIR/log/discord-dm.argv"
 cat >> "$JSB_STUB_DIR/log/discord-dm.stdin"
 code=0
@@ -302,6 +306,45 @@ case_open_green_armed_waits() {
     h_absent "live port lock: gh never called" "$S/log/gh.argv"
 }
 
+case_wait_writes_one_inbox_note() {
+    sandbox wait-note
+    ledger "pl-0001:porting:jsb-port-pl-0001"
+    port_lock live
+    run_watch
+    h_eq "wait: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "wait: note names the row and the wait" "$(slurp "$S/log/inbox-note.argv")" "pl-0001 port-running"
+    h_contains "wait: note says it will retry" "$(slurp "$S/log/inbox-note.argv")" "will retry"
+    run_watch
+    h_eq "same wait again: still one inbox note" 1 "$(cnt inbox-note)"
+    ledger "pl-0002:porting:jsb-port-pl-0002"
+    run_watch
+    h_eq "a new wait: a second note" 2 "$(cnt inbox-note)"
+    h_contains "a new wait: note names the new row" "$(slurp "$S/log/inbox-note.argv")" "pl-0002 port-running"
+}
+
+case_fire_writes_no_inbox_note() {
+    sandbox fire-note
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    port_lock none
+    run_watch
+    h_eq "fire: one webhook" 1 "$(cnt curl)"
+    h_eq "fire: no inbox note" 0 "$(cnt inbox-note)"
+}
+
+case_engine_green_rewrite_does_not_refire() {
+    sandbox engine-green
+    ledger "pl-0001:pinned:"
+    run_watch
+    h_eq "first fire" 1 "$(cnt curl)"
+    reset_logs
+    jq '.engine_green = "abc123"' "$S/parity/ledger.json" > "$S/parity/l.tmp"
+    mv "$S/parity/l.tmp" "$S/parity/ledger.json"
+    NOW=$((BASE + 3600)) run_watch
+    h_eq "engine_green rewrite alone: no fire" 0 "$(cnt curl)"
+    h_eq "engine_green rewrite alone: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "the note says nothing changed" "$(slurp "$S/log/inbox-note.argv")" "nothing changed"
+}
+
 case_open_green_unarmed_stall_dm() {
     sandbox unarmed
     ledger "pl-0001:porting:jsb-port-pl-0001"
@@ -476,6 +519,8 @@ case_owner_blocker_no_timed_refire() {
     JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 21600)) run_watch
     h_eq "owner blocker at 21600 s: no timed refire" 0 "$(cnt curl)"
     h_contains "owner blocker: suppression names the wait" "$(out)" "owner blocker active"
+    h_eq "owner blocker: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "owner blocker: note names the blocker" "$(slurp "$S/log/inbox-note.argv")" "owner blocker"
     reset_logs
     JSB_WATCH_ENGINE_REV=e1 NOW=$((BASE + 86399)) run_watch
     h_eq "owner blocker just under a day: still quiet" 0 "$(cnt curl)"

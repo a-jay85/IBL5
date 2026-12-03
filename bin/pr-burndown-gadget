@@ -87,7 +87,17 @@ DISCORD_ONLY = ("--pr", "--pr-json")
 DISCORD_TRIAGE_TIMEOUT = 20
 DISCORD_DECISION_TIMEOUT = 5
 DISCORD_CAPS = {"title": 256, "size": 64, "cell": 200, "verdict": 1024, "decision": 1024}
-DISCORD_HOLD_CODE_RE = re.compile(r" ?\(\d{1,2}[a-z]?(?:, ?\d{1,2}[a-z]?)*\)")
+# One owner for "is this a hold code?" (backlog#2029): display_text strips it and
+# assert_clean_json refuses it, so the two cannot drift. A parenthetical counts only
+# after a lead word real PR text puts before a code: "condition(s)" (PRs 3763, 3845,
+# 3858, 3894, 3902, 4072) and "holding at" (PR 4072). A whole run such as
+# "(3), (16), and (2)" is one match, so removal leaves no comma debris.
+_HOLD_CODE_GROUP = r"\(\d{1,2}[a-z]?(?:, ?\d{1,2}[a-z]?)*\)"
+DISCORD_HOLD_CODE_RE = re.compile(
+    r"(?P<lead>\b(?:[Cc]onditions?|holding at))"
+    r" ?" + _HOLD_CODE_GROUP
+    + r"(?:,? (?:and |or )?" + _HOLD_CODE_GROUP + r")*"
+)
 NOTE_KEYS_ORDER = ("tests", "comments", "bot_review", "easy_undo", "your_ok")
 EMPTY_TEXT = "Nothing needs your call right now."
 HELD_FAILED_TEXT = "Could not list held PRs, so a held PR may be missing."
@@ -853,9 +863,17 @@ def assert_clean(doc: str, fmt: str) -> None:
 
 # --- discord-json: one PR, display text only ------------------------------------
 
+def strip_hold_codes(text: str) -> str:
+    return DISCORD_HOLD_CODE_RE.sub(r"\g<lead>", text)
+
+
+def has_hold_code(text: str) -> bool:
+    return DISCORD_HOLD_CODE_RE.search(text) is not None
+
+
 def display_text(text: str, cap: int) -> str:
     """Scrub hashes and hold codes, collapse spaces, and clip to cap characters."""
-    clean = DISCORD_HOLD_CODE_RE.sub("", scrub(text))
+    clean = strip_hold_codes(scrub(text))
     clean = re.sub(r" {2,}", " ", clean).strip()
     return clean if len(clean) <= cap else clean[:cap - 1] + "…"
 
@@ -974,7 +992,7 @@ def assert_clean_json(doc: dict) -> None:
     for text in strings(doc):
         if SHA_RE.search(text):
             why = "a commit hash would be visible"
-        elif DISCORD_HOLD_CODE_RE.search(text):
+        elif has_hold_code(text):
             why = "a hold code would be visible"
     if why:
         print(f"pr-burndown-gadget: internal render check failed: {why}", file=sys.stderr)

@@ -406,7 +406,8 @@ done
 if [ "$mode" = all ]; then
     root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
     cd "$root"
-    list=$(git ls-files -- bin/ | awk '!/^bin\/test-/ && !/\/fixtures\//' | "$script_dir/lib/shell-scripts.sh" --filter) || die "file listing failed"
+    # -z stops git from quoting odd names; tr turns the NULs back into lines.
+    list=$(git ls-files -z -- bin/ | tr '\0' '\n' | awk '!/^bin\/test-/ && !/\/fixtures\//' | "$script_dir/lib/shell-scripts.sh" --filter) || die "file listing failed"
     while IFS= read -r f; do
         [ -z "$f" ] || files+=("$f")
     done <<<"$list"

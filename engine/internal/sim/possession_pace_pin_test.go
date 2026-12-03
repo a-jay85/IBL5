@@ -278,8 +278,13 @@ func TestPossessionCountLoopPin_Current(t *testing.T) {
 	// 107.0000 inside the band. The text draw adds one raw draw after each
 	// made-2 and-one, which shifts every later draw in the game; no step rule
 	// changed. Measured directly at seed=1..40 on richBundle: 105.7000.
+	//
+	// Re-baselined AGAIN for the pl-0037 rebound routine port: 105.7000 ->
+	// 101.8375. A kept offensive board now runs its own 1 to 3 second clock
+	// step mid-trip, so each period holds fewer possessions. Measured directly
+	// at seed=1..40 on richBundle: 101.8375.
 	const (
-		center = 105.7000
+		center = 101.8375
 		band   = 3.0
 	)
 	if math.Abs(mean-center) > band {

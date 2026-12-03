@@ -446,8 +446,11 @@ func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender o
 
 // rebound resolves a missed-shot rebound. It returns (offensiveRetained,
 // newHandler, armed): when offensiveRetained is true, the offense kept the ball
-// and newHandler continues the trip; when false, the defense rebounded and the
-// possession ends, and armed reports whether the board armed the fast break.
+// and newHandler continues the trip; when false, the possession ends, and armed
+// reports whether a defensive board armed the fast break. An offensive board
+// can still end the trip (parity row pl-0037). A kept offensive board takes its
+// clock step here, mid-trip, and drains energy for it the way the game loop
+// drains every step.
 func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt, bool) {
 	offStr := teamReboundStrength(offense, true)
 	defStr := teamReboundStrength(defense, false)
@@ -461,29 +464,30 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	// the half-court and transition rebound paths, so one site covers both. The
 	// team pick takes one raw draw scaled to [0, 100) and compares it with the
 	// gate-1 value, which is 100 × the probability orebProb returns.
-	if offenseWinsBoard(reboundTeamRollDraw(gs.rng), 100*gs.orebProb(offStr, defStr)) {
-		reb := selectRebounder(offense, true, gs.rng)
-		// JSB takes the rebound-follow roll on an offensive board too. Its
-		// branches there (the tip-in path at or below the cut, the retention
-		// roll and its play-by-play draws above it) are not ported yet, so the
-		// engine only consumes the roll.
-		_ = reboundFollowRoll(gs.rng)
-		gs.emit(result.Event{
-			Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
-			TeamID: offense.teamID, PlayerID: reb.PID, OffensiveRebound: true,
-		})
-		return true, reb, false
+	offenseWon := offenseWinsBoard(reboundTeamRollDraw(gs.rng), 100*gs.orebProb(offStr, defStr))
+	board := defense
+	if offenseWon {
+		board = offense
 	}
-	reb := selectRebounder(defense, false, gs.rng)
-	// A roll above the cut arms the fast break and runs the three
-	// play-by-play draws; at or below it JSB skips both.
-	armed := reboundFollowRoll(gs.rng)
-	if armed {
-		defensiveReboundTextDraws(gs.rng)
-	}
+	reb := selectRebounder(board, offenseWon, gs.rng)
+	// The rest of the routine: the rebound-follow roll, then the defensive
+	// play-by-play draws, or the offensive retention roll (linear
+	// orebProbability) with its play-by-play draws and, on a kept board, a
+	// clock step. An offensive board whose follow roll fails the cut, or whose
+	// retention roll fails, ends the trip. The engine still credits the board
+	// to the team that won the team pick on every path.
+	tail := reboundTail(gs.rng, offenseWon, orebProbability(offStr, defStr))
 	gs.emit(result.Event{
 		Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
-		TeamID: defense.teamID, PlayerID: reb.PID, OffensiveRebound: false,
+		TeamID: board.teamID, PlayerID: reb.PID, OffensiveRebound: offenseWon,
 	})
-	return false, onCourt{}, armed
+	if tail.clockStep > 0 {
+		offense.drainAndRecover(tail.clockStep)
+		defense.drainAndRecover(tail.clockStep)
+		gs.clock -= tail.clockStep
+	}
+	if tail.retained {
+		return true, reb, false
+	}
+	return false, onCourt{}, tail.armed
 }

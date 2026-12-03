@@ -50,6 +50,21 @@ func possessionSegments(events []result.Event) []possessionSegment {
 	return segs
 }
 
+// keptBoardClockAllowance is the most clock a possession's offensive boards
+// can take mid-trip: a kept offensive board runs its own clock step of 1 to
+// retainedBoardClockMax seconds before the trip goes on (parity row pl-0037).
+// The events do not show which boards were kept, so every offensive board
+// counts. The loop's own step is then at most the clock delta minus this.
+func keptBoardClockAllowance(evs []result.Event) int {
+	n := 0
+	for _, e := range evs {
+		if e.Kind == result.EventRebound && e.OffensiveRebound {
+			n++
+		}
+	}
+	return n * retainedBoardClockMax
+}
+
 // segmentOutcome maps a possession segment's terminal event to the possOutcome
 // it must have returned, mirroring classifyEnding (transition_test.go) but
 // resolved to the 3-valued type this phase introduces.
@@ -101,8 +116,8 @@ func TestStealClassStepRange(t *testing.T) {
 			step := segs[i+1].clock - segs[i+2].clock
 			stealFollowSteps++
 			stepCounts[step]++
-			if step < 3 || step > 24 {
-				t.Fatalf("seed %d: possession following a steal drained %ds, want in [3,24] (union of gate-pass {3,4,5} and gate-fail half-court [4,24])", seed, step)
+			if hi := 24 + keptBoardClockAllowance(segs[i+1].events); step < 3 || step > hi {
+				t.Fatalf("seed %d: possession following a steal drained %ds, want in [3,%d] (union of gate-pass {3,4,5} and gate-fail half-court [4,24], plus kept offensive boards)", seed, step, hi)
 			}
 		}
 	}
@@ -176,8 +191,8 @@ func TestDRBPushClassStepRange(t *testing.T) {
 			step := segs[i+1].clock - segs[i+2].clock
 			drbFollowSteps++
 			stepCounts[step]++
-			if step < 3 || step > 24 {
-				t.Fatalf("seed %d: possession following a DRB drained %ds, want in [3,24] (union of push {3,4,5} and half-court [4,24])", seed, step)
+			if hi := 24 + keptBoardClockAllowance(segs[i+1].events); step < 3 || step > hi {
+				t.Fatalf("seed %d: possession following a DRB drained %ds, want in [3,%d] (union of push {3,4,5} and half-court [4,24], plus kept offensive boards)", seed, step, hi)
 			}
 		}
 	}

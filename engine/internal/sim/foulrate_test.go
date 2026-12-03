@@ -86,14 +86,21 @@ const (
 // 0.882) and 0.768 after (0.720 to 0.815), and non-shooting-bonus 0.018 before
 // (0.010 to 0.030) and 0.014 after (0.003 to 0.022), so the fixture block's
 // moves are seed noise.
+// Re-captured 2026-12-03: the pl-0037 port made an offensive board keep the
+// ball only when the rebound-follow roll passes and the retention roll falls
+// under orebProbability. Putback attempts fell from 21156 to 7820 and made 2s
+// from 47373 to 37191 over the 500 and-one fixture seeds, so the shot-driven
+// foul sites fell for real. Across six 200-game seed blocks after the port,
+// shooting-two spanned 0.588 to 0.710, non-shooting 0.613 to 0.660, and
+// and-one-made-two 1.762 to 2.018. The fixture block sets the new centers.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.777, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.588, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.815, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.635, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.348, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.877, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
 	result.FoulSiteOffensiveTurnover: foulRateBand(1.065, 0.10),
 }

@@ -57,16 +57,22 @@ func TestOriginSharePin_Current(t *testing.T) {
 	// putback now retries a turnover pick instead of turning the ball over, so
 	// more putbacks reach a shot. oreb 0.145612 -> 0.181849, initial 0.697127 ->
 	// 0.656520, transition 0.157261 -> 0.161631. All three re-measured seed=1..40.
-	if math.Abs(initialShare-0.656520) > band {
-		t.Errorf("initial share drifted: got %.6f, want %.6f ± %.2f", initialShare, 0.656520, band)
+	//
+	// Re-baselined 2026-12-03 for the pl-0037 rebound routine port: an
+	// offensive board now keeps the ball only when the rebound-follow roll
+	// passes and the retention roll falls under orebProbability, so far fewer
+	// trips reach a putback. oreb 0.181849 -> 0.079495, initial 0.656520 ->
+	// 0.781120, transition 0.161631 -> 0.139385. All three re-measured seed=1..40.
+	if math.Abs(initialShare-0.781120) > band {
+		t.Errorf("initial share drifted: got %.6f, want %.6f ± %.2f", initialShare, 0.781120, band)
 	}
 	// PIN: re-baseline if a future within-possession-generation change moves this
-	if math.Abs(orebShare-0.181849) > band {
-		t.Errorf("oreb_continuation share drifted: got %.6f, want %.6f ± %.2f", orebShare, 0.181849, band)
+	if math.Abs(orebShare-0.079495) > band {
+		t.Errorf("oreb_continuation share drifted: got %.6f, want %.6f ± %.2f", orebShare, 0.079495, band)
 	}
 	// PIN: re-baseline if a future within-possession-generation change moves this
-	if math.Abs(transitionShare-0.161631) > band {
-		t.Errorf("transition share drifted: got %.6f, want %.6f ± %.2f", transitionShare, 0.161631, band)
+	if math.Abs(transitionShare-0.139385) > band {
+		t.Errorf("transition share drifted: got %.6f, want %.6f ± %.2f", transitionShare, 0.139385, band)
 	}
 
 	// Permanent invariants (not pinned/re-baselined): the three origin shares

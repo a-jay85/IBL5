@@ -18,7 +18,8 @@ import (
 // the same day (offset 2 to offset 0) after the pl-0011 play-outcome selector
 // port did, to offset 1 after the pl-0030 steal-text draws did, and to
 // offset 2 after the pl-0031 block-sum draw did, and to offset 0 after the
-// pl-0009 round read the shooting-foul draw raw.
+// pl-0009 round read the shooting-foul draw raw, and to offset 1 after the
+// pl-0037 rebound routine port did.
 func TestEveryFoulCarriesSite(t *testing.T) {
 	in, err := os.ReadFile(filepath.Join("testdata", "bundle.json"))
 	if err != nil {
@@ -28,7 +29,7 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed)
+	res := Simulate(b, b.Seed+1)
 
 	counts := map[result.FoulSite]int{}
 	fouls := 0

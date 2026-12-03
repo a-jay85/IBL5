@@ -301,6 +301,75 @@ func defensiveReboundTextDraws(r *rng.RNG) [3]float64 {
 	return u
 }
 
+// reboundRetentionRoll is the uniform roll JSB takes on an offensive board
+// whose rebound-follow roll passed the cut (parity row pl-0037). The offense
+// keeps the ball when the roll is below orebProbability. Its one draw comes
+// from FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under the
+// wrapper label the JSB draw log uses. The draw is scaled to [0, 1) as
+// raw × 1/32768.
+func reboundRetentionRoll(r *rng.RNG) float64 {
+	return float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+}
+
+// offensiveReboundTextDraws ports the RNG use of the routine JSB runs after the
+// retention roll on an offensive board, to write the board's play-by-play
+// lines (parity row pl-0037). JSB runs it whether or not the offense kept the
+// ball. It makes three raw draws, each scaled to [0, 1) as raw × 1/32768, and
+// stores them in order. This engine writes no play-by-play text, so the port
+// only consumes the draws and returns them to keep the stream in step with JSB.
+// Its three draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
+// "raw" under the wrapper label the JSB draw log uses.
+func offensiveReboundTextDraws(r *rng.RNG) [3]float64 {
+	var u [3]float64
+	for i := range u {
+		u[i] = float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+	}
+	return u
+}
+
+// retainedBoardClockMax is the rand_int bound of the clock step JSB runs when
+// the offense keeps the ball on an offensive board. The step is 1 to 3 seconds.
+const retainedBoardClockMax = 3
+
+// boardTail is what the rebound routine decides after the team pick and the
+// rebounder pick. retained means the offense kept the ball, armed means a
+// defensive board armed the fast break, and clockStep is the seconds a kept
+// offensive board takes off the clock (0 otherwise).
+type boardTail struct {
+	retained  bool
+	armed     bool
+	clockStep int
+}
+
+// reboundTail ports the draws the rebound routine takes after the rebounder
+// pick (parity rows pl-0025, pl-0036 and pl-0037). The rebound-follow roll
+// comes first on every board. On a defensive board a roll above the cut arms
+// the fast break and runs the three defensive play-by-play draws. On an
+// offensive board a roll at or below the cut ends the trip with no more draws.
+// Above the cut the retention roll decides whether the offense keeps the ball
+// (roll below retainP), and the three offensive play-by-play draws follow
+// either way. A kept board then takes a randInt(3) clock step. The routine's
+// clock helper also redraws on a game-state flag this engine does not port
+// (see possessionTime), so that redraw is left out here too.
+func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
+	pass := reboundFollowRoll(r)
+	if !offenseWon {
+		if pass {
+			defensiveReboundTextDraws(r)
+		}
+		return boardTail{armed: pass}
+	}
+	if !pass {
+		return boardTail{}
+	}
+	kept := reboundRetentionRoll(r) < retainP
+	offensiveReboundTextDraws(r)
+	if !kept {
+		return boardTail{}
+	}
+	return boardTail{retained: true, clockStep: randInt(r, retainedBoardClockMax)}
+}
+
 // selectRebounder picks which player on the rebounding team is credited: the
 // player in the slot rebounderSlot picks over reboundWeights. It always makes
 // both rebounderSlot draws, even for a short lineup. When the picked slot is

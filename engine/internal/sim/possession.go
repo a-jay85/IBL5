@@ -467,6 +467,12 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 		return true, reb
 	}
 	reb := selectRebounder(defense, false, gs.rng)
+	// The engine arms the fast break on every defensive board (the caller
+	// returns possDRB), so the three play-by-play draws JSB makes on that
+	// branch run here every time. JSB first takes a separate roll and skips
+	// these draws when it lands at or below 0.06; the engine does not take
+	// that roll yet.
+	defensiveReboundTextDraws(gs.rng)
 	gs.emit(result.Event{
 		Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
 		TeamID: defense.teamID, PlayerID: reb.PID, OffensiveRebound: false,

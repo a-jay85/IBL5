@@ -258,6 +258,23 @@ func rebounderSlot(cum [6]float64, r *rng.RNG) int {
 	return pick
 }
 
+// defensiveReboundTextDraws ports the RNG use of the routine JSB runs after a
+// defensive rebound that arms the fast break, to write the board's play-by-play
+// lines (parity row pl-0036). It makes three raw draws, each scaled to [0, 1)
+// as raw × 1/32768, and stores them in order. The routine changes no game state
+// beyond those three values, and this engine writes no play-by-play text, so
+// the port only consumes the draws and returns them to keep the stream in step
+// with JSB.
+// Its three draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
+// "raw" under the wrapper label the JSB draw log uses.
+func defensiveReboundTextDraws(r *rng.RNG) [3]float64 {
+	var u [3]float64
+	for i := range u {
+		u[i] = float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+	}
+	return u
+}
+
 // selectRebounder picks which player on the rebounding team is credited: the
 // player in the slot rebounderSlot picks over reboundWeights. It always makes
 // both rebounderSlot draws, even for a short lineup. When the picked slot is

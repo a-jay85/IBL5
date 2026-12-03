@@ -80,16 +80,22 @@ const (
 // 0.791 before (0.735 to 0.868) and 0.744 after (0.662 to 0.882). The old pick
 // with one dummy draw added averaged 0.764 (0.688 to 0.845), so most of the
 // move comes from the stream shift alone.
+// Re-captured 2026-12-03: the pl-0036 port added three raw draws after every
+// defensive rebounder pick. It changes no odds, only the stream. Across
+// eighteen 200-game seed blocks, non-shooting averaged 0.744 before (0.662 to
+// 0.882) and 0.768 after (0.720 to 0.815), and non-shooting-bonus 0.018 before
+// (0.010 to 0.030) and 0.014 after (0.003 to 0.022), so the fixture block's
+// moves are seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.780, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.200, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.777, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.728, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.052, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.815, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.348, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.025, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.015, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.065, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

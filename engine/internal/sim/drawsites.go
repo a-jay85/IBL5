@@ -14,6 +14,7 @@ var DrawSites = map[string]string{
 	"sim.blockRollDraw":                    "FUN_005c6100",
 	"sim.bucket3Weight":                    "",
 	"sim.dayStartScaledPass":               "FUN_005c6100",
+	"sim.defensiveReboundTextDraws":        "FUN_005c6100",
 	"sim.foulBucketWeightDefQ":             "FUN_004e3860",
 	"sim.freeThrowTextDraws":               "FUN_005c6100",
 	"sim.madeShotTextDraw":                 "FUN_005c6100",

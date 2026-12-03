@@ -1013,6 +1013,35 @@ grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD3: #80 folds int
 grep -qE 'SKIP +#81 .*overlap with #80' <<< "$OUT" && ok "FOLD3: #81 SKIP overlap with #80" || fail "FOLD3: #81 SKIP overlap (got: $OUT)"
 rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
 
+# FOLD4/FOLD5/FOLD6: only one pick per run may fold into a queued plan.
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#79\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD4: #80 claims q-alpha" || fail "FOLD4: #80 claims q-alpha (got: $OUT)"
+FOLD4_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[] | select(.issue_num == 81) | .fold_into' "$FOLD4_LEDGER" 2>/dev/null)" = "" ] \
+    && ok "FOLD4: #81 does not fold into the claimed plan" || fail "FOLD4: #81 folded twice (got: $OUT)"
+
+# FOLD5: a live fold in an --after ledger keeps the slug claimed.
+cp "$FOLD4_LEDGER" "$T/fold5-prior.json"
+jq '.items |= map(select(.issue_num == 80))' "$T/fold5-prior.json" > "$T/fold5-after.json"
+OUT="$(bd_b --after "$T/fold5-after.json" 2>&1)"; RC=$?
+grep -qE '^PICK +#81 ' <<< "$OUT" && ok "FOLD5: #81 PICK after #80" || fail "FOLD5: #81 PICK (got: $OUT)"
+! grep -qF 'fold-into q-alpha' <<< "$OUT" && ok "FOLD5: --after claim blocks a second fold" || fail "FOLD5: folded twice (got: $OUT)"
+
+# FOLD6: a row may still take a group member into the plan it claimed itself.
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#81 .*with #80' <<< "$OUT" && ok "FOLD6: #81 joins the folded row" || fail "FOLD6: #81 GROUP (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
+
 rm -f "$GRP_REPORT"
 # Restore C22's fixture: the RS section below reads issues #50 and #51.
 cat > "$T/fx/issues.json" <<'JSON'

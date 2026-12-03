@@ -687,12 +687,12 @@ bd_group_try() {
     # the target check counts the row's members after this join. A row already
     # folding into a plan refuses a join that would pass PO_GROUP_CAP.
     if [ "$g_fold" = "-" ] || [ "${g_fold#fold:}" != "$g_fold" ]; then
-        IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$((g_size + 1))")" || true
+        IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$((g_size + 1))" "${g_fold#fold:}")" || true
         if [ "${g_fold#fold:}" != "$g_fold" ]; then
             [ "$_mk" = "fold" ] && [ "fold:$_ms" = "$g_fold" ] || return 1
         else
             case "$_mk" in
-                fold) g_fold="fold:$_ms" ;;
+                fold) g_fold="fold:$_ms"; printf '%s\n' "$_ms" >> "$BD_TMP/fold_claimed.txt" ;;
                 dep)  g_fold="dep:$_ms" ;;
             esac
         fi
@@ -770,6 +770,8 @@ bd_cmd_burndown() {
     touch "$held_file"
     local processed_file="$BD_TMP/processed.txt"
     touch "$processed_file"
+    # Queued plans already taken as a fold target; only one pick may replace each
+    : > "$BD_TMP/fold_claimed.txt"
 
     # Earlier ledgers of this run (--after). A live item holds its unit and
     # paths. Closed-fixed and merged items free their unit, and so does a skip
@@ -796,6 +798,8 @@ bd_cmd_burndown() {
         while IFS=$'\t' read -r _hp _hn; do
             [ -z "$_hp" ] || printf '%s\t%s\n' "$_hp" "$_hn" >> "$held_file"
         done < <(jq -s -r "$live_def"' | .[] | .issue_num as $n | (.paths // [])[] | "\(.)\t\($n)"' "${after_files[@]}")
+        jq -s -r "$live_def"' | .[] | .fold_into // empty | select(. != "")' "${after_files[@]}" \
+            >> "$BD_TMP/fold_claimed.txt" || bd_die 3 "cannot read --after ledgers"
         # Drop any --pair with an excluded member
         if [ -n "$pairs" ]; then
             local kept_pairs="" _pp
@@ -999,7 +1003,8 @@ bd_cmd_burndown() {
         if [ "$is_pair" -eq 0 ]; then
             IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$paths")" || true
             case "$_ft_kind" in
-                fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug" ;;
+                fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug"
+                      printf '%s\n' "$_ft_slug" >> "$BD_TMP/fold_claimed.txt" ;;
                 dep)  fold_col="dep:$_ft_slug";  fold_note=" depends-on $_ft_slug" ;;
             esac
         fi
@@ -1786,15 +1791,17 @@ bd_slug_queued() {
     return 1
 }
 
-# bd_fold_target <paths> [members] — find the first queued plan this issue should fold into.
+# bd_fold_target <paths> [members] [own] — find the first queued plan this issue should fold into.
 # Walks the queue in order. An entry qualifies when its Critical Files share
 # PO_MIN_SHARED+ real files with <paths>, its hold key matches, and its
 # `## Backlog issues` count plus <members> (default 1, the pick's own issues)
 # stays within PO_GROUP_CAP. Prints
 # `fold<TAB><slug>` when the entry has not started, `dep<TAB><slug>` when it
-# has, and nothing when no entry qualifies.
+# has, and nothing when no entry qualifies. A fold slug listed in
+# $BD_TMP/fold_claimed.txt is passed over unless it equals <own>, the slug the
+# calling row already claimed.
 bd_fold_target() {
-    local paths="$1" members="${2:-1}" entry name plan files n
+    local paths="$1" members="${2:-1}" own="${3:-}" entry name plan files n
     [ -d "$BD_QUEUE_DIR" ] || return 0
     while IFS= read -r entry; do
         [ -n "$entry" ] || continue
@@ -1810,6 +1817,7 @@ bd_fold_target() {
         if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
             printf 'dep\t%s\n' "$name"
         else
+            [ "$name" = "$own" ] || ! grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null || continue
             printf 'fold\t%s\n' "$name"
         fi
         return 0

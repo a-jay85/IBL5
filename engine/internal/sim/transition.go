@@ -172,7 +172,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			// ORIGIN is the fast break, so the half-court oreb_continuation bucket
 			// stays half-court-only for the ADR-0042 empty-FGA split).
 			made, _ := gs.shotAttempt(offense, defense, bh, sv2, result.ShotTwoPoint, result.OriginTransition, periodIdx)
-			if made && andOneMadeTwoFires(gs.rng.Float64()) { // JSB made-2pt roll: and-one
+			if made && andOneMadeTwoRoll(gs.rng) { // JSB made-2pt roll: and-one
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
 				observePathEnd(tpath, pathEndAndOne)
 			}

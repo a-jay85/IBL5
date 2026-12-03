@@ -5,6 +5,8 @@ package sim
 // foul dispatch 93458 (LAB_004d9d4d), forced non-shooting clear 93478.
 // Write-up: engine/docs/j27-foul-volume-port.md.
 
+import "github.com/a-jay85/IBL5/engine/internal/rng"
+
 const (
 	// forcedFoulMinPeriod is the 92995 period guard: FUN_004e4440() (the period
 	// getter, +0x4c20) must not be below 4, so Q4 and every overtime qualify.
@@ -42,3 +44,11 @@ const andOneMadeTwoCut = 0.05
 
 // andOneMadeTwoFires reports whether the made-2pt and-one roll fires.
 func andOneMadeTwoFires(draw float64) bool { return draw < andOneMadeTwoCut }
+
+// andOneMadeTwoRoll makes the made-2pt and-one roll on the half-court and
+// fast-break paths and reports whether it fires. Its one draw comes from
+// FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under the wrapper
+// label the JSB draw log uses. The draw is scaled to [0, 1) as raw × 1/32768.
+func andOneMadeTwoRoll(r *rng.RNG) bool {
+	return andOneMadeTwoFires(float64(r.Raw()) * (1.0 / (rng.RawMax + 1)))
+}

@@ -134,8 +134,9 @@ def added_comment_markers(before: str, after: str) -> list[str]:
 def is_bypass_request(note: dict) -> bool:
     """True when a note is about a check-bypass marker that only the owner may write."""
     text = f"{note.get('title', '')} {note.get('detail', '')}"
-    if note.get("kind") == "pr-copy":
-        return _BYPASS_RE.search(text) is not None
+    pattern = _BYPASS_RE if note.get("kind") == "pr-copy" else _BYPASS_ASK_RE
+    asks = [m.group(0) for m in pattern.finditer(text)]
+    if pattern is _BYPASS_RE:
+        return bool(asks)
     # A followup can ask for code work in a check that reads a marker. That one gets filed.
-    asks = [m.group(0) for m in _BYPASS_ASK_RE.finditer(text)]
     return bool(asks) and (_PR_BODY_RE.search(text) is not None or any("<!--" in a for a in asks))

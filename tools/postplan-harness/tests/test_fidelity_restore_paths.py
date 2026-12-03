@@ -1,7 +1,10 @@
 """Phase 5.5 Manual Testing restore on the non-committing paths (#1189).
 
-Site A: the HarnessError handler in runner._run_fidelity restores the runner-owned
-## Manual Testing section for every kind, before push-failed re-raises.
+Site A: when a commit landed, or the full-body restore cannot prove the body is back, the
+HarnessError handler in runner._run_fidelity restores only the runner-owned Manual
+Testing section, before push-failed re-raises. Every case here stubs the full restore to
+report failure (backlog#2166). test_fidelity_drop_body_restore.py covers the full
+restore.
 Site B: after the attempt loop, a round that produced no sha restores it once per round.
 Site C (committed / body-only round) is covered by test_fidelity_body_only_round.py.
 """
@@ -59,6 +62,12 @@ class _LiveBodyGh(_BodySeqGh):
 # An ADR-class denial: the round does not retry it, so these tests keep one terminal
 # local-gate raise and the read counts they assert.
 ADR_DENIAL = "pre-commit-adr-gate: new bin/ script needs an ADR"
+
+
+@pytest.fixture(autouse=True)
+def _manual_testing_fallback_only(monkeypatch):
+    """The full-body restore reports failure here, so every case drives the fallback (backlog#2166)."""
+    monkeypatch.setattr(runner, "_restore_round_body", lambda *a, **kw: False)
 
 
 def _llm(remediation):

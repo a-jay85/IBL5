@@ -51,6 +51,7 @@ from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
+from harness.prefire_review import MAX_PREFIRE_RUNS
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
                              resolve_owner_approval, select_fidelity_verdict, split_docs_refresh_rules_diffs)
@@ -4627,7 +4628,7 @@ def _run_prefire_review(args, *, llm=None, state_dir: str | None = None,
         return 0
     prior, _ = prefire_review.load(state_dir, slug)
     prior_runs = prior.get("run_count", 0) if prior else 0
-    if prior_runs >= prefire_review.MAX_PREFIRE_RUNS:  # prefire-run-cap
+    if prior_runs >= MAX_PREFIRE_RUNS:  # prefire-run-cap
         print(f"pre-fire review cap reached ({prefire_review.MAX_PREFIRE_RUNS} runs); "
               "keeping the existing record")
         return 0

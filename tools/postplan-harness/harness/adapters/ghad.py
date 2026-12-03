@@ -388,6 +388,7 @@ class LiveGh(RecordingGh):
         self.timeout = timeout
         self._meta: dict | None = None
         self._code_review_seen: dict = {}
+        self._login: str | None = None
 
     def _gh(self, *args: str, input_text: str | None = None) -> str:
         """Every gh call. Retries network-transient failures only for argv on
@@ -780,8 +781,48 @@ class LiveGh(RecordingGh):
                                "body": render_body(f, POSTED_BODY_LIMIT),
                                "score": f.score, "label": f.label} for f in findings])
 
+    def _gh_login(self) -> str:
+        """The gh account the harness posts as; "" when unknown (the caller then creates)."""
+        if self._login is None:
+            try:
+                self._login = self._gh("api", "user", "--jq", ".login").strip()
+            except HarnessError:
+                return ""  # not cached: the next post asks again
+        return self._login
+
+    def _patch_comment(self, cid: str, comment: str) -> None:
+        """Edit one issue comment; landed when a read-back by id shows the new body."""
+        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
+        path = f"repos/{{owner}}/{{repo}}/issues/comments/{cid}"
+
+        def landed():
+            try:
+                body = self._gh("api", path, "--jq", ".body")
+            except HarnessError:
+                return (False, None)
+            return (True, "") if norm(body) == norm(comment) else (False, None)
+
+        self._gh_landed(("api", "--method", "PATCH", path, "--input", "-"),
+                        label="gh api comment PATCH", landed=landed,
+                        input_text=json.dumps({"body": comment}))
+
     def post_review_summary(self, pr: int, title: str, body: str) -> None:
         comment = f"## {title}\n\n{body}"
+        cid = ""
+        if _sticky_tail(comment):
+            try:
+                cid = _sticky_target_id(self.pr_comments_json(pr), self._gh_login(),
+                                        title, comment)
+            except Exception:
+                cid = ""  # lookup failed: create
+        if cid:  # same head, same poster: edit in place
+            try:
+                self._patch_comment(cid, comment)
+                self.record("pr_comment", pr=pr, title=title, body=body[:4000],
+                            updated_comment_id=cid)
+                return
+            except HarnessError:
+                pass  # a duplicate beats a lost review record
         self._gh_landed(("pr", "comment", str(pr), "--body", comment),
                         label="gh pr comment",
                         landed=self._count_increase_landed(

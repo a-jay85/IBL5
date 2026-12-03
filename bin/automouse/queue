@@ -128,13 +128,38 @@ move_sidecars() {
 # from bin/lib/automouse-queue-order.sh). Every ordering change is a rename
 # inside queue/, so editing a queued plan's file never moves it.
 
+# slug_dependents <name> — print each queued, iceboxed or skipped plan whose
+# frontmatter depends_on names <name>'s slug (parsed as bin/lib/plan-depends-on
+# does). Returns 1 when there is none.
+slug_dependents() {
+    local slug=${1%.md} dir e rc=1
+    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$SKIPPED_DIR"; do
+        while IFS= read -r e; do
+            [ -r "$dir/$e" ] || continue
+            if awk -v want="$slug" '
+                function check(v) { sub(/[[:space:]]+$/, "", v); if (v == want) found = 1 }
+                NR==1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+                /^---[[:space:]]*$/ { exit }
+                /^depends_on:[[:space:]]*/ { sub(/^depends_on:[[:space:]]*/, ""); check($0); inlist = 1; next }
+                inlist && /^[[:space:]]+-[[:space:]]*/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); check($0); next }
+                /^[^[:space:]]/ { inlist = 0 }
+                END { exit !found }
+            ' "$dir/$e"; then
+                entry_to_name "$e"
+                rc=0
+            fi
+        done < <(queue_entries "$dir")
+    done
+    return "$rc"
+}
+
 # append_entry <source-path> <name> [front] [replaces] — link <source-path> into the queue
 # as the LAST entry. Compacts once if the prefix band is exhausted. Holds the
 # queue lock from the membership check to the link, so a racing enqueue or a
 # renumber parked in the 900-999 band can never hand out the same prefix.
 # With front=1 the entry then moves ahead of every waiting plan (front_entry).
-# On a full queue, an unstarted <replaces> entry lends its prefix, because the
-# caller's swap_entry removes that entry next.
+# On a full queue, an unstarted <replaces> entry with no dependents lends its
+# prefix, because the caller's swap_entry removes that entry next.
 append_entry() {
     local source=$1 name=$2 front=${3:-0} replaces=${4:-} prefix old_entry rc=1
     if ! queue_lock "$QUEUE_DIR"; then
@@ -150,7 +175,8 @@ append_entry() {
         fi
         if [ -z "$prefix" ] && [ -n "$replaces" ] \
             && old_entry=$(queue_entry_for_slug "$QUEUE_DIR" "$replaces") \
-            && ! queue_entry_started "$QUEUE_DIR" "$replaces"; then
+            && ! queue_entry_started "$QUEUE_DIR" "$replaces" \
+            && ! slug_dependents "$replaces" >/dev/null; then
             prefix=${old_entry:0:3}
             front=0
         fi
@@ -199,10 +225,11 @@ front_entry() {
 }
 
 # swap_entry <old-name> <new-name> — the new plan takes the old plan's queue slot.
-# Refuses (exit 1) when either plan has no entry or the old or new entry has
-# started. The old plan file in $PLANS_DIR is never edited or deleted.
+# Refuses (exit 1) when either plan has no entry, the old or new entry has
+# started, or a plan depends_on the old slug (it would never reach done/).
+# The old plan file in $PLANS_DIR is never edited or deleted.
 swap_entry() {
-    local old_name=$1 new_name=$2 old_entry new_entry old_prefix new_dest rc=1
+    local old_name=$1 new_name=$2 old_entry new_entry old_prefix new_dest dependents rc=1
     if [ "$old_name" = "$new_name" ]; then
         echo "Error: cannot swap $old_name with itself." >&2
         return 1
@@ -219,6 +246,8 @@ swap_entry() {
         echo "Error: $old_name has started; its queue entry stays." >&2
     elif queue_entry_started "$QUEUE_DIR" "$new_name"; then
         echo "Error: $new_name has started; its queue entry stays." >&2
+    elif dependents=$(slug_dependents "$old_name"); then
+        echo "Error: $old_name has dependents (${dependents//$'\n'/, }); its queue entry stays. Edit their depends_on first." >&2
     else
         old_prefix=${old_entry:0:3}
         new_dest="$QUEUE_DIR/${old_prefix}-${new_name}"
@@ -880,8 +909,8 @@ if [ "$CHECK_RC" -ne 0 ]; then
     echo "Force override logged: $FORCE_SIDECAR"
 fi
 # Hand over the superseded plan's slot. A refused swap leaves both entries
-# queued: the old plan started, the queue lock was held, or the old plan left
-# the queue. Both plans cover the same issues and files, so while the old plan
+# queued: the old plan started or has dependents, the queue lock was held, or
+# the old plan left the queue. Both plans cover the same issues and files, so while the old plan
 # is still queued (started or not) or in done/, the new plan waits for it
 # through depends_on. A refusal never leaves two live plans with no order.
 if [ -n "$_sq" ] && ! swap_entry "$_sq" "$FILENAME"; then

@@ -2212,6 +2212,22 @@ if [ "$AQ_ONLY" != judge ]; then
         "010-plan-sa.md 020-plan-sb.md"
 fi
 
+# swap-dependents-refused — removing a depended-on entry would leave the
+# dependent unmet forever.
+if [ "$AQ_ONLY" != judge ]; then
+    for _dep in 'depends_on: plan-sa' $'depends_on:\n  - other\n  - plan-sa'; do
+        setup
+        mkplan plan-sa.md plan-sb.md
+        printf -- '---\nimpl_model: sonnet\n%s\n---\n\n# fixture plan\n' "$_dep" > "$PDIR/plan-sd.md"
+        enq plan-sa plan-sd plan-sb
+        rq swap plan-sa plan-sb
+        h_eq "swap-dependents-refused: exits 1" "1" "$RC"
+        h_contains "swap-dependents-refused: message names the dependent" "$OUT" "has dependents (plan-sd.md)"
+        assert_entries "swap-dependents-refused: keeps all entries" \
+            "010-plan-sa.md 020-plan-sd.md 030-plan-sb.md"
+    done
+fi
+
 # ---------------------------------------------------------------------------
 # add-supersedes / add-supersedes-nearmiss / add-supersedes-started
 # ---------------------------------------------------------------------------

@@ -127,7 +127,6 @@ class PageLayout
         // Google Fonts (inlined from includes/custom_files/custom_head.php)
         echo self::renderFontPreconnectLinks();
 
-
         // CSS stylesheet — loaded once (fixes duplicate CSS loading bug)
         echo self::renderStylesheetLink($ThemeSel);
 

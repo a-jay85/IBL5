@@ -42,6 +42,14 @@ cat > "$SHIMD/gh" <<'SHIM'
 #!/usr/bin/env bash
 # shim for: gh pr diff N  |  gh api --method POST .../reviews --input F
 #           gh pr comment N --body-file F
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+    cat "$GH_PRVIEW_FIXTURE"
+    exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ] && [[ "$4" == */dispatches ]]; then
+    { printf '%s\n' "$4"; cat; printf '\n'; } >> "$DISPATCH_OUT"
+    exit "${GH_DISPATCH_RC:-0}"
+fi
 if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
     [ -n "${GH_DIFF_FAIL:-}" ] && exit 1
     cat "$GH_DIFF_FIXTURE"
@@ -77,6 +85,7 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
         esac
     done
     if printf '%s' "$query" | grep -q 'resolveReviewThread'; then
+        [ "${GH_MUTATION_FAIL:-}" = 1 ] && exit 1
         printf '%s\n' "$tid" > "$RESOLVE_OUT"
         fixture="$GH_MUTATION_FIXTURE"
     else
@@ -153,11 +162,16 @@ cat > "$GH_MUTATION_FIXTURE" <<'MUT'
 {"data":{"resolveReviewThread":{"thread":{"id":"PRRT_open85","isResolved":true}}}}
 MUT
 
+GH_PRVIEW_FIXTURE="$BASE_TMP/prview.json"
+printf '%s\n' '{"state":"OPEN","baseRefName":"master","autoMergeRequest":{"enabledAt":"2026-11-30T00:00:00Z"}}' \
+    > "$GH_PRVIEW_FIXTURE"
+
 # ── output capture files ──────────────────────────────────────────────────────
 REVIEW_OUT="$BASE_TMP/review.json"
 COMMENT_OUT="$BASE_TMP/comment.txt"
 REPLY_OUT="$BASE_TMP/reply.txt"
 RESOLVE_OUT="$BASE_TMP/resolved-thread.txt"
+DISPATCH_OUT="$BASE_TMP/dispatch.txt"
 
 # Export all vars the shim and lib need to see from child processes
 export GH_CMD="$SHIMD/gh"
@@ -169,6 +183,8 @@ export REVIEW_OUT
 export COMMENT_OUT
 export REPLY_OUT
 export RESOLVE_OUT
+export DISPATCH_OUT
+export GH_PRVIEW_FIXTURE
 
 # Source the lib once (GH_CMD and REPO_SLUG already exported above; lib's
 # `:-` defaults are no-ops because the vars are already set)
@@ -177,7 +193,7 @@ source "$LIB"
 LIB_ARM="$REPO_ROOT/bin/lib/pr-armable.sh"
 source "$LIB_ARM"
 
-reset_outputs() { rm -f "$REVIEW_OUT" "$COMMENT_OUT" "$REPLY_OUT" "$RESOLVE_OUT"; }
+reset_outputs() { rm -f "$REVIEW_OUT" "$COMMENT_OUT" "$REPLY_OUT" "$RESOLVE_OUT" "$DISPATCH_OUT"; }
 
 # ── assertion helpers ─────────────────────────────────────────────────────────
 ok()   { h_pass "$*"; }
@@ -367,6 +383,7 @@ assert_contains "case10: resolved the OWNING thread"      "$RESOLVE_OUT" "PRRT_o
 assert_not_contains "case10: did not resolve a sibling"   "$RESOLVE_OUT" "PRRT_human"
 assert_contains "case10: prints post-mutation isResolved" "$BASE_TMP/resolve-stdout.txt" "true"
 assert_absent   "case10: no top-level pr comment"         "$COMMENT_OUT"
+assert_absent   "case10: no dispatch while a sibling thread is open" "$DISPATCH_OUT"
 
 # ── case 11: NEGATIVE — comment id on no thread ──────────────────────────────
 # Must fail loudly rather than resolve an arbitrary thread.
@@ -384,6 +401,93 @@ resolve_review_finding 42 "abc" 'Fixed.' >/dev/null 2>&1 || rc=$?
 if [ "$rc" -eq 2 ]; then ok "case12: non-numeric comment id → exit 2"; else fail "case12: exit $rc, expected 2"; fi
 assert_absent "case12: no reply posted"  "$REPLY_OUT"
 assert_absent "case12: nothing resolved" "$RESOLVE_OUT"
+
+# ── case 13-21: merge-line dispatch after the last thread resolves ───────────
+# Each case builds its own thread page: the target PRRT_open85 (comment 111)
+# plus whatever siblings the case needs.
+line_threads() { # out-file sibling-nodes-json
+    jq -n --argjson extra "$2" '{data:{repository:{pullRequest:{reviewThreads:{nodes:
+        ([{id:"PRRT_open85",isResolved:false,isOutdated:false,path:"classes/Foo.php",line:12,
+           comments:{nodes:[{databaseId:111,body:"Bug X",author:{login:"a-jay85",__typename:"User"}}]}}]
+         + $extra)}}}}}' > "$1"
+}
+LT_ONLY="$BASE_TMP/lt-only.json"
+line_threads "$LT_ONLY" '[]'
+LT_OUT="$BASE_TMP/lt-stdout.txt"
+LT_ERR="$BASE_TMP/lt-stderr.txt"
+TRUE_REF="$BASE_TMP/true.ref"
+printf 'true\n' > "$TRUE_REF"
+DISPATCH_PATH="repos/a-jay85/IBL5/actions/workflows/update-behind-prs.yml/dispatches"
+
+line_run() { # threads-fixture [VAR=VALUE...]
+    local threads="$1"; shift
+    reset_outputs
+    rc=0
+    (
+        export GH_THREADS_FIXTURE="$threads"
+        for kv in "$@"; do export "${kv?}"; done
+        resolve_review_finding 42 111 'Fixed.'
+    ) > "$LT_OUT" 2> "$LT_ERR" || rc=$?
+}
+assert_rc0() { if [ "$rc" -eq 0 ]; then ok "$1: exit 0"; else fail "$1: exit $rc, expected 0"; fi; }
+assert_stdout_true() {
+    if cmp -s "$LT_OUT" "$TRUE_REF"; then ok "$1: stdout is exactly true"
+    else fail "$1: stdout differs from 'true': $(head -5 "$LT_OUT")"; fi
+}
+
+line_run "$LT_ONLY"
+assert_rc0 "case13"
+assert_stdout_true "case13"
+assert_contains "case13: dispatch path" "$DISPATCH_OUT" "$DISPATCH_PATH"
+assert_contains "case13: ref master"    "$DISPATCH_OUT" '"ref":"master"'
+assert_contains "case13: settle true"   "$DISPATCH_OUT" '"settle":"true"'
+
+PV_UNARMED="$BASE_TMP/prview-unarmed.json"
+printf '%s\n' '{"state":"OPEN","baseRefName":"master","autoMergeRequest":null}' > "$PV_UNARMED"
+line_run "$LT_ONLY" "GH_PRVIEW_FIXTURE=$PV_UNARMED"
+assert_rc0 "case14"
+assert_absent   "case14: unarmed PR gets no dispatch" "$DISPATCH_OUT"
+assert_contains "case14: stderr names not-armed" "$LT_ERR" "not-armed"
+
+PV_BASE="$BASE_TMP/prview-base.json"
+printf '%s\n' '{"state":"OPEN","baseRefName":"feature-x","autoMergeRequest":{"enabledAt":"2026-11-30T00:00:00Z"}}' > "$PV_BASE"
+line_run "$LT_ONLY" "GH_PRVIEW_FIXTURE=$PV_BASE"
+assert_rc0 "case15"
+assert_absent "case15: non-master base gets no dispatch" "$DISPATCH_OUT"
+
+LT_CAP="$BASE_TMP/lt-cap.json"
+line_threads "$LT_CAP" "$(jq -nc '[range(99) | {id:"PRRT_r\(.)",isResolved:true,isOutdated:false,path:"a",line:1,comments:{nodes:[]}}]')"
+line_run "$LT_CAP"
+assert_rc0 "case16"
+assert_absent   "case16: 100-thread page gets no dispatch" "$DISPATCH_OUT"
+assert_contains "case16: stderr names open-threads" "$LT_ERR" "open-threads"
+
+line_run "$LT_ONLY" "GH_DISPATCH_RC=1"
+assert_rc0 "case17"
+assert_stdout_true "case17"
+assert_contains "case17: stderr reports the failed POST" "$LT_ERR" "dispatch of update-behind-prs.yml failed"
+
+MUT_FALSE="$BASE_TMP/mutation-false.json"
+printf '%s\n' '{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_open85","isResolved":false}}}}' > "$MUT_FALSE"
+line_run "$LT_ONLY" "GH_MUTATION_FIXTURE=$MUT_FALSE"
+assert_rc0 "case18"
+assert_absent "case18: isResolved false gets no dispatch" "$DISPATCH_OUT"
+
+line_run "$LT_ONLY" "GH_MUTATION_FAIL=1"
+if [ "$rc" -ne 0 ]; then ok "case19: failed mutation returns nonzero"; else fail "case19: exit 0, expected nonzero"; fi
+assert_absent "case19: failed mutation dispatches nothing" "$DISPATCH_OUT"
+
+LT_SIB_DONE="$BASE_TMP/lt-sib-done.json"
+line_threads "$LT_SIB_DONE" '[{"id":"PRRT_sib","isResolved":true,"isOutdated":false,"path":"a","line":1,"comments":{"nodes":[]}}]'
+line_run "$LT_SIB_DONE"
+assert_rc0 "case20"
+assert_contains "case20: resolved sibling does not block" "$DISPATCH_OUT" "$DISPATCH_PATH"
+
+LT_SIB_OLD="$BASE_TMP/lt-sib-outdated.json"
+line_threads "$LT_SIB_OLD" '[{"id":"PRRT_sib","isResolved":false,"isOutdated":true,"path":"a","line":null,"comments":{"nodes":[]}}]'
+line_run "$LT_SIB_OLD"
+assert_rc0 "case21"
+assert_absent "case21: outdated unresolved sibling blocks" "$DISPATCH_OUT"
 
 # ── reply-1..4: reply_review_thread replies WITHOUT resolving ────────────────
 reset_outputs

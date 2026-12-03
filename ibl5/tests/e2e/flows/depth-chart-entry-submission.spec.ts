@@ -342,7 +342,7 @@ test.describe('Depth Chart submission', () => {
     // count fluctuates within this serial describe because prior submit
     // tests may update the active saved DC to match live settings, which
     // DepthChartSnapshotService then hides from the dropdown.
-    expect(await options.count()).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(2);
   });
 
   test('loading saved depth chart updates form', async ({ page }) => {

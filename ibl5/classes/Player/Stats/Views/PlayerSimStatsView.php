@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Player\Stats\Views;
 
-use Player\Stats\PlayerStatsRepository;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\Contracts\PlayerSimStatsViewInterface;
 use BasketballStats\StatsFormatter;
 use Security\HtmlSanitizer;
@@ -19,9 +19,9 @@ use Security\HtmlSanitizer;
  */
 class PlayerSimStatsView implements PlayerSimStatsViewInterface
 {
-    private PlayerStatsRepository $repository;
+    private PlayerStatsRepositoryInterface $repository;
 
-    public function __construct(PlayerStatsRepository $repository)
+    public function __construct(PlayerStatsRepositoryInterface $repository)
     {
         $this->repository = $repository;
     }

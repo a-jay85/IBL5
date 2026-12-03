@@ -75,12 +75,33 @@ func (gs *gameState) blockRoll(shooter, defender onCourt) bool {
 // penalty reads the live per-shooter made-FG tally (gs.madeFG), not a box row,
 // so it stays correct after box stats became event-derived. It never changes
 // make/miss and never touches the rebound path — the miss still flows to the
-// rebound phase unchanged. The caller must only invoke this on a 2pt/3pt miss.
+// rebound phase unchanged. The caller must only invoke this on a 2pt miss: a
+// block of a missed two then makes blockTextDraws' three draws. The 3pt path
+// calls blockRoll itself, because JSB's line for a blocked three reuses stored
+// draws and takes no new one.
 func (gs *gameState) creditBlock(offense, defense *teamState, shooter, defender onCourt) {
 	if gs.blockRoll(shooter, defender) {
+		blockTextDraws(gs.rng)
 		gs.emit(result.Event{
 			Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
 			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: defender.PID,
 		})
 	}
+}
+
+// blockTextDraws ports the RNG use of the routine JSB runs right after a block
+// of a missed two-point shot, to write the block's play-by-play lines (parity
+// row pl-0038). It makes three raw draws, each scaled to [0, 1) as
+// raw × 1/32768, and stores them in order. The routine changes no game state
+// beyond those three values, and this engine writes no play-by-play text, so
+// the port only consumes the draws and returns them to keep the stream in step
+// with JSB.
+// Its three draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
+// "raw" under the wrapper label the JSB draw log uses.
+func blockTextDraws(r *rng.RNG) [3]float64 {
+	var u [3]float64
+	for i := range u {
+		u[i] = float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+	}
+	return u
 }

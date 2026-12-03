@@ -93,6 +93,10 @@ const (
 // foul sites fell for real. Across six 200-game seed blocks after the port,
 // shooting-two spanned 0.588 to 0.710, non-shooting 0.613 to 0.660, and
 // and-one-made-two 1.762 to 2.018. The fixture block sets the new centers.
+// Re-captured 2026-12-03: the pl-0038 port added three raw draws after every
+// block of a missed two. It changes no odds, only the stream. Across six
+// 200-game seed blocks, offensive-turnover spanned 0.938 to 1.087 before and
+// 0.887 to 1.060 after, so the fixture block's drop is seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.588, 0.10),
@@ -102,7 +106,7 @@ var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.877, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.065, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(0.905, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

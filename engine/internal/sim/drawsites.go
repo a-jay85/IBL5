@@ -11,6 +11,7 @@ var DrawSites = map[string]string{
 	"sim.(*gameState).resolveTurnoverPath": "FUN_005c6100",
 	"sim.andOneMadeTwoRoll":                "FUN_005c6100",
 	"sim.blockRollDraw":                    "FUN_005c6100",
+	"sim.blockTextDraws":                   "FUN_005c6100",
 	"sim.bucket3Weight":                    "",
 	"sim.dayStartScaledPass":               "FUN_005c6100",
 	"sim.defensiveReboundTextDraws":        "FUN_005c6100",

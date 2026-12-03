@@ -299,6 +299,7 @@ cat > "$TRIAGE_FIXTURE_VH" <<'EOF'
 #10  CLEAN          Fix something              https://github.com/x/y/pull/10  CLEARED  —
 #60  VERDICT-HELD   re-run post-plan            https://github.com/x/y/pull/60  CLEARED  verdict:none
 #70  ARMABLE        arm auto-merge             https://github.com/x/y/pull/70  CLEARED  verdict:fetch-failed
+#80  ARMABLE        arm auto-merge             https://github.com/x/y/pull/80  CLEARED  ci-awaiting-signoff
 EOF
 
 PRS_JSON_VH="$TMP/prs-verdictheld.json"
@@ -306,7 +307,8 @@ cat > "$PRS_JSON_VH" <<'EOF'
 [
   {"number":10,"title":"Fix something","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"fix-something","url":"https://github.com/x/y/pull/10","files":[{"path":"app/foo.php"}]},
   {"number":60,"title":"Verdict held PR","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"verdict-held","url":"https://github.com/x/y/pull/60","files":[{"path":"app/bar.php"}]},
-  {"number":70,"title":"Verdict token only","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"verdict-token","url":"https://github.com/x/y/pull/70","files":[{"path":"app/baz.php"}]}
+  {"number":70,"title":"Verdict token only","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"verdict-token","url":"https://github.com/x/y/pull/70","files":[{"path":"app/baz.php"}]},
+  {"number":80,"title":"CI change","isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"ci-change","url":"https://github.com/x/y/pull/80","files":[{"path":".github/workflows/x.yml"}]}
 ]
 EOF
 
@@ -323,6 +325,8 @@ assert_match "needsyou #60 VERDICT-HELD needs a human" \
     $'^#60\tarm by hand \\(verdict held\\)\t2$' "$NY_VH"
 assert_match "needsyou #70 verdict:fetch-failed hold token needs a human" \
     $'^#70\tarm by hand \\(verdict held\\)\t2$' "$NY_VH"
+assert_match "needsyou #80 ci-awaiting-signoff hold outside FEAT asks for sign-off" \
+    $'^#80\tsign UI:\t1$' "$NY_VH"
 assert_match "needsyou #10 control still —" $'^#10\t—\t0$' "$NY_VH"
 
 # ============================================================

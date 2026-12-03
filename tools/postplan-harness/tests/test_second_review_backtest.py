@@ -100,7 +100,7 @@ def test_backtest_3733_plan_time_hold_shape():
 def test_backtest_3673_gate_backtest_shape():
     # PR 3673 edits .github/workflows/e2e-tests.yml, which the UI floor (8) holds
     # (ADR-0233). The owner's human-approved label clears it, so 17 is the seat's to rule on.
-    shape = dict(PR_3673, pr_labels=["human-approved"])
+    shape = dict(PR_3673, pr_labels=["human-approved"], owner_label="owner")
     shared = dict(merge_danger_state=_merge_danger(shape), **_seat(17))
     held = evaluate(inputs(**shape, gate_backtest_status="HELD", **shared))
     _armed_unless_merge_rule(held, shape)
@@ -119,11 +119,15 @@ def _verdict(tmp_path, tag):
 def test_backtest_3730_owner_decision_shape(tmp_path):
     shared = dict(fidelity_verdict="NOT READY", merge_danger_state=_merge_danger(PR_3730),
                   **_seat(12))
+    # PR 3730 edits workflow files, so condition 8 holds without an owner-applied label.
+    unlabeled = evaluate(inputs(**PR_3730, fidelity_gate_edit_only=True, **shared))
+    assert 8 in {c.number for c in unlabeled.holds}
+    labeled = dict(PR_3730, pr_labels=["human-approved"], owner_label="owner")
     gate_edit = fidelity.gate_edit_only(_verdict(tmp_path, "[GATE-EDIT]"))
-    cleared = evaluate(inputs(**PR_3730, fidelity_gate_edit_only=gate_edit, **shared))
-    _armed_unless_merge_rule(cleared, PR_3730)
+    cleared = evaluate(inputs(**labeled, fidelity_gate_edit_only=gate_edit, **shared))
+    _armed_unless_merge_rule(cleared, labeled)
 
     merge_rule = fidelity.gate_edit_only(_verdict(tmp_path, "[MERGE-RULE]"))
-    held = evaluate(inputs(**PR_3730, fidelity_gate_edit_only=merge_rule, **shared))
+    held = evaluate(inputs(**labeled, fidelity_gate_edit_only=merge_rule, **shared))
     assert not held.armed
     assert 12 in {c.number for c in held.holds}

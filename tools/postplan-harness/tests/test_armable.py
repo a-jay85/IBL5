@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adapters.gitad import LiveGit
-from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
+from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, resolve_owner_label, ui_hold,
                              manual_testing_clearance, all_rows_ticked)
 from harness import removed_guards
 from harness.classify import _neutralize_checkboxes
@@ -1002,3 +1002,78 @@ def test_condition18_holds_self_governing_state():
     assert not d.armed
     [c18] = [c for c in d.holds if c.number == 18]
     assert "state=SELF-GOVERNING" in c18.reason
+
+
+# --- condition (8): CI workflow floor and the owner-label check ----------------------------------
+
+WORKFLOW_FILE = ".github/workflows/ci.yml"
+UI_FILE = "ibl5/design/input.css"
+
+
+def _c8(d):
+    return next(c for c in d.conditions if c.number == 8)
+
+
+def test_ci_workflow_change_without_label_blocks_condition_8():
+    d = evaluate(inputs(classification=Classification(files=[WORKFLOW_FILE])))
+    assert _c8(d).blocked
+    assert _c8(d).reason == f"CI workflow change awaiting human-signoff: {WORKFLOW_FILE}"
+
+
+def test_ci_workflow_change_with_owner_label_clears_condition_8():
+    d = evaluate(inputs(classification=Classification(files=[WORKFLOW_FILE]),
+                        pr_labels=["human-approved"], owner_label="owner"))
+    assert not _c8(d).blocked
+
+
+@pytest.mark.parametrize("files", [[UI_FILE], [WORKFLOW_FILE]])
+@pytest.mark.parametrize("owner_label", ["not-owner", "error", "unchecked"])
+def test_label_from_a_non_owner_does_not_clear_condition_8(files, owner_label):
+    """A forged label next to a green status: arming reads no status, only who labeled."""
+    d = evaluate(inputs(classification=Classification(files=files),
+                        pr_labels=["human-approved"], owner_label=owner_label))
+    assert _c8(d).blocked
+
+
+def test_ui_files_with_owner_label_clear_condition_8():
+    d = evaluate(inputs(classification=Classification(files=[UI_FILE]),
+                        pr_labels=["human-approved"], owner_label="owner"))
+    assert not _c8(d).blocked
+
+
+def _event(login, type_="User", app=None):
+    return {"event": "labeled", "label": {"name": "human-approved"},
+            "actor": {"login": login, "type": type_}, "performed_via_github_app": app,
+            "created_at": "2026-11-01T00:00:00Z"}
+
+
+class _EventsGh:
+    def __init__(self, events=None, exc=None):
+        self.events, self.exc = events, exc
+
+    def pr_events_json(self, pr):
+        if self.exc:
+            raise self.exc
+        return self.events
+
+
+def test_resolve_owner_label_owner_event():
+    assert resolve_owner_label(_EventsGh([_event("a-jay85")]), 1, ["human-approved"]) == "owner"
+
+
+def test_resolve_owner_label_bot_event():
+    gh = _EventsGh([_event("github-actions[bot]", "Bot", {"slug": "github-actions"})])
+    assert resolve_owner_label(gh, 1, ["human-approved"]) == "not-owner"
+
+
+def test_resolve_owner_label_adapter_error():
+    gh = _EventsGh(exc=HarnessError("gh", "events read failed"))
+    assert resolve_owner_label(gh, 1, ["human-approved"]) == "error"
+
+
+def test_resolve_owner_label_non_array_payload():
+    assert resolve_owner_label(_EventsGh({"event": "labeled"}), 1, ["human-approved"]) == "error"
+
+
+def test_resolve_owner_label_no_label():
+    assert resolve_owner_label(_EventsGh(exc=RuntimeError("never read")), 1, []) == "unchecked"

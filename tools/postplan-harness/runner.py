@@ -55,7 +55,7 @@ from harness import parity_lane
 from harness.prefire_review import MAX_PREFIRE_RUNS
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
-                             resolve_owner_approval, select_fidelity_verdict, split_docs_refresh_rules_diffs)
+                             resolve_owner_approval, resolve_owner_label, select_fidelity_verdict, split_docs_refresh_rules_diffs)
 
 # Directory of the pre-push meta-checks flag. Module-level so tests monkeypatch it
 # (`monkeypatch.setattr(runner, "META_CHECKS_TMP_DIR", str(tmp_path))`) and never
@@ -1041,14 +1041,16 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             # Condition (20): rerun the detector on the realized diff so a body without the
             # Removed guards block (or a hand-edited one) cannot release the hold.
             _rg_holds = _removed_guards_holds(worktree, git.diff_vs_base(), plan, _arm_body)
+            _arm_labels = gh.pr_labels()
             _owner_approval = resolve_owner_approval(
-                gh, git, pr, gh.pr_labels(), worktree,
+                gh, git, pr, _arm_labels, worktree,
                 bool(plan.auto_merge_false
                      or getattr(plan, "auto_merge_value", None) == "false"),
                 branch=git.branch())
             inputs = ArmInputs(
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
-                pr_labels=gh.pr_labels(), classification=cls, findings=res.findings,
+                pr_labels=_arm_labels, owner_label=resolve_owner_label(gh, pr, _arm_labels),
+                classification=cls, findings=res.findings,
                 ui_paths=git.conformance_files(),
                 docs_refresh_rules_diffs=split_docs_refresh_rules_diffs(git.diff_vs_base(), cls.files),
                 unresolved_conformance=unresolved, phase5_status=phase5,
@@ -4026,6 +4028,7 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
     new = dataclasses.replace(
         inputs, pr_labels=labels, llm_safety_holds=[],
+        owner_label=resolve_owner_label(gh, pr, labels),
         owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
                                               branch=git.branch()))
     preview = evaluate(new)

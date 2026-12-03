@@ -303,6 +303,13 @@ def _ui_review_floor(r: str) -> str:
     if r.startswith("ui classifier"):
         return ("Post-plan could not run the check that finds files behind pages league GMs "
                 "see, so this PR waits for your OK. " + ask)
+    if r.startswith("CI workflow change"):
+        _, sep, rest = r.partition(": ")
+        ci_files = [f for f in rest.split(", ") if f] if sep else []
+        where = f" ({', '.join(ci_files[:_UI_FILES_SHOWN])})" if ci_files else ""
+        return ("This PR changes a CI workflow" + where + ", so it needs your OK. "
+                "Add the `human-approved` label after you read the change. "
+                "If the label is already on the PR, remove it and add it again.")
     _, sep, rest = r.partition(": ")
     ui_files = [f for f in rest.split(", ") if f] if sep and r.startswith(_UI_HOLD_PREFIX) else []
     if not ui_files:

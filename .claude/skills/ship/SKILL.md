@@ -28,7 +28,7 @@ Evaluate all three before doing any work. On any hit, refuse with the one-line r
 
 First, a cheap **advisory prediction** — clearly label it *"advisory only; `/post-plan` Phase 6.5 makes the real call"*. Emit a warning for each that matches:
 
-- `git diff HEAD --name-only | bash bin/lib/ui-change-classifier.sh --paths` exits 0 → Phase 6.5 condition **(8)** (`ui-review-floor`) will **HOLD**. The PR title plays no part.
+- `git diff HEAD --name-only | bash bin/lib/ui-change-classifier.sh --paths` exits 0 → Phase 6.5 condition **(8)** (`ui-review-floor`) will **HOLD**. The PR title plays no part. The same condition holds when `--ci-paths` exits 0 (a workflow file or composite action changed). Only a `human-approved` label the owner added directly clears either hold.
 - `git diff HEAD --name-only` includes `engine/internal/sim/testdata/golden.json` → condition **(5)** holds under headless (warns interactively). An in-lane JSB parity PR with no `hold_trigger:` token outside `trace-pinned`, `golden-snapshot` and `golden-new` is exempt (`engine/docs/jsb-trace-capture.md` § JSB parity lane).
 - A plan at `~/claude-plans/<branch-slug>.md` whose **line-1** frontmatter has `auto_merge: false` → condition **(7)** will **HOLD**. An in-lane JSB parity PR with at least one `hold_trigger:` token, all of them `trace-pinned`, `golden-snapshot` or `golden-new`, is the exception and arms with no owner step.
 

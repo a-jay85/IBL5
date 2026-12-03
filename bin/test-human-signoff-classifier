@@ -12,6 +12,7 @@
 # HS_ONLY=composer runs only the composer exemption block.
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 # HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
+# HS_ONLY=trust runs only the CI-hold and owner-label block (backlog#1958).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -204,6 +205,162 @@ hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=u
 rm -rf "$HS_T_DIR"
 if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
 
+# ---- trusted approval: CI definition hold and owner-only label (backlog#1958) ----
+# Self-contained so HS_ONLY=trust stays under the mutation-check time floor.
+TR_DIR=$(mktemp -d)
+TR_UCC="$REPO_ROOT/bin/lib/ui-change-classifier.sh"
+TR_HSC="$REPO_ROOT/bin/lib/human-signoff-classifier.sh"
+TR_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+# tr_ci <name> <want rc> <path>...: rc of the --ci-paths CLI.
+tr_ci() {
+    local n="$1" w="$2" rc=0; shift 2
+    printf '%s\n' "$@" | bash "$TR_UCC" --ci-paths > /dev/null 2>&1 || rc=$?
+    LAST_OUT="paths=$*"; expect "$n" "$w" "$rc"
+}
+tr_ci "trust: --ci-paths hits a .yml workflow" 0 .github/workflows/x.yml
+tr_ci "trust: --ci-paths hits a .yaml workflow" 0 .github/workflows/x.yaml
+tr_ci "trust: --ci-paths hits a composite action" 0 .github/actions/a/action.yml
+tr_ci "trust: --ci-paths misses CODEOWNERS" 1 .github/CODEOWNERS
+tr_ci "trust: --ci-paths misses a workflows README" 1 .github/workflows/README.md
+tr_ci "trust: --ci-paths misses a docs path" 1 docs/a.md
+TR_RC=0; printf '' | bash "$TR_UCC" --ci-paths > /dev/null 2>&1 || TR_RC=$?
+LAST_OUT=empty; expect "trust: --ci-paths rc 2 on empty input" 2 "$TR_RC"
+want "trust: --ci-paths prints the hit" "$(printf '.github/workflows/x.yml\ndocs/a.md\n' | bash "$TR_UCC" --ci-paths)" .github/workflows/x.yml
+
+# tr_verdict <path>...: "<verdict> rc=<rc>" from the real ui_workflow_verdict, clean gallery stub.
+printf '{"renderedCells":3,"changedCells":[],"newCells":[]}\n' > "$TR_DIR/g-clean.json"
+tr_verdict() {
+    printf '%s\n' "$@" > "$TR_DIR/paths"
+    # shellcheck disable=SC2016  # $1..$3 expand inside the child bash
+    UI_VR_ATTEMPTS=1 UI_VR_SLEEP=0 TR_G="$TR_DIR/g-clean.json" bash -c 'set -euo pipefail; source "$1"
+        tr_fetch() { cp "$TR_G" "$1"; }
+        rc=0; v=$(ui_workflow_verdict "$2" a-jay85 tr_fetch) || rc=$?
+        echo "$v rc=$rc"' _ "$TR_UCC" "$TR_DIR/paths" 2>/dev/null
+}
+hs_t_same "trust: workflow-only diff holds as ci-workflow" "$(tr_verdict .github/workflows/x.yml)" 'ci-workflow rc=1'
+hs_t_same "trust: workflow plus UI diff stays ui-paths" "$(tr_verdict .github/workflows/x.yml ibl5/design/input.css)" 'ui-paths rc=1'
+hs_t_same "trust: docs-only diff stays not-ui" "$(tr_verdict docs/a.md)" 'not-ui rc=0'
+
+# The gate's own error for the CI verdict, and the label clears it.
+# shellcheck disable=SC2016  # $1..$3 expand inside the child bash
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$1"; hs_eval_pull_request "$2" "$3"' _ "$TR_HSC" ci-workflow "" 2>&1); TR_RC=$?
+expect "trust: ci-workflow without the label fails the gate" 1 "$TR_RC"
+want "trust: gate error names a CI workflow change" "$LAST_OUT" "changes a CI workflow or composite action"
+# shellcheck disable=SC2016  # $1..$3 expand inside the child bash
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$1"; hs_eval_pull_request "$2" "$3"' _ "$TR_HSC" ci-workflow human-approved 2>&1); TR_RC=$?
+expect "trust: ci-workflow with the label clears the gate" 0 "$TR_RC"
+
+# Label events fixtures.
+tr_ev() { # <login> <type> <app or null> <created_at>
+    jq -nc --arg l "$1" --arg t "$2" --argjson a "$3" --arg c "$4" \
+        '{event:"labeled", label:{name:"human-approved"}, actor:{login:$l, type:$t}, performed_via_github_app:$a, created_at:$c}'
+}
+TR_OWNER=$(tr_ev a-jay85 User null 2026-11-01T00:00:00Z)
+TR_BOT=$(tr_ev 'github-actions[bot]' Bot '{"slug":"github-actions"}' 2026-11-02T00:00:00Z)
+TR_APP=$(tr_ev a-jay85 User '{"slug":"some-app"}' 2026-11-01T00:00:00Z)
+printf '[%s]\n' "$TR_OWNER" > "$TR_DIR/ev-owner.json"
+printf '[%s]\n' "$TR_BOT" > "$TR_DIR/ev-bot.json"
+printf '[%s]\n' "$TR_APP" > "$TR_DIR/ev-app.json"
+printf '[%s,%s]\n' "$TR_BOT" "$TR_OWNER" > "$TR_DIR/ev-newer-bot.json"
+printf '[{"event":"unlabeled","label":{"name":"human-approved"},"actor":{"login":"a-jay85","type":"User"},"created_at":"2026-11-01T00:00:00Z"}]\n' > "$TR_DIR/ev-none.json"
+printf '{"message":"Not Found"}\n' > "$TR_DIR/ev-object.json"
+# tr_ok <events file>: rc of hs_owner_label_ok.
+tr_ok() {
+    # shellcheck disable=SC2016  # $1..$2 expand inside the child bash
+    bash -c 'set -euo pipefail; source "$1"; hs_owner_label_ok "$2"' _ "$TR_HSC" "$1" > /dev/null 2>&1
+}
+tr_ok "$TR_DIR/ev-owner.json"; TR_RC=$?; LAST_OUT=owner; expect "trust: owner User event passes" 0 "$TR_RC"
+tr_ok "$TR_DIR/ev-bot.json"; TR_RC=$?; LAST_OUT=bot; expect "trust: github-actions[bot] event fails" 1 "$TR_RC"
+tr_ok "$TR_DIR/ev-app.json"; TR_RC=$?; LAST_OUT=app; expect "trust: owner login through an App fails" 1 "$TR_RC"
+tr_ok "$TR_DIR/ev-newer-bot.json"; TR_RC=$?; LAST_OUT=newer-bot; expect "trust: newer bot event after an owner event fails" 1 "$TR_RC"
+tr_ok "$TR_DIR/ev-none.json"; TR_RC=$?; LAST_OUT=none; expect "trust: no labeled event fails" 1 "$TR_RC"
+tr_ok "$TR_DIR/ev-object.json"; TR_RC=$?; LAST_OUT=object; expect "trust: non-array events file is unreadable" 2 "$TR_RC"
+
+# tr_filter <labels> <events file or FAIL>: hs_filter_approval output; logs fetch calls.
+tr_filter() {
+    : > "$TR_DIR/fetches"
+    # shellcheck disable=SC2016  # $1..$4 expand inside the child bash
+    TR_SRC="$2" TR_LOG="$TR_DIR/fetches" bash -c 'set -euo pipefail; source "$1"
+        tr_fetch() { echo x >> "$TR_LOG"; [ "$TR_SRC" != FAIL ] || return 1; cp "$TR_SRC" "$1"; }
+        hs_filter_approval "$2" tr_fetch "$3"' _ "$TR_HSC" "$1" "$TR_DIR/ev-out.json" 2>/dev/null
+}
+hs_t_same "trust: filter keeps an owner-applied label" "$(tr_filter foo,human-approved "$TR_DIR/ev-owner.json")" foo,human-approved
+hs_t_same "trust: filter drops a bot-applied label and keeps the rest" "$(tr_filter foo,human-approved "$TR_DIR/ev-bot.json")" foo
+hs_t_same "trust: filter drops the label when the fetch fails" "$(tr_filter foo,human-approved FAIL)" foo
+hs_t_same "trust: filter passes labels without the approval through" "$(tr_filter foo,bar "$TR_DIR/ev-bot.json")" foo,bar
+hs_t_same "trust: filter never fetches without the approval label" "$(wc -l < "$TR_DIR/fetches" | tr -d ' ')" 0
+
+# Negative check: the filter loop's guard is what drops the label.
+sed 's/\[ "\$l" = human-approved \] || keep=/keep=/' "$TR_HSC" > "$TR_DIR/hsc-mut.sh"
+if command grep -qF '[ "$l" = human-approved ] ||' "$TR_DIR/hsc-mut.sh"; then
+    h_fail "trust: mutant removes the filter guard" "sed did not apply"
+else
+    # shellcheck disable=SC2016  # $1..$4 expand inside the child bash
+    TR_MUT=$(TR_SRC="$TR_DIR/ev-bot.json" bash -c 'set -euo pipefail; source "$1"
+        tr_fetch() { cp "$TR_SRC" "$1"; }
+        hs_filter_approval "$2" tr_fetch "$3"' _ "$TR_DIR/hsc-mut.sh" foo,human-approved "$TR_DIR/ev-out.json" 2>/dev/null)
+    if [ "$TR_MUT" != foo ]; then h_pass "trust: filter case fails without the loop guard"
+    else h_fail "trust: filter case fails without the loop guard" "mutant printed [$TR_MUT]"; fi
+fi
+
+# The workflow's own fetch line, run against a fake gh that prints two pages.
+TR_FETCH_LINE=$(command grep -E '^ *hs_fetch_label_events\(\) \{' "$TR_WF" | sed 's/^ *//') || TR_FETCH_LINE=''
+want "trust: workflow defines hs_fetch_label_events" "$TR_FETCH_LINE" 'hs_fetch_label_events() {'
+mkdir -p "$TR_DIR/fakebin"
+cat > "$TR_DIR/fakebin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api --paginate --slurp repos/o/r/issues/7/events") cat "$TR_PAGES" ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "$TR_DIR/fakebin/gh"
+printf '[[%s],[%s]]\n' "$TR_BOT" "$(tr_ev a-jay85 User null 2026-11-03T00:00:00Z)" > "$TR_DIR/pages-owner-2nd.json"
+printf '[[%s],[%s]]\n' "$TR_OWNER" "$TR_BOT" > "$TR_DIR/pages-bot-2nd.json"
+# tr_wf_fetch <pages file>: hs_filter_approval through the workflow's fetch line.
+tr_wf_fetch() {
+    # shellcheck disable=SC2016  # $1..$3 expand inside the child bash
+    PATH="$TR_DIR/fakebin:$PATH" TR_PAGES="$1" GH_REPO=o/r PR=7 bash -c 'set -euo pipefail; source "$1"; eval "$2"
+        hs_filter_approval foo,human-approved hs_fetch_label_events "$3"' _ "$TR_HSC" "$TR_FETCH_LINE" "$TR_DIR/wf-ev.json" 2>/dev/null
+}
+hs_t_same "trust: workflow fetch reads an owner event on the second page" "$(tr_wf_fetch "$TR_DIR/pages-owner-2nd.json")" foo,human-approved
+hs_t_same "trust: workflow fetch drops a label whose newest event is a bot" "$(tr_wf_fetch "$TR_DIR/pages-bot-2nd.json")" foo
+
+# Position pin: live re-read, then the filter, then the clearing check.
+awk 'index($0, "case \"$LIVE_RC\" in") && !c {c=NR}
+     index($0, "LABELS=$(hs_filter_approval") && !f {f=NR}
+     index($0, "&& { [ \"$UI_VERDICT\" != not-ui ]") && !u {u=NR}
+     END {exit !(c && f && u && c < f && f < u)}' "$TR_WF"; TR_RC=$?
+LAST_OUT=pin; expect "trust: evaluate filters labels after the live re-read and before clearing" 0 "$TR_RC"
+
+# post-status: a label-backed success needs an owner labeled event.
+TR_P_BODY=$(sed -n '/^      - name: Post the verdict on the PR head$/,/^      # All checks settled no longer hears/p' "$TR_WF" | sed -n '/^        run: |$/,$s/^          //p') || TR_P_BODY=''
+cat > "$TR_DIR/fakebin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api repos/o/r/pulls/7 --jq "*) printf 'true\n' ;;
+    "api --paginate --slurp repos/o/r/issues/7/events") [ -f "$TR_PAGES" ] || exit 1; cat "$TR_PAGES" ;;
+    "api --method POST repos/o/r/statuses/abc "*) printf '%s\n' "$*" >> "$TR_POSTS" ;;
+    *) exit 1 ;;
+esac
+FAKE
+chmod +x "$TR_DIR/fakebin/gh"
+# tr_post <pages file>: posted state of a success keep run.
+tr_post() {
+    : > "$TR_DIR/posts"
+    env PATH="$TR_DIR/fakebin:$PATH" TR_PAGES="$1" TR_POSTS="$TR_DIR/posts" GITHUB_WORKSPACE="$REPO_ROOT" \
+        GH_REPO=o/r HEAD_SHA=abc STATE=success VERDICT=keep PR=7 RUN_URL=u \
+        bash -e -c "$TR_P_BODY" > /dev/null 2>&1 || echo "step-failed"
+    sed -n 's/.* -f state=\([a-z]*\) .*/\1/p' "$TR_DIR/posts"
+}
+printf '[[%s]]\n' "$TR_OWNER" > "$TR_DIR/pages-owner.json"
+printf '[[%s]]\n' "$TR_BOT" > "$TR_DIR/pages-bot.json"
+hs_t_same "trust: post-status keep posts success on an owner event" "$(tr_post "$TR_DIR/pages-owner.json")" success
+hs_t_same "trust: post-status keep posts nothing on a bot event" "$(tr_post "$TR_DIR/pages-bot.json")" ''
+hs_t_same "trust: post-status keep posts nothing when the events read fails" "$(tr_post "$TR_DIR/missing.json")" ''
+rm -rf "$TR_DIR"
+if [ "${HS_ONLY:-}" = trust ]; then h_done; fi
+
 # ---- post-status: a label-backed success needs the label still on the PR ----
 # Only the evaluate job has a concurrency group, so an older run can reach
 # post-status after the owner removed human-approved. The run: script is taken
@@ -214,6 +371,7 @@ cat > "$HS_P_DIR/gh" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
     "api repos/o/r/pulls/7 --jq "*) [ -f "$HS_P_DIR/pull" ] || exit 1; jq -r "$4" "$HS_P_DIR/pull" ;;
+    "api --paginate --slurp repos/o/r/issues/7/events") printf '[[{"event":"labeled","label":{"name":"human-approved"},"actor":{"login":"a-jay85","type":"User"},"performed_via_github_app":null,"created_at":"2026-11-01T00:00:00Z"}]]\n' ;;
     "api --method POST repos/o/r/statuses/abc "*) printf '%s\n' "$*" >> "$HS_P_DIR/posts" ;;
     *) exit 1 ;;
 esac
@@ -222,7 +380,7 @@ chmod +x "$HS_P_DIR/gh"
 # hs_p_step <state> <verdict>: run the step once; prints the posted state, if any.
 hs_p_step() {
     : > "$HS_P_DIR/posts"
-    env PATH="$HS_P_DIR:$PATH" HS_P_DIR="$HS_P_DIR" GH_REPO=o/r HEAD_SHA=abc STATE="$1" VERDICT="$2" PR=7 RUN_URL=u \
+    env PATH="$HS_P_DIR:$PATH" HS_P_DIR="$HS_P_DIR" GITHUB_WORKSPACE="$REPO_ROOT" GH_REPO=o/r HEAD_SHA=abc STATE="$1" VERDICT="$2" PR=7 RUN_URL=u \
         bash -e -c "$HS_P_BODY" > /dev/null 2>&1 || echo "step-failed"
     sed -n 's/.* -f state=\([a-z]*\) .*/\1/p' "$HS_P_DIR/posts"
 }

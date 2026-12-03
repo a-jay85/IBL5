@@ -384,6 +384,7 @@ PLAIN_REASONS = {
     "body-hold": "The PR description asks to hold the merge",
     "golden-changed": "The saved engine test results changed",
     "ui-awaiting-signoff": "A visual change is waiting for your sign-off",
+    "ci-awaiting-signoff": "A CI workflow change is waiting for your sign-off",
     "ui-classifier-error": "Could not check for visual changes",
     "pipeline-authored": "The bot wrote this PR on its own",
     "pipeline-branch": "This is an automatic bug-fix branch",

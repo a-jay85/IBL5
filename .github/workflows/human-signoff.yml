@@ -343,6 +343,10 @@ jobs:
               UI_VERDICT=ui-unknown
               LABELS="" ;;
           esac
+          # human-approved counts only when its newest labeled event is a direct
+          # owner action (backlog#1958). Any read failure drops the label.
+          hs_fetch_label_events() { gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/events" > "$1.pages" && jq 'add // []' "$1.pages" > "$1"; }
+          LABELS=$(hs_filter_approval "$LABELS" hs_fetch_label_events "$RUNNER_TEMP/hs-label-events.json")
 
           # Every failure below leaves FP or COMMENTS empty/absent, and
           # hs_eval_approval turns that into a drop for a PR holding the label
@@ -444,7 +448,7 @@ jobs:
           echo "state=$(hs_status_state "$VERDICT" "$GATE_RED")" >> "$GITHUB_OUTPUT"
           echo "Human sign-off gate: ${VERDICT:-unset}"
 
-  # The only job that posts the verdict. It checks out nothing.
+  # The only job that posts the verdict. It checks out master's tip only.
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
@@ -461,6 +465,14 @@ jobs:
       actions: write
       checks: read
     steps:
+      # No ref: the default ref is master's tip, never the PR head. The post
+      # step sources the trusted classifier lib from this checkout.
+      - name: Checkout master (for bin/settle-pr-status and bin/check-pr-checks-green)
+        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
       - name: Post the verdict on the PR head
         env:
           GH_TOKEN: ${{ github.token }}
@@ -485,6 +497,12 @@ jobs:
               if [ "$LIVE" != true ]; then
                 echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
                 exit 0
+              fi
+              source "$GITHUB_WORKSPACE/bin/lib/human-signoff-classifier.sh"
+              EVENTS="$(mktemp)"
+              if ! { gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/events" > "$EVENTS.pages" && jq 'add // []' "$EVENTS.pages" > "$EVENTS" && hs_owner_label_ok "$EVENTS"; }; then
+                echo "::warning::human-approved on PR #$PR was not applied directly by the owner, or the events could not be read; posting no success. Remove the label and add it again."
+                exit 0
               fi ;;
           esac
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
@@ -495,12 +513,6 @@ jobs:
       # master's tip, so the aggregator's workflow_run trigger never sees it.
       # Re-settle the PR head here. The script comes from master's tip (the
       # default ref), never the PR head, because this job holds write grants.
-      - name: Checkout master (for bin/settle-pr-status and bin/check-pr-checks-green)
-        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
       - name: Re-settle All checks settled on the PR head
         # Keep --self, --anchor and --ignore equal to all-checks-settled.yml
         # (bin/test-human-signoff-classifier pins them), so both writers of the

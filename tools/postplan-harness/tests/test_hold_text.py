@@ -305,3 +305,23 @@ def test_ui_hold_view_only_still_holds_at_arming():
 
 def test_ui_hold_approved_label_clears():
     assert ui_hold([UI_VIEW, UI_RENDERER], ["human-approved"]) == ""
+
+
+CI_PREFIX = "CI workflow change awaiting human-signoff"
+CI_ASK = ("Add the `human-approved` label after you read the change. "
+          "If the label is already on the PR, remove it and add it again.")
+
+
+def test_ci_review_floor_gives_the_ci_ask():
+    c = ConditionResult(8, "ui-review-floor", True, f"{CI_PREFIX}: .github/workflows/ci.yml")
+    text = hold_text.plain_hold(c)
+    assert text == ("This PR changes a CI workflow (.github/workflows/ci.yml), "
+                    "so it needs your OK. " + CI_ASK)
+    assert "pages league GMs" not in text
+
+
+def test_ui_review_floor_keeps_the_ui_ask_beside_the_ci_one():
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {UI_VIEW}")
+    text = hold_text.plain_hold(c)
+    assert text.endswith(UI_ASK)
+    assert "CI workflow" not in text

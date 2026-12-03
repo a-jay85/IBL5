@@ -337,6 +337,9 @@ class RecordingGh:
     def pr_comments_text(self, pr: int) -> str:
         return "\n".join(self.fixture.get("pr_comments") or [])
 
+    def pr_events_json(self, pr: int) -> list[dict]:
+        return list(self.fixture.get("pr_events_json") or [])
+
     def pr_comments_json(self, pr: int) -> list[dict]:
         if self.fixture.get("pr_comments_json_error"):
             raise HarnessError("gh", "replay: comment read failed")
@@ -958,6 +961,13 @@ class LiveGh(RecordingGh):
     def pr_comments_text(self, pr: int) -> str:
         return self._gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments",
                         "--jq", ".[].body")
+
+    def pr_events_json(self, pr: int) -> list[dict]:
+        pages = json.loads(self._gh("api", "--paginate", "--slurp",
+                                    f"repos/{{owner}}/{{repo}}/issues/{pr}/events"))
+        if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+            raise HarnessError("gh", "issue events payload is not a list of pages")
+        return [e for page in pages for e in page]
 
     def pr_comments_json(self, pr: int) -> list[dict]:
         pages = json.loads(self._gh("api", "--paginate", "--slurp",

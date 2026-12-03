@@ -440,3 +440,11 @@ def test_worktree_phase2_and_arm_time_agree(tmp_path):
     assert merge_danger.derive_from_worktree(kept_tree, diff) == kept
     stripped = merge_danger.render_merge_danger(kept).replace(" · Self-governing: yes", "")
     assert merge_danger.classify_with_floor(stripped, kept) != "TWO-WAY"
+
+
+def test_corpus_owner_label_decisions():
+    got = {r["id"]: evaluate(_decode(r)) for r in _load_corpus()}
+    assert got["arm-human-approved-ui"].armed
+    assert got["pr-3673"].armed
+    # (12) is the record's own NOT READY verdict; (8) is the new CI hold. Nothing else holds.
+    assert _blocked(got["pr-3730"]) == [8, 12]

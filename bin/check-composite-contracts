@@ -97,6 +97,13 @@
 #   `Infection PHP (per-PR diff)` context (or the --context=<name> one, e.g.
 #   `All checks settled` for ADR-0149) and changed nothing else. Exit 0 = OK,
 #   1 = an R check failed, 2 = bad usage or unreadable input.
+#   Three more read-only readbacks print one OK or FAIL token per finding (exit 0 = OK, 1 = FAIL, 2 = bad usage):
+#        bin/check-composite-contracts --repin-readback=<post.json> --pre-image=<pre.json> --app-id=<N>
+#   REPIN: human-signoff and All checks settled pinned to <N> (never 15368), nothing else changed.
+#        bin/check-composite-contracts --environment-readback=<env.json> --policies=<policies.json>
+#   ENV: the environment has a custom branch policy that allows only master.
+#        bin/check-composite-contracts --workflow-permissions-readback=<perm.json>
+#   WFPERM: default workflow permissions are read and Actions cannot approve reviews.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -eu
 
@@ -182,6 +189,97 @@ protection_readback() {
   return 0
 }
 
+# _rb_load <label> <file>... — exit 2 unless jq exists and each file is valid JSON.
+_rb_load() {
+  local label="$1" f
+  shift
+  command -v jq >/dev/null 2>&1 || { echo "$label: jq not found on PATH" >&2; exit 2; }
+  for f in "$@"; do
+    [ -f "$f" ] || { echo "$label: $f not found" >&2; exit 2; }
+    jq -e . "$f" >/dev/null 2>&1 || { echo "$label: $f is not valid JSON" >&2; exit 2; }
+  done
+}
+
+# _rb_report <TOKEN> <findings> — print TOKEN OK, or one "TOKEN FAIL: <reason>" per line.
+_rb_report() {
+  local line
+  if [ -z "$2" ]; then
+    echo "$1 OK"
+    return 0
+  fi
+  while IFS= read -r line; do
+    echo "$1 FAIL: $line"
+  done <<< "$2"
+  return 1
+}
+
+# repin_readback <post.json> <pre.json> <app_id>
+# Read-only proof that `human-signoff` and `All checks settled` were re-pinned to
+# <app_id> (never the shared GitHub Actions app 15368) and nothing else changed.
+# Both files hold a required_status_checks body (top-level, or nested under
+# .required_status_checks as in the branch-protection response).
+# Exit 0 = REPIN OK, 1 = REPIN FAIL, 2 = could not evaluate.
+repin_readback() {
+  local post="$1" pre="$2" app="$3" found
+  _rb_load repin-readback "$post" "$pre"
+  if ! [[ "$app" =~ ^[0-9]+$ ]]; then
+    echo "REPIN FAIL: app id '$app' is not all digits"
+    return 1
+  fi
+  found="$(jq -r -n --slurpfile post "$post" --slurpfile pre "$pre" --argjson app "$((10#$app))" '
+    def body: (.required_status_checks // .);
+    ($post[0] | body) as $p | ($pre[0] | body) as $q
+    | ($p.checks // []) as $pc | ($q.checks // []) as $qc
+    | [ (if $app == 15368 then "app id 15368 is the shared GitHub Actions app; re-pin to the trusted app" else empty end),
+        (("human-signoff", "All checks settled") as $c
+          | if ($pc | any(.context == $c and .app_id == $app)) then empty
+            else "context \"\($c)\" is not pinned to app id \($app) in the post state" end),
+        ($qc[] | select(.context != "human-signoff" and .context != "All checks settled")
+          | . as $b
+          | if ($pc | any(.context == $b.context and .app_id == $b.app_id)) then empty
+            else "check \"\($b.context)\" (app id \($b.app_id)) is missing or changed in the post state" end),
+        (($q.contexts // [])[] | select(. as $c | ($p.contexts // []) | index($c) | not)
+          | "context \"\(.)\" was dropped from .contexts") ]
+    | .[]')"
+  _rb_report REPIN "$found"
+}
+
+# environment_readback <env.json> <policies.json>
+# Read-only proof that the deployment environment restricts deploys to the master
+# branch by a custom policy (not null, which GitHub gives an environment it
+# creates on first use). env.json is `gh api .../environments/<name>`;
+# policies.json is `gh api .../environments/<name>/deployment-branch-policies`.
+# Exit 0 = ENV OK, 1 = ENV FAIL, 2 = could not evaluate.
+environment_readback() {
+  local env="$1" pol="$2" found
+  _rb_load environment-readback "$env" "$pol"
+  found="$(jq -r -n --slurpfile env "$env" --slurpfile pol "$pol" '
+    ($env[0].deployment_branch_policy) as $d
+    | [ (if $d == null then "deployment_branch_policy is null; the environment has no branch restriction"
+         else ( (if $d.protected_branches != false then "deployment_branch_policy.protected_branches is not false" else empty end),
+                (if $d.custom_branch_policies != true then "deployment_branch_policy.custom_branch_policies is not true" else empty end) ) end),
+        (($pol[0].branch_policies // null) as $bp
+          | if ($bp | type) == "array" and ($bp | length) == 1 and $bp[0].name == "master" and (($bp[0].type // "branch") == "branch") then empty
+            else "branch_policies is not exactly one branch policy named master" end) ]
+    | .[]')"
+  _rb_report ENV "$found"
+}
+
+# workflow_permissions_readback <perm.json>
+# Read-only proof that default workflow permissions are read-only and Actions
+# cannot approve pull request reviews. perm.json is
+# `gh api repos/<owner>/<repo>/actions/permissions/workflow`.
+# Exit 0 = WFPERM OK, 1 = WFPERM FAIL, 2 = could not evaluate.
+workflow_permissions_readback() {
+  local perm="$1" found
+  _rb_load workflow-permissions-readback "$perm"
+  found="$(jq -r '
+    [ (if .default_workflow_permissions != "read" then "default_workflow_permissions is not read" else empty end),
+      (if .can_approve_pull_request_reviews != false then "can_approve_pull_request_reviews is not false" else empty end) ]
+    | .[]' "$perm")"
+  _rb_report WFPERM "$found"
+}
+
 case "${1:-}" in
   --protection-readback=*)
     post="${1#--protection-readback=}"
@@ -201,8 +299,44 @@ case "${1:-}" in
     rb_rc=0
     protection_readback "$post" "$pre" "$rb_ctx" || rb_rc=$?
     exit "$rb_rc" ;;
+  --repin-readback=*)
+    post="${1#--repin-readback=}"
+    case "${2:-}" in
+      --pre-image=?*) pre="${2#--pre-image=}" ;;
+      *) echo "usage: $0 --repin-readback=<post.json> --pre-image=<pre.json> --app-id=<N>" >&2; exit 2 ;;
+    esac
+    case "${3:-}" in
+      --app-id=?*) rp_app="${3#--app-id=}" ;;
+      *) echo "usage: $0 --repin-readback=<post.json> --pre-image=<pre.json> --app-id=<N>" >&2; exit 2 ;;
+    esac
+    if [ $# -ne 3 ]; then
+      echo "usage: $0 --repin-readback=<post.json> --pre-image=<pre.json> --app-id=<N>" >&2; exit 2
+    fi
+    rp_rc=0
+    repin_readback "$post" "$pre" "$rp_app" || rp_rc=$?
+    exit "$rp_rc" ;;
+  --environment-readback=*)
+    env_file="${1#--environment-readback=}"
+    case "${2:-}" in
+      --policies=?*) env_pol="${2#--policies=}" ;;
+      *) echo "usage: $0 --environment-readback=<env.json> --policies=<policies.json>" >&2; exit 2 ;;
+    esac
+    if [ $# -ne 2 ]; then
+      echo "usage: $0 --environment-readback=<env.json> --policies=<policies.json>" >&2; exit 2
+    fi
+    env_rc=0
+    environment_readback "$env_file" "$env_pol" || env_rc=$?
+    exit "$env_rc" ;;
+  --workflow-permissions-readback=*)
+    wp_file="${1#--workflow-permissions-readback=}"
+    if [ $# -ne 1 ]; then
+      echo "usage: $0 --workflow-permissions-readback=<perm.json>" >&2; exit 2
+    fi
+    wp_rc=0
+    workflow_permissions_readback "$wp_file" || wp_rc=$?
+    exit "$wp_rc" ;;
   --*)
-    echo "composite-contracts: unknown or malformed flag '$1' (use --protection-readback=<file> --pre-image=<file>)" >&2
+    echo "composite-contracts: unknown or malformed flag '$1' (use --protection-readback=<file> --pre-image=<file>, --repin-readback=<file> --pre-image=<file> --app-id=<N>, --environment-readback=<file> --policies=<file>, or --workflow-permissions-readback=<file>)" >&2
     exit 2 ;;
 esac
 

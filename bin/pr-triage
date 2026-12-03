@@ -803,7 +803,14 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     ui_files="$($GH_API_CMD "repos/$SLUG/pulls/$num/files?per_page=100" --paginate --slurp 2>/dev/null \
         | jq -c 'add // []' 2>/dev/null)" || ui_files=""
     golden="$(pr_golden_hold "$ui_files")"
-    feat="$(pr_ui_hold "$ui_files" "$labels")"
+    # Only the owner's own human-approved label clears (8); condition (7) keeps
+    # the raw labels (backlog#1958). A failed events read drops the label.
+    ui_labels="$labels"
+    if jq -e 'any(.[]?; .name == "human-approved")' <<< "$labels" >/dev/null 2>&1; then
+        ui_events="$($GH_API_CMD "repos/$SLUG/issues/$num/events?per_page=100" --paginate --slurp 2>/dev/null | jq -c 'add // []' 2>/dev/null)" || ui_events=""
+        ui_labels="$(pr_owner_labels "$labels" "$ui_events")"
+    fi
+    feat="$(pr_ui_hold "$ui_files" "$ui_labels")"
     # `| tr` like deps/unresolved below: both axes can fire, and the predicate
     # emits one reason per LINE — an untranslated newline splits the report row.
     pipeline="$(pr_pipeline_authored_hold "$labels" "$head_ref" | tr '\n' ' ')"

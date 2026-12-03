@@ -13,8 +13,9 @@
 # It is sourced INTO a `set -euo pipefail` workflow step, so every function
 # must be strict-mode safe.
 #
-# CLI: bin/lib/ui-change-classifier.sh --paths < paths
+# CLI: bin/lib/ui-change-classifier.sh --paths|--ci-paths < paths
 #   rc 0 UI (prints the matching paths), 1 not UI, 2 empty input.
+#   --ci-paths uses the same codes for CI definition paths (UI_CI_PATH_RE).
 
 UI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UI_GALLERY_ARTIFACT_PREFIX='vr-gallery-json-'
@@ -55,6 +56,8 @@ UI_PATH_RE+='|^ibl5/package\.json$|^ibl5/bun\.lockb?$|^ibl5/bunfig\.toml$|^ibl5/
 UI_PATH_RE+='|^ibl5/composer\.(json|lock)$|^ibl5/tsconfig\.json$'
 UI_PATH_RE+='|^docker-compose\.ci\.yml$|^Dockerfile$|^docker/'
 UI_EXCLUDE_RE='\.md$'
+# CI definition paths. A change here can add or widen a job that posts the required statuses (backlog#1958).
+UI_CI_PATH_RE='^\.github/(workflows/[^/]+\.ya?ml$|actions/)'
 UI_GALLERY_JQ='[(.changedCells // [])[] | select(.strict != true)] + (.newCells // []) | length'
 # _UI_COMPOSER_LOCK_JQ: $b and $h are the slurped base and head composer.lock,
 # $jc is 1 when composer.json is in the diff. true only when every changed
@@ -172,6 +175,16 @@ ui_paths_touch_ui() {
     all=$(grep -v '^[[:space:]]*$' || true)
     [ -n "$all" ] || return 2
     hits=$(printf '%s\n' "$all" | grep -vE "$UI_EXCLUDE_RE" | grep -E "$UI_PATH_RE" || true)
+    [ -n "$hits" ] || return 1
+    printf '%s\n' "$hits"
+}
+
+# ui_paths_touch_ci: stdin one path per line. rc 0 CI definition (prints hits), 1 none, 2 empty input.
+ui_paths_touch_ci() {
+    local all hits
+    all=$(grep -v '^[[:space:]]*$' || true)
+    [ -n "$all" ] || return 2
+    hits=$(grep -E "$UI_CI_PATH_RE" <<< "$all" || true)
     [ -n "$hits" ] || return 1
     printf '%s\n' "$hits"
 }
@@ -650,7 +663,8 @@ ui_approving_event() {
 # on the approval record after HS_AWAIT_ATTEMPTS x HS_AWAIT_SLEEP. That run
 # decides with no gallery, so it holds as vr-missing and records its
 # fingerprint at once. Every other event waits as before.
-# rc follows ui_decide (0 not-ui, 1 hold).
+# rc follows ui_decide (0 not-ui, 1 hold), except that a not-ui diff that
+# changes a CI definition path (UI_CI_PATH_RE) prints ci-workflow with rc 1.
 # A Dependabot dev-dependency patch or minor bump (ui_dev_patch_exempt) waits on the gallery like a non-UI PR.
 # A Dependabot composer patch or minor bump (ui_composer_exempt) also waits.
 # A PR whose UI path hits are all View, Renderer or Formatter class files also
@@ -669,7 +683,15 @@ ui_workflow_verdict() {
             gallery="$tmp"
         fi
     fi
-    ui_decide "$paths" "$renderable" "$gallery" "$dev_patch" "$composer" "$view"
+    local verdict d_rc=0 ci_rc=0
+    verdict=$(ui_decide "$paths" "$renderable" "$gallery" "$dev_patch" "$composer" "$view") || d_rc=$?
+    if [ "$d_rc" = 0 ] && [ "$verdict" = not-ui ]; then
+        ui_paths_touch_ci < "$paths" >/dev/null || ci_rc=$?
+        if [ "$ci_rc" = 0 ]; then echo ci-workflow; return 1; fi
+        if [ "$ci_rc" != 1 ]; then echo ui-unknown; return 1; fi
+    fi
+    printf '%s\n' "$verdict"
+    return "$d_rc"
 }
 
 # ui_fetch_pr_gh — the production fetch for ui_live_pr_state. Prints the live
@@ -697,6 +719,7 @@ ui_live_pr_state() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     case "${1:-}" in
         --paths) ui_paths_touch_ui; exit $? ;;
-        *) echo "usage: ui-change-classifier.sh --paths < paths" >&2; exit 64 ;;
+        --ci-paths) ui_paths_touch_ci; exit $? ;;
+        *) echo "usage: ui-change-classifier.sh --paths|--ci-paths < paths" >&2; exit 64 ;;
     esac
 fi

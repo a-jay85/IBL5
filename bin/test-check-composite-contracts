@@ -1579,6 +1579,67 @@ jobs:
     steps:
       - run: echo ${{ github.event.pull_request.number }}'
 
+# ---------------------------------------------------------------------------
+# --repin-readback / --environment-readback / --workflow-permissions-readback
+# (Phase 7): read-only JSON readbacks that print one OK or FAIL token.
+# ---------------------------------------------------------------------------
+
+# rx_case <name> <want-exit> <want-token> <check-arg>...
+# Runs the check with the args, asserts the exit code and the printed token.
+rx_case() {
+  local name="$1" want="$2" token="$3" out rc
+  shift 3
+  should_run "$name" || return 0
+  out="$("$CHECK" "$@" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if grep -qF -- "$token" <<< "$out"; then
+    h_pass "$name-token"
+  else
+    h_fail "$name-token" "no '$token' in output: $out"
+  fi
+}
+
+RP_PRE="$TMP/rp-pre.json"
+jq -n '{contexts: ["Tests and Analysis", "human-signoff", "All checks settled"],
+  checks: [{context: "Tests and Analysis", app_id: 111},
+           {context: "human-signoff", app_id: 15368},
+           {context: "All checks settled", app_id: 15368}]}' > "$RP_PRE"
+RP_POST_FILTER='.checks |= map(if .context == "human-signoff" or .context == "All checks settled" then .app_id = 99 else . end)'
+jq "$RP_POST_FILTER" "$RP_PRE" > "$TMP/rp-ok.json"
+jq '.checks |= map(if .context == "All checks settled" then .app_id = 15368 else . end)' "$TMP/rp-ok.json" > "$TMP/rp-one15368.json"
+jq '.checks |= map(if .context == "Tests and Analysis" then .app_id = 222 else . end)' "$TMP/rp-ok.json" > "$TMP/rp-otherapp.json"
+jq 'del(.contexts[] | select(. == "Tests and Analysis"))' "$TMP/rp-ok.json" > "$TMP/rp-ctxdropped.json"
+jq "$RP_POST_FILTER"' | .checks |= map(.app_id = (if .context == "Tests and Analysis" then 111 else 15368 end))' "$RP_PRE" > "$TMP/rp-15368.json"
+
+rx_case repin_ok 0 'REPIN OK' "--repin-readback=$TMP/rp-ok.json" "--pre-image=$RP_PRE" "--app-id=99"
+rx_case repin_one_context_still_15368 1 'REPIN FAIL' "--repin-readback=$TMP/rp-one15368.json" "--pre-image=$RP_PRE" "--app-id=99"
+rx_case repin_other_app_id_changed 1 'REPIN FAIL' "--repin-readback=$TMP/rp-otherapp.json" "--pre-image=$RP_PRE" "--app-id=99"
+rx_case repin_refuses_15368 1 'REPIN FAIL' "--repin-readback=$TMP/rp-15368.json" "--pre-image=$RP_PRE" "--app-id=15368"
+rx_case repin_context_dropped 1 'REPIN FAIL' "--repin-readback=$TMP/rp-ctxdropped.json" "--pre-image=$RP_PRE" "--app-id=99"
+
+EV_OK="$TMP/ev-ok.json"
+jq -n '{deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' > "$EV_OK"
+EV_POL_OK="$TMP/ev-pol-ok.json"
+jq -n '{total_count: 1, branch_policies: [{name: "master", type: "branch"}]}' > "$EV_POL_OK"
+jq -n '{deployment_branch_policy: null}' > "$TMP/ev-null.json"
+jq -n '{total_count: 2, branch_policies: [{name: "master", type: "branch"}, {name: "release", type: "branch"}]}' > "$TMP/ev-pol-extra.json"
+jq -n '{deployment_branch_policy: {protected_branches: true, custom_branch_policies: false}}' > "$TMP/ev-protected.json"
+
+rx_case env_ok 0 'ENV OK' "--environment-readback=$EV_OK" "--policies=$EV_POL_OK"
+rx_case env_auto_created_null_policy 1 'ENV FAIL: deployment_branch_policy is null' "--environment-readback=$TMP/ev-null.json" "--policies=$EV_POL_OK"
+rx_case env_extra_branch_policy 1 'ENV FAIL' "--environment-readback=$EV_OK" "--policies=$TMP/ev-pol-extra.json"
+rx_case env_protected_branches_true 1 'ENV FAIL' "--environment-readback=$TMP/ev-protected.json" "--policies=$EV_POL_OK"
+
+jq -n '{default_workflow_permissions: "read", can_approve_pull_request_reviews: false}' > "$TMP/wp-ok.json"
+jq -n '{default_workflow_permissions: "write", can_approve_pull_request_reviews: false}' > "$TMP/wp-write.json"
+jq -n '{default_workflow_permissions: "read", can_approve_pull_request_reviews: true}' > "$TMP/wp-approve.json"
+
+rx_case wfperm_ok 0 'WFPERM OK' "--workflow-permissions-readback=$TMP/wp-ok.json"
+rx_case wfperm_default_write 1 'WFPERM FAIL' "--workflow-permissions-readback=$TMP/wp-write.json"
+rx_case wfperm_can_approve_true 1 'WFPERM FAIL' "--workflow-permissions-readback=$TMP/wp-approve.json"
+
+rx_case flag_space_form_rejected 2 'usage:' "--repin-readback=$TMP/rp-ok.json" "--pre-image=$RP_PRE" --app-id 99
+rx_case flag_unknown_rejected 2 'usage:' "--workflow-permissions-readback=$TMP/wp-ok.json" --extra
 
 check_only_cases
 h_done

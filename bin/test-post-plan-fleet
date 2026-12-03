@@ -1860,6 +1860,45 @@ grep -q "merge when you're ready" "$_DM_CAPTURE" \
 end_case dm-armed-warns-red-ci
 fi
 
+# --- case 51b: dm-ui-floor-hold-wording ----------------------------------------------------
+# Condition (8) names a CI workflow change or a UI change. Each reason gets its own hold line.
+if should_run "dm-ui-floor-hold-wording"; then
+begin_case
+_dm_result_case 512 'RESULT: terminal=shipped-held' <<'RJSON'
+{
+  "terminal": "shipped-held",
+  "arm": {"armed": false, "conditions": [
+    {"number": 8, "name": "ui-review-floor", "blocked": true,
+     "reason": "CI workflow change awaiting human-signoff: .github/workflows/ci.yml"}
+  ]},
+  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
+    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+}
+RJSON
+[[ -f "$_DM_CAPTURE" ]] || fail "dm-ui-floor-hold-wording: no DM sent for the CI reason"
+grep -qF 'CI workflow change: read it' "$_DM_CAPTURE" \
+    || fail "dm-ui-floor-hold-wording: CI reason missing the CI hold line ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+! grep -qF 'UI-touching PR' "$_DM_CAPTURE" \
+    || fail "dm-ui-floor-hold-wording: CI reason got the UI hold line"
+_dm_result_case 513 'RESULT: terminal=shipped-held' <<'RJSON'
+{
+  "terminal": "shipped-held",
+  "arm": {"armed": false, "conditions": [
+    {"number": 8, "name": "ui-review-floor", "blocked": true,
+     "reason": "UI-touching PR awaiting human-signoff: ibl5/classes/Foo/FooView.php"}
+  ]},
+  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
+    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+}
+RJSON
+[[ -f "$_DM_CAPTURE" ]] || fail "dm-ui-floor-hold-wording: no DM sent for the UI reason"
+grep -qF 'UI-touching PR' "$_DM_CAPTURE" \
+    || fail "dm-ui-floor-hold-wording: UI reason lost the UI hold line ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+! grep -qF 'CI workflow change' "$_DM_CAPTURE" \
+    || fail "dm-ui-floor-hold-wording: UI reason got the CI hold line"
+end_case dm-ui-floor-hold-wording
+fi
+
 # --- case 51a2: dm-armed-empty-warning-silent --------------------------------------------
 if should_run "dm-armed-empty-warning-silent"; then
 begin_case

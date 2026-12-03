@@ -983,6 +983,37 @@ ui_hold_check "pr_ui_hold_rename_from_ui_path_holds" \
     '[{"filename":"ibl5/classes/X.php","previous_filename":"ibl5/design/input.css","status":"renamed"}]' '[]' "ui-awaiting-signoff"
 ui_hold_check "pr_ui_hold_gh_pr_view_shape_fails_closed" \
     '[{"path":"ibl5/classes/X.php","changeType":"MODIFIED"}]' '[]' "ui-classifier-error"
+# A non-UI CI definition change holds as ci-awaiting-signoff (backlog#1958).
+ui_hold_check "pr_ui_hold_workflow_holds_ci" \
+    '[{"filename":".github/workflows/x.yml","status":"modified"}]' '[]' "ci-awaiting-signoff"
+ui_hold_check "pr_ui_hold_docs_clear" \
+    '[{"filename":"docs/a.md","status":"modified"}]' '[]' ""
+ui_hold_check "pr_ui_hold_workflow_owner_label_clears" \
+    '[{"filename":".github/workflows/x.yml","status":"modified"}]' '[{"name":"human-approved"}]' ""
+# pr_owner_labels: only the owner's direct labeled event keeps human-approved.
+owner_labels_check() { # name  labels_json  events_json  expected
+    local script="$BASE_TMP/owner-labels.sh" out
+    {
+        echo 'set -euo pipefail'
+        echo "source '$REPO_ROOT/bin/lib/pr-armable.sh'"
+        echo "pr_owner_labels '$2' '$3'"
+    } > "$script"
+    out="$(bash "$script" 2>&1)" || true
+    if [ "$out" = "$4" ]; then
+        echo "ok: $1"
+    else
+        echo "FAIL: $1 — want '$4', got '$out'"
+        FAILED=1
+    fi
+}
+OL_OWNER='[{"event":"labeled","label":{"name":"human-approved"},"actor":{"login":"a-jay85","type":"User"},"performed_via_github_app":null,"created_at":"2026-11-01T00:00:00Z"}]'
+OL_BOT='[{"event":"labeled","label":{"name":"human-approved"},"actor":{"login":"github-actions[bot]","type":"Bot"},"performed_via_github_app":{"slug":"github-actions"},"created_at":"2026-11-01T00:00:00Z"}]'
+owner_labels_check "pr_owner_labels_owner_keeps" \
+    '[{"name":"foo"},{"name":"human-approved"}]' "$OL_OWNER" '[{"name":"foo"},{"name":"human-approved"}]'
+owner_labels_check "pr_owner_labels_bot_drops" \
+    '[{"name":"foo"},{"name":"human-approved"}]' "$OL_BOT" '[{"name":"foo"}]'
+owner_labels_check "pr_owner_labels_empty_events_drops" \
+    '[{"name":"human-approved"}]' '' '[]'
 expect_rc0 "rc0: pr_pipeline_authored_hold, neither axis fires" \
     "pr_pipeline_authored_hold '[]' 'feature-x'"
 expect_rc0 "rc0: pr_unresolved_findings_hold, gh api unavailable (fail-closed path)" \

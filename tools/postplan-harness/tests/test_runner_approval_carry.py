@@ -158,6 +158,7 @@ def _call_rearm(inputs, decision, post_sticky=lambda *a: None, gh=None):
 @dataclasses.dataclass
 class _Inputs:
     owner_approval: str
+    owner_label: str = "unchecked"
     pr_labels: list = dataclasses.field(default_factory=list)
     llm_safety_holds: list = dataclasses.field(default_factory=lambda: ["stale"])
     classification: object = None
@@ -205,10 +206,12 @@ def test_carry_rearm_refreshes_approval_and_arms(monkeypatch):
     events, seen = [], []
     monkeypatch.setattr(runner, "_try_owner_approval_carry", lambda pr, wt, log: events.append("carry") or "carried")
     monkeypatch.setattr(runner, "resolve_owner_approval", lambda *a, **k: "match")
+    monkeypatch.setattr(runner, "resolve_owner_label", lambda *a, **k: "owner")
     new_decision = _decision(numbers=(), armed=True, conditions="new")
 
     def fake_evaluate(inp):
         seen.append((inp.owner_approval, list(inp.pr_labels)))
+        assert inp.owner_label == "owner"
         return new_decision
 
     monkeypatch.setattr(runner, "evaluate", fake_evaluate)
@@ -345,3 +348,58 @@ def test_post_plan_fix_phases_record_ledger_links():
     assert set(seen) == want
     missing = sorted(p for p, flags in seen.items() if not all(flags))
     assert missing == []
+
+
+# --- condition (8): the runner arms only on an owner-applied label -----------------------
+
+_UI_DIFF = "diff --git a/ibl5/design/input.css b/ibl5/design/input.css\n+a{}\n"
+_LABEL_BODY = ("## Manual Testing\n\nNo manual testing needed\n\n**Merge danger:** Door: two-way "
+               "\u00b7 Blast radius: localized \u00b7 Why: mechanical: no one-way trigger in the realized diff\n")
+_CANNED = {
+    "pr-copy": {"type": "chore", "title": "chore: replay", "commit_subject": "chore: replay commit",
+                "summary_md": "## Summary\n- x\n"},
+    "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
+    "security-audit": [],
+    "safety-verdict": {"holds": []},
+    "manual-classify": [],
+}
+
+
+def _label_event(login, type_="User", app=None):
+    return {"event": "labeled", "label": {"name": "human-approved"},
+            "actor": {"login": login, "type": type_}, "performed_via_github_app": app,
+            "created_at": "2026-11-01T00:00:00Z"}
+
+
+def _run_labeled(tmp_path, events):
+    from harness.adapters.llm import FixtureLlm
+    from harness.state import UsageLedger
+    fixture = {
+        "slug": "owner-label-synthetic", "diff": _UI_DIFF, "pr_number": 4243,
+        "pr_meta": {"number": 4243, "title": "chore: synthetic", "body": _LABEL_BODY,
+                    "headRefOid": "deadbeef"},
+        "labels": ["human-approved"], "final_state": "OPEN",
+        "checks_outcome": {"exit": 0, "failed": []},
+        "verify": {"phpunit": "OK (1 test)", "phpstan": "[OK] No errors"},
+        "plan_content": "# Synthetic plan\n\nBody with no matrix and no frontmatter.\n",
+        # Forged green statuses. Arming reads no status, so they must change nothing.
+        "statuses": {"human-signoff": "success", "All checks settled": "success"},
+        "pr_events_json": events,
+    }
+    return runner.run(fixture, str(tmp_path / "out"), FixtureLlm(UsageLedger(), dict(_CANNED)),
+                      mode="replay", live=False)
+
+
+@pytest.mark.usefixtures("stub_ambient_git_show")
+def test_runner_does_not_arm_on_bot_label_with_green_statuses(tmp_path):
+    res = _run_labeled(tmp_path, [_label_event("github-actions[bot]", "Bot", {"slug": "github-actions"})])
+    assert not res.arm.armed
+    assert 8 in {c.number for c in res.arm.holds}
+
+
+@pytest.mark.usefixtures("stub_ambient_git_show")
+def test_runner_reaches_the_arm_step_on_an_owner_label(tmp_path):
+    from harness.state import TerminalState
+    res = _run_labeled(tmp_path, [_label_event("a-jay85")])
+    assert res.arm.armed
+    assert res.terminal == TerminalState.SHIPPED_ARMED

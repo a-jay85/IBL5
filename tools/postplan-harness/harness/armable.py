@@ -240,6 +240,44 @@ def resolve_owner_approval(gh, git, pr, labels, cwd, plan_false: bool, branch=No
     return owner_approval_state(labels, comments, base_ref, "HEAD", cwd)
 
 
+def resolve_owner_label(gh, pr, labels) -> str:
+    """Runner entry for (8): who applied the newest `human-approved` label. 'unchecked' when
+    the label is absent, else 'owner', 'not-owner' or 'error' (fail closed)."""
+    if "human-approved" not in labels:
+        return "unchecked"
+    path = None
+    try:
+        events = gh.pr_events_json(pr)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            path = fh.name
+            json.dump(events, fh)
+        proc = subprocess.run(
+            ["bash", "-c", 'source "$1" && hs_owner_label_ok "$2"', "_", str(HS_CLASSIFIER), fh.name],
+            capture_output=True, text=True, timeout=30)
+    except Exception:  # adapter, OS, subprocess or value error keeps (8) held
+        return "error"
+    finally:
+        if path:
+            Path(path).unlink(missing_ok=True)
+    return {0: "owner", 1: "not-owner"}.get(proc.returncode, "error")
+
+
+def _ci_hold(files: list[str]) -> str:
+    """Condition (8), CI half: a PR that edits a CI definition holds until `human-approved`."""
+    try:
+        proc = subprocess.run(["bash", str(UI_CLASSIFIER), "--ci-paths"],
+                              input="\n".join(files) + "\n", capture_output=True,
+                              text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return "ui classifier unavailable"
+    if proc.returncode == 0:
+        hits = [p.strip() for p in proc.stdout.splitlines() if p.strip()]
+        return "CI workflow change awaiting human-signoff: " + ", ".join(hits)
+    if proc.returncode == 1:
+        return ""
+    return "ui classifier error"
+
+
 def ui_hold(files: list[str], labels: list[str]) -> str:
     """Condition (8): a UI-touching PR holds until `human-approved`. Fail closed."""
     if "human-approved" in labels:
@@ -256,7 +294,7 @@ def ui_hold(files: list[str], labels: list[str]) -> str:
             return "UI-touching PR awaiting human-signoff"
         return "UI-touching PR awaiting human-signoff: " + ", ".join(hits)
     if proc.returncode == 1:
-        return ""
+        return _ci_hold(files)
     return "ui classifier error"
 
 
@@ -476,6 +514,7 @@ class ArmInputs:
     removed_guards_holds: Optional[list[str]] = None   # removed_guards.classify_body(body, flagged keys); None = never computed -> BLOCKS
     plan_auto_merge_value: Optional[str] = None   # raw line-1 `auto_merge:` value; None = absent
     owner_approval: str = "unchecked"   # (7) token from resolve_owner_approval
+    owner_label: str = "unchecked"   # (8) token from resolve_owner_label; only "owner" lets human-approved count
     plan_hold_triggers: tuple = ()                # line-1 `hold_trigger:` tokens; under auto_merge: false, () keeps condition (7) with the owner, even inside the JSB parity lane
     sql_equivalence_evidence: str = "unchecked"   # sql_equivalence.arm_input_value(); only "ok" lets `sql-equivalent` reach the seat
     trace_pinned_evidence: str = "unchecked"   # trace_pinned.arm_input_value(); only "ok" with hold_trigger exactly trace-pinned lifts (5) and (7)
@@ -856,7 +895,9 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
                      f"{DOCS_REFRESH_TOKEN} are recognized")
     cs.append(ConditionResult(7, "plan-auto-merge-hold", c7_blocked, c7_reason))
 
-    u_hold = ui_hold(_ui_paths(inp), inp.pr_labels)
+    ui_labels = [l for l in inp.pr_labels
+                 if l != "human-approved" or inp.owner_label == "owner"]
+    u_hold = ui_hold(_ui_paths(inp), ui_labels)
     cs.append(ConditionResult(8, "ui-review-floor", bool(u_hold), u_hold))
 
     det_holds = deterministic_safety_holds(inp.classification, inp.pr_title,

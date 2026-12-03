@@ -83,7 +83,13 @@ flagged=$(awk -F'\t' '$1=="REMOVED-GUARD"{print $2}' "$work/dg.out")
 files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" | jq -cs 'add // []') \
     || files="not-json"
 labels=$(jq -c '.labels // []' "$work/pr.json")
-ui_hold=$(pr_ui_hold "$files" "$labels") || ui_hold="ui-check-error"
+# Only the owner's own human-approved label clears the UI floor (backlog#1958).
+ui_labels="$labels"
+if jq -e 'any(.[]?; .name == "human-approved")' <<< "$labels" >/dev/null 2>&1; then
+    ui_events=$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -cs 'add // []') || ui_events=""
+    ui_labels=$(pr_owner_labels "$labels" "$ui_events")
+fi
+ui_hold=$(pr_ui_hold "$files" "$ui_labels") || ui_hold="ui-check-error"
 
 verdict=$(thr_decide "$EVENT" "$record" "$cur_diff" "$(cat "$work/body.md")" "$flagged" "$ui_hold")
 

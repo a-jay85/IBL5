@@ -10,6 +10,8 @@
 #   (5) golden-snapshot touch      -> pr_golden_hold <files_json>
 #   (6) Depends-on merge-order     -> pr_dep_holds <body>
 #   (8) UI floor                   -> pr_ui_hold <rest_files_json> <labels_json>  (REST pulls/N/files, not gh pr view)
+#        ui-awaiting-signoff, or ci-awaiting-signoff for a CI definition change;
+#        pass labels through pr_owner_labels so only the owner's label counts
 #   (7, approval) owner approval  -> pr_owner_approval_hold / pr_owner_approval_live_hold
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
@@ -218,6 +220,9 @@ pr_owner_approval_live_hold() {
 #   `human-approved` label is already applied (the label flips it). Echoes
 #   `ui-awaiting-signoff` when held, nothing otherwise, and
 #   `ui-classifier-error` when the classifier cannot decide (fail closed).
+#   A non-UI diff that changes a CI definition path (--ci-paths: a workflow
+#   file or a composite action) echoes `ci-awaiting-signoff` (backlog#1958).
+#   Callers pass labels through pr_owner_labels first.
 #   Pass the REST file list and the `.labels` array. The file list MUST come
 #   from the REST API, because only it carries a rename's old path:
 #     gh api "repos/{o}/{r}/pulls/N/files?per_page=100" --paginate --slurp | jq -c 'add // []'
@@ -252,7 +257,33 @@ pr_ui_hold() {
             <<< "$files_json" >/dev/null 2>&1; then
         # A rename with no old path cannot be judged: the old path may be UI.
         echo "ui-classifier-error"
+    else
+        local ci_rc=0
+        jq -r '.[] | (.filename, .previous_filename // empty)' <<< "$files_json" \
+            | bash "$(dirname "${BASH_SOURCE[0]}")/ui-change-classifier.sh" --ci-paths >/dev/null 2>&1 || ci_rc=$?
+        if [ "$ci_rc" -eq 0 ]; then
+            echo "ci-awaiting-signoff"
+        elif [ "$ci_rc" -ne 1 ]; then
+            echo "ui-classifier-error"
+        fi
     fi
+}
+
+# pr_owner_labels <labels_json> <events_json>: labels with human-approved dropped
+# unless the newest labeled event is the owner's. Fail closed (backlog#1958).
+pr_owner_labels() {
+    local labels="$1" events="$2" tmp ok=0 out
+    if ! declare -F hs_owner_label_ok >/dev/null; then
+        # shellcheck source=bin/lib/human-signoff-classifier.sh
+        source "$(dirname "${BASH_SOURCE[0]}")/human-signoff-classifier.sh" 2>/dev/null || true
+    fi
+    if declare -F hs_owner_label_ok >/dev/null && tmp=$(mktemp); then
+        printf '%s' "$events" > "$tmp"
+        if hs_owner_label_ok "$tmp" 2>/dev/null; then ok=1; fi
+        rm -f "$tmp"
+    fi
+    if [ "$ok" = 1 ]; then printf '%s\n' "$labels"; return 0; fi
+    if out=$(jq -c '[.[]? | select(.name != "human-approved")]' <<< "$labels" 2>/dev/null); then printf '%s\n' "$out"; else printf '[]\n'; fi
 }
 
 # pr_gate_backtest_hold <body>

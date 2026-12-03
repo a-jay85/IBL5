@@ -29,8 +29,50 @@ hs_eval_pull_request() {
         echo "Entry gate: PR cleared (UI verdict: $1)"
         return 0
     fi
+    if [ "$1" = ci-workflow ]; then
+        echo "::error title=Human sign-off required::This PR changes a CI workflow or composite action (ci-workflow). A changed job can post the required merge checks itself, so a maintainer must review the change and then apply the 'human-approved' label. Auto-merge cannot satisfy this gate."
+        return 1
+    fi
     echo "::error title=Human sign-off required::This PR changes the UI ($1) and must be manually inspected by a maintainer, who then applies the 'human-approved' label. Auto-merge cannot satisfy this gate."
     return 1
+}
+
+# ---- Owner-only approval label (backlog#1958) ----
+# The one account whose direct label counts as approval (backlog#1958).
+HS_OWNER_LOGIN='a-jay85'
+
+# hs_owner_label_ok <events_json_file>: 0 when the newest human-approved
+# labeled event is a direct owner action, 1 when it is anything else, 2 unreadable.
+hs_owner_label_ok() {
+    local val
+    if ! val=$(jq -r --arg owner "$HS_OWNER_LOGIN" '
+            if type != "array" then error("events payload is not an array") else . end
+            | [ .[] | select(.event == "labeled" and .label.name == "human-approved") ]
+            | sort_by(.created_at | fromdateiso8601) | last
+            | . != null
+              and .actor.login == $owner
+              and .actor.type == "User"
+              and .performed_via_github_app == null' "$1" 2>&1); then
+        echo "hs_owner_label_ok: cannot read $1: $val" >&2
+        return 2
+    fi
+    [ "$val" = true ]
+}
+
+# hs_filter_approval <labels_csv> <fetch_fn> <events_out_file>: prints the
+# labels, with human-approved dropped unless hs_owner_label_ok passes on the
+# events <fetch_fn> writes to <events_out_file>. Always rc 0.
+hs_filter_approval() {
+    local labels="${1:-}" fetch="$2" out="$3" l keep=""
+    if ! hs_has_approval_label "$labels"; then printf '%s\n' "$labels"; return 0; fi
+    if "$fetch" "$out" >&2 && hs_owner_label_ok "$out" >&2; then printf '%s\n' "$labels"; return 0; fi
+    local -a parts
+    IFS=, read -r -a parts <<< "$labels"
+    for l in "${parts[@]}"; do
+        [ "$l" = human-approved ] || keep="${keep:+$keep,}$l"
+    done
+    echo "::warning title=human-approved ignored::The label's newest event is not a direct action by $HS_OWNER_LOGIN, or the event list could not be read. Remove the label and add it again." >&2
+    printf '%s\n' "$keep"
 }
 
 # ---- Diff-pinned approval (ADR-0062 Update) ----

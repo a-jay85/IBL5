@@ -15,6 +15,7 @@
 // fixed 5-column read in bin/check-plan.
 
 import { pairPicture } from './vr-pr-body';
+import { compareShotUrl, sliderLine } from './vr-compare-page';
 
 export type VrRole = 'anon' | 'regular' | 'admin';
 
@@ -218,11 +219,12 @@ export function buildManualSection(results: ManualRowResult[], pagesUrl: string)
   for (const r of results) {
     if (r.status === 'ok') {
       lines.push(`**Row ${r.row} — \`${r.label}\`**`, '');
+      const compare = r.beforeStatus === 'ok' ? compareShotUrl(pagesUrl, `manual-rows/${r.label}`) : null;
       if (r.beforeStatus === 'ok' && r.composed === true) {
         const side = manualShotUrl(pagesUrl, r.label, 'side');
         const stack = manualShotUrl(pagesUrl, r.label, 'stack');
         lines.push('_Before (base): left or top, red band · After (PR): right or bottom, green band_', '');
-        lines.push(pairPicture(side, stack, `${r.label} before and after`), '');
+        lines.push(pairPicture(side, stack, `${r.label} before and after`, compare ?? side), '');
         continue;
       }
       if (r.beforeStatus === 'ok') {
@@ -231,6 +233,7 @@ export function buildManualSection(results: ManualRowResult[], pagesUrl: string)
         lines.push('**After (PR)**', '');
       }
       lines.push(`![${r.label}](${manualShotUrl(pagesUrl, r.label)})`, '');
+      lines.push(...sliderLine(compare));
     } else {
       const why = r.error ? `: ${r.error}` : '';
       lines.push(`**Row ${r.row} — \`${r.label}\`** — ${r.status}${why}`, '');

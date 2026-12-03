@@ -1,0 +1,2 @@
+{"format":"jsb-trace/1","source":"frida","jsb_build":"5.60","function":"FUN_004cee00","address":"0x004cee00"}
+{"in":{"args":[310267936,0,19,239043680,177614580,1],"rand":[],"this_ptr":310267936},"out":{"ret":310267936,"hca_guard_4c18":1,"hca_mag_18b58":0.2,"flag_4c00":0,"flag_6300":1,"flag_3400":1,"flag_4be4":1}}

@@ -1,7 +1,7 @@
 <!-- merge-digest:begin -->
 ## Merge digest
 
-**What changed:** The replay tool now runs JSB's start-of-game pass of 60 random draws before each replayed game, and logs those draws as raw draws from FUN_005c6100.
+**What changed:** The replay tool now runs JSB's start-of-game pass of 60 random draws before each replayed game, and logs those draws as raw draws from routine 005c6100.
 
 **Why:** Every recorded game opens with those 60 draws, so the replay was out of step from its first draw and the parity loop could not get past draw 0.
 
@@ -16,7 +16,7 @@
 - `cmd/jsbreplay` now runs a start-of-game pass before each replayed game. Every recorded game opens with 60 draws from JSB's start-of-game record pass, and the replay did not consume them. Until now the first replayed draw was out of step with the recording.
 - Adds `sim.GameStartPass` and `GameStartPassDraws` (2 teams x 30 roster slots) in `engine/internal/sim/daystartpass.go`. `replayGame` calls it on the replay RNG before `SimulateWith`.
 - `dayStartScaledPass` now draws through `r.Raw()`, so the replay logs api `raw`. This matches the JSB draw log. The live game sim does not call the pass.
-- Maps `sim.dayStartScaledPass` to `FUN_005c6100` in `DrawSites`, so those draws carry the JSB function name in the draw log.
+- Maps `sim.dayStartScaledPass` to `routine 005c6100` in `DrawSites`, so those draws carry the JSB function name in the draw log.
 - Tests: adds coverage that the replay opens with the start-pass draws, that exhaustion inside the pass is reported with the pass caller, and that the pass takes raw draws and exhausts on a short list. Updates the existing replay tests to prepend the start-pass values and shift the expected exhausted-marker index.
 - Not in this diff: the jsb-native `parity_loop` changes and the before/after replay numbers from the plan. This branch changes only the Go engine.
 

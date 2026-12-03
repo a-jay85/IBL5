@@ -30,7 +30,7 @@ print(json.dumps({k: r.get(k) for k in ('match','kind','game','index','global_in
 " /Users/ajaynicolas/GitHub/IBL5 | tee /tmp/jsb-replay-day-start-pass-before.json
 ```
 
-Expected BEFORE (from the ledger's `week.first_mismatch`, confirmed by this run): `match false`, `game 0`, `global_index 0`, `jsb_fn FUN_005c6100`, `engine_caller sim.simGameWith`, `note caller-mismatch`, `matched_draws 0`, `total_draws 52393`. Paste the printed line into the PR body under "Replay before". If the run prints anything else (a different `global_index`, a `ReplayError`), stop and report: the plan's premise has moved.
+Expected BEFORE (from the ledger's `week.first_mismatch`, confirmed by this run): `match false`, `game 0`, `global_index 0`, `jsb_fn routine 005c6100`, `engine_caller sim.simGameWith`, `note caller-mismatch`, `matched_draws 0`, `total_draws 52393`. Paste the printed line into the PR body under "Replay before". If the run prints anything else (a different `global_index`, a `ReplayError`), stop and report: the plan's premise has moved.
 
 Reuse: `diverge.run_day` and `diverge.first_mismatch` (the same pair `loop._replay_week` calls), `loop.load_index` for `game_entry_address`.
 
@@ -188,7 +188,7 @@ The ledger commit message documents the one hand-run write. After the IBL5 PR me
 
 Reuse: `ledger.set_status`, `ledger.load`, `ledger.save`, `blockers.notify`, `_publish_ledger` through `_parity_step`.
 
-## Phase 3: Switch dayStartScaledPass to Raw draws and label it FUN_005c6100
+## Phase 3: Switch dayStartScaledPass to Raw draws and label it routine 005c6100
 
 **Tier:** Sonnet (inline — three small edits in two files from a full recipe, checked by the existing DrawSites and pin tests)
 
@@ -200,7 +200,7 @@ Replace the doc comment that opens `// dayStartScaledPass ports the once-per-sim
 
 ```go
 // dayStartScaledPass ports JSB's start-of-game record pass, whose draws come
-// from FUN_005c6100. For each record, in order, it copies the block out, takes
+// from routine 005c6100. For each record, in order, it copies the block out, takes
 // one raw draw scaled by that record's scale, truncates the draw toward zero,
 // and writes the block back unchanged. It returns the written-back blocks and
 // the truncated draws. It draws through r.Raw() so a replay logs api "raw",
@@ -246,7 +246,7 @@ func GameStartPass(r *rng.RNG) error {
 
 ### 3b. `engine/internal/sim/drawsites.go`
 
-Change `"sim.dayStartScaledPass": "",` to `"sim.dayStartScaledPass": "FUN_005c6100",`.
+Change `"sim.dayStartScaledPass": "",` to `"sim.dayStartScaledPass": "routine 005c6100",`.
 
 ### 3c. New sim test
 
@@ -274,7 +274,7 @@ In `replayGame`, insert the pass after the `defer func() { ... }()` block, so an
 	}
 ```
 
-The draw index `I` in `writeDrawLines` is the position in `rep.Draws()`, so the 60 pass draws take indexes 0..59 and the game's draws continue from 60 with no gap. `writeDrawLines` already labels `Fn: sim.DrawSites[d.Caller]`, which now yields `FUN_005c6100`. Leave `replayDay`, `writeDay`, and the live `simGameWith` path untouched.
+The draw index `I` in `writeDrawLines` is the position in `rep.Draws()`, so the 60 pass draws take indexes 0..59 and the game's draws continue from 60 with no gap. `writeDrawLines` already labels `Fn: sim.DrawSites[d.Caller]`, which now yields `routine 005c6100`. Leave `replayDay`, `writeDay`, and the live `simGameWith` path untouched.
 
 Update the doc comment line `// replayGame plays one game from the recorded values on a one-game copy of the` block by appending: `// It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game.`
 
@@ -282,7 +282,7 @@ Update the doc comment line `// replayGame plays one game from the recorded valu
 
 New tests, copying the bundle and game setup from `TestReplayGameWritesDrawLog`:
 
-- `TestReplayGameStartsWithGameStartPass`: values = 60 leading values (`i*541 % 32768`) followed by the value list `TestReplayGameWritesDrawLog` uses. Call `replayGame`, then `writeDrawLines` into a buffer. Decode the JSON lines. Assert lines 0..59 have `caller == "sim.dayStartScaledPass"`, `fn == "FUN_005c6100"`, `api == "raw"`, `i == index`, and `v` equal to the leading values; assert line 60 has `i == 60` and a caller other than `sim.dayStartScaledPass`.
+- `TestReplayGameStartsWithGameStartPass`: values = 60 leading values (`i*541 % 32768`) followed by the value list `TestReplayGameWritesDrawLog` uses. Call `replayGame`, then `writeDrawLines` into a buffer. Decode the JSON lines. Assert lines 0..59 have `caller == "sim.dayStartScaledPass"`, `fn == "routine 005c6100"`, `api == "raw"`, `i == index`, and `v` equal to the leading values; assert line 60 has `i == 60` and a caller other than `sim.dayStartScaledPass`.
 - `TestReplayGameExhaustsInsideGameStartPass`: 59 values. Assert `out.Exhausted != nil`, `out.Exhausted.Caller == "sim.dayStartScaledPass"`, `len(out.Draws) == 59`, and `err == nil`.
 
 Existing tests this change forces to edit: `TestReplayGameWritesDrawLog`, `TestReplayGameExhaustionIsExtraDraw`, and `TestWriteDayWritesAllOutputs` feed value lists that now start with the pass. Prepend 60 values to each fixture list and shift each asserted index by 60. Capture the new expected lines from one run of the edited code; never predict them. Keep each test's original property (draw-log shape, exhaustion as an extra draw, all outputs written).
@@ -331,7 +331,7 @@ Required AFTER: `matched_draws >= 60` and `global_index > 59`. Paste the printed
 ## Critical Files
 
 - `engine/internal/sim/daystartpass.go` (Phase 3: Raw draw, single-token doc comment, `GameStartPass` and `GameStartPassDraws`)
-- `engine/internal/sim/drawsites.go` (Phase 3: `sim.dayStartScaledPass` label set to `FUN_005c6100`)
+- `engine/internal/sim/drawsites.go` (Phase 3: `sim.dayStartScaledPass` label set to `routine 005c6100`)
 - `engine/internal/sim/daystartpass_test.go` (Phase 3: two new `TestGameStartPass*` tests)
 - `engine/cmd/jsbreplay/main.go` (Phase 4: `sim.GameStartPass(rep)` at the head of `replayGame`)
 - `engine/cmd/jsbreplay/main_test.go` (Phase 4: two new tests, plus the forced fixture edits to `TestReplayGameWritesDrawLog`, `TestReplayGameExhaustionIsExtraDraw`, `TestWriteDayWritesAllOutputs`)
@@ -343,7 +343,7 @@ Required AFTER: `matched_draws >= 60` and `global_index > 59`. Paste the printed
 
 The jsb-native edits in Phase 2 (`tools/parity_loop/loop.py`, `tools/parity_loop/tests/test_loop.py`, and one `parity/ledger.json` commit) land on jsb-native main at `/Users/ajaynicolas/GitHub/IBL5/jsb-native`, outside the IBL5 diff, so they are not Critical Files entries.
 
-The replay gains JSB's start-of-game record pass by calling the already-pinned `dayStartScaledPass` through a new exported `sim.GameStartPass` at the head of every `replayGame`, on the game's own replay RNG. The pass draws through `r.Raw()` and its doc comment carries the one `FUN_005c6100` token, so each of the 60 leading draws logs `caller sim.dayStartScaledPass`, `fn FUN_005c6100`, `api raw`, which is what `diverge.first_mismatch` requires. I rejected a once-per-day call in `writeDay`: the measured recording opens every game with the 60 draws, so a per-day call fixes game 0 only and the replay fails again at game 1 draw 0. I also rejected deriving per-slot scales from the `.plr`: recorded values fix every draw, and the truncated results are unused.
+The replay gains JSB's start-of-game record pass by calling the already-pinned `dayStartScaledPass` through a new exported `sim.GameStartPass` at the head of every `replayGame`, on the game's own replay RNG. The pass draws through `r.Raw()` and its doc comment carries the one `routine 005c6100` token, so each of the 60 leading draws logs `caller sim.dayStartScaledPass`, `fn routine 005c6100`, `api raw`, which is what `diverge.first_mismatch` requires. I rejected a once-per-day call in `writeDay`: the measured recording opens every game with the 60 draws, so a per-day call fixes game 0 only and the replay fails again at game 1 draw 0. I also rejected deriving per-slot scales from the `.plr`: recorded values fix every draw, and the truncated results are unused.
 
 On the jsb-native side, a blocked row now carries `blocked_at` (recording, day, global_index) when the 2-attempt cap trips, and `_reopen_passed_blocks` runs on each fresh replay result before target dispatch. A row whose block point the replay now passes returns to `pinned` with `attempts 0`, so no port fires. I rejected a rule inside `_dispatch_row`'s blocked branch: once the replay passes draw 59 the first mismatch resolves to a different address, so dispatch never visits pl-0027 again. I rejected reading the block point from `data["week"]` at reopen time, because every parity step overwrites `week`.
 
@@ -351,7 +351,7 @@ Hold analysis (gate 14). The IBL5 diff touches only Go replay tooling under `eng
 
 ## Design decisions
 
-- **Self-resolved: per-game call site.** The pass runs in `replayGame`, once per game, on that game's `rep`. Measured: all 7 games of day 1 and all 5 of day 2 open with exactly 60 `FUN_005c6100` draws, and each game's recorded value list already includes them.
+- **Self-resolved: per-game call site.** The pass runs in `replayGame`, once per game, on that game's `rep`. Measured: all 7 games of day 1 and all 5 of day 2 open with exactly 60 `routine 005c6100` draws, and each game's recorded value list already includes them.
 - **Self-resolved: exported wrapper.** `cmd/jsbreplay` is package `main` and cannot call the unexported `dayStartScaledPass`. `GameStartPass` makes no RNG call itself, so every draw's caller stays `sim.dayStartScaledPass` and no new DrawSites key appears.
 - **Self-resolved: zero blocks and scale 1.** The 60 draws are 2 teams x 30 roster slots. Recorded values fix each draw and the block writes back unchanged, so the replay needs neither true scales nor block contents.
 - **Self-resolved: block-point storage.** A new row field `blocked_at`, written at the `reopen-failed-twice` site. `week` is overwritten each step and cannot serve as the record.
@@ -369,7 +369,7 @@ Hold analysis (gate 14). The IBL5 diff touches only Go replay tooling under `eng
 | 4 | Every pass draw logs `api raw` and caller `sim.dayStartScaledPass`; reverting the draw line to `r.Float64()` fails `TestGameStartPassTakesSixtyRawDraws` on the api assertion | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestGameStartPassTakesSixtyRawDraws$' -v ./internal/sim/` |
 | 5 | Negative path: a 59-value list exhausts inside the pass with `*rng.ExhaustedError`; changing `GameStartPassDraws` to `2 * 29` lets 59 values pass and fails `TestGameStartPassExhaustsOnShortList` | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestGameStartPassExhaustsOnShortList$' -v ./internal/sim/` |
 | 6 | The replay's draw log opens each game with 60 lines of caller `sim.dayStartScaledPass`, `api raw`, `i` 0..59, and the game's own draws continue at `i` 60; replacing `if err = sim.GameStartPass(rep); err != nil {` with `if false {` fails `TestReplayGameStartsWithGameStartPass` | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestReplayGameStartsWithGameStartPass$' -v ./cmd/jsbreplay/` |
-| 7 | Those 60 log lines carry `fn FUN_005c6100`; setting `"sim.dayStartScaledPass": "FUN_005c6100",` back to `""` fails `TestReplayGameStartsWithGameStartPass` on the fn assertion | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestReplayGameStartsWithGameStartPass$' -v ./cmd/jsbreplay/` |
+| 7 | Those 60 log lines carry `fn routine 005c6100`; setting `"sim.dayStartScaledPass": "routine 005c6100",` back to `""` fails `TestReplayGameStartsWithGameStartPass` on the fn assertion | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestReplayGameStartsWithGameStartPass$' -v ./cmd/jsbreplay/` |
 | 8 | Negative path: a 59-value game ends `Exhausted` with caller `sim.dayStartScaledPass` and no error; removing the pass call (`if false {`) makes the exhaustion caller a game-sim function and fails `TestReplayGameExhaustsInsideGameStartPass` | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestReplayGameExhaustsInsideGameStartPass$' -v ./cmd/jsbreplay/` |
 | 9 | DrawSites cover and doc-comment tests stay green with the new label; adding a second `FUN_` token to the `dayStartScaledPass` doc comment fails `TestDrawSitesAddressesMatchDocComments` | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^(TestDrawSitesCoverEveryCallSite\|TestDrawSitesAddressesMatchDocComments)$' -v ./internal/sim/` |
 | 10 | The pl-0027 pin test stays green after the Float64-to-Raw switch; changing the pass loop to `for i := range blocks[1:] {` drops a draw and fails it | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestTracePinned' -v ./internal/sim/` |
@@ -422,7 +422,7 @@ check: cd engine && go test -count=1 -run '^TestReplayGameStartsWithGameStartPas
 ```mutation
 row: 7
 file: engine/internal/sim/drawsites.go
-match: "sim.dayStartScaledPass":                   "FUN_005c6100",
+match: "sim.dayStartScaledPass":                   "routine 005c6100",
 replace: "sim.dayStartScaledPass":                   "",
 check: cd engine && go test -count=1 -run '^TestReplayGameStartsWithGameStartPass$' ./cmd/jsbreplay/
 ```
@@ -438,8 +438,8 @@ check: cd engine && go test -count=1 -run '^TestReplayGameExhaustsInsideGameStar
 ```mutation
 row: 9
 file: engine/internal/sim/daystartpass.go
-match: // from FUN_005c6100. For each record, in order, it copies the block out, takes
-replace: // from FUN_005c6100 and FUN_004e4e90. For each record, in order, it copies the block out, takes
+match: // from routine 005c6100. For each record, in order, it copies the block out, takes
+replace: // from routine 005c6100 and routine 004e4e90. For each record, in order, it copies the block out, takes
 check: cd engine && go test -count=1 -run '^TestDrawSitesAddressesMatchDocComments$' ./internal/sim/
 ```
 

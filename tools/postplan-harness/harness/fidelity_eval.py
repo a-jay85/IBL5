@@ -46,7 +46,7 @@ SURFACE_PATHS = (FIDELITY_PATH, AGENT_PATH) + tuple(fidelity.PROCEDURE_PATHS)
 SCORE_RE = re.compile(r"^fidelity-eval v=([0-9a-f]{12}) c=([0-9a-f]{12}) caught=(\d+)/(\d+) passed=(\d+)/(\d+) degraded=(\d+)$")
 
 IDENTITY_ARGS = ("-c", "user.name=fidelity-eval", "-c", "user.email=eval@example.invalid",
-                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+                 "-c", "commit.gpgsign=false")
 DIFF_ARGS = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false",
              "diff", "--no-ext-diff", "--no-color")
 

@@ -3,7 +3,7 @@ impl_model: sonnet
 auto_merge: false
 hold_trigger: unresolved-fork
 ---
-# Plan: Pin the pl-0027 (FUN_004e4e90) draw contract and record the capture-field limit
+# Plan: Pin the pl-0027 (routine 004e4e90) draw contract and record the capture-field limit
 
 
 ## Phase 1: Add the pl-0027 capture-limit test with synthetic negative cases
@@ -174,7 +174,7 @@ This plan carries no trace-pinned evidence step and no pre-fire `python3 -m harn
 
 Shared context: `/Users/ajaynicolas/claude-plans/jsb-port-pl-0027-shared-context.md`.
 
-**Decision: option B (stop and record).** The plan ships no Go port of FUN_004e4e90. It ships a capture-limit test and a doc note. Evidence gathered at plan time:
+**Decision: option B (stop and record).** The plan ships no Go port of routine 004e4e90. It ships a capture-limit test and a doc note. Evidence gathered at plan time:
 
 - The capture cannot pin the routine's math. Each record's `in` holds only six pointer-like `args` and the `rand` draws, and each `out` is only `ret`. The routine scales each draw by a record value and can add draws when two record flags are set. Neither the values nor the flags appear in the capture, and no updated record value appears in `out`.
 - The Go engine has no host for the routine. A grep of the RNG draw sites (`Float64()`, `Intn(`) in the non-test files of `engine/internal/sim/` hits only in-game files: `ballhandler.go`, `block.go`, `bucketweights.go`, `injury.go`, `outcome.go`, `possession.go`, `rebound.go`, `shotselect.go`, `steal.go`, `teamfoul.go`, `tempo.go`, `threeptfoul.go`, `transition.go`. `Simulate` in `engine/internal/sim/sim.go` loops only over `b.Schedule`. `energy.go` makes no draws. No sim-day, per-record update loop exists to port into.
@@ -260,14 +260,14 @@ Rows 3, 5, 6, 8, 9 and 10 carry `mutation-prose` in their cells.
 
 ## Out of Scope
 
-- A Go port of FUN_004e4e90 and any new sim-day record loop in the engine. Both wait on a richer capture.
+- A Go port of routine 004e4e90 and any new sim-day record loop in the engine. Both wait on a richer capture.
 - A trace-pinned evidence file such as `engine/trace-evidence/jsb-port-pl-0027.json` (example), and the `python3 -m harness.trace_pinned record` and `check` runs. No ported `.go` file exists to name.
 - Recapturing pl-0027 or updating its ledger row in jsb-native. jsb-native, `cleanroom/`, and `ibl-engine` are never edited.
 - Retuning any fitted engine constant, and every other parity row.
 
 ## Automouse Hold Justification
 
-**Category:** intrinsic — design-data-blocked: the capture lacks the record field values, so the field-value half of FUN_004e4e90 can be neither ported nor pinned, and only a richer jsb-native capture can unblock it.
+**Category:** intrinsic — design-data-blocked: the capture lacks the record field values, so the field-value half of routine 004e4e90 can be neither ported nor pinned, and only a richer jsb-native capture can unblock it.
 
 **Decision:** Merge if you accept recording pl-0027 as blocked on a richer jsb-native capture, with no Go port and no trace-pinned evidence in this PR.
 

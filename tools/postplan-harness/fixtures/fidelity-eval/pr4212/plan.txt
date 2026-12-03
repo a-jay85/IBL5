@@ -3,7 +3,7 @@ impl_model: sonnet
 auto_merge: false
 hold_trigger: trace-pinned
 ---
-# Port FUN_005c6100 (pl-0025, re-port r1) with an exact-value trace pin
+# Port routine 005c6100 (pl-0025, re-port r1) with an exact-value trace pin
 
 Shared context: `/Users/ajaynicolas/claude-plans/jsb-port-pl-0025-r1-shared-context.md` (exploration pointers and resolved decisions; this plan references it and does not restate it).
 
@@ -217,7 +217,7 @@ Post-impl checks: matrix rows 6, 8, 9 and 10.
 
 ## Approach
 
-This PR re-ports parity row pl-0025 (JSB routine FUN_005c6100, `rand() * (1/32768) * param`) against jsb-native capture commit `66351f84a4e7b88060130fa7e5bfa691a6f5898b`, whose `out` now carries `value`. The Go port `scaledDraw` in `engine/internal/sim/bucketweights.go` already exists from merged PR 4198, and the shared-context measurement shows it already matches every record exactly. The work is the remainder: a new test that asserts the scaled result with exact equality, the one production edit the trace-pinned checker needs, and a new evidence record. Shared context: `/Users/ajaynicolas/claude-plans/jsb-port-pl-0025-r1-shared-context.md`.
+This PR re-ports parity row pl-0025 (JSB routine routine 005c6100, `rand() * (1/32768) * param`) against jsb-native capture commit `66351f84a4e7b88060130fa7e5bfa691a6f5898b`, whose `out` now carries `value`. The Go port `scaledDraw` in `engine/internal/sim/bucketweights.go` already exists from merged PR 4198, and the shared-context measurement shows it already matches every record exactly. The work is the remainder: a new test that asserts the scaled result with exact equality, the one production edit the trace-pinned checker needs, and a new evidence record. Shared context: `/Users/ajaynicolas/claude-plans/jsb-port-pl-0025-r1-shared-context.md`.
 
 The main alternative was a test-only PR. The checker rejects it with `ported-not-in-diff`, and a doc-comment-only edit fails with `unexercised-change`. Architectural trade-offs gives the detail.
 

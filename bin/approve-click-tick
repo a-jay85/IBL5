@@ -143,9 +143,8 @@ outcome_message() {
     done < "$cdir/outcome"
     case "$rc" in
         0) printf 'PR #%s approved from Discord and armed for merge.' "$pr" ;;
-        4) printf 'PR #%s approval recorded but NOT armed: the post-plan verdict is not READY. Check the PR.' "$pr" ;;
-        5) printf 'PR #%s approval recorded but NOT armed: post-plan was still running at the timeout. Run bin/owner-approve %s --finish when it is done.' "$pr" "$pr" ;;
-        6) printf 'PR #%s Fix-first recorded: %s. After the fix is pushed, run bin/owner-approve %s --finish on the Mac.' "$pr" "$cond" "$pr" ;;
+        4) printf 'PR #%s NOT armed: owner-approve refused and sent its own DM with the reason. Check the PR.' "$pr" ;;
+        fix) printf 'PR #%s fix request posted: %s. Approve again after the fix lands.' "$pr" "$cond" ;;
         refused) printf 'Discord approve click for PR #%s was NOT run: %s' "$pr" "$result" ;;
         *) printf 'PR #%s owner-approve exited %s: %s' "$pr" "${rc:-unknown}" "${result:-no RESULT line}" ;;
     esac
@@ -291,7 +290,19 @@ run_one() {
     words="Discord ${label} button pressed by Discord user ${actor} at ${clicked_at} (click ${nonce:0:8})"
     opt="Discord button: ${label}"
     argv=("$pr" "$words" "--option=$opt")
-    if [ "$button" = "fix" ]; then argv+=("--fix-first=$cond"); fi
+
+    if [ "$button" = "fix" ]; then
+        # A fix request approves nothing and arms nothing: it only leaves a comment on the PR.
+        if "$GH_BIN" pr comment "$pr" --repo a-jay85/IBL5 --body "Owner asked for a fix before approving: $cond. Approve again after the fix lands." </dev/null >/dev/null 2>>"$cdir/run.log"; then
+            rc=fix; result='fix request posted'
+        else
+            rc=1; result='gh pr comment failed'
+        fi
+        printf 'rc=%s\nresult=%s\n' "$rc" "$result" > "$cdir/outcome"
+        dm "$(outcome_message "$cdir")"
+        mark_reported "$cdir"
+        return 0
+    fi
 
     oa_out=$("$OA_BIN" "${argv[@]}" </dev/null 2>>"$cdir/run.log") || rc=$?
     result=$(sed -n 's/^RESULT: *//p' <<< "$oa_out" | tail -1) || result=''

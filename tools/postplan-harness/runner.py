@@ -47,8 +47,6 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
 from harness import fidelity_delta
 from harness import conflict, conflict_report, fidelity_filefix
 from harness import armable as _armable_mod
-from harness import approval_ledger
-from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
@@ -102,8 +100,8 @@ from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, Run
                            PlanInfo, UsageLedger)
 from harness.thread_ingestion import run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, ReplayGit, classify_local_gate_denial,
-                                    is_stale_base, is_stale_lease)
+from harness.adapters.gitad import (ApprovalFrozen, LiveGit, MASTER_REVIEW_BASE, ReplayGit,
+                                    classify_local_gate_denial, is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
 from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_log_lines, timing_log_line, tracks_log_line
@@ -464,6 +462,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         purge_autoresolved_list(slug.replace("/", "-"))
         gh = LiveGh(out_dir, worktree, slug) if live else RecordingGh(out_dir)
         gh = usage_pause.dedupe_on_resume(gh, worktree, out_dir)   # ADR-0143 addendum: no double post on resume
+        git.approval_probe = gh.has_owner_approval  # post-plan never pushes to an owner-approved PR
         verifier = LiveVerify(worktree)
         if probe is None:
             probe = LiveProbe(repo_root=worktree)
@@ -592,9 +591,15 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             llm=llm, res=res)
         rebase_line = f"REBASE=not run ({mode} mode)"
         if live:
-            sha, rebase_line = _phase2_rebase(git, res, log)
-            if _shipped_before_rebase(res, git, gh, log):
-                return _finish(res, out_dir)
+            if _phase2_should_rebase(gh):
+                sha, rebase_line = _phase2_rebase(git, res, log)
+                if _shipped_before_rebase(res, git, gh, log):
+                    return _finish(res, out_dir)
+            else:
+                # A rebased head would not descend from the approved head, and the
+                # stacked follow-up (_stack_after_approval) can only stack on a descendant.
+                log("phase2: PR carries an owner approval; keeping the approved head")
+                rebase_line = "REBASE=skipped (owner-approved head)"
         res.meta_checks_ok = run_meta_checks_local(
             git, worktree or "", "origin/master", log, live=live,
             failures_out=res.meta_check_failures,
@@ -681,7 +686,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         res.conformance_fix = conformance_fix.remediate_missing(
             llm, git, plan, worktree, out_dir, confix_items,
             commit=lambda msg: _commit_with_gate_fix(
-                git, worktree, msg, log, phase="phase5.0-fix", llm=llm, res=res, ledger=True),
+                git, worktree, msg, log, phase="phase5.0-fix", llm=llm, res=res),
             push=lambda: _push_with_gate_fix(git, log, "phase5.0-fix", llm=llm,
                                              worktree=worktree, out_dir=out_dir,
                                              res=res, gh=gh,
@@ -939,7 +944,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         sr = same_run_threads.run_same_run_pass(
             gh, llm, git, worktree or ".", pr, pre_posting_ids, out_dir, log,
             commit=lambda msg: _commit_with_gate_fix(
-                git, worktree, msg, log, phase="phase4.5b", llm=llm, res=res, ledger=True),
+                git, worktree, msg, log, phase="phase4.5b", llm=llm, res=res),
             push=lambda: _push_with_gate_fix(git, log, "phase4.5b", llm=llm,
                                              worktree=worktree, out_dir=out_dir,
                                              res=res, gh=gh,
@@ -1200,7 +1205,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
             def _fr_commit(msg):
                 return _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
-                                             llm=None, res=res, ledger=True)
+                                             llm=None, res=res)
 
             def _fr_fidelity_fix(_remaining):
                 # `remediate` takes no timeout; the round's deadline check right after this
@@ -1356,7 +1361,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 pr=pr, log=log,
                 out_dir=out_dir,  # nit round saves replaced PR bodies here
                 commit=lambda msg: _commit_with_gate_fix(git, worktree, msg, log, phase="phase6.5-fix",
-                                                         llm=None, res=res, ledger=True),
+                                                         llm=None, res=res),
                 push=lambda: _push_with_gate_fix(git, log, "phase6.5-fix", llm=None, worktree=worktree,
                                                  out_dir=out_dir, res=res, gh=gh,
                                                  pr=(pr if isinstance(git, LiveGit) else None)))
@@ -1470,17 +1475,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                             Path(__file__).resolve().parent / "out"))
                 except Exception as exc_:  # evidence must never touch the run
                     log(f"phase6.5: fidelity evidence skipped ({type(exc_).__name__})")
-        if live and pr:
-            # After the posted verdict (the carry reads it) and before arming.
-            inputs, decision = _rearm_after_carry(
-                gh, git, llm, log, res, inputs, decision, worktree=worktree, pr=pr, plan=plan,
-                slug=slug, state_dir=_state_dir(out_dir, live, state_dir),
-                post_sticky=_post_sticky, ci_line=ci_line)
         if decision.armed:
             gh.pr_merge_auto(pr)
         elif pr:
-            # A held run is newer evidence than any arm, hand-set ones included.
-            gh.pr_disable_auto_merge(pr)  # held-run disarm
+            # A held run is newer evidence than any arm, hand-set ones included,
+            # except the owner's: an owner-approved PR keeps its arm.
+            _disarm_unless_approved(gh, pr, log, "phase6.5 held-run disarm")
         state.checkpoint("arm", res)
 
         if res.degraded_agents:
@@ -1534,7 +1534,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         def _disarm_before_fix_push() -> None:
             if decision.armed and pr and not fix_push_disarmed:
-                gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
+                if not _disarm_unless_approved(gh, pr, log, "phase7 disarm before a fix push"):
+                    return  # approved: the fix push itself is refused (ApprovalFrozen)
                 still_armed = getattr(gh, "pr_auto_merge_armed", None)
                 if still_armed is not None and still_armed(pr):
                     gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
@@ -1594,6 +1595,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         log("phase10: preview environment skipped — headless harness")
     except StackedChildAdopted as sc:
         _record_stacked_child(res, sc)
+    except ApprovalFrozen as af:
+        _stack_after_approval(gh, git, res, af, log, out_dir=out_dir, worktree=worktree)
     except HarnessError as e:
         merged = _already_shipped(e, git, gh, log)
         if merged is not None:
@@ -1973,7 +1976,8 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
     disagree; nothing downstream can reason about the head) and remote-unreachable
-    (GitHub is down; the run must reach exit 76)."""
+    (GitHub is down; the run must reach exit 76). ApprovalFrozen also escapes, so run()
+    stacks the fix on <branch>-after-approval."""
     t0 = time.monotonic()
     try:
         out = run_thread_ingestion(
@@ -1981,7 +1985,7 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
             outcome_log_path=outcome_log_path,
             include_outdated=True,   # Phase 4.5 re-runs drain outdated trusted threads left by earlier runs
             commit=lambda msg: _commit_with_gate_fix(
-                git, worktree, msg, log, phase="phase4.5", llm=llm, res=res, ledger=True),
+                git, worktree, msg, log, phase="phase4.5", llm=llm, res=res),
             push=lambda: _push_with_gate_fix(git, log, "phase4.5", llm=llm,
                                              worktree=worktree, out_dir=out_dir,
                                              res=res, gh=gh,
@@ -1993,6 +1997,8 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
             "condition (11) keeps the hold")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
                "error": _redact(f"{e.kind}: {e.detail}")}
+    except ApprovalFrozen:
+        raise  # run() stacks the fix on <branch>-after-approval
     except Exception as e:  # noqa: BLE001 - never block the run on this step
         log(f"phase4.5: thread ingestion failed ({e!r}); continuing")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
@@ -2240,7 +2246,7 @@ class StackedChildAdopted(Exception):
 def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
     """Disarm, stop the old-tree CI watch, drop the old-tree verdict, then raise."""
     if pr:
-        gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
+        _disarm_unless_approved(gh, pr, log, f"{phase} stacked child: disarm before restart")
     if bg_ci is not None:
         ciwatch.reap_background_watch(bg_ci)  # stacked child: stop the old-tree CI watch
     if pr:
@@ -2274,6 +2280,91 @@ def _record_stacked_child(res, sc) -> None:
     res.error = f"stacked-child-restart: {sc}"
     res.stacked_child_restart = (", ".join(f"#{n}" for n in sc.child_prs)
                                  + f" merged into this branch at {sc.remote_sha[:8]} ({sc.phase})")
+
+
+AFTER_APPROVAL_SUFFIX = "-after-approval"
+AFTER_APPROVAL_BACKLOG_LABEL = "maintenance"
+
+
+def _file_after_approval_backlog(title: str, body: str) -> str:
+    """File one backlog issue through bin/backlog new. Returns its URL, or "" on any failure."""
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        proc = subprocess.run([os.path.join(repo_root, "bin", "backlog"), "new",
+                               AFTER_APPROVAL_BACKLOG_LABEL, title, body],
+                              capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    m = re.search(r"https://github\.com/\S+/issues/\d+", proc.stdout)
+    return m.group(0) if m else ""
+
+
+def _record_after_approval(res, frozen, *, stack: str = "", stack_pr=None, issue: str = "",
+                           why: str = "") -> None:
+    """Terminal record of a fix that could not go to the owner-approved branch."""
+    res.terminal = TerminalState.APPROVED_STACKED
+    res.after_approval = {"approved_branch": frozen.branch, "approved_head": frozen.lease,
+                          "fix_head": frozen.head, "stack_branch": stack,
+                          "stack_pr": stack_pr, "backlog_issue": issue}
+    if stack_pr is None:
+        res.error_kind = "approved-stack-fallback"
+        res.error = f"approved-stack-fallback: {why}"
+
+
+def _stack_after_approval(gh, git, res, frozen, log, *, out_dir, worktree) -> None:
+    """The PR is owner-approved, so post-plan never pushes to it. Put the fix on a PR
+    stacked on the approved head (<branch>-after-approval). When HEAD does not descend
+    from the approved head, or the stack push / PR create fails, file one backlog issue
+    and send one DM instead. Nothing retries."""
+    try:
+        pr = res.pr_number or gh.pr_number()
+    except Exception:  # noqa: BLE001 - the number only labels the messages
+        pr = 0
+    stack = f"{frozen.branch}{AFTER_APPROVAL_SUFFIX}"
+    try:
+        commits = git._run("log", "--oneline", f"{frozen.lease}..{frozen.head}", check=False).strip()
+    except Exception:  # noqa: BLE001
+        commits = ""
+    commits = commits or "(commit list unavailable)"
+    log(f"approved: PR #{pr} carries human-approved; post-plan will not push to {frozen.branch}")
+    why = ""
+    if not git.is_ancestor(frozen.lease, frozen.head):
+        why = f"HEAD {frozen.head[:12]} does not descend from the approved head {frozen.lease[:12]}"
+    else:
+        try:
+            git.push_stack(stack)
+            git._run("config", f"branch.{stack}.iblBase", frozen.branch)
+            stack_gh = LiveGh(out_dir, worktree, stack)
+            body = (f"Post-plan fix commits made after the owner approved #{pr}:\n\n"
+                    f"```\n{commits}\n```\n\n"
+                    f"Stacked on #{pr}, which the owner approved. When #{pr} merges, GitHub "
+                    "retargets this PR to master and the next post-plan run on this branch rebases it.")
+            m = stack_gh.pr_create(f"fix: post-plan follow-up to #{pr}", body, frozen.branch)
+        except HarnessError as exc:
+            why = f"stacking on {stack} failed: {exc}"
+        else:
+            log(f"approved: fix went to #{m} ({stack}); #{pr} merges as approved")
+            _dm(f"post-plan: #{pr} is owner-approved, so its fix went to #{m} ({stack}). "
+                f"#{pr} merges as approved. To review #{m}: bin/wt-new --existing {stack}, "
+                "then bin/post-plan-now there.")
+            _record_after_approval(res, frozen, stack=stack, stack_pr=m)
+            return
+    log(f"approved: {why}; filing a backlog issue instead")
+    title = f"post-plan fix for owner-approved #{pr} could not stack"
+    body = (f"https://github.com/a-jay85/IBL5/pull/{pr}\n\n"
+            f"Post-plan made fix commits on #{pr} after the owner approved it, so it did not push "
+            "them (tools/postplan-harness/runner.py:"
+            f"{_stack_after_approval.__code__.co_firstlineno} _stack_after_approval). "
+            f"Failure scenario: {why}. "
+            f"The fix stays unpublished until someone applies it.\n\nCommits:\n```\n{commits}\n```\n\n"
+            f"Worktree: {worktree}")
+    url = _file_after_approval_backlog(title, body)
+    _dm(f"post-plan: #{pr} is owner-approved and its fix could not stack ({why}). "
+        + (f"Filed {url}." if url else "Filing the backlog issue failed too; the fix is in "
+           f"{worktree}."))
+    _record_after_approval(res, frozen, issue=url, why=why)
 
 
 def _review_reuse(restored, interdiff, stacked_restarts):
@@ -2373,13 +2464,29 @@ def _remap_line(path, line, reviewed: dict, positions: dict) -> tuple:
     return line, f"finding line outside every pre-fire hunk: {path}:{line}"
 
 
+def _disarm_unless_approved(gh, pr, log, site: str) -> bool:
+    """Disable auto-merge on pr unless it carries the owner's human-approved label, so
+    post-plan never undoes the owner's arm. A failed label read disarms as before: an
+    unknown approval must not leave a held PR armed. Returns True when it disarmed."""
+    try:
+        approved = gh.has_owner_approval()
+    except Exception as exc:  # noqa: BLE001 - unknown approval keeps the disarm
+        log(f"{site}: approval read failed ({type(exc).__name__}); disarming")
+        approved = False
+    if approved:
+        log(f"{site}: skipped, PR #{pr} carries an owner approval")
+        return False
+    gh.pr_disable_auto_merge(pr)
+    return True
+
+
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "") -> None:
     """Remote PR head was rewritten with different content. Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
-        gh.pr_disable_auto_merge(pr)
+        _disarm_unless_approved(gh, pr, log, f"{phase} divergence disarm")
     log(f"{phase}: ERROR {evidence}; failing closed (remote-head-diverged)")
     err = HarnessError("remote-head-diverged", f"{phase}: {evidence}")
     err.deleted_lease = deleted_lease
@@ -2403,6 +2510,20 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
     return sha, bg_ci
 
 
+def _approval_blocks_rebase(gh, log, site: str) -> bool:
+    """True when site must not rebase: the PR carries an owner approval, or the label
+    read failed. A rewritten head cannot stack on the approved one. Hand-rolled test
+    fakes without has_owner_approval count as unapproved."""
+    probe = getattr(gh, "has_owner_approval", None)
+    if probe is None:
+        return False
+    try:
+        return bool(probe())
+    except Exception as exc:  # noqa: BLE001 - unknown approval keeps the head
+        log(f"{site}: approval read failed ({type(exc).__name__}); not rebasing")
+        return True
+
+
 def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
                     *, run_started=None, stacked_restarts=0):
     """Bounded BEHIND resolution. Returns (sha, outcome). When the cap is spent
@@ -2422,6 +2543,11 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         if not strict:
             log("phase7: BEHIND but required checks are not strict — "
                 "leaving auto-merge armed")
+            return sha, outcome
+        if _approval_blocks_rebase(gh, log, "phase7"):
+            log("phase7: BEHIND re-rebase skipped to keep the owner-approved head; "
+                ".github/workflows/update-behind-prs.yml (ADR-0081) "
+                "carries the PR to merge")
             return sha, outcome
         if run_started is not None:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
@@ -2954,6 +3080,9 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             if not cifix_ship.master_dep_files_changed(worktree):
                 log("phase7 ci-fix: bun audit red; master has no package.json/bun.lock "
                     "change since merge-base - no catch-up")
+            elif _approval_blocks_rebase(gh, log, "phase7-dep"):
+                # fall through: a fix commit descends from the approved head and can stack
+                log("phase7 ci-fix: dep catch-up skipped to keep the owner-approved head")
             else:
                 try:
                     _refresh_and_reprove(git, log, "phase7-dep", _DEP_CATCHUP_KEY)
@@ -3054,7 +3183,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             stage = "commit"
             new = _commit_with_gate_fix(git, worktree,
                     cifix.CI_FIX_COMMIT_MSG.format(n=attempt), log, phase="phase7",
-                    llm=llm, res=res, ledger=True)
+                    llm=llm, res=res)
         except HarnessError as e:
             if e.kind in ("remote-head-diverged", _PR_MERGED_MID_FIX):
                 raise
@@ -3293,7 +3422,7 @@ def _recheck_armed_after_fix(git, gh, log, res, state, inputs, decision, *, live
         if cur_tree == inputs.current_tree:
             log("phase7 armed recheck: no fix push and the tree is unchanged, stays armed")
             return decision
-        gh.pr_disable_auto_merge(pr)      # the tree moved without a fix-loop push
+        _disarm_unless_approved(gh, pr, log, "phase7 armed recheck: tree moved without a fix-loop push")
     held = evaluate(dataclasses.replace(
         inputs, current_tree=cur_tree,
         reviewer_arming_holds=[*inputs.reviewer_arming_holds, _FIX_PUSH_HOLD]))
@@ -3987,68 +4116,6 @@ def _blind_amendments(gh, plan, pr, log, slug: str) -> tuple[list, str | None]:
     return backed, unplanned_scope.blind_plan_text(fidelity.PLAN_BLIND_MARKER, backed)
 
 
-_CARRY_STATES = ("no-label", "mismatch", "no-record")
-_CARRY_POLL_S = 15
-_CARRY_TIMEOUT_S = 900
-
-
-def _try_owner_approval_carry(pr, worktree, log) -> str:
-    """Run bin/owner-approve --carry and return its last RESULT word. Never raises."""
-    tool = Path(_armable_mod.HS_CLASSIFIER).parents[1] / "owner-approve"
-    try:
-        proc = subprocess.run([str(tool), str(pr), "--carry", f"--poll={_CARRY_POLL_S}"], cwd=str(worktree),
-                              capture_output=True, text=True, timeout=_CARRY_TIMEOUT_S)
-    except Exception as exc:
-        log(f"approval carry: {type(exc).__name__}")
-        return "error"  # carry crashed: keep the dropped state
-    lines = proc.stdout.splitlines()
-    for ln in lines:
-        if ln.startswith("owner-approve: not carried:"):
-            log(ln)
-    words = [ln[len("RESULT: "):].strip() for ln in lines if ln.startswith("RESULT: ")]
-    return words[-1] if words else "error"
-
-
-def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr, plan, slug,
-                       state_dir, post_sticky, ci_line):
-    """Phase 6.5: carry the owner approval onto this head once this run's verdict is posted.
-
-    `bin/owner-approve --carry` reads the posted verdict, so this runs after the first
-    post_sticky call. Returns (inputs, decision), both unchanged unless the carry succeeded.
-    """
-    if not callable(post_sticky) or inputs.owner_approval not in _CARRY_STATES:
-        return inputs, decision
-    if not any(c.number == 7 for c in decision.holds):
-        return inputs, decision  # (7) is not what holds this PR; skip the CI-record wait
-    if _try_owner_approval_carry(pr, worktree, log) != "carried":
-        return inputs, decision  # carry refused: the hold stands
-    labels = gh.pr_labels()  # the carry just added human-approved
-    plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
-    new = dataclasses.replace(
-        inputs, pr_labels=labels, llm_safety_holds=[],
-        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
-                                              branch=git.branch()))
-    preview = evaluate(new)
-    if preview.second_review_candidates:
-        new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,
-                                        second_review.spawner(llm, worktree))
-        preview = evaluate(new)
-    if not preview.holds:
-        verdict = llm.call("safety-verdict", "haiku",
-                           llm_calls.safety_verdict_prompt(new.classification, new.pr_title, preview),
-                           schemas.validate_safety_verdict)
-        new.llm_safety_holds = verdict["holds"]
-    nd = evaluate(new)
-    res.arm = nd
-    log("phase6.5 carry re-arm: " + ("ARMED" if nd.armed else
-                                     "HELD — " + "; ".join(f"({c.number}) {c.reason or c.name}"
-                                                           for c in nd.holds)))
-    if holdrepeat.structural_key(nd.conditions) != holdrepeat.structural_key(decision.conditions):
-        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log)
-    post_sticky(nd, ci_line, "phase6.5 carry")
-    return new, nd
-
-
 def _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=None):
     """The owner-approve approval bound to the current diff, or None (fail closed)."""
     armable = _armable_mod
@@ -4061,8 +4128,6 @@ def _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=None):
             return None
         comments = gh.pr_comments_json(pr)
         approval = unplanned_scope.approval_from_comments(comments, fp)
-        if approval is None:  # carry / fix-first scope fallback
-            approval = approval_carry.harness_evidence(comments, str(worktree), git.branch(), base_ref, fp, pr_body)
         return approval
     except Exception as exc:  # fail closed: no approval
         log(f"kept-downgrade: owner approval unreadable: {exc}")
@@ -4404,54 +4469,7 @@ def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
                                     failed_cmd=e.cmd or "git", log=log, redact=_redact)
 
 
-def _ledger_fp(git, worktree):
-    """Diff fingerprint of HEAD for the approval ledger, or None. Never raises."""
-    try:
-        base = _merge_target(git)
-        git.fetch_base(base)
-        return _armable_mod.current_diff_fingerprint(base, "HEAD", str(worktree))
-    except Exception:  # fail closed: no fingerprint, no link
-        return None
-
-
-def _head_sha(worktree) -> str:
-    try:
-        return subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], capture_output=True,
-                              text=True, timeout=30, check=True).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def _record_ledger_link(git, worktree, before, head_before, sha, log):
-    after = _ledger_fp(git, worktree)
-    if before is None or after is None:
-        log("approval ledger: fingerprint unavailable; no link recorded")
-        return
-    if before == after or not head_before:
-        return
-    try:
-        files = subprocess.run(["git", "-C", str(worktree), "diff", "--name-only", "--no-renames",
-                                head_before, sha], capture_output=True, text=True, timeout=60,
-                               check=True).stdout.splitlines()
-        branch = git.branch()
-    except (OSError, subprocess.SubprocessError):
-        log("approval ledger: changed files unreadable; no link recorded")
-        return
-    if not approval_ledger.append_link(str(worktree), branch, "fix", before, after, sha, files):
-        log("approval ledger: append failed; no link recorded")
-
-
-def _commit_with_gate_fix(git, worktree, message, log, *args, ledger: bool = False, **kwargs):
-    """Commit through the gate-fix path. ledger=True records the commit as post-plan's own."""
-    before = _ledger_fp(git, worktree) if ledger else None
-    head_before = _head_sha(worktree) if ledger else ""
-    sha = _commit_with_gate_fix_unrecorded(git, worktree, message, log, *args, **kwargs)
-    if ledger and sha:
-        _record_ledger_link(git, worktree, before, head_before, sha, log)
-    return sha
-
-
-def _commit_with_gate_fix_unrecorded(git, worktree, message, log, phase="phase2", *, llm=None,
+def _commit_with_gate_fix(git, worktree, message, log, phase="phase2", *, llm=None,
                                      res=None) -> str:
     """Commit-site gate fixer, outermost: same-commit fix, then ONE plain retry."""
     try:
@@ -5315,7 +5333,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     llm, git, out_dir, worktree or ".", packet, current_verdict_path,
                     master_sha, log=log,
                     commit=lambda msg: _commit_with_gate_fix(
-                        git, worktree, msg, log, phase="phase5.5", llm=llm, res=res, ledger=True),
+                        git, worktree, msg, log, phase="phase5.5", llm=llm, res=res),
                     # The same retrying push Phase 2 and both Phase 7 pushes (BEHIND, ci-fix) use, so a master that
                     # moved during the review + fix span gets one clean rebase per
                     # attempt instead of ending the loop on the hook's
@@ -6003,6 +6021,11 @@ def _log_snapshot_regens(git, log) -> None:
             log(f"phase2: {line}")
 
 
+def _phase2_should_rebase(gh) -> bool:
+    """False on an owner-approved PR: its head stays put so a fix can stack on it."""
+    return not gh.has_owner_approval()
+
+
 def _phase2_rebase(git, res, log) -> tuple[str, str]:
     """Phase 2 merge of origin/master, shared by the full path and rebase-only mode.
 
@@ -6137,6 +6160,9 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
             if not gh.pr_exists():
                 return _no("no open PR")
             pr = gh.pr_number()
+            if gh.has_owner_approval():
+                # rebase-only and red-ci-rescue both rebase and push; an approved head stays put
+                return _no("PR carries an owner approval")
         cur_fp = _hold_fingerprint(plan, worktree)
         if not cur_fp:
             return _no("no hold fingerprint (plan not found or fingerprint failed)")
@@ -6223,6 +6249,8 @@ def _red_ci_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode,
             pr = gh.pr_number()
             if gh.pr_auto_merge_armed(pr):
                 return _no("auto-merge is armed or unreadable")
+            if gh.has_owner_approval():
+                return _no("PR carries an owner approval")
         rec = holdrepeat.load_record(hr_dir, slug) or {}
         hold = ",".join(str(n) for n in sorted({e[0] for e in rec.get("hold_set") or []}))
         return True, "eligible", pr, hold, fp
@@ -6409,7 +6437,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
 
     def cleanup():
         info["ci_fix_ran"] = True
-        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
+        _disarm_unless_approved(gh, pr, log, "phase7 red-ci-rescue disarm")
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
         master = _merge_target(git)
@@ -6785,6 +6813,12 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         return (f"RESULT: post-plan FAILED — ERROR terminal=failed "
                 f"kind={res.error_kind or 'unknown'}: "
                 f"{_flat(res.error) or 'no detail'}{pr}")
+    if res.terminal == TerminalState.APPROVED_STACKED:
+        aa = res.after_approval or {}
+        where = (f"fix went to #{aa.get('stack_pr')} ({aa.get('stack_branch')})" if aa.get("stack_pr")
+                 else f"fix could not stack; backlog {aa.get('backlog_issue') or 'filing failed'}")
+        return (f"RESULT: post-plan complete — terminal=approved-stacked{pr} "
+                f"(owner-approved, not pushed); {where}.")
     if res.terminal == TerminalState.ALREADY_SHIPPED:
         return (f"RESULT: post-plan complete — terminal=already-shipped{pr} "
                 "(PR already merged); no action needed.")

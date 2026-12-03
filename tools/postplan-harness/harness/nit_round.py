@@ -21,6 +21,7 @@ import time
 from . import armable, comment_diff, fix_round, thread_ingestion
 from .fidelity import BACKLOG_ISSUES_URL, denied_local_gate_edits
 from .labels import NIT_CAP, REVIEW_AGENTS
+from .adapters.gitad import ApprovalFrozen
 from .state import HarnessError
 
 NIT_AGENTS = frozenset(k for k in REVIEW_AGENTS if k != fix_round.SECURITY_AGENT)
@@ -238,6 +239,8 @@ def maybe_run(*, res, inputs, decision, gh, llm, git, worktree, pr, log, commit,
         record["status"] = "done"
         log("nit round: " + summary_line(record))
         return _store(res, record)
+    except ApprovalFrozen:
+        raise  # keep the fix commit: run() stacks it on <branch>-after-approval
     except Exception as e:  # fail closed: undo, post nothing more, keep the verdict
         if isinstance(e, HarnessError) and getattr(e, "kind", "") == "nit-round-undo-failed":
             _restore_round_body(gh, pr, round_snap, out_dir, record, log)  # undo-failed: nothing was pushed

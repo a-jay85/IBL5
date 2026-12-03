@@ -303,7 +303,7 @@ def test_card_plan_blind_status():
     assert (amendments.card_lines([comment()], HEAD, plan_with(comment()), "4202", blind=True)[-1]
             == "     amendment: recorded")
     assert (amendments.card_lines([comment()], HEAD, PLAN, "4202", blind=True)[-1]
-            == "     amendment: MISSING (run bin/owner-approve 4202 --record-amendments)")
+            == "     amendment: MISSING (add the entry to the plan's ## Owner amendments section)")
 
 
 def test_card_cli_slug_blind(tmp_path):

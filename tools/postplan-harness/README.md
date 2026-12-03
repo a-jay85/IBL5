@@ -371,8 +371,8 @@ An outer time limit can stop the run during this wait. `bin/automouse/run` gives
 a whole post-plan run at most 90 minutes, and sometimes as little as 40. A run
 stopped that way ends without the rate-limit note.
 
-The wrapped calls are `LiveGit.fetch_base`, the lease `ls-remote`, `push` and
-`push_ff` in `harness/adapters/gitad.py`, the fetch and `ls-remote` helpers in
+The wrapped calls are `LiveGit.fetch_base`, the lease `ls-remote`, and `push`
+in `harness/adapters/gitad.py`, the fetch and `ls-remote` helpers in
 `harness/gitutil.py`, and `LiveGh._gh` in `harness/adapters/ghad.py`.
 `LiveGh._gh` retries only the argv shapes in `GH_RETRY_SAFE_SUBCOMMANDS` and
 `api` GET calls. `pr create`, `pr comment` and the reviews POST retry only with a

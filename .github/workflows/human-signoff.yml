@@ -577,7 +577,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
-      contents: read
+      contents: write
       issues: write
       pull-requests: write
     steps:
@@ -633,5 +633,14 @@ jobs:
           fi
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           if [ "$VERDICT" = "drop" ]; then
+            # Disarm before the label goes. A failed disarm keeps the label, so the
+            # next run sees it and drops again.
+            if am=$(gh pr view "$PR" --repo "$GH_REPO" --json autoMergeRequest --jq '.autoMergeRequest != null'); then
+              if [ "$am" = true ] && ! gh pr merge "$PR" --repo "$GH_REPO" --disable-auto; then
+                echo "::error::approval drop on #$PR stopped: auto-merge could not be disabled"; exit 1
+              fi
+            else
+              echo "::error::approval drop on #$PR stopped: auto-merge state could not be read"; exit 1
+            fi
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
           fi

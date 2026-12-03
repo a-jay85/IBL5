@@ -199,12 +199,23 @@ class ReviewBase:
 MASTER_REVIEW_BASE = ReviewBase("origin/master")
 
 
+class ApprovalFrozen(Exception):
+    """A post-plan push reached a PR that carries the owner's human-approved label.
+    Deliberately outside the HarnessError tree (like runner.StackedChildAdopted), so no
+    inner `except HarnessError` can swallow it; only run()'s outer handler catches it."""
+
+    def __init__(self, branch: str, lease: str, head: str):
+        super().__init__(f"{branch} carries an owner approval; post-plan never pushes to it")
+        self.branch, self.lease, self.head = branch, lease, head
+
+
 class LiveGit:
     def __init__(self, worktree: str, push_remote: str | None = None, llm=None,
                  state_dir: str | None = None):
         self.worktree = worktree
         self.state_dir = state_dir or ""  # "" = cost-guard marker dir unavailable
         self.push_remote = push_remote  # None = pushing disabled (typed failure)
+        self.approval_probe = None  # set by the runner: returns True when the PR carries human-approved
         self.llm = llm
         self.last_conflict_resolution: Optional["StackedRebaseResult"] = None
         # Unmerged paths captured at the moment a rebase stopped, BEFORE any abort clears
@@ -2196,6 +2207,18 @@ class LiveGit:
                                    f"but this worktree has no refs/remotes/{remote}/{branch}")
             lease = _ZERO_SHA
 
+        if self.approval_probe is not None:
+            try:
+                approved = self.approval_probe()
+            except Exception as exc:  # noqa: BLE001 - any read failure blocks the push
+                raise HarnessError("approval-unread",
+                                   f"could not read labels before pushing {branch}: {exc}") from exc
+            if approved:
+                head = self.head()
+                if head == lease:
+                    return  # in sync with the tracking ref: nothing to push or stack
+                raise ApprovalFrozen(branch=branch, lease=lease, head=head)
+
         def _push_once() -> None:
             rc, out = self._run_out("push", f"--force-with-lease=refs/heads/{branch}:{lease}",
                                     remote, f"HEAD:refs/heads/{branch}")
@@ -2215,30 +2238,27 @@ class LiveGit:
         netretry.call(_push_once, label=f"git push {remote} {branch}",
                       landed=lambda: self._remote_tip_is_head(remote, branch))
 
-    def push_ff(self) -> str:
+    def push_stack(self, stack_branch: str) -> None:
+        """Push HEAD to stack_branch with no force: a fast-forward or a no-op succeeds and a
+        diverged stack branch is rejected. Never pushes the current (approved) branch."""
         if not self.push_remote:
             raise HarnessError("push-disabled",
                                "no isolated push remote configured; live push requires install approval")
-        branch = self.branch()
-        if branch == "HEAD":
-            raise HarnessError("push-failed", "detached HEAD: refusing to push without a branch name")
+        if stack_branch == self.branch():
+            raise HarnessError("push-failed",
+                               f"refusing to push the approved branch {stack_branch} as a stack branch")
         remote = self.push_remote
+        cmd = f"git push {remote} HEAD:refs/heads/{stack_branch}"
+        rc, out = self._run_out("push", remote, f"HEAD:refs/heads/{stack_branch}")
+        if rc != 0:
+            if any(m in out for m in _LOCAL_GATE_MARKERS):
+                raise HarnessError("local-gate", f"git push: {out[:600]}", cmd=cmd, output=out)
+            raise HarnessError("push-failed", out[:600], cmd=cmd, output=out)
 
-        def _push_once() -> None:
-            rc, out = self._run_out("push", remote, f"HEAD:refs/heads/{branch}")
-            if rc != 0:
-                if any(m in out for m in _LOCAL_GATE_MARKERS):
-                    raise HarnessError("local-gate", f"git push: {out[:600]}",
-                                       cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
-                if netretry.is_remote_unreachable(("push",), out):
-                    raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND, out[:600],
-                                       cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
-                raise HarnessError("push-failed", out[:600],
-                                   cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
-
-        netretry.call(_push_once, label=f"git push {remote} {branch} (ff)",
-                      landed=lambda: self._remote_tip_is_head(remote, branch))
-        return self.head()
+    def is_ancestor(self, a: str, b: str) -> bool:
+        """True when commit a is an ancestor of (or equal to) commit b."""
+        rc, _ = self._run_out("merge-base", "--is-ancestor", a, b)
+        return rc == 0
 
 
 class ReplayGit:
@@ -2248,7 +2268,6 @@ class ReplayGit:
         self.fx = fixture
         self.commit_messages: list[str] = []
         self.pushes = 0
-        self.ff_pushes = 0
         self.meta_checks_calls: list[tuple[str, int]] = []
         self.drops: list[str] = []
         self.extra_dirty: list[str] = []      # paths a test wrote on disk (conformance fixer)
@@ -2369,10 +2388,6 @@ class ReplayGit:
     def push(self) -> None:  # replay: recorded as a count; ghad records PR intents
         self.pushes += 1
         return
-
-    def push_ff(self) -> str:  # replay: recorded as a count; no remote, so return ""
-        self.ff_pushes += 1
-        return ""
 
     def predict_rebase_conflict(self, base: str = "origin/master") -> tuple:
         # Replay mode has no live repo to probe; report clean so the probe is a no-op.

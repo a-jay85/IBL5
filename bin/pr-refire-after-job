@@ -31,7 +31,6 @@
 #              check passes, so a moved head means it passed.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).
 #   --log      log file (default: <dir of --result>/wN.out).
-#   --then-finish  after post-plan-now exits 0, run bin/owner-approve N --finish --detach.
 #
 # Without --launch it submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
 #   1. waits until FILE is non-empty or the pid is gone, then 30s more;
@@ -44,10 +43,9 @@
 #      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
 #      step 4 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
 #   6. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
-#   7. with --then-finish and the last post-plan-now exit 0, runs bin/owner-approve N --finish --detach (DM on non-zero).
 #
 # Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
-# job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
+# job that wrote no pid in 30 tries, 7 a waiter for N is already
 # live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
 # (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
@@ -64,7 +62,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 fi
 
 N="${1:-}"; shift || true
-PID=""; RESULT=""; PRE=""; WT=""; LOG=""; THEN_FINISH=0; PROMPT=""
+PID=""; RESULT=""; PRE=""; WT=""; LOG=""; PROMPT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pid) PID="${2:-}"; shift 2 || exit 2 ;;
@@ -73,7 +71,6 @@ while [ $# -gt 0 ]; do
     --pre-sha) PRE="${2:-}"; shift 2 || exit 2 ;;
     --wt) WT="${2:-}"; shift 2 || exit 2 ;;
     --log) LOG="${2:-}"; shift 2 || exit 2 ;;
-    --then-finish) THEN_FINISH=1; shift ;;
     *) echo "pr-refire-after-job: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -129,7 +126,7 @@ launch_job() {
   echo "pr-refire-after-job: prep job for #$N started (launchd job $jlabel, pid $jpid). Log: $STEM.log"
 }
 if [ -n "$PROMPT" ]; then
-  [ -z "$PID$PRE$WT$LOG" ] && [ "$THEN_FINISH" -eq 0 ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
+  [ -z "$PID$PRE$WT$LOG" ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
   [ -s "$PROMPT" ] || { echo "pr-refire-after-job: --launch prompt file is missing or empty: $PROMPT" >&2; exit 2; }
   jtimeout="${PRRA_JOB_TIMEOUT:-14400}"  # seconds before perl alarm stops the prep job's claude call
   case "$jtimeout" in ''|*[!0-9]*|0*) echo "pr-refire-after-job: PRRA_JOB_TIMEOUT must be a whole number of seconds above 0 with no leading zero: '$jtimeout'" >&2; exit 2 ;; esac
@@ -159,12 +156,6 @@ SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 
 if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
   # T3 Code SIGKILLs every process a session started when it releases the idle session; a launchctl submit job has launchd as parent and is never tracked.
-  # launchd drops CLAUDE_HEADLESS, so a detached --then-finish would get past owner-approve's headless guard.
-  if [ "$THEN_FINISH" -eq 1 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
-    echo "pr-refire-after-job: CLAUDE_HEADLESS is set. --then-finish needs an interactive session. Nothing started." >&2
-    printf 'RESULT: headless\n'
-    exit 3
-  fi
   # shellcheck source=bin/lib/launchd-job.sh
   . "$(dirname "$SELF")/lib/launchd-job.sh"
   label="com.ibl5.pr-refire-$N"
@@ -177,9 +168,8 @@ if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
   fi
   mkdir -p "$dir" || exit 2
   rm -rf "$script.once"
-  extra=""; [ "$THEN_FINISH" -eq 1 ] && extra=" --then-finish"
-  printf '#!/usr/bin/env bash\nPRRA_CHILD=1 %s %s --pid %s --result %s --pre-sha %s --wt %s --log %s%s\nrc=$?\nrm -f "$0"\nexit "$rc"\n' \
-    "$(shq "$SELF")" "$N" "$PID" "$(shq "$RESULT")" "$PRE" "$(shq "$WT")" "$(shq "$LOG")" "$extra" > "$script" && chmod +x "$script" || exit 2
+  printf '#!/usr/bin/env bash\nPRRA_CHILD=1 %s %s --pid %s --result %s --pre-sha %s --wt %s --log %s\nrc=$?\nrm -f "$0"\nexit "$rc"\n' \
+    "$(shq "$SELF")" "$N" "$PID" "$(shq "$RESULT")" "$PRE" "$(shq "$WT")" "$(shq "$LOG")" > "$script" && chmod +x "$script" || exit 2
   ljob_submit "$label" "$LOG" "$script" || { echo "pr-refire-after-job: launchctl submit failed for $label" >&2; exit 2; }
   echo "pr-refire-after-job: waiting on #$N (launchd job $label). Log: $LOG"
   exit 0
@@ -299,10 +289,4 @@ if [ "$rc" -eq 10 ] && db_down_after "$offset"; then
   log "wt-stack stop rc=$prc"
 fi
 [ "$rc" -ne 0 ] && dm "PR #$N: post-plan-now exited $rc$why. See $LOG"
-if [ "$rc" -eq 0 ] && [ "$THEN_FINISH" -eq 1 ]; then
-  "$(dirname "$SELF")/owner-approve" "$N" --finish --detach >> "$LOG" 2>&1
-  orc=$?
-  log "owner-approve --finish --detach rc=$orc"
-  [ "$orc" -ne 0 ] && dm "PR #$N: post-plan re-fired, but owner-approve --finish --detach exited $orc. See $LOG"
-fi
 exit 0

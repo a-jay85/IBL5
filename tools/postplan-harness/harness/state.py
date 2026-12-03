@@ -28,6 +28,7 @@ class TerminalState(str, Enum):
     REBASED_HELD = "rebased-held"            # rebase-only (prior hold human-only {3,7,8}, plus 12 or 18 with their owner-only
                                              # kind, fingerprint unchanged) or red-CI rescue (prior hold owner-only or human-only,
                                              # fingerprint unchanged); merged master, pushed, no review, never armed
+    APPROVED_STACKED = "approved-stacked"    # PR is owner-approved: the fix went to a stacked <branch>-after-approval PR (or a backlog issue)
     FAILED = "failed"                        # typed failure aborted the run
 
 
@@ -314,6 +315,7 @@ class RunResult:
     error_output_tail: Optional[str] = None    # last 4000 chars of that command's output (HarnessError.output)
     block_cause: Optional[str] = None          # RebaseBlockCause.render() of a rebase-conflict block; omitted from result.json when unset
     stacked_child_restart: Optional[str] = None   # adopted stacked child PRs that restarted this run
+    after_approval: Optional[dict] = None   # APPROVED_STACKED outcome: stack branch, stack PR or backlog issue; omitted when unset
     backlog_closes: Optional[str] = None   # "backlog#N, backlog#M" or "none" GitHub will close on merge; None = not checked; omitted from result.json when unset
     conflict_rung: Optional[str] = None        # first-pass | regen | opus-retry | session | sonnet-fix | exhausted; omitted when no conflict
     conflict_fix_summary: Optional[str] = None   # "sonnet-fix: ..." trail entry when the rung ran and the ladder still failed

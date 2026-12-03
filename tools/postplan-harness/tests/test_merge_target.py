@@ -328,7 +328,7 @@ def test_push_publickey_is_remote_unreachable(repo, tmp_path, monkeypatch):
                                                           monotonic=time.monotonic))
     _git_sub(tmp_path, monkeypatch, "push", _err(OUTAGE_GIT_STDERR, 128))
     with pytest.raises(HarnessError) as ei:
-        LiveGit(repo, push_remote="origin").push_ff()
+        LiveGit(repo, push_remote="origin").push()
     assert ei.value.kind == "remote-unreachable"
     assert "Permission denied (publickey)" in ei.value.output
 

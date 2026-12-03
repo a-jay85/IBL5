@@ -154,8 +154,8 @@ class TestRollupNamesInWorkflows:
 
 # ---- Phase 3a: adapter seam tests ----
 
-class TestPushFf:
-    def test_push_ff_never_forces(self, monkeypatch, tmp_path):
+class TestPushStack:
+    def test_push_stack_never_forces(self, monkeypatch, tmp_path):
         captured_argv = []
 
         def fake_run_out(self, *args):
@@ -169,11 +169,12 @@ class TestPushFf:
         monkeypatch.setattr(LiveGit, "head", lambda self: "abc123")
         monkeypatch.setattr(LiveGit, "_run_out", fake_run_out)
 
-        git.push_ff()
+        git.push_stack("test-branch-after-approval")
 
+        assert captured_argv
         assert not any(arg.startswith("--force") for arg in captured_argv)
 
-    def test_push_ff_maps_hook_denial_to_local_gate(self, monkeypatch, tmp_path):
+    def test_push_stack_maps_hook_denial_to_local_gate(self, monkeypatch, tmp_path):
         from harness.adapters.gitad import _LOCAL_GATE_MARKERS
 
         marker = next(iter(_LOCAL_GATE_MARKERS))
@@ -189,7 +190,7 @@ class TestPushFf:
         monkeypatch.setattr(LiveGit, "_run_out", fake_run_out)
 
         with pytest.raises(HarnessError) as exc_info:
-            git.push_ff()
+            git.push_stack("test-branch-after-approval")
         assert exc_info.value.kind == "local-gate"
 
 
@@ -221,9 +222,9 @@ class TestCiFixGatePathDeny:
                     return [".github/workflows/ci.yml", "ibl5/classes/Foo.php"]
                 return super().changed_files(base)
 
-            def push_ff(self):
-                events.append(("push_ff", None))
-                return super().push_ff()
+            def push(self):
+                events.append(("push", None))
+                return super().push()
 
         out = str(tmp_path / "out")
         # A rewatch entry is scripted so a (wrongly) continuing loop would consume it.
@@ -254,7 +255,7 @@ class TestCiFixGatePathDeny:
         assert len(caret_calls) == 1
         new_sha = f"replay-sha-{len(git.commit_messages)}"
         assert events[caret_calls[0]] == ("changed_files", f"{new_sha}^")
-        assert not any(e[0] == "push_ff" for e in events[caret_calls[0]:])
+        assert not any(e[0] == "push" for e in events[caret_calls[0]:])
 
 
 # ---------------------------------------------------------------------------

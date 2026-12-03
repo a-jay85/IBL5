@@ -29,9 +29,8 @@ from harness.state import HarnessError, RunResult, TerminalState
 # ---------------------------------------------------------------------------
 
 class CiFixGit:
-    """FakeGit from test_adr_draft_on_denial.py, extended for _ci_fix_loop. push() and
-    push_ff() share one scripted error queue and one counter, so a test stays valid
-    whichever of the two the loop calls."""
+    """FakeGit from test_adr_draft_on_denial.py, extended for _ci_fix_loop. push() reads
+    one scripted error queue and keeps one counter."""
 
     def __init__(self, push_errors=None, head_shas=None, proof_ok=True):
         self.push_errors = list(push_errors or [])
@@ -59,7 +58,6 @@ class CiFixGit:
         return ""
 
     def push(self): return self._push("push")
-    def push_ff(self): return self._push("push_ff")
 
     def capture_lostwork_pre(self, key): return True
     def fetch_base(self, base="origin/master"): self.fetches += 1
@@ -171,9 +169,6 @@ def _run(monkeypatch, tmp_path, git, gh, llm, *, failed, commit=("b" * 40,),
         return outcomes.pop(0) if outcomes else CiOutcome(-1, [], "exhausted")
 
     monkeypatch.setattr(runner, "_commit_with_gate_remediation", fake_commit)
-    # The approval-ledger fingerprint fetches the base. These tests count only the
-    # stale-base catch-up fetch, so the ledger reads no fingerprint here.
-    monkeypatch.setattr(runner, "_ledger_fp", lambda git_, worktree: None)
     monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
                         lambda *a, **kw: SimpleNamespace(action="noop", remote_sha="",
                                                          evidence=""))
@@ -643,6 +638,20 @@ def test_bun_audit_master_changed_catches_up_before_llm(monkeypatch, tmp_path):
     assert git.push_calls == ["push"]
     assert r.watched == ["c" * 40]
     assert r.res.ci_head == "c" * 40
+
+
+def test_bun_audit_owner_approved_skips_catchup(monkeypatch, tmp_path):
+    class ApprovedGh(CiFixGh):
+        def has_owner_approval(self):
+            return True
+
+    _dep_changed(monkeypatch, True)
+    git, llm = CiFixGit(head_shas=["b" * 40]), ScriptedLlm()
+    r = _run(monkeypatch, tmp_path, git, ApprovedGh(), llm, failed=[_BUN],
+             rewatch=[CiOutcome(0, [], "green")])
+    assert git.rebases == 0
+    assert len(llm.calls) == 1
+    assert _has(r.lines, "dep catch-up skipped")
 
 
 def test_bun_audit_master_unchanged_no_catchup(monkeypatch, tmp_path):

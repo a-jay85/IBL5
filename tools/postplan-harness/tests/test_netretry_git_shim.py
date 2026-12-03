@@ -173,7 +173,7 @@ def _bare_tip(bare):
 def test_shim_push_kex_once_then_succeeds(push_repo, monkeypatch, sleeps):
     git, clone, bare, log = push_repo
     monkeypatch.setenv("GIT_SHIM_FAIL_CMDS", "push")
-    assert git.push_ff() == _git(clone, "rev-parse", "HEAD")
+    git.push()
     assert _count(log, "push") == 2
     assert _bare_tip(bare) == _git(clone, "rev-parse", "HEAD")
     assert sleeps == [5.0]
@@ -198,7 +198,7 @@ def test_shim_push_repository_not_found_is_not_retried(push_repo, monkeypatch, s
     monkeypatch.setenv("GIT_SHIM_ALWAYS", "1")
     monkeypatch.setenv("GIT_SHIM_MSG", "fatal: repository not found")
     with pytest.raises(HarnessError) as ei:
-        git.push_ff()
+        git.push()
     assert ei.value.kind == "push-failed"
     assert _count(log, "push") == 1
     assert sleeps == []

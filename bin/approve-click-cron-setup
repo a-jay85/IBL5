@@ -4,7 +4,7 @@
 # Installs a Mac-local launchd LaunchAgent (com.ibl5.approve-click-tick) that runs
 # bin/approve-click-tick --tick every 180s. The plist points at the durable MAIN
 # checkout, never a worktree, which gets torn down. AbandonProcessGroup keeps launchd
-# from killing the detached owner-approve runner when the tick exits.
+# from killing the owner-approve runner when the tick exits.
 #
 # Usage:
 #   bin/approve-click-cron-setup --print-schedule   # emit the plist to stdout (no side effect)

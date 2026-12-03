@@ -158,9 +158,16 @@ def test_gate_rejects_armed_pr(tmp_path, gate_env):
     assert ok is False and pr is None
     assert why == "auto-merge is armed or unreadable"
     unarmed = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 7,
-                                    pr_auto_merge_armed=lambda pr: False)
+                                    pr_auto_merge_armed=lambda pr: False,
+                                    has_owner_approval=lambda: False)
     (ok, _why, pr, *_), _ = _gate(tmp_path, unarmed, live=True)
     assert ok is True and pr == 7
+    approved = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 7,
+                                     pr_auto_merge_armed=lambda pr: False,
+                                     has_owner_approval=lambda: True)
+    (ok, why, pr, *_), _ = _gate(tmp_path, approved, live=True)
+    assert ok is False and pr is None
+    assert why == "PR carries an owner approval"
 
 
 def test_gate_fails_closed_on_error(tmp_path, gate_env, monkeypatch):
@@ -192,7 +199,6 @@ class RescueGit:
     def push(self):
         self.pushes += 1
         return ""
-    push_ff = push
     def capture_lostwork_pre(self, key): return True
     def fetch_base(self, base="origin/master"): pass
     def rebase_onto(self, base="origin/master"): pass
@@ -295,7 +301,6 @@ def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
     monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **k: None)
     monkeypatch.setattr(runner, "_commit_with_gate_remediation",
                         lambda *a, **k: queued.pop(0) if queued else "")
-    monkeypatch.setattr(runner, "_ledger_fp", lambda git_, worktree: None)
     monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
                         lambda *a, **kw: types.SimpleNamespace(action="noop", remote_sha="",
                                                                evidence=""))

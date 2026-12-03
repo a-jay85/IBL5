@@ -19,6 +19,7 @@ import re
 from . import reviewcache
 from . import thread_ingestion
 from .labels import POSTED_BODY_LIMIT, render_body
+from .adapters.gitad import ApprovalFrozen
 from .state import HarnessError
 
 MAX_SAME_RUN_ROUNDS = 1          # asserted by test; the pass has no loop
@@ -143,6 +144,8 @@ def run_same_run_pass(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log,
         if e.kind in _PROPAGATE_KINDS:
             raise
         return _failed(e, log)
+    except ApprovalFrozen:
+        raise  # run() stacks the fix on <branch>-after-approval
     except Exception as e:  # noqa: BLE001 - any other fault acts on nothing
         return _failed(e, log)
     out["rounds"] = MAX_SAME_RUN_ROUNDS

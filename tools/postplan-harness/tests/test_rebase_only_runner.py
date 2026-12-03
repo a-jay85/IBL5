@@ -302,18 +302,27 @@ def test_gate_requires_open_pr_when_live(tmp_path, monkeypatch):
         str(tmp_path / "state"), "live", lines.append, plan=plan)
     assert ok is False and pr is None
     assert why == "no open PR"
-    gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242)
+    gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242,
+                                    has_owner_approval=lambda: False)
     ok, _, pr, hold = runner._rebase_only_gate(
         _StubGit(), gh_open, SLUG, str(wt), str(tmp_path / "out"), True,
         str(tmp_path / "state"), "live", lines.append, plan=plan)
     assert ok is True and pr == 4242 and hold == "7,8"
+    gh_approved = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242,
+                                        has_owner_approval=lambda: True)
+    ok, why, pr, _ = runner._rebase_only_gate(
+        _StubGit(), gh_approved, SLUG, str(wt), str(tmp_path / "out"), True,
+        str(tmp_path / "state"), "live", lines.append, plan=plan)
+    assert ok is False and pr is None
+    assert why == "PR carries an owner approval"
 
 
 def test_gate_fails_closed_on_error(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("boom")
     monkeypatch.setattr(holdrepeat, "rebase_only_eligible", boom)
-    gh = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242)
+    gh = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242,
+                                    has_owner_approval=lambda: False)
     lines = []
     ok, why, _, _ = runner._rebase_only_gate(
         _StubGit(), gh, SLUG, str(tmp_path), str(tmp_path / "out"), True,
@@ -498,7 +507,8 @@ def test_gate_fails_closed_when_fingerprint_raises(tmp_path, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("boom")
     monkeypatch.setattr(holdrepeat, "fingerprint", boom)
-    gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242)
+    gh_open = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 4242,
+                                    has_owner_approval=lambda: False)
     lines = []
     ok, why, _, _ = runner._rebase_only_gate(
         _StubGit(), gh_open, SLUG, str(wt), str(tmp_path / "out"), True,

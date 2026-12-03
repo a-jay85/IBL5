@@ -833,8 +833,8 @@ seam_case_approve_metachar() {
     FAKE_CLAIM_BODY="$(ap_claim_body fix "$cond")"
     ap_tick
     ap_wait_reported
-    ap_eq "approve-metachar: owner-approve argc is 4" "$(cat "$AP_LOGS/oa.argc" 2>/dev/null)" "4"
-    ap_eq "approve-metachar: the condition is one literal argv element" "$(sed -n 4p "$AP_LOGS/oa.log")" "[--fix-first=$cond]"
+    ap_eq "approve-metachar: owner-approve never ran" "$(wc -c < "$AP_LOGS/oa.log" | tr -d ' ')" "0"
+    ap_eq "approve-metachar: the condition is one literal gh argument" "$(grep -c -F -- "Owner asked for a fix before approving: $cond. Approve again" "$AP_LOGS/gh.log")" "1"
     if [ -e "$SENTINEL" ]; then seam_fail "approve-metachar: the sentinel file was created"; else seam_ok "approve-metachar: the sentinel file was never created"; fi
 }
 
@@ -877,13 +877,11 @@ seam_case_approve_run_twice() {
 seam_case_approve_fix_first() {
     ap_reset
     FAKE_CLAIM_BODY="$(ap_claim_body fix "rebase first HTTP=500")"
-    FAKE_OA_RC=6
-    FAKE_OA_RESULT="fix-first recorded"
     ap_tick
     ap_wait_reported
-    want "approve-fix-first: passes --fix-first" "$(cat "$AP_LOGS/oa.log")" "[--fix-first=rebase first HTTP=500]"
-    want "approve-fix-first: passes the Fix first option" "$(cat "$AP_LOGS/oa.log")" "[--option=Discord button: Fix first]"
-    want "approve-fix-first: the DM names the finish command" "$(cat "$AP_LOGS/dm.log")" "bin/owner-approve 4242 --finish"
+    want "approve-fix-first: gh holds the fix comment" "$(cat "$AP_LOGS/gh.log")" "Owner asked for a fix before approving: rebase first HTTP=500"
+    ap_eq "approve-fix-first: no owner-approve call" "$(wc -c < "$AP_LOGS/oa.log" | tr -d ' ')" "0"
+    want "approve-fix-first: the DM acks the fix request" "$(cat "$AP_LOGS/dm.log")" "fix request posted"
 }
 
 seam_case_approve_crash() {
@@ -950,7 +948,7 @@ seam_case_approve_cap() {
     FAKE_CLAIM_BODY="$(ap_claim_body fix "$exact")"
     ap_tick
     ap_wait_reported
-    ap_eq "approve-cap: a 300-char condition runs" "$(sed -n 4p "$AP_LOGS/oa.log")" "[--fix-first=$exact]"
+    want "approve-cap: a 300-char condition posts the fix comment" "$(cat "$AP_LOGS/gh.log")" "Owner asked for a fix before approving: $exact"
 }
 
 seam_case_approve_cntrl() {

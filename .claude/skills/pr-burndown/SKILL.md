@@ -46,16 +46,14 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - You tick a manual-test box, or run `bin/owner-approve`, only after the owner approves that specific PR in chat. Rule: `.claude/rules/auto-commit.md` § Owner approval comment. Nothing in this skill approves a PR on its own.
-- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --detach` right away as a foreground call. It returns at once with a log path. A launchd job then waits for a live post-plan run to end and arms only when the verdict covers the current head. When a job will push to the PR (a rebase, or a fix the owner asked for), pass `--fix-first="<what the job pushes>"` (no `--detach`) and run `--finish --detach` after the push. A plain approval carries to a new head when the PR's own changes are unchanged (a rebase, or post-plan merging master). It also carries across post-plan's own fix commits when they touch no gate file and the PR has no UI path. When the verdict covers an older tree than the head, the job re-runs post-plan once and arms only on a READY verdict for the head. On a fix-first `--finish` this happens after the prefire check passes on the fixed head, so the fix job does not need to fire post-plan itself. It refuses when a plain approval's own lines changed, or when the second verdict is stale too or NOT READY.
+- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --option="<the option picked>"` right away as a foreground call. When the owner wants a fix before approving, post the fix request with `gh pr comment N --repo a-jay85/IBL5 --body "Owner asked for a fix before approving: <condition>. Approve again after the fix lands."` and run `bin/owner-approve` after the fix lands.
 - Read the card's Owner approvals field before you recommend anything. An approval the owner already gave stays given.
-- Plain approval (`approve`): run `bin/owner-approve N --finish --detach`.
-- Fix-first approval, PR head unchanged: the fix has not landed. Launch the fix job the `condition:` line names.
-- Fix-first approval, PR head moved past it: run `bin/owner-approve N --finish --detach`.
-- A fix-first line that reads `amendment: MISSING` comes first. Run `bin/owner-approve N --record-amendments` before the fix job or the finish, so the reviewer sees the scope.
-- `--record-amendments` prints `RESULT: plan-blind` and exits 0 on a branch with no plan, which is a success. `RESULT: refused` and a `NOT RECORDED` card line mean a plan may exist and the amendment was not written.
+- Plain approval (`approve`): the PR is already approved. Nothing to run.
+- Fix request, PR head unchanged: the fix has not landed. Launch the fix job the request comment names.
+- Fix request, PR head moved past it: the fix landed. Ask the owner to approve again and run `bin/owner-approve N "<words>" --option="<the option picked>"` on their words.
 - No card may recommend undoing or reverting work an approval's Condition asked for. A kept bullet that says revert does not override the Condition.
-- Send no sign-off card for an approval the owner already gave. Run each finish as a foreground `bin/owner-approve N --finish --detach`. The job arms when the PR's diff still matches the approved one. Card the PR again only when the job refuses because the PR's own lines changed, and say on the card what changed since the approval.
-- When a PR is NOT READY and its only blockers sit in the PR body's kept-unplanned block, offer the owner `bin/owner-approve N "<words>" --detach` as the path. The approval accepts those listed items for the current diff and re-runs post-plan once. Never suggest a hand merge over the verdict.
+- Send no sign-off card for an approval the owner already gave. Card the PR again only when the PR's own lines changed since the approval, and say on the card what changed.
+- When a PR is NOT READY and its only blockers sit in the PR body's kept-unplanned block, offer the owner `bin/owner-approve N "<words>" --option="<the option picked>"` as the path. The script copies those listed items into the approval comment and arms auto-merge on the current head. It starts no post-plan run, so don't wait for a new verdict. Required checks still gate the merge. Never suggest a hand merge over the verdict.
 - Never touch a PR's worktree while a post-plan run is live in it. Check `launchctl list`
   first (Step 6 has the command). A run started from a terminal has no launchctl label,
   so also treat a `post-plan-running` label or a `pgrep -f <abs worktree path>` hit as
@@ -136,7 +134,7 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   the PR's own changes are unchanged. When that run ends, run
   `gh pr checks N --required`. If `human-signoff` still fails, put the PR in
   Decide now. If it passes, the PR has an owner approval and auto-merge is off,
-  run `bin/owner-approve N --finish --detach`.
+  run `bin/owner-approve N "<the owner's earlier words>" --option="<the option picked>"`.
 - `human-signoff check failing` on any other PR. The check is waiting for the
   owner, so give the PR its card in Step 3. Leave the check and the branch alone.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. It
@@ -146,7 +144,7 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   verdict. `bin/pr-wt-resolve N` prints the worktree path. If the PR has no
   worktree, make one with `bin/wt-new --existing <head branch>`. Run
   `(cd <abs worktree path> && bin/post-plan-now --auto)`. After the verdict posts,
-  run `bin/owner-approve N --finish --detach`. Put any other refusal reason in
+  run `bin/owner-approve N "<words>" --option="<the option picked>"`. Put any other refusal reason in
   Decide now and quote it.
 - `open review thread (...)`. Follow § Stalled armed PRs below.
 - `check failing` or `check cancelled` for any check other than `human-signoff`.
@@ -282,7 +280,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 ]}
 ```
 
-- Set `owner_call` to true when the owner has a decision on the PR (the Decide-now pile). Set it to false when the bot is handling the PR: a prep job, a live post-plan run, or a `bin/owner-approve N --finish`.
+- Set `owner_call` to true when the owner has a decision on the PR (the Decide-now pile). Set it to false when the bot is handling the PR: a prep job, a live post-plan run, or a post-plan re-fire after the owner asked for a fix.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review`, `easy_undo` and `your_ok`, at most four words each. A note shows only on a ❌ or 🚨 cell.
 - Write no hold codes such as "(7)". The script refuses them and strips any SHA.
@@ -344,7 +342,7 @@ check, and updates only that one (ADR-0081). Each armed PR gets updated once, wh
 turn comes.
 
 - **`BEHIND` with no conflict, and no job.** Don't rebase it. Once the PR is armed, the
-  merge line keeps it current. A Ship pick needs only `bin/owner-approve N "<words>" --detach`. Run it in this
+  merge line keeps it current. A Ship pick needs only `bin/owner-approve N "<words>" --option="<the option picked>"`. Run it in this
   session, with no job. When a job will push to a `BEHIND` PR anyway, the job rebases it
   (the Step 6 brief, step 2), because `bin/pre-push-adr-hook` refuses a push that lacks
   origin/master.
@@ -449,7 +447,7 @@ Owner decision on PR #N (branch <branch>), <date>: "<owner's words>". <What it c
 6. Do NOT run post-plan or /pr-ready. This session is headless and bin/post-plan-now refuses
    to start here. The parent session re-fires post-plan after you finish.
 7. <One of:>
-   - Ship: tick the manual boxes the owner confirmed. The parent session records the approval with `bin/owner-approve N "<words>" --fix-first="<what this job pushes>"` before the job starts. A plain approval refuses once the job changes the PR's own lines. After the last push in step 5, the watcher started with `--then-finish` (§ Follow-ups) runs `--finish --detach` itself. With no watcher, the parent session runs `bin/owner-approve N --finish --detach` as a foreground call. The script checks that the head moved past the recorded one, waits out any live post-plan run, runs `bin/lib/prefire-verify` in the worktree, then arms only on a READY verdict for the pushed head's tree.
+   - Ship: tick the manual boxes the owner confirmed. The parent session posts the fix request with `gh pr comment N --repo a-jay85/IBL5 --body "Owner asked for a fix before approving: <what this job pushes>. Approve again after the fix lands."` before the job starts. Approval comes after the last push in step 5, when the owner approves again.
      A plain approval is for a pick with no push.
      Master refuses any merge while a review thread is open (ci-gotchas.md § Conversation
      resolution). Before you report the PR as shipping, list its open threads. File each
@@ -508,12 +506,9 @@ can do it, and stop any watcher this session started (`TaskStop`).
 
   ```bash
   bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha>
-  # a PR with a fix-first approval adds --then-finish
-  bin/pr-refire-after-job N --pid "$(cat "$D/jobs/pN.pid")" --result $D/jobs/pN.result --pre-sha <sha> --then-finish
   ```
 
-  Run one of the two. With `--then-finish` the job runs `--finish --detach` itself after a
-  re-fire that exits 0. A skipped re-fire leaves the finish to the next `/pr-burndown` run.
+  A skipped re-fire leaves the follow-up to the next `/pr-burndown` run.
   The script runs as launchd job `com.ibl5.pr-refire-N`, logs to `$D/jobs/wN.out`, and
   fires only when the head moved and the result does not start with `blocked`. On a skip
   with no `.result`, the DM says "prep job exited with no result" and gives the exit code
@@ -528,9 +523,8 @@ can do it, and stop any watcher this session started (`TaskStop`).
   `$D/jobs/` file.
 - **The next `/pr-burndown` run.** Use it when the follow-up needs judgment and no owner
   call, such as reading a new verdict to decide between a re-fire and a fix job. Start the shell watcher
-  above for the re-fire. For a fix-first approval pass `--then-finish`, and the job runs
-  `--finish --detach` itself. The next run reads the new verdict and runs `--finish --detach`
-  on any open PR with an approval marker (§ Rules). Never launch a new T3 thread for a follow-up. The
+  above for the re-fire. The next run reads the new verdict and, for a PR whose owner asked
+  for a fix, asks the owner to approve again (§ Rules). Never launch a new T3 thread for a follow-up. The
   owner turned that off on 2026-11-23.
 - **This session.** Use it only while the owner is still answering cards and the job will
   land inside the hour.

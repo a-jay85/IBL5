@@ -76,7 +76,7 @@ The runner died after it began. Look at the PR comments for the owner approval, 
 
 ## Fix first
 
-The press records a condition of up to 300 characters. The runner calls `bin/owner-approve <N> --fix-first=<condition>`, and the DM says so. After the fix is pushed, run `bin/owner-approve <N> --finish` on the Mac.
+The press records a condition of up to 300 characters. The runner posts it on the PR as a fix request, and the DM says so. It approves nothing and arms nothing. After the fix lands, approve the PR again: run `bin/owner-approve <N> "<words>"` on the Mac.
 
 ## One-time check after deploy
 

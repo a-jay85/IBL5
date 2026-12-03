@@ -1,4 +1,4 @@
-"""LiveGit.push / push_ff retry transient failures through netretry, with a
+"""LiveGit.push retries transient failures through netretry, with a
 remote-tip landed check so a lost-reply push is never re-pushed."""
 from __future__ import annotations
 
@@ -109,14 +109,6 @@ def test_lease_read_retries_transient_ls_remote(monkeypatch, sleeps):
     assert len(pushes) == 1
     assert pushes[0][1] == f"--force-with-lease=refs/heads/b:{_ZERO_SHA}"
     assert sleeps == [5.0]
-
-
-def test_push_ff_landed_after_lost_reply_returns_head(monkeypatch, sleeps):
-    git = _git(monkeypatch, push=[(128, KEX)],
-               ls_remote=[(0, f"{HEAD}\trefs/heads/b")])
-    assert git.push_ff() == HEAD
-    assert _count(git, "push") == 1
-    assert sleeps == []
 
 
 def test_gitad_has_no_inline_transient_budget():

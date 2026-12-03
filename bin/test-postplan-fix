@@ -201,6 +201,15 @@ if [ "\$1 \$2 \$3" = "pr view 42" ]; then printf '%s\n' "$B_BLOCK"; exit 0; fi
 if [ "\$1 \$2 \$3" = "pr view 77" ]; then
     case "\$*" in
         *headRefName*) printf '%s\n' "$B_HR"; exit 0 ;;
+        # The push guard's label read: gh.labels.fail fails it, gh.approved adds the label.
+        # The launcher's real --jq filter runs over canned JSON.
+        *"--json labels --jq"*)
+            [ -e "$TMP/gh.labels.fail" ] && exit 1
+            expr=""
+            while [ \$# -gt 0 ]; do case "\$1" in --jq) expr="\$2"; shift ;; esac; shift; done
+            if [ -e "$TMP/gh.approved" ]; then lj='{"labels":[{"name":"human-approved"}]}'; else lj='{"labels":[{"name":"bug"}]}'; fi
+            printf '%s' "\$lj" | jq -r "\$expr"
+            exit 0 ;;
         *title,labels*)
             s="$TMP/gh.snap.before"
             if [ -e "$TMP/claude.args" ] && { [ -f "$TMP/gh.snap.after" ] || [ -f "$TMP/gh.snap.after.json" ]; }; then s="$TMP/gh.snap.after"; fi
@@ -996,7 +1005,7 @@ hr_reset() {
     rm -rf "$HR_STATE"; mkdir -p "$HR_STATE"
     hr_seed "$HR_STATE" "$HR_REASON"
     cp "$TMP/plan.orig" "$HR_PLANS/$B_HR.md"
-    rm -f "$TMP/dm.log" "$TMP/ppn.calls" "$TMP/launchctl.list" "$TMP/gh.snap.after" "$TMP/gh.snap.before.json" "$TMP/gh.snap.after.json" "$TMP/gh.lastcomment" "$TMP/gh.comment" "$TMP/gh.commentfail" "$TMP/gh.paged"
+    rm -f "$TMP/dm.log" "$TMP/ppn.calls" "$TMP/launchctl.list" "$TMP/gh.snap.after" "$TMP/gh.snap.before.json" "$TMP/gh.snap.after.json" "$TMP/gh.lastcomment" "$TMP/gh.comment" "$TMP/gh.commentfail" "$TMP/gh.paged" "$TMP/gh.approved" "$TMP/gh.labels.fail"
     printf 'Fix widget\tbug\tno\n' > "$TMP/gh.snap.before"
     unset CLAUDE_STUB_REPLY CLAUDE_STUB_EFFECT CLAUDE_STUB_STDERR CLAUDE_HEADLESS PPN_STUB_RC
     hr_env
@@ -1208,6 +1217,34 @@ need "post-plan args" ppn_has "args=--pr 77 --foreground"
 need "ledger outcome" ledger_has "fixed-refire-rc=0"
 need "refire line" has_s "$STDOUT" "holdrepeat refire rc=0"
 case_end holdrepeat-fixed-refires
+fi
+
+# 35a: an owner approval freezes the PR, so the fix commit never reaches origin.
+if should_run "push_refused_when_approved"; then
+hr_reset
+: > "$TMP/gh.approved"
+export CLAUDE_STUB_REPLY="$TMP/reply-hr-fixed" CLAUDE_STUB_EFFECT="$TMP/effects/hr-fix.sh"
+hr_run
+need "rc 21" test "$RC" = 21
+need "final line names the approved guard" final_is "$STDOUT" gave-up-approved
+need "DM names the approval" dm_has "carries an owner approval"
+need "origin unchanged" origin_is_tip
+need "no post-plan call" no_ppn
+case_end push_refused_when_approved
+fi
+
+# 35b: a label read that fails refuses the push (fail closed).
+if should_run "push_refused_when_labels_unread"; then
+hr_reset
+: > "$TMP/gh.labels.fail"
+export CLAUDE_STUB_REPLY="$TMP/reply-hr-fixed" CLAUDE_STUB_EFFECT="$TMP/effects/hr-fix.sh"
+hr_run
+need "rc 21" test "$RC" = 21
+need "final line names the unread guard" final_is "$STDOUT" gave-up-approval-unread
+need "DM names the unread labels" dm_has "could not read labels"
+need "origin unchanged" origin_is_tip
+need "no post-plan call" no_ppn
+case_end push_refused_when_labels_unread
 fi
 
 # 36 (a CLAUDE_HEADLESS=1 caller still re-fires: the launcher unsets it for the child)

@@ -215,7 +215,7 @@ def card_lines(comments: Sequence[dict], head: str, plan_text: Optional[str], pr
             elif fields is not None and fields.comment_id in recorded:
                 status = "recorded"
             else:
-                status = f"MISSING (run bin/owner-approve {pr} --record-amendments)"
+                status = "MISSING (add the entry to the plan's ## Owner amendments section)"
             before.append(f'     condition: "{us._condition_text(body)}"')
             after.append(f"     amendment: {status}")
         rows += before

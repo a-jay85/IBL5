@@ -77,3 +77,7 @@ Now `_oa_verdict refire` returns 11 for a fix-first `--finish` too. `bin/owner-a
 The script still arms only on a READY or READY WITH NOTES verdict whose tree equals the head's tree. The final verdict pass never re-fires, so a second stale verdict or a NOT READY verdict refuses. One call re-fires at most once.
 
 A fix-first record skips the diff-fingerprint test that a plain approval needs. A fix-first fix changes the PR's own lines by design, so the fingerprint cannot match. Prefire and the binding of the verdict to the head's tree do that job instead.
+
+## Update 2026-12-02: superseded by ADR-0314
+
+ADR-0314 replaces the waiter this ADR describes. `bin/owner-approve` now arms at once and reads no post-plan verdict. Its `--finish`, `--fix-first`, `--carry`, `--detach` and `--record-amendments` modes are gone. See `ibl5/docs/decisions/0314-owner-approval-freezes-pr.md`.

@@ -2093,8 +2093,7 @@ def test_phase7_fix_push_is_one_lease_push(monkeypatch, tmp_path):
         fixture=_red_fixture(ci_fix_rewatch=[{"exit": 0, "failed": []}]),
     )
     incident_git = _TwoShaLiveGit.instances[-1]
-    # The ci-fix push goes through the lease push (stale-base catch-up), never push_ff.
-    assert incident_git.ff_pushes == 0
+    # The ci-fix push goes through the lease push (stale-base catch-up), the only branch push.
     assert incident_git.pushes == green_git.pushes + 1
 
 

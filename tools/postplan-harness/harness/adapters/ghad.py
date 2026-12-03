@@ -282,6 +282,10 @@ class RecordingGh:
         labels = self.fixture.get("labels") or []
         return [l["name"] if isinstance(l, dict) else str(l) for l in labels]
 
+    def has_owner_approval(self) -> bool:
+        """True when the PR carries human-approved: post-plan then never pushes to it."""
+        return "human-approved" in (self.pr_labels() or [])
+
     def pr_state(self, pr: int | None = None) -> str:
         if pr is not None and pr != self.fixture.get("pr_number"):
             deps = self.fixture.get("dep_states") or {}
@@ -1062,6 +1066,18 @@ class LiveGh(RecordingGh):
 
     def pr_labels(self) -> list[str]:
         return [l.get("name", "") for l in self._fetch_meta().get("labels") or []]
+
+    def has_owner_approval(self) -> bool:
+        """True when the branch's open PR carries human-approved. No open PR yet means
+        False, so the first push still goes out. Unlike pr_labels (whose meta read
+        swallows errors), every read error here raises, so a push guard fails closed."""
+        rows = self._open_prs_for_branch()
+        if not rows:
+            return False
+        self._meta = None
+        self._meta = json.loads(self._gh("pr", "view", self.branch, "--json",
+                                         "number,title,body,headRefOid,labels,state"))
+        return "human-approved" in self.pr_labels()
 
     def pr_state(self, pr: int | None = None) -> str:
         if pr is None or pr == self.pr_number():

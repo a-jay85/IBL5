@@ -218,7 +218,7 @@ def _span(name):
 
 
 def test_commit_sites_use_gate_fix_wrapper():
-    b0, b1 = _span("_commit_with_gate_fix_unrecorded")  # the body that calls remediation
+    b0, b1 = _span("_commit_with_gate_fix")  # the body that calls remediation
     remediation = [p for p in _call_sites("_commit_with_gate_remediation")
                    if not b0 <= p < b1]
     assert len(remediation) == 1       # run_meta_checks_local, deliberately unwired

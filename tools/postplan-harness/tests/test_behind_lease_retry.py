@@ -189,6 +189,28 @@ def test_behind_once_then_clean(monkeypatch):
     assert gh.disarms == 0
 
 
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_behind_owner_approved_keeps_head(monkeypatch, read_fails):
+    """An approved PR (or an unreadable label) is never re-rebased or pushed."""
+    class ApprovedGh(FakeGh):
+        def has_owner_approval(self):
+            if read_fails:
+                raise HarnessError("gh", "HTTP 502")
+            return True
+
+    git = FakeGit()
+    gh = ApprovedGh(states=["BEHIND"], strict=True)
+    res = RunResult(terminal=TerminalState.SHIPPED_ARMED)
+    watched = _make_ci_patches(monkeypatch)
+    initial = CiOutcome(0, [])
+    sha, outcome = runner._resolve_behind(
+        git, gh, _noop_log, res, "/wt", 1, "sha-in", initial, "/out")
+    assert (sha, outcome) == ("sha-in", initial)
+    assert git.rebases == 0 and git.pushes == 0
+    assert watched == []
+    assert gh.disarms == 0
+
+
 def test_behind_three_times_cap(monkeypatch):
     """At the cap the PR stays armed: no disarm, no retry_cap, three re-rebases,
     and the hand-off line naming update-behind-prs / ADR-0081 is logged."""

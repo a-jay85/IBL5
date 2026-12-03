@@ -289,6 +289,6 @@ def test_card_prints_both_modes():
 
 def test_card_flags_missing_amendment():
     lines = amendments.card_lines([comment()], HEAD, PLAN, "4202")
-    assert lines[-1] == "     amendment: MISSING (run bin/owner-approve 4202 --record-amendments)"
+    assert lines[-1] == "     amendment: MISSING (add the entry to the plan's ## Owner amendments section)"
     assert amendments.card_lines([comment()], HEAD, None, "4202")[-1] == "     amendment: NOT RECORDED (no plan resolved; one may exist)"
     assert amendments.card_lines([comment(utype="Bot")], HEAD, PLAN, "4202") == ["Owner approvals: none"]

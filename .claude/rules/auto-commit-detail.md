@@ -1,6 +1,6 @@
 ---
 description: bin/owner-approve arming mechanics and the commit-nudge Stop hook. Lazy companion to auto-commit.md.
-last_verified: 2026-11-30
+last_verified: 2026-12-02
 paths:
   - "bin/owner-approve"
   - "bin/test-owner-approve"
@@ -11,23 +11,21 @@ no-adr: lazy companion holding text moved from auto-commit.md; no new decision s
 
 ## Owner-approve mechanics
 
-`bin/owner-approve` posts the comment first. It then waits out a live post-plan run and arms only on a READY verdict for the current tree. A NOT READY verdict blocked only by the PR's kept-unplanned block counts as accepted by the approval; the script re-runs post-plan once with `--state-changed`. An approval covers a kept finding when one approved line cites every changed file the finding cites, at the approved diff, so a reworded re-review still matches. A finding that cites no changed file is not covered. On a carried approval, `--finish` also accepts the kept items the approval listed. `resolve-pr-refs.py` injects the flags only on a typed prompt. A card pick or AskUserQuestion answer gets no injection; the run command and the `--fix-first` and `--finish` flags in `.claude/rules/auto-commit.md` § Owner approval comment cover that case. Usage and exit codes: script header.
+`bin/owner-approve N "<words>" [--option=<picked>]` reads the PR once, then fetches the base and the PR head from origin by explicit refspec, the way the CI `human-approved-fingerprint` job does. It computes the PR's own-diff fingerprint, posts the approval comment with that fingerprint in its marker, adds `human-approved` and runs `gh pr merge --squash --auto --match-head-commit <head>`. It reads no post-plan verdict and starts no post-plan run. It must run from a checkout of the repo, because the fingerprint needs git. A PR that already carries `human-approved` with auto-merge on gets nothing posted and exits 0.
 
-### Post-plan carry
+Any gh or git failure refuses with exit 4. A refusal sends one DM, posts no PR comment and removes a label the run added. A rerun posts a second approval comment and arms. A GitHub rate limit waits for the reset, at most 240 seconds per run. The kept-unplanned bullets in the PR body are copied into the approval comment. `resolve-pr-refs.py` reminds a typed prompt to run the script. A card pick or AskUserQuestion answer gets no reminder; the run command in `.claude/rules/auto-commit.md` § Owner approval comment covers that case. Usage and exit codes: script header.
 
-Post-plan carries an owner approval across its own fix commits. After it posts its verdict comment, the harness runs `bin/owner-approve N --carry` when a dropped approval is what holds the PR. The script re-adds `human-approved` only when three rules hold:
+### Post-plan on an approved PR
 
-- Every diff fingerprint step since the newest genuine approval is a link in the local approval ledger. The harness writes a link when it makes a fix commit, and the ledger sits under the git common dir, so no push can add one.
-- The verdict on the head is READY or READY WITH NOTES.
-- No linked file is under `LOCAL_GATE_PATH_PREFIXES` in `tools/postplan-harness/harness/fidelity.py`, which now lists `bin/owner-approve`.
+An approval freezes the PR. Post-plan never pushes to a branch whose PR carries `human-approved`:
 
-A PR that touches a UI path never carries. The CI `human-approved-fingerprint` job still decides: it keeps the label only on a bot record equal to the current fingerprint. The carry never arms and never waits. Its last line is `RESULT: carried`, `RESULT: carry-unchanged` (exit 0) or `RESULT: not-carried` (exit 4, nothing posted), and bad flags exit 2. A carry comment never counts as an approval.
+- In the harness, `LiveGit.push` reads the label before each push. On an approved PR it raises `ApprovalFrozen`, and a label read that fails blocks the push.
+- `bin/postplan-fix` reads the label before its push and rejects the push on an approved PR or an unreadable label.
+- Phase 2 skips its rebase on an approved PR, so a fix commit descends from the approved head.
 
-A fix-first `--finish` records the files the fix changed. A kept-unplanned line that cites only those files, gate files excluded, then counts as owner-requested scope. So `--finish` may re-fire post-plan once.
+A fix found after the approval goes to the stacked branch `<branch>-after-approval`. The harness pushes it with no force, opens or reuses a PR based on the approved branch, and sends one DM naming both PRs. The approved PR merges as approved. When it merges, GitHub retargets the stacked PR to master. When the fix commit does not descend from the approved head, or the stacked push or PR fails, the harness files one backlog issue and sends one DM.
 
-### Detached mode
-
-`bin/owner-approve N "<words>" --detach` posts the approval from the session. It then submits launchd job `com.ibl5.owner-approve-N`, which runs `bin/owner-approve N --finish`. The log is `~/Library/Caches/com.ibl5.owner-approve/owner-approve-N.log`. The job DMs the owner on every exit except an armed one. A second `--detach` while the job is listed exits 7 and posts nothing. A `--fix-first` posted while the job waits makes the job refuse before it arms. A failed launch leaves the approval in place, and `bin/owner-approve N --finish --detach` resumes it. `bin/approve-click-tick` keeps the foreground form. The script avoids `nohup` because a `nohup` child dies with the Bash tool's process group. Closing the session no longer cancels a waiting approval. To cancel it, run `launchctl remove com.ibl5.owner-approve-N`. When GitHub rate-limits a call, the waiter sleeps until the reset and re-checks the PR before it arms. Its rate-limit waits share one deadline, set by `--timeout` (3600 seconds by default) and counted from the job's start. Time spent waiting on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none. The job refuses to arm when a limit outlasts the time left. It also refuses when a re-check after a wait fails, such as on a moved head. Both refusals DM the owner.
+CI's `human-approved-fingerprint` job is the only thing that drops an approval. It keeps the label while the PR's own-diff fingerprint equals the approved one, so a rebase or a master merge keeps it. New code in the own diff drops the label and turns auto-merge off.
 
 ## Commit-nudge Stop hook
 

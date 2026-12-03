@@ -872,6 +872,11 @@ LAST line of the final message."
     fi
     # 3. Push: fast-forward only, no force of any kind. Step 4 above proved HEAD0 == origin/$branch.
     if [ "$HR_COMMITTED" = 1 ]; then
+        # An owner approval freezes the PR: post-plan never pushes to it. A failed read refuses.
+        if ! hr_lbl="$(gh pr view "$PR" --repo a-jay85/IBL5 --json labels --jq '[.labels[].name] | index("human-approved") != null' 2>/dev/null)"; then
+            _hr_reject approval-unread "could not read labels on #$PR"
+        fi
+        [ "$hr_lbl" = false ] || _hr_reject approved "PR #$PR carries an owner approval; post-plan never pushes to it"
         if ! git -C "$WT" push -q origin "HEAD:refs/heads/$branch" >/dev/null 2>"$HR_TMP/push.err"; then
             _hr_reject push "$(tr '\n' ' ' < "$HR_TMP/push.err" | cut -c1-200)"
         fi

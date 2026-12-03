@@ -1522,7 +1522,7 @@ mkdir -p "$HOME/claude-plans"
 printf '# Plan\n\n## Phase 1: x\n\nDo x.\n' > "$HOME/claude-plans/oa-card-323.md"
 run_triage "$FIX" --card 323
 assert_status "OA4 card_owner_approvals_flags_missing_amendment exit 0" 0 "$ST"
-assert_match  "OA4 names the backfill command" '^     amendment: MISSING \(run bin/owner-approve 323 --record-amendments\)$' "$OUT"
+assert_match  "OA4 points at the plan section" '^     amendment: MISSING \(add the entry to the plan'\''s ## Owner amendments section\)$' "$OUT"
 python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness import amendments; sys.exit(amendments.main(sys.argv[2:]))' \
     "$SCRIPT_DIR/../tools/postplan-harness" append --plan "$HOME/claude-plans/oa-card-323.md" \
     --comments "$FIX/comments-323.json" >/dev/null

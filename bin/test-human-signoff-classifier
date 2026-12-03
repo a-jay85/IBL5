@@ -686,6 +686,54 @@ fp30 pr pr; rc=$?
 expect "fp: empty diff returns rc 1" 1 "$rc"
 if [ -z "$LAST_OUT" ]; then h_pass "fp: empty diff returns rc 1 and prints nothing"; else h_fail "fp: empty diff returns rc 1 and prints nothing" "got [$LAST_OUT]"; fi
 
+# ---- binary diffs: fingerprint stable across rebase and merge, own change drops ----
+RB="$T/rbin"
+h_git_repo "$RB"
+gb() { git -C "$RB" -c user.name=t -c user.email=t@t "$@"; }
+fpb() { LAST_OUT=$(cd "$RB" && bash -c "set -euo pipefail; source '$LIB'; hs_diff_fingerprint \"\$1\" \"\$2\"" _ "$1" "$2" 2>&1); }
+echo base > "$RB/m.txt"
+gb add -A && gb commit -q -m M0
+gb branch -M master
+gb checkout -q -b binpr
+for n in 1 2 3 4 5; do { printf '\0'; head -c 4096 /dev/urandom; } > "$RB/img$n.png"; done  # leading NUL: git always treats it as binary
+gb add -A && gb commit -q -m H1
+H1=$(gb rev-parse HEAD)
+fpb master binpr
+FPB1="$LAST_OUT"
+gb checkout -q master
+echo newer > "$RB/m2.txt"
+gb add -A && gb commit -q -m M1
+gb checkout -q -b binmerge "$H1"
+gb merge -q --no-edit master
+gb checkout -q binpr
+gb rebase -q master
+fpb master binpr
+FPB2="$LAST_OUT"
+fpb master binmerge
+FPB3="$LAST_OUT"
+same "binary_rebase_keeps_fp: rebase keeps the fingerprint" "$FPB1" "$FPB2"
+same "binary_rebase_keeps_fp: merging master keeps the fingerprint" "$FPB1" "$FPB3"
+REC_B="$T/rec-bin.json"
+comment_json "github-actions[bot]" Bot "2026-10-18T00:00:01Z" "$(record_body "$FPB1")" | jq -s . > "$REC_B"
+run_approval synchronize "" not-ui human-approved "$FPB2" "$REC_B"; rc=$?
+expect "binary_rebase_keeps_fp: eval -> rc 0" 0 "$rc"
+want "binary_rebase_keeps_fp: eval -> keep" "$LAST_OUT" "VERDICT=keep"
+# flip one byte (offset 100) of img3.png: write a different value than is there
+OLDB=$(dd if="$RB/img3.png" bs=1 skip=100 count=1 2>/dev/null | od -An -tu1 | tr -d ' ') || OLDB=0
+printf "\\$(printf '%03o' $(( (OLDB + 1) % 256 )))" | dd of="$RB/img3.png" bs=1 seek=100 conv=notrunc 2>/dev/null
+gb add -A && gb commit -q -m "flip one byte"
+fpb master binpr
+FPB4="$LAST_OUT"
+differ "binary_own_change_drops_fp: one flipped byte changes the fingerprint" "$FPB2" "$FPB4"
+# CI and every recorded approval use these exact diff flags. Dropping one (--binary
+# included) changes the id of a binary diff and mismatches every recorded approval.
+FPB_PIN=$(cd "$RB" && git diff --no-color --no-ext-diff --no-textconv --binary --no-renames \
+    --diff-algorithm=myers -U0 master...binpr -- | git patch-id --verbatim) || FPB_PIN=''
+same "binary_fp_pins_diff_flags: fingerprint is the patch-id of the --binary diff" "${FPB_PIN%% *}" "$FPB4"
+run_approval synchronize "" not-ui human-approved "$FPB4" "$REC_B"; rc=$?
+expect "binary_own_change_drops_fp: eval -> rc 0 (non-UI drop)" 0 "$rc"
+want "binary_own_change_drops_fp: eval -> drop" "$LAST_OUT" "VERDICT=drop REASON=mismatch"
+
 # ---- hs_approval_state (post-plan condition 7 owner approval) ----
 # run_state <base> <head> <comments_file> <labels_csv> — prints STATE=<token> STATE_RC=<rc>.
 run_state() {
@@ -1140,9 +1188,10 @@ else
 fi
 if [ -n "$write_to" ]; then h_pass "wf: write job has timeout-minutes"; else h_fail "wf: write job has timeout-minutes" "none"; fi
 # A job-level permissions block zeroes every scope it omits, so the write job's
-# checkout of the shared lib needs contents: read.
+# checkout of the shared lib needs contents: read (write also passes: the drop
+# path runs gh pr merge --disable-auto).
 write_perms=$(awk '/^    permissions:$/ {f=1; next} f && /^      / {print; next} f {exit}' <<< "$WRITE_BLOCK")
-if command grep -qxF '      contents: read' <<< "$write_perms"; then
+if command grep -qxE '      contents: (read|write)' <<< "$write_perms"; then
     h_pass "wf: write job grants contents: read for its checkout"
 else
     h_fail "wf: write job grants contents: read for its checkout" "permissions=[$write_perms]"

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Boxscore;
 
+use Boxscore\Contracts\AllStarTeamRepositoryInterface;
+use Boxscore\Contracts\BoxscoreAuditRepositoryInterface;
 use Boxscore\Contracts\BoxscoreProcessorInterface;
+use Boxscore\Contracts\BoxscoreRepositoryInterface;
 use Boxscore\Contracts\ProgressReporterInterface;
 use Boxscore\FlushProgressReporter;
 use JsbParser\ScoFileParser;
@@ -27,8 +30,8 @@ class BoxscoreProcessor implements BoxscoreProcessorInterface
     public const DEFAULT_HOME_NAME = 'Team Home';
 
     protected \mysqli $db;
-    protected BoxscoreRepository $repository;
-    private BoxscoreAuditRepository $auditRepository;
+    protected BoxscoreRepositoryInterface $repository;
+    private BoxscoreAuditRepositoryInterface $auditRepository;
     protected Season $season;
     private ?LeagueContext $leagueContext;
     private ProgressReporterInterface $progressReporter;
@@ -38,15 +41,15 @@ class BoxscoreProcessor implements BoxscoreProcessorInterface
 
     public function __construct(
         \mysqli $db,
-        ?BoxscoreRepository $repository = null,
+        ?BoxscoreRepositoryInterface $repository = null,
         ?Season $season = null,
         ?LeagueContext $leagueContext = null,
         ?ProgressReporterInterface $progressReporter = null,
         ?RegularSeasonGameProcessor $regularSeasonProcessor = null,
         ?RisingStarsGameProcessor $risingStarsProcessor = null,
         ?AllStarGameProcessor $allStarProcessor = null,
-        ?BoxscoreAuditRepository $auditRepository = null,
-        ?AllStarTeamRepository $allStarRepository = null,
+        ?BoxscoreAuditRepositoryInterface $auditRepository = null,
+        ?AllStarTeamRepositoryInterface $allStarRepository = null,
     ) {
         $this->db = $db;
         $this->leagueContext = $leagueContext;

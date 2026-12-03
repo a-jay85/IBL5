@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# <!-- no-adr: harness for bin/check-css-var-fallback; no new architectural boundary -->
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-css-var-fallback (the CSS var() fallback gate).
+#
+# The two acceptance fixtures copy the sites that the two review threads on PR #2515
+# flagged: a `body` rule and a `.nuke-block-inner` rule that read var(--page-bg) with no
+# fallback (backlog a-jay85/IBL5-backlog#1617). They are inline because CI checks out one
+# commit and cannot read that history.
+#
+# Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
+# Usage: bin/test-check-css-var-fallback [case ...]   (no args = every case; unknown case name = exit 2)
+
+PASS=0
+FAIL=0
+
+ok() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-css-var-fallback"
+WORK=$(mktemp -d); trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+mk_tree() { d="$WORK/$1"; mkdir -p "$d/ibl5/design" "$d/ibl5/classes" "$d/bin"
+            printf '# fixture allowlist\n' > "$d/bin/css-var-fallback-setters.txt"; }
+run_gate() { set +e; OUT=$("$GATE" "$@" </dev/null 2>&1); RC=$?; set -e; }
+
+want_rc() { # label want_rc
+    if [ "$RC" -eq "$2" ]; then ok "$1: exit $2"; else fail "$1: want exit $2, got $RC (output: $OUT)"; fi
+}
+want() { # label token
+    if grep -qF -- "$2" <<< "$OUT"; then ok "$1: output has '$2'"; else fail "$1: output lacks '$2' (output: $OUT)"; fi
+}
+dont() { # label token
+    if grep -qF -- "$2" <<< "$OUT"; then fail "$1: output holds '$2' (output: $OUT)"; else ok "$1: output lacks '$2'"; fi
+}
+CLEAN=$'.a { color: red; }\n'
+
+case_body_page_bg() {
+    mk_tree body_page_bg
+    printf 'body {\n    background-color: var(--page-bg);\n}\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc body_page_bg 1
+    want body_page_bg "ibl5/design/base.css:2: var(--page-bg) has no fallback"
+}
+case_nuke_block_inner() {
+    mk_tree nuke_block_inner
+    printf '.nuke-block-outer {\n    --nuke-block-frame: #333;\n    border: 1px solid var(--nuke-block-frame);\n}\n.nuke-block-inner {\n    background-color: var(--page-bg);\n}\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc nuke_block_inner 1
+    want nuke_block_inner "ibl5/design/base.css:6: var(--page-bg) has no fallback"
+    dont nuke_block_inner "var(--nuke-block-frame) has no fallback"
+}
+case_fallback_passes() {
+    mk_tree fallback_passes
+    printf 'body { background-color: var(--page-bg, transparent); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc fallback_passes 0
+    want fallback_passes "OK (1 CSS files"
+}
+case_declared_elsewhere() {
+    mk_tree declared_elsewhere
+    mkdir -p "$d/ibl5/design/components"
+    printf '.a { --x: red; }\n' > "$d/ibl5/design/components/a.css"
+    printf '.b { color: var(--x); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc declared_elsewhere 0
+    dont declared_elsewhere "has no fallback"
+}
+case_at_property() {
+    mk_tree at_property
+    printf "@property --y { syntax: '<color>'; inherits: false; initial-value: red; }\n.c { color: var(--y); }\n" > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc at_property 0
+    dont at_property "var(--y)"
+}
+case_nested_inner_flagged() {
+    mk_tree nested_inner_flagged
+    printf '.a { color: var(--outer, var(--undeclared)); }\n.b { color: var(--outer, var(--z, red)); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc nested_inner_flagged 1
+    want nested_inner_flagged "var(--undeclared) has no fallback"
+    dont nested_inner_flagged "var(--outer) has no fallback"
+    dont nested_inner_flagged "var(--z)"
+}
+case_comment_ignored() {
+    mk_tree comment_ignored
+    printf '/* var(--ghost) */\n.a { color: red; }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc comment_ignored 0
+    dont comment_ignored "--ghost"
+}
+case_string_ignored() {
+    mk_tree string_ignored
+    printf '.a::before { content: "var(--ghost)"; }\n.b::after { content: '"'"'var(--ghost)'"'"'; }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc string_ignored 0
+    dont string_ignored "--ghost"
+}
+case_decl_prefix_near_miss() {
+    mk_tree decl_prefix_near_miss
+    printf '.a { --ghost-color: red; }\n.b { color: var(--ghost); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc decl_prefix_near_miss 1
+    want decl_prefix_near_miss "var(--ghost) has no fallback"
+}
+case_myvar_near_miss() {
+    mk_tree myvar_near_miss
+    printf '.e { width: myvar(--ghost); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc myvar_near_miss 0
+    dont myvar_near_miss "--ghost"
+}
+case_allowlisted_setter() {
+    mk_tree allowlisted_setter
+    printf -- '--card-text ibl5/classes/Card.php\n' >> "$d/bin/css-var-fallback-setters.txt"
+    printf '<?php $s = '"'"';--card-text:#'"'"' . $c;\n' > "$d/ibl5/classes/Card.php"
+    printf '.c { color: var(--card-text); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc allowlisted_setter 0
+    want allowlisted_setter "1 allowlisted properties"
+}
+case_setter_prefix_only() {
+    mk_tree setter_prefix_only
+    printf -- '--card-text ibl5/classes/Card.php\n' >> "$d/bin/css-var-fallback-setters.txt"
+    printf '<?php $s = '"'"';--card-text-muted:#'"'"' . $c;\n' > "$d/ibl5/classes/Card.php"
+    printf '.c { color: var(--card-text); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc setter_prefix_only 1
+    want setter_prefix_only "setter ibl5/classes/Card.php no longer mentions --card-text"
+}
+case_setter_missing() {
+    mk_tree setter_missing
+    printf -- '--card-text ibl5/classes/Gone.php\n' >> "$d/bin/css-var-fallback-setters.txt"
+    printf '%s' "$CLEAN" > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc setter_missing 2
+    want setter_missing "is missing or unreadable"
+}
+case_setter_is_css() {
+    mk_tree setter_is_css
+    printf -- '--page-bg ibl5/themes/IBL/style/style.css\n' >> "$d/bin/css-var-fallback-setters.txt"
+    printf '%s' "$CLEAN" > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc setter_is_css 2
+    want setter_is_css "is a CSS file"
+}
+case_allowlist_malformed() {
+    mk_tree allowlist_malformed
+    printf -- '--a b c\n' >> "$d/bin/css-var-fallback-setters.txt"
+    printf '%s' "$CLEAN" > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc allowlist_malformed 2
+    want allowlist_malformed "malformed allowlist line"
+}
+case_unterminated_comment() {
+    mk_tree unterminated_comment
+    printf '.a { color: red; }\n/* open\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc unterminated_comment 2
+    want unterminated_comment "unterminated comment in ibl5/design/base.css"
+}
+case_unterminated_string() {
+    mk_tree unterminated_string
+    printf '.a { content: "open; }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc unterminated_string 2
+    want unterminated_string "unterminated string in ibl5/design/base.css"
+}
+case_unreadable_css() {
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "SKIP: unreadable_css (root reads every file)"
+        return 0
+    fi
+    mk_tree unreadable_css
+    printf '%s' "$CLEAN" > "$d/ibl5/design/base.css"
+    printf '%s' "$CLEAN" > "$d/ibl5/design/locked.css"
+    chmod 000 "$d/ibl5/design/locked.css"
+    run_gate --root="$d"
+    want_rc unreadable_css 2
+    want unreadable_css "unreadable CSS file: ibl5/design/locked.css"
+}
+case_bad_flags() {
+    mk_tree bad_flags
+    printf '%s' "$CLEAN" > "$d/ibl5/design/base.css"
+    run_gate --bogus
+    want_rc bad_flags_bogus 2
+    want bad_flags_bogus "unknown option: --bogus"
+    run_gate --root "$d"
+    want_rc bad_flags_space_form 2
+    want bad_flags_space_form "unknown option: --root"
+    run_gate --root=
+    want_rc bad_flags_empty_root 2
+    want bad_flags_empty_root "--root= needs a directory"
+    run_gate --root="$d" extra
+    want_rc bad_flags_positional 2
+    want bad_flags_positional "unexpected argument: extra"
+}
+case_no_css_files() {
+    mk_tree no_css_files
+    run_gate --root="$d"
+    want_rc no_css_files 2
+    want no_css_files "no CSS files under ibl5/design"
+}
+case_var_unparseable() {
+    mk_tree var_unparseable
+    printf '.a { color: var(3); }\n' > "$d/ibl5/design/base.css"
+    run_gate --root="$d"
+    want_rc var_unparseable 2
+    want var_unparseable "cannot parse var() at ibl5/design/base.css:1: no custom property name"
+}
+
+ALL_CASES=(body_page_bg nuke_block_inner fallback_passes declared_elsewhere at_property
+    nested_inner_flagged comment_ignored string_ignored decl_prefix_near_miss myvar_near_miss
+    allowlisted_setter setter_prefix_only setter_missing setter_is_css allowlist_malformed
+    unterminated_comment unterminated_string unreadable_css bad_flags no_css_files var_unparseable)
+
+if [ "$#" -gt 0 ]; then
+    CASES=("$@")
+else
+    CASES=("${ALL_CASES[@]}")
+fi
+for c in "${CASES[@]}"; do
+    declare -F "case_$c" > /dev/null || { echo "test-check-css-var-fallback: unknown case: $c" >&2; exit 2; }
+done
+for c in "${CASES[@]}"; do
+    "case_$c"
+done
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ] || exit 1

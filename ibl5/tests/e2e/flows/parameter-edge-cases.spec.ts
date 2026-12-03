@@ -54,7 +54,7 @@ test.describe('Parameter edge cases', () => {
 
     // Should not show a trading card (player doesn't exist)
     const card = page.locator('.card-flip-container');
-    expect(await card.count()).toBe(0);
+    await expect(card).toHaveCount(0);
   });
 
   test('Standings with unexpected parameters shows no PHP errors', async ({ page }) => {

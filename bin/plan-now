@@ -11,7 +11,7 @@
 #                                           #   bin/automouse/run plan <slug> right away)
 #   bin/plan-now --implement <prompt-file>  # ... but leave the plan on disk, unqueued
 #   bin/plan-now --queue <prompt-file>      # explicit form of the default
-#   bin/plan-now --kick <prompt-file>       # queue, then start bin/automouse/run plan <slug> at once
+#   bin/plan-now --kick <prompt-file>       # queue at the front, then start bin/automouse/run plan <slug> at once
 #   bin/plan-now --model opus <prompt-file> # orchestrator model (default claude-sonnet-5-5)
 #   bin/plan-now --no-dm <prompt-file>      # ... and skip the finish DM
 #   bin/plan-now --tier-ok "reason" ...     # suppress the tier mismatch gate with a reason
@@ -627,6 +627,11 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
 KICK_PORT_RE='^jsb-port-pl-[0-9]+(-r?[0-9]+)?$'  # -r<n>: the parity loop's retry ports
 KICK_RUNNER_RE='bin/automouse/run( |$)'
 KICK_LAUNCHED=""
+# A --kick plan joins the queue ahead of every waiting plan, so fleet-status
+# shows it near the top and a live queue-draining run takes it next.
+# Parity port plans keep the plain append. Unquoted at the call: empty = no arg.
+KICK_QUEUE_ARG=""
+if [ "${KICK_REQUESTED:-0}" = 1 ]; then KICK_QUEUE_ARG="--front"; fi
 plan_now_kick_port() {
     local kplan="$1" kslug know kout kpid krearm klabel klog kscript krc
     kslug=$(basename "${kplan%.md}")
@@ -649,20 +654,28 @@ plan_now_kick_port() {
             return 0
         fi
     fi
-    # Guard 4a: the nightly job is mid-run (same probe as automouse_running_pid).
-    kout=$("$KICK_LAUNCHCTL" list com.ibl5.automouse 2>/dev/null || true)
-    kpid=$(printf '%s\n' "$kout" | sed -n 's/.*"PID"[[:space:]]*=[[:space:]]*\([0-9][0-9]*\);.*/\1/p' | head -1)
-    if [ -n "$kpid" ]; then
-        echo "plan-now: automouse kick skipped: the nightly automouse run is live (PID $kpid); the plan stays queued."
-        return 0
-    fi
-    # Guard 4b: any other runner (manual run plan, a run schedule one-shot, an
-    # earlier kick). pgrep exit 1 = provably none; any other exit = undecidable = skip,
-    # the same convention as ljob_pgrep_alive in bin/lib/launchd-job.sh.
-    if "$KICK_PGREP" -f "$KICK_RUNNER_RE" >/dev/null 2>&1; then krc=0; else krc=$?; fi
-    if [ "$krc" -ne 1 ]; then
-        echo "plan-now: automouse kick skipped: another automouse runner is live (pgrep exit $krc); the plan stays queued."
-        return 0
+    # Guards 4a and 4b hold back parity port plans only. A --kick plan starts its
+    # run beside any live runner: some runner is almost always live in the day,
+    # so the old skip meant a --kick never started. Concurrent runners are safe,
+    # because each claims a plan through its own queue/<plan>.md.lock. If a live
+    # queue-draining run claims the kicked plan first, the kicked run finds the
+    # lock held and exits with nothing to do.
+    if [ "${KICK_REQUESTED:-0}" != 1 ]; then
+        # Guard 4a: the nightly job is mid-run (same probe as automouse_running_pid).
+        kout=$("$KICK_LAUNCHCTL" list com.ibl5.automouse 2>/dev/null || true)
+        kpid=$(printf '%s\n' "$kout" | sed -n 's/.*"PID"[[:space:]]*=[[:space:]]*\([0-9][0-9]*\);.*/\1/p' | head -1)
+        if [ -n "$kpid" ]; then
+            echo "plan-now: automouse kick skipped: the nightly automouse run is live (PID $kpid); the plan stays queued."
+            return 0
+        fi
+        # Guard 4b: any other runner (manual run plan, a run schedule one-shot, an
+        # earlier kick). pgrep exit 1 = provably none; any other exit = undecidable = skip,
+        # the same convention as ljob_pgrep_alive in bin/lib/launchd-job.sh.
+        if "$KICK_PGREP" -f "$KICK_RUNNER_RE" >/dev/null 2>&1; then krc=0; else krc=$?; fi
+        if [ "$krc" -ne 1 ]; then
+            echo "plan-now: automouse kick skipped: another automouse runner is live (pgrep exit $krc); the plan stays queued."
+            return 0
+        fi
     fi
     if [ -n "$AUTOMOUSE_KICK" ]; then
         "$AUTOMOUSE_KICK" "$kslug" || return 1
@@ -1017,7 +1030,7 @@ elif [ -n "$plan" ]; then
                 echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the plan cites a path that does not exist on master. On disk, NOT queued."
                 DM_ICON="⚠️"; DM_VERDICT="ok — check-plan PASSED, but check-plan-staleness FAILED"
                 DM_NEXT="NOT queued, needs you"
-            elif "$AUTOMOUSE_QUEUE" "$plan"; then
+            elif "$AUTOMOUSE_QUEUE" "$plan" $KICK_QUEUE_ARG; then
                 echo "plan-now: queued for automouse — it will implement this plan and open its PR."
                 echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${plan%.md}")"
                 DM_NEXT="queued for automouse"
@@ -1175,7 +1188,7 @@ else
                     echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the recovered plan cites a path that does not exist on master. On disk, NOT queued."
                     DM_VERDICT="degraded (recovered) — check-plan PASSED, but check-plan-staleness FAILED"
                     DM_NEXT="NOT queued, needs you"
-                elif "$AUTOMOUSE_QUEUE" "$recovered"; then
+                elif "$AUTOMOUSE_QUEUE" "$recovered" $KICK_QUEUE_ARG; then
                     echo "plan-now: queued for automouse (recovered plan) — it will implement this plan and open its PR."
                     echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${recovered%.md}")"
                     DM_NEXT="queued for automouse"

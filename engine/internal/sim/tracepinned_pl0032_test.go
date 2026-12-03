@@ -134,7 +134,7 @@ func (g *pl0032Games) at(rec pl0032Record) *gameState {
 }
 
 // pl0032Captures are the two pl-0032 captures the pinned tests replay. The
-// plain name is the current capture, seven games and 1456 records.
+// plain name is the current capture, four games and 820 records.
 // pl0032MultiGameCapture is the earlier capture, kept at IBL5 commit c36b6a1.
 // It spans four games and 812 records. Both cover the per-game row reset.
 const pl0032MultiGameCapture = "pl-0032-c36b6a1.jsonl"

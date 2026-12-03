@@ -27,7 +27,16 @@ class PlrParserRepository extends \Database\BaseMysqliRepository implements PlrP
      */
     public function upsertPlayer(array $data): int
     {
-        $updateClauses = [];
+        // MariaDB applies ON DUPLICATE KEY UPDATE assignments left to right, so this
+        // clause stays first: `teamid` and `ordinal` still hold the stored row here.
+        // A team change, or a waiver ordinal on either side, means the stored depth
+        // chart belongs to an earlier stint, so the stamp is dropped (backlog#2152).
+        $updateClauses = [
+            '`dc_teamid` = IF(`teamid` <=> VALUES(`teamid`)'
+                . ' AND `ordinal` <= ' . \League\JsbConstants::WAIVERS_ORDINAL
+                . ' AND VALUES(`ordinal`) <= ' . \League\JsbConstants::WAIVERS_ORDINAL
+                . ', `dc_teamid`, NULL)',
+        ];
         $types = '';
         $values = [];
         foreach (self::PLAYER_COLUMNS as $column => $key) {
@@ -53,6 +62,7 @@ class PlrParserRepository extends \Database\BaseMysqliRepository implements PlrP
         // (backticked identifiers / '?' placeholders) — concatenate, not interpolate.
         // `retired` is inserted as 0 and left out of the update, so a re-parse never
         // un-retires a player.
+        // dc_teamid is never inserted, so a new player starts with no depth-chart author (NULL).
         $query = 'INSERT INTO `ibl_plr` (' . $colList . ', `retired`) VALUES (' . $placeholders . ', 0)' // @phpstan-ignore ibl.sqlStringConcatenation (identifiers come from the PLAYER_COLUMNS constant)
             . ' ON DUPLICATE KEY UPDATE ' . implode(', ', $updateClauses); // @phpstan-ignore ibl.sqlStringConcatenation (identifiers come from the PLAYER_COLUMNS constant)
 

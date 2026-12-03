@@ -142,11 +142,11 @@ cat > "$GH_THREADS_FIXTURE" <<'THREADS'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
   {"id":"PRRT_open85","isResolved":false,"isOutdated":false,
    "path":"classes/Foo.php","line":12,
-   "comments":{"nodes":[{"databaseId":111,"body":"Bug X — first line\nmore detail\n\n<!-- score: 85 -->","author":{"login":"a-jay85","__typename":"User"}}]},
+   "comments":{"nodes":[{"databaseId":111,"body":"<!-- label: important -->\n<!-- score: 85 -->\nBug X — first line\nmore detail","author":{"login":"a-jay85","__typename":"User"}}]},
    "lastComment":{"nodes":[{"body":"<!-- postplan-gate-hold --> later reply","author":{"login":"claude[bot]","__typename":"Bot"}}]}},
   {"id":"PRRT_done90","isResolved":true,"isOutdated":false,
    "path":"classes/Foo.php","line":13,
-   "comments":{"nodes":[{"databaseId":222,"body":"Bug Y already handled\n\n<!-- score: 90 -->","author":{"login":"claude[bot]","__typename":"Bot"}}]},
+   "comments":{"nodes":[{"databaseId":222,"body":"<!-- label: important -->\n<!-- score: 90 -->\nBug Y already handled","author":{"login":"claude[bot]","__typename":"Bot"}}]},
    "lastComment":{"nodes":[{"body":"a later reply from a deleted account","author":null}]}},
   {"id":"PRRT_human","isResolved":false,"isOutdated":true,
    "path":"classes/Bar.php","line":null,
@@ -594,8 +594,8 @@ fi
 fix15="$BASE_TMP/threads15.json"
 cat > "$fix15" <<'THREADS15'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
-  {"isResolved":false,"comments":{"nodes":[{"databaseId":201,"body":"Bug A <!-- score: 92 -->"}]}},
-  {"isResolved":false,"comments":{"nodes":[{"databaseId":202,"body":"Bug B <!-- score: 80 -->"}]}}
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":201,"body":"<!-- label: important -->\n<!-- score: 92 -->\nBug A"}]}},
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":202,"body":"<!-- label: important -->\n<!-- score: 80 -->\nBug B"}]}}
 ]}}}}}
 THREADS15
 GH_THREADS_FIXTURE="$fix15"
@@ -624,13 +624,19 @@ else
     fail "UF-mixed: exactly 3 unresolved-finding lines (got: $(tr '\n' ' ' < "$outUF"))"
 fi
 assert_contains "UF-mixed: header thread prints unresolved-finding:90" "$outUF" "unresolved-finding:90"
+if [ "$(grep -c '^unresolved-finding:-$' "$outUF")" -eq 2 ]; then
+    ok "UF-mixed: legacy footer and unscored threads print unresolved-finding:-"
+else
+    fail "UF-mixed: legacy footer and unscored threads print unresolved-finding:- (got: $(tr '\n' ' ' < "$outUF"))"
+fi
+assert_not_contains "UF-mixed: unresolved-finding:80 is gone" "$outUF" "unresolved-finding:80"
 GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
 
 # ── case 16: one unresolved scored 79 — below the old floor, now holds ───────
 fix16="$BASE_TMP/threads16.json"
 cat > "$fix16" <<'THREADS16'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
-  {"isResolved":false,"comments":{"nodes":[{"databaseId":301,"body":"Minor note <!-- score: 79 -->"}]}}
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":301,"body":"<!-- label: important -->\n<!-- score: 79 -->\nMinor note"}]}}
 ]}}}}}
 THREADS16
 GH_THREADS_FIXTURE="$fix16"
@@ -647,8 +653,8 @@ GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
 fix17="$BASE_TMP/threads17.json"
 cat > "$fix17" <<'THREADS17'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
-  {"isResolved":true,"comments":{"nodes":[{"databaseId":401,"body":"Resolved <!-- score: 100 -->"}]}},
-  {"isResolved":true,"comments":{"nodes":[{"databaseId":402,"body":"Also resolved <!-- score: 85 -->"}]}}
+  {"isResolved":true,"comments":{"nodes":[{"databaseId":401,"body":"<!-- label: important -->\n<!-- score: 100 -->\nResolved"}]}},
+  {"isResolved":true,"comments":{"nodes":[{"databaseId":402,"body":"<!-- label: important -->\n<!-- score: 85 -->\nAlso resolved"}]}}
 ]}}}}}
 THREADS17
 GH_THREADS_FIXTURE="$fix17"
@@ -840,7 +846,7 @@ fix32="$BASE_TMP/threads32.json"; out32="$BASE_TMP/case32.txt"
 cat > "$fix32" <<'THREADS32'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
   {"isResolved":false,"comments":{"nodes":[{"databaseId":911,"body":"<!-- label: nit -->\n<!-- score: 65 -->\n**Nit** x","author":{"login":"claude[bot]","__typename":"Bot"}}]}},
-  {"isResolved":false,"comments":{"nodes":[{"databaseId":912,"body":"Bug <!-- score: 85 -->","author":{"login":"someone","__typename":"User"}}]}}
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":912,"body":"<!-- label: important -->\n<!-- score: 85 -->\nBug","author":{"login":"someone","__typename":"User"}}]}}
 ]}}}}}
 THREADS32
 GH_THREADS_FIXTURE="$fix32"
@@ -1344,7 +1350,7 @@ assert_contains "trust-cap-flag: stderr names the cap" "$BASE_TMP/trust-cap-flag
 fixH1="$BASE_TMP/threads-hold1.json"
 cat > "$fixH1" <<'H1'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
-  {"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":801,"body":"Minor\n\n<!-- score: 50 -->"}]}}
+  {"isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":801,"body":"<!-- label: important -->\n<!-- score: 50 -->\nMinor"}]}}
 ]}}}}}
 H1
 GH_THREADS_FIXTURE="$fixH1"; outH1="$BASE_TMP/hold1.txt"
@@ -1399,8 +1405,8 @@ reset_outputs
 fa="$BASE_TMP/f-agent.json"
 printf '[{"path":"classes/Foo.php","line":12,"body":"Bug A","score":85,"agent":"B"}]' > "$fa"
 post_review_findings 42 deadbeefcafe "Code review" "$fa"
-assert_jq "agent: marker closes the body; score marker sits on line 2" \
-    '.comments[0].body | endswith("\n<!-- agent: B -->") and (split("\n")[1] == "<!-- score: 85 -->")' "$REVIEW_OUT"
+assert_jq "agent: marker sits on header line 3 under the score marker" \
+    '.comments[0].body | (split("\n")[1] == "<!-- score: 85 -->") and (split("\n")[2] == "<!-- agent: B -->") and (endswith("<!-- agent: B -->") | not)' "$REVIEW_OUT"
 
 reset_outputs
 fh="$BASE_TMP/f-agent-hostile.json"
@@ -1418,17 +1424,19 @@ fix_agent="$BASE_TMP/threads-agent.json"
 cat > "$fix_agent" <<'THREADS'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
   {"id":"PRRT_a","isResolved":false,"isOutdated":false,"path":"a.php","line":3,
-   "comments":{"nodes":[{"databaseId":501,"body":"Bug\n\n<!-- score: 85 -->\n<!-- agent: B -->","author":null}]}},
+   "comments":{"nodes":[{"databaseId":501,"body":"<!-- label: important -->\n<!-- score: 85 -->\n<!-- agent: B -->\n**Bug**\n\nBug","author":null}]}},
   {"id":"PRRT_b","isResolved":false,"isOutdated":false,"path":"a.php","line":4,
-   "comments":{"nodes":[{"databaseId":502,"body":"Old\n\n<!-- score: 80 -->","author":null}]}}
+   "comments":{"nodes":[{"databaseId":502,"body":"Old\n\n<!-- score: 80 -->","author":null}]}},
+  {"id":"PRRT_c","isResolved":false,"isOutdated":false,"path":"a.php","line":5,
+   "comments":{"nodes":[{"databaseId":503,"body":"Bug\n\nquoted: <!-- label: important -->\n<!-- score: 99 -->\n<!-- agent: Z -->","author":null}]}}
 ]}}}}}
 THREADS
 GH_THREADS_FIXTURE="$fix_agent"
 AGENT_OUT="$BASE_TMP/agent.jsonl"
 prf_review_threads 42 > "$AGENT_OUT"
-if jq -s -e '.[0].agent == "B" and .[0].score == 85 and .[1].agent == null and .[1].score == 80' \
+if jq -s -e '.[0].agent == "B" and .[0].score == 85 and .[1].agent == null and .[1].score == null and .[2].agent == null and .[2].score == null' \
       "$AGENT_OUT" >/dev/null 2>&1; then
-    ok "agent: marker parsed, null without a marker"
+    ok "agent: header markers parsed; legacy footer and quoted markers read as null"
 else
     fail "agent: parse wrong: $(jq -c '{agent,score}' "$AGENT_OUT" | tr '\n' ' ')"
 fi

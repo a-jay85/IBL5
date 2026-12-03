@@ -1088,9 +1088,9 @@ bd_blocked_comment_body() {
 }
 
 # bd_last_blocked_marker <comments-json> — print N from the last
-# "<!-- burndown-blocked-by: N -->" across all comments, or nothing.
+# blocked-skip comment, whose whole body must match bd_blocked_comment_body, or nothing.
 bd_last_blocked_marker() {
-    jq -r '[.comments[]?.body // "" | capture("<!-- burndown-blocked-by: (?<n>[0-9]+) -->"; "g") | .n] | last // empty' <<< "$1"
+    jq -r '[.comments[]?.body // "" | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- burndown-blocked-by: (?<n>[0-9]+) -->\\s*\\z") | .n] | last // empty' <<< "$1"
 }
 
 # bd_apply_skip_label <issue> <reason> [<blocked_by>] — create the label

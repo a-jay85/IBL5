@@ -267,7 +267,7 @@ func TestTracePinnedPl0034Draws(t *testing.T) {
 // pl0034PinnedPicks is how many records have every running weight fixed by
 // the capture's totals. The others hold a defender whose rate the totals
 // cannot separate from a teammate's.
-const pl0034PinnedPicks = 113
+const pl0034PinnedPicks = 119
 
 // TestTracePinnedPl0034Pick checks the picked slot with exact equality on
 // every record whose running weights at slots 1 to 4 the capture's totals pin.

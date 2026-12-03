@@ -666,13 +666,15 @@ bd_group_try() {
     g_raw="$(awk -F'\t' '{print $7}' <<< "$g_row")"
     if [ "$g_also" = "0" ]; then g_size=1; else g_size=$((2 + $(tr -cd ',' <<< "$g_also" | wc -c))); fi
     [ "$g_size" -lt "$PO_GROUP_CAP" ] || return 1
-    # Every new path must be free or held by this group row. A path held by
+    # Every new path must be free or held by this group row or one of its
+    # members (a pair partner holds paths under its own number). A path held by
     # another row would leave two live items editing one file.
-    local _cp _ch
+    local _cp _ch _hn
     while IFS= read -r _cp; do
         [ -n "$_cp" ] || continue
         _ch="$(bd_has_overlap "$_cp" "$held_file")" || _ch=""
-        [ -z "$_ch" ] || [ "${_ch##*	}" = "$g_num" ] || return 1
+        _hn="${_ch##*$'\t'}"
+        [ -z "$_ch" ] || [ "$_hn" = "$g_num" ] || [[ ",$g_also," == *",$_hn,"* ]] || return 1
     done <<< "$paths"
     g_paths="${g_raw//|/$'\n'}"
     po_overlaps "$paths" "$g_paths" || return 1

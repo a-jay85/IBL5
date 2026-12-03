@@ -936,6 +936,23 @@ OUT="$(bd_b --pair 811,812 2>&1)"; RC=$?
 grep -qE 'SKIP +#811 .*overlap with #810' <<< "$OUT" && ok "GRP5: pair primary #811 SKIP overlap" || fail "GRP5: pair primary #811 SKIP overlap (got: $OUT)"
 ! grep -qE '^GROUP ' <<< "$OUT" && ok "GRP5: no GROUP row for a pair" || fail "GRP5: no GROUP row for a pair (got: $OUT)"
 
+# GRP7: an issue overlapping only a pair partner's files joins the pair row.
+{
+    printf '# GRP triage\n\n## P2 (many)\n\n'
+    for n in 813 814 815; do
+        printf -- '- [#%s](u%s) Grp %s — ref\n' "$n" "$n" "$n"
+    done
+} > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 813 bin/n1),$(grp_issue 814 bin/g1 bin/g2),$(grp_issue 815 bin/g1 bin/g2)]
+JSON
+OUT="$(bd_b --pair 813,814 2>&1)"; RC=$?
+grep -qE '^GROUP +#815 .*with #813' <<< "$OUT" && ok "GRP7: #815 GROUP with #813" || fail "GRP7: #815 GROUP with #813 (got: $OUT)"
+GRP7_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+GRP7_GOT="$(jq -c '.items[] | select(.issue_num == 813) | .also_closes' "$GRP7_LEDGER" 2>/dev/null)"
+[ "$GRP7_GOT" = "[814,815]" ] && ok "GRP7: item 813 also_closes [814,815]" || fail "GRP7: item 813 also_closes [814,815] (got: $GRP7_GOT)"
+
 # FOLD1/FOLD2: an issue sharing two real files with a queued plan folds into it.
 FOLD_Q="$T/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue"
 mkdir -p "$FOLD_Q"

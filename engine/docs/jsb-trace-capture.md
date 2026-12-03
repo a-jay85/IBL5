@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # JSB per-call trace capture
@@ -82,6 +82,8 @@ The JSB parity lane (ADR-0292, `tools/postplan-harness/harness/parity_lane.py`) 
 - A `jsb-capture-*` branch may change only flat `engine/testdata/jsb-captures/*.jsonl` files. Each file must exist, hold more than 0 bytes, and stay at or under the 8 MiB capture cap.
 
 One path outside the list keeps the owner hold on condition (7). Red CI and the plan-fidelity verdict still hold a lane PR.
+
+The plan's `hold_trigger:` tokens must all be `trace-pinned`, `golden-snapshot` or `golden-new` (`LANE_PLAN_TOKENS` in `tools/postplan-harness/harness/armable.py`). Any other token keeps the hold. A plan with `auto_merge: false` and no `hold_trigger:` line keeps it too. When the lane lifts the hold, post-plan removes the orange `auto-merge-held-by-plan` label from the PR.
 
 When a replay result blocks a row, the parity loop parks that row and starts the next untraced row. The owner hears once, through the `all-parked` blocker, when no untraced row is left and no port is in flight. A new recording of a parked row lets the loop retry it.
 

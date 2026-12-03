@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # /pr-burndown
@@ -544,6 +544,11 @@ Post-plan holds condition 7 when the plan says `auto_merge: false`. The hold las
 fingerprint. A PR the owner approved in chat is already armed by then, so it merges once
 `human-signoff` passes. A push that changes the PR's changed lines drops the label, and
 the hold comes back. The PR stays armed but can't merge until someone adds the label again.
+
+A JSB parity PR inside the lane is the exception. Arming lifts condition 7 with no owner step
+when the plan has at least one `hold_trigger:` token, every token is `trace-pinned`,
+`golden-snapshot` or `golden-new`, and every changed path is on the lane allowlist. Post-plan then removes `auto-merge-held-by-plan` from
+that PR. The rules live in `engine/docs/jsb-trace-capture.md` § JSB parity lane.
 
 Before you offer "add the human-approved label" for a failing `human-signoff`,
 check that the label would stick. The workflow removes the label when the PR diff

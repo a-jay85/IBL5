@@ -172,6 +172,56 @@ assert_absent "I: no comment posted" 'comments' "$GH"
 SEL_OUT=$'action=none\nhead=8\nskipped=' run "$WATCH" --once
 assert_absent "J: no skipped line" 'skipped:' "$OUT"
 
+# L1-L3: the watch loop re-runs its pass while a PR is skipped for threads.
+# The loop gh stub holds master still and TERMs the watch on its 36th call
+# (one startup read plus 35 loop polls).
+cat > "$TMP/loopgh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/polls.log"
+echo aaaa
+[ "\$(wc -l < "$TMP/polls.log")" -ge 36 ] && kill -TERM "\$(cat "$TMP/watch.pid")"
+exit 0
+EOF
+chmod +x "$TMP/loopgh"
+cat > "$TMP/loopsel" <<EOF
+#!/bin/sh
+echo call >> "$TMP/select.log"
+printf 'action=wait\nhead=8\nskipped=%s\n' "\$LOOP_SKIP"
+EOF
+chmod +x "$TMP/loopsel"
+
+# loop_run <label> <skipped-value>: sets LOOP_CALLS to the selector call count.
+loop_run() {
+    local pid i
+    : > "$TMP/polls.log"
+    : > "$TMP/select.log"
+    rm -f "$TMP/watch.pid"
+    LOOP_SKIP="$2" GH_CMD="$TMP/loopgh" MERGE_LINE_SELECT_CMD="$TMP/loopsel" \
+        "$WATCH" --interval 0 > "$TMP/loop.out" 2>&1 &
+    pid=$!
+    echo "$pid" > "$TMP/watch.pid"
+    for ((i = 0; i < 200; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null
+        failcase "$1: watch loop did not stop"
+    fi
+    wait "$pid" 2>/dev/null
+    LOOP_CALLS=$(grep -c call "$TMP/select.log")
+}
+
+loop_run L1 '4329:threads'
+assert_eq "L1: threads skip re-checks every 10 polls" 3 "$LOOP_CALLS"
+assert_match "L1: re-check is announced" 're-checking the merge line' "$(cat "$TMP/loop.out")"
+
+loop_run L2 '4397:red'
+assert_eq "L2: a red skip stops after the startup re-check" 1 "$LOOP_CALLS"
+
+loop_run L3 '13:threadsx'
+assert_eq "L3: near-miss reason threadsx does not re-arm" 1 "$LOOP_CALLS"
+
 # K-V: bin/lib/master-bot-wait.sh, which the watch loop calls after its settle.
 # The stub gh runs the helper's real --jq filter over JSON fixtures. Runs-list
 # calls read $BOT_RUNS_OPEN_JSON (default runs-open.json) until runs-list call

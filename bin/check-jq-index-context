@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+
+# A jq index, rindex or indices call evaluates its argument against the value
+# being searched. When that argument starts with a field path on the dot, jq
+# reads the field from the searched string or array: it aborts ("Cannot index
+# array with string"), or prints nothing for the optional-field form. Bind the
+# row first (. as $t) and pass $t.<field>. PR 3386 shipped this in a post-plan
+# skill doc (backlog#1630).
+#
+# Whole-tree, whole-file scan of SCAN_DIRS, markdown included, because the
+# filter can sit on a continuation line below the jq word. A git work-tree top
+# is read through git ls-files; any other --root is walked with find. A line
+# holding jq-index-ok: <reason> (15+ chars) passes, for an object input.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* .claude/* .github/* ibl5/bin/* ibl5/scripts/* tools/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage, missing anchor, nothing scanned.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+MARKER_TOKEN='jq-index-ok:'
+MARKER_MIN_LEN=15
+SCAN_DIRS="bin .claude .github ibl5/bin ibl5/scripts tools"
+ANCHOR_DIRS="bin .claude/skills .github/workflows"
+EXCLUDE_RE='(^|/)fixtures/|\.jsonl?$'
+PRE='(^|[^A-Za-z0-9_.$])'
+FN='(r?index|indices)'
+ARG='\([[:space:]]*(\([[:space:]]*)*\.([A-Za-z_]|\[[[:space:]]*"|")'
+RE="${PRE}${FN}${ARG}"
+
+usage() { echo "usage: bin/check-jq-index-context [--root DIR]" >&2; exit 2; }
+root="."
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) echo "usage: bin/check-jq-index-context [--root DIR]"
+            echo "Flags a jq index, rindex or indices call whose argument reads a field of the searched value."
+            exit 0 ;;
+        --root) [ $# -ge 2 ] || usage; root="$2"; shift 2 ;;
+        *) usage ;;
+    esac
+done
+for d in $ANCHOR_DIRS; do
+    [ -d "$root/$d" ] || { echo "anchor missing: $d/ under $root" >&2; exit 2; }
+done
+
+use_git=0
+top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || top=""
+[ -n "$top" ] && [ "$top" = "$(cd "$root" && pwd -P)" ] && use_git=1
+
+files=()
+add_file() { # <path relative to root>
+    [[ "$1" =~ $EXCLUDE_RE ]] && return 0
+    [ -f "$root/$1" ] || return 0
+    files+=("$root/$1")
+}
+if [ "$use_git" -eq 1 ]; then
+    list="$(mktemp)"
+    trap 'rm -f "$list"' EXIT
+    # shellcheck disable=SC2086 # SCAN_DIRS splits into pathspecs on purpose
+    if ! git -C "$root" ls-files -z -- $SCAN_DIRS > "$list"; then
+        echo "git ls-files failed under $root" >&2; exit 2
+    fi
+    while IFS= read -r -d '' rel; do add_file "$rel"; done < "$list"
+else
+    for d in $SCAN_DIRS; do
+        [ -d "$root/$d" ] || continue
+        while IFS= read -r -d '' f; do add_file "${f#"$root"/}"; done \
+            < <(find "$root/$d" -path "$root/.claude/worktrees" -prune -o -type f -print0)
+    done
+fi
+scanned=${#files[@]}
+[ "$scanned" -gt 0 ] || { echo "scanned nothing under $root (SCAN_DIRS: $SCAN_DIRS)" >&2; exit 2; }
+
+marker_ok() { # <line>: 0 when it carries a marker with a MARKER_MIN_LEN+ char reason
+    local reason
+    case "$1" in *"$MARKER_TOKEN"*) ;; *) return 1 ;; esac
+    reason="${1##*"$MARKER_TOKEN"}"
+    reason="${reason%%-->*}"
+    reason="${reason#"${reason%%[![:space:]]*}"}"
+    reason="${reason%"${reason##*[![:space:]]}"}"
+    [ "${#reason}" -ge "$MARKER_MIN_LEN" ]
+}
+
+rc=0
+out="$(LC_ALL=C grep -nIHE -e "$RE" -- "${files[@]}" </dev/null)" || rc=$?
+[ "$rc" -le 1 ] || { echo "grep failed (rc $rc) under $root" >&2; exit 2; }
+
+hits=0
+while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    file="${hit%%:*}"; rest="${hit#*:}"
+    ln="${rest%%:*}"; text="${rest#*:}"
+    marker_ok "$text" && continue
+    echo "${file#"$root"/}:$ln: jq index/rindex/indices argument reads a field of the searched value; bind the row (. as \$t) and pass \$t.<field>"
+    hits=$((hits + 1))
+done <<< "$out"
+
+if [ "$hits" -gt 0 ]; then
+    echo "FAIL: $hits jq index call(s) read a field of the searched value" >&2
+    exit 1
+fi
+echo "ok: scanned $scanned files; no jq index call reads a field of the searched value"

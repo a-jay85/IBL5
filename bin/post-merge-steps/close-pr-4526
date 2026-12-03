@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step: close PR #4526, superseded by the PR that carries this row. Idempotent.
+set -euo pipefail
+pr=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --pr) [ "$#" -ge 2 ] || { echo 'close-pr-4526: --pr needs a number' >&2; exit 2; }; pr="$2"; shift 2 ;;
+    *) printf 'close-pr-4526: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+case "$pr" in ''|*[!0-9]*) echo 'close-pr-4526: usage: close-pr-4526 --pr <merged PR number>' >&2; exit 2 ;; esac
+repo=a-jay85/IBL5
+state=$(gh pr view 4526 -R "$repo" --json state --jq .state) || exit 1
+if [ "$state" != OPEN ]; then echo "close-pr-4526: PR 4526 is $state; nothing to do"; exit 0; fi
+gh pr close 4526 -R "$repo" --comment "Superseded by https://github.com/a-jay85/IBL5/pull/$pr, which arms on approval and keeps the approval carry-over."

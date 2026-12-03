@@ -1,6 +1,6 @@
 ---
 description: bin/owner-approve arming mechanics and the commit-nudge Stop hook. Lazy companion to auto-commit.md.
-last_verified: 2026-11-30
+last_verified: 2026-12-03
 paths:
   - "bin/owner-approve"
   - "bin/test-owner-approve"
@@ -11,7 +11,7 @@ no-adr: lazy companion holding text moved from auto-commit.md; no new decision s
 
 ## Owner-approve mechanics
 
-`bin/owner-approve` posts the comment first. It then waits out a live post-plan run and arms only on a READY verdict for the current tree. A NOT READY verdict blocked only by the PR's kept-unplanned block counts as accepted by the approval; the script re-runs post-plan once with `--state-changed`. An approval covers a kept finding when one approved line cites every changed file the finding cites, at the approved diff, so a reworded re-review still matches. A finding that cites no changed file is not covered. On a carried approval, `--finish` also accepts the kept items the approval listed. `resolve-pr-refs.py` injects the flags only on a typed prompt. A card pick or AskUserQuestion answer gets no injection; the run command and the `--fix-first` and `--finish` flags in `.claude/rules/auto-commit.md` § Owner approval comment cover that case. Usage and exit codes: script header.
+`bin/owner-approve` on a plain approval posts the comment, turns off any older auto-merge, refreshes a stale `human-approved` record, adds the label and arms with `--match-head-commit`. It waits for no post-plan run and reads no verdict. The wait, the READY verdict and the kept-items re-review apply to `--finish` on a fix-first approval. A chain carry still needs a READY verdict. An approval covers a kept finding when one approved line cites every changed file the finding cites, at the approved diff, so a reworded re-review still matches. A finding that cites no changed file is not covered. On a carried approval, `--finish` also accepts the kept items the approval listed. `resolve-pr-refs.py` injects the flags only on a typed prompt. A card pick or AskUserQuestion answer gets no injection; the run command and the `--fix-first` and `--finish` flags in `.claude/rules/auto-commit.md` § Owner approval comment cover that case. Usage and exit codes: script header.
 
 ### Post-plan carry
 
@@ -27,7 +27,11 @@ A fix-first `--finish` records the files the fix changed. A kept-unplanned line 
 
 ### Detached mode
 
-`bin/owner-approve N "<words>" --detach` posts the approval from the session. It then submits launchd job `com.ibl5.owner-approve-N`, which runs `bin/owner-approve N --finish`. The log is `~/Library/Caches/com.ibl5.owner-approve/owner-approve-N.log`. The job DMs the owner on every exit except an armed one. A second `--detach` while the job is listed exits 7 and posts nothing. A `--fix-first` posted while the job waits makes the job refuse before it arms. A failed launch leaves the approval in place, and `bin/owner-approve N --finish --detach` resumes it. `bin/approve-click-tick` keeps the foreground form. The script avoids `nohup` because a `nohup` child dies with the Bash tool's process group. Closing the session no longer cancels a waiting approval. To cancel it, run `launchctl remove com.ibl5.owner-approve-N`. When GitHub rate-limits a call, the waiter sleeps until the reset and re-checks the PR before it arms. Its rate-limit waits share one deadline, set by `--timeout` (3600 seconds by default) and counted from the job's start. Time spent waiting on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none. The job refuses to arm when a limit outlasts the time left. It also refuses when a re-check after a wait fails, such as on a moved head. Both refusals DM the owner.
+A plain approval, with or without `--detach`, runs in the foreground and submits no job. Job `com.ibl5.owner-approve-N` exists only for `--finish --detach` and `--fix-first` follow-ups. A plain `--finish --detach` launches a job that arms at once. The log is `~/Library/Caches/com.ibl5.owner-approve/owner-approve-N.log`. The job DMs the owner on every exit except an armed one. A second `--detach` while the job is listed exits 7 and posts nothing. A `--fix-first` posted while the job waits makes the job refuse before it arms. A failed launch leaves the approval in place, and `bin/owner-approve N --finish --detach` resumes it. `bin/approve-click-tick` keeps the foreground form. A plain approval's rate-limit wait therefore runs in the foreground. The script avoids `nohup` because a `nohup` child dies with the Bash tool's process group. To cancel a waiting job, run `launchctl remove com.ibl5.owner-approve-N`. When GitHub rate-limits a call, the waiter sleeps until the reset and re-checks the PR before it arms. Its rate-limit waits share one deadline, set by `--timeout` (3600 seconds by default) and counted from the job's start. Time spent waiting on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none. The job refuses to arm when a limit outlasts the time left. It also refuses when a re-check after a wait fails, such as on a moved head. Both refusals DM the owner. `RESULT: already-armed` comes from `--finish` only when all five hold: the PR is open, its head is the head that was read, it carries `human-approved`, auto-merge is on, and this login posted an `owner-approve-carry` comment naming that head.
+
+### Changed diff after approval
+
+Post-plan compares the PR's own-diff fingerprint before each push, after the Phase 2 merge, after a rebase-only run and at the end of the run. A covered change keeps the arm, held runs included. A carry-eligible change turns auto-merge off before the push and leaves `--carry` to decide. Anything else, an unreadable fingerprint included, turns auto-merge off and DMs the owner the changed lines once. `bin/postplan-fix --holdrepeat` skips a PR that is armed or labelled `human-approved`.
 
 ## Commit-nudge Stop hook
 

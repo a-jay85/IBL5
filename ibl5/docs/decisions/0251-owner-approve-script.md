@@ -1,6 +1,6 @@
 ---
 description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first and then arms only when a post-plan READY verdict covers the PR head's tree.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # ADR-0251: Arm owner-approved PRs through `bin/owner-approve`, bound to the head's tree
@@ -77,3 +77,13 @@ Now `_oa_verdict refire` returns 11 for a fix-first `--finish` too. `bin/owner-a
 The script still arms only on a READY or READY WITH NOTES verdict whose tree equals the head's tree. The final verdict pass never re-fires, so a second stale verdict or a NOT READY verdict refuses. One call re-fires at most once.
 
 A fix-first record skips the diff-fingerprint test that a plain approval needs. A fix-first fix changes the PR's own lines by design, so the fingerprint cannot match. Prefire and the binding of the verdict to the head's tree do that job instead.
+
+## Update 2026-12-02: a plain approval arms at once
+
+The owner decided that a plain approval arms auto-merge in the same call. `bin/owner-approve` no longer waits for a post-plan run or reads a verdict on a plain approval. The required checks still gate the merge.
+
+The script keeps carry-over. `--carry`, and a plain approval carrying across a rebase or a master merge, work as before. A fix-first `--finish` keeps the wait, the READY verdict and the kept-items re-review. A chain carry still needs READY.
+
+The post-plan harness now guards against a changed diff. It compares the PR's own-diff fingerprint before each push, after the Phase 2 merge, after a rebase-only run and at the end of the run. A covered change keeps the arm. A carry-eligible change turns auto-merge off and leaves `--carry` to decide. Anything else turns auto-merge off and DMs the owner the changed lines once.
+
+The owner rejected the freeze design in PR #4526. The after-merge step `bin/post-merge-steps/close-pr-4526` closes that PR.

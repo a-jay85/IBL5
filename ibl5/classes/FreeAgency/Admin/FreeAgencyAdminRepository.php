@@ -103,6 +103,7 @@ class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgen
                  salary_yr6 = ?,
                  cyt = ?,
                  teamid = ?,
+                 dc_teamid = NULL,
                  fa_signing_flag = 1
              WHERE pid = ?
              LIMIT 1",

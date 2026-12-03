@@ -216,7 +216,7 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     public function setWaiversToFreeAgents(): bool
     {
         $this->execute(
-            "UPDATE `ibl_plr` SET teamid = " . League::FREE_AGENTS_TEAMID . ", bird = 0"
+            "UPDATE `ibl_plr` SET teamid = " . League::FREE_AGENTS_TEAMID . ", bird = 0, dc_teamid = NULL"
             . " WHERE retired <> 1 AND ordinal > " . \League\JsbConstants::WAIVERS_ORDINAL
         );
 

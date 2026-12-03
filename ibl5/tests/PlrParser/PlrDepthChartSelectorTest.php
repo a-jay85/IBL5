@@ -117,7 +117,7 @@ class PlrDepthChartSelectorTest extends TestCase
 
     public function testWaivedRowOnChartedTeamIsReturnedZeroed(): void
     {
-        // The waiver leaves teamid and dc_teamid on team 3, so only the ordinal marks the row as waived.
+        // A site waiver now sets dc_teamid NULL. This row models an older or JSB-side waiver that kept teamid and dc_teamid on team 3, so only the ordinal marks it as waived.
         $rows = [
             101 => JsbExportFixtures::chartRow(101, 3, ['ordinal' => 1000, 'dc_pg_depth' => 1, 'dc_minutes' => 32]),
             102 => JsbExportFixtures::chartRow(102, 3, ['ordinal' => 2, 'dc_pg_depth' => 1, 'dc_minutes' => 30]),

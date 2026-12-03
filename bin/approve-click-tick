@@ -4,7 +4,7 @@
 # IBLbot records a press in a JSONL store on prod (ibl5/IBLbot/src/server/approve-click-store.ts).
 # This script pulls pending presses over the existing ssh tunnel, takes each one at most once,
 # re-checks the actor, the age and the PR head SHA, and starts a detached bin/owner-approve run.
-# It never reimplements an owner-approve check: the READY verdict and the post-plan wait stay there.
+# It never reimplements an owner-approve check; every check stays in bin/owner-approve.
 #
 # Usage:
 #   bin/approve-click-tick --tick               one pass: reconcile, list, claim, check, start runs
@@ -143,8 +143,8 @@ outcome_message() {
     done < "$cdir/outcome"
     case "$rc" in
         0) printf 'PR #%s approved from Discord and armed for merge.' "$pr" ;;
-        4) printf 'PR #%s approval recorded but NOT armed: the post-plan verdict is not READY. Check the PR.' "$pr" ;;
-        5) printf 'PR #%s approval recorded but NOT armed: post-plan was still running at the timeout. Run bin/owner-approve %s --finish when it is done.' "$pr" "$pr" ;;
+        4) printf 'PR #%s approval recorded but NOT armed: bin/owner-approve refused. Check the PR.' "$pr" ;;
+        5) printf 'PR #%s approval recorded but NOT armed: the wait timed out. Run bin/owner-approve %s --finish.' "$pr" "$pr" ;;
         6) printf 'PR #%s Fix-first recorded: %s. After the fix is pushed, run bin/owner-approve %s --finish on the Mac.' "$pr" "$cond" "$pr" ;;
         refused) printf 'Discord approve click for PR #%s was NOT run: %s' "$pr" "$result" ;;
         *) printf 'PR #%s owner-approve exited %s: %s' "$pr" "${rc:-unknown}" "${result:-no RESULT line}" ;;

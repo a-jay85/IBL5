@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # owner-approve: record an owner's chat approval of a PR, then add human-approved
-# and arm auto-merge only when the post-plan verdict covers the PR's current head.
-#
+# and arm auto-merge in the same call when the PR's own diff can be read.
+# ---
 # Usage:
 #   bin/owner-approve N "<owner's words>" [--option=<picked>] [--fix-first=<condition>]
 #       [--timeout=<seconds>] [--poll=<seconds>]
@@ -10,28 +10,36 @@
 #   bin/owner-approve N --carry [--poll=<s>]   (post-plan harness only)
 #   bin/owner-approve N "<owner's words>" [--option=<picked>] --detach [--timeout=<s>] [--poll=<s>]
 #   bin/owner-approve N --finish --detach [--timeout=<s>] [--poll=<s>]
-#
-# Order: post the approval comment; wait up to --timeout seconds (default 3600,
-# polled every --poll, default 20) for any live post-plan run on N (a launchd label,
-# the post-plan-running label, or a post-plan process naming the PR's worktree);
-# require a READY or READY WITH NOTES sticky verdict, posted by this gh login, whose
-# reviewed tree equals the head commit's tree; then add human-approved and run
-# gh pr merge --squash --auto --match-head-commit <head>. --fix-first records a
-# condition and stops. --finish later requires a new pushed head, the PR's worktree
-# clean at that head, and a bin/lib/prefire-verify pass there, then waits, checks
-# the verdict, and arms. --finish after a plain approval resumes at the wait.
+# ---
+# Order for a plain approval: post the approval comment with the PR's merge-base diff
+# fingerprint; turn off any earlier auto-merge and drop a human-approved label whose CI
+# record differs; then add human-approved and run
+# gh pr merge --squash --auto --match-head-commit <head>. It waits on no post-plan run and
+# reads no verdict. An unread diff fingerprint posts the comment and arms nothing (exit 4).
+# --finish on a plain approval arms the same way, with no wait, when the PR's own diff is
+# still the approved one; a changed diff refuses. A plain approval carries to a new head
+# (a rebase, or post-plan merging master) when the diff fingerprint is unchanged, so the
+# owner never re-approves unchanged work. It also carries to a head moved only by
+# post-plan's recorded fix commits that touch no gate file, on a PR with no UI path (the
+# --carry rules, ADR-0062 Update 2026-11-29); that chain carry still needs a READY or
+# READY WITH NOTES verdict bound to the head's tree.
+# --fix-first records a condition, turns off any auto-merge and human-approved already on
+# the PR, and stops. --finish on it later requires a new pushed head, the PR's worktree
+# clean at that head, and a bin/lib/prefire-verify pass there. It then waits up to
+# --timeout seconds (default 3600, polled every --poll, default 20) for any live post-plan
+# run on N (a launchd label, the post-plan-running label, or a post-plan process naming the
+# PR's worktree), requires a READY or READY WITH NOTES sticky verdict, posted by this gh
+# login, whose reviewed tree equals the head commit's tree, and arms.
 # --fix-first also adds an entry to the plan's "## Owner amendments" section, and
 # --record-amendments adds any missing entries without posting a comment (exit 0, or 1).
 # On a plan-blind branch the approval comment is the record: --record-amendments prints
 # RESULT: plan-blind and exits 0. When no plan resolves but a candidate exists or the plans
 # dir is unreadable, --record-amendments still prints RESULT: refused and exits 1.
-# A plain approval carries to a new head (a rebase, or post-plan merging master)
-# when the PR's merge-base diff fingerprint equals the one in the approval marker,
-# so the owner never re-approves unchanged work. A changed diff still refuses.
-#
-# From a Claude chat session pass --detach. The call posts the approval (nothing for
-# --finish), starts launchd job com.ibl5.owner-approve-N running "N --finish", prints the
-# log path and returns. Without --detach it waits in the foreground (bin/approve-click-tick).
+# ---
+# --detach matters only for --finish on a fix-first approval: the call starts launchd job
+# com.ibl5.owner-approve-N running "N --finish", prints the log path and returns. A plain
+# approval with --detach arms in the call and starts no job. Without --detach --finish
+# waits in the foreground (bin/approve-click-tick).
 # The last stdout line is RESULT: armed|already-armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
 # --carry (ADR-0062 Update 2026-11-27) re-adds human-approved when the head moved only through
 # post-plan's own recorded fix commits that touch no gate file, the PR has no UI path, and the
@@ -40,31 +48,25 @@
 # Exit: 0 armed, or already-armed (post-plan's --carry already re-added human-approved and
 # auto-merge is on for the head; nothing posted); 2 usage error, nothing posted; 3 CLAUDE_HEADLESS
 # set, nothing posted; 4 not armed, a reason comment posted whenever gh can post one; 5 a
-# post-plan run was still live at --timeout (OA_REFIRE_TIMEOUT, 6000 s, after a re-fire),
-# reason comment posted; 6 fix-first
-# condition recorded, run --finish after the fix is pushed.
-# 7 --detach found a live detached waiter on this PR, nothing posted. With --detach, exit 0
-# prints RESULT: detached: the waiter started; it DMs the owner unless it arms.
+# post-plan run was still live at --timeout on a fix-first --finish (OA_REFIRE_TIMEOUT, 6000 s,
+# after a re-fire), reason comment posted; 6 fix-first condition recorded, run --finish after
+# the fix is pushed. 7 a fix-first --finish --detach found a live detached waiter on this PR,
+# nothing posted. With --detach, exit 0 prints RESULT: detached: the waiter started; it DMs
+# the owner unless it arms.
 # A GitHub rate limit on a gh call waits for the reset and tries again (any other gh failure refuses as before).
 # rate limit wait caps: 0 under --carry; 240s or --timeout, whichever is smaller, in the foreground;
 # rate limit wait caps: --timeout in the detached child (the --detach launchd job).
 # rate limit wait caps: each run has one deadline, counted from script start. Time spent waiting
 # on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none.
-# After any rate limit wait, the PR is re-read and its live run, head and verdict re-checked before arming.
-# A NOT READY verdict on an approval that lists kept unplanned changes and a diff
-# fingerprint first gets one bin/post-plan-now --state-changed re-review; exit 4
-# can follow that re-review. --finish on such an approval gets the same re-review.
-# A plain approval that recorded a diff fingerprint, and whose READY or READY WITH NOTES
-# verdict covers an older tree than the head, gets the same single re-review when no run is
-# live; an unread fingerprint never does. A fix-first --finish gets it too, after prefire
-# passes on the fixed head. One call re-fires at most once across all paths. The wait
-# after a re-fire allows OA_REFIRE_TIMEOUT
-# seconds, longer than one bin/post-plan-fleet pass, whatever --timeout says. A plain approval
-# also carries to a head moved only by post-plan's recorded fix commits that touch no gate
-# file, on a PR with no UI path (the --carry rules, ADR-0062 Update 2026-11-29).
-# A fix-first --finish may re-fire post-plan once: it records the fix's files as owner-requested
-# scope first, so a NOT READY blocked only by the kept block re-runs with that scope.
-# Every re-review arms only on a READY verdict bound to the final head's tree.
+# After any rate limit wait, the PR is re-read and its head re-checked before arming; a
+# fix-first --finish or a chain carry also re-checks the live run and the verdict.
+# A fix-first --finish whose READY verdict covers an older tree than the head gets one
+# bin/post-plan-now --state-changed re-review, after prefire passes on the fixed head. It
+# also records the fix's files as owner-requested scope first, so a NOT READY blocked only
+# by the kept block re-runs with that scope. One call re-fires at most once. The wait after
+# a re-fire allows OA_REFIRE_TIMEOUT seconds, longer than one bin/post-plan-fleet pass,
+# whatever --timeout says. Every re-review arms only on a READY verdict bound to the final
+# head's tree.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
@@ -87,7 +89,7 @@ OA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OA_PR="" OA_WORDS="" OA_OPTION="" OA_FIX="" OA_FINISH=0 OA_TIMEOUT=3600 OA_POLL=20 OA_WT="" OA_KEPT_ACCEPTED=0 OA_RECORD=0 OA_DETACH=0 oa_lock_held=0 oa_rec_n=0 OA_CARRY=0
 OA_CARRY_TRIES=20 OA_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/postplan-harness"
 OA_REFIRE_TIMEOUT=6000  # post-refire wait budget; must exceed PPN_TIMEOUT_SECS in bin/post-plan-fleet (case refire_budget_outlasts_ppn)
-head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" rec_kept=false me="" comments="" verdict_word="" oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head="" oa_stale_why=""
+oa_no_wait=0 oa_chain=0 head_tree_armed="" head="" branch="" state="" labels=",," rec_mode=approve rec_head="" rec_diff="" me="" comments="" verdict_word="" oa_cc_why="" oa_cc_src="" oa_cc_from="" oa_cc_old_head="" oa_stale_why=""
 _oa_usage() { printf 'owner-approve: %s\n' "$1" >&2; printf 'RESULT: usage\n'; exit 2; }
 pos=0
 while [ $# -gt 0 ]; do
@@ -138,6 +140,8 @@ elif [ "$OA_FINISH" -eq 1 ]; then
 elif [ -z "$OA_WORDS" ]; then
     _oa_usage "pass the owner's words as the second argument"
 fi
+# A plain approval arms in this call, so --detach has no wait to hand to launchd.
+if [ "$OA_DETACH" -eq 1 ] && [ "$OA_FINISH" -eq 0 ]; then OA_DETACH=0; fi
 for tool in gh jq git; do
     command -v "$tool" >/dev/null 2>&1 || { printf 'owner-approve: %s not found. Nothing posted.\n' "$tool" >&2; printf 'RESULT: refused\n'; exit 4; }
 done
@@ -262,18 +266,23 @@ _oa_read_pr_rest() { # the _oa_wait poll: same head, branch, state, labels as _o
     printf 'owner-approve: re-read PR %s: state %s, head %s\n' "$OA_PR" "${state:-unknown}" "$head" >&2
     [ -n "$head" ] && [ -n "$branch" ]
 }
-# The patch-id of the PR diff, or "unread". The harness treats "unread" as no approval.
+# The patch-id of the PR diff at <commit>, or "unread". The harness treats "unread" as no
+# approval. The base and the PR head are fetched by explicit refspec, the way the CI
+# fingerprint job reads them, so a stale origin/<base> cannot add master commits to the
+# diff. The fetched PR head must equal $head, the head GitHub reports. <commit> may be older.
 _oa_diff_fp() {
-    local head="$1" base fp
-    [ -n "$OA_WT" ] && [ -d "$OA_WT" ] || { printf 'unread'; return 0; }
+    local at="$1" base fp top got
+    top=$OA_ROOT
+    if [ -n "$OA_WT" ] && [ -d "$OA_WT" ]; then top=$OA_WT; fi
     base=$(_oa_gh api "repos/$OA_REPO/pulls/$OA_PR" --jq .base.ref 2>/dev/null) || base=""
     [ -n "$base" ] || { printf 'unread'; return 0; }
-    git -C "$OA_WT" fetch --quiet origin "$base" 2>/dev/null || true
-    fp=$(cd "$OA_WT" && hs_diff_fingerprint "origin/$base" "$head" 2>/dev/null) || fp=""
-    case "$fp" in
-        [0-9a-f]*) [ "${#fp}" -eq 40 ] && { printf '%s' "$fp"; return 0; } ;;
-    esac
-    printf 'unread'
+    git -C "$top" fetch --no-tags --quiet origin \
+        "+refs/heads/$base:refs/remotes/origin/$base" \
+        "+refs/pull/$OA_PR/head:refs/remotes/origin/pr/$OA_PR" 2>/dev/null || { printf 'unread'; return 0; }
+    got=$(git -C "$top" rev-parse --verify --quiet "refs/remotes/origin/pr/$OA_PR") || got=""
+    [ "$got" = "$head" ] || { printf 'unread'; return 0; }
+    fp=$(cd "$top" && hs_diff_fingerprint "origin/$base" "$at" 2>/dev/null) || fp=""
+    if hs_is_fingerprint "$fp"; then printf '%s' "$fp"; else printf 'unread'; fi
 }
 
 # The "- " bullet lines of the PR body's kept-unplanned block, one per line. Empty when absent.
@@ -506,7 +515,6 @@ _oa_verdict() {
         # fix-first --finish (prefire already passed on the fixed head), gets one re-review.
         # An unread fingerprint keeps the refusal. The final pass never returns 11.
         if [ "${1:-final}" = refire ]; then
-            [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff" && return 11
             [ "$rec_mode" = fix-first ] && [ "$OA_FINISH" -eq 1 ] && return 11
         fi
         _oa_refuse 4 "$oa_stale_why."
@@ -518,10 +526,10 @@ _oa_rl_settle() { # after a GitHub rate-limit wait, re-runs the pre-arm checks o
         rm -f "$IBL5_GH_RL_MARK"
         printf 'owner-approve: waited out a GitHub rate limit; re-checking PR %s before arming\n' "$OA_PR" >&2
         _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR after a GitHub rate-limit wait."
-        _oa_wait
+        [ "$oa_no_wait" -eq 1 ] || _oa_wait
         [ "$state" = "OPEN" ] || _oa_refuse 4 "PR $OA_PR is $state, so there is nothing to arm."
         [ "$head" = "$oa_arm_head" ] || _oa_refuse 4 "the head moved from $oa_arm_head to $head during a GitHub rate-limit wait. Run bin/owner-approve $OA_PR --finish again."
-        _oa_verdict final
+        if [ "$oa_no_wait" -eq 0 ] || [ "$oa_chain" -eq 1 ]; then _oa_verdict final; fi
         if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then _oa_child_recheck; fi
     done
 }
@@ -543,6 +551,52 @@ _oa_arm_write() { # <cmd...>: one arming gh write. A rate-limit failure waits fo
         gh_retry_rl_sleep gh "$tmpd/arm.err" || return "$rc"
         _oa_rl_settle
     done
+}
+# Runs before an arm that waits on no verdict. An old auto-merge may name an older head, so
+# it goes off first. CI keeps the diff fingerprint it recorded at the last label event, so a
+# label whose record differs from <fp> comes off here and _oa_arm adds it again.
+_oa_reset() { # <current diff fingerprint>
+    local armed rec rc=0
+    oa_arm_head=$head
+    armed=$(_oa_gh pr view "$OA_PR" -R "$OA_REPO" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null) \
+        || _oa_refuse 4 "could not read whether auto-merge is on for PR $OA_PR, so nothing was armed."
+    case "$armed" in
+        true) _oa_arm_write gh pr merge "$OA_PR" -R "$OA_REPO" --disable-auto \
+                  || _oa_refuse 4 "turning off the earlier auto-merge failed, so head $head was not armed. Check it with: gh pr merge $OA_PR -R $OA_REPO --disable-auto" ;;
+        false) ;;
+        *) _oa_refuse 4 "could not read whether auto-merge is on for PR $OA_PR (got '$armed'), so nothing was armed." ;;
+    esac
+    case "$labels" in *,human-approved,*) ;; *) return 0 ;; esac
+    _oa_comments
+    printf '%s' "$comments" | jq -s 'add // []' > "$tmpd/reset-comments.json" \
+        || _oa_refuse 4 "could not parse the comments on PR $OA_PR, so head $head was not armed."
+    rec=$(hs_recorded_fingerprint "$tmpd/reset-comments.json" 2>/dev/null) || rc=$?
+    [ "$rc" -ne 2 ] || _oa_refuse 4 "could not read the recorded diff fingerprint on PR $OA_PR, so head $head was not armed."
+    [ "$rc" -eq 0 ] && [ "$rec" = "$1" ] && return 0
+    _oa_arm_write gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved \
+        || _oa_refuse 4 "removing the stale human-approved label failed, so head $head was not armed."
+    labels=${labels//,human-approved,/,}
+}
+# Arms an approve-mode approval at once: no post-plan wait and no verdict read. A chain
+# carry (the head moved through post-plan fix commits) still needs the verdict on the head.
+_oa_arm_now() {
+    local arm_fp=$rec_diff
+    if [ "$OA_FINISH" -eq 1 ]; then
+        if _oa_already_armed; then
+            printf 'owner-approve: post-plan already carried the approval to head %s, and auto-merge is on. Nothing to do.\n' "$head" >&2
+            printf 'RESULT: already-armed\n'
+            exit 0
+        fi
+        arm_fp=$(_oa_diff_fp "$head")
+        [ "$oa_chain" -eq 1 ] || [ "$arm_fp" = "$rec_diff" ] \
+            || _oa_refuse 4 "the diff at head $head ($arm_fp) is not the approved one ($rec_diff). Approve it again: bin/owner-approve $OA_PR \"<words>\"."
+    fi
+    hs_is_fingerprint "$rec_diff" && hs_is_fingerprint "$arm_fp" \
+        || _oa_refuse 4 "the PR's own diff could not be read, so auto-merge was not armed. Approve again once it can be read: bin/owner-approve $OA_PR \"<words>\"."
+    if [ "$oa_chain" -eq 1 ]; then _oa_verdict final; fi
+    oa_no_wait=1
+    _oa_reset "$arm_fp"
+    _oa_arm
 }
 _oa_arm() {
     local had_label=0
@@ -572,7 +626,9 @@ _oa_arm() {
     if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then
         _oa_finish_link fix-first-finish || echo "owner-approve: warning: no fix-first finish link; this approval will not carry" >&2
     fi
-    _oa_post "$(printf 'Armed by bin/owner-approve: %s verdict on tree %s, head %s. Added human-approved and ran gh pr merge --squash --auto.\n\n<!-- owner-approve:armed -->' "$verdict_word" "$head_tree_armed" "$head")" \
+    local basis="owner approval alone (no post-plan verdict wait), head $head, own diff $rec_diff"
+    if [ -n "$verdict_word" ]; then basis="$verdict_word verdict on tree $head_tree_armed, head $head"; fi
+    _oa_post "$(printf 'Armed by bin/owner-approve: %s. Added human-approved and ran gh pr merge --squash --auto.\n\n<!-- owner-approve:armed -->' "$basis")" \
         || printf 'owner-approve: armed, but the confirmation comment failed\n' >&2
     printf 'RESULT: armed\n'
     exit 0
@@ -589,8 +645,6 @@ _oa_finish_record() { # sets rec_mode, rec_head and rec_diff from this login's n
     rec_head=${rec%% *}
     rec_diff=${rec#"$rec_head"}
     rec_diff=${rec_diff# }
-    # Did that same approval list kept-unplanned items? Then --finish may re-fire on them.
-    rec_kept=$(printf '%s' "$comments" | jq -r -s --arg me "$me" '[add // [] | .[] | select(.user.login == $me) | .body // "" | select(test("(?m)^<!-- owner-approve mode=(approve|fix-first) head="))] | last // "" | contains("<!-- owner-approve:kept:begin -->")') || rec_kept=false
     if [ "$rec_mode" = fix-first ] && [ "$head" = "$rec_head" ]; then
         _oa_refuse 4 "the head is still $head, the commit the fix-first condition was recorded on. Push the fix, then run --finish again."
     fi
@@ -713,7 +767,7 @@ _oa_head_carry() { # <context: "the head moved" or "the re-review moved the head
                 if [ "$cc" -eq 0 ] && [ "$oa_cc_from" = "$rec_diff" ]; then
                     printf 'owner-approve: %s from %s to %s only through post-plan fix commits that touch no gate file, and the PR has no UI path (diff %s to %s). The approval carries.\n' \
                         "$1" "$rec_head" "$head" "$rec_diff" "$now_fp" >&2
-                    rec_head=$head
+                    rec_head=$head oa_chain=1
                     return 0
                 fi
                 printf 'owner-approve: no chain carry: %s\n' "${oa_cc_why:-the chain starts at ${oa_cc_from:-nothing}, not at the approved diff $rec_diff}" >&2
@@ -972,16 +1026,28 @@ if [ "$OA_FINISH" -eq 0 ]; then
         oa_diff_fp=$(_oa_diff_fp "$head")
         oa_kept=$(_oa_kept_lines)
     fi
-    # Only an approve-mode approval that lists kept items on a read diff may re-fire.
-    if [ -z "$OA_FIX" ] && [ -n "$oa_kept" ] && [ "$oa_diff_fp" != unread ]; then OA_KEPT_ACCEPTED=1; fi
     rec_diff=$oa_diff_fp
     _oa_post "$(_oa_approval_body "$oa_diff_fp" "$oa_kept")" || { printf 'owner-approve: posting the approval comment failed. Nothing else was done.\n' >&2; printf 'RESULT: refused\n'; exit 4; }
     printf 'owner-approve: approval comment posted on PR %s\n' "$OA_PR" >&2
 fi
 [ "$pr_ok" -eq 1 ] || _oa_refuse 4 "could not read PR $OA_PR with gh pr view, so its head and state are unknown."
 [ "$state" = "OPEN" ] || _oa_refuse 4 "PR $OA_PR is $state, so there is nothing to arm."
+# A plain approval arms here, in this call. --detach has nothing left to wait for.
+if [ "$OA_FINISH" -eq 0 ] && [ -z "$OA_FIX" ]; then _oa_arm_now; fi
 if [ "$OA_DETACH" -eq 1 ]; then _oa_detach_launch; fi
 if [ "$OA_FINISH" -eq 0 ] && [ -n "$OA_FIX" ]; then
+    # A condition holds the merge, so an arm already on the PR comes off now.
+    armed=$(_oa_gh pr view "$OA_PR" -R "$OA_REPO" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null) || armed=unread
+    case "$armed" in
+        true) _oa_gh pr merge "$OA_PR" -R "$OA_REPO" --disable-auto >/dev/null 2>&1 \
+                  || _oa_refuse 4 "turning auto-merge off for the fix-first condition failed. Turn it off by hand: gh pr merge $OA_PR -R $OA_REPO --disable-auto" ;;
+        false) ;;
+        *) _oa_refuse 4 "could not read whether auto-merge is on, so the fix-first condition may not hold the merge. Turn it off by hand: gh pr merge $OA_PR -R $OA_REPO --disable-auto" ;;
+    esac
+    case "$labels" in
+        *,human-approved,*) _oa_gh pr edit "$OA_PR" -R "$OA_REPO" --remove-label human-approved >/dev/null 2>&1 \
+            || _oa_refuse 4 "removing human-approved for the fix-first condition failed. Remove it by hand: gh pr edit $OA_PR -R $OA_REPO --remove-label human-approved" ;;
+    esac
     amend_rc=0
     _oa_record_amendments "$OA_PR" "$branch" || amend_rc=$?
     if [ "$amend_rc" -ne 0 ] && [ "$amend_rc" -ne 7 ]; then
@@ -994,21 +1060,13 @@ fi
 if [ "$OA_FINISH" -eq 1 ]; then _oa_finish_record; fi
 if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then oa_rec_n=$(_oa_rec_count); fi
 OA_WT=$(_oa_find_wt)
+# Reached by --finish on a plain approval: carry it to the head, then arm without a wait.
+if [ "$rec_mode" = approve ]; then _oa_head_carry "the head moved"; _oa_arm_now; fi
 _oa_wait
-# A plain approval covers the PR's own changes the owner saw. _oa_wait re-reads the
-# PR, and --finish reads the head fresh, so either can land on a newer commit;
-# _oa_head_carry lets it through only when the PR's diff fingerprint is unchanged.
-# Fix-first expects the head to move; _oa_finish_record and _oa_prefire guard it.
-if [ "$rec_mode" = "approve" ]; then _oa_head_carry "the head moved"; fi
 if [ "$rec_mode" = "fix-first" ]; then _oa_prefire; fi
 fix_head=$head
 if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then
     if _oa_finish_link fix-first-scope && [ -n "$(_oa_kept_lines)" ]; then OA_KEPT_ACCEPTED=1; fi
-fi
-# --finish on a plain approval that listed kept items, with the diff still the approved
-# one (checked by _oa_head_carry above), accepts those items the same way a fresh run does.
-if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = approve ] && [ "$rec_kept" = true ] && hs_is_fingerprint "$rec_diff"; then
-    OA_KEPT_ACCEPTED=1
 fi
 # A NOT READY on kept items the owner approved, or a READY on an older tree under a plain or fix-first --finish approval, gets one re-review. The harness
 # reads the approval comment as owner evidence.
@@ -1021,17 +1079,8 @@ if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then
     fi
     _oa_wait "$OA_REFIRE_TIMEOUT"
     _oa_read_pr || _oa_refuse 4 "could not re-read PR $OA_PR after the re-review."
-    if [ "$rec_mode" = fix-first ]; then
-        [ "$head" = "$fix_head" ] || _oa_fixfirst_carry
-    else
-        _oa_head_carry "the re-review moved the head"
-    fi
+    [ "$head" = "$fix_head" ] || _oa_fixfirst_carry
     _oa_verdict final
 fi
 if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then _oa_child_recheck; fi
-if [ "$rec_mode" = approve ] && _oa_already_armed; then
-    printf 'owner-approve: post-plan already carried the approval to head %s, and auto-merge is on. Nothing to do.\n' "$head" >&2
-    printf 'RESULT: already-armed\n'
-    exit 0
-fi
 _oa_arm

@@ -528,6 +528,13 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	}, nil
 }
 
+// blockSeasonLine is the part of a .plr record that blockRate48 reads:
+// Confidence, conditioning, real-life MIN and BLK. JSB projects BLK by
+// Confidence before it divides, so DE8 is not the raw BLK/MIN×48.
+func blockSeasonLine(p PlrPlayer) seasonLine {
+	return seasonLine{Confidence: p.Confidence, Conditioning: p.Conditioning, MIN: p.RealLifeMIN, BLK: p.RealLifeBLK}
+}
+
 // toBundlePlayer maps a .plr record onto bundle.Player. The ODPT pairing
 // follows the .plr rating names: DO=drive offense -> r_drive_off,
 // TO=transition offense -> r_trans_off. minutes maps player ordinal ->
@@ -542,7 +549,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 	var d80, d60, d64 int
 	var de8 float64
 	if p.RealLifeMIN > 0 {
-		de8 = float64(p.RealLifeBLK) / float64(p.RealLifeMIN) * 48.0
+		de8 = blockRate48(blockSeasonLine(p))
 	}
 	var defAST48 float64
 	if p.RealLifeMIN > 0 && p.RealLifeAST > 0 {

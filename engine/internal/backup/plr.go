@@ -136,6 +136,14 @@ const (
 	offSkill       = 270 // width 2
 	offIntangibles = 272 // width 2
 
+	// Confidence and conditioning, record +0x14 and +0x18. FUN_004cfa50's
+	// season projection reads both (seasoncomposites.go projectSeasonLine).
+	// Confidence matched the pl-0007 capture's +0x14 on all 167 players. Every
+	// local .plr row reads "1000" at 546-549 and every capture record reads 100
+	// at +0x18, so width 3 fits; no row yet shows where the field ends.
+	offConfidence   = 544 // width 2
+	offConditioning = 546 // width 3
+
 	// Height/weight/ratings block.
 	offRating2GA = 555 // width 3 — r_fga
 	offRating2GP = 558 // width 3 — r_fgp
@@ -243,6 +251,11 @@ type PlrPlayer struct {
 	SeasonDRB int
 	SeasonAST int
 
+	// Confidence and Conditioning feed the season projection
+	// (projectSeasonLine). toBundlePlayer uses them for DE8.
+	Confidence   int
+	Conditioning int
+
 	// Main ratings (0-99).
 	RatingFGA int
 	RatingFGP int
@@ -331,6 +344,7 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 			{&p.RealLifePF, offRealLifePF, 4},
 			{&p.SeasonGP, offSeasonGP, 4}, {&p.SeasonDRB, offSeasonDRB, 4},
 			{&p.SeasonAST, offSeasonAST, 4},
+			{&p.Confidence, offConfidence, 2}, {&p.Conditioning, offConditioning, 3},
 			{&p.RatingFGA, offRating2GA, 3}, {&p.RatingFGP, offRating2GP, 3},
 			{&p.RatingFTA, offRatingFTA, 3}, {&p.RatingFTP, offRatingFTP, 3},
 			{&p.Rating3GA, offRating3GA, 3}, {&p.Rating3GP, offRating3GP, 3},

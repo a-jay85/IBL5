@@ -139,7 +139,7 @@ type Player struct {
 
 	// Per-player derived make-rate composites computed at bundle-build time
 	// (backup/assemble.go toBundlePlayer). D80/D60/D64 are per-mille values;
-	// DE8 is BLK/MIN×48. Zero when the player has no real-life counting-stat data
+	// DE8 is the Confidence-projected BLK/MIN×48. Zero when the player has no real-life counting-stat data
 	// (rookies, DB-built bundles) — shotdecision.go falls back to fgpToPermille
 	// for D64==0 and D60==0 (mirror of shotBaselineOrFallback).
 	//
@@ -148,7 +148,7 @@ type Player struct {
 	// D64 is precomputed by assemble.go (same formula) but superseded at shot-time by
 	// computeD64Base (shotdecision.go), which uses D90=twoPtBucketWeight(bh) (the
 	// +0xD90 Branch-A cold composite, NOT 3GA/MIN×48). Field retained for JSON stability.
-	// DE8 = BLK/MIN×48, 0 if MIN≤0                [blocks per 48 min]
+	// DE8 = int(f×BLK)/MIN×48, 0 if MIN≤0      [blocks per 48 min; f = Confidence projection]
 	D80 int     `json:"d80"`
 	D60 int     `json:"d60"`
 	D64 int     `json:"d64"`

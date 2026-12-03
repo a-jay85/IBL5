@@ -59,6 +59,13 @@ func projectSeasonLine(l seasonLine) projectedLine {
 	}
 }
 
+// blockRate48 is the first pass's +0xDE8: the projected BLK over MIN, times
+// 48. The defending lineup's block sum (FUN_004e3ba0, parity row pl-0031) reads
+// it, so the live bundle builds DE8 here too.
+func blockRate48(l seasonLine) float64 {
+	return float64(projectSeasonLine(l).BLK) / float64(l.MIN) * 48.0
+}
+
 // roundPastHalf ports FUN_0049cd10: truncate, and step up to trunc(x + 1) only
 // when the dropped fraction is strictly above 0.5. An exact .5 rounds down.
 func roundPastHalf(x float64) int32 {
@@ -141,7 +148,7 @@ func seasonCompositesFor(prev seasonComposites, l seasonLine, lg compositeLeague
 	c.DD0 = float64(p.STL) / m * 44.0
 	c.DD8 = float64(p.TOV) / m * 48.0
 	c.DE0 = c.DD8
-	c.DE8 = float64(p.BLK) / m * 48.0
+	c.DE8 = blockRate48(l)
 	c.DF0 = float64(p.PF-p.TOV/10) / m * 48.0
 	c.DA0 = c.DA8 * 4.0
 

@@ -2690,6 +2690,8 @@ chain_carry_finish_arms() { # a post-plan fix commit carries a plain approval on
     want_rc 0
     want_out "RESULT: armed"
     want_out "only through post-plan fix commits"
+    want_posted "<!-- owner-approve-carry head=$HB diff=$FB src="
+    want_posted " from=$FA -->"
 }
 chain_carry_gate_file_refuses() { # a chain through a gate file never carries
     carry_c chain_carry_gate_file_refuses tools/postplan-harness/harness/runner.py

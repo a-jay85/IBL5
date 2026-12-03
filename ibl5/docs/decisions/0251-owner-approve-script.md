@@ -1,5 +1,5 @@
 ---
-description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first and then arms only when a post-plan READY verdict covers the PR head's tree.
+description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first. A plain approval arms at once; a fix-first --finish or a chain carry arms only when a post-plan READY verdict covers the PR head's tree.
 last_verified: 2026-12-03
 ---
 

@@ -626,6 +626,11 @@ _oa_arm() {
     if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = fix-first ]; then
         _oa_finish_link fix-first-finish || echo "owner-approve: warning: no fix-first finish link; this approval will not carry" >&2
     fi
+    # A chain carry records the carried diff the way --carry does, so post-plan reads it as covered.
+    if [ "$oa_chain" -eq 1 ]; then
+        _oa_post "$(_oa_carry_body "$oa_cc_src" "$oa_cc_from" "$(_oa_diff_fp "$head")" "$tmpd/carry-files" "$oa_cc_old_head")" \
+            || printf 'owner-approve: armed, but the carry record comment failed; post-plan may not read this diff as covered\n' >&2
+    fi
     local basis="owner approval alone (no post-plan verdict wait), head $head, own diff $rec_diff"
     if [ -n "$verdict_word" ]; then basis="$verdict_word verdict on tree $head_tree_armed, head $head"; fi
     _oa_post "$(printf 'Armed by bin/owner-approve: %s. Added human-approved and ran gh pr merge --squash --auto.\n\n<!-- owner-approve:armed -->' "$basis")" \

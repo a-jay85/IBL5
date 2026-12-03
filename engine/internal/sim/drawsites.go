@@ -7,12 +7,12 @@ package sim
 // TestDrawSitesCoverEveryCallSite regenerates the key set from the AST and
 // TestDrawSitesAddressesMatchDocComments pins each value to the doc comment.
 var DrawSites = map[string]string{
-	"sim.(*gameState).creditBlock":         "",
 	"sim.(*gameState).maybeInjure":         "",
 	"sim.(*gameState).rebound":             "",
 	"sim.(*gameState).resolveTurnoverPath": "FUN_005c6100",
 	"sim.(*gameState).threePtShot":         "",
 	"sim.andOneMadeTwoRoll":                "FUN_005c6100",
+	"sim.blockRollDraw":                    "FUN_005c6100",
 	"sim.bucket3Weight":                    "",
 	"sim.dayStartScaledPass":               "FUN_005c6100",
 	"sim.foulBucketWeightDefQ":             "FUN_004e3860",

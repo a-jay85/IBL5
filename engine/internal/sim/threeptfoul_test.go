@@ -147,8 +147,9 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 	seed := uint64(0)
 	for s := uint64(1); s <= 200000; s++ {
 		ref := rng.New(s)
-		ref.IntN(1000) // make roll (always a miss at shot value 0)
-		if ref.Float64() < pBlock && threePtFoulFires(ref.Float64()) {
+		ref.IntN(1000)  // make roll (always a miss at shot value 0)
+		randInt(ref, 5) // block step's default blocker slot
+		if blockRollDraw(ref) < pBlock && threePtFoulFires(ref.Float64()) {
 			seed = s
 			break
 		}
@@ -188,8 +189,9 @@ func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
 	seed := uint64(0)
 	for s := uint64(1); s <= 200000; s++ {
 		ref := rng.New(s)
-		ref.IntN(1000) // make roll (always a miss at shot value 0)
-		if ref.Float64() < pBlock && threePtFoulFires(ref.Float64()) {
+		ref.IntN(1000)  // make roll (always a miss at shot value 0)
+		randInt(ref, 5) // block step's default blocker slot
+		if blockRollDraw(ref) < pBlock && threePtFoulFires(ref.Float64()) {
 			seed = s
 			break
 		}

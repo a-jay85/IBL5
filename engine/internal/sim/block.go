@@ -1,6 +1,9 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/result"
+import (
+	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
 
 const (
 	// blockFraction is the pre-modifier ceiling for P(block): a fully-rated blocker
@@ -48,6 +51,24 @@ func blockProbability(defender onCourt, shooterMadeFG int) float64 {
 	return base
 }
 
+// blockRollDraw is the block step's uniform roll. Its one draw comes from
+// FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under the wrapper
+// label the JSB draw log uses. The draw is scaled to [0, 1) as raw × 1/32768.
+func blockRollDraw(r *rng.RNG) float64 {
+	return float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
+}
+
+// blockRoll reports whether defender blocks shooter's missed field goal. JSB's
+// block step takes two draws on every miss, blocked or not: a rand_int(5)
+// default blocker slot, then the uniform roll against the defense's block
+// weights. The weighted blocker pick is not ported, so the slot draw is taken
+// and dropped, the passed defender stays the blocker, and the uniform roll is
+// compared with the stand-in blockProbability.
+func (gs *gameState) blockRoll(shooter, defender onCourt) bool {
+	_ = randInt(gs.rng, 5)
+	return blockRollDraw(gs.rng) < blockProbability(defender, gs.madeFG[shooter.PID])
+}
+
 // creditBlock rolls for a block on a missed field goal. On a block it emits
 // EventBlock (TeamID = offense, PlayerID = shooter, DefenderID = blocker) — from
 // which aggregateBoxes credits GameBLK to the contesting DEFENDER. The block
@@ -56,7 +77,7 @@ func blockProbability(defender onCourt, shooterMadeFG int) float64 {
 // make/miss and never touches the rebound path — the miss still flows to the
 // rebound phase unchanged. The caller must only invoke this on a 2pt/3pt miss.
 func (gs *gameState) creditBlock(offense, defense *teamState, shooter, defender onCourt) {
-	if gs.rng.Float64() < blockProbability(defender, gs.madeFG[shooter.PID]) {
+	if gs.blockRoll(shooter, defender) {
 		gs.emit(result.Event{
 			Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
 			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: defender.PID,

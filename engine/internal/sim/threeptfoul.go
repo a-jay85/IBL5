@@ -40,7 +40,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 		}
 		return threePtMade
 	}
-	blocked := gs.rng.Float64() < blockProbability(defender, gs.madeFG[shooter.PID])
+	blocked := gs.blockRoll(shooter, defender)
 	// backlog#1841, undetermined statically (engine/docs/j27-foul-volume-3-port.md):
 	// at 94106 cVar6 = FUN_004d7e10() is 1 only when the FUN_004e3400 block roll
 	// picks a blocker, and the 1% roll at 94131-94149 sits after the

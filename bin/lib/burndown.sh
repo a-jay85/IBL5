@@ -646,15 +646,16 @@ bd_autoclear_blocked() {
     done <<< "$nums"
 }
 
-# bd_group_try <num> <paths> <holder> <cost> — fold issue <num> into the picked
+# bd_group_try <num> <paths> <holder> <cost> <tier> — fold issue <num> into the picked
 # row that holds <holder>. Reads the caller's picked_rows, held_file and rank
 # through bash dynamic scope (bd_cmd_burndown's locals) and rewrites picked_rows
 # in place. Returns 1, changing nothing, unless: the holder sits in a picked row
 # of THIS round (column 1, or inside the column 2 also_closes list); the group
 # is below PO_GROUP_CAP; the new paths overlap the group's paths by
-# PO_MIN_SHARED real files; and both carry the same review hold.
+# PO_MIN_SHARED real files; and both carry the same review hold. The row keeps
+# the higher of the two tiers (xhigh over default/error over sonnet).
 bd_group_try() {
-    local num="$1" paths="$2" holder="$3" cost="$4"
+    local num="$1" paths="$2" holder="$3" cost="$4" tier="$5"
     local g_row g_num g_also g_raw g_paths g_size new_also shared merged _hp
     g_row="$(printf '%s' "$picked_rows" | awk -F'\t' -v h="$holder" '
         $1 == h { print; exit }
@@ -697,9 +698,10 @@ bd_group_try() {
             esac
         fi
     fi
-    picked_rows="$(printf '%s' "$picked_rows" | BD_G="$g_num" BD_ALSO="$new_also" BD_COST="$cost" BD_PATHS="$merged" BD_FOLD="$g_fold" \
+    picked_rows="$(printf '%s' "$picked_rows" | BD_G="$g_num" BD_ALSO="$new_also" BD_COST="$cost" BD_PATHS="$merged" BD_FOLD="$g_fold" BD_TIER="$tier" \
         awk -F'\t' -v OFS='\t' '
-            $1 == ENVIRON["BD_G"] { $2 = ENVIRON["BD_ALSO"]; $4 = $4 + ENVIRON["BD_COST"]; $7 = ENVIRON["BD_PATHS"]; $8 = ENVIRON["BD_FOLD"] }
+            $1 == ENVIRON["BD_G"] { $2 = ENVIRON["BD_ALSO"]; $4 = $4 + ENVIRON["BD_COST"]; $7 = ENVIRON["BD_PATHS"]; $8 = ENVIRON["BD_FOLD"]
+                if (ENVIRON["BD_TIER"] == "xhigh" || ($5 == "sonnet" && ENVIRON["BD_TIER"] != "sonnet")) $5 = ENVIRON["BD_TIER"] }
             { print }')"$'\n'
     while IFS= read -r _hp; do
         [ -n "$_hp" ] || continue
@@ -900,7 +902,7 @@ bd_cmd_burndown() {
                     cost="$_bd_cost"
                 fi
                 if [ "$is_pair" -eq 0 ] && [ "$((used + cost))" -le "$budget" ] &&
-                   bd_group_try "$num" "$paths" "$c_holder" "$cost"; then
+                   bd_group_try "$num" "$paths" "$c_holder" "$cost" "$_bd_tier"; then
                     grouped=1
                     used=$((used + cost))
                 else

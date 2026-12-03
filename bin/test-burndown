@@ -909,6 +909,17 @@ OUT="$(bd_b 2>&1)"; RC=$?
 grep -qE 'SKIP +#809 .*overlap with #808' <<< "$OUT" && ok "GRP4: mixed-hold #809 SKIP" || fail "GRP4: mixed-hold #809 SKIP (got: $OUT)"
 ! grep -qE '^GROUP ' <<< "$OUT" && ok "GRP4: no GROUP row" || fail "GRP4: no GROUP row"
 
+# GRP6: an xhigh member raises the default-tier row to xhigh
+GRP6_MEMBER="$(grp_issue 801 bin/g1 bin/g2)"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 800 bin/g1 bin/g2),${GRP6_MEMBER/Grp 801/XHIGH Grp 801}]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#801 .*with #800' <<< "$OUT" && ok "GRP6: #801 GROUP with #800" || fail "GRP6: #801 GROUP with #800 (got: $OUT)"
+GRP6_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+GRP6_GOT="$(jq -c '.items[] | select(.issue_num == 800) | [.tier, .cost]' "$GRP6_LEDGER" 2>/dev/null)"
+[ "$GRP6_GOT" = '["xhigh",3]' ] && ok "GRP6: item 800 is xhigh, cost 3" || fail "GRP6: item 800 is xhigh, cost 3 (got: $GRP6_GOT)"
+
 # GRP5: a pair primary sharing two files with an earlier pick never groups.
 # Mutation: dropping the is_pair guard on the grouping branch fails both lines.
 {

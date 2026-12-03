@@ -291,8 +291,13 @@
 }
 
 .schedule-game__vs:hover {
-    color: var(--accent-600);
+    color: var(--accent-800); /* passes 4.5:1 on gray-50 and warning-200 row hovers */
     text-decoration: none;
+}
+
+/* Upcoming rows hover to accent-300, where no accent token reaches 4.5:1 */
+.schedule-game--upcoming .schedule-game__vs:hover {
+    color: var(--gray-900); /* accent tokens fail 4.5:1 on accent-300 */
 }
 
 /* Mobile */

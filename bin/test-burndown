@@ -972,6 +972,8 @@ FOLD1_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
 FOLD1_P="$(bd burndown-prompt "$FOLD1_LEDGER" 80 fold-one 2>&1)"
 want "FOLD1: prompt names the reference plan" "$FOLD1_P" "Reference plan:"
 want "FOLD1: prompt carries the supersedes marker" "$FOLD1_P" "<!-- supersedes-queued: q-alpha -->"
+# Mutation: dropping the depends_on copy line from the fold branch fails this.
+want "FOLD1: prompt says to copy the reference plan's depends_on" "$FOLD1_P" "Copy every \`depends_on\` entry in the reference plan"
 if grep -qiE 'overwrit|rewrit|replac|in place' <<< "$FOLD1_P"; then
     fail "FOLD1: prompt avoids replace/rewrite/overwrite/in-place wording"
 else

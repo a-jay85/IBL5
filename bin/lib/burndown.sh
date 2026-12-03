@@ -1468,6 +1468,7 @@ bd_cmd_prompt() {
         printf '\n## Fold into a queued plan\n'
         printf -- '- Reference plan: `~/claude-plans/%s.md`. It is queued and unstarted. Plan this issue and the reference plan'"'"'s issues together, under the branch slug above.\n' "$fold_into"
         printf -- '- Copy every `closes` and `refs` line of the reference plan'"'"'s `## Backlog issues` into this plan'"'"'s `## Backlog issues`.\n'
+        printf -- '- Copy every `depends_on` entry in the reference plan'"'"'s line-1 frontmatter into this plan'"'"'s line-1 frontmatter field depends_on (read by bin/lib/plan-depends-on), so this plan still waits for what the reference plan waited for.\n'
         printf -- '- Put the line `<!-- supersedes-queued: %s -->` in this plan'"'"'s body, alone on its line, so `bin/automouse/queue add` hands this plan the reference plan'"'"'s queue slot.\n' "$fold_into"
     elif [ -n "$depends_on" ]; then
         printf '\n## Wait for a queued plan\n'

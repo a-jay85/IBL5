@@ -583,3 +583,17 @@ def test_still_open_lists_bypass_note_by_name():
     assert "not filed: asks for a PR-body marker only the owner adds" in text
     assert "<!-- no-adr" not in text
     assert "more notes were not filed" not in text
+
+
+def test_still_open_bypass_only_never_repeats_the_raw_marker():
+    fid = {
+        "review_items": [{"verdict": "READY WITH NOTES", "blocking": [],
+                          "notes": ["Body count is stale",
+                                    "Body needs <!-- no-adr: x --> line"]}],
+        "filed_notes": [],
+        "bypass_notes": [{"title": "Body needs <!-- no-adr: x --> line", "detail": ""}],
+    }
+    text = "\n".join(fidelity._status_sections(fid, "READY WITH NOTES"))
+    assert text.count("no-adr: x") == 1
+    assert "<!-- no-adr" not in text
+    assert "1 more notes were not filed" in text

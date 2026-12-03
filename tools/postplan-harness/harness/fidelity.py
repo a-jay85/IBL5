@@ -2427,10 +2427,12 @@ def _status_sections(fid: dict, final_word: str | None) -> list[str]:
         for b in bypass:
             shown = linkify_refs(b["title"].replace("<!--", "<! --"))
             open_lines.append(f"- [ ] {shown} (not filed: asks for a PR-body marker only the owner adds)")
-        if filed and len(notes) > len(filed) + len(bypass):
+        if (filed or bypass) and len(notes) > len(filed) + len(bypass):
             open_lines.append(f"- {len(notes) - len(filed) - len(bypass)} more notes were not filed; "
                               "the reviewer verdict below lists them.")
-        if not filed:
+        # Verdict note texts cannot be matched to bypass titles, so listing them beside
+        # a bypass line would repeat it with its raw (hidden) HTML comment.
+        if not filed and not bypass:
             open_lines += [f"- [ ] {linkify_refs(t)} (not filed)" for t in notes]
         heading = "### Still open (non-blocking)"
     if open_lines:

@@ -21,7 +21,7 @@ use Extension\Contracts\ExtensionRepositoryInterface;
  */
 class ExtensionRepository extends \Database\BaseMysqliRepository implements ExtensionRepositoryInterface
 {
-    private \Topics\News\NewsRepository $newsService;
+    private \Topics\News\Contracts\NewsRepositoryInterface $newsService;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('app'). */
     private \Psr\Log\LoggerInterface $appLogger;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('db'). */
@@ -29,11 +29,11 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
 
     /**
      * @param \mysqli $db Active mysqli connection
-     * @param \Topics\News\NewsRepository|null $newsService Optional NewsRepository injection
+     * @param \Topics\News\Contracts\NewsRepositoryInterface|null $newsService Optional NewsRepository injection
      */
     public function __construct(
         \mysqli $db,
-        ?\Topics\News\NewsRepository $newsService = null,
+        ?\Topics\News\Contracts\NewsRepositoryInterface $newsService = null,
         ?\Psr\Log\LoggerInterface $appLogger = null,
         ?\Psr\Log\LoggerInterface $dbLogger = null
     ) {

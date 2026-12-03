@@ -180,7 +180,8 @@ reconcile_local() {
         if [ -e "$cdir/outcome" ]; then
             dm "$(outcome_message "$cdir")"
             mark_reported "$cdir"
-        elif [ -e "$cdir/started" ]; then
+        # An empty started file is a failed marker write (full disk): run_one exited before owner-approve.
+        elif [ -s "$cdir/started" ]; then
             pr=$(jq -r '.pr' "$cdir/record.json" 2>/dev/null || printf '?')
             dm "owner-approve for PR #$pr started but recorded no outcome; check the PR comments and run bin/owner-approve by hand if it is not armed"
             mark_reported "$cdir"
@@ -270,9 +271,12 @@ run_one() {
         exit 0
     fi
     if [ -e "$cdir/started" ]; then exit 0; fi
-    # The lock keeps two runners apart and the guard above stops a replay. The marker write is a
-    # record, so a failed write does not abort the run.
-    claim_file "$cdir/started" date +%s || true
+    # The lock keeps two runners apart and the guard above stops a replay. A failed marker write
+    # stops the run before owner-approve, so reconcile_local's "Nothing was approved" DM stays true.
+    if ! claim_file "$cdir/started" date +%s; then
+        log "started marker write failed for $nonce; owner-approve did not run"
+        exit 1
+    fi
 
     pr=$(jq -r '.pr' "$cdir/record.json")
     button=$(jq -r '.button' "$cdir/record.json")

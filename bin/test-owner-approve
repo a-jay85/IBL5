@@ -600,9 +600,11 @@ verdict_quotes_marker_arms() {
 verdict_stale_tree() {
     fresh verdict_stale_tree
     seed_sticky owner READY "**Reviewed tree:** $B40"
-    run_oa "$PR" "ok"
+    # --poll=0: a wrongly started re-review (diff=unread) fails fast instead of polling 300s.
+    run_oa "$PR" "ok" --poll=0 --timeout=30
     want_rc 4
     want_posted "covers tree bbbb"
+    no_refire
     refute_gh "pr edit"
     refute_gh "pr merge"
 }
@@ -1046,8 +1048,8 @@ finish_arms() {
     [ "$(cat "$FX/pf.log" 2>/dev/null)" = "$H" ] || note "pf.log is '$(cat "$FX/pf.log" 2>/dev/null)', want $H"
     want_gh "--match-head-commit $H"
 }
-fixfirst_stale_ready_no_refire() { # fix-first records keep today's stale-tree refusal
-    fresh fixfirst_stale_ready_no_refire
+ffstale_setup() { # <case>: a fix-first approval, the fix commit, and a READY verdict on an older tree
+    fresh "$1"
     use_origin
     real_commit
     run_oa "$PR" "go" "--fix-first=fix it"
@@ -1055,10 +1057,66 @@ fixfirst_stale_ready_no_refire() { # fix-first records keep today's stale-tree r
     command grep -qE 'diff=[0-9a-f]{40} -->' "$FX/posted.1.md" || note "the approval recorded no diff fingerprint"
     new_commit
     seed_sticky owner READY "**Reviewed tree:** $(printf '%040d' 0 | tr 0 e)"
+}
+# Fails when the fix-first stale-READY guard never returns 11 (rows 2, 3).
+fixfirst_stale_ready_refire_arms() {
+    ffstale_setup fixfirst_stale_ready_refire_arms
     run_oa_env REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 0
+    want_out "RESULT: armed"
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+    grep -qx -- '--state-changed --allow-test-only' "$FX/refire.log" 2>/dev/null || note "refire.log lacks --state-changed --allow-test-only"
+    [ "$(cat "$FX/pf.log" 2>/dev/null)" = "$H" ] || note "pf.log is '$(cat "$FX/pf.log" 2>/dev/null)', want $H"
+    want_gh "--match-head-commit $H"
+}
+# Fails when the final verdict pass may return 11 for fix-first (rows 4, 6).
+fixfirst_stale_refire_still_stale() {
+    ffstale_setup fixfirst_stale_refire_still_stale
+    run_oa_env REFIRE_MODE=stale "$OA" "$PR" --finish --poll=0 --timeout=30
     want_rc 4
     want_posted "Wait for post-plan to review the new head."
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+    refute_gh "pr merge"
+}
+# Fails when a NOT READY second verdict can arm a fix-first finish (rows 5, 6).
+fixfirst_stale_refire_not_ready() {
+    ffstale_setup fixfirst_stale_refire_not_ready
+    run_oa_env REFIRE_MODE=notready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 4
+    want_posted "the verdict is NOT READY."
+    [ "$(refire_lines)" = 1 ] || note "post-plan-now ran $(refire_lines) times, want 1"
+    refute_gh "pr merge"
+}
+# Fails when a headless fix-first finish may re-fire; the script refuses it up front with rc 3, like the plain case (row 7).
+fixfirst_stale_headless_no_refire() {
+    ffstale_setup fixfirst_stale_headless_no_refire
+    run_oa_env CLAUDE_HEADLESS=1 REFIRE_MODE=ready "$OA" "$PR" --finish --poll=0 --timeout=30
+    want_rc 3
+    want_out "RESULT: headless"
     no_refire
+}
+# Fails when _oa_refire drops its own CLAUDE_HEADLESS refusal (row 7). The up-front gate exits 3
+# before any run reaches it, so this runs the extracted function with _oa_refuse stubbed.
+refire_headless_guard_direct() {
+    fresh refire_headless_guard_direct
+    local fn
+    fn=$(sed -n '/^_oa_refire() {/,/^}/p' "$OA")
+    [ -n "$fn" ] || note "_oa_refire not found in $OA"
+    OUT=$(CLAUDE_HEADLESS=1 OA_WT="" bash -c '_oa_refuse() { printf "refused: %s\n" "$2"; exit 4; }
+'"$fn"'
+_oa_refire "stale tree" "stale tree"' 2>&1)
+    RC=$?
+    want_rc 4
+    [ "$OUT" = "refused: stale tree." ] || note "headless refusal printed '$OUT', want 'refused: stale tree.'"
+}
+# Fails when the fix-first prefire no longer runs before the re-fire (row 8).
+fixfirst_stale_prefire_fail_no_refire() {
+    ffstale_setup fixfirst_stale_prefire_fail_no_refire
+    PF_RC=1 run_oa_env PF_RC=1 REFIRE_MODE=ready "$OA" "$PR" --finish
+    want_rc 4
+    want_posted "prefire-verify exited 1"
+    no_refire
+    refute_gh "pr merge"
 }
 finish_after_plain() {
     fresh finish_after_plain
@@ -1491,6 +1549,13 @@ docs_prep_job_launch_routes_through_refire() {
     if grep -qF 'nohup env CLAUDE_HEADLESS=1 claude -p' "$skill"; then note "the skill still launches prep jobs with nohup"; fi
     grep -qxF 'bin/pr-refire-after-job N --launch "$D/jobs/pN.txt"' "$skill" \
         || note "the skill does not launch prep jobs through --launch"
+}
+# Fails when the skill drops the fix-first stale-tree re-run sentence (row 10).
+docs_fixfirst_stale_refire_named() {
+    local skill="$REPO/.claude/skills/pr-burndown/SKILL.md"
+    OUT=""
+    grep -qF 'On a fix-first `--finish` this happens after the prefire check passes on the fixed head' "$skill" \
+        || note "pr-burndown SKILL.md lacks the fix-first stale-tree re-run sentence"
 }
 
 # ---------------------------------------------------------------------------
@@ -3418,7 +3483,7 @@ fixfirst_records finish_no_record finish_head_unmoved finish_wt_mismatch finish_
 finish_prefire_fail finish_prefire_prereq
 finish_prefire_db_down_retries finish_prefire_db_down_retry_fails finish_prefire_db_down_start_fails
 finish_prefire_main_db_no_stack finish_prefire_non_db_exit3_no_stack oa_db_down_re_matches_prra
-finish_arms fixfirst_stale_ready_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
+finish_arms fixfirst_stale_ready_refire_arms fixfirst_stale_refire_still_stale fixfirst_stale_refire_not_ready fixfirst_stale_headless_no_refire refire_headless_guard_direct fixfirst_stale_prefire_fail_no_refire finish_after_plain plain_head_moved_wait finish_after_plain_head_moved finish_extra_args
 marker_diff_fp diff_unread_head_missing kept_span_copied no_kept_span finish_new_marker finish_old_marker
 refire_kept_arms refire_still_not_ready no_refire_without_kept no_refire_diff_unread headless_never_refires
 refire_ppn_fails refire_never_starts refire_untracked_wt_refuses stale_refire_dirty_wt_refuses stale_refire_local_commit_refuses stale_refire_behind_head_refuses stale_refire_test_only_starts
@@ -3426,7 +3491,7 @@ stale_ready_refire_arms stale_ready_refire_still_stale not_ready_refire_then_sta
 stale_ready_headless_no_refire stale_ready_diff_unread_no_refire stale_ready_refire_wait_outlasts_timeout refire_budget_outlasts_ppn
 carry_rebase_arms carry_changed_diff_refuses carry_finish_rebase_arms
 finish_kept_refire_arms finish_no_kept_no_refire
-docs_route_through_script docs_prep_job_launch_routes_through_refire
+docs_route_through_script docs_prep_job_launch_routes_through_refire docs_fixfirst_stale_refire_named
 fix_first_appends_amendment fix_first_second_run_appends_none fix_first_missing_plan_exit_unchanged
 record_amendments_backfills_once record_amendments_rejects_value_form record_amendments_headless_refused
 record_plan_blind_result record_plan_ambiguous_refused record_plans_dir_missing_refused fix_first_plan_ambiguous_warns

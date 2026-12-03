@@ -1,6 +1,6 @@
 ---
 description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first and then arms only when a post-plan READY verdict covers the PR head's tree.
-last_verified: 2026-11-30
+last_verified: 2026-12-02
 ---
 
 # ADR-0251: Arm owner-approved PRs through `bin/owner-approve`, bound to the head's tree
@@ -67,3 +67,13 @@ A commit by a human, or any commit with no `fix` link, leaves the chain. The scr
 The script does not reuse `approval_carry check`. That query starts from a `fix-first-finish` link, and `_oa_arm` writes that link only after `gh pr merge --auto` succeeds. Writing it earlier would let `--carry` treat an unchecked fix as finished.
 
 [backlog#2142](https://github.com/a-jay85/IBL5-backlog/issues/2142). When `bin/lib/prefire-verify` exits 3 and prints the line for an unreachable worktree DB, `_oa_prefire` starts the worktree stack with `bin/wt-stack start <slug> --seed --force` and runs prefire once more. This is the same sequence `bin/pr-refire-after-job` uses. The script stops the stack afterwards. When the stack fails to start, the script skips the retry and names the start exit code in its refusal. An exit 3 for any other reason, or for the main DB, refuses at once as before.
+
+## Update 2026-12-02: fix-first --finish re-runs post-plan on a stale tree
+
+A fix-first `--finish` on [PR #4397](https://github.com/a-jay85/IBL5/pull/4397) refused on 2026-12-01. The fix commit changed the tree, and nothing had fired post-plan on the new head, so the newest READY verdict covered the old tree. Before this update, `_oa_verdict` gave the single stale-tree re-review only to a plain approval with a read diff fingerprint. Every fix-first finish whose caller did not fire post-plan first refused and could never arm.
+
+Now `_oa_verdict refire` returns 11 for a fix-first `--finish` too. `bin/owner-approve` then runs the same `_oa_refire` path that a plain approval runs. It never re-fires under `CLAUDE_HEADLESS`, it waits in place of a fire when a run is live, and it needs a clean worktree at the PR head. The fix-first checks before it stay: the head moved past the recorded head, and `bin/lib/prefire-verify` passed on it. After the re-review, `_oa_fixfirst_carry` handles a head that post-plan's own fix commits moved.
+
+The script still arms only on a READY or READY WITH NOTES verdict whose tree equals the head's tree. The final verdict pass never re-fires, so a second stale verdict or a NOT READY verdict refuses. One call re-fires at most once.
+
+A fix-first record skips the diff-fingerprint test that a plain approval needs. A fix-first fix changes the PR's own lines by design, so the fingerprint cannot match. Prefire and the binding of the verdict to the head's tree do that job instead.

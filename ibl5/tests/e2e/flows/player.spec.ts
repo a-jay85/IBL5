@@ -109,7 +109,7 @@ test.describe('Player page flow — nav pill navigation', () => {
 
     // Data rows: rows with td cells that aren't the header
     const dataCells = table.locator('td');
-    expect(await dataCells.count()).toBeGreaterThan(0);
+    await expect.poll(() => dataCells.count()).toBeGreaterThan(0);
 
     // Verify a cell contains a number (stat value)
     const body = await table.textContent();

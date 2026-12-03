@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 
 from harness import review_depth
@@ -194,7 +195,11 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
     actions = {(d["path"], d["line"]): d["action"] for d in dispositions}
     out_f, out_s = list(findings), list(scored)
     present = {(f.path, f.line) for f in out_f}
+    # Current findings with no same-line prior twin: each may absorb one prior whose line shifted.
+    prior_keys = {(f.path, f.line) for f in prior_findings}
+    moved = Counter((f.path, f.body) for f in findings if (f.path, f.line) not in prior_keys)
     kept_paths: set[str] = set()
+    moved_keys: set[tuple] = set()
     for f in prior_findings:
         action = actions.get((f.path, f.line))
         changed = bool(prior_per_file) and bool(per_file) \
@@ -202,10 +207,16 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
         if not (action == "fixed" and changed):  # retain-prior
             if (f.path, f.line) in present:
                 continue
+            if changed and moved[(f.path, f.body)] > 0:  # retain-moved
+                moved[(f.path, f.body)] -= 1
+                moved_keys.add((f.path, f.line))
+                continue
             out_f.append(f)
             present.add((f.path, f.line))
             kept_paths.add(f.path)
     for s in prior_scored:
+        if (s.get("path"), s.get("line")) in moved_keys:
+            continue
         if s.get("path") in kept_paths and s not in out_s:
             out_s.append(s)
     return out_f, out_s

@@ -242,6 +242,28 @@ def test_retain_prior_keeps_fixed_when_file_unchanged():
     assert [(f.path, f.line) for f in out_f] == [("a.php", 1)]
 
 
+def test_retain_prior_drops_refound_finding_on_shifted_line():
+    def at(line, body="unchecked index"):
+        return dataclasses.replace(_f("a.php", line), body=body)
+
+    # the second prior keeps a.php in the carried set, so the dropped row could leak back
+    old, other, new = at(10), at(30, "other bug"), at(14)
+    prior = _prior([old, other], {"a.php": "1"})
+    out_f, out_s = pr.retain_prior(prior, {"a.php": "changed"}, [new], [_scored(new)], [])
+    assert [f.line for f in out_f] == [14, 30]
+    assert [s["line"] for s in out_s] == [14, 30]
+    # a different body is a different finding
+    out_f, _ = pr.retain_prior(prior, {"a.php": "changed"}, [at(14, "new bug")], [], [])
+    assert [f.line for f in out_f] == [14, 10, 30]
+    # one re-find absorbs only one of two identical-body instances
+    twins = _prior([at(10), at(20)], {"a.php": "1"})
+    out_f, _ = pr.retain_prior(twins, {"a.php": "changed"}, [new], [], [])
+    assert [f.line for f in out_f] == [14, 20]
+    # an unchanged file cannot shift lines, so the same body elsewhere is a second instance
+    out_f, _ = pr.retain_prior(prior, {"a.php": "1"}, [new], [], [])
+    assert [f.line for f in out_f] == [14, 10, 30]
+
+
 # --- runner --mode prefire-review ----------------------------------------------
 
 import argparse  # noqa: E402

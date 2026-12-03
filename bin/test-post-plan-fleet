@@ -38,7 +38,7 @@ trap _cleanup EXIT
 
 CASE_BASE=0
 fail() { h_fail "$*"; }
-# --case NAME (repeatable): run only the named cases. Shared fixtures and helpers between
+# --case NAME or a bare NAME (repeatable): run only the named cases. Shared fixtures and helpers between
 # cases still run. A mutation-matrix row uses this to fit one case inside its 30s timeout.
 # A name that matches no case fails the run, so a typo cannot pass as a green baseline.
 # Two cases read state an earlier case built, so name the earlier case too: submit-shape
@@ -51,7 +51,8 @@ while [[ $# -gt 0 ]]; do
         --case)
             [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [--case NAME]..." >&2; exit 2; }
             ONLY_CASES+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--case NAME]... (unknown argument: $1)" >&2; exit 2 ;;
+        -*) echo "usage: $0 [--case NAME | NAME]... (unknown argument: $1)" >&2; exit 2 ;;
+        *) ONLY_CASES+=("$1"); shift ;;
     esac
 done
 RAN_CASES=$'\n'
@@ -4434,6 +4435,12 @@ else
         git -C "$CF_WT" add f.txt
         git -C "$CF_WT" commit -q -m cf-late
     fi
+    # CF_PP2_FOREIGN_PUSH=1: another writer pushes to the branch during the re-fire; the fix stays local.
+    if [ "${CF_PP2_FOREIGN_PUSH:-0}" = 1 ]; then
+        _cf_fp=$(git -C "$CF_WT" commit-tree -p refs/remotes/origin/branch-live -m cf-foreign "refs/remotes/origin/branch-live^{tree}")
+        git -C "$CF_WT" push -q origin "$_cf_fp:refs/heads/branch-live" >/dev/null 2>&1
+        git -C "$CF_WT" fetch -q origin >/dev/null 2>&1
+    fi
     # CF_PP2_RC: the re-fire's exit code; 124 stands in for a re-fire that timed out.
     exit "${CF_PP2_RC:-0}"
 fi
@@ -4472,7 +4479,7 @@ _cf_setup() {  # fresh worktree + bare origin + empty attempt record; sets _CF_H
     printf '%s  %s [branch-live]\n' "$_CF_WT" "${_CF_HEAD0:0:7}" > "$_CF_WTL"
 }
 # CF_PP2_RESULT uses ${VAR-default}: unset gets the default, an explicit empty value reaches the stub.
-_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT
+_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH
     POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
         POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_CF_PPSTUB" \
         POST_PLAN_FLEET_POSTPLAN_FIX="$_CF_FIXSTUB" POST_PLAN_FLEET_WTL="$_CF_WTL" \
@@ -4486,11 +4493,11 @@ _cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX
         CF_PP2_RESULT="${CF_PP2_RESULT-RESULT: terminal=shipped-held}" CF_PP2_RC="${CF_PP2_RC:-0}" \
         CF_FIX_WORD="${CF_FIX_WORD:-}" CF_FIX_COMMIT="${CF_FIX_COMMIT:-0}" CF_FIX_RC="${CF_FIX_RC:-0}" \
         CF_PP1_BREAK="${CF_PP1_BREAK:-0}" CF_PP2_PUSH="${CF_PP2_PUSH:-0}" \
-        CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" CF_PP2_LATE_COMMIT="${CF_PP2_LATE_COMMIT:-0}" \
+        CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" CF_PP2_LATE_COMMIT="${CF_PP2_LATE_COMMIT:-0}" CF_PP2_FOREIGN_PUSH="${CF_PP2_FOREIGN_PUSH:-0}" \
         CF_PP1_RESULT="${CF_PP1_RESULT-$_CF_CONFLICT_LINE}" CF_PP1_RC="${CF_PP1_RC:-0}" \
         bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
-_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PCW_LIB CF_PP1_BREAK; }
+_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH CF_PCW_LIB CF_PP1_BREAK; }
 _cf_assert_restored() {  # $1 = case name: the unshipped bot fix was reset to head0
     [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
         || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
@@ -4909,6 +4916,77 @@ CF_FIX_WORD=committed CF_FIX_COMMIT=1 \
 [[ "$(git -C "$_CF_WT" rev-parse HEAD)" != "$_CF_HEAD0" ]] \
     || fail "conflict-fix-refire-near-miss-stays-fixed: HEAD was restored"
 end_case conflict-fix-refire-near-miss-stays-fixed
+fi
+
+# --- case: conflict-refire-rc0-failed-restores ------------------------------------------
+# An exit-0 re-fire that did not ship and did not push the fix is no fix.
+if should_run "conflict-refire-rc0-failed-restores"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=unknown' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_restored conflict-refire-rc0-failed-restores
+end_case conflict-refire-rc0-failed-restores
+fi
+
+# --- case: conflict-refire-near-miss-terminal-restores ----------------------------------
+# The line names shipped-held in prose, but its terminal word is review-pending.
+if should_run "conflict-refire-near-miss-terminal-restores"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 \
+    CF_PP2_RESULT='RESULT: post-plan complete — shipped-held after review terminal=review-pending' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_restored conflict-refire-near-miss-terminal-restores
+end_case conflict-refire-near-miss-terminal-restores
+fi
+
+# --- case: conflict-refire-origin-moved-unproven ----------------------------------------
+# Someone else pushes during the re-fire and the fix stays local: keep the tree, report it.
+if should_run "conflict-refire-origin-moved-unproven"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=1 CF_PP2_FOREIGN_PUSH=1 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=unknown' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+[[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
+    || fail "conflict-refire-origin-moved-unproven: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
+[[ "$(git -C "$_CF_WT" log -1 --format=%s)" == cf-fix ]] \
+    || fail "conflict-refire-origin-moved-unproven: the bot fix is gone from the tree"
+[[ "$(git -C "$_CF_ORIGIN" rev-parse refs/heads/branch-live)" != "$_CF_ORIGIN_REF" ]] \
+    || fail "conflict-refire-origin-moved-unproven: the stub did not push a foreign commit"
+grep -qF 'post-plan-fleet: conflict-fix=gave-up-refire-unproven' "$_DM_LOG" 2>/dev/null \
+    || fail "conflict-refire-origin-moved-unproven: log lacks conflict-fix=gave-up-refire-unproven"
+grep -qF 'post-plan-fleet: conflict-fix-restore-skipped=origin-moved' "$_DM_LOG" 2>/dev/null \
+    || fail "conflict-refire-origin-moved-unproven: log lacks conflict-fix-restore-skipped=origin-moved"
+if grep -qF 'conflict-fix-restored=' "$_DM_LOG" 2>/dev/null; then
+    fail "conflict-refire-origin-moved-unproven: log holds conflict-fix-restored="
+fi
+[[ "$(_outcome_of)" == conflict-fix-gave-up ]] \
+    || fail "conflict-refire-origin-moved-unproven: outcome '$(_outcome_of)'"
+[[ "$(_reason_of)" == gave-up-refire-unproven ]] \
+    || fail "conflict-refire-origin-moved-unproven: reason '$(_reason_of)'"
+grep -qF 'Bot conflict fix gave up' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "conflict-refire-origin-moved-unproven: DM lacks 'Bot conflict fix gave up'"
+if grep -qF 'restored to' "$_DM_CAPTURE" 2>/dev/null; then
+    fail "conflict-refire-origin-moved-unproven: DM claims 'restored to' with no restore"
+fi
+end_case conflict-refire-origin-moved-unproven
+fi
+
+# --- case: conflict-refire-rc0-published-keeps-fix --------------------------------------
+# The re-fire failed after it pushed the fix: the fix is on origin, so it stays.
+if should_run "conflict-refire-rc0-published-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=0 CF_PP2_PUSH=1 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=unknown' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+_cf_assert_kept conflict-refire-rc0-published-keeps-fix
+[[ "$(_outcome_of)" == failed ]] \
+    || fail "conflict-refire-rc0-published-keeps-fix: outcome '$(_outcome_of)'"
+end_case conflict-refire-rc0-published-keeps-fix
 fi
 
 # --- case: presync-conflict-runs-conflict-fix -------------------------------------------

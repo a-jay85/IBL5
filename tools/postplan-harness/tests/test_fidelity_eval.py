@@ -239,6 +239,17 @@ def test_compare_exit_codes(tmp_path):
     assert fe.main(["compare", good, other]) == 2
     assert fe.main(["compare", good, empty]) == 2
 
+    def scored(name, caught, defects, passed, cleans, degraded):
+        score = fe.FidelityScore("a" * 12, "b" * 12, caught, defects, passed, cleans, degraded)
+        return put(name, fe.format_score_line(score))
+
+    full = scored("full", 6, 6, 6, 6, 0)
+    lost = scored("lost", 5, 5, 6, 6, 1)
+    assert fe.main(["compare", full, lost]) == 2
+    assert fe.main(["compare", scored("miss", 5, 6, 6, 6, 0), scored("timeout", 4, 5, 6, 6, 1)]) == 2
+    assert fe.main(["compare", lost, lost]) == 2  # equal counts can hide different lost cases
+    assert fe.main(["compare", full, scored("short", 5, 5, 6, 6, 0)]) == 2
+
 
 class _Llm:
     """Replies with a fixed word and records what the reviewer could see."""

@@ -558,7 +558,7 @@ def run_eval(corpus: dict, *, repo: Path, surface_root: Path, base_ref: Optional
 
 
 def score_outcomes(outcomes: list[Outcome], corpus_dir: Path) -> FidelityScore:
-    """Score a run. `c` covers only the cases scored, so compare refuses two different sets."""
+    """Score a run. `c` covers the selected cases, so compare refuses two different selections."""
     selected = {"version": 1, "cases": [o.case for o in outcomes]}
     return compute_score(outcomes, v=outcomes[0].v, c=corpus_digest(selected, corpus_dir))
 
@@ -701,6 +701,15 @@ def _cmd_compare(before_path: str, after_path: str) -> int:
     before, after = scores
     if before.c != after.c:
         print(f"different corpus: c={before.c} vs c={after.c}", file=sys.stderr)
+        return 2
+    # `c` includes degraded cases but the rates drop them, so equal `c` alone proves nothing.
+    if before.degraded or after.degraded:
+        print(f"degraded run: degraded={before.degraded} vs degraded={after.degraded}; "
+              "rerun until degraded=0", file=sys.stderr)
+        return 2
+    if (before.defects, before.cleans) != (after.defects, after.cleans):
+        print(f"different case set: defects={before.defects} vs {after.defects}, "
+              f"cleans={before.cleans} vs {after.cleans}", file=sys.stderr)
         return 2
     print(format_score_line(before))
     print(format_score_line(after))

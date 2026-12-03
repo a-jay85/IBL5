@@ -53,16 +53,21 @@ const (
 // blocks, shooting-two spanned 0.807 to 0.870 before and 0.782 to 0.855 after,
 // and late-game 0.030 to 0.068 before and 0.035 to 0.095 after, so the
 // fixture block's moves are seed noise.
+// Re-captured 2026-12-03: the pl-0034 port added the defender pick, two draws
+// on every foul, and charges each foul to the picked defender. Across six
+// 200-game seed blocks, shooting-three spanned 0.195 to 0.253 before and 0.207
+// to 0.265 after, and non-shooting 0.750 to 0.843 before and 0.730 to 0.828
+// after, so the fixture block's moves are seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.782, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.195, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.775, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.250, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.843, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.095, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.317, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.058, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.760, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.007, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.110, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

@@ -156,8 +156,8 @@ func TestGoldenFoulTally_ChargeFoulFeedsSubstitution(t *testing.T) {
 	if !gs.resolveFoul(offense, defense, shooter, defender, 2, false, false, 0) {
 		t.Fatal("resolveFoul on the 5th team foul shot no free throws")
 	}
-	if got := defense.fouls[defender.PID]; got != 2 {
-		t.Errorf("after a bonus foul, defender fouls = %d, want 2", got)
+	if got := totalFouls(defense); got != 2 {
+		t.Errorf("after a bonus foul, team player fouls = %d, want 2", got)
 	}
 	if defense.teamFouls != teamFoulBonusThreshold+1 {
 		t.Errorf("teamFouls = %d, want %d", defense.teamFouls, teamFoulBonusThreshold+1)
@@ -210,8 +210,8 @@ func TestResolveFoulShotThreePtShootsBelowBonus(t *testing.T) {
 		if fts != wantTrips {
 			t.Errorf("threePt=%v: %d FT events, want %d", c.threePt, fts, wantTrips)
 		}
-		if got := defense.fouls[defender.PID]; got != 1 {
-			t.Errorf("threePt=%v: defender fouls = %d, want 1", c.threePt, got)
+		if got := totalFouls(defense); got != 1 {
+			t.Errorf("threePt=%v: team player fouls = %d, want 1", c.threePt, got)
 		}
 	}
 }
@@ -288,4 +288,14 @@ func TestNonShootingBelowBonusNoFT(t *testing.T) {
 	if fta != 0 {
 		t.Errorf("4th team foul: FTA = %d, want 0", fta)
 	}
+}
+
+// totalFouls sums the live per-player foul tally. The defender pick charges a
+// foul to the slot it draws, so a test that only fixes the count reads the sum.
+func totalFouls(t *teamState) int {
+	n := 0
+	for _, f := range t.fouls {
+		n += f
+	}
+	return n
 }

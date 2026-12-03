@@ -7,53 +7,85 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// typeDefense returns the defender's defensive rating for a play type
-// (outside → OD, drive → DD, post → PD), floored at 1.
-func typeDefense(p onCourt, pt playType) float64 {
-	switch pt {
-	case playOutside:
-		return floor1(p.OD)
-	case playDrive:
-		return floor1(p.DD)
-	case playPost:
-		return floor1(p.PD)
-	}
-	return floor1(p.OD)
+// foulDefenderTroubleScale is _DAT_00669ef8 = 2/3: a defender in foul trouble
+// keeps two thirds of its foul rate into the defender pick.
+const foulDefenderTroubleScale = 2.0 / 3.0
+
+// foulDefenderInput is one defender slot's input to selectDefender: the live
+// energy, the per-48 foul rate the pick weighs, and the foul-trouble flag.
+type foulDefenderInput struct {
+	energy      float64
+	rate        float64
+	foulTrouble bool
 }
 
-// selectDefender picks the contesting defender by weighted random over
-// (2.0 − fatigue) × def_rating. Tired defenders carry a larger (2−fatigue)
-// term, so offense is steered toward them; in PR3a fatigue ≈ 1.0, so the pick
-// is driven by the type-specific defensive rating. The chosen defender supplies
-// the net-advantage defense rating and is charged any foul on the possession.
-//
-// No game path calls it now: the JSB draw stream holds no defender roll
-// between the pass pick and the outcome roll, so the half-court and
-// transition paths use the slot-matched defender until the foul-time
-// defender pick is ported.
-func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt {
-	weights := make([]float64, len(d.players))
-	var sum float64
-	for i, p := range d.players {
-		w := (2.0 - p.fatigue) * typeDefense(p, pt)
-		if w < 0 {
-			w = 0
+// foulDefenderWeights returns the running pick weight after each slot, with
+// cum[0] = 0 and cum[5] the total. A slot adds (2.0 − fatigue) × rate, where
+// fatigue is the bucket3E88Initial energy clamp and rate takes the 2/3 cut in
+// foul trouble. Energy at or above 0 clamps fatigue to 1.0, so only a defender
+// with negative energy weighs more than its rate.
+func foulDefenderWeights(in [5]foulDefenderInput) [6]float64 {
+	var cum [6]float64
+	for s := 1; s <= 5; s++ {
+		d := in[s-1]
+		fatigue := bucket3E88Initial(d.energy)
+		rate := d.rate
+		if d.foulTrouble {
+			rate *= foulDefenderTroubleScale
 		}
-		weights[i] = w
-		sum += w
+		cum[s] = float64((foulBaseFatigueRef-fatigue)*rate) + cum[s-1]
 	}
-	if sum <= 0 || len(d.players) == 0 {
-		return d.players[0]
-	}
-	roll := r.Float64() * sum
-	var acc float64
-	for i, w := range weights {
-		acc += w
-		if roll <= acc {
-			return d.players[i]
+	return cum
+}
+
+// selectDefender picks the defender slot (1 to 5) charged with a foul. It
+// draws twice: a FUN_005c6100 roll through r.Raw() scaled to [0, total), then
+// a randInt(5) default. The pick is the slot whose running-weight band
+// (cum[s-1], cum[s]] holds the roll; the scan has no break, so the last band
+// that matches wins. When no band holds the roll (a zero roll, or a total of
+// zero), the randInt draw is the pick.
+func selectDefender(in [5]foulDefenderInput, r *rng.RNG) int {
+	cum := foulDefenderWeights(in)
+	roll := float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * cum[5]
+	pick := randInt(r, 5)
+	for s := 1; s <= 5; s++ {
+		if roll <= cum[s] && cum[s-1] < roll {
+			pick = s
 		}
 	}
-	return d.players[len(d.players)-1]
+	return pick
+}
+
+// foulDefenderRate is the per-48 foul rate the defender pick weighs:
+// (PF − TOV/10) / MIN × 48 from the real-life line, or 0 with no real-life
+// minutes. It is a stand-in. The pl-0034 capture shows the true rate is an
+// integer over MIN × 48, a few fouls below PF − TOV/10 for most players, so a
+// per-player term is still missing.
+func foulDefenderRate(p bundle.Player) float64 {
+	if p.RealLifeMIN <= 0 {
+		return 0
+	}
+	return (float64(p.RealLifePF) - float64(p.RealLifeTVR)/10) / float64(p.RealLifeMIN) * 48.0
+}
+
+// foulDefenderInputsFor reads the defender-pick inputs for the on-court five by
+// slot. A defender is in foul trouble when the live foul count reaches
+// foulThreshold for the period and clock, the same test checkSubstitutions
+// uses. A slot with no player keeps zero inputs.
+func foulDefenderInputsFor(d *teamState, period, clock int) [5]foulDefenderInput {
+	var in [5]foulDefenderInput
+	threshold := foulThreshold(period, clock)
+	for _, p := range d.players {
+		if p.slot < slotPG || p.slot > slotC {
+			continue
+		}
+		in[p.slot-1] = foulDefenderInput{
+			energy:      float64(p.energy),
+			rate:        foulDefenderRate(p.Player),
+			foulTrouble: d.fouls[p.PID] >= threshold,
+		}
+	}
+	return in
 }
 
 // orebProbability is P(offensive rebound) = off/(off+def) × 0.5 + 0.25, floored

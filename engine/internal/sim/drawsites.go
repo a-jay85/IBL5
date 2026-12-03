@@ -22,7 +22,7 @@ var DrawSites = map[string]string{
 	"sim.rollMake":                         "",
 	"sim.selectBallHandler":                "FUN_005c6100",
 	"sim.selectBallHandlerJSB":             "",
-	"sim.selectDefender":                   "",
+	"sim.selectDefender":                   "FUN_005c6100",
 	"sim.selectOutcome":                    "FUN_005c6100",
 	"sim.selectPassTarget":                 "FUN_005c6100",
 	"sim.selectRebounder":                  "",

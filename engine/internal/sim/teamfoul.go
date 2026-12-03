@@ -83,9 +83,17 @@ func (gs *gameState) resolveFoulShot(offense, defense *teamState, shooter, defen
 // knows its JSB site (the made-2pt and-one roll) passes it; FoulSiteUnknown
 // derives the site from the draw flags. A non-shooting foul that shoots in the
 // bonus is retagged FoulSiteNonShootingBonus. Tags never touch the RNG, so the
-// draw count and order match resolveFoulShot exactly.
+// draw count and order match resolveFoulShot exactly. selectDefender names the
+// defender charged with the foul; the defender argument stands only when the
+// picked slot is empty.
 func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defender onCourt, n int, andOne, threePt, forced bool, periodIdx int, tag result.FoulSite) bool {
 	draw := shootingFoulDraw(gs.rng) // consumed on every foul, forced or not
+	// The defender pick runs right after the foul-type draw on every foul and
+	// names the defender charged with it.
+	slot := selectDefender(foulDefenderInputsFor(defense, gs.period, gs.clock), gs.rng)
+	if p, ok := defense.playerAtSlot(slot); ok {
+		defender = p
+	}
 	shooting := isShootingFoul(draw, andOne, threePt, forced)
 	site := tag
 	if site == result.FoulSiteUnknown {

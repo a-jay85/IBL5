@@ -106,19 +106,15 @@ func TestOrebProbability_FloorCeilEqual(t *testing.T) {
 	}
 }
 
-func TestSelectDefender_FavorsHigherRating(t *testing.T) {
-	d := &teamState{players: []onCourt{
-		oc(slotPG, bundle.Player{PID: 1, OD: 2, Stamina: 50}),
-		oc(slotSG, bundle.Player{PID: 2, OD: 9, Stamina: 50}), // strongest perimeter D
-		oc(slotSF, bundle.Player{PID: 3, OD: 2, Stamina: 50}),
-	}}
+func TestSelectDefender_FavorsHigherFoulRate(t *testing.T) {
+	in := [5]foulDefenderInput{{rate: 2}, {rate: 9}, {rate: 2}}
 	r := rng.New(13)
 	counts := map[int]int{}
 	for i := 0; i < 6000; i++ {
-		counts[selectDefender(d, playOutside, r).PID]++
+		counts[selectDefender(in, r)]++
 	}
 	if counts[2] <= counts[1] || counts[2] <= counts[3] {
-		t.Errorf("higher OD defender not favored: %v", counts)
+		t.Errorf("higher foul-rate defender not favored: %v", counts)
 	}
 }
 

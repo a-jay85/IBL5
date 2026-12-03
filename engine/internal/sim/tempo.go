@@ -110,3 +110,12 @@ func possessionTime(baseTime float64, r *rng.RNG) int {
 	}
 	return step
 }
+
+// transitionPushStep ports the code-7 (transition push) step of the
+// possession-clock update FUN_004e42e0: rand_int(3) plus 2, so 3, 4 or 5
+// seconds. The draw goes through randInt, which carries rand_int's own label.
+// The older engine drew IntN(3)+2, a {2,3,4} stand-in that read rand_int as
+// 0-based.
+func transitionPushStep(r *rng.RNG) int {
+	return randInt(r, 3) + 2
+}

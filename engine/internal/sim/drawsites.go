@@ -27,7 +27,6 @@ var DrawSites = map[string]string{
 	"sim.selectPassTarget":                 "FUN_005c6100",
 	"sim.selectRebounder":                  "",
 	"sim.shootingFoulDraw":                 "FUN_005c6100",
-	"sim.simGameWith":                      "",
 	"sim.stealTextDraws":                   "FUN_005c6100",
 	"sim.subSweepDraws":                    "FUN_005c6100",
 	"sim.usageDominanceFlagsFor":           "",

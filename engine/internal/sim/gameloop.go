@@ -140,12 +140,12 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			//     once in possession() as gs.stealPushFired — §1d faithful per
 			//     jsb-J24-arming-share-RE-20260717.md: the 5.60 binary arms
 			//     +0x4be4 unconditionally for steals and runs the SAME gate as
-			//     DRB) → code-7 {2,3,4}s, counted in DRBPushClass alongside
+			//     DRB) → code-7 {3,4,5}s, counted in DRBPushClass alongside
 			//     DRB survivors (steal and DRB survivors share code 7).
 			//   - possSteal AND NOT gs.stealPushFired: the roll failed → half-court
 			//     step (same as a failed-DRB possession).
 			//   - gs.drbPushFired (prevOutcome == possDRB or possGameStart): the
-			//     opening roll passed → transition-push class, {2,3,4}s
+			//     opening roll passed → transition-push class, {3,4,5}s
 			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj from the offense's bundle Team — see
 			//     transition.go's transitionOpening docblock). Steal and DRB
 			//     survivors both count in DRBPushClass.
@@ -161,14 +161,14 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			case prevOutcome == possSteal:
 				// §1d faithful: steal-armed possessions run the SAME opening roll
 				// (transitionOpening) as DRB (captured once in possession() as
-				// gs.stealPushFired). A pass → code-7 {2,3,4}s (FUN_004e42e0),
+				// gs.stealPushFired). A pass → code-7 {3,4,5}s (FUN_004e42e0),
 				// counted in DRBPushClass alongside DRB survivors (steal & DRB
 				// survivors share code 7 in the 5.60 binary). A fail → half-court
 				// step. The old
 				// unconditional r.IntN(3) StealClass routing was the J24 §1d
 				// wrong-class stand-in and is removed.
 				if gs.stealPushFired {
-					step = r.IntN(3) + 2 // code-7 {2,3,4}s (steal-sourced, gated — §1d faithful)
+					step = transitionPushStep(r) // code-7 {3,4,5}s (steal-sourced, gated — §1d faithful)
 					if gs.fastClass != nil {
 						gs.fastClass.DRBPushClass++
 						gs.fastClass.TotalPossessions++
@@ -181,7 +181,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 					}
 				}
 			case gs.drbPushFired:
-				step = r.IntN(3) + 2 // DRB push (code 7): {2,3,4}s
+				step = transitionPushStep(r) // DRB push (code 7): {3,4,5}s
 				if gs.fastClass != nil {
 					gs.fastClass.DRBPushClass++
 					gs.fastClass.TotalPossessions++

@@ -24,6 +24,9 @@
 set -uo pipefail
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# harness.sh resets H_SKIP_OK on source, so a caller opts in through BIN_HELP_SKIP_OK=1:
+# a run where every named script is out of scope then exits 0 instead of 1.
+if [ "${BIN_HELP_SKIP_OK:-}" = 1 ]; then H_SKIP_OK=1; fi
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
@@ -85,7 +88,11 @@ in_scope() {
 
 targets=()
 if [ "$#" -gt 0 ]; then
-    for name in "$@"; do targets+=("$name"); done
+    # A named script out of scope (a harness, an exempt gate) is skipped, so a
+    # caller such as bin/lib/prefire-verify can pass every new bin/ file.
+    for name in "$@"; do
+        if in_scope "$SRC_BIN/$name"; then targets+=("$name"); else h_skip "$name (out of scope)"; fi
+    done
 else
     for f in "$SRC_BIN"/* "$SRC_BIN"/automouse/*; do
         in_scope "$f" || continue

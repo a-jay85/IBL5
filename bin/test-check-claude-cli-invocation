@@ -407,17 +407,17 @@ perm_pass perm_tools_readonly_pass "--tools Read,Grep,Glob"
 perm_pass perm_allow_ends_at_next_flag_pass "--allowedTools Read --disallowedTools 'Bash(python3:*)'"
 perm_pass perm_strict_mcp_pass "--strict-mcp-config"
 
-# Verdicts the quoted-flag fix (backlog 1998) must keep: each exits 1 on master today.
+# Verdicts the quoted-flag fix (backlog 1998) must keep. Each perm_hit below exits 1.
 perm_hit perm_char_v1_unquoted_hit '--permission-mode=bypassPermissions' \
     'permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_char_v5_quoted_value_hit '--permission-mode "bypassPermissions"' \
     'permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_char_allow_quoted_model_bash_hit '--allowedTools Read "--model=x Bash"' \
     'permission: bare Bash rule grants every shell command'
-perm_hit perm_char_allow_quoted_model_variadic_hit '--allowedTools Read "--model" sonnet' \
-    'prompt-after-variadic'
-perm_hit perm_char_v13_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
-    'prompt-after-variadic'
+# Bash removes the quotes, so a quoted flag word ends the --allowedTools list, as the CLI reads it.
+perm_pass perm_char_allow_quoted_model_variadic_pass '--allowedTools Read "--model" sonnet'
+perm_hit perm_char_v13_quoted_mode_after_variadic_hit '--allowedTools Read "--permission-mode=bypassPermissions"' \
+    'permission: --permission-mode bypassPermissions is off the safe mode list'
 # Quoted and escaped flag spellings (backlog 1998). Pass 2 reads each one unquoted.
 OFF='permission: --permission-mode bypassPermissions is off the safe mode list'
 perm_hit perm_q_v2_dquote_mode_hit '"--permission-mode=bypassPermissions"' "$OFF"
@@ -728,6 +728,96 @@ perm_fix hist_2 "--allowedTools 'Bash(mysql:*) Bash(\${SIM_RECAP_MYSQL_BIN}:*) W
 expect_class perm_hist_2_fail "$T/perm_hist_2.sh" permission
 perm_hit perm_hist_3_fail "--allowedTools 'Bash(mysql:*) Write'" \
     'permission: Bash rule binary is off the safe list: mysql'
+
+# ------------------------------------------------ issue inputs (backlog 2061)
+# need NAME TEXT  -- the last gate output holds TEXT
+need() { case "$OUT" in *"$2"*) pass "$1" ;; *) fail "$1 want '$2' (output: $OUT)" ;; esac; }
+
+# One row per case: NAME|WANT|NEEDLE|LINE. WANT is pass, or the class the hit on line 2
+# must carry. NEEDLE, when set, must appear in the output. LINE is written byte for byte.
+mapfile -t I2061 <<'CASES'
+i2061_r1_empty_ansi_prefix_hit|permission|ANSI-C escape makes this flag word not a static literal|timeout 600 claude -p "$p" $''$'\x2d-permission-mode=bypassPermissions'
+i2061_r2_printf_newline_pass|pass||printf 'timeout 600 claude -p x --strict-mcp-config\n' > r.sh
+i2061_r2_printf_dq_format_pass|pass||printf "timeout 600 claude -p x --strict-mcp-config\n" > r.sh
+i2061_r2_printf_tab_pass|pass||printf 'timeout 600 claude -p x --model\tm\n' > r.sh
+i2061_r2_printf_escaped_backslash_hit|unknown-flag|unknown-flag: --strict-mcp-confign|printf 'timeout 600 claude -p x --strict-mcp-config\\n' > r.sh
+i2061_r2_printf_skip_newline_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 claude -p x --dangerously-skip-permissions\n' > r.sh
+i2061_r2_printf_hex_dash_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 claude -p x \x2d-dangerously-skip-permissions\n' > r.sh
+i2061_r2_printf_octal_dash_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 claude -p x \055-dangerously-skip-permissions\n' > r.sh
+i2061_r3a_dquote_variadic_hit|prompt-after-variadic||timeout 600 claude -p "--allowedTools" Read "do the thing"
+i2061_r3a_squote_variadic_hit|prompt-after-variadic||timeout 600 claude -p '--tools' Read "do the thing"
+i2061_r3a_backslash_variadic_hit|prompt-after-variadic||timeout 600 claude -p \--disallowedTools Read "do the thing"
+i2061_r3a_dquote_eq_variadic_hit|prompt-after-variadic||timeout 600 claude -p "--allowedTools=Read" "do the thing"
+i2061_r3a_prompt_first_pass|pass||timeout 600 claude -p "do the thing" "--allowedTools" Read
+i2061_r3a_quoted_model_pass|pass||timeout 600 claude -p "--model" sonnet "do the thing"
+i2061_r3a_quoted_run_closed_pass|pass||timeout 600 claude -p "$p" "--allowedTools" "Read" "--model" "sonnet"
+i2061_r3a_quoted_flag_closes_unquoted_run_pass|pass||timeout 600 claude -p --allowedTools Read "--model" sonnet "do it"
+i2061_r3b_printf_dquote_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 "claude" -p x --dangerously-skip-permissions\n' > r.sh
+i2061_r3b_printf_backslash_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 \claude -p x --dangerously-skip-permissions\n' > r.sh
+i2061_r3b_printf_split_quote_claude_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf "timeout 600 cl''aude -p x --dangerously-skip-permissions\n" > r.sh
+i2061_r3b_printf_double_space_hit|permission|permission: --dangerously-skip-permissions skips every permission check|printf 'timeout 600 claude  -p x --dangerously-skip-permissions\n' > r.sh
+i2061_r3b_printf_prose_pass|pass||printf 'see "claude" -p docs\n'
+i2061_r4_empty_quote_prefix_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" ""$FLAGS
+i2061_r4_literal_prefix_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" x$FLAGS
+i2061_r4_squote_prefix_braced_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" ''${FLAGS}
+i2061_r4_flag_value_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" --model=$FLAGS
+i2061_r4_dquoted_word_pass|pass||timeout 600 claude -p "$p" "x$FLAGS"
+i2061_r4_dquoted_value_pass|pass||timeout 600 claude -p "$p" --model="$FLAGS"
+i2061_r4_squoted_pass|pass||timeout 600 claude -p "$p" '$FLAGS'
+i2061_r4_escaped_dollar_pass|pass||timeout 600 claude -p "$p" \$FLAGS
+i2061_r4_nested_default_pass|pass||timeout 600 claude -p "$p" "${a:-"$b"}"
+i2061_r4_nested_default_tail_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" "${a:-"$b"}"$F
+i2061_r4_literal_brace_tail_hit|permission|permission: argv expansion|timeout 600 claude -p "$p" "${a:-{}"$F
+i2061_r6_ansi_color_prompt_pass|pass||timeout 600 claude -p $'\x1b[1mbold'
+CASES
+for row in "${I2061[@]}"; do
+    IFS='|' read -r name want needle line <<< "$row"
+    printf '#!/bin/bash\n%s\n' "$line" > "$T/$name.sh"
+    if [ "$want" = pass ]; then expect "$name" "$T/$name.sh" 0; continue; fi
+    expect_class "$name" "$T/$name.sh" "$want" 2
+    [ -z "$needle" ] || need "$name text" "$needle"
+done
+# c3b: the decoded runner reports the real flag, never a flag with a stray "n".
+expect_no_class i2061_r2_printf_skip_newline_no_unknown "$T/i2061_r2_printf_skip_newline_hit.sh" unknown-flag
+# r5: bash deletes backslash-newline inside "..."; a bare newline stays in the word.
+cat > "$T/i2061_r5_dq_cont_skip.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--dangerously-skip-\
+permissions"
+FIX
+expect_class i2061_r5_dq_continuation_skip_hit "$T/i2061_r5_dq_cont_skip.sh" permission 2
+need i2061_r5_dq_continuation_skip_text 'permission: --dangerously-skip-permissions skips every permission check'
+cat > "$T/i2061_r5_dq_cont_mode.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--permission-mode=bypass\
+Permissions"
+FIX
+expect_class i2061_r5_dq_continuation_mode_hit "$T/i2061_r5_dq_cont_mode.sh" permission 2
+need i2061_r5_dq_continuation_mode_text 'permission: --permission-mode bypassPermissions is off the safe mode list'
+cat > "$T/i2061_r5_dq_cont_safe.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --permission-mode "dont\
+Ask"
+FIX
+expect i2061_r5_dq_continuation_safe_mode_pass "$T/i2061_r5_dq_cont_safe.sh" 0
+cat > "$T/i2061_r5_dq_newline.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--dangerously-skip-
+permissions"
+FIX
+expect_no_class i2061_r5_dq_newline_no_backslash_no_permission "$T/i2061_r5_dq_newline.sh" permission
+cat > "$T/i2061_r5_unquoted_cont.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-\
+permissions
+FIX
+expect_class i2061_r5_unquoted_continuation_hit "$T/i2061_r5_unquoted_cont.sh" permission 2
+# r4: a quoted expansion in a flag value prints one finding, never a pass-2 duplicate.
+perm_fix i2061_dyn_once '"--permission-mode=$m"'
+run_gate "$T/perm_i2061_dyn_once.sh"
+n_perm=$(grep -c ': permission: ' <<< "$OUT") || n_perm=0
+if [ "$RC" -eq 1 ] && [ "$n_perm" -eq 1 ]; then pass i2061_r4_quoted_dyn_value_once
+else fail "i2061_r4_quoted_dyn_value_once (rc=$RC, lines=$n_perm; output: $OUT)"; fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

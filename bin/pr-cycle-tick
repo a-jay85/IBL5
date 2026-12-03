@@ -691,25 +691,6 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     if parent="$(pcw_stacked_on "$base" "$OPEN_HEADS")"; then
         skip "$pr" "stacked on #$parent"; continue
     fi
-    # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
-    # an outside push or a plan change starts a new one (pcw_chain_count).
-    if [[ "$kind" == red ]]; then
-        chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
-        chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
-        if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
-            skip "$pr" "red-CI rescue chain cap ($chain_n rescues; head ${sha:0:7})"
-            if pcw_chain_dm_due "$STATE" "$pr"; then
-                # shellcheck disable=SC2059  # the message is a fixed printf template
-                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_n")"
-                if [[ "$DRY_RUN" -eq 1 ]]; then
-                    log "would DM: $DM_CMD $msg"
-                elif dm_send "$msg"; then
-                    pcw_chain_mark_dm "$STATE" "$pr"
-                fi
-            fi
-            continue
-        fi
-    fi
     # Retry key: the PR's patch-id, which a clean rebase keeps, so a rescue's own
     # rebase-and-push does not reset the cap. Captured here, before launch. Falls back to
     # the head SHA (today's keying, which never strands a PR) and says so once per head.
@@ -787,6 +768,26 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     fi
     if [[ "$(pcw_strike_count "$STATE" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
         skip "$pr" "no-op rescue cap (head ${sha:0:7})"; continue
+    fi
+    # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
+    # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the
+    # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
+    if [[ "$kind" == red ]]; then
+        chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
+        chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
+        if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
+            skip "$pr" "red-CI rescue chain cap ($chain_n rescues; head ${sha:0:7})"
+            if pcw_chain_dm_due "$STATE" "$pr"; then
+                # shellcheck disable=SC2059  # the message is a fixed printf template
+                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_n")"
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    log "would DM: $DM_CMD $msg"
+                elif dm_send "$msg"; then
+                    pcw_chain_mark_dm "$STATE" "$pr"
+                fi
+            fi
+            continue
+        fi
     fi
     QUALIFY+=("$pr|$sha|$key|$tip|$kind")
     QUALIFY_WHY[$pr]="$why"

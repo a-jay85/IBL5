@@ -24,7 +24,7 @@ const pl0032BlockPad = 16384
 // roll from sim.blockRollDraw (FUN_005c6100). A make takes no block draw.
 func TestTracePinnedPl0032MissBlockDraws(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0032.jsonl")
-	games := map[int]*gameState{}
+	var games pl0032Games
 	offense, defense := &teamState{teamID: 1}, &teamState{teamID: 2}
 	misses := 0
 	for i, raw := range c.Records {
@@ -37,11 +37,7 @@ func TestTracePinnedPl0032MissBlockDraws(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		gs := games[rec.game]
-		if gs == nil {
-			gs = &gameState{}
-			games[rec.game] = gs
-		}
+		gs := games.at(rec)
 		gs.rng = r
 		var shooter, defender onCourt
 		shooter.PID = rec.slot

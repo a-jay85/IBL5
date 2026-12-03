@@ -112,8 +112,29 @@ func pl0032WindowFull(rec pl0032Record) bool {
 	return true
 }
 
+// pl0032Games hands out one gameState per game of a capture. Each game's
+// records are contiguous, and args[0] holds the address of the game's state.
+// A later game can reuse an earlier game's address (the current capture's
+// games 1, 3 and 7 share one), so a new game starts wherever args[0] differs
+// from the record before it, not on the first sight of an address.
+type pl0032Games struct {
+	addr  int
+	count int
+	cur   *gameState
+}
+
+// at returns the gameState for rec, starting a new one at a game boundary.
+func (g *pl0032Games) at(rec pl0032Record) *gameState {
+	if g.cur == nil || rec.game != g.addr {
+		g.cur = &gameState{}
+		g.addr = rec.game
+		g.count++
+	}
+	return g.cur
+}
+
 // pl0032Captures are the two pl-0032 captures the pinned tests replay. The
-// plain name is the current capture, seven games and 1432 records.
+// plain name is the current capture, seven games and 1456 records.
 // pl0032MultiGameCapture is the earlier capture, kept at IBL5 commit c36b6a1.
 // It spans four games and 812 records. Both cover the per-game row reset.
 const pl0032MultiGameCapture = "pl-0032-c36b6a1.jsonl"
@@ -238,6 +259,7 @@ func TestTracePinnedPl0032LiveDraw(t *testing.T) {
 			if games < 2 {
 				t.Fatalf("capture spans %d games, want at least 2 to cover the per-game row reset", games)
 			}
+			t.Logf("pinned %d games", games)
 		})
 	}
 }
@@ -249,7 +271,7 @@ func pinPl0032LiveDraw(t *testing.T, name string) int {
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	games := map[int]*gameState{}
+	var games pl0032Games
 	for i, raw := range c.Records {
 		rec, err := decodePl0032Record(raw.In, raw.Out)
 		if err != nil {
@@ -259,11 +281,7 @@ func pinPl0032LiveDraw(t *testing.T, name string) int {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		gs := games[rec.game]
-		if gs == nil {
-			gs = &gameState{}
-			games[rec.game] = gs
-		}
+		gs := games.at(rec)
 		gs.rng = r
 		var kept shotVarietyRow
 		if row := gs.shotVariety[rec.slot]; row != nil {
@@ -297,7 +315,7 @@ func pinPl0032LiveDraw(t *testing.T, name string) int {
 			t.Fatalf("record %d: made %v, capture %v", i, made, rec.made)
 		}
 	}
-	return len(games)
+	return games.count
 }
 
 // TestFieldGoalMadeTruncatesShotValue covers the integer cut of the make

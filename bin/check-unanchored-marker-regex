@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# Bots read markers such as <!-- score: N --> back out of comment bodies with
+# jq capture(). A pattern with no body-start anchor trusts a copy of the marker
+# quoted anywhere in the body (backlog#1651, PR #3346). This gate scans every
+# file under bin/lib and .github/workflows for capture() string patterns that
+# hold "<!--" and for *_MARKER_RE= definitions. Each top-level branch must
+# start with ^ or \A (in jq, ^ is body start; inline (?m) makes it line start)
+# and must not follow the anchor with a run that skips anything ([\s\S]*,
+# (.|\n)*, .*). Build each anchor from the marker's writer. Whole-tree, no
+# escape marker. Lines whose first non-blank character is # are skipped.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* .github/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error, missing scan dir, or no pattern found.
+import argparse
+import pathlib
+import re
+import sys
+
+SCAN_DIRS = ("bin/lib", ".github/workflows")
+MARKER_DEF = re.compile(r"""^\s*(?:export\s+|readonly\s+|local\s+)?[A-Z0-9_]*_MARKER_RE=(['"])(.*)\1\s*(?:#.*)?$""")
+MULTILINE_FLAG = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*[:)]")
+LEADING_FLAGS = re.compile(r"\(\?[a-zA-Z]+\)")
+SKIP_ANY = re.compile(r"(?:\[\\s\\S\]|\[\\S\\s\]|\[\\d\\D\]|\[\\D\\d\]|\[\\w\\W\]|\[\\W\\w\]"
+                      r"|\((?:\?:)?(?:\.\|\\n|\\n\|\.)\)|\.)[*+]")
+
+
+def unescape(p):
+    while "\\\\" in p:
+        p = p.replace("\\\\", "\\")
+    return p
+
+
+def extract(tail):
+    s = tail.lstrip()
+    if s.startswith('\\"'):
+        end = s.find('\\"', 2)
+        return None if end < 0 else s[2:end]
+    m = re.match(r'"((?:\\.|[^"\\])*)"', s)
+    return m.group(1) if m else None
+
+
+def split_top_level(p):
+    branches, cur, depth, in_class, i = [], "", 0, False, 0
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            cur += p[i:i + 2]
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            branches.append(cur)
+            cur, i = "", i + 1
+            continue
+        cur += c
+        i += 1
+    return branches + [cur]
+
+
+def reason(pattern):
+    p = unescape(pattern)
+    if MULTILINE_FLAG.search(p):
+        return "inline (?m) makes ^ match at every line start"
+    while LEADING_FLAGS.match(p):
+        p = p[LEADING_FLAGS.match(p).end():]
+    for branch in split_top_level(p):
+        if branch.startswith("\\A"):
+            rest = branch[2:]
+        elif branch.startswith("^"):
+            rest = branch[1:]
+        else:
+            return "a top-level branch does not start with ^ or \\A"
+        if SKIP_ANY.match(rest):
+            return "the anchor is followed by a run that skips anything"
+    return None
+
+
+def candidates(line, nxt):
+    m = MARKER_DEF.match(line)
+    if m:
+        yield m.group(2)
+    for cm in re.finditer(r"capture\(", line):
+        tail = line[cm.end():]
+        if not tail.strip():
+            tail = nxt
+        pat = extract(tail)
+        if pat is not None and "<!--" in pat:
+            yield pat
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="bin/check-unanchored-marker-regex",
+        description="Flag bot-comment marker regexes not anchored to body start (backlog#1651).")
+    ap.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parent.parent),
+                    help="repo root to scan (default: this checkout)")
+    args = ap.parse_args()
+    root = pathlib.Path(args.root)
+    findings, checked = [], 0
+    for d in SCAN_DIRS:
+        if not (root / d).is_dir():
+            print(f"anchor missing: {d} under {root}", file=sys.stderr)
+            return 2
+        for f in sorted(p for p in (root / d).rglob("*") if p.is_file()):
+            try:
+                lines = f.read_text(encoding="utf-8").splitlines()
+            except (UnicodeDecodeError, OSError):
+                continue
+            for i, line in enumerate(lines):
+                if line.lstrip().startswith("#"):
+                    continue
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                for pat in candidates(line, nxt):
+                    checked += 1
+                    why = reason(pat)
+                    if why:
+                        findings.append(f"{f.relative_to(root)}:{i + 1}: {why}: {pat}")
+    if checked == 0:
+        print("no marker pattern found: the scan scope is broken", file=sys.stderr)
+        return 2
+    if findings:
+        print("\n".join(findings))
+        print(f"{len(findings)} unanchored marker regex(es). Anchor each one to body start, "
+              "built from its writer (backlog#1651).", file=sys.stderr)
+        return 1
+    print(f"check-unanchored-marker-regex: ok ({checked} patterns checked)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

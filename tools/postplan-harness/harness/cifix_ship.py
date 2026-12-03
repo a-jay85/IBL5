@@ -142,28 +142,29 @@ def quote_proposal(text: str, redact, mask=secret_scan.mask_secrets, *, limit: i
 # Fresh Meta checks wait
 # ---------------------------------------------------------------------------
 
-def _newest_meta_run(checks: list[dict]) -> tuple[int, str] | None:
+def _newest_meta_run(checks: list[dict], name: str = META_CHECK_NAME) -> tuple[int, str] | None:
     newest = None
     for entry in checks:
-        refs = cifix.failed_job_refs([entry], [META_CHECK_NAME])
-        if META_CHECK_NAME not in refs:
+        refs = cifix.failed_job_refs([entry], [name])
+        if name not in refs:
             continue
-        run_id = int(refs[META_CHECK_NAME][0])
+        run_id = int(refs[name][0])
         if newest is None or run_id > newest[0]:
             newest = (run_id, (entry.get("state") or "").upper())
     return newest
 
 
 def wait_for_fresh_meta_run(checks_fn, baseline_run_id: str | None, *, deadline: float,
+                            name: str = META_CHECK_NAME,
                             sleep=None, now=None, poll_secs: int = 20) -> str:
-    """Wait for a Meta checks run newer than `baseline_run_id` to conclude. A body edit
+    """Wait for a `name` run (Meta checks by default) newer than `baseline_run_id` to conclude. A body edit
     keeps the head SHA, so only a higher run id proves the result reflects the edit.
     CANCELLED is a superseded run (cancel-in-progress), never red. Returns "green",
     "red" or "indeterminate"."""
     sleep, now = sleep or time.sleep, now or time.time   # resolved per call, patchable
     baseline = int(baseline_run_id) if baseline_run_id else None
     while True:
-        newest = _newest_meta_run(checks_fn() or [])
+        newest = _newest_meta_run(checks_fn() or [], name)
         if newest and (baseline is None or newest[0] > baseline):
             if newest[1] in _GREEN_STATES:
                 return "green"
@@ -174,7 +175,7 @@ def wait_for_fresh_meta_run(checks_fn, baseline_run_id: str | None, *, deadline:
         sleep(poll_secs)
 
 
-def meta_run_id(checks: list[dict]) -> str | None:
-    """Newest Meta checks run id in `gh pr checks` JSON, or None."""
-    newest = _newest_meta_run(checks or [])
+def meta_run_id(checks: list[dict], name: str = META_CHECK_NAME) -> str | None:
+    """Newest `name` run id (Meta checks by default) in `gh pr checks` JSON, or None."""
+    newest = _newest_meta_run(checks or [], name)
     return str(newest[0]) if newest else None

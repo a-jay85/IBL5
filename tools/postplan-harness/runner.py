@@ -26,6 +26,7 @@ import argparse
 import concurrent.futures
 import dataclasses
 import datetime
+import difflib
 import hashlib
 import json
 import os
@@ -40,7 +41,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, fidelity_evidence, fix_round,gatefix, gitutil, heldmarker, history_shape, holdrepeat, how_to_revert, llm_calls,
+from harness import (adr_draft, body_numbers, cifix, cifix_plan, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, fidelity_evidence, fix_round,gatefix, gitutil, heldmarker, history_shape, holdrepeat, how_to_revert, llm_calls,
                      manual_rows, manual_testing, metafix, nit_round, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
                      reviewcache, same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import fidelity_delta
@@ -308,7 +309,34 @@ _PLAN_CHECKS_FAILED_STATES = frozenset({"FAILURE", "CANCELLED", "TIMED_OUT", "ER
                                         "STARTUP_FAILURE", "ACTION_REQUIRED"})
 
 
+def _encode_and_upsert_plan_checks(gh, encoder, plan, worktree, pr, log, *,
+                                   detail: dict | None = None) -> str:
+    """Encode the plan's plan-checks block and upsert it onto a fresh PR body.
+
+    Returns "updated", "unchanged" or "failed". `detail`, when given, receives the
+    encoded "block" (absent when the encoder failed) and a failure "reason".
+    Errors from the encoder or gh propagate to the caller."""
+    detail = {} if detail is None else detail
+    proc = subprocess.run([encoder, "encode", plan.path], cwd=worktree,
+                          capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        detail["reason"] = f"plan-checks block could not be built (exit {proc.returncode})"
+        return "failed"
+    block = proc.stdout
+    detail["block"] = block
+    cur = gh.pr_body_fresh() or ""
+    if not cur:
+        detail["reason"] = "PR body read empty, so the plan-checks block was not written"
+        return "failed"
+    new = upsert_plan_checks(cur, block)
+    if new == cur:
+        return "unchanged"
+    gh.pr_edit_body(pr, new)
+    return "updated"
+
+
 def _plan_checks_step(gh, plan, worktree, pr, live, log, fixture=None,
+                      recover_dir=None, slug="",
                       encoder="bin/lib/plan-checks-block") -> tuple[str, ...] | None:
     """Plan checks (ADR-0244): write the plan-checks block and label, read the CI result.
 
@@ -318,6 +346,8 @@ def _plan_checks_step(gh, plan, worktree, pr, live, log, fixture=None,
     live fault adds a reason and the step goes on, so the hold text lists every fault.
     A raised error fails closed with one reason.
     """
+    if recover_dir:
+        cifix_plan.recover(recover_dir, slug, log)
     if not live:
         return tuple((fixture or {}).get("plan_checks_holding") or ())
     if plan is None or not getattr(plan, "found", False) or not getattr(plan, "path", None):
@@ -328,19 +358,15 @@ def _plan_checks_step(gh, plan, worktree, pr, live, log, fixture=None,
         return None
     reasons: list[str] = []
     try:
-        proc = subprocess.run([encoder, "encode", plan.path], cwd=worktree,
-                              capture_output=True, text=True, timeout=120)
-        if proc.returncode != 0:
-            reasons.append(f"plan-checks block could not be built (exit {proc.returncode})")
+        detail: dict = {}
+        status = _encode_and_upsert_plan_checks(gh, encoder, plan, worktree, pr, log,
+                                                detail=detail)
+        if "block" not in detail:
+            reasons.append(detail["reason"])
         else:
-            block = proc.stdout
-            cur = gh.pr_body_fresh() or ""
-            if not cur:
-                reasons.append("PR body read empty, so the plan-checks block was not written")
-            else:
-                new = upsert_plan_checks(cur, block)
-                if new != cur:
-                    gh.pr_edit_body(pr, new)
+            block = detail["block"]
+            if status == "failed":
+                reasons.append(detail["reason"])
             if extract_plan_checks(gh.pr_body_fresh() or "") != block.strip():
                 reasons.append("plan-checks block missing or stale in the PR body")
             # After the block, so a CI run that sees the label finds the block beside it.
@@ -464,6 +490,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         verifier = LiveVerify(worktree)
         if probe is None:
             probe = LiveProbe(repo_root=worktree)
+        # Revert a plan edit a crashed ci-fix attempt left, before frontmatter is parsed.
+        cifix_plan.recover(_state_dir(out_dir, live, state_dir), slug, log)
         plan = locate_plan(slug, plans_dir=plans_dir, explicit_path=explicit_path)
 
     res = RunResult(terminal=TerminalState.FAILED, slug=slug, plan=plan,
@@ -1016,7 +1044,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _mc_status = meta_checks_clearance(_mc_flag, _mc_post_rc)
             _gb = gate_backtest_result(worktree or ".", git.diff_vs_base(), pr=pr, live=live,
                                        fixture=fixture, log=log)
-            plan_checks_holding = _plan_checks_step(gh, plan, worktree, pr, live, log, fixture)
+            plan_checks_holding = _plan_checks_step(
+                gh, plan, worktree, pr, live, log, fixture,
+                recover_dir=_state_dir(out_dir, live, state_dir), slug=slug)
             _arm_body = gh.pr_body() or body
             if live and pr:
                 _md_sd = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
@@ -2601,6 +2631,27 @@ def _ci_fix_plan_text(res, fixture) -> str:
         return ""
 
 
+def _ci_fix_plan_path(res) -> str:
+    """The plan file the ci-fix guard snapshots, or "" when no plan was found."""
+    plan = getattr(res, "plan", None)
+    if plan and plan.found and plan.path:
+        return plan.path
+    return ""
+
+
+def _plan_edit_diff(plan_path: str, fixer_path: str) -> str:
+    """Unified diff of the restored plan against the fixer's copy, capped; "" if unreadable."""
+    try:
+        old, new = (Path(p).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                    for p in (plan_path, fixer_path))
+    except OSError:
+        return ""
+    diff = "".join(difflib.unified_diff(old, new, fromfile="plan.md", tofile="plan-fixer.md"))
+    if len(diff) > cifix_plan.TEXT_CAP:
+        diff = diff[:cifix_plan.TEXT_CAP] + "\n… (truncated)\n"
+    return diff
+
+
 def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base,
                    log=None) -> list[str]:
     """bin/check-* files this PR changes that phase 2's record blames for the red, or
@@ -2628,7 +2679,8 @@ def _own_gate_skip(git, res, names, out_dir, *, worktree, plan_text, diff_base,
     return cifix.own_gate_attribution(names, recorded, present, plan_text, log=log)
 
 
-def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=()):
+def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies=(),
+                      plan_rows=()):
     """Post the ci-fix survivor comment; a post failure is logged, never raised."""
     try:
         gh.post_review_summary(
@@ -2636,9 +2688,36 @@ def _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, *, replies
             cifix.survivor_comment(
                 survivors, trail, probed,
                 refused=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in refused],
-                replies=list(replies)))
+                replies=list(replies),
+                plan_rows=[(a, r, cifix_ship.quote_proposal(t, _redact)) for a, r, t in plan_rows]))
     except (HarnessError, OSError, subprocess.SubprocessError):
         log("phase7 ci-fix: survivor comment not posted")
+
+
+def _fold_plan_checks(gh, pr, plan, worktree, encoder, outcome, last, run_started, log):
+    """Republish the plan-checks block after a proven plan row repair, then wait for a
+    Plan checks run newer than the upsert and fold its result into `outcome`."""
+    try:
+        baseline = cifix_ship.meta_run_id(gh.pr_checks_json(pr), name=cifix.PLAN_CHECK_NAME)
+        publish_status = _encode_and_upsert_plan_checks(gh, encoder, plan, worktree, pr, log)
+    except (HarnessError, OSError, subprocess.SubprocessError) as exc:
+        log(f"phase7 ci-fix: plan-checks block republish failed ({exc})")
+        publish_status = "failed"
+    if publish_status != "updated":
+        log(f"phase7 ci-fix: plan-checks block {publish_status}; no Plan checks wait")
+        return outcome, last
+    if outcome.exit_code == -1:
+        return outcome, last
+    state = cifix_ship.wait_for_fresh_meta_run(
+        lambda: gh.pr_checks_json(pr), baseline,
+        deadline=run_started + _CI_FIX_WALL_BUDGET_SECS - 120, name=cifix.PLAN_CHECK_NAME)
+    if state == "indeterminate":
+        return ciwatch.CiOutcome(-1, [], "phase7: fresh Plan checks run not observed"), "body-unconfirmed"
+    rest = [n for n in outcome.failed if n != cifix.PLAN_CHECK_NAME]
+    if state == "red":
+        rest.append(cifix.PLAN_CHECK_NAME)
+    return (ciwatch.CiOutcome(8 if rest else 0, rest, "phase7 plan-row re-watch"),
+            "still-red" if rest else "body-fixed")
 
 
 def _keep_reply(replies, attempt, result, reply) -> None:
@@ -2650,7 +2729,8 @@ def _keep_reply(replies, attempt, result, reply) -> None:
 
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
-                 stacked_restarts=0, diff_base=None, before_push=None):
+                 stacked_restarts=0, diff_base=None, before_push=None, mutation_check=None,
+                 plan_checks_encoder=None):
     """Phase 7 CI fix loop — attempts to fix red CI with Opus.
 
     Returns (sha, outcome) where outcome reflects the post-fix CI state.
@@ -2696,6 +2776,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     trail: list[str] = []
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
+    plan_rows: list[tuple[int, str, str]] = []  # (attempt, reason, diff or fixer note)
+    encoder = plan_checks_encoder or "bin/lib/plan-checks-block"
     rederived_for = -1  # attempt slot whose restarted checks were already re-read
 
     while True:
@@ -2720,7 +2802,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on "
                     f"{', '.join(skipped)} (phase 2 recorded it locally); "
                     f"{attempt} LLM attempt(s) spent")
-                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies,
+                          plan_rows=plan_rows)
                 return sha, outcome
             # Own-gate skip (backlog#2010): phase 2 recorded a failing gate that this PR's
             # own diff changes, so ci-fix cannot fix it. Runs after the log-based skip
@@ -2746,7 +2829,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 log(f"phase7 ci-fix: skipped - {cifix.META_CHECK_NAME} red on gate "
                     f"{', '.join(own_gates)}, a file this PR changes (phase 2 recorded "
                     f"{', '.join(recorded)}); {attempt} LLM attempt(s) spent")
-                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies)
+                _post_ci_survivor(gh, pr, names, trail, probed, refused, log, replies=replies,
+                          plan_rows=plan_rows)
                 return sha, outcome
 
         # Probe branch: fires on rollup-only or no-change
@@ -2916,8 +3000,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             trail.append(note)
             break
         attempt += 1
+        plan_guard = cifix_plan.snapshot(_ci_fix_plan_path(res),
+                                         md_state_dir or os.path.join(out_dir, "state"), slug, log)
+        plan_edit_path = None
 
         stage = "llm"
+        stopped = False
         try:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
             reply = ""
@@ -2932,7 +3020,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                         proposal_path=os.path.join(
                                                             fix_dir, cifix_ship.PROPOSAL_FILENAME),
                                                         rules_carveout=(tuple(sorted(carveout.in_diff))
-                                                                        if carveout.active else ())),
+                                                                        if carveout.active else ()),
+                                                        plan_path=_ci_fix_plan_path(res),
+                                                        row_note_path=os.path.join(fix_dir, cifix_plan.ROW_NOTE),
+                                                        plan_proof=mutation_check is not None),
                                     cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
                                     denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
                                     timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
@@ -2950,6 +3041,18 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             if e.kind in ("remote-head-diverged", _PR_MERGED_MID_FIX):
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
+            stopped = True
+        finally:
+            plan_edit_path = cifix_plan.restore(plan_guard, fix_dir, log)
+
+        row_note = cifix_plan.read_row_note(fix_dir)
+        if row_note:
+            plan_rows.append((attempt, "fixer reports a needed plan row change", row_note))
+        if stopped:
+            # The survivor comment still has to show a reverted plan edit. No proof runs here.
+            if plan_edit_path:
+                plan_rows.append((attempt, f"plan row edit reverted: attempt stopped at {stage}",
+                                  _plan_edit_diff(plan_guard.plan_path, plan_edit_path)))
             break
 
         # PR-body proposal: the agent may not run `gh pr edit`; the harness judges the
@@ -2973,6 +3076,22 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 body_applied = True
                 log("phase7 ci-fix: body proposal applied")
 
+        plan_repaired = False
+        if plan_edit_path:
+            pv = cifix_plan.judge_edit(plan_guard.plan_path, plan_edit_path, worktree=worktree or ".",
+                                       git=git, mutation_check=mutation_check,
+                                       deadline=run_started + _CI_FIX_WALL_BUDGET_SECS - 120,
+                                       out_dir=fix_dir)
+            if pv.action == "publish" and fix_round.apply_plan_repair(res.plan, pv.record, fix_dir, log):
+                plan_repaired = True
+                log(f"phase7 ci-fix: proven plan row repair applied ({', '.join(r['row'] for r in pv.record['row_repairs'])})")
+            else:
+                why = pv.reason if pv.action == "hold" else "apply-refused"
+                log(f"phase7 ci-fix: plan edit reverted ({why})")
+                plan_rows.append((attempt, f"plan row edit reverted: {why}", pv.diff))
+                trail.append(f"attempt {attempt}: plan edit reverted ({why})")
+        plan_row_held = bool(row_note) or bool(plan_edit_path and not plan_repaired)
+
         if new == "" and body_applied:
             # Body-only round: the head did not move, so wait for a Meta checks run
             # newer than the edit. sha and res.ci_head stay as they are.
@@ -2989,6 +3108,15 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 outcome = ciwatch.CiOutcome(8 if others else 0, others,
                                             "phase7 body-only re-watch")
                 last = "still-red" if others else "body-fixed"
+            if plan_repaired:
+                outcome, last = _fold_plan_checks(gh, pr, res.plan, worktree or ".", encoder,
+                                                  outcome, last, run_started, log)
+        elif new == "" and plan_repaired:
+            outcome = ciwatch.CiOutcome(8, list(outcome.failed), "phase7 plan-row re-watch")
+            last = "still-red"
+            if plan_repaired:
+                outcome, last = _fold_plan_checks(gh, pr, res.plan, worktree or ".", encoder,
+                                                  outcome, last, run_started, log)
         elif new == "":
             last = "no-change"
             _keep_reply(replies, attempt, "no-change", reply)
@@ -3071,10 +3199,19 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     last = "fixed"
                 else:
                     last = "still-red"
+                if plan_repaired:
+                    outcome, last = _fold_plan_checks(gh, pr, res.plan, worktree or ".", encoder,
+                                                      outcome, last, run_started, log)
 
         log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
             f"outcome={last} sha={str(sha)[:8]}")
         trail.append(f"attempt {attempt}: {last}")
+        plan_row_stop = (mutation_check is None and plan_row_held and new == ""
+                         and outcome.exit_code == 8
+                         and set(outcome.failed) == {cifix.PLAN_CHECK_NAME})
+        if plan_row_stop:  # ci-fix plan-row stop
+            log("phase7 ci-fix: Plan checks red on a plan row and no proof runner; no further attempt")
+            break
 
     # 6. Survivors
     survivors_kind, survivors = cifix.triage(outcome.failed if outcome.exit_code == 8 else [])
@@ -3083,7 +3220,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     else:
         survivors = survivors or list(outcome.failed)
     if survivors:
-        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
+        _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies,
+                          plan_rows=plan_rows)
     log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
     return sha, outcome
 

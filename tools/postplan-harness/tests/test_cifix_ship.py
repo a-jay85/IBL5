@@ -151,7 +151,7 @@ META_CHECKS_ROW = {"name": "Meta checks", "state": "FAILURE",
 
 
 def _run(monkeypatch, tmp_path, git, gh, llm, *, failed, commit=("b" * 40,),
-         rewatch=(), res=None, run_started=None, live_watch=None):
+         rewatch=(), res=None, run_started=None, live_watch=None, **loop_kw):
     """Drive _ci_fix_loop in live mode with every external call faked. `commit` is a
     sequence of new SHAs or HarnessErrors, one per attempt. `rewatch` is the list of
     CiOutcomes watch_or_reuse hands back."""
@@ -190,7 +190,7 @@ def _run(monkeypatch, tmp_path, git, gh, llm, *, failed, commit=("b" * 40,),
                               sha="a" * 40, outcome=CiOutcome(8, list(failed), "red"),
                               out_dir=str(tmp_path), mode="live", fixture={},
                               run_started=(time.time() if run_started is None
-                                           else run_started))
+                                           else run_started), **loop_kw)
     return SimpleNamespace(out=out, res=res, lines=lines, watched=watched)
 
 
@@ -553,6 +553,32 @@ def test_wait_indeterminate_on_deadline():
     got = cifix_ship.wait_for_fresh_meta_run(fn, "100", deadline=1100.0, sleep=sleep,
                                              now=lambda: clock[0])
     assert got == "indeterminate"
+
+
+def _plan_run(run_id, state):
+    return {"name": cifix.PLAN_CHECK_NAME, "state": state,
+            "link": f"https://github.com/a/b/actions/runs/{run_id}/job/{run_id}9"}
+
+
+def test_wait_for_fresh_run_keyed_by_check_name():
+    # A fresh Meta checks run must not satisfy a Plan checks wait.
+    fn, _ = _poller([[_meta(300, "SUCCESS"), _plan_run(200, "FAILURE")]])
+    got = cifix_ship.wait_for_fresh_meta_run(fn, "200", deadline=0.0,
+                                             name=cifix.PLAN_CHECK_NAME,
+                                             sleep=lambda s: None, now=lambda: 1.0)
+    assert got == "indeterminate"
+    # A newer red Plan checks run returns red.
+    fn, _ = _poller([[_meta(300, "SUCCESS"), _plan_run(201, "FAILURE")]])
+    got = cifix_ship.wait_for_fresh_meta_run(fn, "200", deadline=0.0,
+                                             name=cifix.PLAN_CHECK_NAME,
+                                             sleep=lambda s: None, now=lambda: 1.0)
+    assert got == "red"
+
+
+def test_meta_run_id_default_name_unchanged():
+    checks = [_meta(300, "SUCCESS"), _plan_run(250, "FAILURE")]
+    assert cifix_ship.meta_run_id(checks) == "300"
+    assert cifix_ship.meta_run_id(checks, name=cifix.PLAN_CHECK_NAME) == "250"
 
 
 # ---------------------------------------------------------------------------
@@ -1222,3 +1248,264 @@ def test_quote_proposal_keeps_text_without_markers():
                 == "~~~\n" + near_miss + "\n~~~")
     once = cifix_ship._defang_markers("<!--<!---x")
     assert cifix_ship._defang_markers(once) == once
+
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: plan row repair proof (stale `match:` rows, Plan checks republish)
+# ---------------------------------------------------------------------------
+
+import glob as _glob  # noqa: E402
+import stat as _stat  # noqa: E402
+
+from harness import cifix_plan  # noqa: E402
+from harness.classify import PLAN_CHECKS_BEGIN, PLAN_CHECKS_END, upsert_plan_checks  # noqa: E402
+from harness.mutations import MutationReport, MutationResult  # noqa: E402
+
+_PLAN = cifix.PLAN_CHECK_NAME
+_PR_FENCE = "`" * 3
+_PR_SOURCE = "def f_a(total_a, used):\n    return total_a - used\n"
+_OLD_MATCH, _NEW_MATCH = "return a - used", "return total_a - used"
+_NEW_BLOCK = (f"{PLAN_CHECKS_BEGIN}\nplan-checks v1 sha256={'b' * 64} rows=1 mutations=1\n"
+              f"{PLAN_CHECKS_END}\n")
+
+
+def _row_plan(match):
+    return ("# Fixture plan\n\nProse line here.\n\n## Verification Matrix\n\n"
+            "| # | What to verify | Test type | Timing | Test file / location |\n"
+            "|---|---------------|-----------|--------|---------------------|\n"
+            "| 1 | x | CLI-executable | post-impl | `false` |\n\n"
+            "## Executable Mutations\n\n"
+            f"{_PR_FENCE}mutation\nrow: 1\nfile: calc.py\nmatch: {match}\n"
+            f"replace: return total_a + used\ncheck: true\n{_PR_FENCE}\n")
+
+
+class PlanRowGit(CiFixGit):
+    def __init__(self, root, **kw):
+        super().__init__(**kw)
+        self.root = root
+
+    def diff_vs_base(self, base=None):
+        return ""
+
+    def read_worktree_file(self, path):
+        try:
+            return (self.root / path).read_text()
+        except OSError:
+            return None
+
+
+def _row_world(monkeypatch, tmp_path):
+    """A worktree whose calc.py no longer holds row 1's old match, and a plan naming it."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "calc.py").write_text(_PR_SOURCE)
+    monkeypatch.chdir(wt)   # the loop runs with worktree=None, so it judges against "."
+    plan = tmp_path / "plans" / "demo.md"
+    plan.parent.mkdir()
+    plan.write_text(_row_plan(_OLD_MATCH))
+    res = RunResult(terminal=TerminalState.FAILED,
+                    plan=SimpleNamespace(found=True, path=str(plan)))
+    return wt, plan, res
+
+
+def _edit_plan(plan, text):
+    def effect(kw):
+        plan.write_text(text)
+    return effect
+
+
+def _effects(*fns):
+    def effect(kw):
+        for fn in fns:
+            fn(kw)
+    return effect
+
+
+def _write_row_note(text):
+    def effect(kw):
+        with open(os.path.join(kw["add_dirs"][0], cifix_plan.ROW_NOTE), "w") as fh:
+            fh.write(text)
+    return effect
+
+
+def _stale_then_tripped():
+    calls = []
+
+    def check(path, remaining):
+        calls.append(path)
+        if len(calls) == 1:
+            return MutationReport(True, (MutationResult("1", "NOT-APPLIED", "match occurs 0 times"),),
+                                  ("row 1 NOT-APPLIED — match occurs 0 times in calc.py (need exactly 1)",),
+                                  False)
+        return MutationReport(True, (MutationResult("1", "TRIPPED", "check failed"),), (), False)
+    return check, calls
+
+
+def _block_encoder(tmp_path, out=_NEW_BLOCK):
+    p = tmp_path / "encoder"
+    out_file = tmp_path / "encoder.out"
+    out_file.write_text(out)
+    p.write_text(f"#!/bin/sh\ncat '{out_file}'\n")
+    p.chmod(p.stat().st_mode | _stat.S_IEXEC)
+    return str(p)
+
+
+def _wait_spy(monkeypatch):
+    seen = []
+    real_wait = cifix_ship.wait_for_fresh_meta_run
+
+    def spy(checks_fn, baseline, **kw):
+        seen.append((baseline, kw.get("name")))
+        return real_wait(checks_fn, baseline, **kw)
+
+    monkeypatch.setattr(cifix_ship, "wait_for_fresh_meta_run", spy)
+    return seen
+
+
+def test_phase7_proven_plan_row_repair_republishes_and_waits_plan_checks(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    repaired = _row_plan(_NEW_MATCH)
+    gh = CiFixGh(body=_BODY)
+    gh.checks = [[_plan_run(100, "FAILURE")],    # failed-job log refs
+                 [_plan_run(100, "FAILURE")],    # baseline before the upsert
+                 [_plan_run(100, "FAILURE")],    # poll 1: only the pre-upsert run
+                 [_plan_run(101, "SUCCESS")]]    # poll 2: the run the upsert fired
+    seen = _wait_spy(monkeypatch)
+    check, calls = _stale_then_tripped()
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh, ScriptedLlm([_edit_plan(plan, repaired)]),
+             failed=[_PLAN], commit=("",), res=res, mutation_check=check,
+             plan_checks_encoder=_block_encoder(tmp_path))
+    assert plan.read_text() == repaired
+    assert len(calls) == 2
+    assert [b for _pr, b in gh.body_edits] == [upsert_plan_checks(_BODY, _NEW_BLOCK)]
+    assert seen == [("100", _PLAN)]
+    assert r.out[1].exit_code == 0
+    assert _has(r.lines, "proven plan row repair applied (1)")
+    assert _has(r.lines, "outcome=body-fixed")
+
+
+def test_phase7_unproven_plan_row_edit_reverted_and_held(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    before = plan.read_bytes()
+    gh = CiFixGh(body=_BODY)
+    gh.checks = [_plan_run(100, "FAILURE")]
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh,
+             ScriptedLlm([_edit_plan(plan, _row_plan(_NEW_MATCH))]),
+             failed=[_PLAN], commit=("",), res=res,
+             plan_checks_encoder=_block_encoder(tmp_path))
+    assert plan.read_bytes() == before
+    assert not any(PLAN_CHECKS_BEGIN in b for _pr, b in gh.body_edits)
+    body = _trail_text(gh)
+    assert "### Plan row change needed" in body
+    assert body.index("### Plan row change needed") < body.index(
+        "plan row edit reverted: mutation-unproven")
+    assert _PLAN in r.out[1].failed
+
+
+def test_phase7_block_unchanged_skips_plan_checks_wait(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    gh = CiFixGh(body=upsert_plan_checks(_BODY, _NEW_BLOCK))
+    gh.checks = [_plan_run(100, "FAILURE")]
+    seen = []
+
+    def no_poll_wait(checks_fn, baseline, **kw):
+        # Record and return at once: a wait here must fail the test, never poll to the deadline.
+        seen.append((baseline, kw.get("name")))
+        return "indeterminate"
+
+    monkeypatch.setattr(cifix_ship, "wait_for_fresh_meta_run", no_poll_wait)
+    check, _calls = _stale_then_tripped()
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh,
+             ScriptedLlm([_edit_plan(plan, _row_plan(_NEW_MATCH))]),
+             failed=[_PLAN], commit=("",), res=res, mutation_check=check,
+             plan_checks_encoder=_block_encoder(tmp_path))
+    assert seen == []
+    assert gh.body_edits == []
+    assert _has(r.lines, "plan-checks block unchanged; no Plan checks wait")
+
+
+def test_phase7_manual_testing_proposal_still_refused_with_plan_repair(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    proposed = _BODY.replace("- [ ] Check the page renders", "No manual testing needed.")
+    gh = CiFixGh(body=_BODY)
+    gh.checks = [[_plan_run(100, "FAILURE")],
+                 [_plan_run(100, "FAILURE")],
+                 [_plan_run(101, "SUCCESS")]]
+    check, _calls = _stale_then_tripped()
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh,
+             ScriptedLlm([_effects(_write_proposal(proposed),
+                                   _edit_plan(plan, _row_plan(_NEW_MATCH)))]),
+             failed=[_PLAN], commit=("",), res=res, mutation_check=check,
+             plan_checks_encoder=_block_encoder(tmp_path))
+    assert _has(r.lines, "refused (## Manual Testing change")
+    final = gh.body_edits[-1][1]
+    assert final == upsert_plan_checks(_BODY, _NEW_BLOCK)
+    assert "- [ ] Check the page renders" in final
+
+
+def test_phase7_restore_runs_when_llm_raises(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    before = plan.read_bytes()
+
+    def edit_then_boom(kw):
+        plan.write_text("# plan\nhalf-written fixer edit\n")
+        raise HarnessError("llm-timeout", "t")
+
+    gh = CiFixGh(body=_BODY)
+    gh.checks = [_plan_run(100, "FAILURE")]
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh, ScriptedLlm([edit_then_boom]),
+             failed=[_PLAN], res=res)
+    assert _has(r.lines, "stage=llm")
+    assert plan.read_bytes() == before
+    assert _glob.glob(str(tmp_path / "state" / "*.ci-fix-plan.*")) == []
+
+
+def test_phase7_plan_restore_failure_is_terminal(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    real_write = cifix_plan._atomic_write
+
+    def failing_write(path, data):
+        if os.path.abspath(path) == str(plan):
+            raise OSError("disk full")
+        return real_write(path, data)
+
+    monkeypatch.setattr(cifix_plan, "_atomic_write", failing_write)
+    gh = CiFixGh(body=_BODY)
+    gh.checks = [_plan_run(100, "FAILURE")]
+    with pytest.raises(HarnessError) as exc:
+        _run(monkeypatch, tmp_path, PlanRowGit(wt), gh,
+             ScriptedLlm([_edit_plan(plan, _row_plan(_NEW_MATCH))]),
+             failed=[_PLAN], commit=("",), res=res)
+    assert exc.value.kind == cifix_plan.RESTORE_FAILED
+    assert _glob.glob(str(tmp_path / "state" / ("*" + cifix_plan.SIDECAR_SUFFIX)))
+
+
+_ROW_NOTE_TEXT = "Row 1's match: line no longer exists in calc.py; it should read `return total_a - used`."
+
+
+def test_phase7_plan_only_red_without_proof_stops_after_one_attempt(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    gh = RerunGh(body=_BODY)
+    gh.checks = [_plan_run(100, "FAILURE")]
+    llm = ScriptedLlm([_write_row_note(_ROW_NOTE_TEXT)])
+    r = _run(monkeypatch, tmp_path, PlanRowGit(wt), gh, llm, failed=[_PLAN], commit=("",),
+             res=res, live_watch=CiOutcome(8, [_PLAN], "red"))
+    assert len(llm.calls) == 1
+    assert gh.reruns == []
+    body = _trail_text(gh)
+    assert "### Plan row change needed" in body
+    assert body.index("### Plan row change needed") < body.index(_ROW_NOTE_TEXT)
+    assert _has(r.lines, "no proof runner; no further attempt")
+
+
+def test_phase7_plan_row_note_with_other_red_check_keeps_attempting(monkeypatch, tmp_path):
+    wt, plan, res = _row_world(monkeypatch, tmp_path)
+    gh = RerunGh(body=_BODY)
+    gh.checks = [_plan_run(100, "FAILURE"),
+                 {"name": "PHPUnit", "state": "FAILURE",
+                  "link": "https://github.com/a/b/actions/runs/200/job/2009"}]
+    llm = ScriptedLlm([_write_row_note(_ROW_NOTE_TEXT)])
+    _run(monkeypatch, tmp_path, PlanRowGit(wt), gh, llm, failed=[_PLAN, "PHPUnit"],
+         commit=("", ""), res=res, live_watch=CiOutcome(8, [_PLAN, "PHPUnit"], "red"))
+    assert len(llm.calls) >= 2

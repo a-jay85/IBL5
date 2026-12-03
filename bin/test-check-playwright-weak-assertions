@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-playwright-weak-assertions: regression test for
+# bin/check-playwright-weak-assertions.
+#
+# 15 review threads that named a weak assertion are fixtures here and must fire.
+# Near-miss, allow-marker, --pr and argument cases pin what must pass or exit 2.
+# Each case builds a throwaway repo under mktemp and runs the gate from inside it.
+#
+# Run: bin/test-check-playwright-weak-assertions [case-name-substring...]
+#      (exit 0 = all pass, 1 = a case failed or no case matched)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+cd "$(dirname "$0")" || exit 2
+# shellcheck source=bin/lib/harness.sh
+. lib/harness.sh
+GATE="$(pwd)/check-playwright-weak-assertions"
+h_tmp TMP
+
+# Out-of-scope threads (no fixture): 4356522014 sort order never compared; 4343967674 card-text
+# substring counts as content; 4356757529 and 4356650618 POST with no read-back; 4359260291
+# zero-iteration loop; 4359260296 exclusive-or over items or empty state.
+FILTERS=("$@"); RAN=0
+IMPORT="import { test, expect } from '@playwright/test';"
+want() {
+  [ ${#FILTERS[@]} -eq 0 ] && return 0
+  local f; for f in "${FILTERS[@]}"; do case "$1" in *"$f"*) return 0 ;; esac; done
+  return 1
+}
+# mk_repo <name>: a fresh repo with the e2e dirs; echoes its path.
+mk_repo() {
+  local d
+  d="$(mktemp -d "$TMP/$1.XXXXXX")"
+  h_git_repo "$d" --no-commit
+  mkdir -p "$d/ibl5/tests/e2e/flows" "$d/ibl5/tests/e2e/smoke" "$d/ibl5/tests/e2e/security" "$d/ibl5/tests/e2e/helpers"
+  echo "$d"
+}
+commit_all() { git -C "$1" add -A && git -C "$1" -c user.name=h -c user.email=h@h -c commit.gpgsign=false commit -qm "$2"; }
+run_gate() {  # run_gate <repo> [gate args]: sets OUT, ERR, RC
+  local d="$1"; shift; RAN=$((RAN + 1)); git -C "$d" add -A
+  RC=0; OUT=$(cd "$d" && "$GATE" "$@" 2>"$TMP/stderr") || RC=$?; ERR=$(cat "$TMP/stderr")
+}
+before_last() { printf '%s\n%s\n%s\n' "${1%$'\n'*}" "$2" "${1##*$'\n'}"; }
+check() {  # check <case> <rc> [+rule|-rule|=rule:N|~text]...
+  local name="$1" want_rc="$2" spec rule n got ok=1; shift 2
+  [ "$RC" = "$want_rc" ] || ok=0
+  for spec in "$@"; do
+    case "$spec" in '~'*) case "$OUT$ERR" in *"${spec#?}"*) ;; *) ok=0 ;; esac; continue ;; esac
+    rule=${spec#?}; n=${rule#*:}; rule=${rule%%:*}
+    got=$(printf '%s\n' "$OUT" | grep -cF "[$rule]" || true)
+    case "$spec" in
+      +*) [ "$got" -ge 1 ] || ok=0 ;;
+      -*) [ "$got" -eq 0 ] || ok=0 ;;
+      =*) [ "$got" -eq "$n" ] || ok=0 ;;
+    esac
+  done
+  if [ "$ok" = 1 ]; then h_pass "$name"; else h_fail "$name (rc=$RC want $want_rc)"; printf '%s\n%s\n' "$OUT" "$ERR" >&2; fi
+}
+thread_case() {  # thread_case <id> <specs...>: full-tree run, expects exit 1
+  local id="$1" d; shift; want "t$id" || return 0
+  d=$(mk_repo "t$id"); "fx_$id" > "$d/ibl5/tests/e2e/flows/t$id.spec.ts"
+  run_gate "$d"; check "t$id" 1 "$@"
+}
+
+# Thread fixtures: the added lines of each thread's diff, wrapped in a test where the hunk has no opener.
+fx_4352654196() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352654196', async ({ page }) => {
+    const thisSeasonTab = page.locator('.ibl-tab[data-tab="thisseason"]');
+    const href = await thisSeasonTab.getAttribute('href');
+    await page.goto(href!);
+
+    await expect(page.locator('.ibl-tab-panel[data-tab="thisseason"]')).toBeVisible();
+
+    const headerText = await page.locator('.ibl-data-table thead').first().textContent();
+    // [rendered] first table thead: 'POINTS'. PHP-emitted static label — env-independent.
+    expect(headerText).toContain('POINTS');
+});
+TS
+}
+fx_4352654187() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352654187', async ({ page }) => {
+    const response = await page.request.get('modules.php?name=AllStarAppearances');
+    expect(response.status()).toBe(200);
+});
+TS
+}
+fx_4352753167() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352753167', async ({ page }) => {
+    const response = await page.request.get('modules.php?name=AllStarAppearances');
+    expect(response.status()).toBe(200);
+    expect((await response.body()).length).toBeGreaterThan(0);
+});
+TS
+}
+fx_4352654206() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352654206', async ({ page }) => {
+    const response = await page.request.get('modules.php?name=SeasonHighs&league=olympics', {
+      maxRedirects: 0,
+    });
+    expect(response.status()).toBe(200);
+
+    await page.goto('modules.php?name=SeasonHighs&league=olympics');
+    await assertNoPhpErrors(page, 'on SeasonHighs in Olympics');
+    await expect(page.locator('.ibl-data-table').first()).toBeVisible();
+});
+TS
+}
+fx_4352753155() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352753155', async ({ page }) => {
+
+    await expect(page.locator('.ibl-tab-panel[data-tab="byfranchise"]')).toBeVisible();
+
+    const teamSelect = page.locator('#record-book-team');
+    await expect(teamSelect).toBeVisible();
+    const options = teamSelect.locator('option');
+    // 28 real teams + at least 1 default option
+    expect(await options.count()).toBeGreaterThanOrEqual(28);
+});
+TS
+}
+fx_4352753131() { fx_4352753155; }
+fx_4352753146() { fx_4352753155; }
+fx_4352753162() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4352753162', async ({ page }) => {
+    const tabs = page.locator('.ibl-tab');
+    await expect(tabs).toHaveCount(3);
+
+    const activeTab = page.locator('.ibl-tab--active');
+    await expect(activeTab).toHaveCount(1);
+    await expect(activeTab).toContainText('All-Time');
+
+    await expect(page.locator('.ibl-tab-panel[data-tab="alltime"]')).toBeVisible();
+    await expect(page.locator('.record-section').first()).toBeVisible();
+});
+TS
+}
+fx_4356522019() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+  test('ratings card title keeps the gold bar over the legacy blue bar', async ({ page }) => {
+    await gotoWithRetry(page, RATINGS_URL);
+    await page.waitForLoadState('load');
+    await assertNoPhpErrors(page, 'on player ratings page');
+
+    const title = page.locator('.player-stats-card .player-view-table td.player-view-table__title').first();
+    await expect(title).toBeAttached();
+  });
+TS
+}
+fx_4347746296() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+  test('topic-filtered news page omits on-this-day block', async ({ page }) => {
+    await page.goto('modules.php?name=News&new_topic=1');
+
+    await expect(page.locator('.on-this-day__list')).toHaveCount(0);
+  });
+TS
+}
+fx_4343835239() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+  test('GM view shows the empty rank state', async ({ page }) => {
+    await page.goto('modules.php?name=Rivalries&op=gm&gm=GM%20TestUser');
+    await assertNoPhpErrors(page);
+
+    await expect(page.locator('.ibl-title').first()).toContainText('GM TestUser');
+    await expect(page.locator('.ibl-empty-state')).toBeVisible();
+  });
+TS
+}
+fx_4354905727() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+  // No Olympics gate, matching the H2H index: the page loads cleanly in either league.
+  test('Olympics league loads the page with no PHP errors', async ({ page }) => {
+    await page.goto('modules.php?name=Rivalries&league=olympics');
+    await assertNoPhpErrors(page);
+
+    await expect(page.locator('.ibl-title').first()).toContainText('Rivalries');
+  });
+TS
+}
+fx_4386746310() { fx_4354905727; }
+fx_4408485731() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+  // No Olympics gate, matching the H2H index: the page loads cleanly in either league.
+  test('Olympics league loads the page with no PHP errors', async ({ page }) => {
+    await page.goto('modules.php?name=Rivalries&league=olympics');
+    await assertNoPhpErrors(page);
+
+    await expect(page.locator('.ibl-title').first()).toContainText('Rivalries');
+    // The index always renders its franchise table, whatever the league has seeded.
+    await expect(page.locator('section.rivalries-section').first()).toBeVisible();
+  });
+TS
+}
+fx_4418961863() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('fixture 4418961863', async ({ page }) => {
+    await page.goto('modules.php?name=Rivalries&op=team&team=1');
+    await assertNoPhpErrors(page);
+
+    await expect(page.locator('h1.ibl-title')).toHaveText('Rivalries');
+    await expect(page.locator('.ibl-data-table a[href*="op=teams&a=1&b=2"]')).not.toHaveCount(0);
+    // Two stacked cards: the franchise's rivals, then its current GM's rivals (GM TestUser owns team 1).
+    // Captions are CSS-uppercased; the accessible name keeps the source case.
+    await expect(page.getByRole('heading', { name: "New York Metros's Rivals" })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /'s Rivals$/ }).last()).toBeVisible();
+});
+TS
+}
+
+fx_first_counted() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('counted sections', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(page.locator('.record-section')).toHaveCount(3);
+  await expect(page.locator('.record-section').first()).toBeVisible();
+});
+TS
+}
+fx_first_not_asserted() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('opens the first tab', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await page.locator('.ibl-tab').first().click();
+  await expect(page.locator('.stat-value').first()).toHaveText('108');
+});
+TS
+}
+fx_var_used() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('first row names the leader', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  const row = page.locator('table.records tbody tr').first();
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('Atlanta');
+});
+TS
+}
+fx_literal_text() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('closed message', async ({ page }) => {
+  await page.goto('modules.php?name=Trading');
+  await expect(page.getByText('Sorry, but trades are not allowed right now.')).toBeVisible();
+});
+
+test('named row', async ({ page }) => {
+  await page.goto('modules.php?name=Standings');
+  await expect(page.locator('tr', { hasText: 'Atlanta' }).first()).toBeVisible();
+});
+TS
+}
+fx_var_literal() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('closed message through a const', async ({ page }) => {
+  await page.goto('modules.php?name=Waivers');
+  const message = page.getByText('Sorry, but waivers are closed.');
+  await expect(message).toBeVisible();
+});
+TS
+}
+fx_attr_selector() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('team two is listed', async ({ page }) => {
+  await page.goto('modules.php?name=Injuries');
+  await expect(page.locator('tr[data-team-id="2"]')).toBeVisible();
+});
+
+test('links to the team list', async ({ page }) => {
+  await page.goto('modules.php?name=Rivalries');
+  await expect(page.locator('a[href*="op=teams"]').first()).toBeVisible();
+});
+TS
+}
+fx_heading_by_name() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('heading only', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(page.getByRole('heading', { name: 'Records' })).toBeVisible();
+});
+TS
+}
+fx_helper_assert() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('no script violations on upload', async ({ page }) => {
+  await page.goto('uploadDraftClass.php');
+  await assertNoPhpErrors(page);
+  await expect(page.locator('h1')).toBeVisible();
+  await expectNoScriptViolations(page);
+});
+TS
+}
+fx_bound_280() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('rows', async ({ page }) => {
+  await page.goto('modules.php?name=Standings');
+  const rows = page.locator('table.standings tbody tr');
+  // 280 rows + header
+  expect(await rows.count()).toBeGreaterThanOrEqual(28);
+  await expect(rows.nth(1)).toHaveText('Atlanta');
+});
+TS
+}
+fx_bound_no_plus() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('teams a', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  const options = page.locator('#team-select option');
+  // 28 real teams
+  expect(await options.count()).toBeGreaterThanOrEqual(28);
+  await expect(options.nth(1)).toHaveText('Atlanta Hawks');
+});
+
+test('teams b', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  const options = page.locator('#team-select option');
+  // checks 3 and 4 + more
+  expect(await options.count()).toBeGreaterThanOrEqual(28);
+  await expect(options.nth(2)).toHaveText('Boston Celtics');
+});
+TS
+}
+fx_status_content() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('season highs', async ({ page }) => {
+  const response = await page.goto('modules.php?name=SeasonHighs');
+  expect(response?.status()).toBe(200);
+  await expect(page.locator('table.season-highs tbody tr')).toHaveCount(5);
+});
+TS
+}
+fx_presence_only() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('title renders', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(page.locator('h1.ibl-title')).toHaveText('Records');
+  await expect(page.locator('.record-section').first()).toBeVisible();
+});
+TS
+}
+fx_helper() { cat <<'TS'
+import { expect, Page } from '@playwright/test';
+
+export async function assertTable(page: Page): Promise<void> {
+  await expect(page.locator('.ibl-data-table').first()).toBeVisible();
+}
+TS
+}
+fx_multiline_header() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('header only', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(
+    page.locator('h1.ibl-title'),
+  ).toHaveText('Records');
+});
+TS
+}
+fx_strong() { cat <<'TS'
+test('strong added', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(page.locator('table.records tbody tr')).toHaveCount(10);
+});
+TS
+}
+allow_fx() {  # allow_fx short|long: fx_4352753162 with a marker on (short) or above (long) the .first() line
+  local line; while IFS= read -r line; do
+    case "$line" in
+      *record-section*".first()"*)
+        if [ "$1" = short ]; then printf '%s // e2e-hygiene-allow: too short\n' "$line"
+        else printf '  // e2e-hygiene-allow: section count varies with the seeded records data\n%s\n' "$line"; fi ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done <<< "$(fx_4352753162)"
+}
+
+thread_case 4352654196 +no-content-assertion
+thread_case 4352654187 +no-content-assertion
+thread_case 4352753167 +no-content-assertion
+thread_case 4352654206 +uncounted-first +no-content-assertion
+thread_case 4352753155 +no-content-assertion
+thread_case 4352753131 +loose-min-bound
+thread_case 4352753146 +loose-min-bound
+thread_case 4352753162 +uncounted-first -no-content-assertion
+thread_case 4356522019 +uncounted-first
+thread_case 4347746296 +no-content-assertion
+thread_case 4343835239 +no-content-assertion
+thread_case 4354905727 +no-content-assertion
+thread_case 4386746310 +no-content-assertion
+thread_case 4408485731 =uncounted-first:1 +no-content-assertion
+thread_case 4418961863 +uncounted-first
+full_case() {  # full_case <case> <fixture-cmd> <path under ibl5/tests/e2e> <check args...>
+  local name="$1" fx="$2" rel="$3" d; shift 3; want "$name" || return 0
+  d=$(mk_repo "$name"); $fx > "$d/ibl5/tests/e2e/$rel"
+  run_gate "$d"; check "$name" "$@"
+}
+full_case nm_first_counted fx_first_counted flows/a.spec.ts 0
+full_case nm_first_not_asserted fx_first_not_asserted flows/a.spec.ts 0
+full_case nm_var_used fx_var_used flows/a.spec.ts 0
+full_case nm_literal_text fx_literal_text flows/a.spec.ts 0
+full_case nm_var_literal fx_var_literal flows/a.spec.ts 0
+full_case nm_attr_selector fx_attr_selector flows/a.spec.ts 0
+full_case weak_heading_by_name fx_heading_by_name flows/a.spec.ts 1 +no-content-assertion
+full_case nm_helper_assert fx_helper_assert flows/a.spec.ts 0
+full_case nm_bound_280 fx_bound_280 flows/a.spec.ts 0
+full_case nm_bound_no_plus fx_bound_no_plus flows/a.spec.ts 0
+full_case nm_status_with_content fx_status_content flows/a.spec.ts 0
+full_case weak_flows_control fx_presence_only flows/a.spec.ts 1 +uncounted-first +no-content-assertion
+full_case nm_smoke_dir fx_presence_only smoke/title.spec.ts 0
+full_case nm_security_dir fx_presence_only security/title.spec.ts 0
+full_case nm_non_spec_file fx_helper helpers/tables.ts 0 '~no Playwright spec files'
+full_case nm_multiline_header fx_multiline_header flows/a.spec.ts 1 +no-content-assertion
+full_case allow_short_reason 'allow_fx short' flows/a.spec.ts 1 +uncounted-first
+full_case allow_long_reason 'allow_fx long' flows/a.spec.ts 0
+pr_case() {  # pr_case <case> <base-cmd> <work-cmd> <path under ibl5/tests/e2e> <check args...>
+  local name="$1" base="$2" work="$3" rel="$4" d; shift 4; want "$name" || return 0
+  d=$(mk_repo "$name"); $base > "$d/ibl5/tests/e2e/$rel"; commit_all "$d" base
+  $work > "$d/ibl5/tests/e2e/$rel"; run_gate "$d" --pr --base HEAD; check "$name" "$@"
+}
+w_untouched() { printf '%s\n\n%s\n' "$(fx_4352753162)" "$(fx_strong)"; }
+w_added() { before_last "$(fx_status_content)" "  await expect(page.locator('.ibl-data-table').first()).toBeVisible();"; }
+w_touched() { before_last "$(fx_4347746296)" "  await page.waitForLoadState('domcontentloaded');"; }
+w_assert() { before_last "$(fx_4347746296)" "  await expect(page.locator('.on-this-day')).toHaveCount(0);"; }
+b_extra() { before_last "$(fx_4352753162)" "  await page.waitForLoadState('domcontentloaded');"; }
+pr_case pr_preexisting_untouched fx_4352753162 w_untouched flows/a.spec.ts 0
+pr_case pr_added_weak_line fx_status_content w_added flows/a.spec.ts 1 +uncounted-first -no-content-assertion
+pr_case pr_assertion_added fx_4347746296 w_assert flows/a.spec.ts 1 +no-content-assertion
+pr_case pr_non_assertion_added fx_4347746296 w_touched flows/a.spec.ts 0
+pr_case pr_deletion_only b_extra fx_4352753162 flows/a.spec.ts 0
+pr_case pr_root_spec fx_status_content w_added root.spec.ts 1 +uncounted-first
+mv_case() {  # mv_case <case> <work-cmd> <check args...>: git mv flows/a.spec.ts to b.spec.ts, then write <work-cmd> there
+  local name="$1" work="$2" d fl; shift 2; want "$name" || return 0
+  d=$(mk_repo "$name"); fl="ibl5/tests/e2e/flows"
+  w_untouched > "$d/$fl/a.spec.ts"; commit_all "$d" base
+  git -C "$d" mv "$fl/a.spec.ts" "$fl/b.spec.ts"; $work > "$d/$fl/b.spec.ts"
+  run_gate "$d" --pr --base HEAD; check "$name" "$@"
+}
+w_renamed_added() { before_last "$(w_untouched)" "  await expect(page.locator('.stat-block').first()).toBeVisible();"; }
+mv_case pr_rename_pure w_untouched 0
+mv_case pr_rename_new_weak_line w_renamed_added 1 =uncounted-first:1 -no-content-assertion \
+  "~ibl5/tests/e2e/flows/b.spec.ts:18: [uncounted-first] await expect(page.locator('.stat-block').first()).toBeVisible();"
+arg_case() {  # arg_case <case> <gate-arg> <check args...>
+  local name="$1" arg="$2" d; shift 2; want "$name" || return 0
+  d=$(mk_repo "$name"); fx_first_counted > "$d/ibl5/tests/e2e/flows/a.spec.ts"; commit_all "$d" base
+  run_gate "$d" "$arg"; check "$name" "$@"
+}
+arg_case pr_default_base_missing --pr 2 '~does not resolve to a commit'
+arg_case cli_unknown_flag --bogus 2
+arg_case cli_help --help 0 '~Usage:'
+if want pr_stacked_iblbase; then
+  d=$(mk_repo pr_stacked_iblbase); fl="$d/ibl5/tests/e2e/flows"
+  fx_first_counted > "$fl/a.spec.ts"; commit_all "$d" M; m=$(git -C "$d" rev-parse HEAD)
+  git -C "$d" checkout -qb parent; fx_4352753162 > "$fl/b.spec.ts"; commit_all "$d" parent
+  git -C "$d" checkout -qb child; printf '%s\n\n%s\n' "$IMPORT" "$(fx_strong)" > "$fl/c.spec.ts"; commit_all "$d" child
+  git -C "$d" config branch.child.iblBase parent
+  run_gate "$d" --pr; check pr_stacked_iblbase 0
+  run_gate "$d" --pr --base "$m"; check pr_stacked_iblbase_control 1 +uncounted-first
+fi
+[ "$RAN" -gt 0 ] || { echo "FAIL: no case matched filter(s): $*" >&2; exit 1; }
+h_done

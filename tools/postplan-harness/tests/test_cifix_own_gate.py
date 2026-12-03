@@ -445,7 +445,7 @@ def test_quote_proposal_fence_outgrows_tildes_in_reply():
 
 def test_survivor_comment_default_output_unchanged():
     expected = ('- Meta checks\n- attempt 1: no-change\n'
-                'A human needs to look at these before merging.\n')
+                'A human needs to look at these before merging.\n\n<!-- ci-fix-survivor -->')
     args = (["Meta checks"], ["attempt 1: no-change"], False)
     assert cifix.survivor_comment(*args) == expected
     assert cifix.survivor_comment(*args, replies=()) == expected

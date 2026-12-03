@@ -44,6 +44,9 @@ JOB_LOG_MAX_LINES = 400
 _RED_STATES = ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR")
 
 SURVIVOR_TITLE = "Phase 7 CI fix loop: failures remain"
+# Last line of every survivor comment. LiveGh.post_review_summary keys its one-per-PR
+# upsert on it; adapters/ghad.py keeps an equal copy (CI_SURVIVOR_MARKER).
+SURVIVOR_MARKER = "<!-- ci-fix-survivor -->"
 FLAKY_TITLE = "Phase 7 CI: flaky failure cleared by re-run"
 
 
@@ -407,6 +410,7 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
     harness refused; the caller redacts and fences the block.
     `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
+    The last line is SURVIVOR_MARKER, which keeps one survivor comment per PR.
     Raises ValueError when survivors is empty.
     """
     if not survivors:
@@ -428,7 +432,7 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
         for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
             lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
                           "patch it proposed follow.", block]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n\n" + SURVIVOR_MARKER
 
 
 def flaky_comment(names: list[str]) -> str:

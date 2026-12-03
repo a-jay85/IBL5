@@ -69,19 +69,32 @@ func (gs *gameState) blockRoll(shooter, defender onCourt) bool {
 	return blockRollDraw(gs.rng) < blockProbability(defender, gs.madeFG[shooter.PID])
 }
 
-// creditBlock rolls for a block on a missed field goal. On a block it emits
-// EventBlock (TeamID = offense, PlayerID = shooter, DefenderID = blocker) — from
-// which aggregateBoxes credits GameBLK to the contesting DEFENDER. The block
-// penalty reads the live per-shooter made-FG tally (gs.madeFG), not a box row,
-// so it stays correct after box stats became event-derived. It never changes
-// make/miss and never touches the rebound path — the miss still flows to the
-// rebound phase unchanged. The caller must only invoke this on a 2pt miss: a
-// block of a missed two then makes blockTextDraws' three draws. The 3pt path
-// calls blockRoll itself, because JSB's line for a blocked three reuses stored
-// draws and takes no new one.
+// missBlockCheck ports FUN_004d7e10, the block check JSB runs on every missed
+// field goal, two-point and three-point alike (parity row pl-0008). roll is the
+// block step (FUN_004e3400): it takes that step's two draws and reports whether
+// a blocker was picked. On a block the check then writes the block's
+// play-by-play lines, which costs blockTextDraws' three draws. It reports
+// whether the shot was blocked. JSB picks a second line routine when a caller
+// flag is set. Every pl-0008 record has that flag clear, so only the
+// blockTextDraws branch is ported.
+func (gs *gameState) missBlockCheck(roll func() bool) bool {
+	if !roll() {
+		return false
+	}
+	blockTextDraws(gs.rng)
+	return true
+}
+
+// creditBlock rolls for a block on a missed two-point field goal. On a block it
+// emits EventBlock (TeamID = offense, PlayerID = shooter, DefenderID = blocker)
+// — from which aggregateBoxes credits GameBLK to the contesting DEFENDER. The
+// block penalty reads the live per-shooter made-FG tally (gs.madeFG), not a box
+// row, so it stays correct after box stats became event-derived. It never
+// changes make/miss and never touches the rebound path — the miss still flows
+// to the rebound phase unchanged. The 3pt path calls missBlockCheck itself,
+// because it orders the block event after its own miss events.
 func (gs *gameState) creditBlock(offense, defense *teamState, shooter, defender onCourt) {
-	if gs.blockRoll(shooter, defender) {
-		blockTextDraws(gs.rng)
+	if gs.missBlockCheck(func() bool { return gs.blockRoll(shooter, defender) }) {
 		gs.emit(result.Event{
 			Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
 			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: defender.PID,

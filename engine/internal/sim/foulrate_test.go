@@ -97,16 +97,21 @@ const (
 // block of a missed two. It changes no odds, only the stream. Across six
 // 200-game seed blocks, offensive-turnover spanned 0.938 to 1.087 before and
 // 0.887 to 1.060 after, so the fixture block's drop is seed noise.
+// Re-captured 2026-12-03: the pl-0008 port added the three block-text draws
+// after a block of a missed three too. It changes no odds, only the stream.
+// Across six 200-game seed blocks, shooting-two spanned 0.615 to 0.698 before
+// and 0.657 to 0.698 after, and offensive-turnover 0.890 to 1.025 before and
+// 0.880 to 1.040 after, so the fixture block's moves are seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.588, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.685, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
 	result.FoulSiteNonShooting:       foulRateBand(0.635, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.877, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(0.905, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.040, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

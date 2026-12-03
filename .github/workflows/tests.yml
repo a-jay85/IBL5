@@ -701,6 +701,15 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+      # fixture-manifest-order: an order-by that leaves out a selected column lets
+      # tied rows print in either order, so the E2E fixture-drift dump flaps with
+      # no real mutation (backlog#1627). Static text lint of the manifest; no DB.
+      - name: Check fixture manifest order-by covers every selected column
+        if: ${{ !cancelled() }}
+        run: bin/check-fixture-manifest-order
+      - name: Test the fixture manifest order-by gate
+        if: ${{ !cancelled() }}
+        run: bin/test-check-fixture-manifest-order
       # relative-path-used-after-cd: a path argument or dirname "$0" read after a
       # repo-root cd resolves against the wrong directory (PRs #3702 and #3857).
       # The harness runs first in the same step, so it never goes unwired.
@@ -792,6 +801,15 @@ jobs:
         run: |
           bin/test-check-css-title-not-selectors
           bin/check-css-title-not-selectors
+      # css-var-fallback: a var() on a custom property that no ibl5/design CSS
+      # declares renders as unset on every page whose PHP never sets it, as
+      # --page-bg did on pages that skip themeheader() (backlog#1617). The
+      # harness runs first so a broken matcher fails loudly.
+      - name: Check CSS var() calls have a fallback
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-css-var-fallback
+          bin/check-css-var-fallback
       # th-aria-label: aria-label on <th> silently fails axe empty-table-header;
       # the correct fix is a sr-only span inside the th (PR postmortem, a11y audit).
       - name: Check th aria-label usage
@@ -827,6 +845,15 @@ jobs:
       - name: Run-body expression interpolation
         if: ${{ !cancelled() }}
         run: bin/check-workflow-run-interpolation
+      # cron collision: two workflows on one identical cron that share a webhook
+      # secret post at the same moment, and a rate-limited send drops silently
+      # (backlog#1656, PR #3373). The harness runs first so a broken matcher fails
+      # loudly.
+      - name: Check workflows sharing a webhook have distinct crons
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-workflow-cron-collision
+          bin/check-workflow-cron-collision
       - name: Composite behavior contracts
         if: ${{ !cancelled() }}
         run: bin/check-composite-contracts

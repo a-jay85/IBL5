@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that wait on the owner. Background headless jobs do the prep that needs no owner call (rebase, regenerate snapshots, write promised tests, fix review findings, re-fire post-plan). The owner sees only the decisions that are theirs: one scoreboard page with a status row per PR (tests, comments, bot review, easy undo, your OK, your call). Each row opens a full card with a recommended option, and the owner answers in a batch."
-last_verified: 2026-12-01
+last_verified: 2026-12-02
 ---
 
 # /pr-burndown
@@ -46,7 +46,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - You tick a manual-test box, or run `bin/owner-approve`, only after the owner approves that specific PR in chat. Rule: `.claude/rules/auto-commit.md` § Owner approval comment. Nothing in this skill approves a PR on its own.
-- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --detach` right away as a foreground call. It returns at once with a log path. A launchd job then waits for a live post-plan run to end and arms only when the verdict covers the current head. When a job will push to the PR (a rebase, or a fix the owner asked for), pass `--fix-first="<what the job pushes>"` (no `--detach`) and run `--finish --detach` after the push. A plain approval carries to a new head when the PR's own changes are unchanged (a rebase, or post-plan merging master). It also carries across post-plan's own fix commits when they touch no gate file and the PR has no UI path. On a plain approval, when the verdict covers an older tree than the head, the job re-runs post-plan once and arms only on a verdict for the head. It refuses when the PR's own lines changed or the second verdict is stale too.
+- When the owner approves a PR for merge in chat, run `bin/owner-approve N "<words>" --detach` right away as a foreground call. It returns at once with a log path. A launchd job then waits for a live post-plan run to end and arms only when the verdict covers the current head. When a job will push to the PR (a rebase, or a fix the owner asked for), pass `--fix-first="<what the job pushes>"` (no `--detach`) and run `--finish --detach` after the push. A plain approval carries to a new head when the PR's own changes are unchanged (a rebase, or post-plan merging master). It also carries across post-plan's own fix commits when they touch no gate file and the PR has no UI path. When the verdict covers an older tree than the head, the job re-runs post-plan once and arms only on a READY verdict for the head. On a fix-first `--finish` this happens after the prefire check passes on the fixed head, so the fix job does not need to fire post-plan itself. It refuses when a plain approval's own lines changed, or when the second verdict is stale too or NOT READY.
 - Read the card's Owner approvals field before you recommend anything. An approval the owner already gave stays given.
 - Plain approval (`approve`): run `bin/owner-approve N --finish --detach`.
 - Fix-first approval, PR head unchanged: the fix has not landed. Launch the fix job the `condition:` line names.

@@ -420,10 +420,14 @@ func TestToBundle_NoPlb_ZeroMinutes(t *testing.T) {
 }
 
 // Row 7: a populated Minutes map sets Player.DCMinutes by Ordinal (missing
-// ordinal -> 0), AND every assembled player's Stamina is the uniform energy
-// ceiling 100 (previously unasserted — the zeroed default never had a test).
+// ordinal -> 0), AND every assembled player's Stamina is the +0xDFC tip-off
+// energy tipoffEnergy(GP, MIN) from its real-life GP and MIN.
 func TestToBundle_StaminaAndMinutes(t *testing.T) {
 	players := append(teamRoster(1), teamRoster(2)...)
+	// Give two players real-life GP/MIN so Stamina is checked off the zero-GP path:
+	// MPG 30 -> 636 and MPG 16 -> the 480 floor.
+	players[0].RealLifeGP, players[0].RealLifeMIN = 10, 300
+	players[1].RealLifeGP, players[1].RealLifeMIN = 82, 1312
 	sched := []SchGame{{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2}}
 	// teamRoster's makePlayer sets Ordinal == PID; team1 -> 101..105, team2 -> 201..205.
 	minutes := map[int]int{101: 40, 102: 16, 201: 38}
@@ -440,9 +444,22 @@ func TestToBundle_StaminaAndMinutes(t *testing.T) {
 			t.Errorf("pid %d DCMinutes = %d, want %d", pid, got, want)
 		}
 	}
+	srcByPID := map[int]PlrPlayer{}
+	for _, src := range players {
+		srcByPID[src.PID] = src
+	}
 	for _, p := range b.Players {
-		if p.Stamina != 100 {
-			t.Errorf("player pid=%d Stamina = %d, want 100 (uniform energy ceiling)", p.PID, p.Stamina)
+		src, ok := srcByPID[p.PID]
+		if !ok {
+			t.Fatalf("assembled pid=%d has no source PlrPlayer", p.PID)
+		}
+		if want := tipoffEnergy(src.RealLifeGP, src.RealLifeMIN); p.Stamina != want {
+			t.Errorf("player pid=%d Stamina = %d, want tipoffEnergy(GP, MIN) = %d", p.PID, p.Stamina, want)
+		}
+	}
+	for pid, want := range map[int]int{101: 636, 102: 480} {
+		if got := byPID[pid].Stamina; got != want {
+			t.Errorf("pid %d Stamina = %d, want %d", pid, got, want)
 		}
 	}
 }

@@ -56,7 +56,7 @@ test.describe('Head-to-Head Records flow', () => {
         await expect(page.locator('.h2h-matrix')).toBeVisible();
 
         const rows = page.locator('.h2h-matrix tbody tr');
-        expect(await rows.count()).toBeGreaterThanOrEqual(2);
+        await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(2);
 
         const titles = await page
           .locator('.h2h-matrix tbody td[title]')
@@ -88,8 +88,8 @@ test.describe('Head-to-Head Records flow', () => {
     await applyFilters(page, 'franchises', 'all', 'all');
 
     const rows = page.locator('.h2h-matrix tbody tr');
-    expect(await rows.count()).toBe(6);
-    expect(await page.locator('.h2h-matrix thead th.h2h-col-header').count()).toBe(6);
+    await expect(rows).toHaveCount(6);
+    await expect(page.locator('.h2h-matrix thead th.h2h-col-header')).toHaveCount(6);
   });
 
   test('the corner cell carries the reading-direction arrows', async ({ page }) => {

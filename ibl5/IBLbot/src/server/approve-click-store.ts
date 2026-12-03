@@ -120,8 +120,9 @@ export function foldState(dir: string = DECISIONS_DIR): Map<string, TokenState> 
 }
 
 /**
- * Mint a fresh token for a PR at a head SHA. Every live, unclicked token on the
- * same PR is superseded first, so only one button per PR can be pressed.
+ * Mint a fresh token for a PR at a head SHA. Older buttons for the PR stay live here.
+ * The DM handler retires them with retireOlderTokens only after Discord accepts the
+ * new button, so a failed send never leaves the owner without a working button.
  */
 export function mintToken(
     pr: number,
@@ -129,13 +130,6 @@ export function mintToken(
     nowMs: number,
     dir: string = DECISIONS_DIR,
 ): { nonce: string; expires_at_ms: number } {
-    for (const [oldNonce, st] of foldState(dir)) {
-        const live = !st.superseded && !st.clicked && nowMs < st.mint.expires_at_ms;
-        if (st.mint.pr === pr && live) {
-            append(dir, { type: 'supersede', nonce: oldNonce, at_ms: nowMs });
-        }
-    }
-
     const nonce = crypto.randomBytes(16).toString('hex');
     const expires_at_ms = nowMs + TOKEN_TTL_MS;
     append(dir, {
@@ -151,6 +145,37 @@ export function mintToken(
 
 export function revokeToken(nonce: string, nowMs: number, dir: string = DECISIONS_DIR): void {
     append(dir, { type: 'supersede', nonce, at_ms: nowMs });
+}
+
+/**
+ * Retire the PR's buttons minted before `nonce`, once the new button is delivered.
+ * Tokens minted after `nonce` stay live, so a late send cannot kill a newer button.
+ * An unknown or already retired `nonce` writes nothing. When an older button of the
+ * PR was pressed after `nonce` was minted, that press stands and `nonce` itself is
+ * retired, so only one button per PR can be pressed.
+ */
+export function retireOlderTokens(nonce: string, nowMs: number, dir: string = DECISIONS_DIR): void {
+    const states = foldState(dir);
+    const target = states.get(nonce);
+    if (!target || target.superseded) return;
+    const pr = target.mint.pr;
+    const older: string[] = [];
+    let pressedSinceMint = false;
+    for (const [oldNonce, st] of states) {
+        if (oldNonce === nonce) break; // Map order is mint order
+        if (st.mint.pr !== pr) continue;
+        if (st.clicked) {
+            if (st.clicked.clicked_at_ms >= target.mint.minted_at_ms) pressedSinceMint = true;
+            continue;
+        }
+        if (!st.superseded && nowMs < st.mint.expires_at_ms) older.push(oldNonce);
+    }
+    for (const oldNonce of older) {
+        append(dir, { type: 'supersede', nonce: oldNonce, at_ms: nowMs });
+    }
+    if (pressedSinceMint) {
+        append(dir, { type: 'supersede', nonce, at_ms: nowMs });
+    }
 }
 
 /**

@@ -31,7 +31,7 @@
 #
 # From a Claude chat session pass --detach. The call posts the approval (nothing for
 # --finish), starts launchd job com.ibl5.owner-approve-N running "N --finish", prints the
-# log path and returns. Without --detach it waits in the foreground (bin/approve-click-tick).
+# log path and returns. Without --detach it waits in the foreground.
 # The last stdout line is RESULT: armed|already-armed|refused|timeout|fix-first-recorded|amendments-recorded|plan-blind|detached|busy|headless|usage|carried|carry-unchanged|not-carried.
 # --carry (ADR-0062 Update 2026-11-27) re-adds human-approved when the head moved only through
 # post-plan's own recorded fix commits that touch no gate file, the PR has no UI path, and the

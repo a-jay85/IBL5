@@ -8,6 +8,8 @@ set -uo pipefail
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# Pin the gate-work freeze past its end date so older cases ignore the wall clock.
+export BACKLOG_FREEZE_TODAY=2026-12-17
 
 ok()   { h_pass "$1"; }
 fail() { h_fail "$1"; }

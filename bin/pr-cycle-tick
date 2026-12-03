@@ -42,6 +42,14 @@
 # A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
 # one rescue, because a rerun on the same diff fails the same tests again.
 #
+# Red-CI rescue chain cap: red-CI rescues count per chain in rescue-chain/<pr>, at most
+# PCW_RESCUE_CHAIN_CAP (2). The rescue's own pushes keep the chain. An outside push or a plan
+# change (~/claude-plans/<branch>.md) starts a new one. The third would-be launch is skipped,
+# with one DM per chain. A `not-fired - halt` result takes no strike. It arms the run-level
+# halt-backoff file instead (PCW_HALT_BACKOFF_S): one DM when it starts, a silent re-arm on a
+# further halt, and a fired rescue clears it. A failed usage read logs its cause before the
+# tick falls back to zone=normal.
+#
 # Gate-timeout rerun: when a red PR's only failure (human-signoff aside) is the "All checks
 # green" gate, its newest gate run failed with "TIMEOUT: WAIT: anchors not reported/completed",
 # and every anchor that line names is now completed with conclusion success on the same head,
@@ -55,7 +63,7 @@
 #   PR_CYCLE_WATCH_STATE_DIR   default $HOME/.ibl5-pr-cycle-watch. Holds attempts/, dm-sent/,
 #                              pending/, results/, declined/, strikes/, dm-declined/,
 #                              dm-strikes/, dm-patchid/, dm-mergeline/, conflict-hold/,
-#                              retries/ and gate-reruns/.
+#                              retries/, gate-reruns/, rescue-chain/ and the halt-backoff file.
 #   PR_CYCLE_TICK_PR_CYCLE_CMD default $ROOT/bin/pr-cycle
 #   PR_CYCLE_TICK_DM_CMD       default $ROOT/bin/discord-dm
 #   PR_CYCLE_TICK_MERGE_LINE_CMD
@@ -65,6 +73,7 @@
 #   PR_CYCLE_MASTER_TIP_CMD    default: refs/remotes/origin/master via pcw_master_tip (no
 #                              fetch of its own). Unreadable output means no conflict re-try
 #   PR_CYCLE_TICK_USAGE_ZONE   empty means read the live usage zone
+#   PR_CYCLE_TICK_USAGE_FETCH_CMD empty means run usage_fetch from bin/lib/usage-fetch.sh
 #
 # See the ADR for bin/pr-cycle-tick (ibl5/docs/decisions/) for the design rationale.
 
@@ -262,9 +271,15 @@ fi
 # is read before the sweep so the sweep can hold back the rows that spend Claude.
 zone="${PR_CYCLE_TICK_USAGE_ZONE:-}"
 if [[ -z "$zone" ]]; then
-    body="$(usage_fetch 45)"; urc=$?
-    if [[ "$urc" -eq 1 || -z "$body" ]]; then
-        zone=normal
+    if [[ -n "${PR_CYCLE_TICK_USAGE_FETCH_CMD:-}" ]]; then
+        body="$("$PR_CYCLE_TICK_USAGE_FETCH_CMD" 45)"; urc=$?
+    else
+        body="$(usage_fetch 45)"; urc=$?
+    fi
+    if [[ "$urc" -eq 1 ]]; then
+        zone=normal; log "usage read failed (usage_fetch exit 1); falling back to zone=normal"
+    elif [[ -z "$body" ]]; then
+        zone=normal; log "usage read failed (empty body, usage_fetch exit $urc); falling back to zone=normal"
     else
         stale=0
         if [[ "$urc" -eq 2 ]]; then
@@ -273,7 +288,11 @@ if [[ -z "$zone" ]]; then
                 usage_blind_trust "$body" "$age" "runner=pr-cycle-tick" || stale=1
             fi
         fi
-        if [[ "$stale" -eq 1 ]]; then zone=normal; else zone="$(usage_zone "$body")"; fi
+        if [[ "$stale" -eq 1 ]]; then
+            zone=normal; log "usage read failed (cache ${age}s old, usage_blind_trust refused it); falling back to zone=normal"
+        else
+            zone="$(usage_zone "$body")"
+        fi
     fi
 fi
 
@@ -314,6 +333,8 @@ DECLINED_MSG='pr-cycle-watch: PR #%s on head %s was not rescued: post-plan holdr
 STRIKE_MSG='pr-cycle-watch: PR #%s on head %s: the rescue never reached post-plan %s times (last: %s %s %s). Skipping it until its diff changes.'
 PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a rebase-only push will re-qualify it. See the tick log.'
 PROBE_MSG='pr-cycle-watch: PR #%s on head %s: the conflict probe could not run (%s), so the PR re-fires on every new master tip as before, up to the daily cap. See the tick log.'
+CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: CI is still red after %s red-CI rescues on this chain. Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
+HALT_MSG='pr-cycle-watch: the last pr-cycle run halted before it fired (PRs %s), so no PR took a strike. The tick launches nothing for %s min, then tries one run. Another halt re-arms the wait with no new DM. To retry sooner: rm %s'
 
 # strike <pr> <sha> <key> <status> <outcome> <reason>: one no-op rescue; DM once when the cap is hit.
 strike() {
@@ -413,6 +434,12 @@ settle_row() {
         fired:paused) ;;
         fired:*|holdrepeat:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
     esac
+    # Red-CI rescue chain: every fired rescue but a paused one counts, and may have pushed.
+    case "$status:$outcome" in
+        fired:paused) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+        fired:*) pcw_chain_settle "$STATE" "$pr" "$sha" 1; RUN_FIRED=1 ;;
+        *) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+    esac
     case "$status:$outcome" in
         fired:shipped|fired:held|fired:conflict|fired:timed-out|fired:conflict-fixed|fired:conflict-fix-gave-up)
             pcw_record_attempt "$STATE" "$pr" "$key"
@@ -443,8 +470,34 @@ settle_row() {
             log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})" ;;
         fired:paused)
             log "PR $pr: paused by usage gate, retry later" ;;
+        not-fired:-)
+            if [[ "$reason" == halt ]]; then
+                HALTED+=("$pr")
+                log "PR $pr: run halted before Stage 1 fired; no strike, run-level backoff (head ${sha:0:7})"
+            else
+                strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason"
+            fi ;;
         *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
     esac
+}
+
+# halt_backoff_settle: one halted run writes a halt row for every PR in it, so the backoff is
+# armed once per reconcile, with one DM when it starts. A fired rescue clears it.
+halt_backoff_settle() {
+    local msg
+    if [[ ${#HALTED[@]} -gt 0 ]]; then
+        if pcw_halt_backoff_arm "$STATE" "$(date +%s)"; then
+            log "halt backoff started: ${PCW_HALT_BACKOFF_S}s, no launch (PRs ${HALTED[*]})"
+            # shellcheck disable=SC2059  # the message is a fixed printf template
+            msg="$(printf "$HALT_MSG" "${HALTED[*]}" "$((PCW_HALT_BACKOFF_S / 60))" "$STATE/halt-backoff")"
+            dm_error "$msg" || true
+        else
+            log "halt backoff re-armed: ${PCW_HALT_BACKOFF_S}s, no DM (PRs ${HALTED[*]})"
+        fi
+    elif [[ "$RUN_FIRED" -eq 1 && -f "$STATE/halt-backoff" ]]; then
+        pcw_halt_backoff_clear "$STATE"
+        log "halt backoff cleared: a rescue fired"
+    fi
 }
 
 reconcile_pending() {
@@ -483,11 +536,11 @@ reconcile_pending() {
             # The key was captured at launch; a pending file from the pre-key tick has none.
             [[ -n "$key" ]] || key="$sha"
             if [[ -n "$all_reason" ]]; then
-                strike "$pr" "$sha" "$key" pending - "$all_reason"; continue
+                pcw_chain_settle "$STATE" "$pr" "$sha" 0; strike "$pr" "$sha" "$key" pending - "$all_reason"; continue
             fi
             row="$(awk -F'\t' -v p="$pr" '$1 == p && !f { print; f = 1 }' "$rf")"
             if [[ -z "$row" ]]; then
-                strike "$pr" "$sha" "$key" no-row - -; continue
+                pcw_chain_settle "$STATE" "$pr" "$sha" 0; strike "$pr" "$sha" "$key" no-row - -; continue
             fi
             IFS=$'\t' read -r _ status outcome reason <<< "$row"
             settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip"
@@ -495,7 +548,9 @@ reconcile_pending() {
         rm -f "$pf" "$rf"
     done
 }
+HALTED=(); RUN_FIRED=0
 reconcile_pending
+halt_backoff_settle
 
 TODAY="$(pcw_today)"   # local calendar day for the retries/ ledger, fixed for this tick
 # ── (d) Qualifying set ───────────────────────────────────────────────────────
@@ -510,6 +565,15 @@ fi
 # Every open PR's head branch -> number (drafts included: a PR stacked on a draft is
 # still stacked). Feeds pcw_stacked_on.
 OPEN_HEADS="$(jq -r '.[] | [.headRefName, .number] | @tsv' <<< "$PRS_JSON")"
+
+# Observe every open PR that has a rescue chain, so a rescue's own push is adopted even while
+# its CI is still pending or green. reconcile_pending has already run, and PRS_JSON is newer.
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    while IFS=$'\t' read -r c_pr c_branch c_sha; do
+        [[ -f "$STATE/rescue-chain/$c_pr" ]] || continue
+        pcw_chain_count "$STATE" "$c_pr" "$c_sha" "$(pcw_plan_hash "$c_branch")" write > /dev/null
+    done < <(jq -r '.[] | [.number, .headRefName, .headRefOid] | @tsv' <<< "$PRS_JSON")
+fi
 
 # Skip notes: one "<pr>\t<reason>" line per open PR this tick did not launch. pr-cycle
 # reads the file through PR_CYCLE_SKIP_NOTES and lists the reasons in its your-turn DM.
@@ -626,6 +690,25 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     # branch, so a rescue cannot fix them. Skipped before any attempt is recorded.
     if parent="$(pcw_stacked_on "$base" "$OPEN_HEADS")"; then
         skip "$pr" "stacked on #$parent"; continue
+    fi
+    # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
+    # an outside push or a plan change starts a new one (pcw_chain_count).
+    if [[ "$kind" == red ]]; then
+        chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
+        chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
+        if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
+            skip "$pr" "red-CI rescue chain cap ($chain_n rescues; head ${sha:0:7})"
+            if pcw_chain_dm_due "$STATE" "$pr"; then
+                # shellcheck disable=SC2059  # the message is a fixed printf template
+                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_n")"
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    log "would DM: $DM_CMD $msg"
+                elif dm_send "$msg"; then
+                    pcw_chain_mark_dm "$STATE" "$pr"
+                fi
+            fi
+            continue
+        fi
     fi
     # Retry key: the PR's patch-id, which a clean rebase keeps, so a rescue's own
     # rebase-and-push does not reset the cap. Captured here, before launch. Falls back to
@@ -794,6 +877,13 @@ if [[ ${#QUALIFY[@]} -eq 0 ]]; then
     send_stuck_dm
     log "idle: nothing qualifies"; exit 0
 fi
+# Run-level halt backoff (halt_backoff_settle): launch nothing until it ends.
+BACKOFF_UNTIL="$(pcw_halt_backoff_until "$STATE")"
+if [[ "$BACKOFF_UNTIL" -gt "$(date +%s)" ]]; then
+    rm -f "$SKIP_NOTES"
+    send_stuck_dm
+    log "halt backoff: ${#QUALIFY[@]} PR(s) qualify; no launch for $(( BACKOFF_UNTIL - $(date +%s) ))s"; exit 0
+fi
 
 # ── (e) Launch ───────────────────────────────────────────────────────────────
 LAUNCH=("${QUALIFY[@]:0:$PCW_MAX_PER_TICK}")
@@ -824,8 +914,9 @@ if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTE
     log "launched; pending $id"
     # Count every DIRTY launch, so the daily cap bounds the conflict re-tries.
     for entry in "${LAUNCH[@]}"; do
-        IFS='|' read -r l_pr _ _ _ l_kind <<< "$entry"
+        IFS='|' read -r l_pr l_sha _ _ l_kind <<< "$entry"
         [[ "$l_kind" == DIRTY ]] && pcw_bump_retry "$STATE" "$l_pr" "$TODAY"
+        pcw_chain_launch "$STATE" "$l_pr" "$l_sha" "$l_kind"
     done
 else
     rm -f "$STATE/pending/$id"

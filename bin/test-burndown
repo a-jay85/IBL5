@@ -3090,6 +3090,11 @@ want "L11: label create blocked" "$GHLOG" "label create blocked"
 want "L11: label create --force" "$GHLOG" "--force"
 want "L11: --add-label blocked" "$GHLOG" "--add-label blocked"
 want "L11: marker in comment" "$GHLOG" "<!-- burndown-blocked-by: 77 -->"
+# bd_lib <fn> [args]: call one lib function in a subshell that sources the lib.
+bd_lib() ( . "$(dirname "$SCRIPT")/lib/burndown.sh"; "$@" )
+rt_json="$(jq -n --arg b "$(bd_lib bd_blocked_comment_body 77)" '{comments:[{body:$b}]}')"
+printf '%s\n' "$(bd_lib bd_last_blocked_marker "$rt_json")" > "$T/rt1.out"
+want "RT1: writer body round-trips through bd_last_blocked_marker" "$(cat "$T/rt1.out")" "77"
 [ "$(grep -c 'issue comment' "$T/lbl/gh.log")" -eq 1 ] && ok "L11: exactly one comment" || fail "L11: exactly one comment"
 want "L11: stdout says comment posted" "$OUT" "comment posted"
 

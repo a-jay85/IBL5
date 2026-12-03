@@ -605,6 +605,27 @@ assert_contains "case15: score-92 emitted" "$out15" "unresolved-finding:92"
 assert_contains "case15: score-80 emitted (boundary >= 80)" "$out15" "unresolved-finding:80"
 GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
 
+# ── case UF-mixed: header, legacy footer, unscored and trusted-nit threads ───
+fixUF="$BASE_TMP/threads-uf-mixed.json"
+cat > "$fixUF" <<'THREADSUF'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":701,"body":"<!-- label: important -->\n<!-- score: 90 -->\n**Bug**","author":{"login":"a-jay85","__typename":"User"}}]}},
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":702,"body":"Old finding\n\n<!-- score: 80 -->","author":{"login":"a-jay85","__typename":"User"}}]}},
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":703,"body":"Plain finding","author":{"login":"a-jay85","__typename":"User"}}]}},
+  {"isResolved":false,"comments":{"nodes":[{"databaseId":704,"body":"<!-- label: nit -->\n<!-- score: 40 -->\n**Nit**","author":{"login":"a-jay85","__typename":"User"}}]}}
+]}}}}}
+THREADSUF
+GH_THREADS_FIXTURE="$fixUF"
+outUF="$BASE_TMP/case-uf-mixed.txt"
+pr_unresolved_findings_hold 42 > "$outUF" 2>/dev/null
+if [ "$(grep -c '^unresolved-finding:' "$outUF")" -eq 3 ]; then
+    ok "UF-mixed: exactly 3 unresolved-finding lines"
+else
+    fail "UF-mixed: exactly 3 unresolved-finding lines (got: $(tr '\n' ' ' < "$outUF"))"
+fi
+assert_contains "UF-mixed: header thread prints unresolved-finding:90" "$outUF" "unresolved-finding:90"
+GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
+
 # ── case 16: one unresolved scored 79 — below the old floor, now holds ───────
 fix16="$BASE_TMP/threads16.json"
 cat > "$fix16" <<'THREADS16'
@@ -1410,6 +1431,19 @@ if jq -s -e '.[0].agent == "B" and .[0].score == 85 and .[1].agent == null and .
     ok "agent: marker parsed, null without a marker"
 else
     fail "agent: parse wrong: $(jq -c '{agent,score}' "$AGENT_OUT" | tr '\n' ' ')"
+fi
+GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
+
+reset_outputs
+post_review_findings 42 deadbeefcafe "Code review" "$fa"
+jq '{data:{repository:{pullRequest:{reviewThreads:{nodes:[{id:"PRRT_rt",isResolved:false,isOutdated:false,path:"classes/Foo.php",line:12,comments:{nodes:[{databaseId:601,body:.comments[0].body,author:null}]}}]}}}}}' \
+    "$REVIEW_OUT" > "$BASE_TMP/threads-rt.json"
+GH_THREADS_FIXTURE="$BASE_TMP/threads-rt.json"
+prf_review_threads 42 > "$BASE_TMP/rt.jsonl"
+if jq -s -e '.[0].score == 85 and .[0].agent == "B"' "$BASE_TMP/rt.jsonl" >/dev/null 2>&1; then
+    ok "round-trip: written body parses back to score 85 and agent B"
+else
+    fail "round-trip: written body parsed as $(jq -c '{score,agent}' "$BASE_TMP/rt.jsonl")"
 fi
 GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
 

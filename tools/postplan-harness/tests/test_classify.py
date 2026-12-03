@@ -1282,10 +1282,23 @@ def test_strip_truncation_hedge_keeps_prefix_when_first_sentence_dropped(prefix)
     assert strip_truncation_hedge(f"{prefix}The diff was truncated. ") == ("", 1)
 
 
+@pytest.mark.parametrize("sentence", [
+    "The diff was truncated, so this summary names nothing beyond the files shown.",
+    "Because the diff was truncated, this description names the visible portion.",
+])
+def test_strip_truncation_hedge_drops_self_referential_hedges(sentence):
+    from harness.classify import strip_truncation_hedge
+    assert strip_truncation_hedge(sentence) == ("", 1)
+
+
 @pytest.mark.parametrize("line", [
     "- Raises the cap so the reviewer's diff is no longer truncated.",
     "- Warns the reviewer when the diff is truncated.",
     "- Handles a truncated diff in the fidelity packet.",
+    "- Adds a note listing the files shown when the diff is truncated.",
+    "- Marks the visible portion of a truncated diff in the packet.",
+    "- The truncation note now covers only diffs over the cap.",
+    "- The diff was truncated before this fix; it now passes in full.",
 ])
 def test_strip_truncation_hedge_keeps_real_changes_about_diff_truncation(line):
     from harness.classify import strip_truncation_hedge

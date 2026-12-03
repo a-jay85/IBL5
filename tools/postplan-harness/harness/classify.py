@@ -1062,12 +1062,14 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
 # Wording that says the copy itself saw only part of the diff.
 _HEDGE_CUE_RE = re.compile(
-    r"\b(?:covers?|reflects?|describes?) only\b"
-    r"|\bonly (?:covers?|reflects?|describes?)\b"
-    r"|\bfiles? shown\b|\bshown files?\b|\bvisible (?:part|portion)\b"
+    r"\b(?:this|the (?:summary|description)) "
+    r"(?:(?:covers?|reflects?|describes?) only|only (?:covers?|reflects?|describes?))\b"
+    r"|\bthis (?:summary|description)\b.*"
+    r"\b(?:files? shown|shown files?|visible (?:part|portion))\b"
     r"|\b(?:summary|description) is based on\b"
-    # a sentence that opens by announcing the truncation
-    r"|^(?:note:\s*)?the diff (?:was|is) truncated\b",
+    # a sentence that only announces the truncation, or draws a "so this ..." from it
+    r"|^(?:note:\s*)?the diff (?:was|is) truncated"
+    r"(?=[.!?]?\s*$|[,;]\s*so (?:this|the (?:summary|description))\b)",
     re.I)
 
 
@@ -1083,8 +1085,10 @@ def strip_truncation_hedge(body: str) -> tuple[str, int]:
     PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
     shown because the diff was truncated"). The fidelity reviewer reads the full
     diff and flags every such sentence as a false body claim. A sentence counts
-    when it holds a `truncat*` word, the word `diff` and a `_HEDGE_CUE_RE` phrase,
-    so a real change description about diff truncation survives. A line left with
+    when it holds a `truncat*` word, the word `diff` and a `_HEDGE_CUE_RE` phrase.
+    The cues point at the copy itself ("this summary ... the files shown") or only
+    announce the truncation, so a real change description about diff truncation
+    survives. A line left with
     only a bullet marker is removed. The runner calls this only when the prompt's
     diff was truncated. Returns `(new_body, sentences_dropped)`.
     """

@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import approval_carry, approval_ledger, armable, fidelity
+from harness.armable import PARITY_FALLBACK_REASON, ConditionResult
 from harness import unplanned_scope as us
 
 import runner
@@ -175,6 +176,52 @@ def test_carry_runs_only_on_dropped_states(monkeypatch):
         calls.clear()
         _call_rearm(_Inputs(state), _decision())
         assert calls == [], state
+
+
+def _c7(reason):
+    return types.SimpleNamespace(holds=[ConditionResult(7, "plan-auto-merge-hold", True, reason)])
+
+
+def _record_carry(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "_try_owner_approval_carry", lambda pr, wt, log: calls.append(pr) or "not-carried")
+    return calls
+
+
+def test_carry_runs_on_parity_fallback_hold_when_unchecked(monkeypatch):
+    calls = _record_carry(monkeypatch)
+    _call_rearm(_Inputs("unchecked"), _c7(f"{PARITY_FALLBACK_REASON}: outside-lane: engine/internal/sim/odd.go"))
+    assert calls == [7]
+
+
+@pytest.mark.parametrize("reason", [
+    "auto_merge: docs-only-ready failed: x",
+    f"note: {PARITY_FALLBACK_REASON}",
+    "plan declares auto_merge: false",
+])
+def test_unchecked_skips_carry_without_parity_fallback_reason(monkeypatch, reason):
+    calls = _record_carry(monkeypatch)
+    _call_rearm(_Inputs("unchecked"), _c7(reason))
+    assert calls == []
+
+
+def test_carry_skips_when_condition_7_not_held(monkeypatch):
+    calls = _record_carry(monkeypatch)
+    decision = types.SimpleNamespace(holds=[ConditionResult(3, "x", True, f"{PARITY_FALLBACK_REASON}: y")])
+    for state in ("no-label", "unchecked"):
+        _call_rearm(_Inputs(state), decision)
+        assert calls == [], state
+
+
+def test_refused_parity_fallback_carry_keeps_decision(monkeypatch):
+    calls = _record_carry(monkeypatch)
+    inputs = _Inputs("unchecked")
+    decision = _c7(f"{PARITY_FALLBACK_REASON}: outside-lane: engine/cmd/sim/main.go")
+    posts = []
+    (out_inputs, out_decision), res = _call_rearm(inputs, decision, post_sticky=lambda *a: posts.append(a))
+    assert calls == [7]
+    assert out_inputs is inputs and out_decision is decision
+    assert posts == [] and res.arm is None
 
 
 def test_carry_failure_keeps_hold(monkeypatch):

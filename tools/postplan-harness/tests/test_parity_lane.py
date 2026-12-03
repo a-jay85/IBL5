@@ -440,6 +440,42 @@ def test_owner_ok_clears_off_lane_fallback_via_resolver(tmp_path, auto_merge):
     assert _by_number(evaluate(dataclasses.replace(inp, owner_approval=held)))[7].blocked
 
 
+import types  # noqa: E402
+
+import runner  # noqa: E402
+
+
+def test_parity_fallback_carry_clears_condition_7(tmp_path, monkeypatch):
+    files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
+    v = pl.verdict(REPO_ROOT, PORT_4229, files)
+    assert v.startswith("outside-lane:")
+    inp = inputs_4229(files=files, plan_auto_merge_false=False, plan_auto_merge_value="true",
+                      plan_hold_triggers=(), parity_lane=v, owner_approval="unchecked")
+    decision = evaluate(inp)
+    c7 = _by_number(decision)[7]
+    assert c7.blocked and c7.reason.startswith(PARITY_FALLBACK_REASON)
+    monkeypatch.setattr(runner, "_try_owner_approval_carry", lambda pr, wt, log: "carried")
+    monkeypatch.setattr(
+        runner, "resolve_owner_approval",
+        lambda gh, git, pr, labels, cwd, plan_false, branch=None:
+            "match" if "human-approved" in labels else "unchecked")
+    monkeypatch.setattr(runner, "_record_hold_repeat", lambda *a: None)
+    monkeypatch.setattr(runner.second_review, "review_pass", lambda new, *a, **k: new)
+    gh = types.SimpleNamespace(pr_labels=lambda: ["human-approved"])
+    git = types.SimpleNamespace(branch=lambda: PORT_4229, head_tree=None, diff_vs_base=None)
+    llm = types.SimpleNamespace(call=lambda *a, **k: {"holds": []})
+    res = types.SimpleNamespace(arm=None, hold_repeat=None)
+    plan = types.SimpleNamespace(auto_merge_false=False, auto_merge_value=None)
+    posts = []
+    new_inputs, new_decision = runner._rearm_after_carry(
+        gh, git, llm, lambda m: None, res, inp, decision, worktree=str(tmp_path), pr=7,
+        plan=plan, slug="demo", state_dir=tmp_path, post_sticky=lambda *a: posts.append(a),
+        ci_line="ci")
+    assert new_inputs.owner_approval == "match"
+    assert not any(c.number == 7 for c in new_decision.holds)
+    assert len(posts) == 1
+
+
 def test_resolver_leaves_unapproved_parity_branch_unchecked():
     """No label on a parity branch keeps 'unchecked', so the nit round and the carry
     path see the same value they saw before the lane."""

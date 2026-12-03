@@ -3900,6 +3900,19 @@ def _try_owner_approval_carry(pr, worktree, log) -> str:
     return words[-1] if words else "error"
 
 
+def _carry_eligible(inputs, decision) -> bool:
+    """(7) holds and the approval state can carry: a dropped state, or "unchecked" on a
+    parity PR whose off-lane fallback hold (ADR-0292) is what holds (7). That PR resolves
+    "unchecked" once human-signoff.yml strips human-approved after a head change."""
+    c7 = [c for c in decision.holds if c.number == 7]
+    if not c7:
+        return False  # (7) is not what holds this PR; skip the CI-record wait
+    if inputs.owner_approval in _CARRY_STATES:
+        return True
+    return (inputs.owner_approval == "unchecked"
+            and any((c.reason or "").startswith(_armable_mod.PARITY_FALLBACK_REASON) for c in c7))
+
+
 def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr, plan, slug,
                        state_dir, post_sticky, ci_line):
     """Phase 6.5: carry the owner approval onto this head once this run's verdict is posted.
@@ -3907,10 +3920,8 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     `bin/owner-approve --carry` reads the posted verdict, so this runs after the first
     post_sticky call. Returns (inputs, decision), both unchanged unless the carry succeeded.
     """
-    if not callable(post_sticky) or inputs.owner_approval not in _CARRY_STATES:
+    if not callable(post_sticky) or not _carry_eligible(inputs, decision):
         return inputs, decision
-    if not any(c.number == 7 for c in decision.holds):
-        return inputs, decision  # (7) is not what holds this PR; skip the CI-record wait
     if _try_owner_approval_carry(pr, worktree, log) != "carried":
         return inputs, decision  # carry refused: the hold stands
     labels = gh.pr_labels()  # the carry just added human-approved

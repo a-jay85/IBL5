@@ -17,12 +17,12 @@
 # pending agent-row row, which calls `claude -p`.
 #
 # Never merges and never arms: arming stays inside bin/pr-cycle Stage 2 via
-# bin/pr-triage --arm. Never polls or sleeps. NOT set -e: one PR's failed fetch must not
-# abort the tick.
+# bin/pr-triage --arm. Never polls; the (a3) merge-line pass can sleep through selector
+# retries. NOT set -e: one PR's failed fetch must not abort the tick.
 #
-# Guards, cheapest first: stop file, then the post-merge-run sweep (bin/post-merge-run runs
-# the auto:mac rows of merged PRs; agent-row rows spend Claude, so they wait for the normal
-# zone), usage zone, a live pr-cycle worker, then per PR:
+# Guards, cheapest first: stop file, then the merge-line pass, then the post-merge-run
+# sweep (bin/post-merge-run runs the auto:mac rows of merged PRs; agent-row rows spend
+# Claude, so they wait for the normal zone), usage zone, a live pr-cycle worker, then per PR:
 # a needs-a-human label (the PR waits on a human's review, so no rescue touches its
 # branch), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
 # stacked on another open PR's branch, and a one-rescue-per-patch-id retry cap. At most
@@ -54,10 +54,12 @@
 #   PR_CYCLE_STOP_FILE         default $HOME/.ibl5-pr-cycle.stop (same name bin/pr-cycle reads)
 #   PR_CYCLE_WATCH_STATE_DIR   default $HOME/.ibl5-pr-cycle-watch. Holds attempts/, dm-sent/,
 #                              pending/, results/, declined/, strikes/, dm-declined/,
-#                              dm-strikes/, dm-patchid/, conflict-hold/, retries/ and
-#                              gate-reruns/.
+#                              dm-strikes/, dm-patchid/, dm-mergeline/, conflict-hold/,
+#                              retries/ and gate-reruns/.
 #   PR_CYCLE_TICK_PR_CYCLE_CMD default $ROOT/bin/pr-cycle
 #   PR_CYCLE_TICK_DM_CMD       default $ROOT/bin/discord-dm
+#   PR_CYCLE_TICK_MERGE_LINE_CMD
+#                              default $ROOT/bin/merge-line-watch
 #   PR_CYCLE_PATCH_ID_CMD      default: the git computation in pcw_patch_id (fetch, diff
 #                              against the merge-base with origin/master, git patch-id)
 #   PR_CYCLE_MASTER_TIP_CMD    default: refs/remotes/origin/master via pcw_master_tip (no
@@ -100,6 +102,7 @@ else
 fi
 STATE="$(pcw_state_dir)" || { echo "pr-cycle-tick: HOME is unset" >&2; exit 2; }
 PR_CYCLE_CMD="${PR_CYCLE_TICK_PR_CYCLE_CMD:-$ROOT/bin/pr-cycle}"
+MERGE_LINE_CMD="${PR_CYCLE_TICK_MERGE_LINE_CMD:-$ROOT/bin/merge-line-watch}"
 # Fire source for the post-plan rerun report; post-plan-fleet and post-plan-now keep it.
 export POSTPLAN_FIRED_BY="${POSTPLAN_FIRED_BY:-pr-cycle-tick}"
 DM_CMD="$(dm_bin "$ROOT/bin" PR_CYCLE_TICK_DM_CMD)"
@@ -221,6 +224,37 @@ stale_label_sweep() {
     return 0
 }
 stale_label_sweep
+
+# ── (a3) Merge-line pass ─────────────────────────────────────────────────────
+# GitHub Actions has no event for a resolved review thread, so a PR whose last
+# thread a human resolves in the UI waits for the next master push or the
+# update-behind-prs.yml cron, observed 5-10 h apart (backlog#2147). One
+# head-of-line pass per tick bounds that wait to one StartInterval. The pass
+# calls update-branch only when bin/merge-line-select says action=update, so a
+# pass with nothing to do changes nothing. It spends no Claude, so it runs
+# ahead of the usage gate. A failed pass is logged, sends one error DM per
+# day, and never stops the tick.
+ml_args=(--once)
+[[ "$DRY_RUN" -eq 1 ]] && ml_args+=(--dry-run)
+if ml_out="$("$MERGE_LINE_CMD" "${ml_args[@]}" 2>&1)"; then
+    ml_rc=0
+else
+    ml_rc=$?
+fi
+while IFS= read -r ml_line; do
+    [[ -n "$ml_line" ]] && log "merge-line: $ml_line"
+done <<< "$ml_out"
+if [[ "$ml_rc" -ne 0 ]]; then
+    log "merge-line pass failed (rc $ml_rc); the next tick retries"
+    ml_day="$(date +%F)"
+    if [[ "$DRY_RUN" -eq 0 ]] && pcw_kind_dm_due "$STATE" mergeline pass "$ml_day"; then
+        if dm_error "pr-cycle-tick: the merge-line pass failed (rc $ml_rc). Run bin/merge-line-watch --once to see why. One DM per day while it keeps failing."; then
+            pcw_kind_mark_dm "$STATE" mergeline pass "$ml_day"
+        else
+            log "merge-line failure DM not sent; the next tick retries it"
+        fi
+    fi
+fi
 
 # ── (b) Usage zone, then the post-merge-run sweep, then the usage gate ──────
 # The zone read is a read-only mirror of the first half of usage_prestart_gate. The gate

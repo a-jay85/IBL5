@@ -32,6 +32,12 @@ RETRY_WAIT="${MERGE_LINE_WATCH_RETRY_WAIT:-10}"
 RETRIES=8
 ONCE=0
 DRY_RUN=0
+# A PR skipped for unresolved review threads can become mergeable while master
+# stays put (backlog#2147). While the last pass saw one, the loop re-runs the
+# pass every THREADS_RECHECK_POLLS polls (300 s at the default interval). It
+# starts at 1 so a watch started while such a PR exists checks once.
+THREADS_RECHECK_POLLS=10
+THREADS_SKIP=1
 
 usage() {
     cat <<'EOF'
@@ -42,6 +48,8 @@ Watch master and keep the head of the armed-PR merge line up to date.
 
   --repo <o/n>      Repository (default a-jay85/IBL5).
   --interval <s>    Seconds between master polls (default 30).
+                    While a PR is skipped for unresolved comments,
+                    re-runs the pass every 10 polls.
   --settle <s>      Seconds to wait after master moves before selecting,
                     so GitHub recomputes mergeability (default 45). Then
                     waits, up to 45 min, for master CI that can push a
@@ -106,13 +114,14 @@ run_pass() {
 
     # Terminal-only. The workflow owns the skip-notice comments on GitHub.
     skipped=$(sed -n 's/^skipped=//p' <<<"$out")
+    THREADS_SKIP=0
     if [ -n "$skipped" ]; then
         list=""
         for entry in $skipped; do
             case "${entry#*:}" in
                 red)   why="failing check" ;;
                 dirty) why="conflict" ;;
-                threads) why="unresolved comments" ;;
+                threads) why="unresolved comments"; THREADS_SKIP=1 ;;
                 *)     why="${entry#*:}" ;;
             esac
             list="${list:+$list, }#${entry%%:*} ($why)"
@@ -173,16 +182,26 @@ say "watching $REPO master at ${last:0:8} (poll ${INTERVAL}s, settle ${SETTLE}s)
 
 trap 'echo; say "stopped"; exit 0' INT TERM
 
+polls=0
 while true; do
     sleep "$INTERVAL"
     cur=$(master_sha) || continue
-    [ -n "$cur" ] && [ "$cur" != "$last" ] || continue
-    last=$cur
-    say "master moved to ${cur:0:8}; running merge-line pass"
-    sleep "$SETTLE"
-    master_bot_wait "$REPO" say
-    # A bot commit that landed during the wait is already in this pass's master.
-    # Taking the new tip here keeps it from setting off a second pass.
-    cur=$(master_sha) && [ -n "$cur" ] && last=$cur
+    if [ -n "$cur" ] && [ "$cur" != "$last" ]; then
+        last=$cur
+        say "master moved to ${cur:0:8}; running merge-line pass"
+        sleep "$SETTLE"
+        master_bot_wait "$REPO" say
+        # A bot commit that landed during the wait is already in this pass's master.
+        # Taking the new tip here keeps it from setting off a second pass.
+        cur=$(master_sha) && [ -n "$cur" ] && last=$cur
+        run_pass
+        polls=0
+        continue
+    fi
+    [ "$THREADS_SKIP" = 1 ] || continue
+    polls=$((polls + 1))
+    [ "$polls" -ge "$THREADS_RECHECK_POLLS" ] || continue
+    polls=0
+    say "re-checking the merge line: a PR was skipped for unresolved comments"
     run_pass
 done

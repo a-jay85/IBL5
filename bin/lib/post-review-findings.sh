@@ -427,6 +427,9 @@ reply_review_thread() {
 #
 #   Use this INSTEAD of `gh pr comment` when announcing that a finding is
 #   handled: a top-level comment leaves the thread open forever.
+#   After a successful resolve that leaves PR with no other unresolved thread, it
+#   dispatches update-behind-prs.yml with settle=true (prf_line_dispatch). The
+#   dispatch writes only to stderr and never changes stdout or the return code.
 resolve_review_finding() {
     local pr="$1" cid="$2" body="$3"
     case "$cid" in
@@ -448,9 +451,66 @@ resolve_review_finding() {
         "repos/${REPO_SLUG}/pulls/${pr}/comments/${cid}/replies" \
         -f body="$body" >/dev/null || return 1
 
-    "$GH_CMD" api graphql -F tid="$tid" -f query='
+    local resolved resolve_rc=0
+    resolved=$("$GH_CMD" api graphql -F tid="$tid" -f query='
         mutation($tid: ID!) {
           resolveReviewThread(input:{threadId:$tid}) { thread { id isResolved } }
         }' \
-        --jq '.data.resolveReviewThread.thread.isResolved'
+        --jq '.data.resolveReviewThread.thread.isResolved') || resolve_rc=$?
+    [ -n "$resolved" ] && printf '%s\n' "$resolved"
+    if [ "$resolve_rc" -eq 0 ] && [ "$resolved" = true ]; then
+        prf_line_dispatch "$pr" "$tid"
+    fi
+    return "$resolve_rc"
+}
+
+# prf_line_ready PR [RESOLVED_TID]
+#   Prints one verdict word for the merge line (backlog#2147). Read-only; returns 0.
+#     ready         open, auto-merge armed, base master, and no unresolved review
+#                   thread other than RESOLVED_TID (excluded so a read that lags
+#                   the mutation still counts the just-resolved thread as closed)
+#     open-threads  another unresolved thread (outdated ones count, as GitHub's
+#                   conversation-resolution rule does), or the read hit the
+#                   100-thread cap of prf_review_threads
+#     not-armed     closed, auto-merge off, or a base other than master
+#     read-failed   a gh read failed or returned unparseable JSON
+prf_line_ready() {
+    local pr="$1" tid="${2:-}" meta armed threads total open
+    if ! meta=$("$GH_CMD" pr view "$pr" --repo "$REPO_SLUG" \
+            --json state,baseRefName,autoMergeRequest 2>/dev/null); then
+        echo read-failed; return 0
+    fi
+    armed=$(jq -r 'if .state == "OPEN" and .baseRefName == "master" and .autoMergeRequest != null then "armed" else "not-armed" end' <<<"$meta" 2>/dev/null) || armed=""
+    case "$armed" in
+        armed) ;;
+        not-armed) echo not-armed; return 0 ;;
+        *) echo read-failed; return 0 ;;
+    esac
+    if ! threads=$(prf_review_threads "$pr" 2>/dev/null); then echo read-failed; return 0; fi
+    total=$(jq -s 'length' <<<"$threads" 2>/dev/null) || { echo read-failed; return 0; }
+    if [ "$total" -ge 100 ]; then echo open-threads; return 0; fi
+    open=$(jq -s --arg tid "$tid" '[.[] | select(.isResolved == false and .id != $tid)] | length' <<<"$threads" 2>/dev/null) || { echo read-failed; return 0; }
+    if [ "$open" -gt 0 ]; then echo open-threads; else echo ready; fi
+    return 0
+}
+
+# prf_line_dispatch PR [RESOLVED_TID]
+#   Starts a settle merge-line pass when prf_line_ready says ready. Same shape
+#   as line_dispatch in bin/settle-pr-status: ref master, settle=true. A bare
+#   dispatch would cancel a live push pass, and a pr=N dispatch breaks the
+#   one-at-a-time line. Fail-soft: every line goes to stderr; always returns 0.
+prf_line_dispatch() {
+    local pr="$1" tid="${2:-}" verdict
+    verdict=$(prf_line_ready "$pr" "$tid")
+    if [ "$verdict" != ready ]; then
+        echo "resolve_review_finding: no merge-line dispatch for PR #${pr} (${verdict})" >&2
+        return 0
+    fi
+    if printf '%s' '{"ref":"master","inputs":{"settle":"true"}}' | "$GH_CMD" api --method POST \
+            "repos/${REPO_SLUG}/actions/workflows/update-behind-prs.yml/dispatches" --input - >/dev/null 2>&1; then
+        echo "resolve_review_finding: last thread on PR #${pr} resolved; dispatched update-behind-prs.yml (settle)" >&2
+    else
+        echo "resolve_review_finding: dispatch of update-behind-prs.yml failed for PR #${pr}; the pr-cycle-tick pass is the backstop" >&2
+    fi
+    return 0
 }

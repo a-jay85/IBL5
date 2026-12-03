@@ -1110,7 +1110,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     (res.fidelity or {}).get(fidelity.SHADOW_KEY), git.conformance_files(),
                     git.diff_vs_base(), log,
                     review_inputs=_landed_later_review_inputs(git, review, log),
-                ),
+                ) + _reok_holds(res),
             )
             if not live and (fixture or {}).get("current_tree"):
                 # replay-only seam, the checks_outcome pattern: live mode never reads it
@@ -1485,8 +1485,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         if decision.armed:
             gh.pr_merge_auto(pr)
         elif pr:
-            # A held run is newer evidence than any arm, hand-set ones included.
-            gh.pr_disable_auto_merge(pr)  # held-run disarm
+            # A held run is newer evidence than any arm, hand-set ones included, except an
+            # owner approval that still covers the diff.
+            _held_run_disarm(gh, git, log, live=live, worktree=worktree, pr=pr, res=res)  # arm-site held run
         state.checkpoint("arm", res)
 
         if res.degraded_agents:
@@ -1594,7 +1595,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
 
-        res.terminal = _compute_terminal(res, decision.armed)
+        armed_final = decision.armed
+        if live and pr:
+            armed_final = _settle_approved_diff(gh, git, log, res, worktree=worktree, pr=pr,
+                                                armed=decision.armed)
+        res.terminal = _compute_terminal(res, armed_final)
 
         # ---- Phase 10: preview environment ------------------------------
         log("phase10: preview environment skipped — headless harness")
@@ -4130,6 +4135,51 @@ def _before_push_guard(gh, git, log, res, *, worktree):
     return _before_push
 
 
+def _owner_arm_stays(gh, git, log, *, worktree, pr, res) -> bool:
+    """True only when the approval covers both this checkout's head and the PR's remote branch."""
+    if res.approved_diff_changed:
+        return False
+    for head_ref in ("HEAD", f"origin/{git.branch()}"):
+        if _approved_diff_state(gh, git, worktree, pr, log, head_ref=head_ref).word != "covered":
+            return False
+    return True
+
+
+def _held_run_disarm(gh, git, log, *, live, worktree, pr, res) -> None:
+    if not (live and _owner_arm_stays(gh, git, log, worktree=worktree, pr=pr, res=res)):
+        gh.pr_disable_auto_merge(pr)  # held-run disarm
+    else:
+        log(f"arm: PR #{pr} held, but the owner approval covers the diff; auto-merge left as it is")
+
+
+_REOK_HOLD = "the PR's own diff changed after the owner approved it; the owner must approve it again"
+
+
+def _reok_holds(res) -> list:
+    return [_REOK_HOLD] if res.approved_diff_changed else []
+
+
+def _settle_approved_diff(gh, git, log, res, *, worktree, pr, armed) -> bool:
+    """Last word on the approval before the terminal state. Never reports armed on a changed diff."""
+    state = _approved_diff_state(gh, git, worktree, pr, log)
+    if state.word in ("uncovered", "carry-eligible", "unreadable"):
+        if not armed or res.approved_diff_changed:
+            _approved_diff_check(gh, git, log, res, worktree=worktree, pr=pr,
+                                 context="at the end of the run", may_carry=False)
+            return False
+    elif state.word == "covered" and not armed:
+        try:
+            if not gh.pr_auto_merge_armed(pr):
+                msg = (f"PR #{pr}: your approval covers the diff but auto-merge is off. "
+                       f"To turn it on: bin/owner-approve {pr} --finish --detach")
+                sent = approved_diff.notify_once(_git_common_dir(worktree), pr,
+                                                 f"{state.fp}-off", msg, _dm)
+                log(f"approved-diff: PR #{pr} covered but auto-merge off; DM sent={sent}")
+        except Exception as exc:  # noqa: BLE001 - a DM must never touch the run
+            log(f"approved-diff: auto-merge-off DM skipped: {exc}")
+    return armed and not res.approved_diff_changed
+
+
 def _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=None):
     """The owner-approve approval bound to the current diff, or None (fail closed)."""
     armable = _armable_mod
@@ -6360,7 +6410,7 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str) -> str:
+def _red_ci_unreviewed_body(commits, where: str, arm_kept: bool = False) -> str:
     """The notice body; `where` is "the sticky comment's" or "this comment's"."""
     items = []
     for c in commits:
@@ -6373,8 +6423,9 @@ def _red_ci_unreviewed_body(commits, where: str) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + "\n\nThis PR stays held. Auto-merge was not armed. "
-            "The next post-plan cycle runs a full review.")
+            + ("\n\nYour approval still covers the diff, so auto-merge stays on. " if arm_kept
+               else "\n\nThis PR stays held. Auto-merge was not armed. ")
+            + "The next post-plan cycle runs a full review.")
 
 
 def _red_ci_mark_sticky(gh, log, pr, block) -> None:
@@ -6410,11 +6461,13 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
+                                                           bool(info.get("arm_kept"))))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's"))
+                 + _red_ci_unreviewed_body(commits, "this comment's",
+                                           bool(info.get("arm_kept"))))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -6424,6 +6477,8 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     else:
         ci = f"still red ({final})"
     local = list(info.get("ci_fix_local_commits") or [])
+    held = ("Your approval still covers the diff, so auto-merge stays on. "
+            if info.get("arm_kept") else "The PR stays held and auto-merge is not armed. ")
     msg = (f"red-CI rescue on {slug} PR #{pr}: rebased onto origin/master, then ci-fix ran "
            "with no review.\n"
            f"CI after ci-fix: {ci}\n")
@@ -6433,12 +6488,10 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs a full review.\n")
+        msg += held + "The next post-plan cycle runs a full review.\n"
     else:
         msg += "ci-fix pushed no commits.\n"
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs the full path.\n")
+        msg += held + "The next post-plan cycle runs the full path.\n"
     msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
     if not _dm(msg):
         log("phase7 red-ci-rescue: DM not sent")
@@ -6494,7 +6547,10 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
 
     def cleanup():
         info["ci_fix_ran"] = True
-        gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
+        if live and _owner_arm_stays(gh, git, log, worktree=worktree, pr=pr, res=res):
+            info["arm_kept"] = True
+        else:
+            gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
         master = _merge_target(git)

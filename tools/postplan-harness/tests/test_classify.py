@@ -1256,3 +1256,25 @@ def test_extract_plan_checks_returns_none_on_missing_end_marker():
 
 def test_extract_plan_checks_returns_none_when_end_precedes_begin():
     assert extract_plan_checks(f"{PLAN_CHECKS_END}\nrows\n{PLAN_CHECKS_BEGIN}\n") is None
+
+
+def test_strip_truncation_hedge_drops_only_truncated_diff_sentences():
+    from harness.classify import strip_truncation_hedge
+    body = ("## Summary\n"
+            "- Adds the watch loop. The diff was truncated, so this covers only the files shown.\n"
+            "- The summary covers only a truncated diff.\n"
+            "- Keeps the TRUNCATE guard on the down file.\n"
+            "Unrelated diff note stays.\n")
+    out, n = strip_truncation_hedge(body)
+    assert n == 2
+    assert "- Adds the watch loop." in out
+    assert "truncated diff" not in out and "diff was truncated" not in out
+    assert "- Keeps the TRUNCATE guard on the down file." in out
+    assert "Unrelated diff note stays." in out
+    assert "\n- \n" not in out
+
+
+def test_strip_truncation_hedge_leaves_clean_body_alone():
+    from harness.classify import strip_truncation_hedge
+    body = "## Summary\n- Truncates long log lines.\n"
+    assert strip_truncation_hedge(body) == (body, 0)

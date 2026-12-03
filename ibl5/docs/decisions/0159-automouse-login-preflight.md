@@ -1,6 +1,6 @@
 ---
 description: Automouse checks the Claude login before each queue item with a zero-token probe, parks the queue and sends one Discord DM per outage when the login has expired, and fails open on any ambiguous probe.
-last_verified: 2026-10-02
+last_verified: 2026-12-02
 ---
 
 # ADR-0159: Automouse login preflight
@@ -21,6 +21,10 @@ Before each queue item, `bin/automouse/run` calls `login_preflight` from `bin/li
 3. The `api/oauth/usage` endpoint answers 401 or 403 while the access token is still unexpired.
 
 Every ambiguity fails open. The loop logs a WARNING and writes a dated `login-probe-inconclusive` report, and the env-stop breaker stays the backstop. On a positive expiry the loop parks: `break`, queue intact, no lock, no attempt. It sends one Discord DM per outage. An O_EXCL-created `login-expired.alerted` marker in `$NIGHTLY_DIR` dedupes the alert, and the next `ok` verdict deletes it. `bin/test-automouse-login-preflight` covers the behavior in CI with stubbed `claude`, `security`, and `curl` binaries.
+
+## Addendum — tier 3 probe and probe points (2026-12-02) <!-- slop-ok -->
+
+Original figure: the probe spent zero inference tokens, tier 3 read the `api/oauth/usage` endpoint, and it ran before each queue item. Today's figure: tier 3 is one headless haiku call (about $0.0004 per the library header), and the preflight also runs before the impl, judge and post-plan spawns and in `bin/plan-now`. What changed: PR #3079 moved to a real session check, so the rejected real-call option now serves as tier 3, and the Consequences notes about the curl header and uncaught server-side revocation no longer describe the code.
 
 ## Alternatives Considered
 

@@ -1,6 +1,6 @@
 ---
 description: Player awards history search and display following interface-driven Repository/Service/View architecture.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 
 # AwardHistory Module
@@ -29,25 +29,20 @@ AwardHistory/
 
 ```php
 // In module index.php
-global $mysqli_db;
-
-$validator = new \AwardHistory\AwardHistoryValidator();
-$repository = new \AwardHistory\AwardHistoryRepository($mysqli_db);
-$service = new \AwardHistory\AwardHistoryService($validator, $repository);
-$view = new \AwardHistory\AwardHistoryView($service);
+$factory = \Module\ModuleServices::current()->factory(\Module\Factories\AwardHistoryFactory::class);
+$service = $factory->service();
+$view = $factory->view($service);
 
 // Execute search
 $searchResult = $service->search($_POST);
 
 // Render
 echo $view->renderSearchForm($searchResult['params']);
-if (!empty($_POST)) {
-    echo $view->renderTableHeader();
-    foreach ($searchResult['awards'] as $index => $award) {
-        echo $view->renderAwardRow($award, $index);
-    }
-    echo $view->renderTableFooter();
+echo $view->renderTableHeader();
+foreach ($searchResult['awards'] as $index => $award) {
+    echo $view->renderAwardRow($award, $index);
 }
+echo $view->renderTableFooter();
 ```
 
 ## Search Parameters
@@ -65,9 +60,9 @@ Table: `ibl_awards`
 
 | Column | Type | Description |
 |--------|------|-------------|
-| table_ID | int(11) | Primary key (AUTO_INCREMENT) |
+| table_id | int(11) | Primary key (AUTO_INCREMENT) |
 | year | int(11) | Year of the award |
-| Award | varchar(128) | Award name/type |
+| award | varchar(128) | Award name/type |
 | name | varchar(32) | Player name |
 
 ## Security
@@ -90,5 +85,5 @@ vendor/bin/phpunit tests/AwardHistory/
 ## Related Modules
 
 - [PlayerSearch](../PlayerSearch/README.md) - Similar search pattern
-- [Leaderboards](../Leaderboards/) - Similar table display pattern
+- [SeasonLeaderboards](../SeasonLeaderboards/) - Similar table display pattern
 - [Player](../Player/) - Reference implementation for interface-driven architecture

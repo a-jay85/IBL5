@@ -34,6 +34,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
@@ -4587,6 +4588,16 @@ def _review_phase_for(llm, gh, copy: dict, meta: dict | None, log, worktree: str
 
 def _run_prefire_review(args, *, llm=None, state_dir: str | None = None,
                         out_dir: str | None = None) -> int:
+    """Run the pre-fire review. A crash exits 3, since Python's default 1 means findings."""
+    try:
+        return _prefire_review_body(args, llm=llm, state_dir=state_dir, out_dir=out_dir)
+    except Exception as e:  # prefire-crash-no-record
+        traceback.print_exc()
+        print(f"prefire-review: crashed ({type(e).__name__}: {e}); no record", file=sys.stderr)
+        return 3
+
+
+def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | None) -> int:
     """--mode prefire-review: post-plan's Phase 4 review of the dirty tree, before the fire.
 
     Writes `<state_dir>/<slug>.prefire-review.json` for post-plan's carry. Posts nothing:

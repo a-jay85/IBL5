@@ -344,6 +344,19 @@ def test_prefire_mode_degraded_writes_no_record(tmp_path, capsys):
     assert pr.load(str(tmp_path / "state"), "feat-x") == (None, "no pre-fire record")
 
 
+@pytest.mark.parametrize("target", ["_harness_versions", "_review_phase_for"])
+def test_prefire_mode_crash_exits_3_not_findings(tmp_path, monkeypatch, capsys, target):
+    _main, wt = _wt(tmp_path)
+
+    def _crash(*a, **k):
+        raise KeyError("kaboom")
+
+    monkeypatch.setattr(runner, target, _crash)
+    assert _prefire(tmp_path, wt, _PrefireLlm(_canned(0))) == 3
+    assert "prefire-review: crashed (KeyError" in capsys.readouterr().err
+    assert pr.load(str(tmp_path / "state"), "feat-x") == (None, "no pre-fire record")
+
+
 def test_prefire_mode_skips_stacked(tmp_path, monkeypatch, capsys):
     _main, wt = _wt(tmp_path)
     monkeypatch.setattr(runner.LiveGit, "review_base",

@@ -1443,6 +1443,8 @@ holds() {
 case_route_no_record_behaves_as_today() {
     sandbox route_none_ported
     ledger "pl-0001:ported:jsb-port-pl-0001"
+    h_eq "the ledger carries none of feeds, parked_for or last_port" 0 \
+        "$(jq '[.. | objects | select(has("feeds") or has("parked_for") or has("last_port"))] | length' "$S/parity/ledger.json")"
     run_watch
     no_actions "no record, ported row"
     h_not_contains "no record: no route line" "$(out)" "route:"
@@ -1684,9 +1686,9 @@ case_route_wake_bypasses_unchanged_dedupe() {
     h_eq "route wake fires despite the unchanged state" 1 "$(cnt curl)"
     reset_logs
     NOW=$((BASE + 21599)) run_watch
-    h_eq "same wake before 6 h: quiet" 0 "$(cnt curl)"
+    h_eq "same wake at +21599, before 6 h: quiet" 0 "$(cnt curl)"
     NOW=$((BASE + 21600)) run_watch
-    h_eq "same wake at 6 h: fires again" 1 "$(cnt curl)"
+    h_eq "same wake at +21600, 6 h: fires again" 1 "$(cnt curl)"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

@@ -2246,10 +2246,10 @@ if [ "$AQ_ONLY" != judge ]; then
     touch "$NDIR/queue/plan-xa.md.attempts"
     rq plan-xb
     h_eq "add-supersedes-started: exits 0" "0" "$RC"
-    if grep -qF -- "stays last" <<< "$OUT"; then
-        h_pass "add-supersedes-started: warning says stays last"
+    if grep -qF -- "keeps its own slot" <<< "$OUT"; then
+        h_pass "add-supersedes-started: warning says the new plan keeps its own slot"
     else
-        h_fail "add-supersedes-started: warning says stays last" "$OUT"
+        h_fail "add-supersedes-started: warning says the new plan keeps its own slot" "$OUT"
     fi
     assert_entries "add-supersedes-started: both entries present" \
         "010-plan-xa.md 020-plan-xb.md plan-xa.md.attempts"

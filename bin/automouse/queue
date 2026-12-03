@@ -879,13 +879,14 @@ if [ "$CHECK_RC" -ne 0 ]; then
         "$CHECK_RC" "$FIRST_GATE" >> "$NIGHTLY_DIR/force-overrides.log"
     echo "Force override logged: $FORCE_SIDECAR"
 fi
-# Hand over the superseded plan's slot. A refused swap (the old plan has
-# started, or is no longer queued) leaves the new plan last. When the old plan
-# started or finished while this one was being planned, both cover the same
-# issues and files, so the new plan also waits for it through depends_on.
+# Hand over the superseded plan's slot. A refused swap leaves both entries
+# queued: the old plan started, the queue lock was held, or the old plan left
+# the queue. Both plans cover the same issues and files, so while the old plan
+# is still queued (started or not) or in done/, the new plan waits for it
+# through depends_on. A refusal never leaves two live plans with no order.
 if [ -n "$_sq" ] && ! swap_entry "$_sq" "$FILENAME"; then
-    echo "Warning: $FILENAME stays last; $_sq could not hand over its slot." >&2
-    if { queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null && queue_entry_started "$QUEUE_DIR" "$_sq"; } \
+    echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
+    if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
         || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
         if add_depends_on "$SOURCE" "${_sq%.md}"; then
             echo "Warning: added depends_on: ${_sq%.md} to $FILENAME so it waits for that plan." >&2

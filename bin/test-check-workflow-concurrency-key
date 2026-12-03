@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-concurrency-key — regression test for the concurrency-key
+# gate. The two historical groups from PR #3425 (backlog#1655) are swapped into a
+# copy of the real all-checks-settled.yml. The other cases write throwaway
+# workflows and assert the check's exit code and what it printed.
+#
+# Run: bin/test-check-workflow-concurrency-key  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-concurrency-key"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+ACS="$REPO/.github/workflows/all-checks-settled.yml"
+HS="$REPO/.github/workflows/human-signoff.yml"
+h_tmp TMP
+
+# write_wf <body>  → echoes the path of a fresh file holding <body>. Uses mktemp
+# (not a counter): this runs in a $(...) subshell, so a counter would not persist.
+write_wf() {
+  local f
+  f="$(mktemp "$TMP/wf.XXXXXX")"
+  printf '%s\n' "$1" > "$f"
+  printf '%s' "$f"
+}
+
+# wf_top <on-block> <group> [cancel]  → a workflow with a workflow-level block.
+wf_top() {
+  write_wf "name: t
+$1
+concurrency:
+  group: $2
+  cancel-in-progress: ${3:-true}
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: true"
+}
+
+# wf_job <on-block> <group>  → a workflow with a job-level block.
+wf_job() {
+  write_wf "name: t
+$1
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    concurrency:
+      group: $2
+      cancel-in-progress: true
+    steps:
+      - run: true"
+}
+
+# swap_line <src> <prefix> <newline> <dest>  → copies src to dest, writing
+# <newline> in place of the first line that starts with <prefix>.
+swap_line() {
+  local l done_swap=0
+  while IFS= read -r l; do
+    if [ "$done_swap" -eq 0 ] && [[ $l == "$2"* ]]; then
+      printf '%s\n' "$3"
+      done_swap=1
+    else
+      printf '%s\n' "$l"
+    fi
+  done < "$1" > "$4"
+}
+
+expect() { # name want-exit got-exit
+  if [ "$3" -eq "$2" ]; then
+    h_pass "$1 (exit $3)"
+  else
+    h_fail "$1" "expected exit $2, got $3: $out"
+  fi
+}
+
+# run_case <name> <want-exit> [check args ...]  → sets $out (stdout and stderr).
+run_case() {
+  local name="$1" want="$2" rc
+  shift 2
+  out="$("$CHECK" "$@" 2>&1)"
+  rc=$?
+  expect "$name" "$want" "$rc"
+}
+
+# run_in <name> <want-exit> <dir>  → runs the default mode from <dir>.
+run_in() {
+  local rc
+  out="$(cd "$3" && "$CHECK" 2>&1)"
+  rc=$?
+  expect "$1" "$2" "$rc"
+}
+
+has() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_pass "$1 prints [$2]"
+  else
+    h_fail "$1" "output lacks [$2]: $out"
+  fi
+}
+
+lacks() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_fail "$1" "output holds [$2]: $out"
+  else
+    h_pass "$1 omits [$2]"
+  fi
+}
+
+ON_WR='on:
+  workflow_run:
+    workflows: [x]
+    types: [completed]'
+HEAD_E='${{ github.event.workflow_run.head_sha }}'
+EVT_E='${{ github.event.workflow_run.event }}'
+COARSE='x-${{ github.ref }}'
+
+# --- historical occurrences (PR #3425, commits 6933fdd and 9c30504) ------------
+IFS= read -r HIST_6933 <<'HIST'
+  group: all-checks-settled-${{ github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha }}
+HIST
+IFS= read -r HIST_9C30 <<'HIST'
+  group: all-checks-settled-${{ github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha }}-${{ github.event.workflow_run.event || 'dispatch' }}
+HIST
+
+swap_line "$ACS" '  group: all-checks-settled-' "$HIST_6933" "$TMP/acs-6933fdd.yml"
+run_case acs-6933fdd-fails 1 "$TMP/acs-6933fdd.yml"
+has acs-6933fdd-fails 'missing head dimension'
+has acs-6933fdd-fails 'missing event dimension'
+
+swap_line "$ACS" '  group: all-checks-settled-' "$HIST_9C30" "$TMP/acs-9c30504.yml"
+run_case acs-9c30504-fails 1 "$TMP/acs-9c30504.yml"
+has acs-9c30504-fails 'missing head dimension'
+lacks acs-9c30504-fails 'missing event dimension'
+
+cp "$ACS" "$TMP/acs-master.yml"
+run_case acs-master-passes 0 "$TMP/acs-master.yml"
+has acs-master-passes 'workflow concurrency: pass'
+
+# --- segments and leading operands ---------------------------------------------
+run_case format-both-passes 0 "$(wf_top "$ON_WR" \
+  "x-\${{ format('{0}-{1}', github.event.workflow_run.head_sha, github.event.workflow_run.event) }}")"
+has format-both-passes 'concurrency: pass'
+
+run_case format-fallback-head-fails 1 "$(wf_job "$ON_WR" \
+  "\${{ format('x-{0}', github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha) }}")"
+has format-fallback-head-fails 'missing head dimension'
+
+run_case two-format-fallback-fails 1 "$(wf_job "$ON_WR" \
+  "\${{ format('{0}', github.ref) || format('{0}', github.event.workflow_run.head_sha) }}")"
+has two-format-fallback-fails 'missing head dimension'
+
+run_case comment-head-fails 1 "$(wf_job "$ON_WR" "$COARSE # was $HEAD_E")"
+has comment-head-fails 'missing head dimension'
+
+run_case job-head-only-passes 0 "$(wf_job "$ON_WR" "j-$HEAD_E")"
+has job-head-only-passes 'job build concurrency: pass'
+
+run_case job-no-head-fails 1 "$(wf_job "$ON_WR" "j-$EVT_E")"
+has job-no-head-fails 'missing head dimension'
+
+run_case github-sha-fails 1 "$(wf_top "$ON_WR" "x-\${{ github.sha }}-$EVT_E")"
+has github-sha-fails 'missing head dimension'
+
+run_case near-miss-head-fails 1 "$(wf_top "$ON_WR" \
+  "x-\${{ 'github.event.workflow_run.head_sha' }}-$EVT_E")"
+has near-miss-head-fails 'missing head dimension'
+
+# --- scope ---------------------------------------------------------------------
+run_case no-workflow-run-skipped 0 "$(wf_top 'on: push' "$COARSE")"
+lacks no-workflow-run-skipped 'concurrency: '
+
+run_case on-forms-in-scope 1 "$(wf_top 'on: [push, workflow_run]' "$COARSE")"
+has on-forms-in-scope 'missing head dimension'
+run_case on-forms-in-scope 1 "$(wf_top 'on: workflow_run' "$COARSE")"
+has on-forms-in-scope 'missing head dimension'
+
+run_case on-comment-skipped 0 "$(wf_top 'on:
+  push:
+    branches: [main] # see workflow_run notes' "$COARSE")"
+lacks on-comment-skipped 'concurrency: '
+
+run_case cancel-false-skipped 0 "$(wf_top "$ON_WR" "$COARSE" false)"
+lacks cancel-false-skipped 'concurrency: '
+
+run_case cancel-expr-in-scope 1 "$(wf_top "$ON_WR" "$COARSE" \
+  "\${{ github.event_name == 'workflow_run' }}")"
+has cancel-expr-in-scope 'missing head dimension'
+
+# --- shapes the gate cannot read -----------------------------------------------
+run_case unparseable-fails 1 "$(wf_top "$ON_WR" '>-
+    x-y')"
+has unparseable-fails 'unparseable'
+run_case unparseable-fails 1 "$(write_wf "name: t
+$ON_WR
+concurrency: { group: x, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: true")"
+has unparseable-fails 'unparseable'
+run_case unparseable-fails 1 "$(write_wf "name: t
+$ON_WR
+concurrency: *shared
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: true")"
+has unparseable-fails 'unparseable'
+
+# --- allowlist -----------------------------------------------------------------
+mkdir -p "$TMP/hs" "$TMP/hsdrift" "$TMP/stale/.github/workflows"
+cp "$HS" "$TMP/hs/human-signoff.yml"
+run_case allowlist-exact-allowlisted 0 "$TMP/hs/human-signoff.yml"
+has allowlist-exact-allowlisted 'job human-signoff concurrency: allowlisted'
+
+hs_group=""
+while IFS= read -r l; do
+  [[ $l == '      group: '* ]] && hs_group="$l"
+done < "$HS"
+swap_line "$HS" '      group: ' "$hs_group-x" "$TMP/hsdrift/human-signoff.yml"
+run_case allowlist-drift-fails 1 "$TMP/hsdrift/human-signoff.yml"
+has allowlist-drift-fails 'allowlist drift'
+
+cp "$ACS" "$TMP/stale/.github/workflows/all-checks-settled.yml"
+run_in default-mode-stale-entry-fails 1 "$TMP/stale"
+has default-mode-stale-entry-fails 'stale allowlist entry'
+
+run_case explicit-mode-no-stale-check 0 "$TMP/stale/.github/workflows/all-checks-settled.yml"
+lacks explicit-mode-no-stale-check 'stale allowlist entry'
+
+# --- usage errors ---------------------------------------------------------------
+run_case unknown-flag-exits-2 2 --bogus
+has unknown-flag-exits-2 'unknown option'
+
+run_case missing-file-exits-2 2 "$TMP/does-not-exist.yml"
+has missing-file-exits-2 'no such file'
+
+# --- the real tree --------------------------------------------------------------
+run_in real-tree-reports-both 0 "$REPO"
+has real-tree-reports-both '.github/workflows/all-checks-settled.yml: workflow concurrency: pass'
+has real-tree-reports-both '.github/workflows/human-signoff.yml: job human-signoff concurrency: allowlisted'
+
+h_done

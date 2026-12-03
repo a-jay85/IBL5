@@ -142,9 +142,18 @@ run_case acs-master-passes 0 "$TMP/acs-master.yml"
 has acs-master-passes 'workflow concurrency: pass'
 
 # --- segments and leading operands ---------------------------------------------
-run_case format-both-passes 0 "$(wf_top "$ON_WR" \
+FMT_BOTH="$(wf_top "$ON_WR" \
   "x-\${{ format('{0}-{1}', github.event.workflow_run.head_sha, github.event.workflow_run.event) }}")"
+run_case format-both-passes 0 "$FMT_BOTH"
 has format-both-passes 'concurrency: pass'
+
+# The pass above must come from the split: a copy of the gate with the split
+# disabled has to reject the same fixture.
+swap_line "$CHECK" '    if (expr ~ /^format\(/)' \
+  '    if (expr ~ /^NOFORMAT\(/) nseg = split_args(expr, segs)' "$TMP/check-nosplit"
+out="$(bash "$TMP/check-nosplit" "$FMT_BOTH" 2>&1)"
+expect format-split-disabled-fails 1 "$?"
+has format-split-disabled-fails 'missing head dimension'
 
 run_case format-fallback-head-fails 1 "$(wf_job "$ON_WR" \
   "\${{ format('x-{0}', github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha) }}")"

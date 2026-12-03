@@ -396,10 +396,11 @@ def write_fixture(rows: list[dict], corpus_path: Path) -> None:
     for row in sorted(rows, key=lambda r: r["pr"]):
         name = f"pr{row['pr']}"
         (corpus_dir / name).mkdir()
-        (corpus_dir / name / "plan.md").write_bytes(row["plan_bytes"])
-        (corpus_dir / name / "pr-body.md").write_text(row["body"])
+        # .txt: .gitignore drops pr-body.md, and the prose gate must not rewrite a verbatim snapshot.
+        (corpus_dir / name / "plan.txt").write_bytes(row["plan_bytes"])
+        (corpus_dir / name / "pr-body.txt").write_text(row["body"])
         common = {"pr": row["pr"], "base": row["base"], "head": row["head"],
-                  "plan": f"{name}/plan.md", "pr_body": f"{name}/pr-body.md",
+                  "plan": f"{name}/plan.txt", "pr_body": f"{name}/pr-body.txt",
                   "source": row["source"]}
         cases.append({"id": f"{name}-clean", "expected": "pass", "omit": None, **common})
         cases.append({"id": f"{name}-omit", "expected": "not-ready", "omit": row["omit"], **common})

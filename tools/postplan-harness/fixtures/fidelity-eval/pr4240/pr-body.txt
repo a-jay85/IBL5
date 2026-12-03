@@ -1,0 +1,55 @@
+<!-- merge-digest:begin -->
+## Merge digest
+
+**What changed:** The engine gains a copy of JSB's ball-handler picker that only tests call, and a test checks it draw for draw against a captured JSB run, while real games keep using the old picker.
+
+**Why:** The plan pins the JSB ball-handler selector for parity row pl-0010 to its capture now and leaves wiring it into simulated games to a later change, once the engine has a source for every input.
+
+**Watch:** The new `usageDominanceFlagsFor` rolls the usage-dominance flags differently from production `computeUsageDominanceFlags`, so the later wiring change has to pick one and fix the other. The new `selectBallHandlerJSB` panics whenever a prior ball handler is set, so no production caller should reach it until that path is ported.
+
+**Touches:** engine/internal/sim/ballhandler.go, engine/internal/sim/tracepinned_pl0010_test.go, engine/internal/sim/ballhandler_jsb_test.go, engine/internal/sim/drawsites.go, engine/trace-evidence/jsb-port-pl-0010.json
+
+**Machine-authored fixes:** pending — Phase 6.5 has not run
+<!-- merge-digest:end -->
+
+## Summary
+- Adds `selectBallHandlerJSB` in `engine/internal/sim/ballhandler.go`. It is a port of the JSB ball-handler selector (parity row pl-0010) that takes every value it reads as an explicit input.
+- Adds `usageDominanceFlagsFor`. It rolls the per-slot usage-dominance flags with the reference's draws. It does not reuse `computeUsageDominanceFlags`, which draws nothing and uses a different threshold.
+- Production still calls `selectBallHandler`. The port has no confirmed engine source for several of its inputs, so a later change has to wire it in. Simulated games do not change.
+- The port panics on the prior-handler path. The capture has no record that takes that path.
+- The play-type-5 p8 roll is ported but no test pins it. The capture holds no play type 5 record.
+- Adds `engine/internal/sim/tracepinned_pl0010_test.go`. `TestTracePinnedPl0010BallHandler` replays each capture record and checks the picked player, slot, p6, p8, the written flags and the exact raw draws in order. It also checks the p8 and p6 passthrough, and that play type 6 records ran.
+- Adds a short-stream test. It drops the last draw from each record and requires an `*rng.ExhaustedError`, which shows the port uses every captured draw.
+- Registers the two new functions in `DrawSites` in `engine/internal/sim/drawsites.go`.
+- Adds the trace-pinned evidence file for this branch.
+
+<!-- scope-notes:begin -->
+## Unplanned changes
+The plan did not name these changed paths. A path counts as named when a plan Critical File, a Verification Matrix test path or a `## Declared scope` bullet covers it. Auto-merge is not held on them. Riskiest first.
+- `engine/trace-evidence/jsb-port-pl-0010.json` +20/-0: records the capture hash, the test file, its blob and the ported file for the trace-pinned hold.
+<!-- scope-notes:end -->
+
+**Merge danger:** Door: two-way · Blast radius: module · Why: mechanical: no one-way trigger in the realized diff
+**How to revert:** Open a PR with `git revert <merge-sha>`.
+
+<!-- manual-confirmation:begin -->
+## Manual confirmation needed
+
+> Hold token `trace-pinned` (gate 14(f) shape, fixed by the request's hard constraint). The test, the evidence record and `harness.trace_pinned check` are all machine-checked, so no human judgment is needed on correctness. The merge waits on the replay-progress check alone: this PR leaves production `selectBallHandler` unwired, so head and base replay identically and the harness may report `replay-no-progress`. The fork is wiring production now (guessed inputs, moved goldens) against pinning now and wiring in a later unit. I chose pinning now. If the harness lifts the hold, the PR merges without an owner. If it keeps it, the owner merges a PR whose test already passes.
+<!-- manual-confirmation:end -->
+
+## Manual Testing
+
+No manual testing needed — all changes are covered by automated tests.
+
+<!-- plan-checks:begin -->
+<details><summary>Plan checks for CI (read by the Plan checks job)</summary>
+
+```text
+plan-checks v1 sha256=a118bce7b25c43698a9d20f8b425ea508f22f67ce26b313f512a1e5c32633482 rows=1 mutations=0
+eNqrVsotLUksyczPK1ayio7VUSrKLwexqpWSc1OUrJSSUxRS89Iz81IV1NQU0vMVSlKLSxR0k/NL
+80psDRX09PX09JR0lPJKc4FqDQ2UaoEmlClZGdYCAPZ0Gqg=
+```
+
+</details>
+<!-- plan-checks:end -->

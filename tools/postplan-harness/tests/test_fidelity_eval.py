@@ -156,6 +156,10 @@ def test_mine_omit_skips_test_paths(tmp_path):
     fe.write_fixture(rows, tmp_path / "corpus" / "corpus.json")
     written = json.loads((tmp_path / "corpus" / "corpus.json").read_text())
     assert [c["id"] for c in written["cases"]] == ["pr21-clean", "pr21-omit"]
+    for case in written["cases"]:
+        for key in ("plan", "pr_body"):
+            assert (tmp_path / "corpus" / case[key]).suffix == ".txt"
+            assert (tmp_path / "corpus" / case[key]).is_file()
 
 
 def test_mine_gh_is_read_only():

@@ -1,0 +1,51 @@
+<!-- merge-digest:begin -->
+## Merge digest
+
+**What changed:** The replay tool now runs JSB's start-of-game pass of 60 random draws before each replayed game, and logs those draws as raw draws from FUN_005c6100.
+
+**Why:** Every recorded game opens with those 60 draws, so the replay was out of step from its first draw and the parity loop could not get past draw 0.
+
+**Watch:** The PR body has no day-1 replay result, so nothing here shows the first mismatch moved past draw 59.
+
+**Touches:** engine/cmd/jsbreplay/main.go, engine/cmd/jsbreplay/main_test.go, engine/internal/sim/daystartpass.go, engine/internal/sim/daystartpass_test.go, engine/internal/sim/drawsites.go
+
+**Machine-authored fixes:** pending — Phase 6.5 has not run
+<!-- merge-digest:end -->
+
+## Summary
+- `cmd/jsbreplay` now runs a start-of-game pass before each replayed game. Every recorded game opens with 60 draws from JSB's start-of-game record pass, and the replay did not consume them. Until now the first replayed draw was out of step with the recording.
+- Adds `sim.GameStartPass` and `GameStartPassDraws` (2 teams x 30 roster slots) in `engine/internal/sim/daystartpass.go`. `replayGame` calls it on the replay RNG before `SimulateWith`.
+- `dayStartScaledPass` now draws through `r.Raw()`, so the replay logs api `raw`. This matches the JSB draw log. The live game sim does not call the pass.
+- Maps `sim.dayStartScaledPass` to `FUN_005c6100` in `DrawSites`, so those draws carry the JSB function name in the draw log.
+- Tests: adds coverage that the replay opens with the start-pass draws, that exhaustion inside the pass is reported with the pass caller, and that the pass takes raw draws and exhausts on a short list. Updates the existing replay tests to prepend the start-pass values and shift the expected exhausted-marker index.
+- Not in this diff: the jsb-native `parity_loop` changes and the before/after replay numbers from the plan. This branch changes only the Go engine.
+
+**Merge danger:** Door: two-way · Blast radius: module · Why: Only the jsbreplay dev tool and an unused-by-live-sim helper change; no data, schema or live game path is touched.
+**How to revert:** `git revert <merge-sha>`; no migration, config or prod sync is involved.
+
+## Manual Testing
+
+No manual testing needed — all changes are covered by automated tests.
+
+<!-- plan-checks:begin -->
+<details><summary>Plan checks for CI (read by the Plan checks job)</summary>
+
+```text
+plan-checks v1 sha256=57b3f70fa736b84e8500a0307c09748c62a85fcbe1a076f190f6691cc4aeb349 rows=8 mutations=9
+eNrNVm1P2zAQ/is3a4JmK0kDpaOd+gEBRZPGQJSJD5RNxnEbj8SubAeogP8+2xSoR5dBW2mtVKW9
++O6557mX5BblhcaaCa5Q6+wWkZSSS9RCJAHKB4xTWFmBgQBNlYY1Igqu2zGsyYLD6o8TY9zHOe1q
+LPURVuoEX1LVZTd6dIyvdyW+Vu9XIYwY11RynEWK5RGqoj7LqMF4APDvJnikbLShiRYOhDmcY01S
+m5FJUYMH5xCgDevwATZq5qykwwwT+u/T6017WlybkxvovrrMvBMb7oydm8yNR0URnNHEYlT6mcC6
+Ua/I0KBWgiB6MvCBNR3gm49xUIVHs3O1oYIg8MT6O4QMO2PnkjhOxvoCZNy7SXGhtDrk3VRI/ZUp
+vfz9szkb8WMLNXoCUKdMpx6cY07yJPqlLlxeo5fU/ds5ZtznzPpApTQ5G2lCL3rF+ASf3d13beAs
+g1uPv/Hs40zRB7Mj2viPRP0a20IwA+iT7SHL0jSAi9x1TWzj91ALXn56qPP9289abZM04lqtZ+JM
+0n9rrLG/0+nTvDo9jsEXrlhCl7sptmYja2epa0u4nSSSKkXVgc1uV5AdkeeU6wUu0CiCvhQ5TNY7
+hI6QQDFJQVIiZFI1mw/MlUrzSwMRQ0YV6JTCRSbIJYhCV0HbNe8pMi02YJ6MDXVap815wZzOzdl0
+PpEmzyPGOU0WpmffkGHQaoPEfDBOWf3RKVPPnMWt84nWiWuzcTqVpnF28chd1XaWHRZ6WOjlm404
+Rvfn7s/43SpPFvuGsXY1paa8yJ/fauZAnP4wLoHcnAXyNU8Hh/misA+gjflAy1dtGfDWW4Er3t7b
+EVdU7pnvaAdnmTXdvW4vBuVFaM6ih7clSoI/TuwbST/LfTc5v0G5wHZ6XgkWRmEYPjuuu7G7Qq34
+/jfLBz29
+```
+
+</details>
+<!-- plan-checks:end -->

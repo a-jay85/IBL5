@@ -901,6 +901,41 @@ seam_case_approve_crash() {
     ap_eq "approve-crash: owner-approve never re-ran" "$(wc -c < "$AP_LOGS/oa.log" | tr -d ' ')" "0"
 }
 
+seam_case_approve_started_write_fails() {
+    local d
+    ap_reset
+    FAKE_LIST_BODY='{"clicks":[]}'
+    d="$AP_STATE/clicks/$AP_NONCE"
+    mkdir -p "$d"
+    # The claim must be older than ORPHAN_AFTER_S (900 s) so reconcile_local reports it.
+    printf '%s\n' "$(( $(date +%s) - 1000 ))" > "$d/claimed"
+    ap_claim_body ok "" > "$d/record.json"
+    # A dangling symlink makes the noclobber marker write fail while -e still reads false.
+    ln -s "$d/no-such-target" "$d/started"
+    ap_run env -u CLAUDE_HEADLESS "$AP_TICK" --run-one="$AP_NONCE"
+    ap_eq "approve-started-write-fails: owner-approve never ran" "$(wc -c < "$AP_LOGS/oa.log" | tr -d ' ')" "0"
+    ap_eq "approve-started-write-fails: runner exits 1" "$AP_RC" "1"
+    ap_tick
+    ap_eq "approve-started-write-fails: one never-ran DM, full wording" "$(ap_count "$AP_LOGS/dm.log" "Discord approve click $AP_NONCE was claimed but never ran (the tick stopped midway). Nothing was approved; run bin/owner-approve by hand if you still want it.")" "1"
+    ap_eq "approve-started-write-fails: no started-but-no-outcome DM" "$(ap_count "$AP_LOGS/dm.log" 'started but recorded no outcome')" "0"
+}
+
+seam_case_approve_started_empty() {
+    local d
+    ap_reset
+    FAKE_LIST_BODY='{"clicks":[]}'
+    d="$AP_STATE/clicks/$AP_NONCE"
+    mkdir -p "$d"
+    printf '%s\n' "$(( $(date +%s) - 1000 ))" > "$d/claimed"
+    ap_claim_body ok "" > "$d/record.json"
+    # A full disk leaves an empty started file after the runner exited before owner-approve.
+    : > "$d/started"
+    ap_tick
+    ap_eq "approve-started-empty: one never-ran DM, full wording" "$(ap_count "$AP_LOGS/dm.log" "Discord approve click $AP_NONCE was claimed but never ran (the tick stopped midway). Nothing was approved; run bin/owner-approve by hand if you still want it.")" "1"
+    ap_eq "approve-started-empty: no started-but-no-outcome DM" "$(ap_count "$AP_LOGS/dm.log" 'started but recorded no outcome')" "0"
+    ap_eq "approve-started-empty: owner-approve never ran" "$(wc -c < "$AP_LOGS/oa.log" | tr -d ' ')" "0"
+}
+
 seam_case_approve_cap() {
     local over exact
     over="$(printf '%0301d' 0 | tr 0 x)"
@@ -1198,6 +1233,8 @@ seam_case_approve_all() {
     seam_case_approve_run_twice
     seam_case_approve_fix_first
     seam_case_approve_crash
+    seam_case_approve_started_write_fails
+    seam_case_approve_started_empty
     seam_case_approve_cap
     seam_case_approve_cntrl
     seam_case_approve_actor

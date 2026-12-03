@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\WideUnit\Mocks;
 
+use League\LeagueContext;
+
 /**
  * Mock Season class for testing
  */
@@ -51,7 +53,8 @@ class Season
      * 
      * @param \mysqli $db Database connection (mysqli or MockDatabase)
      */
-    public function __construct(\mysqli $db)
+    // @phpstan-ignore constructor.unusedParameter (signature matches Season\Season, which the mock stands in for), constructor.unusedParameter (same reason)
+    public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null, ?\Clock\ClockInterface $clock = null)
     {
         $this->db = $db;
         // Initialize properties without database calls for testing
@@ -65,12 +68,6 @@ class Season
         $this->projectedNextSimEndDate = date_create("2024-01-10");
     }
     
-    // Mock the methods that would normally query the database
-    public function getSeasonPhase(): string
-    {
-        return $this->phase;
-    }
-
     /**
      * Check if current season phase is an offseason phase (Draft or Free Agency)
      */
@@ -125,11 +122,6 @@ class Season
         }
 
         return $this->allowWaivers === 'Yes';
-    }
-    
-    public function getSeasonEndingYear(): string
-    {
-        return (string)$this->endingYear;
     }
     
     public function getProjectedNextSimEndDate(string $lastSimEndDate): \DateTimeInterface

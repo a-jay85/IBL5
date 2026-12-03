@@ -12,6 +12,7 @@ use Trading\Contracts\TradeRosterPreviewParamValidatorInterface;
 use UI\Components\TableViewDropdown;
 use Team\Team;
 use Season\Season;
+use Team\Contracts\TeamRepositoryInterface;
 
 /**
  * AJAX JSON endpoint handler for trade roster preview panel
@@ -187,7 +188,7 @@ class TradeRosterPreviewApiHandler
      * Wrap the rendered table with the view dropdown, using the team's colors
      * when the team row is present and the black/white defaults otherwise.
      */
-    private function wrapWithDropdown(string $tableHtml, TeamTableService $teamTableService, TeamRepository $teamRepository, int $teamid, string $display, ?string $split, Season $season): string
+    private function wrapWithDropdown(string $tableHtml, TeamTableService $teamTableService, TeamRepositoryInterface $teamRepository, int $teamid, string $display, ?string $split, Season $season): string
     {
         $dropdownGroups = $teamTableService->buildDropdownGroups($season);
         $activeValue = ($display === 'split' && $split !== null) ? 'split:' . $split : $display;

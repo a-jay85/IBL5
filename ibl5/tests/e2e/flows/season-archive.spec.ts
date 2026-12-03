@@ -10,7 +10,7 @@ test.describe('Season Archive flow', () => {
     await page.goto('modules.php?name=SeasonArchive');
     // CI seed has ibl_awards for years 2024, 2025, 2026
     const rows = page.locator('.season-archive-index-table tbody tr');
-    expect(await rows.count()).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(3);
   });
 
   test('season links navigate to detail page', async ({ page }) => {

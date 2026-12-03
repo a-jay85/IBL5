@@ -230,7 +230,7 @@ img {
 }
 
 .nuke-block-inner {
-    background-color: var(--page-bg);
+    background-color: var(--page-bg, transparent);
     border-collapse: collapse;
     border-spacing: 1px;
 }

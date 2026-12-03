@@ -42,6 +42,12 @@ class AuthService implements AuthServiceInterface
     /** @var (\Closure(): \PDO)|null */
     private ?\Closure $pdoFactory;
 
+    /**
+     * Shown through HtmlSanitizer::e(), which runs stripslashes(). The doubled backslash
+     * (two backslash characters in the string) survives that and displays as the typed \0.
+     */
+    public const NUL_PASSWORD_ERROR = 'The password cannot contain the sequence \\\\0. Please choose a different password.';
+
     private ?string $lastError = null;
 
     /** @var array<string, float|int|string|null>|null Cached user info row */
@@ -301,6 +307,10 @@ class AuthService implements AuthServiceInterface
     {
         $this->lastError = null;
 
+        if (SubmittedPassword::containsNul($password)) {
+            $this->fail(self::NUL_PASSWORD_ERROR);
+        }
+
         try {
             /** @var int $userId */
             $userId = $this->getAuth()->registerWithUniqueUsername($email, $password, $username, $emailCallback);
@@ -368,6 +378,10 @@ class AuthService implements AuthServiceInterface
     public function resetPassword(string $selector, string $token, string $newPassword): void
     {
         $this->lastError = null;
+
+        if (SubmittedPassword::containsNul($newPassword)) {
+            $this->fail(self::NUL_PASSWORD_ERROR);
+        }
 
         try {
             $this->getAuth()->resetPassword($selector, $token, $newPassword);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace PlayerSearch;
 
-use Player\PlayerRepository;
+use Player\Contracts\PlayerRepositoryInterface;
 use Player\PlayerData;
 use PlayerSearch\Contracts\PlayerSearchServiceInterface;
 use PlayerSearch\Contracts\PlayerSearchValidatorInterface;
@@ -22,12 +22,12 @@ class PlayerSearchService implements PlayerSearchServiceInterface
 {
     private PlayerSearchValidatorInterface $validator;
     private PlayerSearchRepositoryInterface $repository;
-    private PlayerRepository $playerRepository;
+    private PlayerRepositoryInterface $playerRepository;
 
     public function __construct(
         PlayerSearchValidatorInterface $validator,
         PlayerSearchRepositoryInterface $repository,
-        PlayerRepository $playerRepository
+        PlayerRepositoryInterface $playerRepository
     ) {
         $this->validator = $validator;
         $this->repository = $repository;

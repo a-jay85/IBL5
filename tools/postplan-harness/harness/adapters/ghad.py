@@ -23,7 +23,8 @@ import time
 from pathlib import Path
 
 from .. import followcap, netretry
-from ..labels import LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, render_body, visible_right_lines
+from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, render_body,
+                      reviewed_head_marker, visible_right_lines)
 from ..state import HarnessError
 
 # bin/lib/pr-sticky.sh in the harness's own checkout. Not under pr-ready/,
@@ -165,7 +166,8 @@ class RecordingGh:
         self.record("pr_sticky_verdict", pr=pr, body=body)
         return str(self.fixture.get("sticky_comment_id", "replay-sticky"))
 
-    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list) -> None:
+    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list,
+                             *, covers_head: bool = False) -> None:
         self.record("pr_review_findings", pr=pr, head_sha=head_sha, title=title,
                     findings=[{"path": f.path, "line": f.line,
                                "body": render_body(f, POSTED_BODY_LIMIT),
@@ -702,14 +704,26 @@ class LiveGh(RecordingGh):
                         landed=self._count_increase_landed(
                             lambda: self._matching_count(pr, "comments", comment)))
 
-    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list) -> None:
+    def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list,
+                             *, covers_head: bool = False) -> None:
         visible = self._visible_right_lines(pr)
         inline = [f for f in findings
                   if visible is None or (f.line > 0 and f.line in visible.get(f.path, set()))]
         inline_ids = {id(f) for f in inline}
         summary = [f for f in findings if id(f) not in inline_ids]
+        # bin/lib/prior-review.sh counts a head as reviewed on the heading plus either the
+        # review's own commit_id or a reviewed-head marker in a comment.
+        review_body = f"### {title}" if covers_head else title
+        head_marker = reviewed_head_marker(head_sha) if covers_head else ""
+        # The coverage claim rides only on the final post, so a partial post leaves the
+        # head uncovered. The off-diff summary therefore goes before the inline review.
+        if summary:
+            self._post_summary_comment(pr, (
+                f"## {title}\n\nFound {len(summary)} issue(s) that could not be "
+                "anchored to a diff line:\n\n" + "\n".join(_summary_lines(summary))
+                + ("" if inline else head_marker)))
         if inline:
-            payload = {"commit_id": head_sha, "event": "COMMENT", "body": title,
+            payload = {"commit_id": head_sha, "event": "COMMENT", "body": review_body,
                        "comments": [{"path": f.path, "line": f.line, "side": "RIGHT",
                                      "body": render_body(f, POSTED_BODY_LIMIT)} for f in inline]}
             try:
@@ -717,17 +731,13 @@ class LiveGh(RecordingGh):
                                  "--method", "POST", "--input", "-"),
                                 label="gh api reviews POST",
                                 landed=self._count_increase_landed(
-                                    lambda: self._matching_count(pr, "reviews", title)),
+                                    lambda: self._matching_count(pr, "reviews", review_body)),
                                 input_text=json.dumps(payload))
             except HarnessError:
                 # an out-of-diff line anchor 422s the whole review — degrade to a
                 # summary comment; findings still hold arming from memory regardless
                 self._post_summary_comment(
-                    pr, f"## {title}\n\n" + "\n".join(_summary_lines(inline)))
-        if summary:
-            self._post_summary_comment(
-                pr, f"## {title}\n\nFound {len(summary)} issue(s) that could not be "
-                    "anchored to a diff line:\n\n" + "\n".join(_summary_lines(summary)))
+                    pr, f"## {title}\n\n" + "\n".join(_summary_lines(inline)) + head_marker)
         self.record("pr_review_findings", pr=pr, head_sha=head_sha, title=title,
                     findings=[{"path": f.path, "line": f.line,
                                "body": render_body(f, POSTED_BODY_LIMIT),

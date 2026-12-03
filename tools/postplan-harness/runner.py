@@ -6227,7 +6227,9 @@ def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, lo
                         "To clear it: edit the plan, or delete the marker file."
                         " bin/post-plan-now --force bypasses it for one run.")
             pr_for_skip = res.pr_number or rec.get("pr") or _gh_pr_number(gh)
-            skip = _hold_repeat_dm_skip_reason(gh, pr_for_skip, log)
+            # A new marker's DM always sends: the marker blocks later launches, so no retry would come.
+            if not marker_new:
+                skip = _hold_repeat_dm_skip_reason(gh, pr_for_skip, log)
             if skip is None:
                 dm_sent = _dm(msg)
                 if dm_sent:

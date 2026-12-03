@@ -250,16 +250,26 @@ def test_early_decline_dm_once(tmp_path, dm):
     assert res1.terminal == TerminalState.SHIPPED_HELD
 
 
-def test_early_decline_skips_dm_when_waiter_live(tmp_path, dm, plan_file, monkeypatch):
-    """A live owner-approve waiter keeps the early decline but sends no DM."""
+def _live_waiter(tmp_path, monkeypatch):
+    """Point the probe at a stub launchctl that reports the waiter loaded; return its argv log."""
     lc_log = tmp_path / "launchctl.log"
     script = tmp_path / "fake-launchctl"
     script.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{lc_log}"\nexit 0\n')
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(runner, "OA_LAUNCHCTL", str(script))
+    return lc_log
+
+
+def test_early_decline_skips_dm_when_waiter_live(tmp_path, dm, plan_file, monkeypatch):
+    """With the marker already written, a live waiter skips the DM; it sends once after the waiter exits."""
     _first_hold(tmp_path)
+    monkeypatch.setenv("HOLDREPEAT_FAKE_RC", "1")
+    _run(tmp_path, 2, fixture=_fixture(diff=DIFF_XY))  # writes the marker; the DM fails
+    monkeypatch.setenv("HOLDREPEAT_FAKE_RC", "0")
+    no_waiter = runner.OA_LAUNCHCTL
+    lc_log = _live_waiter(tmp_path, monkeypatch)
     before = dm.count()
-    res, _, _ = _run(tmp_path, 2, fixture=_fixture(diff=DIFF_XY))
+    res, _, _ = _run(tmp_path, 3, fixture=_fixture(diff=DIFF_XY))
     assert res.terminal == TerminalState.HOLD_REPEAT_DECLINED
     assert res.hold_repeat["marker"]
     assert res.hold_repeat["dm_skip"] == "waiter-live"
@@ -267,6 +277,32 @@ def test_early_decline_skips_dm_when_waiter_live(tmp_path, dm, plan_file, monkey
     assert "list com.ibl5.owner-approve-" in lc_log.read_text()
     assert dm.count() == before
     assert _record(tmp_path)["dm_sent_key"] is None
+    monkeypatch.setattr(runner, "OA_LAUNCHCTL", no_waiter)
+    res4, _, _ = _run(tmp_path, 4, fixture=_fixture(diff=DIFF_XY))
+    assert res4.hold_repeat["dm_sent"] is True
+    assert dm.count() == before + 1
+    _run(tmp_path, 5, fixture=_fixture(diff=DIFF_XY))
+    assert dm.count() == before + 1
+
+
+@pytest.mark.parametrize("repeat_dm_already_sent", [False, True], ids=["unsent", "sent"])
+def test_new_marker_dm_sends_despite_live_waiter(tmp_path, dm, plan_file, monkeypatch,
+                                                 repeat_dm_already_sent):
+    """The new marker blocks later launches, so its DM cannot wait for the waiter to exit."""
+    _first_hold(tmp_path)
+    if repeat_dm_already_sent:
+        holdrepeat.mark_dm_sent(str(tmp_path / "state"), SLUG,
+                                _record(tmp_path)["structural_key"])
+    _live_waiter(tmp_path, monkeypatch)
+    before = dm.count()
+    res, _, _ = _run(tmp_path, 2, fixture=_fixture(diff=DIFF_XY))
+    assert res.terminal == TerminalState.HOLD_REPEAT_DECLINED
+    assert res.hold_repeat["marker"]
+    assert res.hold_repeat["dm_skip"] == ""
+    assert res.hold_repeat["dm_sent"] is True
+    assert dm.count() == before + 1
+    _run(tmp_path, 3, fixture=_fixture(diff=DIFF_XY))
+    assert dm.count() == before + 1
 
 
 def test_early_decline_dm_failure_still_declines(tmp_path, dm, monkeypatch):

@@ -1,6 +1,6 @@
 ---
 description: ADR-0292. A jsb-port-* or jsb-capture-* PR arms on green CI with no owner step when every changed path is on its branch kind's allowlist, and the parity loop parks rows whose replay result blocks them.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # ADR-0292: JSB parity lane
@@ -59,3 +59,17 @@ This ADR replaces two rules. ADR-0266 held every capture PR for the owner's OK. 
 ## Addendum 2026-12-01: superseded in part by ADR-0300
 
 [ADR-0300](0300-jsb-parity-local-mode.md) supersedes the loop-driving parts of this ADR. The loop no longer opens a PR per row. It commits to one local branch and opens one owner-held PR per sim day. The lane code in `armable.py`, `trace_pinned.py` and `parity_lane.py` stays in place.
+
+## Update 2026-12-03: regular files only, and the owner OK carries on the fallback hold
+
+The path fence reads each changed path's mode and size from the committed HEAD tree
+(`git ls-tree -l`). A path is in the lane only when HEAD holds it as a regular blob, mode
+100644 or 100755. A symlink, a gitlink or a folder at an in-lane path name sends the PR to
+the fallback hold. A port path HEAD lacks is a deletion and stays in the lane. A capture
+path HEAD lacks gets no lane. The fence reads the tree mode because a gitlink committed
+with no checkout directory looks like a deletion to `lstat()`.
+
+When `.github/workflows/human-signoff.yml` strips `human-approved` after post-plan's own
+fix commits, an off-lane parity PR with no `auto_merge: false` resolves its owner approval
+as `unchecked`. Post-plan runs `bin/owner-approve --carry` for that PR when the fallback
+hold is what holds condition (7), as it already did for the dropped states.

@@ -1617,8 +1617,8 @@ def extract_notes(llm, verdict_path: str, log=None,
         if sets is not None:
             rewrite = [d for d in notes if d.get("kind") == "pr-copy" and not body_edits.is_bypass_request(d)]
             sets["rewrite"] = rewrite
-            sets["bypass"] = [d for d in raw if isinstance(d, dict) and d.get("title")
-                              and body_edits.is_bypass_request(d)]
+            sets["bypass"] = [d for d in followups + [n for n in notes if n.get("kind") == "pr-copy"]
+                              if body_edits.is_bypass_request(d)]
         dropped = len([d for d in raw if isinstance(d, dict)]) - len(kept)
         if dropped:
             log(f"phase5.5 notes: dropped {dropped} unfilable, already-done, "

@@ -1603,7 +1603,7 @@ hs_status_wiring_ok() {
     fi
     if [ "$part" = all ] || [ "$part" = post-held ]; then
         command grep -qF 'HELD: ${{ needs.human-approved-fingerprint.outputs.held }}' <<< "$post" || return 1
-        command grep -qE 'if \[ -n "\$\{HELD:-\}" \] && \[ "\$HELD" != rescued \]; then .*exit 0; fi$' <<< "$post" || return 1
+        command grep -qE 'if \[ -n "\$\{HELD:-\}" \]; then .*exit 0; fi$' <<< "$post" || return 1
     fi
     if [ "$part" = all ] || [ "$part" = need-needs ]; then
         command grep -qxF '    needs: [human-signoff, human-approved-fingerprint]' <<< "$need" || return 1
@@ -1624,7 +1624,7 @@ hs_wiring_case() { # name part
     if hs_status_wiring_ok "$HS_WF" "$2"; then h_pass "$1"; else h_fail "$1" "wiring check [$2] failed on the real workflow"; fi
 }
 hs_wiring_case "wf: post-status waits for the write job" post-needs
-hs_wiring_case "wf: post-status posts nothing when deferred" post-held
+hs_wiring_case "wf: post-status posts nothing when held" post-held
 hs_wiring_case "wf: needs-a-human label waits for the write job" need-needs
 hs_wiring_case "wf: needs-a-human label skips when held" need-held
 hs_wiring_case "wf: write job grants actions: read" write
@@ -1665,62 +1665,6 @@ else
     h_fail "wf: status wiring rejects each mutant" "$WIRING_BAD"
 fi
 
-
-# Post-status step, run with a stub gh. A rescued drop posts keep's success on
-# its own head after the live-label check; a deferred drop posts nothing.
-ps_step_body() {
-    awk -v name='      - name: Post the verdict on the PR head' '
-        $0 == name { f = 1; next }
-        f == 1 && $0 == "        run: |" { f = 2; next }
-        f == 2 {
-            if ($0 == "" || substr($0, 1, 10) == "          ") { print substr($0, 11); next }
-            exit
-        }' "$1"
-}
-PS_STEP="$T/post-status-body.sh"
-ps_step_body "$HS_WF" > "$PS_STEP"
-# ps_run <case> <held> <state> <verdict> <label_live> — prints the gh status POST lines.
-ps_run() {
-    local d="$T/ps-$1"
-    mkdir -p "$d/bin"
-    cat > "$d/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$HS_STUB_DIR/gh.log"
-case "$*" in *"/pulls/"*) cat "$HS_STUB_DIR/live" ;; esac
-exit 0
-STUB
-    chmod +x "$d/bin/gh"
-    printf '%s\n' "$5" > "$d/live"
-    : > "$d/gh.log"
-    : > "$d/out"
-    # shellcheck disable=SC2016  # expands in the child bash
-    env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x GH_REPO=a-jay85/IBL5 \
-        HEAD_SHA=h2 PR=7 HELD="$2" STATE="$3" VERDICT="$4" RUN_URL=u GITHUB_OUTPUT="$d/out" \
-        bash -c 'set -euo pipefail; source "$0"' "$PS_STEP" >/dev/null 2>&1 || echo "rc=$?"
-    command grep -F '/statuses/' "$d/gh.log" || true
-    command grep -F 'rescued_success=' "$d/out" || true
-}
-ps_case() { # name expected-substring-or-NONE actual
-    if [ "$2" = NONE ]; then
-        if [ -z "$3" ]; then h_pass "$1"; else h_fail "$1" "posted: $3"; fi
-    elif [[ "$3" == *"$2"* ]]; then h_pass "$1"; else h_fail "$1" "wanted '$2', got: ${3:-nothing}"; fi
-}
-PS_OUT=$(ps_run rescued-live rescued failure drop true)
-ps_case "post-status: rescued drop posts keep's success on its own head" \
-    'statuses/h2 -f state=success -f context=human-signoff -f description=verdict: keep' "$PS_OUT"
-ps_case "post-status: rescued drop sets rescued_success" 'rescued_success=true' "$PS_OUT"
-ps_case "post-status: rescued drop with the label gone posts nothing" NONE "$(ps_run rescued-gone rescued failure drop false)"
-ps_case "post-status: deferred drop posts nothing" NONE "$(ps_run deferred deferred failure drop true)"
-ps_case "post-status: unheld drop posts failure" \
-    'statuses/h2 -f state=failure -f context=human-signoff -f description=verdict: drop' "$(ps_run unheld '' failure drop true)"
-PS_SETTLE=$(hs_job_block post-status)
-if command grep -qF 'RESCUED_SUCCESS: ${{ steps.post.outputs.rescued_success }}' <<< "$PS_SETTLE" \
-    && command grep -qF '[ "$SIGNOFF_STATE" = success ] || [ "${RESCUED_SUCCESS:-}" = true ]; then line_force=(--line-dispatch-force); fi' <<< "$PS_SETTLE" \
-    && command grep -qxF '        id: post' <<< "$PS_SETTLE"; then
-    h_pass "wf: a rescued success forces the merge-line dispatch"
-else
-    h_fail "wf: a rescued success forces the merge-line dispatch" "settle step lacks the rescued_success wiring"
-fi
 
 if [ "${HS_ONLY:-}" = drophold ]; then h_done; fi
 

@@ -99,9 +99,8 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # A drop re-reads the PR in the write job before it revokes. It holds the
 # revoke when a matching record now exists, or, for drop missing, while
 # another run for this PR title that started after the label is unfinished.
-# post-status waits for the write job. A rescued drop gets keep's success on
-# its own head, after the live-label check. A deferred drop posts nothing, so
-# the approving run's status stands (backlog#2157).
+# A held drop posts no status: post-status waits for the write job and posts
+# nothing, so the approving run's status stands (backlog#2157).
 
 on:
   workflow_run:
@@ -463,7 +462,6 @@ jobs:
       checks: read
     steps:
       - name: Post the verdict on the PR head
-        id: post
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -475,11 +473,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
-          # rescued: a record matching this head's fingerprint exists, which is what
-          # keep checks, so post keep's success on this head. The approving run may
-          # post only to an older head with the same diff (backlog#2157).
-          if [ "${HELD:-}" = rescued ]; then STATE=success; VERDICT=keep; echo "The write job found a matching record (rescued); posting keep's success on this head."; fi
-          if [ -n "${HELD:-}" ] && [ "$HELD" != rescued ]; then echo "The write job held the revoke ($HELD); the approving run posts this head's status. Posting nothing."; exit 0; fi
+          if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head's status. Posting nothing."; exit 0; fi
           case "$STATE" in success|failure) ;; *) STATE=error ;; esac
           # Only the evaluate job has a group, so an older run can finish after the
           # owner removed human-approved, and its success would replace the newer
@@ -496,8 +490,6 @@ jobs:
           if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
             -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
             echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
-          elif [ "${HELD:-}" = rescued ]; then
-            echo "rescued_success=true" >> "$GITHUB_OUTPUT"
           fi
       # All checks settled no longer hears this gate finish: this run belongs to
       # master's tip, so the aggregator's workflow_run trigger never sees it.
@@ -517,7 +509,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNOFF_STATE: ${{ needs.human-signoff.outputs.state }}
-          RESCUED_SUCCESS: ${{ steps.post.outputs.rescued_success }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR: ${{ needs.human-signoff.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -530,7 +521,7 @@ jobs:
           # settled and the script's change test never fires. A success verdict
           # forces the merge-line dispatch instead (backlog#1990).
           line_force=()
-          if [ "$SIGNOFF_STATE" = success ] || [ "${RESCUED_SUCCESS:-}" = true ]; then line_force=(--line-dispatch-force); fi
+          if [ "$SIGNOFF_STATE" = success ]; then line_force=(--line-dispatch-force); fi
           if ! bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --head-sha="$HEAD_SHA" \
             --context='All checks settled' --target-url="$RUN_URL" \
             --line-dispatch=update-behind-prs.yml \
@@ -681,7 +672,7 @@ jobs:
               mkdir -p "$RUNNER_TEMP/hs-hold"
               if hs_drop_hold "${REASON:-}" "${FP:-}" "$GITHUB_RUN_ID" "$SELF_TITLE" hs_drop_fetch "$RUNNER_TEMP/hs-hold"; then
                 echo "held=$HS_DROP_HOLD" >> "$GITHUB_OUTPUT"
-                if [ "$HS_DROP_HOLD" = rescued ]; then echo "Revoke held (rescued): a matching record exists; post-status posts keep's success on this head"; else echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and posts the status on its own head"; fi
+                echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and the status"
                 exit 0
               fi
             else

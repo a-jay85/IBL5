@@ -1058,7 +1058,10 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
 
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
 _DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+# A sentence may end inside up to three closers (`.**`, `.)`, `` .` ``). Lookbehinds
+# are fixed-width, so each closer count gets its own.
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?:(?<=[.!?])|(?<=[.!?][*_)`])|(?<=[.!?][*_)`]{2})|(?<=[.!?][*_)`]{3}))\s+")
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
 # Wording that says the copy itself saw only part of the diff.
 _HEDGE_CUE_RE = re.compile(

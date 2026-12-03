@@ -378,10 +378,46 @@ class PageLayoutTest extends TestCase
         self::assertStringContainsString('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>', $result);
         self::assertStringContainsString('family=Barlow+Condensed:wght@500;600;700;800', $result);
         self::assertStringContainsString('family=Barlow:wght@400;500;600;700', $result);
-        self::assertStringContainsString('display=block', $result);
+        self::assertStringContainsString('display=swap', $result);
         self::assertStringContainsString('rel="stylesheet"', $result);
         // Exactly three link tags — no more, no less
         self::assertSame(3, substr_count($result, '<link'));
+    }
+
+    public function testHeadFontLinkMatchesStylesheetImportUrl(): void
+    {
+        $result = PageLayout::renderFontPreconnectLinks();
+        self::assertSame(1, preg_match('/href="(https:\/\/fonts\.googleapis\.com\/css2[^"]*)"/', $result, $link));
+        $headUrl = html_entity_decode($link[1]);
+
+        $css = file_get_contents(dirname(__DIR__, 3) . '/design/input.css');
+        self::assertIsString($css);
+        $count = preg_match_all('/@import url\([\'"]?(https:\/\/fonts\.googleapis\.com\/css2[^\'")]+)[\'"]?\)/', $css, $imports);
+        self::assertSame(1, $count, 'design/input.css must hold exactly one css2 @import');
+
+        // A byte-identical URL is what lets the browser fetch css2 once.
+        self::assertSame($imports[1][0], $headUrl);
+    }
+
+    public function testHeadOmitsFontLoadingHideScript(): void
+    {
+        $_SERVER['SCRIPT_FILENAME'] = \Bootstrap\AppPaths::root() . '/index.php';
+
+        $html = $this->renderNormalisedHead();
+
+        self::assertStringNotContainsString('fonts-loading', $html);
+        self::assertStringNotContainsString('fonts-loaded', $html);
+        self::assertStringNotContainsString('document.fonts', $html);
+    }
+
+    public function testBaseCssDropsFontLoadingHideRule(): void
+    {
+        $css = file_get_contents(dirname(__DIR__, 3) . '/design/base.css');
+        self::assertIsString($css);
+        // Guards against a wrong path or empty read passing the negative checks vacuously.
+        self::assertStringContainsString('@layer', $css);
+        self::assertStringNotContainsString('.fonts-loading', $css);
+        self::assertStringNotContainsString('.fonts-loaded', $css);
     }
 
     public function testRenderPageGenerationTimeOutputsComment(): void

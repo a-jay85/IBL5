@@ -341,7 +341,7 @@ def test_fidelity_is_additive_and_releases_nothing():
 
 @pytest.mark.parametrize("status,expected", [
     ("NOT-APPLICABLE", True), ("CLEARED", True), ("HELD", False), ("UNKNOWN", False),
-    ("", False), ("cleared", False),
+    ("", False), ("cleared", False), ("WARN", True), ("warn", False),
 ])
 def test_gate_backtest_condition_states(status, expected):
     d = evaluate(inputs(gate_backtest_status=status))
@@ -382,6 +382,25 @@ def test_gate_backtest_unknown_replay_failure_holds_condition_17():
     assert {c.number for c in d.holds} == {17}
     c17 = next(c for c in d.conditions if c.number == 17)
     assert c17.reason.startswith("state=UNKNOWN")
+
+
+def test_gate_backtest_warn_from_false_flags_arms():
+    """False flags from a changed gate's new lines give WARN, and WARN leaves (17) unblocked."""
+    from harness.gate_backtest import (REPLAY_SPECS, GateChange, ReplayResult, Truth,
+                                       compute_verdict)
+    g = GateChange("bin/check-plan", "check-script", "replayable",
+                   REPLAY_SPECS["bin/check-plan"], "registry")
+    results = ([ReplayResult(n, "bin/check-plan", "pass", "") for n in range(1, 7)]
+               + [ReplayResult(n, "bin/check-plan", "flag", "d", base_outcome="pass")
+                  for n in (10, 11)])
+    truth = {n: Truth("clean") for n in (*range(1, 7), 10, 11)}
+    v = compute_verdict([g], results, truth)
+    assert v.state == "WARN"
+    assert v.per_gate["bin/check-plan"].false_flags == [10, 11]
+    d = evaluate(inputs(gate_backtest_status=v.state, gate_backtest_reason=v.reason))
+    assert d.armed is True
+    c17 = next(c for c in d.conditions if c.number == 17)
+    assert c17.blocked is False
 
 
 # Frozen from the evaluate() on master before condition (17) existed. A new condition that

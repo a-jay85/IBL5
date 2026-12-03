@@ -910,14 +910,14 @@ def gate_backtest_result(repo: str, diff_text: str, *, pr, live: bool, fixture, 
 
 _VALUE_FLAGS = ("repo", "base", "head", "limit", "plans-dir", "per-replay-timeout", "total-cap",
                 "fixture-history", "now", "gate")
-EXIT_FOR_STATE = {"NOT-APPLICABLE": 0, "CLEARED": 0, "HELD": 1, "UNKNOWN": 3}
+EXIT_FOR_STATE = {"NOT-APPLICABLE": 0, "CLEARED": 0, "HELD": 1, "UNKNOWN": 3, "WARN": 0}
 
 USAGE = """Usage: bin/gate-backtest [--base=<ref>] [--head=<ref>] [--limit=<N>] [--gate=<path>@<rev>]
                          [--plans-dir=<dir>] [--per-replay-timeout=<s>] [--total-cap=<s>]
                          [--repo=<dir>] [--fixture-history=<file>] [--now=<ISO-8601>]
 
 Replays the gates this branch adds or changes against the last merged PRs and prints the
-catch-list block. Exit 0 NOT-APPLICABLE or CLEARED, 1 HELD, 2 usage, 3 UNKNOWN."""
+catch-list block. Exit 0 NOT-APPLICABLE, CLEARED or WARN, 1 HELD, 2 usage, 3 UNKNOWN."""
 
 
 def _parse_args(argv: list[str]) -> dict[str, str] | str:

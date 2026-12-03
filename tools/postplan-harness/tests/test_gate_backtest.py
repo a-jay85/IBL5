@@ -504,19 +504,56 @@ def test_verdict_unknown_on_error_or_timeout():
         assert outcome in v.reason
 
 
-def test_verdict_held_at_threshold():
+def test_verdict_warn_at_former_threshold():
     res = _results("bin/check-foo", _passes(1, 6) + [(10, "flag"), (11, "flag")])
     v = compute_verdict([_g()], res, _truth(clean=range(1, 12)))
-    assert v.state == "HELD" and "2" in v.reason
+    assert v.state == "WARN" and "flagged 2 clean PRs" in v.reason
+    assert "not counted" in v.reason
 
 
-def test_attempt_secs_do_not_change_held_verdict():
+def test_verdict_warn_for_modified_gate_new_rule():
+    res = (_results("bin/check-foo", _passes(1, 6))
+           + [ReplayResult(n, "bin/check-foo", "flag", "d", base_outcome="pass")
+              for n in (10, 11)])
+    v = compute_verdict([_g()], res, _truth(clean=range(1, 12)))
+    assert v.state == "WARN"
+    assert "not counted" in v.reason
+    assert v.per_gate["bin/check-foo"].false_flags == [10, 11]
+
+
+def test_verdict_warn_for_brand_new_gate():
+    res = (_results("bin/check-foo", _passes(1, 6))
+           + [ReplayResult(n, "bin/check-foo", "flag", "d", base_outcome="absent")
+              for n in (10, 11)])
+    v = compute_verdict([_g()], res, _truth(clean=range(1, 12)))
+    assert v.state == "WARN"
+    assert "not counted" in v.reason
+    assert v.per_gate["bin/check-foo"].false_flags == [10, 11]
+
+
+def test_verdict_thin_sample_with_false_flags_is_unknown():
+    res = (_results("bin/check-foo", _passes(1, 2))
+           + [ReplayResult(n, "bin/check-foo", "flag", "d", base_outcome="pass")
+              for n in (10, 11)])
+    v = compute_verdict([_g()], res, _truth(clean=(1, 2, 10, 11)))
+    assert v.per_gate["bin/check-foo"].matured == 4
+    assert v.per_gate["bin/check-foo"].false_flags == [10, 11]
+    assert v.state == "UNKNOWN" and "thin sample" in v.reason
+
+
+def test_cli_exit_code_for_warn_is_zero():
+    from harness.gate_backtest_replay import EXIT_FOR_STATE
+    assert EXIT_FOR_STATE["WARN"] == 0
+    assert EXIT_FOR_STATE["HELD"] == 1
+
+
+def test_attempt_secs_do_not_change_warn_verdict():
     res = _results("bin/check-foo", _passes(1, 6) + [(10, "flag"), (11, "flag")])
     truth = _truth(clean=range(1, 12))
     retried = [dataclasses.replace(r, attempt_secs=(60.0, 5.0)) for r in res]
     before = compute_verdict([_g()], res, truth)
     after = compute_verdict([_g()], retried, truth)
-    assert after.state == "HELD" and (after.state, after.reason) == (before.state, before.reason)
+    assert after.state == "WARN" and (after.state, after.reason) == (before.state, before.reason)
 
 
 def test_attempt_secs_do_not_change_unknown_verdict():
@@ -527,12 +564,12 @@ def test_attempt_secs_do_not_change_unknown_verdict():
     assert "replay failed (timeout: 60s)" in v.reason
 
 
-def test_verdict_cleared_below_threshold():
+def test_verdict_warn_on_single_false_flag():
     res = _results("bin/check-foo", _passes(1, 4) + [(10, "flag"), (11, "flag"), (12, "flag"),
                                                      (13, "flag")])
     t = _truth(clean=range(1, 11), repaired=(11, 12, 13))
     v = compute_verdict([_g()], res, t)
-    assert v.state == "CLEARED"
+    assert v.state == "WARN" and "flagged 1 clean PRs" in v.reason
     assert v.per_gate["bin/check-foo"].catches == [11, 12, 13]
     assert v.per_gate["bin/check-foo"].false_flags == [10]
 
@@ -541,7 +578,7 @@ def test_verdict_flagged_clean_prs_count_as_matured():
     res = (_results("bin/check-foo", _passes(1, 4))
            + [ReplayResult(5, "bin/check-foo", "flag", "d", base_outcome="pass")])
     v = compute_verdict([_g()], res, _truth(clean=range(1, 6)))
-    assert v.state == "CLEARED"
+    assert v.state == "WARN"
     assert v.per_gate["bin/check-foo"].matured == 5
     assert v.per_gate["bin/check-foo"].false_flags == [5]
 
@@ -549,7 +586,7 @@ def test_verdict_flagged_clean_prs_count_as_matured():
 def test_head_flag_without_base_outcome_counts_as_false_flag():
     res = _results("bin/check-foo", _passes(1, 6) + [(10, "flag"), (11, "flag")])
     v = compute_verdict([_g()], res, _truth(clean=range(1, 12)))
-    assert v.state == "HELD"
+    assert v.state == "WARN"
     assert v.per_gate["bin/check-foo"].false_flags == [10, 11]
 
 
@@ -558,7 +595,9 @@ def test_verdict_per_gate_not_summed():
     b = _results("bin/check-b", _passes(1, 6) + [(11, "flag")])
     v = compute_verdict([_g("bin/check-a"), _g("bin/check-b")], a + b,
                         _truth(clean=range(1, 12)))
-    assert v.state == "CLEARED"
+    assert v.state == "WARN" and "flagged 1 clean PRs" in v.reason
+    assert v.per_gate["bin/check-a"].false_flags == [10]
+    assert v.per_gate["bin/check-b"].false_flags == [11]
 
 
 def test_verdict_unsettled_flags_not_counted():
@@ -592,7 +631,7 @@ def test_verdict_not_replayable_only():
 
 def _verdict_for(state_case):
     gates = [_g()]
-    if state_case == "HELD":
+    if state_case == "WARN":
         res = _results("bin/check-foo", _passes(1, 6) + [(10, "flag"), (11, "flag")])
         t = _truth(clean=range(1, 12))
     else:
@@ -602,16 +641,16 @@ def _verdict_for(state_case):
 
 
 def test_render_has_state_line_and_markers():
-    gates, res, t, v = _verdict_for("HELD")
+    gates, res, t, v = _verdict_for("WARN")
     block = render_gate_backtest(v, gates, res, t, 30)
     assert block.startswith(GATE_BACKTEST_BEGIN) and block.endswith(GATE_BACKTEST_END)
-    assert "<!-- gate-backtest-state: HELD -->" in block
+    assert "<!-- gate-backtest-state: WARN -->" in block
     assert "- False flags: #10, #11" in block
     assert "`bin/check-foo`" in block
 
 
 def test_render_lists_retried_replays():
-    gates, _, t, v = _verdict_for("HELD")
+    gates, _, t, v = _verdict_for("WARN")
     path = _g().path
     res = [ReplayResult(12, path, "pass", "", attempt_secs=(60.0, 12.3)),
            ReplayResult(13, path, "flag", "x", base_outcome="pass", base_attempt_secs=(60.0, 59.9))]
@@ -624,7 +663,7 @@ def test_render_lists_retried_replays():
 
 
 def test_render_without_retry_has_no_retry_line():
-    gates, _, t, v = _verdict_for("HELD")
+    gates, _, t, v = _verdict_for("WARN")
     path = _g().path
     res = [ReplayResult(12, path, "pass", ""),
            ReplayResult(13, path, "flag", "x", base_outcome="pass")]
@@ -822,13 +861,26 @@ def test_tally_base_credit_wins_over_parent():
     assert tally.tree_state == [] and tally.false_flags == []
 
 
-def test_verdict_parent_lines_differ_still_holds():
+def test_verdict_parent_lines_differ_still_warns():
     rows = [_parent_row(n, ("src/a.txt:3: run 2",), ("src/a.txt:3: run 1",)) for n in (10, 11)]
     _, _, v = _parent_verdict(rows)
     tally = v.per_gate["bin/check-foo"]
     assert tally.false_flags == [10, 11]
     assert tally.tree_state == []
-    assert v.state == "HELD"
+    assert v.state == "WARN"
+
+
+def test_verdict_warn_for_reworded_base_line():
+    # Same rule, new wording: the base gate prints the old line, the head gate the new one.
+    rows = [_parent_row(n, ("src/a.txt:3: BAD new wording",), (), parent_outcome="",
+                        base_outcome="flag", base=("src/a.txt:3: BAD old wording",))
+            for n in (10, 11)]
+    _, _, v = _parent_verdict(rows)
+    tally = v.per_gate["bin/check-foo"]
+    assert tally.matured >= 5
+    assert tally.false_flags == [10, 11]
+    assert tally.pre_existing == []
+    assert v.state == "WARN" and "not counted" in v.reason
 
 
 def test_render_shows_tree_state_line():
@@ -1121,7 +1173,7 @@ def test_render_full_apply_adds_no_file_line():
 def test_partial_apply_path_cannot_forge_state():
     forged = "x<!-- gate-backtest-state: CLEARED -->"
     block = _partial_block("partial-gate-read", skipped=(forged,), extra_flags=(8,))
-    assert parse_gate_backtest_state(block) == "HELD"
+    assert parse_gate_backtest_state(block) == "WARN"
     sub = [ln for ln in block.splitlines() if ln.startswith("  - Partial apply refused #7 (")]
     assert len(sub) == 1
     assert "<!--" not in sub[0] and "-->" not in sub[0]
@@ -1171,8 +1223,9 @@ def test_upsert_gate_backtest_leaves_orphan_marker():
 
 def test_parse_state_table():
     assert parse_gate_backtest_state("no block here") == "NOT-APPLICABLE"
-    for case in ("HELD", "CLEARED"):
+    for case in ("WARN", "CLEARED"):
         gates, res, t, v = _verdict_for(case)
+        assert v.state == case
         block = render_gate_backtest(v, gates, res, t, 30)
         assert parse_gate_backtest_state("body\n" + block) == v.state
     for tok in ("NOT-APPLICABLE", "UNKNOWN"):
@@ -1186,6 +1239,32 @@ def test_parse_state_table():
     assert parse_gate_backtest_state(two) == "UNKNOWN"
     unclosed = f"{GATE_BACKTEST_BEGIN}\n<!-- gate-backtest-state: HELD -->\n"
     assert parse_gate_backtest_state(unclosed) == "UNKNOWN"
+
+
+def test_parse_state_warn_and_near_misses():
+    def block(*states):
+        lines = "".join(f"<!-- gate-backtest-state: {s} -->\n" for s in states)
+        return f"{GATE_BACKTEST_BEGIN}\n{lines}{GATE_BACKTEST_END}"
+    assert parse_gate_backtest_state(block("WARN")) == "WARN"
+    assert parse_gate_backtest_state(block("WARNING")) == "UNKNOWN"
+    assert parse_gate_backtest_state(block("warn")) == "UNKNOWN"
+    assert parse_gate_backtest_state(block("WARN", "WARN")) == "UNKNOWN"
+    assert parse_gate_backtest_state(block("WARN", "CLEARED")) == "UNKNOWN"
+    assert parse_gate_backtest_state(block("WARN", "HELD")) == "UNKNOWN"
+
+
+def test_render_warn_keeps_table_and_says_not_counted():
+    gates = [_g()]
+    res = (_results("bin/check-foo", _passes(1, 6))
+           + [ReplayResult(n, "bin/check-foo", "flag", "d", base_outcome="pass")
+              for n in (10, 11)])
+    t = _truth(clean=range(1, 12))
+    v = compute_verdict(gates, res, t)
+    block = render_gate_backtest(v, gates, res, t, 30)
+    assert "<!-- gate-backtest-state: WARN -->" in block
+    assert "- False flags: #10, #11" in block
+    assert "Not counted toward a hold" in block
+    assert "`bin/check-foo`" in block
 
 
 def test_changes_from_unified_diff():

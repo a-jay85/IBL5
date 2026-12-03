@@ -470,7 +470,7 @@ class ArmInputs:
     failed_checks: list[str] = field(default_factory=list)  # checks in gh's fail bucket at arm time
     aggregator_required: bool = False   # master protection requires AGGREGATOR_CONTEXT; False = (15) blocks
     meta_checks_status: str = "CLEARED"               # pre-push meta-check gate; "HELD"/"UNKNOWN" blocks
-    gate_backtest_status: str = "NOT-APPLICABLE"      # gate replay verdict; "HELD"/"UNKNOWN"/other blocks
+    gate_backtest_status: str = "NOT-APPLICABLE"      # gate replay verdict; "NOT-APPLICABLE"/"CLEARED"/"WARN" arm, "HELD"/"UNKNOWN"/other blocks
     gate_backtest_reason: str = ""                    # verdict reason, surfaced in the hold line
     merge_danger_state: str = "MISSING"   # runner._arm_merge_danger_state: classify_body re-checked against the diff floor; only "TWO-WAY" arms (fail-closed default)
     removed_guards_holds: Optional[list[str]] = None   # removed_guards.classify_body(body, flagged keys); None = never computed -> BLOCKS
@@ -972,9 +972,9 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     cs.append(ConditionResult(16, "meta-checks", mc_blocked,
                               f"state={mc}" if mc_blocked else ""))
 
-    # Condition (17) — gate backtest: a changed gate flagged clean PRs, or its replay failed.
+    # Condition (17) — gate backtest: a changed gate has no replay spec, or its replay failed or ran thin. WARN (uncounted flags) arms.
     gb = inp.gate_backtest_status
-    gb_blocked = gb not in ("NOT-APPLICABLE", "CLEARED")
+    gb_blocked = gb not in ("NOT-APPLICABLE", "CLEARED", "WARN")
     gb_reason = f"state={gb}" + (f"; {inp.gate_backtest_reason}" if inp.gate_backtest_reason else "")
     cs.append(ConditionResult(17, "gate-backtest", gb_blocked, gb_reason if gb_blocked else ""))
 

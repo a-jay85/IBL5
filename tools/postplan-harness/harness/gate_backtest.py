@@ -522,24 +522,23 @@ def classify_truth(prs, now: datetime, window: timedelta = TRUTH_WINDOW) -> dict
 
 # --- Verdict ---------------------------------------------------------------------------------
 #
-# Threshold reasoning. The pipeline review of 2026-10-02 found 20 of 34 fix PRs repairing
+# Label reasoning. The pipeline review of 2026-10-02 found 20 of 34 fix PRs repairing
 # something merged under 2 days earlier, so the 48h repair window captures most real breakage.
 # The labels still carry noise: a latent bug fixed after 48h, or a fix that touched other files,
-# leaves a truly broken PR labelled clean. A threshold of 1 would hold a gate on one mislabelled
-# PR. At 2, two independent clean PRs must be flagged. A window of about 30 PRs leaves 20 to 25
-# matured after the 48h rule, so 2 false flags means the gate would have blocked about one good
-# PR in ten. About 90% of merged PRs are tooling or meta work that a ship-pipeline gate sees, so
-# that rate would mean several spurious blocks a week. MIN_MATURED_REPLAYS keeps a gate skipped
+# leaves a truly broken PR labelled clean. MIN_MATURED_REPLAYS keeps a gate skipped
 # on almost every PR (a plan-reading gate with no plans on disk) from reading as CLEARED.
+# False flags never hold (ADR-0161 addendum 2026-12-02): compute_verdict reports WARN.
 
 GATE_BACKTEST_BEGIN = "<!-- gate-backtest:begin -->"
 GATE_BACKTEST_END = "<!-- gate-backtest:end -->"
 STATE_LINE_RE = re.compile(
-    r"^<!-- gate-backtest-state: (NOT-APPLICABLE|CLEARED|HELD|UNKNOWN) -->$", re.M)
-FALSE_FLAG_THRESHOLD = 2
+    r"^<!-- gate-backtest-state: (NOT-APPLICABLE|CLEARED|HELD|UNKNOWN|WARN) -->$", re.M)
 MIN_MATURED_REPLAYS = 5
 LIST_CAP = 20
 TEXT_CAP = 160
+UNCOUNTED_FLAGS_NOTE = ("  - Not counted toward a hold: each flagged line is one the base gate "
+                        "does not print, so it comes from a rule this PR adds or rewords "
+                        "(ADR-0161 addendum 2026-12-02).")
 
 
 @dataclass
@@ -716,18 +715,19 @@ def compute_verdict(gates, results, truth: dict[int, Truth]) -> Verdict:
             return Verdict("UNKNOWN", f"`{_clean(g.path)}` replay failed ({_clean(t.first_error)})",
                            per_gate)
     for g in replayable:
-        n = len(per_gate[g.path].false_flags)
-        if n >= FALSE_FLAG_THRESHOLD:
-            return Verdict("HELD", f"`{_clean(g.path)}` flagged {n} clean PRs "
-                                   f"(threshold {FALSE_FLAG_THRESHOLD})", per_gate)
-    for g in replayable:
         if per_gate[g.path].matured < MIN_MATURED_REPLAYS:
             return Verdict("UNKNOWN", f"thin sample: `{_clean(g.path)}` replayed on "
                                       f"{per_gate[g.path].matured} matured PRs "
                                       f"(minimum {MIN_MATURED_REPLAYS})", per_gate)
     if not replayable:
         return Verdict("NOT-APPLICABLE", "only non-replayable gates changed", per_gate)
-    return Verdict("CLEARED", "no gate crossed the false-flag threshold", per_gate)
+    warn_gates = [g for g in replayable if per_gate[g.path].false_flags]
+    if warn_gates:
+        g = warn_gates[0]
+        n = len(per_gate[g.path].false_flags)
+        return Verdict("WARN", f"`{_clean(g.path)}` flagged {n} clean PRs with lines the base "
+                               "gate does not print; not counted toward a hold", per_gate)
+    return Verdict("CLEARED", "no changed gate flagged a clean PR", per_gate)
 
 
 # --- PR-body block ---------------------------------------------------------------------------
@@ -832,6 +832,7 @@ def render_gate_backtest(verdict: Verdict, gates, results, truth: dict[int, Trut
         lines.append("- Catches: " + _numbers(catches, truth))
     if false_flags:
         lines.append("- False flags: " + _numbers(false_flags))
+        lines.append(UNCOUNTED_FLAGS_NOTE)
         for r in partial_refused:
             why = {"partial-no-reads": "gate declares no gate-backtest-reads",
                    "partial-undeclared-read":

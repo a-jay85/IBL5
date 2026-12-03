@@ -179,6 +179,31 @@ function opens_comment(s, i) { return i == 1 || index(" \t;&|(", substr(s, i - 1
 function top_of(stack) { return substr(stack, length(stack), 1) }
 function drop_top(stack) { return substr(stack, 1, length(stack) - 1) }
 
+# True when the text ends inside an unclosed (( ... )), where << is a shift.
+function in_arith(pre,    p) {
+    while ((p = index(pre, "((")) > 0) {
+        pre = substr(pre, p + 2)
+        p = index(pre, "))")
+        if (p == 0) return 1
+        pre = substr(pre, p + 2)
+    }
+    return 0
+}
+
+# A heredoc opened inside $( ): its body is data too. rest is the text after <<.
+function skip_heredoc(rest,    dash, c1) {
+    dash = sub(/^-/, "", rest)
+    sub(/^[[:space:]]*/, "", rest)
+    sub(/^\\/, "", rest)
+    c1 = substr(rest, 1, 1)
+    if (c1 == SQ || c1 == DQ) rest = substr(rest, 2)
+    if (!match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) return
+    if (hterm != "") { perr(NR, "two heredocs on one line"); return }
+    hterm = substr(rest, 1, RLENGTH)
+    hdash = dash
+    hline = NR
+}
+
 # w is global here: the word being built in the code view.
 function scan(s,    n, i, c, d, t, three, two) {
     n = length(s)
@@ -197,6 +222,7 @@ function scan(s,    n, i, c, d, t, three, two) {
                 else if (c == "$" && d == "(") { sk = sk "("; i++ }
             }
             else if (c == "#" && opens_comment(s, i)) break
+            else if (c == "<" && d == "<" && substr(s, i + 2, 1) != "<" && substr(s, i - 1, 1) != "<" && !in_arith(substr(s, 1, i - 1))) { skip_heredoc(substr(s, i + 2)); i++ }
             else if (c == SQ || c == DQ || c == "(") sk = sk c
             else if (c == ")") sk = drop_top(sk)
             continue

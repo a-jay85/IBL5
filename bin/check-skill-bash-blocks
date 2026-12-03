@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+# gate-backtest-argv:
+# bin/check-skill-bash-blocks -- CI gate: every fenced bash block in a skill must
+# run on its own, in its own shell, including inside an isolated worktree.
+#
+# Why: Claude Code 2.1.332 was probed on 2026-11-30 with `isolation: "worktree"`.
+# It accepted `$(...)`, `<(...)` and backticks that hold no `git`. It refused,
+# loudly, every `git` inside a substitution and every `git` command whose
+# arguments hold a substitution. Variables are lost between Bash calls in every
+# session, silently: `git rev-list --count $SHA..HEAD` in a later block reads
+# `..HEAD`, prints 0 and exits 0.
+#
+# Rule V: a variable read in a fenced bash block that the same block never
+# assigns.
+# Rule S: `git` inside `$(...)`, backticks, `<(...)` or `>(...)`, or a `git`
+# command whose own arguments contain one of those openers.
+#
+# Fix pattern for new blocks: write a literal `<placeholder>` for a value the
+# model fills in, or guard the variable as `${VAR:?set VAR first}`. Both pass
+# rule V.
+#
+# Baseline policy: every row in BASELINE below was grandfathered at creation. A
+# fix PR deletes or lowers its row in the same diff.
+#
+# Extend-before-add (meta-tooling-bar.md): bin/check-skill-arguments counts
+# `$ARGUMENTS` with grep and has no shell lexer; bin/check-shell-portability
+# scans shell files under bin/, never markdown. Neither can host a quote- and
+# heredoc-aware lexer for fenced markdown blocks without straining its single job.
+#
+# Usage:
+#   bin/check-skill-bash-blocks                  gate mode
+#   bin/check-skill-bash-blocks --print-hits     print observed hits, exit 0
+#   bin/check-skill-bash-blocks --root DIR       scan DIR instead of the repo
+#   bin/check-skill-bash-blocks --baseline FILE  read baseline rows from FILE
+# Exit codes: 0 clean, 1 new or stale hits, 2 usage error or malformed baseline,
+# 3 zero files or zero bash blocks scanned.
+"""CI gate: skill bash blocks must be self-contained."""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+SHELL_INFO_STRINGS = frozenset({"bash", "sh", "shell", "zsh"})
+FENCE_OPEN_RE = re.compile(r"^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)")
+CONTINUATION_RE = re.compile(r"(?<!\\)(?:\\\\)*\\$")
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+ASSIGN_RE = re.compile(r"(?:^|(?<=[\s;&|({!]))([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(?!=)")
+ARITH_ASSIGN_RE = re.compile(r"(?:\+\+|--)([A-Za-z_]\w*)|([A-Za-z_]\w*)[ \t]*(?:[-+*/%]?=(?!=)|\+\+|--)")
+FOR_RE = re.compile(r"\b(?:for|select)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b")
+PRINTF_V_RE = re.compile(r"\bprintf[ \t]+-v[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
+DEFINING_COMMANDS = frozenset({"read", "mapfile", "readarray", "export", "local", "declare", "typeset", "readonly", "getopts"})
+OPTIONAL_OPS = (":-", ":=", ":?", ":+", "-", "=", "?", "+")
+ENV_ALLOWLIST = frozenset({"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "IFS", "RANDOM", "LINENO", "SECONDS", "REPLY", "PIPESTATUS", "BASH_SOURCE", "BASH_VERSION", "BASH_VERSINFO", "BASH_REMATCH", "OSTYPE", "HOSTNAME", "UID", "EUID", "PPID", "OPTARG", "OPTIND", "ARGUMENTS", "CLAUDE_PROJECT_DIR", "CLAUDE_HEADLESS", "CLAUDE_SESSION_ID", "CI", "GITHUB_ACTIONS"})
+VAR_USE_RE = re.compile(r"\$(?:\{([#!]?)([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+SUBST_OPENERS = ("$(", "<(", ">(", "`")
+GIT_WORD_RE = re.compile(r"(?<![\w./-])git(?![\w./-])")
+COMMAND_SEPARATORS_RE = re.compile(r"&&|\|\||[;|&\n]")
+
+# Words that may sit in front of the command word of a simple command.
+PREFIX_WORDS = frozenset({"!", "command", "time", "if", "then", "do", "while", "until", "elif", "else"})
+# `>&`, `<&`, `&>` and `>|` are redirections, never command separators.
+REDIRECT_AMP_RE = re.compile(r"[<>]&|&>|>\|")
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+KEY_END_RE = re.compile(r"[()`|;&<>\n]")
+COMMENT_BOUNDARY = " \t\n;&|()<>"
+ARITH_BOUNDARY = " \t\n;&|"
+
+FIX_HINT = (
+    "fix: assign the variable inside the same block, write a literal <placeholder>,\n"
+    "or guard it as ${VAR:?set VAR first}. For git, run it on its own line and\n"
+    "paste the value, without $(...), backticks or <(...). Each fenced bash block\n"
+    "runs in its own shell (.claude/rules/shell-portability.md)."
+)
+
+BASELINE = """\
+"""
+
+
+class Frame:
+    """One level of lexer nesting: top, sub, back, arith or heredoc."""
+
+    def __init__(self, kind, quote=None, depth=0):
+        self.kind = kind
+        self.quote = quote
+        self.depth = depth
+
+    def copy(self):
+        return Frame(self.kind, self.quote, self.depth)
+
+
+class Lexed:
+    """Parallel views of one block. Every list has one entry per character.
+
+    code    comments and quoted heredoc bodies masked (rule S reads this)
+    active  code with single-quoted and escaped text masked too (rule V)
+    split0  for depth-0 simple commands: quotes and substitutions filled
+    splitall  for simple commands at any depth: quotes filled only
+    arith   only the text inside $((...)) and ((...))
+    """
+
+    def __init__(self):
+        self.code = []
+        self.active = []
+        self.split0 = []
+        self.splitall = []
+        self.arith = []
+        self.in_sub = []
+        self.lines = []
+        self.openers = []
+
+
+class Lexer:
+    def __init__(self):
+        self.out = Lexed()
+        self.stack = [Frame("top")]
+        self.pending = []
+        self.line_no = 0
+
+    def emit(self, text, mode="plain", edge=False):
+        """Append characters. mode: plain, literal, escape, comment, heredoc."""
+        frame = self.stack[-1]
+        in_sub = any(f.kind in ("sub", "back") for f in self.stack)
+        in_heredoc = any(f.kind == "heredoc" for f in self.stack)
+        in_arith = frame.kind == "arith"
+        quoted = frame.quote is not None
+        out = self.out
+        for ch in text:
+            masked = mode in ("comment", "heredoc")
+            out.code.append(" " if masked and ch != "\n" else ch)
+            hidden = masked or mode in ("literal", "escape")
+            out.active.append(" " if hidden and ch != "\n" else ch)
+            if in_heredoc or mode in ("comment", "heredoc"):
+                if mode == "comment" and not in_sub:
+                    split0 = " "
+                else:
+                    split0 = "x" if in_sub else " "
+                splitall = " "
+            else:
+                filled = quoted or in_arith or mode == "escape"
+                split0 = "x" if filled or in_sub else ch
+                splitall = "x" if filled else ch
+            if edge:
+                splitall = ";"
+            out.split0.append(split0)
+            out.splitall.append(splitall)
+            out.arith.append(ch if in_arith and not hidden else " ")
+            out.in_sub.append(in_sub)
+            out.lines.append(self.line_no)
+
+    def open_substitution(self, op):
+        self.out.openers.append(len(self.out.code))
+        self.stack.append(Frame("back" if op == "`" else "sub"))
+        self.emit(op, edge=True)
+
+    def close_frame(self, text, edge=False):
+        self.emit(text, edge=edge)
+        self.stack.pop()
+
+    def lex(self, s):
+        i = 0
+        while i < len(s):
+            i = self.step(s, i)
+
+    def step(self, s, i):
+        """Consume the token at s[i] and return the next index."""
+        frame = self.stack[-1]
+        ch = s[i]
+        quote = frame.quote
+        if quote == "'" or quote == "$'":
+            if quote == "$'" and ch == "\\" and i + 1 < len(s) and s[i + 1] != "\n":
+                self.emit(s[i:i + 2], "literal")
+                return i + 2
+            if ch == "'":
+                self.emit(ch)
+                frame.quote = None
+                return i + 1
+            self.emit(ch, "literal")
+            return i + 1
+        if ch == "\\":
+            if i + 1 < len(s) and s[i + 1] != "\n":
+                self.emit(s[i:i + 2], "escape")
+                return i + 2
+            self.emit(ch, "escape")
+            return i + 1
+        if s.startswith("$((", i):
+            self.stack.append(Frame("arith"))
+            self.emit("$((")
+            return i + 3
+        for op in SUBST_OPENERS:
+            if not s.startswith(op, i):
+                continue
+            if op == "`" and frame.kind == "back":
+                self.close_frame(op, edge=True)
+                return i + 1
+            if op in ("<(", ">(") and (quote is not None or frame.kind == "arith"):
+                continue
+            self.open_substitution(op)
+            return i + len(op)
+        if frame.kind == "arith":
+            return self.step_arith(s, i)
+        if ch == '"' and frame.kind != "heredoc":
+            if quote is None:
+                frame.quote = '"'
+                self.emit(ch)
+            else:
+                self.emit(ch)
+                frame.quote = None
+            return i + 1
+        if quote is not None:
+            self.emit(ch)
+            return i + 1
+        return self.step_normal(s, i)
+
+    def step_arith(self, s, i):
+        frame = self.stack[-1]
+        ch = s[i]
+        if frame.depth == 0 and s.startswith("))", i):
+            self.close_frame("))")
+            return i + 2
+        if ch == "(":
+            frame.depth += 1
+        elif ch == ")" and frame.depth > 0:
+            frame.depth -= 1
+        self.emit(ch)
+        return i + 1
+
+    def step_normal(self, s, i):
+        frame = self.stack[-1]
+        ch = s[i]
+        before = s[i - 1] if i else " "
+        if s.startswith("$'", i):
+            self.emit("$'")
+            frame.quote = "$'"
+            return i + 2
+        if ch == "'":
+            self.emit(ch)
+            frame.quote = "'"
+            return i + 1
+        if ch == "#" and before in COMMENT_BOUNDARY:
+            end = i
+            while end < len(s) and s[end] != "\n" and not (frame.kind == "back" and s[end] == "`"):
+                end += 1
+            self.emit(s[i:end], "comment")
+            return end
+        if s.startswith("((", i) and before in ARITH_BOUNDARY:
+            self.stack.append(Frame("arith"))
+            self.emit("((")
+            return i + 2
+        if s.startswith("<<<", i):
+            self.emit("<<<")
+            return i + 3
+        if s.startswith("<<", i):
+            m = HEREDOC_RE.match(s, i)
+            if m:
+                quoted = bool(m.group(2))
+                self.pending.append((m.group(3), quoted))
+                self.emit(m.group(0))
+                return m.end()
+        if ch == "(" and frame.kind == "sub":
+            frame.depth += 1
+        elif ch == ")" and frame.kind == "sub":
+            if frame.depth == 0:
+                self.close_frame(ch, edge=True)
+                return i + 1
+            frame.depth -= 1
+        self.emit(ch)
+        return i + 1
+
+    def consume_heredocs(self, lines, index):
+        """Consume the bodies of every pending heredoc. Returns the next index."""
+        pending, self.pending = self.pending, []
+        for delimiter, quoted in pending:
+            saved = [f.copy() for f in self.stack]
+            self.stack.append(Frame("heredoc", quote='"'))
+            while index < len(lines):
+                self.line_no, text = lines[index]
+                index += 1
+                if text.strip() == delimiter:
+                    self.emit(text + "\n", "heredoc")
+                    break
+                if quoted:
+                    self.emit(text + "\n", "heredoc")
+                else:
+                    self.lex(text + "\n")
+            self.stack = saved
+            self.pending = []
+        self.emit("\n")
+        return index
+
+
+def lex_block(lines):
+    """Lex one block given as [(line number, text)]."""
+    lexer = Lexer()
+    index = 0
+    while index < len(lines):
+        number, logical = lines[index]
+        index += 1
+        while CONTINUATION_RE.search(logical) and index < len(lines):
+            logical = logical[:-1] + lines[index][1]
+            index += 1
+        lexer.line_no = number
+        lexer.lex(logical + "\n")
+        if lexer.pending:
+            index = lexer.consume_heredocs(lines, index)
+    return lexer.out
+
+
+class Command:
+    """One simple command: its span in a split view plus its words."""
+
+    def __init__(self, lexed, split, start, end):
+        self.lexed = lexed
+        self.start = start
+        self.end = end
+        self.words = [(start + m.start(), start + m.end())
+                      for m in re.finditer(r"\S+", split[start:end])]
+        self.split = split
+        self.head = None
+        for position, (a, b) in enumerate(self.words):
+            word = split[a:b]
+            if word in PREFIX_WORDS or ASSIGN_RE.match(word):
+                continue
+            self.head = position
+            break
+
+
+def simple_commands(lexed, view):
+    split = REDIRECT_AMP_RE.sub("  ", "".join(view))
+    start = 0
+    for m in COMMAND_SEPARATORS_RE.finditer(split):
+        yield Command(lexed, split, start, m.start())
+        start = m.end()
+    yield Command(lexed, split, start, len(split))
+
+
+def git_key(code, after):
+    """`git <sub>` for the git word ending at `after`, or plain `git`."""
+    end = KEY_END_RE.search(code, after)
+    tokens = code[after:end.start() if end else len(code)].split()
+    skip = False
+    for token in tokens:
+        bare = token.replace('"', "").replace("'", "")
+        if not bare:
+            continue
+        if skip:
+            skip = False
+            continue
+        if bare in ("-C", "-c"):
+            skip = True
+            continue
+        if bare.startswith("-"):
+            continue
+        if bare.startswith("$"):
+            break
+        return "git " + bare
+    return "git"
+
+
+def git_args_substitution_hits(cmd, line_no):
+    """Rule S2: a depth-0 git command that carries a substitution."""
+    if cmd.head is None:
+        return []
+    a, b = cmd.words[cmd.head]
+    code = "".join(cmd.lexed.code)
+    m = GIT_WORD_RE.search(code, a, b)
+    if not m or code[a:m.start()].strip("'\"\\"):
+        return []
+    if not any(cmd.start <= pos < cmd.end for pos in cmd.lexed.openers):
+        return []
+    return [("S", git_key(code, m.end()), line_no)]
+
+
+def substitution_hits(lexed):
+    """Rule S, both halves."""
+    code = "".join(lexed.code)
+    hits = []
+    for m in GIT_WORD_RE.finditer(code):
+        if lexed.in_sub[m.start()]:
+            hits.append(("S", git_key(code, m.end()), lexed.lines[m.start()]))
+    for cmd in simple_commands(lexed, lexed.split0):
+        if cmd.head is None:
+            continue
+        line_no = lexed.lines[cmd.words[cmd.head][0]]
+        hits.extend(git_args_substitution_hits(cmd, line_no))
+    return hits
+
+
+def defined_names(lexed):
+    active = "".join(lexed.active)
+    arith = "".join(lexed.arith)
+    defined = set(ASSIGN_RE.findall(active))
+    defined.update(FOR_RE.findall(active))
+    defined.update(PRINTF_V_RE.findall(active))
+    for m in ARITH_ASSIGN_RE.finditer(arith):
+        defined.add(m.group(1) or m.group(2))
+    for cmd in simple_commands(lexed, lexed.splitall):
+        if cmd.head is None:
+            continue
+        a, b = cmd.words[cmd.head]
+        if cmd.split[a:b] not in DEFINING_COMMANDS:
+            continue
+        for a, b in cmd.words[cmd.head + 1:]:
+            if IDENTIFIER_RE.fullmatch(cmd.split[a:b]):
+                defined.add(cmd.split[a:b])
+    return defined
+
+
+def variable_uses(lexed):
+    """Return ([(name, line)], names read in an optional form)."""
+    active = "".join(lexed.active)
+    uses = []
+    optional = set()
+    i = active.find("$")
+    while i != -1:
+        if active.startswith("$$", i):
+            i = active.find("$", i + 2)
+            continue
+        m = VAR_USE_RE.match(active, i)
+        if m:
+            name = m.group(2) or m.group(4)
+            uses.append((name, lexed.lines[i]))
+            if m.group(2):
+                suffix = re.sub(r"^\[[^\]]*\]", "", m.group(3))
+                if suffix.startswith(OPTIONAL_OPS):
+                    optional.add(name)
+        i = active.find("$", i + 1)
+    return uses, optional
+
+
+def unassigned_hits(lexed):
+    """Rule V: one hit per name per block, at its first use."""
+    defined = defined_names(lexed)
+    uses, optional = variable_uses(lexed)
+    hits = []
+    seen = set()
+    for name, line_no in uses:
+        if name not in seen:
+            seen.add(name)
+            if name in defined or name in optional or name in ENV_ALLOWLIST:
+                continue
+            hits.append(("V", name, line_no))
+    return hits
+
+
+def shell_blocks(text):
+    """Yield (opening line number, [(line number, text)]) for shell fences."""
+    fence = None
+    wanted = False
+    opened = 0
+    body = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if fence is not None:
+            stripped = line.strip()
+            if len(stripped) >= len(fence) and stripped == fence[0] * len(stripped):
+                if wanted:
+                    yield opened, body
+                fence = None
+            else:
+                body.append((number, line))
+            continue
+        m = FENCE_OPEN_RE.match(line)
+        if not m:
+            continue
+        # A backtick fence's info string never holds a backtick: that is inline code.
+        if m.group(2)[0] == "`" and "`" in line[m.end(2):]:
+            continue
+        fence = m.group(2)
+        wanted = m.group(3).lower() in SHELL_INFO_STRINGS
+        opened = number
+        body = []
+    if fence is not None and wanted:
+        yield opened, body
+
+
+def scan(root):
+    """Return (files, block count, observed counts, locations per row key)."""
+    files = (sorted((root / ".claude/skills").rglob("*.md"))
+             + sorted((root / ".claude/review-shared").rglob("*.md")))
+    blocks = 0
+    observed = {}
+    locations = {}
+    for path in files:
+        relative = path.relative_to(root).as_posix()
+        for opened, body in shell_blocks(path.read_text(encoding="utf-8")):
+            blocks += 1
+            lexed = lex_block(body)
+            for rule, key, line_no in unassigned_hits(lexed) + substitution_hits(lexed):
+                row = (relative, rule, key)
+                observed[row] = observed.get(row, 0) + 1
+                locations.setdefault(row, []).append((line_no, opened))
+    return files, blocks, observed, locations
+
+
+def format_row(row, count):
+    return "\t".join((row[0], row[1], row[2], str(count)))
+
+
+def parse_baseline(text, source):
+    expected = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        problem = None
+        if len(parts) != 4:
+            problem = "need 4 tab-separated fields"
+        elif not parts[3].isdigit() or int(parts[3]) < 1:
+            problem = "count must be an integer of 1 or more"
+        elif tuple(parts[:3]) in expected:
+            problem = "duplicate (path, rule, key)"
+        if problem:
+            sys.stderr.write("check-skill-bash-blocks: malformed baseline row, %s line %d: %s: %r\n"
+                             % (source, number, problem, line))
+            raise SystemExit(2)
+        expected[tuple(parts[:3])] = int(parts[3])
+    return expected
+
+
+def report(new, stale, observed, expected, locations):
+    for row in new:
+        path, rule, key = row
+        for line_no, opened in locations[row]:
+            if rule == "V":
+                message = "[V] $%s read but never assigned in this bash block (block opens at line %d)" % (key, opened)
+            else:
+                message = "[S] git inside a substitution: %s" % key
+            sys.stderr.write("%s:%d: %s\n" % (path, line_no, message))
+        sys.stderr.write("  %s: observed %d, baseline %d\n"
+                         % (format_row(row, observed[row]), observed[row], expected.get(row, 0)))
+    for row in stale:
+        sys.stderr.write("stale baseline row: %s (observed %d)\n"
+                         % (format_row(row, expected[row]), observed.get(row, 0)))
+    if new:
+        sys.stderr.write(FIX_HINT + "\n")
+    if stale:
+        sys.stderr.write("lower or delete each stale row in the BASELINE of bin/check-skill-bash-blocks.\n")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="check-skill-bash-blocks", allow_abbrev=False)
+    parser.description = "CI gate: each fenced bash block in a skill must be self-contained."
+    parser.add_argument("--root", metavar="DIR", help="tree to scan (default: the repo)")
+    parser.add_argument("--baseline", metavar="FILE", help="read baseline rows from FILE")
+    parser.add_argument("--print-hits", action="store_true",
+                        help="print observed hits in baseline format and exit 0")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root) if args.root is not None else Path(__file__).resolve().parent.parent
+    if not root.is_dir():
+        parser.error("--root is not a directory: %s" % root)
+    if args.baseline is not None:
+        if not Path(args.baseline).is_file():
+            parser.error("--baseline is not a file: %s" % args.baseline)
+        expected = parse_baseline(Path(args.baseline).read_text(encoding="utf-8"), args.baseline)
+    else:
+        expected = parse_baseline(BASELINE, "built-in BASELINE")
+
+    files, blocks, observed, locations = scan(root)
+    if not files:
+        sys.stderr.write("check-skill-bash-blocks: scanned 0 markdown files under %s/.claude/skills and .claude/review-shared\n" % root)
+        return 3
+    if blocks == 0:
+        sys.stderr.write("check-skill-bash-blocks: scanned 0 bash blocks\n")
+        return 3
+    if args.print_hits:
+        for row in sorted(observed):
+            print(format_row(row, observed[row]))
+        return 0
+
+    new = sorted(k for k in observed if observed[k] > expected.get(k, 0))
+    stale = sorted(k for k in expected if observed.get(k, 0) < expected[k])
+    if new or stale:
+        report(new, stale, observed, expected, locations)
+        return 1
+    print("check-skill-bash-blocks: OK (%d files, %d bash blocks, %d hits match the baseline)"
+          % (len(files), blocks, sum(observed.values())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

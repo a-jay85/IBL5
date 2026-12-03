@@ -1,6 +1,6 @@
 ---
 description: ADR-0317. bin/check-playwright-weak-assertions flags three weak Playwright assertion shapes on the lines a pull request adds, and static-guards runs it against the PR base commit.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # ADR-0317: Gate weak Playwright assertions on added lines
@@ -23,7 +23,7 @@ last_verified: 2026-12-02
 
 A locator that names data counts as content unless it targets a header: `getByText`, `getByLabel`, a literal `getByRole` name or `hasText`, an `href` selector, or an attribute value holding a digit. `no-content-assertion` skips a test that calls its own `assert*` or `expect*` helper. The PHP and console error checks do not count as such a helper. The two presence rules skip `ibl5/tests/e2e/smoke/` and `ibl5/tests/e2e/security/`.
 
-`--pr` judges only what the pull request adds. `no-content-assertion` judges a test only when the PR adds its `test(` line or one of its assertion lines. The base is `--base`, then `branch.<current>.iblBase`, then `origin/master`. The gate exits 2 when the base does not resolve to a commit. The `static-guards` job in `.github/workflows/tests.yml` fetches the PR base commit at depth 1 and runs `--pr --base` against it. The step is skipped on a push. The marker `// e2e-hygiene-allow: <reason of 20+ chars>` on the flagged line, or the line above, suppresses a hit. `bin/test-check-playwright-weak-assertions` pins the behavior.
+`--pr` judges only what the pull request adds. `no-content-assertion` judges a test only when the PR adds its `test(` line or one of its assertion lines. A renamed spec is diffed against its old path, so a move alone flags nothing. The base is `--base`, then `branch.<current>.iblBase`, then `origin/master`. The gate exits 2 when the base does not resolve to a commit. The `static-guards` job in `.github/workflows/tests.yml` fetches the PR base commit at depth 1 and runs `--pr --base` against it. The step is skipped on a push. The marker `// e2e-hygiene-allow: <reason of 20+ chars>` on the flagged line, or the line above, suppresses a hit. `bin/test-check-playwright-weak-assertions` pins the behavior.
 
 ## Alternatives Considered
 

@@ -459,6 +459,17 @@ pr_case pr_assertion_added fx_4347746296 w_assert flows/a.spec.ts 1 +no-content-
 pr_case pr_non_assertion_added fx_4347746296 w_touched flows/a.spec.ts 0
 pr_case pr_deletion_only b_extra fx_4352753162 flows/a.spec.ts 0
 pr_case pr_root_spec fx_status_content w_added root.spec.ts 1 +uncounted-first
+mv_case() {  # mv_case <case> <work-cmd> <check args...>: git mv flows/a.spec.ts to b.spec.ts, then write <work-cmd> there
+  local name="$1" work="$2" d fl; shift 2; want "$name" || return 0
+  d=$(mk_repo "$name"); fl="ibl5/tests/e2e/flows"
+  w_untouched > "$d/$fl/a.spec.ts"; commit_all "$d" base
+  git -C "$d" mv "$fl/a.spec.ts" "$fl/b.spec.ts"; $work > "$d/$fl/b.spec.ts"
+  run_gate "$d" --pr --base HEAD; check "$name" "$@"
+}
+w_renamed_added() { before_last "$(w_untouched)" "  await expect(page.locator('.stat-block').first()).toBeVisible();"; }
+mv_case pr_rename_pure w_untouched 0
+mv_case pr_rename_new_weak_line w_renamed_added 1 =uncounted-first:1 -no-content-assertion \
+  "~ibl5/tests/e2e/flows/b.spec.ts:18: [uncounted-first] await expect(page.locator('.stat-block').first()).toBeVisible();"
 arg_case() {  # arg_case <case> <gate-arg> <check args...>
   local name="$1" arg="$2" d; shift 2; want "$name" || return 0
   d=$(mk_repo "$name"); fx_first_counted > "$d/ibl5/tests/e2e/flows/a.spec.ts"; commit_all "$d" base

@@ -74,10 +74,20 @@ scan_scope_collect_files "$ROOT" 'ibl5/tests/e2e/*.spec.ts' "$E2E_DIR" '*.spec.t
 FILES=(${SCAN_SCOPE_FILES[@]+"${SCAN_SCOPE_FILES[@]}"})
 [ ${#FILES[@]} -eq 0 ] && { echo "PASS: no Playwright spec files to scan."; exit 0; }
 
+RENAMES=""
+if [ "$SCAN_SCOPE_MODE" = pr ]; then
+  RENAMES=$(git -C "$ROOT" diff -M --name-status --diff-filter=R --no-color --no-ext-diff "$SCAN_SCOPE_BASE_REF") || exit 2
+fi
+
 # added_lines <relpath>: prints ",n1,n2,...," for lines added vs SCAN_SCOPE_BASE_REF.
 added_lines() {
   local rel="$1" out="," diff_out hdr start cnt k
-  diff_out=$(git -C "$ROOT" diff -U0 --no-color --no-ext-diff "$SCAN_SCOPE_BASE_REF" -- "$rel") || exit 2
+  local status old new paths=("$rel")
+  # A renamed file needs both paths in the pathspec, or git counts every line as added.
+  while IFS=$'\t' read -r status old new; do
+    if [ "$new" = "$rel" ]; then paths=("$old" "$new"); fi
+  done <<< "$RENAMES"
+  diff_out=$(git -C "$ROOT" diff -M -U0 --no-color --no-ext-diff "$SCAN_SCOPE_BASE_REF" -- "${paths[@]}") || exit 2
   while IFS= read -r hdr; do
     if [[ $hdr =~ ^@@\ -[0-9]+(,[0-9]+)?\ \+([0-9]+)(,([0-9]+))?\ @@ ]]; then
       start=${BASH_REMATCH[2]}; cnt=${BASH_REMATCH[4]:-1}

@@ -605,6 +605,15 @@ def _record_outcome(state_dir, slug, fid, *, pr_number, run_id, version, diff, f
         log("phase5.5 fidelity: delta record: skipped (no state dir)")
         return
     if fid.get("carried_forward"):
+        # A reused anchor verdict that remediation then acted on no longer matches the tree.
+        reuse_remediated = (fid.get("carry_reason") == ANCHOR_REUSE_REASON
+                            and not _body_only_rounds(fid)
+                            and bool(fid.get("remediation_sha") or fid.get("rounds_completed")
+                                     or fid.get("rounds")))
+        if reuse_remediated:
+            clear_record(state_dir, slug)
+            log("phase5.5 fidelity: delta record: cleared (remediated after anchor reuse)")
+            return
         log("phase5.5 fidelity: delta record: kept (carried forward)")
         return
 

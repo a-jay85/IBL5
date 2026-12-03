@@ -4973,6 +4973,8 @@ def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug,
                                                res.degraded_agents, gates, this_run))
         fid_arm = (prior.get("fidelity") if "fidelity" in res.reused_from
                    else reviewcache.vet_fidelity(res.fidelity, this_run))
+        if (getattr(res, "fidelity", None) or {}).get("carry_reason") == "anchor-per-file-match":
+            fid_arm = None  # an anchor reuse produces no review-cache arm
         if fid_arm and "fidelity" not in res.reused_from and body_hash:
             fid_arm = dict(fid_arm, body_hash=body_hash)   # the prose check 4 graded
         if fid_arm and "fidelity" not in res.reused_from:
@@ -5231,7 +5233,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         verdict, err, delta_info = delta_hit
     log(f"phase5.5 fidelity: verdict={verdict or 'INDETERMINATE'}"
         + (f" error={err}" if err else "") + f" reviewed_tree={reviewed_tree[:12]}"
-        + (" review_kind=delta" if delta_info else ""))
+        + (" review_kind=delta" if delta_info.get("review_kind") == "delta" else ""))
     res.fidelity = {"verdict_1": verdict, "error_kind": err or None,
                     "reviewed_tree": reviewed_tree,
                     "verdict_path": fidelity.verdict_path(pr),
@@ -5241,6 +5243,8 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     "rounds": [], "rounds_completed": 0,
                     "backlog_issue_numbers": [],
                     "diff_id": diff_id, "own_id": own_id, "plan_hash": plan_hash, **delta_info}
+    if delta_info.get("carry_reason") == "anchor-per-file-match":
+        res.reused_from["fidelity"] = delta_info["carried_from"]
     # Shadow-mode arming record (procedure 6f). Set after the wholesale replacement above;
     # nothing on the verdict, remediation or arming path reads it.
     res.fidelity["shadow"] = (

@@ -139,7 +139,11 @@ If already fixed: `bin/backlog close <n> "<command + excerpt>"`, then:
 bin/backlog burndown-record <ledger> <n> status=closed-fixed
 ```
 
-**Route.** Apply `.claude/rules/work-triage.md` (cite it; do not restate its bar). An
+**Route.** First read the item's `.fold_into` and `.depends_on`. If either is non-empty, the item
+cannot ship ad-hoc, because it shares files with a queued plan. Send it to the plan route,
+where `burndown-prompt` reads both fields. The skip forms below still apply.
+
+For every other item, apply `.claude/rules/work-triage.md` (cite it; do not restate its bar). An
 item you cannot do gets one of four skip forms, then report why:
 
 - Already tracked by a different issue `<m>`: close this one with a comment that points
@@ -199,7 +203,8 @@ Never pass `--tier-ok` yourself, and never fire an item a second time.
 A run that prints `burndown-fire: plan-now accepted` and no `burndown-fire: recorded` line fired the plan and then failed the ledger write. Report it, and never record that item as skipped.
 A run that prints neither line stopped before firing. Record `status=skipped why=burndown-fire exit <code>` for it.
 
-**Ad-hoc route.** `bin/wt-new <slug>` (base master). Spawn one
+**Ad-hoc route.** Never use it for an item with a non-empty `.fold_into` or `.depends_on`.
+`bin/wt-new <slug>` (base master). Spawn one
 `Agent(subagent_type: "sonnet-5-5")` per ad-hoc item with `model` omitted. Items with path refs hold
 disjoint paths, so spawn them in one message. The helper prompt carries: the absolute
 worktree path, the issue body, the liveness evidence, the paths it may touch, and these

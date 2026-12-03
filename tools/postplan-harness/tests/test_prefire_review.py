@@ -285,6 +285,21 @@ def test_retain_prior_keeps_distinct_findings_sharing_a_line():
     assert out_f == [second, review]
 
 
+def test_retain_prior_scored_rows_follow_kept_findings_only():
+    # a dropped `fixed` prior's row stays gone while another prior on its file is kept
+    fixed, open_ = _f("a.php", 1), _f("a.php", 5)
+    disp = [{"path": "a.php", "line": 1, "action": "fixed", "reason": "guarded"}]
+    out_f, out_s = pr.retain_prior(_prior([fixed, open_], {"a.php": "1"}), {"a.php": "changed"},
+                                   [], [], disp)
+    assert out_f == [open_] and out_s == [_scored(open_)]
+    # a same-line re-find with a new score leaves one row for that line, the current one
+    refound = _f("a.php", 1, score=95)
+    out_f, out_s = pr.retain_prior(_prior([fixed, open_], {"a.php": "1"}), {"a.php": "1"},
+                                   [refound], [_scored(refound)], [])
+    assert out_f == [refound, open_]
+    assert out_s == [_scored(refound), _scored(open_)]
+
+
 # --- runner --mode prefire-review ----------------------------------------------
 
 import argparse  # noqa: E402

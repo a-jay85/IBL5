@@ -223,21 +223,18 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
     # Current findings with no same-line prior twin: each may absorb one prior whose line shifted.
     prior_keys = {key(f) for f in prior_findings}
     moved = Counter((f.path, f.body) for f in findings if key(f) not in prior_keys)
-    kept_paths: set[str] = set()
-    moved_rows: set[tuple] = set()
+    # Only a prior appended below brings its scored row back.
+    kept_rows: set[tuple] = set()
     for i, f in enumerate(open_priors):
         if i in absorbed:
             continue
         if changed(f) and moved[(f.path, f.body)] > 0:  # retain-moved
             moved[(f.path, f.body)] -= 1
-            moved_rows.add((*key(f), f.body[:160]))
             continue
         out_f.append(f)
-        kept_paths.add(f.path)
+        kept_rows.add((*key(f), f.body[:160]))
     for s in prior_scored:
         row = (s.get("source"), s.get("path"), s.get("line"), s.get("body_head"))
-        if row in moved_rows:
-            continue
-        if s.get("path") in kept_paths and s not in out_s:
+        if row in kept_rows and s not in out_s:
             out_s.append(s)
     return out_f, out_s

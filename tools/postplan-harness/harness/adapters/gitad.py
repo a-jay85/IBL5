@@ -489,11 +489,16 @@ class LiveGit:
         mb = self._run("merge-base", base, "HEAD").strip()
         return mb or base
 
-    def diff_vs_base(self, base: str = "origin/master") -> str:
+    def diff_vs_base(self, base: str = "origin/master", target: str | None = None) -> str:
         # merge-base → WORKING TREE: committed + staged + unstaged, and (after
         # stage_all) untracked. `base...HEAD` alone drops the dirty tree, which
         # turns every post-plan-now invocation into a false "nothing to ship".
-        return self._run("diff", self._merge_base(base))
+        # `target` swaps the working-tree endpoint for a commit (the pre-fire
+        # review's synthetic commit of the dirty tree, whose only parent is HEAD).
+        mb = self._merge_base(base)
+        if target is not None:  # diff-target
+            return self._run("diff", mb, target)
+        return self._run("diff", mb)
 
     def own_change_diff(self, base: str = "origin/master") -> str:
         # Same range as diff_vs_base, one context line. Feeds the own-change id,
@@ -514,8 +519,9 @@ class LiveGit:
         base's commit. A dirty, never-committed worktree must not borrow master's subject."""
         return self._run("log", "-1", "--format=%s", f"{self._merge_base(base)}..HEAD").strip()
 
-    def changed_files(self, base: str = "origin/master") -> list[str]:
-        vs_base = self._run("diff", "--name-only", self._merge_base(base)).strip()
+    def changed_files(self, base: str = "origin/master", target: str | None = None) -> list[str]:
+        ends = (self._merge_base(base),) if target is None else (self._merge_base(base), target)
+        vs_base = self._run("diff", "--name-only", *ends).strip()
         untracked = self._run("ls-files", "--others", "--exclude-standard").strip()
         out: list[str] = []
         for chunk in (vs_base, untracked):
@@ -569,9 +575,9 @@ class LiveGit:
         except (OSError, UnicodeDecodeError):
             return None
 
-    def modified_files(self, base: str = "origin/master") -> list[str]:
-        out = self._run("diff", "--diff-filter=M", "--name-only",
-                        self._merge_base(base)).strip()
+    def modified_files(self, base: str = "origin/master", target: str | None = None) -> list[str]:
+        ends = (self._merge_base(base),) if target is None else (self._merge_base(base), target)
+        out = self._run("diff", "--diff-filter=M", "--name-only", *ends).strip()
         return [f for f in out.splitlines() if f]
 
     def commit_all(self, message: str) -> str:

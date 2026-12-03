@@ -1,0 +1,242 @@
+"""Pre-fire review record: synthetic commit, carry predicate, record IO, dispositions,
+first-run retention, and the runner's --mode prefire-review writer."""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness import fidelity, prefire_review as pr, review_depth
+from harness.adapters.gitad import LiveGit
+from harness.state import Finding
+
+
+# --- temp repo helpers -------------------------------------------------------
+
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def _repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "commit.gpgsign", "false")
+    (repo / "a.txt").write_text("one\ntwo\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/master", "HEAD")
+    _git(repo, "checkout", "-qb", "feat-x")
+    (repo / "a.txt").write_text("one\ntwo\nthree\n")
+    _git(repo, "commit", "-qam", "branch work")
+    return repo
+
+
+def _dirty(repo):
+    (repo / "a.txt").write_text("one\ntwo\nthree\nfour\n")
+    (repo / "new.txt").write_text("untracked\n")
+
+
+def _snapshot(repo):
+    index = _git(repo, "rev-parse", "--git-path", "index").strip()
+    if not os.path.isabs(index):
+        index = os.path.join(str(repo), index)
+    with open(index, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    return (_git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain"), digest,
+            _git(repo, "for-each-ref"))
+
+
+def test_synth_diff_id_matches_committed_tree(tmp_path):
+    repo = _repo(tmp_path)
+    _dirty(repo)
+    git = LiveGit(str(repo))
+    synth = pr.synth_commit(str(repo))
+    synth_id = fidelity.diff_patch_id(git.diff_vs_base(target=synth))
+    assert "new.txt" in git.diff_vs_base(target=synth)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "phase 2")
+    assert synth_id and synth_id == fidelity.diff_patch_id(git.diff_vs_base())
+
+
+def test_synth_commit_leaves_worktree_untouched(tmp_path):
+    repo = _repo(tmp_path)
+    _dirty(repo)
+    before = _snapshot(repo)
+    pr.synth_commit(str(repo))
+    assert _snapshot(repo) == before
+
+
+def test_diff_vs_base_default_unchanged(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("one\ntwo\nthree\ndirty\n")
+    git = LiveGit(str(repo))
+    diff = git.diff_vs_base()
+    assert "+dirty" in diff and "+three" in diff
+    assert diff == _git(repo, "diff", _git(repo, "merge-base", "origin/master", "HEAD").strip())
+
+
+# --- carry predicate ---------------------------------------------------------
+
+def _key(**kw):
+    base = dict(slug="feat-x", diff_id="pid1", plan_hash="ph1", review_version="rv1",
+                depth=review_depth.STANDARD, stacked=False, fix_title=False)
+    base.update(kw)
+    return pr.CarryKey(**base)
+
+
+ARM = {"run_id": "prefire-1", "gates": {"A": True}, "findings": [], "scored_findings": [],
+       "degraded_agents": []}
+
+
+def _record(**kw):
+    doc = {"schema": pr.SCHEMA_VERSION, "slug": "feat-x", "branch": "feat-x", "diff_id": "pid1",
+           "plan_hash": "ph1", "review_version": "rv1", "depth": review_depth.STANDARD,
+           "root_cause_checked": False, "review": ARM}
+    doc.update(kw)
+    return doc
+
+
+def test_predicate_accepts_exact_match():
+    assert pr.carry_predicate(_record(), _key()) == (ARM, "")
+
+
+def test_predicate_accepts_deep_record_on_standard_run():
+    assert pr.carry_predicate(_record(depth=review_depth.DEEP), _key()) == (ARM, "")
+
+
+def test_predicate_declines_missing_record():
+    assert pr.carry_predicate(None, _key()) == (None, "no pre-fire record")
+
+
+def test_predicate_declines_plan_blind():
+    assert pr.carry_predicate(_record(), _key(plan_hash="")) == (None, "plan-blind run")
+
+
+def test_predicate_declines_other_branch():
+    arm, reason = pr.carry_predicate(_record(branch="other", slug="other"), _key())
+    assert arm is None and reason.startswith("record for branch")
+
+
+def test_predicate_declines_stacked():
+    assert pr.carry_predicate(_record(), _key(stacked=True)) == (None, "stacked branch")
+
+
+def test_predicate_declines_diff_mismatch():
+    assert pr.carry_predicate(_record(), _key(diff_id="pid2")) == \
+        (None, "diff changed since pre-fire review")
+    assert pr.carry_predicate(_record(), _key(diff_id="")) == \
+        (None, "diff changed since pre-fire review")
+
+
+def test_predicate_declines_plan_changed():
+    assert pr.carry_predicate(_record(), _key(plan_hash="ph2")) == (None, "plan changed")
+
+
+def test_predicate_declines_review_version():
+    assert pr.carry_predicate(_record(), _key(review_version="rv2")) == (None, "review code changed")
+
+
+def test_predicate_declines_depth_mismatch():
+    arm, reason = pr.carry_predicate(_record(), _key(depth=review_depth.DEEP))
+    assert arm is None and reason.startswith("review depth")
+
+
+def test_predicate_declines_no_root_cause():
+    arm, reason = pr.carry_predicate(_record(), _key(fix_title=True))
+    assert arm is None and "root-cause" in reason
+    assert pr.carry_predicate(_record(root_cause_checked=True), _key(fix_title=True)) == (ARM, "")
+
+
+def test_predicate_declines_no_arm():
+    assert pr.carry_predicate(_record(review=None), _key()) == (None, "no review arm")
+
+
+# --- record IO ---------------------------------------------------------------
+
+def test_load_rejects_malformed(tmp_path):
+    state = str(tmp_path)
+    path = pr.record_path(state, "feat-x")
+    with open(path, "w") as fh:
+        fh.write("{not json")
+    doc, reason = pr.load(state, "feat-x")
+    assert doc is None and reason.startswith("unreadable record")
+    with open(path, "w") as fh:
+        json.dump([1, 2], fh)
+    assert pr.load(state, "feat-x") == (None, "record schema mismatch")
+    with open(path, "w") as fh:
+        json.dump({"schema": 0}, fh)
+    assert pr.load(state, "feat-x") == (None, "record schema mismatch")
+    pr.save(state, "feat-x", _record())
+    assert pr.load(state, "feat-x") == (_record(), "")
+    pr.consume(state, "feat-x")
+    assert pr.load(state, "feat-x") == (None, "no pre-fire record")
+
+
+def _disp_file(tmp_path, data):
+    p = tmp_path / "disp.json"
+    p.write_text(json.dumps(data))
+    return str(p)
+
+
+def test_dispositions_rejects_near_miss(tmp_path):
+    good = {"path": "a.php", "line": 3, "action": "declined", "reason": "out of scope"}
+    assert pr.parse_dispositions(_disp_file(tmp_path, [good])) == [good]
+    for bad in ({"dispositions": [good]}, [dict(good, line="12")], [dict(good, action="skip")],
+                [dict(good, action="Declined")], ["a.php:3 declined"]):
+        with pytest.raises(ValueError):
+            pr.parse_dispositions(_disp_file(tmp_path, bad))
+
+
+# --- retain_prior ------------------------------------------------------------
+
+def _f(path, line, score=90):
+    return Finding(source="code-review", agent="A", path=path, line=line, body=f"bug {path}:{line}",
+                   score=score, label="important")
+
+
+def _scored(f):
+    return {"source": f.source, "agent": f.agent, "path": f.path, "line": f.line,
+            "score": f.score, "label": f.label, "body_head": f.body[:160]}
+
+
+def _prior(findings, per_file):
+    return {"per_file": per_file,
+            "review": {"run_id": "prefire-1", "gates": {"A": True},
+                       "findings": [dataclasses.asdict(f) for f in findings],
+                       "scored_findings": [_scored(f) for f in findings], "degraded_agents": []}}
+
+
+def test_retain_prior_keeps_declined_and_unmarked():
+    declined, unmarked, refound = _f("a.php", 1), _f("b.php", 2), _f("c.php", 3)
+    prior = _prior([declined, unmarked, refound], {"a.php": "1", "b.php": "2", "c.php": "3"})
+    disp = [{"path": "a.php", "line": 1, "action": "declined", "reason": "not a bug"}]
+    out_f, out_s = pr.retain_prior(prior, {"a.php": "1x", "b.php": "2x", "c.php": "3"},
+                                   [_f("c.php", 3)], [_scored(refound)], disp)
+    keys = [(f.path, f.line) for f in out_f]
+    assert sorted(keys) == [("a.php", 1), ("b.php", 2), ("c.php", 3)]
+    assert len(keys) == len(set(keys))
+    assert {s["path"] for s in out_s} == {"a.php", "b.php", "c.php"}
+
+
+def test_retain_prior_keeps_fixed_when_file_unchanged():
+    fixed = _f("a.php", 1)
+    prior = _prior([fixed], {"a.php": "1"})
+    disp = [{"path": "a.php", "line": 1, "action": "fixed", "reason": "guarded"}]
+    out_f, _ = pr.retain_prior(prior, {"a.php": "1"}, [], [], disp)
+    assert [(f.path, f.line) for f in out_f] == [("a.php", 1)]
+    out_f, out_s = pr.retain_prior(prior, {"a.php": "changed"}, [], [], disp)
+    assert out_f == [] and out_s == []
+    # an unmarked finding on a changed file still survives
+    out_f, _ = pr.retain_prior(prior, {"a.php": "changed"}, [], [], [])
+    assert [(f.path, f.line) for f in out_f] == [("a.php", 1)]

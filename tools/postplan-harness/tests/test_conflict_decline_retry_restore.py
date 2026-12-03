@@ -18,7 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness.adaptations import parse_justifications
 from harness.conflict import (
     EARLIER_EDITS_NOTE,
+    RETRY_RESTORED_NOTE,
     ConflictResolutionResult,
+    _unmerged_stages,
     inventory_conflicts,
     resolve_all,
     resolve_one,
@@ -310,3 +312,123 @@ def test_round_without_edit_gets_no_earlier_edits_note(two_block):
     assert _run_one(llm, d, pre_sha, key) == (True, "")
     assert "Previous round failed: call_tooled raised: boom" in llm.calls[1]["prompt"]
     assert EARLIER_EDITS_NOTE not in llm.calls[1]["prompt"]
+
+
+# ── The decline retry starts from the pre-attempt file ───────────────────────
+
+def _drop_master_line(cwd):
+    _resolve_block(1, "branch eleven\n")(cwd)
+
+
+def _case_a(d, pre_sha, key):
+    """Sonnet drops a master line and declines; Opus then merges."""
+    before = _read_bytes(os.path.join(d, "f.txt"))
+    llm = _ScriptedLlm([(_drop_master_line, "FAILED"), (_write_merged, "RESOLVED")])
+    result = _run_all(llm, d, pre_sha, key)
+    assert result.success, result.reason
+    assert llm.models == ["sonnet", "opus"]
+    return before, llm
+
+
+def test_decline_retry_starts_from_pre_attempt_bytes(two_block):
+    before, llm = _case_a(*two_block)
+    assert llm.calls[1]["bytes"] == before
+
+
+def test_decline_retry_prompt_says_edits_were_undone(two_block):
+    _, llm = _case_a(*two_block)
+    assert RETRY_RESTORED_NOTE.strip() in llm.calls[1]["prompt"]
+
+
+def test_decline_retry_after_unresolved_round_succeeds(two_block):
+    d, pre_sha, key = two_block
+    llm = _ScriptedLlm([
+        (_resolve_both, "done"),
+        (None, "FAILED"),
+        (_write_merged, "RESOLVED"),
+    ])
+    result = _run_all(llm, d, pre_sha, key)
+    assert result.success, result.reason
+    assert llm.models == ["sonnet", "sonnet", "opus"]
+    assert _marker_count(llm.calls[2]["bytes"]) == 2
+
+
+def test_decline_retry_restores_modify_delete_survivor(modify_delete):
+    d, pre_sha, key = modify_delete
+    survivor = _read_bytes(os.path.join(d, "f.txt"))
+    llm = _ScriptedLlm([
+        (lambda cwd: _write(cwd, "f.txt", "garbage\n"), "FAILED"),
+        (None, "RESOLVED"),
+    ])
+    result = _run_all(llm, d, pre_sha, key, stages=frozenset({1, 3}))
+    assert result.success, result.reason
+    assert llm.models == ["sonnet", "opus"]
+    assert llm.calls[1]["bytes"] == survivor
+
+
+# ── The retry is refused on unknown state ────────────────────────────────────
+
+def _assert_refused(result, llm):
+    assert not result.success
+    assert result.reason.startswith("decline retry refused: f.txt: "), result.reason
+    assert result.decline_retries == 0
+    assert llm.models == ["sonnet"]
+
+
+def test_decline_retry_refused_when_index_stages_changed(two_block):
+    d, pre_sha, key = two_block
+
+    def resolve_and_stage(cwd):
+        _resolve_both(cwd)
+        _sh(cwd, "add", "--", "f.txt")
+
+    llm = _ScriptedLlm([(resolve_and_stage, "FAILED")])
+    result = _run_all(llm, d, pre_sha, key)
+    _assert_refused(result, llm)
+    assert result.reason.startswith("decline retry refused: f.txt: index stages changed")
+
+
+def test_decline_retry_refused_when_other_path_touched(two_block):
+    d, pre_sha, key = two_block
+
+    def touch_other(cwd):
+        with open(os.path.join(cwd, "other.txt"), "a") as fh:
+            fh.write("extra\n")
+
+    llm = _ScriptedLlm([(touch_other, "FAILED")])
+    result = _run_all(llm, d, pre_sha, key)
+    _assert_refused(result, llm)
+    assert "first attempt touched other paths" in result.reason
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_decline_retry_refused_when_restore_write_fails(two_block):
+    d, pre_sha, key = two_block
+    target = os.path.join(d, "f.txt")
+
+    def edit_then_lock(cwd):
+        _drop_master_line(cwd)
+        os.chmod(target, 0o444)
+
+    llm = _ScriptedLlm([(edit_then_lock, "FAILED")])
+    try:
+        result = _run_all(llm, d, pre_sha, key)
+    finally:
+        os.chmod(target, 0o644)
+    _assert_refused(result, llm)
+    assert "restore failed" in result.reason
+
+
+def test_unmerged_stages_ignores_sibling_path():
+    listing = ("100644 aaa 1\tf.txt\n100644 bbb 2\tf.txt.bak\n100644 ccc 3\tf.txt\n"
+               "100644 ddd 2\tdir/f.txt\nwarning: not a stage line\n")
+    assert _unmerged_stages(listing, "f.txt") == frozenset({1, 3})
+
+
+def test_no_decline_retry_when_retries_exhausted(two_block):
+    d, pre_sha, key = two_block
+    llm = _ScriptedLlm([(None, "FAILED")])
+    result = _run_all(llm, d, pre_sha, key, retries=0)
+    assert not result.success
+    assert result.reason.startswith("resolver declined: f.txt")
+    assert llm.models == ["sonnet"]

@@ -1056,6 +1056,41 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     return new_body, True
 
 
+_TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
+_DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_BARE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*$")
+
+
+def strip_truncation_hedge(body: str) -> tuple[str, int]:
+    """Drop PR-copy sentences that hedge about a truncated diff.
+
+    The Phase 2 writer sees a DIFF TRUNCATED note when the branch diff passes
+    PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
+    shown because the diff was truncated"). The fidelity reviewer reads the full
+    diff and flags every such sentence as a false body claim. A sentence counts
+    when it holds both a `truncat*` word and the word `diff`; a line left with only
+    a bullet marker is removed. The runner calls this only when the prompt's diff
+    was truncated, so a PR about table truncation keeps its wording otherwise.
+    Returns `(new_body, sentences_dropped)`.
+    """
+    out: list[str] = []
+    dropped = 0
+    for line in body.split("\n"):
+        if not (_TRUNC_WORD_RE.search(line) and _DIFF_WORD_RE.search(line)):
+            out.append(line)
+            continue
+        parts = _SENTENCE_SPLIT_RE.split(line)
+        kept = [p for p in parts
+                if not (_TRUNC_WORD_RE.search(p) and _DIFF_WORD_RE.search(p))]
+        dropped += len(parts) - len(kept)
+        new_line = " ".join(kept)
+        if _BARE_BULLET_RE.match(new_line):
+            continue
+        out.append(new_line)
+    return "\n".join(out), dropped
+
+
 # The runner's CLEARED sentinel. "covered by", never "verified by": the fidelity
 # reviewer's check 4c reads "verified by" as an unevidenced claim that a test run
 # happened, and its remediator then rewrote the line and dropped the sentinel (#2489).

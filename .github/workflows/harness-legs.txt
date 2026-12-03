@@ -167,6 +167,7 @@
 2 bin/test-bug-pipeline-test-env
 2 bin/test-automouse-repeat-failure
 2 bin/test-check-registry-trigger-rows
+2 bin/test-check-skill-bash-blocks
 2 bin/test-check-test-case-conventions
 2 ibl5/bin/test-flake-ledger
 1 bin/test-jsb-parity-watch

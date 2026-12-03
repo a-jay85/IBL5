@@ -206,9 +206,19 @@ class WaiversProcessor implements WaiversProcessorInterface
             return ['success' => false, 'error' => 'Player not found.'];
         }
 
+        $team = $this->teamIdentityRepo->getTeamByName($teamName);
+        if ($team === null) {
+            return ['success' => false, 'error' => 'Team not found.'];
+        }
+
+        $season = $this->season ?? \Season\SharedSeason::get($this->db);
+        if (!$this->repository->isPlayerDroppableByTeam($playerID, $team['teamid'], $season)) {
+            return ['success' => false, 'error' => 'You can only waive players shown on your waive list.'];
+        }
+
         $timestamp = $this->clock->now();
 
-        if (!$this->repository->dropPlayerToWaivers($playerID, $timestamp)) {
+        if (!$this->repository->dropPlayerToWaivers($playerID, $team['teamid'], $season, $timestamp)) {
             return ['success' => false, 'error' => 'Failed to drop player to waivers. Please try again.'];
         }
 
@@ -253,6 +263,10 @@ class WaiversProcessor implements WaiversProcessorInterface
         }
 
         $season = $this->season ?? \Season\SharedSeason::get($this->db);
+        if (!$this->repository->isPlayerSignable($playerID, $season)) {
+            return ['success' => false, 'error' => 'That player is not available to sign.'];
+        }
+
         $playerDataObj = PlayerDataConverter::arrayToPlayerData($player);
         $contractData = $this->determineContractDataFromPlayer($playerDataObj, $season);
         $playerSalary = $contractData['salary'];
@@ -276,7 +290,7 @@ class WaiversProcessor implements WaiversProcessorInterface
             return ['success' => false, 'error' => 'Team not found.'];
         }
 
-        if (!$this->repository->signPlayerFromWaivers($playerID, $team, $contractData)) {
+        if (!$this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $season)) {
             return ['success' => false, 'error' => "Oops, something went wrong. Post what you were trying to do in <A HREF=\"" . self::DISCORD_BUGS_CHANNEL_URL . "\">#site-bugs-and-to-do</A> and we'll fix it asap. Sorry!"];
         }
 

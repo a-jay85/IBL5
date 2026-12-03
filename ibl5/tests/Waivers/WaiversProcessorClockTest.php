@@ -22,10 +22,13 @@ class WaiversProcessorClockTest extends TestCase
         $pinnedNow = 1_700_000_000 + 86400 - 1;
 
         $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->method('isPlayerDroppableByTeam')->willReturn(true);
         $repo->expects(self::once())
             ->method('dropPlayerToWaivers')
-            ->with(1, $pinnedNow)
+            ->with(1, 7, self::anything(), $pinnedNow)
             ->willReturn(true);
+        $teamIdentity = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
+        $teamIdentity->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 7]);
 
         $validator = self::createStub(WaiversValidatorInterface::class);
         $validator->method('validateDrop')->willReturn(ValidationResult::success());
@@ -34,7 +37,7 @@ class WaiversProcessorClockTest extends TestCase
 
         $processor = new WaiversProcessor(
             $repo,
-            self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class),
+            $teamIdentity,
             $lookup,
             $validator,
             self::createStub(\Topics\News\NewsRepository::class),

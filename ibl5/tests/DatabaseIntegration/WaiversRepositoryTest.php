@@ -26,7 +26,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
     public function testDropPlayerToWaiversUpdatesRow(): void
     {
         $timestamp = 1700000000;
-        $result = $this->repo->dropPlayerToWaivers(1, $timestamp);
+        $result = $this->repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), $timestamp);
 
         self::assertTrue($result);
 
@@ -46,21 +46,19 @@ class WaiversRepositoryTest extends DatabaseTestCase
 
     public function testDropPlayerToWaiversReturnsFalseForUnknownPlayer(): void
     {
-        $result = $this->repo->dropPlayerToWaivers(99999, time());
+        $result = $this->repo->dropPlayerToWaivers(99999, 1, $this->seasonStub(), time());
 
         self::assertFalse($result);
     }
 
     public function testSignPlayerFromWaiversUpdatesRow(): void
     {
-        // First drop player 2 (free agent) to waivers
-        $this->repo->dropPlayerToWaivers(2, 1700000000);
-
-        // Now sign player 2 to Sharks (teamid=2)
+        // Seed player 2 is already waived; sign them to Sharks (teamid=2)
         $result = $this->repo->signPlayerFromWaivers(
             2,
             ['team_name' => 'Sharks', 'teamid' => 2],
-            ['hasExistingContract' => false, 'salary' => 500]
+            ['hasExistingContract' => false, 'salary' => 500],
+            $this->seasonStub()
         );
 
         self::assertTrue($result);
@@ -96,13 +94,14 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $stmt->close();
 
         // Drop to waivers first
-        $this->repo->dropPlayerToWaivers($pid, 1700000000);
+        $this->repo->dropPlayerToWaivers($pid, 1, $this->seasonStub(), 1700000000);
 
         // Sign with existing contract
         $result = $this->repo->signPlayerFromWaivers(
             $pid,
             ['team_name' => 'Sharks', 'teamid' => 2],
-            ['hasExistingContract' => true, 'salary' => 500]
+            ['hasExistingContract' => true, 'salary' => 500],
+            $this->seasonStub()
         );
 
         self::assertTrue($result);
@@ -136,7 +135,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $pid = 200020810;
         $this->insertTestPlayer($pid, 'DB Test Waive Stamp', ['teamid' => 3, 'ordinal' => 5, 'dc_teamid' => 3]);
 
-        $result = $this->repo->dropPlayerToWaivers($pid, 1700000000);
+        $result = $this->repo->dropPlayerToWaivers($pid, 3, $this->seasonStub(), 1700000000);
 
         self::assertTrue($result);
         $row = $this->fetchRosterStamp($pid);
@@ -153,7 +152,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $result = $this->repo->signPlayerFromWaivers(
             $pid,
             ['team_name' => 'Sharks', 'teamid' => 2],
-            ['hasExistingContract' => false, 'salary' => 500]
+            ['hasExistingContract' => false, 'salary' => 500],
+            $this->seasonStub()
         );
 
         self::assertTrue($result);
@@ -171,7 +171,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $result = $this->repo->signPlayerFromWaivers(
             $pid,
             ['team_name' => 'Sharks', 'teamid' => 2],
-            ['hasExistingContract' => true, 'salary' => 500]
+            ['hasExistingContract' => true, 'salary' => 500],
+            $this->seasonStub()
         );
 
         self::assertTrue($result);
@@ -197,5 +198,181 @@ class WaiversRepositoryTest extends DatabaseTestCase
         self::assertIsArray($row);
 
         return $row;
+    }
+
+    public function testDropRefusesPlayerOnAnotherTeam(): void
+    {
+        $pid = 200000001;
+        $this->insertTestPlayer($pid, 'DB Test Other Drop', [
+            'teamid' => 1, 'ordinal' => 100, 'droptime' => 0, 'dc_teamid' => 1,
+        ]);
+        $before = $this->fetchGuardedRow($pid);
+
+        $result = $this->repo->dropPlayerToWaivers($pid, 2, $this->seasonStub(), 1700000000);
+
+        self::assertFalse($result);
+        $after = $this->fetchGuardedRow($pid);
+        self::assertSame(100, $after['ordinal']);
+        self::assertSame($before['droptime'], $after['droptime']);
+        self::assertSame(1, $after['dc_teamid']);
+    }
+
+    public function testDropRefusesAlreadyWaivedPlayer(): void
+    {
+        $pid = 200000002;
+        $this->insertTestPlayer($pid, 'DB Test Waived Twice', [
+            'teamid' => 1, 'ordinal' => 1000, 'droptime' => 1600000000,
+        ]);
+
+        $result = $this->repo->dropPlayerToWaivers($pid, 1, $this->seasonStub(), 1700000000);
+
+        self::assertFalse($result);
+        self::assertSame(1600000000, $this->fetchGuardedRow($pid)['droptime']);
+    }
+
+    public function testDropAcceptsOwnRosteredPlayer(): void
+    {
+        $pid = 200000003;
+        $this->insertTestPlayer($pid, 'DB Test Own Drop', ['teamid' => 1, 'ordinal' => 100, 'droptime' => 0]);
+
+        $result = $this->repo->dropPlayerToWaivers($pid, 1, $this->seasonStub(), 1700000000);
+
+        self::assertTrue($result);
+        $row = $this->fetchGuardedRow($pid);
+        self::assertSame(1000, $row['ordinal']);
+        self::assertSame(1700000000, $row['droptime']);
+    }
+
+    public function testInSeasonSignRefusesRosteredPlayer(): void
+    {
+        $pid = 200000004;
+        $this->insertTestPlayer($pid, 'DB Test Poach', ['teamid' => 1, 'ordinal' => 100, 'salary_yr1' => 500]);
+
+        $result = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => false, 'salary' => 35],
+            $this->seasonStub()
+        );
+
+        self::assertFalse($result);
+        $row = $this->fetchGuardedRow($pid);
+        self::assertSame(1, $row['teamid']);
+        self::assertSame(500, $row['salary_yr1']);
+    }
+
+    public function testInSeasonSecondSignOfSamePlayerRefused(): void
+    {
+        $pid = 200000005;
+        $this->insertTestPlayer($pid, 'DB Test Double Sign', ['teamid' => 2, 'ordinal' => 1000]);
+        $contract = ['hasExistingContract' => false, 'salary' => 35];
+
+        $first = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Metros', 'teamid' => 1],
+            $contract,
+            $this->seasonStub()
+        );
+        $second = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            $contract,
+            $this->seasonStub()
+        );
+
+        self::assertTrue($first);
+        self::assertFalse($second);
+        self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
+    }
+
+    public function testInSeasonExistingContractSignRefusesRosteredPlayer(): void
+    {
+        $pid = 200000006;
+        $this->insertTestPlayer($pid, 'DB Test Keep Poach', ['teamid' => 1, 'ordinal' => 100]);
+
+        $result = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => true, 'salary' => 1500],
+            $this->seasonStub()
+        );
+
+        self::assertFalse($result);
+        $row = $this->fetchGuardedRow($pid);
+        self::assertSame(1, $row['teamid']);
+        self::assertSame(100, $row['ordinal']);
+    }
+
+    public function testOffseasonSignRefusesPlayerWithNextSeasonSalary(): void
+    {
+        $pid = 200000007;
+        $this->insertTestPlayer($pid, 'DB Test Under Contract', [
+            'teamid' => 1, 'ordinal' => 1000, 'cy' => 1, 'salary_yr2' => 500,
+        ]);
+
+        $result = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => false, 'salary' => 35],
+            $this->seasonStub(true)
+        );
+
+        self::assertFalse($result);
+        self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
+    }
+
+    public function testOffseasonSecondSignOfFreeAgentRefused(): void
+    {
+        // The low ordinal makes a wrong in-season rule refuse the first sign.
+        $pid = 200000008;
+        $this->insertTestPlayer($pid, 'DB Test Offseason FA', [
+            'teamid' => 2, 'ordinal' => 100, 'cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 0,
+        ]);
+        $contract = ['hasExistingContract' => false, 'salary' => 35];
+
+        $first = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Metros', 'teamid' => 1],
+            $contract,
+            $this->seasonStub(true)
+        );
+        $second = $this->repo->signPlayerFromWaivers(
+            $pid,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            $contract,
+            $this->seasonStub(true)
+        );
+
+        self::assertTrue($first);
+        self::assertFalse($second);
+        self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchGuardedRow(int $pid): array
+    {
+        $stmt = $this->db->prepare(
+            "SELECT teamid, ordinal, droptime, dc_teamid, salary_yr1 FROM ibl_plr WHERE pid = ?"
+        );
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return $row;
+    }
+
+    private function seasonStub(bool $offseason = false): \Season\Season
+    {
+        $season = self::createStub(\Season\Season::class);
+        $season->method('isOffseasonPhase')->willReturn($offseason);
+
+        return $season;
     }
 }

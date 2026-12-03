@@ -202,9 +202,8 @@ test.describe('Waivers: waive player', () => {
 //
 // The waiver add path assigns the picked free agent to getTeamByName(Team_Name),
 // so a tampered hidden Team_Name is the observable IDOR: unfixed, a logged-in user
-// can sign a free agent onto ANY team. (The waive/drop path drops purely by pid —
-// its team value is only used for the news-story/Discord text — so it is NOT a valid
-// fixed-vs-unfixed discriminator; the add path is.)
+// can sign a free agent onto ANY team. (The waive/drop path now refuses a player who
+// is not on the session team's waive list; this block exercises the add path.)
 //
 // This lives in this serial waiver-mutation owner file (not a standalone security/
 // spec) to avoid a fullyParallel cross-worker race on shared roster state. The forged

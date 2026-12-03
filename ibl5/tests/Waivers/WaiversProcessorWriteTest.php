@@ -48,6 +48,8 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessDropReturnsSuccessWhenRepoSucceeds(): void
     {
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
+        $this->repoStub->method('isPlayerDroppableByTeam')->willReturn(true);
         $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
         $this->repoStub->method('dropPlayerToWaivers')->willReturn(true);
@@ -101,6 +103,8 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessDropReturnsErrorWhenRepoFails(): void
     {
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
+        $this->repoStub->method('isPlayerDroppableByTeam')->willReturn(true);
         $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
         $this->repoStub->method('dropPlayerToWaivers')->willReturn(false);
@@ -139,6 +143,7 @@ class WaiversProcessorWriteTest extends TestCase
      */
     public function testProcessAddPassesContractSalaryToValidator(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'exp' => 3,
             'cy' => 0, 'cyt' => 0,
@@ -171,6 +176,7 @@ class WaiversProcessorWriteTest extends TestCase
      */
     public function testProcessAddPassesOffseasonVeteranMinimumToValidator(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'exp' => 3,
             'cy' => 0, 'cyt' => 0,
@@ -205,6 +211,7 @@ class WaiversProcessorWriteTest extends TestCase
      */
     public function testProcessAddOffseasonContractedPlayerPassesNextYearSalaryAndExpPlusOneVetMin(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'exp' => 3,
             'cy' => 1, 'cyt' => 3,
@@ -239,6 +246,7 @@ class WaiversProcessorWriteTest extends TestCase
      */
     public function testProcessAddPassesExistingContractSalaryAndOwnVeteranMinimum(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'exp' => 2,
             'cy' => 1, 'cyt' => 2,
@@ -269,6 +277,7 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessAddReturnsErrorWhenValidationFails(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
         ]);
@@ -282,6 +291,7 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessAddReturnsErrorWhenTeamNotFound(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
         ]);
@@ -296,6 +306,7 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessAddReturnsErrorWhenRepoSignFails(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
         ]);
@@ -311,6 +322,7 @@ class WaiversProcessorWriteTest extends TestCase
 
     public function testProcessAddReturnsSuccessWhenAllValid(): void
     {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
             'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
         ]);
@@ -322,5 +334,87 @@ class WaiversProcessorWriteTest extends TestCase
 
         self::assertTrue($result['success']);
         self::assertSame('player_added', $result['result'] ?? '');
+    }
+
+    // ============================================
+    // eligibility checks
+    // ============================================
+
+    public function testProcessDropRefusesPlayerNotEligibleForActingTeam(): void
+    {
+        $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
+        $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->method('isPlayerDroppableByTeam')->willReturn(false);
+        $repo->expects($this->never())->method('dropPlayerToWaivers');
+
+        $result = $this->buildProcessor($repo)->processDrop(1, 'Test Team', 3, 5000);
+
+        self::assertFalse($result['success']);
+        self::assertSame('You can only waive players shown on your waive list.', $result['error'] ?? '');
+    }
+
+    public function testProcessDropChecksEligibilityWithActingTeamId(): void
+    {
+        $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 7]);
+        $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->expects($this->once())->method('isPlayerDroppableByTeam')
+            ->with(1, 7, self::anything())
+            ->willReturn(true);
+        $repo->expects($this->once())->method('dropPlayerToWaivers')
+            ->with(1, 7, self::anything(), self::anything())
+            ->willReturn(true);
+
+        $result = $this->buildProcessor($repo)->processDrop(1, 'Test Team', 3, 5000);
+
+        self::assertTrue($result['success']);
+    }
+
+    public function testProcessDropReturnsTeamNotFoundWhenTeamMissing(): void
+    {
+        $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(null);
+        $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->expects($this->never())->method('isPlayerDroppableByTeam');
+
+        $result = $this->buildProcessor($repo)->processDrop(1, 'Fake Team', 3, 5000);
+
+        self::assertFalse($result['success']);
+        self::assertSame('Team not found.', $result['error'] ?? '');
+    }
+
+    public function testProcessAddRefusesIneligiblePlayerBeforeValidation(): void
+    {
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
+            'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
+        ]);
+        $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->method('isPlayerSignable')->willReturn(false);
+        $repo->expects($this->never())->method('signPlayerFromWaivers');
+        $validator = $this->createMock(WaiversValidatorInterface::class);
+        $validator->expects($this->never())->method('validateAdd');
+
+        $result = $this->buildProcessor($repo, $validator)->processAdd(1, 'Test Team', 5, 5, 3000);
+
+        self::assertFalse($result['success']);
+        self::assertSame('That player is not available to sign.', $result['error'] ?? '');
+    }
+
+    private function buildProcessor(
+        WaiversRepositoryInterface $repository,
+        ?WaiversValidatorInterface $validator = null
+    ): WaiversProcessor {
+        return new WaiversProcessor(
+            $repository,
+            $this->teamIdentityRepoStub,
+            $this->playerLookupRepoStub,
+            $validator ?? $this->validatorStub,
+            $this->newsServiceStub,
+            self::createStub(\mysqli::class)
+        );
     }
 }

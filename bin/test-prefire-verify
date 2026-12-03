@@ -472,7 +472,7 @@ case_shell_stage_rejects_unknown() {
     shell_case
     run_gate --stage shells
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, or all (got 'shells')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'shells')"
 }
 
 # write_plan <row-line>...  — each argument is a full table row.
@@ -1739,7 +1739,7 @@ test_xm_bad_stage_rejected() {
     new_case
     run_gate --stage exec_mutations
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, or all"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all"
 }
 
 # ---------------------------------------------------------------------------
@@ -2687,7 +2687,7 @@ test_stage_rejects_unknown_name_lists_pytest() {
     new_case
     run_gate --stage pytests
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, or all (got 'pytests')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'pytests')"
 }
 
 test_pytest_all_includes_pytest_stage() {

@@ -58,16 +58,21 @@ const (
 // 200-game seed blocks, shooting-three spanned 0.195 to 0.253 before and 0.207
 // to 0.265 after, and non-shooting 0.750 to 0.843 before and 0.730 to 0.828
 // after, so the fixture block's moves are seed noise.
+// Re-captured 2026-12-03: the pl-0035 port added the substitution sweep's
+// fixed draws, 50 or 60 on every foul. It changes no odds, only the stream.
+// Across six 200-game seed blocks, shooting-three spanned 0.190 to 0.250
+// before and 0.165 to 0.265 after, and late-game 0.033 to 0.092 before and
+// 0.018 to 0.098 after, so the fixture block's moves are seed noise.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.775, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.250, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.790, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.177, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.760, 0.10),
-	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
-	result.FoulSiteNonShootingBonus:  foulRateBand(0.007, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.110, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.725, 0.10),
+	result.FoulSiteLateGame:          foulRateBand(0.098, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.400, 0.10),
+	result.FoulSiteNonShootingBonus:  foulRateBand(0.015, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.160, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

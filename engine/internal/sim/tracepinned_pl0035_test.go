@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // pl0035In holds the entry fields the test reads from a pl-0035 record: the
@@ -24,27 +25,6 @@ type pl0035In struct {
 // pl0035Out holds the exit blowout flag.
 type pl0035Out struct {
 	Garbage int `json:"garbage_3401"`
-}
-
-// pl0035MinDraws is the sweep's draw floor when both teams sub automatically:
-// two teams, five slots each, five candidate rolls per slot. The draws above
-// the floor depend on player fields the capture does not hold, so the test
-// pins only the floor.
-const pl0035MinDraws = 2 * 5 * 5
-
-// pl0035MidGameMinDraws is the floor outside the windows where a slot can keep
-// its period starter or take its backup without a further roll: every slot
-// then takes a sixth draw.
-const pl0035MidGameMinDraws = 2 * 5 * 6
-
-// pl0035MidGame reports whether elapsed game seconds fall outside both the
-// starter windows (the first 240 seconds, and 1380 to 1680) and the backup
-// windows (1200 to 1440, and 2580 on).
-func pl0035MidGame(elapsed int) bool {
-	if elapsed < 240 || (elapsed > 1379 && elapsed < 1681) {
-		return false
-	}
-	return (elapsed < 1200 || elapsed > 1440) && elapsed < 2580
 }
 
 // TestTracePinnedPl0035BlowoutFlag replays every capture record through
@@ -85,19 +65,71 @@ func TestTracePinnedPl0035BlowoutFlag(t *testing.T) {
 		if in.Autosub1 != 1 || in.Autosub2 != 1 {
 			continue
 		}
-		if len(in.Rand) < pl0035MinDraws {
-			t.Fatalf("record %d: %d draws, want at least %d with both teams on auto-sub", i, len(in.Rand), pl0035MinDraws)
+		if len(in.Rand) < subSweepSlots*subSweepSlotRolls {
+			t.Fatalf("record %d: %d draws, want at least %d with both teams on auto-sub", i, len(in.Rand), subSweepSlots*subSweepSlotRolls)
 		}
-		if pl0035MidGame(gameElapsedSeconds(in.Period, in.Clock)) {
+		if subSweepMidGame(gameElapsedSeconds(in.Period, in.Clock)) {
 			midGame++
-			if len(in.Rand) < pl0035MidGameMinDraws {
+			if len(in.Rand) < subSweepSlots*(subSweepSlotRolls+1) {
 				t.Fatalf("record %d (period %d, clock %d): %d draws, want at least %d in the mid-game window",
-					i, in.Period, in.Clock, len(in.Rand), pl0035MidGameMinDraws)
+					i, in.Period, in.Clock, len(in.Rand), subSweepSlots*(subSweepSlotRolls+1))
 			}
 		}
 	}
 	if midGame == 0 {
 		t.Fatal("no record falls in the mid-game window; the capture no longer exercises the sixth draw")
+	}
+}
+
+// pl0035ExactSweeps is how many records take exactly the draws subSweepDraws
+// takes. The others take one to six more, for candidates whose energy, foul
+// count or injury counter the capture does not log.
+const pl0035ExactSweeps = 33
+
+// TestTracePinnedPl0035SweepDraws replays every record's draw stream through
+// subSweepDraws. Every draw it takes must be raw, equal the capture's draw at
+// that index, and carry the sim.subSweepDraws label mapped to FUN_005c6100.
+// The draw count must equal the record's count exactly on the records with no
+// state-dependent extra draw, and stay below it on the rest. The test fails
+// if the exact set shrinks.
+func TestTracePinnedPl0035SweepDraws(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
+	}
+	exact := 0
+	for i, rec := range c.Records {
+		var in pl0035In
+		if err := json.Unmarshal(rec.In, &in); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if in.Autosub1 != 1 || in.Autosub2 != 1 {
+			t.Fatalf("record %d: auto-sub flags %d/%d; the port assumes both teams sub automatically", i, in.Autosub1, in.Autosub2)
+		}
+		rr, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		n := subSweepDraws(rr, gameElapsedSeconds(in.Period, in.Clock))
+		draws := rr.Draws()
+		if len(draws) != n {
+			t.Fatalf("record %d: returned %d, logged %d draws", i, n, len(draws))
+		}
+		for k, d := range draws {
+			if d.API != "raw" || d.Value != in.Rand[k] || d.Caller != "sim.subSweepDraws" || DrawSites[d.Caller] != "FUN_005c6100" {
+				t.Fatalf("record %d draw %d = %+v (label %q), want raw %d from sim.subSweepDraws (FUN_005c6100)",
+					i, k, d, DrawSites[d.Caller], in.Rand[k])
+			}
+		}
+		switch {
+		case n == len(in.Rand):
+			exact++
+		case n > len(in.Rand):
+			t.Fatalf("record %d (period %d, clock %d): took %d draws, capture has %d", i, in.Period, in.Clock, n, len(in.Rand))
+		}
+	}
+	if exact != pl0035ExactSweeps {
+		t.Fatalf("%d records match the draw count exactly, want %d", exact, pl0035ExactSweeps)
 	}
 }
 
@@ -130,17 +162,17 @@ func TestBlowoutFlagBranches(t *testing.T) {
 	}
 }
 
-func TestPl0035MidGameWindow(t *testing.T) {
+func TestSubSweepMidGameWindow(t *testing.T) {
 	cases := []struct {
 		elapsed int
 		want    bool
 	}{
-		{0, false}, {239, false}, {240, true}, {1199, true}, {1200, false},
-		{1440, false}, {1441, false}, {1680, false}, {1681, true}, {2579, true}, {2580, false},
+		{0, false}, {240, false}, {241, true}, {1199, true}, {1200, false},
+		{1379, false}, {1380, false}, {1440, false}, {1441, false}, {1680, false}, {1681, true}, {2579, true}, {2580, false},
 	}
 	for _, tc := range cases {
-		if got := pl0035MidGame(tc.elapsed); got != tc.want {
-			t.Errorf("pl0035MidGame(%d) = %v, want %v", tc.elapsed, got, tc.want)
+		if got := subSweepMidGame(tc.elapsed); got != tc.want {
+			t.Errorf("subSweepMidGame(%d) = %v, want %v", tc.elapsed, got, tc.want)
 		}
 	}
 }

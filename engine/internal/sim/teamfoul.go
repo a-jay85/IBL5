@@ -94,6 +94,9 @@ func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defende
 	if p, ok := defense.playerAtSlot(slot); ok {
 		defender = p
 	}
+	// The substitution sweep runs right after the defender pick, before any
+	// free throw.
+	subSweepDraws(gs.rng, gameElapsedSeconds(gs.period, gs.clock))
 	shooting := isShootingFoul(draw, andOne, threePt, forced)
 	site := tag
 	if site == result.FoulSiteUnknown {

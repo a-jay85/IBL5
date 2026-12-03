@@ -127,6 +127,10 @@ def test_carry_saves_review_cache_arm(monkeypatch, tmp_path):
     assert arm["findings"] == _prefire_record()["review"]["findings"]
     assert arm["gates"] == STANDARD_GATES
     assert arm["run_id"] == os.path.basename(out)
+    # The carried tuple reports this run's gates, so the review checkpoint and log never
+    # carry the record's deep-only key.
+    assert f"phase4 gates={STANDARD_GATES} findings:" in _audit(res)
+    assert "'depth': 'deep'" not in _audit(res)
     # Second run: the review cache answers and nothing is posted.
     monkeypatch.setattr(runner, "_review_cache_context", lambda *a, **k: (KEY, dict(FILES)))
     out2 = str(tmp_path / "out-again")

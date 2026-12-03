@@ -19,7 +19,7 @@ class QueueSimSummaryStep implements PipelineStepInterface
 {
     public function __construct(
         private readonly \SimRecap\SimSummaryRepository $summaries,
-        private readonly \Season\SeasonQueryRepository $seasonQuery,
+        private readonly \Season\Contracts\SeasonQueryRepositoryInterface $seasonQuery,
         private readonly ?\SimRecap\GitHubDispatchClient $dispatcher = null,
     ) {
     }

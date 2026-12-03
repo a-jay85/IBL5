@@ -625,6 +625,36 @@ h_eq "row22 exit 0" "0" "$RC"
 assert_entries "row22 compacted, new plan last" "010-plan-a.md 020-plan-b.md 030-plan-c.md"
 h_pass "row22 — enqueue past the 890 ceiling compacts and appends last"
 
+# ---------------------------------------------------------------------------
+# Row 22b — add --front (bin/plan-now --kick): the new plan runs before every
+# waiting plan. A running plan (run lock) keeps its entry name, because
+# bin/automouse/run reads that path again after impl. An already-queued plan
+# moves up the same way.
+# ---------------------------------------------------------------------------
+setup
+mkplan plan-a.md plan-b.md plan-c.md plan-k.md
+enq plan-a plan-b plan-c
+mkdir "$NDIR/queue/plan-b.md.lock"
+rq plan-k --front
+h_eq "row22b --front exits 0" "0" "$RC"
+assert_entries "row22b new plan first, running entry name kept" \
+               "010-plan-k.md 020-plan-a.md 020-plan-b.md 030-plan-c.md plan-b.md.lock"
+rq plan-c --front
+h_eq "row22b already-queued --front exits 0" "0" "$RC"
+h_contains "row22b already-queued names the move" "$OUT" "moved to the front"
+assert_entries "row22b already-queued plan moves up, running entry kept" \
+               "010-plan-c.md 020-plan-b.md 020-plan-k.md 030-plan-a.md plan-b.md.lock"
+rq plan-b --front
+h_contains "row22b running plan says left in place" "$OUT" "left in place"
+assert_entries "row22b running plan stays put" \
+               "010-plan-c.md 020-plan-b.md 020-plan-k.md 030-plan-a.md plan-b.md.lock"
+rq plan-a
+h_contains "row22b plain re-add is still a no-op" "$OUT" "Already queued (no change)"
+assert_order   "row22b plain re-add moves nothing" \
+               "plan-c.md plan-b.md plan-k.md plan-a.md"
+rmdir "$NDIR/queue/plan-b.md.lock"
+h_pass "row22b — add --front queues after running plans, ahead of waiting ones"
+
 # ===========================================================================
 # reorder subcommand — exact-permutation validation, then a rename of the whole
 # queue to 010, 020, … in the requested order (never through a mtime).

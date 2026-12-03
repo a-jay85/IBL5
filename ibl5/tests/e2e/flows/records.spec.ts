@@ -37,7 +37,7 @@ test.describe('Records flow', () => {
     await expect(teamSelect).toBeVisible();
     const options = teamSelect.locator('option');
     // 28 real teams + at least 1 default option
-    expect(await options.count()).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('This Season tab switches content', async ({ page }) => {

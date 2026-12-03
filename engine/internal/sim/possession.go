@@ -382,8 +382,8 @@ func (gs *gameState) shotAttempt(offense, defense *teamState, shooter onCourt, s
 		TeamID: offense.teamID, PlayerID: shooter.PID, ShotType: st, Origin: origin,
 	})
 	// FG make uses BASE stamina fatigue (per spec, distinct from the live-energy
-	// outcome weights/selectors); under the current curve this is ≈1.0 anyway.
-	if rollMake(shotValue, fatigueFactor(shooter.Stamina), gs.rng) {
+	// outcome weights/selectors) inside shotDecision.
+	if gs.fieldGoalMade(shooter, shotValue, shotVarietySpan(shooter, st)) {
 		gs.creditMadeFieldGoal(offense, shooter, st, origin, periodIdx)
 		return true, true
 	}

@@ -129,6 +129,11 @@ type gameState struct {
 	// Game2GM/Game3GM are now derived from the event stream by aggregateBoxes.
 	madeFG map[int]int
 
+	// shotVariety holds each shooter's shot-variety row for this game, keyed
+	// by PID. A row starts at zero when the game starts, and 2-point and
+	// 3-point attempts share it. fieldGoalMade reads and updates it.
+	shotVariety map[int]*shotVarietyRow
+
 	// drbPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==
 	// possDRB) or on the game-start arm (prev == possGameStart) THIS iteration

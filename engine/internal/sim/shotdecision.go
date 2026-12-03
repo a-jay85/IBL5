@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"github.com/a-jay85/IBL5/engine/internal/result"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
@@ -198,8 +199,8 @@ const shotVarietyRowLen = 100
 type shotVarietyRow [shotVarietyRowLen]byte
 
 // shotDecision is the faithful 5.60 field-goal make roll with shot variety
-// (parity row pl-0032). It is the faithful form of rollMake; the live shot
-// paths still call rollMake.
+// (parity row pl-0032). The live field-goal paths reach it through
+// fieldGoalMade.
 //
 //   - fatigue = (dfc × (1/30) + 100) × 0.01, set to 1.0 when above 1.0. dfc is
 //     the shooter's base stamina. There is no clamp on a negative dfc.
@@ -247,9 +248,36 @@ func shotDecision(shotValue, span, consistency, dfc int, row *shotVarietyRow, r 
 	return float64(shotValue)*fatigue >= float64(roll)
 }
 
+// shotVarietySpan is the window multiplier the field-goal make roll passes to
+// shotDecision: the integer part of the 2PA/48 rate plus the 3PA/48 rate on a
+// 2-point attempt, and of the 2-point bucket weight plus the 3PA/48 rate on a
+// 3-point attempt.
+func shotVarietySpan(p onCourt, st result.ShotType) int {
+	if st == result.ShotThree {
+		return int(twoPtBucketWeight(p) + threePtBucketWeight(p))
+	}
+	return int(twoPARate(p) + threePtBucketWeight(p))
+}
+
+// fieldGoalMade is the live field-goal make roll. It truncates the make value
+// to an integer, as the game does before the roll, and runs shotDecision on
+// the shooter's shot-variety row for this game (created at zero on the
+// shooter's first attempt). span comes from shotVarietySpan.
+func (gs *gameState) fieldGoalMade(shooter onCourt, shotValue float64, span int) bool {
+	if gs.shotVariety == nil {
+		gs.shotVariety = map[int]*shotVarietyRow{}
+	}
+	row := gs.shotVariety[shooter.PID]
+	if row == nil {
+		row = new(shotVarietyRow)
+		gs.shotVariety[shooter.PID] = row
+	}
+	return shotDecision(int(shotValue), span, shooter.Consistency, shooter.Stamina, row, gs.rng)
+}
+
 // rollMake performs the final make/miss roll: effective = shot_value × fatigue;
-// made if effective ≥ rand_int(1,1000). FG make uses base-stamina fatigue
-// (≈1.0 in PR3a); free throws pass their own energy-based fatigue.
+// made if effective ≥ rand_int(1,1000). Only free throws still call it; they
+// pass their own energy-based fatigue. Field goals go through fieldGoalMade.
 func rollMake(shotValue, fatigue float64, r *rng.RNG) bool {
 	effective := shotValue * fatigue
 	roll := r.IntN(1000) + 1 // 1..1000

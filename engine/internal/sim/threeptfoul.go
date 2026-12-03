@@ -31,7 +31,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 		Kind: result.EventShotAttempt, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: shooter.PID, ShotType: result.ShotThree, Origin: origin,
 	}
-	if rollMake(sv, fatigueFactor(shooter.Stamina), gs.rng) {
+	if gs.fieldGoalMade(shooter, sv, shotVarietySpan(shooter, result.ShotThree)) {
 		gs.emit(shot)
 		gs.creditMadeFieldGoal(offense, shooter, result.ShotThree, origin, periodIdx)
 		if threePtFoulFires(gs.rng.Float64()) { // 94054-94060: four-point play

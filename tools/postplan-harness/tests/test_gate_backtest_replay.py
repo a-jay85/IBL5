@@ -1143,12 +1143,12 @@ def test_plan_sample_too_few_anywhere_stays_thin_unknown(monkeypatch, tmp_path):
     assert "thin sample" in out.verdict.reason
 
 
-def test_plan_sample_false_flags_on_deep_prs_hold(monkeypatch, tmp_path):
+def test_plan_sample_false_flags_on_deep_prs_warn(monkeypatch, tmp_path):
     call, _ = _selection_setup(
         monkeypatch, tmp_path, ["b1", "b2", "b31", "b32", "b33", "b34", "b35"],
         flag_numbers={31, 32}, count=35)
     out = call()
-    assert out.verdict.state == "HELD"
+    assert out.verdict.state == "WARN"
     assert "flagged 2 clean PRs" in out.verdict.reason
 
 
@@ -1378,7 +1378,7 @@ def test_tree_wide_parent_run_credits_tree_state_and_counts_introduced_lines(tmp
     assert sorted(tally.tree_state) == [1, 2]
     assert sorted(tally.false_flags) == [3, 4]
     assert tally.pre_existing == [] and tally.fixed_by_pr == []
-    assert v.state == "HELD"
+    assert v.state == "UNKNOWN" and "thin sample" in v.reason
 
 
 def test_parent_run_error_is_not_credited(tmp_path):

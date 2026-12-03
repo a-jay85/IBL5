@@ -11,6 +11,8 @@ import pytest
 
 from harness import plan_hold_label as phl
 from harness.adapters.ghad import RecordingGh
+from harness.adapters import gitad
+from harness.parity_lane import CAPTURE_DIR
 
 
 class FakeGh:
@@ -97,3 +99,130 @@ def test_recording_gh_label_ensure_records_nothing(tmp_path):
     gh = RecordingGh(str(tmp_path))
     gh.label_ensure(phl.LABEL, phl.COLOR, phl.DESCRIPTION)
     assert gh.actions() == []
+
+
+PORT_BRANCH = "jsb-port-r12-r1"
+PORT_FILE = "engine/internal/sim/foo.go"
+ADDED = [("ensure", phl.LABEL, phl.COLOR), ("add", 12, phl.LABEL)]
+
+
+class LaneGh(FakeGh):
+    def __init__(self, branch, worktree, **kw):
+        super().__init__(**kw)
+        self.branch = branch
+        self.worktree = worktree
+
+
+def lane_run(gh, p, files):
+    logs: list[str] = []
+    return phl.sync(gh, 12, p, logs.append, list_files=lambda: list(files)), logs
+
+
+@pytest.mark.parametrize("triggers", [("trace-pinned",), ("trace-pinned", "golden-new"),
+                                      ("golden-new",), ("golden-snapshot", "trace-pinned")])
+def test_in_lane_port_plan_loses_label(tmp_path, triggers):
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    action, logs = lane_run(gh, plan(triggers=triggers), [PORT_FILE])
+    assert action == "lane-removed"
+    assert gh.calls == [("remove", 12, phl.LABEL)]
+    assert any("parity lane" in line for line in logs)
+
+
+def test_in_lane_capture_plan_loses_label(tmp_path):
+    rel = f"{CAPTURE_DIR}/r12.jsonl"
+    (tmp_path / CAPTURE_DIR).mkdir(parents=True)
+    (tmp_path / rel).write_bytes(b"{}\n")
+    gh = LaneGh("jsb-capture-r12", str(tmp_path))
+    action, _ = lane_run(gh, plan(triggers=("golden-new",)), [rel])
+    assert action == "lane-removed"
+    assert gh.calls == [("remove", 12, phl.LABEL)]
+
+
+def test_in_lane_plan_without_tokens_keeps_label(tmp_path):
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    action, _ = lane_run(gh, plan(triggers=()), [PORT_FILE])
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_lane_plan_with_token_outside_lane_keeps_label(tmp_path):
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    action, _ = lane_run(gh, plan(triggers=("trace-pinned", "ui")), [PORT_FILE])
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_outside_lane_path_keeps_label(tmp_path):
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    files = [PORT_FILE, "tools/postplan-harness/runner.py"]
+    action, _ = lane_run(gh, plan(triggers=("trace-pinned",)), files)
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_gh_without_branch_keeps_label(tmp_path):
+    gh = FakeGh()
+    gh.worktree = str(tmp_path)
+    action, _ = lane_run(gh, plan(triggers=("trace-pinned",)), [PORT_FILE])
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_file_list_error_keeps_label(tmp_path):
+    def boom():
+        raise RuntimeError("git failed")
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    logs: list[str] = []
+    action = phl.sync(gh, 12, plan(triggers=("trace-pinned",)), logs.append, list_files=boom)
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_empty_worktree_keeps_label():
+    gh = LaneGh(PORT_BRANCH, "")
+    action, _ = lane_run(gh, plan(triggers=("trace-pinned",)), [PORT_FILE])
+    assert action == "added"
+    assert gh.calls == ADDED
+
+
+def test_default_file_list_is_arming_conformance_files(tmp_path, monkeypatch):
+    seen: dict = {}
+
+    class FakeGit:
+        def __init__(self, worktree, *args, **kwargs):
+            seen["worktree"] = worktree
+
+        def conformance_files(self, base="origin/master"):
+            seen["base"] = base
+            return [PORT_FILE]
+
+    monkeypatch.setattr(gitad, "LiveGit", FakeGit)
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    logs: list[str] = []
+    action = phl.sync(gh, 12, plan(triggers=("trace-pinned",)), logs.append)
+    assert action == "lane-removed"
+    assert seen == {"worktree": str(tmp_path), "base": "origin/master"}
+
+
+def _git(cwd, *args):
+    import subprocess
+
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True)
+
+
+def test_default_file_list_reads_a_real_worktree(tmp_path):
+    """No fake git. A broken LiveGit call would fail closed and keep the label with no error."""
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/master", "HEAD")
+    changed = tmp_path / PORT_FILE
+    changed.parent.mkdir(parents=True)
+    changed.write_text("package sim\n")
+    gh = LaneGh(PORT_BRANCH, str(tmp_path))
+    logs: list[str] = []
+    action = phl.sync(gh, 12, plan(triggers=("trace-pinned",)), logs.append)
+    assert action == "lane-removed"
+    assert gh.calls == [("remove", 12, phl.LABEL)]

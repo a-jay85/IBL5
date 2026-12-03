@@ -523,24 +523,20 @@ STICKY = "\n".join([
 ])
 
 
-@pytest.mark.parametrize("armed_after_fix", [False, True])
-def test_rescue_kept_arm_reports_live_auto_merge_state(monkeypatch, tmp_path, dm_log,
-                                                       armed_after_fix):
+def test_rescue_kept_arm_never_claims_auto_merge_is_on(monkeypatch, tmp_path, dm_log):
     monkeypatch.setattr(runner, "_owner_arm_stays", lambda *a, **k: True)
     monkeypatch.setattr(runner, "_first_parent_commits",
                         lambda *a, **k: ["bbbbbbb fix: lint"])
+    monkeypatch.setattr(runner, "_ci_fix_loop",
+                        lambda *a, **k: ("b" * 40, CiOutcome(0, [], "green")))
     gh = RescueGh(checks=SETTLED_RED)
-
-    def fake_loop(*a, **k):
-        gh.armed = armed_after_fix  # the owner's detached waiter may arm during ci-fix
-        return "b" * 40, CiOutcome(0, [], "green")
-    monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
     r = _rescue(monkeypatch, tmp_path, gh=gh, watch=[CiOutcome(8, ["Lint"], "red")], live=True)
-    assert r.res.red_ci_rescue["arm_kept"] is armed_after_fix
+    assert r.res.red_ci_rescue["arm_kept"] is True
     assert gh.disarmed == []
-    dms = _dms(dm_log)
-    assert ("auto-merge stays on" in dms) is armed_after_fix
-    assert ("auto-merge stays on" in gh.comments[0][2]) is armed_after_fix
+    for text in (_dms(dm_log), gh.comments[0][2]):
+        assert "stays on" not in text
+        assert "did not turn auto-merge off" in text
+        assert f"bin/owner-approve {PR} --finish --detach" in text
 
 
 def test_rescue_ci_fix_posts_unreviewed_comment_and_dm(monkeypatch, tmp_path, dm_log):

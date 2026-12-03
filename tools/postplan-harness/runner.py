@@ -6410,7 +6410,14 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str, arm_kept: bool = False) -> str:
+def _red_ci_kept_text(pr) -> str:
+    """The covered-approval notice. The rescue ran ci-fix only after it saw auto-merge off."""
+    return ("Your approval still covers the diff, so this run did not turn auto-merge off. "
+            "Auto-merge was off when ci-fix started. To arm it: "
+            f"bin/owner-approve {pr} --finish --detach. ")
+
+
+def _red_ci_unreviewed_body(commits, where: str, arm_kept: bool = False, pr=None) -> str:
     """The notice body; `where` is "the sticky comment's" or "this comment's"."""
     items = []
     for c in commits:
@@ -6423,7 +6430,7 @@ def _red_ci_unreviewed_body(commits, where: str, arm_kept: bool = False) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + ("\n\nYour approval still covers the diff, so auto-merge stays on. " if arm_kept
+            + ("\n\n" + _red_ci_kept_text(pr) if arm_kept
                else "\n\nThis PR stays held. Auto-merge was not armed. ")
             + "The next post-plan cycle runs a full review.")
 
@@ -6462,12 +6469,12 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
                                    _red_ci_unreviewed_body(commits, "the sticky comment's",
-                                                           bool(info.get("arm_kept"))))
+                                                           bool(info.get("arm_kept")), pr))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
                  + _red_ci_unreviewed_body(commits, "this comment's",
-                                           bool(info.get("arm_kept"))))
+                                           bool(info.get("arm_kept")), pr))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -6477,7 +6484,7 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     else:
         ci = f"still red ({final})"
     local = list(info.get("ci_fix_local_commits") or [])
-    held = ("Your approval still covers the diff, so auto-merge stays on. "
+    held = (_red_ci_kept_text(pr)
             if info.get("arm_kept") else "The PR stays held and auto-merge is not armed. ")
     msg = (f"red-CI rescue on {slug} PR #{pr}: rebased onto origin/master, then ci-fix ran "
            "with no review.\n"
@@ -6548,8 +6555,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     def cleanup():
         info["ci_fix_ran"] = True
         if live and _owner_arm_stays(gh, git, log, worktree=worktree, pr=pr, res=res):
-            # The rescue runs ci-fix only when auto-merge was off, so "stays on" needs a fresh read.
-            info["arm_kept"] = gh.pr_auto_merge_armed(pr)
+            info["arm_kept"] = True  # this run left auto-merge alone; it was off before ci-fix
         else:
             gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()

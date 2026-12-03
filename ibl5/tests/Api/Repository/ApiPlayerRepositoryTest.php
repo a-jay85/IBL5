@@ -167,8 +167,8 @@ class ApiPlayerRepositoryTest extends WideUnitTestCase
     public function testGetAllPlayersForExportReturnsRows(): void
     {
         $this->mockDb->setMockData([
-            ['player_uuid' => 'uuid-1', 'name' => 'Alice'],
-            ['player_uuid' => 'uuid-2', 'name' => 'Bob'],
+            ['player_uuid' => 'uuid-1', 'name' => 'Alice', 'dc_can_play_in_game_masked' => 1],
+            ['player_uuid' => 'uuid-2', 'name' => 'Bob', 'dc_can_play_in_game_masked' => 1],
         ]);
 
         $result = $this->repository->getAllPlayersForExport();

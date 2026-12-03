@@ -26,6 +26,7 @@ class PlayerExportControllerTest extends WideUnitTestCase
             'htft' => 6,
             'htin' => 2,
             'dc_can_play_in_game' => 1,
+            'dc_can_play_in_game_masked' => 1,
             'retired' => 0,
             'experience' => 5,
             'bird_rights' => 1,

@@ -115,9 +115,9 @@ class ApiPlayerRepository extends \Database\BaseMysqliRepository
      */
     public function getAllPlayersForExport(): array
     {
-        /** @var list<PlayerExportRow> */
-        return $this->fetchAll(
-            'SELECT v.*, p.injured, p.stats_gs, p.wt,
+        $rows = $this->fetchAll(
+            'SELECT v.*, ' . \DepthChart\StaleDepthChartSql::MASKED_CAN_PLAY . ' AS dc_can_play_in_game_masked,
+                    p.injured, p.stats_gs, p.wt,
                     p.draftyear, p.draftround, p.draftpickno, p.college,
                     p.r_fga, p.r_fgp, p.r_fta, p.r_ftp, p.r_3ga, p.r_3gp,
                     p.r_orb, p.r_drb, p.r_ast, p.r_stl, p.r_tvr, p.r_blk, p.r_foul,
@@ -130,6 +130,17 @@ class ApiPlayerRepository extends \Database\BaseMysqliRepository
              ORDER BY v.name ASC, v.pid ASC',
             ''
         );
+
+        // Active reads the stale-masked flag: a traded player's old-team value is stale (backlog#2124).
+        $masked = [];
+        foreach ($rows as $row) {
+            $row['dc_can_play_in_game'] = $row['dc_can_play_in_game_masked'];
+            unset($row['dc_can_play_in_game_masked']);
+            $masked[] = $row;
+        }
+
+        /** @var list<PlayerExportRow> */
+        return $masked;
     }
 
     /**

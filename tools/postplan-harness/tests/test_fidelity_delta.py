@@ -1524,3 +1524,101 @@ def test_identical_ids_missing_anchor_field_declines(tmp_path, monkeypatch):
 
     out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, record=_doc)
     _assert_reuse_declined(out, logs, llm, "no-record")
+
+
+# --- anchor reuse: record outcome, runner, sticky and review cache ---------------------
+
+def _reuse_fid(**over):
+    fid = {"verdict_1": "READY", "error_kind": None, "remediation_sha": None,
+           "rounds_completed": 0, "rounds": [], "reviewed_tree": TREE,
+           "plan_hash": PLAN_HASH, "diff_id": DIFF_ID, "carried_forward": True,
+           "carry_reason": "anchor-per-file-match", "carried_from": "live-prior"}
+    fid.update(over)
+    return fid
+
+
+def _seed_and_outcome(tmp_path, fid):
+    state = _state_of(tmp_path)
+    rec = _record({"a.py": _fid("a")})
+    assert fidelity_delta.save_record(state, "s", rec)
+    logs = []
+    fidelity_delta.record_outcome(state, "s", fid, pr_number=99, run_id="run2",
+                                  version=VERSION, diff=DIFF, final_tree=TREE,
+                                  log=logs.append)
+    return state, rec, logs
+
+
+def test_record_outcome_after_reuse_clears_when_remediated(tmp_path):
+    fid = _reuse_fid(remediation_sha="f" * 40, rounds_completed=1)
+    state, _, logs = _seed_and_outcome(tmp_path, fid)
+    assert not os.path.exists(fidelity_delta.record_path(state, "s"))
+    assert any("delta record: cleared (remediated after anchor reuse)" in ln
+               for ln in logs), logs
+
+
+def test_record_outcome_after_reuse_keeps_record(tmp_path):
+    state, rec, logs = _seed_and_outcome(tmp_path, _reuse_fid())
+    assert fidelity_delta.load_record(state, "s") == rec
+    assert any("delta record: kept (carried forward)" in ln for ln in logs), logs
+
+
+_REUSE_INFO = {"carried_forward": True, "carry_reason": "anchor-per-file-match",
+               "carried_from": "live-prior"}
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_runner_reuse_sets_reused_from_and_sticky_line(tmp_path, monkeypatch):
+    plan_hash = hashlib.sha256(b"# plan\n").hexdigest()
+    sticky = _sticky(verdict="READY", diff_id=fidelity.diff_patch_id(DIFF),
+                     plan_hash=plan_hash)
+    monkeypatch.setattr(fidelity_delta, "attempt",
+                        lambda *a, **kw: ("READY", "", dict(_REUSE_INFO)))
+    p2 = []
+    res, spawns, logs = _drive(tmp_path, prior_sticky=sticky, diff=DIFF_MOVED, tree=TREE2,
+                               canned={"plan-fidelity-review": READY_TEXT}, purposes_out=p2)
+    assert spawns == 0 and p2 == []
+    assert res.reused_from["fidelity"] == "live-prior"
+    assert res.fidelity["carry_reason"] == "anchor-per-file-match"
+    assert res.fidelity["carried_from"] == "live-prior"
+    verdict_lines = [ln for ln in logs if ln.startswith("phase5.5 fidelity: verdict=")]
+    assert verdict_lines, logs
+    assert not any("review_kind=delta" in ln for ln in verdict_lines)
+    fid = res.fidelity
+    body = fidelity.compose_sticky(
+        "rebased", "ci", fid, None, ["a", "b", "c", "d", "e"], "findings",
+        fidelity.terminal_line(fid.get("verdict_1"), None, None, None, None, 0),
+        diff_id=fid.get("diff_id", ""), plan_hash=fid.get("plan_hash", ""),
+        reused_from=res.reused_from)
+    assert ("**Carried forward:** last full review reused; every changed file's "
+            "patch-id matches the diff it judged") in body
+    assert "**Reused from:** live-prior (fidelity)" in body
+
+
+@pytest.mark.parametrize("reused", [True, False], ids=["reused-from-set", "reused-from-unset"])
+def test_anchor_reuse_writes_no_review_cache_fidelity_arm(tmp_path, reused):
+    from harness.state import TerminalState
+    res = runner.RunResult(terminal=TerminalState.FAILED)
+    res.pr_number = 99
+    res.fidelity = {"verdict_1": "READY", "error_kind": None, "remediation_sha": None,
+                    "rounds": [], "rounds_completed": 0, "reviewed_tree": TREE,
+                    "diff_id": DIFF_ID, "plan_hash": PLAN_HASH, **_REUSE_INFO}
+    prior = None
+    if reused:
+        res.reused_from["fidelity"] = "live-prior"
+        prior_arm = reviewcache.vet_fidelity(
+            {"verdict_1": "READY", "error_kind": None, "remediation_sha": None,
+             "rounds": [], "rounds_completed": 0, "reviewed_tree": TREE,
+             "diff_id": "3" * 40, "plan_hash": PLAN_HASH}, "live-prior")
+        assert prior_arm
+        prior = {"fidelity": prior_arm}
+    key = reviewcache.make_key(diff_id=DIFF_ID, plan_hash=PLAN_HASH,
+                               review_version="r" * 64, fidelity_version=VERSION,
+                               pr_title="chore: t", file_list=["a.py"])
+    cache_dir = str(tmp_path / "state")
+    logs = []
+    runner._write_review_cache(res, key, {"a.py": "1" * 40}, prior, cache_dir, "s",
+                               str(tmp_path / "out" / "live-now"), {}, logs.append)
+    written = reviewcache.load_record(cache_dir, "s")
+    assert written is not None, logs
+    assert not written.get("fidelity")
+    assert any("fidelity=skipped" in ln for ln in logs), logs

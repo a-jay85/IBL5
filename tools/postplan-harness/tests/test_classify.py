@@ -1282,6 +1282,20 @@ def test_strip_truncation_hedge_keeps_prefix_when_first_sentence_dropped(prefix)
     assert strip_truncation_hedge(f"{prefix}The diff was truncated. ") == ("", 1)
 
 
+@pytest.mark.parametrize("first", [
+    "Adds **the watch loop.**",
+    "Adds the watch loop (see the runner.)",
+    "Adds the `watch.`",
+    "Adds _the watch loop!_",
+    "Adds the loop (**`watch`?**)",
+    "Adds **the loop (watch.)**",
+])
+def test_strip_truncation_hedge_splits_after_closing_characters(first):
+    from harness.classify import strip_truncation_hedge
+    body = f"- {first} The summary covers only the files shown because the diff was truncated."
+    assert strip_truncation_hedge(body) == (f"- {first}", 1)
+
+
 @pytest.mark.parametrize("sentence", [
     "The diff was truncated, so this summary names nothing beyond the files shown.",
     "Because the diff was truncated, this description names the visible portion.",

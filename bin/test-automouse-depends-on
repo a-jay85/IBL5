@@ -946,6 +946,23 @@ run_e2_frz 2026-12-03 > /dev/null 2>&1
 want "FZ5: frozen plan with a stale lock is stolen and claimed" \
     "$(cat "$E2_TRACE" 2>/dev/null)" "frz-stale-2144.md impl"
 
+# FZ6 — one dependency-held plan beside one frozen plan: the stop names both
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_e2_plan "frz-dep" "depends_on: missing-dep"
+write_frz_plan "frz-beside-2144" 2144
+OUT_FZ6="$(run_e2_frz 2026-12-03)"
+LOGTXT_FZ6="$(e2_logtxt)"
+FZ6_STOP="$(grep -F 'No claimable plan left.' <<< "$LOGTXT_FZ6" || true)"
+want "FZ6: stop line names the dependency-held plan" "$FZ6_STOP" "frz-dep.md"
+want "FZ6: stop line names the freeze" "$FZ6_STOP" "Also frozen until 2026-12-17"
+want "FZ6: stop line names the frozen plan" "$FZ6_STOP" "frz-beside-2144.md"
+if grep -qF 'every queued plan is waiting' <<< "$OUT_FZ6$LOGTXT_FZ6"; then
+    fail "FZ6: must not claim the whole queue waits on a dependency"
+else
+    ok "FZ6: no whole-queue dependency claim"
+fi
+
 # ── Final summary ─────────────────────────────────────────────────────────────
 
 echo ""

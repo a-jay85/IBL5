@@ -2832,20 +2832,29 @@ while true; do
         WT_REFUSE_LOCK=""   # re-claimed via the resume takeover; the normal lock lifecycle owns it again
     fi
     if [ -z "$NEXT_PLAN" ]; then
+        # Freeze-parked plans can sit beside deferred or dependency-held ones, so
+        # those two stop messages name them too instead of claiming the whole queue.
+        FZ_PARKED=$(awk -F'\t' '$2 == "PARK" { printf " %s", $1 }' "$FREEZE_CACHE" 2>/dev/null) || FZ_PARKED=""
+        FZ_QUAL="queued"
+        FZ_NOTE=""
+        if [ -n "$FZ_PARKED" ]; then
+            FZ_QUAL="unfrozen queued"
+            FZ_NOTE=" Also frozen until ${BACKLOG_FREEZE_UNTIL:-?} (gate-work freeze):$FZ_PARKED."
+        fi
         if [ -n "${SINGLE_PLAN:-}" ]; then
             echo "Plan ${SINGLE_PLAN%.md} is being processed by another runner — nothing to do." >> "$LOG"
         elif [ "$CAP_DEFERRED" != " " ]; then
-            echo "No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure):${CAP_DEFERRED% } — stopping." >> "$LOG"
+            echo "No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure):${CAP_DEFERRED% } — stopping.$FZ_NOTE" >> "$LOG"
             if [ "$PLANS_RUN" -eq 0 ]; then
-                note_stop "No plan was started: every queued plan was deferred to the next run (${CAP_DEFERRED% })." "They retry on the next scheduled run. Read $LOG for why each was deferred."
+                note_stop "No plan was started: every $FZ_QUAL plan was deferred to the next run (${CAP_DEFERRED% }).$FZ_NOTE" "They retry on the next scheduled run. Read $LOG for why each was deferred."
             fi
         elif [ "$DEPENDS_HELD" != " " ]; then
-            echo "No claimable plan left. Dependency-held this run:${DEPENDS_HELD% } — stopping." >> "$LOG"
+            echo "No claimable plan left. Dependency-held this run:${DEPENDS_HELD% } — stopping.$FZ_NOTE" >> "$LOG"
             if [ "$PLANS_RUN" -eq 0 ]; then
-                note_stop "No plan was started: every queued plan is waiting on a dependency (${DEPENDS_HELD% })." "Merge or fix the named dependencies, then rerun."
+                note_stop "No plan was started: every $FZ_QUAL plan is waiting on a dependency (${DEPENDS_HELD% }).$FZ_NOTE" "Merge or fix the named dependencies, then rerun."
             fi
-        elif awk -F'\t' '$2 == "PARK" { f = 1 } END { exit !f }' "$FREEZE_CACHE" 2>/dev/null; then
-            echo "No claimable plan left. Frozen until ${BACKLOG_FREEZE_UNTIL:-?} (gate-work freeze):$(awk -F'\t' '$2 == "PARK" { printf " %s", $1 }' "$FREEZE_CACHE") — stopping." >> "$LOG"
+        elif [ -n "$FZ_PARKED" ]; then
+            echo "No claimable plan left. Frozen until ${BACKLOG_FREEZE_UNTIL:-?} (gate-work freeze):$FZ_PARKED — stopping." >> "$LOG"
             if [ "$PLANS_RUN" -eq 0 ]; then
                 note_stop "No plan was started: every unclaimed queued plan is tooling-only work frozen until ${BACKLOG_FREEZE_UNTIL:-?}." "They run on their own once the freeze ends. Add the blocks-league-pr label to a backlog issue to let its plan through now."
             fi

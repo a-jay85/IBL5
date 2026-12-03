@@ -29,7 +29,7 @@ class UpdaterView implements Contracts\UpdaterViewInterface
             . '<html lang="en"><head><meta charset="UTF-8">'
             . '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
             . '<title>Update All The Things</title>'
-            . PageLayout::renderFontPreconnectLinks()
+            . PageLayout::renderFontPreloadLinks()
             . '<link rel="stylesheet" href="' . $safeStylesheet . '">'
             . '</head><body>'
             . str_repeat(' ', 1024)

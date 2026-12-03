@@ -17,8 +17,8 @@ final class HeadersBootstrapTest extends TestCase
         self::assertSame(
             [
                 'default-src' => ["'self'"],
-                'style-src' => ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-                'font-src' => ["'self'", 'https://fonts.gstatic.com'],
+                'style-src' => ["'self'", "'unsafe-inline'"],
+                'font-src' => ["'self'"],
                 'img-src' => ["'self'", 'data:', 'https:'],
                 'frame-src' => ['https://www.google.com'],
                 'connect-src' => ["'self'"],
@@ -61,6 +61,12 @@ final class HeadersBootstrapTest extends TestCase
             ["'self'", "'unsafe-inline'", 'https://www.google.com', 'https://www.gstatic.com'],
             $sources,
         );
+    }
+
+    public function testPolicyAllowsNoGoogleFontHosts(): void
+    {
+        self::assertStringNotContainsString('fonts.googleapis.com', HeadersBootstrap::CONTENT_SECURITY_POLICY);
+        self::assertStringNotContainsString('fonts.gstatic.com', HeadersBootstrap::CONTENT_SECURITY_POLICY);
     }
 
     public function testPolicyDeclaresNoScriptSrcAttrOrElemDirective(): void

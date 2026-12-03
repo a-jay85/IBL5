@@ -4429,6 +4429,11 @@ else
     echo "$CF_PP2_RESULT"
     # CF_PP2_PUSH=1: the re-fire publishes the bot's fix before it ends.
     [ "${CF_PP2_PUSH:-0}" = 1 ] && git -C "$CF_WT" push -q origin HEAD:branch-live >/dev/null 2>&1
+    # CF_PP2_REPLAY_PUSH=1: the re-fire rewrites the bot's fix (new SHA) and publishes that.
+    if [ "${CF_PP2_REPLAY_PUSH:-0}" = 1 ]; then
+        git -C "$CF_WT" commit -q --amend -m cf-fix-replayed
+        git -C "$CF_WT" push -q origin HEAD:branch-live >/dev/null 2>&1
+    fi
     # CF_PP2_LATE_COMMIT=1: the re-fire then commits again and never pushes that commit.
     if [ "${CF_PP2_LATE_COMMIT:-0}" = 1 ]; then
         echo late >> "$CF_WT/f.txt"
@@ -4479,7 +4484,7 @@ _cf_setup() {  # fresh worktree + bare origin + empty attempt record; sets _CF_H
     printf '%s  %s [branch-live]\n' "$_CF_WT" "${_CF_HEAD0:0:7}" > "$_CF_WTL"
 }
 # CF_PP2_RESULT uses ${VAR-default}: unset gets the default, an explicit empty value reaches the stub.
-_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH
+_cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH CF_PP2_REPLAY_PUSH
     POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
         POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_CF_PPSTUB" \
         POST_PLAN_FLEET_POSTPLAN_FIX="$_CF_FIXSTUB" POST_PLAN_FLEET_WTL="$_CF_WTL" \
@@ -4494,10 +4499,11 @@ _cf_run() {  # rest = extra driver args; knobs: CF_FIX_WORD CF_FIX_COMMIT CF_FIX
         CF_FIX_WORD="${CF_FIX_WORD:-}" CF_FIX_COMMIT="${CF_FIX_COMMIT:-0}" CF_FIX_RC="${CF_FIX_RC:-0}" \
         CF_PP1_BREAK="${CF_PP1_BREAK:-0}" CF_PP2_PUSH="${CF_PP2_PUSH:-0}" \
         CF_FIX_NO_HEAD0="${CF_FIX_NO_HEAD0:-0}" CF_PP2_LATE_COMMIT="${CF_PP2_LATE_COMMIT:-0}" CF_PP2_FOREIGN_PUSH="${CF_PP2_FOREIGN_PUSH:-0}" \
+        CF_PP2_REPLAY_PUSH="${CF_PP2_REPLAY_PUSH:-0}" \
         CF_PP1_RESULT="${CF_PP1_RESULT-$_CF_CONFLICT_LINE}" CF_PP1_RC="${CF_PP1_RC:-0}" \
         bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
-_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH CF_PCW_LIB CF_PP1_BREAK; }
+_cf_reset_knobs() { unset CF_FIX_WORD CF_FIX_COMMIT CF_FIX_RC CF_FIX_NO_HEAD0 CF_PP1_RESULT CF_PP1_RC CF_PP2_RESULT CF_PP2_RC CF_PP2_PUSH CF_PP2_LATE_COMMIT CF_PP2_FOREIGN_PUSH CF_PP2_REPLAY_PUSH CF_PCW_LIB CF_PP1_BREAK; }
 _cf_assert_restored() {  # $1 = case name: the unshipped bot fix was reset to head0
     [[ "$(_hr_calls "$_CF_PPREC")" == 2 ]] \
         || fail "$1: want two post-plan calls, got $(_hr_calls "$_CF_PPREC")"
@@ -4987,6 +4993,25 @@ _cf_assert_kept conflict-refire-rc0-published-keeps-fix
 [[ "$(_outcome_of)" == failed ]] \
     || fail "conflict-refire-rc0-published-keeps-fix: outcome '$(_outcome_of)'"
 end_case conflict-refire-rc0-published-keeps-fix
+fi
+
+# --- case: conflict-refire-replayed-published-keeps-fix ---------------------------------
+# The re-fire replayed the fix to a new SHA, pushed it, then failed: it is on origin, so it stays.
+if should_run "conflict-refire-replayed-published-keeps-fix"; then
+begin_case
+_cf_reset_knobs; _cf_setup
+CF_FIX_WORD=committed CF_FIX_COMMIT=1 CF_PP2_RC=1 CF_PP2_REPLAY_PUSH=1 \
+    CF_PP2_RESULT='RESULT: post-plan FAILED — ERROR terminal=failed kind=unknown' \
+    _cf_run --conflict-fix-prs="${_DM_PR}"
+[[ "$(git -C "$_CF_ORIGIN" log -1 --format=%s refs/heads/branch-live)" == cf-fix-replayed ]] \
+    || fail "conflict-refire-replayed-published-keeps-fix: the stub did not push the replayed fix"
+_cf_assert_kept conflict-refire-replayed-published-keeps-fix
+if grep -qF 'gave-up-refire-unproven' "$_DM_LOG" 2>/dev/null; then
+    fail "conflict-refire-replayed-published-keeps-fix: log holds gave-up-refire-unproven"
+fi
+[[ "$(_outcome_of)" == failed ]] \
+    || fail "conflict-refire-replayed-published-keeps-fix: outcome '$(_outcome_of)'"
+end_case conflict-refire-replayed-published-keeps-fix
 fi
 
 # --- case: presync-conflict-runs-conflict-fix -------------------------------------------

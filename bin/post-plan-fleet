@@ -893,13 +893,19 @@ _ppf_log_terminal() {
         | grep -o 'terminal=[a-z-]*' | cut -d= -f2 || true)
     printf '%s' "$_ppf_t"
 }
-# rc 0 only when the bot's fix commit (HEAD when the re-fire started) is an ancestor of
-# origin/<branch>. A probe error answers "not published".
+# rc 0 only when origin/<branch> holds the bot's fix: either the fix commit (HEAD when the
+# re-fire started), or a HEAD the re-fire published (on origin now, not reachable from
+# _cf_origin0). The second covers a re-fire that rebased the fix before pushing it. A probe
+# error answers "not published".
 _cf_fix_published() {
-    local _cf_br
+    local _cf_br _cf_prc=0
     [ -n "$_cf_fix_sha" ] || return 1
     _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
-    git -C "$CF_WT" merge-base --is-ancestor "$_cf_fix_sha" "refs/remotes/origin/$_cf_br" >/dev/null 2>&1
+    git -C "$CF_WT" merge-base --is-ancestor "$_cf_fix_sha" "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 && return 0
+    [ -n "$_cf_origin0" ] || return 1
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || return 1
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "$_cf_origin0" >/dev/null 2>&1 || _cf_prc=$?
+    [ "$_cf_prc" = 1 ]
 }
 # rc 0 only on positive proof the re-fire landed the fix: an exit-0, non-DECLINED run whose
 # terminal is a shipped, held or rebased word (the classifier's words), or a published fix.

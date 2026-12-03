@@ -96,12 +96,14 @@ def test_schema_rejects_omit_not_named_in_plan(tmp_path):
 
 
 def test_privacy_screen_near_misses():
-    email = "x@" + "y.io"
     token = "ghp_" + "a1" * 18
-    assert fe.privacy_hits(f"mail {email} now") == [email]
+    assert fe.privacy_hits("mail x@y.io now") == ["x@y.io"]
     assert fe.privacy_hits(f"key {token} end") == [token]
     for clean in ("noreply@anthropic.com", "a@b", "the ghp_ prefix"):
         assert fe.privacy_hits(clean) == []
+    # The prose near-miss only guards the length bound if a {0,} bound would flag it.
+    loose = re.compile(fe.TOKEN_RE.pattern.replace("{20,}", "{0,}"))
+    assert loose.search("the ghp_ prefix")
 
 
 def _packet(packets, repo, pr, base, head, plan, *, diff=None, verdict="READY"):

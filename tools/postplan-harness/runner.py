@@ -4133,10 +4133,7 @@ def _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=None) -> d
     ns = name_status_text(diff)
     nums = numstat_text(diff)
 
-    if copy["summary_md"]:
-        subject = copy["summary_md"]
-    else:
-        subject = gh.pr_body_fresh() or ""
+    subject = copy["summary_md"] or gh.pr_body_fresh() or ""
     if not subject:
         log("phase2: body pass skipped (empty body)")
         return {}
@@ -4704,16 +4701,32 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
           f"{prefire_review.record_path(state_dir, slug)}")
     return 1 if findings else 0  # prefire-exit
 
+
+def _head_coverage_gaps(degraded_agents) -> list[str]:
+    """Earlier review gaps that stop a same-run delta review from claiming the head.
+
+    A code-review agent with unparseable output, or a 4.5b delta review that raised,
+    left files without a full review in this run (backlog#2101). Other degraded
+    purposes (pr-copy, merge-danger, body-check, security-audit) make no code-review claim.
+    """
+    return list(dict.fromkeys(
+        p for p in (degraded_agents or ())
+        if p.startswith("review-agent-") or p == same_run_threads.DELTA_DEGRADED_PURPOSE))
+
+
 def _interdiff_review(review_phase, meta, cls, plan, delta, keep_findings, keep_scored, log,
-                      security_model=None, master_context=""):
+                      master_context="",
+                      security_model=None, prior_gaps=()):
     sub = dataclasses.replace(cls, filtered_diff=reviewcache.subset_diff(cls.filtered_diff, delta))
+    # Optional keywords reach run() only when set, so fakes of run() without them keep working.
     kw = {}
     if security_model is not None:
         kw["security_model"] = security_model
     if master_context:
         kw["master_context"] = master_context
-    findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings,
-                                                         **kw)
+    if prior_gaps:
+        kw["prior_gaps"] = list(prior_gaps)
+    findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings, **kw)
     log(f"reviewcache: interdiff reviewed {len(delta)} file(s), merged {len(keep_findings)} reused finding(s)")
     return (keep_findings + findings, gates, keep_scored + scored, degraded)
 
@@ -4744,9 +4757,13 @@ def _same_run_delta_review(review_phase, meta, cls, plan, git, gh, res, delta, w
         seat_out["seat"] = security_model   # the seat really re-reviewed the delta
     keep_f, keep_s = reviewcache.reusable_by_path(res.findings, res.scored_findings, delta,
                                                   set(cache_files))
+    gaps = _head_coverage_gaps(res.degraded_agents)
+    if gaps:
+        log(f"delta-review: head coverage withheld (earlier gaps: {', '.join(gaps)})")
     findings, _gates, scored, degraded = _interdiff_review(review_phase, meta, review_cls, plan, delta,
                                                            keep_f, keep_s, log,
-                                                           security_model=security_model)
+                                                           security_model=security_model,
+                                                           prior_gaps=gaps)
     res.findings, res.scored_findings = findings, scored
     res.degraded_agents = list(res.degraded_agents) + list(degraded)
     res.review_delta = sorted(set(res.review_delta or ()) | set(delta))

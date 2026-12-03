@@ -119,6 +119,49 @@ class ReviewCoverageClaimTest(unittest.TestCase):
         self.assertIn(("Security audit", False), calls)
 
 
+class PriorGapCoverageTest(unittest.TestCase):
+    """Earlier review gaps in the same run stop a delta review claiming the head (backlog#2101)."""
+
+    HEAD = "a" * 40
+    FINDING = [{"path": "f.py", "line": 1, "body": "x"}]
+
+    def _run(self, agent_a, **run_kwargs):
+        gh = _NullGh()
+        with tempfile.TemporaryDirectory() as worktree:
+            ReviewPhase(_ScriptedLlm({"review-agent-a": [agent_a]}), gh, worktree=worktree).run(
+                {"number": 7, "headRefOid": self.HEAD}, Classification(), PlanInfo(), **run_kwargs
+            )
+        return gh
+
+    def _code_body(self, gh):
+        bodies = [body for title, body in gh.summary_calls if title == "Code review"]
+        self.assertEqual(len(bodies), 1, gh.summary_calls)
+        return bodies[0]
+
+    def test_clean_review_with_prior_gap_withholds_marker(self):
+        body = self._code_body(self._run([], prior_gaps=["review-agent-a"]))
+        self.assertNotIn("<!-- reviewed-head:", body)
+        self.assertIn("review-agent-a", body)
+        self.assertNotIn("No issues found", body)
+
+    def test_clean_review_without_prior_gap_keeps_marker(self):
+        body = self._code_body(self._run([]))
+        self.assertEqual(body, "No issues found." + _reviewed_head_marker(self.HEAD))
+
+    def test_findings_with_prior_gap_claim_no_coverage(self):
+        gh = self._run(self.FINDING, prior_gaps=["same-run-delta-review"])
+        calls = getattr(gh, "findings_calls", [])
+        self.assertIn(("Code review", False), calls)
+        self.assertNotIn(("Code review", True), calls)
+
+    def test_reused_code_with_prior_gap_withholds_marker(self):
+        gh = self._run([], reused=[_cover_finding("g.py", 2)], prior_gaps=["review-agent-d"])
+        body = self._code_body(gh)
+        self.assertIn("reused from a prior run", body)
+        self.assertIn("review-agent-d", body)
+        self.assertNotIn("<!-- reviewed-head:", body)
+
+
 COVER_HEAD = "a" * 40
 MARK = f"\n\n<!-- reviewed-head: {COVER_HEAD} -->"
 

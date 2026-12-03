@@ -113,9 +113,9 @@ func pl0032WindowFull(rec pl0032Record) bool {
 }
 
 // pl0032Captures are the two pl-0032 captures the pinned tests replay. The
-// plain name is the current capture, one game. pl0032MultiGameCapture is the
-// earlier capture, kept at IBL5 commit c36b6a1. It spans four games, so it
-// covers the per-game row reset that a one-game capture cannot show.
+// plain name is the current capture, seven games and 1432 records.
+// pl0032MultiGameCapture is the earlier capture, kept at IBL5 commit c36b6a1.
+// It spans four games and 812 records. Both cover the per-game row reset.
 const pl0032MultiGameCapture = "pl-0032-c36b6a1.jsonl"
 
 var pl0032Captures = []string{"pl-0032.jsonl", pl0032MultiGameCapture}
@@ -229,13 +229,13 @@ func TestShotDecisionResetKeepsBytesAboveWindow(t *testing.T) {
 // record it asserts the kept row equals the capture's row before the call,
 // every draw is a raw draw from sim.randInt whose DrawSites label is
 // FUN_0047f5a0 with the capture's value and count, the row after equals the
-// capture's, and the make flag matches. The multi-game capture must span at
-// least two games, so the per-game row reset stays covered.
+// capture's, and the make flag matches. Each capture must span at least two
+// games, so the per-game row reset stays covered.
 func TestTracePinnedPl0032LiveDraw(t *testing.T) {
 	for _, name := range pl0032Captures {
 		t.Run(name, func(t *testing.T) {
 			games := pinPl0032LiveDraw(t, name)
-			if name == pl0032MultiGameCapture && games < 2 {
+			if games < 2 {
 				t.Fatalf("capture spans %d games, want at least 2 to cover the per-game row reset", games)
 			}
 		})

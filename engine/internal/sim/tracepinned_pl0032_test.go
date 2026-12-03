@@ -114,9 +114,9 @@ func pl0032WindowFull(rec pl0032Record) bool {
 
 // pl0032Games hands out one gameState per game of a capture. Each game's
 // records are contiguous, and args[0] holds the address of the game's state.
-// A later game can reuse an earlier game's address (the current capture's
-// games 1, 3 and 7 share one), so a new game starts wherever args[0] differs
-// from the record before it, not on the first sight of an address.
+// A later game can reuse an earlier game's state address, so a new game
+// starts wherever args[0] differs from the record before it, not on the
+// first sight of an address.
 type pl0032Games struct {
 	addr  int
 	count int

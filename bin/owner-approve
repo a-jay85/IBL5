@@ -1061,7 +1061,7 @@ if [ "$OA_FINISH" -eq 1 ]; then _oa_finish_record; fi
 if [ "${OA_DETACHED_CHILD:-}" = 1 ]; then oa_rec_n=$(_oa_rec_count); fi
 OA_WT=$(_oa_find_wt)
 # Reached by --finish on a plain approval: carry it to the head, then arm without a wait.
-if [ "$rec_mode" = approve ]; then _oa_head_carry "the head moved"; _oa_arm_now; fi
+if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = approve ]; then _oa_head_carry "the head moved"; _oa_arm_now; fi
 _oa_wait
 if [ "$rec_mode" = "fix-first" ]; then _oa_prefire; fi
 fix_head=$head

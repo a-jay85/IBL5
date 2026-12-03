@@ -508,6 +508,9 @@ def test_push_uses_origin_tip_lease_when_remote_has_branch(tmp_path):
         capture_output=True, text=True,
     ).stdout.strip()
     assert origin_tip, "push must set tracking ref refs/remotes/origin/my-branch"
+    # A new local commit: push() skips a head the remote branch already holds.
+    (worktree / "f.txt").write_text("hello again\n")
+    sh("git", "-C", str(worktree), "commit", "-am", "second")
 
     g = LiveGit(str(worktree), push_remote="origin")
     recorded = []

@@ -283,7 +283,12 @@ add_depends_on() {
 # nothing when there is none.
 supersedes_target() {
     local t
-    t=$(awk '/^[[:space:]]*(```|~~~)/ { fence = !fence; next } !fence' "$1" \
+    # A fence closes only on its own character, at least as wide, with no text after.
+    t=$(awk '{ s = $0; sub(/^[[:space:]]*/, "", s); c = substr(s, 1, 1); n = 0 }
+             c == "`" || c == "~" { while (substr(s, n + 1, 1) == c) n++ }
+             n >= 3 && !fence { fence = 1; fc = c; fl = n; next }
+             n >= 3 && c == fc && n >= fl && substr(s, n + 1) ~ /^[[:space:]]*$/ { fence = 0; next }
+             !fence' "$1" \
           | grep -oE '^<!-- supersedes-queued: ([a-z0-9][a-z0-9-]*) -->$' \
           | sed -nE '1s/^<!-- supersedes-queued: ([a-z0-9-]+) -->$/\1/p') || t=""
     [ -z "$t" ] || entry_to_name "$t"

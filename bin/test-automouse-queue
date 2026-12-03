@@ -2270,6 +2270,28 @@ if [ "$AQ_ONLY" != judge ]; then
     h_eq "add-supersedes-nearmiss: exits 0" "0" "$RC"
     assert_entries "add-supersedes-nearmiss: B lands last, A keeps its entry" "010-plan-xa.md 020-plan-xb.md"
 
+    # add-supersedes-fenced: only a same-character fence at least as wide as the
+    # opener closes it, so these quoted markers stay quoted.
+    for _body in $'````\n```\n<!-- supersedes-queued: plan-xa -->\n````' \
+                 $'```\n~~~\n<!-- supersedes-queued: plan-xa -->\n```' \
+                 $'```\n```bash\n<!-- supersedes-queued: plan-xa -->\n```'; do
+        setup
+        mkplan plan-xa.md
+        mkplan_body plan-xb.md "$_body"
+        enq plan-xa
+        rq plan-xb
+        h_eq "add-supersedes-fenced: exits 0" "0" "$RC"
+        assert_entries "add-supersedes-fenced: B lands last, A keeps its entry" "010-plan-xa.md 020-plan-xb.md"
+    done
+
+    setup
+    mkplan plan-xa.md
+    mkplan_body plan-xb.md $'````\n```\n`````\n<!-- supersedes-queued: plan-xa -->'
+    enq plan-xa
+    rq plan-xb
+    h_eq "add-supersedes-after-fence: exits 0" "0" "$RC"
+    assert_entries "add-supersedes-after-fence: B takes A's slot" "010-plan-xb.md"
+
     setup
     mkplan plan-xa.md
     mkplan_body plan-xb.md '<!-- supersedes-queued: plan-xa -->'

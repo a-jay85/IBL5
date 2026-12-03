@@ -534,6 +534,11 @@ LAST line of the final message."
         echo "postplan-fix: could not read PR #$PR state before the session" >&2
         _hr_finish "$HR_RC_ERROR" error
     fi
+    # An owner approval is newer than the hold this run was fired for, so leave the PR alone.
+    if grep -qE '(^|,)human-approved(,|$)' <<< "$(cut -f2 "$HR_TMP/pr.before")" \
+        || [ "$(cut -f3 "$HR_TMP/pr.before")" = yes ]; then
+        _hr_finish "$HR_RC_SKIP" skip-owner-approved
+    fi
     # The harness out/ dir and STATE_DIR take the ledger writes and every concurrent harness
     # run's output, so the main-checkout tamper scans leave them out.
     HR_MAIN_EXCL=(":(exclude)tools/postplan-harness/out")

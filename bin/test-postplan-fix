@@ -51,7 +51,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 ok()   { h_pass "$1"; }
 fail() { h_fail "$@"; }
-# --case NAME (repeatable): run only the named cases. Shared fixtures and helpers between
+# --case NAME or a bare NAME (repeatable): run only the named cases. Shared fixtures and helpers between
 # cases still run. A mutation-matrix row uses this to fit one case inside its 30s timeout.
 # A name that matches no case fails the run, so a typo cannot pass as a green baseline.
 ONLY_CASES=()
@@ -60,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --case)
             [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [--case NAME]..." >&2; exit 2; }
             ONLY_CASES+=("$2"); shift 2 ;;
+        [a-z]*) ONLY_CASES+=("$1"); shift ;;  # a bare case name, same as --case NAME
         *) echo "usage: $0 [--case NAME]... (unknown argument: $1)" >&2; exit 2 ;;
     esac
 done
@@ -1365,6 +1366,17 @@ need "final line" final_is "$STDOUT" skip-dirty-worktree
 need "no claude call" no_args
 need "no ledger file" no_ledger
 case_end holdrepeat-dirty-worktree
+fi
+
+# An owner-approved PR (human-approved label or auto-merge on) is skipped before any session.
+if should_run "holdrepeat-owner-approved"; then
+hr_reset
+printf 'Fix widget\thuman-approved\tyes\n' > "$TMP/gh.snap.before"
+hr_run
+need "rc 20" test "$RC" = 20
+need "final line" final_is "$STDOUT" skip-owner-approved
+need "no claude call" no_args
+case_end holdrepeat-owner-approved
 fi
 
 # 46 (a session that retitles, adds human-approved and arms auto-merge, then ends "blocked",

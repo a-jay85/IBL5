@@ -2313,7 +2313,7 @@ def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, 
     restored = reviewcache.restore_review(arm, record_gates)
     if restored is None:
         return _decline("restore_review rejected the carried arm")
-    # The carried findings post their pre-fire line numbers, so their files must not have moved.
+    # The carried findings carry pre-fire line numbers; shift them onto the current hunks.
     reviewed = record.get("hunks")
     if not isinstance(reviewed, dict):
         return _decline("record has no hunk positions")
@@ -2321,15 +2321,52 @@ def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, 
         positions = _hunk_positions(git.diff_vs_base())
     except (HarnessError, RuntimeError, OSError, subprocess.SubprocessError) as e:
         return _decline(f"hunk positions unreadable: {e}")
-    moved = sorted({f.path for f in restored[0]
-                    if f.path and reviewed.get(f.path) != positions.get(f.path)})
-    if moved:  # carry-hunk-positions
-        return _decline("hunk positions changed since pre-fire review: " + ", ".join(moved))
+    findings = []
+    for f in restored[0]:  # carry-hunk-remap
+        new_line, why = _remap_line(f.path, f.line, reviewed, positions)
+        if why:
+            return _decline(why)
+        if new_line != f.line:
+            log(f"prefire-carry: remapped {f.path}:{f.line} -> {new_line}")
+            f = dataclasses.replace(f, line=new_line)
+        findings.append(f)
+    scored = []
+    for s in restored[2]:  # same shift; an unmappable scored entry keeps its line
+        new_line, why = _remap_line(s.get("path"), s.get("line"), reviewed, positions)
+        scored.append(dict(s, line=new_line) if not why and new_line != s.get("line") else s)
     for d in record.get("dispositions") or []:
         if isinstance(d, dict):
             log(f"prefire-carry: implementer marked {d.get('path')}:{d.get('line')} "
                 f"{d.get('action')}: {d.get('reason', '')}")
-    return (restored[0], review_phase.gates(cls), restored[2], []), record["run_id"]  # carry-current-gates
+    return (findings, review_phase.gates(cls), scored, []), record["run_id"]  # carry-current-gates
+
+
+def _hunk_range(rng) -> tuple:
+    """(start, count) from a new-side range "start" or "start,count"."""
+    start, _, count = str(rng).partition(",")
+    return int(start), int(count) if count else 1
+
+
+def _remap_line(path, line, reviewed: dict, positions: dict) -> tuple:
+    """(line, "") with `line` shifted from its pre-fire hunk to the same hunk's current
+    start, or (line, reason) when no safe shift exists. The carry already matched the
+    patch-id, so each file keeps its hunks in order and only their starts can move."""
+    if not path or not isinstance(line, int) or isinstance(line, bool):
+        return line, ""
+    old, new = reviewed.get(path), positions.get(path)
+    if old == new:
+        return line, ""
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
+        return line, f"hunk count changed since pre-fire review: {path}"
+    try:
+        pairs = [(_hunk_range(o), _hunk_range(n)) for o, n in zip(old, new)]
+    except ValueError:
+        return line, f"hunk ranges unparseable: {path}"
+    for (o_start, o_count), (n_start, _) in pairs:
+        # A count-0 hunk (pure deletion) anchors on its start line.
+        if o_start <= line <= o_start + max(o_count, 1) - 1:
+            return line + (n_start - o_start), ""
+    return line, f"finding line outside every pre-fire hunk: {path}:{line}"
 
 
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,

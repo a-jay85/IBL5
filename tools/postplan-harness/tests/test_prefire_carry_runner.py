@@ -49,8 +49,8 @@ def _standard_from_body(monkeypatch, tmp_path):
     monkeypatch.setitem(FIXTURE, "pr_meta", dict(FIXTURE["pr_meta"], body=STANDARD_BODY))
 
 
-def _fd(path, score):
-    return dataclasses.asdict(Finding(source="code-review", agent="A", path=path, line=3,
+def _fd(path, score, line=3):
+    return dataclasses.asdict(Finding(source="code-review", agent="A", path=path, line=line,
                                       body=f"prefire bug {path}", score=score, label="important"))
 
 
@@ -153,16 +153,56 @@ def test_carry_declined_runs_full_review(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("hunks, reason", [
     (dict(runner._hunk_positions(DIFF), **{ALPHA: ["999,1"]}),
-     f"hunk positions changed since pre-fire review: {ALPHA}"),
+     f"finding line outside every pre-fire hunk: {ALPHA}:3"),
+    (dict(runner._hunk_positions(DIFF), **{ALPHA: ["1,30", "40,30"]}),
+     f"hunk count changed since pre-fire review: {ALPHA}"),
+    (dict(runner._hunk_positions(DIFF), **{ALPHA: ["x,3"]}),
+     f"hunk ranges unparseable: {ALPHA}"),
     (None, "record has no hunk positions"),
 ])
-def test_carry_declined_when_lines_may_have_moved(monkeypatch, tmp_path, hunks, reason):
+def test_carry_declined_when_lines_cannot_be_remapped(monkeypatch, tmp_path, hunks, reason):
     _seed_prefire(tmp_path, "moved", _prefire_record(hunks=hunks))
     res, _ = _drive(monkeypatch, tmp_path, name="moved", canned=CANNED_FINDINGS)
     assert res.terminal != TerminalState.FAILED, res.error
     assert "review-agent-a" in _purposes(res)
     assert f"prefire-carry: declined ({reason})" in _audit(res)
     assert res.prefire_carry == ""
+
+
+def test_carry_remaps_finding_line_when_its_hunk_moved(monkeypatch, tmp_path):
+    # Pre-fire, Alpha's hunk started at line 5; today it starts at line 1.
+    hunks = dict(runner._hunk_positions(DIFF), **{ALPHA: ["5,60"]})
+    _seed_prefire(tmp_path, "remap", _prefire_record([_fd(ALPHA, 85, line=7), _fd(BETA, 90)],
+                                                     hunks=hunks))
+    res, out = _drive(monkeypatch, tmp_path, name="remap", canned=_no_review_canned())
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert res.prefire_carry == PREFIRE_RUN
+    assert not set(REVIEW_PURPOSES) & set(_purposes(res))
+    posts = _code_review_posts(out)
+    assert len(posts) == 1
+    assert sorted((f["path"], f["line"]) for f in posts[0]["findings"]) == [(ALPHA, 3), (BETA, 3)]
+    assert f"prefire-carry: remapped {ALPHA}:7 -> 3" in _audit(res)
+    assert f"prefire-carry: remapped {BETA}" not in _audit(res)
+
+
+def test_carry_keeps_lines_on_unmoved_files(monkeypatch, tmp_path):
+    _seed_prefire(tmp_path, "still", _prefire_record([_fd(ALPHA, 85, line=42)]))
+    res, out = _drive(monkeypatch, tmp_path, name="still", canned=_no_review_canned())
+    assert res.terminal != TerminalState.FAILED, res.error
+    assert res.prefire_carry == PREFIRE_RUN
+    assert [(f["path"], f["line"]) for f in _code_review_posts(out)[0]["findings"]] == [(ALPHA, 42)]
+    assert "prefire-carry: remapped" not in _audit(res)
+
+
+@pytest.mark.parametrize("old, new, line, want", [
+    (["5,60"], ["1,60"], 7, (3, "")),
+    (["10", "20,0"], ["12", "25,0"], 20, (25, "")),
+    (["10,2"], ["12,2"], 15, (15, "finding line outside every pre-fire hunk: p:15")),
+    (["10,2"], ["12,2", "30,1"], 10, (10, "hunk count changed since pre-fire review: p")),
+    (["10,2"], ["10,2"], 99, (99, "")),
+])
+def test_remap_line_cases(old, new, line, want):
+    assert runner._remap_line("p", line, {"p": old}, {"p": new}) == want
 
 
 def test_carry_ignores_moved_hunks_in_files_without_findings(monkeypatch, tmp_path):

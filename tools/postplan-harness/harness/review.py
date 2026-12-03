@@ -404,6 +404,26 @@ def _kept_security_note(kept: list[Finding]) -> str:
     return _reused_note(kept) + f" Still open: {where}."
 
 
+def gates_for(cls: Classification, depth: str = STANDARD) -> dict:
+    """Review gates for a diff at a depth. ReviewPhase.gates is this at the phase's depth."""
+    depth = max_depth(depth)
+    a_hist = cls.has_php and cls.lines_php_changed > 50
+    if depth == DEEP:
+        a_hist = not cls.non_code_only
+    a_comm = (not cls.non_code_only) and cls.has_comments_in_diff
+    a_core = not (cls.non_code_only or cls.engine_only)
+    g = {
+        "A": a_core or a_hist or a_comm,
+        "A_core": a_core, "A_history": a_hist, "A_comments": a_comm,
+        "C": not (cls.non_code_only or not cls.has_modified or cls.lines_php_changed <= 50),
+        "D": cls.has_e2e_specs,
+        "security": cls.has_php,
+    }
+    if depth == DEEP:
+        g["depth"] = DEEP              # deep-only key: a standard<->deep switch misses the cache
+    return g
+
+
 class ReviewPhase:
     def __init__(self, llm, gh, depth: str = STANDARD, *, log=None, worktree: str | None = None):
         self.llm = llm
@@ -414,21 +434,7 @@ class ReviewPhase:
         self.last_votes: list[dict] = []     # vote records of the most recent run()
 
     def gates(self, cls: Classification) -> dict:
-        a_hist = cls.has_php and cls.lines_php_changed > 50
-        if self.depth == DEEP:
-            a_hist = not cls.non_code_only
-        a_comm = (not cls.non_code_only) and cls.has_comments_in_diff
-        a_core = not (cls.non_code_only or cls.engine_only)
-        g = {
-            "A": a_core or a_hist or a_comm,
-            "A_core": a_core, "A_history": a_hist, "A_comments": a_comm,
-            "C": not (cls.non_code_only or not cls.has_modified or cls.lines_php_changed <= 50),
-            "D": cls.has_e2e_specs,
-            "security": cls.has_php,
-        }
-        if self.depth == DEEP:
-            g["depth"] = DEEP              # deep-only key: a standard<->deep switch misses the cache
-        return g
+        return gates_for(cls, self.depth)
 
     def verify_findings(self, findings: list[Finding], filtered_diff: str) -> list[dict]:
         """VERIFIER_COUNT tool-enabled Opus verifiers vote per finding; returns aggregate records."""
@@ -625,6 +631,14 @@ class ReviewPhase:
                    "body_head": (f.body or "")[:160]}
                   for f in findings]
 
+        self.post_results(meta, surviving, run_sec, degraded_agents, reused=reused, kept_sec=kept_sec)
+        return surviving, gates, scored, degraded_agents
+
+    def post_results(self, meta: dict, surviving: list[Finding], run_sec: bool,
+                     degraded_agents: list[str], *, reused: list[Finding] | None = None,
+                     kept_sec: list[Finding] | None = None) -> None:
+        """Post a review result: the code-review post, then the security post when run_sec."""
+        kept_sec = kept_sec or []
         pr = meta.get("number") or 0
         sha = meta.get("headRefOid") or meta.get("sha") or ""
 
@@ -665,4 +679,3 @@ class ReviewPhase:
                     pr, "Security audit",
                     "No security issues found. (XSS and input validation are enforced "
                     "by PHPStan custom rules.)")
-        return surviving, gates, scored, degraded_agents

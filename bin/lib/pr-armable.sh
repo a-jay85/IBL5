@@ -259,7 +259,7 @@ pr_ui_hold() {
 #   Phase 6.5 condition (17). Mirrors harness/gate_backtest.py parse_gate_backtest_state.
 #   No '<!-- gate-backtest:begin -->' line -> prints nothing (not a gate PR).
 #   Block present: exactly one '<!-- gate-backtest-state: X -->' line between the
-#   markers, X in NOT-APPLICABLE|CLEARED -> prints nothing; X in HELD|UNKNOWN ->
+#   markers, X in NOT-APPLICABLE|CLEARED|WARN -> prints nothing; X in HELD|UNKNOWN ->
 #   prints 'gate-backtest:X'. Zero or 2+ state lines, or no end marker -> prints
 #   'gate-backtest:UNKNOWN' (fail-closed).
 pr_gate_backtest_hold() {
@@ -279,7 +279,7 @@ EOF
     [ "$seen_begin" = 0 ] && return 0
     if [ "$seen_end" = 0 ] || [ "$n" != 1 ]; then echo "gate-backtest:UNKNOWN"; return 0; fi
     case "$state" in
-        NOT-APPLICABLE|CLEARED) ;;
+        NOT-APPLICABLE|CLEARED|WARN) ;;
         HELD|UNKNOWN) echo "gate-backtest:$state" ;;
         *) echo "gate-backtest:UNKNOWN" ;;
     esac

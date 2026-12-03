@@ -383,7 +383,7 @@ setup_dm() {
 "
     record "$DM" "$et" 1 "chore: dm drop 1" "2026-09-01T12:00:00Z" "dm-branch-1" "$tagged"
     record "$DM" "$eb" 1 "chore: dm drop 1" "2026-09-01T12:00:00Z" "dm-branch-1" "$tagged"
-    # PRs 2 and 3 are untagged in the mixed fixture: HELD needs FALSE_FLAG_THRESHOLD (2) flags.
+    # PRs 2 and 3 are untagged in the mixed fixture: both flag, so the verdict is WARN.
     commit_in "$DM" "chore: dm drop 2 (#2)" "ibl5/migrations/902_dm_drop_2.sql" \
         "ALTER TABLE ibl_plr DROP COLUMN legacy_height;
 "
@@ -489,13 +489,14 @@ run_rp() {
 
 # --- cases ------------------------------------------------------------------------------------
 
-case_noisy_gate_holds() {
+case_noisy_gate_warns() {
     setup_hist
     run_hist cand-noisy
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 3 clean PRs"; then
-        ok "noisy-gate-holds"
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 3 clean PRs" \
+        && has "$OUT" "Not counted toward a hold"; then
+        ok "noisy-gate-warns"
     else
-        fail "noisy-gate-holds (rc=$RC, out=$OUT, err=$ERR)"
+        fail "noisy-gate-warns (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
@@ -512,15 +513,15 @@ case_fixed_by_pr_base_predates_fix() {
 }
 
 # The patch applies only on #6's tree (its own base), so #1-#5 stay false flags.
-case_fixed_by_pr_patch_conflict_holds() {
+case_fixed_by_pr_patch_conflict_warns() {
     setup_fx
     run_fx cand-fix-conflict
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 5 clean PRs" \
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 5 clean PRs" \
         && has "$OUT" "- False flags: #5, #4, #3, #2, #1" \
         && has "$OUT" "- Fixed by the candidate PR" && has "$OUT" "#6"; then
-        ok "fixed-by-pr-patch-conflict-holds"
+        ok "fixed-by-pr-patch-conflict-warns"
     else
-        fail "fixed-by-pr-patch-conflict-holds (rc=$RC, out=$OUT, err=$ERR)"
+        fail "fixed-by-pr-patch-conflict-warns (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
@@ -549,7 +550,7 @@ case_fixed_by_pr_partial_gate_file_failed() {
     run_fx cand-fix-partial-read-skip
     local states
     states=$(grep -c 'gate-backtest-state:' <<< "$OUT")
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 5 clean PRs" \
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 5 clean PRs" \
         && has "$OUT" "- False flags: #5, #4, #3, #2, #1" \
         && has "$OUT" "- Fixed by the candidate PR" && has "$OUT" "#6" && [ "$states" -eq 1 ] \
         && has "$OUT" "  - Partial apply refused #1 (" \
@@ -562,34 +563,34 @@ case_fixed_by_pr_partial_gate_file_failed() {
 
 # No reads declaration: the harness cannot tell which files the gate reads, so a partial
 # apply is never credited.
-case_fixed_by_pr_partial_no_reads_holds() {
+case_fixed_by_pr_partial_no_reads_warns() {
     setup_fx
     run_fx cand-fix-partial-noreads
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 5 clean PRs" \
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 5 clean PRs" \
         && has "$OUT" "- False flags: #5, #4, #3, #2, #1" \
         && has "$OUT" "- Fixed by the candidate PR" && has "$OUT" "#6" \
         && has "$OUT" "  - Partial apply refused #1 (\`bin/check-needs-required-noreads\`, gate declares no gate-backtest-reads)"; then
-        ok "fixed-by-pr-partial-no-reads-holds"
+        ok "fixed-by-pr-partial-no-reads-warns"
     else
-        fail "fixed-by-pr-partial-no-reads-holds (rc=$RC, out=$OUT, err=$ERR)"
+        fail "fixed-by-pr-partial-no-reads-warns (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
 # The gate header omits src/fx6.txt but the gate reads it, so the half-applied pass is
 # not credited: the read probe writes src/fx6.txt without the candidate marker and the
 # gate flags.
-case_fixed_by_pr_partial_undeclared_read_holds() {
+case_fixed_by_pr_partial_undeclared_read_warns() {
     setup_fx
     run_fx cand-fix-partial-undeclared
     local states
     states=$(grep -c 'gate-backtest-state:' <<< "$OUT")
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 5 clean PRs" \
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 5 clean PRs" \
         && has "$OUT" "- False flags: #5, #4, #3, #2, #1" \
         && has "$OUT" "- Fixed by the candidate PR" && has "$OUT" "#6" && [ "$states" -eq 1 ] \
         && has "$OUT" "  - Partial apply refused #1 (\`bin/check-reads-config-undeclared\`, a skipped file the gate reads is missing from its gate-backtest-reads header): applied \`config/required.txt\`; skipped \`src/fx6.txt\`"; then
-        ok "fixed-by-pr-partial-undeclared-read-holds"
+        ok "fixed-by-pr-partial-undeclared-read-warns"
     else
-        fail "fixed-by-pr-partial-undeclared-read-holds (rc=$RC, states=$states, out=$OUT, err=$ERR)"
+        fail "fixed-by-pr-partial-undeclared-read-warns (rc=$RC, states=$states, out=$OUT, err=$ERR)"
     fi
 }
 
@@ -610,15 +611,20 @@ case_tree_state_parent_credit() {
 
 case_fixed_by_pr_armable_mirror() {
     setup_fx
-    local cleared held m1 m2
+    local cleared warned held lower m1 m2 m3 m4
     run_fx cand-fix; cleared=$OUT
-    run_fx cand-fix-conflict; held=$OUT
+    run_fx cand-fix-conflict; warned=$OUT
+    held=$'<!-- gate-backtest:begin -->\n<!-- gate-backtest-state: HELD -->\n<!-- gate-backtest:end -->'
+    lower=$'<!-- gate-backtest:begin -->\n<!-- gate-backtest-state: warn -->\n<!-- gate-backtest:end -->'
     m1=$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_gate_backtest_hold "$cleared" )
-    m2=$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_gate_backtest_hold "$held" )
-    if [ -z "$m1" ] && [ "$m2" = "gate-backtest:HELD" ]; then
+    m2=$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_gate_backtest_hold "$warned" )
+    m3=$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_gate_backtest_hold "$held" )
+    m4=$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_gate_backtest_hold "$lower" )
+    if [ -z "$m1" ] && has "$warned" "gate-backtest-state: WARN" && [ -z "$m2" ] \
+        && [ "$m3" = "gate-backtest:HELD" ] && [ "$m4" = "gate-backtest:UNKNOWN" ]; then
         ok "fixed-by-pr-armable-mirror"
     else
-        fail "fixed-by-pr-armable-mirror (m1=$m1, m2=$m2)"
+        fail "fixed-by-pr-armable-mirror (m1=$m1, m2=$m2, m3=$m3, m4=$m4)"
     fi
 }
 
@@ -726,7 +732,7 @@ case_minimal_env() {
         "$GB" "--repo=$H" "--base=master" "--head=cand-noisy" "--fixture-history=$J" \
         "--now=$NOW" 2>"$T/err") || RC=$?
     ERR=$(cat "$T/err")
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD"; then
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN"; then
         ok "minimal-env"
     else
         fail "minimal-env (rc=$RC, out=$OUT, err=$ERR)"
@@ -774,23 +780,24 @@ case_gate_flag_replays_old_version() {
     run_hist cand-fake
     local tip_rc=$RC
     run_hist cand-fake --gate=bin/check-fake@fake-noisy
-    if [ "$tip_rc" -eq 0 ] && [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD"; then
+    if [ "$tip_rc" -eq 0 ] && [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" \
+        && has "$OUT" "- False flags:"; then
         ok "gate-flag-replays-old-version"
     else
         fail "gate-flag-replays-old-version (tip_rc=$tip_rc, rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
-case_pma_2506_noisy_holds() {
+case_pma_2506_noisy_warns() {
     setup_pma
-    pma_candidate pma-noisy "$PMA_NOISY_REV" || { fail "pma-2506-noisy-holds (cannot read $PMA_NOISY_REV)"; return; }
+    pma_candidate pma-noisy "$PMA_NOISY_REV" || { fail "pma-2506-noisy-warns (cannot read $PMA_NOISY_REV)"; return; }
     run_pma pma-noisy
     local n
     n=$(printf '%s\n' "$OUT" | sed -n 's/.*flagged \([0-9][0-9]*\) clean PRs.*/\1/p' | head -n 1)
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && [ "${n:-0}" -ge 2 ]; then
-        ok "pma-2506-noisy-holds"
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && [ "${n:-0}" -ge 2 ]; then
+        ok "pma-2506-noisy-warns"
     else
-        fail "pma-2506-noisy-holds (rc=$RC, false-flags=${n:-none}, out=$OUT, err=$ERR)"
+        fail "pma-2506-noisy-warns (rc=$RC, false-flags=${n:-none}, out=$OUT, err=$ERR)"
     fi
 }
 
@@ -798,46 +805,47 @@ case_pma_2520_good_clears() {
     setup_pma
     pma_candidate pma-good "$PMA_GOOD_REV" || { fail "pma-2520-good-clears (cannot read $PMA_GOOD_REV)"; return; }
     run_pma pma-good
-    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "flagged"; then
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "- False flags:"; then
         ok "pma-2520-good-clears"
     else
         fail "pma-2520-good-clears (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
-# rp_holds_case <case-name> <script-basename>
-rp_holds_case() {
+# rp_warns_case <case-name> <script-basename>
+rp_warns_case() {
     setup_rp
     rp_candidate "rp-$1" "$2"
     run_rp "rp-$1"
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 3 clean PRs"; then
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 3 clean PRs" \
+        && has "$OUT" "Not counted toward a hold"; then
         ok "$1"
     else
         fail "$1 (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
-case_manual_testing_body_replay_holds() {
-    rp_holds_case manual-testing-body-replay-holds check-pr-manual-testing
+case_manual_testing_body_replay_warns() {
+    rp_warns_case manual-testing-body-replay-warns check-pr-manual-testing
 }
 
 case_post_merge_recipe_body_replay_clears() {
     setup_rp
     rp_candidate rp-post-merge-recipe check-post-merge-recipe
     run_rp rp-post-merge-recipe
-    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "flagged"; then
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "- False flags:"; then
         ok "post-merge-recipe-body-replay-clears"
     else
         fail "post-merge-recipe-body-replay-clears (rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
-case_phpunit_hygiene_base_seam_holds() {
-    rp_holds_case phpunit-hygiene-base-seam-holds check-phpunit-hygiene
+case_phpunit_hygiene_base_seam_warns() {
+    rp_warns_case phpunit-hygiene-base-seam-warns check-phpunit-hygiene
 }
 
-case_e2e_hygiene_base_seam_holds() {
-    rp_holds_case e2e-hygiene-base-seam-holds check-e2e-hygiene
+case_e2e_hygiene_base_seam_warns() {
+    rp_warns_case e2e-hygiene-base-seam-warns check-e2e-hygiene
 }
 
 case_destructive_bypass_body_replay() {
@@ -845,30 +853,31 @@ case_destructive_bypass_body_replay() {
     dm_candidate dm-destructive
     # Every drop PR tagged: the marker is honoured on replay, so the gate clears.
     run_dm dm-destructive "$DMJ_TAGGED"
-    if ! { [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "flagged"; }; then
+    if ! { [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: CLEARED" && ! has "$OUT" "- False flags:"; }; then
         fail "destructive-bypass-body-replay (tagged: rc=$RC, out=$OUT, err=$ERR)"
         return
     fi
-    # PR 1 tagged, PRs 2 and 3 untagged: exactly the untagged PRs flag, so the gate holds.
+    # PR 1 tagged, PRs 2 and 3 untagged: exactly the untagged PRs flag, so the gate warns.
     run_dm dm-destructive "$DMJ_BOTH"
-    if [ "$RC" -eq 1 ] && has "$OUT" "gate-backtest-state: HELD" && has "$OUT" "flagged 2 clean PRs"; then
+    if [ "$RC" -eq 0 ] && has "$OUT" "gate-backtest-state: WARN" && has "$OUT" "flagged 2 clean PRs" \
+        && has "$OUT" "- False flags: #3, #2"; then
         ok "destructive-bypass-body-replay"
     else
         fail "destructive-bypass-body-replay (both: rc=$RC, out=$OUT, err=$ERR)"
     fi
 }
 
-CASES="noisy-gate-holds fixed-by-pr-base-predates-fix fixed-by-pr-patch-conflict-holds fixed-by-pr-partial-gate-file-applied fixed-by-pr-partial-gate-file-failed fixed-by-pr-partial-no-reads-holds fixed-by-pr-partial-undeclared-read-holds fixed-by-pr-armable-mirror tree-state-parent-credit quiet-gate-clears non-gate-zero-cost timeout-unknown unspecified-holds unknown-flag space-form-rejected stacked-base minimal-env cleanup gate-flag-space-form gate-flag-bad-rev gate-flag-replays-old-version pma-2506-noisy-holds pma-2520-good-clears manual-testing-body-replay-holds post-merge-recipe-body-replay-clears phpunit-hygiene-base-seam-holds e2e-hygiene-base-seam-holds destructive-bypass-body-replay"
+CASES="noisy-gate-warns fixed-by-pr-base-predates-fix fixed-by-pr-patch-conflict-warns fixed-by-pr-partial-gate-file-applied fixed-by-pr-partial-gate-file-failed fixed-by-pr-partial-no-reads-warns fixed-by-pr-partial-undeclared-read-warns fixed-by-pr-armable-mirror tree-state-parent-credit quiet-gate-clears non-gate-zero-cost timeout-unknown unspecified-holds unknown-flag space-form-rejected stacked-base minimal-env cleanup gate-flag-space-form gate-flag-bad-rev gate-flag-replays-old-version pma-2506-noisy-warns pma-2520-good-clears manual-testing-body-replay-warns post-merge-recipe-body-replay-clears phpunit-hygiene-base-seam-warns e2e-hygiene-base-seam-warns destructive-bypass-body-replay"
 
 run_case() {
     case "$1" in
-        noisy-gate-holds) case_noisy_gate_holds ;;
+        noisy-gate-warns) case_noisy_gate_warns ;;
         fixed-by-pr-base-predates-fix) case_fixed_by_pr_base_predates_fix ;;
-        fixed-by-pr-patch-conflict-holds) case_fixed_by_pr_patch_conflict_holds ;;
+        fixed-by-pr-patch-conflict-warns) case_fixed_by_pr_patch_conflict_warns ;;
         fixed-by-pr-partial-gate-file-applied) case_fixed_by_pr_partial_gate_file_applied ;;
         fixed-by-pr-partial-gate-file-failed) case_fixed_by_pr_partial_gate_file_failed ;;
-        fixed-by-pr-partial-no-reads-holds) case_fixed_by_pr_partial_no_reads_holds ;;
-        fixed-by-pr-partial-undeclared-read-holds) case_fixed_by_pr_partial_undeclared_read_holds ;;
+        fixed-by-pr-partial-no-reads-warns) case_fixed_by_pr_partial_no_reads_warns ;;
+        fixed-by-pr-partial-undeclared-read-warns) case_fixed_by_pr_partial_undeclared_read_warns ;;
         fixed-by-pr-armable-mirror) case_fixed_by_pr_armable_mirror ;;
         tree-state-parent-credit) case_tree_state_parent_credit ;;
         quiet-gate-clears) case_quiet_gate_clears ;;
@@ -883,12 +892,12 @@ run_case() {
         gate-flag-space-form) case_gate_flag_space_form ;;
         gate-flag-bad-rev) case_gate_flag_bad_rev ;;
         gate-flag-replays-old-version) case_gate_flag_replays_old_version ;;
-        pma-2506-noisy-holds) case_pma_2506_noisy_holds ;;
+        pma-2506-noisy-warns) case_pma_2506_noisy_warns ;;
         pma-2520-good-clears) case_pma_2520_good_clears ;;
-        manual-testing-body-replay-holds) case_manual_testing_body_replay_holds ;;
+        manual-testing-body-replay-warns) case_manual_testing_body_replay_warns ;;
         post-merge-recipe-body-replay-clears) case_post_merge_recipe_body_replay_clears ;;
-        phpunit-hygiene-base-seam-holds) case_phpunit_hygiene_base_seam_holds ;;
-        e2e-hygiene-base-seam-holds) case_e2e_hygiene_base_seam_holds ;;
+        phpunit-hygiene-base-seam-warns) case_phpunit_hygiene_base_seam_warns ;;
+        e2e-hygiene-base-seam-warns) case_e2e_hygiene_base_seam_warns ;;
         destructive-bypass-body-replay) case_destructive_bypass_body_replay ;;
         *)
             printf 'Unknown case: %s\n' "$1" >&2

@@ -201,6 +201,10 @@ services:
         tags:
             - phpstan.rules.rule
     -
+        class: PHPStanRules\BanConcreteRepositoryTypeHintRule
+        tags:
+            - phpstan.rules.rule
+    -
         class: PHPStanRules\BanRawHtmlEscapeFunctionsRule
         tags:
             - phpstan.rules.rule
@@ -268,5 +272,9 @@ services:
             - phpstan.rules.rule
     -
         class: PHPStanRules\BanDirectSeasonConstructionInFactoryRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: PHPStanRules\RequireMockSignatureMatchesRule
         tags:
             - phpstan.rules.rule

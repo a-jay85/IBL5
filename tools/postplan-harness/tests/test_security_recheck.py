@@ -37,7 +37,7 @@ class _Gh:
     def __init__(self):
         self.summaries: list[tuple[str, str]] = []
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         pass
 
     def post_review_summary(self, pr, title, body):

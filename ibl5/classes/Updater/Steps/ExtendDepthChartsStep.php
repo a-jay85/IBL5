@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Updater\Steps;
 
-use DepthChartSnapshot\DepthChartSnapshotRepository;
+use DepthChartSnapshot\Contracts\DepthChartSnapshotRepositoryInterface;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\StepResult;
 
@@ -16,7 +16,7 @@ use Updater\StepResult;
 class ExtendDepthChartsStep implements PipelineStepInterface
 {
     public function __construct(
-        private readonly DepthChartSnapshotRepository $repository,
+        private readonly DepthChartSnapshotRepositoryInterface $repository,
         private readonly string $lastSimEndDate,
         private readonly int $lastSimNumber,
     ) {

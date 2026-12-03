@@ -5,7 +5,7 @@
 #
 # Pins every verdict the gate emits: each blocking pattern, the with-else and
 # inline-allow suppressions, the file-level allowlist, the comma-fallback
-# locator ban and its [attr,...] and (...) exclusions, the full vs --pr file set, and the
+# locator ban and its [attr,...] and (...) exclusions, the count-no-retry matcher (single-line, multi-line, .soft, CRLF, allow, poll and comment exclusions), the full vs --pr file set, and the
 # argument handling (unknown arg,
 # --help, --help outside git). The --pr base-ref seam (unset / empty / base /
 # head / bogus) is covered by bin/test-check-phpunit-hygiene and not repeated.
@@ -228,6 +228,44 @@ run_absent comma-in-quoted-attribute-excluded 0 'comma-fallback-locator' "$SPEC"
     "await page.locator('[data-x=\"a,b\"]').click();"
 run_case comma-fallback-mixed-quote-inline-allow-passes 0 'PASS: 0 blocking hits' "$SPEC" \
     "await page.locator('button, input[type=\"submit\"]').click(); // e2e-hygiene-allow: fixture proves allow covers the widened match"
+
+# --- Non-retrying count (blocking) ---
+run_case count-no-retry-single-line-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    "expect(await rows.count()).toBe(3);"
+run_case count-no-retry-footer 1 "$HIT_FOOTER" "$SPEC" \
+    "expect(await rows.count()).toBe(3);"
+run_case count-no-retry-message-arg-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    "expect(await acceptableCard.count(), 'CI seed must provide offers with Accept button').toBeGreaterThan(0);"
+run_case count-no-retry-matcher-next-line-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    $'expect(await page.locator(\'.schedule-game\').count())\n  .toBeGreaterThanOrEqual(opts.minGames);'
+run_case count-no-retry-inside-topass-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await expect(async () => {\n  expect(await rows.count()).toBe(3);\n}).toPass();'
+run_case count-no-retry-soft-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    "expect.soft(await rows.count()).toBe(2);"
+# PR 1807 review shape (cross-module-navigation.spec.ts at 768ad94c22).
+run_case count-no-retry-multiline-1807-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:2: expect\($' "$SPEC" \
+    $'const teamLink = page.locator(\'a[href*="team"]\');\nexpect(\n  await teamLink.count(),\n  \'team link should render on the page\',\n).toBeGreaterThan(0);'
+# PR 1806 review shape (trading-submission.spec.ts at 7969c0bcc7).
+run_case count-no-retry-multiline-1806-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1: expect\($' "$SPEC" \
+    $'expect(\n  await remainingAcceptCards.count(),\n  \'accepted offer card should leave the list\',\n).toBe(0);'
+run_case count-no-retry-crlf-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1: expect\($' "$SPEC" \
+    $'expect(\r\n  await rows.count(),\r\n).toBe(2);\r'
+run_case count-no-retry-short-allow-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'// e2e-hygiene-allow: short\nexpect(await rows.count()).toBe(3);'
+run_case count-poll-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await expect.poll(() => rows.count()).toBeGreaterThan(0);\nawait expect.poll(async () => await rows.count(), { message: \'rows render\' }).toBe(3);'
+run_case count-stored-variable-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const n = await rows.count();\nexpect(n).toBe(3);'
+run_case count-tohavecount-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    "await expect(rows).toHaveCount(3);"
+run_case count-near-miss-other-await-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    "expect(await rows.first().textContent()).toBe('3'); const n = await rows.count();"
+run_case count-commented-out-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    "// expect(await rows.count()).toBe(3);"
+run_case count-inline-allow-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    "expect(await rows.count()).toBe(3); // e2e-hygiene-allow: inside a toPass body that already retries"
+run_case count-allow-above-multiline-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// e2e-hygiene-allow: inside a toPass body that already retries\nexpect(\n  await rows.count(),\n).toBe(3);'
 
 # --- No files ---
 d="$(mk_repo)"

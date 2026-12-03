@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SimRecap;
 
 use JsbParser\TrnFileParser;
+use LastSimRecap\Contracts\LastSimRecapRepositoryInterface;
 use LastSimRecap\LastSimRecapRepository;
 use League\LeagueContext;
 use RecordHolders\RecordFormatter;
@@ -41,9 +42,9 @@ final class SimRecapContextRepository extends \Database\BaseMysqliRepository
         22 => 'BUF',
     ];
 
-    private LastSimRecapRepository $lastSimRecap;
+    private LastSimRecapRepositoryInterface $lastSimRecap;
 
-    public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null, ?LastSimRecapRepository $lastSimRecap = null)
+    public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null, ?LastSimRecapRepositoryInterface $lastSimRecap = null)
     {
         parent::__construct($db, $leagueContext);
         $this->lastSimRecap = $lastSimRecap ?? new LastSimRecapRepository($db, $leagueContext);

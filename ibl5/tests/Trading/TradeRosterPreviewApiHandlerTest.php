@@ -615,7 +615,7 @@ class TradeRosterPreviewApiHandlerTest extends TestCase
                 $this->assertNotContains($param->getName(), ['loggedInTeamID', 'showActionLinks', 'removePids'], $label);
                 $type = $param->getType();
                 $this->assertInstanceOf(\ReflectionNamedType::class, $type, $label);
-                $this->assertContains($type->getName(), ['Team\TeamTableService', 'Team\TeamRepository', 'Season\Season', 'int', 'string', 'array'], $label);
+                $this->assertContains($type->getName(), ['Team\TeamTableService', 'Team\Contracts\TeamRepositoryInterface', 'Season\Season', 'int', 'string', 'array'], $label);
             }
         }
 

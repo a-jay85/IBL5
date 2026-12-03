@@ -238,6 +238,17 @@ jobs:
           bin/test-check-pipefail-assignment-guard
           bin/check-pipefail-assignment-guard --since="$BASE_SHA"
 
+      # --- Git name-listing guard: no ADDED line in bin/, ibl5/bin/, tools/,
+      # .claude/review-shared/scripts/ or a workflow may read git --name-only,
+      # --name-status or ls-files output without -z (backlog#1628, ADR-0308).
+      # Diff-only, so existing sites never block. Its harness runs in tests.yml
+      # static-guards. Hard gate. ---
+      - name: Run bin/check-git-name-only-quoting (PR diff)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bin/check-git-name-only-quoting --stats --since="$BASE_SHA"
+
       # --- Exit-code-handling guard: no ADDED bin/ shell line or skill bash-fence
       # line may hide a git capture's exit status behind process substitution or
       # a missing check, or remove a marker after an unchecked teardown

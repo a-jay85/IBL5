@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). The pre-fire checks for bin/post-plan-now: the plan matrix-assertion check, the prefire-verify stages and run order, exit codes 9 and 10, the tree-hash pass cache, and the --skip-verify bypass. workflow-continuity.md links here from § Post-Plan.
-last_verified: 2026-11-21
+last_verified: 2026-12-02
 paths: "~/.claude/hooks/post-verification-workflow.sh"
 ---
 
@@ -21,3 +21,14 @@ The `pytest` stage runs after `phpunit` in the default `all` order. It maps chan
 The `shell` stage runs after `pytest`. For a `bin/` change, run only its own harness locally; CI runs caller harnesses. The stage maps a changed `bin/test-foo` (example) to itself and a changed `bin/foo` (example), `bin/lib/foo` (example) or `bin/lib/foo.sh` (example) to `bin/test-foo` (example), and runs that harness once per line `.github/workflows/harness-legs.txt` gives it. A file with no harness, a harness with no legs line, and a harness whose estimate would pass the 300 s budget (`PREFIRE_SHELL_BUDGET`) each print a `shell deferred to CI:` line, and an exempt harness prints `shell exempt, not run:`. A red harness exits 1. Run it as its own foreground call with `--stage shell`. Decision: `ibl5/docs/decisions/0253-prefire-shell-harness-stage.md`.
 
 The `phases` stage runs first in the default `all` order. It runs `python3 -m harness.conformance --phases` on the plan and the working tree, so committed, uncommitted and untracked paths all count. It exits 1 when a plan phase cites repo files and the diff touches none of them, the same `MISSING-PHASE:` item post-plan Phase 5.0 reports. When a phase has a `**Files:**` line, only the paths at the start of that line count as the phase's citations. A phase without one, or whose Files line names no repo path, is checked on every path it mentions. When that phase's work already landed on master, add a `**No diff:** landed on master in <sha> (#PR)` line to the phase body, or list the phase under `## Out of Scope`. A held plan with phases marked this way prints a `REMINDER:` line. Re-derive `hold_trigger:` from what the final diff touches before you fire. The reminder never fails the stage. With no plan, the stage skips. A conformance run that cannot read the plan, or a missing harness, exits 3, which `bin/post-plan-now` reports as exit 10.
+
+## Pre-fire code review
+
+After every other stage passes, run post-plan's code review on the tree before you fire: `bin/lib/prefire-verify --plan <plan> --stage review`, one foreground call with a 600 s timeout. Call the main checkout's copy. The stage runs the main checkout's `tools/postplan-harness/runner.py --mode prefire-review`, so a branch that edits the reviewer cannot review itself. It is outside `all`, it refuses `--fire-point`, and it writes no pass record, so `bin/post-plan-now` fires the same way whether you ran it or not.
+
+- Exit 0: no findings. Fire.
+- Exit 1: the stage printed the findings. Fix each one you agree with, gate-owned paths included. Write one disposition per finding to `$(git rev-parse --git-path prefire-dispositions.json)` as a bare JSON list of `{"path", "line", "action", "reason"}`, where `action` is `fixed` or `declined`. If the tree changed, rerun the other stages. Then run the review once more with `--dispositions <that file>` and fire whatever it prints. The stage refuses a third run.
+- Exit 3: no record (harness missing, timed out after 570 s, or an agent degraded). Fire; post-plan reviews in full.
+- Exit 2: a usage error. Fix the call.
+
+Post-plan skips its own review only when the record matches the diff it is about to review exactly: same diff patch-id, plan hash, review-code version, branch, a depth at least as deep, a root-cause check when the title is `fix:`, and a branch that is not stacked. It then posts the carried findings on the PR itself, so they feed the arming holds and thread remediation as a fresh review would. Any mismatch logs `prefire-carry: declined (<reason>)` and the full review runs. Never write or edit a `*.prefire-review.json` file, and do not edit the plan after the review. Decision: `ibl5/docs/decisions/0316-prefire-code-review-carry.md`.

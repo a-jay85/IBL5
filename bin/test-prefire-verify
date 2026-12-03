@@ -1051,6 +1051,20 @@ assert_step_6_9_blocks_set_plan_path() { # <prompt-impl path>
         [ "$got" = "--plan $want --stage $stage" ] \
             || note "$stage block called the gate with '$got'"
     done
+    # The pre-fire code review block follows the six stage blocks; it is never part of all.
+    i=$((i + 1))
+    if [ ! -f "$D/blocks/$i.sh" ]; then
+        note "Step 6.9 has no bash block for review"
+    else
+        sed -e "s|<the PLAN_FILE value from the end of this prompt>|$slug|" \
+            -e "s|/Users/ajaynicolas/GitHub/IBL5/bin/lib/|$REPO/bin/lib/|" \
+            "$D/blocks/$i.sh" > "$D/blocks/$i.run"
+        : > "$CNT/gate-args"
+        (cd "$R" && env -u PLAN_PATH HOME="$home" bash "$D/blocks/$i.run") >/dev/null 2>&1
+        got=$(cat "$CNT/gate-args")
+        [ "$got" = "--plan $want --stage review" ] \
+            || note "review block called the gate with '$got'"
+    fi
     [ ! -f "$D/blocks/$((i + 1)).sh" ] || note "Step 6.9 has an extra bash block"
 }
 

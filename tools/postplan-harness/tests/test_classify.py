@@ -28,6 +28,7 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
                                SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks)
+from tests.arming_scenarios import php_review_fixture
 from harness.planfile import parse_hold_justification, split_hold_justification
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -207,25 +208,19 @@ def test_golden_and_engine_only():
     assert cls.golden_changed and cls.has_go and cls.engine_only
 
 
-def test_real_fixture_parity_request_event_logging():
-    """Flags must match the historical Phase-3 classify block for PR #1425."""
-    path = os.path.join(os.path.dirname(__file__), "..",
-                        "fixtures/scenarios/request-event-logging/fixture.json")
-    if not os.path.exists(path):
-        pytest.skip("replay fixture absent (gitignored; regenerate via ./run replay): "
-                    "request-event-logging")
-    fx = json.load(open(path))
-    cls = classify(fx["files"], fx["diff"], fx.get("modified_files"))
-    # historical: total=8 php=7 migration=1 test=4 HAS_PHP=true HAS_MODIFIED=true
-    #             HAS_COMMENTS_IN_DIFF=true LINES_PHP_CHANGED=410 (post-filter diff 20259B)
+def test_synthetic_parity_php_review_fixture():
+    """The tracked php-review scenario keeps the flag shape of the PR #1425 Phase-3 classify
+    block (8 files: 7 PHP, 1 migration, 4 tests), so the review-agent launch gates stay
+    covered in CI."""
+    fx = php_review_fixture()
+    cls = classify(fx["files"], fx["diff"], fx["modified_files"])
     assert cls.count_total == 8 and cls.count_php == 7
     assert cls.count_migration == 1 and cls.count_test == 4
     assert cls.has_php and cls.has_modified and cls.has_comments_in_diff
     assert not cls.migration_only and not cls.non_code_only
-    # historical LINES_PHP_CHANGED=410 was measured mid-run; the rebuilt diff is
-    # at final PR head (post-review commits included), so assert gate-equivalence
-    # (the only thing the number drives is the >50 agent-launch threshold)
     assert cls.lines_php_changed > 50
+    # Boundary: the same diff with no modified file clears has_modified.
+    assert not classify(fx["files"], fx["diff"], []).has_modified
 
 
 def test_e2e_module_from_content_refs():

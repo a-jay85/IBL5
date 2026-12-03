@@ -21,7 +21,8 @@ from harness import cifix, ciwatch, schemas
 from harness.armable import manual_testing_clearance
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
 from harness.review import VERIFIER_PURPOSES
-from tests.arming_scenarios import docs_only_fixture, run_scenario
+from tests.arming_scenarios import (docs_only_fixture, php_review_fixture, run_scenario,
+                                    visual_manual_fixture)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -47,14 +48,6 @@ def _pin_verifier_worktree(monkeypatch, tmp_path):
                             llm, gh, copy, meta, log, worktree=str(tmp_path)))
 
 
-def load(slug):
-    path = os.path.join(ROOT, "fixtures/scenarios", slug, "fixture.json")
-    if not os.path.exists(path):
-        pytest.skip(f"replay fixture absent (gitignored; regenerate via ./run replay): {slug}")
-    with open(path) as fh:
-        return json.load(fh)
-
-
 CANNED = {
     "pr-copy": {"type": "chore", "title": "chore: replay", "commit_subject": "chore: replay commit", "summary_md": "## Summary\n- x\n"},
     "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
@@ -62,13 +55,6 @@ CANNED = {
     "safety-verdict": {"holds": []},
     "manual-classify": [],
 }
-
-
-def run_slug(slug, canned=CANNED):
-    out = tempfile.mkdtemp(prefix=f"postplan-test-{slug}-")
-    llm = FixtureLlm(UsageLedger(), copy.deepcopy(canned))
-    res = runner.run(load(slug), out, llm, mode="replay", headless=True)
-    return res, out
 
 
 def test_replay_mode_skips_manual_testing_and_leaves_empty_dict():
@@ -91,7 +77,7 @@ def test_docs_only_arms_no_review_calls():
 
 
 def test_plan_auto_merge_false_holds():
-    res, out = run_slug("request-event-logging")
+    res, out = run_scenario(php_review_fixture(), CANNED)
     assert res.terminal == TerminalState.SHIPPED_HELD
     assert any(c.number == 7 for c in res.arm.holds)
     assert "pr_merge_auto" not in [a["action"] for a in _actions(out)]
@@ -102,29 +88,42 @@ def test_plan_auto_merge_false_holds():
 
 
 def test_manual_held_visual_pr():
-    res, _ = run_slug("mobile-target-size-a11y-sitewide")
+    res, _ = run_scenario(visual_manual_fixture(), CANNED)
     assert res.terminal == TerminalState.SHIPPED_HELD
     assert {c.number for c in res.arm.holds} >= {1, 7}
 
 
-@pytest.mark.parametrize("helper", ["run_slug", "run_scenario"])
-def test_replay_helpers_leave_canned_replies_untouched(monkeypatch, helper):
+def test_replay_helpers_leave_canned_replies_untouched():
     # A docs-only run rewrites commit_subject on whatever object FixtureLlm hands back.
-    monkeypatch.setitem(globals(), "load", lambda slug: docs_only_fixture())
     canned = copy.deepcopy(CANNED)
     canned["pr-copy"]["commit_subject"] = "chore: replay commit"
-    if helper == "run_slug":
-        run_slug("arming-docs-only", canned)
-    else:
-        run_scenario(docs_only_fixture(), canned)
+    run_scenario(docs_only_fixture(), canned)
     assert canned["pr-copy"]["commit_subject"] == "chore: replay commit"
+
+
+def test_fixture_llm_call_returns_fresh_copy():
+    canned = {"pr-copy": {"commit_subject": "chore: a", "tags": ["x"]}}
+    llm = FixtureLlm(UsageLedger(), canned)
+    first = llm.call("pr-copy", "sonnet", "prompt", lambda d: None)
+    first["commit_subject"] = "changed"
+    first["tags"].append("y")
+    second = llm.call("pr-copy", "sonnet", "prompt", lambda d: None)
+    assert second == {"commit_subject": "chore: a", "tags": ["x"]}
+    assert canned["pr-copy"] == {"commit_subject": "chore: a", "tags": ["x"]}
+
+
+def test_fixture_llm_call_missing_purpose_raises():
+    llm = FixtureLlm(UsageLedger(), {})
+    with pytest.raises(HarnessError) as exc:
+        llm.call("pr-copy", "sonnet", "prompt", lambda d: None)
+    assert "llm-fixture-missing" in f"{exc.value} {exc.value.args} {getattr(exc.value, 'code', '')}"
 
 
 def test_finding_at_80_blocks_arming():
     canned = dict(CANNED)
     canned["review-agent-a"] = [{"path": "ibl5/x.php", "line": 3, "body": "real bug"}]
     canned.update(_verifier_replies(1))
-    res, out = run_slug("request-event-logging", canned)
+    res, out = run_scenario(php_review_fixture(), canned)
     assert any(c.number == 2 for c in res.arm.holds)
     acts = _actions(out)
     posted = [a for a in acts if a["action"] == "pr_review_findings"]
@@ -142,10 +141,11 @@ def test_llm_safety_verdict_can_add_hold():
 
 def test_no_mutating_gh_commands_ever_executed():
     """The whole point: every side effect is a recorded intent."""
-    _, out = run_slug("backlog-l6-done")
-    for a in _actions(out):
+    _, out = run_scenario(docs_only_fixture(), CANNED)
+    acts = _actions(out)
+    assert acts   # an empty list would pass the loop below vacuously
+    for a in acts:
         assert set(a) >= {"ts", "action"}   # typed records, not shell strings
-
 
 
 def _fixture(**over):

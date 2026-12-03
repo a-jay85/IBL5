@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # /burndown
@@ -81,9 +81,10 @@ failure stops the run.
 **3. Pairs (judgment).** Selection now groups issues by itself. Two issues whose
 bodies cite 2 or more shared files, outside `bin/lib/plan-overlap-exclude.txt`, with
 the same review hold, become one plan of up to 3 issues and print a `GROUP` row.
-`--pair A,B` stays as a manual override for issues that share no files. Scan the P1
-and P2 lines of the refreshed report for two such issues and pass each as
-`--pair A,B`. With no pairs, pass nothing.
+`--pair A,B` stays as a manual override for two issues that one fix resolves together
+and that share no files. Scan the P1 and P2 lines of the refreshed report for two such
+issues and pass each as `--pair A,B`. Sharing no files is never enough to pair two
+issues. With no pairs, pass nothing.
 
 **4. Select.** Run the selection:
 

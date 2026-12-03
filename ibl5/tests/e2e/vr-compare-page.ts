@@ -1,0 +1,130 @@
+// Static before/after drag-slider page for the SHA-keyed VR gallery:
+// <key>/visual-review/compare.html?shot=changed/<title>.<index> | manual-rows/<label>.
+// Pure, no I/O. bin/vr-build-gallery writes buildCompareHtml() beside index.html;
+// vr-pr-body.ts and vr-manual-rows.ts link each pair here through compareShotUrl.
+//
+// ?shot= is attacker-controllable on the a-jay85.github.io origin that every
+// gallery shares. SHOT_PATTERN is the single allowlist: a same-dir changed/ or
+// manual-rows/ stem made of [A-Za-z0-9_-] runs joined by single dots, so no
+// '..', '/', ':', '%', or space can pass. The page script sets only img.src,
+// a.href and textContent, all from the validated string.
+
+export const COMPARE_PAGE_FILE = 'compare.html';
+export const SLIDER_LINK_TEXT = 'Open the before/after drag slider';
+export const SHOT_MAX_LEN = 200;
+export const SHOT_PATTERN = /^(changed|manual-rows)\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/;
+
+export function isCompareShot(shot: string): boolean {
+  return shot.length <= SHOT_MAX_LEN && SHOT_PATTERN.test(shot);
+}
+
+export function compareShotUrl(pagesUrl: string, shot: string): string | null {
+  if (!isCompareShot(shot)) return null;
+  const base = pagesUrl.endsWith('/') ? pagesUrl : pagesUrl + '/';
+  return `${base}${COMPARE_PAGE_FILE}?shot=${encodeURIComponent(shot)}`;
+}
+
+// changed/<stem>.before.png + changed/<stem>.after.png -> 'changed/<stem>'; anything else -> null.
+export function changedSpotShot(spot: { beforeFile: string; afterFile: string }): string | null {
+  const m = /^changed\/(.+)\.before\.png$/.exec(spot.beforeFile);
+  if (m === null) return null;
+  const stem = m[1];
+  if (spot.afterFile !== `changed/${stem}.after.png`) return null;
+  return `changed/${stem}`;
+}
+
+// One markdown link line plus its blank separator; nothing when there is no compare URL.
+export function sliderLine(compare: string | null): string[] {
+  return compare === null ? [] : [`[${SLIDER_LINK_TEXT}](${compare})`, ''];
+}
+
+export const COMPARE_SCRIPT = `(function () {
+  'use strict';
+  var SHOT_RE = new RegExp(${JSON.stringify(SHOT_PATTERN.source)});
+  var SHOT_MAX = ${SHOT_MAX_LEN};
+  function vrParseShot(search) {
+    var shot = new URLSearchParams(search).get('shot');
+    if (shot === null || shot.length > SHOT_MAX || !SHOT_RE.test(shot)) return null;
+    var kind = shot.slice(0, shot.indexOf('/'));
+    return { shot: shot, before: shot + '.before.png', after: kind === 'changed' ? shot + '.after.png' : shot + '.png' };
+  }
+  globalThis.vrParseShot = vrParseShot;
+  if (typeof document === 'undefined') return;
+  var status = document.getElementById('vr-status');
+  var view = document.getElementById('vr-view');
+  var stage = document.getElementById('vr-stage');
+  var before = document.getElementById('vr-before');
+  var after = document.getElementById('vr-after');
+  var line = document.getElementById('vr-line');
+  var pos = document.getElementById('vr-pos');
+  function say(msg) { status.textContent = msg; }
+  var parsed = vrParseShot(location.search);
+  if (parsed === null) { say('No valid shot in this link. Open this page from a pull request link.'); return; }
+  document.getElementById('vr-title').textContent = parsed.shot;
+  document.getElementById('vr-before-link').href = parsed.before;
+  document.getElementById('vr-after-link').href = parsed.after;
+  var missing = false;
+  var loaded = 0;
+  function onMissing() { missing = true; say('Image missing. Galleries are pruned 7 days after publishing.'); }
+  function onLoad() {
+    loaded += 1;
+    if (loaded === 2 && !missing && (before.naturalWidth !== after.naturalWidth || before.naturalHeight !== after.naturalHeight)) {
+      say('Before and after differ in size. The after image is scaled to the before width.');
+    }
+  }
+  before.addEventListener('error', onMissing);
+  after.addEventListener('error', onMissing);
+  before.addEventListener('load', onLoad);
+  after.addEventListener('load', onLoad);
+  function setPos(v) {
+    pos.value = String(v);
+    after.style.clipPath = 'inset(0 0 0 ' + pos.value + '%)';
+    line.style.left = pos.value + '%';
+  }
+  pos.addEventListener('input', function () { setPos(pos.value); });
+  var dragging = false;
+  function fromPointer(e) {
+    var r = stage.getBoundingClientRect();
+    setPos(Math.round((e.clientX - r.left) / r.width * 100));
+  }
+  stage.addEventListener('pointerdown', function (e) { dragging = true; stage.setPointerCapture(e.pointerId); fromPointer(e); });
+  stage.addEventListener('pointermove', function (e) { if (dragging) fromPointer(e); });
+  stage.addEventListener('pointerup', function () { dragging = false; });
+  stage.addEventListener('pointercancel', function () { dragging = false; });
+  view.hidden = false;
+  before.src = parsed.before;
+  after.src = parsed.after;
+  setPos(50);
+})();`;
+
+export function buildCompareHtml(): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>VR before/after slider</title>
+<style>
+[hidden]{display:none!important}
+body{font:14px/1.4 system-ui,sans-serif;margin:12px;color:#1f2328;background:#fff}
+h1{font-size:16px;margin:0 0 8px;word-break:break-all}
+#vr-stage{position:relative;display:inline-block;max-width:100%;touch-action:pan-y;user-select:none;cursor:ew-resize}
+#vr-before{display:block;max-width:100%;height:auto}
+#vr-after{position:absolute;top:0;left:0;width:100%;height:auto}
+#vr-line{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #000;pointer-events:none}
+.vr-tag{position:absolute;top:4px;padding:2px 6px;font-size:12px;color:#fff;pointer-events:none}
+#vr-tag-before{left:4px;background:#cf222e}
+#vr-tag-after{right:4px;background:#1a7f37}
+#vr-pos{display:block;width:100%;margin:10px 0}
+</style></head>
+<body>
+<h1 id="vr-title">Before/after slider</h1>
+<p id="vr-status" role="status"></p>
+<div id="vr-view" hidden>
+<div id="vr-stage"><img id="vr-before" alt="Before"><img id="vr-after" alt="After"><div id="vr-line"></div><span class="vr-tag" id="vr-tag-before">Before</span><span class="vr-tag" id="vr-tag-after">After</span></div>
+<input id="vr-pos" type="range" min="0" max="100" value="50" aria-label="Divider position">
+<p><a id="vr-before-link">Before image</a> · <a id="vr-after-link">After image</a></p>
+</div>
+<script>${COMPARE_SCRIPT}</script>
+</body></html>
+`;
+}

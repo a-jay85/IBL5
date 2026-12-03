@@ -349,7 +349,11 @@ expect case_arms 1 1 "$(at case_arms 'STATUS=2')"
 fx array_words <<'FX'
 if c; then
   STATUS=1
-  arr=( send_dm fi done )
+  arr=(
+    fi
+    send_dm
+    done
+  )
 fi
 exit "$STATUS"
 FX

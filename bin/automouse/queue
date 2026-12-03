@@ -913,14 +913,29 @@ fi
 # the old plan left the queue. Both plans cover the same issues and files, so while the old plan
 # is still queued (started or not) or in done/, the new plan waits for it
 # through depends_on. A refusal never leaves two live plans with no order.
-if [ -n "$_sq" ] && ! swap_entry "$_sq" "$FILENAME"; then
-    echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
-    if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
-        || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
-        if add_depends_on "$SOURCE" "${_sq%.md}"; then
-            echo "Warning: added depends_on: ${_sq%.md} to $FILENAME so it waits for that plan." >&2
-        else
-            echo "Warning: could not add depends_on: ${_sq%.md} to $FILENAME; add it by hand." >&2
+if [ -n "$_sq" ]; then
+    if swap_entry "$_sq" "$FILENAME"; then
+        # The swap moved the new plan to the old slot, so apply --front again.
+        if [ "$FRONT" = 1 ]; then
+            FRONT_RC=1
+            if queue_lock "$QUEUE_DIR"; then
+                FRONT_RC=0
+                front_entry "$FILENAME" || FRONT_RC=$?
+                queue_unlock "$QUEUE_DIR"
+            fi
+            if [ "$FRONT_RC" -eq 1 ]; then
+                echo "Warning: $FILENAME is queued; could not move it to the front." >&2
+            fi
+        fi
+    else
+        echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
+        if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
+            || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
+            if add_depends_on "$SOURCE" "${_sq%.md}"; then
+                echo "Warning: added depends_on: ${_sq%.md} to $FILENAME so it waits for that plan." >&2
+            else
+                echo "Warning: could not add depends_on: ${_sq%.md} to $FILENAME; add it by hand." >&2
+            fi
         fi
     fi
 fi

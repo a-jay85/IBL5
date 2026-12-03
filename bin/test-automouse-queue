@@ -2308,6 +2308,15 @@ if [ "$AQ_ONLY" != judge ]; then
     touch "$NDIR/queue/plan-xa.md.attempts"
     rq plan-xb
     h_eq "add-supersedes-full: a started old plan lends no slot" "1" "$RC"
+
+    setup
+    mkplan plan-xf.md plan-xa.md
+    mkplan_body plan-xb.md "<!-- supersedes-queued: plan-xa -->"
+    enq plan-xf plan-xa
+    rq plan-xb --front
+    h_eq "add-supersedes-front: exits 0" "0" "$RC"
+    assert_entries "add-supersedes-front: new plan runs first, old entry gone" \
+        "010-plan-xb.md 020-plan-xf.md"
 fi
 
 # Lying-mkdir characterization: _queue_lock_take claims by its owner file, so two takers

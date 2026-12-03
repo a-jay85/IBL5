@@ -625,6 +625,14 @@ class ReviewPhase:
                    "body_head": (f.body or "")[:160]}
                   for f in findings]
 
+        self.post_results(meta, surviving, run_sec, degraded_agents, reused=reused, kept_sec=kept_sec)
+        return surviving, gates, scored, degraded_agents
+
+    def post_results(self, meta: dict, surviving: list[Finding], run_sec: bool,
+                     degraded_agents: list[str], *, reused: list[Finding] | None = None,
+                     kept_sec: list[Finding] | None = None) -> None:
+        """Post a review result: the code-review post, then the security post when run_sec."""
+        kept_sec = kept_sec or []
         pr = meta.get("number") or 0
         sha = meta.get("headRefOid") or meta.get("sha") or ""
 
@@ -665,4 +673,3 @@ class ReviewPhase:
                     pr, "Security audit",
                     "No security issues found. (XSS and input validation are enforced "
                     "by PHPStan custom rules.)")
-        return surviving, gates, scored, degraded_agents

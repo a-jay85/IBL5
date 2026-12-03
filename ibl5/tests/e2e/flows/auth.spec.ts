@@ -199,3 +199,25 @@ test.describe('Logout flow', () => {
     expect(hasLoginPrompt).toBeTruthy();
   });
 });
+
+test.describe('Login password length', () => {
+  // 30 characters: above the old 20-character cap, inside the 40/60 new-password limits.
+  const longPassword = 'abcdefghij'.repeat(3);
+
+  test('login page password field keeps a 30-character password', async ({ page }) => {
+    await page.goto('modules.php?name=YourAccount');
+    const field = page.locator('#login-password');
+    await field.fill(longPassword);
+    await expect(field).toHaveValue(longPassword);
+  });
+
+  test('nav login password fields carry no maxlength cap', async ({ page }) => {
+    await page.goto('index.php');
+    // LoginFormView::render builds each id as <idPrefix>-password, for idPrefix nav and mobile-nav.
+    for (const selector of ['#nav-password', '#mobile-nav-password']) {
+      const field = page.locator(selector);
+      await expect(field).toBeAttached();
+      await expect(field).not.toHaveAttribute('maxlength', /.*/);
+    }
+  });
+});

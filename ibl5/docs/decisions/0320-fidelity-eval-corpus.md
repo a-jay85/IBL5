@@ -20,7 +20,7 @@ The post-plan harness spawns one Opus reviewer, `pr-ready-phase6`, to judge whet
 - **Paired cases.** Each mined PR gives a clean case, which replays the merged diff and expects READY or READY WITH NOTES, and an omit case, which leaves one planned file out of the diff and out of the clone and expects NOT READY. The omit label is certain by construction, because the plan names the file and the replayed tree does not deliver it.
 - **Mined cases.** `mine` keeps up to 6 recent PRs from saved review packets. The saved review passed, the PR merged at least 7 days ago without `needs-a-human`, the saved diff has the same patch id as the merged diff, the plan and body pass a token and email screen, at least two planned files are in the diff, and no follow-up fix touched them within 14 days. The omitted file is never a test path or a reviewer surface file.
 - **Unchanged seat.** The eval calls `fidelity.build_packet` and `fidelity.review`, and reads results only through `fidelity.parse_verdict` and `fidelity.blocking_finding_texts`.
-- **Isolation.** Each case runs in a history-truncated clone with no remote and no commit past the case head. The verdict key `fidelity-eval-<case>-r<token>` is never numeric, so a run cannot overwrite the verdict file of a real PR. The reviewer gets read-only tools. The replay calls no `gh` and posts nothing. Only `mine` reads GitHub, through a client that refuses writes.
+- **Isolation.** Each case runs in a history-truncated clone with no remote and no commit past the case head. The verdict key `fidelity-eval-<hash>-r<token>` is never numeric, so a run cannot overwrite the verdict file of a real PR. The case id is hashed because the key appears in the reviewer prompt. The reviewer gets read-only tools. The replay calls no `gh` and posts nothing. Only `mine` reads GitHub, through a client that refuses writes.
 - **Two rates.** A run prints `caught=a/b` over omit cases and `passed=c/d` over clean cases, plus a degraded count. A degraded run enters neither denominator and is never cached. `compare` exits 1 when either rate drops, and exits 2 when the two lines cover different case sets.
 - **Manual live runs.** Each uncached case costs one Opus review. CI runs only the unit tests, which use a fake model. Nothing gates on the score.
 
@@ -38,6 +38,7 @@ The post-plan harness spawns one Opus reviewer, `pr-ready-phase6`, to judge whet
 - Positive: cached verdicts make a repeat run on an unchanged surface free.
 - Negative: the score says nothing about a diff that delivers every file with the wrong behaviour.
 - Negative: `run --base` swaps the surface files the reviewer reads. The Python in `fidelity.py` that drives the run stays at the working tree version.
+- Negative: temp paths and the replay commit subject let the reviewer tell it is in a replay. They do not say which answer is expected.
 - Negative: the sample is small, so one flipped verdict moves a rate a lot.
 
 ## References

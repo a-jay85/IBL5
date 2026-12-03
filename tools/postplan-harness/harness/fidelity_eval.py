@@ -464,7 +464,9 @@ def run_case(case: dict, *, repo: Path, surface_root: Path, base_ref: Optional[s
     """Replay one case through the unchanged seat. Writes only to a temp dir and cache_dir."""
     repo = Path(repo)
     reader = _ref_reader(surface_root, base_ref) if base_ref else _worktree_reader(surface_root)
-    key = eval_key(case, token)
+    # The key reaches the reviewer's prompt, and the case id says clean or omit, so hash it.
+    blind = hashlib.sha256(f"{case['id']}\0{token}".encode()).hexdigest()[:10]
+    key = eval_key({"id": blind}, token)
     outcome = Outcome(case=case, word=None, key=key, v=surface_hash(reader), c=c)
     pathspec = [".", f":(exclude){case['omit']}"] if case.get("omit") else ["."]
     diff = _git_out(repo, *DIFF_ARGS, case["base"], case["head"], "--", *pathspec)

@@ -248,6 +248,8 @@ class _Llm:
         self.seen = {
             "cwd": str(cwd),
             "diff": (Path(kw["add_dirs"][0]) / "diff.patch").read_text(),
+            "prompt": prompt,
+            "context": (Path(kw["add_dirs"][0]) / "context.md").read_text(),
             "file": target.read_text() if target and target.exists() else None,
             "revs": _git(cwd, "rev-list", "--all").split(),
             "remotes": _git(cwd, "remote").strip(),
@@ -297,6 +299,8 @@ def test_defect_case_omits_path(tmp_path):
     assert header not in llm.seen["diff"]
     assert llm.seen["file"] == "old\n"
     assert outcome.word == "NOT READY" and outcome.names_omit
+    assert "pr1-omit" not in llm.seen["prompt"] + llm.seen["context"]
+    assert outcome.key.startswith("fidelity-eval-") and outcome.key in llm.seen["context"]
     added = _Llm("src/added.py")
     _run(tmp_path, repo, corpus_dir, case("pr1-added", "src/added.py"), added)
     assert "b/src/added.py" not in added.seen["diff"] and added.seen["file"] is None

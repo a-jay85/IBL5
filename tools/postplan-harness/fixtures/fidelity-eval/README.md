@@ -5,7 +5,7 @@
 - `pr<N>-clean` replays the merged diff. The reviewer should pass it.
 - `pr<N>-omit` replays the same diff with one planned file left out. The reviewer should answer NOT READY.
 
-Each `pr<N>/` directory holds `plan.txt` and `pr-body.txt`, the plan snapshot and the PR body the reviewer saw. They use `.txt` because they are verbatim copies and git ignores files named `pr-body.md`.
+Each `pr<N>/` directory holds `plan.txt`, the plan snapshot the saved review saw, and `pr-body.txt`, the PR body as GitHub showed it at mining time. They use `.txt` because they are verbatim copies and git ignores files named `pr-body.md`.
 
 ## Selection rule
 

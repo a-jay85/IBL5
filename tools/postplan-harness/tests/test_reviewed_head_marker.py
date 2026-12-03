@@ -17,7 +17,6 @@ from harness.adapters import ghad
 from harness.adapters.ghad import _summary_lines
 from harness.labels import POSTED_BODY_LIMIT, neutralize_html_comments, render_body
 from harness.review import ReviewPhase, _reviewed_head_marker
-from harness.state import Classification, Finding, PlanInfo
 from harness.state import Classification, Finding, HarnessError, PlanInfo
 
 

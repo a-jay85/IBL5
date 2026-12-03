@@ -1494,5 +1494,26 @@ r_rest=$(sed -E "s/${ESC}\[(0|1|2|31|32)m//g" <<< "$r_out")
     && ok "S2ai --merged strips control bytes from a PR title and keeps its backslashes" || fail "S2ai out=[$(cat -v <<< "$r_out")]"
 grep -qF -- '[--merged]' <<< "$r_help" && ok "S2aj dev-inbox usage line lists --merged" || fail "S2aj help=[$r_help]"
 
+# ── --inbox-only: inbox entry, no Discord send, no sent-log line, no recipient ──
+printf '\n── --inbox-only ──\n'
+IO_DIR="$TMP/inbox-only"; mkdir -p "$IO_DIR"; : > "$R_CAP"
+IO_OUT=$(DM_CAPTURE="$R_CAP" DISCORD_DM_SSH_BIN="$SSH_ARGV" DISCORD_DM_TO="" \
+    DISCORD_DM_INBOX="$IO_DIR/inbox" DISCORD_DM_SENT_LOG="$IO_DIR/sent" \
+    DISCORD_DM_WEBHOOK_FILE="$IO_DIR/none" DISCORD_DM_CALLER=tester \
+    "$DM" --inbox-only "parity will retry" 2>&1)
+IO_RC=$?
+[ "$IO_RC" = 0 ] && ok "inbox-only: exit 0" || fail "inbox-only: exit $IO_RC (out=$IO_OUT)"
+want "inbox-only: inbox header names the inbox target" "$(cat "$IO_DIR/inbox" 2>/dev/null)" "inbox tester"
+want "inbox-only: inbox holds the message" "$(cat "$IO_DIR/inbox" 2>/dev/null)" "  parity will retry"
+[ -s "$R_CAP" ] && fail "inbox-only: ssh was called" || ok "inbox-only: no Discord send"
+[ -e "$IO_DIR/sent" ] && fail "inbox-only: wrote a sent-log line" || ok "inbox-only: no sent-log line"
+
+IO_BAD="$IO_DIR/blocked"; : > "$IO_BAD"
+DISCORD_DM_TO="" DISCORD_DM_INBOX="$IO_BAD/inbox" DISCORD_DM_SENT_LOG="$IO_DIR/sent2" \
+    DISCORD_DM_WEBHOOK_FILE="$IO_DIR/none" DISCORD_DM_CALLER=tester \
+    "$DM" --inbox-only "x" >/dev/null 2>&1
+IO_BAD_RC=$?
+[ "$IO_BAD_RC" != 0 ] && ok "inbox-only: unwritable inbox exits non-zero" || fail "inbox-only: unwritable inbox exited 0"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 h_done

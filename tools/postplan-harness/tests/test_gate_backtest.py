@@ -10,6 +10,7 @@ from harness.gate_backtest import (ALLOWED_PLACEHOLDERS, PLAN_REPLAY_TIMEOUT, RE
                                    HistoricalPR, ReplaySpec, _PLACEHOLDER_RE,
                                    detect_gate_changes, expand_argv, expand_env, expand_stdin,
                                    flag_lines, parse_head_oid, placeholder_names, resolve_spec)
+from harness.gate_backtest import _parse_header
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 T0 = datetime(2026, 9, 1, 12, 0, tzinfo=timezone.utc)
@@ -202,6 +203,55 @@ def test_registry_covers_every_check_script():
     scripts = sorted(glob.glob(os.path.join(REPO_ROOT, "bin", "check-*")))
     assert scripts, "no bin/check-* found; REPO_ROOT is wrong"
     assert _uncovered_check_scripts(REPO_ROOT) == []
+
+
+def _header_shadowed_registry_keys(root, specs):
+    """Each bin/check-* key in specs whose script under root carries its own header.
+
+    resolve_spec reads the script header first, so a registry entry for such a script is
+    never consulted. bin/lib/ keys stay out of scope: detect_gate_changes finds a lib gate
+    only through REPLAY_SPECS membership, so those keys must stay even beside a header.
+    """
+    out = []
+    for key in sorted(specs):
+        if not key.startswith("bin/check-"):
+            continue
+        path = os.path.join(root, key)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            if _parse_header(fh.read()) is not None:
+                out.append(key)
+    return out
+
+
+def test_registry_has_no_key_shadowed_by_script_header():
+    assert _header_shadowed_registry_keys(REPO_ROOT, REPLAY_SPECS) == []
+
+
+def test_shadow_scan_flags_header_and_ignores_near_miss(tmp_path):
+    (tmp_path / "bin" / "lib").mkdir(parents=True)
+    # check-near must stay unflagged: a _HEADER_ARGV_RE loosened to gate-backtest-arg[vs]:
+    # would count its "-args:" header and make this test fail.
+    files = {
+        "bin/check-hdr": "#!/usr/bin/env bash\n# gate-backtest-argv: --since={base}\n",
+        "bin/check-near": "#!/usr/bin/env bash\n# gate-backtest-args: --since={base}\n",
+        "bin/check-optout": "#!/usr/bin/env bash\n# gate-backtest: not-replayable needs a database\n",
+        "bin/lib/gate-hdr": "#!/usr/bin/env bash\n# gate-backtest-argv: --since={base}\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    specs = {key: "reason" for key in [*files, "bin/check-missing"]}
+    assert _header_shadowed_registry_keys(str(tmp_path), specs) == [
+        "bin/check-hdr", "bin/check-optout"]
+
+
+def test_popped_key_without_header_resolves_unspecified():
+    assert "bin/check-pipefail-grep-q" not in REPLAY_SPECS
+    state, spec, reason = resolve_spec(
+        "bin/check-pipefail-grep-q", "#!/usr/bin/env bash\necho ok\n")
+    assert (state, spec) == ("unspecified", None)
+    assert reason.startswith("no replay spec")
 
 
 def _gate_root(tmp_path, text):

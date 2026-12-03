@@ -941,7 +941,7 @@ render_runner_detail() {
 
 # ── section 2: queue ───────────────────────────────────────────────────────────
 
-# Wall-clock of automouse's next scheduled fire, e.g. "next run Wed 2026-09-16
+# Wall-clock of automouse's next scheduled fire, e.g. "next: Wed 2026-09-16
 # 03:00". Empty on anything unexpected — the header degrades to the bare title
 # rather than print a guess.
 #
@@ -963,7 +963,7 @@ automouse_next_run() {
         fi
     fi
     [ -n "$best" ] || return 0
-    printf 'next run %s' "${best#*$'\t'}"
+    printf 'next: %s' "${best#*$'\t'}"
 }
 
 # The recurring job's next fire.
@@ -1055,7 +1055,7 @@ automouse_oneshot_next() {
 }
 
 # Wall-clock at which a live automouse run's time guard stops it starting new
-# work, e.g. "new work stops Mon 2026-09-28 20:28". Empty when no runner is live.
+# work, e.g. "stops: Mon 2026-09-28 20:28". Empty when no runner is live.
 # This is not when the run finishes: bin/automouse/run checks the guard only
 # between iterations, so sessions already running when it fires may finish later.
 #
@@ -1080,8 +1080,8 @@ automouse_run_end() {
     done
     [ "$end" -gt 0 ] || return 0
     # BSD first, GNU (CI) second, as in automouse_oneshot_next.
-    date -r "$end" +'new work stops %a %Y-%m-%d %H:%M' 2>/dev/null \
-        || date -d "@$end" +'new work stops %a %Y-%m-%d %H:%M' 2>/dev/null \
+    date -r "$end" +'stops: %a %Y-%m-%d %H:%M' 2>/dev/null \
+        || date -d "@$end" +'stops: %a %Y-%m-%d %H:%M' 2>/dev/null \
         || true
 }
 
@@ -1267,9 +1267,9 @@ render_queue() {
     if [ -n "$ends" ]; then
         next="$ends${next:+  ·  $next}"
     fi
-    # The reorder link closes the header, and only when there is a queue to
-    # reorder: on an empty one the launcher just prints "Queue empty" and exits,
-    # so a click would do nothing visible.
+    # The run and reorder links follow the title, ahead of the times, and only
+    # when there is a queue: on an empty one the reorder launcher just prints
+    # "Queue empty" and exits, so a click would do nothing visible.
     reorder=''
     if ls "$AUTOMOUSE_DIR"/queue/*.md >/dev/null 2>&1; then
         reorder="$(reorder_link)"
@@ -1280,7 +1280,7 @@ render_queue() {
     if [ -n "$next" ]; then
         # $R$DIM inside the argument: section() bolds whatever it is handed, and
         # the schedule is secondary to the title.
-        section "AUTOMOUSE QUEUE$R$DIM  ·  $next$R$reorder"
+        section "AUTOMOUSE QUEUE$reorder$R$DIM  ·  $next$R"
     else
         section "AUTOMOUSE QUEUE$reorder"
     fi

@@ -56,13 +56,15 @@
 # can follow that re-review. --finish on such an approval gets the same re-review.
 # A plain approval that recorded a diff fingerprint, and whose READY or READY WITH NOTES
 # verdict covers an older tree than the head, gets the same single re-review when no run is
-# live; an unread fingerprint or a fix-first record never does. One call re-fires at most
-# once across both paths. The wait after a re-fire allows OA_REFIRE_TIMEOUT
+# live; an unread fingerprint never does. A fix-first --finish gets it too, after prefire
+# passes on the fixed head. One call re-fires at most once across all paths. The wait
+# after a re-fire allows OA_REFIRE_TIMEOUT
 # seconds, longer than one bin/post-plan-fleet pass, whatever --timeout says. A plain approval
 # also carries to a head moved only by post-plan's recorded fix commits that touch no gate
 # file, on a PR with no UI path (the --carry rules, ADR-0062 Update 2026-11-29).
 # A fix-first --finish may re-fire post-plan once: it records the fix's files as owner-requested
 # scope first, so a NOT READY blocked only by the kept block re-runs with that scope.
+# Every re-review arms only on a READY verdict bound to the final head's tree.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
@@ -500,9 +502,13 @@ _oa_verdict() {
     head_tree=$(_oa_gh api "repos/$OA_REPO/git/commits/$head" --jq .tree.sha 2>/dev/null) || _oa_refuse 4 "could not read the tree of head $head."
     if [ "$bound" != "$head_tree" ]; then
         oa_stale_why="the $verdict_word verdict covers tree $bound, but head $head has tree $head_tree. Wait for post-plan to review the new head"
-        # Stale-READY re-fire guard: a plain approval with a read diff fingerprint gets one
-        # re-review. Fix-first and an unread fingerprint keep today's refusal.
-        [ "${1:-final}" = refire ] && [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff" && return 11
+        # Stale-READY re-fire guard: a plain approval with a read diff fingerprint, or a
+        # fix-first --finish (prefire already passed on the fixed head), gets one re-review.
+        # An unread fingerprint keeps the refusal. The final pass never returns 11.
+        if [ "${1:-final}" = refire ]; then
+            [ "$rec_mode" = approve ] && hs_is_fingerprint "$rec_diff" && return 11
+            [ "$rec_mode" = fix-first ] && [ "$OA_FINISH" -eq 1 ] && return 11
+        fi
         _oa_refuse 4 "$oa_stale_why."
     fi
     head_tree_armed=$head_tree
@@ -1004,7 +1010,7 @@ fi
 if [ "$OA_FINISH" -eq 1 ] && [ "$rec_mode" = approve ] && [ "$rec_kept" = true ] && hs_is_fingerprint "$rec_diff"; then
     OA_KEPT_ACCEPTED=1
 fi
-# A NOT READY on kept items the owner approved, or a READY on an older tree under a plain approval, gets one re-review. The harness
+# A NOT READY on kept items the owner approved, or a READY on an older tree under a plain or fix-first --finish approval, gets one re-review. The harness
 # reads the approval comment as owner evidence.
 rc=0; _oa_verdict refire || rc=$?
 if [ "$rc" -eq 10 ] || [ "$rc" -eq 11 ]; then

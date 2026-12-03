@@ -233,9 +233,9 @@ func (g *gameState) shotBaselineOrFallback() float64 {
 }
 
 // fatigueFactor is the shared JSB fatigue curve: (energy/30 + 100) × 0.01,
-// capped at 1.0. Because PR3a energy is non-negative base stamina, this is
-// always 1.0 — but the formula is implemented faithfully so PR4 (energy drain)
-// drops in without changing callers.
+// capped at 1.0. Negative energy clamps to 0 first, so the result is 1.0 for
+// every input, JSB's 480-742 tip-off energies and higher bench values included.
+// The curve is a faithful port and stays inert at every energy.
 func fatigueFactor(energy int) float64 {
 	if energy < 0 {
 		energy = 0

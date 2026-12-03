@@ -1,6 +1,6 @@
 ---
 description: Axis-A SQL injection audit of the IBL5 codebase (backlog #668), site-by-site verdicts and the fixes shipped with it.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 
 # SQL injection audit (Axis A) 2026-09-22
@@ -51,3 +51,11 @@ The audit ships hardening anyway, so the clean verdict cannot regress silently.
   `sql_query(` has no production call sites, and that mysqli string escaping appears
   nowhere under `ibl5/classes/` or `ibl5/modules/` outside the allowlisted
   `ibl5/classes/Migration/SchemaValidator.php`.
+
+## Status check (2026-12-02)
+
+The verdicts and fixes above describe the code as of the 2026-09-22 audit. Three details have moved since.
+
+- `sanitizeStatName()` is gone from `SeasonHighsRepository`. The stat name is now a bound parameter, and `assertSafeStatExpression()` still guards the expression in the batch query.
+- `ibl5/modules/Player/articles.php` now calls `searchStoriesMentioning()`, and the `addcslashes()` escaping lives in `ibl5/classes/Topics/News/NewsRepository.php`.
+- `ibl5/classes/Migration/SchemaValidator.php` no longer calls `real_escape_string`. It binds its values. `SqlInjectionSurfaceTest` still allowlists the file.

@@ -397,12 +397,10 @@ type AssembleOptions struct {
 //
 // Two engine inputs are NOT per-player fields of the .plr text record and are
 // supplied here instead of read from it:
-//   - stamina — the energy ceiling. The .plr does not carry a per-player stamina
-//     rating (verified: DB ibl_plr.stamina matches no .plr offset, and JSB zeroes
-//     the ceiling on .plr load, then sets it from the conditioning roll whose
-//     .plr source is a constant 100 across all players). So the faithful ceiling
-//     is the uniform constant 100, which we assign directly rather than reading
-//     the variable-width .plr tail block. See ibl5/docs/JSB_FILE_FORMATS.md.
+//   - stamina — JSB's per-player tip-off energy (+0xDFC), computed by
+//     tipoffEnergy from real-life MIN and GP in tipoff.go, because the .plr
+//     holds no stamina rating (verified: DB ibl_plr.stamina matches no .plr
+//     offset). See ibl5/docs/JSB_FILE_FORMATS.md.
 //   - dc_minutes — the GM depth-chart minutes, sourced from the snapshot's .plb
 //     file via opts.Minutes (keyed by player Ordinal). A nil map -> 0 (no .plb).
 //
@@ -636,9 +634,10 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		Skill:       p.Skill,
 		Intangibles: p.Intangibles,
 		Peak:        p.Peak,
-		// Stamina is the energy ceiling. The .plr carries no per-player stamina;
-		// JSB's faithful ceiling is the uniform constant 100 (see ToBundle doc).
-		Stamina: 100,
+		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the
+		// per-game formula from real-life MIN and GP (tipoff.go). Box seeding and
+		// the halftime reset read it. Bench recovery has no ceiling.
+		Stamina: tipoffEnergy(p.RealLifeGP, p.RealLifeMIN),
 
 		DCPGDepth:       p.PGDepth,
 		DCSGDepth:       p.SGDepth,

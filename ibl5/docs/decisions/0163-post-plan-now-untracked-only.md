@@ -1,6 +1,6 @@
 ---
 description: bin/post-plan-now counts untracked, non-ignored files as work to ship, so a worktree whose only change is a new file passes the nothing-to-ship guard.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.
 
@@ -17,6 +17,10 @@ last_verified: 2026-10-03
 ## Decision
 
 The guard also requires `git ls-files --others --exclude-standard` to print nothing before it refuses. An untracked file that `.gitignore` does not match now counts as work, and the run proceeds. Ignored files still do not count. `bin/test-post-plan-now-untracked-only` builds a throwaway origin, main checkout, and worktree, then asserts three cases: a clean tree is refused, a tree holding only an ignored file is refused, and a tree holding only an untracked new file passes the guard. The test runs in CI from the meta-tests list in `.github/workflows/tests.yml`.
+
+## Addendum — where the test is listed (2026-12-02) <!-- slop-ok -->
+
+Original figure: the test ran from the meta-tests list in `.github/workflows/tests.yml`. Today's figure: it is listed in leg 1 of `.github/workflows/harness-legs.txt`. What changed: PR #3784 moved the harness list into that file.
 
 ## Alternatives Considered
 

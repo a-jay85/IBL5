@@ -1,6 +1,6 @@
 ---
-description: Advanced multi-criteria player search with prepared-statement security, dynamic WHERE building, and PlayerData object results.
-last_verified: 2026-10-03
+description: Advanced multi-criteria player search with prepared-statement security, a constant flag-guarded WHERE clause, and PlayerData object results.
+last_verified: 2026-12-02
 ---
 
 # PlayerSearch Module
@@ -25,11 +25,11 @@ $query .= " AND oo >= '$oo'";
 ### After (Secure)
 ```php
 // SECURE: Prepared statements with parameter binding
-$conditions[] = 'name LIKE ?';
-$bindParams[] = '%' . $params['search_name'] . '%';
-$bindTypes .= 's';
-// ...
-$stmt->bind_param($bindTypes, ...$bindParams);
+// SEARCH_WHERE is a constant; each optional predicate is flag-guarded:
+// ... AND (? = 0 OR `ibl_plr`.`name` LIKE ?) AND ...
+$types .= 'is';
+$bind[] = $nameSearch !== null ? 1 : 0;
+$bind[] = $nameSearch ?? '';
 ```
 
 ## Architecture
@@ -50,10 +50,12 @@ modules/PlayerSearch/
 └── index.php                   - Controller (~70 lines)
 
 tests/PlayerSearch/
-├── PlayerSearchValidatorTest.php  - 20 tests
-├── PlayerSearchRepositoryTest.php - 9 tests
-├── PlayerSearchServiceTest.php    - 7 tests
-└── PlayerSearchViewTest.php       - 18 tests
+├── PlayerSearchValidatorTest.php     - 19 tests
+├── PlayerSearchRepositoryTest.php    - 9 tests
+├── PlayerSearchServiceTest.php       - 4 tests
+├── PlayerSearchViewTest.php          - 16 tests
+├── PlayerSearchViewGoldenTest.php    - 4 tests
+└── PlayerSearchViewStructureTest.php - 4 tests
 ```
 
 ## Key Features
@@ -66,7 +68,7 @@ tests/PlayerSearch/
 
 ### Repository (`PlayerSearchRepository`)
 - **100% prepared statements** - No direct SQL injection possible
-- **Dynamic query building** - Builds WHERE clauses based on provided filters
+- **Constant WHERE clause** - `SEARCH_WHERE` never changes; a bound flag switches each filter on or off
 - **Column whitelist** - Maps legacy form-field names (`do`, `to`, `r_to`) to the post-rename DB columns (`r_drive_off`, `r_trans_off`, `r_tvr`). Legacy filter URLs continue to work without backticks.
 
 ### Service (`PlayerSearchService`)
@@ -77,25 +79,24 @@ tests/PlayerSearch/
 
 ### View (`PlayerSearchView`)
 - **Output buffering pattern** - Clean, readable HTML templates
-- **XSS protection** - All output escaped with `htmlspecialchars()`
+- **XSS protection** - Output escaped with `HtmlSanitizer`
 - **Maintains form state** - Repopulates form values after search
 
 ## Usage
 
 ```php
 // Initialize classes
-$validator = new \PlayerSearch\PlayerSearchValidator();
-$repository = new \PlayerSearch\PlayerSearchRepository($mysqli_db);
-$playerRepository = new \Player\PlayerRepository($mysqli_db);
-$service = new \PlayerSearch\PlayerSearchService($validator, $repository, $playerRepository);
-$view = new \PlayerSearch\PlayerSearchView();
+$factory = \Module\ModuleServices::current()->factory(\Module\Factories\PlayerSearchFactory::class);
+$service = $factory->service();
+$view = $factory->view();
 
 // Execute search
 $searchResult = $service->search($_POST);
 
 // Render results - now using PlayerData objects
 echo $view->renderSearchForm($searchResult['params']);
-if ($searchResult['count'] > 0) {
+if ($_POST !== []) {
+    $rowIndex = 0;
     echo $view->renderTableHeader();
     foreach ($searchResult['players'] as $player) {
         // $player is now a PlayerData object, not an array
@@ -117,14 +118,14 @@ if ($searchResult['count'] > 0) {
 | `bird`, `bird_max` | Integer | Range | Bird years |
 | `oo`, `do`, `po`, `to` | Integer | `>=` | Offensive ratings (filter keys; mapped to DB columns `oo`, `r_drive_off`, `po`, `r_trans_off`) |
 | `od`, `dd`, `pd`, `td` | Integer | `>=` | Defensive ratings |
-| `talent`, `skill` | Integer | `>=` | Attribute ratings |
+| `Clutch`, `Consistency`, `talent`, `skill`, `intangibles` | Integer | `>=` | Attribute ratings |
 | `r_fga`, `r_fgp`, etc. | Integer | `>=` | Shooting ratings |
 | `active` | Boolean | `=` | Include retired players (0=no, 1=yes) |
 
 ## Test Coverage
 
-- **52 total tests** covering all four classes
-- **208 assertions** verifying behavior
+- **56 total tests** covering all four classes
+- **222 assertions** verifying behavior
 - **SQL injection prevention tests** validate security
 - **XSS prevention tests** verify HTML escaping
 
@@ -137,4 +138,4 @@ cd ibl5 && vendor/bin/phpunit tests/PlayerSearch/
 
 - [DEVELOPMENT_GUIDE.md](../../docs/DEVELOPMENT_GUIDE.md) - Overall development standards
 - [DepthChart SECURITY.md](../DepthChart/SECURITY.md) - Security patterns reference
-- [Leaderboards README](../Leaderboards/) - Similar refactoring pattern
+- [SeasonLeaderboards](../SeasonLeaderboards/) - Similar refactoring pattern

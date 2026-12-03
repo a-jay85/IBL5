@@ -1,6 +1,6 @@
 ---
 description: bin/burndown-loop runs one fresh headless /burndown session per batch, paced so weekly utilization tracks a straight line to (100 - reserve)% at seven_day.resets_at.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 
 # ADR-0162: Unattended /burndown loop paced against the weekly window
@@ -40,6 +40,10 @@ Meta-tooling bar: two new `bin/` scripts. `bin/plan-now` launches one session an
 dispatch and review flow. `bin/lib/burndown.sh` is a sourced selection library with no
 process lifecycle. A long-lived paced loop with a lock, a launchd unit and gate resume is
 a distinct trigger that neither hosts without straining its single job.
+
+## Addendum — pacing, windows and loop exit (2026-12-02) <!-- slop-ok -->
+
+Original figure: R defaulted to 10 all week, a batch started whenever utilization was under the line in the normal zone, the loop ended on supply exhaustion, and it had no open-PR cap. Today's figure: R is 0 in the last 24 hours, work starts in a 02:00 to 07:00 night window except in the 48-hour endgame or before an owner burn deadline (which also turns the drain and stop zones off), an empty backlog re-checks every 240 minutes and may scout (only `--once` ends as exhausted), and `IBL5_BURNDOWN_PR_CEILING` offers a cap that defaults to 0 (none). What changed: later loop changes added these controls, and the abort retry in the 2026-10-03 addendum now starts at 600s and doubles per consecutive abort.
 
 ## Alternatives Considered
 

@@ -339,6 +339,28 @@ def _decline_reason(path: str, reply: str) -> str:
 SYNC_BRANCH_STAGE = 3
 
 
+EARLIER_EDITS_NOTE = (
+    "An earlier round already edited this file, and those edits are still in it. "
+    "Keep each one that is right and fix any that is wrong. Your final RESOLVED reply "
+    "must list an ADAPTED-LINE record for every adaptation now in the file, including "
+    "ones an earlier round made. Records from earlier replies are discarded."
+)
+
+
+def _file_bytes(full_path: str) -> Optional[bytes]:
+    """The file's bytes, or None when it cannot be read as a file."""
+    try:
+        with open(full_path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _status_path(sline: str) -> str:
+    """The path one `git status --porcelain` line names (the target of a rename)."""
+    return sline[3:].split(" -> ")[-1].strip().strip('"')
+
+
 def resolve_one(
     llm,
     run: Callable[..., str],
@@ -466,6 +488,10 @@ def resolve_one(
             )
         if extra_context:
             prompt += "\n\n" + extra_context
+        if _round == 0:
+            start_bytes = _file_bytes(target)
+        elif _file_bytes(target) != start_bytes:
+            prompt += "\n\n" + EARLIER_EDITS_NOTE
         if last_error:
             prompt += f"\n\nPrevious round failed: {last_error}"
 
@@ -520,8 +546,7 @@ def resolve_one(
         changed = set()
         for sline in post_snapshot.splitlines():
             if sline not in pre_set:
-                sline_path = sline[3:].split(" -> ")[-1].strip().strip('"')
-                changed.add(sline_path)
+                changed.add(_status_path(sline))
         if changed - {path}:
             last_error = f"blast-radius violation: touched {changed - {path}}"
             continue
@@ -533,9 +558,8 @@ def resolve_one(
                 last_error = f"malformed ADAPTED-LINE justification: {reason}"
                 continue
 
-        run("add", "--", path)
-
         if last_line == "RESOLVED":
+            run("add", "--", path)
             if adaptations is not None:
                 adaptations.extend(found)
             return True, ""

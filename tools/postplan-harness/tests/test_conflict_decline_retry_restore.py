@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adaptations import parse_justifications
 from harness.conflict import (
+    EARLIER_EDITS_NOTE,
     ConflictResolutionResult,
     inventory_conflicts,
     resolve_all,
@@ -276,3 +277,36 @@ def test_declined_attempt_records_never_reach_sink(two_block):
     assert result.success, result.reason
     assert llm.models == ["sonnet", "opus"]
     assert result.adaptations == ()
+
+
+# ── Failed rounds leave the index alone and tell the next round ──────────────
+
+def test_unresolved_round_leaves_index_unmerged(two_block):
+    d, pre_sha, key = two_block
+    llm = _ScriptedLlm([(_resolve_both, "done"), (None, "FAILED")])
+    ok, reason = _run_one(llm, d, pre_sha, key)
+    assert not ok and reason.startswith("resolver declined: f.txt")
+    listed = _sh(d, "ls-files", "-u", "--", "f.txt").stdout.splitlines()
+    assert [l.split()[2] for l in listed] == ["1", "2", "3"]
+
+
+def test_next_round_prompt_names_earlier_edits(two_block):
+    d, pre_sha, key = two_block
+    llm = _ScriptedLlm([
+        (_resolve_block(1, "master eleven + branch eleven\n"), "RESOLVED"),
+        (_resolve_block(0, "master two + branch two\n"), "RESOLVED"),
+    ])
+    assert _run_one(llm, d, pre_sha, key) == (True, "")
+    assert EARLIER_EDITS_NOTE not in llm.calls[0]["prompt"]
+    assert EARLIER_EDITS_NOTE in llm.calls[1]["prompt"]
+
+
+def test_round_without_edit_gets_no_earlier_edits_note(two_block):
+    d, pre_sha, key = two_block
+    llm = _ScriptedLlm([
+        (None, RuntimeError("boom")),
+        (_resolve_both, "RESOLVED"),
+    ])
+    assert _run_one(llm, d, pre_sha, key) == (True, "")
+    assert "Previous round failed: call_tooled raised: boom" in llm.calls[1]["prompt"]
+    assert EARLIER_EDITS_NOTE not in llm.calls[1]["prompt"]

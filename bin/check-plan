@@ -15,7 +15,8 @@
 # still Opus judgment at authoring time.
 #
 # Gates implemented (numbering mirrors .claude/skills/plan/_validate-and-write.md Step 4):
-#   1  Matrix exists        — the verification matrix header is present.
+#   1  Matrix exists        — the verification matrix header is present. It also
+#                              fails when the fence-stripped matrix has no rows.
 #   3  No false manuals      — a Truly-manual row whose text uses an automatable
 #                              verb (verify / check that / confirm / ensure) is an
 #                              automatable assertion mislabeled manual.
@@ -559,7 +560,7 @@ gatev_nonrunnable() {
 # ---------------------------------------------------------------------------
 # The header survives a trailing `| PR |` column variant, so match on the
 # distinctive middle column rather than the full header.
-if ! grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE"; then
+if ! grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE"; then  # fence-blind-ok: presence probe; the fence half of gate 1 below rejects a plan whose rows are all fenced
     viol "[1] no verification matrix found (expected a '| # | What to verify | Test type | Timing | ... |' header)"
 fi
 
@@ -570,7 +571,7 @@ fi
 # first non-pipe line. This bounds gate 3 to the actual matrix so other markdown
 # tables in the plan (e.g. a comparison table) cannot trip it.
 awk '
-    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-blind-ok: builds the raw matrix that gates 3, V, G and Q read on purpose
     inm && /^[[:space:]]*\|/ { print; next }
     inm && !/^[[:space:]]*\|/ { inm=0 }
 ' "$PLAN_FILE" > "$MATRIX_FILE"
@@ -603,10 +604,18 @@ awk '
 # body. NOT $MATRIX_FILE, which is built from the raw file and would let a
 # fenced fixture row clear a real artifact.
 awk '
-    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: reads $GATEP_BODY, stripped by the gate T fence walk above
     inm && /^[[:space:]]*\|/ { print; next }
     inm && !/^[[:space:]]*\|/ { inm=0 }
 ' "$GATEP_BODY" > "$GATEP_MATRIX"
+
+# Gate 1 (fence half): the header grep above reads the raw file, so a plan whose
+# every matrix row sits inside a code fence, or below an unclosed fence, passed
+# it while every gate reading $GATEP_MATRIX saw zero rows (backlog#1626).
+_g1_data_re='^[[:space:]]*\|[[:space:]]*[^-:|[:space:]]'
+if grep -qE "$_g1_data_re" "$MATRIX_FILE" && ! grep -qE "$_g1_data_re" "$GATEP_MATRIX"; then  # fence-blind-ok: compares raw rows against fence-stripped rows to fail closed
+    viol "[1] every Verification Matrix row sits inside a code fence, or an unclosed fence above the matrix swallows it; close the fence with a bare backtick line at least as long as its opener and keep the real matrix outside any fence"
+fi
 
 # Gate [HC]: a How column after the location column. The matrix format is
 # closed at five columns (.claude/review-shared/_plan-verification.md), and
@@ -623,7 +632,7 @@ while IFS= read -r hcviol; do
 done < <(awk '
     BEGIN {
         FS = "|"
-        MATRIXRE = "[|][[:space:]]*[Ww]hat to verify[[:space:]]*[|]"
+        MATRIXRE = "[|][[:space:]]*[Ww]hat to verify[[:space:]]*[|]"  # fence-aware: gate HC reads the fence-stripped $GATEP_BODY
         LOCRE = "test file|location|command"
         HOWRE = "^how([^a-z]|$)"
     }
@@ -648,7 +657,7 @@ done < <(awk '
 # The isolation awk consumes the header row, but gate V needs its column count to
 # tell an escaped pipe from a raw one. Grab it separately; 0 means "unknown, skip
 # that sub-check". A legal trailing `| PR |` column simply raises the number.
-# Reads the fence-stripped body so a fenced example header never sets the width.
+# fence-aware: reads $GATEP_BODY, the fence-stripped body, so a fenced example header never sets the width
 _mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
 _mhdr_t="${_mhdr_line//[!|]/}"; MHDR_PIPES=${#_mhdr_t}
 [ -n "$MHDR_PIPES" ] || MHDR_PIPES=0
@@ -737,7 +746,7 @@ while IFS= read -r row; do
             viol "[V] CLI-executable row (row ${MC_NUM:-?}) has ${MC_PIPES} structural pipes where the matrix header has ${MHDR_PIPES} — a pipe inside a cell must be written \\| or the cell parses truncated, and /post-plan Phase 5.0 then runs the truncated command: ${row}"
         fi
     fi
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: per-row width loop, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate 7: No unresolved decisions anywhere in any table row.
@@ -1163,7 +1172,7 @@ done < <(awk '
             next
         }
         if (nt >= 3) { infence=1; fence_len=nt; next }
-        if ($0 ~ /\|[ \t]*[Ww]hat to verify[ \t]*\|/) {
+        if ($0 ~ /\|[ \t]*[Ww]hat to verify[ \t]*\|/) {  # fence-aware: skipped while infence by the walk above
             inm=1
             hline = $0
             gsub(/\\\|/, "@@ESCPIPE@@", hline)
@@ -1597,7 +1606,7 @@ done < "$GATEP_MATRIX"
 # Phase 5.0 can only check the test FILE path, so a substituted, weaker test at
 # the planned path satisfies every row (PR #1753). Method names make it
 # row-level. Fence-stripped via the shared lib: a fenced example must NOT count.
-if grep -qiE '\|[[:space:]]*PHPUnit[[:space:]]*\|' "$MATRIX_FILE"; then
+if grep -qiE '\|[[:space:]]*PHPUnit[[:space:]]*\|' "$MATRIX_FILE"; then  # fence-blind-ok: gate M, a fenced PHPUnit row can only demand the Required Test Methods section
     RTM_ITEMS=$(cf_section_named "$PLAN_FILE" "Required Test Methods" \
         | grep -cE '^[[:space:]]*[-*][[:space:]]+' || true)
     if [ "$RTM_ITEMS" -eq 0 ] && ! grep -qE 'no-test-methods:[[:space:]]*.{15,}' "$PLAN_FILE"; then
@@ -1782,6 +1791,8 @@ done < "$GATEP_MATRIX"
 # cannot pin more than a third of its rows needs regression tests, not tags.
 # The helper honors the tag only as the TRAILING text of the What-to-verify cell, only
 # with a reason >= 15 chars free of ( ) | and backtick, and only on a CLI-executable row.
+# The one-third cap is also taken over the fence-stripped matrix, so fenced example
+# rows cannot dilute the ratio.
 # ---------------------------------------------------------------------------
 _y_total=0; _y_tagged=0
 _y_shape='\(one-time-check: [^()|`]*\)$'
@@ -1806,9 +1817,24 @@ while IFS= read -r row; do
         continue
     fi
     _y_tagged=$((_y_tagged + 1))
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: gate Y raw ratio kept, the fence-stripped ratio below catches fenced rows inflating the total
 if [ "$_y_tagged" -gt 0 ] && [ $((_y_tagged * 3)) -gt "$_y_total" ]; then
     viol "[Y] ${_y_tagged} of ${_y_total} matrix rows carry (one-time-check: ...) — more than one third of the matrix is unpinned; a one-time check is for evidence no regression test can hold, so convert rows to tests or split the plan"
+fi
+# Gate Y (fence half): fenced example rows inflate the raw total above, so the
+# cap is also taken over the fence-stripped matrix. The raw check still runs.
+if [ "$_y_tagged" -eq 0 ] || [ $((_y_tagged * 3)) -le "$_y_total" ]; then
+    _y_total_aware=0; _y_tagged_aware=0
+    while IFS= read -r row; do
+        matrix_split "$row" || continue
+        [ "$MC_NUM" != "#" ] || continue
+        _y_total_aware=$((_y_total_aware + 1))
+        [ "$MC_TYPE" = "CLI-executable" ] || continue
+        if grep -qE "$_y_shape" <<< "${MC_WHAT//$MSEN/|}"; then _y_tagged_aware=$((_y_tagged_aware + 1)); fi
+    done < "$GATEP_MATRIX"
+    if [ "$_y_tagged_aware" -gt 0 ] && [ $((_y_tagged_aware * 3)) -gt "$_y_total_aware" ]; then
+        viol "[Y] ${_y_tagged_aware} of ${_y_total_aware} matrix rows outside code fences carry (one-time-check: ...); fenced example rows do not count toward the one-third cap"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -2002,7 +2028,7 @@ while IFS= read -r row; do
     grep -qE "$_z_in|$_z_varin" <<< "$MC_LOC" && continue
     grep -qE "$_y_shape" <<< "$_z_what" && continue
     viol "[Z] row reaches files only through a shell variable that is not a repo-root name (ROOT, REPO, REPO_ROOT, WT, MAIN, PWD, SCRIPT_DIR, TOP, GITHUB_WORKSPACE) and carries no one-time-check tag; the diff cannot carry its tokens and Step 6.7 stops on it. End the What-to-verify cell with '(one-time-check: <what was run and what it printed>)', or make the command also run a repo bin/ script or test; offending variable \$${_z_v}: ${row}"
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: gate Z per-row check, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate MT: a What-to-verify backtick token bin/lib/plan-matrix-assertions can never
@@ -2165,7 +2191,7 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
     _mu_rows="$(awk -F'|' '
         /^[[:space:]]*(```|~~~)/ { fence = !fence; inm = 0; next }
         fence { next }
-        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }
+        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the fence toggle above skips fenced lines
         inm && /^[[:space:]]*\|/ {
             line = $0; gsub(/\\\|/, "\001", line)
             n = split(line, f, "|"); if (n < 3) next
@@ -2291,7 +2317,7 @@ while IFS= read -r row; do
         grep -rqF "$n" "$GH_WF" 2>/dev/null && continue
         viol "[G] matrix row names $n but no .github/workflows/*.yml runs it — wire it (and list that workflow in ## Critical Files), or annotate it as a shell comment inside the backticks: \`cmd # (one-shot)\` or \`cmd # (wired in this PR)\` (a note after the closing backtick fails gate [V])"
     done
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: gate G per-row wiring check, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate BX: every bin/<path> a matrix row's location cell runs must exist, at the
@@ -2322,7 +2348,7 @@ while IFS= read -r row; do
         grep -qE -- "${_bx_left}${_bx_esc}(\\.?\$|\\.?[^A-Za-z0-9_./-])" <<< "$CF_SECTION" && continue
         viol "[BX] matrix row runs $_bx_tok, which does not exist at the repo root or under ibl5/ and is not named in ## Critical Files — fix the path, or list the script in ## Critical Files if this plan creates it: ${row}"
     done < <(grep -oE "$_bx_tok_re" <<< "$cell" || true)
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: per-row bin path existence check after gate G, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate CW: bin/lib/prefire-verify runs each runnable matrix row with `bash -c` from
@@ -2409,7 +2435,7 @@ _n_out=$(awk '
         ROW_ID = "^[[:space:]]*\\|[[:space:]]*[A-Za-z]?[A-Za-z]?[A-Za-z]?[0-9][0-9.a-zA-Z]*[[:space:]]*\\|"
         total_rows = 0; total_blocks = 0
     }
-    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ {
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ {  # fence-blind-ok: gate N per-row pipe count, a fenced row can only add a finding
         in_matrix = 1; total_blocks++
         s = $0; gsub(/\\\|/, "\001", s)
         n = split(s, a, "|"); hdr_pipes = n - 1
@@ -3026,7 +3052,7 @@ while IFS= read -r row; do
     if printf '%s' "$_l_probe" | grep -qiE '\bline[[:space:]]+[0-9]+'; then
         warn "[L] VM row ${MC_NUM:-?} location cell references a line number — line numbers shift when the file changes; use a code snippet anchor, function name, or grep pattern instead: \"${MC_LOC}\""
     fi
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: per-row line-number anchor check, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate [E]: Docker liveness precondition (warn-only).
@@ -3045,7 +3071,7 @@ while IFS= read -r row; do
     if printf '%s' "$row" | grep -qiE 'docker[[:space:]]+(ps|compose|inspect|stats)|bin/wt-[a-z]+'; then
         _e_liveness=1
     fi
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: gate E docker liveness hint is warn-only and never rejects a plan
 if [ "$_e_docker" -eq 1 ] && [ "$_e_liveness" -eq 0 ]; then
     warn "[E] plan exercises Docker or bin/db-query but no liveness check row found — add a row with e.g. 'docker ps --filter name=ibl5-db-...' before the first docker-dependent assertion"
 fi
@@ -3067,7 +3093,7 @@ while IFS= read -r row; do
             viol "[I] VM row ${MC_NUM:-?} runs shellcheck without CI-class flags — CI always uses '--severity=warning --shell=bash'; weaker invocations can produce false greens: \"${MC_LOC}\""
         fi
     fi
-done < "$MATRIX_FILE"
+done < "$MATRIX_FILE"  # fence-blind-ok: gate I per-row shellcheck flag check, a fenced row can only add a finding
 
 # ---------------------------------------------------------------------------
 # Gate [J]: Coverage advisory for new PHP classes (warn-only).
@@ -3085,7 +3111,7 @@ if grep -qiE '([Cc]reate|[Nn]ew file|[Aa]dd(s|ing)? (a )?new|[Ii]ntroduce|[Ss]ca
         | grep -cE 'ibl5/classes/[^ ]+\.php' || true)
 fi
 if [ "${_j_new_class:-0}" -gt 0 ]; then
-    if ! grep -qiE 'coverage' "$MATRIX_FILE"; then
+    if ! grep -qiE 'coverage' "$MATRIX_FILE"; then  # fence-blind-ok: gate J coverage hint is warn-only and never rejects a plan
         warn "[J] plan introduces a new ibl5/classes/*.php file but the VM has no coverage row; consider adding one (CI's \"Infection PHP (per-PR diff)\" check scores mutants on every PR; suppress with a comment if deliberate)"
     fi
 fi

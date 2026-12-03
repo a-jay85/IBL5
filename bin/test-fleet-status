@@ -1171,7 +1171,7 @@ assert_lacks "queue: bullets are gone" \
 # own 04:30, never a literal date: the day rolls depending on what time of day
 # the suite runs, and pinning one would make this fail every afternoon.
 assert_has "queue: header carries the next automouse run" \
-    "$OUTPUT" 'AUTOMOUSE QUEUE.*next run [A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} 04:30'
+    "$OUTPUT" 'AUTOMOUSE QUEUE.*next: [A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} 04:30'
 # The old header said "(waiting + in progress)", which the per-row labels below
 # already say. Pin the removal so it does not drift back in.
 assert_lacks "queue: header does not restate the row labels" \
@@ -1181,44 +1181,44 @@ assert_lacks "queue: header does not restate the row labels" \
 # residue here; printing its time would promise a drain that never comes.
 assert_has   "queue: unloaded automouse still renders the header" \
     "$OUTPUT_UNLOADED" 'AUTOMOUSE QUEUE'
-assert_lacks "queue: unloaded automouse prints no next run" \
-    "$OUTPUT_UNLOADED" 'next run'
+assert_lacks "queue: unloaded automouse prints no next time" \
+    "$OUTPUT_UNLOADED" 'next:'
 
 # 15 — no plist at all. Fail-soft: the section must survive losing its schedule.
 assert_has   "queue: missing plist still renders the header" \
     "$OUTPUT_NOPLIST" 'AUTOMOUSE QUEUE'
-assert_lacks "queue: missing plist prints no next run" \
-    "$OUTPUT_NOPLIST" 'next run'
+assert_lacks "queue: missing plist prints no next time" \
+    "$OUTPUT_NOPLIST" 'next:'
 
 # 16 — a 00:00 schedule always rolls to tomorrow, so this pins the day-bump
 # unconditionally. If the GNU `date -d` fallback breaks on CI, $day comes back
 # empty, automouse_next_run bails, and this assert is what catches it.
 assert_has "queue: a 00:00 schedule rolls to the next day" \
-    "$OUTPUT_MIDNIGHT" 'AUTOMOUSE QUEUE.*next run [A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} 00:00'
+    "$OUTPUT_MIDNIGHT" 'AUTOMOUSE QUEUE.*next: [A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} 00:00'
 
 # 19 — one-shots from `bin/automouse/run schedule` count as runs too. The
 # soonest pending one wins over a later daily fire. A past epoch (firing now, or
 # missed) is skipped, and a one-shot later than the daily fire loses to it.
 assert_has "queue: a sooner one-shot beats the daily fire" \
-    "$OUTPUT_ONESHOT_SOON" "AUTOMOUSE QUEUE.*next run [A-Z][a-z]{2} [0-9-]{10} $ONESHOT_SOON_HM \\(one-shot\\)"
+    "$OUTPUT_ONESHOT_SOON" "AUTOMOUSE QUEUE.*next: [A-Z][a-z]{2} [0-9-]{10} $ONESHOT_SOON_HM \\(one-shot\\)"
 assert_has "queue: a later one-shot loses to the daily fire" \
-    "$OUTPUT_ONESHOT_LATE" "AUTOMOUSE QUEUE.*next run [A-Z][a-z]{2} [0-9-]{10} $(printf '%02d' "$FAR_HOUR"):30"
+    "$OUTPUT_ONESHOT_LATE" "AUTOMOUSE QUEUE.*next: [A-Z][a-z]{2} [0-9-]{10} $(printf '%02d' "$FAR_HOUR"):30"
 assert_lacks "queue: a losing one-shot is not labelled" \
     "$OUTPUT_ONESHOT_LATE" 'AUTOMOUSE QUEUE.*one-shot'
 assert_has "queue: a one-shot shows with the daily job unloaded" \
-    "$OUTPUT_ONESHOT_ONLY" "AUTOMOUSE QUEUE.*next run [A-Z][a-z]{2} [0-9-]{10} $ONESHOT_SOON_HM \\(one-shot\\)"
-assert_lacks "queue: a past one-shot is not a next run" \
-    "$OUTPUT_ONESHOT_PAST" 'next run'
+    "$OUTPUT_ONESHOT_ONLY" "AUTOMOUSE QUEUE.*next: [A-Z][a-z]{2} [0-9-]{10} $ONESHOT_SOON_HM \\(one-shot\\)"
+assert_lacks "queue: a past one-shot is not the next time" \
+    "$OUTPUT_ONESHOT_PAST" 'next:'
 
-# 20 — a live runner's time-guard end prints BEFORE the next run, on the same
+# 20 — a live runner's time-guard end prints BEFORE the next time, on the same
 # header line. MAX_ELAPSED comes from bin/automouse/run itself, so a retune there
 # moves this line with it. No live runner, no end time.
-assert_has "queue: a live run's end time precedes the next run" \
-    "$OUTPUT" "AUTOMOUSE QUEUE.*new work stops [A-Z][a-z]{2} [0-9-]{10} ($RUN_END_A|$RUN_END_B)  ·  next run [A-Z][a-z]{2} "
-assert_has   "queue: no live runner still prints the next run" \
-    "$OUTPUT_IDLE" 'AUTOMOUSE QUEUE.*next run'
+assert_has "queue: a live run's end time precedes the next time" \
+    "$OUTPUT" "AUTOMOUSE QUEUE.*stops: [A-Z][a-z]{2} [0-9-]{10} ($RUN_END_A|$RUN_END_B)  ·  next: [A-Z][a-z]{2} "
+assert_has   "queue: no live runner still prints the next time" \
+    "$OUTPUT_IDLE" 'AUTOMOUSE QUEUE.*next:'
 assert_lacks "queue: no live runner prints no end time" \
-    "$OUTPUT_IDLE" 'new work stops'
+    "$OUTPUT_IDLE" 'stops:'
 
 # 6b — lock-dir slug resolution for documented forms (no .md / no plan arg).
 # Neither plan has a queue file, so each runner gets its own row above the queue.
@@ -1305,10 +1305,10 @@ assert_has "links: queued (unlocked) row links too" \
 # association. One assertion covers every link at once.
 assert_lacks "links: no path is left on the file:// handler" \
     "$OUTPUT_LINKS" '8;;file://[^ ]*\.(md|log)'
-# `reorder` closes the queue header on the applet's own URL scheme. Ghostty 1.4
+# `reorder` follows the queue title, ahead of the times, on the applet's own URL scheme. Ghostty 1.4
 # blocks a file:// link to an app bundle, so no file:// link may remain at all.
-assert_has "links: queue header ends in a reorder link on the applet's scheme" \
-    "$OUTPUT_LINKS" 'AUTOMOUSE QUEUE.*next run .*8;;ibl5-queue-reorder://open[^ ]*reorder'
+assert_has "links: queue header puts a reorder link before the times" \
+    "$OUTPUT_LINKS" 'AUTOMOUSE QUEUE.*8;;ibl5-queue-reorder://open[^ ]*reorder.*next: '
 assert_lacks "links: no file:// link is left anywhere" "$OUTPUT_LINKS" '8;;file://'
 assert_has "links: the applet starts queue-reorder-ui detached" \
     "$(cat "$TMP/apps/ibl5-queue-reorder.app/script.txt" 2>/dev/null)" \
@@ -1338,8 +1338,8 @@ assert_lacks "links: failed mv leaves no .build-* temp applet behind" \
 # `run` follows `reorder` on its own applet and scheme. It starts the runner
 # straight away, and asks first only when a runner is already alive.
 RUN_SCRIPT="$(cat "$TMP/apps/ibl5-automouse-run.app/script.txt" 2>/dev/null)"
-assert_has "links: queue header ends in a run link after reorder" \
-    "$OUTPUT_LINKS" 'AUTOMOUSE QUEUE.*reorder.*8;;ibl5-automouse-run://open[^ ]*run'
+assert_has "links: run link sits after reorder, before the times" \
+    "$OUTPUT_LINKS" 'AUTOMOUSE QUEUE.*reorder.*8;;ibl5-automouse-run://open[^ ]*run.*next: '
 assert_has "links: the run applet starts bin/automouse/run detached" \
     "$RUN_SCRIPT" "^do shell script \"PATH=/opt/homebrew/bin:[^ ]* nohup '[^']*/bin/automouse/run' .*&\"$"
 assert_has "links: the run applet asks only when a runner is live" \

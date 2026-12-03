@@ -369,6 +369,53 @@ publicTest.describe('Schedule vs-link contrast (WCAG 1.4.3)', () => {
   }
 });
 
+publicTest.describe('Schedule vs-link hover contrast (WCAG 1.4.3)', () => {
+  publicTest.use({ viewport: { width: 1280, height: 720 } });
+  publicTest.setTimeout(60000);
+
+  publicTest('hovered .schedule-game__vs link meets 4.5:1 on a plain row', async ({
+    page,
+    appState,
+  }) => {
+    await appState({
+      'Trivia Mode': 'Off',
+      'Current Season Phase': 'Regular Season',
+      'Current Season Ending Year': '2026',
+    });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await gotoWithRetry(page, 'modules.php?name=Schedule');
+
+    // ci-seed.sql: played rows render the <a>. A seed change that drops them fails here.
+    const link = page
+      .locator('.schedule-game:not(.schedule-game--upcoming) a.schedule-game__vs')
+      .first();
+    await expect(link).toBeVisible();
+    const before = await link.evaluate((el) => getComputedStyle(el).color);
+
+    await link.hover();
+    await expect.poll(() => link.evaluate((el) => getComputedStyle(el).color)).not.toBe(before);
+
+    // The row background transitions. A half-faded background has alpha < 1 and scores 0,
+    // so the poll waits for the solid hover color.
+    await expect
+      .poll(
+        async () => {
+          const { fg, bg } = await link.evaluate((el) => ({
+            fg: getComputedStyle(el).color,
+            bg: getComputedStyle(el.closest('.schedule-game')!).backgroundColor,
+          }));
+          const background = parseCssRgb(bg);
+          if (background.alpha < 1) {
+            return 0;
+          }
+          return contrastRatio(parseCssRgb(fg).rgb, background.rgb);
+        },
+        { timeout: 5000 },
+      )
+      .toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 // --- Authenticated pages ---
 
 const authPages: Array<{

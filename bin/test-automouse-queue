@@ -2184,6 +2184,13 @@ if [ "$AQ_ONLY" != judge ]; then
     assert_entries "swap-started-refused: handoff keeps both entries" \
         "010-plan-sa.md 020-plan-sb.md"
     rm -f "$NDIR/handoff/plan-sa.md.json"
+    touch "$NDIR/queue/plan-sa.md.cap-refunds"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: .cap-refunds alone exits 1" "1" "$RC"
+    h_contains "swap-started-refused: .cap-refunds message says has started" "$OUT" "has started"
+    assert_entries "swap-started-refused: .cap-refunds keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md plan-sa.md.cap-refunds"
+    rm -f "$NDIR/queue/plan-sa.md.cap-refunds"
     touch "$NDIR/queue/plan-sa.md.lock"
     rq swap plan-sa plan-sb
     h_eq "swap-started-refused: .lock exits 1" "1" "$RC"

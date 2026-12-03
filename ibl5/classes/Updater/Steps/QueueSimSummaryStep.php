@@ -50,8 +50,9 @@ class QueueSimSummaryStep implements PipelineStepInterface
         }
 
         if ($this->summaries->queuePendingIfAbsent($sim)) {
-            $result = $this->dispatchRecapRun($sim);
-            if ($result !== null && $this->dispatcher !== null) {
+            $result = null;
+            if ($this->dispatcher !== null) {
+                $result = $this->dispatchRecapRun($this->dispatcher, $sim);
                 if ($result->runId !== null) {
                     $this->recordRunId($sim, $result->runId);
                 }
@@ -71,14 +72,11 @@ class QueueSimSummaryStep implements PipelineStepInterface
         );
     }
 
-    /** Null = no dispatcher configured; otherwise the client's verdict. Never throws. */
-    private function dispatchRecapRun(int $sim): ?\SimRecap\DispatchResult
+    /** The client's verdict. Never throws. */
+    private function dispatchRecapRun(\SimRecap\GitHubDispatchClient $dispatcher, int $sim): \SimRecap\DispatchResult
     {
-        if ($this->dispatcher === null) {
-            return null;
-        }
         try {
-            return $this->dispatcher->dispatch($sim);
+            return $dispatcher->dispatch($sim);
         } catch (\Throwable) {
             return \SimRecap\DispatchResult::failed();
         }
@@ -97,13 +95,12 @@ class QueueSimSummaryStep implements PipelineStepInterface
     /** A failed post never changes the step result, the queue row, or the dispatch. */
     private function postQueuedLine(string $line): void
     {
-        if ($this->poster === null) {
-            return;
-        }
-        try {
-            ($this->poster)($line);
-        } catch (\Throwable) {
-            // #admin-chat is best-effort.
+        if ($this->poster !== null) {
+            try {
+                ($this->poster)($line);
+            } catch (\Throwable) {
+                // #admin-chat is best-effort.
+            }
         }
     }
 

@@ -94,7 +94,59 @@ class GitHubDispatchClientTest extends TestCase
         $body = json_decode($calls[0]['body'], true);
         self::assertIsArray($body);
         self::assertSame('master', $body['ref']);
+        self::assertTrue($body['return_run_details']);
         self::assertArrayNotHasKey('inputs', $body);
+    }
+
+    public function testStatus300FallsBackToRepositoryDispatch(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 300, 'body' => '{"workflow_run_id":5}'], ['status' => 204, 'body' => '']], $calls);
+
+        $result = $client->dispatch(731);
+
+        self::assertTrue($result->ok);
+        self::assertNull($result->runId);
+        self::assertCount(2, $calls);
+    }
+
+    public function testRunIdParsingUsesJsonDepthLimit512(): void
+    {
+        $nested = static fn (int $n): string => '{"workflow_run_id":5,"x":' . str_repeat('[', $n) . str_repeat(']', $n) . '}';
+
+        $calls = [];
+        $atLimit = $this->clientWith([['status' => 200, 'body' => $nested(510)]], $calls)->dispatch(731);
+        $overLimit = $this->clientWith([['status' => 200, 'body' => $nested(511)]], $calls)->dispatch(731);
+
+        self::assertSame(5, $atLimit->runId);
+        self::assertTrue($overLimit->ok);
+        self::assertNull($overLimit->runId);
+    }
+
+    public function testWorkflowDispatchFailureLogsSimAndStatus(): void
+    {
+        $calls = [];
+        $logger = $this->recordingLogger();
+        $client = $this->clientWith([['status' => 403, 'body' => ''], ['status' => 204, 'body' => '']], $calls, $logger);
+
+        $client->dispatch(731);
+
+        self::assertSame(
+            [['level' => 'warning', 'message' => 'sim recap workflow_dispatch failed', 'context' => ['sim' => 731, 'status' => 403]]],
+            $logger->records,
+        );
+    }
+
+    public function testWorkflowTransportThrowLogsStatusZero(): void
+    {
+        $calls = [];
+        $logger = $this->recordingLogger();
+        $client = $this->clientWith([new \RuntimeException('boom'), ['status' => 204, 'body' => '']], $calls, $logger);
+
+        $client->dispatch(731);
+
+        self::assertCount(1, $logger->records);
+        self::assertSame(['sim' => 731, 'status' => 0], $logger->records[0]['context']);
     }
 
     public function testFallsBackToRepositoryDispatchOnNon2xx(): void

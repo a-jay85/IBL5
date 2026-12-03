@@ -521,11 +521,11 @@ class LiveGit:
 
     def changed_files(self, base: str = "origin/master", target: str | None = None) -> list[str]:
         ends = (self._merge_base(base),) if target is None else (self._merge_base(base), target)
-        vs_base = self._run("diff", "--name-only", *ends).strip()
-        untracked = self._run("ls-files", "--others", "--exclude-standard").strip()
+        vs_base = self._run("diff", "--name-only", "-z", *ends)
+        untracked = self._run("ls-files", "--others", "--exclude-standard", "-z")
         out: list[str] = []
         for chunk in (vs_base, untracked):
-            for f in chunk.splitlines():
+            for f in chunk.split("\0"):
                 if f and f not in out:
                     out.append(f)
         return out
@@ -577,8 +577,8 @@ class LiveGit:
 
     def modified_files(self, base: str = "origin/master", target: str | None = None) -> list[str]:
         ends = (self._merge_base(base),) if target is None else (self._merge_base(base), target)
-        out = self._run("diff", "--diff-filter=M", "--name-only", *ends).strip()
-        return [f for f in out.splitlines() if f]
+        out = self._run("diff", "--diff-filter=M", "--name-only", "-z", *ends)
+        return [f for f in out.split("\0") if f]
 
     def commit_all(self, message: str) -> str:
         self._refuse_if_journal_pending()

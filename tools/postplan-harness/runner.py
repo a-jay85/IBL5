@@ -94,7 +94,7 @@ from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
-from harness.review import ReviewPhase, _is_fix_title
+from harness.review import ReviewPhase, _is_fix_title, gates_for as review_gates_for
 from harness import prefire_review
 from harness import review_depth
 from harness import baseline_guard
@@ -2300,7 +2300,7 @@ def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, 
     if arm is None:
         return _decline(reason)
     try:
-        record_gates = ReviewPhase(None, None, depth=record["depth"]).gates(cls)  # carry-record-gates
+        record_gates = review_gates_for(cls, record["depth"])  # carry-record-gates
     except (TypeError, ValueError, KeyError) as e:
         return _decline(f"record gates unavailable: {e}")
     restored = reviewcache.restore_review(arm, record_gates)
@@ -4628,10 +4628,10 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
         _err(f"prefire-review: bad --dispositions: {e}")
         return 2
 
-    git = LiveGit(worktree)
+    git = LiveGit(worktree, state_dir=_state_dir(out_dir or "", True, state_dir or None))
+    state_dir = git.state_dir  # a live run's out/state unless a test passes its own
     slug = git.branch()
     branch = slug
-    state_dir = state_dir or os.path.join(HARNESS_ROOT, "out", "state")
     review_ref = git.review_base()
     if review_ref.parent:  # prefire-stacked-skip
         print("stacked branch: pre-fire review skipped, no record; post-plan reviews in full")

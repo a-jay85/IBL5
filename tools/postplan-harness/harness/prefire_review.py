@@ -112,9 +112,10 @@ def save(state_dir: str, slug: str, doc: dict) -> None:
 
 
 def consume(state_dir: str, slug: str) -> None:
+    """Drop the record. Best effort: an unwritable state dir never fails the run."""
     try:
         os.remove(record_path(state_dir, slug))
-    except FileNotFoundError:
+    except OSError:
         pass
 
 

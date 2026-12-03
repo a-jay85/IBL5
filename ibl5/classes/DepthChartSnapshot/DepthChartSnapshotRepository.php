@@ -247,15 +247,15 @@ class DepthChartSnapshotRepository extends \Database\BaseMysqliRepository implem
 
     /**
      * @see DepthChartSnapshotRepositoryInterface::getLiveRosterSettings()
+     * Stale rows (PlrDepthChartSelector's rule) read the unsubmitted values (backlog#2124).
      * @return list<array{pid: int, name: string, ordinal: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}>
      */
     public function getLiveRosterSettings(int $teamid): array
     {
         /** @var list<array{pid: int, name: string, ordinal: int, dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int, dc_of: int, dc_df: int, dc_oi: int, dc_di: int, dc_bh: int}> */
         return $this->fetchAll(
-            "SELECT pid, name, ordinal, dc_pg_depth, dc_sg_depth, dc_sf_depth, dc_pf_depth, dc_c_depth,
-                    dc_can_play_in_game, dc_minutes, dc_of, dc_df, dc_oi, dc_di, dc_bh
-             FROM `ibl_plr`
+            "SELECT pid, name, ordinal, " . \DepthChart\StaleDepthChartSql::MASKED_DC_COLUMNS . "
+             FROM `ibl_plr` p
              WHERE teamid = ? AND retired = '0' AND ordinal <= ?
              ORDER BY ordinal ASC, pid ASC",
             "ii",

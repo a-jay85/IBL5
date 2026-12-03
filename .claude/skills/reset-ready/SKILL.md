@@ -1,7 +1,7 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-11-30
+last_verified: 2026-12-02
 ---
 
 # /reset-ready
@@ -160,13 +160,13 @@ from `.claude/skills/plan-prompt/SKILL.md` Steps 3 and 4. The first line is
 - `## Step 3 architect tier`, holding a `Step 3 MUST route to <def>` directive
 - `## Sequencing`, naming the slug and base `master`
 
-Pick the tier, then check it against the hint. It reads the task line only and makes one paid Opus judge call per prompt in the loop below:
+Pick the tier, then check it against the hint. It reads the task line as `--desc` and the whole prompt file as `--brief`, the way `bin/plan-now` does for its tier check, and makes one paid Opus judge call per prompt in the loop below. Every reset-ready fire is a queue run, so the loop adds no `--signals implement`:
 
 ```bash
 D=/tmp/reset-ready; mkdir -p "$D/prompts"
 for f in "$D"/prompts/*.md; do
   printf '%s ' "$(basename "$f" .md)"
-  bin/plan-tier-hint --desc "$(head -1 "$f" | sed 's#^/plan ##')"
+  bin/plan-tier-hint --brief "$f" --desc "$(head -1 "$f" | sed 's#^/plan ##')"
 done
 ```
 

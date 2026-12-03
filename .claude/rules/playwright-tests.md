@@ -1,7 +1,7 @@
 ---
 description: Playwright E2E testing rules, Docker requirements, and actionability pitfalls.
 paths: ibl5/tests/e2e/**/*.ts
-last_verified: 2026-11-12
+last_verified: 2026-12-02
 ---
 
 # Playwright E2E Testing Rules
@@ -105,7 +105,7 @@ A dedicated "no PHP errors" test that loops over all the file's URLs (like `publ
 
 ## Assertion Patterns
 
-**Prefer web-first assertions** — they auto-retry until the condition holds or times out. Manual `expect(await loc.count())` does NOT retry → flaky when elements haven't rendered.
+**Prefer web-first assertions.** They retry until the condition holds or times out. `bin/check-e2e-hygiene` blocks every `expect(await loc.count())` read, split lines and `expect.soft` included. Use `toHaveCount(N)` for an exact count. For other matchers use `expect.poll(() => loc.count())` and move a message into `{ message }`. Inside `toPass`, add `// e2e-hygiene-allow: <reason>`. The gate misses a count stored in a variable first, so avoid that by hand.
 
 ```typescript
 await expect(page).toHaveTitle(/IBL/i);
@@ -114,12 +114,12 @@ await expect(page.locator('select option').first()).toBeAttached();   // DOM-onl
 await expect(page.locator('.ibl-title')).toContainText(/standings/i);
 await expect(page.getByText('Sign In')).not.toBeVisible();
 await expect(page.locator('.trading-roster')).toHaveCount(2);
-expect(await page.locator('option').count()).toBeGreaterThanOrEqual(28);   // "at least N" has no web-first form — manual OK
+await expect.poll(() => page.locator('option').count()).toBeGreaterThanOrEqual(28);   // "at least N": poll so it retries
 ```
 
 **Anti-patterns:**
 ```typescript
-expect(await loc.count()).toBeGreaterThan(0);   // ❌ no retry → flaky in slow CI; use await expect(loc.first()).toBeVisible()
+expect(await loc.count()).toBeGreaterThan(0);   // ❌ no retry; use await expect.poll(() => loc.count()).toBeGreaterThan(0)
 expect(await loc.count()).toBe(1);              // ❌ use await expect(loc).toHaveCount(1)
 await expect(sel.locator('option').first()).toBeVisible();   // ❌ <option> never "visible"; use .toBeAttached()
 ```
@@ -141,10 +141,8 @@ Tests depending on app state (season phase, trading open, trivia mode…) **set 
 ## DO
 
 1. Check PHP errors on every page a smoke test visits; add new pages to the error-check loop.
-2. Use `appState` to set required state (include `'Current Season Ending Year': '2026'` for seed-dependent tests).
-3. Use stable CSS classes or accessible roles for locators.
-4. Keep smoke tests fast: one assertion per test, no complex interactions.
-5. Register `page.route()` mocks **before** `page.goto()`/any navigation. Routes only intercept requests made after registration.
+2. Keep smoke tests fast: one assertion per test, no complex interactions.
+3. Register `page.route()` mocks **before** `page.goto()`/any navigation. Routes only intercept requests made after registration.
 
 ## DON'T
 
@@ -167,6 +165,7 @@ if (count === 0) return;                                       // BANNED — bar
 if (count > 0) { assertA(); } else { assertB(); }             // BANNED — dual-path
 if (count > 0) { await expect(el).toBeVisible(); }            // BANNED — true-only guard
 await expect(page.locator('.a, .b').first()).toBeVisible();  // BANNED: comma fallback; anchor on the one selector the page always renders
+expect(await loc.count()).toBe(3);  // BANNED: never retries
 ```
 
 ## Shared Helpers

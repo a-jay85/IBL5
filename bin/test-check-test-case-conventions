@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-test-case-conventions (begin_case/end_case pairing
+# and bare-path gate). Each case writes a small fixture script into a temp dir
+# and runs the gate on it. Nothing is written inside the IBL5 tree.
+#
+# Every fixture sits in a quoted heredoc, so the gate skips it when it scans
+# this file. This file defines no begin_case or end_case of its own.
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/lib/harness.sh"
+
+GATE="$SCRIPT_DIR/check-test-case-conventions"
+h_tmp T
+
+RC=0
+OUT=""
+ERR=""
+
+# run_gate <args...>: sets RC, OUT (stdout) and ERR (stderr).
+run_gate() {
+    RC=0
+    "$GATE" "$@" >"$T/out" 2>"$T/err" || RC=$?
+    OUT="$(cat "$T/out")"
+    ERR="$(cat "$T/err")"
+}
+
+# count_lines <text> <needle>: number of lines of <text> containing <needle>.
+count_lines() {
+    local n=0 line
+    while IFS= read -r line; do
+        case "$line" in
+            *"$2"*) n=$((n + 1)) ;;
+        esac
+    done <<<"$1"
+    printf '%s\n' "$n"
+}
+
+# --- a: the cited case 21 shape with no wrapper at all ---
+cat > "$T/a.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case watch-ci-single-wake
+grep -q x "$SCRIPT_DIR/pr-ready-now" || fail "20a"
+end_case watch-ci-single-wake
+# --- case 21: static assertions for the Sonnet-orchestrator + pinned-Opus-reviewer PR ---
+# 21a: orchestrator pinned to claude-sonnet-4-6; banned sonnet alias absent
+grep -qx 'model: claude-sonnet-4-6' "$SCRIPT_DIR/../.claude/skills/pr-ready/SKILL.md" \
+    || fail "21a: orchestrator not pinned"
+FX
+run_gate "$T/a.sh"
+h_eq "a cited-case21-missing-wrapper rc" 1 "$RC"
+h_contains "a cited-case21-missing-wrapper line 12" "$OUT" ":12: assertion-outside-case"
+
+# --- b: the cited case 21 shape with bare paths ---
+cat > "$T/b.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case watch-ci-single-wake
+grep -q x "$SCRIPT_DIR/pr-ready-now" || fail "20a"
+end_case watch-ci-single-wake
+# --- case 21 ---
+begin_case case-21
+grep -qx 'model: claude-sonnet-4-6' .claude/skills/pr-ready/SKILL.md \
+    || fail "21a"
+grep -q 'model: opus' .claude/agents/pr-ready-phase6.md || fail "21b"
+bin/pr-ready-now --help >/dev/null || fail "21c"
+end_case case-21
+FX
+run_gate "$T/b.sh"
+h_eq "b cited-case21-bare-paths rc" 1 "$RC"
+h_contains "b bare-path line 11" "$OUT" ":11: bare-path"
+h_contains "b bare-path line 13" "$OUT" ":13: bare-path"
+h_contains "b bare-path line 14" "$OUT" ":14: bare-path"
+h_eq "b bare-path count" 3 "$(count_lines "$OUT" "bare-path")"
+
+# --- c: the fixed shape passes ---
+cat > "$T/c.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case watch-ci-single-wake
+grep -q x "$SCRIPT_DIR/pr-ready-now" || fail "20a"
+end_case watch-ci-single-wake
+# --- case 21 ---
+begin_case case-21
+grep -qx 'model: claude-sonnet-4-6' "$SCRIPT_DIR/../.claude/skills/pr-ready/SKILL.md" \
+    || fail "21a"
+grep -q 'model: opus' "$SCRIPT_DIR/../.claude/agents/pr-ready-phase6.md" || fail "21b"
+"$SCRIPT_DIR/pr-ready-now" --help >/dev/null || fail "21c"
+end_case case-21
+FX
+run_gate "$T/c.sh"
+h_eq "c cited-case21-fixed-shape-passes rc" 0 "$RC"
+h_eq "c cited-case21-fixed-shape-passes stdout" "" "$OUT"
+
+# --- d: end_case with no opener, and begin_case with no closer ---
+cat > "$T/d1.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case a
+end_case a
+if should_run "b"; then
+fail "b"
+end_case b
+fi
+FX
+run_gate "$T/d1.sh"
+h_eq "d end-without-begin rc" 1 "$RC"
+h_contains "d end-without-begin line 10" "$OUT" ":10: end-without-begin"
+cat > "$T/d2.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case a
+fail "a"
+FX
+run_gate "$T/d2.sh"
+h_eq "d begin-without-end rc" 1 "$RC"
+h_contains "d begin-without-end line 6" "$OUT" ":6: begin-without-end"
+
+# --- e: nested cases pass ---
+cat > "$T/e.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case
+_outer_base=$CASE_BASE
+begin_case
+fail "inner"
+end_case inner
+CASE_BASE=$_outer_base
+fail "outer"
+end_case "case 21/22/23 artifacts"
+FX
+run_gate "$T/e.sh"
+h_eq "e nested-cases-pass rc" 0 "$RC"
+h_eq "e nested-cases-pass stdout" "" "$OUT"
+
+# --- f: a file that defines only begin_case is not paired ---
+cat > "$T/f.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; }
+begin_case() { CASE="$1"; }
+begin_case a
+fail "a"
+begin_case b
+FX
+run_gate "$T/f.sh"
+h_eq "f begin-only-helper-file-passes rc" 0 "$RC"
+h_eq "f begin-only-helper-file-passes stdout" "" "$OUT"
+
+# --- g: an assertion inside a function body is ignored ---
+cat > "$T/g.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+begin_case a
+end_case a
+_assert_x() {
+    grep -q y "$1" || fail "x"
+}
+begin_case b
+_assert_x "$F"
+end_case b
+FX
+run_gate "$T/g.sh"
+h_eq "g function-body-assertion-ignored rc" 0 "$RC"
+h_eq "g function-body-assertion-ignored stdout" "" "$OUT"
+
+# --- h: near misses that must pass ---
+cat > "$T/h1.sh" <<'FX'
+#!/usr/bin/env bash
+grep -q x "$SCRIPT_DIR/../.claude/skills/plan/SKILL.md"
+grep -qF 'bin/check-plan' "$F"
+grep -qF 'see bin/check-plan for the canon' "$F"
+echo bin/check-plan
+case_line occ1 1 'bin/p.sh:4: x' bin/p.sh "$A"
+git -C "$R" add bin/foo
+FILES=(
+    ".claude/review-shared/_review-agents.md"
+)
+case "$s" in bin/backups-sync-setup | bin/finding-class-scan) ;; *) : ;; esac
+cat bin/test-*
+# bin/check-plan .claude/x are named in this comment
+cat <<'EOT'
+bin/check-plan .claude/skills/x
+EOT
+( cd "$X" && bin/check-plan --help )
+OUT=$(cd "$X" && bin/check-plan)
+X="$(git rev-parse --show-toplevel)/bin/check-plan"
+"${ROOT}/bin/check-plan" --help
+FX
+run_gate "$T/h1.sh"
+h_eq "h bare-path-near-misses-pass rc" 0 "$RC"
+h_eq "h bare-path-near-misses-pass stdout" "" "$OUT"
+cat > "$T/h2.sh" <<'FX'
+#!/usr/bin/env bash
+cd "$ROOT"
+grep -q x bin/check-plan
+FX
+run_gate "$T/h2.sh"
+h_eq "h top-level-cd-covers-later rc" 0 "$RC"
+h_eq "h top-level-cd-covers-later stdout" "" "$OUT"
+cat > "$T/h3.sh" <<'FX'
+#!/usr/bin/env bash
+( cd "$X" && true )
+grep -q x bin/check-plan
+FX
+run_gate "$T/h3.sh"
+h_eq "h subshell-cd-does-not-leak rc" 1 "$RC"
+h_contains "h subshell-cd-does-not-leak line 3" "$OUT" ":3: bare-path"
+
+# --- i: the opt-out needs a reason ---
+cat > "$T/i.sh" <<'FX'
+#!/usr/bin/env bash
+grep -q x bin/check-plan  # case-ok: reads the canon from the repo root by design
+grep -q x bin/check-plan \
+    .claude/x.md  # case-ok: continued statement, marker on the last line
+grep -q x bin/check-plan  # case-ok:
+FX
+run_gate "$T/i.sh"
+h_eq "i opt-out-reason-required rc" 1 "$RC"
+h_contains "i opt-out-reason-required line 5" "$OUT" ":5: opt-out-without-reason"
+h_not_contains "i opt-out-reason-required no line 2" "$OUT" ":2:"
+h_not_contains "i opt-out-reason-required no line 3" "$OUT" ":3:"
+h_not_contains "i opt-out-reason-required no line 4" "$OUT" ":4:"
+
+# --- j: quoted heredoc openers must not desync the lexer ---
+cat > "$T/j.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; }
+begin_case() { CASE_BASE=0; }
+end_case() { echo "$1"; }
+printf '%s\n' "cat <<'STUBOUT'"
+echo "run it as: cmd <<EOF"
+begin_case a
+end_case a
+if true; then begin_case b; fi
+end_case b
+x=$(( 1 << 2 ))
+y="$(echo "it's here")"
+begin_case c
+end_case c
+FX
+run_gate --stats "$T/j.sh"
+h_contains "j quoted-heredoc-opener-no-desync stats" "$OUT" "begin=3 end=3"
+run_gate "$T/j.sh"
+h_eq "j quoted-heredoc-opener-no-desync rc" 0 "$RC"
+
+# --- k: an unterminated heredoc is a loud parse error ---
+cat > "$T/k.sh" <<'FX'
+#!/usr/bin/env bash
+cat <<EOT
+body
+FX
+run_gate "$T/k.sh"
+h_eq "k unterminated-heredoc-loud rc" 2 "$RC"
+h_contains "k unterminated-heredoc-loud stderr" "$ERR" "unterminated heredoc 'EOT'"
+
+# --- l: rejected flags ---
+run_gate --bogus
+h_eq "l unknown-flag rc" 2 "$RC"
+h_contains "l unknown-flag stderr" "$ERR" "unknown option --bogus"
+run_gate --stats
+h_eq "l stats-without-file rc" 2 "$RC"
+
+# --- m: the gate scans this file clean ---
+run_gate "$SCRIPT_DIR/test-check-test-case-conventions"
+h_eq "m self-scan-clean rc" 0 "$RC"
+
+# --- n: a helper function that opens the case ---
+cat > "$T/n.sh" <<'FX'
+#!/usr/bin/env bash
+fail() { echo "FAIL: $*"; H_FAIL=$((H_FAIL + 1)); }
+begin_case() { CASE_BASE=$H_FAIL; }
+end_case() { [ "$H_FAIL" -eq "$CASE_BASE" ] && echo "$1 OK"; }
+H_FAIL=0
+prefix() { :; begin_case; }
+wrapped() { begin_case; fail "w"; end_case w; }
+begin_case a
+end_case a
+if should_run "x"; then
+prefix
+fail "x"
+end_case x
+fi
+wrapped
+FX
+run_gate "$T/n.sh"
+h_eq "n helper-opens-the-case rc" 0 "$RC"
+h_eq "n helper-opens-the-case stdout" "" "$OUT"
+
+# --- o: execution words and file-test operands ---
+cat > "$T/o.sh" <<'FX'
+#!/usr/bin/env bash
+X=1 bin/check-plan
+env -i PATH=/usr/bin:/bin bin/check-plan
+[[ -f .claude/x.md ]]
+PRD=".claude/x"
+for f in bin/check-plan bin/next-adr; do :; done
+FX
+run_gate "$T/o.sh"
+h_eq "o execution-and-test-operands rc" 1 "$RC"
+h_contains "o execution-and-test-operands line 2" "$OUT" ":2: bare-path"
+h_contains "o execution-and-test-operands line 3" "$OUT" ":3: bare-path"
+h_contains "o execution-and-test-operands line 4" "$OUT" ":4: bare-path"
+h_eq "o execution-and-test-operands count" 3 "$(count_lines "$OUT" "bare-path")"
+
+# --- p: esac right before a closing paren must not crash the lexer ---
+cat > "$T/p.sh" <<'FX'
+#!/usr/bin/env bash
+y=$(case "$x" in a) echo 1;; b) echo 2;; esac)
+grep -q x bin/check-plan
+FX
+run_gate "$T/p.sh"
+h_eq "p esac-close-paren rc" 1 "$RC"
+h_contains "p esac-close-paren line 3" "$OUT" ":3: bare-path"
+h_not_contains "p esac-close-paren no traceback" "$ERR" "Traceback"
+
+# --- q: operands after && and || inside [[ ]] ---
+cat > "$T/q.sh" <<'FX'
+#!/usr/bin/env bash
+[[ -n "$x" && -f bin/dbl1 ]]
+[[ -f bin/dbl2 || -f bin/dbl3 ]]
+FX
+run_gate "$T/q.sh"
+h_eq "q dbl-bracket-operators rc" 1 "$RC"
+h_contains "q dbl-bracket-operators and-operand" "$OUT" ":2: bare-path"
+h_contains "q dbl-bracket-operators or-operand" "$OUT" ":3: bare-path"
+h_eq "q dbl-bracket-operators count" 3 "$(count_lines "$OUT" "bare-path")"
+
+# --- r: a here-string payload is data, not a path ---
+cat > "$T/r.sh" <<'FX'
+#!/usr/bin/env bash
+cat <<< "bin/here"
+FX
+run_gate "$T/r.sh"
+h_eq "r here-string-payload rc" 0 "$RC"
+h_eq "r here-string-payload stdout" "" "$OUT"
+
+h_done

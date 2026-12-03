@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DepthChartSnapshot;
 
-use Security\HtmlSanitizer;
 use Team\Team;
 use Season\Season;
 

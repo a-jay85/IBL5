@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ActivityTracker;
 
 use ActivityTracker\ActivityTrackerView;
-use ActivityTracker\Contracts\ActivityTrackerViewInterface;
 use PHPUnit\Framework\TestCase;
 
 class ActivityTrackerViewTest extends TestCase

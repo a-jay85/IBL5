@@ -6,7 +6,6 @@ namespace Tests\WideUnit;
 
 use PHPUnit\Framework\TestCase;
 use Extension\ExtensionOfferEvaluator;
-use FreeAgency\FreeAgencyMarketDemandCalculator;
 use Negotiation\ExtensionContractDemandCalculator;
 use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Tests\WideUnit\Mocks\MockDatabase;

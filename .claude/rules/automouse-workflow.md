@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-11-24
+last_verified: 2026-12-02
 paths: "bin/automouse/**"
 ---
 
@@ -14,7 +14,7 @@ A headless `claude -p` process runs on a recurring schedule via macOS `launchd`.
 
 | Action | Command |
 |--------|---------|
-| Queue a plan (`bin/check-plan` must pass; `--force` overrides, logged) | `bin/automouse/queue [add] <slug> [--force]` |
+| Queue a plan (`bin/check-plan` must pass; `--force` overrides, logged; `--front` puts it ahead of every waiting plan) | `bin/automouse/queue [add] <slug> [--force] [--front]` |
 | Show queue | `bin/automouse/queue` (no args) |
 | Triage skipped/failed/paused/held/forced plans | `bin/automouse/queue status` |
 | Remove a plan from queue | `bin/automouse/queue remove <slug>` |

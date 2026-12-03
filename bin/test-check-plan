@@ -824,6 +824,24 @@ _vs_reject gate-V-bare-fixtures-path \
 # Near-miss: the same path behind a command verb is a runnable command.
 _vs_clean gate-V-fixtures-path-with-verb \
     'jq . bin/fixtures/x.json'
+# A fenced 7-pipe example header before the real 6-pipe header must not set the
+# header width: the real row's raw pipe (7 structural pipes) still fires [V].
+h_shard_take && {
+    f="$TMP/gate-V-fenced-wider-header-first.md"
+    printf '%s\n' "$FM" "sonnet-recipe: gate-V fenced-header fixture; anchor not under test." "" \
+        "## Verification Matrix" "" \
+        '```text' \
+        "| # | What to verify | Test type | Timing | Test file / location | PR |" \
+        '```' "" \
+        "| # | What to verify | Test type | Timing | Test file / location |" \
+        "|---|---|---|---|---|" \
+        "| 1 | cell under test | CLI-executable | post-impl | grep -c a x.txt | wc -l |" > "$f"
+    if "$GUARD" "$f" 2>&1 | grep '^\[V\]' | grep -qF 'structural pipes'; then
+        h_pass "gate-V-fenced-wider-header-first"
+    else
+        h_fail "gate-V-fenced-wider-header-first" "no [V] structural-pipes violation"
+    fi
+}
 fi
 [ "$TCP_ONLY" != gateVsyntax ] || h_done
 
@@ -6342,16 +6360,16 @@ SCAF_RE='^[[:space:]]*[0-9]+\.[[:space:]]+(Phase|Step)[[:space:]]*[0-9]'
 BODY_RE='^##[[:space:]]+(Phase|Step)[[:space:]]*[0-9]'
 _canon_failed=0
 if h_shard_primary; then
-for _f in bin/check-plan .claude/skills/plan/_hold-and-remediation.md \
-         .claude/skills/plan/_architect-contract.md; do
+for _f in "$SCRIPT_DIR/check-plan" "$SCRIPT_DIR/../.claude/skills/plan/_hold-and-remediation.md" \
+         "$SCRIPT_DIR/../.claude/skills/plan/_architect-contract.md"; do
   grep -qF "$SCAF_RE" "$_f" || { echo "FAIL: scaffold regex missing/divergent in $_f"; FAILED=1; _canon_failed=1; }
   grep -qF "$BODY_RE" "$_f" || { echo "FAIL: body regex missing/divergent in $_f"; FAILED=1; _canon_failed=1; }
 done
 fi
 if h_shard_primary; then
-if grep -nE '\\s' bin/check-plan .claude/skills/plan/SKILL.md \
-    .claude/skills/plan/_hold-and-remediation.md \
-    .claude/skills/plan/_architect-contract.md 2>/dev/null | grep -qE '\(Phase\|Step\)'; then
+if grep -nE '\\s' "$SCRIPT_DIR/check-plan" "$SCRIPT_DIR/../.claude/skills/plan/SKILL.md" \
+    "$SCRIPT_DIR/../.claude/skills/plan/_hold-and-remediation.md" \
+    "$SCRIPT_DIR/../.claude/skills/plan/_architect-contract.md" 2>/dev/null | grep -qE '\(Phase\|Step\)'; then
   echo "FAIL: non-POSIX \\s found in canon expression"
   FAILED=1
   _canon_failed=1

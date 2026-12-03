@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace Boxscore;
 
+use Boxscore\Contracts\BoxscoreRepositoryInterface;
+
 /**
  * GameUpsertResolver - Determines the upsert action for a game and performs deletes if updating
  */
 class GameUpsertResolver
 {
     public function __construct(
-        private BoxscoreRepository $repository,
+        private BoxscoreRepositoryInterface $repository,
     ) {
     }
 

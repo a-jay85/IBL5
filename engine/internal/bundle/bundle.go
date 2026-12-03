@@ -168,7 +168,8 @@ type Player struct {
 	NonMatchedTerm float64 `json:"non_matched_term"`
 
 	// Attributes.
-	Age         int `json:"age"`
+	Age int `json:"age"`
+	// Stamina is JSB's tip-off energy (+0xDFC) from backup.tipoffEnergy; box seeding and restoreFull read it.
 	Stamina     int `json:"stamina"`
 	Clutch      int `json:"clutch"`
 	Consistency int `json:"consistency"`

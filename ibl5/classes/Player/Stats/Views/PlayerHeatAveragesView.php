@@ -4,16 +4,16 @@ declare(strict_types=1);
 
 namespace Player\Stats\Views;
 
-use Player\Stats\PlayerStatsRepository;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\Contracts\PlayerHeatAveragesViewInterface;
 use Player\Stats\Views\Contracts\PlayerSeasonTableRendererInterface;
 
 class PlayerHeatAveragesView implements PlayerHeatAveragesViewInterface
 {
-    private PlayerStatsRepository $repository;
+    private PlayerStatsRepositoryInterface $repository;
     private PlayerSeasonTableRendererInterface $renderer;
 
-    public function __construct(PlayerStatsRepository $repository, PlayerSeasonTableRendererInterface $renderer)
+    public function __construct(PlayerStatsRepositoryInterface $repository, PlayerSeasonTableRendererInterface $renderer)
     {
         $this->repository = $repository;
         $this->renderer = $renderer;

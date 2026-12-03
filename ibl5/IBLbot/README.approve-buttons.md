@@ -1,6 +1,6 @@
 ---
 description: Prod and Mac runbook for the Discord Approve and Fix first buttons on a held PR. Covers deploy, the Mac poller install, the state files and how to read a lost press.
-last_verified: 2026-11-27
+last_verified: 2026-12-02
 ---
 
 # Approve Buttons Runbook
@@ -57,10 +57,18 @@ The Mac ledger is `~/.local/state/approve-click/clicks/<nonce>/`. Each marker fi
 |------|---------|
 | `claimed` | The Mac took this press. It never runs twice. |
 | `record.json` | The press as the bot returned it. |
-| `started` | The runner began `bin/owner-approve`. |
+| `started` | The runner is about to call `bin/owner-approve`. When this write fails, the runner stops and owner-approve does not run. An empty `started` file counts as a failed write. |
 | `outcome` | The exit code and the last `RESULT:` line. |
 | `reported` | The outcome DM went out. |
 | `seen-again` | The bot listed a taken press again, and one DM said so. |
+
+## A "claimed but never ran" DM
+
+The Mac took the press but owner-approve never ran. Either the tick stopped midway, or the runner could not write its `started` marker. Nothing was approved. Run `bin/owner-approve <N>` by hand if you still want it.
+
+## Older buttons and a new button DM
+
+A new button DM retires the PR's older buttons only after Discord accepts it. When the send fails, the older button keeps working. When you press an older button while the new DM is on its way, your press stands and the new button is retired.
 
 ## A "started but recorded no outcome" DM
 

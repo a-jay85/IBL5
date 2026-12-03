@@ -3210,7 +3210,7 @@ fi
 # --- skip-review companion assertions (rows 24-29) ---------------------------------------
 # These rows assert contracts between skip-review.sh and digest.sh in review-shared.
 
-PRD_SR=".claude/review-shared"
+PRD_SR="$SCRIPT_DIR/../.claude/review-shared"
 if should_run "skip-review-companion-assertions"; then
 begin_case
 # Row 24e: label-list identity — five labels in skip-review.sh match digest.sh.
@@ -3232,7 +3232,7 @@ grep -qF -- '--delta' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh m
 # Row 30b: skip-review.sh emits DELTA-STATUS output token.
 grep -qF 'DELTA-STATUS' "$PRD_SR/scripts/skip-review.sh" || fail "skip-review.sh missing DELTA-STATUS token"
 # Row 30e: _phase7-verdict.md still carries the Reviewed-tree contract string (skip-review.sh match target).
-grep -qF '**Reviewed tree:**' ".claude/review-shared/_phase7-verdict.md" \
+grep -qF '**Reviewed tree:**' "$PRD_SR/_phase7-verdict.md" \
     || fail "_phase7-verdict.md missing Reviewed-tree contract line (skip-review.sh match target)"
 end_case "skip-review-delta-row 30"
 fi
@@ -3516,7 +3516,7 @@ begin_case
 _sub_tmp="$SCRATCH/fleet-dry-submit.txt"
 rm -f /tmp/post-plan-fleet-runner-9999.sh
 HOME="$SCRATCH" POST_PLAN_FLEET_ROOT="$SCRIPT_DIR/.." POST_PLAN_FLEET_GH_USER=a-jay85 \
-    bin/post-plan-fleet --dry-run --pr 9999 > "$_sub_tmp" 2>&1; rc=$?
+    "$SCRIPT_DIR/post-plan-fleet" --dry-run --pr 9999 > "$_sub_tmp" 2>&1; rc=$?
 [[ $rc -eq 0 ]] || fail "6c.2: --dry-run exited $rc (see $_sub_tmp)"
 _sub_out="$(< "$_sub_tmp")"
 _sub_line="$(grep -F 'com.ibl5.post-plan-fleet-9999' <<< "$_sub_out" | grep -F 'submit' | sed -n 1p)"

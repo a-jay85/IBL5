@@ -13,7 +13,7 @@ test.describe('Injuries flow', () => {
   test('at least 2 injured player rows', async ({ page }) => {
     // CI seed has pid=5 (5 days) and pid=7 (3 days)
     const teamRows = page.locator('.injuries-table tbody tr[data-team-id]');
-    expect(await teamRows.count()).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(2);
   });
 
   test('days cells have tooltip with return date', async ({ page }) => {

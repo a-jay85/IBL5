@@ -25,7 +25,7 @@ test.describe('Topics flow', () => {
     await expect(page.locator('.ibl-empty-state')).toHaveCount(0);
     await expect(page.locator('.topic-card').first()).toBeVisible();
     // AGREE: no — ci-seed has 3 topics, wtdb has 33; using toBeGreaterThanOrEqual(1)
-    expect(await page.locator('.topic-card').count()).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => page.locator('.topic-card').count()).toBeGreaterThanOrEqual(1);
   });
 
   // CI seed has 3 nuke_topics rows and stories linked to topic=1,

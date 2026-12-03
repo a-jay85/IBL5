@@ -209,6 +209,20 @@ function seg_has_stdin_redirect(s) {
 }
 function done_feeds_stdin(s) { return seg_has_stdin_redirect(s) }
 
+# word_glued: the character at offset q of the masked line m continues the word before
+# it, so a done or do that ends there is an ordinary word. That holds for $( and $((,
+# for <( and >(, and for a backtick that opens a substitution. A backtick opens when an
+# even count of backticks precedes it on the line. bt_unbalanced is set once an earlier
+# line of the file held an odd count: a backtick may then close a substitution, so it
+# keeps today's reading.
+function word_glued(m, q,    c, pre) {
+    c = substr(m, q, 1)
+    if ((c == "$" || c == "<" || c == ">") && substr(m, q + 1, 1) == "(") return 1
+    if (c != "`" || bt_unbalanced) return 0
+    pre = substr(m, 1, q - 1)
+    return gsub(/`/, "`", pre) % 2 == 0
+}
+
 function add_seg(m, r, from, to, sep) {
     nseg++
     sm[nseg] = substr(m, from, to - from + 1)
@@ -483,9 +497,13 @@ function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir,
         fw = word_at(seg, p)
         while (fw == "then" || fw == "else" || fw == "{") { p = skip_ws(seg, p + length(fw)); fw = word_at(seg, p) }
         # done) / done} close the loop; a case label `done) cmd ;;` has a command after it.
-        # done=1, done-x, done.sh, done[0]=1, done$x, done"$x" and done@x are ordinary words
-        # and leave the loop open: the keyword ends only at a blank, ( ) or }.
-        if (fw ~ /^done([()}]|$)/ && !(fw ~ /^done\)/ && substr(seg, skip_ws(seg, p + length(fw))) ~ /^[A-Za-z_$]/)) {
+        # done=1, done-x, done.sh, done[0]=1, done$x, done"$x", done@x and done}x are ordinary
+        # words and leave the loop open: the keyword ends only at a blank, ( ) or }. A cut at
+        # $( or a backtick, or word_at stopping at < or >, can split one word: done$(x),
+        # done`x`, done<(x), done>(x) and done}$(x) are ordinary words too (word_glued).
+        if (fw ~ /^done([()}]|$)/ && fw !~ /^done}[^)}]/ &&
+            !((fw == "done" || fw == "done}") && word_glued(m, sst[k] + p - 1 + length(fw))) &&
+            !(fw ~ /^done\)/ && substr(seg, skip_ws(seg, p + length(fw))) ~ /^[A-Za-z_$]/)) {
             while (depth > 0 && fkind[depth] == "group") close_frame(0, 0)
             if (depth > 0) {
                 fed = done_feeds_stdin(seg) || frame_piped[depth]
@@ -497,7 +515,7 @@ function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir,
         if (fw == "while" || fw == "until") {
             pending = 1; hdr_kind = "while"; hdr_read = 0; hdr_line = ln; hdr_piped = (sb[k] == "|" || substr(PC, sst[k], 1) == "p")
             p += length(fw)
-        } else if (fw == "do") {
+        } else if (fw == "do" && !word_glued(m, sst[k] + p - 1 + length(fw))) {
             push_frame((pending && hdr_read && hdr_kind == "while") ? "readloop" : "loop", hdr_line, hdr_piped)
             if (substr(PC, sst[k], 1) == "p") fpc[depth] = 1   # a loop inside a piped case has its own stdin
             pending = 0
@@ -551,7 +569,7 @@ BEGIN {
     if (FNR == 1) {
         nfiles++
         isyml = (FILENAME ~ /\.ya?ml$/)
-        depth = 0; qs = ""; nest = 0; in_heredoc = 0; pending = 0; lraw = ""; lmask = ""; ncase = 0; pdepth = 0
+        depth = 0; qs = ""; nest = 0; in_heredoc = 0; pending = 0; lraw = ""; lmask = ""; ncase = 0; pdepth = 0; bt_unbalanced = 0
     }
     if (in_heredoc) { if (trim(raw) == heredoc_end) in_heredoc = 0; next }
     if (isyml && raw ~ /^[[:space:]]*(- )?[A-Za-z0-9_.-]+:/) {
@@ -574,6 +592,7 @@ BEGIN {
     tail = phys; sub(/[ \t]+$/, "", tail)
     if (tail ~ /(\||&&)$/) next
     process_line(lmask, lraw, lstart)
+    bt_line = lmask; if (gsub(/`/, "`", bt_line) % 2) bt_unbalanced = 1
     hw = heredoc_word(lmask, lraw)
     if (hw != "") { in_heredoc = 1; heredoc_end = hw }
     lraw = ""; lmask = ""

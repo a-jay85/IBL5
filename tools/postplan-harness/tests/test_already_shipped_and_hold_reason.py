@@ -22,7 +22,7 @@ CANNED = {
                 "summary_md": "## Summary\n- x\n"},
     "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
     "security-audit": [], "safety-verdict": {"holds": []},
-    "manual-classify": [], "retrospective": {"save": False},
+    "manual-classify": [],
 }
 GH_NO_COMMITS = ("gh pr create --title...: GraphQL: No commits between master and "
                  "b (createPullRequest)")

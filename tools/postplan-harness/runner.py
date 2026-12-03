@@ -4267,6 +4267,20 @@ def _reset_for_gate_retry(git, gh, pr, raw_before_round, head_before, log,
     return True
 
 
+def _restore_round_body(gh, pr, raw_before_round, *, out_dir, round_num, attempt,
+                        log, why) -> bool:
+    """Write the pre-round PR body back after a dropped Phase 5.5 attempt (backlog#2166).
+
+    True when the live body now matches the pre-round copy. The replaced text is saved
+    under a per-attempt folder of the run dir, so the fix round's own discard file is
+    never overwritten. False when the restore could not prove the body is back."""
+    save_dir = os.path.join(out_dir, f"phase5.5-round{round_num}-attempt{attempt + 1}")
+    r = fix_round.restore_pr_body(gh, pr, raw_before_round, out_dir=save_dir, log=log)
+    if r.get("restored"):
+        log(f"phase5.5 round {round_num}: restored the pre-round PR body ({why})")
+    return r.get("reason") in ("restored", "unchanged")
+
+
 def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
     """One headless fixer attempt for a local-gate denial, or None when ineligible.
 
@@ -5024,7 +5038,14 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     pr_number=pr, model=model, work_list=work, outcome=outcome,
                     withheld=withheld, prior_denial=gate_denial)
             except HarnessError as e:
-                if raw_before_round and "## Manual Testing" in raw_before_round:
+                try:
+                    _landed = git.head() != head_before
+                except Exception:  # noqa: BLE001 - any doubt keeps the Manual Testing-only path
+                    _landed = True
+                _dropped = (not _landed) and _restore_round_body(
+                    gh, pr, raw_before_round, out_dir=out_dir, round_num=round_num,
+                    attempt=attempt, log=log, why=e.kind)
+                if not _dropped and raw_before_round and "## Manual Testing" in raw_before_round:
                     _live = gh.pr_body_fresh()
                     if _live:
                         _fixed, _rev = restore_manual_testing_section(_live, raw_before_round)
@@ -5078,6 +5099,19 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                         hold.append(entry)
             if sha:
                 rec["outcome"] = "committed"
+                break
+            if outcome.get("gate_reverted") and not sha:
+                # remediate() stripped every path of the fixer's commit (backlog#2166). A
+                # body edit from this attempt describes reverted work, so it is never a
+                # body-only fix: put the pre-round body back and end on the strip reason.
+                log(f"phase5.5 round {round_num}: gate-path-edit stripped the whole "
+                    "remediation; not a body-only fix")
+                _restore_round_body(gh, pr, raw_before_round, out_dir=out_dir,
+                                    round_num=round_num, attempt=attempt, log=log,
+                                    why="gate-path-edit")
+                reason = outcome.get("reason") or "gate-path-edit"
+                rec["outcome"] = reason
+                terminal = reason not in _TRANSIENT_ROUND_REASONS
                 break
             raw_after = gh.pr_body_fresh()
             if raw_before and not raw_after:

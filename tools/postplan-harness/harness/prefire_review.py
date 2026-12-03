@@ -120,10 +120,10 @@ def consume(state_dir: str, slug: str) -> None:
 
 
 def same_cycle(record: dict, plan_hash: str) -> bool:
-    """True when this run continues the record's fire attempt, so its cap and findings apply.
+    """True when this run continues the record's fire attempt, so its run cap applies.
 
-    Only a changed plan starts a new cycle. A changed diff never does, with or without
-    `--dispositions`, so an edit cannot drop findings or reset the run cap.
+    Only a changed plan resets the cap. A changed diff never does, with or without
+    `--dispositions`. Earlier findings carry into `retain_prior` either way.
     """
     return record.get("plan_hash") == plan_hash  # cycle-plan
 

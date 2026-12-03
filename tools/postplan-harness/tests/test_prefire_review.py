@@ -459,9 +459,15 @@ def test_prefire_changed_diff_without_dispositions_keeps_findings_and_cap(tmp_pa
     doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
     assert doc["run_count"] == 2
     assert [(f["path"], f["line"]) for f in doc["review"]["findings"]] == [("x.php", 3)]
+    capsys.readouterr()
+    llm = _PrefireLlm(_canned(0))
+    assert _prefire(tmp_path, wt, llm) == 1  # capped, same diff: the open findings reprint
+    out = capsys.readouterr().out
+    assert "cap reached" in out and "x.php:3 " in out
+    assert llm.calls == []
     (wt / "x.php").write_text("<?php\necho 1;\necho 3;\n")
     llm = _PrefireLlm(_canned(0))
-    assert _prefire(tmp_path, wt, llm) == 0
+    assert _prefire(tmp_path, wt, llm) == 3  # capped, unreviewed diff: never reads as clean
     assert "cap reached" in capsys.readouterr().out
     assert llm.calls == []
     assert pr.load(str(tmp_path / "state"), "feat-x")[0] == doc
@@ -475,10 +481,11 @@ def test_prefire_changed_plan_starts_new_cycle(tmp_path):
         assert _prefire(tmp_path, wt, _PrefireLlm(_canned(1)), plan=str(plan)) == 1
     plan.write_text("# plan two\n")
     llm = _PrefireLlm(_canned(0))
-    assert _prefire(tmp_path, wt, llm, plan=str(plan)) == 0
+    assert _prefire(tmp_path, wt, llm, plan=str(plan)) == 1
     assert llm.calls
     doc, _ = pr.load(str(tmp_path / "state"), "feat-x")
-    assert doc["run_count"] == 1 and doc["review"]["findings"] == []
+    assert doc["run_count"] == 1
+    assert [(f["path"], f["line"]) for f in doc["review"]["findings"]] == [("x.php", 3)]
 
 
 def test_prefire_dispositions_rerun_keeps_cycle_on_changed_diff(tmp_path, capsys):
@@ -492,7 +499,7 @@ def test_prefire_dispositions_rerun_keeps_cycle_on_changed_diff(tmp_path, capsys
     assert doc["run_count"] == 2 and len(doc["review"]["findings"]) == 1
     (wt / "x.php").write_text("<?php\necho 1;\necho 3;\n")
     llm = _PrefireLlm(_canned(1))
-    assert _prefire(tmp_path, wt, llm, dispositions=str(disp)) == 0
+    assert _prefire(tmp_path, wt, llm, dispositions=str(disp)) == 3
     assert "cap reached" in capsys.readouterr().out
     assert llm.calls == []
 

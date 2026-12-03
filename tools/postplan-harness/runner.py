@@ -4653,6 +4653,26 @@ def _run_prefire_review(args, *, llm=None, state_dir: str | None = None,
         return 3
 
 
+def _capped_prefire_exit(prior: dict, diff_id: str) -> int:
+    """Exit code for a refused run: 0 only when the kept record reviewed this diff clean."""
+    if prior.get("diff_id") != diff_id:
+        print("prefire-review: the kept record reviewed a different diff; no new review")
+        return 3
+    arm = prior.get("review")
+    restored = reviewcache.restore_review(arm, arm.get("gates")) if isinstance(arm, dict) else None
+    if restored is None:
+        print("prefire-review: the kept record's review arm does not restore; no new review")
+        return 3
+    findings = restored[0]
+    _print_prefire_findings(findings)
+    return 1 if findings else 0
+
+
+def _print_prefire_findings(findings) -> None:
+    for f in findings:
+        print(f"{f.path}:{f.line} score={f.score} label={f.label} {(f.body or '')[:160]}")
+
+
 def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | None) -> int:
     """--mode prefire-review: post-plan's Phase 4 review of the dirty tree, before the fire.
 
@@ -4717,14 +4737,13 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
     review_version = _harness_versions(worktree, _master_sha(worktree), HARNESS_ROOT, log)[0]
 
     prior, _ = prefire_review.load(state_dir, slug)
-    if prior and not prefire_review.same_cycle(prior, plan_hash):  # prefire-new-cycle
-        prefire_review.consume(state_dir, slug)
-        prior = None
     prior_runs = prior.get("run_count", 0) if prior else 0
+    if prior and not prefire_review.same_cycle(prior, plan_hash):  # prefire-new-cycle
+        prior_runs = 0  # a new plan resets the cap only; retain_prior still sees the findings
     if prior_runs >= MAX_PREFIRE_RUNS:  # prefire-run-cap
         print(f"pre-fire review cap reached ({prefire_review.MAX_PREFIRE_RUNS} runs); "
               "keeping the existing record")
-        return 0
+        return _capped_prefire_exit(prior, diff_id)
 
     if llm is None:
         llm = ClaudeCli(UsageLedger(), out_dir=out_dir)
@@ -4764,8 +4783,7 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
     except OSError as e:
         _err(f"prefire-review: record write failed ({e}); no record")
         return 3
-    for f in findings:
-        print(f"{f.path}:{f.line} score={f.score} label={f.label} {(f.body or '')[:160]}")
+    _print_prefire_findings(findings)
     print(f"prefire-review: {len(findings)} finding(s); record "
           f"{prefire_review.record_path(state_dir, slug)}")
     return 1 if findings else 0  # prefire-exit

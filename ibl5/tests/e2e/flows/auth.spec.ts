@@ -213,6 +213,7 @@ test.describe('Login password length', () => {
 
   test('nav login password fields carry no maxlength cap', async ({ page }) => {
     await page.goto('index.php');
+    // LoginFormView::render builds each id as <idPrefix>-password, for idPrefix nav and mobile-nav.
     for (const selector of ['#nav-password', '#mobile-nav-password']) {
       const field = page.locator(selector);
       await expect(field).toBeAttached();

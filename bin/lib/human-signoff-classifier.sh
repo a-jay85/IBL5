@@ -373,6 +373,89 @@ hs_record_write_ok() {
     return 0
 }
 
+# hs_drop_hold <reason> <current_fp> <self_run_id> <self_title> <fetch_fn> <work_dir>
+# Decide, at write time, whether a drop run must hold its revoke (backlog#2157).
+# fetch_fn <kind> <out_file> [since] writes a JSON array for kind labels,
+# comments, events, or runs (human-signoff runs created at or after <since>).
+# Sets HS_DROP_HOLD to rescued or deferred on rc 0.
+#   rc 0: hold. rescued: the label is held and the newest bot record matches
+#         <current_fp>. deferred (drop missing only): another unfinished run
+#         with this run's title started at or after the newest label event,
+#         and no bot marker is newer than that event
+#   rc 1: revoke. Any other reason, a label already gone, no match and no
+#         run in flight, or an empty <self_title> (a dispatch run never defers)
+#   rc 2: error. The caller revokes (fail closed)
+hs_drop_hold() {
+    local reason="${1:-}" current="${2:-}" self_id="${3:-}" title="${4:-}" fetch="${5:-}" dir="${6:-}"
+    local labels recorded since inflight rc=0
+    HS_DROP_HOLD=""
+    case "$reason" in
+        missing|mismatch) ;;  # hold-eligible reasons
+        *) echo "Drop write: reason '${reason}' never holds"; return 1 ;;
+    esac
+    if [ -z "$fetch" ] || [ -z "$dir" ] || [ ! -d "$dir" ]; then return 2; fi
+    "$fetch" labels "$dir/labels.json" || return 2
+    labels=$(jq -r 'if type != "array" then error("labels payload is not an array") else map(.name) | join(",") end' "$dir/labels.json") || return 2
+    if ! hs_has_approval_label "$labels"; then
+        echo "Drop write: human-approved is already gone; revoke as before"
+        return 1
+    fi
+    "$fetch" comments "$dir/comments.json" || return 2
+    recorded=$(hs_recorded_fingerprint "$dir/comments.json") || rc=$?
+    case "$rc" in
+        0) if hs_fingerprint_matches "$current" "$recorded"; then
+               HS_DROP_HOLD=rescued
+               echo "Drop write: a matching record now exists; hold (rescued)"
+               return 0
+           fi ;;
+        1) ;;
+        *) echo "Drop write: comments unreadable"; return 2 ;;
+    esac
+    if [ "$reason" != missing ]; then
+        echo "Drop write: a mismatch never defers"
+        return 1
+    fi
+    if [ -z "$title" ]; then
+        echo "Drop write: no run title (dispatch run); never defers"
+        return 1
+    fi
+    case "$self_id" in ''|*[!0-9]*) return 2 ;; esac
+    "$fetch" events "$dir/events.json" || return 2
+    rc=0
+    hs_label_newer_than_marker "$dir/events.json" "$dir/comments.json" || rc=$?
+    case "$rc" in
+        0) ;;
+        1) echo "Drop write: a bot marker is newer than the label; no defer"; return 1 ;;
+        *) echo "Drop write: events unreadable"; return 2 ;;
+    esac
+    since=$(hs_newest_label_at "$dir/events.json") || return 2
+    "$fetch" runs "$dir/runs.json" "$since" || return 2
+    inflight=$(jq -r --arg since "$since" --arg title "$title" --argjson self "$self_id" '
+            if type != "array" then error("runs payload is not an array") else . end
+            | ($since | fromdateiso8601) as $t
+            | [ .[] | select(.id != $self and .status != "completed"
+                             and .display_title == $title
+                             and (.created_at | fromdateiso8601) >= $t) ]
+            | length' "$dir/runs.json") || return 2
+    case "$inflight" in ''|*[!0-9]*) return 2 ;; esac
+    if [ "$inflight" -gt 0 ]; then
+        HS_DROP_HOLD=deferred
+        echo "Drop write: $inflight unfinished run(s) for this PR started after the label; hold (deferred)"
+        return 0
+    fi
+    echo "Drop write: no record and no run in flight; revoke"
+    return 1
+}
+
+# hs_automerge_label_stale <labels_csv> — 0 iff the comma list holds the exact
+# label auto-mergeable and the PR no longer meets the label half of the
+# auto-mergeable-label.yml rule (hs_pr_cleared "" <labels>). 1 otherwise.
+hs_automerge_label_stale() {
+    case ",${1:-}," in *,auto-mergeable,*) ;; *) return 1 ;; esac
+    if hs_pr_cleared "" "${1:-}"; then return 1; fi
+    return 0
+}
+
 # _hs_drop <reason> — set the drop verdict and emit the annotation that reds
 # the required check.
 # shellcheck disable=SC2034  # HS_VERDICT and HS_DROP_REASON are read by the sourcing caller

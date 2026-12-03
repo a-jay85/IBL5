@@ -1274,6 +1274,14 @@ def test_strip_truncation_hedge_drops_only_truncated_diff_sentences():
     assert "\n- \n" not in out
 
 
+@pytest.mark.parametrize("prefix", ["- ", "  * ", "12. ", "- [ ] ", "  "])
+def test_strip_truncation_hedge_keeps_prefix_when_first_sentence_dropped(prefix):
+    from harness.classify import strip_truncation_hedge
+    body = f"{prefix}The diff was truncated. Adds the watch loop."
+    assert strip_truncation_hedge(body) == (f"{prefix}Adds the watch loop.", 1)
+    assert strip_truncation_hedge(f"{prefix}The diff was truncated. ") == ("", 1)
+
+
 def test_strip_truncation_hedge_leaves_clean_body_alone():
     from harness.classify import strip_truncation_hedge
     body = "## Summary\n- Truncates long log lines.\n"

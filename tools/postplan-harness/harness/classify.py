@@ -1059,7 +1059,7 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
 _DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
-_BARE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*$")
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
 
 
 def strip_truncation_hedge(body: str) -> tuple[str, int]:
@@ -1080,14 +1080,16 @@ def strip_truncation_hedge(body: str) -> tuple[str, int]:
         if not (_TRUNC_WORD_RE.search(line) and _DIFF_WORD_RE.search(line)):
             out.append(line)
             continue
-        parts = _SENTENCE_SPLIT_RE.split(line)
+        # Split off the indent and list marker so dropping the first sentence keeps them.
+        prefix = _LINE_PREFIX_RE.match(line).group()
+        parts = _SENTENCE_SPLIT_RE.split(line[len(prefix):])
         kept = [p for p in parts
                 if not (_TRUNC_WORD_RE.search(p) and _DIFF_WORD_RE.search(p))]
         dropped += len(parts) - len(kept)
-        new_line = " ".join(kept)
-        if _BARE_BULLET_RE.match(new_line):
+        text = " ".join(kept)
+        if not text.strip():
             continue
-        out.append(new_line)
+        out.append(prefix + text)
     return "\n".join(out), dropped
 
 

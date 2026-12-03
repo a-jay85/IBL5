@@ -1,6 +1,6 @@
 ---
 description: Depth chart submission form, validation, and database update for GM team management; positions and offensive sets simplified.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 
 # Depth Chart Entry Module - Refactoring Documentation
@@ -78,7 +78,6 @@ The module is now organized into the following classes:
 - **Responsibilities**:
   - Renders form elements (dropdowns, inputs)
   - Renders player rows (all players can play at all positions)
-  - Renders submission results
 
 #### 6. **DepthChartSubmissionHandler**
 - **Purpose**: Handles form submissions
@@ -86,7 +85,7 @@ The module is now organized into the following classes:
   - Orchestrates submission processing
   - Coordinates validation, database updates, and file operations
   - Sends email notifications
-  - Displays submission results
+  - Returns a result array; `DepthChartController` sets a flash message and redirects
 
 ## Benefits of Refactoring
 
@@ -94,7 +93,7 @@ The module is now organized into the following classes:
 - Each class has a single, well-defined responsibility
 - Classes can be unit tested in isolation
 - Mock objects can be injected for database operations
-- 20 unit tests cover core validation and processing logic
+- Unit tests under `tests/DepthChart/` cover validation, processing, persistence and rendering
 
 ### 2. **Maintainability**
 - Clear separation of concerns makes code easier to understand
@@ -106,7 +105,7 @@ The module is now organized into the following classes:
 - Descriptive class and method names
 - Comprehensive PHPDoc documentation
 - Logical organization of related functionality
-- index.php reduced from 621 lines to 95 lines
+- The original refactor reduced index.php from 621 lines to 95 lines (it has 173 as of December 2026)
 
 ### 4. **Extensibility**
 - New validation rules can be added to DepthChartValidator
@@ -120,20 +119,21 @@ The module is now organized into the following classes:
 ibl5/
 ├── modules/
 │   └── DepthChartEntry/
-│       └── index.php (thin controller - 95 lines)
+│       └── index.php (module entry point)
 ├── classes/
 │   └── DepthChart/
+│       ├── Contracts/
 │       ├── DepthChartApiHandler.php
 │       ├── DepthChartController.php
+│       ├── DepthChartErrorHtmlRenderer.php
 │       ├── DepthChartProcessor.php
 │       ├── DepthChartRepository.php
+│       ├── DepthChartService.php
 │       ├── DepthChartSubmissionHandler.php
 │       ├── DepthChartValidator.php
 │       └── DepthChartView.php
 └── tests/
-    └── DepthChart/
-        ├── DepthChartProcessorTest.php
-        └── DepthChartValidatorTest.php
+    └── DepthChart/ (14 test files)
 ```
 
 ## Testing
@@ -149,14 +149,11 @@ vendor/bin/phpunit
 ```
 
 ### Test Coverage
-- **33 tests** covering validation, processing, and repository logic
-- **DepthChartProcessorTest**: 8 tests for data processing and CSV generation
-- **DepthChartValidatorTest**: 16 tests for validation rules
-- **DepthChartRepositoryTest**: 9 tests for database operations (including bug fix verification)
+- PHPUnit reports 204 tests and 758 assertions across the 14 files in `tests/DepthChart/` (December 2026)
+- Covers validation, processing, repository writes, submission ownership and roster checks, and view rendering
 - Tests for regular season and playoff validation rules
 - Tests for detecting invalid configurations
-- Tests for 0 affected rows scenario (critical bug fix)
-- All tests passing (100% success rate)
+- Tests for the 0 affected rows scenario (critical bug fix)
 
 ## Usage
 
@@ -187,7 +184,7 @@ The refactored module includes comprehensive security improvements:
 
 ### SQL Injection Prevention
 - **Modern mysqli Prepared Statements**: All database queries use modern mysqli prepared statements via `BaseMysqliRepository`
-- **Type-Safe Parameters**: Parameter types are declared in type specification strings (e.g., "iiiiiiiiiiiis")
+- **Type-Safe Parameters**: Parameter types are declared in type specification strings (e.g., "iiiiiiiii")
 - **Automatic Escaping**: mysqli's `bind_param()` automatically handles escaping and type conversion
 - **Type Casting**: Numeric values are cast to integers before binding to ensure type safety
 - **No String Concatenation**: All queries use ? placeholders, eliminating SQL injection vectors
@@ -197,9 +194,8 @@ The refactored module includes comprehensive security improvements:
 - **Depth Values**: Validated to be between 0-5
 - **Active Status**: Validated to be 0 or 1
 - **Minutes**: Validated to be between 0-40
-- **Focus Values**: Validated to be between 0-3
-- **Setting Values**: Validated to be between -2 and 2
-- **Team/Set Names**: HTML tags stripped, validated for non-empty
+- **Focus and Setting Values**: The processor and repository set `of`, `df`, `oi`, `di` and `bh` to 0
+- **Team Name**: Derived from the session user. **Saved Depth Chart Name**: HTML tags stripped, whitespace trimmed
 
 ### Path Traversal Prevention
 - **Filename Sanitization**: Team names sanitized to prevent directory traversal attacks
@@ -207,19 +203,16 @@ The refactored module includes comprehensive security improvements:
 - **Character Filtering**: Only alphanumeric, spaces, underscores, and hyphens allowed in filenames
 
 ### Email Security
-- **Header Injection Prevention**: Email subjects properly sanitized using `filter_var()`
+- **Header Injection Prevention**: `MailService` sanitizes email subjects with `EmailSanitizer::sanitizeSubject()`
 - **Proper Headers**: RFC-compliant email headers used to prevent header injection
 
 ## Future Improvements
 
 ### Security
-- Implement CSRF token validation for form submissions
 - Add rate limiting for submission attempts
-- Consider using prepared statements if database layer is upgraded
 
 ### Features
 - Add drag-and-drop interface for depth chart management
-- Implement depth chart history/versioning
 - Add validation preview before submission
 - Create REST API for mobile app integration
 
@@ -229,7 +222,7 @@ The refactored module includes comprehensive security improvements:
 2. **MVC Pattern** - Separates Model, View, and Controller concerns
 3. **Single Responsibility Principle** - Each class has one reason to change
 4. **Dependency Injection** - Dependencies passed via constructor
-5. **Factory Pattern** - Controller creates dependent objects
+5. **Factory Pattern** - `Module\Factories\DepthChartEntryFactory` builds the controller and API handler
 
 ## Changes from Original Implementation
 

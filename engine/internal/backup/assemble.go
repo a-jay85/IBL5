@@ -458,9 +458,12 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	// JSB team-rate inputs (see teamDRBRateBase). Keyed by TeamID.
 	type rateAcc struct{ gp, drb, ast, pf, min int }
 	rates := make(map[int]*rateAcc, 32)
+	leagueRate48 := computeLeagueRate48(players)
 	for _, p := range players {
 		rosterTeams[p.TeamID] = true
-		bundlePlayers = append(bundlePlayers, toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams))
+		bp := toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams)
+		bp.D64 = twoPtBase(p, leagueRate48)
+		bundlePlayers = append(bundlePlayers, bp)
 		ra := rates[p.TeamID]
 		if ra == nil {
 			ra = &rateAcc{}
@@ -524,15 +527,37 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		LeagueShotBaseline: computeLeagueShotBaseline(players),
 		LeagueBlk48:        computeLeagueBlk48(players),
 		LeagueAST48ByPos:   leagueAST48ByPos,
-		LeagueRate48:       computeLeagueRate48(players),
+		LeagueRate48:       leagueRate48,
 	}, nil
 }
 
-// blockSeasonLine is the part of a .plr record that blockRate48 reads:
-// Confidence, conditioning, real-life MIN and BLK. JSB projects BLK by
-// Confidence before it divides, so DE8 is not the raw BLK/MIN×48.
-func blockSeasonLine(p PlrPlayer) seasonLine {
-	return seasonLine{Confidence: p.Confidence, Conditioning: p.Conditioning, MIN: p.RealLifeMIN, BLK: p.RealLifeBLK}
+// plrSeasonLine maps a .plr record onto the season line FUN_004cfa50 reads:
+// Confidence, conditioning and the real-life season totals. JSB projects the
+// counts by Confidence before it divides, so DE8 is not the raw BLK/MIN×48.
+func plrSeasonLine(p PlrPlayer) seasonLine {
+	return seasonLine{
+		Confidence: p.Confidence, Conditioning: p.Conditioning,
+		GP: p.RealLifeGP, MIN: p.RealLifeMIN,
+		FGM: p.RealLifeFGM, FGA: p.RealLifeFGA,
+		FTM: p.RealLifeFTM, FTA: p.RealLifeFTA,
+		TGM: p.RealLife3GM, TGA: p.RealLife3GA,
+		ORB: p.RealLifeORB, REB: p.RealLifeREB,
+		AST: p.RealLifeAST, STL: p.RealLifeSTL,
+		TOV: p.RealLifeTVR, BLK: p.RealLifeBLK, PF: p.RealLifePF,
+	}
+}
+
+// twoPtBase is the player's +0xD64 2pt base as FUN_004cfa50 writes it: the
+// Confidence-projected 2pt percentage, adjusted by the D90 composite that the
+// league PF/48, TOV/48 and FTA/48 feed (seasonCompositesFor). It returns 0
+// when the player has no real-life minutes or the league table is missing,
+// and the sim then builds its stand-in (sim.computeD64Base).
+func twoPtBase(p PlrPlayer, lr *bundle.LeagueRate48) int {
+	if p.RealLifeMIN <= 0 || lr == nil || lr.FTA <= 0 {
+		return 0
+	}
+	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	return int(seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg).D64)
 }
 
 // toBundlePlayer maps a .plr record onto bundle.Player. The ODPT pairing
@@ -540,16 +565,14 @@ func blockSeasonLine(p PlrPlayer) seasonLine {
 // TO=transition offense -> r_trans_off. minutes maps player ordinal ->
 // dc_minutes from the .plb (nil -> 0).
 func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64, nmParams nonMatchedLeagueParams) bundle.Player {
-	// Per-player derived make-rate composites (D-fields). Faithful to the JSB
-	// +0xD80/+0xD60/+0xD64/+0xDE8 per-player offsets. Zero when real-life data
-	// is absent — shotdecision.go falls back to fgpToPermille for D60==0.
-	// D64 is precomputed here but superseded at shot-time by computeD64Base
-	// (shotdecision.go). The correct D90 is twoPtBucketWeight (the +0xD90 Branch-A
-	// cold composite), not 3GA/MIN×48 — that was a plan-architect misread.
-	var d80, d60, d64 int
+	// Per-player derived make-rate composites (D-fields), named for the JSB
+	// +0xD80/+0xD60/+0xDE8 per-player offsets. Zero when real-life data is
+	// absent — shotdecision.go falls back to fgpToPermille for D60==0. D64 needs
+	// the league foul table, so the bundle builder sets it (twoPtBase).
+	var d80, d60 int
 	var de8 float64
 	if p.RealLifeMIN > 0 {
-		de8 = blockRate48(blockSeasonLine(p))
+		de8 = blockRate48(plrSeasonLine(p))
 	}
 	var defAST48 float64
 	if p.RealLifeMIN > 0 && p.RealLifeAST > 0 {
@@ -566,16 +589,6 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 	twoPA := p.RealLifeFGA - p.RealLife3GA
 	if twoPA > 0 {
 		d60 = int(math.Round(float64(p.RealLifeFGM-p.RealLife3GM) / float64(twoPA) * 1000))
-		if p.RealLifeMIN > 0 {
-			d88 := float64(twoPA) / float64(p.RealLifeMIN) * 48.0
-			d90 := float64(p.RealLife3GA) / float64(p.RealLifeMIN) * 48.0
-			if d90 > 0 {
-				d64 = int(math.Round(float64(d60) * (4*d90 - d88) / (3 * d90)))
-				if d64 < 0 {
-					d64 = 0
-				} // floor: rare high-volume 2PA skew
-			}
-		}
 	}
 	return bundle.Player{
 		PID:    p.PID,
@@ -624,7 +637,6 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		RealLifePF:  p.RealLifePF,
 		D80:         d80,
 		D60:         d60,
-		D64:         d64,
 		DE8:         de8,
 		DefAST48:    defAST48,
 		// The +0x350 NON-MATCHED matchupQuality term, live as of J25: the full

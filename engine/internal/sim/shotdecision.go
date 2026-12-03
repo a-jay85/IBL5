@@ -74,8 +74,13 @@ func blockMod(b, leagueBlk48, defBlkSum float64) float64 {
 	return (5*leagueBlk48 - defBlkSum) * netToShotValue / (5 * b)
 }
 
-// computeD64Base assembles the putback-adjusted 2P‰ base (JSB player[+0xD64]) at
-// shot-time from the ball-handler's real-life shot distribution. D90 is the
+// computeD64Base returns the putback-adjusted 2P‰ base (JSB player[+0xD64]). A
+// bundle built from a .plr carries JSB's integer value in bh.D64 (backup
+// twoPtBase, the FUN_004cfa50 port pinned by row pl-0007), and that value wins.
+// A bundle without it (DB-built, rookie, or no league table) gets the stand-in
+// below, built at shot-time from the ball-handler's real-life shot
+// distribution. JSB can also store a D64 of 0, which this cannot tell apart
+// from a missing value, so such a player gets the stand-in. D90 is the
 // twoPtBucketWeight composite (JSB +0xD90 Branch-A cold composite) and D88 is the
 // per-48 2PA rate — "D88/D90 already exist in bucketweights" (RE §6.3). The
 // plan-architect's annotation "D90=3GA/MIN×48" was wrong; it read threePtBucketWeight
@@ -83,6 +88,9 @@ func blockMod(b, leagueBlk48, defBlkSum float64) float64 {
 // base2ptFallback(fgp) when D60==0 (no real-life 2PA data), RealLifeMIN==0, or the
 // formula floors (bucket-weight D90≤0 or d64≤0).
 func computeD64Base(bh onCourt) float64 {
+	if bh.D64 != 0 {
+		return float64(bh.D64)
+	}
 	if bh.D60 == 0 || bh.RealLifeMIN <= 0 {
 		return base2ptFallback(bh.FGP)
 	}
@@ -103,7 +111,7 @@ func computeD64Base(bh onCourt) float64 {
 }
 
 // shotValue2pt assembles the faithful 2-point make value using JSB player[+0xD64].
-// D64 is computed at shot-time via computeD64Base (D90=twoPtBucketWeight, D88=2PA/48).
+// D64 comes from computeD64Base (the bundle's JSB value, else the shot-time stand-in).
 // Normal: computeD64Base(bh) + net×500/baseline + blockMod(baseline, leagueBlk48, defBlkSum) + flowTerm.
 // mq is the matchupQuality for the possession; the flow term +mq×250/d88 (JSB 5.60
 // faithful, RE §3: +flow×250/player[+0xD88]) is applied only on the NORMAL path —

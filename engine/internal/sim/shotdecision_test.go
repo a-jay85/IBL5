@@ -137,3 +137,22 @@ func TestApplyClutch_Gate(t *testing.T) {
 		t.Errorf("diff 6 = %v, want %v (not < 6)", got, sv)
 	}
 }
+
+// TestComputeD64BasePrefersBundleValue pins that a bundle's D64 (JSB's
+// +0xD64, built by backup twoPtBase) is the 2pt base, and that a zero D64
+// falls back to the shot-time stand-in.
+func TestComputeD64BasePrefersBundleValue(t *testing.T) {
+	p := bundle.Player{FGP: 50, D60: 620, RealLifeMIN: 1998, RealLifeFGA: 1637, RealLife3GA: 372, RealLifeFTA: 596, RealLifeORB: 233}
+	standIn := computeD64Base(onCourt{Player: p})
+	if standIn <= 0 {
+		t.Fatalf("stand-in base = %v, want > 0", standIn)
+	}
+	p.D64 = 609
+	if got := computeD64Base(onCourt{Player: p}); got != 609 {
+		t.Fatalf("bundle D64 609: base = %v, want 609", got)
+	}
+	p.D64 = -3
+	if got := computeD64Base(onCourt{Player: p}); got != -3 {
+		t.Fatalf("bundle D64 -3: base = %v, want -3", got)
+	}
+}

@@ -145,9 +145,9 @@ type Player struct {
 	//
 	// D80 = round(3GM/3GA×1000), 0 if 3GA≤0       [3pt make %‰]
 	// D60 = round((FGM-3GM)/(FGA-3GA)×1000), 0 if (FGA-3GA)≤0  [2pt make %‰]
-	// D64 is precomputed by assemble.go (same formula) but superseded at shot-time by
-	// computeD64Base (shotdecision.go), which uses D90=twoPtBucketWeight(bh) (the
-	// +0xD90 Branch-A cold composite, NOT 3GA/MIN×48). Field retained for JSON stability.
+	// D64 is JSB's +0xD64 2pt base, built by assemble.go twoPtBase from the
+	// Confidence-projected season line and the league PF/TOV/FTA per-48 table.
+	// When it is 0, sim computeD64Base builds a shot-time stand-in instead.
 	// DE8 = int(f×BLK)/MIN×48, 0 if MIN≤0      [blocks per 48 min; f = Confidence projection]
 	D80 int     `json:"d80"`
 	D60 int     `json:"d60"`

@@ -1612,6 +1612,19 @@ case_route_paused_holds() {
     holds "degraded (recovered)"
 }
 
+case_route_paused_resume_successor_is_judged() {
+    route_sandbox route_successor
+    std_route "$FIRED" 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T1 brief=-" "plan-now: RESULT no-plan"
+    run_watch
+    h_eq "successor: the resumed run's result counts" "retry refire plan-now-no-plan" "$(verdict_line)"
+    route_sandbox route_other_successor
+    std_route "$FIRED" 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T10 brief=-" "plan-now: RESULT no-plan"
+    run_watch
+    holds "another run's resume"
+}
+
 case_route_parked_exhausts_with_login_dm() {
     route_sandbox route_parked
     std_route "$FIRED" 1 "$R_PARKED"

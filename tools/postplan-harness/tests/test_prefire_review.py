@@ -285,6 +285,19 @@ def test_retain_prior_keeps_distinct_findings_sharing_a_line():
     assert out_f == [second, review]
 
 
+def test_retain_prior_keeps_declined_beside_different_same_line_finding():
+    old = _f("x.php", 10)
+    new = dataclasses.replace(old, body="different bug")
+    prior = _prior([old], {"x.php": "1"})
+    disp = [{"path": "x.php", "line": 10, "action": "declined", "reason": "not a bug"}]
+    out_f, out_s = pr.retain_prior(prior, {"x.php": "1"}, [new], [_scored(new)], disp)
+    assert out_f == [new, old]
+    assert out_s == [_scored(new), _scored(old)]
+    # an unmarked prior is still replaced by a reworded re-find on its line
+    out_f, out_s = pr.retain_prior(prior, {"x.php": "1"}, [new], [_scored(new)], [])
+    assert out_f == [new] and out_s == [_scored(new)]
+
+
 def test_retain_prior_scored_rows_follow_kept_findings_only():
     # a dropped `fixed` prior's row stays gone while another prior on its file is kept
     fixed, open_ = _f("a.php", 1), _f("a.php", 5)

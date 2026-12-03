@@ -192,7 +192,10 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
     """Keep first-run findings a second review did not re-find.
 
     A prior finding drops only when the implementer marked it `fixed` AND its file's
-    patch-id changed since the first run. Dispositions never drop a current finding.
+    patch-id changed since the first run. A current finding with the same source, path and
+    line also stands in for a prior one, so a reworded re-find is not posted twice. A
+    `declined` prior is stood in for only by an exact-body match on that key, or by the
+    moved-line match. Dispositions never drop a current finding.
     """
     from harness import reviewcache
 
@@ -228,7 +231,7 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
             unclaimed[key(f)] -= 1
             absorbed.add(i)
     for i, f in enumerate(open_priors):
-        if i not in absorbed and unclaimed[key(f)] > 0:
+        if i not in absorbed and (f.path, f.line) not in declined and unclaimed[key(f)] > 0:
             unclaimed[key(f)] -= 1
             absorbed.add(i)
     # Current findings with no same-line prior twin: each may absorb one prior whose line shifted.

@@ -169,6 +169,29 @@ exit "$STATUS"
 FX
 expect def_after_assign 1 1 "$(at def_after_assign 'STATUS=1')"
 
+# A command whose name only starts like send_dm sends nothing. This case fails if
+# the call test matches by prefix or compares against "send_dmX".
+fx lookalike_call <<'FX'
+if c; then
+  STATUS=1
+  send_dmX "x"
+fi
+exit "$STATUS"
+FX
+expect lookalike_call 1 1 "$(at lookalike_call 'STATUS=1')"
+
+# The word after send_dm tells a call from a definition. Any real argument makes
+# it a call, including one shaped like a marker. This case fails if the
+# definition test compares against "__NONE__".
+fx marker_arg <<'FX'
+if c; then
+  STATUS=1
+  send_dm __NONE__
+fi
+exit "$STATUS"
+FX
+expect marker_arg 0 0
+
 fx string_dm <<'FX'
 if c; then
   STATUS=1

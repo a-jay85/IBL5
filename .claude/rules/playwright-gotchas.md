@@ -46,7 +46,7 @@ Hard-won pitfalls, each one broke a real PR. Core rules and templates: `playwrig
 
 - **`fill()`, `selectOption()`, `.check()` enforce visibility.** `display:none` or `visibility:hidden` on a form element causes "Element is not visible" after `actionTimeout` — not a silent skip. Before hiding a form element, grep specs for every `fill|selectOption|check|click` that targets it and rewrite each to drive the visible wrapper (stepper, toggle, slider) instead.
 - **CSS `input` selector includes `type="hidden"`.** `input, select, textarea` matches ALL inputs including hidden; `.first().toBeVisible()` can fail on the wrong element. Use `input:not([type="hidden"]), select, textarea` in visibility assertions. Forms with ONLY hidden inputs + `<button>` have no visible input at all — assert on the `<button>` instead.
-- **`fill()` silently truncates at `maxlength`.** No exception or warning. Check the View for `maxlength` before sizing test passwords (e.g., login form has `maxlength="20"`).
+- **`fill()` silently truncates at `maxlength`.** No exception or warning. Check the View for `maxlength` before sizing test values (e.g., the registration password inputs have `maxlength="40"`; the login password inputs have none).
 
 ## Multi-token CSRF & Discord CI trap
 

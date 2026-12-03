@@ -6,7 +6,6 @@ namespace Team;
 
 use Auth\Contracts\AuthServiceInterface;
 use Http\HttpRequest;
-use League\League;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Team\Contracts\TeamControllerInterface;
 use Team\Contracts\TeamServiceInterface;

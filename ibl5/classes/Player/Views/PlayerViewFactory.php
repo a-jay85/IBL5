@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Player\Views;
 
 use Player\PlayerPageType;
-use Player\PlayerRepository;
-use Player\Stats\PlayerStatsRepository;
+use Player\Contracts\PlayerRepositoryInterface;
+use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
 use Player\Stats\Views\PlayerHeatAveragesView;
 use Player\Stats\Views\PlayerHeatTotalsView;
 use Player\Stats\Views\PlayerOlympicAveragesView;
@@ -30,14 +30,14 @@ use Repositories\Contracts\TeamIdentityRepositoryInterface;
  */
 class PlayerViewFactory
 {
-    private PlayerRepository $repository;
-    private PlayerStatsRepository $statsRepository;
+    private PlayerRepositoryInterface $repository;
+    private PlayerStatsRepositoryInterface $statsRepository;
     private TeamIdentityRepositoryInterface $commonRepository;
     private PlayerSeasonTableRenderer $seasonTableRenderer;
 
     public function __construct(
-        PlayerRepository $repository,
-        PlayerStatsRepository $statsRepository,
+        PlayerRepositoryInterface $repository,
+        PlayerStatsRepositoryInterface $statsRepository,
         TeamIdentityRepositoryInterface $commonRepository
     ) {
         $this->repository = $repository;

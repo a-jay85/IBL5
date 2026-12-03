@@ -57,6 +57,18 @@ parameters:
 
 services:
     -
+        class: PHPStanRules\BanUnusedImportRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: PHPStanRules\MethodDeclarationCollector
+        tags:
+            - phpstan.collector
+    -
+        class: PHPStanRules\BanUnusedCodeRule
+        tags:
+            - phpstan.rules.rule
+    -
         class: PHPStanRules\RequireNativeTypeDeclarationsRule
         tags:
             - phpstan.rules.rule
@@ -189,6 +201,10 @@ services:
         tags:
             - phpstan.rules.rule
     -
+        class: PHPStanRules\BanConcreteRepositoryTypeHintRule
+        tags:
+            - phpstan.rules.rule
+    -
         class: PHPStanRules\BanRawHtmlEscapeFunctionsRule
         tags:
             - phpstan.rules.rule
@@ -256,5 +272,9 @@ services:
             - phpstan.rules.rule
     -
         class: PHPStanRules\BanDirectSeasonConstructionInFactoryRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: PHPStanRules\RequireMockSignatureMatchesRule
         tags:
             - phpstan.rules.rule

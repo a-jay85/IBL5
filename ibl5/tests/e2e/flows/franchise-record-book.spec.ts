@@ -24,7 +24,7 @@ test.describe('Franchise Record Book flow', () => {
 
     const options = teamSelect.locator('option');
     // 28 real teams + at least 1 default option
-    expect(await options.count()).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('league-wide view renders grid with stat tables', async ({ page }) => {
@@ -45,7 +45,7 @@ test.describe('Franchise Record Book flow', () => {
 
     // Select the first real team option (skip "League-Wide" at index 0)
     const options = teamSelect.locator('option');
-    expect(await options.count()).toBeGreaterThan(1);
+    await expect.poll(() => options.count()).toBeGreaterThan(1);
 
     const teamValue = await options.nth(1).getAttribute('value');
     const teamName = (await options.nth(1).textContent())?.trim() ?? '';

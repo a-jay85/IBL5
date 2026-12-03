@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\DraftHistory;
 
-use DraftHistory\Contracts\DraftHistoryViewInterface;
 use DraftHistory\DraftHistoryView;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
 use PHPUnit\Framework\TestCase;

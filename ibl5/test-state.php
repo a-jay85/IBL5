@@ -141,6 +141,8 @@ $knownActions = [
     'reset-trade-offers',
     'reset-vote',
     'reset-waiver-player',
+    'revoke-api-key',
+    'seed-api-key',
     'seed-confirm-user',
     'seed-google-sheet-connection',
     'seed-reset-user',
@@ -168,11 +170,12 @@ if ($action !== '' && !in_array($action, $knownActions, true)) {
     exit;
 }
 
-// Google Sheets card fixtures, all scoped to the E2E regular user, named by
-// ?username= (the PHP container does not get IBL_TEST_USER_REGULAR; only the
-// Playwright container does). The seeded token is a fixed fake encrypted with
-// GOOGLE_TOKEN_KEY; nothing here calls Google.
-if (in_array($action, ['seed-google-sheet-connection', 'get-google-sheet-connection', 'delete-google-sheet-connection'], true)) {
+// Google Sheets card and API key card fixtures, all scoped to the E2E regular
+// user, named by ?username= (the PHP container does not get
+// IBL_TEST_USER_REGULAR; only the Playwright container does). The seeded token
+// is a fixed fake encrypted with GOOGLE_TOKEN_KEY; nothing here calls Google.
+// The seeded API key is a hash of random bytes, so no plaintext key matches it.
+if (in_array($action, ['seed-google-sheet-connection', 'get-google-sheet-connection', 'delete-google-sheet-connection', 'seed-api-key', 'revoke-api-key'], true)) {
     $regularName = $_GET['username'] ?? '';
     $regular = is_string($regularName) && $regularName !== ''
         ? (new \Repositories\TeamIdentityRepository($db))->getUserByUsername($regularName)
@@ -220,6 +223,32 @@ if (in_array($action, ['seed-google-sheet-connection', 'get-google-sheet-connect
     if ($method === 'DELETE' && $action === 'delete-google-sheet-connection') {
         $googleRepo->deleteByUserId($regularId);
         echo json_encode(['deleted' => true]);
+        $db->close();
+        exit;
+    }
+
+    $apiKeysRepo = new \ApiKeys\ApiKeysRepository($db);
+
+    // POST ?action=seed-api-key&username=NAME. The ApiKeys card renders from the
+    // newest row, so this row shows the key card until revoke-api-key runs.
+    if ($method === 'POST' && $action === 'seed-api-key') {
+        $keyHash = hash('sha256', random_bytes(32));
+        $apiKeysRepo->createKey(
+            $regularId,
+            $keyHash,
+            substr($keyHash, 0, 8),
+            is_string($regularName) ? $regularName : ''
+        );
+        echo json_encode(['seeded' => $regularId]);
+        $db->close();
+        exit;
+    }
+
+    // DELETE ?action=revoke-api-key&username=NAME. Revokes every key the user
+    // holds; getUserKeyStatus() then returns null and the key card is hidden.
+    if ($method === 'DELETE' && $action === 'revoke-api-key') {
+        $apiKeysRepo->revokeByUserId($regularId);
+        echo json_encode(['revoked' => true]);
         $db->close();
         exit;
     }

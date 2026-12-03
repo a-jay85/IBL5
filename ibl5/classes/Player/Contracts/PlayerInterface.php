@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Player\Contracts;
 
-use Player\PlayerData;
 use Season\Season;
 
 /**

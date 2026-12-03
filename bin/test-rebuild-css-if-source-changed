@@ -114,8 +114,9 @@ prep_case() {
 # Sets globals RC and OUT.
 exec_case() {
     local dir="$1" bunx="$2" copies="${COPIES:-1}"
-    local path="$STUB_DOCKER:/usr/bin:/bin"
-    [ "$bunx" = yes ] && path="$STUB_DOCKER:$STUB_BUNX:/usr/bin:/bin"
+    # ${BASH%/*}: the target's `env bash` must find this bash 4+, not macOS's 3.2.
+    local path="$STUB_DOCKER:${BASH%/*}:/usr/bin:/bin"
+    [ "$bunx" = yes ] && path="$STUB_DOCKER:$STUB_BUNX:${BASH%/*}:/usr/bin:/bin"
     [ "${LYING_MKDIR:-0}" = 1 ] && path="$STUB_MKDIR:$path"
     local envv
     envv=(env -i HOME="$CASE_DIR/home" XDG_CACHE_HOME="$CASE_DIR/cache"
@@ -318,6 +319,22 @@ run_c12() {   # <case-id> <label>
 run_c12 12a "c12a unset"
 CSS_REBUILD_LOCK_WAIT_SECS='' run_c12 12b "c12b empty"
 CSS_REBUILD_LOCK_WAIT_SECS=5s run_c12 12c "c12c near-miss 5s"
+
+# Case 11b: dead holder plus a leftover .reap guard (a reaper that died mid-reap)
+# makes every reap fail. The wait must still count toward the budget and take over,
+# not spin forever. Detached, so an unfixed script cannot hang the harness.
+sh -c 'exit 0' & dead=$!; wait "$dead"
+prep_case 11b "$MAIN" yes ibl5-tailwind
+mkdir -p "$TMP/case-11b/cache/ibl5-hooks"
+seed_lock "$(lockdir_for 11b "$MAIN")" "$dead"
+: > "$(lockdir_for 11b "$MAIN").reap"
+DETACH=1 CSS_REBUILD_LOCK_WAIT_SECS=2 exec_case "$MAIN" yes
+wait_log "css rebuilt on host" 8
+pkill -f "bash $TARGET" 2>/dev/null || true   # an unfixed script is still spinning
+rc0   "c11b stale reap guard: exit 0"
+want  "c11b stale reap guard: takeover logged" "$LOG" "css lock wait timed out after 2s, taking it over"
+want  "c11b stale reap guard: rebuild runs" "$LOG" "css rebuilt on host"
+if [ ! -e "$(lockdir_for 11b "$MAIN").reap" ]; then pass "c11b stale reap guard cleared"; else fail "c11b stale reap guard cleared (still present)"; fi
 
 # Case 13: the hook returns before the lock wait ends, so a git op never blocks on it
 prep_case 13 "$MAIN" yes ibl5-tailwind

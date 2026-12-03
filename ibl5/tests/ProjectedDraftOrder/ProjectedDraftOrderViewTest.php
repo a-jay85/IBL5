@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ProjectedDraftOrder;
 
-use ProjectedDraftOrder\Contracts\ProjectedDraftOrderViewInterface;
 use ProjectedDraftOrder\ProjectedDraftOrderView;
 use PHPUnit\Framework\TestCase;
 

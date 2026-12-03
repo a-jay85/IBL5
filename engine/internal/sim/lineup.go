@@ -146,8 +146,9 @@ func candidatesForSlot(roster []bundle.Player, slot int, taken map[int]bool) []s
 // +48 band (dc<=0 + posmatch) is ported for fidelity but is unreachable
 // end-to-end, since posmatch implies dc>0 (see posmatch).
 //
-// PR3a held energy = base stamina (fatigue ≈ 1.0); PR4b adds energy
-// drain/recovery, minutes, and substitutions on top of this selection.
+// Starters begin at their tip-off energy (Stamina, +0xDFC); fatigueFactor is
+// 1.0 at every energy. PR4b adds energy drain/recovery, minutes, and
+// substitutions on top of this selection.
 func selectStarters(players []bundle.Player, teamID int) []onCourt {
 	roster := make([]bundle.Player, 0, len(players))
 	for _, p := range players {
@@ -168,7 +169,7 @@ func selectStarters(players []bundle.Player, teamID int) []onCourt {
 		starters = append(starters, onCourt{
 			Player:  p,
 			slot:    slot,
-			fatigue: fatigueFactor(p.Stamina), // constant in PR3a (energy = base stamina)
+			fatigue: fatigueFactor(p.Stamina), // 1.0 at every energy (see fatigueFactor)
 		})
 	}
 	return starters

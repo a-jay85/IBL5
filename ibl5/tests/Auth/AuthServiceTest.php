@@ -336,6 +336,51 @@ class AuthServiceTest extends TestCase
         self::assertSame(1, $invocations, 'pdoFactory must be called once when getAuth() lazily constructs Auth');
     }
 
+    private static function buildServiceWithThrowingFactory(): AuthService
+    {
+        $stubRepo = static::createStub(AuthRepositoryInterface::class);
+
+        return new AuthService($stubRepo, null, static function (): \PDO {
+            throw new \LogicException('library reached');
+        });
+    }
+
+    public function testResetPasswordRejectsNulBeforeReachingLibrary(): void
+    {
+        $service = self::buildServiceWithThrowingFactory();
+
+        try {
+            $service->resetPassword('sel', 'tok', "abc\0def123");
+            self::fail('Expected RuntimeException for a NUL-bearing password');
+        } catch (\RuntimeException $e) {
+            self::assertSame(AuthService::NUL_PASSWORD_ERROR, $e->getMessage());
+            self::assertSame(AuthService::NUL_PASSWORD_ERROR, $service->getLastError());
+        }
+    }
+
+    public function testRegisterRejectsNulBeforeReachingLibrary(): void
+    {
+        $service = self::buildServiceWithThrowingFactory();
+
+        try {
+            $service->register('nul@example.com', "abc\0def123", 'nuluser');
+            self::fail('Expected RuntimeException for a NUL-bearing password');
+        } catch (\RuntimeException $e) {
+            self::assertSame(AuthService::NUL_PASSWORD_ERROR, $e->getMessage());
+            self::assertSame(AuthService::NUL_PASSWORD_ERROR, $service->getLastError());
+        }
+    }
+
+    public function testResetPasswordWithBackslashButNoNulReachesLibrary(): void
+    {
+        $service = self::buildServiceWithThrowingFactory();
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessageIs('library reached');
+
+        $service->resetPassword('sel', 'tok', 'abc\0def123');
+    }
+
     public function testAttemptReturnsFalseForBadCredsOverSqlite(): void
     {
         $pdo = self::buildSqlitePdo();

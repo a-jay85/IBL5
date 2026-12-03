@@ -1,6 +1,6 @@
 ---
 description: Changed ship-pipeline gates are replayed against recent merged PRs, and Phase 6.5 condition (17) holds auto-merge when the replay flags clean PRs.
-last_verified: 2026-11-17
+last_verified: 2026-12-02
 ---
 
 # ADR-0161: Backtest changed gates before they merge
@@ -77,3 +77,49 @@ The fix rerun still runs only when the base gate passes. A PR with new lines aga
 PR [#4036](https://github.com/a-jay85/IBL5/pull/4036) replaces the last paragraph of the addendum above. The fix rerun now also runs when the base gate flags, as long as the head gate prints at least one line the base gate does not print on the same tree. A head flag whose lines all appear in the base output stays pre-existing and gets no rerun.
 
 A clean PR counts as "fixed by the candidate PR" when the fix rerun passes, or when it flags and every line it prints is also a base-gate line. Those PRs stay out of the false-flag threshold. The rendered block lists each PR in the second group on its own line with the count of lines left over. The 500-line cap still applies. When the fix rerun or the base output reaches 500 distinct lines, every fix-rerun line counts as new, so a flagging fix rerun stays a false flag.
+
+## Addendum 2026-12-02: flags from new rules warn instead of hold
+
+Condition (17) no longer holds a PR because a changed gate flagged clean PRs. `compute_verdict` now returns `WARN` when a replay flags clean PRs, and Phase 6.5 arms on `WARN` the same way it arms on `CLEARED`. The PR-body block keeps the replay table and adds a line saying the flags were not counted and why. `bin/gate-backtest` exits 0 on `WARN`.
+
+The base-ref replay (addendum of 2026-10-26) already drops every line the base gate prints. A flag that survives is a line the base gate never printed: a line from a rule the PR adds, a line from a rule the PR rewords, or any line of a brand-new gate. The harness cannot tell a reworded line from a new rule's line without rule ids, so both warn.
+
+From 2026-10-02 to 2026-12-02, condition (17) held 29 PRs for flagging 2 or more clean PRs. 25 modified an existing gate and added rules, 3 added a new gate, and 1 is unknown. 26 of the 29 merged anyway. `bin/check-composite-contracts` (8 PRs, 170 flags) and `bin/check-plan` (14 PRs, 36 flags, 10 of them at exactly 2) caused most of them. Those are the figures of the 2026-12-02 hold report.
+
+The `gh` query for this addendum printed 27 holds. It matches PRs created 2026-10-02 to 2026-12-02 whose current body holds a `HELD` state line and a `flagged N clean PRs` reason. It misses a PR whose body a later run rewrote, such as [#4155](https://github.com/a-jay85/IBL5/pull/4155), whose body now reads `CLEARED`. Of the 27, 24 modified a gate, 2 added one, and 1 is unknown. 26 merged and 1 closed. `bin/check-composite-contracts` printed 8 PRs with 150 flags, and `bin/check-plan` printed 13 PRs with 34 flags, 9 of them at exactly 2.
+
+| PR | Gate | Added or modified | Flags | Old | New |
+|----|------|-------------------|-------|-----|-----|
+| [#2937](https://github.com/a-jay85/IBL5/pull/2937) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#2948](https://github.com/a-jay85/IBL5/pull/2948) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#2999](https://github.com/a-jay85/IBL5/pull/2999) | `bin/check-rules-byte-budget` | modified | 19 | HELD | WARN |
+| [#3138](https://github.com/a-jay85/IBL5/pull/3138) | `bin/check-composite-contracts` | modified | 4 | HELD | WARN |
+| [#3182](https://github.com/a-jay85/IBL5/pull/3182) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3262](https://github.com/a-jay85/IBL5/pull/3262) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3264](https://github.com/a-jay85/IBL5/pull/3264) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3267](https://github.com/a-jay85/IBL5/pull/3267) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3374](https://github.com/a-jay85/IBL5/pull/3374) | `bin/check-plan` | modified | 4 | HELD | WARN |
+| [#3382](https://github.com/a-jay85/IBL5/pull/3382) | `bin/check-plan` | modified | 4 | HELD | WARN |
+| [#3425](https://github.com/a-jay85/IBL5/pull/3425) | `bin/check-composite-contracts` | modified | 28 | HELD | WARN |
+| [#3442](https://github.com/a-jay85/IBL5/pull/3442) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3451](https://github.com/a-jay85/IBL5/pull/3451) | `bin/check-composite-contracts` | modified | 16 | HELD | WARN |
+| [#3458](https://github.com/a-jay85/IBL5/pull/3458) | `bin/check-docs` | modified | 2 | HELD | WARN |
+| [#3459](https://github.com/a-jay85/IBL5/pull/3459) | `bin/check-composite-contracts` | modified | 16 | HELD | WARN |
+| [#3493](https://github.com/a-jay85/IBL5/pull/3493) | `bin/check-composite-contracts` | modified | 28 | HELD | WARN |
+| [#3520](https://github.com/a-jay85/IBL5/pull/3520) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3572](https://github.com/a-jay85/IBL5/pull/3572) | `bin/check-plan` | modified | 2 | HELD | WARN |
+| [#3673](https://github.com/a-jay85/IBL5/pull/3673) | `bin/check-composite-contracts` | modified | 28 | HELD | WARN |
+| [#3718](https://github.com/a-jay85/IBL5/pull/3718) | `bin/check-composite-contracts` | modified | 2 | HELD | WARN |
+| [#3891](https://github.com/a-jay85/IBL5/pull/3891) | `bin/check-workflow-run-interpolation` | modified | 7 | HELD | WARN |
+| [#3954](https://github.com/a-jay85/IBL5/pull/3954) | `bin/check-plan` | modified | 3 | HELD | WARN |
+| [#4001](https://github.com/a-jay85/IBL5/pull/4001) | `bin/check-loop-stdin-consumed-by-child` | added | 29 | HELD | WARN |
+| [#4010](https://github.com/a-jay85/IBL5/pull/4010) | `bin/check-design-system` | added | 25 | HELD | WARN |
+| [#4028](https://github.com/a-jay85/IBL5/pull/4028) | `bin/check-composite-contracts` | modified | 28 | HELD | WARN |
+| [#4088](https://github.com/a-jay85/IBL5/pull/4088) | `bin/check-plan` | modified | 5 | HELD | WARN |
+| [#4202](https://github.com/a-jay85/IBL5/pull/4202) | `bin/check-replay-spec-registry-additions` (example) | unknown | 2 | HELD | WARN |
+
+The report records no matured counts, so this table leaves that column out. A row whose run had fewer than 5 matured replays would now read `UNKNOWN` and still hold. [#4202](https://github.com/a-jay85/IBL5/pull/4202) closed without merging, and its gate never reached `master`, so the table marks it unknown.
+
+Holds that remain: a changed gate with no replay spec is `HELD`. A runner failure, a replay error or timeout, and a gate replayed on fewer than 5 matured PRs are `UNKNOWN`. The thin-sample check runs before the `WARN` check, so a flagging gate with a thin sample still holds. `FALSE_FLAG_THRESHOLD` is deleted, and one uncounted flag is enough for `WARN`.
+
+Accepted loss: [#4155](https://github.com/a-jay85/IBL5/pull/4155) added `bin/check-adr-append-only`, and its 2 flags were a real catch. Under this addendum that PR shows `WARN` and merges without the owner. The owner chose this on 2026-12-02 over making the whole replay warn-only and over cutting `bin/check-composite-contracts`.

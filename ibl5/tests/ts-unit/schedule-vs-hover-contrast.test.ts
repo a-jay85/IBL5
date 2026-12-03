@@ -64,8 +64,8 @@ function ruleBody(css: string, selector: string): string {
 }
 
 /** Token key of `<prop>: var(--<key>)` inside a rule body; `color` never matches `background-color`. */
-function tokenOf(selector: string, prop: 'color' | 'background'): string {
-  const body = ruleBody(scheduleCss, selector);
+function tokenOf(selector: string, prop: 'color' | 'background', css: string = scheduleCss): string {
+  const body = ruleBody(css, selector);
   const m = new RegExp(`(?:^|[;{\\s])${prop}:\\s*var\\(--([a-z]+-\\d{2,3})\\)`).exec(body);
   if (m === null) {
     throw new Error(`${prop}: var(--*) not found in ${selector}`);
@@ -101,5 +101,13 @@ describe('schedule "@" hover meets WCAG AA 4.5:1', () => {
     const bgKey = tokenOf(bgSel, 'background');
     const ratio = contrast(tok(fgKey), tok(bgKey));
     expect(ratio, `${fgKey} on ${bgKey} is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe('schedule "@" hover token lookup', () => {
+  it('throws for a hover rule naming a token absent from input.css', () => {
+    const css = `${VS_HOVER} {\n    color: var(--accent-900);\n}\n`;
+    const key = tokenOf(VS_HOVER, 'color', css);
+    expect(() => tok(key)).toThrow('Token accent-900 not found in design/input.css');
   });
 });

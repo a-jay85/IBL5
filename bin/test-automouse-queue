@@ -2176,6 +2176,14 @@ if [ "$AQ_ONLY" != judge ]; then
     assert_entries "swap-started-refused: .attempts keeps both entries" \
         "010-plan-sa.md 020-plan-sb.md plan-sa.md.attempts"
     rm -f "$NDIR/queue/plan-sa.md.attempts"
+    mkdir -p "$NDIR/handoff"
+    touch "$NDIR/handoff/plan-sa.md.json"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: handoff alone exits 1" "1" "$RC"
+    h_contains "swap-started-refused: handoff message says has started" "$OUT" "has started"
+    assert_entries "swap-started-refused: handoff keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md"
+    rm -f "$NDIR/handoff/plan-sa.md.json"
     touch "$NDIR/queue/plan-sa.md.lock"
     rq swap plan-sa plan-sb
     h_eq "swap-started-refused: .lock exits 1" "1" "$RC"

@@ -105,11 +105,15 @@ queue_entry_for_slug() {
 }
 
 # queue_entry_started <queue_dir> <name> — exit 0 when the entry has started:
-# a run left .attempts or .failure, or a runner holds <name>.lock. An iced or
-# removed plan has no queue entry, so callers check membership first.
+# a run left .attempts or .failure, a runner holds <name>.lock, or impl left a
+# handoff in the sibling handoff/ dir. A refunded post-plan can leave only the
+# handoff. An iced or removed plan has no queue entry, so callers check
+# membership first.
 queue_entry_started() {
-    local dir=$1 name=$2
-    [ -e "$dir/$name.attempts" ] || [ -e "$dir/$name.failure" ] || [ -e "$dir/$name.lock" ]
+    local dir=$1 name=$2 handoff
+    handoff="${dir%/*}/handoff/$name.json"
+    [ -e "$dir/$name.attempts" ] || [ -e "$dir/$name.failure" ] || [ -e "$dir/$name.lock" ] \
+        || [ -e "$handoff" ]
 }
 
 # queue_entries [dir] — entry filenames in run order. The one place order is read.

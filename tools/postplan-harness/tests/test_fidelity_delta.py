@@ -433,7 +433,6 @@ def test_save_record_atomic_and_fail_soft(tmp_path):
         sticky_body=_sticky(verdict="NOT READY", diff_id=ANCHOR_DIFF_ID, plan_hash="c" * 64))),
     ("delta-cap", _kw_two_deltas),
     ("current-ids-missing", lambda: _kw(current_per_file_ids={})),
-    ("no-delta", _kw_no_delta),
     ("scope-changed", _kw_new_file),
     ("gate-surface", lambda: _elig_kwargs(changed={".github/workflows/x.yml": 5})),
     ("unplanned-path", lambda: _elig_kwargs(
@@ -1381,3 +1380,147 @@ def test_body_only_anchor_passes_eligibility(tmp_path):
     assert reason is None
     assert ctx is not None
     assert ctx["delta_paths"] == ["a.py"]
+
+
+# --- anchor reuse on a no-delta match --------------------------------------------------
+
+@pytest.mark.parametrize("verdict", ["READY", "NOT READY"])
+def test_eligibility_no_delta_returns_reuse_context(verdict):
+    kw = _kw_no_delta()
+    rec = copy.deepcopy(kw["record"])
+    rec["anchor"]["verdict"] = verdict
+    kw["record"] = rec
+    kw["sticky_body"] = _sticky(verdict=verdict, diff_id=ANCHOR_DIFF_ID, plan_hash=PLAN_HASH)
+    ctx, reason = fidelity_delta.eligibility(**kw)
+    assert reason is None
+    assert ctx["reuse"] is True
+    assert ctx["anchor"]["verdict"] == verdict
+
+
+class _NoLlm:
+    """An LLM stub whose call raises, so a test proves the reuse path spends nothing."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def call_tooled(self, *a, **kw):
+        self.calls += 1
+        raise AssertionError("the anchor reuse must not call the reviewer")
+
+
+def _run_reuse(tmp_path, monkeypatch, *, verdict="READY", file_text=READY_TEXT,
+               stamp=TREE, findings=FINDINGS, record=None):
+    """attempt() where the current diff equals the anchor diff (every per-file id matches)."""
+    tmp_path = pathlib.Path(tmp_path)
+    plan_bytes = PLAN_TEXT.encode()
+    plan_file = tmp_path / "plan.md"
+    plan_file.write_bytes(plan_bytes)
+    plan_hash = hashlib.sha256(plan_bytes).hexdigest()
+    state = str(tmp_path / "state")
+    anchor_diff_id = fidelity.diff_patch_id(DIFF)
+    if record is None:
+        rec = _record(reviewcache.per_file_patch_ids(DIFF), plan_hash=plan_hash,
+                      diff_id=anchor_diff_id, verdict=verdict, findings=findings)
+        assert rec is not None
+        assert fidelity_delta.save_record(state, "s", rec)
+    else:
+        os.makedirs(state, exist_ok=True)
+        with open(fidelity_delta.record_path(state, "s"), "w") as fh:
+            json.dump(record(plan_hash, anchor_diff_id), fh)
+    vpath = str(tmp_path / "verdict-99.md")
+    if file_text is not None:
+        with open(vpath, "w") as fh:
+            fh.write(file_text)
+        if stamp:
+            fidelity.record_reviewed_tree(vpath, stamp)
+    monkeypatch.setattr(fidelity, "verdict_path", lambda pr: vpath)
+    gh = RecordingGh(str(tmp_path), {"prior_sticky_body": _sticky(
+        verdict=verdict, diff_id=anchor_diff_id, plan_hash=plan_hash)})
+    plan_obj = types.SimpleNamespace(found=True, path=str(plan_file), auto_merge_false=False)
+    llm = _NoLlm()
+    logs = []
+    out = fidelity_delta.attempt(
+        llm, str(tmp_path / "out"), str(tmp_path), gh, plan_obj, DIFF, "body", 99,
+        "dead" * 10, TREE, True, logs.append, state_dir=state, slug="s",
+        plan_hash=plan_hash, diff_id=anchor_diff_id,
+        cache_version=VERSION, phase4b_ran=False, review_findings="")
+    return out, logs, llm, vpath, anchor_diff_id
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuses_ready_anchor_without_llm(tmp_path, monkeypatch):
+    out, logs, llm, _, diff_id = _run_reuse(tmp_path, monkeypatch)
+    assert out == ("READY", "", {"carried_forward": True,
+                                 "carry_reason": "anchor-per-file-match",
+                                 "carried_from": "live-prior"}), logs
+    assert llm.calls == 0
+    assert (f"phase5.5 fidelity: review: carried forward (patch-id {diff_id[:12]}) "
+            "(anchor-per-file-match: anchor live-prior; "
+            "every per-file patch-id matches the anchor)") in logs
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuses_not_ready_anchor_keeps_verdict_file(tmp_path, monkeypatch):
+    two = "- [BLOCKING] a.py: one\n- [BLOCKING] b.py: two\n"
+    text = "## 6d checks\n\n## FINDINGS\n" + two + "\nNOT READY\n"
+    out, logs, llm, vpath, _ = _run_reuse(tmp_path, monkeypatch, verdict="NOT READY",
+                                         file_text=text, findings=two)
+    assert out is not None, logs
+    assert out[0] == "NOT READY" and out[2]["carried_forward"] is True
+    assert llm.calls == 0
+    assert pathlib.Path(vpath).read_bytes() == (text + f"REVIEWED_TREE={TREE}\n").encode()
+
+
+def _assert_reuse_declined(out, logs, llm, reason):
+    assert out is None
+    assert llm.calls == 0
+    assert f"phase5.5 fidelity: delta declined ({reason})" in logs
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuse_declines_stale_stamp(tmp_path, monkeypatch):
+    out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, stamp=TREE2)
+    _assert_reuse_declined(out, logs, llm, "reuse-verdict-stale")
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuse_declines_missing_verdict_file(tmp_path, monkeypatch):
+    out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, file_text=None)
+    _assert_reuse_declined(out, logs, llm, "reuse-verdict-missing")
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuse_declines_verdict_mismatch(tmp_path, monkeypatch):
+    out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, verdict="NOT READY",
+                                      file_text=READY_TEXT)
+    _assert_reuse_declined(out, logs, llm, "reuse-verdict-mismatch")
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_attempt_reuse_declines_not_ready_without_blockers(tmp_path, monkeypatch):
+    text = "## 6d checks\n\n## FINDINGS\n- a.py: a note\n\nNOT READY\n"
+    out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, verdict="NOT READY",
+                                      file_text=text, findings="- a.py: a note\n")
+    _assert_reuse_declined(out, logs, llm, "reuse-no-blockers")
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("version", "w" * 64, "version-changed"),
+    ("plan_hash", "c" * 64, "plan-changed"),
+])
+def test_identical_ids_still_decline_on_version_or_plan_change(field, value, reason):
+    kw = _kw_no_delta()
+    kw[field] = value
+    assert fidelity_delta.eligibility(**kw) == (None, reason)
+
+
+@pytest.mark.usefixtures("git_shim")
+def test_identical_ids_missing_anchor_field_declines(tmp_path, monkeypatch):
+    def _doc(plan_hash, anchor_diff_id):
+        rec = _record(reviewcache.per_file_patch_ids(DIFF), plan_hash=plan_hash,
+                      diff_id=anchor_diff_id, verdict="READY")
+        del rec["anchor"]["reviewed_tree"]
+        return rec
+
+    out, logs, llm, _, _ = _run_reuse(tmp_path, monkeypatch, record=_doc)
+    _assert_reuse_declined(out, logs, llm, "no-record")

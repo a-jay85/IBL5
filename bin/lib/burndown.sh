@@ -683,23 +683,26 @@ bd_group_try() {
     if [ "$g_also" = "0" ]; then new_also="$num"; else new_also="$g_also,$num"; fi
     merged="$(printf '%s\n%s\n' "$g_paths" "$paths" | grep -v '^$' | LC_ALL=C sort -u | paste -sd'|' -)"
     # The merged paths may now overlap a queued plan the head's paths did not.
-    # Recompute the fold column when the row has none.
-    local g_fold _mk _ms
+    # Recompute the fold column against the merged paths.
+    local g_fold g_own="" _mk _ms
     g_fold="$(awk -F'\t' '{print $8}' <<< "$g_row")"
+    [ "${g_fold#fold:}" = "$g_fold" ] || g_own="${g_fold#fold:}"
     # The combined plan closes the queued plan's issues plus every member, so
     # the target check counts the row's members after this join. A row already
-    # folding into a plan refuses a join that would pass PO_GROUP_CAP.
-    if [ "$g_fold" = "-" ] || [ "${g_fold#fold:}" != "$g_fold" ]; then
-        IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$((g_size + 1))" "${g_fold#fold:}")" || true
-        [ "$_mk" != "held" ] || return 1
-        if [ "${g_fold#fold:}" != "$g_fold" ]; then
-            [ "$_mk" = "fold" ] && [ "fold:$_ms" = "$g_fold" ] || return 1
-        else
-            case "$_mk" in
-                fold) g_fold="fold:$_ms"; printf '%s\n' "$_ms" >> "$BD_TMP/fold_claimed.txt" ;;
-                dep)  g_fold="dep:$_ms" ;;
-            esac
-        fi
+    # folding into or depending on a plan refuses a join that changes that
+    # answer, such as one passing PO_GROUP_CAP or reaching a second plan.
+    # A dep row adds nothing to the target plan, so its cap check stays at 1.
+    local _mm=$((g_size + 1))
+    [ "${g_fold#dep:}" = "$g_fold" ] || _mm=1
+    IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$_mm" "$g_own")" || true
+    [ "$_mk" != "held" ] && [ "$_mk" != "wait" ] || return 1
+    if [ "$g_fold" != "-" ]; then
+        [ "$_mk:$_ms" = "$g_fold" ] || return 1
+    else
+        case "$_mk" in
+            fold) g_fold="fold:$_ms"; printf '%s\n' "$_ms" >> "$BD_TMP/fold_claimed.txt" ;;
+            dep)  g_fold="dep:$_ms" ;;
+        esac
     fi
     picked_rows="$(printf '%s' "$picked_rows" | BD_G="$g_num" BD_ALSO="$new_also" BD_COST="$cost" BD_PATHS="$merged" BD_FOLD="$g_fold" BD_TIER="$tier" \
         awk -F'\t' -v OFS='\t' '
@@ -1011,8 +1014,9 @@ bd_cmd_burndown() {
             _ft_dep_only=1
         fi
         IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$_ft_paths" 1 "" "$_ft_dep_only")" || true
-        if [ "$_ft_kind" = "held" ]; then
+        if [ "$_ft_kind" = "held" ] || [ "$_ft_kind" = "wait" ]; then
             local held_reason="overlap with queued plan $_ft_slug (claimed this run)"
+            [ "$_ft_kind" = "held" ] || held_reason="overlap with several queued plans, first $_ft_slug (one fold or dep slot)"
             printf '%-5s #%-5s %-3s %-4s %s\n' "SKIP" "$num" "$rank" "" "$held_reason"
             skipped_rows="${skipped_rows}${num}	${held_reason}"$'\n'
             if [ "$is_pair" -eq 1 ]; then
@@ -1836,19 +1840,21 @@ bd_has_dependents() {
     return 1
 }
 
-# bd_fold_target <paths> [members] [own] [dep-only] — find the first queued plan
-# this issue should fold into or depend on. Walks the queue in order and looks at
-# entries whose Critical Files share PO_MIN_SHARED+ real files with <paths>.
-# A started entry prints `dep<TAB><slug>`. An unstarted entry prints
-# `fold<TAB><slug>` when its hold key matches and its `## Backlog issues` count
-# plus <members> (default 1, the pick's own issues) stays within PO_GROUP_CAP.
-# An entry that would fold but has dependents prints `dep<TAB><slug>` instead.
-# Prints nothing when no entry qualifies. An unstarted entry listed in
-# $BD_TMP/fold_claimed.txt prints `held<TAB><slug>`, unless it equals <own>, the
-# slug the calling row already claimed. A non-empty 4th argument skips every
-# other unstarted entry (pairs never fold).
+# bd_fold_target <paths> [members] [own] [dep-only] — find the queued plan this
+# issue should fold into or depend on. Checks every queue entry whose Critical
+# Files share PO_MIN_SHARED+ real files with <paths>. A started entry counts as
+# `dep`. An unstarted entry counts as `fold` when its hold key matches and its
+# `## Backlog issues` count plus <members> (default 1, the pick's own issues)
+# stays within PO_GROUP_CAP, or as `dep` when it also has dependents.
+# Prints `held<TAB><slug>` if any overlapping unstarted entry is listed in
+# $BD_TMP/fold_claimed.txt and is not <own>, the slug the calling row already
+# claimed. Otherwise prints `<kind><TAB><slug>` when exactly one entry counts,
+# `wait<TAB><first slug>` when several do (the ledger records only one), and
+# nothing when none does. A non-empty 4th argument skips every other unstarted
+# entry (pairs never fold).
 bd_fold_target() {
     local paths="$1" members="${2:-1}" own="${3:-}" dep_only="${4:-}" entry name plan files n
+    local kind="" slug="" count=0
     [ -d "$BD_QUEUE_DIR" ] || return 0
     while IFS= read -r entry; do
         [ -n "$entry" ] || continue
@@ -1861,8 +1867,9 @@ bd_fold_target() {
         # Hold key and group cap only limit folding, so a started entry is
         # decided before them.
         if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
-            printf 'dep\t%s\n' "$name"
-            return 0
+            count=$((count + 1))
+            [ -n "$slug" ] || { kind="dep"; slug="$name"; }
+            continue
         fi
         # Another row is already re-planning this entry, so this issue must wait.
         # Pairs, hold keys and the cap do not change that.
@@ -1874,13 +1881,14 @@ bd_fold_target() {
         [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || continue
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || continue
-        if bd_has_dependents "$name"; then
-            printf 'dep\t%s\n' "$name"
-            return 0
+        count=$((count + 1))
+        if [ -z "$slug" ]; then
+            slug="$name"
+            if bd_has_dependents "$name"; then kind="dep"; else kind="fold"; fi
         fi
-        printf 'fold\t%s\n' "$name"
-        return 0
     done < <(queue_entries "$BD_QUEUE_DIR")
+    [ "$count" -le 1 ] || kind="wait"
+    [ -z "$slug" ] || printf '%s\t%s\n' "$kind" "$slug"
     return 0
 }
 

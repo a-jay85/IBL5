@@ -1126,6 +1126,47 @@ OUT="$(bd_b 2>&1)"; RC=$?
 grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD7: skipped list-form dependent gives depends-on" || fail "FOLD7: skipped dependent (got: $OUT)"
 rm -rf "$FOLD_Q" "${FOLD_Q%/*}/skipped/q-beta.md" "$T/home/claude-plans/q-alpha.md"
 
+# FOLD8: every overlapping queued plan is checked, in either queue order.
+mkdir -p "$FOLD_Q"
+printf '# Queued alpha\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-alpha.md"
+printf '# Queued beta\n\n## Critical Files\n\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n- `bin/f5` (edit)\n- `bin/f6` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-beta.md"
+ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
+ln -s "$T/home/claude-plans/q-beta.md" "$FOLD_Q/020-q-beta.md"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+# FOLD8a: a later claimed plan wins over an earlier started one.
+touch "$FOLD_Q/q-alpha.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f3 bin/f4),$(grp_issue 81 bin/f1 bin/f2 bin/f5 bin/f6)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*queued plan q-beta \(claimed this run\)' <<< "$OUT" && ok "FOLD8a: later claimed plan holds #81" || fail "FOLD8a: #81 not held (got: $OUT)"
+# FOLD8b: an earlier foldable plan plus a later started one cannot both be recorded.
+rm -f "$FOLD_Q/q-alpha.md.attempts"
+touch "$FOLD_Q/q-beta.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#80 ' <<< "$OUT" && ! grep -qF 'fold-into' <<< "$OUT" && ok "FOLD8b: two overlapping plans skip the pick" || fail "FOLD8b: #80 not skipped (got: $OUT)"
+want "FOLD8b: skip names the single slot" "$OUT" "one fold or dep slot"
+# FOLD8c: a join that adds a second queued plan to a dep row is refused.
+rm -f "$FOLD_Q/q-beta.md.attempts"
+touch "$FOLD_Q/q-alpha.md.attempts"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD8c: #80 depends on q-alpha" || fail "FOLD8c: #80 dep (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with #80' <<< "$OUT" && ! grep -qE '^GROUP +#81' <<< "$OUT" && ok "FOLD8c: join reaching a second plan refused" || fail "FOLD8c: #81 joined (got: $OUT)"
+# FOLD8d: a dep row still takes a join that adds no other plan.
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 81 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^GROUP +#81 .*with #80' <<< "$OUT" && ok "FOLD8d: #81 joins the dep row" || fail "FOLD8d: #81 GROUP (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md" "$T/home/claude-plans/q-beta.md"
+
 rm -f "$GRP_REPORT"
 # Restore C22's fixture: the RS section below reads issues #50 and #51.
 cat > "$T/fx/issues.json" <<'JSON'

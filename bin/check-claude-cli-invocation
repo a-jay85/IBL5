@@ -407,6 +407,14 @@ function perm_splits(v) {
     if (v ~ /^"?\$[@*]"?$/ || index(v, "[@]") > 0) return 1
     return (perm_unq_exp(v) || v ~ /^"?\$\{[@*]/)
 }
+# perm_inner_at: 1 when word v holds $@ or ${@ that no backslash escapes, as in "x$@",
+# --model="$@" or "${1+$@}". Bash splits those into several words even inside double
+# quotes. A word that is one single-quoted string is literal text and passes.
+function perm_inner_at(v) {
+    if (substr(v, 1, 1) == sq && index(substr(v, 2), sq) == length(v) - 1) return 0
+    gsub(/\\./, "", v)
+    return (v ~ /\$(@|\{@)/)
+}
 function perm_static(v) { return (index(v, "$") == 0 && index(v, "`") == 0) }
 function perm_bin_ok(b) {
     if (b in safebin) return 1
@@ -446,12 +454,13 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
+            if (perm_splits(v) || perm_inner_at(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
             continue
         }
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
         if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { report(f, ln, "permission", "--dangerously-skip-permissions skips every permission check" sfx); continue }
         if (fl == "--allow-dangerously-skip-permissions") { report(f, ln, "permission", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
         if (fl == "--settings") { report(f, ln, "permission", "--settings loads a file that can grant permissions" sfx); continue }
@@ -468,11 +477,12 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
             continue
         }
         if (fl == "--disallowedTools" || fl == "--disallowed-tools") {
-            # Deny values are never read, and a deny array such as "${DENY[@]}" is skipped,
-            # but a bare "$@" or "$*" here can still carry any permission flag.
+            # Deny values are never read, but a word that can split ("$@", "$*", an array
+            # NAME[@], an unquoted expansion, or a $@ inside a larger word) can still carry
+            # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) && index(avx[a], "[@]") == 0) report(f, ln, "permission", "argv expansion " avx[a] " can carry permission flags" sfx)
+                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) report(f, ln, "permission", "argv expansion " avx[a] " can carry permission flags" sfx)
             }
             continue
         }

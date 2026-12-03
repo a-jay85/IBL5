@@ -500,12 +500,13 @@ timeout 600 claude -p "$p" --disallowedTools "$DENY"
 FIX
 expect "perm_deny_assignment_pass" "$T/perm_deny_assignment_pass.sh" 0
 
-cat > "$T/perm_deny_array_pass.sh" <<'FIX'
+# backlog#2039 thread OQDI: a deny array can carry any flag.
+cat > "$T/perm_deny_array_fail.sh" <<'FIX'
 #!/bin/bash
 DENY=('Bash(gh pr merge:*)' 'Bash(python3:*)')
 timeout 600 claude -p "$p" --disallowed-tools "${DENY[@]}"
 FIX
-expect "perm_deny_array_pass" "$T/perm_deny_array_pass.sh" 0
+expect_class perm_deny_array_fail "$T/perm_deny_array_fail.sh" permission
 
 # Deny values are never read, but a "$@" after the deny flag can still carry any flag.
 cat > "$T/perm_deny_then_argv_fail.sh" <<'FIX'
@@ -979,6 +980,27 @@ CMD=(timeout 600 claude -p "$p" --allowedTools Read)
 "${CMD[@]}" 2>/dev/null "Bash(rm:*)"
 FIX
 expect_class perm_redirect_array_site_fail "$T/perm_redirect_array_site_fail.sh" permission
+# Phase 4: deny arrays, and a $@ glued inside a word. A pass case sits after --model, never
+# after a deny value, where a second word also trips prompt-after-variadic.
+perm_hit perm_deny_bash_array_fail '--disallowedTools Bash "${EXTRA[@]}"' 'permission: argv expansion "${EXTRA[@]}"'
+perm_hit perm_deny_bash_unquoted_array_fail '--disallowedTools Bash ${EXTRA[@]}' 'permission: argv expansion ${EXTRA[@]}'
+perm_hit perm_deny_eq_array_fail '--disallowedTools=Bash "${EXTRA[@]}"' 'permission: argv expansion "${EXTRA[@]}"'
+perm_pass perm_deny_star_quoted_pass '--disallowedTools "${DENY[*]}"'
+perm_hit perm_inner_at_deny_colon_fail '--disallowedTools "${x:-$@}"' 'permission: argv expansion "${x:-$@}"'
+perm_hit perm_inner_at_deny_dash_fail '--disallowedTools Bash "${x-$@}"' 'permission: argv expansion "${x-$@}"'
+perm_hit perm_inner_at_deny_plus_fail '--disallowedTools Bash "${1+$@}"' 'permission: argv expansion "${1+$@}"'
+perm_hit perm_inner_at_argv_fail '--model "${x:-$@}"' 'permission: argv expansion "${x:-$@}"'
+perm_hit perm_inner_at_braced_fail '--model "${x:-${@}}"' 'permission: argv expansion "${x:-${@}}"'
+perm_hit perm_inner_at_single_in_double_fail "--model \"\${x:-'\$@'}\"" "permission: argv expansion \"\${x:-'\$@'}\""
+perm_hit perm_inner_at_glued_fail '--model "x$@"' 'permission: argv expansion "x$@"'
+perm_hit perm_inner_at_flag_eq_fail '--model="${x:-$@}"' 'permission: argv expansion --model="${x:-$@}"'
+perm_hit perm_inner_at_flag_eq_bare_fail '--model="$@"' 'permission: argv expansion --model="$@"'
+perm_pass perm_inner_at_default_pass '--model "${M:-default}"'
+perm_pass perm_inner_at_empty_default_pass '--model "${X:-}"'
+perm_pass perm_inner_at_star_pass '--model "${x:-$*}"'
+perm_pass perm_inner_at_count_pass '--model "n=${#@}"'
+perm_pass perm_inner_at_escaped_pass '--model "${x:-\$@}"'
+perm_pass perm_inner_at_single_quoted_pass "--model '\${x:-\$@}'"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -525,8 +525,8 @@ timeout 600 claude -p "$p" --disallowedTools Bash "$@"
 FIX
 expect_class perm_deny_bash_then_argv_fail "$T/perm_deny_bash_then_argv_fail.sh" permission
 
-# Non-Bash tool names pass by design (plan Design decision 4); a Bash grant still fires.
-perm_pass perm_write_edit_pass "--allowedTools Write,Edit,NotebookEdit"
+# backlog#2039 thread OQDO: a non-Bash tool off Read, Grep and Glob is a finding.
+perm_hit perm_write_edit_fail '--allowedTools Write,Edit,NotebookEdit' 'permission: tool Write is off the read-only tool list'
 
 cat > "$T/perm_flag_in_prompt_pass.sh" <<'FIX'
 #!/bin/bash
@@ -1001,6 +1001,17 @@ perm_pass perm_inner_at_star_pass '--model "${x:-$*}"'
 perm_pass perm_inner_at_count_pass '--model "n=${#@}"'
 perm_pass perm_inner_at_escaped_pass '--model "${x:-\$@}"'
 perm_pass perm_inner_at_single_quoted_pass "--model '\${x:-\$@}'"
+# Phase 5: tool grants are limited to Read, Grep and Glob.
+perm_hit perm_allowed_eq_write_fail '--allowedTools=Write' 'permission: tool Write is off'
+perm_hit perm_tools_space_write_fail '--tools "Read Write"' 'permission: tool Write is off'
+perm_hit perm_write_scoped_fail '--allowedTools "Write(/tmp/**)"' 'permission: tool Write(/tmp/**) is off'
+perm_hit perm_redirect_then_write_fail '--allowedTools Read 2>/dev/null Write' 'permission: tool Write is off'
+perm_hit perm_webfetch_mcp_task_fail '--allowedTools WebFetch,mcp__x__y,Task' 'permission: tool mcp__x__y is off'
+perm_hit perm_lowercase_read_fail '--tools read' 'permission: tool read is off'
+perm_pass perm_read_scoped_pass '--allowedTools "Read(/tmp/**)"'
+perm_pass perm_allowed_readonly_spaced_pass '--allowedTools "Read Grep Glob"'
+perm_hit perm_rules_open_open_fail "--allowedTools 'Read((x),Bash'" 'permission: bare Bash rule grants every shell command'
+perm_hit perm_rules_nested_name_fail "--allowedTools 'Read(a(b),Bash'" 'permission: bare Bash rule'
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

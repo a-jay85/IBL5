@@ -90,6 +90,8 @@ PERM_MARKER='# claude-perm-ok:'
 PERM_SAFE_BINS="gh"
 # --permission-mode values that grant nothing extra
 PERM_OK_MODES="default plan dontAsk"
+# --allowedTools / --tools names that grant read access only; a Name(...) form matches by Name
+PERM_READONLY_TOOLS="Read Grep Glob"
 
 usage() {
     cat <<'EOF'
@@ -424,7 +426,11 @@ function perm_rule(f, ln, rule, sfx,    inner, b) {
     if (rule == "") return
     if (rule == "Bash" || rule == "Bash()" || rule == "Bash(*)") { report(f, ln, "permission", "bare Bash rule grants every shell command" sfx); return }
     if (rule == "default") { report(f, ln, "permission", "tool value default turns on every built-in tool, Bash included" sfx); return }
-    if (substr(rule, 1, 5) != "Bash(") return
+    if (substr(rule, 1, 5) != "Bash(") {
+        b = rule; sub(/\(.*$/, "", b)
+        if (b != "" && !(b in rotool)) report(f, ln, "permission", "tool " rule " is off the read-only tool list (" PERM_READONLY_TOOLS ")" sfx)
+        return
+    }
     if (substr(rule, length(rule), 1) != ")") { report(f, ln, "permission", "malformed Bash rule: " rule sfx); return }
     inner = trim(substr(rule, 6, length(rule) - 6))
     b = inner; sub(/[ :].*$/, "", b)
@@ -435,8 +441,8 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     d = 0; cur = ""
     for (i = 1; i <= length(v); i++) {
         c = substr(v, i, 1)
-        if (c == "(") d++
-        else if (c == ")" && d > 0) d--
+        if (c == "(") d = 1
+        else if (c == ")") d = 0
         if (d == 0 && (c == "," || c == " " || c == "\t" || c == "\n")) { perm_rule(f, ln, cur, sfx); cur = ""; continue }
         cur = cur c
     }
@@ -744,6 +750,7 @@ BEGIN {
     n = split(VARIADIC, la, " "); for (i = 1; i <= n; i++) variadic[la[i]] = 1
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1
     _n = split(PERM_OK_MODES, _pm, " "); for (_i = 1; _i <= _n; _i++) okmode[_pm[_i]] = 1
+    _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
     n = split("timeout gtimeout caffeinate env exec nohup command nice perl", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
     PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
@@ -829,6 +836,7 @@ main() {
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \
+        -v PERM_READONLY_TOOLS="$PERM_READONLY_TOOLS" \
         "$AWK_PROG" "$tok" || rc=$?
     case "$rc" in
         0) exit 0 ;;

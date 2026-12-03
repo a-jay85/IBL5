@@ -269,9 +269,24 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$SCRATCH/mastertip-empty"
 printf '#!/usr/bin/env bash\necho not-a-sha\n' > "$SCRATCH/mastertip-junk"
 chmod +x "$SHIMS"/* "$SCRATCH/pr-cycle-stub" "$SCRATCH/dm-stub" "$SCRATCH/pad40" "$SCRATCH/patchid-identity" "$SCRATCH/patchid-file" "$SCRATCH/patchid-fail" "$SCRATCH/patchid-junk" "$SCRATCH/mastertip-file" "$SCRATCH/mastertip-empty" "$SCRATCH/mastertip-junk"
 
+# merge-line stub: logs its args and exits with the number in merge-line-rc (0 when absent).
+cat > "$SCRATCH/merge-line-stub" <<ML_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/merge-line.log"
+exit "\$(cat "$SCRATCH/merge-line-rc" 2>/dev/null || echo 0)"
+ML_EOF
+# select stub: only the cases that run the real bin/merge-line-watch reach it.
+cat > "$SCRATCH/select-stub" <<SL_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/select.log"
+printf 'action=none\nhead=7\n'
+SL_EOF
+chmod +x "$SCRATCH/merge-line-stub" "$SCRATCH/select-stub"
+
 # --- per-case state ------------------------------------------------------------------------
 UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
+E_ML=stub; E_MLSEL="$UNSET"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
@@ -295,6 +310,8 @@ reset() {
     rm -f "$SCRATCH/git-worktree-fail" "$REPO/bin/pr-cycle-tick-mut" "$SCRATCH/merged-fail" "$REPO/bin/post-merge-run"
     TICK_OVERRIDE=""
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
+    E_ML=stub; E_MLSEL="$UNSET"
+    rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
     E_PATCHID="$SCRATCH/patchid-identity"
@@ -466,6 +483,12 @@ run_tick() {
     _envv PR_CYCLE_TICK_USAGE_ZONE "$E_ZONE"
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
+    case "$E_ML" in
+        stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
+        empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
+        unset) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$UNSET" ;;
+    esac
+    _envv MERGE_LINE_SELECT_CMD "$E_MLSEL"
     _envv PR_CYCLE_TICK_PR_CYCLE_CMD "$E_PRCMD"
     _envv PR_CYCLE_TICK_DM_CMD "$E_DMCMD"
     _envv PR_CYCLE_PATCH_ID_CMD "$E_PATCHID"
@@ -3390,6 +3413,91 @@ grep -qF 'already ran on head' "$SCRATCH/dm.log" 2>/dev/null \
     && fail "retry-cap-dm-names-conflict-fix: twin run without the seed names a conflict fix"
 end_case retry-cap-dm-names-conflict-fix
 fi
+
+# --- (a3) merge-line pass (backlog#2147) ---------------------------------------------------
+ml_log() { cat "$SCRATCH/merge-line.log" 2>/dev/null || true; }
+ml_dm_count() { grep -c 'the merge-line pass failed' "$SCRATCH/dm.log" 2>/dev/null || true; }
+
+if should_run "merge-line-pass-runs"; then
+reset; begin_case
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-pass-runs: rc $RC, want 0"
+[[ "$(ml_log)" == "--once" ]] || fail "merge-line-pass-runs: stub log is '$(ml_log)', want one '--once' call"
+end_case merge-line-pass-runs
+fi
+
+if should_run "merge-line-pass-usage-zone"; then
+reset; begin_case
+E_ZONE=drain
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-pass-usage-zone: rc $RC, want 0"
+out_has 'usage zone drain' || fail "merge-line-pass-usage-zone: the tick did not exit at the usage gate: $OUT"
+[[ "$(ml_log)" == "--once" ]] || fail "merge-line-pass-usage-zone: stub log is '$(ml_log)', want one '--once' call"
+end_case merge-line-pass-usage-zone
+fi
+
+if should_run "merge-line-pass-stop-file"; then
+reset; begin_case
+E_STOP="$SCRATCH/ml-stop"
+: > "$E_STOP"
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-pass-stop-file: rc $RC, want 0"
+out_has 'stop file present' || fail "merge-line-pass-stop-file: no stop-file line: $OUT"
+no_file "$SCRATCH/merge-line.log" || fail "merge-line-pass-stop-file: the pass ran past the stop file"
+rm -f "$SCRATCH/ml-stop"
+end_case merge-line-pass-stop-file
+fi
+
+if should_run "merge-line-pass-dry-run"; then
+reset; begin_case
+run_tick --dry-run
+[[ $RC -eq 0 ]] || fail "merge-line-pass-dry-run: rc $RC, want 0"
+[[ "$(ml_log)" == "--once --dry-run" ]] \
+    || fail "merge-line-pass-dry-run: stub log is '$(ml_log)', want one '--once --dry-run' call"
+end_case merge-line-pass-dry-run
+fi
+
+if should_run "merge-line-pass-fails"; then
+reset; begin_case
+echo 1 > "$SCRATCH/merge-line-rc"
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-pass-fails: rc $RC, want 0"
+out_has 'merge-line pass failed (rc 1); the next tick retries' \
+    || fail "merge-line-pass-fails: failure not logged: $OUT"
+[[ "$(ml_dm_count)" == "1" ]] || fail "merge-line-pass-fails: DM count '$(ml_dm_count)', want 1"
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-pass-fails: second tick rc $RC, want 0"
+[[ "$(ml_dm_count)" == "1" ]] || fail "merge-line-pass-fails: DM count after a second tick '$(ml_dm_count)', want 1"
+end_case merge-line-pass-fails
+fi
+
+if should_run "merge-line-pass-fails-dry-run"; then
+reset; begin_case
+echo 1 > "$SCRATCH/merge-line-rc"
+run_tick --dry-run
+[[ $RC -eq 0 ]] || fail "merge-line-pass-fails-dry-run: rc $RC, want 0"
+out_has 'merge-line pass failed (rc 1)' || fail "merge-line-pass-fails-dry-run: failure not logged: $OUT"
+grep -qF 'the merge-line pass failed' "$SCRATCH/dm.log" 2>/dev/null \
+    && fail "merge-line-pass-fails-dry-run: a --dry-run tick sent a DM"
+no_file "$STATE_DIR/dm-mergeline/pass" || fail "merge-line-pass-fails-dry-run: a --dry-run tick wrote the sent marker"
+end_case merge-line-pass-fails-dry-run
+fi
+
+# The next two cases run the real bin/merge-line-watch through the tick's default seam.
+for ml_mode in empty unset; do
+if should_run "merge-line-cmd-$ml_mode"; then
+reset; begin_case
+cp "$SCRIPT_DIR/merge-line-watch" "$REPO/bin/merge-line-watch"
+E_ML="$ml_mode"; E_MLSEL="$SCRATCH/select-stub"
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-cmd-$ml_mode: rc $RC, want 0"
+[[ "$(wc -l < "$SCRATCH/select.log" 2>/dev/null | tr -d ' ')" == "1" ]] \
+    || fail "merge-line-cmd-$ml_mode: the default watcher did not call the selector once: $OUT"
+out_has 'merge-line: ' || fail "merge-line-cmd-$ml_mode: the pass output was not logged: $OUT"
+rm -f "$REPO/bin/merge-line-watch"
+end_case "merge-line-cmd-$ml_mode"
+fi
+done
 
 # --- summary -------------------------------------------------------------------------------
 check_only_cases

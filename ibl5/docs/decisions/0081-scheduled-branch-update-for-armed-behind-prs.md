@@ -1,6 +1,6 @@
 ---
 description: A GitHub Actions workflow that finds open PRs stuck BEHIND master and refreshes them via the update-branch API using CI_PAT. Triggered on push to master (auto-merge-armed PRs only, coalesced) and on a best-effort schedule (all open non-draft PRs, debounced on an hour of master quiet), guarded by concurrency-cancel, so PRs stay current without manual intervention and without a CI storm per merge. Amended 2026-09-29: only the head of the merge line is kept current. Amended 2026-10-04: post-plan's BEHIND cap now leaves armed PRs to this workflow. Amended 2026-10-10: bin/pr-triage --arm updates only the head of the line. Amended 2026-10-11: the merge line skips PRs labeled post-plan-running, and post-plan absorbs a stack of clean update-branch merges. Amended 2026-10-26: armed PRs labeled hotfix sort first, and a label-triggered dispatcher starts the pass at once. Amended 2026-11-03: a settled verdict on the PR the line holds on dispatches one head-of-line pass. Amended 2026-11-08: push passes no longer sleep 300 seconds before the bot-commit wait.
-last_verified: 2026-11-29
+last_verified: 2026-12-03
 ---
 
 # ADR-0081: Scheduled branch-update for armed PRs stuck BEHIND master
@@ -251,3 +251,11 @@ Push passes of `.github/workflows/update-behind-prs.yml` no longer run the `Coal
 **Change.** The re-settle step in `.github/workflows/human-signoff.yml` passes `--line-dispatch-force` to `bin/settle-pr-status` when its gate state is `success`. With the flag, a repeat of the same terminal state still dispatches. Condition 1 of the 2026-11-03 head-of-line addendum still holds for `.github/workflows/all-checks-settled.yml`, which does not pass the flag. Conditions 2 and 3 hold for both callers.
 
 **Loop freedom.** A forced dispatch needs a `human-signoff` run that ends in `success`. The dispatched pass can start a new run only by updating a BEHIND PR, which requires that master has moved. Each run adds at most one settle pass.
+
+## Addendum: a resolved review thread restarts the merge line (2026-12-03)
+
+**Gap.** `bin/merge-line-select` skips an armed PR that has an open review thread and gives `threads` as the reason. GitHub Actions has no event that fires when a thread resolves. Backlog issue 2147 records the wait.
+
+**Tooling resolve.** `resolve_review_finding` in `bin/lib/post-review-findings.sh` dispatches a settle pass when it closes the last open thread on an armed PR based on master. A failed dispatch prints a line to stderr and leaves the resolve output and exit code unchanged.
+
+**UI resolve.** `bin/pr-cycle-tick` runs `bin/merge-line-watch --once` on every tick, ahead of the usage gate. A thread resolved in the UI therefore waits at most one 1800 s interval plus the pass. `bin/merge-line-watch` in loop mode also re-runs its pass every 10 polls while a PR is skipped for threads. A failed tick pass sends one error DM per day. The tick pass skips the master bot-commit wait, as the `bin/pr-triage --arm` pass already does.

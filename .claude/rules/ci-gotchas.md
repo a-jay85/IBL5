@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-11-29
+last_verified: 2026-12-03
 paths: ".github/workflows/**"
 ---
 
@@ -56,7 +56,7 @@ Master is meant to run with it on because arming condition (11) in `bin/lib/pr-a
 - `bin/pr-triage` puts an armed PR with any open thread, and an unarmed PR held only by an open nit or pre-existing thread, in the `OPEN-THREAD` bucket, which `--arm` never arms. GitHub shows such a PR as `BLOCKED`, the same state as one waiting on checks, so the bucket is where it gets named.
 - `bin/pr-cycle-tick` lists armed PRs with open threads in its stuck DM every tick. `bin/pr-cycle` ranks `OPEN-THREAD` first in its your-turn DM.
 
-`enforce_admins` stays `false` (`ibl5/docs/decisions/0062-human-signoff-gate-for-feature-prs.md`), so a hand merge with `gh pr merge --admin <N>` still lands a PR with an open thread. Read the thread before using it. On an armed PR, resolving the last open thread lets auto-merge proceed with no other step.
+`enforce_admins` stays `false` (`ibl5/docs/decisions/0062-human-signoff-gate-for-feature-prs.md`), so a hand merge with `gh pr merge --admin <N>` still lands a PR with an open thread. Read the thread before using it. On an armed PR that is current with master, resolving the last open thread lets auto-merge proceed with no other step. An armed PR that is behind master also needs a merge-line pass to update it. When the tooling resolves the last thread through `resolve_review_finding` in `bin/lib/post-review-findings.sh`, that function dispatches `update-behind-prs.yml` with `settle=true`. A thread resolved in the GitHub UI starts no workflow, because Actions has no event for it. The next `bin/pr-cycle-tick` run, every 30 minutes, runs `bin/merge-line-watch --once`, which updates the PR when it heads the line.
 
 ## Mutation testing: per-PR diff job required, full suite label-gated
 

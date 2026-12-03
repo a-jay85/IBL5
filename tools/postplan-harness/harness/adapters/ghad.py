@@ -247,6 +247,12 @@ class RecordingGh:
     def pr_exists(self) -> bool:
         return bool(self.fixture.get("pr_number"))
 
+    def pr_open_number(self) -> int:
+        """Strict read of this branch's open PR number (0 = none). Raises on a failed read."""
+        if self.fixture.get("pr_open_number_error"):
+            raise HarnessError("gh", str(self.fixture.get("pr_open_number_error")))
+        return self.pr_number() if self.pr_exists() else 0
+
     def pr_meta(self) -> dict:
         return dict(self.fixture.get("pr_meta") or {})
 
@@ -1025,6 +1031,12 @@ class LiveGh(RecordingGh):
 
     def pr_exists(self) -> bool:
         return self._fetch_meta().get("state") == "OPEN"
+
+    def pr_open_number(self) -> int:
+        """Strict, uncached read of this branch's open PR number (0 = none). Every error raises."""
+        rows = json.loads(self._gh("pr", "list", "--head", self.branch, "--state", "open",
+                                   "--json", "number", "--limit", "1") or "[]")
+        return int(rows[0]["number"]) if rows else 0
 
     def pr_number(self) -> int:
         return int(self._fetch_meta().get("number") or 0)

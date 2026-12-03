@@ -49,6 +49,7 @@ from harness import conflict, conflict_report, fidelity_filefix
 from harness import armable as _armable_mod
 from harness import approval_ledger
 from harness import approval_carry
+from harness import approved_diff
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
@@ -471,6 +472,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
     res = RunResult(terminal=TerminalState.FAILED, slug=slug, plan=plan,
                     ledger=ledger, audit=audit)
+    if live:
+        git.before_push = _before_push_guard(gh, git, log, res, worktree=worktree)
     global _active_audit
     _active_audit = audit
     res.fired_by = _fired_by()
@@ -544,7 +547,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan=plan)
             if ok:
                 return _rebase_only(res, git, ro_pr, ro_hold, worktree, diff, log, out_dir,
-                                    slug=slug, live=live, state_dir=state_dir, plan=plan)
+                                    slug=slug, live=live, state_dir=state_dir, plan=plan, gh=gh)
 
         if red_ci_rescue:
             ok, why, rc_pr, rc_hold, _rc_fp = _red_ci_rescue_gate(
@@ -606,6 +609,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                      out_dir=out_dir, res=res, pr=pr_known, gh=gh)
         if pushed:
             sha = pushed
+        if live and gh.pr_exists():
+            _approved_diff_check(gh, git, log, res, worktree=worktree, pr=gh.pr_number(),
+                                 context="after the Phase 2 merge", may_carry=True)
         if gh.pr_exists():
             pr = gh.pr_number()
             log(f"phase2: PR #{pr} exists — updated head to {sha or '(clean)'}")
@@ -4049,6 +4055,81 @@ def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr
     return new, nd
 
 
+def _disarm_confirmed(gh, pr, log) -> None:
+    for _ in range(2):
+        gh.pr_disable_auto_merge(pr)
+        if not gh.pr_auto_merge_armed(pr):
+            return
+    raise HarnessError("approved-diff-disarm", f"PR #{pr}: auto-merge still on after two disarm calls")
+
+
+def _approved_diff_state(gh, git, worktree, pr, log, head_ref="HEAD") -> "approved_diff.State":
+    """Does the owner's approval cover the own diff at head_ref? Any read error is unreadable."""
+    try:
+        comments = gh.pr_comments_json(pr)
+        if approval_carry.genuine_approval(comments) is None:
+            return approved_diff.State("not-approved")
+        base_ref = f"origin/{gh.pr_base_ref()}"
+        git.fetch_base(base_ref)
+        if head_ref.startswith("origin/"):
+            git.fetch_base(head_ref)
+        fp = _armable_mod.current_diff_fingerprint(base_ref, head_ref, str(worktree))
+        links = approval_ledger.read_links(str(worktree), git.branch())
+        return approved_diff.classify(comments, links, fp)
+    except Exception as exc:  # noqa: BLE001 - unreadable counts as changed
+        log(f"approved-diff: could not read the approval state at {head_ref}: {exc}")
+        return approved_diff.State("unreadable")
+
+
+def _git_common_dir(worktree) -> str:
+    out = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--path-format=absolute",
+                          "--git-common-dir"], capture_output=True, text=True, timeout=30, check=True)
+    return out.stdout.strip()
+
+
+def _approved_diff_notify(gh, git, log, *, worktree, pr, state, context) -> None:
+    """DM the owner once per fingerprint with the changed lines. Never raises."""
+    try:
+        delta = None
+        if state.approved_head:
+            try:
+                base_ref = f"origin/{gh.pr_base_ref()}"
+                delta = approved_diff.own_diff_delta(str(worktree), base_ref, state.approved_head)
+            except Exception as exc:  # noqa: BLE001 - the DM goes out without a delta
+                log(f"approved-diff: delta unavailable: {exc}")
+        message = approved_diff.reok_message(pr, state, delta, context)
+        sent = approved_diff.notify_once(_git_common_dir(worktree), pr, state.fp or "unread",
+                                         message, _dm)
+        log(f"approved-diff: PR #{pr} {state.word} ({context}); re-approve DM sent={sent}")
+    except Exception as exc:  # noqa: BLE001 - the disarm already happened
+        log(f"approved-diff: DM failed: {exc}")
+
+
+def _approved_diff_check(gh, git, log, res, *, worktree, pr, context, may_carry) -> None:
+    """Turn auto-merge off when the owner's approval no longer covers the own diff."""
+    state = _approved_diff_state(gh, git, worktree, pr, log)
+    if state.word in ("not-approved", "covered"):  # approved-diff covered
+        return
+    log(f"approved-diff: PR #{pr} {state.word} ({context}); turning auto-merge off")
+    _disarm_confirmed(gh, pr, log)  # approved-diff disarm
+    if may_carry and state.word == "carry-eligible":
+        return  # bin/owner-approve --carry decides after the verdict
+    res.approved_diff_changed = True
+    _approved_diff_notify(gh, git, log, worktree=worktree, pr=pr, state=state, context=context)
+
+
+def _before_push_guard(gh, git, log, res, *, worktree):
+    def _before_push() -> None:
+        try:
+            open_pr = gh.pr_open_number()
+        except Exception as exc:  # an unread PR may hold an approval: block the push
+            raise HarnessError("approved-diff-read", f"could not read the open PR before a push: {exc}")
+        if open_pr:
+            _approved_diff_check(gh, git, log, res, worktree=worktree, pr=open_pr,
+                                 context="before a push", may_carry=True)
+    return _before_push
+
+
 def _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=None):
     """The owner-approve approval bound to the current diff, or None (fail closed)."""
     armable = _armable_mod
@@ -6150,7 +6231,7 @@ def _rebase_only_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, l
 
 
 def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug, live,
-                      state_dir, plan) -> dict:
+                      state_dir, plan, gh=None) -> dict:
     """Merge origin/master, lease-push, refresh the record on an unchanged patch-id.
     Returns the rebase_only record. Sets no terminal."""
     pre_pid = fidelity.diff_patch_id(diff)
@@ -6162,6 +6243,9 @@ def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug,
     pushed = False
     if not noop:
         pushed = bool(_push_with_lease_retry(git, log, "rebase-only", pr=pr, worktree=worktree))
+    if live and gh is not None:  # approved-diff rebase-only
+        _approved_diff_check(gh, git, log, res, worktree=worktree, pr=pr,
+                             context="after a rebase-only run", may_carry=False)
     refreshed = False
     if (pushed or noop) and pre_pid and pre_pid == post_pid:
         try:
@@ -6177,10 +6261,11 @@ def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug,
             "record_refreshed": refreshed, "rebase_line": rebase_line}
 
 
-def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir, plan):
+def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir, plan,
+                 gh=None):
     """Merge origin/master, push, and stop: no review, no sticky, never armed."""
     ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
-                           live=live, state_dir=state_dir, plan=plan)
+                           live=live, state_dir=state_dir, plan=plan, gh=gh)
     res.pr_number = pr
     res.rebase_only = ro
     log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
@@ -6367,7 +6452,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     log(f"phase2 red-ci-rescue: prior hold {{{hold}}} is owner-only or human-only; "
         "rebasing, no review")
     ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
-                           live=live, state_dir=state_dir, plan=plan)
+                           live=live, state_dir=state_dir, plan=plan, gh=gh)
     res.pr_number = pr
     res.rebase_only = ro
     info = {"outcome": "", "hold": hold, "ci_fix_ran": False, "ci_fix_commits": [],

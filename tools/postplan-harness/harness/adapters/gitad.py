@@ -206,6 +206,7 @@ class LiveGit:
         self.state_dir = state_dir or ""  # "" = cost-guard marker dir unavailable
         self.push_remote = push_remote  # None = pushing disabled (typed failure)
         self.llm = llm
+        self.before_push = None  # callable run before a real push; raising blocks it
         self.last_conflict_resolution: Optional["StackedRebaseResult"] = None
         # Unmerged paths captured at the moment a rebase stopped, BEFORE any abort clears
         # the index. Reset at the start of each rebase method; read by runner.py for the
@@ -2195,6 +2196,10 @@ class LiveGit:
                                    f"stale-lease: {remote} holds refs/heads/{branch} ({sha}) "
                                    f"but this worktree has no refs/remotes/{remote}/{branch}")
             lease = _ZERO_SHA
+        if lease and lease == self.head():
+            return  # the remote branch already holds this head: nothing to push
+        if self.before_push:
+            self.before_push()  # raises to block the push
 
         def _push_once() -> None:
             rc, out = self._run_out("push", f"--force-with-lease=refs/heads/{branch}:{lease}",

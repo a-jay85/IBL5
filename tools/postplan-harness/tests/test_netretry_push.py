@@ -121,3 +121,21 @@ def test_push_ff_landed_after_lost_reply_returns_head(monkeypatch, sleeps):
 
 def test_gitad_has_no_inline_transient_budget():
     assert not hasattr(gitad, "FETCH_TRANSIENT_RETRIES")
+
+
+def test_push_head_equals_lease_returns_without_push(monkeypatch, sleeps):
+    git = _git(monkeypatch, push=[], lease=HEAD)
+    seen = []
+    git.before_push = lambda: seen.append(1)
+    git.push()
+    assert _count(git, "push") == 0
+    assert seen == []
+
+
+def test_push_head_ahead_of_lease_pushes_once(monkeypatch, sleeps):
+    git = _git(monkeypatch, push=[(0, "")])
+    seen = []
+    git.before_push = lambda: seen.append(1)
+    git.push()
+    assert _count(git, "push") == 1
+    assert seen == [1]

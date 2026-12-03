@@ -297,6 +297,7 @@ class RunResult:
     terminal: TerminalState
     slug: str = ""
     pr_number: Optional[int] = None
+    approved_diff_changed: bool = False  # the owner's approval no longer covers the own diff
     meta_checks_ok: bool = True
     meta_check_failures: list[dict] = field(default_factory=list)  # [{"name", "output"}] from the pre-push run
     classification: Optional[Classification] = None

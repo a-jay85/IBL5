@@ -1642,6 +1642,15 @@ case_route_overdue_dms_once() {
     h_eq "overdue: one DM across two runs" 1 "$(cnt discord-dm)"
     h_contains "overdue: DM names the pause" "$(slurp "$S/log/discord-dm.stdin")" "usage pause"
     holds "overdue"
+    # A resumed run still going: the DM names its label and log, not the paused one.
+    route_sandbox route_overdue_resumed
+    std_route $((BASE - 86400)) 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T1 brief=-"
+    : > "$S/fix/label-loaded"
+    run_watch
+    h_contains "overdue resumed: DM names the new label" "$(slurp "$S/log/discord-dm.stdin")" "label com.ibl5.plan-now-T2"
+    h_contains "overdue resumed: DM names the new log" "$(slurp "$S/log/discord-dm.stdin")" "plan-now-T2.log"
+    h_not_contains "overdue resumed: no stale pause" "$(slurp "$S/log/discord-dm.stdin")" "usage pause"
 }
 
 case_route_timeout_boundary() {

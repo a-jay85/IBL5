@@ -520,12 +520,18 @@ route_holder() {
 
 # route_act <verdict> <action> <reason>: act on a route record. No row fires while one exists.
 route_act() {
-    local verdict="$1" action="$2" reason="$3" row fired slug lf label attempt msg
+    local verdict="$1" action="$2" reason="$3" row fired slug lf latest label attempt msg
     row=$(route_field row)
     fired=$(route_field fired_at)
     slug=$(route_slug)
     lf=$(route_field log)
     label=$(route_field label)
+    # As in route_verdict: a resumed run's DM names its own log and label.
+    latest=$(route_latest_log "$lf")
+    if [ "$latest" != "$lf" ]; then
+        lf="$latest"
+        label="${latest##*/}"; label="com.ibl5.${label%.log}"
+    fi
     attempt=$(route_field attempt)
     echo "route: $verdict $row ${slug:--} $reason"
     if [ "$DRY_RUN" = 1 ]; then return 0; fi

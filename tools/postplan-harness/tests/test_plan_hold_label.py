@@ -113,6 +113,18 @@ class LaneGh(FakeGh):
         self.worktree = worktree
 
 
+def _committed(root, *rels):
+    """A git repo at root whose HEAD holds each rel as a regular file. The parity fence
+    reads lane paths from the committed tree (ADR-0292), so an in-lane verdict needs one."""
+    for rel in rels:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"package sim\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "c")
+
+
 def lane_run(gh, p, files):
     logs: list[str] = []
     return phl.sync(gh, 12, p, logs.append, list_files=lambda: list(files)), logs
@@ -121,6 +133,7 @@ def lane_run(gh, p, files):
 @pytest.mark.parametrize("triggers", [("trace-pinned",), ("trace-pinned", "golden-new"),
                                       ("golden-new",), ("golden-snapshot", "trace-pinned")])
 def test_in_lane_port_plan_loses_label(tmp_path, triggers):
+    _committed(tmp_path, PORT_FILE)
     gh = LaneGh(PORT_BRANCH, str(tmp_path))
     action, logs = lane_run(gh, plan(triggers=triggers), [PORT_FILE])
     assert action == "lane-removed"
@@ -132,6 +145,7 @@ def test_in_lane_capture_plan_loses_label(tmp_path):
     rel = f"{CAPTURE_DIR}/r12.jsonl"
     (tmp_path / CAPTURE_DIR).mkdir(parents=True)
     (tmp_path / rel).write_bytes(b"{}\n")
+    _committed(tmp_path)
     gh = LaneGh("jsb-capture-r12", str(tmp_path))
     action, _ = lane_run(gh, plan(triggers=("golden-new",)), [rel])
     assert action == "lane-removed"
@@ -146,6 +160,7 @@ def test_in_lane_plan_without_tokens_keeps_label(tmp_path):
 
 
 def test_lane_plan_with_token_outside_lane_keeps_label(tmp_path):
+    _committed(tmp_path, PORT_FILE)
     gh = LaneGh(PORT_BRANCH, str(tmp_path))
     action, _ = lane_run(gh, plan(triggers=("trace-pinned", "ui")), [PORT_FILE])
     assert action == "added"
@@ -197,6 +212,7 @@ def test_default_file_list_is_arming_conformance_files(tmp_path, monkeypatch):
             return [PORT_FILE]
 
     monkeypatch.setattr(gitad, "LiveGit", FakeGit)
+    _committed(tmp_path, PORT_FILE)
     gh = LaneGh(PORT_BRANCH, str(tmp_path))
     logs: list[str] = []
     action = phl.sync(gh, 12, plan(triggers=("trace-pinned",)), logs.append)

@@ -958,6 +958,27 @@ pass_line perm_site_after_dashdash_pass 'claude -- -p'
 printf '#!/bin/bash\ntimeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$p"\n' > "$T/perm_site_timeout_var_once.sh"
 run_gate --stats "$T/perm_site_timeout_var_once.sh"
 case "$OUT" in *" 1 call sites,"*) pass perm_site_timeout_var_once ;; *) fail "perm_site_timeout_var_once ($OUT)" ;; esac
+# Phase 3: words after a redirect are argv; a redirect target is not.
+perm_hit perm_redirect_then_bash_rule_fail '--allowedTools Read 2>/dev/null "Bash(rm:*)"' \
+    'permission: Bash rule binary is off the safe list: rm'
+perm_hit perm_redirect_then_default_fail '--tools Read >out.txt default' 'permission: tool value default'
+perm_hit perm_redirect_merge_then_flag_fail '2>&1 --dangerously-skip-permissions' \
+    'permission: --dangerously-skip-permissions'
+perm_pass perm_redirect_dup_target_pass '--allowedTools Read >& "$log"'
+perm_pass perm_redirect_attached_empty_pass "--allowedTools '' 2>\"\$errf\""
+cat > "$T/perm_redirect_heredoc_pass.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p --allowedTools Read <<'EOF'
+review this
+EOF
+FIX
+expect "perm_redirect_heredoc_pass" "$T/perm_redirect_heredoc_pass.sh" 0
+cat > "$T/perm_redirect_array_site_fail.sh" <<'FIX'
+#!/bin/bash
+CMD=(timeout 600 claude -p "$p" --allowedTools Read)
+"${CMD[@]}" 2>/dev/null "Bash(rm:*)"
+FIX
+expect_class perm_redirect_array_site_fail "$T/perm_redirect_array_site_fail.sh" permission
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

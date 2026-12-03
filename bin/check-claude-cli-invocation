@@ -298,6 +298,7 @@ function gather(j,    t) {
     while (j <= ntk) {
         t = tt[j]
         if (t == "(") { j = skip_nested(j) + 1; continue }
+        if (t == "R") { j += redir_owns(j) ? 2 : 1; continue }   # a redirect and its target are not argv
         if (t != "W" && t != "X") break
         nav++; avt[nav] = t; avx[nav] = tx[j]; avv[nav] = tv[j]; ava[nav] = ta[j]; j++
     }
@@ -478,7 +479,6 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
         if (fl == "--allowedTools" || fl == "--allowed-tools" || fl == "--tools") {
             if (hasv) perm_value(f, ln, fl, val, dval, sfx)
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
-                if (avx[a + 1] ~ /^[0-9]*[<>]/) break
                 a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue

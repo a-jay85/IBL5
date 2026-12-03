@@ -258,12 +258,13 @@ def test_degraded_interdiff_propagates(monkeypatch, tmp_path):
 class _DeltaGh:
     """Records review posts; serves a fixed PR meta and body."""
 
-    def __init__(self):
+    def __init__(self, head="newhead"):
+        self.head = head
         self.findings_posts = []
         self.summary_posts = []
 
     def pr_meta(self):
-        return {"number": 7, "title": TITLE, "headRefOid": "newhead"}
+        return {"number": 7, "title": TITLE, "headRefOid": self.head}
 
     def pr_body_fresh(self):
         return "fresh body"
@@ -280,7 +281,7 @@ def _scored_row(f):
             "score": f.score, "body_head": f.body[:160]}
 
 
-def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings):
+def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings, head="newhead"):
     monkeypatch.setattr(runner, "_harness_versions", lambda *a, **k: ("v" * 64, "f" * 64))
     pre_diff = _php_section(ALPHA, 3) + _php_section(BETA, 3)
     post_diff = _php_section(ALPHA, 3) + _php_section(BETA, 4)
@@ -289,7 +290,7 @@ def _same_run_setup(monkeypatch, tmp_path, *, delta_agent_findings):
     canned["security-audit"] = []
     canned.update({p: _all_real(len(delta_agent_findings)) for p in VERIFIER_PURPOSES})
     llm = FixtureLlm(UsageLedger(), canned)
-    gh = _DeltaGh()
+    gh = _DeltaGh(head=head)
     phase = ReviewPhase(llm, gh, worktree=str(tmp_path))
     kept = Finding(source="code-review", agent="A", path=ALPHA, line=3, body="kept on a", score=90)
     dropped = Finding(source="code-review", agent="A", path=BETA, line=3, body="old on b", score=85)
@@ -348,6 +349,41 @@ def test_same_run_delta_review_skips_when_delta_is_filtered_out(monkeypatch, tmp
     assert [f.body for f in res.findings] == ["kept on a", "old on b"]    # untouched
     assert res.review_delta == []
     assert cache_key["diff_id"] == fidelity.diff_patch_id(post_diff)
+
+
+def _clean_delta(monkeypatch, tmp_path, *, degraded, delta_agent_findings=(), wrap_gh=None):
+    """Run a same-run delta on a 40-hex head with no reused findings and `degraded` seeded."""
+    phase, _llm, gh, res, _pre, post_diff = _same_run_setup(
+        monkeypatch, tmp_path, delta_agent_findings=list(delta_agent_findings), head="a" * 40)
+    res.findings, res.scored_findings = [], []
+    res.degraded_agents = list(degraded)
+    if wrap_gh is not None:
+        phase.gh = wrap_gh(gh)
+    runner._same_run_delta_review(
+        phase, {"number": 7, "title": TITLE}, None, PlanInfo(), ReplayGit({"diff": post_diff}), gh,
+        res, {BETA}, None, "m", lambda m: None)
+    return phase, gh
+
+
+def _last_code_body(gh):
+    bodies = [body for _pr, title, body in gh.summary_posts if title == "Code review"]
+    assert bodies, gh.summary_posts
+    return bodies[-1]
+
+
+def test_same_run_delta_clean_no_prior_gap_stamps_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path, degraded=[])
+    body = _last_code_body(gh)
+    assert body.startswith("No issues found.")
+    assert "<!-- reviewed-head: " + "a" * 40 + " -->" in body
+
+
+def test_same_run_delta_clean_non_review_degradation_keeps_marker(monkeypatch, tmp_path):
+    _phase, gh = _clean_delta(monkeypatch, tmp_path,
+                              degraded=["pr-copy", "merge-danger", "body-check", "security-audit"])
+    body = _last_code_body(gh)
+    assert body.startswith("No issues found.")
+    assert "<!-- reviewed-head: " + "a" * 40 + " -->" in body
 
 
 def _repin_args(res, logs):

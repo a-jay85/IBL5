@@ -80,6 +80,7 @@
 1 bin/test-bug-pipeline-tick
 1 bin/test-post-plan-now-pr-creates-worktree
 1 bin/test-check-e2e-hygiene
+1 bin/test-check-playwright-weak-assertions
 1 bin/test-bug-pipeline-ci-autofix
 1 bin/test-check-docs
 1 bin/test-matrix-assertion-check

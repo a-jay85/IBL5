@@ -6,7 +6,7 @@ last_verified: 2026-12-02
 
 # Playwright E2E Testing Rules
 
-Production-learned pitfalls (CSRF/session isolation, hx-boost waits, PRG `waitForURL` races, selector clashes, seed traps) live in the companion `playwright-gotchas.md`, loaded on the same paths.
+Production-learned pitfalls (CSRF/session isolation, hx-boost waits, PRG `waitForURL` races, selector clashes, seed traps) live in the companion `playwright-gotchas.md`.
 
 ## Commands
 
@@ -168,6 +168,8 @@ await expect(page.locator('.a, .b').first()).toBeVisible();  // BANNED: comma fa
 expect(await loc.count()).toBe(3);  // BANNED: never retries
 ```
 
+CI also runs `bin/check-playwright-weak-assertions` on PR lines. Rules and escape marker: `.claude/rules/playwright-tests-detail.md`.
+
 ## Shared Helpers
 
 - **`helpers/navigation.ts`** `gotoWithRetry(page, url)` — retries up to 5× with back-off when PHP's built-in server returns blank pages under parallel load. Use instead of bare `page.goto()` in load-sensitive tests (e.g. mobile).
@@ -179,7 +181,7 @@ E2E runs in `.github/workflows/e2e-tests.yml`:
 
 - **PHP built-in server** with `ibl5/router.php` replaces Apache (handles the single `api/v1/*` rewrite; returns `false` otherwise).
 - **Seed data** in `ibl5/tests/e2e/fixtures/ci-seed.sql` — update when new tests need new tables/rows.
-- **Bcrypt hashes contain `$`** that bash expands in unquoted heredocs. Use single-quoted heredocs (`<<'EOF'`) with `getenv()` in PHP, or pipe from PHP directly. Never put a bcrypt hash in a shell var used in an unquoted heredoc.
+- **Bcrypt hashes contain `$`** that bash expands in unquoted heredocs. Use single-quoted heredocs (`<<'EOF'`) with `getenv()` in PHP, or pipe from PHP directly.
 - **Secrets:** `IBL_TEST_USER`, `IBL_TEST_PASS` as repo secrets.
 
 ## Worktree & Environment Gotchas

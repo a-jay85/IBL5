@@ -2687,6 +2687,133 @@ test_pytest_all_includes_pytest_stage() {
 }
 
 # ---------------------------------------------------------------------------
+# review stage: pre-fire code review through the main-checkout harness
+# ---------------------------------------------------------------------------
+# review_case: new_case plus a stub harness dir whose runner.py logs its argv to
+# $CNT/review_argv and exits $STUB_REVIEW_RC. PREFIRE_REVIEW_HARNESS points at it.
+review_case() {
+    new_case
+    unset STUB_REVIEW_RC
+    mkdir -p "$D/rh"
+    cat > "$D/rh/runner.py" <<'EOF'
+import os, sys
+with open(os.path.join(os.environ["CNT"], "review_argv"), "a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\n")
+sys.exit(int(os.environ.get("STUB_REVIEW_RC", "0")))
+EOF
+    export PREFIRE_REVIEW_HARNESS="$D/rh"
+}
+review_argv() { cat "$CNT/review_argv" 2>/dev/null; }
+want_review_argv() { grep -qF -- "$1" <<< "$(review_argv)" || note "review argv lacks '$1' (got '$(review_argv)')"; }
+
+case_review_stage_runs_main_harness() {
+    review_case
+    green_plan
+    printf '[]\n' > "$D/disp.json"
+    run_gate --stage review --plan "$PLAN" --dispositions "$D/disp.json"
+    want_rc 0
+    local root; root=$(cd "$R" && git rev-parse --show-toplevel)
+    want_review_argv "--mode prefire-review --worktree $root"
+    # Both are pinned absolute; match from the case dir on, since $TMPDIR may hold a //.
+    want_review_argv "--plan /"
+    want_review_argv "${D##*/}/plan.md --dispositions /"
+    want_review_argv "${D##*/}/disp.json"
+    want_cnt row1 0
+    want_cnt phpunit 0
+    [ -z "$(pass_files 'review')" ] || note "review stage wrote a pass record"
+    unset PREFIRE_REVIEW_HARNESS
+}
+
+case_review_rc_passthrough() {
+    review_case
+    export STUB_REVIEW_RC=0
+    run_gate --stage review
+    want_rc 0
+    export STUB_REVIEW_RC=1
+    run_gate --stage review
+    want_rc 1
+    [ "$(wc -l < "$CNT/review_argv" | tr -d ' ')" -eq 2 ] || note "expected two review runs"
+    unset PREFIRE_REVIEW_HARNESS STUB_REVIEW_RC
+}
+
+case_review_timeout_maps_3() {
+    review_case
+    export STUB_REVIEW_RC=124
+    run_gate --stage review
+    want_rc 3
+    want_out "timed out after 570 s"
+    want_out "no record"
+    want_out "post-plan reviews in full"
+    unset PREFIRE_REVIEW_HARNESS STUB_REVIEW_RC
+}
+
+case_review_unknown_rc_maps_3() {
+    review_case
+    export STUB_REVIEW_RC=7
+    run_gate --stage review
+    want_rc 3
+    want_out "pre-fire review unavailable (rc 7)"
+    want_out "no record"
+    export STUB_REVIEW_RC=2
+    run_gate --stage review
+    want_rc 2
+    want_out "pre-fire review usage error"
+    unset PREFIRE_REVIEW_HARNESS STUB_REVIEW_RC
+}
+
+case_review_rejects_fire_point() {
+    review_case
+    run_gate --stage review --fire-point
+    want_rc 2
+    want_out "--stage review never runs at --fire-point"
+    [ -z "$(review_argv)" ] || note "harness ran at --fire-point"
+    unset PREFIRE_REVIEW_HARNESS
+}
+
+case_review_dispositions_forms() {
+    review_case
+    green_plan
+    printf '[]\n' > "$D/disp.json"
+    run_gate --stage review --dispositions
+    want_rc 2
+    want_out "--dispositions needs a path"
+    run_gate --stage review --dispositions ""
+    want_rc 2
+    want_out "--dispositions got an empty value"
+    run_gate --stage matrix --plan "$PLAN" --dispositions "$D/disp.json"
+    want_rc 2
+    want_out "--dispositions only applies to --stage review"
+    [ -z "$(review_argv)" ] || note "harness ran on a rejected --dispositions"
+    want_cnt row1 0
+    unset PREFIRE_REVIEW_HARNESS
+}
+
+case_review_harness_env_unset_and_empty() {
+    review_case
+    unset PREFIRE_REVIEW_HARNESS
+    run_gate --stage review
+    want_rc 3
+    want_out "/.git/../tools/postplan-harness"
+    want_out "no review record"
+    export PREFIRE_REVIEW_HARNESS=""
+    run_gate --stage review
+    want_rc 3
+    want_out "/.git/../tools/postplan-harness"
+    want_out "post-plan reviews in full"
+    unset PREFIRE_REVIEW_HARNESS
+}
+
+case_review_not_in_all() {
+    review_case
+    green_plan
+    run_gate --plan "$PLAN"
+    want_rc 0
+    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    [ ! -e "$CNT/review_argv" ] || note "--stage all ran the review harness"
+    unset PREFIRE_REVIEW_HARNESS
+}
+
+# ---------------------------------------------------------------------------
 # phases stage: conformance's MISSING-PHASE check on the working tree
 # ---------------------------------------------------------------------------
 # phases_stub <exit-code> <stdout-line>  — writes $D/stubs/phases and points the seam at it.
@@ -3101,6 +3228,14 @@ test_phases_near_miss_stage_name_rejected
 test_phases_all_order_runs_phases_first
 test_phases_real_conformance_seam_unset
 test_phases_empty_seam_uses_default
+case_review_stage_runs_main_harness
+case_review_rc_passthrough
+case_review_timeout_maps_3
+case_review_unknown_rc_maps_3
+case_review_rejects_fire_point
+case_review_dispositions_forms
+case_review_harness_env_unset_and_empty
+case_review_not_in_all
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

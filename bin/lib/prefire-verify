@@ -24,8 +24,10 @@
 # a row fails on the findings CI fails on and passes on the info notes CI ignores.
 # A row that sets SHELLCHECK_OPTS inline overrides it.
 #
-# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|all]
-#                               [--base <ref>] [--bypass <reason>] [--fire-point]
+# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all]
+#                               [--base <ref>] [--bypass <reason>] [--fire-point] [--dispositions <path>]
+#   review: pre-fire code review (main-checkout harness); 0 clean, 1 findings printed, 3 no record
+#   --dispositions  review only: JSON list of {path, line, action: fixed|declined, reason}
 #   --fire-point  exec-mutations and local-mutations only: use the larger limits (300 s per
 #                 check run, 1800 s total) instead of the implementer's 120 s / 300 s. The fire
 #                 point's "all" run includes local-mutations, so the flag sets that stage's
@@ -50,6 +52,7 @@
 #   PREFIRE_PHASES_CMD     default python3 -m harness.conformance, run from tools/postplan-harness/ as "<cmd> --phases <plan> <root>"; empty means the default
 #   PREFIRE_EXEC_MUTATIONS_LIB  default bin/lib/plan-exec-mutations
 #   PREFIRE_PLAN_CHECKS_BLOCK_LIB  default bin/lib/plan-checks-block
+#   PREFIRE_REVIEW_HARNESS  review stage's harness dir; unset or empty means <git common dir>/../tools/postplan-harness
 #
 # Environment:
 #   PREFIRE_PHPUNIT_FULL=1  run the full suite; 0, empty or unset maps files to tests and defers unmapped files to CI
@@ -118,6 +121,7 @@ BASE_OPT=""
 BYPASS_REASON=""
 BYPASS_SET=0
 FIRE_POINT=0
+DISPOSITIONS=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -126,6 +130,9 @@ while [ $# -gt 0 ]; do
                   PLAN="$2"; shift 2 ;;
         --stage)  [ $# -ge 2 ] || die 2 "--stage needs a value"; STAGE="$2"; shift 2 ;;
         --base)   [ $# -ge 2 ] || die 2 "--base needs a ref"; BASE_OPT="$2"; shift 2 ;;
+        --dispositions) [ $# -ge 2 ] || die 2 "--dispositions needs a path"
+                  [ -n "$2" ] || die 2 "--dispositions got an empty value"
+                  DISPOSITIONS="$2"; shift 2 ;;
         --bypass) [ $# -ge 2 ] || die 2 "--bypass needs a reason"; BYPASS_REASON="$2"; BYPASS_SET=1; shift 2 ;;
         --fire-point) FIRE_POINT=1; shift ;;
         -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -134,9 +141,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STAGE" in
-    matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|all) : ;;
+    matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all) : ;;
     infection) die 2 "--stage infection was removed; CI's required check \"Infection PHP (per-PR diff)\" covers mutation testing, so skip this call" ;;
-    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, or all (got '$STAGE')" ;;
+    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
 esac
 case "${PREFIRE_PHPUNIT_FULL:-}" in
     ''|0|1) : ;;
@@ -158,6 +165,11 @@ fi
 if [ -n "$PLAN" ]; then
     PLAN="$(cd "$(dirname "$PLAN")" && pwd)/$(basename "$PLAN")"
 fi
+if [ -n "$DISPOSITIONS" ]; then
+    [ -f "$DISPOSITIONS" ] || die 2 "--dispositions file not found: $DISPOSITIONS"
+    DISPOSITIONS="$(cd "$(dirname "$DISPOSITIONS")" && pwd)/$(basename "$DISPOSITIONS")"
+fi
+[ -n "$DISPOSITIONS" ] && [ "$STAGE" != review ] && die 2 "--dispositions only applies to --stage review"
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die 2 "not inside a git work tree"
 cd "$ROOT" || die 2 "cannot cd to $ROOT"
@@ -189,6 +201,25 @@ case $? in
     1) : ;;
     *) die 3 "cannot read the exec-mutations journal (plan-exec-mutations pending failed)" ;;
 esac
+
+if [ "$STAGE" = review ]; then
+    # Pre-fire code review. Writes no pass record; post-plan may carry its record.
+    [ "$FIRE_POINT" -eq 1 ] && die 2 "--stage review never runs at --fire-point"
+    REVIEW_HARNESS="${PREFIRE_REVIEW_HARNESS:-$(git rev-parse --path-format=absolute --git-common-dir)/../tools/postplan-harness}"
+    [ -f "$REVIEW_HARNESS/runner.py" ] || die 3 "post-plan harness not found at $REVIEW_HARNESS; no review record, post-plan reviews in full"
+    TO_BIN=$(command -v gtimeout || command -v timeout) || die 3 "gtimeout/timeout missing; no review record"
+    rargs=(--mode prefire-review --worktree "$ROOT")
+    [ -n "$PLAN" ] && rargs+=(--plan "$PLAN")
+    [ -n "$DISPOSITIONS" ] && rargs+=(--dispositions "$DISPOSITIONS")
+    rrc=0
+    "$TO_BIN" 570 python3 "$REVIEW_HARNESS/runner.py" "${rargs[@]}" || rrc=$?
+    case "$rrc" in
+        0|1) exit "$rrc" ;;
+        2)   die 2 "pre-fire review usage error (see above)" ;;
+        124) die 3 "pre-fire review timed out after 570 s; no record, post-plan reviews in full" ;;
+        *)   die 3 "pre-fire review unavailable (rc $rrc); no record, post-plan reviews in full" ;;
+    esac
+fi
 
 TREE=$(prefire_tree_hash) || die 3 "cannot compute the working-tree hash"
 TREE7="${TREE:0:7}"

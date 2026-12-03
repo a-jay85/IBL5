@@ -1313,6 +1313,9 @@ def test_strip_truncation_hedge_drops_self_referential_hedges(sentence):
     "- Marks the visible portion of a truncated diff in the packet.",
     "- The truncation note now covers only diffs over the cap.",
     "- The diff was truncated before this fix; it now passes in full.",
+    "- The diff is truncated at 60000 characters before the security call.",
+    "- The review packet covers only the first 60000 characters of a truncated diff.",
+    "- Lists the files shown to the reviewer when the diff is truncated.",
 ])
 def test_strip_truncation_hedge_keeps_real_changes_about_diff_truncation(line):
     from harness.classify import strip_truncation_hedge

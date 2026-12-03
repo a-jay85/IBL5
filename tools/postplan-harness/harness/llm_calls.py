@@ -88,7 +88,10 @@ def pr_copy_prompt(slug: str, cls: Classification, plan: PlanInfo, plan_excerpt:
     truncation_note = (
         "\n\nDIFF TRUNCATED: the DIFF above stops at the first "
         f"{PR_COPY_DIFF_CAP} characters of a longer diff. State no count that spans the "
-        "full diff (total files, total tests, total call sites); describe the scope in words."
+        "full diff (total files, total tests, total call sites); describe the scope in words. "
+        "This note is for you only: never mention the truncation, the diff's length or "
+        "'the files shown' in summary_md. The reviewer reads the full diff and flags such "
+        "a sentence as false, and the runner deletes it."
         if truncated else "")
     return (
         "Write the commit/PR copy for this branch.\n\n"

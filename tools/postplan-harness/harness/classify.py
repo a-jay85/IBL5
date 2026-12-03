@@ -1056,6 +1056,63 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     return new_body, True
 
 
+_TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
+_DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
+# A sentence may end inside up to three closers (`.**`, `.)`, `` .` ``). Lookbehinds
+# are fixed-width, so each closer count gets its own.
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?:(?<=[.!?])|(?<=[.!?][*_)`])|(?<=[.!?][*_)`]{2})|(?<=[.!?][*_)`]{3}))\s+")
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
+# Wording that says the copy itself saw only part of the diff.
+_HEDGE_CUE_RE = re.compile(
+    r"\b(?:this|the (?:summary|description)) "
+    r"(?:(?:covers?|reflects?|describes?) only|only (?:covers?|reflects?|describes?))\b"
+    r"|\bthis (?:summary|description)\b.*"
+    r"\b(?:files? shown|shown files?|visible (?:part|portion))\b"
+    r"|\b(?:summary|description) is based on\b"
+    # a sentence that only announces the truncation, or draws a "so this ..." from it
+    r"|^(?:note:\s*)?the diff (?:was|is) truncated"
+    r"(?=[.!?]?\s*$|[,;]\s*so (?:this|the (?:summary|description))\b)",
+    re.I)
+
+
+def _is_truncation_hedge(sentence: str) -> bool:
+    return all(r.search(sentence)
+               for r in (_TRUNC_WORD_RE, _DIFF_WORD_RE, _HEDGE_CUE_RE))
+
+
+def strip_truncation_hedge(body: str) -> tuple[str, int]:
+    """Drop PR-copy sentences that hedge about a truncated diff.
+
+    The Phase 2 writer sees a DIFF TRUNCATED note when the branch diff passes
+    PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
+    shown because the diff was truncated"). The fidelity reviewer reads the full
+    diff and flags every such sentence as a false body claim. A sentence counts
+    when it holds a `truncat*` word, the word `diff` and a `_HEDGE_CUE_RE` phrase.
+    The cues point at the copy itself ("this summary ... the files shown") or only
+    announce the truncation, so a real change description about diff truncation
+    survives. A line left with
+    only a bullet marker is removed. The runner calls this only when the prompt's
+    diff was truncated. Returns `(new_body, sentences_dropped)`.
+    """
+    out: list[str] = []
+    dropped = 0
+    for line in body.split("\n"):
+        # Split off the indent and list marker so dropping the first sentence keeps them.
+        prefix = _LINE_PREFIX_RE.match(line).group()
+        parts = _SENTENCE_SPLIT_RE.split(line[len(prefix):])
+        kept = [p for p in parts if not _is_truncation_hedge(p)]
+        if len(kept) == len(parts):
+            out.append(line)
+            continue
+        dropped += len(parts) - len(kept)
+        text = " ".join(kept)
+        if not text.strip():
+            continue
+        out.append(prefix + text)
+    return "\n".join(out), dropped
+
+
 # The runner's CLEARED sentinel. "covered by", never "verified by": the fidelity
 # reviewer's check 4c reads "verified by" as an unevidenced claim that a test run
 # happened, and its remediator then rewrote the line and dropped the sentinel (#2489).

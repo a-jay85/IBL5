@@ -277,6 +277,23 @@ function is_claude_word(k,    v) {
     if (bname(tv[k]) == "claude") return 1
     return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
 }
+# redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
+# <<<, >|, >&); 2>&1, >&2 and >&- carry their target inside the token.
+function redir_owns(k) { return (tx[k] ~ /[<>|&]$/ && (tt[k + 1] == "W" || tt[k + 1] == "X")) }
+# has_print: 1 when the words from k on hold --print, -p or a short-flag cluster holding p
+# (-pc) before a "--". Redirects with their targets and $(...)/<(...) groups are skipped.
+function has_print(k,    w) {
+    while (k <= ntk) {
+        if (tt[k] == "(") { k = skip_nested(k) + 1; continue }
+        if (tt[k] == "R") { k += redir_owns(k) ? 2 : 1; continue }
+        if (tt[k] != "W" && tt[k] != "X") return 0
+        w = tv[k]
+        if (w == "--") return 0
+        if (w == "--print" || w ~ /^-[A-Za-z]*p[A-Za-z]*$/) return 1
+        k++
+    }
+    return 0
+}
 function gather(j,    t) {
     while (j <= ntk) {
         t = tt[j]
@@ -570,7 +587,8 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
 function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
-        if (!((tt[i + 1] == "W" || tt[i + 1] == "X") && (tv[i + 1] == "-p" || tv[i + 1] == "--print"))) continue
+        if (tt[i] == "X" && is_timeout_tok(i) && is_claude_word(i + 1)) continue   # a CLAUDE-named timeout value
+        if (!has_print(i + 1)) continue
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }

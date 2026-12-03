@@ -943,6 +943,21 @@ FIX
 run_gate_noshfmt "$T/w_no_shfmt.sh"
 if [ "$RC" -eq 2 ] && grep -qF 'bin/install-shfmt' <<< "$OUT"; then pass w_no_shfmt
 else fail "w_no_shfmt (rc=$RC, want 2; output: $OUT)"; fi
+# backlog#2039. pass_line CASE LINE: a one-statement script LINE that must exit 0.
+pass_line() { printf '#!/bin/bash\n%s\n' "$2" > "$T/$1.sh"; expect "$1" "$T/$1.sh" 0; }
+# Phase 2: a claude call whose -p is not the next word is a call site.
+perm_hit_line perm_site_flag_before_print_fail 'timeout 60 claude --dangerously-skip-permissions -p "$p"' \
+    'permission: --dangerously-skip-permissions skips every permission check'
+perm_hit_line perm_site_print_long_late_fail 'timeout 60 claude --model m --print --tools default' \
+    'permission: tool value default turns on every built-in tool'
+perm_hit_line perm_site_no_timeout_late_print_fail 'claude --model m -p "$p"' 'no-timeout'
+perm_hit_line perm_site_cluster_fail 'timeout 60 claude -pc "$p"' 'unknown-flag: -pc'
+pass_line perm_site_version_pass 'claude --version'
+pass_line perm_site_mcp_list_pass 'claude mcp list'
+pass_line perm_site_after_dashdash_pass 'claude -- -p'
+printf '#!/bin/bash\ntimeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$p"\n' > "$T/perm_site_timeout_var_once.sh"
+run_gate --stats "$T/perm_site_timeout_var_once.sh"
+case "$OUT" in *" 1 call sites,"*) pass perm_site_timeout_var_once ;; *) fail "perm_site_timeout_var_once ($OUT)" ;; esac
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -689,6 +689,7 @@ bd_group_try() {
     # folding into a plan refuses a join that would pass PO_GROUP_CAP.
     if [ "$g_fold" = "-" ] || [ "${g_fold#fold:}" != "$g_fold" ]; then
         IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$((g_size + 1))" "${g_fold#fold:}")" || true
+        [ "$_mk" != "held" ] || return 1
         if [ "${g_fold#fold:}" != "$g_fold" ]; then
             [ "$_mk" = "fold" ] && [ "fold:$_ms" = "$g_fold" ] || return 1
         else
@@ -1008,6 +1009,18 @@ bd_cmd_burndown() {
             _ft_dep_only=1
         fi
         IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$_ft_paths" 1 "" "$_ft_dep_only")" || true
+        if [ "$_ft_kind" = "held" ]; then
+            local held_reason="overlap with queued plan $_ft_slug (claimed this run)"
+            printf '%-5s #%-5s %-3s %-4s %s\n' "SKIP" "$num" "$rank" "" "$held_reason"
+            skipped_rows="${skipped_rows}${num}	${held_reason}"$'\n'
+            if [ "$is_pair" -eq 1 ]; then
+                local p_rank_held
+                p_rank_held="$(awk -F'\t' -v n="$partner" '$1==n{print $2;exit}' <<< "$BD_REPORT_TSV")"
+                printf '%-5s #%-5s %-3s %-4s %s\n' "SKIP" "$partner" "${p_rank_held:-?}" "" "pair: with #$num"
+                skipped_rows="${skipped_rows}${partner}	pair: with #${num}"$'\n'
+            fi
+            continue
+        fi
         case "$_ft_kind" in
             fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug"
                   printf '%s\n' "$_ft_slug" >> "$BD_TMP/fold_claimed.txt" ;;
@@ -1827,10 +1840,10 @@ bd_has_dependents() {
 # `fold<TAB><slug>` when its hold key matches and its `## Backlog issues` count
 # plus <members> (default 1, the pick's own issues) stays within PO_GROUP_CAP.
 # An entry that would fold but has dependents prints `dep<TAB><slug>` instead.
-# Prints nothing when no entry qualifies. A fold slug listed in
-# $BD_TMP/fold_claimed.txt is passed over unless it equals <own>, the slug the
-# calling row already claimed. A non-empty 4th argument skips every unstarted
-# entry (pairs never fold).
+# Prints nothing when no entry qualifies. An unstarted entry listed in
+# $BD_TMP/fold_claimed.txt prints `held<TAB><slug>`, unless it equals <own>, the
+# slug the calling row already claimed. A non-empty 4th argument skips every
+# other unstarted entry (pairs never fold).
 bd_fold_target() {
     local paths="$1" members="${2:-1}" own="${3:-}" dep_only="${4:-}" entry name plan files n
     [ -d "$BD_QUEUE_DIR" ] || return 0
@@ -1848,11 +1861,16 @@ bd_fold_target() {
             printf 'dep\t%s\n' "$name"
             return 0
         fi
+        # Another row is already re-planning this entry, so this issue must wait.
+        # Pairs, hold keys and the cap do not change that.
+        if [ "$name" != "$own" ] && grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null; then
+            printf 'held\t%s\n' "$name"
+            return 0
+        fi
         [ -z "$dep_only" ] || continue
         [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || continue
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || continue
-        [ "$name" = "$own" ] || ! grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null || continue
         if bd_has_dependents "$name"; then
             printf 'dep\t%s\n' "$name"
             return 0

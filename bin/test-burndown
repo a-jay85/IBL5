@@ -1055,13 +1055,25 @@ grep -qE '^PICK +#80 .*fold-into q-alpha' <<< "$OUT" && ok "FOLD4: #80 claims q-
 FOLD4_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
 [ "$(jq -r '.items[] | select(.issue_num == 81) | .fold_into' "$FOLD4_LEDGER" 2>/dev/null)" = "" ] \
     && ok "FOLD4: #81 does not fold into the claimed plan" || fail "FOLD4: #81 folded twice (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with queued plan q-alpha' <<< "$OUT" && ok "FOLD4: #81 waits on the claimed plan" || fail "FOLD4: #81 not held (got: $OUT)"
 
 # FOLD5: a live fold in an --after ledger keeps the slug claimed.
 cp "$FOLD4_LEDGER" "$T/fold5-prior.json"
 jq '.items |= map(select(.issue_num == 80))' "$T/fold5-prior.json" > "$T/fold5-after.json"
 OUT="$(bd_b --after "$T/fold5-after.json" 2>&1)"; RC=$?
-grep -qE '^PICK +#81 ' <<< "$OUT" && ok "FOLD5: #81 PICK after #80" || fail "FOLD5: #81 PICK (got: $OUT)"
+grep -qE 'SKIP +#81 .*overlap with queued plan q-alpha' <<< "$OUT" && ok "FOLD5: --after claim holds #81" || fail "FOLD5: #81 not held (got: $OUT)"
 ! grep -qF 'fold-into q-alpha' <<< "$OUT" && ok "FOLD5: --after claim blocks a second fold" || fail "FOLD5: folded twice (got: $OUT)"
+
+# FOLD4b: a group join whose merged paths reach another row's claimed plan is refused.
+printf '# GRP triage\n\n## P2 (3)\n\n- [#80](u80) Fold one — ref\n- [#82](u82) Other — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2),$(grp_issue 82 bin/p1 bin/p2),$(grp_issue 81 bin/p1 bin/p2 bin/f3 bin/f4)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE 'SKIP +#81 .*overlap with #82' <<< "$OUT" && ! grep -qE '^GROUP +#81' <<< "$OUT" && ok "FOLD4b: join into claimed plan refused" || fail "FOLD4b: #81 joined (got: $OUT)"
+printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
 
 # FOLD6: a row may still take a group member into the plan it claimed itself.
 cat > "$T/fx/issues.json" <<JSON

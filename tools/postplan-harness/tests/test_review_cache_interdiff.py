@@ -268,7 +268,7 @@ class _DeltaGh:
     def pr_body_fresh(self):
         return "fresh body"
 
-    def post_review_findings(self, pr, sha, title, findings):
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False):
         self.findings_posts.append((pr, sha, title, list(findings)))
 
     def post_review_summary(self, pr, title, body):

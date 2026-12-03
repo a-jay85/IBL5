@@ -45,7 +45,7 @@ func bestDepthPos(p bundle.Player) string {
 // stats zero), a PID index over those rows (roster-metadata lookups; stats are
 // event-derived by aggregateBoxes), the eligible-roster candidate pool for
 // substitutions, and the live energy/minutes maps (seeded to each eligible
-// player's Stamina ceiling / 0 seconds). GameMIN is now accumulated
+// player's tip-off energy (Stamina, +0xDFC) / 0 seconds). GameMIN is now accumulated
 // on-court time finalized at game end (see finalizeMinutes) — every player,
 // starter or bench, begins at 0; only seconds actually spent on court count.
 func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamState {
@@ -82,7 +82,7 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 		t.byPID[p.PID] = box
 
 		// Eligible players (can play) form the substitution candidate pool and
-		// get live energy/minutes tracking seeded at their Stamina / 0.
+		// get live energy/minutes tracking seeded at their tip-off energy (Stamina, +0xDFC) / 0.
 		if p.DCCanPlayInGame != 0 {
 			t.roster = append(t.roster, p)
 			t.playerByPID[p.PID] = p
@@ -92,7 +92,7 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 	}
 
 	// Starters' live energy/fatigue come from the seeded map (energy = Stamina at
-	// tip-off; fatigue ≈ 1.0 under the current curve).
+	// tip-off; fatigueFactor is 1.0 at every energy).
 	for i := range t.players {
 		t.refreshOnCourt(&t.players[i])
 	}

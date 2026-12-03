@@ -39,6 +39,9 @@
 #                      bin/plan-now and bin/watch-automouse-plan want truncation,
 #                      and splitting one ping into three DMs would be worse.
 #                      With --chunk, exit 0 means EVERY chunk was delivered.
+#   --inbox-only       write the message to the inbox below and send nothing to
+#                      Discord: no recipient needed, no sent-log line. For notes
+#                      the owner may read but never needs pinged about.
 #
 # Routing: owner recipient + no --raw + readable webhook file → the #dev channel
 # webhook (#errors with --error); anything else → the IBLbot DM path. Test seams:
@@ -85,6 +88,7 @@ WEBHOOK_FILE="${DISCORD_DM_WEBHOOK_FILE:-$HOME/.iblbot-dev-webhook-url}"
 ERRORS_WEBHOOK_FILE="${DISCORD_DM_ERRORS_WEBHOOK_FILE:-$HOME/.iblbot-errors-webhook-url}"
 OWNER_ID="283183467804491776"
 ERROR=0
+INBOX_ONLY=0
 SPOOL="${DISCORD_DM_SPOOL:-$HOME/.claude/discord-dm-spool.log}"
 ID_FILE="$HOME/.iblbot-dm-id"
 
@@ -105,7 +109,8 @@ while [ $# -gt 0 ]; do
         --route)       ROUTE="${2:-}"; shift 2 ;;
         --raw)         RAW=1; shift ;;
         --error)       ERROR=1; shift ;;
-        -h|--help)     sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --inbox-only)  INBOX_ONLY=1; shift ;;
+        -h|--help)     sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -)             MSG=$(cat); shift ;;
         --)            shift; MSG="$*"; break ;;
         -*)            echo "discord-dm: unknown option $1" >&2; exit 2 ;;
@@ -141,7 +146,7 @@ fi
 if [ "$RAW" = 0 ] && [ -z "$TO" ] && [ -f "$ID_FILE" ]; then
     TO=$(tr -dc '0-9' < "$ID_FILE")
 fi
-if [ "$RAW" = 0 ] && [ -z "$TO" ]; then
+if [ "$RAW" = 0 ] && [ -z "$TO" ] && [ "$INBOX_ONLY" = 0 ]; then
     cat >&2 <<EOF
 discord-dm: no recipient. Set one of:
   --to <snowflake>          per-call
@@ -344,6 +349,8 @@ send_webhook_one() { # message
 # post on this exit code, so a half-delivered remedy MUST NOT report success. On the
 # first failed chunk we stop and fall through to the spool, which writes the whole
 # original message — never the surviving fragment.
+# --inbox-only sends nothing: the loop below runs zero times.
+[ "$INBOX_ONLY" = 0 ] || CHUNKS=()
 TOTAL=${#CHUNKS[@]}
 [ "$TOTAL" -gt 1 ] && say "message exceeds the cap — sending $TOTAL chunks"
 DELIVERED=1
@@ -439,6 +446,11 @@ log_sent() {
 }
 
 { resolve_target; } >/dev/null 2>&1 || { KIND="dm"; CALLER="unknown"; }
+if [ "$INBOX_ONLY" = 1 ]; then
+    # The inbox is the whole point here, so a failed write must exit non-zero.
+    { log_inbox inbox; } >/dev/null 2>&1 || exit 1
+    exit 0
+fi
 if [ "$DELIVERED" = 1 ]; then
     { log_sent; } >/dev/null 2>&1 || true
     { log_inbox "$KIND"; } >/dev/null 2>&1 || true

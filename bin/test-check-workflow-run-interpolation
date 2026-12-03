@@ -40,6 +40,28 @@ run_case() {
   expect "$1" "$2" "$rc"
 }
 
+# expr_case <name> <want-exit> <expression>  -> wraps it in a one-line run body (line 7).
+expr_case() {
+  run_case "$1" "$2" "$(write_wf "name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo \"\${{ $3 }}\"")"
+}
+
+# steps_case <name> <want-exit> <steps>  -> wraps steps (6-space indent, from line 7) in one job.
+steps_case() {
+  run_case "$1" "$2" "$(write_wf "name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+$3")"
+}
+
 # --- bad: env.VRCTX in a block run ---------------------------------------------
 f="$(write_wf 'name: t
 on: [workflow_call]
@@ -280,7 +302,7 @@ jobs:
     steps:
       - name: A
         run: |
-          echo ${{ github.event.inputs.x }} ${{ steps.a.outputs.env }}')"
+          echo ${{ needs.a.outputs.inputs.x }} ${{ steps.a.outputs.env }}')"
 run_case "skips dotted prefix" 0 "$f"
 
 # --- one report per offending line ----------------------------------------------
@@ -475,6 +497,174 @@ jobs:
     steps:
       - run: echo ${{ github.event.pull_request.number }}')"
 run_case "trigger: on: [pull_request] keeps github.* allowed" 0 "$f"
+
+# --- expression extraction and canonical env/inputs pass (ADR-0188 addendum 2026-12-02) ---
+expr_case "flags env.FOO inside a }-holding format()" 1 "format('{0}', env.FOO)"
+expr_case "flags mixed-case Env.FOO" 1 "Env.FOO"
+expr_case "flags bracket env[ 'FOO' ]" 1 "env[ 'FOO' ]"
+f="$(write_wf 'name: t
+on:
+  workflow_dispatch:
+    inputs:
+      flag:
+        type: boolean
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ Inputs.Flag }}"')"
+run_case "passes mixed-case boolean Inputs.Flag" 0 "$f"
+f="$(write_wf 'name: t
+on: pull_request_target
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ format('"'"'{0}'"'"', github.sha) }}"')"
+run_case "strict mode flags a }-holding expression" 1 "$f"
+grep -qF -- "format('{0}', github.sha)" <<< "$out" \
+  || h_fail "strict report names the whole expression" "got: $out"
+
+# --- deny-list: every entry and every spelling fails ---
+deny_forms=(
+  github.head_ref github.event.issue.title github.event.issue.body
+  github.event.pull_request.title github.event.pull_request.body
+  github.event.pull_request.head.ref github.event.pull_request.head.label
+  github.event.pull_request.head.repo.default_branch github.event.comment.body
+  github.event.review.body github.event.review_comment.body
+  "github.event.pages[0].page_name" "github.event.commits[0].message"
+  "github.event.commits.*.author.email" "github.event.commits[1].author.name"
+  github.event.head_commit.message github.event.head_commit.author.email
+  github.event.head_commit.author.name github.event.discussion.title github.event.discussion.body
+  github.event.workflow_run.head_branch github.event.workflow_run.display_title
+  github.event.workflow_run.head_commit.message "github.event.workflow_run.pull_requests[0].head.ref"
+  github.event.check_suite.head_branch github.event.check_run.check_suite.head_branch
+  github.event.workflow_job.head_branch github.event.client_payload.sim github.event.inputs.x
+  github.ref github.ref_name github.event.ref github.event.label.name
+  github.event.release.name github.event.release.body github.event.release.tag_name
+  "github['head_ref']" "github.event['pull_request']['title']" "github [ 'head_ref' ]"
+  "GitHub.Head_Ref" "github . head_ref" "format('{0}', github.head_ref)"
+  github "toJSON(github)" "toJSON(github.event)" "toJSON(github.event.pull_request)"
+  "github.event.*.body" "fromJSON(toJSON(github)).head_ref"
+  "github.event.commits[github.run_attempt].message"
+  "contains(github.event.pull_request.title, 'x')"
+  github.event.head_commit.committer.name "github.event.commits[0].committer.email"
+  github.event.changes.title.from github.event.answer.body
+  github.event.pull_request.head.repo.description github.event.pull_request.head.repo.homepage
+  github.event.workflow_run.head_repository.description
+  github.event.workflow_run.head_repository.homepage
+)
+for x in "${deny_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
+
+# --- near-misses: trusted fields stay allowed in every spelling ---
+allow_forms=(
+  github.base_ref github.event.before github.event.pull_request.base.sha
+  github.event.pull_request.number github.event.repository.default_branch
+  github.event_name github.repository github.run_attempt github.run_id
+  github.server_url github.sha github.workspace github.event.pull_request.head.sha
+  job.status matrix.os runner.os secrets.GITHUB_TOKEN steps.github.outputs.head_ref
+  "format('github.head_ref {0}', github.sha)" "github['sha']" "github . sha"
+  "github.event.workflow_run.pull_requests[0].number"
+  github.event.pull_request.head.repo.full_name
+  github.event.workflow_run.head_repository.full_name
+)
+for x in "${allow_forms[@]}"; do expr_case "allows $x" 0 "$x"; done
+
+f="$(write_wf 'name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "echo ${{ github.head\u005fref }}"')"
+run_case "flags a \\u005f escape that spells a denied field" 1 "$f"
+f="$(write_wf 'name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: "echo ${{ format('"'"'\x27{0}\x27'"'"', github.sha) }}"')"
+run_case "flags a \\x27 escape that reopens a literal" 1 "$f"
+# Not checked: a YAML escape that spells the ${{ opener itself, such as \u0024{{.
+# The gate never sees an expression there. See the ADR-0188 addendum 2026-12-02.
+
+f="$(write_wf 'name: c
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "${{ github.head_ref }}"')"
+run_case "denies github.head_ref in a composite action" 1 "$f"
+for tok in ":6:" "untrusted event data" "deny-list entry github.head_ref"; do
+  grep -qF -- "$tok" <<< "$out" || h_fail "composite deny report names $tok" "got: $out"
+done
+
+# --- body shapes: script:, scalar styles, key spellings, flow, split and aliased values ---
+steps_case "denies untrusted data in a github-script script: body" 1 '      - uses: actions/github-script@v7
+        with:
+          script: |
+            core.info("${{ github.event.issue.title }}")'
+grep -qF -- "script: body" <<< "$out" || h_fail "script: report names the body key" "got: $out"
+steps_case "allows github.repository in a script: body" 0 '      - uses: actions/github-script@v7
+        with:
+          script: core.info("${{ github.repository }}")'
+steps_case "scans a |2 body" 1 '      - run: |2
+           echo "${{ github.head_ref }}"'
+steps_case "scans a >- body" 1 '      - run: >-
+          echo
+          "${{ github.head_ref }}"'
+steps_case "scans a multi-line plain run value" 1 '      - run: echo
+          "${{ github.head_ref }}"'
+steps_case "scans a run value that starts on the next line" 1 '      - run:
+          echo "${{ github.head_ref }}"'
+steps_case "scans a quoted run key" 1 '      - "run": echo "${{ github.head_ref }}"'
+steps_case "scans a run key after a wide dash gap" 1 '      -   run: echo "${{ github.head_ref }}"'
+steps_case "scans a flow-style step" 1 '      - {name: x, run: "echo ${{ github.head_ref }}"}'
+steps_case "scans a flow-style step that wraps to the next line" 1 '      - { run: "echo
+          ${{ github.head_ref }}" }'
+steps_case "still scans a run: key nested under an empty run: key" 1 '      - run:
+          run: echo ${{ env.A }}'
+steps_case "joins an expression split across lines" 1 '      - run: |
+          echo "${{
+            github.head_ref }}"'
+grep -qF -- ":8:" <<< "$out" || h_fail "split expression reported at its start line" "got: $out"
+steps_case "flags an expression left open at body end" 1 '      - run: |
+          echo "${{ github.head_ref
+      - run: echo done'
+f="$(write_wf 'name: t
+on: [workflow_call]
+env:
+  S: &s echo hi
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: *s')"
+run_case "flags a run: value that is a YAML alias" 1 "$f"
+f="$(write_wf 'name: t
+on: [workflow_call]
+defaults:
+  run:
+    shell: bash
+    working-directory: ${{ env.WD }}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok')"
+run_case "leaves a defaults: run: mapping out of scope" 0 "$f"
+steps_case "leaves a sibling env: block out of scope" 0 '      - run: echo "$REF"
+        env:
+          REF: ${{ github.head_ref }}'
+steps_case "leaves with: and if: out of scope" 0 '      - uses: actions/checkout@v4
+        if: ${{ github.head_ref != '"''"' }}
+        with:
+          ref: ${{ github.head_ref }}'
+
+help_out="$("$CHECK" --help)"
+grep -qF -- "untrusted github.* event fields" <<< "$help_out" \
+  || h_fail "--help names the deny-list" "got: $help_out"
 
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?

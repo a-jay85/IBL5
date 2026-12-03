@@ -274,3 +274,7 @@ services:
         class: PHPStanRules\BanDirectSeasonConstructionInFactoryRule
         tags:
             - phpstan.rules.rule
+    -
+        class: PHPStanRules\RequireMockSignatureMatchesRule
+        tags:
+            - phpstan.rules.rule

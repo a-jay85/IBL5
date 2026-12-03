@@ -1,6 +1,6 @@
 ---
 description: CI runs the shell harness scripts in parallel through bin/run-shell-harnesses, with each harness still named on its own line in tests.yml.
-last_verified: 2026-10-03
+last_verified: 2026-12-02
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.
@@ -24,6 +24,10 @@ Add `bin/run-shell-harnesses`, which takes a list of harness scripts and runs th
 The workflow replaces the per-harness steps with one step that calls the runner. Every harness still appears on its own line in that step, so `bin/check-plan` gate [G] can still find each harness named in a workflow file. The list starts with the slowest harnesses so the workers pack well. A harness that cannot share the runner keeps its own serial step. Three harnesses do this today. `bin/test-bug-pipeline-e2e` exercises a real `lsof` port guard. `bin/test-burndown` and `bin/test-burndown-loop` each need a scrubbed environment from `env -i`.
 
 `bin/test-pr-cycle` and `bin/test-digest-dm-build` each assert that they are wired into CI exactly once. Both now match the harness name as an indented line in the runner's argument list. The order check in `bin/test-pr-cycle` is gone, because parallel runs have no fixed order.
+
+## Addendum — harness matrix and isolated job (2026-12-02) <!-- slop-ok -->
+
+Original figure: the Decision had one step call the runner, with the harness list written in `.github/workflows/tests.yml`, and three harnesses in serial steps. Today's figure: the list lives in `.github/workflows/harness-legs.txt`, a 3-leg matrix job runs it, and the `harness-tests-isolated` job has 8 serial steps. What changed: PR #3784 split the harness job across runners, which adopts the matrix option rejected below, and PR #4038 added a `harness-select` job that runs only the harnesses a PR can affect. The wiring checks in `bin/test-pr-cycle` and `bin/test-digest-dm-build` now read `harness-legs.txt`.
 
 ## Alternatives Considered
 

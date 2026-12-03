@@ -19,8 +19,9 @@ func (t *teamState) refreshOnCourt(oc *onCourt) {
 // drainAndRecover applies one possession's worth of energy change and minutes.
 // Every on-court player loses `step` energy (unfloored — energy may go negative)
 // and accrues `step` seconds of playing time; every other eligible (bench)
-// player recovers `step × recoveryMultiple` energy, capped at their Stamina
-// ceiling. On-court entries' live energy/fatigue are then refreshed.
+// player recovers `step × recoveryMultiple` energy with no ceiling: JSB's pl-0014
+// capture shows bench energy far above tip-off (idx 542 at 4072, tip-off 593).
+// On-court entries' live energy/fatigue are then refreshed.
 //
 // Both teams' on-court fives are on the floor for every possession, so simGame
 // calls this for offense and defense each trip.
@@ -37,9 +38,6 @@ func (t *teamState) drainAndRecover(step int) {
 			continue
 		}
 		e := t.energy[pid] + float64(step*recoveryMultiple)
-		if ceiling := float64(t.playerByPID[pid].Stamina); e > ceiling {
-			e = ceiling
-		}
 		t.energy[pid] = e
 	}
 	for i := range t.players {
@@ -47,7 +45,7 @@ func (t *teamState) drainAndRecover(step int) {
 	}
 }
 
-// restoreFull resets every eligible player to their Stamina ceiling regardless
+// restoreFull resets every eligible player to their tip-off energy (Stamina, +0xDFC) regardless
 // of on/off court — the halftime full-energy restore, applied at the start of
 // period 3.
 func (t *teamState) restoreFull() {

@@ -851,6 +851,8 @@ shell_new_bin_help() {
         [ -f "$path" ] && [ -x "$path" ] || continue
         hdr=$(head -c 2 "$path" 2>/dev/null) || continue
         [ "$hdr" = "#!" ] || continue
+        # The list line is later split on whitespace, so such a name cannot be passed through it.
+        case "$path" in *[[:space:]]*) shell_note "deferred to CI: new bin/ name has whitespace: $path"; continue ;; esac
         names[${#names[@]}]="${path#bin/}"
     done < "$added"
     rm -f "$added"

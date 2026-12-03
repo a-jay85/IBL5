@@ -488,6 +488,17 @@ case_shell_new_bin_help_ignores_nonscripts() {
     want_runs
 }
 
+case_shell_new_bin_help_defers_whitespace_name() {
+    shell_case
+    bin_help_stub
+    add_script "bin/my tool"
+    add_script bin/brand-new
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-bin-help:brand-new"
+    want_out "deferred to CI: new bin/ name has whitespace: bin/my tool"
+}
+
 case_shell_new_bin_help_red_fails() {
     shell_case
     bin_help_stub
@@ -3219,6 +3230,7 @@ case_shell_budget_unset
 case_shell_new_bin_help
 case_shell_new_bin_help_skips_edits
 case_shell_new_bin_help_ignores_nonscripts
+case_shell_new_bin_help_defers_whitespace_name
 case_shell_new_bin_help_red_fails
 case_shell_budget_empty
 case_shell_budget_rejects_bad

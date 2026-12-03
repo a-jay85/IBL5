@@ -58,9 +58,10 @@ func decodePl0036Record(inRaw, outRaw json.RawMessage) (pl0036In, pl0036Out, err
 // exactly the three captured raw draws, in order, and that the three values it
 // returns equal the three values JSB stored, bit for bit. It also pins that JSB
 // runs the routine only with the fast-break flag set, the branch the engine
-// models on every defensive board, and that the routine returns its
-// string-buffer argument (the third argument) in the return register. It pins
-// the DrawSites label too, so the replay matches the JSB draw log's wrapper tag.
+// takes on a defensive board when the rebound-follow roll passes, and that the
+// routine returns its string-buffer argument (the third argument) in the return
+// register. It pins the DrawSites label too, so the replay matches the JSB draw
+// log's wrapper tag.
 func TestTracePinnedPl0036DefensiveReboundTextDraws(t *testing.T) {
 	if got := DrawSites["sim.defensiveReboundTextDraws"]; got != "FUN_005c6100" {
 		t.Fatalf("DrawSites[sim.defensiveReboundTextDraws] = %q, want FUN_005c6100", got)

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/result"
-	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // --- J24 §1d: steal-gating partition (faithful code-7 routing) --------------
@@ -212,14 +211,14 @@ func TestDRBPushClassStepRange(t *testing.T) {
 
 // TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal is the Phase-3
 // negative-path pin: a made-shot ending must return possNormal (no break
-// armed), and a clean defensive-rebound ending must return possDRB — NOT
-// possSteal. This distinguishes the two arming endings the old bool fbNext
-// collapsed together.
+// armed), and a defensive-rebound ending whose rebound-follow roll passes must
+// return possDRB — NOT possSteal. This distinguishes the two arming endings the
+// old bool fbNext collapsed together.
 func TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal(t *testing.T) {
 	var seenMadeNormal, seenDRBNotSteal bool
 	for seed := uint64(1); seed <= 400; seed++ {
 		offense, defense := twoTeams()
-		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
+		gs := &gameState{rng: seededReplay(t, seed), period: 1, clock: 500}
 		outcome := possession(gs, offense, defense, 0, possNormal)
 		dreb, steal, made := classifyEnding(gs.events)
 		switch {
@@ -229,13 +228,19 @@ func TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal(t *testing.T) {
 			}
 			seenMadeNormal = true
 		case dreb:
-			if outcome != possDRB {
-				t.Fatalf("seed %d: defensive-rebound ending returned %v, want possDRB", seed, outcome)
+			want, ok := drbEndingOutcome(gs.rng)
+			if !ok {
+				t.Fatalf("seed %d: defensive-rebound ending took no rebound-follow roll", seed)
+			}
+			if outcome != want {
+				t.Fatalf("seed %d: defensive-rebound ending returned %v, want %v", seed, outcome, want)
 			}
 			if outcome == possSteal {
 				t.Fatalf("seed %d: defensive-rebound ending returned possSteal", seed)
 			}
-			seenDRBNotSteal = true
+			if outcome == possDRB {
+				seenDRBNotSteal = true
+			}
 		}
 	}
 	if !seenMadeNormal {

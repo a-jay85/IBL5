@@ -318,11 +318,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			}
 			if !made {
 				gs.creditBlock(offense, defense, bh, def)
-				if cont, next := gs.rebound(offense, defense, periodIdx); cont {
+				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				if cont {
 					bh = next
 					continue
 				}
-				return possDRB // defensive rebound → DRB-push fast-break pending
+				return reboundOutcome(armed) // defensive rebound → DRB-push fast break pending when the roll passes
 			}
 			return possNormal // made shot
 		case outcome3pt:
@@ -345,11 +346,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				gs.threePtDiag.Add(float64(bh.D80), netTerm, blockTerm, made, fatigueFactor(bh.Stamina), sv)
 			}
 			if !made {
-				if cont, next := gs.rebound(offense, defense, periodIdx); cont {
+				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				if cont {
 					bh = next
 					continue
 				}
-				return possDRB // defensive rebound → DRB-push fast-break pending
+				return reboundOutcome(armed) // defensive rebound → DRB-push fast break pending when the roll passes
 			}
 			return possNormal // made shot
 		case outcomeFoul:
@@ -443,9 +445,10 @@ func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender o
 }
 
 // rebound resolves a missed-shot rebound. It returns (offensiveRetained,
-// newHandler): when true, the offense kept the ball and newHandler continues the
-// trip; when false, the defense rebounded and the possession ends.
-func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt) {
+// newHandler, armed): when offensiveRetained is true, the offense kept the ball
+// and newHandler continues the trip; when false, the defense rebounded and the
+// possession ends, and armed reports whether the board armed the fast break.
+func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt, bool) {
 	offStr := teamReboundStrength(offense, true)
 	defStr := teamReboundStrength(defense, false)
 	// L1 gate-1 decomposition instrument (ADR-0057/0058): record the linear gate-2, the
@@ -460,22 +463,27 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	// gate-1 value, which is 100 × the probability orebProb returns.
 	if offenseWinsBoard(reboundTeamRollDraw(gs.rng), 100*gs.orebProb(offStr, defStr)) {
 		reb := selectRebounder(offense, true, gs.rng)
+		// JSB takes the rebound-follow roll on an offensive board too. Its
+		// branches there (the tip-in path at or below the cut, the retention
+		// roll and its play-by-play draws above it) are not ported yet, so the
+		// engine only consumes the roll.
+		_ = reboundFollowRoll(gs.rng)
 		gs.emit(result.Event{
 			Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
 			TeamID: offense.teamID, PlayerID: reb.PID, OffensiveRebound: true,
 		})
-		return true, reb
+		return true, reb, false
 	}
 	reb := selectRebounder(defense, false, gs.rng)
-	// The engine arms the fast break on every defensive board (the caller
-	// returns possDRB), so the three play-by-play draws JSB makes on that
-	// branch run here every time. JSB first takes a separate roll and skips
-	// these draws when it lands at or below 0.06; the engine does not take
-	// that roll yet.
-	defensiveReboundTextDraws(gs.rng)
+	// A roll above the cut arms the fast break and runs the three
+	// play-by-play draws; at or below it JSB skips both.
+	armed := reboundFollowRoll(gs.rng)
+	if armed {
+		defensiveReboundTextDraws(gs.rng)
+	}
 	gs.emit(result.Event{
 		Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
 		TeamID: defense.teamID, PlayerID: reb.PID, OffensiveRebound: false,
 	})
-	return false, onCourt{}
+	return false, onCourt{}, armed
 }

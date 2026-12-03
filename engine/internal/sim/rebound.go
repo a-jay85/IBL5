@@ -258,6 +258,32 @@ func rebounderSlot(cum [6]float64, r *rng.RNG) int {
 	return pick
 }
 
+// reboundFollowThreshold is the cut the rebound-follow roll must pass. On a
+// defensive board a roll above it arms the fast break; at or below it the
+// board arms nothing.
+const reboundFollowThreshold = 0.06
+
+// reboundFollowRoll is the uniform roll JSB takes on every rebound, after the
+// rebounder pick and before any play-by-play draws (parity row pl-0025). Its
+// one draw comes from FUN_005c6100 and reads r.Raw(), so a replay logs api
+// "raw" under the wrapper label the JSB draw log uses. The draw is scaled to
+// [0, 1) as raw × 1/32768. It returns true when the roll lies strictly above
+// reboundFollowThreshold. The raw cut sits at 1966.08, so float rounding
+// cannot move a draw across it.
+func reboundFollowRoll(r *rng.RNG) bool {
+	return float64(r.Raw())*(1.0/(rng.RawMax+1)) > reboundFollowThreshold
+}
+
+// reboundOutcome maps a defensive board to the possession outcome: possDRB
+// arms the fast break for the next possession only when the rebound-follow
+// roll passed; otherwise the board ends the trip with the flag clear.
+func reboundOutcome(armed bool) possOutcome {
+	if armed {
+		return possDRB
+	}
+	return possNormal
+}
+
 // defensiveReboundTextDraws ports the RNG use of the routine JSB runs after a
 // defensive rebound that arms the fast break, to write the board's play-by-play
 // lines (parity row pl-0036). It makes three raw draws, each scaled to [0, 1)

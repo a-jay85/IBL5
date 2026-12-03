@@ -5007,6 +5007,20 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         raw_before_round = ""  # pinned to attempt 0; used for the per-round restore
         gate_denial = ""  # set by a local-gate denial; fed to the retry's fixer
         _md_round_start = ""  # the Merge danger round-start body; empty reads as no line
+        pushed_shas: list[str] = []  # non-empty once a push this round reached the remote
+
+        def _round_push():
+            # The same retrying push Phase 2 and both Phase 7 pushes (BEHIND, ci-fix)
+            # use, so a master that moved during the review + fix span gets one clean
+            # rebase per attempt instead of ending the loop on the hook's
+            # "does not contain origin/master".
+            pushed = _push_with_gate_fix(git, log, "phase5.5", llm=llm, worktree=worktree,
+                                         out_dir=out_dir, res=res, gh=gh,
+                                         pr=(pr if isinstance(git, LiveGit) else None))
+            if pushed:
+                pushed_shas.append(pushed)
+            return pushed
+
         # The retry lives INSIDE the iteration, so a retry can never advance round_num
         # and the fixer spawn count stays bounded at 2 * MAX_FIDELITY_ROUNDS.
         for attempt in range(_MAX_ROUND_RETRIES + 1):
@@ -5027,22 +5041,13 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     master_sha, log=log,
                     commit=lambda msg: _commit_with_gate_fix(
                         git, worktree, msg, log, phase="phase5.5", llm=llm, res=res, ledger=True),
-                    # The same retrying push Phase 2 and both Phase 7 pushes (BEHIND, ci-fix) use, so a master that
-                    # moved during the review + fix span gets one clean rebase per
-                    # attempt instead of ending the loop on the hook's
-                    # "does not contain origin/master".
-                    push=lambda: _push_with_gate_fix(git, log, "phase5.5", llm=llm,
-                                                     worktree=worktree, out_dir=out_dir,
-                                                     res=res, gh=gh,
-                                                     pr=(pr if isinstance(git, LiveGit) else None)),
+                    push=_round_push,
                     pr_number=pr, model=model, work_list=work, outcome=outcome,
                     withheld=withheld, prior_denial=gate_denial)
             except HarnessError as e:
-                try:
-                    _landed = git.head() != head_before
-                except Exception:  # noqa: BLE001 - any doubt keeps the Manual Testing-only path
-                    _landed = True
-                _dropped = (not _landed) and _restore_round_body(
+                # Only a successful push lands a fix: a local commit the remote never
+                # saw leaves the fixer's body edits describing nothing on the PR.
+                _dropped = (not pushed_shas) and _restore_round_body(
                     gh, pr, raw_before_round, out_dir=out_dir, round_num=round_num,
                     attempt=attempt, log=log, why=e.kind)
                 if not _dropped and raw_before_round and "## Manual Testing" in raw_before_round:

@@ -252,7 +252,7 @@ def test_thread_ingestion_site_propagates_pause(tmp_path):
 # --- harness/review.py --------------------------------------------------------
 
 class _NullGh:
-    def post_review_findings(self, pr, sha, title, findings): pass
+    def post_review_findings(self, pr, sha, title, findings, covers_head=False): pass
     def post_review_summary(self, pr, title, body): pass
 
 

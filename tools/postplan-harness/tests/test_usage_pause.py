@@ -615,7 +615,7 @@ class FakeGh:
         self._rec("post_review_summary", pr, title, body)
         return {"posted": len(self.calls)}
 
-    def post_review_findings(self, pr, head_sha, title, findings):
+    def post_review_findings(self, pr, head_sha, title, findings, covers_head=False):
         self._rec("post_review_findings", pr, head_sha, title)
         return {"posted": len(self.calls)}
 

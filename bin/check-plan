@@ -1533,8 +1533,9 @@ fi
 # position only (the whole-word form is ~184 prose false positives). Skipped on
 # an unbalanced fence, which gate [F] already rejects. Measured 2026-11-16 on
 # the 2580-plan corpus: 15 entries in 5 plans, all shipped.
-# Second clause (a-jay85/IBL5-backlog#2032): a paren group that opens with a
-# spaced "read only", e.g. `path` (read only). CF_EXEMPT_PATTERN honors only
+# Second clause (a-jay85/IBL5-backlog#2032, #2133): a spaced "read only" clause
+# in any position, e.g. `path` (read only), `path` (anchor; read only) or
+# `path`: read only. CF_EXEMPT_PATTERN honors only
 # read-?only, so that entry parses must-appear the same way. Detection lives in
 # cf_spaced_readonly_entries; the lib parser and Phase 5.0 stay as they are.
 if ! cf_fence_unbalanced "$PLAN_FILE"; then
@@ -1546,7 +1547,7 @@ if ! cf_fence_unbalanced "$PLAN_FILE"; then
     _crs_paths=$(cf_spaced_readonly_entries "$PLAN_FILE")
     while IFS= read -r _crs_path; do
         [ -n "$_crs_path" ] || continue
-        viol "[CR] ## Critical Files entry \`$_crs_path\` opens a parenthesized group with a spaced \"read only\". Post-plan Phase 5.0 honors only the hyphenated spelling, so this entry parses must-appear and holds post-plan arming condition (3) when the PR leaves the file untouched. Write \`$_crs_path\` (read-only), or reword the annotation if the file is an edit target."
+        viol "[CR] ## Critical Files entry \`$_crs_path\` carries a spaced \"read only\" marker, inside or outside parentheses. Post-plan Phase 5.0 honors only the parenthesized hyphenated spelling, so this entry parses must-appear and holds post-plan arming condition (3) when the PR leaves the file untouched. Write \`$_crs_path\` (read-only), or reword the annotation if the file is an edit target."
     done <<<"$_crs_paths"
 fi
 

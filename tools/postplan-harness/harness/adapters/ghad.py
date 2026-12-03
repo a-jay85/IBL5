@@ -39,6 +39,13 @@ PRF_LIB = ARMABLE_LIB.parent / "post-review-findings.sh"
 # phase modules. tests/test_fidelity_carryforward.py asserts the two stay equal.
 PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
 
+# Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
+# phase modules. tests/test_sticky_summary_upsert.py asserts the two stay equal.
+CI_SURVIVOR_MARKER = "<!-- ci-fix-survivor -->"
+# A summary comment whose LAST line is one of these markers is edited in place by its
+# poster (post_review_summary) instead of posted again. A marker anywhere else never counts.
+_STICKY_TAIL_RE = re.compile(r"\n(<!-- reviewed-head: [0-9a-f]{40} -->|" + re.escape(CI_SURVIVOR_MARKER) + r")\Z")
+
 # The heading `.claude/review-shared/scripts/4b-probe.sh` scans comments for. `\b` keeps
 # `## Code reviewer notes` from matching.
 CODE_REVIEW_RE = re.compile(r"(?m)^#{1,6} +Code review\b")
@@ -65,6 +72,36 @@ def _last_code_review(data) -> dict:
     except (AttributeError, TypeError):
         found = None
     return {"scanned": True, "comment": found}
+
+
+def _sticky_tail(comment: str) -> str:
+    """The upsert marker on the comment's last line, or "" when it carries none."""
+    m = _STICKY_TAIL_RE.search((comment or "").replace("\r\n", "\n").rstrip())
+    return m.group(1) if m else ""
+
+
+def _sticky_target_id(comments, login: str, title: str, comment: str) -> str:
+    """Id of the newest comment this post should PATCH, or "" to create one.
+
+    A peer is by `login`, opens with the same `## <title>` heading line, and ends with
+    the same marker line. Malformed data selects nothing, so the caller creates.
+    """
+    tail = _sticky_tail(comment)
+    if not tail or not login:
+        return ""
+    heading = f"## {title}\n"
+    found = ""
+    try:
+        for c in comments or []:
+            body = (c.get("body") or "").replace("\r\n", "\n")
+            if ((c.get("user") or {}).get("login") == login
+                    and body.startswith(heading)
+                    and _sticky_tail(body) == tail
+                    and c.get("id") is not None):
+                found = str(c["id"])
+    except (AttributeError, TypeError):
+        return ""
+    return found
 
 
 _LABEL_WORDS = {"important": "Important", "nit": "Nit", "pre-existing": "Pre-existing"}
@@ -351,6 +388,7 @@ class LiveGh(RecordingGh):
         self.timeout = timeout
         self._meta: dict | None = None
         self._code_review_seen: dict = {}
+        self._login: str | None = None
 
     def _gh(self, *args: str, input_text: str | None = None) -> str:
         """Every gh call. Retries network-transient failures only for argv on
@@ -743,8 +781,48 @@ class LiveGh(RecordingGh):
                                "body": render_body(f, POSTED_BODY_LIMIT),
                                "score": f.score, "label": f.label} for f in findings])
 
+    def _gh_login(self) -> str:
+        """The gh account the harness posts as; "" when unknown (the caller then creates)."""
+        if self._login is None:
+            try:
+                self._login = self._gh("api", "user", "--jq", ".login").strip()
+            except HarnessError:
+                return ""  # not cached: the next post asks again
+        return self._login
+
+    def _patch_comment(self, cid: str, comment: str) -> None:
+        """Edit one issue comment; landed when a read-back by id shows the new body."""
+        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
+        path = f"repos/{{owner}}/{{repo}}/issues/comments/{cid}"
+
+        def landed():
+            try:
+                body = self._gh("api", path, "--jq", ".body")
+            except HarnessError:
+                return (False, None)
+            return (True, "") if norm(body) == norm(comment) else (False, None)
+
+        self._gh_landed(("api", "--method", "PATCH", path, "--input", "-"),
+                        label="gh api comment PATCH", landed=landed,
+                        input_text=json.dumps({"body": comment}))
+
     def post_review_summary(self, pr: int, title: str, body: str) -> None:
         comment = f"## {title}\n\n{body}"
+        cid = ""
+        if _sticky_tail(comment):
+            try:
+                cid = _sticky_target_id(self.pr_comments_json(pr), self._gh_login(),
+                                        title, comment)
+            except Exception:
+                cid = ""  # lookup failed: create
+        if cid:  # same head, same poster: edit in place
+            try:
+                self._patch_comment(cid, comment)
+                self.record("pr_comment", pr=pr, title=title, body=body[:4000],
+                            updated_comment_id=cid)
+                return
+            except HarnessError:
+                pass  # a duplicate beats a lost review record
         self._gh_landed(("pr", "comment", str(pr), "--body", comment),
                         label="gh pr comment",
                         landed=self._count_increase_landed(

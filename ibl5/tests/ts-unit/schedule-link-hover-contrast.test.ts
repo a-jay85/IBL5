@@ -285,6 +285,11 @@ describe('token lookup', () => {
   it('throws on a token missing from input.css', () => {
     expect(() => tok('accent-0')).toThrow(/not found/);
   });
+  it('fails loudly when a hover rule names a token missing from input.css', () => {
+    const r = parseRules('.x:hover { color: var(--accent-900); }');
+    const key = resolve(r, [el(['x'], true)], ['color']);
+    expect(() => tok(key)).toThrow(/Token accent-900 not found/);
+  });
 });
 
 const rules = parseRules(scheduleCss);

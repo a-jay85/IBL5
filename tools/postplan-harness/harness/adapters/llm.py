@@ -16,6 +16,7 @@ Contract for a retained call:
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import os
 import re
@@ -552,7 +553,7 @@ def _fake_pause(purpose: str, spec: dict, cwd) -> None:
 
 
 class FixtureLlm:
-    """Test adapter: serves canned responses by purpose; records zero-usage calls."""
+    """Test adapter: serves canned responses by purpose; records zero-usage calls. Each call returns a deep copy, so a caller that edits a reply never changes the shared canned dict."""
 
     def __init__(self, ledger: UsageLedger, canned: dict):
         self.ledger = ledger
@@ -564,7 +565,7 @@ class FixtureLlm:
              max_retries: int = 1, normalizer=None):
         if purpose not in self.canned:
             raise HarnessError("llm-fixture-missing", purpose)
-        data = self.canned[purpose]
+        data = copy.deepcopy(self.canned[purpose])
         if isinstance(data, dict) and data.get("kind") == "usage-pause":
             _fake_pause(purpose, data, None)
         if normalizer is not None:

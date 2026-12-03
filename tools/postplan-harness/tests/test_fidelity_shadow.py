@@ -18,9 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runner
 from harness import armable, fidelity, reviewcache, schemas
 from harness.state import ArmDecision, ConditionResult, HarnessError, RunResult, TerminalState
-from tests.test_runner_replay import CANNED, _pin_verifier_worktree, run_slug  # noqa: F401 (autouse fixture)
+from tests.test_runner_replay import CANNED, _pin_verifier_worktree  # noqa: F401 (autouse fixture)
 from tests.arming_scenarios import (UNTICKED_MANUAL_SECTION, docs_only_fixture,
-                                    php_auto_merge_false_fixture, run_scenario)
+                                    php_auto_merge_false_fixture, php_review_fixture, run_scenario)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "fidelity-shadow")
@@ -316,34 +316,37 @@ def _canned(doc):
 
 
 def _run_arm(slug, doc):
-    """Run one replay with `doc` as the canned plan-fidelity review. The slug "inline" uses the
-    always-present inline fixture, so the arming checks run where the gitignored scenario
-    fixtures are absent."""
+    """Run one replay with `doc` as the canned plan-fidelity review. The slug "inline" uses the inline fixture; the other slugs name tracked scenarios in tests/arming_scenarios.py."""
     if slug == "inline":
         from tests.test_runner_replay import _run_inline
         return _run_inline(canned_extra={"plan-fidelity-review": doc})
-    return run_slug(slug, _canned(doc))
+    return run_scenario(_SCENARIOS[slug](), _canned(doc))
 
 
-SHADOW_SLUG = "request-event-logging"
+_SCENARIOS = {"docs-only": docs_only_fixture, "php-review": php_review_fixture}
+
+
+def _run_shadow(canned=CANNED):
+    """The planned PHP scenario, so fidelity runs a plan-backed review."""
+    return run_scenario(php_review_fixture(), canned)
 
 
 class TestShadowRunnerPaths:
     def test_replay_without_canned_review_is_absent_synthetic(self):
-        res, _ = run_slug(SHADOW_SLUG)
+        res, _ = _run_shadow()
         assert res.fidelity["shadow"]["status"] == "absent:replay-synthetic"
 
     def test_canned_review_with_valid_block_is_present(self):
-        res, _ = run_slug(SHADOW_SLUG, _canned(_review_doc("READY", shadow_block(VALID_SHADOW))))
+        res, _ = _run_shadow(_canned(_review_doc("READY", shadow_block(VALID_SHADOW))))
         shadow = res.fidelity["shadow"]
         assert shadow["status"] == "present"
         assert shadow["source"] == "verdict-1"
         assert shadow["states"] == {"3": "hold", "18": "hold", "body_numbers": "mismatch"}
 
     def test_canned_review_with_bad_json_is_invalid_and_verdict_unchanged(self):
-        good, _ = run_slug(SHADOW_SLUG, _canned(_review_doc("READY", shadow_block(VALID_SHADOW))))
+        good, _ = _run_shadow(_canned(_review_doc("READY", shadow_block(VALID_SHADOW))))
         raw = json.dumps(VALID_SHADOW)[:-1] + ",}"
-        bad, _ = run_slug(SHADOW_SLUG, _canned(_review_doc("READY", shadow_block(None, raw))))
+        bad, _ = _run_shadow(_canned(_review_doc("READY", shadow_block(None, raw))))
         assert bad.fidelity["shadow"]["status"] == "invalid:bad-json"
         assert bad.fidelity["verdict_1"] == good.fidelity["verdict_1"]
 
@@ -352,7 +355,7 @@ class TestShadowRunnerPaths:
             raise HarnessError("fidelity-procedure-missing", "x")
 
         monkeypatch.setattr(runner.fidelity, "build_packet", _boom)
-        res, _ = run_slug(SHADOW_SLUG, _canned(_review_doc("READY")))
+        res, _ = _run_shadow(_canned(_review_doc("READY")))
         assert res.fidelity["shadow"]["status"] == "absent:packet-error:fidelity-procedure-missing"
 
     def test_body_recheck_round_keeps_prior_shadow(self, tmp_path, rounds_git_shim):
@@ -504,7 +507,7 @@ HOLD_BOTH = {
 
 
 class TestArmingAddOnly:
-    @pytest.mark.parametrize("slug", ["backlog-l6-done", "request-event-logging", "inline"])
+    @pytest.mark.parametrize("slug", ["docs-only", "php-review", "inline"])
     def test_shadow_hold_adds_condition_21(self, slug):
         plain, _ = _run_arm(slug, _review_doc("READY"))
         held, _ = _run_arm(slug, _review_doc("READY", shadow_block(HOLD_BOTH)))
@@ -519,10 +522,13 @@ class TestArmingAddOnly:
         assert not c21_plain.blocked
         assert c21_held.blocked
         assert "merge-danger: door=one-way: drops a column" in c21_held.reason
+        assert bool(held.fidelity["shadow"].get("plan_blind")) == (slug == "docs-only")
         if not held.fidelity["shadow"].get("plan_blind"):
             assert "planned-landed: file:tools/x.py" in c21_held.reason
+        else:
+            assert "planned-landed" not in c21_held.reason
 
-    @pytest.mark.parametrize("slug", ["backlog-l6-done", "request-event-logging", "inline"])
+    @pytest.mark.parametrize("slug", ["docs-only", "php-review", "inline"])
     def test_clear_shadow_does_not_change_arm_decision(self, slug):
         clear = {
             "schema": "fidelity-shadow/1",
@@ -535,11 +541,11 @@ class TestArmingAddOnly:
         assert shadowed.fidelity["shadow"]["status"] == "present"
         assert _arm_snapshot(plain) == _arm_snapshot(shadowed)
 
-    @pytest.mark.parametrize("slug", ["backlog-l6-done", "request-event-logging"])
+    @pytest.mark.parametrize("slug", ["docs-only", "php-review"])
     def test_invalid_shadow_does_not_change_arm_decision(self, slug):
-        plain, _ = run_slug(slug, _canned(_review_doc("READY")))
+        plain, _ = _run_arm(slug, _review_doc("READY"))
         raw = json.dumps(HOLD_BOTH)[:-1] + ",}"
-        bad, _ = run_slug(slug, _canned(_review_doc("READY", shadow_block(None, raw))))
+        bad, _ = _run_arm(slug, _review_doc("READY", shadow_block(None, raw)))
         assert bad.fidelity["shadow"]["status"] == "invalid:bad-json"
         assert _arm_snapshot(plain) == _arm_snapshot(bad)
 

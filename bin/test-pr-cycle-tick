@@ -3633,6 +3633,8 @@ chain_to_two
 set_prs '101|branch-one|ccc3333|DIRTY|false'
 run_tick
 [[ "$(launch_count)" == "3" ]] || fail "chain_dirty_push_keeps_count: the conflict rescue did not launch: $OUT"
+[[ "$(chain_file 101 | awk '{print $5}')" == "~ccc3333" ]] \
+    || fail "chain_dirty_push_keeps_count: the conflict rescue did not mark the chain with ~head (~ccc3333): $(chain_file 101)"
 set_prs '101|branch-one|ddd4444|BLOCKED|false'; set_checks ddd4444 red
 run_tick
 [[ "$(launch_count)" == "3" ]] || fail "chain_dirty_push_keeps_count: the conflict rescue's push reset the chain: $OUT"

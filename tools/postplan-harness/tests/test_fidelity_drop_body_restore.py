@@ -43,14 +43,15 @@ class _DropGh(RecordingGh):
         return self.live
 
 
-def _drive(tmp_path, monkeypatch, pr, fake, expect_raise=None):
+def _drive(tmp_path, monkeypatch, pr, fake, expect_raise=None, with_push=False):
     gh = _DropGh(str(tmp_path), _PRE, fixture={"pr_number": pr})
     git = _counting_git()
     calls: list[int] = []
 
     def _fake(*a, **kw):
         calls.append(1)
-        return fake(len(calls), gh, git, kw["outcome"])
+        extra = (kw["push"],) if with_push else ()
+        return fake(len(calls), gh, git, kw["outcome"], *extra)
 
     monkeypatch.setattr(runner.fidelity, "remediate", _fake)
     llm = _ScriptedLlm(UsageLedger(), {"plan-fidelity-review": [NOT_READY]})
@@ -133,16 +134,34 @@ def test_transient_harness_error_restores_body_before_retry(tmp_path, git_shim, 
     assert not any("body-only fix detected" in ln for ln in lines)
 
 
-def test_harness_error_after_landed_commit_reverts_only_manual_testing(tmp_path, git_shim,
+def test_harness_error_after_pushed_commit_reverts_only_manual_testing(tmp_path, git_shim,
                                                                        monkeypatch):
-    def fake(n, gh, git, outcome):
-        # Patched inside the fake, so the runner has already read head_before.
-        monkeypatch.setattr(git, "head", lambda: "b" * 40)
+    monkeypatch.setattr(runner, "_push_with_gate_fix", lambda *a, **kw: "b" * 40)
+
+    def fake(n, gh, git, outcome, push):
+        push()
         gh.live = _CLAIM_MT
         raise HarnessError("rebase-conflict", "boom")
 
-    gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99606, fake)
+    gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99606, fake, with_push=True)
     assert gh.live == _CLAIM
+
+
+def test_push_failed_after_local_commit_restores_full_body(tmp_path, git_shim, monkeypatch):
+    def refuse(*a, **kw):
+        raise HarnessError("push-failed", "boom")
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", refuse)
+
+    def fake(n, gh, git, outcome, push):
+        # Patched inside the fake, so the runner has already read head_before.
+        monkeypatch.setattr(git, "head", lambda: "b" * 40)
+        gh.live = _CLAIM
+        push()
+
+    gh, _res, _lines, _calls = _drive(tmp_path, monkeypatch, 99608, fake,
+                                      expect_raise="push-failed", with_push=True)
+    assert gh.live == _PRE
 
 
 def test_dropped_body_saved_under_phase55_attempt_dir(tmp_path, git_shim, monkeypatch):

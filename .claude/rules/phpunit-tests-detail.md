@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Golden snapshot rules (GoldenSnapshotTrait, UPDATE_SNAPSHOTS=1, the five golden helpers that skip the trait) plus the long-form sections moved from phpunit-tests.md: WideUnit + MockDatabase, module entry point tests, PHPStan test-neon suppressions, and the Season class alias. Also when to write an Eris property test and how to replay its seed.
-last_verified: 2026-11-21
+last_verified: 2026-12-02
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -59,7 +59,7 @@ $this->assertQueryExecuted('UPDATE ibl_plr');
 $this->assertQueryNotExecuted('DELETE');
 ```
 
-**Query routing — prefer `onQuery()`** over `setMockData()` when the code-under-test runs multiple different queries (e.g. a paginated controller calling both `countX()` and `getX()`): <!-- slop-ok -->
+**Query routing — prefer `onQuery()`** over `setMockData()` when the code-under-test runs multiple different queries (e.g. a paginated controller calling both `countX()` and `getX()`): <!-- slop-ok --> <!-- symref-ok: placeholder method names -->
 ```php
 $this->mockDb->onQuery('SELECT COUNT', [['total' => 1]]);   // regex, case-insensitive, checked FIRST
 $this->mockDb->setMockData([['pid' => 1, 'name' => 'Player']]);

@@ -1,7 +1,7 @@
 ---
 description: PHPUnit testing rules: output parsing, behavior-focused patterns, PHPStan test-neon suppressions, integration test seeding. Long-form sections live in phpunit-tests-detail.md (Read on demand).
 paths: ibl5/tests/**/*.php
-last_verified: 2026-11-14
+last_verified: 2026-12-02
 ---
 
 # PHPUnit Testing Rules
@@ -19,6 +19,7 @@ vendor/bin/phpunit | tail -n 3 # just the pass/fail summary
 
 ## Test File Structure
 
+<!-- symref-ok: placeholder method names -->
 ```php
 <?php
 declare(strict_types=1);

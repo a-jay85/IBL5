@@ -1,5 +1,5 @@
 ---
-description: VR PRs get a change-driven before/after gallery and a sticky review comment grouped by module, with a coverage-gap section. The update-baselines label commits only strict-pass-flagged views. A refresh workflow republishes stale galleries; retention keeps linked galleries. Changed cells and agent shots also get cropped before/after pairs in the PR body.
+description: VR PRs get a change-driven before/after gallery and a sticky review comment grouped by module, with a coverage-gap section. The update-baselines label commits only strict-pass-flagged views. A refresh workflow republishes stale galleries; retention keeps linked galleries. Changed cells and agent shots also get cropped before/after pairs in the PR body. Changed-cell and manual-row pairs link to a drag-slider compare page.
 paths:
   - ".github/workflows/e2e-tests.yml"
   - ".github/workflows/update-baselines.yml"
@@ -18,7 +18,7 @@ paths:
   - "ibl5/tests/e2e/vr-manual-rows.ts"
   - "ibl5/tests/e2e/manual-rows.spec.ts"
   - "ibl5/playwright.manual-rows.config.ts"
-last_verified: 2026-11-11
+last_verified: 2026-12-03
 ---
 
 # Visual-review PRs
@@ -162,6 +162,10 @@ publishing surface (`--copy-new-screens`/`--update-pr-body` on `bin/vr-review-co
 mechanical-enforcement surface, covered by **ADR-0076**. The crop modules (`ibl5/tests/e2e/vr-crop.ts`,
 `ibl5/tests/e2e/vr-crop-png.ts`), `--crop-changed` and `--publish-agent-shots` are covered by
 **ADR-0076** and **ADR-0181**.
+
+## Compare page
+
+Every gallery also carries `compare.html`, a static before/after drag slider that `bin/vr-build-gallery` writes beside `index.html`. Its `?shot=` parameter names one pair, `changed/<title>.<index>` or `manual-rows/<label>`. Tapping a composite pair in the PR body or the manual-row comment opens it. Each separate before/after pair gets an "Open the before/after drag slider" line. A name outside the allowlist in `ibl5/tests/e2e/vr-compare-page.ts` keeps the old link. The page lives as long as its gallery (7 days, `bin/prune-vr-galleries`). ADR-0076 and ADR-0181 cover this surface.
 
 ## Manual-row screenshots
 

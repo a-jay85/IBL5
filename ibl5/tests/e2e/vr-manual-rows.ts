@@ -15,6 +15,7 @@
 // fixed 5-column read in bin/check-plan.
 
 import { pairPicture } from './vr-pr-body';
+import { compareShotUrl, sliderLine } from './vr-compare-page';
 
 export type VrRole = 'anon' | 'regular' | 'admin';
 
@@ -282,20 +283,21 @@ function mediaLines(r: ManualRowResult, pagesUrl: string): string[] {
 }
 
 // One row's markup lines, each followed by a blank line. An `ok` row yields its
-// image markup (the composite `<picture>` when the before pass is `ok`, else the
-// after-only image); any other row yields one status line. No heading: the
-// caller (sticky comment or PR-body block) owns how the row is titled.
+// image markup (the composite `<picture>` linked to the drag slider, the separate
+// before/after images plus a slider link line, or the after-only image); any other row yields one
+// status line. No heading: the caller (sticky comment or PR-body block) owns how the row is titled.
 function manualRowLines(r: ManualRowResult, pagesUrl: string): string[] {
   if (r.status !== 'ok') {
     const why = r.error ? `: ${r.error}` : '';
     return [`${r.status}${why}`, ''];
   }
   const lines: string[] = [...mediaLines(r, pagesUrl)];
+  const compare = r.beforeStatus === 'ok' ? compareShotUrl(pagesUrl, `manual-rows/${r.label}`) : null;
   if (r.beforeStatus === 'ok' && r.composed === true) {
     const side = manualShotUrl(pagesUrl, r.label, 'side');
     const stack = manualShotUrl(pagesUrl, r.label, 'stack');
     lines.push('_Before (base): left or top, red band · After (PR): right or bottom, green band_', '');
-    lines.push(pairPicture(side, stack, `${r.label} before and after`), '');
+    lines.push(pairPicture(side, stack, `${r.label} before and after`, compare ?? side), '');
     return lines;
   }
   if (r.beforeStatus === 'ok') {
@@ -304,6 +306,7 @@ function manualRowLines(r: ManualRowResult, pagesUrl: string): string[] {
     lines.push('**After (PR)**', '');
   }
   lines.push(`![${r.label}](${manualShotUrl(pagesUrl, r.label)})`, '');
+  lines.push(...sliderLine(compare));
   return lines;
 }
 

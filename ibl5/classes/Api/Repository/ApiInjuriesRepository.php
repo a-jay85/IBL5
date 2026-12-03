@@ -26,7 +26,7 @@ class ApiInjuriesRepository extends \Database\BaseMysqliRepository
                     t.teamid, t.uuid AS team_uuid, t.team_city, t.team_name
              FROM `ibl_plr` p
              ' . $this->playerTeamLeftJoin() . '
-             WHERE p.injured > 0 AND p.dc_can_play_in_game = 1
+             WHERE p.injured > 0 AND ' . \DepthChart\StaleDepthChartSql::MASKED_CAN_PLAY . ' = 1
              ORDER BY p.injured DESC, p.pid ASC'
         );
     }

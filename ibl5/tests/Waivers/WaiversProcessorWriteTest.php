@@ -373,6 +373,35 @@ class WaiversProcessorWriteTest extends TestCase
         self::assertTrue($result['success']);
     }
 
+    public function testProcessDropChecksOwnershipWithInjectedSeason(): void
+    {
+        $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn(['name' => 'Test Player', 'pid' => 1]);
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 7]);
+        $season = new \Tests\WideUnit\Mocks\Season(self::createStub(\mysqli::class));
+        $repo = $this->createMock(WaiversRepositoryInterface::class);
+        $repo->expects($this->once())->method('isPlayerDroppableByTeam')
+            ->with(1, 7, self::identicalTo($season))
+            ->willReturn(true);
+        $repo->expects($this->once())->method('dropPlayerToWaivers')
+            ->with(1, 7, self::identicalTo($season), self::anything())
+            ->willReturn(true);
+        $processor = new WaiversProcessor(
+            $repo,
+            $this->teamIdentityRepoStub,
+            $this->playerLookupRepoStub,
+            $this->validatorStub,
+            $this->newsServiceStub,
+            self::createStub(\mysqli::class),
+            null,
+            $season
+        );
+
+        $result = $processor->processDrop(1, 'Test Team', 3, 5000);
+
+        self::assertTrue($result['success']);
+    }
+
     public function testProcessDropReturnsTeamNotFoundWhenTeamMissing(): void
     {
         $this->validatorStub->method('validateDrop')->willReturn(ValidationResult::success());

@@ -264,6 +264,27 @@ def test_retain_prior_drops_refound_finding_on_shifted_line():
     assert [f.line for f in out_f] == [14, 10, 30]
 
 
+def test_retain_prior_keeps_distinct_findings_sharing_a_line():
+    review = _f("x.php", 10)
+    security = dataclasses.replace(review, source="security-audit", body="sql injection")
+    prior = _prior([review, security], {"x.php": "1"})
+    out_f, out_s = pr.retain_prior(prior, {"x.php": "1"}, [], [], [])
+    assert out_f == [review, security] and len(out_s) == 2
+    # a current finding from the other source does not hide the prior one
+    out_f, _ = pr.retain_prior(_prior([review], {"x.php": "1"}), {"x.php": "1"}, [security], [], [])
+    assert out_f == [security, review]
+    # mixed dispositions on one line keep it, in either order
+    disp = [{"path": "x.php", "line": 10, "action": a} for a in ("declined", "fixed")]
+    for ordered in (disp, disp[::-1]):
+        out_f, _ = pr.retain_prior(prior, {"x.php": "changed"}, [], [], ordered)
+        assert out_f == [review, security]
+    # one re-find absorbs only one of two same-source priors, preferring the exact body
+    second = dataclasses.replace(review, body="second bug")
+    out_f, _ = pr.retain_prior(_prior([review, second], {"x.php": "1"}), {"x.php": "1"},
+                               [second], [], [])
+    assert out_f == [second, review]
+
+
 # --- runner --mode prefire-review ----------------------------------------------
 
 import argparse  # noqa: E402

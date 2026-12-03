@@ -193,30 +193,50 @@ def retain_prior(prior: dict, per_file: dict, findings: list, scored: list,
         raise ValueError("prior record's review arm does not restore")
     prior_findings, _gates, prior_scored, _deg = restored
     prior_per_file = prior.get("per_file") or {}
-    actions = {(d["path"], d["line"]): d["action"] for d in dispositions}
+    # A disposition names only a line, so any `declined` on that line keeps all of it.
+    declined = {(d["path"], d["line"]) for d in dispositions if d["action"] == "declined"}
+    fixed = {(d["path"], d["line"]) for d in dispositions if d["action"] == "fixed"} - declined
     out_f, out_s = list(findings), list(scored)
-    present = {(f.path, f.line) for f in out_f}
-    # Current findings with no same-line prior twin: each may absorb one prior whose line shifted.
-    prior_keys = {(f.path, f.line) for f in prior_findings}
-    moved = Counter((f.path, f.body) for f in findings if (f.path, f.line) not in prior_keys)
-    kept_paths: set[str] = set()
-    moved_keys: set[tuple] = set()
-    for f in prior_findings:
-        action = actions.get((f.path, f.line))
-        changed = bool(prior_per_file) and bool(per_file) \
+
+    def key(f):
+        return (f.source, f.path, f.line)
+
+    def changed(f):
+        return bool(prior_per_file) and bool(per_file) \
             and prior_per_file.get(f.path) != per_file.get(f.path)
-        if not (action == "fixed" and changed):  # retain-prior
-            if (f.path, f.line) in present:
-                continue
-            if changed and moved[(f.path, f.body)] > 0:  # retain-moved
-                moved[(f.path, f.body)] -= 1
-                moved_keys.add((f.path, f.line))
-                continue
-            out_f.append(f)
-            present.add((f.path, f.line))
-            kept_paths.add(f.path)
+
+    open_priors = [f for f in prior_findings
+                   if not ((f.path, f.line) in fixed and changed(f))]  # retain-prior
+    # Each current finding absorbs at most one same-source, same-line prior; exact bodies first.
+    unclaimed = Counter(key(f) for f in findings)
+    exact = Counter((key(f), f.body) for f in findings)
+    absorbed: set[int] = set()
+    for i, f in enumerate(open_priors):
+        if exact[(key(f), f.body)] > 0:
+            exact[(key(f), f.body)] -= 1
+            unclaimed[key(f)] -= 1
+            absorbed.add(i)
+    for i, f in enumerate(open_priors):
+        if i not in absorbed and unclaimed[key(f)] > 0:
+            unclaimed[key(f)] -= 1
+            absorbed.add(i)
+    # Current findings with no same-line prior twin: each may absorb one prior whose line shifted.
+    prior_keys = {key(f) for f in prior_findings}
+    moved = Counter((f.path, f.body) for f in findings if key(f) not in prior_keys)
+    kept_paths: set[str] = set()
+    moved_rows: set[tuple] = set()
+    for i, f in enumerate(open_priors):
+        if i in absorbed:
+            continue
+        if changed(f) and moved[(f.path, f.body)] > 0:  # retain-moved
+            moved[(f.path, f.body)] -= 1
+            moved_rows.add((*key(f), f.body[:160]))
+            continue
+        out_f.append(f)
+        kept_paths.add(f.path)
     for s in prior_scored:
-        if (s.get("path"), s.get("line")) in moved_keys:
+        row = (s.get("source"), s.get("path"), s.get("line"), s.get("body_head"))
+        if row in moved_rows:
             continue
         if s.get("path") in kept_paths and s not in out_s:
             out_s.append(s)

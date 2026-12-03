@@ -727,6 +727,15 @@ jobs:
         run: |
           bin/test-check-relative-path-used-after-cd
           bin/check-relative-path-used-after-cd
+      # lsof-usage: lsof table output prints a COMMAND PID header line, so an
+      # inverted filter (grep -v, grep -qv, awk '!/re/') always sees a line and a
+      # port guard fires on any listener (backlog#1631, PR 1950). The harness
+      # runs first in the same step, so the gate never ships unwired.
+      - name: Check lsof table output never feeds an inverted filter
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-lsof-usage
+          bin/check-lsof-usage
       # seed-id-uniqueness: seed fixtures load with ON DUPLICATE KEY UPDATE, so a
       # reused pid/teamid silently clobbers an earlier row instead of failing
       # (PR #1024). Also catches hand-picked duplicate migration numbers.
@@ -784,6 +793,13 @@ jobs:
         run: |
           bin/test-check-loop-stdin-consumed-by-child
           bin/check-loop-stdin-consumed-by-child --stats
+      # git-name-only-quoting: git quotes non-ASCII, quote and backslash names in
+      # --name-only, --name-status and ls-files output unless -z is passed
+      # (backlog#1628). This job checks out at depth 1, so the diff-only gate runs
+      # in pr-meta-checks.yml; this step runs its harness on every push and PR.
+      - name: Check git name-listing gate harness
+        if: ${{ !cancelled() }}
+        run: bin/test-check-git-name-only-quoting
       # claude-cli: a claude -p call with no timeout hangs its caller, 2>&1 inside a
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run

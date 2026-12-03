@@ -7,7 +7,17 @@
 #
 # Boolean and number workflow inputs are exempt (read from `type:` in the same file):
 # their expansion is a fixed literal. Everything outside a `run:` body (with:, env:,
-# if:, name:, concurrency:) is out of scope, as are matrix/github/steps/needs/secrets.
+# if:, name:, concurrency:) is out of scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
+#
+# Deny-list: a github.* reference that overlaps an entry in the awk BEGIN block
+# fails in every run: or script: body, in workflows and composite actions alike.
+# The list covers github.head_ref, PR/issue/comment/review/discussion text, commit
+# messages, authors and committers, edit history, fork repo text, workflow_run
+# head fields, client_payload, event inputs, ref names, labels and releases.
+# Before matching, each expression is lower-cased, blanks around . and [ are
+# dropped, ['x'] and [0] are rewritten, and string literals are blanked. A
+# backslash inside an expression fails (a YAML escape can spell any field).
+# actionlint flags part of this list, in workflow files only.
 #
 # Strict mode: a workflow whose top-level on: block names pull_request_target runs
 # with a write token on PR-author-controlled event data, so there ANY ${{ }} inside
@@ -31,6 +41,7 @@ Pass the value through env: and use a quoted "$NAME" in the shell.
 Strict mode: in a workflow whose on: block names pull_request_target, any ${{ }}
 expression inside a run: body fails.
 Trigger deny: a workflow whose on: block names pull_request_target fails outright.
+Deny-list: untrusted github.* event fields fail in every run: and script: body.
 
 Arguments:
   [file ...]   workflow or action files to check
@@ -66,36 +77,157 @@ fi
 read -r -d '' PROG <<'AWK_EOF' || true
 # One file per awk run, passed twice. Pass 1 collects typed inputs, pass 2 scans.
 # typed[] holds only inputs declared type: boolean or type: number.
-FNR == 1 { pass++; inrun = 0; collecting = 1; lastkey = "" }
+FNR == 1 { pass++; inrun = 0; collecting = 1; lastkey = ""; bkey = "run"; pend = "" }
 
-function scan(s, lineno,    e, rest, off, abs, pc, ref, name) {
-  while (match(s, /\$\{\{[^}]*\}\}/)) {
-    e = substr(s, RSTART, RLENGTH)
-    s = substr(s, RSTART + RLENGTH)
-    if (strict) {
-      printf "%s:%d: %s in a run: body of a pull_request_target workflow; any ${{ }} there is shell-injectable, pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, e
-      fail = 1
-      return  # strict: one report per line
+BEGIN {
+  # Untrusted event data. Each entry denies itself and every descendant, and
+  # denies each ancestor read as a whole object, such as toJSON(github.event).
+  # actionlint 1.7.12 BuiltinUntrustedInputs:
+  d = "github.head_ref github.event.issue.title github.event.issue.body"
+  d = d " github.event.pull_request.title github.event.pull_request.body"
+  d = d " github.event.pull_request.head.ref github.event.pull_request.head.label"
+  d = d " github.event.pull_request.head.repo.default_branch github.event.comment.body"
+  d = d " github.event.review.body github.event.review_comment.body"
+  d = d " github.event.pages.*.page_name github.event.commits.*.message"
+  d = d " github.event.commits.*.author.email github.event.commits.*.author.name"
+  d = d " github.event.head_commit.message github.event.head_commit.author.email"
+  d = d " github.event.head_commit.author.name github.event.discussion.title"
+  d = d " github.event.discussion.body"
+  # Fields actionlint does not flag:
+  d = d " github.event.workflow_run.head_branch github.event.workflow_run.display_title"
+  d = d " github.event.workflow_run.head_commit github.event.workflow_run.pull_requests.*.head.ref"
+  d = d " github.event.check_suite.head_branch github.event.check_run.check_suite.head_branch"
+  d = d " github.event.workflow_job.head_branch github.event.client_payload github.event.inputs"
+  d = d " github.ref github.ref_name github.event.ref github.event.label"
+  d = d " github.event.release.name github.event.release.body github.event.release.tag_name"
+  d = d " github.event.head_commit.committer github.event.commits.*.committer"
+  d = d " github.event.changes github.event.answer.body"
+  d = d " github.event.pull_request.head.repo.description github.event.pull_request.head.repo.homepage"
+  d = d " github.event.workflow_run.head_repository.description github.event.workflow_run.head_repository.homepage"
+  ndeny = split(d, DENY, " ")
+}
+
+# envref(x, lc): first env.* or string inputs.* reference in x, else "".
+# lc=1 reads typedl[] (lower-cased names) for the canonical pass.
+function envref(x, lc,    rest, off, abs, pc, ref, name) {
+  rest = x
+  off = 0
+  while (match(rest, /(env|inputs)\.[A-Za-z_][A-Za-z0-9_-]*/)) {
+    abs = off + RSTART
+    pc = (abs > 1) ? substr(x, abs - 1, 1) : ""
+    ref = substr(rest, RSTART, RLENGTH)
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    if (pc ~ /[A-Za-z0-9_.]/) continue
+    if (ref ~ /^inputs\./) {
+      name = ref
+      sub(/^inputs\./, "", name)
+      if (lc ? typedl[name] : typed[name]) continue
     }
-    rest = e
-    off = 0
-    while (match(rest, /(env|inputs)\.[A-Za-z_][A-Za-z0-9_-]*/)) {
-      abs = off + RSTART
-      pc = (abs > 1) ? substr(e, abs - 1, 1) : ""
-      ref = substr(rest, RSTART, RLENGTH)
-      off += RSTART + RLENGTH - 1
-      rest = substr(rest, RSTART + RLENGTH)
-      if (pc ~ /[A-Za-z0-9_.]/) continue
-      if (ref ~ /^inputs\./) {
-        name = ref
-        sub(/^inputs\./, "", name)
-        if (typed[name]) continue
-      }
-      printf "%s:%d: ${{ %s }} interpolated into a run: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref
-      fail = 1
-      return
-    }
+    return ref
   }
+  return ""
+}
+
+# canon(e): one spelling per reference. Lower-case; no blanks around . [ ];
+# ['name'] -> .name; [0] and [*] -> .*; leftover 'literals' -> ''.
+function canon(e,    c, inner) {
+  c = tolower(e)
+  gsub(/[[:space:]]+/, " ", c)
+  gsub(/ ?\. ?/, ".", c)
+  gsub(/ ?\[ ?/, "[", c)
+  gsub(/ ?\]/, "]", c)
+  while (match(c, /\['[^']*'\]/)) {
+    inner = substr(c, RSTART + 2, RLENGTH - 4)
+    c = substr(c, 1, RSTART - 1) "." inner substr(c, RSTART + RLENGTH)
+  }
+  gsub(/\[[0-9]+\]/, ".*", c)
+  gsub(/\[\*\]/, ".*", c)
+  gsub(/'[^']*'/, "''", c)
+  return c
+}
+
+# overlap(p, d): 1 when one dotted path is a prefix of the other; * matches any segment.
+function overlap(p, d,    P, D, np, nd, n, i) {
+  np = split(p, P, ".")
+  nd = split(d, D, ".")
+  n = (np < nd) ? np : nd
+  for (i = 1; i <= n; i++)
+    if (P[i] != D[i] && P[i] != "*" && D[i] != "*") return 0
+  return 1
+}
+
+# denyref(c): first github.* reference in canonical c that overlaps a DENY entry.
+function denyref(c,    rest, off, abs, pre, post, ref, i) {
+  rest = c
+  off = 0
+  while (match(rest, /github(\.[a-z0-9_*-]+)*/)) {
+    abs = off + RSTART
+    pre = (abs > 1) ? substr(c, abs - 1, 1) : ""
+    ref = substr(rest, RSTART, RLENGTH)
+    post = substr(rest, RSTART + RLENGTH, 1)
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    if (pre ~ /[a-z0-9_.-]/ || post ~ /[a-z0-9_-]/) continue
+    for (i = 1; i <= ndeny; i++)
+      if (overlap(ref, DENY[i])) { hitd = DENY[i]; return ref }
+  }
+  return ""
+}
+
+# check(e, lineno): judge one ${{ }} expression. Returns 1 when it reported.
+function check(e, lineno,    c, ref) {
+  if (strict) {
+    printf "%s:%d: %s in a %s: body of a pull_request_target workflow; any ${{ }} there is shell-injectable, pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, e, bkey
+    fail = 1
+    return 1
+  }
+  if (index(e, "\\")) {
+    printf "%s:%d: %s holds a backslash in a %s: body expression; a YAML escape there can spell any field, write it without one\n", FILENAME, lineno, e, bkey
+    fail = 1
+    return 1
+  }
+  c = canon(e)
+  ref = denyref(c)
+  if (ref != "") {
+    printf "%s:%d: ${{ %s }} reads untrusted event data (deny-list entry %s) inside a %s: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref, hitd, bkey
+    fail = 1
+    return 1
+  }
+  ref = envref(e, 0)
+  if (ref == "") ref = envref(canon(e), 1)
+  if (ref != "") {
+    printf "%s:%d: ${{ %s }} interpolated into a %s: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref, bkey
+    fail = 1
+    return 1
+  }
+  return 0
+}
+
+# scanbody(s, lineno): walk s for ${{ ... }}, skipping '...' literals, so a }
+# inside format('{0}', x) no longer ends the expression early.
+function scanbody(s, lineno,    i, j, n, ch, q, e) {
+  if (pend != "") { s = pend " " s; lineno = pendline; pend = "" }
+  while ((i = index(s, "${{")) > 0) {
+    n = length(s)
+    q = 0
+    for (j = i + 3; j <= n; j++) {
+      ch = substr(s, j, 1)
+      if (ch == "'") q = !q
+      else if (!q && ch == "}" && substr(s, j + 1, 1) == "}") break
+    }
+    if (j > n) { pend = substr(s, i); pendline = lineno; return }  # may close on a later line
+    e = substr(s, i, j + 2 - i)
+    s = substr(s, j + 2)
+    if (check(e, lineno)) return  # one report per line
+  }
+}
+
+# flush(): judge an expression left open when its body ended; report its start line.
+function flush() {
+  if (pend == "") return
+  check(pend " }}", pendline)
+  pend = ""
 }
 
 pass == 1 {
@@ -119,6 +251,7 @@ pass == 1 {
   }
   if ($0 ~ /^[[:space:]]+type:[[:space:]]*["']?(boolean|number)["']?[[:space:]]*$/ && lastkey != "") {
     typed[lastkey] = 1
+    typedl[tolower(lastkey)] = 1
   }
   next
 }
@@ -127,19 +260,43 @@ pass == 2 {
   if (inrun && $0 ~ /^[[:space:]]*$/) next
   if (inrun) {
     match($0, /^ */)
-    if (RLENGTH > runind) { scan($0, FNR); next }
+    if (RLENGTH > runind) {
+      if (inrun == 2 && $0 ~ /^[[:space:]]*#/) next
+      if (!(inrun == 2 && $0 ~ /^[[:space:]]*["']?[A-Za-z0-9_-]+["']?[[:space:]]*:([[:space:]]|$)/)) {
+        inrun = 1
+        scanbody($0, FNR)
+        next
+      }
+    }
     inrun = 0
+    flush()
   }
-  if ($0 ~ /^[[:space:]]*(- )?run:/) {
-    match($0, /run:/)
-    runind = RSTART - 1
+  if (match($0, /^[[:space:]]*(-[[:space:]]+)?["']?(run|script)["']?[[:space:]]*:/)) {
+    hdr = substr($0, RSTART, RLENGTH)
     r = substr($0, RSTART + RLENGTH)
-    if (r ~ /^[[:space:]]*[|>][-+]?[[:space:]]*(#.*)?$/) inrun = 1
-    else scan(r, FNR)
+    bkey = (hdr ~ /script/) ? "script" : "run"
+    match(hdr, /["']?(run|script)["']?[[:space:]]*:$/)
+    runind = RSTART - 1
+    if (r ~ /^[[:space:]]*\*/) {
+      printf "%s:%d: %s: value is a YAML alias; inline the script so this gate can read it\n", FILENAME, FNR, bkey
+      fail = 1
+      next
+    }
+    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(r, FNR)
+    inrun = (r ~ /^[[:space:]]*(#.*)?$/) ? 2 : 1
+    next
+  }
+  if (match($0, /[{,][[:space:]]*["']?(run|script)["']?[[:space:]]*:/)) {
+    bkey = (substr($0, RSTART, RLENGTH) ~ /script/) ? "script" : "run"
+    scanbody(substr($0, RSTART + RLENGTH), FNR)
+    match($0, /^ */)
+    runind = RLENGTH
+    inrun = 1
   }
 }
 
 END {
+  flush()
   # Trigger deny: GitHub blocks pull_request_target by default for public repos.
   if (strict && trigline) {
     printf "%s:%d: on: names pull_request_target, which GitHub blocks by default for public repos; use pull_request with an explicit permissions: block (ADR-0223 addendum)\n", FILENAME, trigline > "/dev/stderr"
@@ -157,6 +314,7 @@ done
 if [ "$rc" -ne 0 ]; then
     echo "check-workflow-run-interpolation: pass the value through env: and read it as a quoted shell variable — see 'Select PRs to refresh' in .github/workflows/vr-refresh.yml (env: INPUT_PR: \${{ inputs.pr }} then \"\$INPUT_PR\")." >&2
     echo "check-workflow-run-interpolation: in a pull_request_target workflow every \${{ }} in a run: body fails, github.* included (ADR-0188 addendum)." >&2
+    echo "check-workflow-run-interpolation: untrusted github.* event fields (head_ref, PR/issue/comment text, workflow_run head fields, client_payload) fail in every run: and script: body (ADR-0188 addendum 2026-11-30)." >&2
     exit 1
 fi
 exit 0

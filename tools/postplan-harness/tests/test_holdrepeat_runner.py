@@ -31,7 +31,6 @@ CANNED = {
     "security-audit": [],
     "safety-verdict": {"holds": []},
     "manual-classify": [],
-    "retrospective": {"save": False},
 }
 
 HOLD_7_PLAN = "---\nauto_merge: false\n---\n# Synthetic plan\n\nBody with no matrix.\n"

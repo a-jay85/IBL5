@@ -587,7 +587,6 @@ _REPLAY_CANNED = {
     "security-audit": [],
     "safety-verdict": {"holds": []},
     "manual-classify": [],
-    "retrospective": {"save": False},
 }
 
 _BACKLOG_FIXTURE = {

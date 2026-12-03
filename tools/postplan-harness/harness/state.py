@@ -308,7 +308,6 @@ class RunResult:
     ci_outcome: str = ""
     ci_head: Optional[str] = None  # commit ci_outcome is for: the remediation sha when Phase 5.5 made one
     final_pr_state: str = ""
-    retrospective: Optional[dict] = None
     error: Optional[str] = None
     error_kind: Optional[str] = None   # stable HarnessError.kind of a FAILED run ("rebase-conflict", "local-gate", "git", "push-disabled", "push-retry-cap", "lostwork-unproved")
     error_cmd: Optional[str] = None            # command that failed (HarnessError.cmd); omitted from result.json when unset

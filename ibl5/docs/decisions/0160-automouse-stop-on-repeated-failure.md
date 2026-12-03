@@ -1,6 +1,6 @@
 ---
 description: Automouse stops retrying an impl phase when two attempts fail with the same normalized tool error, instead of spending the Opus final retry on a repeat.
-last_verified: 2026-10-02
+last_verified: 2026-12-02
 ---
 
 # ADR-0160: Stop Automouse Retries When the Same Failure Repeats

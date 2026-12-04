@@ -919,6 +919,12 @@ jobs:
         run: |
           bin/check-skill-arguments --self-test
           bin/check-skill-arguments
+      # skill-bash-blocks: each fenced bash block in a skill runs in its own shell, so a
+      # variable assigned in an earlier block reads empty with no error, and an
+      # isolated-worktree session refuses git inside $(...). Backlog #1646.
+      - name: Check skill bash blocks are self-contained
+        if: ${{ !cancelled() }}
+        run: bin/check-skill-bash-blocks
       # shallow-fetch guard: a shallow fetch inside repo tooling is safe on a CI
       # runner but silently CREATES .git/shallow in a full local clone, grafting
       # origin/<base> to one commit. merge-base then returns nothing and the next

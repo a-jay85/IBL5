@@ -437,6 +437,78 @@ case_shell_red_fails_closed() {
     [ -z "$passes" ] || note "shell pass record written: $passes"
 }
 
+# bin_help_stub: commit a recording bin/test-bin-help on master, then return to feat.
+# It appends "test-bin-help:<args>" to $CNT/shell_runs and exits 1 when $CNT/help_red exists.
+bin_help_stub() {
+    (
+        cd "$R" || exit 1
+        git checkout -q master
+        cat > bin/test-bin-help <<'STUB'
+#!/usr/bin/env bash
+printf 'test-bin-help:%s\n' "$*" >> "$CNT/shell_runs"
+[ ! -e "$CNT/help_red" ] || exit 1
+exit 0
+STUB
+        chmod +x bin/test-bin-help
+        git add -A && git commit -q -m help-stub && git checkout -q feat && git merge -q --ff-only master
+    ) || { echo "HARNESS-SETUP: bin-help stub failed" >&2; exit 2; }
+}
+add_script() { printf '#!/bin/sh\n' > "$R/$1"; chmod +x "$R/$1"; }
+
+case_shell_new_bin_help() {
+    shell_case
+    bin_help_stub
+    add_script bin/brand-new
+    add_script bin/automouse/fresh
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-bin-help:automouse/fresh brand-new"
+    want_out "new bin/ script(s): bin/test-bin-help checks --help for automouse/fresh brand-new"
+}
+
+case_shell_new_bin_help_skips_edits() {
+    shell_case
+    bin_help_stub
+    edit_bin bin/caller
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-caller:"
+}
+
+case_shell_new_bin_help_ignores_nonscripts() {
+    shell_case
+    bin_help_stub
+    printf '# doc\n' > "$R/bin/new-doc.md"
+    add_script bin/test-newthing
+    add_script bin/lib/newlib.sh
+    printf '#!/bin/sh\n' > "$R/bin/plain"
+    chmod -x "$R/bin/plain"
+    run_gate --stage shell
+    want_rc 0
+    want_runs
+}
+
+case_shell_new_bin_help_defers_whitespace_name() {
+    shell_case
+    bin_help_stub
+    add_script "bin/my tool"
+    add_script bin/brand-new
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-bin-help:brand-new"
+    want_out "deferred to CI: new bin/ name has whitespace: bin/my tool"
+}
+
+case_shell_new_bin_help_red_fails() {
+    shell_case
+    bin_help_stub
+    : > "$CNT/help_red"
+    add_script bin/brand-new
+    run_gate --stage shell
+    want_rc 1
+    want_runs "test-bin-help:brand-new"
+}
+
 case_shell_budget_unset() {
     shell_case
     edit_bin bin/caller
@@ -3155,6 +3227,11 @@ case_shell_budget_default_estimate
 case_shell_pass_record_reuse
 case_shell_red_fails_closed
 case_shell_budget_unset
+case_shell_new_bin_help
+case_shell_new_bin_help_skips_edits
+case_shell_new_bin_help_ignores_nonscripts
+case_shell_new_bin_help_defers_whitespace_name
+case_shell_new_bin_help_red_fails
 case_shell_budget_empty
 case_shell_budget_rejects_bad
 case_shell_stage_rejects_unknown

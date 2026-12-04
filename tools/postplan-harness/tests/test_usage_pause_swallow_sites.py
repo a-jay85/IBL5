@@ -394,6 +394,7 @@ def test_usage_pause_handlers_are_only_the_known_sites():
                 and "UsagePause" in _type_names(node.type))
         if n:
             counts[str(path.relative_to(ROOT))] = n
-    # runner.py: the outer run() handler and the background-review join in run()'s
-    # finally. A third site needs the same review.
-    assert counts == {"runner.py": 2, os.path.join("harness", "adr_draft.py"): 1}
+    # runner.py: the outer run() handler, the background-review join in run()'s
+    # finally, and the Phase 5.5 attempt handler in _run_fidelity, which restores the
+    # pre-round PR body and re-raises (backlog#2166). A fourth site needs the same review.
+    assert counts == {"runner.py": 3, os.path.join("harness", "adr_draft.py"): 1}

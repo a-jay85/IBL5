@@ -4376,6 +4376,56 @@ def _reset_for_gate_retry(git, gh, pr, raw_before_round, head_before, log,
     return True
 
 
+def _restore_round_body(gh, pr, raw_before_round, *, out_dir, round_num, attempt,
+                        log, why) -> bool:
+    """Write the pre-round PR body back after a dropped Phase 5.5 attempt (backlog#2166).
+
+    True when the live body now matches the pre-round copy. The replaced text is saved
+    under a per-attempt folder of the run dir, so the fix round's own discard file is
+    never overwritten. False when the restore could not prove the body is back."""
+    save_dir = os.path.join(out_dir, f"phase5.5-round{round_num}-attempt{attempt + 1}")
+    r = fix_round.restore_pr_body(gh, pr, raw_before_round, out_dir=save_dir, log=log)
+    if r.get("restored"):
+        log(f"phase5.5 round {round_num}: restored the pre-round PR body ({why})")
+    return r.get("reason") in ("restored", "unchanged")
+
+
+def _drop_stripped_path_claims(body, raw_before_round, paths) -> tuple[str, int]:
+    """Drop body lines the fixer added that name a gate path stripped from its commit.
+
+    A line already in the pre-round body stays. A claim that names neither the full
+    path nor the file name is left for the re-review. Returns (body, dropped count)."""
+    if not raw_before_round or not paths:
+        return body, 0
+    names = {n for p in paths for n in (p, os.path.basename(p))}
+    cited = re.compile("|".join(rf"(?<![\w-]){re.escape(n)}(?![\w-])" for n in sorted(names)))
+    before = set(raw_before_round.splitlines())
+    lines = body.splitlines(keepends=True)
+    kept = [ln for ln in lines
+            if ln.rstrip("\r\n") in before or not cited.search(ln)]
+    return "".join(kept), len(lines) - len(kept)
+
+
+def _undo_dropped_attempt(gh, pr, raw_before_round, *, pushed, out_dir, round_num,
+                          attempt, log, why) -> None:
+    """Undo a Phase 5.5 fixer's body edits after its attempt raised.
+
+    Only a successful push lands a fix: a local commit the remote never saw leaves the
+    fixer's body edits describing nothing on the PR, so the whole body goes back. After
+    a push, or when that restore fails, only ## Manual Testing is reverted."""
+    if not pushed and _restore_round_body(
+            gh, pr, raw_before_round, out_dir=out_dir, round_num=round_num,
+            attempt=attempt, log=log, why=why):
+        return
+    if raw_before_round and "## Manual Testing" in raw_before_round:
+        live = gh.pr_body_fresh()
+        if live:
+            fixed, reverted = restore_manual_testing_section(live, raw_before_round)
+            if reverted:
+                gh.pr_edit_body(pr, fixed)
+                log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+
+
 def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
     """One headless fixer attempt for a local-gate denial, or None when ineligible.
 
@@ -5296,6 +5346,20 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         raw_before_round = ""  # pinned to attempt 0; used for the per-round restore
         gate_denial = ""  # set by a local-gate denial; fed to the retry's fixer
         _md_round_start = ""  # the Merge danger round-start body; empty reads as no line
+        pushed_shas: list[str] = []  # non-empty once a push this round reached the remote
+
+        def _round_push():
+            # The same retrying push Phase 2 and both Phase 7 pushes (BEHIND, ci-fix)
+            # use, so a master that moved during the review + fix span gets one clean
+            # rebase per attempt instead of ending the loop on the hook's
+            # "does not contain origin/master".
+            pushed = _push_with_gate_fix(git, log, "phase5.5", llm=llm, worktree=worktree,
+                                         out_dir=out_dir, res=res, gh=gh,
+                                         pr=(pr if isinstance(git, LiveGit) else None))
+            if pushed:
+                pushed_shas.append(pushed)
+            return pushed
+
         # The retry lives INSIDE the iteration, so a retry can never advance round_num
         # and the fixer spawn count stays bounded at 2 * MAX_FIDELITY_ROUNDS.
         for attempt in range(_MAX_ROUND_RETRIES + 1):
@@ -5316,24 +5380,23 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     master_sha, log=log,
                     commit=lambda msg: _commit_with_gate_fix(
                         git, worktree, msg, log, phase="phase5.5", llm=llm, res=res, ledger=True),
-                    # The same retrying push Phase 2 and both Phase 7 pushes (BEHIND, ci-fix) use, so a master that
-                    # moved during the review + fix span gets one clean rebase per
-                    # attempt instead of ending the loop on the hook's
-                    # "does not contain origin/master".
-                    push=lambda: _push_with_gate_fix(git, log, "phase5.5", llm=llm,
-                                                     worktree=worktree, out_dir=out_dir,
-                                                     res=res, gh=gh,
-                                                     pr=(pr if isinstance(git, LiveGit) else None)),
+                    push=_round_push,
                     pr_number=pr, model=model, work_list=work, outcome=outcome,
                     withheld=withheld, prior_denial=gate_denial)
+            except usage_pause.UsagePause:
+                # A pause is a BaseException, so the HarnessError branch never sees it.
+                # The resumed run would snapshot the fixer's body as its baseline.
+                try:
+                    _undo_dropped_attempt(gh, pr, raw_before_round, pushed=bool(pushed_shas),
+                                          out_dir=out_dir, round_num=round_num,
+                                          attempt=attempt, log=log, why="usage-pause")
+                except Exception as undo_err:  # noqa: BLE001 - the pause must propagate
+                    log(f"phase5.5 round {round_num}: body restore failed on pause: {undo_err}")
+                raise
             except HarnessError as e:
-                if raw_before_round and "## Manual Testing" in raw_before_round:
-                    _live = gh.pr_body_fresh()
-                    if _live:
-                        _fixed, _rev = restore_manual_testing_section(_live, raw_before_round)
-                        if _rev:
-                            gh.pr_edit_body(pr, _fixed)
-                            log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+                _undo_dropped_attempt(gh, pr, raw_before_round, pushed=bool(pushed_shas),
+                                      out_dir=out_dir, round_num=round_num,
+                                      attempt=attempt, log=log, why=e.kind)
                 if e.kind in ("push-failed", "remote-unreachable"):
                     raise
                 # Keep the hook's own words: "local-gate" alone does not say which hook
@@ -5381,6 +5444,19 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                         hold.append(entry)
             if sha:
                 rec["outcome"] = "committed"
+                break
+            if outcome.get("gate_reverted") and not sha:
+                # remediate() stripped every path of the fixer's commit (backlog#2166). A
+                # body edit from this attempt describes reverted work, so it is never a
+                # body-only fix: put the pre-round body back and end on the strip reason.
+                log(f"phase5.5 round {round_num}: gate-path-edit stripped the whole "
+                    "remediation; not a body-only fix")
+                _restore_round_body(gh, pr, raw_before_round, out_dir=out_dir,
+                                    round_num=round_num, attempt=attempt, log=log,
+                                    why="gate-path-edit")
+                reason = outcome.get("reason") or "gate-path-edit"
+                rec["outcome"] = reason
+                terminal = reason not in _TRANSIENT_ROUND_REASONS
                 break
             raw_after = gh.pr_body_fresh()
             if raw_before and not raw_after:
@@ -5431,6 +5507,11 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         live_body, restored = restore_manual_testing_section(live_body, raw_before_round)
         if restored:
             log(f"phase5.5 round {round_num}: reverted fixer edit to ## Manual Testing")
+        live_body, dropped = _drop_stripped_path_claims(live_body, raw_before_round,
+                                                        rec.get("gate_reverted"))
+        if dropped:
+            log(f"phase5.5 round {round_num}: dropped {dropped} fixer body line(s) naming "
+                "stripped gate path(s)")
         body = strip_change_blocks(live_body)
         body = _apply_backlog_closes(body, plan, log)
         body = _upsert_no_adr_markers(body, plan)

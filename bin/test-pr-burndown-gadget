@@ -69,9 +69,8 @@ write_card() {
     local mss=CLEAN title="fix(harness): fixture card $2"
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
-    local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed | CURRENT'
+    local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
     local visual='visual: none' door='two-way' fidelity='' live='none'
-    local approvals='Owner approvals: none'
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -84,18 +83,16 @@ merge-danger: Door: $door · Blast radius: dev tooling · Why: fixture row.
 $fidelity
 live-run: $live
 worktree: none
-$approvals
 CARD
 }
 
-write_card "$FIX" 4241 fidelity='fidelity-evidence: pass | CURRENT' \
-    approvals=$'Owner approvals:\n  1. 2026-11-27T10:00:00Z approve head a9c6f71 (PR head unchanged)\n     words: "ship it"'
+write_card "$FIX" 4241 fidelity='fidelity-evidence: pass | CURRENT'
 write_card "$FIX" 4242 \
     ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none' \
     threads=$'2 (100-thread page cap hit; list may be incomplete)\n  bin/alpha:3 claude: First open comment\n  bin/beta:9 claude: Second open comment' \
     live='com.ibl5.post-plan-fleet-4242'
 write_card "$FIX" 4243 door='one-way' \
-    verdict='NOT READY — 2026-11-27 10:00 UTC · auto-merge held | CURRENT'
+    verdict='NOT READY — 2026-11-27 10:00 UTC · auto-merge held (reviewed tree a9c6f71)'
 : > "$FIX/card-4244.txt"
 echo 1 > "$FIX/card-4244.rc"
 write_card "$FIX" 4245 ci='unknown (fetch failed)' live='com.ibl5.post-plan-fleet-4245'
@@ -104,14 +101,11 @@ write_card "$FIX" 4246 visual=''
 write_card "$FIX" 4247 mss=DIRTY
 write_card "$FIX" 4248 mss=BEHIND
 write_card "$FIX" 4249 title='fix(harness): rework 3f9e2b1 handling' \
-    verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed | STALE (reviewed tree a9c6f71, head tree 3f9e2b1)' \
-    fidelity='fidelity-evidence: pass | STALE (computed for head a9c6f71, PR head 3f9e2b1)' \
-    approvals=$'Owner approvals:\n  1. 2026-11-27T09:00:00Z approve head a9c6f71 (PR head moved past it)\n     words: "ship 3f9e2b1c4d5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c"'
+    fidelity='fidelity-evidence: pass | STALE (computed for head a9c6f71, PR head 3f9e2b1)'
 write_card "$FIX" 4250 threads=$'1\n  bin/alpha:3 claude: <img src=x onerror=1>'
 write_card "$FIX" 4251 \
     ci='pass=40 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)'
 write_card "$FIX" 4252 \
-    verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed | STALE (reviewed tree a9c6f71, head tree 3f9e2b1)' \
     fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: other_helper. | CURRENT"
 write_card "$FIX" 4253 \
     fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: none. | CURRENT"
@@ -274,7 +268,7 @@ case_green_row_all_fine() {
     local row css
     need_main || return 1
     row="$(line_of pr 4241)" || return 1
-    for css in c-tests c-comments c-bot c-undo c-ok; do
+    for css in c-tests c-comments c-bot c-undo; do
         has "<td class=\"$css\">✅</td>" "$row" "4241 row" || return 1
     done
 }
@@ -370,8 +364,7 @@ case_stale_paren_stripped() {
     lacks 'reviewed tree' "$MAIN_HTML" output || return 1
     lacks 'computed for head' "$MAIN_HTML" output || return 1
     card="$(line_of card 4249)" || return 1
-    has 'Plan-fidelity check: pass' "$card" "4249 card" || return 1
-    has 'stale' "$card" "4249 card"
+    has 'Plan-fidelity check: pass' "$card" "4249 card"
 }
 
 # Each risk's evidence sits on its own indented line under the risk, in both formats.
@@ -403,10 +396,10 @@ case_word_headers_fixed_order() {
     need_main || return 1
     cells="$(grep -oE '<th[^>]*>[^<]*</th>' <<< "$MAIN_HTML")" || { echo "no <th> cells"; return 1; }
     heads="$(sed -E 's/<[^>]*>//g' <<< "$cells" | tr '\n' '|')" || return 1
-    [ "$heads" = '#️⃣|💡|🧪|💬|📋|↩️|🆗|Your call|' ] || { echo "headers: $heads"; return 1; }
+    [ "$heads" = '#️⃣|💡|🧪|💬|📋|↩️|Your call|' ] || { echo "headers: $heads"; return 1; }
     local tip
     for tip in 'title="PR number">#️⃣' 'title="What the PR is for">💡' 'title="Tests">🧪' \
-        'title="Comments">💬' 'title="Bot review">📋' 'title="Easy undo">↩️' 'title="Your OK">🆗'; do
+        'title="Comments">💬' 'title="Bot review">📋' 'title="Easy undo">↩️'; do
         has "$tip" "$cells" headers || return 1
     done
 }
@@ -440,7 +433,7 @@ case_green_card_only_the_call() {
     card="$(line_of card 4241)" || return 1
     has 'Merge it' "$MAIN_HTML" output || return 1
     local gone
-    for gone in 'Merge danger' 'Size:' 'Checks:' 'Review:' 'Owner approvals' 'Your earlier OK' \
+    for gone in 'Merge danger' 'Size:' 'Checks:' 'Review:' 'Owner approvals' 'Your earlier OK' 'Your OK' \
         'Bot run' 'Screenshots' 'Live state' 'What blocks it' 'Blast radius'; do
         lacks "$gone" "$card" "4241 card" || return 1
     done
@@ -465,7 +458,7 @@ case_merge_danger_one_item_per_part() {
 }
 
 # Each blocker shows: failing checks, open comments, an unread field, a running
-# bot, a stale review and an OK the head moved past.
+# bot and a review that is not ready.
 case_blockers_listed() {
     local card
     need_main || return 1
@@ -473,11 +466,7 @@ case_blockers_listed() {
     has '<h4>What blocks it</h4>' "$card" "4255 card" || return 1
     has 'Failing checks: Meta checks, ShellCheck' "$card" "4255 card" || return 1
     card="$(line_of card 4250)" || return 1
-    has 'Open comments: 1' "$card" "4250 card" || return 1
-    card="$(line_of card 4249)" || return 1
-    has 'Review: READY' "$card" "4249 card" || return 1
-    has 'Your earlier OK:' "$card" "4249 card" || return 1
-    has 'PR head moved past it' "$card" "4249 card"
+    has 'Open comments: 1' "$card" "4250 card"
 }
 
 case_no_button_in_output() {
@@ -603,7 +592,7 @@ case_markdown_escapes_pipe() {
     local out="$TMP/out/main.md" log doc row
     log="$(run_gadget "$FIX" "$JUDGMENT" "$out" --format=markdown 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
-    grep -qxF '| #️⃣ | 💡 | 🧪 | 💬 | 📋 | ↩️ | 🆗 | Your call |' <<< "$doc" ||
+    grep -qxF '| #️⃣ | 💡 | 🧪 | 💬 | 📋 | ↩️ | Your call |' <<< "$doc" ||
         { echo "markdown header line missing"; return 1; }
     has '🧪 Tests · 💬 Comments' "$doc" "markdown legend" || return 1
     row="$(grep -F '| [#4250](' <<< "$doc")" || { echo "no 4250 markdown row"; return 1; }
@@ -648,15 +637,6 @@ case_owner_gates_only_ci_fine() {
     has '<td class="c-tests">✅</td>' "$row" "4251 row"
 }
 
-case_stale_no_live_risky() {
-    local row bot
-    need_main || return 1
-    row="$(line_of pr 4252)" || return 1
-    bot="$(cell c-bot "$row")" || return 1
-    has '🚨' "$bot" c-bot || return 1
-    has 'Review is stale' "$bot" c-bot
-}
-
 case_empty_env_runs() {
     local out="$TMP/out/emptyenv.html" log doc row src
     # A read on a branch this render skips would pass the run below, so check the source too.
@@ -678,7 +658,10 @@ case_skill_doc_matches_gadget() {
     # check-docs skips fenced blocks, so pin the runnable command here.
     grep -qxF 'bin/pr-burndown-gadget \' <<< "$doc" || { echo "SKILL.md: command line missing"; rc=1; }
     has '--judgment="$D/judgment.json" --out="$D/scoreboard.html"' "$doc" SKILL.md || rc=1
-    has '#️⃣ PR number, 💡 what the PR is for, 🧪 tests, 💬 comments, 📋 bot review, ↩️ easy undo, 🆗 your OK, and Your call' "$doc" SKILL.md || rc=1
+    # SKILL.md no longer lists the columns; pin the status-cell sentence and the four notes keys.
+    has 'Each status cell holds one of four icons' "$doc" SKILL.md || rc=1
+    has 'The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`' "$doc" SKILL.md || rc=1
+    lacks 'your_ok' "$doc" SKILL.md || rc=1
     for gone in '🔙' '2️⃣' '1️⃣' '✅📝'; do
         lacks "$gone" "$doc" SKILL.md || rc=1
     done
@@ -700,7 +683,7 @@ CASES=(
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept
-    near_miss_hold_code_accepted owner_gates_only_ci_fine stale_no_live_risky empty_env_runs
+    near_miss_hold_code_accepted owner_gates_only_ci_fine empty_env_runs
     skill_doc_matches_gadget
 )
 

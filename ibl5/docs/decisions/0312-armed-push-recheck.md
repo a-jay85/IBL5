@@ -1,6 +1,6 @@
 ---
 description: Disarm auto-merge on an armed PR when a push changes the PR's own diff, in CI and before each post-plan fix-loop push.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # ADR-0312: Armed-push recheck
@@ -56,3 +56,7 @@ Inside post-plan, `_ci_fix_loop` runs a `before_push` hook that disarms an armed
 - [`.github/workflows/armed-push-recheck.yml`](../../../.github/workflows/armed-push-recheck.yml): the trusted trigger.
 - [`tools/postplan-harness/runner.py`](../../../tools/postplan-harness/runner.py): `_recheck_armed_after_fix` and the `before_push` hook.
 - [ADR-0081](0081-scheduled-branch-update-for-armed-behind-prs.md): the update-branch merges that keep their arm.
+
+## Update 2026-12-03: retired
+
+The armed-push recheck was retired with mechanical approval. It kept an approved diff from changing, and it would disarm every PR the `/pr-burndown` fix session pushes to. See [ADR-0323](0323-ci-decides-merges.md).

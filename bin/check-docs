@@ -95,6 +95,13 @@ const REFERENCE_ALLOWLIST = [
     'ibl5/themes/IBL/style/style.css',  // gitignored — compiled Tailwind build artifact (absent on clean CI checkout)
     'ibl5/vr-actuals',                  // gitignored — per-run PR render scratch dir (written at CI runtime, never committed)
     'ibl5/vr-gallery',                  // gitignored — per-run generated gallery scratch dir (written at CI runtime, never committed)
+    'bin/owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/test-owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/pr-refire-after-job',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/test-pr-refire-after-job',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/lib/armed-push-recheck.sh',  // retired 2026-12-03; frozen ADR bodies still cite them
+    '.github/workflows/armed-push-recheck.yml',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/test-armed-push-recheck',  // retired 2026-12-03; frozen ADR bodies still cite them
 ];
 
 // Figures that a dated correction retired. The observed failure mode (PRs #1620,

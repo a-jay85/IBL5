@@ -1,6 +1,6 @@
 ---
 description: Index of shared library files sourced by bin/ scripts.
-last_verified: 2026-11-27
+last_verified: 2026-12-02
 ---
 
 # bin/lib — Shared Library Files
@@ -49,6 +49,7 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `plan-impl-model` | Resolve the automouse impl-agent model for a given plan file; rejects any value outside the `plan-model-tier` whitelist (exit 1, one line on stderr) instead of defaulting to Opus |
 | `default-branch` | The one resolver for the remote default branch name (ADR-0219): `origin/HEAD`, else the first of `main`, `master` that exists as `refs/remotes/origin/<name>`, else exit 1 with one stderr line; offline, no env override, hostile names and repo dirs rejected before they reach git. Sourced by bash callers (`default_branch_name` / `default_branch_ref`) and executed as a CLI (`--repo DIR`, `--ref`) by the Python harness and PHP; exit 0/1/2; tested by `bin/test-default-branch` |
 | `plan-model-consistency` | Shared `impl_model` ↔ Verification-Matrix consistency check, invoked by `bin/check-plan` gate `[13]` and by the `bin/automouse/queue` add-time backstop |
+| `plan-overlap.sh` | Shared overlap test for burndown grouping and queue add: two items overlap at 2+ shared real files (`PO_MIN_SHARED`), a group holds at most 3 (`PO_GROUP_CAP`), and `plan-overlap-exclude.txt` lists the registry files that never count. Sourced by `bin/lib/burndown.sh` and `bin/automouse/queue`; tested by `bin/test-burndown` and `bin/test-automouse-queue` |
 | `plan-resolve.sh` | Shared plan-file resolver for `/post-plan` Phase 1, condition (7), and condition (13): variant-aware and drift-aware resolution of `$PLAN_FILE` and `$PLAN_SLUG_DRIFT`; mirrors `harness/planfile.py::locate_plan/_resolve_variant/_resolve_drift`; also exports `plans_dir [SEAM_VAR ...]`, the single resolver for the plans directory (`$HOME/claude-plans`, or the first non-empty named seam variable) |
 | `post-review-findings.sh` | Convert a JSON findings array into resolvable inline GitHub review threads or a fallback issue comment; sourced by `/post-plan` Phase 4D, `/pr-review`, and `/security-audit` |
 | `pr-armable.sh` | Shared auto-merge "live hold" predicate for `/post-plan` Phase 6.5 arming conditions; `pr_ui_hold` takes the REST `pulls/N/files` list, which carries `previous_filename` for renames; sourced by `bin/pr-triage` and `/post-plan` |

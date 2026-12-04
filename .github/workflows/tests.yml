@@ -1058,6 +1058,16 @@ jobs:
       - name: Playwright version drift guard
         if: ${{ !cancelled() }}
         run: bin/check-playwright-pinning
+      # Weak Playwright assertions on the lines this PR adds (.claude/rules/playwright-tests.md).
+      # The job checkout is depth 1, so fetch the PR base commit first. Skipped on push:
+      # master's full tree holds older hits by design.
+      - name: Playwright weak-assertion guard
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bin/check-playwright-weak-assertions --pr --base "$BASE_SHA"
       - name: Test-case conventions gate (begin_case/end_case pairing, bare paths)
         if: ${{ !cancelled() }}
         run: |

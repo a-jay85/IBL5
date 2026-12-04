@@ -127,7 +127,7 @@ _GH_COMMENT_LIMIT = 65536  # GitHub's issue-comment body cap, in characters
 class RecordingGh:
     MUTATIONS = ("pr_create", "pr_create_adopted", "pr_comment", "pr_review_findings", "pr_edit_body",
                  "pr_merge_auto", "label_add", "pr_status_label",
-                 "pr_sticky_verdict", "issue_create", "followup_create",
+                 "pr_sticky_verdict", "issue_create", "followup_create", "followup_upsert",
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove")

@@ -43,8 +43,8 @@ No required check replaces conditions 10, 17, 18 or 20. They judge changes to me
 ## Alternatives Considered
 
 - **Post threads, then resolve them.** Rejected because: post-plan posts from the owner's account, so a resolve-all could close the owner's own threads. A plain comment plus one backlog issue avoids it.
-- **A push-to-master step in Meta checks to re-run after a dependency merges.** Rejected because: that job lacks `actions: write`. The sweep costs up to 15 minutes of delay.
-- **CI reads trace evidence or branch prefixes for golden changes.** Rejected because: CI lacks the plan and the replay data, so its copy would be weaker than a body line post-plan writes from the lift evidence.
+- **A push-to-master re-run step.** A Meta checks step on push to master would re-run a PR after its dependency merges. Rejected because: that job lacks `actions: write`. The sweep costs up to 15 minutes of delay.
+- **Golden evidence read in CI.** CI would read trace evidence or branch prefixes for golden changes. Rejected because: CI lacks the plan and the replay data, so its copy would be weaker than a body line post-plan writes from the lift evidence.
 - **Delete `armable.py` and the shared predicates.** Rejected because: shell and harness callers (`bin/pr-triage` among them) still use the shared predicates, and the advisory notes help a reader.
 - **Keep the armed-push recheck.** Rejected because: it exists only to keep an approved diff from changing. With CI alone deciding merges, it would disarm every PR the fix session pushes to.
 

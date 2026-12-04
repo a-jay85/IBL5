@@ -1,6 +1,6 @@
 ---
 description: /post-plan Phase 5.5 — plan-intent fidelity review (a carry-forward gate that skips the spawn on an unchanged tree and plan, otherwise one Opus reviewer spawn, plus one bounded re-review after remediation), verdict parse, remediation, and sticky merge-digest comment.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # /post-plan Phase 5.5: plan-intent fidelity review & merge digest
@@ -207,39 +207,9 @@ Appending a metadata line is **not** editing the verdict: the word, the findings
 
 Load the procedure in place: `git show <MASTER_SHA>:.claude/review-shared/_phase65-remediation.md`. Run it as written, including its step 2 clean-tree precondition (`STOP: worktree dirty before remediation`) and its fifth-file gate handoff to one `subagent_type: "sonnet-5-5"` delegate. On the harness path, the harness commits and pushes after the phase exits. On the skill-fallback path, the `/post-plan` skill's own commit and push phases follow. The harness engine adds one bounded exception to the gate-owning deny: a `.claude/rules/*.md` file that a `[BLOCKING]` finding names and the PR already changes may be edited and committed, within the size and frontmatter limits in `tools/postplan-harness/harness/fidelity_filefix.py`; every other gate-owning path stays denied and a mixed commit is discarded whole. The skill engine keeps the full deny.
 
-For findings tagged `[unplanned-scope]`, both engines use one classifier, but only the harness passes it the owner amendments. The harness calls `harness/unplanned_scope.py` directly and passes the backed amendments in. The skill engine runs it as `(cd "$WT/tools/postplan-harness" && python3 -m harness.unplanned_scope --verdict <verdict> --plan <plan> --base <MASTER_SHA> --worktree "$WT")` and follows `_phase65-remediation.md` step 3 for each line. That command checks no amendments, because backing one needs the PR's approval comments. It can print `REMOVE` for a finding whose owner quote comes from an `## Owner amendments` entry.
+For findings tagged `[unplanned-scope]`, both engines use one classifier. The harness calls `harness/unplanned_scope.py` directly. The skill engine runs it as `(cd "$WT/tools/postplan-harness" && python3 -m harness.unplanned_scope --verdict <verdict> --plan <plan> --base <MASTER_SHA> --worktree "$WT")` and follows `_phase65-remediation.md` step 3 for each line.
 
-On a plan-blind run the runner builds `plan.md` as the plan-blind marker plus the backed comment amendments. It writes the bare marker when there are none, when the comments are unreadable, or when a plan file may exist for the branch.
-
-On the skill engine, when the plan has an `## Owner amendments` section, run the backing check below before you act on any tagged line. Anyone who can edit the plan can write an entry there, so an entry alone proves nothing. The block resolves the plan with resolve_plan_file from bin/lib/plan-resolve.sh, run under bash, and a run given a `--plan` override prefixes the block with `AMEND_PLAN=<that path>`. The `${VAR:-...}` defaults let a test drive the block. A live run never sets them.
-
-```bash
-# phase 5.5 amendment backing
-PR_NUM=$(gh pr view --json number --jq '.number')
-WT=$(git rev-parse --show-toplevel)
-AMEND_PLAN="${AMEND_PLAN:-$(bash -c 'source "$(git rev-parse --show-toplevel)/bin/lib/plan-resolve.sh"; resolve_plan_file; printf %s "$PLAN_FILE"')}"
-AMEND_COMMENTS="${AMEND_COMMENTS:-/tmp/post-plan-amend-comments-$PR_NUM.json}"
-rm -f "$AMEND_COMMENTS"
-if gh api "repos/a-jay85/IBL5/issues/$PR_NUM/comments" --paginate --jq '.[]' > "$AMEND_COMMENTS" \
-  && AMEND_OUT=$(cd "$WT/tools/postplan-harness" && python3 -m harness.amendments verify --plan "$AMEND_PLAN" --comments "$AMEND_COMMENTS"); then
-  echo "AMENDMENTS=verified"
-  printf '%s\n' "$AMEND_OUT"
-else
-  echo "AMENDMENTS=unverified"
-fi
-```
-
-An entry is backed only when all three of these hold:
-
-1. The block printed `AMENDMENTS=verified`.
-2. A `backed <id>` line names the id in the entry's `<!-- owner-amendment comment=<id> head=<sha> -->` marker.
-3. The plan holds exactly one marker with that id.
-
-Every other entry is unbacked, including one the command printed no line for. `AMENDMENTS=unverified` means the comment fetch or the verify command failed, so no entry is backed.
-
-Change a `REMOVE` line to `KEEP` only when the finding's `owner: "<words>"` quote has at least 12 characters and occurs in the `Owner words:` or `Condition:` line inside the text fence directly under a backed entry's marker. Never revert or remove that work. The harness classifies such a finding `keep` too. Act on every other line as printed. A `HOLD` line stays `HOLD`, because an amendment never licenses removing a `## Must preserve` guard. An unbacked entry changes no line.
-
-On the skill engine the step-3 `FIDELITY=<word>` stays frozen, so a kept finding leaves a `NOT READY` run stopped for the human, as any `NOT READY` does today. Only the harness may treat a verdict whose blockers are all kept and declared as armable. The skill-engine fallback has no owner-evidence check, so it never posts `READY` for kept scope. Kept-scope blockers stay `NOT READY` there.
+On the skill engine the step-3 `FIDELITY=<word>` stays frozen, so a `NOT READY` run stays `NOT READY` after remediation. Kept-scope blockers stay `NOT READY` there.
 
 Three post-plan-specific rules sit on top. They are where a re-spawn would otherwise creep in:
 
@@ -261,7 +231,7 @@ The last line of the sticky comment, immediately above the `<!-- pr-ready-verdic
 | `NOT READY` | all fixed; step 4b re-review returned `READY` | `READY (re-review) — findings remediated in <sha> and re-reviewed clean on tree <tree>; condition (12) arms on the next /post-plan Phase 6.5 run` |
 | `NOT READY` | all fixed; step 4b re-review returned `READY WITH NOTES` | `READY WITH NOTES (re-review) — findings remediated in <sha>; the re-review on tree <tree> left non-blocking notes open` |
 | `NOT READY` | all fixed; step 4b re-review returned `NOT READY` | `NOT READY (re-review) — <what the re-review still blocks on, named>; remediate and re-run /post-plan` |
-| `NOT READY` | all fixed; step 4b skipped (`auto_merge: false`) | `NOT READY — held for your final review` |
+| `NOT READY` | all fixed; step 4b skipped | `NOT READY — re-review skipped; re-run /post-plan` |
 | `NOT READY` | something left unfixed | `NOT READY — <what remains, named>` |
 
 A `(re-review)` terminal line never carries forward. Step 1's exact match on `READY` and `READY WITH NOTES` already rejects both re-review rows, and the harness guard `_RE_REVIEW_TERMINAL_RE` in `tools/postplan-harness/harness/fidelity.py` does the same on the harness path.
@@ -272,16 +242,14 @@ item and never appears there: work that is done is evidence *for* readiness, so 
 under a blocking word reads as a contradiction and buries the one thing the reader has to act
 on. The remediation `<sha>` is still recorded. Step 4 point 3 above already appends it to the
 `**Machine-authored fixes:**` digest label, which is where a reader looks for what the run
-changed. Likewise, `auto_merge: false` needs no explanation of the mechanism: the action item
-is simply `held for your final review`. `READY`-prefixed rows are unaffected. On a passing
+changed. `READY`-prefixed rows are unaffected. On a passing
 verdict the extra context is doing real work.
 
 This does not relax PR #2192's lesson ("don't mis-report the reason for the hold"). A terse line still
 reports the reason correctly; each `NOT READY` row still states its own true reason, just only that. The
-hold itself is unchanged for both `NOT READY` remediated rows. Condition (12) still reads the
+verdict itself is unchanged for both `NOT READY` remediated rows. Condition (12) still reads the
 frozen `FIDELITY` word from the verdict file and never reads this line. The `READY (re-review)` line
-signals the fidelity hold is cleared, but **does not mean the PR is armed**. Phase 6.5 has not
-run yet, and conditions (1)-(11) and (13) may still hold it.
+signals the fidelity finding is cleared. Phase 6.5 has not run yet. It evaluates, posts the advisory verdict and arms, and required CI checks decide the merge.
 
 Skip this step entirely when `FIDELITY=READY`.
 
@@ -289,9 +257,9 @@ Skip this step entirely when `FIDELITY=READY`.
 
 Run this step only when step 4 addressed **every** `Mode: in-PR` finding. Skip it when `FIDELITY=READY` (step 4 never ran) or when any finding was left unfixed.
 
-**Harness body-only recheck.** The compiled harness (`tools/postplan-harness/runner.py`) takes a shorter path when the round changed only the PR body, the head tree equals the tree the prior review recorded, the plan hash is unchanged, and every prior finding was a check-4 (PR body) finding. It runs one single-turn Sonnet call over the prior findings, the numbered added body hunks, and the diff sections they cite, and it writes a `READY` verdict file at the re-review path only when every finding is resolved and every hunk is supported. Any other result runs the full re-review below. This skill fallback has no recheck path, so it spawns the full re-review with one exception, which it shares with the harness. When the round changed only the PR body and every prior blocking finding is an `[unplanned-scope]` item kept in the PR body's kept-unplanned block, skip the re-review. A body note can't clear a kept scope block. End held and print `Waiting on owner approval. Body notes won't clear this. Revert the change, or add a plan phase for it.` On a plan-blind run, print `Revert the change, or run bin/owner-approve.` for the second sentence pair. Details: `tools/postplan-harness/README.md`.
+**Harness body-only recheck.** The compiled harness (`tools/postplan-harness/runner.py`) takes a shorter path when the round changed only the PR body, the head tree equals the tree the prior review recorded, the plan hash is unchanged, and every prior finding was a check-4 (PR body) finding. It runs one single-turn Sonnet call over the prior findings, the numbered added body hunks, and the diff sections they cite, and it writes a `READY` verdict file at the re-review path only when every finding is resolved and every hunk is supported. Any other result runs the full re-review below. This skill fallback has no recheck path, so it spawns the full re-review with one exception, which it shares with the harness.
 
-**Skip gate first.** Reuse the existing condition-(7) resolver rather than re-implementing plan lookup. `bin/lib/plan-resolve.sh` sets `$PLAN_FILE`, and the `awk` below is the same line-1-frontmatter parse condition (7) uses. The `</dev/null` is load-bearing: macOS `awk` with a program and no file argument reads STDIN and hangs.
+**Skip gate first.** Reuse the existing plan resolver rather than re-implementing plan lookup. `bin/lib/plan-resolve.sh` sets `$PLAN_FILE`, and the `awk` below is the same line-1-frontmatter parse the resolver uses. The `</dev/null` is load-bearing: macOS `awk` with a program and no file argument reads STDIN and hangs.
 
 ```bash
 # phase 5.5 re-review skip gate
@@ -444,7 +412,7 @@ The disclosure line sits directly under `**Plan hash:**`. In the skill layout th
 
 **Findings slot placement:** `$V2_FINDINGS` must also stay out of the digest span. When it is non-empty, insert a blank line, then `$V2_FINDINGS` verbatim, then a blank line, between the reviewer findings and the `### Merge digest` heading. Place it above that heading only. Re-review findings routinely carry their own `####` sub-headings and `**Finding N:**` bold labels: below the heading a `#+ ` line truncates the digest block and a bold label becomes a sixth digest label, either of which corrupts `bin/digest-dm-build`'s parse. Above the heading the parser never sees them, so the findings text needs no escaping, no re-wrapping, and no label stripping.
 
-**Five digest labels — do not re-word, re-order, merge, or add a sixth line.** The labels in the given order are: `**What changed:**`, `**Why:**`, `**Watch:**`, `**Touches:**`, `**Machine-authored fixes:**`. If `/tmp/post-plan-digest-lines-<N>.txt` is absent or empty, emit the heading anyway with all five labels carrying `unavailable — digest script did not produce output`. Two amendments are permitted. Step 4 rule 3 appends the remediation SHA to `**Machine-authored fixes:**`. When the classifier marked any finding `KEEP`, `**Watch:**` gets one clause, `<N> kept unplanned change(s), listed under Kept unplanned changes in the PR body`, joined to existing text with `; `, replacing a value of `none`. The kept-unplanned block lists each change; a re-review of the same change (same tags and cited paths) replaces the earlier entry. <!-- slop-ok --> `bin/owner-approve` copies the block's `- ` bullets into the owner's approval comment, and that approval accepts exactly those bullets on the diff it names.
+**Five digest labels — do not re-word, re-order, merge, or add a sixth line.** The labels in the given order are: `**What changed:**`, `**Why:**`, `**Watch:**`, `**Touches:**`, `**Machine-authored fixes:**`. If `/tmp/post-plan-digest-lines-<N>.txt` is absent or empty, emit the heading anyway with all five labels carrying `unavailable — digest script did not produce output`. Two amendments are permitted. Step 4 rule 3 appends the remediation SHA to `**Machine-authored fixes:**`. When the classifier marked any finding `KEEP`, `**Watch:**` gets one clause, `<N> kept unplanned change(s), listed under Kept unplanned changes in the PR body`, joined to existing text with `; `, replacing a value of `none`. The kept-unplanned block lists each change; a re-review of the same change (same tags and cited paths) replaces the earlier entry. <!-- slop-ok -->
 
 Both the HTML marker and the digest heading are byte-identical to `/pr-ready`'s and must not be renamed or reformatted. `.github/workflows/merge-digest-notify.yml` selects the **last** comment containing that HTML marker and pipes it into `bin/digest-dm-build`'s `_digest_labels`, which anchors on that exact heading. Renaming either silently degrades every DM to the fallback message while every test stays green.
 

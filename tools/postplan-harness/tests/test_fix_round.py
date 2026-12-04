@@ -233,7 +233,7 @@ def test_undo_failure_raises_fail_closed(tmp_path):
     assert ei.value.kind == "fix-round-undo-failed"
 
 
-def test_second_call_is_noop(tmp_path):
+def test_one_fix_round(tmp_path):
     res = RunResult(terminal="x")
     res.findings = [_finding()]
     rec, res, gh, git, llm = _run(tmp_path, res=res)
@@ -242,7 +242,7 @@ def test_second_call_is_noop(tmp_path):
     rec2, *_ = _run(tmp_path, res=res, git=git, llm=llm)
     assert rec2 is rec
     assert llm.calls == before
-    assert fix_round.MAX_FIX_ROUNDS == 2
+    assert fix_round.MAX_FIX_ROUNDS == 1
 
 
 def test_enabled_unset_empty_zero():

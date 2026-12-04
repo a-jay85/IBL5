@@ -791,6 +791,73 @@ expect_rc0 "rc0: pr_dep_holds, no Depends-on marker" \
     "pr_dep_holds 'a body with no markers'"
 expect_rc0 "rc0: pr_manual_testing_clearance, no section" \
     "pr_manual_testing_clearance 'a body with no sections'"
+expect_rc0 "rc0: pr_golden_reason_hold, golden file with no reason line" \
+    "pr_golden_reason_hold '[{\"filename\":\"engine/internal/sim/testdata/golden.json\"}]' 'no line'"
+expect_rc0 "rc0: pr_golden_reason_hold, no golden file" \
+    "pr_golden_reason_hold '[{\"filename\":\"bin/foo\"}]' 'no line'"
+
+# --- Meta checks guards: Depends-on guard and Golden-change guard -----------
+# expect_out <name> <expected exact output> <predicate> <arg1> [arg2] — run a
+# pr-armable.sh predicate under set -euo pipefail with the gh shim on PATH,
+# captured the way the Meta checks steps capture it, and assert its exact stdout. Args go through "$@" so bodies need no quoting games.
+expect_out() { # name  expected  predicate  args...
+    local name="$1" want="$2" fn="$3" script="$BASE_TMP/out.sh" out rc=0
+    shift 3
+    {
+        echo 'set -euo pipefail'
+        echo "source '$REPO_ROOT/bin/lib/pr-armable.sh'"
+        # Capture as the Meta checks steps do: holds="$(pr_... "$body")".
+        echo "captured=\"\$($fn \"\$@\")\""
+        echo 'printf "%s" "$captured"'
+    } > "$script"
+    out="$(PATH="$SHIMD:$PATH" bash "$script" "$@" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then
+        echo "ok: $name"
+    else
+        echo "FAIL: $name — expected rc 0 and '$want', got rc $rc and '$out'"
+        FAILED=1
+    fi
+}
+GOLDEN_FILES='[{"filename":"engine/internal/sim/testdata/golden.json"}]'
+CAPTURE_FILES='[{"filename":"engine/testdata/jsb-captures/day-12.json"}]'
+PLAIN_FILES='[{"filename":"bin/settle-pr-status"},{"filename":"ibl5/classes/Foo.php"}]'
+# Row 3: an open dependency holds with exactly its token.
+expect_out "depends-on guard: open #1100 prints depends-on:#1100" \
+    "depends-on:#1100" pr_dep_holds "$(printf 'Summary\nDepends-on: #1100\n')"
+# Row 4: a merged dependency prints nothing.
+expect_out "depends-on guard: merged #1071 prints nothing" \
+    "" pr_dep_holds "$(printf 'Summary\nDepends-on: #1071\n')"
+expect_out "depends-on guard: merged #1071 + open #1100 prints only #1100" \
+    "depends-on:#1100" pr_dep_holds "$(printf 'Depends-on: #1071\nDepends-on: #1100\n')"
+# Row 5: near-misses never hold.
+expect_out "depends-on guard: 'depends on #1100' (no colon) prints nothing" \
+    "" pr_dep_holds "$(printf 'This depends on #1100 loosely.\n')"
+expect_out "depends-on guard: mid-line 'see Depends-on: #1100' prints nothing" \
+    "" pr_dep_holds "$(printf 'Notes: see Depends-on: #1100 for context.\n')"
+# Row 6: golden file, no reason line.
+expect_out "golden guard: golden.json with no reason line holds" \
+    "golden-change-reason-missing" pr_golden_reason_hold "$GOLDEN_FILES" "$(printf 'Summary\nNo line here.\n')"
+expect_out "golden guard: a JSB capture with no reason line holds" \
+    "golden-change-reason-missing" pr_golden_reason_hold "$CAPTURE_FILES" "Summary"
+# Row 7: a real reason line clears.
+expect_out "golden guard: 'Golden-change: engine RNG reseed for JSB parity' clears" \
+    "" pr_golden_reason_hold "$GOLDEN_FILES" "$(printf 'Summary\nGolden-change: engine RNG reseed for JSB parity\n')"
+expect_out "golden guard: indented lower-case reason line clears" \
+    "" pr_golden_reason_hold "$GOLDEN_FILES" "$(printf 'Summary\n  golden-change: rebased the capture set\n')"
+# Row 8: near-misses still hold.
+expect_out "golden guard: empty body holds" \
+    "golden-change-reason-missing" pr_golden_reason_hold "$GOLDEN_FILES" ""
+expect_out "golden guard: 'Golden-change: short' holds (reason under 10 chars)" \
+    "golden-change-reason-missing" pr_golden_reason_hold "$GOLDEN_FILES" "$(printf 'Golden-change: short\n')"
+expect_out "golden guard: mid-line 'see Golden-change: ...' holds" \
+    "golden-change-reason-missing" pr_golden_reason_hold "$GOLDEN_FILES" "$(printf 'Please see Golden-change: engine RNG reseed for JSB parity\n')"
+expect_out "golden guard: wrong-shape file list fails closed" \
+    "golden-change-reason-missing" pr_golden_reason_hold '[{"path":"bin/foo"}]' "Summary"
+# Row 9: no golden path prints nothing, even with no reason line.
+expect_out "golden guard: no golden path prints nothing" \
+    "" pr_golden_reason_hold "$PLAIN_FILES" "Summary"
+expect_out "golden guard: empty file list prints nothing" \
+    "" pr_golden_reason_hold '[]' ""
 
 # --- (1) clearance precedence: unchecked box outranks the sentinel -----------
 # The section window terminates at the next `## ` heading only when one exists.

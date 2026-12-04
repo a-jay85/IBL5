@@ -524,6 +524,21 @@ pr_docs_refresh_hold() {
     return 0
 }
 
+# pr_golden_reason_hold <files_json> <body>
+#   Meta checks golden-change guard. Echoes `golden-change-reason-missing` when
+#   pr_golden_hold reports a golden/capture change and the body has no
+#   start-anchored `Golden-change: <reason of 10+ chars>` line. Always returns 0.
+pr_golden_reason_hold() {
+    local files_json="$1" body="$2" g
+    g="$(pr_golden_hold "$files_json")"
+    [ -z "$g" ] && return 0
+    printf '%s\n' "$body" \
+        | grep -qiE '^[[:space:]]*golden-change:[[:space:]]*[^[:space:]].{9,}' \
+        && return 0
+    echo "golden-change-reason-missing"
+    return 0
+}
+
 # pr_dep_holds <body>
 #   Phase 6.5 condition (6), merge-order. For each anchored `Depends-on: #N` line
 #   (start-of-line only, so an inline prose mention of the marker is ignored),

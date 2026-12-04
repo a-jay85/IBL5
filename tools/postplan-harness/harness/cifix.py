@@ -226,7 +226,7 @@ def ci_fix_denied_edits(paths: list[str]) -> list[str]:
 
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
-                  proposal_path: str = "", rules_carveout: tuple[str, ...] = ()) -> str:
+                  proposal_path: str = "", rules_carveout: tuple[str, ...] = (), plan_path: str = "", row_note_path: str = "", plan_proof: bool = False) -> str:
     """Build the Opus prompt for a CI fix attempt."""
     lines = [
         f"Fix the failing CI checks for PR #{pr_number}.",
@@ -270,6 +270,18 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
             "",
             f'If a PR-body check (Meta checks) fails, do NOT run gh pr edit (it is denied). Write the complete proposed PR body to {proposal_path}. The harness reviews it and applies it. Never add or change a no-adr marker, post-merge-recipe-ok, or anything under "## Manual Testing"; such a proposal is refused and left for a human.',
         ]
+
+    if plan_path:  # ci-fix plan-row rule
+        if plan_proof:  # ci-fix plan-row proof rule
+            lines += [
+                "",
+                f"The plan file {plan_path} is not part of this PR. The harness copies it before this attempt and puts the copy back afterwards. Edit it only to fix the match: line of a mutation row under ## Executable Mutations whose match the Plan checks log says occurs 0 times, at most 3 rows, and change nothing else in the plan. The harness republishes the Plan checks block only after a mutation run proves each new match makes its row trip. Every other plan edit is reverted and reported as the needed row change, and the PR stays held. Never edit the Plan checks block in the PR body or in a proposed body.",
+            ]
+        else:
+            lines += [
+                "",
+                f"The plan file {plan_path} is not part of this PR. Do not edit it: the harness reverts any edit. If a Plan checks failure needs a plan row change, write the row number, the old line and the new line to {row_note_path}. A human applies it, and the PR stays held until then. Never edit the Plan checks block in the PR body or in a proposed body.",
+            ]
 
     if prior:
         lines.append("")
@@ -403,13 +415,16 @@ FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below Gi
 
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
                      refused: list[tuple[int, str, str]] = (),
-                     replies: list[tuple[int, str, str]] = ()) -> str:
+                     replies: list[tuple[int, str, str]] = (),
+                     plan_rows: list[tuple[int, str, str]] = ()) -> str:
     """Markdown PR comment body for surviving CI failures.
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
     harness refused; the caller redacts and fences the block.
     `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
+    `plan_rows` holds (attempt, reason, quoted_block) for each plan row change the
+    harness could not publish: a reverted fixer edit or the fixer's needed-row note.
     The last line is SURVIVOR_MARKER, which keeps one survivor comment per PR.
     Raises ValueError when survivors is empty.
     """
@@ -427,6 +442,10 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
         for attempt, reason, block in refused:
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
+    if plan_rows:
+        lines += ["", "### Plan row change needed (needs a human)"]
+        for attempt, reason, block in plan_rows:
+            lines += ["", f"Attempt {attempt}: {reason}. A human may edit the plan file after review.", block]
     if replies:
         lines += ["", "### Fixer reply (no fix shipped)"]
         for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:

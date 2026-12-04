@@ -388,3 +388,39 @@ def test_unsettled_refs_flags_restarted_rows_only():
               row("Lint", "CANCELLED", 5)]
     names = ["PHPUnit", "Static guards", "Meta checks", "Docs", "Lint"]
     assert cifix.unsettled_refs(checks, names) == ["PHPUnit", "Meta checks"]
+
+
+def _plan_prompt(**kwargs):
+    defaults = dict(
+        pr_number=42,
+        attempt=1,
+        names=["X"],
+        log_paths={"X": "/tmp/x.log"},
+        diff_path="/tmp/diff.patch",
+        prior=[],
+    )
+    defaults.update(kwargs)
+    return cifix.ci_fix_prompt(**defaults)
+
+
+def test_ci_fix_prompt_with_proof_names_match_only_rule():
+    prompt = _plan_prompt(plan_path="/p/plan.md", plan_proof=True)
+    assert "/p/plan.md" in prompt
+    assert "occurs 0 times" in prompt
+    assert "reverted and reported as the needed row change" in prompt
+
+
+def test_ci_fix_prompt_without_proof_forbids_plan_edit():
+    prompt = _plan_prompt(plan_path="/p/plan.md", row_note_path="/fix/plan-row-change.md")
+    assert "Do not edit it" in prompt
+    assert "/fix/plan-row-change.md" in prompt
+    assert "occurs 0 times" not in prompt
+
+
+def test_ci_fix_prompt_without_plan_path_omits_plan_rule():
+    assert "The plan file" not in _plan_prompt()
+
+
+def test_ci_fix_prompt_keeps_manual_testing_refusal_text():
+    prompt = _plan_prompt(proposal_path="/fix/proposal.md")
+    assert 'Never add or change a no-adr marker, post-merge-recipe-ok, or anything under "## Manual Testing"' in prompt

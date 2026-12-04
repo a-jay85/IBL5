@@ -1183,7 +1183,6 @@ NOT NULL
 Schema-safety mechanization phase
 guard-abort test
 new or redesigned user-visible UI/UX
-Phase 6.5 condition (1)
 A genuine design fork is **not** a hold trigger
 verification gap
 state concretely why one cannot be built

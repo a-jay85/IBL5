@@ -67,10 +67,6 @@ ONE_WAY_REASON = "state=ONE-WAY"
 # MISSING, MALFORMED and UNREADABLE make no kind: a re-run can repair the body line.
 _MERGE_DANGER_KINDS = {SELF_GOVERNING_REASON: KIND_SELF_GOVERNING, ONE_WAY_REASON: KIND_ONE_WAY}
 OWNER_APPROVAL_NAME = "owner approval"
-OWNER_ONLY_MESSAGE = ("Waiting on owner approval. Body notes won't clear this. "
-                      "Revert the change, or add a plan phase for it.")
-OWNER_ONLY_MESSAGE_PLAN_BLIND = ("Waiting on owner approval. Body notes won't clear this. "
-                                 "Revert the change, or run bin/owner-approve.")
 _ITEM_PREFIX = "- [BLOCKING] "
 ELIGIBLE_EXIT = 10
 FIX_ELIGIBLE_EXIT = 10
@@ -142,10 +138,6 @@ def _triple(c) -> list:
 def hold_set(conditions) -> list:
     """Every blocked condition as [number, name, normalized reason], sorted by number."""
     return [_triple(c) for c in _blocked(conditions)]
-
-
-def owner_only_message(plan_found: bool) -> str:
-    return OWNER_ONLY_MESSAGE if plan_found else OWNER_ONLY_MESSAGE_PLAN_BLIND
 
 
 def kept_scope_only(blocking, kept_titles, owner_titles=()) -> bool:
@@ -671,16 +663,6 @@ def red_ci_attempted(state_dir, slug, fp: str) -> bool:
     return bool(record and fp and record.get(RED_CI_ATTEMPT_KEY) == fp)
 
 
-def owner_only_decline(state_dir, slug, current_fp: str):
-    """Names text when the last hold was owner-only and plan, diff and harness are unchanged, else None."""
-    rec = load_record(state_dir, slug)
-    if rec is None or not current_fp or current_fp != rec.get("fingerprint"):
-        return None
-    if not _valid_kinds(rec.get("hold_kinds")):
-        return None
-    return human_only_names(state_dir, slug, current_fp)
-
-
 def _hold_numbers(rec):
     """Return the set of condition numbers in the record's `hold_set`, or None.
 
@@ -996,17 +978,11 @@ def main(argv=None) -> int:
         plan_info = locate_plan(args.slug, explicit_path=args.plan or None)
         fp = fingerprint(plan_info.path or "", args.worktree)
         decline, reason = should_decline(args.state_dir, args.slug, fp)
-        owner = None if decline else owner_only_decline(args.state_dir, args.slug, fp)
-        plan_found = bool(plan_info.path)
     except Exception as e:  # noqa: BLE001 - fail open by design
         print(f"holdrepeat: check failed ({e}); proceeding", file=sys.stderr)
         return 0
     if decline:
         print(f"holdrepeat: DECLINE {reason}")
-        return DECLINE_EXIT
-    if owner:
-        print(f"holdrepeat: DECLINE unchanged plan+diff+harness; owner-only hold ({owner}). "
-              f"{owner_only_message(plan_found)}")
         return DECLINE_EXIT
     return 0
 

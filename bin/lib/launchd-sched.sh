@@ -12,7 +12,7 @@
 #   bin/automouse/*-digest-cron-setup, bin/backups-sync-setup,
 #   bin/bug-pipeline-cron-setup, bin/docfix-poll, bin/db-backups-pull,
 #   bin/launchd-health-cron-setup, bin/usage-gate-cron-setup,
-#   bin/approve-click-cron-setup, bin/post-merge-steps/launchd-rewrap-installed
+#   bin/post-merge-steps/launchd-rewrap-installed
 #
 # Every emitter writes with printf, tab indentation and one trailing newline
 # per line. Values are interpolated raw (never XML-escaped) so the output stays

@@ -1145,8 +1145,8 @@ case "$s2_hdr" in "@@ "[0-9][0-9][0-9][0-9]-*" dm my_script") ok "S2a header: ti
 
 rm -f "$INB"; : > "$CAP"
 DM_CAPTURE="$CAP" DISCORD_DM_SSH_BIN="$SSH_OK" DISCORD_DM_SPOOL="$SPOOL" DISCORD_DM_SENT_LOG="$SENT" \
-    DISCORD_DM_INBOX="$INB" "$DM" --attempts 1 --quiet --raw --route /discordApproveDM '{"a":1}'
-{ grep -q '^@@ .* raw:/discordApproveDM ' "$INB" && grep -qF 'Open Discord to act on it.' "$INB" && ! grep -qF '{"a":1}' "$INB"; } \
+    DISCORD_DM_INBOX="$INB" "$DM" --attempts 1 --quiet --raw --route /discordPlanReviewDM '{"a":1}'
+{ grep -q '^@@ .* raw:/discordPlanReviewDM ' "$INB" && grep -qF 'Open Discord to act on it.' "$INB" && ! grep -qF '{"a":1}' "$INB"; } \
     && ok "S2d raw: a note to open Discord, not the JSON" || fail "S2d inbox=[$(cat "$INB")]"
 
 rm -f "$INB"; : > "$CAP"
@@ -1182,7 +1182,7 @@ DISCORD_DM_SSH_BIN="$TMP/ssh-400" DISCORD_DM_SPOOL="$SPOOL" DISCORD_DM_SENT_LOG=
 
 rm -f "$INB" "$SPOOL"
 DISCORD_DM_SSH_BIN="$TMP/ssh-400" DISCORD_DM_SPOOL="$SPOOL" DISCORD_DM_SENT_LOG="$SENT" DISCORD_DM_INBOX="$INB" \
-    "$DM" --attempts 1 --quiet --raw --route /discordApproveDM '{"a":1}' 2>/dev/null
+    "$DM" --attempts 1 --quiet --raw --route /discordPlanReviewDM '{"a":1}' 2>/dev/null
 { grep -q '^@@ .* undelivered ' "$INB" && grep -qF 'was NOT delivered' "$INB" \
     && grep -qF '{"a":1}' "$INB" && ! grep -qF 'Open Discord to act on it.' "$INB"; } \
     && ok "S2r failed raw send: inbox says not delivered, keeps the JSON" || fail "S2r inbox=[$(cat "$INB" 2>/dev/null)]"
@@ -1258,7 +1258,7 @@ printf '%s\n' '@@ 2026-11-25T11:00:00-0800 dev a' '  ✅ fine' \
     '@@ 2026-11-25T11:04:00-0800 dev e' '  🛑 STOPPED' \
     '@@ 2026-11-25T11:05:00-0800 dev f' '  ⏱ TIMED OUT' \
     '@@ 2026-11-25T11:06:00-0800 dev g' '  💥 runner exited rc=1' \
-    '@@ 2026-11-25T11:07:00-0800 raw:/discordApproveDM h' '  (button note)' \
+    '@@ 2026-11-25T11:07:00-0800 raw:/discordPlanReviewDM h' '  (button note)' \
     '@@ 2026-11-25T11:08:00-0800 route:/otherDM i' '  ✅ done' \
     '@@ 2026-11-25T11:09:00-0800 dev j' '  ⚠️ just a warning' > "$TMP/r.log"
 r_out=$(DISCORD_DM_INBOX="$TMP/r.log" "$DEV_INBOX" --once)

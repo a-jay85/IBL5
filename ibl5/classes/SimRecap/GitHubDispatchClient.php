@@ -7,18 +7,22 @@ namespace SimRecap;
 use Psr\Log\LoggerInterface;
 
 /**
- * Fires a GitHub repository_dispatch event so the sim-recap workflow runs right after a sim.
+ * Starts the sim-recap workflow right after a sim: workflow_dispatch first (its 200 carries
+ * the Actions run id), repository_dispatch as the fallback.
  *
  * Holds no DB handle and no actor identity: it only carries a token, a repo slug, and an
  * event type. Every failure is logged and swallowed; dispatch() never throws.
  */
 final class GitHubDispatchClient
 {
-    /** @var \Closure(string, list<string>, string): int */
+    private const WORKFLOW_FILE = 'sim-recap.yml';
+    private const WORKFLOW_REF = 'master';
+
+    /** @var \Closure(string, list<string>, string): array{status: int, body: string} */
     private \Closure $transport;
 
     /**
-     * @param null|callable(string, list<string>, string): int $transport (url, headers, body) -> HTTP status, 0 on transport error
+     * @param null|callable(string, list<string>, string): array{status: int, body: string} $transport (url, headers, body) -> HTTP status (0 on transport error) and response body
      */
     public function __construct(
         private readonly string $token,
@@ -33,7 +37,7 @@ final class GitHubDispatchClient
     /**
      * Null when no config file or an empty token: the caller skips dispatch.
      *
-     * @param null|callable(string, list<string>, string): int $transport
+     * @param null|callable(string, list<string>, string): array{status: int, body: string} $transport
      */
     public static function fromConfig(
         ?string $configDir = null,
@@ -70,10 +74,56 @@ final class GitHubDispatchClient
         return new self($token, $repo, $eventType, $transport, $logger);
     }
 
+    /** The configured "owner/name" repo slug. */
+    public function repo(): string
+    {
+        return $this->repo;
+    }
+
     /**
-     * True on HTTP 204. Never throws: every failure logs a warning and returns false.
+     * Tries workflow_dispatch on the sim-recap workflow first; its 2xx means GitHub already
+     * created a run, so the client never falls back after one. Any other status (or a transport
+     * failure) falls back to repository_dispatch, which carries no run id. Never throws: every
+     * failure logs a warning and returns DispatchResult::failed().
      */
-    public function dispatch(int $sim): bool
+    public function dispatch(int $sim): DispatchResult
+    {
+        $workflow = $this->workflowDispatch($sim);
+        if ($workflow !== null) {
+            return $workflow;
+        }
+
+        return $this->repositoryDispatch($sim) ? DispatchResult::dispatched() : DispatchResult::failed();
+    }
+
+    /**
+     * Null when the caller should fall back to repository_dispatch.
+     */
+    private function workflowDispatch(int $sim): ?DispatchResult
+    {
+        $body = json_encode(['ref' => self::WORKFLOW_REF, 'return_run_details' => true]);
+        if ($body === false) {
+            return null;
+        }
+
+        $url = 'https://api.github.com/repos/' . $this->repo . '/actions/workflows/' . self::WORKFLOW_FILE . '/dispatches';
+        try {
+            $response = ($this->transport)($url, $this->headers(), $body);
+        } catch (\Throwable) {
+            $response = ['status' => 0, 'body' => ''];
+        }
+
+        $status = $response['status'];
+        if ($status >= 200 && $status < 300) {
+            $runId = self::parseRunId($response['body']);
+            return $runId !== null ? DispatchResult::withRun($runId) : DispatchResult::dispatched();
+        }
+
+        $this->logger?->warning('sim recap workflow_dispatch failed', ['sim' => $sim, 'status' => $status]);
+        return null;
+    }
+
+    private function repositoryDispatch(int $sim): bool
     {
         $body = json_encode([
             'event_type' => $this->eventType,
@@ -85,16 +135,9 @@ final class GitHubDispatchClient
         }
 
         $url = 'https://api.github.com/repos/' . $this->repo . '/dispatches';
-        $headers = [
-            'Accept: application/vnd.github+json',
-            'Authorization: Bearer ' . $this->token,
-            'X-GitHub-Api-Version: 2022-11-28',
-            'User-Agent: IBL5-sim-recap-dispatch',
-            'Content-Type: application/json',
-        ];
 
         try {
-            $status = ($this->transport)($url, $headers, $body);
+            $status = ($this->transport)($url, $this->headers(), $body)['status'];
         } catch (\Throwable) {
             $status = 0;
         }
@@ -108,6 +151,35 @@ final class GitHubDispatchClient
     }
 
     /**
+     * @return list<string>
+     */
+    private function headers(): array
+    {
+        return [
+            'Accept: application/vnd.github+json',
+            'Authorization: Bearer ' . $this->token,
+            'X-GitHub-Api-Version: 2022-11-28',
+            'User-Agent: IBL5-sim-recap-dispatch',
+            'Content-Type: application/json',
+        ];
+    }
+
+    private static function parseRunId(string $body): ?int
+    {
+        try {
+            $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($decoded)) {
+            return null;
+        }
+        $runId = $decoded['workflow_run_id'] ?? null;
+
+        return is_int($runId) && $runId > 0 ? $runId : null;
+    }
+
+    /**
      * @return array{repo: string, event_type: string}
      */
     public function __debugInfo(): array
@@ -116,7 +188,7 @@ final class GitHubDispatchClient
     }
 
     /**
-     * @return callable(string, list<string>, string): int
+     * @return callable(string, list<string>, string): array{status: int, body: string}
      */
     private static function defaultTransport(): callable
     {
@@ -125,12 +197,13 @@ final class GitHubDispatchClient
 
     /**
      * @param list<string> $headers
+     * @return array{status: int, body: string}
      */
-    private static function curlPost(string $url, array $headers, string $body): int
+    private static function curlPost(string $url, array $headers, string $body): array
     {
         $ch = curl_init($url);
         if ($ch === false) {
-            return 0;
+            return ['status' => 0, 'body' => ''];
         }
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
@@ -140,6 +213,6 @@ final class GitHubDispatchClient
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
         $result = curl_exec($ch);
         $status = $result === false ? 0 : (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        return $status;
+        return ['status' => $status, 'body' => is_string($result) ? $result : ''];
     }
 }

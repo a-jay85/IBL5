@@ -7,6 +7,7 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use Api\Repository\ApiInjuriesRepository;
+use PlrParser\PlrDepthChartSelector;
 
 /**
  * Tests ApiInjuriesRepository against real MariaDB —
@@ -54,6 +55,7 @@ class ApiInjuriesRepositoryTest extends DatabaseTestCase
             'injured' => 3,
             'dc_can_play_in_game' => 0,
             'teamid' => 1,
+            'dc_teamid' => 1,
         ]);
 
         $result = $this->repo->getInjuredPlayers();
@@ -113,6 +115,84 @@ class ApiInjuriesRepositoryTest extends DatabaseTestCase
         }
     }
 
+    // ── Stale depth chart rows ──────────────────────────────────
+
+    public function testGetInjuredPlayersIncludesTradedInactivePlayer(): void
+    {
+        $this->insertTestPlayer(200002101, 'DB Test Traded Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 1,
+            'dc_teamid' => 2,
+            'ordinal' => 5,
+        ]);
+
+        self::assertContains(200002101, $this->listedPids());
+        $this->assertListingMatchesSelector(200002101, ['teamid' => 1, 'dc_teamid' => 2, 'ordinal' => 5], 0);
+    }
+
+    public function testGetInjuredPlayersIncludesNeverChartedInactivePlayer(): void
+    {
+        $this->insertTestPlayer(200002102, 'DB Test Uncharted Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 1,
+            'ordinal' => 5,
+        ]);
+
+        self::assertContains(200002102, $this->listedPids());
+        $this->assertListingMatchesSelector(200002102, ['teamid' => 1, 'dc_teamid' => null, 'ordinal' => 5], 0);
+    }
+
+    public function testGetInjuredPlayersIncludesWaivedInactivePlayer(): void
+    {
+        $this->insertTestPlayer(200002103, 'DB Test Waived Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 1,
+            'dc_teamid' => 1,
+            'ordinal' => 961,
+        ]);
+
+        self::assertContains(200002103, $this->listedPids());
+        $this->assertListingMatchesSelector(200002103, ['teamid' => 1, 'dc_teamid' => 1, 'ordinal' => 961], 0);
+    }
+
+    public function testGetInjuredPlayersExcludesInactivePlayerAtWaiversOrdinal(): void
+    {
+        $this->insertTestPlayer(200002104, 'DB Test Boundary Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 1,
+            'dc_teamid' => 1,
+            'ordinal' => 960,
+        ]);
+
+        self::assertNotContains(200002104, $this->listedPids());
+        $this->assertListingMatchesSelector(200002104, ['teamid' => 1, 'dc_teamid' => 1, 'ordinal' => 960], 0);
+    }
+
+    public function testGetInjuredPlayersExcludesInactivePlayerWithNullOrdinal(): void
+    {
+        $pid = 200002105;
+        $this->insertTestPlayer($pid, 'DB Test Null Ordinal Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 1,
+            'dc_teamid' => 1,
+        ]);
+
+        // insertTestPlayer drops null overrides, so set the NULL ordinal directly
+        $stmt = $this->db->prepare('UPDATE ibl_plr SET ordinal = NULL WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        self::assertSame(1, $stmt->affected_rows);
+        $stmt->close();
+
+        self::assertNotContains($pid, $this->listedPids());
+    }
+
     // ── Negative path ───────────────────────────────────────────
 
     public function testGetInjuredPlayersReturnsEmptyWhenNoPlayersInjured(): void
@@ -123,5 +203,36 @@ class ApiInjuriesRepositoryTest extends DatabaseTestCase
         $result = $this->repo->getInjuredPlayers();
 
         self::assertSame([], $result);
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────
+
+    /**
+     * @return list<int>
+     */
+    private function listedPids(): array
+    {
+        return array_column($this->repo->getInjuredPlayers(), 'pid');
+    }
+
+    /**
+     * @param array{teamid: int, dc_teamid: int|null, ordinal: int} $row
+     */
+    private function selectorIsStale(array $row): bool
+    {
+        return (new \ReflectionMethod(PlrDepthChartSelector::class, 'isStale'))->invoke(null, $row) === true;
+    }
+
+    /**
+     * The listing and PlrDepthChartSelector must agree on who the engine plays.
+     *
+     * @param array{teamid: int, dc_teamid: int|null, ordinal: int} $row
+     */
+    private function assertListingMatchesSelector(int $pid, array $row, int $canPlay): void
+    {
+        self::assertSame(
+            $this->selectorIsStale($row) || $canPlay === 1,
+            in_array($pid, $this->listedPids(), true),
+        );
     }
 }

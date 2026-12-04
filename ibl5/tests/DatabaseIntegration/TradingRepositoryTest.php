@@ -281,6 +281,38 @@ class TradingRepositoryTest extends DatabaseTestCase
         self::assertSame(5, $player['teamid']);
     }
 
+    public function testUpdatePlayerTeamClearsDcTeamid(): void
+    {
+        $this->insertTestPlayer(200030150, 'Trade Round Trip P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
+        $this->insertTestPlayer(200030151, 'Trade Bystander P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
+
+        $this->assetRepo->updatePlayerTeam(200030150, 5);
+        $this->assetRepo->updatePlayerTeam(200030150, 1);
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200030150;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertNull($row['dc_teamid']);
+        self::assertSame(1, $row['teamid']);
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200030151;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $bystander = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($bystander);
+        self::assertSame(1, $bystander['dc_teamid']);
+    }
+
     public function testUpdateDraftPickOwnerByIdUpdatesFields(): void
     {
         $pickId = $this->insertDraftPickRow(1, 1, 2031, 1);

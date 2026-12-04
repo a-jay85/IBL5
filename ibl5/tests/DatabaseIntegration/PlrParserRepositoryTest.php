@@ -150,6 +150,54 @@ class PlrParserRepositoryTest extends DatabaseTestCase
         self::assertSame(1, $row2['retired'], 'Re-upsert must not clobber retired = 1');
     }
 
+    public function testUpsertPlayerClearsDcTeamidOnTeamChange(): void
+    {
+        $this->repo->upsertPlayer($this->buildPlrData(200130030, 'PLR Team Change', ['teamid' => 4, 'ordinal' => 5]));
+        $this->stampDcTeamid(200130030, 4);
+
+        $this->repo->upsertPlayer($this->buildPlrData(200130030, 'PLR Team Change', ['teamid' => 9, 'ordinal' => 5]));
+
+        self::assertNull($this->fetchDcTeamid(200130030));
+        self::assertSame(9, $this->fetchPlayerColumns(200130030)['teamid']);
+    }
+
+    public function testUpsertPlayerClearsDcTeamidWhenStoredRowWasWaived(): void
+    {
+        $this->repo->upsertPlayer($this->buildPlrData(200130031, 'PLR Stored Waived', ['teamid' => 4, 'ordinal' => 1000]));
+        $this->stampDcTeamid(200130031, 4);
+
+        $this->repo->upsertPlayer($this->buildPlrData(200130031, 'PLR Stored Waived', ['teamid' => 4, 'ordinal' => 5]));
+
+        self::assertNull($this->fetchDcTeamid(200130031));
+    }
+
+    public function testUpsertPlayerClearsDcTeamidWhenIncomingRowIsWaived(): void
+    {
+        $this->repo->upsertPlayer($this->buildPlrData(200130032, 'PLR Incoming Waived', ['teamid' => 4, 'ordinal' => 5]));
+        $this->stampDcTeamid(200130032, 4);
+
+        $this->repo->upsertPlayer($this->buildPlrData(200130032, 'PLR Incoming Waived', ['teamid' => 4, 'ordinal' => 1000]));
+
+        self::assertNull($this->fetchDcTeamid(200130032));
+    }
+
+    public function testUpsertPlayerKeepsDcTeamidForUnchangedRosterRow(): void
+    {
+        $this->repo->upsertPlayer($this->buildPlrData(200130033, 'PLR Unchanged', ['teamid' => 4, 'ordinal' => 5]));
+        $this->stampDcTeamid(200130033, 4);
+
+        $this->repo->upsertPlayer($this->buildPlrData(200130033, 'PLR Unchanged', ['teamid' => 4, 'ordinal' => 960]));
+
+        self::assertSame(4, $this->fetchDcTeamid(200130033));
+    }
+
+    public function testUpsertPlayerLeavesDcTeamidNullOnInsert(): void
+    {
+        $this->repo->upsertPlayer($this->buildPlrData(200130034, 'PLR First Import'));
+
+        self::assertNull($this->fetchDcTeamid(200130034));
+    }
+
     public function testUpsertPlayerWritesEveryFieldToItsColumn(): void
     {
         $data = $this->buildDistinctPlrData(200130003, 1);
@@ -307,6 +355,31 @@ class PlrParserRepositoryTest extends DatabaseTestCase
         self::assertIsArray($row);
 
         return $row;
+    }
+
+    private function stampDcTeamid(int $pid, int $teamid): void
+    {
+        $stmt = $this->db->prepare('UPDATE ibl_plr SET dc_teamid = ? WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('ii', $teamid, $pid);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    private function fetchDcTeamid(int $pid): ?int
+    {
+        $stmt = $this->db->prepare('SELECT dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        $dcTeamid = $row['dc_teamid'];
+        self::assertTrue($dcTeamid === null || is_int($dcTeamid));
+
+        return $dcTeamid;
     }
 
     private function insertSnapshotRow(

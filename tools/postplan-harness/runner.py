@@ -4725,7 +4725,7 @@ def _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, maste
     the passing verdict covered the Phase 6.5 tree, so the delta is the fix loop's own
     ledger commits. Writes verdict_2 / reviewed_tree_2 from a real re-review and returns
     True so the caller re-posts the sticky. Arming is untouched. An indeterminate result
-    writes nothing: the sticky keeps the old tree and owner-approve re-fires post-plan.
+    writes nothing: the sticky keeps the old tree, and the final arm still runs.
     """
     rearm = res.rearm or {}
     if rearm.get("outcome") != "refused-tree-moved":

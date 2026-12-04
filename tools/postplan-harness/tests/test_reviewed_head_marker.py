@@ -125,110 +125,67 @@ def _cover_finding(path, line):
     return Finding(source="code-review", agent="A", path=path, line=line, body="x")
 
 
-def _cover_live(visible, *, fail_review=False, fail_comment_at=None):
+def _cover_live(*, fail_comment=False):
     """A LiveGh with stubbed transport. Returns (adapter, calls)."""
     live = ghad.LiveGh.__new__(ghad.LiveGh)
-    calls = {"reviews": [], "comments": []}
+    calls = {"comments": []}
 
     def gh_landed(args, **kw):
-        if kw.get("input_text") is not None:
-            if fail_review:
-                raise HarnessError("gh", "422")
-            calls["reviews"].append((json.loads(kw["input_text"]), kw["landed"]))
-            return
-        if len(calls["comments"]) == fail_comment_at:
+        if fail_comment:
             raise HarnessError("gh", "comment failed")
         calls["comments"].append(args[args.index("--body") + 1])
 
     live._gh_landed = gh_landed
     live._count_increase_landed = lambda count: count
-    live._visible_right_lines = lambda pr: visible
     live._repo = lambda: "o/r"
     live.record = lambda action, **payload: None
     return live, calls
 
 
 class DefaultReviewPostTest(unittest.TestCase):
-    def test_default_review_body_stays_bare_title(self):
-        live, calls = _cover_live(None)
-        live.post_review_findings(7, COVER_HEAD, "Code review", [_cover_finding("a.py", 3)])
-        payload = calls["reviews"][0][0]
-        self.assertEqual(payload["body"], "Code review")
-        self.assertEqual(payload["commit_id"], COVER_HEAD)
-
-    def test_default_summary_comments_carry_no_marker(self):
-        live, calls = _cover_live({"a.py": {3}}, fail_review=True)
+    def test_default_summary_comment_carries_no_marker(self):
+        live, calls = _cover_live()
         live.post_review_findings(7, COVER_HEAD, "Code review",
                                   [_cover_finding("a.py", 3), _cover_finding("b.py", 9)])
-        self.assertEqual(len(calls["comments"]), 2)
-        for comment in calls["comments"]:
-            self.assertTrue(comment.startswith("## Code review\n\n"))
-            self.assertNotIn("reviewed-head", comment)
+        self.assertEqual(len(calls["comments"]), 1)
+        comment = calls["comments"][0]
+        self.assertTrue(comment.startswith("## Code review\n\n"))
+        self.assertIn("`a.py:3`", comment)
+        self.assertIn("`b.py:9`", comment)
+        self.assertNotIn("reviewed-head", comment)
 
 
 class CoveringReviewPostTest(unittest.TestCase):
-    def _post(self, visible, findings, covers=True, head=COVER_HEAD, **stub):
-        live, calls = _cover_live(visible, **stub)
+    def _post(self, findings, covers=True, head=COVER_HEAD, **stub):
+        live, calls = _cover_live(**stub)
         live.post_review_findings(7, head, "Code review", findings, covers_head=covers)
         return live, calls
 
     def _mixed(self):
         return [_cover_finding("a.py", 3), _cover_finding("b.py", 9)]
 
-    def test_covering_review_body_has_heading(self):
-        _, calls = self._post(None, [_cover_finding("a.py", 3)])
-        self.assertEqual(calls["reviews"][0][0]["body"], "### Code review")
-        self.assertEqual(calls["comments"], [])
-
-    def test_covering_landed_probe_counts_the_posted_body(self):
-        live, calls = self._post(None, [_cover_finding("a.py", 3)])
-        payload, landed = calls["reviews"][0]
-        live._gh = lambda *a, **k: json.dumps({"reviews": [{"body": payload["body"]}]})
-        self.assertEqual(landed(), 1)
-        live._gh = lambda *a, **k: json.dumps({"reviews": [{"body": "Code review"}]})
-        self.assertEqual(landed(), 0)
-
-    def test_covering_fallback_comment_carries_head_marker(self):
-        _, calls = self._post(None, [_cover_finding("a.py", 3)], fail_review=True)
+    def test_covering_post_is_one_comment_ending_in_marker(self):
+        _, calls = self._post(self._mixed())
         self.assertEqual(len(calls["comments"]), 1)
+        self.assertTrue(calls["comments"][0].startswith("## Code review\n\n"))
         self.assertTrue(calls["comments"][0].endswith(MARK))
 
-    def test_off_diff_only_comment_carries_marker(self):
-        _, calls = self._post({}, [_cover_finding("b.py", 9)])
-        self.assertEqual(calls["reviews"], [])
+    def test_marker_survives_clipping(self):
+        big = Finding(source="code-review", agent="A", path="a.py", line=1, body="x" * 70000)
+        _, calls = self._post([big])
+        self.assertLessEqual(len(calls["comments"][0]), ghad._GH_COMMENT_LIMIT)
         self.assertTrue(calls["comments"][0].endswith(MARK))
 
-    def test_marker_goes_on_last_comment_only(self):
-        _, calls = self._post({"a.py": {3}}, self._mixed(), fail_review=True)
-        self.assertEqual(len(calls["comments"]), 2)
-        self.assertNotIn("reviewed-head", calls["comments"][0])
-        self.assertTrue(calls["comments"][1].endswith(MARK))
-
-    def test_partial_comment_post_stays_uncovered(self):
-        live, calls = _cover_live({"a.py": {3}}, fail_review=True, fail_comment_at=1)
+    def test_failed_comment_raises(self):
+        live, calls = _cover_live(fail_comment=True)
         with self.assertRaises(HarnessError):
             live.post_review_findings(7, COVER_HEAD, "Code review", self._mixed(),
                                       covers_head=True)
-        self.assertEqual(len(calls["comments"]), 1)
-        self.assertNotIn("reviewed-head", calls["comments"][0])
-
-    def test_failed_off_diff_comment_posts_no_covering_review(self):
-        live, calls = _cover_live({"a.py": {3}}, fail_comment_at=0)
-        with self.assertRaises(HarnessError):
-            live.post_review_findings(7, COVER_HEAD, "Code review", self._mixed(),
-                                      covers_head=True)
-        self.assertEqual(calls["reviews"], [])
         self.assertEqual(calls["comments"], [])
-
-    def test_landed_inline_review_leaves_comment_unmarked(self):
-        _, calls = self._post({"a.py": {3}}, self._mixed())
-        self.assertEqual(calls["reviews"][0][0]["body"], "### Code review")
-        self.assertEqual(len(calls["comments"]), 1)
-        self.assertNotIn("reviewed-head", calls["comments"][0])
 
     def test_non_sha_head_adds_no_marker(self):
         for bad in ("A" * 40, "a" * 39, "a" * 41, "g" * 40, "", "HEAD"):
-            _, calls = self._post({}, [_cover_finding("b.py", 9)], head=bad)
+            _, calls = self._post([_cover_finding("b.py", 9)], head=bad)
             self.assertNotIn("reviewed-head", calls["comments"][0], bad)
 
 
@@ -298,31 +255,19 @@ class PriorReviewSeamTest(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(shutil.which("jq"), "the seam test needs jq and never skips")
 
-    def _posted(self, visible, covers, **stub):
-        live, calls = _cover_live(visible, **stub)
+    def _posted(self, covers):
+        live, calls = _cover_live()
         live.post_review_findings(7, COVER_HEAD, "Code review", [_cover_finding("a.py", 3)],
                                   covers_head=covers)
         return calls
 
-    def _exit(self, head, *, comment=None, payload=None):
-        comments = [{"author": {"login": "me"}, "body": comment}] if comment else []
-        reviews = [{"author": {"login": "me"}, "body": payload["body"],
-                    "commit": {"oid": payload["commit_id"]}}] if payload else []
-        return prior_review_exit(head, "me", comments=comments, reviews=reviews)
-
-    def test_seam_predicate_covers_adapter_review_body(self):
-        payload = self._posted(None, True)["reviews"][0][0]
-        self.assertEqual(self._exit(COVER_HEAD, payload=payload), 0)
-        self.assertEqual(self._exit("b" * 40, payload=payload), 1)
-
-    def test_seam_predicate_rejects_bare_review_body(self):
-        payload = self._posted(None, False)["reviews"][0][0]
-        self.assertEqual(self._exit(COVER_HEAD, payload=payload), 1)
+    def _exit(self, head, *, comment):
+        comments = [{"author": {"login": "me"}, "body": comment}]
+        return prior_review_exit(head, "me", comments=comments)
 
     def test_seam_predicate_reads_comment_marker(self):
-        for visible, stub in ((None, {"fail_review": True}), ({}, {})):
-            marked = self._posted(visible, True, **stub)["comments"][-1]
-            bare = self._posted(visible, False, **stub)["comments"][-1]
-            self.assertEqual(self._exit(COVER_HEAD, comment=marked), 0)
-            self.assertEqual(self._exit("b" * 40, comment=marked), 1)
-            self.assertEqual(self._exit(COVER_HEAD, comment=bare), 1)
+        marked = self._posted(True)["comments"][-1]
+        bare = self._posted(False)["comments"][-1]
+        self.assertEqual(self._exit(COVER_HEAD, comment=marked), 0)
+        self.assertEqual(self._exit("b" * 40, comment=marked), 1)
+        self.assertEqual(self._exit(COVER_HEAD, comment=bare), 1)

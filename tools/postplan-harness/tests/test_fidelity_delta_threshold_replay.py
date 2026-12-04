@@ -149,9 +149,9 @@ def test_carry_forward_decline_line_is_not_a_case(tmp_path):
 
 
 def test_gate_path_growth_is_rule_drift(tmp_path):
-    anchor_run(tmp_path, "drift", "20261109-100000-10", b=600, path="bin/owner-approve")
+    anchor_run(tmp_path, "drift", "20261109-100000-10", b=600, path="bin/check-prose")
     make_run(tmp_path, "live-drift-20261110-100000-11", LATE, a=250, b=600,
-             path="bin/owner-approve")
+             path="bin/check-prose")
     r = run(tmp_path)
     assert r.returncode == 0, r.stdout
     for want in ("replayed: 1 (size-declined 1, admitted 0)",

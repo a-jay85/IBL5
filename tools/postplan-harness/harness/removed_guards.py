@@ -25,7 +25,7 @@ PLACEHOLDER = "<one-line reason required>"
 HARNESS_MARKER = "(harness-written, checker-approved) "
 REASONS_FILE = "removed-guards-reasons.tsv"
 SCOPE_NOTES_END = "<!-- scope-notes:end -->"
-INTRO = "The deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds."
+INTRO = "The deleted-guard check flagged these removals. Give each one a one-line reason. A missing reason holds no merge."
 REASON_MIN = 15
 
 _BULLET_RE = re.compile(r"^- `([a-z-]+@[^`#\s]+#[0-9a-f]{8})` — Reason: (.*)$")

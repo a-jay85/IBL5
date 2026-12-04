@@ -121,10 +121,13 @@ def _summary_lines(fs: list) -> list[str]:
     return out
 
 
+_GH_COMMENT_LIMIT = 65536  # GitHub's issue-comment body cap, in characters
+
+
 class RecordingGh:
     MUTATIONS = ("pr_create", "pr_create_adopted", "pr_comment", "pr_review_findings", "pr_edit_body",
                  "pr_merge_auto", "label_add", "pr_status_label",
-                 "pr_sticky_verdict", "issue_create", "followup_create",
+                 "pr_sticky_verdict", "issue_create", "followup_create", "followup_upsert",
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove")
@@ -236,6 +239,11 @@ class RecordingGh:
             raise HarnessError("gh", f"followup: {exc}") from exc
         self.record("followup_create", title=title, body=body, label=label, kind=kind, number=n)
         return n
+
+    def followup_upsert(self, title: str, body: str, label: str) -> int | None:
+        """Replay: record the upsert and return a fake issue number."""
+        self.record("followup_upsert", title=title, body=body, label=label)
+        return len(self.actions())
 
     # -- reads (fixture-backed) ------------------------------------------
     def merged_pr(self) -> dict | None:
@@ -715,6 +723,27 @@ class LiveGh(RecordingGh):
         self.record("followup_create", title=title, label=label, kind=kind, number=n)
         return n
 
+    def followup_upsert(self, title: str, body: str, label: str) -> int | None:
+        """Edit (and reopen) this PR's issue with `title`, else file one under the cap."""
+        return self._followup_upsert(followcap.GhStore(self._gh), title, body, label)
+
+    def _followup_upsert(self, store, title: str, body: str, label: str) -> int | None:
+        try:
+            url, _ = followcap.pr_url_of(body)
+            match = next((i for i in followcap.issues_for_pr(store.list_all(), url)
+                          if i.title == title), None)
+            if match is None:
+                kind, n = followcap.file_followup(store, label, title, body)
+            else:
+                store.edit(match.number, None, body, label)
+                if match.state != "OPEN":
+                    store.reopen(match.number)
+                kind, n = "update", match.number
+        except followcap.FollowcapError as exc:
+            raise HarnessError("gh", f"followup: {exc}") from exc
+        self.record("followup_upsert", title=title, label=label, kind=kind, number=n)
+        return n
+
     def issue_titles(self, label: str | None, *, strict: bool = False) -> list[str]:
         argv = ["issue", "list", "--repo", "a-jay85/IBL5-backlog",
                 "--state", "all", "--limit", "3000", "--json", "title"]
@@ -744,38 +773,16 @@ class LiveGh(RecordingGh):
 
     def post_review_findings(self, pr: int, head_sha: str, title: str, findings: list,
                              *, covers_head: bool = False) -> None:
-        visible = self._visible_right_lines(pr)
-        inline = [f for f in findings
-                  if visible is None or (f.line > 0 and f.line in visible.get(f.path, set()))]
-        inline_ids = {id(f) for f in inline}
-        summary = [f for f in findings if id(f) not in inline_ids]
-        # bin/lib/prior-review.sh counts a head as reviewed on the heading plus either the
-        # review's own commit_id or a reviewed-head marker in a comment.
-        review_body = f"### {title}" if covers_head else title
+        # One summary comment holds every finding; no review threads are created.
+        # bin/lib/prior-review.sh counts a head as reviewed on the heading plus the
+        # reviewed-head marker, so the marker stays at the very end, past any clipping.
         head_marker = reviewed_head_marker(head_sha) if covers_head else ""
-        # The coverage claim rides only on the final post, so a partial post leaves the
-        # head uncovered. The off-diff summary therefore goes before the inline review.
-        if summary:
-            self._post_summary_comment(pr, (
-                f"## {title}\n\nFound {len(summary)} issue(s) that could not be "
-                "anchored to a diff line:\n\n" + "\n".join(_summary_lines(summary))
-                + ("" if inline else head_marker)))
-        if inline:
-            payload = {"commit_id": head_sha, "event": "COMMENT", "body": review_body,
-                       "comments": [{"path": f.path, "line": f.line, "side": "RIGHT",
-                                     "body": render_body(f, POSTED_BODY_LIMIT)} for f in inline]}
-            try:
-                self._gh_landed(("api", f"repos/{self._repo()}/pulls/{pr}/reviews",
-                                 "--method", "POST", "--input", "-"),
-                                label="gh api reviews POST",
-                                landed=self._count_increase_landed(
-                                    lambda: self._matching_count(pr, "reviews", review_body)),
-                                input_text=json.dumps(payload))
-            except HarnessError:
-                # an out-of-diff line anchor 422s the whole review — degrade to a
-                # summary comment; findings still hold arming from memory regardless
-                self._post_summary_comment(
-                    pr, f"## {title}\n\n" + "\n".join(_summary_lines(inline)) + head_marker)
+        text = f"## {title}\n\n" + "\n".join(_summary_lines(findings))
+        room = _GH_COMMENT_LIMIT - len(head_marker)
+        if len(text) > room:
+            note = "\n\n... (clipped: GitHub comment size limit)"
+            text = text[:max(room - len(note), 0)] + note
+        self._post_summary_comment(pr, text + head_marker)
         self.record("pr_review_findings", pr=pr, head_sha=head_sha, title=title,
                     findings=[{"path": f.path, "line": f.line,
                                "body": render_body(f, POSTED_BODY_LIMIT),

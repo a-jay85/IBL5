@@ -1,0 +1,86 @@
+---
+impl_model: sonnet
+auto_merge: false
+hold_trigger: trace-pinned
+---
+
+## Critical Files
+
+- `engine/docs/jsb-trace-capture.md` (Phase 2: drop the "No row is blocked" sentence in § Rows blocked on a richer capture, add the pl-0009 paragraph, bump `last_verified`)
+- `engine/internal/sim/rebound.go` (read-only reference: `selectDefender`, the forbidden port target and a mutation site)
+- `engine/internal/sim/shotselect.go` (read-only reference: `selectShotType`, the ported pick and a mutation site)
+- `engine/internal/sim/possession.go` (read-only reference: `randInt` and the `selectShotType` then `selectDefender` call order)
+- `engine/internal/sim/transition.go` (read-only reference: the second caller pair)
+- `engine/internal/sim/drawsites.go` (read-only reference: draw label mappings)
+- `engine/internal/sim/tracepinned_pl0009_test.go` (verify: `TestTracePinnedPl0009Pick`, run unchanged)
+- `engine/internal/sim/golden_test.go` (verify: `TestGolden`, run unchanged)
+- `engine/internal/rng/replay.go` (read-only reference: `callerName`)
+- `engine/trace-evidence/jsb-port-pl-0009-r3.json` (read-only reference: older capture hash)
+- `tools/postplan-harness/harness/trace_pinned.py` (read-only reference: evidence check)
+
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | Phase 1 replay plus compare script prints a `first-mismatch 64` line ending `float64 sim.selectDefender`, with five recorded integer draws at 62 to 66 against two engine `sim.randInt` raw draws. A `randInt` swap in `selectDefender` would move that line past 64. (one-time-check: one replay command's printed output on master) | CLI-executable | pre-impl (characterization) | `cd engine && IN=$HOME/GitHub/IBL5/jsb-native/parity/state/replay/day1/in && go run ./cmd/jsbreplay -plr $IN/league.plr -sch $IN/league.sch -sco-pre $IN/pre.sco -sco-post $IN/post.sco -replay $IN/replay.json -out /tmp/pl0009-r4-replay && python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1]))[0]; e=[x for x in map(json.loads,open(sys.argv[2])) if x.get("game")==0]; i=next(k for k,(a,b) in enumerate(zip(j,e)) if a[0]!=b["fn"] or b["api"]!="raw"); sys.exit(0 if (i,e[i]["caller"])==(64,"sim.selectDefender") else 1)' $IN/jsb_draws.json /tmp/pl0009-r4-replay/engine_draws.jsonl` |
+| 2 | `TestTracePinnedPl0009Pick` passes against the capture on master. Turning the type-3 comparison in `selectShotType` from strict greater-than into greater-or-equal turns it red | CLI-executable | post-impl | `cd engine && go test -count=1 -run '^TestTracePinnedPl0009Pick$' ./internal/sim` |
+| 3 | The `internal/sim` package passes with goldens untouched. Adding one extra draw at the top of `selectDefender` turns `TestGolden` and two draw-count pins red | CLI-executable | post-impl | `cd engine && go test -count=1 ./internal/sim` |
+| 4 | Negative path: no engine file, golden, or evidence file differs from the merge base. Any edit to `rebound.go` makes the command exit 1. (one-time-check: diff-scope assertion on this PR's tree) | CLI-executable | post-impl | `git diff --quiet "$(git merge-base origin/master HEAD)" -- engine/internal/sim engine/trace-evidence` |
+| 5 | The pl-0009 paragraph sits inside § Rows blocked on a richer capture. Renaming that heading makes the command exit 1 | CLI-executable | post-impl | `awk '/^## Rows blocked on a richer capture/{s=1;next} /^## /{s=0} s&&/pl-0009/{f=1} END{exit !f}' engine/docs/jsb-trace-capture.md` |
+| 6 | Boundary: no line naming pl-0009 carries a `FUN_` label or a hex address. Mutation: inserting `FUN_xyz` into the paragraph ⇒ the command exits 1 | CLI-executable | post-impl | `awk '/pl-0009/ && /FUN_/{bad=1} /pl-0009/ && /0x[0-9a-fA-F]/{bad=1} END{exit bad}' engine/docs/jsb-trace-capture.md` |
+| 7 | The added doc lines pass the prose gate. Inserting an em-dash clause into the paragraph makes it exit 1 | CLI-executable | post-impl | `bin/check-prose --since=origin/master` |
+| 8 | The doc gate passes on the changed runbook. Leaving `last_verified` at its old value while the body changed makes it fail. (mutation-prose: the bumped date value is set at implementation time) | CLI-executable | post-impl | `bin/check-docs --since=origin/master --no-staleness` |
+
+All verification is automated — no manual testing needed.
+
+
+## Executable Mutations
+
+```mutation
+row: 2
+file: engine/internal/sim/shotselect.go
+match: case d > w1+w2:
+replace: case d >= w1+w2:
+check: cd engine && go test -count=1 -run '^TestTracePinnedPl0009Pick$' ./internal/sim
+```
+
+```mutation
+row: 3
+file: engine/internal/sim/rebound.go
+match: func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt {
+replace: func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt { _ = r.Float64()
+check: cd engine && go test -count=1 -run '^(TestGolden|TestOriginSharePin_Current|TestPossessionCountLoopPin_Current)$' ./internal/sim
+```
+
+```mutation
+row: 4
+file: engine/internal/sim/rebound.go
+match: func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt {
+replace: func selectDefender(d *teamState, pt playType, r *rng.RNG) onCourt { // moved
+check: git diff --quiet "$(git merge-base origin/master HEAD)" -- engine/internal/sim engine/trace-evidence
+```
+
+```mutation
+row: 5
+file: engine/docs/jsb-trace-capture.md
+match: ## Rows blocked on a richer capture
+replace: ## Rows blocked elsewhere
+check: awk '/^## Rows blocked on a richer capture/{s=1;next} /^## /{s=0} s&&/pl-0009/{f=1} END{exit !f}' engine/docs/jsb-trace-capture.md
+```
+
+```mutation
+row: 6
+file: engine/docs/jsb-trace-capture.md
+match: Row pl-0009 is blocked on a richer capture.
+replace: Row pl-0009 (FUN_xyz) is blocked on a richer capture.
+check: awk '/pl-0009/ && /FUN_/{bad=1} /pl-0009/ && /0x[0-9a-fA-F]/{bad=1} END{exit bad}' engine/docs/jsb-trace-capture.md
+```
+
+```mutation
+row: 7
+file: engine/docs/jsb-trace-capture.md
+match: Row pl-0009 is blocked on a richer capture.
+replace: Row pl-0009 is blocked — it's worth noting — on a richer capture.
+check: bin/check-prose --since=origin/master
+```

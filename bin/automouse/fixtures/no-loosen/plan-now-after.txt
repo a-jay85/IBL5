@@ -1,0 +1,45 @@
+---
+impl_model: sonnet
+---
+
+## Critical Files
+
+- `bin/plan-now` (the seam and its comment)
+- `bin/test-plan-now` (memo stub, routing helpers, new assertions)
+- `bin/check-plan` (reference)
+- `bin/lib/launchd-job.sh` (read-only reference)
+- `.github/workflows/harness-legs.txt` (context)
+
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | Phase 1: the unchanged suite exits 0. Its wall time and pass total are recorded to `/tmp/tpn-before.txt` as `BASE_PASS`. Mutation: replacing `if "$CHECK_PLAN" --require-must-preserve "$plan"; then` with `if true; then` in `bin/plan-now` turns the run red. (one-time-check: baseline wall time and pass total for the Phase 5 comparison) | CLI-executable | pre-impl | `bash bin/test-plan-now` |
+| 2 | Phase 3: with the memo on in every case, the suite exits 0 with the pass total equal to `BASE_PASS`, so the memo gives the real verdict on every fixture. Mutation: replacing `_h < "$plan"` with `echo "$plan"` in the memo key makes later cases at the same `$P` replay a stale verdict, and the ten FAILED assertions go red. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) (one-time-check: pass total compared once with the Phase 1 BASE_PASS baseline in /tmp) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 3 | Phase 4: with `PLAN_NOW_CHECK_PLAN` unset, the K3 runner bakes `CHECK_PLAN=<root>/bin/check-plan` (assertion `K3 unset seam: runner bakes the real bin/check-plan`). Mutation: changing the default in `bin/plan-now` to `$ROOT/bin/check-plan-staleness` fails it. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 4 | Phase 4: with `PLAN_NOW_CHECK_PLAN` set empty (legal, same as unset), the runner bakes the real path and the one-liner plan is NOT queued (assertions `K3 empty seam: runner bakes the real bin/check-plan`, `K3 empty seam: not queued`). Mutation: changing `${PLAN_NOW_CHECK_PLAN:-` to `${PLAN_NOW_CHECK_PLAN-` in `bin/plan-now` bakes an empty `CHECK_PLAN` and fails the bake assertion. The not-queued assertion still passes there, because an empty command fails too. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 5 | Phase 4: with the seam set, the runner bakes the memo path (assertion `K3 staleness: runner bakes the check-plan memo`). Mutation: reverting the bake line in `bin/plan-now` to `"$ROOT/bin/check-plan"` fails it. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 6 | Phase 4: K3 on the real gate still reports the one-liner plan NOT queued and never kicked (existing assertions `K3 check-plan FAILED: not queued`, `K3 check-plan FAILED: never kicked`). Mutation: replacing the first `if "$CHECK_PLAN" --require-must-preserve "$plan"; then` in `bin/plan-now` with `if true; then` queues and kicks it. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 7 | Phase 4: the identification, draft recovery and K3 sections call the real check-plan with no memo calls (three `memo_gate_back` assertions, `...: the real check-plan ran (memo calls unchanged)`). Mutation: deleting the `memo_gate_off` line above the identification header in `bin/test-plan-now` routes that section through the memo and fails `identification: the real check-plan ran`. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 8 | Phase 4: the memo is wired, with at least one runner hit and one miss in the calls file (assertions `check-plan memo is wired`, `check-plan memo ran the real gate`). Mutation: changing `memo_gate_on` to `memo_gate_on() { :; }` removes the export and fails `check-plan memo is wired` (Phase 4 Negative check). (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 9 | Phase 4: a memo hit returns the real gate's exit code and the real gate's output for both the passing `GOOD_PLAN` and the failing one-liner (four `memo hit ... matches the real check-plan` assertions). Mutation for the exit code: replacing `exit "$(cat "$d/rc")"` with `exit 0` in the memo stub fails the one-liner exit-code check. Mutation for the output: replacing `cat "$d/out"` with `: "$d/out"` fails both output checks. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 10 | Phase 4 boundary: the same path rewritten with new bytes is a miss and gets the new nonzero verdict (assertion `memo: same path with new bytes is a miss and gets the new verdict`). Mutation: replacing `_h < "$plan"` with `echo "$plan"` in the memo key makes the second call a hit that returns 0. (mutation-prose: the only check is the whole bin/test-plan-now suite, about 120 s, past the per-check timeout) | CLI-executable | post-impl | `bash bin/test-plan-now` |
+| 11 | Phase 5: no file outside `bin/plan-now` and `bin/test-plan-now` names `PLAN_NOW_CHECK_PLAN`, so the launchd runner environment (only `PATH`, `bin/lib/launchd-job.sh` lines 294-295) never sets the seam. Mutation: adding `PLAN_NOW_CHECK_PLAN` to the plist `EnvironmentVariables` in `bin/lib/launchd-job.sh` makes the grep print a line. (mutation-prose: a plist-template edit spans several lines of XML) (one-time-check: one grep run over the final tree, output read in Phase 5) | CLI-executable | post-impl | `! git grep -n PLAN_NOW_CHECK_PLAN -- ':!bin/plan-now' ':!bin/test-plan-now'` |
+| 12 | Phase 5: the pass total equals `BASE_PASS + 14`, so no case lost an assertion. Before and after wall times and their delta are recorded in the `bin/test-plan-now` measurement comment (expected 100-150 s saved, the real number reported). Mutation: deleting any existing `want` line in `bin/test-plan-now` lowers the total below the target. (mutation-prose: the count is compared against a baseline file from Phase 1) (one-time-check: compares this run's total and wall time with the Phase 1 baseline in /tmp) | CLI-executable | post-impl | `bash bin/test-plan-now  # compare with /tmp/tpn-before.txt` |
+| 13 | Phases 2 to 4: both edited scripts parse. Mutation: dropping the closing brace from `${PLAN_NOW_CHECK_PLAN:-$ROOT/bin/check-plan}` in `bin/plan-now` makes `bash -n` fail. | CLI-executable | post-impl | `bash -n bin/plan-now && bash -n bin/test-plan-now` |
+
+All verification is automated — no manual testing needed.
+
+
+## Executable Mutations
+
+Rows 2 to 12 carry `(mutation-prose: ...)`. Each needs the whole `bin/test-plan-now` run, about 120 s after this change, or a multi-line or baseline-file edit. The implementer applies the Phase 4 Negative check for row 8 by hand.
+
+```mutation
+row: 13
+file: bin/plan-now
+match: printf 'CHECK_PLAN=%q\n' "${PLAN_NOW_CHECK_PLAN:-$ROOT/bin/check-plan}"
+replace: printf 'CHECK_PLAN=%q\n' "${PLAN_NOW_CHECK_PLAN:-$ROOT/bin/check-plan"
+check: bash -n bin/plan-now
+```

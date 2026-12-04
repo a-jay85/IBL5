@@ -47,6 +47,8 @@
 0 bin/test-bug-pipeline-park
 0 bin/test-automouse-stream-filter
 0 bin/test-automouse-postplan-engine
+0 bin/test-automouse-skip-fixer
+0 bin/test-check-plan-no-loosen
 0 bin/test-refactor-flag
 0 bin/test-default-branch
 0 bin/test-plans-dir

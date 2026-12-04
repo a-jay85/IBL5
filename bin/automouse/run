@@ -879,14 +879,133 @@ send_skip_errors() {
     local log="${LOG:-/dev/null}"
     [ "${STOP_DM_ARMED:-0}" = 1 ] || return 0
     [ -n "${SKIP_NOTES:-}" ] || return 0
-    printf 'Automouse run %s skipped plans:\n%sRequeue one with: bin/automouse/queue <slug>\n' \
-            "$$" "$SKIP_NOTES" \
+    if [ "${SKIP_FIXER_OWNED:-0}" -gt 0 ] && skip_fixers_cover_notes; then
+        echo "Skip errors: a skip fixer owns every skip note; no batch post." >> "$log"
+        return 0
+    fi
+    local took=""
+    if [ "${SKIP_FIXER_OWNED:-0}" -gt 0 ]; then
+        took="Skip fixer took ${SKIP_FIXER_OWNED} of these and posts here only when you must act.
+"
+    fi
+    printf 'Automouse run %s skipped plans:\n%s%sRequeue one with: bin/automouse/queue <slug>\n' \
+            "$$" "$SKIP_NOTES" "$took" \
         | "$SELF_DIR/../discord-dm" - --error --attempts 2 --quiet >> "$log" 2>&1 \
         || { echo "Skip error post undeliverable (spooled)." >> "$log"; } 2>/dev/null \
         || true
     return 0
 }
 # End skip-error sender.
+
+# Skip-fixer launcher: hands each plan this run moved to skipped/ to one detached fixer.
+launch_skip_fixers() {
+    SKIP_FIXER_OWNED=0
+    SKIP_FIXER_SLUGS=""
+    local mode="${AUTOMOUSE_SKIP_FIXER:-on}" log="${LOG:-/dev/null}"
+    [ "${STOP_DM_ARMED:-0}" = 1 ] || return 0
+    [ "$mode" = 0 ] && return 0
+    # A live launch needs the account's real state dir, so a test run under a temp
+    # HOME or NIGHTLY_DIR can never start a real job.
+    local acct_home="${SKIP_FIXER_ACCOUNT_HOME:-}"
+    [ -n "$acct_home" ] || acct_home=$(eval "printf '%s' ~$(id -un)")
+    local live_dir="$acct_home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse"
+    [ "$mode" = dry ] || [ "$NIGHTLY_DIR" = "$live_dir" ] || return 0
+    [ -x "$SELF_DIR/skip-fixer" ] || return 0
+    [ -f "${RUN_START_MARK:-}" ] || return 0
+    # shellcheck source=../lib/launchd-job.sh
+    . "$SELF_DIR/../lib/launchd-job.sh"
+    local fx="$NIGHTLY_DIR/skip-fixer" f slug stamp runner label flog fresh class c attempts
+    mkdir -p "$fx/launched"
+    sweep_dead_fixers "$fx" "$mode" || true
+    while IFS= read -r f; do
+        slug=$(basename "$f" .md)
+        [ -e "$f.staleness" ] && continue # self-heal requeues these
+        fresh=$(find "$NIGHTLY_DIR/reports" -maxdepth 1 \( -name "*-skipped-$slug.md" -o -name "*-error-$slug.md" \) \
+            -newer "$RUN_START_MARK" 2>/dev/null) || fresh=""
+        [ -n "$fresh" ] || continue # no fresh report: a hand dispose
+        if [ "$(printf '%s\n' "$fresh" | grep -c .)" -gt 1 ]; then
+            echo "skip-fixer: $slug has more than one fresh report; the run-end post keeps it." >> "$log"
+            continue
+        fi
+        attempts=0
+        for c in "$fx/launched/$slug".*; do
+            [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] || continue
+            # A class c fixer only logs, so its claim spends no attempt.
+            [ "$(cat "$c.outcome" 2>/dev/null || true)" = c ] && continue
+            attempts=$((attempts + 1))
+        done
+        if [ "$attempts" -ge 2 ]; then
+            echo "skip-fixer: $slug already had two fixer attempts; the run-end post keeps it." >> "$log"
+            continue
+        fi
+        class=$("$SELF_DIR/skip-classify" "$fresh" 2>/dev/null | sed -nE 's/^CLASS=([abc]) .*/\1/p') || class=""
+        stamp=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)
+        claim_file "$fx/launched/$slug.$stamp" printf '%s\n' "$$" 2>/dev/null || continue
+        runner="$fx/runner-$slug-$stamp.sh"; flog="$fx/$slug.$stamp.log"
+        label="com.ibl5.skip-fixer.$(ljob_safe_slug "$slug").$stamp"
+        printf '#!/usr/bin/env bash\nexport PATH=%q\nexec %q --report %q --stamp %q --claim %q %q\n' \
+            "$(ljob_job_path)" "$SELF_DIR/skip-fixer" "$fresh" "$stamp" "$fx/launched/$slug.$stamp" "$slug" > "$runner"
+        chmod +x "$runner"
+        if [ "$mode" = dry ]; then
+            # A preview starts no fixer, so it must not keep the claim: a kept claim spends an attempt,
+            # blocks the real launch for this stamp, and feeds a false dead-fixer post.
+            # No fixer runs, so the skip stays in the run-end post: skip the owned count too.
+            ljob_submit_print "$label" "$flog" "$runner" >> "$log" 2>&1 || true
+            rm -f "$fx/launched/$slug.$stamp"
+            continue
+        elif ! ljob_submit "$label" "$flog" "$runner" >> "$log" 2>&1; then
+            echo "skip-fixer launch failed for $slug; the run-end post keeps it." >> "$log"
+            rm -f "$fx/launched/$slug.$stamp" # no fixer exists, so no dead-fixer post and no spent attempt
+            continue
+        fi
+        # A class c fixer only logs, so its skip stays in the run-end post.
+        if [ "$class" != c ]; then
+            SKIP_FIXER_OWNED=$((SKIP_FIXER_OWNED + 1))
+            SKIP_FIXER_SLUGS="$SKIP_FIXER_SLUGS $slug"
+        fi
+    done < <(find "$NIGHTLY_DIR/skipped" -maxdepth 1 -name '*.md' -newer "$RUN_START_MARK" 2>/dev/null)
+    return 0
+}
+
+# A fixer that ended without an outcome (killed, crashed, or never started) owns its
+# skip with no post. After two hours, post once to #errors so the skip is not lost.
+sweep_dead_fixers() {
+    local fx="$1" mode="$2" claim slug age pid run now msg
+    now=$(date +%s)
+    for claim in "$fx/launched/"*; do
+        [[ "${claim##*/}" =~ ^(.+)\.[0-9]+$ ]] || continue
+        slug=${BASH_REMATCH[1]}
+        [ -e "$claim.outcome" ] || [ -e "$claim.swept" ] && continue
+        run=$(cat "$claim.run" 2>/dev/null) || run=""
+        pid=""
+        [ -z "$run" ] || pid=$(cat "$run/pid" 2>/dev/null) || pid=""
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then continue; fi
+        age=$(stat -c %Y "$claim" 2>/dev/null || stat -f %m "$claim" 2>/dev/null || echo "$now")
+        [ $((now - age)) -gt 7200 ] || continue
+        [ "$mode" = dry ] || : > "$claim.swept"
+        msg="skip-fixer $slug: the fixer ended without an outcome. Run dir: ${run:-none} Owner step: read it, then bin/automouse/skip-fixer $slug"
+        if [ "$mode" = dry ]; then
+            printf 'WOULD-POST: %s\n' "$msg" >> "${LOG:-/dev/null}"
+        else
+            printf '%s\n' "$msg" | "$SELF_DIR/../discord-dm" - --error --attempts 2 --quiet || true
+        fi
+    done
+}
+
+# True only when every "- " skip note names a slug a fixer took.
+skip_fixers_cover_notes() {
+    local line s n=0 hit
+    while IFS= read -r line; do
+        case "$line" in "- "*) ;; *) continue ;; esac
+        n=$((n + 1)); hit=0
+        for s in ${SKIP_FIXER_SLUGS:-}; do
+            [[ "$line" =~ (^|[^A-Za-z0-9_-])"$s"([^A-Za-z0-9_-]|$) ]] && hit=1
+        done
+        [ "$hit" = 1 ] || return 1
+    done <<< "$SKIP_NOTES"
+    [ "$n" -le "${SKIP_FIXER_OWNED:-0}" ]
+}
+# End skip-fixer launcher.
 
 cleanup_watcher() {
     local stop_rc=$?
@@ -910,8 +1029,12 @@ cleanup_watcher() {
     write_stop_file "$stop_rc"
     print_stop_reason "$stop_rc"
     send_stop_dm "$stop_rc"
+    launch_skip_fixers || true
     send_skip_errors
+    rm -f "${RUN_START_MARK:-}" 2>/dev/null || true
 }
+RUN_START_MARK="$NIGHTLY_DIR/.runstart-$$"
+{ mkdir -p "$NIGHTLY_DIR" && : > "$RUN_START_MARK"; } 2>/dev/null || true
 STOP_DM_ARMED=0
 trap cleanup_watcher EXIT
 # Record the last failing command so print_stop_reason can name it after a set -e

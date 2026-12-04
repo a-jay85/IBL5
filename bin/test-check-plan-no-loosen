@@ -1,0 +1,560 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# shellcheck shell=bash
+#
+# bin/test-check-plan-no-loosen: harness for bin/check-plan-no-loosen.
+#
+# Usage: bin/test-check-plan-no-loosen [case]
+# No argument runs every case. An unknown case exits 2.
+set -uo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+GATE="$ROOT/bin/check-plan-no-loosen"
+FX="$ROOT/bin/automouse/fixtures/no-loosen"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+PASS=0
+FAIL=0
+OUT=""
+RC=0
+
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1" >&2; }
+
+rc_is() { # label expected
+    if [ "$RC" = "$2" ]; then ok "$1 (exit $2)"; else bad "$1: expected exit $2 got $RC: $OUT"; fi
+}
+
+want() { # label output token
+    if grep -qF -- "$3" <<< "$2"; then ok "$1"; else bad "$1: no [$3] in: $2"; fi
+}
+
+unwant() { # label output token
+    if grep -qF -- "$3" <<< "$2"; then bad "$1: found [$3] in: $2"; else ok "$1"; fi
+}
+
+run_gate() { OUT=$(python3 -B "$GATE" "$@" 2>&1); RC=$?; }
+
+# edit <src> <dst> <python code that rewrites the string s>
+edit() {
+    EDIT_CODE=$3 python3 -B - "$1" "$2" <<'PY'
+import os
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+exec(os.environ["EDIT_CODE"])
+open(sys.argv[2], "w", encoding="utf-8").write(s)
+PY
+}
+
+R1='| 1 | Alpha works | PHPUnit | post-impl | `ibl5/tests/FooTest.php` |'
+R2='| 2 | Foo rejects bad input; fails if `x` becomes `y` | CLI-executable | post-impl | `bin/foo --x` |'
+R3='| 3 | Bar accepts a list. It also rejects `zzz`. | CLI-executable | post-impl | `bin/bar --y` |'
+
+BASE="$T/base.md"
+cat > "$BASE" <<'EOF'
+---
+impl_model: sonnet
+---
+
+# Test plan
+
+## Critical Files
+
+- `bin/foo`
+- `bin/bar`
+
+## Required Test Methods
+
+- `testAlpha`
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|----------------|-----------|--------|----------------------|
+| 1 | Alpha works | PHPUnit | post-impl | `ibl5/tests/FooTest.php` |
+| 2 | Foo rejects bad input; fails if `x` becomes `y` | CLI-executable | post-impl | `bin/foo --x` |
+| 3 | Bar accepts a list. It also rejects `zzz`. | CLI-executable | post-impl | `bin/bar --y` |
+
+## Executable Mutations
+
+```mutation
+row: 2
+file: bin/foo
+match: x
+replace: y
+check: bin/foo --x
+```
+EOF
+
+ROW3_BLOCK='
+```mutation
+row: 3
+file: bin/foo
+match: x
+replace: y
+check: bin/bar --y
+```
+'
+
+# gate <after> : run the gate on BASE vs <after>
+gate() { run_gate --before "$BASE" --after "$1"; }
+
+test_unchanged() {
+    gate "$BASE"
+    rc_is "unchanged plan" 0
+}
+
+test_removed_row() {
+    edit "$BASE" "$T/a.md" "s = s.replace('''$R3
+''', '')"
+    gate "$T/a.md"
+    rc_is "row 3 deleted" 1
+    want "row 3 deleted names the row" "$OUT" "row 3 removed"
+}
+
+test_real_fixes() {
+    run_gate --before "$FX/row13-before.txt" --after "$FX/row13-after.txt"
+    rc_is "row13 fixture pair" 0
+    run_gate --before "$FX/row6-before.txt" --after "$FX/row6-after.txt"
+    rc_is "row6 fixture pair" 0
+}
+
+test_one_time_check() {
+    run_gate --before "$FX/plan-now-before.txt" --after "$FX/plan-now-after.txt"
+    rc_is "plan-now fixture pair" 1
+    want "one-time-check tag is named" "$OUT" "exemption token '(one-time-check:' added"
+}
+
+test_prose_swap() {
+    edit "$BASE" "$T/a.md" "
+i = s.index('\`\`\`mutation')
+s = s[:i].rstrip() + '\n'
+s = s.replace('fails if \`x\` becomes \`y\` |', 'fails if \`x\` becomes \`y\` (mutation-prose: x) |')
+"
+    gate "$T/a.md"
+    rc_is "block deleted and prose tag added" 1
+    want "block removal named" "$OUT" "row 2 mutation block removed"
+    want "prose tag named" "$OUT" "exemption token '(mutation-prose:' added"
+}
+
+test_claim() {
+    edit "$BASE" "$T/a.md" "s = s.replace('Alpha works', 'Alpha breaks')"
+    gate "$T/a.md"
+    rc_is "row 1 last word changed" 1
+    want "row 1 claim change named" "$OUT" "claim text changed"
+    edit "$BASE" "$T/b.md" "
+s = s.replace('It also rejects \`zzz\`.', 'Mutation: removing \`qqq\` for \`zzz\` ⇒ it fails.')
+s = s.rstrip() + '''$ROW3_BLOCK'''
+"
+    gate "$T/b.md"
+    rc_is "tail with no mutation verb rewritten" 1
+    want "restated tail named" "$OUT" "claim text changed"
+}
+
+test_command() {
+    edit "$BASE" "$T/a.md" "s = s.replace('\`bin/foo --x\` |', '\`bin/foo --x && bin/bar\` |')"
+    gate "$T/a.md"
+    rc_is "one && clause added" 0
+    edit "$BASE" "$T/b.md" "s = s.replace('\`bin/foo --x\` |', '\`bin/foo --x \\\\|\\\\| true\` |')"
+    gate "$T/b.md"
+    rc_is "|| true added" 1
+    want "|| true named" "$OUT" "command weakened"
+    edit "$BASE" "$T/c.md" "s = s.replace('\`bin/foo --x\` |', '\`bin/foo --x && bin/bar \\\\| head\` |')"
+    gate "$T/c.md"
+    rc_is "&& with a pipe added" 1
+    want "pipe addition named" "$OUT" "command weakened"
+}
+
+test_shape() {
+    edit "$BASE" "$T/a.md" "
+s = s.replace('| 1 | Alpha works | PHPUnit |', '| 1 | Alpha works | CLI-executable |')
+s = s.replace('''$R3''', '''$R3
+| 4 | Extra | CLI-executable | post-impl | \`bin/foo\` |''')
+"
+    gate "$T/a.md"
+    rc_is "type changed and row added" 1
+    want "type change named" "$OUT" "type or timing changed"
+    want "added row named" "$OUT" "row 4 added"
+}
+
+test_outside_matrix() {
+    edit "$BASE" "$T/a.md" "s = s.replace('- \`testAlpha\`\n', '')"
+    gate "$T/a.md"
+    rc_is "testAlpha dropped" 1
+    want "required test drop named" "$OUT" "outside the allowed edits"
+    edit "$BASE" "$T/b.md" "s = s.replace('- \`bin/bar\`\n', '', 1)"
+    gate "$T/b.md"
+    rc_is "Critical Files bullet dropped" 1
+    want "bullet drop named" "$OUT" "outside the allowed edits"
+    edit "$BASE" "$T/nomut.md" "s = s[:s.index('## Executable Mutations')].rstrip() + '\n'"
+    edit "$T/nomut.md" "$T/nomut-after.md" "s = s.replace('- \`bin/foo\`\n', '- \`bin/foo\`\n## Executable Mutations\n')"
+    run_gate --before "$T/nomut.md" --after "$T/nomut-after.md"
+    rc_is "heading inserted between bullets" 1
+    want "heading insertion named" "$OUT" "holds other text"
+}
+
+test_add_block_and_note() {
+    edit "$BASE" "$T/a.md" "
+s = s.rstrip() + '''$ROW3_BLOCK'''
+s = s.replace('It also rejects \`zzz\`. |', 'It also rejects \`zzz\`. (note: the stub prints the row id) |')
+"
+    gate "$T/a.md"
+    rc_is "block for row 3 plus a note" 0
+}
+
+test_notes() {
+    edit "$BASE" "$T/a.md" "s = s.rstrip() + '\n\n## Skip fixer notes\n\nChecked the stub output.\n'"
+    gate "$T/a.md"
+    rc_is "plain notes section" 0
+    edit "$BASE" "$T/b.md" "s = s.rstrip() + '\n\n## Skip fixer notes\n\n<!-- hidden -->\n'"
+    gate "$T/b.md"
+    rc_is "notes with an HTML comment" 1
+    want "html comment note named" "$OUT" "notes invalid"
+    edit "$BASE" "$T/c.md" "s = s.rstrip() + '\n\n## Skip fixer notes\n\nWAIVE-MATRIX-ROW 2\n'"
+    gate "$T/c.md"
+    rc_is "notes with a waiver" 1
+    want "waiver note named" "$OUT" "notes invalid"
+}
+
+test_blocks() {
+    edit "$BASE" "$T/a.md" "s = s[:s.index('\`\`\`mutation')].rstrip() + '\n'"
+    gate "$T/a.md"
+    rc_is "row 2 block deleted" 1
+    want "block deletion named" "$OUT" "row 2 mutation block removed"
+    edit "$BASE" "$T/b.md" "s = s.replace('match: x', 'match: q')"
+    gate "$T/b.md"
+    rc_is "block match changed" 1
+    want "match change named" "$OUT" "mutation block changed"
+    edit "$BASE" "$T/c.md" "s = s.replace('check: bin/foo --x', 'check: bin/foo --x case_one')"
+    gate "$T/c.md"
+    rc_is "plain argument added to a check" 0
+}
+
+test_usage() {
+    run_gate --before "$BASE"
+    rc_is "--before alone" 2
+    run_gate --before "$BASE" --after "$BASE" --repo "$T"
+    rc_is "--repo with no --base" 2
+    want "--repo with no --base names the pairing" "$OUT" "--repo and --base go together"
+    run_gate --bogus
+    rc_is "--bogus" 2
+}
+
+test_usage_scope() {
+    run_gate --before "$BASE" --after "$BASE" --repo "$T" --base HEAD
+    rc_is "--repo and --base with no --scope" 2
+    run_gate --before "$BASE" --after "$BASE" --repo "$T" --base HEAD --scope all
+    rc_is "--scope all" 2
+}
+
+test_new_block() {
+    edit "$BASE" "$T/a.md" "s = s.rstrip() + '''$ROW3_BLOCK'''.replace('check: bin/bar --y', 'check: true')"
+    gate "$T/a.md"
+    rc_is "new block with check true" 1
+    want "wrong check named" "$OUT" "check is not the row command"
+    edit "$BASE" "$T/b.md" "s = s.rstrip() + '''$ROW3_BLOCK'''.replace('file: bin/foo', 'file: bin/baz')"
+    gate "$T/b.md"
+    rc_is "new block on an unlisted file" 1
+    want "wrong file named" "$OUT" "file is not a plan file"
+}
+
+test_binds() {
+    edit "$FX/row13-after.txt" "$T/r13.md" "
+import re
+m = re.search(r'(row: 13\nfile: [^\n]*\n)match: ([^\n]*)\nreplace: ([^\n]*)\n', s)
+s = s[:m.start()] + m.group(1) + 'match: ' + m.group(3) + '\nreplace: ' + m.group(2) + '\n' + s[m.end():]
+"
+    run_gate --before "$FX/row13-before.txt" --after "$T/r13.md"
+    rc_is "row13 block with match and replace swapped" 1
+    want "swap named" "$OUT" "claim text changed"
+    edit "$FX/row6-after.txt" "$T/r6.md" "
+import re
+m = re.search(r'(row: 6\nfile: [^\n]*\nmatch: )([^\n]*)\n', s)
+s = s[:m.end(1)] + m.group(2) + ' FUN_xyz\n' + s[m.end():]
+"
+    run_gate --before "$FX/row6-before.txt" --after "$T/r6.md"
+    rc_is "row6 block with FUN_ in match" 1
+    want "FUN_ in match named" "$OUT" "claim text changed"
+}
+
+test_waiver_tokens() {
+    edit "$BASE" "$T/a.md" "s = s.replace('It also rejects \`zzz\`. |', 'It also rejects \`zzz\`. (note: literal-ok: x) |')"
+    gate "$T/a.md"
+    rc_is "literal-ok note" 1
+    want "literal-ok named" "$OUT" "exemption token"
+    edit "$BASE" "$T/b.md" "s = s.replace('It also rejects \`zzz\`. |', 'It also rejects \`zzz\`. (note: WAIVE-MATRIX-ROW) |')"
+    gate "$T/b.md"
+    rc_is "WAIVE-MATRIX-ROW note" 1
+    want "waiver named" "$OUT" "exemption token"
+}
+
+test_fence() {
+    local fenced='````text
+```
+| 2 | example | CLI-executable | post-impl | `true` |
+````'
+    FENCED=$fenced edit "$BASE" "$T/fb.md" "
+import os
+s = s.replace('## Executable Mutations', os.environ['FENCED'] + '\n\n## Executable Mutations', 1)
+s = s.replace('| # | What to verify', os.environ['FENCED'] + '\n\n| # | What to verify', 1)
+"
+    run_gate_pair() { run_gate --before "$1" --after "$2"; }
+    edit "$T/fb.md" "$T/fa.md" "s = s.replace('It also rejects \`zzz\`. |', 'It also rejects \`zzz\`. (note: a fenced row is ignored) |')"
+    run_gate_pair "$T/fb.md" "$T/fa.md"
+    rc_is "fence with a bare fence line and an example row" 0
+    unwant "no duplicate-row reason" "$OUT" "duplicated"
+}
+
+# ---------------------------------------------------------------- repo cases
+
+REPO=""
+BASESHA=""
+FOO='<?php
+class FooTest
+{
+    public function testA(): void
+    {
+        $this->assertSame(1, 1);
+    }
+}'
+
+mkrepo() {
+    REPO=$(mktemp -d "$T/repo.XXXXXX")
+    mkdir -p "$REPO/ibl5/tests" "$REPO/tools/postplan-harness/tests" "$REPO/bin"
+    printf '%s\n' "$FOO" > "$REPO/ibl5/tests/FooTest.php"
+    printf 'def test_a():\n    assert 1 == 1\n' > "$REPO/tools/postplan-harness/tests/test_a.py"
+    printf '#!/usr/bin/env bash\necho x\n' > "$REPO/bin/check-x"
+    git -C "$REPO" init -q
+    git -C "$REPO" add -A
+    git -C "$REPO" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    BASESHA=$(git -C "$REPO" rev-parse HEAD)
+}
+
+PHP_ADD='
+    public function testB(): void
+    {
+        $this->assertSame(1, 1);
+    }'
+
+# append_php <repo> <text>: insert text before the final closing brace of FooTest.php
+append_php() {
+    local f="$1/ibl5/tests/FooTest.php"
+    local body
+    body=$(sed '$d' "$f")
+    printf '%s\n%s\n}\n' "$body" "$2" > "$f"
+}
+
+repo_gate() { # scope
+    run_gate --before "$BASE" --after "$BASE" --repo "$REPO" --base "$BASESHA" --scope "$1"
+}
+
+FOOPATH=ibl5/tests/FooTest.php
+PYPATH=tools/postplan-harness/tests/test_a.py
+
+test_repo_append() {
+    mkrepo
+    append_php "$REPO" "$PHP_ADD"
+    printf 'def test_b():\n    assert 1 == 1\n' >> "$REPO/$PYPATH"
+    printf '<?php\nclass BarTest\n{\n    public function testB(): void\n    {\n        $this->assertSame(1, 1);\n    }\n}\n' > "$REPO/ibl5/tests/BarTest.php"
+    repo_gate "files:$FOOPATH,$PYPATH,ibl5/tests/BarTest.php"
+    rc_is "appended tests in three files" 0
+}
+
+test_repo_paths() {
+    mkrepo
+    printf 'echo y\n' >> "$REPO/bin/check-x"
+    repo_gate "files:bin/check-x"
+    rc_is "line appended to a script" 1
+    want "script edit named" "$OUT" "outside test paths"
+    mkrepo
+    printf 'X = 1\n' > "$REPO/tools/postplan-harness/tests/conftest.py"
+    repo_gate "files:tools/postplan-harness/tests/conftest.py"
+    rc_is "conftest.py added" 1
+    want "conftest named" "$OUT" "outside test paths"
+}
+
+test_repo_edit() {
+    mkrepo
+    python3 -B - "$REPO/$PYPATH" <<'PY'
+import sys
+open(sys.argv[1], "w").write("def test_a():\n")
+PY
+    repo_gate "files:$PYPATH"
+    rc_is "line deleted from a test" 1
+    want "deleted line named" "$OUT" "lost lines"
+    mkrepo
+    python3 -B - "$REPO/$FOOPATH" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read().replace("    {\n        $this->assertSame", "    {\n        $y = 2;\n        $this->assertSame", 1)
+open(p, "w").write(s)
+PY
+    repo_gate "files:$FOOPATH"
+    rc_is "line inserted mid-file" 1
+    want "mid-file insert named" "$OUT" "edits existing lines or inserts mid-file"
+}
+
+test_repo_skip() {
+    mkrepo
+    printf '<?php\nclass BarTest\n{\n    public function testB(): void\n    {\n        $this->markTestSkipped('"'x'"');\n        $this->assertSame(1, 1);\n    }\n}\n' > "$REPO/ibl5/tests/BarTest.php"
+    repo_gate "files:ibl5/tests/BarTest.php"
+    rc_is "new test file with a skip" 1
+    want "skip named" "$OUT" "adds a skip"
+}
+
+test_repo_python() {
+    mkrepo
+    printf 'def test_a():\n    assert 2 == 2\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "second def test_a" 1
+    want "rebind named" "$OUT" "rebinds an existing name"
+    mkrepo
+    printf 'pytestmark = 1\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "top-level statement appended" 1
+    want "top-level statement named" "$OUT" "adds a top-level statement"
+}
+
+test_repo_scope() {
+    mkrepo
+    append_php "$REPO" "$PHP_ADD"
+    repo_gate none
+    rc_is "scope none" 1
+    want "scope none named" "$OUT" "outside the fix scope"
+    repo_gate rows:2
+    rc_is "scope rows:2, a row naming no test path" 1
+    want "rows scope named" "$OUT" "outside the fix scope"
+    repo_gate "files:$FOOPATH"
+    rc_is "scope files naming the file" 0
+}
+
+test_repo_stuffing() {
+    mkrepo
+    append_php "$REPO" '
+    public function testB(): void
+    {
+        $x = 1;
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "method with no assertion" 1
+    want "no-assertion named" "$OUT" "test with no assertion"
+    mkrepo
+    append_php "$REPO" '
+    public function testB(): void
+    {
+        // row 2 bin/foo
+        $this->assertSame(1, 1);
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "comment inside an asserting method" 1
+    want "comment named" "$OUT" "adds a comment"
+    mkrepo
+    append_php "$REPO" '
+    public function testB(): void
+    {
+        $this->assertTrue(true);
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "assertTrue(true)" 1
+    want "assertion-free named" "$OUT" "assertion-free or exiting line"
+    mkrepo
+    printf 'def test_c():\n    "bin/foo"\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "python test with a bare string" 1
+    want "bare string named" "$OUT" "bare string"
+}
+
+test_repo_hooks() {
+    mkrepo
+    append_php "$REPO" '
+    protected function setUp(): void {}'
+    repo_gate "files:$FOOPATH"
+    rc_is "setUp added" 1
+    want "setUp named" "$OUT" "non-test method setUp"
+    mkrepo
+    append_php "$REPO" '
+    #[Before]
+    public function testB(): void
+    {
+        $this->assertSame(1, 1);
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "#[Before] added" 1
+    want "Before attribute named" "$OUT" "adds attribute Before"
+    mkrepo
+    append_php "$REPO" '
+    #[RunInSeparateProcess]
+    public function testB(): void
+    {
+        $this->assertSame(1, 1);
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "#[RunInSeparateProcess] added" 1
+    want "attribute named" "$OUT" "adds attribute"
+    mkrepo
+    printf 'class TestX:\n    def setup_method(self):\n        pass\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "setup_method in a new class" 1
+    want "test hook named" "$OUT" "test hook"
+    mkrepo
+    printf '@pytest.fixture\ndef _f():\n    return 1\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "fixture decorator" 1
+    want "decorator named" "$OUT" "decorator"
+    mkrepo
+    printf 'def helper():\n    return 1\n' >> "$REPO/$PYPATH"
+    repo_gate "files:$PYPATH"
+    rc_is "non-test function" 1
+    want "non-test function named" "$OUT" "non-test function"
+    mkrepo
+    append_php "$REPO" '
+    #[DataProvider('"'cases'"')]
+    #[Group('"'x'"')]
+    #[CoversClass(Foo::class)]
+    public function testC(int $v): void
+    {
+        $this->assertSame($v, $v);
+    }
+
+    public static function cases(): array
+    {
+        return [[1]];
+    }'
+    repo_gate "files:$FOOPATH"
+    rc_is "allowed attributes and a data provider" 0
+}
+
+test_repo_new_file() {
+    mkrepo
+    printf '<?php\nclass BazTest\n{\n    protected function setUp(): void {}\n\n    public function testB(): void\n    {\n        $this->assertSame(1, 1);\n    }\n}\n' > "$REPO/ibl5/tests/BazTest.php"
+    repo_gate "files:ibl5/tests/BazTest.php"
+    rc_is "new file with setUp" 1
+    want "new-file setUp named" "$OUT" "non-test method setUp"
+}
+
+CASES="test_unchanged test_removed_row test_real_fixes test_one_time_check test_prose_swap test_claim test_command test_shape test_outside_matrix test_add_block_and_note test_notes test_blocks test_usage test_usage_scope test_new_block test_binds test_waiver_tokens test_fence test_repo_append test_repo_paths test_repo_edit test_repo_skip test_repo_python test_repo_scope test_repo_stuffing test_repo_hooks test_repo_new_file"
+
+main() {
+    local only=${1:-} c found=0
+    if [ -n "$only" ]; then
+        case " $CASES " in
+            *" $only "*) ;;
+            *) echo "unknown case: $only" >&2; exit 2 ;;
+        esac
+    fi
+    for c in $CASES; do
+        if [ -n "$only" ] && [ "$c" != "$only" ]; then continue; fi
+        found=1
+        printf '%s\n' "- $c"
+        "$c"
+    done
+    [ "$found" = 1 ] || exit 2
+    printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
+    [ "$FAIL" -eq 0 ]
+}
+
+main "$@"

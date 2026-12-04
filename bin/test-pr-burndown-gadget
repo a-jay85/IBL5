@@ -533,7 +533,7 @@ case_stuck_reason_listed() {
     write_card "$dir" 77 mss=BLOCKED title='Bump vite'
     cat > "$dir/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
-#77  https://github.com/a-jay85/IBL5/pull/77  Bump vite  human-signoff check failing; owner-approve refused: no post-plan verdict comment
+#77  https://github.com/a-jay85/IBL5/pull/77  Bump vite  human-signoff check failing; red checks: ShellCheck (failure)
 HELD
     write_judgment "$TMP/stuck.json"
     log="$(run_gadget "$dir" "$TMP/stuck.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }

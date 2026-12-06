@@ -52,6 +52,7 @@ fi
 ROOT=$(git rev-parse --show-toplevel)
 
 # --strict baseline. An empty override means the default, like an unset one.
+# The ':-' matters: '${ORPHAN_CSS_BASELINE_FILE-' (no colon) would take an empty value as a path.
 BASELINE_FILE="${ORPHAN_CSS_BASELINE_FILE:-$ROOT/bin/orphan-css-baseline.txt}"
 
 # ── Flags ───────────────────────────────────────────────────────────────────

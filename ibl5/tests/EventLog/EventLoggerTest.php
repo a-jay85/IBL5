@@ -85,6 +85,21 @@ final class EventLoggerTest extends TestCase
         EventLogger::flush($repo2);
     }
 
+    public function testFlushResetsStateWhenConnectionIsMissing(): void
+    {
+        // flush() returns early when it has no repo and no stored connection.
+        // The finally block must still clear the pending row, or a later
+        // flush would write it.
+        EventLogger::arm(1, $this->fakeMysqli);
+        (new \ReflectionProperty(EventLogger::class, 'pendingDb'))->setValue(null, null);
+
+        EventLogger::flush();
+
+        $repo = $this->createMock(EventLogRepository::class);
+        $repo->expects($this->never())->method('updateOutcome');
+        EventLogger::flush($repo);
+    }
+
     public function testFlushMutesRepositoryLoggerBeforeUpdate(): void
     {
         // A failed query makes the repository log at error level, which posts

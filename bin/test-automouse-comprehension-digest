@@ -194,6 +194,7 @@ case_success_path() {
   assert_contains "success: DM narrative" "### What changed conceptually" "$dm"
   argv=$(cat "$T/claude.argv")
   assert_contains "success: pinned model" "--model claude-sonnet-5-5" "$argv"
+  assert_contains "success: user hooks kept out" "--setting-sources project" "$argv"
   assert_not_contains "success: no skip-permissions" "--dangerously-skip-permissions" "$argv"
 }
 

@@ -5,10 +5,10 @@
 # re-reads live usage and paces weekly utilization along a straight line to
 # (100 - IBL5_BURNDOWN_RESERVE_PCT)% at seven_day.resets_at (usage_pace_verdict in
 # bin/lib/usage-gate.sh). Pause and resume reuse the ADR-0143 usage-gate primitives.
-# To spend the week by an earlier time, write that epoch to the burn-deadline file in
-# the usage-gate state dir (usage_burn_deadline). Until then the loop treats the time
-# as endgame: it launches below 100%, ignores the night window, and the weekly drain
-# and stop zones stay off. The loop re-reads the file on every check.
+# The loop ignores the owner's burn-deadline file (usage_burn_deadline). It exports
+# IBL5_USAGE_BURN_DEADLINE_OFF=1, so the loop and its batch sessions keep the pace line,
+# the night window and the weekly drain and stop zones while that file lifts the usage
+# gate for every other session.
 #
 # Each batch runs with CLAUDE_HEADLESS=1, which silences Stop hooks, plus
 # IBL5_BURNDOWN_LOOP=1. The second var is the opt-in that lets the /burndown
@@ -78,6 +78,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export IBL5_USAGE_BURN_DEADLINE_OFF=1
 # shellcheck source=lib/usage-gate.sh
 . "$ROOT/bin/lib/usage-gate.sh"
 # shellcheck source=lib/branch-base.sh

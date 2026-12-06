@@ -241,12 +241,66 @@ Extend the shell lexer. This phase uses **Parser tool:** tree-sitter-bash.'
 PT_FM="$FM
 sonnet-recipe: gate-PT fixture; recipe completeness not under test.
 "
-assert_msg pt_full_bad_lexer 0 "" "[PT]" "$PT_FM
+assert_msg pt_full_bad_lexer 0 "WARN [PT]" "" "$PT_FM
 $PT_BAD_LEXER
 $CF_MATRIX"
 assert_msg pt_full_good_shlex 0 "" "[PT]" "$PT_FM
 $PT_GOOD_SHLEX
 $CF_MATRIX"
+# assert_pt <name> <want-hit-count> <plan-body>
+# Runs only the [PT] scan (--print-parser-tool-hits), which exits before every
+# other gate, so no other gate can fire on these bare-phase fixtures.
+assert_pt() {
+    name="$1"; want="$2"; body="$3"
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" --print-parser-tool-hits "$f" 2>&1)"; got=$?
+    n="$(printf '%s\n' "$out" | awk 'NF { c++ } END { print c + 0 }')"
+    if [ "$got" -ne 0 ]; then
+        h_fail "$name" "--print-parser-tool-hits exited $got"
+    elif [ "$n" -ne "$want" ]; then
+        h_fail "$name" "expected $want [PT] hit(s), got $n: $out"
+    else
+        h_pass "$name ($n hit)"
+    fi
+}
+
+# The four plans that edited a hand-rolled parser without naming a tool.
+assert_pt pt_bad_dm_registry      1 "$PT_BAD_DM"
+assert_pt pt_bad_xargs_heading    1 "$PT_BAD_XARGS"
+assert_pt pt_bad_perm_dequote     1 "$PT_BAD_PERM"
+assert_pt pt_bad_lexer_registry   1 "$PT_BAD_LEXER"
+# The two plans that named a tool, plus the two marker forms.
+assert_pt pt_good_shlex           0 "$PT_GOOD_SHLEX"
+assert_pt pt_good_gitleaks        0 "$PT_GOOD_GITLEAKS"
+assert_pt pt_good_reason_marker   0 "$PT_GOOD_REASON"
+assert_pt pt_good_tool_marker     0 "$PT_GOOD_MARKER"
+# Out of scope: JSB binary parser, no parsing at all, fenced trigger.
+assert_pt pt_jsb_plr_parser       0 "$PT_JSB"
+assert_pt pt_no_parsing           0 "$PT_NONE"
+assert_pt pt_fenced_trigger       0 "$PT_FENCED"
+# Near misses.
+assert_pt pt_near_quoted_and_lint 0 "$PT_NEAR_QUOTED"
+assert_pt pt_short_reason         1 "$PT_SHORT_REASON"
+assert_pt pt_midline_marker       1 "$PT_MIDLINE_MARKER"
+# Two phases, one bad and one clean: exactly one hit, on the right heading.
+assert_msg pt_two_phase_attrib 0 "WARN [PT] Phase 2: Fire on substring arithmetic" "Phase 1: Add the standings column" "$PT_FM
+$PT_NONE
+
+$PT_BAD_DM
+$CF_MATRIX"
+
+# The print mode rejects a misspelled flag and a missing plan path.
+f="$TMP/pt_flag.md"; printf '%s\n' "$PT_NONE" > "$f"
+if h_shard_take; then
+    "$GUARD" --print-parser-tool-hit "$f" >/dev/null 2>&1; got=$?
+    if [ "$got" -ne 0 ]; then h_pass "pt_misspelled_flag_rejected (exit $got)"; else h_fail pt_misspelled_flag_rejected "misspelled flag exited 0"; fi
+fi
+if h_shard_take; then
+    "$GUARD" --print-parser-tool-hits >/dev/null 2>&1; got=$?
+    if [ "$got" -eq 2 ]; then h_pass "pt_missing_path_exit2"; else h_fail pt_missing_path_exit2 "expected exit 2, got $got"; fi
+fi
 [ "$TCP_ONLY" != gatePT ] || h_done
 
 # ---------------------------------------------------------------------------

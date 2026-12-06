@@ -542,6 +542,29 @@ reset_recorder
 run_hint "$BASE_TMP/judge-rec" --brief "$J20_NEAR"
 expect_eq "J20 near-miss brief raises no Signals header" "0" \
     "$(fence_dump | awk '$0 == "Signals:" { n++ } END { print n + 0 }')"
+J20_NEG="$BASE_TMP/briefs/j20-neg.md"
+cat > "$J20_NEG" <<'J20G_EOF'
+/plan Add a thing.
+- Do NOT set `auto_merge: false` in this plan's frontmatter.
+- Never use title type `feat:` here.
+J20G_EOF
+reset_recorder
+run_hint "$BASE_TMP/judge-rec" --brief "$J20_NEG"
+expect_eq "J20 negated mentions raise no Signals header" "0" \
+    "$(fence_dump | awk '$0 == "Signals:" { n++ } END { print n + 0 }')"
+J20_MIX="$BASE_TMP/briefs/j20-mix.md"
+cat > "$J20_MIX" <<'J20M_EOF'
+/plan Add a thing.
+- Do NOT use title type `feat:` here.
+- Frontmatter sets `auto_merge: false`.
+J20M_EOF
+reset_recorder
+run_hint "$BASE_TMP/judge-rec" --brief "$J20_MIX"
+expect_eq "J20 a plain mention still signals when another line negates" "01" \
+    "$(fence_dump | awk '
+        $0 == "- title type feat: the PR is held for a human sign-off before merge" { a = 1 }
+        $0 == "- auto_merge false: an owner signs off before merge" { b = 1 }
+        END { printf "%d%d", a, b }')"
 
 echo
 echo "== J21 rejected forms exit 2 =="

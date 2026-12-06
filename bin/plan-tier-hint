@@ -216,10 +216,21 @@ FILES_NL="$( { printf '%s' "$FILES" | tr ',' '\n'; printf '\n%s\n' "$BRIEF_PATHS
     | awk 'NF && !seen[$0]++' | strip_directives)"
 
 # Signals the brief states. Explicit --signals and detected ones are unioned.
-if LC_ALL=C grep -qiE 'title type[^A-Za-z0-9]{0,4}feat[:(!]' <<< "$BRIEF_STRIPPED"; then
+# A line counts only when no negation comes before the match on that line, so
+# "Do NOT set auto_merge: false" raises no sign-off signal.
+stated_signal() { # <lowercase ERE>; exit 0 when some line states it
+    printf '%s\n' "$BRIEF_STRIPPED" | LC_ALL=C awk -v re="$1" '
+        { l = tolower($0) }
+        match(l, re) {
+            pre = substr(l, 1, RSTART - 1)
+            if (pre !~ /(^|[^a-z])(not|never|don.?t|without|avoid|instead of)([^a-z]|$)/) f = 1
+        }
+        END { exit !f }'
+}
+if stated_signal 'title type[^a-z0-9]{0,4}feat[:(!]'; then
     SIG_FEAT=1
 fi
-if LC_ALL=C grep -qiE 'auto_merge[^A-Za-z0-9]{0,3}false' <<< "$BRIEF_STRIPPED"; then
+if stated_signal 'auto_merge[^a-z0-9]{0,3}false'; then
     SIG_AUTO=1
 fi
 

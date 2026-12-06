@@ -205,15 +205,6 @@ _ui_gallery_selftest_ok() {
 # _ui_regular_file <path>: rc 0 for a regular file that is not a symlink.
 _ui_regular_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
 
-# _ui_toolchain <package>: rc 0 when the package runs inside the Playwright
-# process that measures the VR gallery.
-_ui_toolchain() {
-    case "$1" in
-        pixelmatch|pngjs|*playwright*) return 0 ;;
-    esac
-    return 1
-}
-
 # _ui_dev_patch_hits_only <hits>: rc 0 when every UI path hit is
 # ibl5/package.json or ibl5/bun.lock.
 _ui_dev_patch_hits_only() {
@@ -298,12 +289,10 @@ _ui_lock_ok() {
         if [[ $body =~ $UI_LOCK_WS_RE ]]; then
             key="${BASH_REMATCH[1]}"
             spec="${BASH_REMATCH[2]}"
-            if _ui_toolchain "$key"; then return 1; fi
             jq -e --arg k "$key" --arg v "$spec" '.devDependencies[$k] == $v' "$side/ibl5/package.json" >/dev/null 2>&1 || return 1
         elif kn=$(_ui_lock_entry_name "$body"); then
             read -r key name <<< "$kn"
             _ui_lock_key_names "$key" "$name" || return 1
-            if _ui_toolchain "$key" || _ui_toolchain "$name"; then return 1; fi
         else return 1  # any other lock line holds
         fi
     done <<< "$changes"
@@ -333,7 +322,6 @@ ui_dev_patch_exempt() {
         --slurpfile h "$head/ibl5/package.json" "$UI_DEVPATCH_JQ" 2>/dev/null) || return 1
     [ -n "$names" ] || return 1
     while IFS= read -r name; do
-        if _ui_toolchain "$name"; then return 1; fi
         n=$((n + 1))
     done <<< "$names"
     changes=$(_ui_diff_changes "$base/ibl5/package.json" "$head/ibl5/package.json") || return 1

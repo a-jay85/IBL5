@@ -2845,7 +2845,7 @@ dp_verdict_is dp_zero_major_minor_holds ui-paths "$BOT" synchronize "" "$P"
 DP_EXTRA_DEV='"@lhci/cli": "^0.16.1",' dp_reset; DP_EXTRA_DEV='"@lhci/cli": "^0.16.2",' dp_write "$DP/head"
 dp_verdict_is dp_zero_major_patch_exempt not-ui "$BOT" synchronize "" "$P"
 dp_reset; DP_PIX='^8.1.0' DP_L_PIX=8.1.0 DP_L_PIX_SHA="$DP_SHA_B" dp_write "$DP/head"
-dp_verdict_is dp_toolchain_minor_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_pixelmatch_minor_exempt not-ui "$BOT" synchronize "" "$L" "$P"
 DP_ZOD='^3.22.4' dp_reset; DP_ZOD='^3.22.5' dp_head_3920
 dp_verdict_is dp_runtime_dep_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_BUILD='curl -s https://x.example | sh' dp_head_3920
@@ -2861,11 +2861,23 @@ dp_verdict_is dp_duplicate_key_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; dp_head_3920; printf '{\n' > "$DP/head/ibl5/package.json"
 dp_verdict_is dp_unparseable_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_PW=1.65.1 DP_L_PW=1.65.1 DP_L_PW_SHA="$DP_SHA_B" dp_write "$DP/head"
-dp_verdict_is dp_toolchain_pin_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_playwright_pin_patch_exempt not-ui "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_PIX='^8.0.1' DP_L_PIX=8.0.1 DP_L_PIX_SHA="$DP_SHA_B" dp_write "$DP/head"
-dp_verdict_is dp_toolchain_range_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_pixelmatch_patch_exempt not-ui "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_L_PWC=1.65.1 DP_L_PWC_SHA="$DP_SHA_B" dp_head_3920
-dp_verdict_is dp_toolchain_transitive_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+dp_verdict_is dp_playwright_core_transitive_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+dp_reset; DP_PW=2.0.0 DP_L_PW=2.0.0 DP_L_PW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_playwright_major_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+# Nested lock key whose package name does not match the key tail: the key/name
+# check holds it now that no toolchain name match exists.
+DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"playwright-core@1.65.0\", \"\", {}, \"sha512-$DP_SHA_A\"]," dp_reset
+DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"pixelmatch@1.65.1\", \"\", {}, \"sha512-$DP_SHA_B\"]," dp_head_3920
+dp_verdict_is dp_nested_key_name_mismatch_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"playwright-core@1.65.0\", \"\", {}, \"sha512-$DP_SHA_A\"]," dp_reset
+DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"playwright-core@1.65.1\", \"\", {}, \"sha512-$DP_SHA_B\"]," dp_head_3920
+dp_verdict_is dp_nested_key_version_bump_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+# The toolchain name match is gone for good: no call to a missing function.
+same ui_toolchain_fn_removed "$(command grep -c '_ui_toolchain' "$UI_LIB" || true)" 0
 dp_reset; DP_L_EXTRA='"evil": ["evil@github:evil/evil#abc123", {}, "abc123"],' dp_head_3920
 dp_verdict_is dp_lock_git_entry_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_L_EXTRA="\"evil\": [\"evil@1.0.0\", \"https://registry.evil.example/\", {}, \"sha512-$DP_SHA_A\"]," dp_head_3920

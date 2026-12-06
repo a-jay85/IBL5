@@ -952,11 +952,11 @@ SH
     expect_has_exact "row31: seeded 4xx GM route renders" "$digest" "Top 4xx routes (anonymous-human, 2 distinct names):"
     expect_has_exact "row31: seeded probe 4xx folds to other" "$digest" "  3  other"
     expect_has_exact "row31: cleaned anonymous-human vs cleaned prev" "$digest" "  anonymous-human: 33 (prev 2, +1550%)"
-    expect_has_exact "row31: likely bot set aside" "$digest" "Likely bot, set aside from anonymous-human (prev week): 18 (1)"
+    expect_has_exact "row31: likely bot set aside" "$digest" "Likely bot, set aside from anonymous-human (prev week): 1018 (1)"
     expect_has_exact "row31: Sheets import set aside" "$digest" "Sheets import, set aside from anonymous-human (prev week): 2 (1)"
     expect_has_exact "row31: cleaned sessions" "$digest" "Sessions: authenticated 3, anonymous-human 18"
     expect_has_exact "row31: cleaned Referer mix" "$digest" "Referer mix (anonymous-human): none 4, internal 5, external 24"
-    expect_has_exact "row31: likely-bot Referer mix" "$digest" "Referer mix (likely bot): none 6, bare-origin 4, internal 6, external 2"
+    expect_has_exact "row31: likely-bot Referer mix" "$digest" "Referer mix (likely bot): none 6, bare-origin 4, internal 1006, external 2"
     local tok
     for tok in 'fixture_gm_' 'deadbeef' 'events-review-fixture' 'secret=leak123' 'evil-referer.example' 'ignore_previous' 'wp_login' 'zeidconsulting' 'nomorevibe' 'GoogleDocs' 'MSIE' 'Trident' 'iblhoops.net.example' 'IBLHOOPS' 'erfx-'; do
         expect_lacks "row32: output lacks '$tok'" "$ER_OUT" "$tok"

@@ -286,6 +286,7 @@ chmod +x "$SCRATCH/merge-line-stub" "$SCRATCH/select-stub"
 # --- per-case state ------------------------------------------------------------------------
 UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
+E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
 E_ML=stub; E_MLSEL="$UNSET"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
@@ -310,6 +311,7 @@ reset() {
     rm -f "$SCRATCH/git-worktree-fail" "$REPO/bin/pr-cycle-tick-mut" "$SCRATCH/merged-fail" "$REPO/bin/post-merge-run"
     TICK_OVERRIDE=""
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
+    E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
     rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
@@ -481,6 +483,8 @@ OUT=""; ERR=""; RC=0
 run_tick() {
     _DROP=(); _SET=()
     _envv PR_CYCLE_TICK_USAGE_ZONE "$E_ZONE"
+    _envv PR_CYCLE_TICK_USAGE_FETCH_CMD "$E_USAGEFETCH"
+    _envv IBL5_USAGE_GATE_TEST_MODE "$E_USAGETEST"
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
     case "$E_ML" in
@@ -3498,6 +3502,273 @@ rm -f "$REPO/bin/merge-line-watch"
 end_case "merge-line-cmd-$ml_mode"
 fi
 done
+
+# --- red-CI rescue chain cap ---------------------------------------------------------------
+chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 red-CI rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
+chain_file() { cat "$STATE_DIR/rescue-chain/$1" 2>/dev/null; }
+set_plan() { mkdir -p "$HOME_DIR/claude-plans"; printf '%s\n' "$2" > "$HOME_DIR/claude-plans/$1.md"; }
+# release_pending <row>...: write the result file a still-pending launch names in its header.
+release_pending() {
+    local pf rf
+    for pf in "$STATE_DIR"/pending/*; do
+        [[ -f "$pf" ]] || continue
+        rf="$(sed -n '1s/^# result=\(.*\) started=[0-9]*$/\1/p' "$pf")"
+        mkdir -p "$(dirname "$rf")"
+        { echo "# pr-cycle-result v1"; printf '%b\n' "$@"; } > "$rf"
+    done
+}
+# chain_to_two: red PR 101 takes two red-CI rescues (heads aaa1111, bbb2222), each settled
+# `fired held`; leaves the second rescue pending with head ccc3333 not yet seen.
+chain_to_two() {
+    set_plan branch-one "plan v1"
+    set_prs "$RED101"; set_checks aaa1111 red
+    set_result "101\tfired\theld\t-"
+    run_tick
+    set_prs '101|branch-one|bbb2222|BLOCKED|false'; set_checks bbb2222 red
+    run_tick
+}
+C101='101|branch-one|ccc3333|BLOCKED|false'
+
+if should_run "chain_cap_third_tick_skips"; then
+reset; begin_case
+chain_to_two
+[[ "$(launch_count)" == "2" ]] || fail "chain_cap_third_tick_skips: want 2 launches before the cap, got $(launch_count): $OUT"
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "chain_cap_third_tick_skips: the third rescue launched: $OUT"
+out_has 'red-CI rescue chain cap (2 rescues; head ccc3333)' || fail "chain_cap_third_tick_skips: no chain-cap skip line: $OUT"
+end_case chain_cap_third_tick_skips
+fi
+
+if should_run "chain_cap_dm_once"; then
+reset; begin_case
+chain_to_two
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+run_tick
+out_has 'red-CI rescue chain cap (2 rescues; head ccc3333)' || fail "chain_cap_dm_once: tick 4 lost the cap: $OUT"
+[[ "$(chain_dm_lines)" == "1" ]] || fail "chain_cap_dm_once: want exactly 1 chain-cap DM, got $(chain_dm_lines): $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+end_case chain_cap_dm_once
+fi
+
+if should_run "chain_outside_push_new_chain"; then
+reset; begin_case
+chain_to_two
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+set_prs '101|branch-one|ddd4444|BLOCKED|false'; set_checks ddd4444 red
+run_tick
+[[ "$(launch_count)" == "3" ]] || fail "chain_outside_push_new_chain: an outside push must start a new chain, launches $(launch_count): $OUT"
+out_has 'red-CI rescue chain cap' && fail "chain_outside_push_new_chain: head ddd4444 still hit the cap: $OUT"
+end_case chain_outside_push_new_chain
+fi
+
+if should_run "chain_plan_change_new_chain"; then
+reset; begin_case
+chain_to_two
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+set_plan branch-one "plan v2"
+run_tick
+[[ "$(launch_count)" == "3" ]] || fail "chain_plan_change_new_chain: a plan change must start a new chain, launches $(launch_count): $OUT"
+end_case chain_plan_change_new_chain
+fi
+
+if should_run "chain_inflight_head_move_keeps_chain"; then
+reset; begin_case
+set_plan branch-one "plan v1"
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\theld\t-"
+run_tick
+rm -f "$SCRATCH/result-canned"
+set_prs '101|branch-one|bbb2222|BLOCKED|false'; set_checks bbb2222 red
+run_tick
+[[ "$(pending_count)" == "1" ]] || fail "chain_inflight_head_move_keeps_chain: rescue 2 is not pending: $OUT"
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+out_has 'skip PR 101: rescue pending' || fail "chain_inflight_head_move_keeps_chain: no 'rescue pending' skip: $OUT"
+release_pending "101\tfired\theld\t-"
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "chain_inflight_head_move_keeps_chain: launched past the cap: $(launch_count)"
+out_has 'red-CI rescue chain cap (2 rescues; head ccc3333)' || fail "chain_inflight_head_move_keeps_chain: the rescue's mid-run push lost the chain: $OUT"
+end_case chain_inflight_head_move_keeps_chain
+fi
+
+if should_run "chain_dirty_not_counted"; then
+reset; begin_case
+set_prs "$DIRTY101"; set_result "101\tfired\theld\t-"
+run_tick
+run_tick
+[[ "$(launch_count)" -ge 1 ]] || fail "chain_dirty_not_counted: the DIRTY rescue never launched: $OUT"
+no_file "$STATE_DIR/rescue-chain/101" || fail "chain_dirty_not_counted: a DIRTY rescue opened a chain: $(chain_file 101)"
+end_case chain_dirty_not_counted
+fi
+
+if should_run "chain_pending_head_observed"; then
+reset; begin_case
+chain_to_two
+set_prs "$C101"; set_checks ccc3333 pending
+run_tick
+out_has 'skip PR 101: checks pending' || fail "chain_pending_head_observed: head ccc3333 did not read pending: $OUT"
+set_prs '101|branch-one|ddd4444|BLOCKED|false'; set_checks ddd4444 red
+run_tick
+[[ "$(launch_count)" == "3" ]] || fail "chain_pending_head_observed: the outside push after a pending head must launch, launches $(launch_count): $OUT"
+end_case chain_pending_head_observed
+fi
+
+if should_run "chain_rescue_plan_edit_keeps_chain"; then
+reset; begin_case
+chain_to_two
+set_plan branch-one "plan v2 written by the rescue"
+set_prs "$C101"; set_checks ccc3333 red
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "chain_rescue_plan_edit_keeps_chain: the rescue's own plan edit started a new chain: $OUT"
+out_has 'red-CI rescue chain cap (2 rescues; head ccc3333)' || fail "chain_rescue_plan_edit_keeps_chain: no chain-cap line: $OUT"
+end_case chain_rescue_plan_edit_keeps_chain
+fi
+
+if should_run "chain_dirty_push_keeps_count"; then
+reset; begin_case
+chain_to_two
+set_prs '101|branch-one|ccc3333|DIRTY|false'
+run_tick
+[[ "$(launch_count)" == "3" ]] || fail "chain_dirty_push_keeps_count: the conflict rescue did not launch: $OUT"
+[[ "$(chain_file 101 | awk '{print $5}')" == "~ccc3333" ]] \
+    || fail "chain_dirty_push_keeps_count: the conflict rescue did not mark the chain with ~head (~ccc3333): $(chain_file 101)"
+set_prs '101|branch-one|ddd4444|BLOCKED|false'; set_checks ddd4444 red
+run_tick
+[[ "$(launch_count)" == "3" ]] || fail "chain_dirty_push_keeps_count: the conflict rescue's push reset the chain: $OUT"
+out_has 'red-CI rescue chain cap (2 rescues;' || fail "chain_dirty_push_keeps_count: no chain-cap line: $OUT"
+end_case chain_dirty_push_keeps_count
+fi
+
+if should_run "chain_prune_closed_pr"; then
+reset; begin_case
+mkdir -p "$STATE_DIR/rescue-chain"; printf '1 aaa1111 none 0 - 0\n' > "$STATE_DIR/rescue-chain/555"
+set_prs "$RED101"; set_checks aaa1111 green
+run_tick
+no_file "$STATE_DIR/rescue-chain/555" || fail "chain_prune_closed_pr: rescue-chain/555 survived for a closed PR"
+end_case chain_prune_closed_pr
+fi
+
+# --- run-level halt backoff ----------------------------------------------------------------
+halt_dm_lines() { local n; n="$(grep -cF 'the last pr-cycle run halted before it fired' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
+backoff_ahead() { echo $(( $(cat "$STATE_DIR/halt-backoff") - $(date +%s) )); }
+HALT11='11|branch-11|a111111|BLOCKED|false'; HALT12='12|branch-12|b121212|BLOCKED|false'
+
+if should_run "halt_no_strike_arms_backoff_one_dm"; then
+reset; begin_case
+set_prs "$HALT11" "$HALT12"; set_checks a111111 red; set_checks b121212 red
+set_result "11\tnot-fired\t-\thalt" "12\tnot-fired\t-\thalt"
+run_tick
+run_tick
+no_file "$STATE_DIR/strikes/11" || fail "halt_no_strike_arms_backoff_one_dm: PR 11 took a strike: $(strikes 11)"
+no_file "$STATE_DIR/strikes/12" || fail "halt_no_strike_arms_backoff_one_dm: PR 12 took a strike: $(strikes 12)"
+[[ -f "$STATE_DIR/halt-backoff" ]] || fail "halt_no_strike_arms_backoff_one_dm: no halt-backoff file: $OUT"
+ahead="$(backoff_ahead 2>/dev/null || echo 0)"
+[[ "$ahead" -ge 7100 && "$ahead" -le 7200 ]] || fail "halt_no_strike_arms_backoff_one_dm: backoff ends ${ahead}s ahead, want about 7200"
+[[ "$(halt_dm_lines)" == "1" ]] || fail "halt_no_strike_arms_backoff_one_dm: want 1 halt DM, got $(halt_dm_lines)"
+grep -qF 'the last pr-cycle run halted before it fired (PRs 11 12), so no PR took a strike' "$SCRATCH/dm.log" \
+    || fail "halt_no_strike_arms_backoff_one_dm: halt DM wording: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+end_case halt_no_strike_arms_backoff_one_dm
+fi
+
+if should_run "halt_backoff_blocks_launch_no_second_dm"; then
+reset; begin_case
+set_prs "$HALT11" "$HALT12"; set_checks a111111 red; set_checks b121212 red
+set_result "11\tnot-fired\t-\thalt" "12\tnot-fired\t-\thalt"
+run_tick
+run_tick
+n_dm="$(dm_count)"; n_launch="$(launch_count)"
+run_tick
+[[ "$(launch_count)" == "$n_launch" ]] || fail "halt_backoff_blocks_launch_no_second_dm: launched inside the backoff: $OUT"
+out_has 'halt backoff: ' || fail "halt_backoff_blocks_launch_no_second_dm: no 'halt backoff: ' line: $OUT"
+[[ "$(dm_count)" == "$n_dm" ]] || fail "halt_backoff_blocks_launch_no_second_dm: a second DM went out: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+end_case halt_backoff_blocks_launch_no_second_dm
+fi
+
+if should_run "halt_backoff_expired_one_launch_rearm_silent"; then
+reset; begin_case
+mkdir -p "$STATE_DIR"; echo 1 > "$STATE_DIR/halt-backoff"
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tnot-fired\t-\thalt"
+run_tick
+[[ "$(launch_count)" == "1" ]] || fail "halt_backoff_expired_one_launch_rearm_silent: an expired backoff must launch once, launches $(launch_count): $OUT"
+run_tick
+[[ "$(launch_count)" == "1" ]] || fail "halt_backoff_expired_one_launch_rearm_silent: launched again after the re-arm: $OUT"
+out_has 'halt backoff re-armed' || fail "halt_backoff_expired_one_launch_rearm_silent: no re-arm line: $OUT"
+ahead="$(backoff_ahead 2>/dev/null || echo 0)"
+[[ "$ahead" -ge 7100 ]] || fail "halt_backoff_expired_one_launch_rearm_silent: the file was not re-armed (${ahead}s ahead)"
+[[ "$(halt_dm_lines)" == "0" ]] || fail "halt_backoff_expired_one_launch_rearm_silent: the re-arm sent a DM: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+end_case halt_backoff_expired_one_launch_rearm_silent
+fi
+
+if should_run "halt_fired_result_clears_backoff"; then
+reset; begin_case
+mkdir -p "$STATE_DIR"; echo 1 > "$STATE_DIR/halt-backoff"
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\theld\t-"
+run_tick
+run_tick
+no_file "$STATE_DIR/halt-backoff" || fail "halt_fired_result_clears_backoff: halt-backoff survived a fired rescue"
+out_has 'halt backoff cleared: a rescue fired' || fail "halt_fired_result_clears_backoff: no cleared line: $OUT"
+end_case halt_fired_result_clears_backoff
+fi
+
+if should_run "not_selected_still_strikes"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tnot-fired\t-\tnot-selected"
+run_tick
+run_tick
+[[ "$(strikes 101)" == *" 1" ]] || fail "not_selected_still_strikes: want strikes/101 count 1, got '$(strikes 101)'"
+no_file "$STATE_DIR/halt-backoff" || fail "not_selected_still_strikes: a not-selected row armed the halt backoff"
+end_case not_selected_still_strikes
+fi
+
+# --- usage-read fallback log ---------------------------------------------------------------
+printf '#!/usr/bin/env bash\nexit 1\n' > "$SCRATCH/usage-fetch-fail"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$SCRATCH/usage-fetch-empty"
+chmod +x "$SCRATCH/usage-fetch-fail" "$SCRATCH/usage-fetch-empty"
+
+if should_run "usage_fallback_logs_fetch_exit"; then
+reset; begin_case
+rm -f "$SCRATCH/usage-gate/cache.json"
+E_ZONE="$UNSET"; E_USAGETEST=1; E_USAGEFETCH="$SCRATCH/usage-fetch-fail"
+run_tick
+out_has 'usage read failed (usage_fetch exit 1); falling back to zone=normal' \
+    || fail "usage_fallback_logs_fetch_exit: no fetch-exit fallback line: $OUT"
+end_case usage_fallback_logs_fetch_exit
+fi
+
+if should_run "usage_fallback_logs_empty_body"; then
+reset; begin_case
+rm -f "$SCRATCH/usage-gate/cache.json"
+E_ZONE="$UNSET"; E_USAGETEST=1; E_USAGEFETCH="$SCRATCH/usage-fetch-empty"
+run_tick
+out_has 'usage read failed (empty body, usage_fetch exit 0); falling back to zone=normal' \
+    || fail "usage_fallback_logs_empty_body: no empty-body fallback line: $OUT"
+end_case usage_fallback_logs_empty_body
+fi
+
+for uf_mode in unset empty; do
+if should_run "usage_fetch_seam_$uf_mode"; then
+reset; begin_case
+rm -f "$SCRATCH/usage-gate/cache.json" "$SCRATCH/usage-gate/usage-gate.log"
+E_ZONE="$UNSET"; E_USAGETEST=1
+if [[ "$uf_mode" == empty ]]; then E_USAGEFETCH=""; fi
+run_tick
+out_has 'usage read failed (usage_fetch exit 1); falling back to zone=normal' \
+    || fail "usage_fetch_seam_$uf_mode: the real usage_fetch did not run: $OUT"
+# An unbound or empty seam run as a command also exits 1 (set -u kills the subshell), so the
+# log line alone cannot tell it apart. The real usage_fetch leaves its own log line.
+grep -qF 'fetch-skipped reason=test-mode' "$SCRATCH/usage-gate/usage-gate.log" 2>/dev/null \
+    || fail "usage_fetch_seam_$uf_mode: usage_fetch left no fetch-skipped log line"
+err_has 'unbound variable' && fail "usage_fetch_seam_$uf_mode: the seam ran an unset variable: $(cat "$ERR")"
+end_case "usage_fetch_seam_$uf_mode"
+fi
+done
+
 
 # --- summary -------------------------------------------------------------------------------
 check_only_cases

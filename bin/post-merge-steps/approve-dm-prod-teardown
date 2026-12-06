@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step (ADR-0262 Addendum, 2026-12-03). The merge deploys IBLbot
+# without the approve-button routes. Wait until the live bot answers 404 on them,
+# then delete the bot's approve click store. It deletes that one file and never the
+# data directory, which the plan-review decisions share. Idempotent.
+# --dry-run probes once over ssh and deletes nothing.
+set -uo pipefail
+HOST=iblhoops.net
+PORT=50000
+STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/approve-clicks.jsonl
+TRIES=16
+PAUSE=35
+DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
+    --pr)
+      [ "$#" -ge 2 ] || { echo 'approve-dm-prod-teardown: --pr needs a number' >&2; exit 2; }
+      shift 2 ;;
+    *) printf 'approve-dm-prod-teardown: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+remote() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$1"; }
+# Prints the HTTP status the bot returns for <method> <route> on its loopback port.
+http_status() {
+  remote "curl -s -m 10 -o /dev/null -w '%{http_code}' -X $1 http://127.0.0.1:$PORT$2"
+}
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'GET /approveClicks -> %s\n' "$(http_status GET /approveClicks)"
+  if remote "test -e $STORE"; then echo 'store: present'; else echo 'store: absent'; fi
+  exit 0
+fi
+code=""
+for ((i = 1; i <= TRIES; i++)); do
+  code="$(http_status GET /approveClicks)"
+  [ "$code" = 404 ] && break
+  sleep "$PAUSE"
+done
+[ "$code" = 404 ] || { printf 'approve-dm-prod-teardown: GET /approveClicks still returns %s after %s tries; the deploy is not live\n' "${code:-none}" "$TRIES" >&2; exit 1; }
+post="$(http_status POST /discordApproveDM)"
+[ "$post" = 404 ] || { printf 'approve-dm-prod-teardown: POST /discordApproveDM returned %s, expected 404\n' "${post:-none}" >&2; exit 1; }
+remote "rm -f -- $STORE" && remote "test ! -e $STORE" \
+  || { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
+printf 'approve-dm-prod-teardown: routes return 404 and %s is gone\n' "$STORE"

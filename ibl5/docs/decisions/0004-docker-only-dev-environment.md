@@ -1,6 +1,6 @@
 ---
 description: Why IBL5 local dev is Docker-only, with MAMP sunset and native PHP stacks rejected.
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 # ADR-0004: Docker-only development environment

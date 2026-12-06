@@ -1,6 +1,6 @@
 ---
 description: Why the six-slot salary, demand, and offer columns stay wide instead of moving to child tables; records the engine coupling, the measured cost, the rejected options, and the thresholds that would reopen the question.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0176: Contract-year columns stay wide

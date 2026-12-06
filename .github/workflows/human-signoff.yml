@@ -96,6 +96,11 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # HS_AWAIT_ATTEMPTS x HS_AWAIT_SLEEP seconds, and only a matching bot record
 # keeps the label. The write job skips a record that a newer approval or a
 # newer revoke supersedes.
+# A drop re-reads the PR in the write job before it revokes. It holds the
+# revoke when a matching record now exists, or, for drop missing, while
+# another run for this PR title that started after the label is unfinished.
+# A held drop posts no status: post-status waits for the write job and posts
+# nothing, so the approving run's status stands (backlog#2157).
 
 on:
   workflow_run:
@@ -442,7 +447,7 @@ jobs:
   # The only job that posts the verdict. It checks out nothing.
   post-status:
     name: human-signoff status
-    needs: [mark-pending, human-signoff]
+    needs: [mark-pending, human-signoff, human-approved-fingerprint]
     if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -464,9 +469,11 @@ jobs:
           STATE: ${{ needs.human-signoff.outputs.state }}
           VERDICT: ${{ needs.human-signoff.outputs.verdict }}
           PR: ${{ needs.human-signoff.outputs.pr }}
+          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
+          if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head's status. Posting nothing."; exit 0; fi
           case "$STATE" in success|failure) ;; *) STATE=error ;; esac
           # Only the evaluate job has a group, so an older run can finish after the
           # owner removed human-approved, and its success would replace the newer
@@ -528,7 +535,7 @@ jobs:
 
   needs-a-human-label:
     name: needs-a-human label
-    needs: human-signoff
+    needs: [human-signoff, human-approved-fingerprint]
     # Runs once the gate mapped a state. A cancelled gate was superseded by a
     # newer run, which owns the label instead.
     if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
@@ -548,6 +555,7 @@ jobs:
           RESULT: ${{ needs.human-signoff.outputs.state }}
           VERDICT: ${{ needs.human-signoff.outputs.verdict }}
           LABELS: ${{ needs.human-signoff.outputs.labels }}
+          HELD: ${{ needs.human-approved-fingerprint.outputs.held }}
         run: |
           set -euo pipefail
           # The head moved during the gate's wait. The newer head's run owns the label.
@@ -555,6 +563,7 @@ jobs:
             echo "Gate superseded by a newer head; label left alone"
             exit 0
           fi
+          if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run owns the label"; exit 0; fi
           if [ "$RESULT" = "failure" ]; then
             # Create the label on first use; a no-op once it exists.
             gh label create needs-a-human --color D93F0B \
@@ -580,9 +589,13 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      # Lists human-signoff runs for the drop-hold check.
+      actions: read
+    outputs:
+      held: ${{ steps.write.outputs.held }}
     steps:
-      # Only the record branch reads the lib. A failed checkout makes the
-      # record guard skip; the drop branch never depends on it. The lib comes
+      # The record guard and the drop-hold check read the lib. A failed checkout
+      # makes the record guard skip and the drop revoke as before. The lib comes
       # from master's tip (the default ref): this job holds a write token.
       - name: Checkout the base ref (trusted classifier lib)
         continue-on-error: true
@@ -591,6 +604,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Record or revoke the approved diff fingerprint
+        id: write
         # A failed write never adds a red check (pr-armable.sh condition 15).
         # A failed record leaves no fingerprint, so the next push drops the
         # label (fail closed). A failed drop leaves the gate red, and the
@@ -603,6 +617,8 @@ jobs:
           VERDICT: ${{ needs.human-signoff.outputs.verdict }}
           BODY: ${{ needs.human-signoff.outputs.comment_body }}
           APPROVED_AT: ${{ needs.human-signoff.outputs.approved_at }}
+          REASON: ${{ needs.human-signoff.outputs.reason }}
+          FP: ${{ needs.human-signoff.outputs.fingerprint }}
         run: |
           set -euo pipefail
           if [ -z "$BODY" ]; then
@@ -631,7 +647,49 @@ jobs:
               *) echo "::warning::record guard could not read PR state; record skipped (fail closed)"; exit 1 ;;
             esac
           fi
+          # Drop-hold point: re-read the PR before revoking (backlog#2157).
+          # A missing lib, a missing function or any read error revokes as before.
+          if [ "$VERDICT" = "drop" ]; then
+            HS_DROP_HOLD=""
+            # shellcheck source=bin/lib/human-signoff-classifier.sh
+            if source bin/lib/human-signoff-classifier.sh 2>/dev/null && declare -F hs_drop_hold >/dev/null; then
+              SELF_TITLE=""
+              if [ "${GITHUB_EVENT_NAME:-}" = workflow_run ]; then
+                SELF_TITLE=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq '.display_title // ""') || SELF_TITLE=""
+              fi
+              hs_drop_fetch() {
+                case "$1" in
+                  labels|comments|events)
+                    gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/$1" > "$2.pages" \
+                      && jq 'add // []' "$2.pages" > "$2" ;;
+                  runs)
+                    gh api --paginate --slurp -X GET "repos/$GH_REPO/actions/workflows/human-signoff.yml/runs" \
+                      -f created=">=$3" -f per_page=100 > "$2.pages" \
+                      && jq '[.[].workflow_runs[]]' "$2.pages" > "$2" ;;
+                  *) return 1 ;;
+                esac
+              }
+              mkdir -p "$RUNNER_TEMP/hs-hold"
+              if hs_drop_hold "${REASON:-}" "${FP:-}" "$GITHUB_RUN_ID" "$SELF_TITLE" hs_drop_fetch "$RUNNER_TEMP/hs-hold"; then
+                echo "held=$HS_DROP_HOLD" >> "$GITHUB_OUTPUT"
+                echo "Revoke held ($HS_DROP_HOLD): the approving run owns the record and the status"
+                exit 0
+              fi
+            else
+              echo "::warning::base lib has no hs_drop_hold; revoking without the write-time re-check"
+            fi
+          fi
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           if [ "$VERDICT" = "drop" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
+            # A GITHUB_TOKEN label change starts no auto-mergeable-label.yml run,
+            # so re-apply its rule here (backlog#2157). Any failure leaves
+            # auto-mergeable and never undoes the drop above.
+            if declare -F hs_automerge_label_stale >/dev/null \
+              && gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/labels" > "$RUNNER_TEMP/am-pages.json" \
+              && AM_LABELS=$(jq -r 'add // [] | map(.name) | join(",")' "$RUNNER_TEMP/am-pages.json") \
+              && hs_automerge_label_stale "$AM_LABELS"; then
+              gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/auto-mergeable" >/dev/null \
+                || echo "::warning::Could not remove auto-mergeable from PR #$PR; the drop above stands"
+            fi
           fi

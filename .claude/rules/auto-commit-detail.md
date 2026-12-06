@@ -1,6 +1,6 @@
 ---
 description: bin/owner-approve arming mechanics and the commit-nudge Stop hook. Lazy companion to auto-commit.md.
-last_verified: 2026-11-30
+last_verified: 2026-12-03
 paths:
   - "bin/owner-approve"
   - "bin/test-owner-approve"
@@ -27,7 +27,7 @@ A fix-first `--finish` records the files the fix changed. A kept-unplanned line 
 
 ### Detached mode
 
-`bin/owner-approve N "<words>" --detach` posts the approval from the session. It then submits launchd job `com.ibl5.owner-approve-N`, which runs `bin/owner-approve N --finish`. The log is `~/Library/Caches/com.ibl5.owner-approve/owner-approve-N.log`. The job DMs the owner on every exit except an armed one. A second `--detach` while the job is listed exits 7 and posts nothing. A `--fix-first` posted while the job waits makes the job refuse before it arms. A failed launch leaves the approval in place, and `bin/owner-approve N --finish --detach` resumes it. `bin/approve-click-tick` keeps the foreground form. The script avoids `nohup` because a `nohup` child dies with the Bash tool's process group. Closing the session no longer cancels a waiting approval. To cancel it, run `launchctl remove com.ibl5.owner-approve-N`. When GitHub rate-limits a call, the waiter sleeps until the reset and re-checks the PR before it arms. Its rate-limit waits share one deadline, set by `--timeout` (3600 seconds by default) and counted from the job's start. Time spent waiting on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none. The job refuses to arm when a limit outlasts the time left. It also refuses when a re-check after a wait fails, such as on a moved head. Both refusals DM the owner.
+`bin/owner-approve N "<words>" --detach` posts the approval from the session. It then submits launchd job `com.ibl5.owner-approve-N`, which runs `bin/owner-approve N --finish`. The log is `~/Library/Caches/com.ibl5.owner-approve/owner-approve-N.log`. The job DMs the owner on every exit except an armed one. A second `--detach` while the job is listed exits 7 and posts nothing. A `--fix-first` posted while the job waits makes the job refuse before it arms. A failed launch leaves the approval in place, and `bin/owner-approve N --finish --detach` resumes it. The script avoids `nohup` because a `nohup` child dies with the Bash tool's process group. Closing the session no longer cancels a waiting approval. To cancel it, run `launchctl remove com.ibl5.owner-approve-N`. When GitHub rate-limits a call, the waiter sleeps until the reset and re-checks the PR before it arms. Its rate-limit waits share one deadline, set by `--timeout` (3600 seconds by default) and counted from the job's start. Time spent waiting on a live post-plan run uses it up, so a later rate limit may get a shorter wait or none. The job refuses to arm when a limit outlasts the time left. It also refuses when a re-check after a wait fails, such as on a moved head. Both refusals DM the owner.
 
 ## Commit-nudge Stop hook
 

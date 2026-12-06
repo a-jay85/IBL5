@@ -1,6 +1,6 @@
 ---
 description: bin/retro-mine gains a weekly transcript tune-up stage; records its privacy boundary, the spend ledger, and the rule for proposing a weekly cap.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0175: Weekly tune-up stage in bin/retro-mine

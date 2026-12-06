@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-11-29
+last_verified: 2026-12-03
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -203,3 +203,11 @@ The plain-approval head carry now also applies the rules of the 2026-11-27 Updat
 The wait after a re-fire allows 6000 seconds whatever `--timeout` says, because one post-plan pass may run 5400 seconds. When post-plan's own `--carry` has already re-added `human-approved` and auto-merge is on for the head, the call exits 0 with `RESULT: already-armed` and posts nothing.
 
 Incident: on 2026-11-29 post-plan Phase 7 pushed ci-fix commits to [PR #4320](https://github.com/a-jay85/IBL5/pull/4320) and [PR #4321](https://github.com/a-jay85/IBL5/pull/4321) after a READY WITH NOTES verdict. The owner approved both, and each detached waiter refused within 8 seconds. Arming on the stale verdict was rejected, because it would merge CI-fix code that no reviewer saw.
+
+## Update 2026-12-03: post-plan re-reviews its own Phase 7 ci-fix commits (backlog#2090)
+
+Post-plan now re-reviews plan fidelity after its Phase 7 ci-fix loop moves the head tree. `_rearm_after_ci_fix` still refuses to arm with `refused-tree-moved`. After that refusal, `_rereview_fidelity_after_ci_fix` in `tools/postplan-harness/runner.py` calls `fidelity.re_review` on the head when the passing verdict covered the Phase 6.5 tree. That check shows the head moved only through the fix loop's ledger commits. A returned verdict replaces verdict 2 and its tree, and the harness re-posts the sticky with a **Re-reviewed tree:** line for the head. `bin/owner-approve` then reads a verdict that covers the head and arms on the owner's approval with no second post-plan run.
+
+An indeterminate re-review writes nothing. The sticky keeps the old tree, and owner-approve re-fires post-plan once as the 2026-11-29 Update describes. A re-review that returns NOT READY is posted as NOT READY, so owner-approve refuses. The refused re-arm keeps the PR held; only the plan-fidelity verdict moves to the head.
+
+Rejected. Letting `_rearm_after_ci_fix` arm on a re-reviewed head was rejected, because the review and conformance evidence still belongs to the Phase 6.5 tree.

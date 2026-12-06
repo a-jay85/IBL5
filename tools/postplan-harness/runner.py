@@ -1569,6 +1569,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 worktree=worktree, pr=pr, sha=sha, live=live, fixture=fixture,
                 out_dir=out_dir, state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                 flag=_mc_flag, post_sticky=_post_sticky, plan=plan, master_sha=master_sha)
+            if _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, master_sha,
+                                               body, pr, sha, res, log):
+                _post_sticky(decision, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
+                             "plan fidelity re-reviewed on the head tree", "phase7 re-review")
         elif fix_loop_ran and decision.armed and pr:
             decision = _recheck_armed_after_fix(
                 git, gh, log, res, state, inputs, decision, live=live, fixture=fixture,
@@ -4906,6 +4910,54 @@ def _rejudge_fidelity_after_fix_round(llm, git, gh, out_dir, worktree, plan, mas
     fid["same_run_repin"] = {"sha": fix_sha, "verdict": rj_verdict,
                              "verdict_path": rj_path, "kind": "fix-round"}
     log(f"fix-round: fidelity re-judged {rj_verdict} on tree {rj_tree}")
+
+
+def _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, master_sha, body, pr,
+                                    fix_sha, res, log) -> bool:
+    """Phase 7: re-review plan fidelity on the head after the ci-fix loop moved the tree.
+
+    Runs only after `_rearm_after_ci_fix` refused with `refused-tree-moved`, and only when
+    the passing verdict covered the Phase 6.5 tree, so the delta is the fix loop's own
+    ledger commits. Writes verdict_2 / reviewed_tree_2 from a real re-review and returns
+    True so the caller re-posts the sticky. Arming is untouched. An indeterminate result
+    writes nothing: the sticky keeps the old tree and owner-approve re-fires post-plan.
+    """
+    rearm = res.rearm or {}
+    if rearm.get("outcome") != "refused-tree-moved":
+        return False
+    fid = res.fidelity
+    if not fid or not fix_sha:
+        return False
+    has_v2 = fid.get("verdict_2") is not None
+    verdict = fid.get("verdict_2") if has_v2 else fid.get("verdict_1")
+    covered = fid.get("reviewed_tree_2") if has_v2 else fid.get("reviewed_tree")
+    if verdict not in FIX_ROUND_REJUDGE_VERDICTS:
+        rearm["fidelity_rereview"] = {"outcome": "skipped-verdict-not-passing",
+                                      "verdict": verdict}
+        log(f"phase7 re-review: skipped - current verdict {verdict} does not pass")
+        return False
+    if covered != rearm.get("tree_65"):
+        rearm["fidelity_rereview"] = {"outcome": "skipped-tree-mismatch", "covered": covered}
+        log("phase7 re-review: skipped - verdict tree is not the Phase 6.5 tree; "
+            "head moved by more than the ci-fix ledger commits")
+        return False
+    v, tree, path = fidelity.re_review(
+        llm, git, out_dir, worktree or ".", plan, master_sha, gh.pr_body_fresh() or body, pr,
+        fix_sha, fid.get("verdict_path") or fidelity.verdict_path(pr),
+        round_num=fidelity.MAX_FIDELITY_ROUNDS + 1, log=log,
+        owner_section=owner_intent.seat_section(getattr(res, "slug", "") or ""))
+    if v is None or tree is None:
+        rearm["fidelity_rereview"] = {"outcome": "indeterminate", "sha": fix_sha}
+        log("phase7 re-review: indeterminate - sticky keeps the old tree; "
+            "the next run reviews the head")
+        return False
+    fid["verdict_2"] = v
+    fid["reviewed_tree_2"] = tree
+    fid["same_run_repin"] = {"sha": fix_sha, "verdict": v, "verdict_path": path}
+    rearm["fidelity_rereview"] = {"outcome": "re-reviewed", "sha": fix_sha, "verdict": v,
+                                  "tree": tree}
+    log(f"phase7 re-review: fidelity {v} on head tree {tree}")
+    return True
 
 
 def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug, out_dir,

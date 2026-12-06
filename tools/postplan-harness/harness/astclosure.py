@@ -9,6 +9,9 @@ _DYNAMIC_ATTR_CALLS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 _BANNED_CALLS = frozenset({"globals", "locals", "vars", "__import__", "eval", "exec"})
 _BANNED_NAMES = frozenset({"importlib", "inspect"})
 _BANNED_ATTRS = frozenset({"__dict__", "__doc__"})
+# Subpackage modules hashed as whole raw files instead of walked (relative imports of
+# level 2 inside them would need package-aware resolution).
+_OPAQUE_MODULES = frozenset({"adapters.llm"})
 
 
 class FailClosed(Exception):
@@ -38,6 +41,8 @@ def _import_bindings(stmt) -> dict:
         bound = a.asname or a.name
         if not sub:
             out[bound] = ("module", a.name)
+        elif sub in _OPAQUE_MODULES:
+            out[bound] = ("opaque", sub)
         elif "." in sub:
             out[bound] = ("unsupported",)
         else:
@@ -148,10 +153,17 @@ class _Walk:
     def _follow(self, b, bare=False):
         if b[0] == "unsupported":
             raise FailClosed("unsupported harness import")
-        if b[0] == "member":
+        if b[0] == "opaque":
+            self._opaque(b[1])
+        elif b[0] == "member":
             self.queue.append((b[1], b[2]))
         elif b[0] == "module" and bare:
             self._whole(b[1])
+
+    def _opaque(self, sub):
+        path = os.path.join(self.dir, *sub.split(".")) + ".py"
+        with open(path, "rb") as fh:
+            self.lines.add(f"file:{sub}\0{hashlib.sha256(fh.read()).hexdigest()}")
 
     def _refs(self, m, node):
         local = dict(m.imports)

@@ -1,7 +1,7 @@
 ---
 description: HTML View class standards: output buffering, HtmlSanitizer::e(), and structural conventions.
 paths: "**/*View.php"
-last_verified: 2026-10-04
+last_verified: 2026-12-06
 ---
 
 # View Rendering Rules

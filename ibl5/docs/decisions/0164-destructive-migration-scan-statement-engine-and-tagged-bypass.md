@@ -1,6 +1,6 @@
 ---
 description: bin/check-destructive-migrations scans whole SQL statements (and .php migrations) through a python3 engine, adds four data-loss triggers, and requires bypass markers to name the triggers they suppress.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0164: Statement-level destructive migration scan with tagged bypass markers

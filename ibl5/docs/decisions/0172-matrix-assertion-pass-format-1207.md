@@ -1,6 +1,6 @@
 ---
 description: The matrix-assertion regression harness prints every case result as `PASS <name>` or `FAIL <name>` with no colon, so one grep pattern counts all cases.
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

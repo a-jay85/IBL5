@@ -1,6 +1,6 @@
 ---
 description: The prod deploy takes a full database dump on the prod host before the code reset whenever the deploy brings new migration files, and fails the deploy if the dump fails.
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

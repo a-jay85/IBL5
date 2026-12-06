@@ -1,6 +1,6 @@
 ---
 description: Project work tracking moves from 21 markdown backlog files to GitHub Issues in the private repo a-jay85/IBL5-backlog, retiring the union-merge and duplicate-ID machinery that file-shaped tracking required.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0121: Backlog migration to GitHub Issues

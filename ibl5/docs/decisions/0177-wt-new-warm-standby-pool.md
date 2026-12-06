@@ -1,6 +1,6 @@
 ---
 description: wt-new claims a pre-built spare worktree by branch rename and worktree move, then refills the spare through a launchd one-shot.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0177: Warm-standby worktree pool for bin/wt-new

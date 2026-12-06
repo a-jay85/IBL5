@@ -1,6 +1,6 @@
 ---
 description: Utility classes for formatting Lighthouse performance audit results into CI/PR reports.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # Cli

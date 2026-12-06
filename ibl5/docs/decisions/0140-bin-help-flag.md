@@ -1,6 +1,6 @@
 ---
 description: Every user-facing script in bin/ and bin/automouse/ answers --help on stdout with exit 0 before any git, network, DB, or paid-session call, and bin/test-bin-help checks in CI that no stubbed tool is called.
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

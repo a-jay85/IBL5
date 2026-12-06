@@ -1,6 +1,6 @@
 ---
 description: Retires bin/retro-mine and its weekly launchd job; supersedes ADR-0166 and ADR-0175.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0178: Retire the weekly retro-miner

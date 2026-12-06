@@ -23,9 +23,9 @@ type pl0009Out struct {
 }
 
 // pl0009PickCount is the number of pick records in pl-0009.jsonl, counted on
-// the committed capture (re-recorded at 00822649a9). Update it when the capture
+// the committed capture (re-recorded at 709678271c). Update it when the capture
 // is re-recorded.
-const pl0009PickCount = 259
+const pl0009PickCount = 1297
 
 func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {
 	t.Helper()
@@ -36,32 +36,48 @@ func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {
 	return in
 }
 
-// TestTracePinnedPl0009Pick replays each repick/pick record pair through
-// selectShotType. The re-pick draw and the pick draw must be the only two raw
+// TestTracePinnedPl0009Pick walks the capture in order. Each repick record and
+// the pick record after it form one shot-type pick, replayed through
+// selectShotType: the re-pick draw and the pick draw must be the only two raw
 // draws, in capture order, and the chosen type must equal the pick record's
-// captured type exactly.
+// captured type exactly. The handoff_a and handoff_b records hold draws that sit
+// between picks in the stream; the walk checks they carry draws and asserts
+// nothing on their out.
 func TestTracePinnedPl0009Pick(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0009.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	if len(c.Records)%2 != 0 {
-		t.Fatalf("capture holds %d records; want repick/pick pairs", len(c.Records))
-	}
 	picks := 0
-	for i := 0; i < len(c.Records); i += 2 {
-		rp, pk := c.Records[i], c.Records[i+1]
-		requireKeys(t, i, "in", rp.In, "site", "rand")
+	for i := 0; i < len(c.Records); i++ {
+		requireKeys(t, i, "in", c.Records[i].In, "site", "rand")
+		rec := decodePl0009In(t, i, c.Records[i].In)
+		switch rec.Site {
+		case "handoff_a", "handoff_b":
+			if len(rec.Rand) == 0 {
+				t.Fatalf("record %d: %s site holds no draws", i, rec.Site)
+			}
+			continue
+		case "keep":
+			t.Fatalf("record %d: keep site needs a sticky flag the engine lacks; stop and record this blocker", i)
+		case "repick":
+		default:
+			t.Fatalf("record %d: site %q; want repick before a pick", i, rec.Site)
+		}
+		if i+1 >= len(c.Records) {
+			t.Fatalf("record %d: repick is the last record; want a pick after it", i)
+		}
+		repick := rec
+		pk := c.Records[i+1]
 		requireKeys(t, i+1, "in", pk.In, "site", "weights", "rand")
 		requireKeys(t, i+1, "out", pk.Out, "type")
-		repick := decodePl0009In(t, i, rp.In)
 		pick := decodePl0009In(t, i+1, pk.In)
 		var out pl0009Out
 		if err := json.Unmarshal(pk.Out, &out); err != nil {
 			t.Fatalf("record %d: decode out: %v", i+1, err)
 		}
-		if repick.Site != "repick" || pick.Site != "pick" {
-			t.Fatalf("records %d,%d: sites %q,%q; want repick then pick (a keep record needs a sticky flag the engine lacks; stop and record this blocker)", i, i+1, repick.Site, pick.Site)
+		if pick.Site != "pick" {
+			t.Fatalf("record %d: site %q after a repick; want pick", i+1, pick.Site)
 		}
 		if len(repick.Rand) != 1 || len(pick.Rand) != 1 {
 			t.Fatalf("records %d,%d: want 1 raw draw per site, got %d and %d", i, i+1, len(repick.Rand), len(pick.Rand))
@@ -92,6 +108,7 @@ func TestTracePinnedPl0009Pick(t *testing.T) {
 			t.Fatalf("records %d,%d: draws %v, want raw %d then raw %d", i, i+1, draws, repick.Rand[0], pick.Rand[0])
 		}
 		picks++
+		i++ // the pick record is consumed with its repick
 	}
 	if picks != pl0009PickCount {
 		t.Fatalf("asserted %d pick records, want %d", picks, pl0009PickCount)

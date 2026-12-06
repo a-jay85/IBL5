@@ -1,6 +1,7 @@
 """Tests for harness/reviewcache.py: record I/O, version hash, key and PR matching, model pins."""
 from __future__ import annotations
 
+import glob
 import inspect
 import json
 import os
@@ -14,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import harness.review
+from harness import astclosure
 from harness import reviewcache as rc
 
 REAL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -65,8 +67,8 @@ ALL_DOCS = rc.REVIEW_DOC_PATHS + rc.FIDELITY_DOC_PATHS
 def hroot(tmp_path):
     root = tmp_path / "hroot"
     (root / "harness" / "adapters").mkdir(parents=True)
-    for rel in set(rc.REVIEW_SOURCE_FILES) | set(rc.FIDELITY_SOURCE_FILES):
-        shutil.copy(os.path.join(REAL_ROOT, rel), root / rel)
+    for src in glob.glob(os.path.join(REAL_ROOT, "harness", "*.py")):
+        shutil.copy(src, root / "harness" / os.path.basename(src))
     (root / rc.MODEL_MAP_SOURCE).write_text(MODEL_MAP_TEXT)
     return root
 
@@ -171,8 +173,8 @@ def test_version_hashes_ignore_master_sha(hroot):
 
 def test_version_hashes_change_on_shared_source_byte_change(hroot):
     before = _hashes(hroot)
-    with open(hroot / "harness" / "schemas.py", "ab") as fh:
-        fh.write(b"\n#\n")
+    with open(hroot / "harness" / "classify.py", "ab") as fh:
+        fh.write(b"\ndef strip_runner_blocks(text):\n    return text\n")
     after = _hashes(hroot)
     assert after[0] != before[0] and after[1] != before[1]
 
@@ -200,7 +202,7 @@ def test_empty_procedure_blanks_fidelity_hash(hroot):
 def test_review_hash_ignores_fidelity_only_inputs(hroot):
     before = _hashes(hroot)
     with open(hroot / "harness" / "fidelity.py", "ab") as fh:
-        fh.write(b"\n# fidelity-only change\n")
+        fh.write(b"\ndef _zz_fidelity_only():\n    return 1\n")
     after = _hashes(hroot)
     assert after[0] == before[0]
     assert after[1] != before[1]
@@ -271,7 +273,8 @@ def test_review_hash_covers_model_map_block(hroot):
     assert _hashes(hroot)[0] == before[0]
     path.write_text(MODEL_MAP_TEXT.replace('"s"', '"s2"'))
     assert _hashes(hroot)[0] != before[0]
-    assert _hashes(hroot)[1] == before[1]
+    # adapters/llm.py is an opaque fidelity input: its raw bytes are in that key too.
+    assert _hashes(hroot)[1] != before[1]
 
 
 def test_arm_inputs_exist_in_repo():
@@ -413,3 +416,185 @@ def test_vet_fidelity_refuses_body_only_remediation():
            "plan_hash": "p" * 40, "remediation_sha": "body-only", "rounds_completed": 1,
            "rounds": [{"remediation_sha": "body-only"}]}
     assert rc.vet_fidelity(fid, "run1") is None
+
+
+# --------------------------------------------------------------------------- AST-closure fidelity key
+
+REBIND_STRIP = "\ndef strip_runner_blocks(text):\n    return text\n"
+UNREACHABLE = "\ndef _zz_unreachable():\n    return 1\n"
+
+
+def _append(root, rel, text):
+    with open(root / rel, "a") as fh:
+        fh.write(text)
+
+
+def _fid(root, docs=None, procedure=PROCEDURE):
+    return _hashes(root, docs, procedure)[1]
+
+
+def _copy_root(root, name):
+    return Path(shutil.copytree(root, root.parent / name))
+
+
+def test_fidelity_hash_ignores_comment_only_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/fidelity.py", "\n# comment only\n")
+    _append(hroot, "harness/llm_calls.py", "\n# comment only\n")
+    assert before and _fid(hroot) == before
+
+
+def _verified(day):
+    doc = f"---\ndescription: d\nlast_verified: {day}\n---\nbody\n"
+    return (_docs(**{".claude/rules/prose-style.md": doc}),
+            f"---\nlast_verified: {day}\n---\nproc\n")
+
+
+def test_fidelity_hash_ignores_last_verified_edit(hroot):
+    before = _fid(hroot, *_verified("2026-01-01"))
+    assert before and _fid(hroot, *_verified("2026-02-02")) == before
+
+
+def test_fidelity_hash_counts_body_last_verified_line(hroot):
+    rel = ".claude/rules/prose-style.md"
+    one = _docs(**{rel: "---\ndescription: d\n---\nlast_verified: 2026-01-01\n"})
+    two = _docs(**{rel: "---\ndescription: d\n---\nlast_verified: 2026-02-02\n"})
+    before = _fid(hroot, one)
+    assert before and _fid(hroot, two) != before
+
+
+def test_strip_last_verified_leaves_non_frontmatter_text_unchanged():
+    script = "#!/usr/bin/env bash\nlast_verified: x\necho\n"
+    unterminated = "---\nlast_verified: x\nbody\n"
+    assert rc.strip_last_verified(script) == script
+    assert rc.strip_last_verified(unterminated) == unterminated
+    both = "---\nlast_verified: x\nlast_verified_by: y\n---\nb\n"
+    assert rc.strip_last_verified(both) == "---\nlast_verified_by: y\n---\nb\n"
+
+
+def test_fidelity_hash_changes_on_reachable_helper_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/classify.py", REBIND_STRIP)
+    after = _fid(hroot)
+    assert before and after and after != before
+
+
+def test_fidelity_hash_ignores_unreachable_helper_edit(hroot):
+    before = _fid(hroot)
+    for mod in ("classify", "schemas", "llm_calls"):
+        _append(hroot, f"harness/{mod}.py", UNREACHABLE)
+    assert before and _fid(hroot) == before
+
+
+def test_fidelity_hash_changes_on_kept_begin_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/unplanned_scope.py", '\nKEPT_BEGIN = "<!-- zz -->"\n')
+    after = _fid(hroot)
+    assert before and after and after != before
+
+
+def test_fidelity_hash_syntax_error_fails_closed(hroot):
+    fresh = _copy_root(hroot, "fresh")
+    assert _fid(hroot)
+    _append(hroot, "harness/llm_calls.py", "\ndef (\n")
+    assert _fid(hroot) == ""
+    _append(fresh, "harness/fidelity.py", "\ndef (\n")
+    assert _fid(fresh) == ""
+
+
+def test_fidelity_hash_dynamic_getattr_hashes_whole_module(hroot):
+    other = _copy_root(hroot, "dynamic")
+    _append(hroot, "harness/classify.py",
+            '\ndef strip_runner_blocks(text):\n    return getattr(text, "strip")()\n')
+    _append(other, "harness/classify.py",
+            '\nNAME = "strip"\n\ndef strip_runner_blocks(text):\n    return getattr(text, NAME)()\n')
+    results = []
+    for root in (hroot, other):
+        h1 = _fid(root)
+        _append(root, "harness/classify.py", UNREACHABLE)
+        h2 = _fid(root)
+        assert h1 and h2
+        results.append(h1 == h2)
+    assert results == [True, False]
+
+
+def test_fidelity_hash_globals_dispatch_fails_closed(hroot):
+    assert _fid(hroot)
+    _append(hroot, "harness/classify.py",
+            '\ndef strip_runner_blocks(text):\n    return globals()["_zz"](text)\n')
+    assert _fid(hroot) == ""
+
+
+def test_fidelity_hash_star_import_fails_closed(hroot):
+    assert _fid(hroot)
+    _append(hroot, "harness/llm_calls.py", "\nfrom .state import *\n")
+    assert _fid(hroot) == ""
+
+
+def test_fidelity_hash_missing_helper_module_fails_closed(hroot):
+    assert _fid(hroot)
+    (hroot / "harness" / "unplanned_scope.py").unlink()
+    assert _fid(hroot) == ""
+
+
+def test_fidelity_hash_changes_when_root_gains_helper_reference(hroot):
+    base = _fid(hroot)
+    _append(hroot, "harness/llm_calls.py", "\ndef _zz_probe():\n    return 1\n")
+    h1 = _fid(hroot)
+    assert base and h1 == base
+    _append(hroot, "harness/fidelity.py", "\n_ZZ = llm_calls._zz_probe\n")
+    h2 = _fid(hroot)
+    _append(hroot, "harness/llm_calls.py", "\ndef _zz_probe():\n    return 2\n")
+    h3 = _fid(hroot)
+    assert h2 and h3 and h2 != h3
+
+
+def test_fidelity_hash_ignores_post_verdict_module_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/hold_text.py", "\ndef plain_hold(c):\n    return ''\n")
+    _append(hroot, "harness/fidelity_filefix.py", "\ndef snapshot(*a, **k):\n    return None\n")
+    assert before and _fid(hroot) == before
+
+
+def test_fidelity_hash_ignores_reviewcache_self_hash_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/reviewcache.py", "\ndef fidelity_version_hash(*a):\n    return 'x'\n")
+    assert before and _fid(hroot) == before
+
+
+def test_fidelity_hash_changes_on_reviewcache_file_delta_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/reviewcache.py", "\ndef file_delta(*a, **k):\n    return None\n")
+    after = _fid(hroot)
+    assert before and after and after != before
+
+
+def test_fidelity_hash_real_tree_non_empty():
+    failure = astclosure.closure_failure(REAL_ROOT, rc.FIDELITY_ROOT_MODULES,
+                                         rc.FIDELITY_POST_VERDICT_MODULES)
+    assert failure is None, failure
+    assert _fid(Path(REAL_ROOT))
+
+
+def test_review_hash_still_counts_comment_only_edit(hroot):
+    before = _hashes(hroot)[0]
+    _append(hroot, "harness/review.py", "\n# comment only\n")
+    after = _hashes(hroot)[0]
+    assert before and after and after != before
+
+
+def test_schema_version_bumped_for_closure_key():
+    assert rc.SCHEMA_VERSION == 4
+
+
+def test_fidelity_hash_changes_on_adapters_llm_edit(hroot):
+    before = _fid(hroot)
+    _append(hroot, "harness/adapters/llm.py", "\n# comment only\n")
+    after = _fid(hroot)
+    assert before and after and after != before
+
+
+def test_fidelity_hash_missing_adapters_llm_fails_closed(hroot):
+    assert _fid(hroot)
+    (hroot / "harness" / "adapters" / "llm.py").unlink()
+    assert _fid(hroot) == ""

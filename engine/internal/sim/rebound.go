@@ -132,21 +132,7 @@ func orebProbability(off, def float64) float64 {
 // runtime value is loader-populated and unpinned in the static decompile; an x32dbg
 // breakpoint on FUN_004e22a0 dumping local_c/local_14/the roll is the fallback.
 func gate1Probability(off, def, baseline float64) float64 {
-	if def < off { // off≤def cap (decompile: if local_14 < local_c { local_c = local_14 })
-		off = def
-	}
-	denom := off + def
-	share := 0.5
-	if denom > 0 {
-		share = off / denom
-	}
-	adv := (share*100 - baseline) * 0.5
-	var value float64
-	if adv <= 0 {
-		value = (adv + baseline) - math.Sqrt(math.Abs(adv))
-	} else {
-		value = math.Sqrt(math.Abs(adv)) + adv + baseline
-	}
+	_, value := reboundTeamValue(off, def, baseline)
 	p := value / 100
 	if p < 0 {
 		p = 0
@@ -155,6 +141,70 @@ func gate1Probability(off, def, baseline float64) float64 {
 		p = 1
 	}
 	return p
+}
+
+// reboundTeamValue is the team pick's centered advantage and its gate-1 value
+// on the 0 to 100 scale, from the two team strengths and the league baseline.
+// The offense is capped at the defense first. Two zero strengths give a 50%
+// share where JSB would divide by zero. The product share × 100 is rounded
+// before the subtraction so no platform fuses the two into one step; the
+// pl-0012 capture pins the unfused result bit for bit.
+func reboundTeamValue(off, def, baseline float64) (adv, value float64) {
+	if def < off { // off≤def cap (decompile: if local_14 < local_c { local_c = local_14 })
+		off = def
+	}
+	denom := off + def
+	share := 0.5
+	if denom > 0 {
+		share = off / denom
+	}
+	adv = (float64(share*100) - baseline) * 0.5
+	if adv <= 0 {
+		value = (adv + baseline) - math.Sqrt(math.Abs(adv))
+	} else {
+		value = math.Sqrt(math.Abs(adv)) + adv + baseline
+	}
+	return adv, value
+}
+
+// reboundBaseline is the team pick's baseline: the league offensive-rebound
+// share × 100, leagueO/(leagueD + leagueO) × 100. The product is rounded on
+// its own so an inlined caller cannot fuse it with the subtraction in
+// reboundTeamValue.
+func reboundBaseline(leagueO, leagueD float64) float64 {
+	return float64(leagueO / (leagueD + leagueO) * 100)
+}
+
+// reboundFatigueRaw is the team pick's energy term before its 1.0 cap,
+// (energy × 1/30 + 100) × 0.01. Energy below 0 is not clamped. Each product is
+// rounded on its own so no platform fuses it with the add that follows.
+func reboundFatigueRaw(energy float64) float64 {
+	return (float64(energy*dat66d3a8) + dat669f40) * dat669e80
+}
+
+// reboundTeamTerm is one slot's share of a team's rebound strength: the
+// rating, the energy term before its cap, and the running sum before the slot.
+type reboundTeamTerm struct {
+	rating    float64
+	fatigue   float64
+	sumBefore float64
+}
+
+// reboundTeamSum is a team's rebound strength: the sum over slots 1 to 5, in
+// slot order, of rating × min(reboundFatigueRaw(energy), 1.0). It also
+// returns each slot's term. An empty slot carries rating 0 and adds nothing.
+func reboundTeamSum(ratings, energies [5]float64) (float64, [5]reboundTeamTerm) {
+	var terms [5]reboundTeamTerm
+	var sum float64
+	for i := range ratings {
+		f := reboundFatigueRaw(energies[i])
+		terms[i] = reboundTeamTerm{rating: ratings[i], fatigue: f, sumBefore: sum}
+		if dat669ed8 < f {
+			f = dat669ed8
+		}
+		sum = float64(ratings[i]*f) + sum
+	}
+	return sum, terms
 }
 
 // reboundTeamRollDraw is the team pick's uniform roll. Its one draw comes from
@@ -188,21 +238,24 @@ func leagueReboundBaseline(b bundle.Bundle) float64 {
 	if denom <= 0 {
 		return 50.0
 	}
-	return sumORB / denom * 100
+	return reboundBaseline(sumORB, sumDRB)
 }
 
-// teamReboundStrength sums a team's rebound rating × fatigue across its
-// starters, using offensive-rebound ratings when crashing the offensive glass
-// and defensive-rebound ratings otherwise.
+// teamReboundStrength is reboundTeamSum over a team's on-court five, by slot,
+// with each player's live energy. It weighs the offensive-rebound rating on the
+// offensive glass and the defensive one otherwise. The rating is the same
+// stand-in reboundRating documents: JSB weighs a per-game double whose source
+// is still open.
 func teamReboundStrength(t *teamState, offensive bool) float64 {
-	var sum float64
+	var ratings, energies [5]float64
 	for _, p := range t.players {
-		rating := floor1(p.DRB)
-		if offensive {
-			rating = floor1(p.ORB)
+		if p.slot < slotPG || p.slot > slotC {
+			continue
 		}
-		sum += rating * p.fatigue
+		ratings[p.slot-1] = reboundRating(p, offensive)
+		energies[p.slot-1] = float64(p.energy)
 	}
+	sum, _ := reboundTeamSum(ratings, energies)
 	return sum
 }
 

@@ -463,8 +463,14 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	// ORB-continuation arm routes through the freeze wrapper (freeze.go); shared by
 	// the half-court and transition rebound paths, so one site covers both. The
 	// team pick takes one raw draw scaled to [0, 100) and compares it with the
-	// gate-1 value, which is 100 × the probability orebProb returns.
-	offenseWon := offenseWinsBoard(reboundTeamRollDraw(gs.rng), 100*gs.orebProb(offStr, defStr))
+	// gate-1 value. On the faithful path that is reboundTeamValue's value itself;
+	// a frozen arm or the UnfaithfulOreb hatch compares 100 × the probability
+	// orebProb returns.
+	value := 100 * gs.orebProb(offStr, defStr)
+	if !gs.freeze.ORB && !gs.freeze.UnfaithfulOreb {
+		_, value = reboundTeamValue(offStr, defStr, gs.gateBaseline)
+	}
+	offenseWon := offenseWinsBoard(reboundTeamRollDraw(gs.rng), value)
 	board := defense
 	if offenseWon {
 		board = offense

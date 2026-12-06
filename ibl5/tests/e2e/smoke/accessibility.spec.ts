@@ -169,6 +169,8 @@ const publicPages: Array<{ name: string; url: string }> = [
   // Deliberately absent from KNOWN_FAILING['color-contrast'] (the .auth-links colors are fixed in auth.css)
   // and from MOBILE_KNOWN_FAILING['target-size'] (the 375px loop passes without an allowlist entry).
   { name: 'sign in', url: 'modules.php?name=YourAccount' },
+  // The signup honeypot is aria-hidden but its input has tabindex="-1", so axe's
+  // aria-hidden-focus rule passes. Dropping that tabindex makes this page fail.
   { name: 'register', url: 'modules.php?name=YourAccount&op=new_user' },
 ];
 

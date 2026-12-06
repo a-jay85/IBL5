@@ -85,6 +85,32 @@ final class EventLoggerTest extends TestCase
         EventLogger::flush($repo2);
     }
 
+    public function testFlushMutesRepositoryLoggerBeforeUpdate(): void
+    {
+        // A failed query makes the repository log at error level, which posts
+        // to Discord, before it throws. flush() must swap in a silent logger
+        // before it runs the update.
+        $calls = [];
+        $repo = $this->createMock(EventLogRepository::class);
+        $repo->expects($this->once())
+             ->method('setLogger')
+             ->with(self::isInstanceOf(\Psr\Log\NullLogger::class))
+             ->willReturnCallback(static function () use (&$calls): void {
+                 $calls[] = 'setLogger';
+             });
+        $repo->expects($this->once())
+             ->method('updateOutcome')
+             ->willReturnCallback(static function () use (&$calls): int {
+                 $calls[] = 'updateOutcome';
+                 return 1;
+             });
+
+        EventLogger::arm(1, $this->fakeMysqli);
+        EventLogger::flush($repo);
+
+        self::assertSame(['setLogger', 'updateOutcome'], $calls);
+    }
+
     public function testSetActionTruncatesToColumnWidth(): void
     {
         $repo = $this->createMock(EventLogRepository::class);

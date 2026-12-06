@@ -757,8 +757,8 @@ case_gh_read_only() {
     gh_day_pr aaa "$GREEN"
     run_watch
     h_exists "gh was called" "$S/log/gh.argv"
-    bad=$(grep -vc '^pr view' "$S/log/gh.argv" || true)
-    h_eq "every gh call is pr view" 0 "$bad"
+    bad=$(grep -vcE '^pr (view|list)' "$S/log/gh.argv" || true)
+    h_eq "every gh call is pr view or pr list" 0 "$bad"
 }
 
 # --- CLI cases (rows 33-39) ---------------------------------------------------------
@@ -1832,6 +1832,267 @@ case_foreign_none_port_fire_fires() {
     run_watch
     h_eq "no foreign work: one webhook" 1 "$(cnt curl)"
     h_contains "no foreign work: names the row" "$(slurp "$S/log/curl.argv")" "pl-0005:"
+}
+
+case_foreign_register_seam_unset_empty_set() {
+    local want
+    sandbox seam
+    want="config: route_register=python3 $S/tools/parity_loop/parity_loop.py"
+    JSB_UNSET_ROUTE_REGISTER=1 run_watch --dry-run
+    h_contains "register seam unset: python3 default" "$(out)" "$want"
+    JSB_WATCH_ROUTE_REGISTER='' run_watch --dry-run
+    h_contains "register seam empty: python3 default" "$(out)" "$want"
+    run_watch --dry-run
+    h_contains "register seam set: the given command" "$(out)" "config: route_register=$S/stub/route-register"
+}
+
+# retry_sandbox <name>: a route record whose verdict is retry for pl-0007.
+retry_sandbox() {
+    route_sandbox "$1"
+    std_route "$FIRED" 1 "$R_NOPLAN"
+}
+
+case_foreign_queue_suppresses_route_retry() {
+    local slug=jsb-parity-route-pl-0007-202612061300
+    retry_sandbox foreign_queue_hold
+    foreign_queue queue "$slug"
+    run_watch
+    h_eq "queued plan: no webhook" 0 "$(cnt curl)"
+    h_eq "queued plan: one log line" 1 "$(grep -c 'foreign work in flight' "$S/out")"
+    h_contains "queued plan: names the hit" "$(out)" \
+        "jsb-parity-watch: foreign work in flight for pl-0007: queue $slug; no wake fired"
+    h_contains "queued plan: inbox note" "$(slurp "$S/log/inbox-note.argv")" \
+        "JSB parity: pl-0007 already has fix work in flight (queue $slug). No model run fired; will retry by itself."
+    h_absent "queued plan: no verdict file" "$S/cache/route-verdict.json"
+}
+
+case_foreign_drops_matching_verdict_file() {
+    retry_sandbox foreign_drop_match
+    printf '{"row":"pl-0007","fired_at":%s}\n' "$FIRED" > "$S/cache/route-verdict.json"
+    foreign_queue queue jsb-parity-route-pl-0007-a
+    run_watch
+    h_absent "held wake: matching verdict removed" "$S/cache/route-verdict.json"
+    retry_sandbox foreign_drop_other
+    printf '{"row":"pl-0007","fired_at":%s}\n' "$((FIRED - 1))" > "$S/cache/route-verdict.json"
+    foreign_queue queue jsb-parity-route-pl-0007-a
+    run_watch
+    h_exists "held wake: another attempt's verdict kept" "$S/cache/route-verdict.json"
+}
+
+case_foreign_skipped_or_done_only_fires() {
+    retry_sandbox foreign_skipped_done
+    foreign_queue skipped jsb-parity-route-pl-0007-a
+    foreign_queue 'done' jsb-parity-route-pl-0007-b
+    run_watch
+    h_eq "skipped and done entries: fires" 1 "$(cnt curl)"
+}
+
+case_foreign_other_row_no_suppress() {
+    retry_sandbox foreign_other_row
+    foreign_queue queue jsb-parity-route-pl-0009-a
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0009 out of its port loop"
+    run_watch
+    h_eq "another row's work: fires" 1 "$(cnt curl)"
+}
+
+case_foreign_subject_row_near_miss() {
+    retry_sandbox foreign_near_second_id
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0009, using pl-0007 as owner"
+    run_watch
+    h_eq "row named second on line 1: fires" 1 "$(cnt curl)"
+    retry_sandbox foreign_near_body
+    foreign_job T9 loaded "/plan unrelated work" "the brief body names pl-0007"
+    run_watch
+    h_eq "row named only in the body: fires" 1 "$(cnt curl)"
+    retry_sandbox foreign_near_longer
+    foreign_queue queue jsb-parity-route-pl-00071-a
+    run_watch
+    h_eq "longer id: fires" 1 "$(cnt curl)"
+    retry_sandbox foreign_near_upper
+    foreign_queue queue JSB-PARITY-ROUTE-PL-0007-A
+    run_watch
+    h_eq "uppercase slug: held" 0 "$(cnt curl)"
+}
+
+case_foreign_own_runs_not_foreign() {
+    retry_sandbox foreign_own
+    foreign_queue queue "$SLUG"
+    foreign_queue queue jsb-port-pl-0007
+    foreign_queue queue jsb-capture-pl-0007
+    foreign_pr jsb-parity-integration 7 "pl-0007 day PR"
+    printf -- '-\t0\t%s\n' "$LABEL" >> "$S/fix/launchctl-list"
+    run_watch
+    h_eq "the row's own runs: fires" 1 "$(cnt curl)"
+}
+
+case_foreign_gh_fail_fires() {
+    retry_sandbox foreign_gh_fail
+    touch "$S/fix/gh-fail"
+    foreign_pr jsb-parity-route-pl-0007-a 41 x
+    run_watch
+    h_eq "gh fails: fires" 1 "$(cnt curl)"
+    h_contains "gh fails: says so" "$(out)" "jsb-parity-watch: gh pr list failed; open PRs count as none this run"
+}
+
+case_foreign_launchctl_fail_fires() {
+    retry_sandbox foreign_launchctl_fail
+    touch "$S/fix/launchctl-fail"
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0007 again"
+    run_watch
+    h_eq "launchctl fails: fires" 1 "$(cnt curl)"
+    h_contains "launchctl fails: says so" "$(out)" "jsb-parity-watch: foreign-work check failed for pl-0007; waking as before"
+}
+
+case_foreign_open_pr_suppresses_route_retry() {
+    local branch=jsb-parity-route-pl-0007-202612070900
+    retry_sandbox foreign_open_pr
+    foreign_pr "$branch" 41 "JSB parity route pl-0007"
+    run_watch
+    h_eq "open PR: no webhook" 0 "$(cnt curl)"
+    h_contains "open PR: names the PR" "$(out)" "route: foreign pl-0007 pr $branch #41; wake suppressed"
+    h_absent "open PR: no register call" "$S/log/route-register.argv"
+    h_eq "open PR: one pr list call" 1 "$(grep -c '^pr list' "$S/log/gh.argv")"
+}
+
+case_foreign_planow_adopted() {
+    retry_sandbox foreign_planow
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0007 again (r2)"
+    run_watch
+    h_eq "plan-now hit: no webhook" 0 "$(cnt curl)"
+    h_eq "plan-now hit: register argv" \
+        "route-register|--row|pl-0007|--log|$S/plannow/plan-now-T9.log|--label|com.ibl5.plan-now-T9|--brief|$S/plannow/brief-T9.txt|--attempt|2|--slug||--jsb-native|$S|" \
+        "$(slurp "$S/log/route-register.argv")"
+    h_contains "plan-now hit: says it adopted" "$(out)" \
+        "jsb-parity-watch: adopted com.ibl5.plan-now-T9 into the route record for pl-0007 (attempt 2)"
+}
+
+case_foreign_planow_unloaded_fires() {
+    retry_sandbox foreign_planow_unloaded
+    foreign_job T9 unloaded "/plan JSB parity loop: route pl-0007 again"
+    run_watch
+    h_eq "unloaded job: fires" 1 "$(cnt curl)"
+    h_absent "unloaded job: no register call" "$S/log/route-register.argv"
+}
+
+case_foreign_queue_adopted_argv() {
+    local slug=jsb-parity-route-pl-0007-202612070900
+    retry_sandbox foreign_queue_adopt
+    foreign_queue queue "$slug"
+    run_watch
+    h_eq "queued plan: register argv" \
+        "route-register|--row|pl-0007|--log||--label||--brief|$S/automouse/queue/012-$slug.md|--attempt|2|--slug|$slug|--jsb-native|$S|" \
+        "$(slurp "$S/log/route-register.argv")"
+}
+
+case_foreign_register_fails_stays_quiet() {
+    retry_sandbox foreign_register_fail
+    printf 1 > "$S/fix/register-exit"
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0007 again"
+    run_watch
+    h_eq "register fails: still no webhook" 0 "$(cnt curl)"
+    h_contains "register fails: says so" "$(out)" "jsb-parity-watch: adopt failed for pl-0007; record unchanged, will retry next run"
+}
+
+case_foreign_port_fire_partial() {
+    sandbox foreign_port_partial
+    port_lock dead
+    ledger "pl-0005:captured:" "pl-0006:captured:"
+    foreign_queue queue jsb-parity-route-pl-0005-a
+    run_watch
+    h_eq "partial hold: one webhook" 1 "$(cnt curl)"
+    h_contains "partial hold: the free row fires" "$(slurp "$S/log/curl.argv")" "pl-0006:"
+    h_not_contains "partial hold: the held row does not" "$(slurp "$S/log/curl.argv")" "pl-0005:"
+    h_contains "partial hold: says so" "$(out)" \
+        "jsb-parity-watch: foreign work in flight for pl-0005: queue jsb-parity-route-pl-0005-a; no fire for this row"
+    rm "$S/automouse/queue/012-jsb-parity-route-pl-0005-a.md"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    h_eq "foreign work gone: fires again" 1 "$(cnt curl)"
+    h_contains "foreign work gone: the held row fires" "$(slurp "$S/log/curl.argv")" "pl-0005:"
+}
+
+case_foreign_port_fire_all_suppressed_then_clears() {
+    sandbox foreign_port_all
+    port_lock dead
+    ledger "pl-0005:captured:"
+    run_watch
+    h_eq "first run: fires" 1 "$(cnt curl)"
+    foreign_queue queue jsb-parity-route-pl-0005-a
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    h_eq "all held: no webhook" 0 "$(cnt curl)"
+    h_contains "all held: decision line" "$(out)" "decision: no fire (foreign work in flight: pl-0005)"
+    h_absent "all held: last-fire cache removed" "$S/home/.cache/jsb-parity-watch.last"
+    h_contains "all held: inbox note" "$(slurp "$S/log/inbox-note.argv")" \
+        "JSB parity: fix work is already in flight for pl-0005. No model run fired; will retry by itself."
+    rm "$S/automouse/queue/012-jsb-parity-route-pl-0005-a.md"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    h_eq "foreign work gone: fires" 1 "$(cnt curl)"
+}
+
+case_foreign_pr_does_not_suppress_port_fire() {
+    sandbox foreign_port_pr
+    port_lock dead
+    ledger "pl-0005:captured:"
+    foreign_pr jsb-parity-route-pl-0005-a 41 x
+    run_watch
+    h_eq "open PR: port still fires" 1 "$(cnt curl)"
+}
+
+case_foreign_dry_run_prints_and_writes_nothing() {
+    retry_sandbox foreign_dry_route
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0007 again"
+    run_watch --dry-run
+    rc_is "dry-run route: exit 0" 0
+    h_contains "dry-run route: names the hit" "$(out)" "route: foreign pl-0007 plan-now com.ibl5.plan-now-T9"
+    h_contains "dry-run route: would adopt" "$(out)" \
+        "dry-run: would adopt com.ibl5.plan-now-T9 into the route record (pl-0007 attempt 2)"
+    h_eq "dry-run route: no webhook" 0 "$(cnt curl)"
+    h_absent "dry-run route: no register call" "$S/log/route-register.argv"
+    h_absent "dry-run route: no inbox note" "$S/log/inbox-note.argv"
+    h_absent "dry-run route: no verdict file" "$S/cache/route-verdict.json"
+    sandbox foreign_dry_port
+    port_lock dead
+    ledger "pl-0005:captured:"
+    foreign_queue queue jsb-parity-route-pl-0005-a
+    mkdir -p "$S/home/.cache"
+    printf 'x 1 y\n' > "$S/home/.cache/jsb-parity-watch.last"
+    run_watch --dry-run
+    h_contains "dry-run port: decision line" "$(out)" "decision: no fire (foreign work in flight: pl-0005)"
+    h_eq "dry-run port: last-fire cache untouched" "x 1 y" "$(slurp "$S/home/.cache/jsb-parity-watch.last")"
+    h_eq "dry-run port: no webhook" 0 "$(cnt curl)"
+}
+
+# 2026-12-06: automouse skipped route plan r2 for pl-0005 while r3 ran unregistered.
+case_foreign_incident_20261206_replay() {
+    local r2=jsb-parity-route-pl-0005-202612061147 r3=20261206-122304-77613
+    route_sandbox foreign_incident
+    ledger "pl-0005:untraced:"
+    route_record pl-0005 "$FIRED" "$r2" "" "" 1
+    mkdir -p "$S/automouse/skipped"
+    printf x > "$S/automouse/skipped/$r2.md"
+    foreign_job "$r3" loaded "/plan JSB parity loop: route pl-0005 out of its port loop (r3), using the existing possession-handler row pl-0009 as the upstream owner instead of a new row at ..." "body text naming pl-0009 again"
+    touch "$S/fix/register-writes"
+    run_watch
+    h_eq "incident: no webhook" 0 "$(cnt curl)"
+    h_contains "incident: names r3" "$(out)" \
+        "jsb-parity-watch: foreign work in flight for pl-0005: plan-now com.ibl5.plan-now-$r3; no wake fired"
+    h_eq "incident: the record names r3 at attempt 2" "com.ibl5.plan-now-$r3  2" \
+        "$(jq -r '.label + " " + .slug + " " + (.attempt|tostring)' "$S/parity/state/route-inflight.json")"
+    h_absent "incident: no verdict file" "$S/cache/route-verdict.json"
+    reset_logs
+    NOW=$((BASE + 3600)) run_watch
+    h_contains "incident: the next run waits on r3" "$(out)" "route: wait pl-0005 - in-flight"
+    h_eq "incident: still no webhook" 0 "$(cnt curl)"
+}
+
+case_setup_plist_path_covers_python3() {
+    sandbox plist_path
+    run_setup --print-schedule
+    rc_is "print-schedule: exit 0" 0
+    h_contains "plist PATH has homebrew" "$(out)" "/opt/homebrew/bin:"
+    h_contains "plist PATH has /usr/bin" "$(out)" ":/usr/bin:"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

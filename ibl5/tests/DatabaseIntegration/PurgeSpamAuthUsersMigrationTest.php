@@ -26,7 +26,8 @@ final class PurgeSpamAuthUsersMigrationTest extends DatabaseTestCase
     private const LOGGED_IN = 3900000004;
     private const API_KEY = 3900000005;
     private const GM_LINK = 3900000006;
-    private const SHEET = 3900000007;
+    // ibl_google_sheet_connections.user_id is a signed int(11), so this id stays under 2^31.
+    private const SHEET = 2100000007;
     private const EVENT = 3900000008;
     private const ADMIN = 3900000009;
     private const OTHER_ID_NAMED = 3900000020;
@@ -246,9 +247,13 @@ final class PurgeSpamAuthUsersMigrationTest extends DatabaseTestCase
             $sql = str_replace($needle, $replacement, $sql);
         }
         self::assertTrue($this->db->multi_query($sql), $this->db->error);
-        while ($this->db->more_results()) {
-            $this->db->next_result();
-        }
+        // The guard SELECT returns a result set. Read and free it, or next_result() stalls on it.
+        do {
+            $result = $this->db->store_result();
+            if ($result instanceof \mysqli_result) {
+                $result->free();
+            }
+        } while ($this->db->more_results() && $this->db->next_result());
     }
 
     private function applyExpectingGuardAbort(?string $needle = null, string $replacement = ''): void

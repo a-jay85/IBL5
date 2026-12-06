@@ -265,8 +265,8 @@ run_pr() {
 UCC="$REPO_ROOT/bin/lib/ui-change-classifier.sh"
 CFX="$REPO_ROOT/tools/test-fixtures/composer-signoff"
 CT=$(mktemp -d)
-printf '{"renderedCells":3,"changedCells":[],"newCells":[]}\n' > "$CT/g-clean.json"
-printf '{"renderedCells":3,"changedCells":[{"strict":false}],"newCells":[]}\n' > "$CT/g-diff.json"
+printf '{"renderedCells":3,"changedCells":[],"newCells":[],"comparerSelfTest":"pass"}\n' > "$CT/g-clean.json"
+printf '{"renderedCells":3,"changedCells":[{"strict":false}],"newCells":[],"comparerSelfTest":"pass"}\n' > "$CT/g-diff.json"
 # cx_mk <name> [real|same]: base/head trees; "same" gives head the base lock.
 cx_mk() {
     mkdir -p "$CT/$1/b/ibl5" "$CT/$1/h/ibl5"
@@ -403,10 +403,10 @@ VXPAIR="[\"$VXV\",\"$VXR\"]"
 vx_gallery() {
     local f="$CT/$1" v="$2" c="${3:-[]}" w="${4:-[]}"
     if [ "$v" = - ]; then
-        jq -n --argjson c "$c" --argjson w "$w" '{renderedCells: 3, changedCells: $c, newCells: $w}' > "$f"
+        jq -n --argjson c "$c" --argjson w "$w" '{renderedCells: 3, changedCells: $c, newCells: $w, comparerSelfTest: "pass"}' > "$f"
     else
         jq -n --argjson v "$v" --argjson c "$c" --argjson w "$w" \
-            '{renderedCells: 3, changedCells: $c, newCells: $w, renderedViewFiles: $v}' > "$f"
+            '{renderedCells: 3, changedCells: $c, newCells: $w, renderedViewFiles: $v, comparerSelfTest: "pass"}' > "$f"
     fi
 }
 # vx_verdict <name> <gallery file or -> <action> <label> <path>...: real
@@ -466,11 +466,13 @@ vx_verdict V21 "$CT/gv-pair-diff" synchronize '' "$VXV" "$VXR"; h_eq ui_view_lis
 vx_gallery gv-pair-new "$VXPAIR" '[]' '[{"title":"x"}]'
 vx_verdict V22 "$CT/gv-pair-new" synchronize '' "$VXV" "$VXR"; h_eq ui_view_listed_new_cell_holds_vr ui-vr "$LAST_OUT"
 vx_verdict V23 - synchronize '' "$VXV" "$VXR"; h_eq ui_view_gallery_missing_holds_vr_missing vr-missing "$LAST_OUT"
-jq -n --argjson v "$VXPAIR" '{renderedCells: 0, changedCells: [], newCells: [], renderedViewFiles: $v}' > "$CT/gv-none"
+jq -n --argjson v "$VXPAIR" '{renderedCells: 0, changedCells: [], newCells: [], renderedViewFiles: $v, comparerSelfTest: "pass"}' > "$CT/gv-none"
+jq -n --argjson v "$VXPAIR" '{renderedCells: 3, changedCells: [], newCells: [], renderedViewFiles: $v}' > "$CT/gv-pair-nomarker"
 vx_decide "$CT/vp-pair" 1 "$CT/gv-none" 1; h_eq ui_view_nothing_rendered_holds_vr_missing vr-missing "$LAST_OUT"
 vx_decide "$CT/vp-pair" 1 "$CT/gv-pair" 1; h_eq ui_view_decide_flag_listed_passes not-ui "$LAST_OUT"
 vx_decide "$CT/vp-pair" 1 "$CT/gv-pair" 0; h_eq ui_view_decide_no_flag_holds ui-paths "$LAST_OUT"
 vx_decide "$CT/vp-pair" 1 "" 1; h_eq ui_view_decide_flag_no_gallery_holds_vr_missing vr-missing "$LAST_OUT"
+vx_verdict V28 "$CT/gv-pair-nomarker" synchronize '' "$VXV" "$VXR"; h_eq ui_view_no_selftest_marker_holds ui-paths "$LAST_OUT"
 # PR #3965 replay: a player regular-season View/Renderer refactor plus its tests.
 # Stand-in list (replace with the gh output per Step 3a when it qualifies):
 VX3965=(
@@ -2519,20 +2521,24 @@ ui_paths_rc ui_paths_smoke_snapshots_hold 0 \
     ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/news.png
 
 cat > "$UI_TMP/g-changed.json" <<'JSON'
-{"renderedCells": 4, "changedCells": [{"module": "Team", "viewport": "desktop", "title": "Team"}], "newCells": [], "flakeCells": []}
+{"renderedCells": 4, "changedCells": [{"module": "Team", "viewport": "desktop", "title": "Team"}], "newCells": [], "flakeCells": [], "comparerSelfTest": "pass"}
 JSON
 cat > "$UI_TMP/g-new.json" <<'JSON'
-{"renderedCells": 4, "changedCells": [], "newCells": [{"module": "Draft", "viewport": "mobile", "title": "Draft"}], "flakeCells": []}
+{"renderedCells": 4, "changedCells": [], "newCells": [{"module": "Draft", "viewport": "mobile", "title": "Draft"}], "flakeCells": [], "comparerSelfTest": "pass"}
 JSON
 cat > "$UI_TMP/g-strict-flake.json" <<'JSON'
-{"renderedCells": 4, "changedCells": [{"module": "Team", "viewport": "desktop", "title": "Team", "strict": true}], "newCells": [], "flakeCells": [{"module": "Box", "viewport": "desktop", "title": "Box"}]}
+{"renderedCells": 4, "changedCells": [{"module": "Team", "viewport": "desktop", "title": "Team", "strict": true}], "newCells": [], "flakeCells": [{"module": "Box", "viewport": "desktop", "title": "Box"}], "comparerSelfTest": "pass"}
 JSON
 cat > "$UI_TMP/g-zero.json" <<'JSON'
-{"renderedCells": 0, "changedCells": [], "newCells": [], "flakeCells": []}
+{"renderedCells": 0, "changedCells": [], "newCells": [], "flakeCells": [], "comparerSelfTest": "pass"}
 JSON
 cat > "$UI_TMP/g-clean.json" <<'JSON'
-{"renderedCells": 12, "changedCells": [], "newCells": [], "flakeCells": []}
+{"renderedCells": 12, "changedCells": [], "newCells": [], "flakeCells": [], "comparerSelfTest": "pass"}
 JSON
+# Galleries without a passing comparer self-test marker (ADR-0062 Update 2026-12-06).
+printf '%s\n' '{"renderedCells":3,"changedCells":[],"newCells":[]}' > "$UI_TMP/g-nomarker.json"
+printf '%s\n' '{"renderedCells":3,"changedCells":[],"newCells":[],"comparerSelfTest":"fail"}' > "$UI_TMP/g-failmarker.json"
+printf '%s\n' '{"renderedCells":3,"changedCells":[],"newCells":[],"comparerSelfTest":true}' > "$UI_TMP/g-truemarker.json"
 
 BACKEND=ibl5/classes/Team/TeamService.php
 ui_decide_is ui_decide_tooling_only_passes not-ui 0 "" bin/some-tool .claude/rules/x.md
@@ -2552,6 +2558,10 @@ UI_R=$(bash -c 'set -euo pipefail; source "$1"; ui_renderable "$2" "a-jay85"' _ 
 same "ui_renderable: a human's deny-listed docs path prints 0" "$UI_R" 0
 ui_decide_is ui_decide_dependabot_clean_gallery_passes not-ui 1 "$UI_TMP/g-clean.json" \
     ibl5/IBLbot/package.json ibl5/IBLbot/package-lock.json
+# A clean gallery without a passing comparer self-test marker holds.
+ui_decide_is ui_decide_no_selftest_marker_holds vr-missing 1 "$UI_TMP/g-nomarker.json" "$BACKEND"
+ui_decide_is ui_decide_selftest_marker_fail_value_holds vr-missing 1 "$UI_TMP/g-failmarker.json" "$BACKEND"
+ui_decide_is ui_decide_selftest_marker_bool_true_holds vr-missing 1 "$UI_TMP/g-truemarker.json" "$BACKEND"
 # The VR job runs `bun install` and `composer install` from the PR head, so a
 # bump of the app's own package or lock file holds on its path, gallery or not.
 # ui_decide gets no dev_patch flag here, so the verdict stays ui-paths. The flag
@@ -2927,6 +2937,10 @@ dp_reset; DP_L_EXTRA="$(dp_alias_entry @acme/peer-alias peerDependencies "$DP_AL
 dp_verdict_is dp_peer_npm_alias_entry_passes not-ui "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_L_EXTRA="$(dp_alias_entry @acme/peer-alias dependencies "$DP_ALIAS")" dp_head_3920
 dp_verdict_is dp_dependencies_npm_alias_entry_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+# A fetched gallery without the comparer self-test marker holds (the same
+# fetch-stub path a memo-hit reuse of an older gallery takes).
+dp_reset; dp_head_3920
+DP_GALLERY_FILE="$UI_TMP/g-nomarker.json" dp_verdict_is dp_selftest_marker_missing_holds vr-missing "$BOT" synchronize "" "$L" "$P"
 # Every registry entry in the real ibl5/bun.lock fits the entry shape, so the
 # exemption cannot hold a PR only because bun writes a shape it does not know.
 # shellcheck disable=SC2016  # $1.. expand inside the child bash
@@ -2996,8 +3010,8 @@ UI_HEAD=2222222222222222222222222222222222222222
 UI_OTHER=3333333333333333333333333333333333333333
 UI_SRC=4444444444444444444444444444444444444444
 mkdir -p "$UI_TMP/fakebin" "$UI_TMP/zip-clean" "$UI_TMP/zip-dirty"
-printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[]}' > "$UI_TMP/zip-clean/vr-gallery.json"
-printf '%s\n' '{"renderedCells":4,"changedCells":[{"title":"x"}],"newCells":[]}' > "$UI_TMP/zip-dirty/vr-gallery.json"
+printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[],"comparerSelfTest":"pass"}' > "$UI_TMP/zip-clean/vr-gallery.json"
+printf '%s\n' '{"renderedCells":4,"changedCells":[{"title":"x"}],"newCells":[],"comparerSelfTest":"pass"}' > "$UI_TMP/zip-dirty/vr-gallery.json"
 (cd "$UI_TMP/zip-clean" && zip -q ../clean.zip vr-gallery.json)
 (cd "$UI_TMP/zip-dirty" && zip -q ../dirty.zip vr-gallery.json)
 cat > "$UI_TMP/fakebin/gh" <<'SH'

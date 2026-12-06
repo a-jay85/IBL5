@@ -186,12 +186,20 @@ ui_renderable() {
     if [ "$rc" = 1 ]; then echo 0; else echo 1; fi
 }
 
-# ui_gallery_count <gallery_json>: prints the gating cell count; rc 2 when malformed or nothing rendered.
+# ui_gallery_count <gallery_json>: prints the gating cell count; rc 2 when malformed, nothing rendered, or the comparer self-test marker is missing.
 ui_gallery_count() {
     local rendered
     rendered=$(jq -r '.renderedCells // 0' "$1" 2>/dev/null) || return 2
     [ "$rendered" -ge 1 ] 2>/dev/null || return 2
+    _ui_gallery_selftest_ok "$1" || return 2
     jq -r "$UI_GALLERY_JQ" "$1" 2>/dev/null || return 2
+}
+
+# _ui_gallery_selftest_ok <gallery_json>: rc 0 when bin/vr-build-gallery's
+# comparer self-test passed for this gallery (ADR-0062 Update 2026-12-06).
+# A gallery from a run that predates the self-test has no marker and holds.
+_ui_gallery_selftest_ok() {
+    jq -e '.comparerSelfTest == "pass"' "$1" >/dev/null 2>&1
 }
 
 # _ui_regular_file <path>: rc 0 for a regular file that is not a symlink.
@@ -367,6 +375,7 @@ _ui_view_hits_rendered() {
     local listed line
     if [ -z "$2" ] || ! _ui_regular_file "$2"; then return 1; fi
     command -v jq >/dev/null 2>&1 || return 1
+    _ui_gallery_selftest_ok "$2" || return 1
     listed=$(jq -er '.renderedViewFiles | if type == "array" and length > 0 and all(.[]; type == "string" and (contains("\n") | not)) then .[] else error("renderedViewFiles shape") end' "$2" 2>/dev/null) || return 1
     while IFS= read -r line; do
         grep -qxF -- "$line" <<< "$listed" || return 1

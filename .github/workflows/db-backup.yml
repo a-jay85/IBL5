@@ -188,6 +188,7 @@ jobs:
           ls -l ./prod-dump.sql.gz
 
       - name: Restore dump into ephemeral MariaDB and run sanity queries
+        id: restore
         run: |
           set -euo pipefail
           DB="$REMOTE_DATABASE"
@@ -240,6 +241,7 @@ jobs:
       # restored dump is complete and unsampled, so this all-seasons scan is the
       # host that actually catches the next duplicate, within 24 hours.
       - name: Setup PHP environment
+        id: php
         uses: ./.github/actions/setup-php-env
 
       - name: Assert no duplicate boxscores in the restored dump
@@ -247,7 +249,10 @@ jobs:
 
       - name: Run full boxscore/schedule audit (warn-only)
         id: boxscore-full-audit
-        if: ${{ !cancelled() }}
+        # Runs after a failed duplicates-only check, but never without a
+        # restored DB. An audit of no data exits non-zero and sends a false
+        # "found issues" alert. The Notify Backup Failure job covers that case.
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && steps.php.outcome == 'success' }}
         run: |
           set +e
           php ibl5/bin/check-boxscore-schedule-run

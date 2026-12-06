@@ -1974,6 +1974,29 @@ case_foreign_planow_unloaded_fires() {
     h_absent "unloaded job: no register call" "$S/log/route-register.argv"
 }
 
+# plan-now can print a warning above its identity line.
+case_foreign_planow_identity_below_warning() {
+    retry_sandbox foreign_planow_warned
+    foreign_job T9 loaded "/plan JSB parity loop: route pl-0007 again"
+    printf 'plan-now: tier-ok override was active: x\nplan-now: identity slug=- resume_of=- brief=%s\n' \
+        "$S/plannow/brief-T9.txt" > "$S/plannow/plan-now-T9.log"
+    run_watch
+    h_eq "identity on line 2: no webhook" 0 "$(cnt curl)"
+    h_contains "identity on line 2: adopted" "$(out)" "adopted com.ibl5.plan-now-T9"
+}
+
+# A resumed run says brief=- and keeps its prompt beside the log.
+case_foreign_planow_resumed_uses_prompt_copy() {
+    retry_sandbox foreign_planow_resumed
+    foreign_job T9 loaded "unused"
+    printf 'plan-now: identity slug=- resume_of=T8 brief=-\n' > "$S/plannow/plan-now-T9.log"
+    printf '/plan JSB parity loop: route pl-0007 again\n' > "$S/plannow/plan-now-T9.prompt"
+    run_watch
+    h_eq "resumed run: no webhook" 0 "$(cnt curl)"
+    h_contains "resumed run: registers the prompt copy" "$(slurp "$S/log/route-register.argv")" \
+        "--brief|$S/plannow/plan-now-T9.prompt|"
+}
+
 case_foreign_queue_adopted_argv() {
     local slug=jsb-parity-route-pl-0007-202612070900
     retry_sandbox foreign_queue_adopt

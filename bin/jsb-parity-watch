@@ -533,9 +533,13 @@ foreign_inflight() {
             foreign_is_own "$own" "$label" && continue
             lf="$PLANNOW_DIR/${label#com.ibl5.}.log"
             [ -f "$lf" ] || continue
-            islug=$(sed -n '1s/^plan-now: identity slug=\([^ ]*\) .*$/\1/p' "$lf" 2>/dev/null) || islug=""
+            # plan-now may print a warning above its identity line.
+            line=$(grep -m 1 '^plan-now: identity ' "$lf" 2>/dev/null) || line=""
+            islug=$(sed -n 's/^plan-now: identity slug=\([^ ]*\) .*$/\1/p' <<< "$line")
             foreign_is_own "$own" "$islug" && continue
-            brief=$(sed -n '1s/^plan-now: identity .* brief=\([^ ]*\)$/\1/p' "$lf" 2>/dev/null) || brief=""
+            brief=$(sed -n 's/^plan-now: identity .* brief=\([^ ]*\)$/\1/p' <<< "$line")
+            # A resumed run says brief=-. Its own prompt copy sits beside the log.
+            [ -f "$brief" ] || brief="${lf%.log}.prompt"
             [ -f "$brief" ] || continue
             if row_matches "$row" "$(head -n 1 "$brief" 2>/dev/null)"; then echo "plan-now $label $lf $brief"; return 0; fi
         done <<< "$out"

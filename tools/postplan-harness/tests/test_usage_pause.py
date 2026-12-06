@@ -566,27 +566,6 @@ def test_non_pause_exit_clears_stray_marker(gate, tmp_path, monkeypatch, capsys,
     assert gate.read_text().count(f"clear {S}") == 1
 
 
-def test_review_thread_pause_exits_75_once(gate, tmp_path, monkeypatch, capsys, ambient):
-    """A pause on the review worker reaches the review join; one verdict, rc 75.
-
-    A plan-blind run with no Manual Testing section calls manual-classify on the main
-    thread before the inline join. It pauses too, so the run fails first and the
-    review pause surfaces at the `finally` join, the clause this pins."""
-    monkeypatch.setenv("FAKE_MARKER_EXISTS_RC", "0")
-    pause = {"kind": "usage-pause"}
-    fx = _fixture(plan_content=None)
-    fx["pr_meta"] = dict(fx["pr_meta"], body="## Summary\n- 1 file changed\n")
-    rc, stdout, out = _main(tmp_path, monkeypatch, capsys, {
-        "review-agent-a": pause, "review-agent-b": pause, "review-agent-d": pause,
-        "security-audit": pause, "manual-classify": pause}, fixture=fx)
-    assert rc == 75
-    assert len(_result_lines(stdout)) == 1
-    assert stdout.splitlines()[0].startswith("RESULT: post-plan PAUSED")
-    audit = (out / "audit.log").read_text()
-    assert "PAUSED: usage-pause: manual-classify" in audit
-    assert "background review failed after the run failed" in audit
-
-
 # ---------------------------------------------------------------- Phase 8
 
 class FakeGh:

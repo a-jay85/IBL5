@@ -96,7 +96,7 @@ def test_body_pass_skipped_when_pr_copy_degraded():
     llm = DegradingLlm(UsageLedger(), CANNED, {"pr-copy"})
     res = runner.run(_fixture(head_subject="fix: real"), out, llm, mode="replay")
     assert res.terminal != TerminalState.FAILED, res.error
-    assert res.degraded_agents == [schemas.PR_COPY_PURPOSE]
+    assert "phase2: body pass skipped (pr-copy degraded)" in "\n".join(res.audit)
 
 
 def test_body_pass_uses_pr_body_fresh_on_clean_rerun():
@@ -183,18 +183,15 @@ def test_body_pass_does_not_edit_live_body_on_skip_path():
         f"commit message body is not empty — summary_md was written back: {msg_body[:100]!r}")
 
 
-def test_missing_merge_danger_line_holds_arming_under_merge_danger_label(monkeypatch):
-    """A body with no Merge danger line degrades the run under its own label, and
-    condition 9 holds with `review unavailable: merge-danger`."""
+def test_missing_merge_danger_line_holds_arming(monkeypatch):
+    """A body with no Merge danger line holds arming under condition 18."""
     from harness import merge_danger
     monkeypatch.setattr(merge_danger, "inject_merge_danger", lambda body, md: body)
     out = tempfile.mkdtemp()
     res = runner.run(_fixture(), out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
     assert res.terminal != TerminalState.FAILED, res.error
-    assert "merge-danger" in res.degraded_agents
-    assert res.terminal == TerminalState.DEGRADED
     assert not res.arm.armed
-    assert any("review unavailable: merge-danger" in (c.reason or "") for c in res.arm.holds)
+    assert any(c.number == 18 for c in res.arm.holds)
 
 
 def test_corrected_body_reaches_pr_create():

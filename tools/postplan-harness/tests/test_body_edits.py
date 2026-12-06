@@ -89,7 +89,7 @@ def test_every_harness_block_marker_pair_is_recognized():
     for path in sorted((HARNESS_ROOT / "harness").glob("*.py")) + [HARNESS_ROOT / "runner.py"]:
         for name, role in literal.findall(path.read_text()):
             roles.setdefault(name, set()).add(role)
-    assert {"plan-checks", "backlog-closes", "removed-guards"} <= set(roles)
+    assert {"plan-checks", "backlog-closes"} <= set(roles)
     for name, seen in sorted(roles.items()):
         openers = seen - {"end"}
         if "end" in seen:

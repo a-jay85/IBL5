@@ -38,27 +38,19 @@ hp_verdict_banner() {
     return 0
 }
 
-# hp_verdict_holds <sticky-body> [ok|failed]: tokens that keep `--arm` off a PR. Prints
-# nothing only when the latest sticky says READY or READY WITH NOTES and is armed.
-hp_verdict_holds() {
-    local body="$1" banner bare word="" out=""
-    if [ "${2:-ok}" = "failed" ]; then printf 'verdict:fetch-failed\n'; return 0; fi
-    if [ -z "$body" ]; then printf 'verdict:none\n'; return 0; fi
-    banner="$(hp_verdict_banner "$body")"
-    bare="${banner//\*/}"
-    bare="${bare#LATEST VERDICT: }"
-    case "$bare" in
-        "NOT READY "*) word="NOT READY" ;;
-        "READY WITH NOTES "*) word="READY WITH NOTES" ;;
-        "READY "*) word="READY" ;;
-    esac
-    if [ -z "$word" ]; then printf 'verdict:unreadable\n'; return 0; fi
-    if [ "$word" = "NOT READY" ]; then out="verdict:not-ready "; fi
-    case "$banner" in
-        *"· auto-merge armed"*) ;;
-        *) out="${out}verdict-hold:undecided " ;;
-    esac
-    if [ -n "$out" ]; then printf '%s\n' "${out% }"; fi
+# hp_slim_held <sticky-body>: 0 when the sticky's last slim review hold line
+# (`<!-- slim-review: v1 important=N degraded=D -->`, ADR-0328) has N > 0 or D = 1.
+# A sticky with no slim line is not held, the same as runner._slim_hold.
+hp_slim_held() {
+    local line last=""
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        case "$line" in
+            "<!-- slim-review: v1 important="*" degraded="*" -->") last="$line" ;;
+        esac
+    done <<< "$1"
+    [[ "$last" =~ important=([0-9]+)\ degraded=([01]) ]] || return 1
+    [ "${BASH_REMATCH[1]}" -gt 0 ] || [ "${BASH_REMATCH[2]}" = 1 ]
 }
 
 # hp_check_reasons: stdin = check-runs JSON ({check_runs:[...]}). Drops

@@ -43,7 +43,6 @@ def _fx(set_name, side, ext):
 def _render_with(inputs, section):
     """render_sticky, plus a conflict section."""
     fid = inputs["fid"]
-    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     terminal = fidelity.terminal_line(
         fid.get("verdict_1"), fid.get("error_kind"), fid.get("remediation_sha"),
         fid.get("verdict_2"), fid.get("reviewed_tree_2"), fid.get("rounds_completed", 0))

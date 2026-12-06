@@ -1,0 +1,40 @@
+---
+description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the Phase 5.5 fidelity review, the second reviewer and every in-run fix round. An important finding or a degraded seat leaves the PR unarmed with one DM.
+last_verified: 2026-12-06
+---
+
+# ADR-0328: One slim read-only PR reviewer
+
+**Status:** Accepted
+**Date:** 2026-12-06
+**Deciders:** Owner
+
+## Context
+
+[ADR-0323](0323-ci-decides-merges.md) made every post-plan review advisory, but post-plan still ran all of it. Each run fanned out review agents A and D, a security audit and two verifiers (Phase 4), ran a plan-fidelity review (Phase 5.5), a nit round and a Phase 6.5 fix round, listed unplanned scope, and asked for a reason for each removed guard. A dormant second reviewer sat behind the fidelity verdicts. On 2026-12-06 an audit of 50 NOT READY verdicts found that the scope and paperwork holds caught no bugs, and the fan-out plus the fix rounds took most of each run's time.
+
+## Decision
+
+One read-only Opus seat, `pr-slim-reviewer`, reviews each PR once. `tools/postplan-harness/harness/slim_review.py` runs it. The seat reads the diff, the plan and the owner request. It answers two questions: does the PR do what was asked, and would anything in it break production?
+
+- **Read-only.** The agent def and the `call_tooled` call both deny Bash, Write, Edit, NotebookEdit, Agent and Skill. The seat may Read, Grep and Glob. It never touches git.
+- **Security audit as a checklist.** The seat prompt carries `SECURITY_CHECKLIST`: SQL binding, CSRF, authz and escaped output. A checklist hit counts as an important finding.
+- **One comment.** The findings render into the existing sticky `<!-- pr-ready-verdict -->` comment. Important findings sit above the merge digest. Nits sit in a collapsed `<details>`. Every item is collapsed to one line and escaped, so the marker stays the last line.
+- **One backlog issue.** Important findings go to one backlog issue through `_file_unfixed_findings`. Nits never reach it.
+- **One hold.** The predicate `_slim_hold` sits in front of all three `gh.pr_merge_auto` calls. It holds on an important finding or a degraded seat. On a later run it reads the audit-trail line `<!-- slim-review: v1 important=N degraded=0|1 -->` from the sticky and never the `NOT READY` line, so a conflict-report sticky does not block arming. A held run sends one DM, from the Phase 6.5 site.
+- **A degraded seat fails closed.** A seat that errors, times out or returns output the parser cannot read leaves the PR unarmed with one DM and files no issue.
+- **A sticky read error fails open.** When `_slim_hold` cannot read the sticky on a later run, it arms, as ADR-0323 does.
+
+Scope, paperwork and removed-guard reasons hold nothing. Arming conditions 2, 9, 12, 20 and 21 are deleted. No surviving condition is renumbered.
+
+Deleted: the nit round, the Phase 6.5 fix round, the unplanned-scope list, the removed-guards reason demand, the Phase 4 fan-out (`review.py`) with its tier and verifier tools, the reviewer-eval CLI and CI check, the fidelity review, the second reviewer and its eval corpus. `reviewcache.py` and `reviewer_eval.py` stay, because the pre-fire record and the outcome log still import them. `fidelity.py` keeps only `compose_sticky`, the remediation constants and the names other modules still import. `pr-ready-phase6` stays, because `/pr-ready` uses it.
+
+## Lineage
+
+This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (removed-guards hold), [ADR-0231](0231-second-reviewer-clears-holds.md) (second reviewer clears holds) and [ADR-0247](0247-second-reviewer-eval-corpus.md) (second-reviewer eval corpus) as far as they describe post-plan behavior. Those ADRs stay unedited. The plan gate `[MP]` and `bin/lib/deleted-guards` are unchanged.
+
+## Consequences
+
+- A post-plan run makes one review call where it made five or more, and runs no fix round.
+- A wrong important finding holds a PR until the owner arms it by hand. A missed bug merges on green CI, as under ADR-0323.
+- The security audit is now four prompt lines read by the same seat, with no verifier behind it.

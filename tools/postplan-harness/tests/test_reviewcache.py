@@ -14,7 +14,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import harness.review
 from harness import astclosure
 from harness import reviewcache as rc
 
@@ -186,14 +185,6 @@ def test_procedure_change_moves_fidelity_hash_only(hroot):
     assert fid_a != fid_b
 
 
-def test_threshold_change_moves_review_hash_only(hroot, monkeypatch):
-    before = _hashes(hroot)
-    monkeypatch.setattr(harness.review, "CODE_THRESHOLD", 81)
-    after = _hashes(hroot)
-    assert after[0] != before[0]
-    assert after[1] == before[1]
-
-
 def test_empty_procedure_blanks_fidelity_hash(hroot):
     review_v, fid_v = _hashes(hroot, procedure="")
     assert review_v and fid_v == ""
@@ -210,7 +201,7 @@ def test_review_hash_ignores_fidelity_only_inputs(hroot):
 
 def test_fidelity_hash_ignores_review_only_inputs(hroot):
     before = _hashes(hroot)
-    with open(hroot / "harness" / "review.py", "ab") as fh:
+    with open(hroot / "harness" / "labels.py", "ab") as fh:
         fh.write(b"\n# review-only change\n")
     after = _hashes(hroot)
     assert after[1] == before[1]
@@ -388,16 +379,6 @@ def test_pr_matches_rejects_other_pr():
 
 
 # --------------------------------------------------------------------------- model pins
-
-def test_model_pins_match_source():
-    sources = ""
-    for rel in ("harness/review.py", "runner.py"):
-        with open(os.path.join(REAL_ROOT, rel)) as fh:
-            sources += fh.read() + "\n"
-    for pin in rc.MODEL_PINS:
-        purpose, model = pin.split(":")
-        pattern = rf'"{re.escape(purpose)}",\s*"{re.escape(model)}"'
-        assert re.search(pattern, sources), f"pin {pin} not found in review.py or runner.py"
 
 
 def test_vet_fidelity_skips_cache_after_fix_round_rejudge():

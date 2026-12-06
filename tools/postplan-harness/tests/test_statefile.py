@@ -158,16 +158,11 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 
     # phases list
     assert [p["phase"] for p in doc["phases"]] == [
-        "pr-open", "review", "fidelity", "arm", "terminal"
+        "pr-open", "slim_review", "fidelity", "arm", "terminal"
     ]
 
-    # every review_agents entry has a valid sha256
-    assert doc["review_agents"], "review_agents should be non-empty after the review phase"
-    sha256_re = re.compile(r"^[0-9a-f]{64}$")
-    for k, entry in doc["review_agents"].items():
-        assert sha256_re.match(entry["findings_sha256"]), (
-            f"review_agents[{k}].findings_sha256 is not a sha256 hex string"
-        )
+    # the Phase 4 fan-out is gone (ADR-0328), so no review agent records a findings hash
+    assert not doc.get("review_agents")
 
     # fidelity
     assert doc["fidelity"]["verdict_1"] == "READY"
@@ -197,8 +192,8 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 # ---------------------------------------------------------------------------
 
 def test_state_held_run_still_records(tmp_path, _st_sticky):
-    """A NOT READY run is not armed (runner.py `_arm_open_pr`), so terminal ==
-    'shipped-held', and the state file still records hold 12."""
+    """Advisory-hold run: every opened PR ends armed (runner.py `_arm_open_pr`), so
+    terminal == 'shipped-armed', and the state file still records hold 12."""
     pr = _st_sticky(7202)
     state_dir = str(tmp_path / "state")
     res, out = _state_run(
@@ -210,10 +205,10 @@ def test_state_held_run_still_records(tmp_path, _st_sticky):
         },
         state_dir,
     )
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
 
     doc = _read_state(state_dir, "synthetic-degrade")
-    assert doc["terminal"] == "shipped-held"
+    assert doc["terminal"] == "shipped-armed"
     assert 12 in doc["arm"]["holds"]
 
     # Each verdict keeps its own tree. compose_sticky prints reviewed_tree as
@@ -238,7 +233,7 @@ def test_state_records_mid_fidelity_failure(monkeypatch, tmp_path, _st_sticky):
     ("push-failed", ...) — this mirrors the scenario in the packet description
     (a push failure during Phase 5.5 remediation) while ensuring the error
     propagates past all inner catches to the outer except.  The key assertion is
-    that phases == ["pr-open", "review", "terminal"], proving the terminal
+    that phases == ["pr-open", "slim_review", "terminal"], proving the terminal
     checkpoint in finally fires even when fidelity/arm checkpoints are never reached.
 
     Mutation: move terminal checkpoint from finally to end of try → file ends at
@@ -266,7 +261,7 @@ def test_state_records_mid_fidelity_failure(monkeypatch, tmp_path, _st_sticky):
     doc = _read_state(state_dir, "synthetic-degrade")
     assert doc["terminal"] == "failed"
     assert doc["error_kind"] == "push-failed"
-    assert [p["phase"] for p in doc["phases"]] == ["pr-open", "review", "terminal"]
+    assert [p["phase"] for p in doc["phases"]] == ["pr-open", "slim_review", "terminal"]
 
 
 # ---------------------------------------------------------------------------

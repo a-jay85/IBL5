@@ -544,7 +544,7 @@ def test_validate_cli_exit_codes(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Phase 4: run and smoke
+# Phase 4: NullGh (run and smoke were removed with the review fan-out)
 # ---------------------------------------------------------------------------
 
 import io  # noqa: E402
@@ -554,340 +554,6 @@ from pathlib import Path  # noqa: E402
 from harness.state import HarnessError  # noqa: E402
 
 FOO = "ibl5/classes/Foo.php"
-
-
-from harness.review import VERIFIER_PURPOSES as VERIFIERS  # noqa: E402
-
-
-def _canned(path, line, verdict):
-    votes = json.dumps([{"n": 1, "verdict": verdict, "reason": "r"}])
-    return {"review-agent-a": [{"path": path, "line": line, "body": "b"}],
-            "review-agent-b": [], "review-agent-d": [], "security-audit": [],
-            **{p: votes for p in VERIFIERS}}
-
-
-class _StubLlm:
-    def __init__(self, canned, raises=()):
-        self.canned = canned
-        self.raises = set(raises)
-        self.calls = []
-        self.tooled_cwds = []
-
-    def call(self, purpose, model, prompt, validate, max_retries=1, normalizer=None):
-        self.calls.append(purpose)
-        if purpose in self.raises:
-            raise HarnessError("llm-invalid-output", "x")
-        data = self.canned[purpose]
-        if normalizer is not None:
-            data = normalizer(data)
-        validate(data)
-        return data
-
-    def call_tooled(self, purpose, model, prompt, *, cwd, **kw):
-        self.calls.append(purpose)
-        self.tooled_cwds.append((cwd, Path(cwd).exists()))
-        if purpose in self.raises:
-            raise HarnessError("llm-invalid-output", "x")
-        return self.canned[purpose]
-
-
-def _eval_repo(tmp_path):
-    r = _mk_repo(tmp_path)
-    _surface_tree(r["root"])
-    return r
-
-
-def _eval_corpus(r):
-    b2 = _bug(r, id="b2", commit=r["fix"], pr=11, fix_commit=r["fix2"], fix_pr=13)
-    u1 = _bug(r, id="u1", status="unconfirmed", commit="f" * 40, fix_commit="e" * 40)
-    return _vcorpus([_bug(r), b2, u1], [_clean("c1", 13, r["fix2"])])
-
-
-def _run(r, corpus, factory, **kw):
-    out = io.StringIO()
-    args = dict(kinds="all", case_ids=None, llm_factory=factory, cache_dir=None, dry_run=False)
-    args.update(kw)
-    rc = re_.run_eval(r["root"], corpus, out=out, **args)
-    return rc, out.getvalue()
-
-
-def _last(text):
-    return text.strip().splitlines()[-1]
-
-
-def _canned_by_case():
-    return {"b1": _canned(FOO, 12, "real"), "b2": _canned(FOO, 50, "real"), "c1": _canned(FOO, 3, "real")}
-
-
-def test_run_canned_hit_and_miss(tmp_path):
-    r = _eval_repo(tmp_path)
-    canned = _canned_by_case()
-    rc, text = _run(r, _eval_corpus(r), lambda cid: _StubLlm(canned[cid]))
-    assert rc == 0
-    assert _last(text).endswith("recall=1/2 false_alarms=1 clean_flagged=1/1 degraded=0")
-    assert "case b1 bug HIT" in text and "case b2 bug MISS" in text
-
-
-def test_run_hit_via_also_accept(tmp_path):
-    r = _eval_repo(tmp_path)
-    canned = _canned_by_case()
-    corpus = _eval_corpus(r)
-    corpus["cases"][1]["also_accept"] = [{"path": FOO, "start": 48, "end": 48}]
-    rc, text = _run(r, corpus, lambda cid: _StubLlm(canned[cid]))
-    assert rc == 0
-    assert "case b2 bug HIT" in text
-    assert _last(text).endswith("recall=2/2 false_alarms=1 clean_flagged=1/1 degraded=0")
-    corpus = _eval_corpus(r)
-    corpus["cases"][1]["also_accept"] = [{"path": FOO, "start": 56, "end": 56}]
-    rc, text = _run(r, corpus, lambda cid: _StubLlm(canned[cid]))
-    assert rc == 0
-    assert "case b2 bug MISS" in text
-    assert _last(text).endswith("recall=1/2 false_alarms=1 clean_flagged=1/1 degraded=0")
-
-
-def test_run_all_verifiers_reject_not_counted(tmp_path):
-    r = _eval_repo(tmp_path)
-    corpus = _vcorpus([_bug(r)])
-    rc, text = _run(r, corpus, lambda cid: _StubLlm(_canned(FOO, 12, "not-real")))
-    assert rc == 0
-    assert "case b1 bug MISS findings=0" in text
-    assert "recall=0/1" in _last(text)
-    assert "  raw A ibl5/classes/Foo.php:12 score=0 b" in text
-
-
-def test_run_verifiers_read_checkout_of_case_commit(tmp_path):
-    r = _eval_repo(tmp_path)
-    stub = _StubLlm(_canned(FOO, 12, "real"))
-    seen = []
-    inner = stub.call_tooled
-
-    def spy(purpose, model, prompt, *, cwd, **kw):
-        seen.append((Path(cwd) / FOO).read_text())
-        return inner(purpose, model, prompt, cwd=cwd, **kw)
-
-    stub.call_tooled = spy
-    rc, text = _run(r, _vcorpus([_bug(r)]), lambda cid: stub)
-    assert rc == 0 and "case b1 bug HIT" in text
-    intro = subprocess.run(["git", "-C", str(r["root"]), "show", f"{r['intro']}:{FOO}"],
-                           capture_output=True, text=True, check=True).stdout
-    assert seen and all(s == intro for s in seen)
-    assert len(stub.tooled_cwds) == len(VERIFIERS) and all(ok for _, ok in stub.tooled_cwds)
-    assert not any(Path(cwd).exists() for cwd, _ in stub.tooled_cwds)
-
-
-def test_run_verifier_error_marks_degraded(tmp_path):
-    r = _eval_repo(tmp_path)
-    cache = tmp_path / "cache"
-    stub = _StubLlm(_canned(FOO, 12, "real"), raises={"verify-findings-2"})
-    rc, text = _run(r, _vcorpus([_bug(r)]), lambda cid: stub, cache_dir=cache)
-    assert rc == 3
-    assert "DEGRADED=verifier" in text
-    assert not cache.exists()
-
-
-def test_run_cache_keeps_pre_threshold_findings(tmp_path):
-    r = _eval_repo(tmp_path)
-    cache = tmp_path / "cache"
-    _run(r, _vcorpus([_bug(r)]), lambda cid: _StubLlm(_canned(FOO, 12, "not-real")),
-         cache_dir=cache)
-    (entry,) = list(cache.rglob("*.json"))
-    data = json.loads(entry.read_text())
-    assert data["findings"] == []
-    assert [(s["path"], s["line"], s["score"]) for s in data["scored"]] == [(FOO, 12, 0)]
-
-
-def test_run_cache_without_scored_is_a_miss_and_hit_prints_raw(tmp_path):
-    r = _eval_repo(tmp_path)
-    corpus = _vcorpus([_bug(r)])
-    cache = tmp_path / "cache"
-    stub = _StubLlm(_canned(FOO, 12, "real"))
-    _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    stub.calls.clear()
-    rc, hit = _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    assert stub.calls == []
-    assert f"  raw A {FOO}:12 score=100" in hit
-    (entry,) = list(cache.rglob("*.json"))
-    data = json.loads(entry.read_text())
-    del data["scored"]
-    entry.write_text(json.dumps(data))
-    _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    assert stub.calls
-
-
-def test_run_degraded_exit_3(tmp_path):
-    r = _eval_repo(tmp_path)
-    cache = tmp_path / "cache"
-    rc, text = _run(r, _vcorpus([_bug(r)]),
-                    lambda cid: _StubLlm(_canned(FOO, 12, "real"), raises={"review-agent-a"}),
-                    cache_dir=cache)
-    assert rc == 3
-    assert _last(text).endswith("degraded=1")
-    assert "DEGRADED=review-agent-a" in text
-    assert not cache.exists()
-
-
-def test_run_cache_reuse(tmp_path):
-    r = _eval_repo(tmp_path)
-    corpus = _vcorpus([_bug(r)])
-    cache = tmp_path / "cache"
-    stub = _StubLlm(_canned(FOO, 12, "real"))
-    rc, first = _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    assert rc == 0 and stub.calls
-    stub.calls.clear()
-    rc, second = _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    assert rc == 0 and stub.calls == []
-    assert _last(second).encode() == _last(first).encode()
-    _run(r, corpus, lambda cid: stub, cache_dir=None)
-    assert stub.calls
-    stub.calls.clear()
-    with open(r["root"] / ".claude/review-shared/_review-rubric.md", "ab") as fh:
-        fh.write(b"edit")
-    _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    assert stub.calls
-
-
-def _seq_factory(*canneds):
-    """One stub per run, in order, so each run can return a different review."""
-    stubs = [_StubLlm(c) for c in canneds]
-    it = iter(stubs)
-    return (lambda cid: next(it)), stubs
-
-
-def test_run_repeats_bug_hits_only_when_every_run_hits(tmp_path):
-    r = _eval_repo(tmp_path)
-    factory, _ = _seq_factory(_canned(FOO, 12, "real"), _canned(FOO, 90, "real"))
-    rc, text = _run(r, _vcorpus([_bug(r)]), factory, runs=2)
-    assert rc == 0
-    assert "case b1 bug MISS findings=1 file_only=0 runs_hit=1/2 FLAKY" in text
-    assert "runs=2 flaky=1" in text
-    assert _last(text).endswith("recall=0/1 false_alarms=0 clean_flagged=0/0 degraded=0")
-    factory, _ = _seq_factory(_canned(FOO, 12, "real"), _canned(FOO, 12, "real"))
-    rc, text = _run(r, _vcorpus([_bug(r)]), factory, runs=2)
-    assert "case b1 bug HIT findings=1 file_only=0 runs_hit=2/2\n" in text
-    assert "runs=2 flaky=0" in text and "recall=1/1" in _last(text)
-
-
-def test_run_repeats_clean_keeps_worst_run(tmp_path):
-    r = _eval_repo(tmp_path)
-    corpus = _vcorpus([_bug(r)], [_clean("c1", 13, r["fix2"])])
-    quiet = _canned(FOO, 3, "not-real")
-    factory, _ = _seq_factory(_canned(FOO, 12, "real"), _canned(FOO, 12, "real"),
-                              quiet, _canned(FOO, 3, "real"))
-    rc, text = _run(r, corpus, factory, runs=2)
-    assert rc == 0
-    assert "case c1 clean flagged=1 runs_flagged=1/2 FLAKY" in text
-    assert _last(text).endswith("recall=1/1 false_alarms=1 clean_flagged=1/1 degraded=0")
-
-
-def test_run_repeats_degraded_in_any_run_is_degraded(tmp_path):
-    r = _eval_repo(tmp_path)
-    stubs = [_StubLlm(_canned(FOO, 12, "real")),
-             _StubLlm(_canned(FOO, 12, "real"), raises={"review-agent-a"})]
-    it = iter(stubs)
-    rc, text = _run(r, _vcorpus([_bug(r)]), lambda cid: next(it), runs=2)
-    assert rc == 3
-    assert "DEGRADED=review-agent-a" in text and _last(text).endswith("degraded=1")
-
-
-def test_run_repeats_cache_one_entry_per_run(tmp_path):
-    r = _eval_repo(tmp_path)
-    corpus = _vcorpus([_bug(r)])
-    cache = tmp_path / "cache"
-    stub = _StubLlm(_canned(FOO, 12, "real"))
-    _run(r, corpus, lambda cid: stub, cache_dir=cache)
-    (first,) = list(cache.rglob("*.json"))
-    calls_one = len(stub.calls)
-    stub.calls.clear()
-    _run(r, corpus, lambda cid: stub, cache_dir=cache, runs=3)
-    assert len(stub.calls) == 2 * calls_one
-    names = sorted(p.name for p in cache.rglob("*.json"))
-    assert len(names) == 3 and first.name in names
-    assert sum(n.endswith(("-r2.json", "-r3.json")) for n in names) == 2
-    stub.calls.clear()
-    _run(r, corpus, lambda cid: stub, cache_dir=cache, runs=3)
-    assert stub.calls == []
-
-
-def test_run_repeats_rejects_zero_and_dry_run_scales(tmp_path):
-    r = _eval_repo(tmp_path)
-    with pytest.raises(re_.EvalUsageError):
-        _run(r, _vcorpus([_bug(r)]), lambda cid: None, runs=0)
-    _rc, one = _run(r, _vcorpus([_bug(r)]), lambda cid: None, dry_run=True)
-    _rc, two = _run(r, _vcorpus([_bug(r)]), lambda cid: None, dry_run=True, runs=2)
-    est = int(_last(one).split("=")[-1])
-    assert _last(two) == f"dry-run total est_calls={2 * est}"
-
-
-def test_run_canned_never_writes_cache(tmp_path, capsys):
-    r = _eval_repo(tmp_path)
-    corpus = _eval_corpus(r)
-    cpath = tmp_path / "corpus.json"
-    cpath.write_text(json.dumps(corpus))
-    fpath = tmp_path / "canned.json"
-    fpath.write_text(json.dumps(_canned_by_case()))
-    repo = str(r["root"])
-    rc = re_.main(["run", "--canned", str(fpath), "--repo", repo, "--corpus", str(cpath)])
-    assert rc == 0
-    assert "recall=1/2" in capsys.readouterr().out
-    assert not (r["root"] / "tools/postplan-harness/out/reviewer-eval/cache").exists()
-
-
-def test_run_unconfirmed_excluded(tmp_path):
-    r = _eval_repo(tmp_path)
-    canned = _canned_by_case()
-    seen = []
-
-    def factory(cid):
-        seen.append(cid)
-        return _StubLlm(canned[cid])
-
-    rc, text = _run(r, _eval_corpus(r), factory)
-    assert rc == 0
-    assert "u1" not in seen and sorted(seen) == ["b1", "b2", "c1"]
-    assert "excluded_unconfirmed=1" in text
-
-
-def test_run_subset_changes_c(tmp_path):
-    r = _eval_repo(tmp_path)
-    canned = _canned_by_case()
-    corpus = _eval_corpus(r)
-    _, full = _run(r, corpus, lambda cid: _StubLlm(canned[cid]))
-    _, sub = _run(r, corpus, lambda cid: _StubLlm(canned[cid]), case_ids={"b1"})
-    assert re_.parse_score_line(_last(sub)).c != re_.parse_score_line(_last(full)).c
-
-
-def test_run_unknown_case_id_usage_error(tmp_path, capsys):
-    r = _eval_repo(tmp_path)
-    corpus = _eval_corpus(r)
-    cpath = tmp_path / "corpus.json"
-    cpath.write_text(json.dumps(corpus))
-    fpath = tmp_path / "canned.json"
-    fpath.write_text(json.dumps(_canned_by_case()))
-    rc = re_.main(["run", "--canned", str(fpath), "--repo", str(r["root"]),
-                   "--corpus", str(cpath), "--cases", "nope"])
-    assert rc == 2
-    assert "nope" in capsys.readouterr().err
-    with pytest.raises(re_.EvalUsageError):
-        _run(r, corpus, lambda cid: _StubLlm({}), case_ids={"nope"})
-
-
-def test_run_dry_run_no_llm(tmp_path):
-    r = _eval_repo(tmp_path)
-
-    def factory(cid):
-        raise AssertionError("llm_factory must not be called in dry-run")
-
-    rc, text = _run(r, _eval_corpus(r), factory, dry_run=True)
-    assert rc == 0
-    assert "dry-run total est_calls=" in text
-    assert "case b1 bug dry gates=A,security" in text
-
-
-def test_smoke_stub_ok_and_failure(capsys):
-    assert re_.smoke(_StubLlm({"review-agent-a": [{"path": FOO, "line": 1, "body": "b"}]})) == 0
-    assert "smoke ok findings=1" in capsys.readouterr().out
-    assert re_.smoke(_StubLlm({}, raises={"review-agent-a"})) == 1
-    assert "smoke failed: llm-invalid-output: x" in capsys.readouterr().err
 
 
 def test_null_gh_rejects_unknown_call():
@@ -1146,7 +812,7 @@ def _write_baseline(root, hits):
 
 def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[3]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
     _commit_all(root, "change rubric")
     err = io.StringIO()
     assert re_.check_claim(root, base, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 1
@@ -1168,7 +834,7 @@ def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     # Only the base ref's baseline counts. A head that raises it still warns from a zero base,
     # and a head that lowers it to zero still blocks from a positive base.
     _write_baseline(root, 1)
-    (root / re_.REVIEW_SURFACE_PATHS[3]).write_text("three\n")
+    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("three\n")
     _commit_all(root, "positive baseline, rubric edit")
     err = io.StringIO()
     assert re_.check_claim(root, zero, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 0
@@ -1225,7 +891,7 @@ def test_check_claim_unchanged_skips_body_loader(tmp_path):
 def test_check_claim_regex_never_evals_body(tmp_path, monkeypatch):
     # The body is matched by regex only; passing it through str.format would expand {0}.
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[3]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
     _commit_all(root, "change rubric")
     monkeypatch.chdir(tmp_path)
     body = "$(touch PWNED) `touch PWNED` {0} {} %s {body.__class__}\n"

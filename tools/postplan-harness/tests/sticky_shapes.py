@@ -82,7 +82,6 @@ def pr3267_inputs(tmp_dir, v1="NOT READY", v2="READY WITH NOTES") -> dict:
 def render_sticky(inputs: dict) -> str:
     """Render the way `runner.py`'s `_post_sticky` closure does."""
     fid = inputs["fid"]
-    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     terminal = fidelity.terminal_line(
         fid.get("verdict_1"), fid.get("error_kind"), fid.get("remediation_sha"),
         fid.get("verdict_2"), fid.get("reviewed_tree_2"), fid.get("rounds_completed", 0))

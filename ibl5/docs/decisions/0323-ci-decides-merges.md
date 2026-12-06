@@ -1,6 +1,6 @@
 ---
 description: CI alone decides merges. Post-plan arms every PR it opens, review and one fix round stay advisory, and the owner's approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards move into the Meta checks job.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 ---
 
 # ADR-0323: CI decides merges
@@ -70,3 +70,7 @@ It retires the owner-approval hold path of [ADR-0251](0251-owner-approve-script.
 ## Addendum 2026-12-06: arming waits for a passing plan-fidelity verdict
 
 Post-plan no longer arms every PR it opens. It arms only when the selected plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner, and disarms a PR an earlier run armed. Rebase-only runs no full review. It reads the verdict on the PR's last harness-posted sticky, and it holds when a small review of the files both the PR and the new master commits changed finds an important problem. The red-CI rescue also runs the interdiff code review over the files its CI fix changed and holds on any important finding. A run that declines to arm rewrites a sticky that still reads as passing. `bin/pr-triage` keeps its `VERDICT-HELD` bucket from ADR-0069, without the per-reason tokens, so the triage sweep arms only a passing, armed sticky. Once a PR is armed, required CI checks and the `human-approved` label on a UI diff still decide the merge, as this ADR states.
+
+## Addendum 2026-12-07: the slim review seat replaces the verdict gate
+
+ADR-0328 replaces the 2026-12-06 arming rule above. Post-plan now arms unless the slim review seat holds the PR. The seat holds on an important finding or when it ran degraded, and it writes a `slim-review` hold line on the sticky. Rebase-only and the red-CI rescue read that line on the last sticky instead of the plan-fidelity verdict, and their small reviews now run on the slim seat. A sticky with no hold line arms, where the 2026-12-06 rule held a PR with no verdict. Once a PR is armed, required CI checks and the `human-approved` label on a UI diff still decide the merge.

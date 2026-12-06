@@ -39,8 +39,7 @@ def test_record_omitted_without_held_decision_or_diff_id():
 
 def _sticky(decision, diff_id=DIFF):
     fid = {"verdict_1": "READY", "error_kind": None, "reviewed_tree": TREE,
-           "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None,
-           "selected": "READY"}
+           "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None}
     return fidelity.compose_sticky(
         "REBASE=clean (HEAD already contains origin/master)",
         "CI: local verification pass; GitHub checks are watched after this comment",

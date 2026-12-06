@@ -542,7 +542,7 @@ h_eq "test-paths-skipped: no lines" "" "$OUT"
 # --- repeated identical removals (backlog#1867) ------------------------------
 
 # bad_keys <out>: count REMOVED-GUARD keys that miss the consumer regex used by
-# tools/postplan-harness/harness/removed_guards.py and bin/lib/pr-armable.sh.
+# the former removed-guards classifier.
 # The consumer regex is ^[a-z-]+@[^#\s]+#[0-9a-f]{8}$; the grep below spells
 # \s as [:space:] because BSD grep -E has no \s.
 bad_keys() {

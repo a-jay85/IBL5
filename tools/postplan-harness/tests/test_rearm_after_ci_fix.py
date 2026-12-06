@@ -202,18 +202,17 @@ def test_rearm_held16_fix_green_rc0_arms_and_deletes_flag(monkeypatch, tmp_path)
     sticky_bodies = [a["body"] for a in _actions(out) if a["action"] == "pr_sticky_verdict"]
     assert "review notes re-evaluated" in sticky_bodies[-1]
     assert "phase6.5: HELD — (16)" in audit
-    assert "phase7 re-arm advisory: ARMED" in audit
+    assert "phase7 re-arm: ARMED" in audit
     assert res.terminal.name == "SHIPPED_ARMED"
 
 
 def test_rearm_held16_post_fix_rc1_stays_held_flag_kept(monkeypatch, tmp_path):
     res, out, fx, flag, _ = _scenario(monkeypatch, tmp_path, meta_checks_post_rc_after_fix=1)
     assert res.arm.armed is False
-    assert res.rearm == {"outcome": "held", "post_fix_meta_rc": 1, "holds": [16],
-                         "armed": True}
+    assert res.rearm == {"outcome": "held", "post_fix_meta_rc": 1, "holds": [16]}
     assert os.path.exists(flag)
     _ends_armed_after_disarm(out)
-    assert "phase7 re-arm advisory: HELD — (16)" in _audit(out)
+    assert "phase7 re-arm: HELD — (16)" in _audit(out)
 
 
 def test_rearm_held16_cleared_but_plan_auto_merge_false_holds_on_7(monkeypatch, tmp_path):
@@ -226,7 +225,7 @@ def test_rearm_held16_cleared_but_plan_auto_merge_false_holds_on_7(monkeypatch, 
     assert res.rearm["holds"] == [7]
     assert not os.path.exists(flag)
     _ends_armed_after_disarm(out)
-    assert "phase7 re-arm advisory: HELD — (7)" in audit
+    assert "phase7 re-arm: HELD — (7)" in audit
     assert "re-arm: HELD — (16)" not in audit
 
 
@@ -400,25 +399,3 @@ def test_every_fix_loop_push_runs_before_push():
     assert len(pushes) >= 2
     for i in pushes:
         assert any("before_push()" in ln for ln in lines[max(0, i - 4):i]), lines[i]
-
-
-# ---------------------------------------------------------------------------
-# The re-arm follows the selected plan-fidelity verdict
-# ---------------------------------------------------------------------------
-
-def test_rearm_holds_on_not_ready_rereview(monkeypatch, tmp_path):
-    res, out, fx, flag, _ = _scenario(
-        monkeypatch, tmp_path, meta_checks_post_rc_after_fix=0,
-        fidelity_verdict_1="READY", fidelity_verdict_2="NOT READY")
-    assert res.rearm["armed"] is False
-    assert "pr_merge_auto" not in _acts(out)
-    assert "plan-fidelity verdict NOT READY" in _audit(out)
-
-
-def test_rearm_arms_on_ready_rereview_replacing_not_ready(monkeypatch, tmp_path):
-    res, out, fx, flag, _ = _scenario(
-        monkeypatch, tmp_path, meta_checks_post_rc_after_fix=0,
-        fidelity_verdict_1="NOT READY", fidelity_verdict_2="READY")
-    assert res.rearm["armed"] is True
-    _ends_armed_after_disarm(out)
-    assert "arm: ARMED PR" in _audit(out)

@@ -128,12 +128,6 @@ def test_restart_removes_stale_verdict_file(stacked):
     assert not stacked.verdict.exists()
 
 
-def test_restart_pass_forces_full_review():
-    a, b = object(), object()
-    assert runner._review_reuse(a, b, 1) == (None, None)
-    assert runner._review_reuse(a, b, 0) == (a, b)
-
-
 def test_record_stacked_child_fails_closed():
     sc = runner.StackedChildAdopted("phase7", CHILD_SHA, (41,), "ev")
     res = types.SimpleNamespace()

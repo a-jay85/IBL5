@@ -18,7 +18,7 @@ import time
 
 from .state import HarnessError
 from . import body_edits, llm_calls
-from . import fidelity_filefix, rules_budget_carveout
+from . import fidelity_filefix, rules_budget_carveout, slim_review
 from . import schemas
 from . import hold_text
 from .classify import strip_runner_blocks
@@ -187,7 +187,7 @@ LOCAL_GATE_PATH_PREFIXES = GATE_OWNING_PREFIXES + (
     ".claude/hooks/",                    # project-scoped hooks, absent today
     ".claude/settings",                  # settings.json, settings.local.json
     ".claude/skills/post-plan/",         # post-plan skill prose
-    ".claude/agents/pr-second-reviewer.md",  # the seat; second_review.py sits under tools/postplan-harness/
+    ".claude/agents/pr-slim-reviewer.md",  # the seat; slim_review.py sits under tools/postplan-harness/
     "bin/pre-commit-hook",
     "bin/pre-push-adr-hook",
     "bin/run-meta-checks-local",
@@ -975,8 +975,8 @@ def remediate(llm, gitad, out_dir: str, worktree: str, packet_dir: str,
     escalates it across rounds. `work_list` is the tagged union of machine-fixable
     arming holds; omitted, it falls back to the verdict findings alone. `outcome` is an
     out-dict the runner reads for the round record -- the return stays `str | None` so
-    no existing call site changes. `withheld` holds finding texts the runner decided itself
-    (`unplanned_scope.partition`). They are cut from the verdict this fixer reads.
+    no existing call site changes. `withheld` holds finding texts the runner decided itself;
+    they are cut from the verdict this fixer reads.
     `prior_denial` is the tail of a local-gate denial that refused this round's previous attempt; the runner reset the tree and the body before this call.
     """
     log = log or _noop_log
@@ -2048,45 +2048,6 @@ def _sticky_prior_verdict(sticky_body: str) -> str | None:
     return None
 
 
-ARMING_VERDICT_RE = re.compile(r"^(READY WITH NOTES|NOT READY|READY)\b")
-# A run that declines to arm writes this line into a sticky that still reads as passing.
-ARM_HELD_MARKER = "<!-- postplan-arm-held -->"
-
-
-def verdict_allows_arm(verdict: str | None) -> bool:
-    """True only for a passing plan-fidelity verdict (READY or READY WITH NOTES).
-
-    None (no review, degraded reviewer), NOT READY and every unknown value hold the PR.
-    """
-    return verdict in CARRY_FORWARD_VERDICTS
-
-
-def sticky_arming_verdict(sticky_body: str | None) -> str | None:
-    """The verdict on the PR's last posted sticky, for arming without a fresh review.
-
-    Reads the last non-blank line before the LAST STICKY_MARKER line, accepts the plain
-    and the `(re-review)` forms, and matches by prefix with READY WITH NOTES tried first.
-    Returns READY, READY WITH NOTES, NOT READY, or None for any other shape.
-    """
-    if not sticky_body:
-        return None
-    lines = sticky_body.splitlines()
-    if any(line.strip() == ARM_HELD_MARKER for line in lines):
-        return None
-    marker_at = -1
-    for i, line in enumerate(lines):
-        if STICKY_MARKER in line:
-            marker_at = i
-    if marker_at < 0:
-        return None
-    last = next((ln.strip() for ln in reversed(lines[:marker_at]) if ln.strip()), None)
-    if last is None:
-        return None
-    last = last.replace("(re-review)", "").strip()
-    m = ARMING_VERDICT_RE.match(last)
-    return m.group(1) if m else None
-
-
 def diff_patch_id(diff: str) -> str:
     """`git patch-id --verbatim` of the diff under review, or "" when none can be computed.
 
@@ -2289,33 +2250,15 @@ def linkify_refs(text: str) -> str:
 _WATCH_LABEL = "**Watch:**"
 
 
-def _watch_with_kept(row: str, kept_titles) -> str:
-    """`**Watch:**` plus one count clause for the kept changes. A `none` value is replaced outright.
-
-    The PR body's kept-unplanned block lists each change in full. Watch only points there, so
-    the Discord merge DM still flags kept changes without repeating every finding.
-    """
-    value = row[len(_WATCH_LABEL):].strip()
-    n = len(tuple(kept_titles))
-    noun = "change" if n == 1 else "changes"
-    clauses = [f"{n} kept unplanned {noun}, listed under Kept unplanned changes in the PR body"]
-    if value and value.rstrip(".").lower() != "none":
-        clauses.insert(0, value)
-    return f"{_WATCH_LABEL} " + "; ".join(clauses)
-
-
-def digest_rows_for_display(digest: list, fid: dict, kept_titles=()) -> list:
+def digest_rows_for_display(digest: list, fid: dict) -> list:
     """The five digest rows exactly as the sticky prints them, remediation suffix included.
 
     Shared by compose_sticky and the runner's PR-body write so the two cannot disagree.
-    `kept_titles` names the changes Phase 5.5 kept. Watch is the row a human reads to veto.
     """
     rows = list(digest)[:5]
     sha = (fid or {}).get("remediation_sha")
     if sha and len(rows) == 5:
         rows[4] = rows[4] + f" (post-plan remediation: {sha})"
-    if kept_titles and len(rows) == 5 and rows[2].startswith(_WATCH_LABEL):
-        rows[2] = _watch_with_kept(rows[2], kept_titles)
     return rows
 
 
@@ -2324,31 +2267,12 @@ _TERMINAL_WORD_RE = re.compile(r"^(NOT READY|READY WITH NOTES|READY)\b")
 _BODY_ONLY_SHA = "body-only"
 
 
-KEPT_SCOPE_HEADING = "### Kept new scope (you asked for this)"
-
-
-def owner_scope_terminal(fid: dict) -> str:
-    """The terminal line for an owner-quoted kept-scope verdict; "" otherwise."""
-    fid = fid or {}
-    word = fid.get("posted_verdict")
-    if word not in ("READY", "READY WITH NOTES") or not fid.get("kept_owner_scope"):
-        return ""
-    return (f"{word} — the only blocking findings are new scope you asked for; "
-            "each one is listed under Kept new scope")
-
-
 def sticky_terminal(fid: dict) -> str:
     fid = fid or {}
-    return owner_scope_terminal(fid) or terminal_line(
+    return terminal_line(
         fid.get("verdict_1"), fid.get("error_kind"), fid.get("remediation_sha"),
         fid.get("verdict_2"), fid.get("reviewed_tree_2"), fid.get("rounds_completed", 0),
         fix_round_sha=_fix_round_sha(fid))
-
-
-def _kept_scope_line(item: dict) -> str:
-    def clean(s):
-        return " ".join(str(s or "").replace("`", "'").split())
-    return f"- `{clean(item.get('title'))}` (you said: `{clean(item.get('quote'))}`)"
 
 
 def _terminal_verdict_word(terminal: str) -> str | None:
@@ -2475,12 +2399,44 @@ def _status_sections(fid: dict, final_word: str | None) -> list[str]:
     return gate_hold + out
 
 
+def _slim_item(text: str) -> str:
+    """One finding as one escaped line: no marker, no HTML comment, no digest heading."""
+    line = _escape_quoted(" ".join(str(text).split()))
+    return line.replace("<!--", "&lt;!--")
+
+
+def _slim_block(slim: dict) -> list:
+    """The slim review's findings: important ones in the open, nits collapsed."""
+    important = list(slim.get("important") or ())
+    nits = list(slim.get("nits") or ())
+    if slim.get("degraded"):
+        out = [f"**Important findings:** review did not complete "
+               f"({_slim_item(slim['degraded'])})"]
+    elif important:
+        out = [f"**Important findings ({len(important)}):**"]
+        out.extend(f"- {_slim_item(i)}" for i in important)
+    else:
+        out = ["**Important findings:** none"]
+    if nits:
+        out.extend(["", f"<details><summary>Nits ({len(nits)})</summary>", ""])
+        out.extend(f"- {_slim_item(n)}" for n in nits)
+        out.extend(["", "</details>"])
+    out.append("")
+    return out
+
+
 def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                    digest: list, excerpt: str, terminal: str, *,
                    diff_id: str = "", plan_hash: str = "", own_id: str = "",
                    posted_at: str = "", reused_from: dict | None = None,
-                   fix_round_line: str = "", conflict_section: str = "") -> str:
+                   fix_round_line: str = "", conflict_section: str = "",
+                   slim: dict | None = None) -> str:
     """The full sticky comment body, marker last.
+
+    `slim` is the slim reviewer's record (harness.slim_review.parse). When given, it sets
+    the banner verdict and hold word, adds the findings block above the merge digest, drops
+    the reviewer-verdict excerpt, and adds the slim hold line to the audit trail. Without it
+    the output is unchanged.
 
     Ordering is a contract, not a style: every non-label line sits above `### Merge digest`
     or after the `---` that ends it. The machine-read audit trail sits after `---`, so
@@ -2507,16 +2463,16 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     # two can never disagree. The round lookup above stays as the fallback for a terminal
     # line that does not open with a verdict word.
     verdict_word = _terminal_verdict_word(terminal) or verdict_word
+    slim_holds = slim is not None and bool(slim.get("important") or slim.get("degraded"))
+    if slim is not None:
+        verdict_word = "NOT READY" if slim_holds else "READY"
 
     banner = f"**{verdict_word}**"
     if findings_round and findings_round <= len(rounds):
         banner += f" (re-review, round {findings_round})"
     if posted_at:
         banner += f" — {posted_at}"
-    if verdict_allows_arm((fid or {}).get("selected")):
-        banner += " · auto-merge armed"
-    else:
-        banner += " · auto-merge held"
+    banner += " · auto-merge held" if slim_holds else " · auto-merge armed"
     out = [banner, ""]
 
     status = []
@@ -2526,8 +2482,8 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         status.append(ci_line)
     if fix_round_line:
         status.append(fix_round_line)
-    # These notes are advisory. The plan-fidelity verdict alone decides arming. The bullet
-    # text is plain words for people; the machine reason goes to the audit trail.
+    # Holds are advisory: the merge is armed regardless. The bullet text is plain words for
+    # people; the machine reason goes to the audit trail.
     holds = list(getattr(decision, "holds", []) or []) if decision is not None else []
     if holds:
         status.append("Advisory review notes (these do not hold the merge):")
@@ -2539,8 +2495,12 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         # Display-only block from harness.conflict_report: escaped, so it cannot form the
         # marker, a second digest heading or a verdict line. It changes no hold.
         out.extend([conflict_section, ""])
+    if slim is not None:
+        out.extend(_slim_block(slim))
 
     visible, coverage = _shape_excerpt(excerpt)
+    if slim is not None:
+        visible = ""
     cr_line = _code_review_line(fid.get("code_review"))
     if cr_line:
         out.extend([cr_line, ""])
@@ -2551,21 +2511,16 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                     "</details>"])
     elif visible:
         out.append(visible)
-    elif not excerpt:
+    elif not excerpt and slim is None:
         out.append(f"(no verdict file: {fid.get('error_kind')})")
     nums = fid.get("backlog_issue_numbers") or []
     if nums and not fid.get("filed_notes"):
         out.append("**Backlog issues filed:** " + ", ".join(
             _backlog_link(f"a-jay85/IBL5-backlog#{n}", n) for n in nums))
 
-    kept_scope = fid.get("kept_owner_scope") or []
-    if kept_scope and fid.get("posted_verdict") in ("READY", "READY WITH NOTES"):
-        out.extend(["", KEPT_SCOPE_HEADING])
-        out.extend(_kept_scope_line(k) for k in kept_scope)
     out.append("")
     out.append(MERGE_DIGEST_HEADING)
-    out.extend(digest_rows_for_display(digest, fid,
-                                       kept_titles=(fid or {}).get("kept_unplanned") or ()))
+    out.extend(digest_rows_for_display(digest, fid))
 
     # The digest block must END here. `_digest_labels` in bin/digest-dm-build folds every
     # later non-label, non-blank line into the LAST label's value until it hits a heading
@@ -2586,8 +2541,10 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         if own_id and re.fullmatch(r"[0-9a-f]{40}", own_id):
             out.append(f"**Own change:** {own_id}")
         record = machine_hold_record(holds, diff_id)
-        if record and verdict_allows_arm((fid or {}).get("selected")):
+        if record:
             out.append(record)
+    if slim is not None:
+        out.append(slim_review.hold_line(slim))
     if plan_hash:
         out.append(f"**Plan hash:** {plan_hash}")
     for c in holds:

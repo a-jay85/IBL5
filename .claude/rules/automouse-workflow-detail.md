@@ -19,7 +19,7 @@ Two **optional** line-1 fields let a plan declare *when it is done*, so `/post-p
 
 **`evidence:`** is a **single line** (not a YAML block list) of comma-separated repo-relative path tokens. Surrounding whitespace is ignored. It needs **one token minimum**, and each token must appear in the PR's changed-file list at post-plan time. Name the **deliverable artifacts**, never Verification Matrix rows.
 
-**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. `auto_merge: false` holds no merge. A NOT READY or missing plan-fidelity verdict leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a PR.
+**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. `auto_merge: false` holds no merge. An important slim-review finding or a degraded seat leaves the PR unarmed and held for the owner (ADR-0328). Once armed, only required checks, plus human-signoff on UI diffs, hold a PR.
 
 **Malformed values fail at authoring time**, before a run is spent. `bin/check-plan` `[K]` names the specific defect. Unknown keys stay **silently ignored**. This adds two *recognised* keys and no reject-unknown-key rule.
 
@@ -75,7 +75,7 @@ Each stop writes a `YYYY-MM-DD-env-stop-<slug>.md` report. Post-plan exit 76 (Gi
 
 ## Post-plan cap-kill hold
 
-Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINING_SECS`) and `should_hold_postplan_disposal()`: a cap-killed OPEN PR whose Phase 5.5 verdict predates the run is held in `queue/`; `notify_postplan_hold()` DMs the PR URL. Locked by `bin/test-automouse-postplan-disposition`.
+Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINING_SECS`) and `should_hold_postplan_disposal()`: a cap-killed OPEN PR with no `/tmp/post-plan-fidelity-verdict-<pr>.md` newer than the run is held in `queue/`. The harness stopped writing that file with ADR-0328, so every cap-killed open PR now holds; `notify_postplan_hold()` DMs the PR URL. Locked by `bin/test-automouse-postplan-disposition`.
 
 ## Skip fixer
 

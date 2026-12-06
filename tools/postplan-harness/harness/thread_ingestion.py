@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 
 from .fidelity import (GATE_EDIT_DENY_TEXT, GATE_OWNING_PREFIXES, REMEDIATION_ALLOWED_TOOLS,
                        REMEDIATION_DENIED_TOOLS, _norm_title, denied_gate_edits)
@@ -224,30 +223,15 @@ def fixed_body(sha: str, reason: str) -> str:
     return f"Fixed in {sha} - {reason}"
 
 
-def body_save_dir(out_dir, kind: str, cid) -> str:
-    """A fresh dir under out_dir/kind for one PR body restore. restore_pr_body always writes
-    the same file name (fix_round.BODY_DISCARD_BASENAME, mode "w"), so each restore gets its own dir."""
-    safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid))
-    base = os.path.join(out_dir, kind, f"thread-{safe}")
-    path, n = base, 1
-    while os.path.exists(path):  # restore_pr_body overwrites, so never reuse a dir
-        n += 1
-        path = f"{base}-{n}"
-    return path
-
-
 def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push, model="sonnet",
                        info: dict | None = None, defer: list | None = None,
-                       timeout: int | None = None, body_out_dir=None) -> str:
+                       timeout: int | None = None) -> str:
     """Evaluate and action one review thread. Returns 'fixed', 'declined', or 'skipped'.
 
     A DECLINE with category gate-path returns 'skipped' and sets info["gate_hold"].
     A DECLINE carrying a valid follow-up files a backlog issue after its thread resolves.
     With `defer` set, the resolve reply (and any follow-up) is appended to `defer` as a dict instead of posted;
     with `timeout` set, it bounds the fixer session.
-    With `body_out_dir` set, the PR body is read before the fixer runs and written back whenever
-    this returns 'declined' or 'skipped', or raises before the push succeeds; the replaced text
-    is saved under `body_out_dir`.
     """
     cid = thread.get("commentId")
     path = thread.get("path") or ""
@@ -271,129 +255,96 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
 
     prompt = thread_prompt(thread, file_excerpt)
 
-    body_snap = None
-    if body_out_dir is not None:  # one live body read per thread, before the fixer can edit it
-        from . import fix_round  # local import: fix_round imports this module at top level
-        body_snap = fix_round.snapshot_pr_body(gh, pr, log)
+    # Step 1: call the LLM
+    try:
+        kw = {"timeout": timeout} if timeout is not None else {}
+        text = llm.call_tooled(
+            PURPOSE, model, prompt,
+            cwd=worktree,
+            allowed_tools=REMEDIATION_ALLOWED_TOOLS,
+            denied_tools=REMEDIATION_DENIED_TOOLS,
+            **kw,
+        )
+    except HarnessError as e:
+        log(f"thread {cid}: LLM error {e}")
+        return "skipped"
 
-    restored = False
+    # Step 2: parse verdict
+    try:
+        verdict_obj = extract_json(text)
+    except (ValueError, TypeError):
+        verdict_obj = None
 
-    def _restore_body() -> None:
-        """Put back the pre-fixer PR body, once. Every path that drops the fixer's work calls this."""
-        nonlocal restored
-        if body_snap is None or restored:
-            return
-        restored = True
-        from . import fix_round
-        body_res = fix_round.restore_pr_body(
-            gh, pr, body_snap, out_dir=body_save_dir(body_out_dir, "soft-drop-bodies", cid), log=log)
-        log(f"thread {cid}: soft drop PR body restore: restored={body_res.get('restored')} "
-            f"reason={body_res.get('reason', '')}")
-        if info is not None:
-            info["pr_body"] = body_res
+    if not isinstance(verdict_obj, dict):
+        log(f"thread {cid}: unparsable verdict (not a dict)")
+        return "skipped"
 
-    keep_fix = False  # set once the fixer's commit is pushed
-    try:  # any exit before that, even a usage pause, puts the PR body back
-        # Step 1: call the LLM
-        try:
-            kw = {"timeout": timeout} if timeout is not None else {}
-            text = llm.call_tooled(
-                PURPOSE, model, prompt,
-                cwd=worktree,
-                allowed_tools=REMEDIATION_ALLOWED_TOOLS,
-                denied_tools=REMEDIATION_DENIED_TOOLS,
-                **kw,
-            )
-        except HarnessError as e:
-            log(f"thread {cid}: LLM error {e}")
-            _restore_body()
-            return "skipped"
+    verdict = verdict_obj.get("verdict")
+    reason = (verdict_obj.get("reason") or "").strip()
 
-        # Step 2: parse verdict
-        try:
-            verdict_obj = extract_json(text)
-        except (ValueError, TypeError):
-            verdict_obj = None
+    if verdict not in VERDICTS or not reason:
+        log(f"thread {cid}: invalid verdict {verdict!r} or empty reason")
+        return "skipped"
 
-        if not isinstance(verdict_obj, dict):
-            log(f"thread {cid}: unparsable verdict (not a dict)")
-            _restore_body()
-            return "skipped"
+    if info is not None:
+        info.update(verdict=verdict, reason=reason, category=verdict_obj.get("category"))
 
-        verdict = verdict_obj.get("verdict")
-        reason = (verdict_obj.get("reason") or "").strip()
-
-        if verdict not in VERDICTS or not reason:
-            log(f"thread {cid}: invalid verdict {verdict!r} or empty reason")
-            _restore_body()
-            return "skipped"
-
-        if info is not None:
-            info.update(verdict=verdict, reason=reason, category=verdict_obj.get("category"))
-
-        # Step 3: DECLINE. A gate-path decline is a HOLD: never resolve it, so the thread
-        # keeps holding arming condition (11). run_thread_ingestion posts the marker reply.
-        if verdict == "DECLINE":
-            _restore_body()
-            if verdict_obj.get("category") == GATE_HOLD_CATEGORY:
-                if info is not None:
-                    info["gate_hold"] = True
-                log(f"thread {cid}: gate-path decline; thread held open for a human")
-                return "skipped"
-            category = verdict_obj.get("category")
-            if thread.get("label") in NON_HOLDING_LABELS and category not in WONT_FIX_CATEGORIES:
-                log(f"thread {cid}: {thread.get('label')} decline with category {category!r} "
-                    "is not an allowed won't-fix category; thread left open")
-                return "skipped"
-            followup = followup_from_verdict(verdict_obj)
-            if defer is not None:
-                entry = {"comment_id": cid, "kind": "declined", "reason": reason}
-                if followup:
-                    entry.update(followup=followup, path=path, line=line)
-                defer.append(entry)
-            else:
-                gh.resolve_review_thread(pr, cid, declined_body(reason))
-                if followup:
-                    file_declined_followup(gh, pr, cid, path, line, followup, reason, log)
-            return "declined"
-
-        # Step 4: FIX
-        pre = git.head()
-        sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
-        if sha == "":
-            log(f"thread {cid}: FIX verdict but no edits")
-            _restore_body()
-            return "skipped"
-
-        hits = denied_gate_edits(git.changed_files(f"{sha}^"))
-        if hits:
-            # Soft drop: undo the local commit and leave the thread open so arming
-            # condition (11) holds the PR for a human. Fail closed if the undo did not
-            # land, so the next thread's push() can never carry a gate edit.
-            _restore_body()  # before the undo, so a failed undo still restores
-            err = git.drop_commit(pre)
-            if err or git.head() != pre:
-                raise HarnessError(
-                    "gate-path-edit",
-                    f"thread {cid}: gate edit in {', '.join(hits)}; undo to {pre[:12]} failed: "
-                    f"{err or 'HEAD mismatch'}")
-            log(f"thread {cid}: fix touches gate path {', '.join(hits)}; dropped, thread left unresolved")
+    # Step 3: DECLINE. A gate-path decline is a HOLD: never resolve it, so the thread
+    # keeps holding arming condition (11). run_thread_ingestion posts the marker reply.
+    if verdict == "DECLINE":
+        if verdict_obj.get("category") == GATE_HOLD_CATEGORY:
             if info is not None:
-                info["dropped"] = True
+                info["gate_hold"] = True
+            log(f"thread {cid}: gate-path decline; thread held open for a human")
             return "skipped"
-
-        pushed = push()
-        keep_fix = True  # the fix reached the PR, so its body edit stays
-        sha = pushed or sha
-
+        category = verdict_obj.get("category")
+        if thread.get("label") in NON_HOLDING_LABELS and category not in WONT_FIX_CATEGORIES:
+            log(f"thread {cid}: {thread.get('label')} decline with category {category!r} "
+                "is not an allowed won't-fix category; thread left open")
+            return "skipped"
+        followup = followup_from_verdict(verdict_obj)
         if defer is not None:
-            defer.append({"comment_id": cid, "kind": "fixed", "reason": reason, "local_sha": sha})
+            entry = {"comment_id": cid, "kind": "declined", "reason": reason}
+            if followup:
+                entry.update(followup=followup, path=path, line=line)
+            defer.append(entry)
         else:
-            gh.resolve_review_thread(pr, cid, fixed_body(sha, reason))
-        return "fixed"
-    finally:
-        if not keep_fix:
-            _restore_body()
+            gh.resolve_review_thread(pr, cid, declined_body(reason))
+            if followup:
+                file_declined_followup(gh, pr, cid, path, line, followup, reason, log)
+        return "declined"
+
+    # Step 4: FIX
+    pre = git.head()
+    sha = commit(f"fix(review): address thread {cid} - {reason[:60]}")
+    if sha == "":
+        log(f"thread {cid}: FIX verdict but no edits")
+        return "skipped"
+
+    hits = denied_gate_edits(git.changed_files(f"{sha}^"))
+    if hits:
+        # Soft drop: undo the local commit and leave the thread open so arming
+        # condition (11) holds the PR for a human. Fail closed if the undo did not
+        # land, so the next thread's push() can never carry a gate edit.
+        err = git.drop_commit(pre)
+        if err or git.head() != pre:
+            raise HarnessError(
+                "gate-path-edit",
+                f"thread {cid}: gate edit in {', '.join(hits)}; undo to {pre[:12]} failed: "
+                f"{err or 'HEAD mismatch'}")
+        log(f"thread {cid}: fix touches gate path {', '.join(hits)}; dropped, thread left unresolved")
+        if info is not None:
+            info["dropped"] = True
+        return "skipped"
+
+    pushed = push()
+    sha = pushed or sha
+
+    if defer is not None:
+        defer.append({"comment_id": cid, "kind": "fixed", "reason": reason, "local_sha": sha})
+    else:
+        gh.resolve_review_thread(pr, cid, fixed_body(sha, reason))
+    return "fixed"
 
 
 def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, *, commit, push, model="sonnet",
@@ -450,7 +401,7 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
         try:
             outcome = disposition_thread(thread, llm, git, worktree, pr, gh, log,
                                          commit=_tracked_commit, push=_tracked_push, model=model,
-                                         info=thread_info, body_out_dir=out_dir)
+                                         info=thread_info)
         except HarnessError as e:
             if e.kind != "thread-resolve-failed":
                 raise

@@ -11,7 +11,6 @@ THR_RECORD_RE='^<!-- pr-ready-holds: v1 diff=([0-9a-f]{40}) held=([0-9]+(:[A-Z][
 # thr_is_text_hold <token>: 0 only for a deterministic body-text hold.
 thr_is_text_hold() {
     case "$1" in
-        20) return 0 ;;
         18:MISSING|18:MALFORMED) return 0 ;;
         *) return 1 ;;  # non-text hold: never re-armable
     esac
@@ -49,7 +48,6 @@ thr_decide() {
     done
     [ -z "$ui_hold" ] || { echo "NOARM ui-hold"; return 0; }
     [ -z "$(pr_merge_danger_hold "$body")" ] || { echo "NOARM merge-danger-still-held"; return 0; }
-    [ -z "$(pr_removed_guards_hold "$body" "$flagged")" ] || { echo "NOARM removed-guards-still-held"; return 0; }
     echo "ARM cleared=$held"
 }
 

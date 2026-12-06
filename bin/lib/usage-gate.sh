@@ -48,8 +48,12 @@ usage_zone_pct() {  # <json>
 # While it is in force and usage is below 100%, usage_zone says normal and
 # usage_pace_verdict says go, so the weekly drain and stop zones and the pace line
 # stop braking. At 100% or more usage_zone says stop anyway.
+# IBL5_USAGE_BURN_DEADLINE_OFF=1 makes this caller ignore the file. bin/burndown-loop
+# exports it, so the loop and its batches keep the weekly limits while the file lifts
+# them for every other session.
 usage_burn_deadline() {
     local f d rs now="${2:-}"
+    [ "${IBL5_USAGE_BURN_DEADLINE_OFF:-}" = 1 ] && return 0
     case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
     f="$(usage_state_dir)/burn-deadline"
     [ -r "$f" ] || return 0

@@ -2218,6 +2218,11 @@ test_zone_burn_deadline_normal() {
     assert_eq burn_zone:drain-without drain "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
     printf '%s\n' "$(( real + 60 * 3600 ))" > "$f"
     assert_eq burn_zone:normal-with normal "$(gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
+    # bin/burndown-loop exports IBL5_USAGE_BURN_DEADLINE_OFF=1 to keep the weekly limits.
+    assert_eq burn_zone:off-keeps-drain drain \
+        "$(IBL5_USAGE_BURN_DEADLINE_OFF=1 gate_run "usage_zone '$(pace_json 0 95 "$rs")'")"
+    assert_eq burn_zone:off-helper-empty "" \
+        "$(IBL5_USAGE_BURN_DEADLINE_OFF=1 gate_run "usage_burn_deadline '$(pace_json 0 95 "$rs")'")"
     # 100% means the week is used up. A burn deadline never calls that normal.
     assert_eq burn_zone:full-is-stop stop "$(gate_run "usage_zone '$(pace_json 0 100 "$rs")'")"
     assert_eq burn_zone:over-full-is-stop stop "$(gate_run "usage_zone '$(pace_json 0 100.5 "$rs")'")"

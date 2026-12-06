@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect never reads it; load only when editing the contract.
-last_verified: 2026-11-20
+last_verified: 2026-12-06
 ---
 
 Read-on-demand companion to `_architect-contract.md` (the plan-architect's output contract). This file holds the incident callbacks, counter-examples, procedure elaboration, and extended rationale for each operative rule in the spine. The plan-architect never reads it — the spine's pointer lines name the specific section to open when editing the contract.
@@ -315,3 +315,13 @@ The fix is a pointer to a durable check. The gate generates nothing. The row nam
 That is as far as a lint can go. It shows the check mentions the token, and it cannot show the check asserts the token is absent. A harness that greps for the token to prove it is present passes too. A bare runner such as `vendor/bin/phpunit --filter X`, `npx vitest` or `go test ./...` names no file to read, so it never counts. Name the test file instead. A harness that holds the assertion only by calling another file also fails the gate, so name the file that holds it. Auto-generating tests from matrix rows was rejected: the row is prose, and a generated test would pin the grep rather than the behaviour.
 
 The detector is deliberately narrow. The 2026-10-20 corpus scan over `~/claude-plans/*.md` found 326 `post-impl` CLI rows with a negated grep, 251 of them without a durable token. The `grep -c ... = 0` form (140 rows) and the `test -z "$(grep ...)"` form (20 rows) were sampled and found dominated by `git diff | grep -c` diff-hygiene counts and mixed presence-and-absence checks, so they are out of scope for the gate. Docs-only negated greps (about 51 of the 251) are in scope: a wording-absence check regresses the same way a symbol-absence check does, and the opt-out tag costs one clause.
+
+## Parser tool naming
+
+The contract bullet **Name the parser tool** exists because four plans patched a hand-rolled shell, argv or secret parser and never weighed an off-the-shelf one: `discord-dm-detector-arith-bypass-1970`, `plan-row-xargs-ci-needs-1972`, `perm-check-quoted-flags-1998` and `claude-cli-gate-quoting-gaps-2061`. Two later plans did weigh one and shipped on it: `plan-row-xargs-parser-1972` (`shlex`, `getopt`) and `harness-redact-public-posts-gitleaks-2110` (`gitleaks`).
+
+The word "parse" makes a poor trigger. On 2026-12-06 it flagged 105 to 195 of 1912 plans and caught none of the four. The four plans name the parser artifact instead: a shell lexer, a quote-removal helper, dequoted argv, xargs patterns, or the file that holds the parser.
+
+Gate `[PT]` in `bin/check-plan` scans each `## Phase N` or `## Step N` section, heading line included and fenced blocks skipped. It fires when the section matches a trigger phrase or cites `bin/check-claude-cli-invocation` or `external_scope.py`, and the section names none of `shlex`, `getopt`, `argparse`, `gitleaks`, `shfmt`, `bashlex`, `detect-secrets` or `trufflehog` and carries no `**Parser tool:**` or `**No standard tool:**` line. `bin/check-pipefail-grep-q` stays off the file list because most plans cite it only as a lint to run.
+
+The gate warns and never fails. The rule set hard-fail for a backtest with at most one false positive and warn above that, and the measured count was higher. `bin/check-plan --print-parser-tool-hits <plan>` prints the hits for one plan, which is how the backtest below was run.

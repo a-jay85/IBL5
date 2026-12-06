@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import pixelmatch from 'pixelmatch';
+import { countChangedPixels } from '../vr-pixel-compare';
 import { PNG } from 'pngjs';
 import type { Locator, Page } from '@playwright/test';
 import { test as publicTest } from '../fixtures/public';
@@ -56,7 +56,7 @@ function consecutiveDiffRatio(a: Buffer, b: Buffer): number {
   const pa = PNG.sync.read(a);
   const pb = PNG.sync.read(b);
   if (pa.width !== pb.width || pa.height !== pb.height) return 1;
-  const changed = pixelmatch(pa.data, pb.data, null, pa.width, pa.height, {
+  const changed = countChangedPixels(pa.data, pb.data, null, pa.width, pa.height, {
     threshold: 0.22,
   });
   return changed / (pa.width * pa.height);

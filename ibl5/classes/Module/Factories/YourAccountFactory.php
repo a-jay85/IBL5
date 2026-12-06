@@ -35,6 +35,11 @@ final class YourAccountFactory implements ModuleFactoryInterface
         );
     }
 
+    public function signupBotGuard(): \YourAccount\SignupBotGuard
+    {
+        return new \YourAccount\SignupBotGuard(new \Clock\SystemClock());
+    }
+
     public function view(): \YourAccount\YourAccountView
     {
         return new \YourAccount\YourAccountView();

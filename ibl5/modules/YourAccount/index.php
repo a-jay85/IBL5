@@ -88,7 +88,7 @@ switch ($op) {
             header("Location: modules.php?name={$module_name}&op=new_user");
             die();
         }
-        $signupGuard = new \YourAccount\SignupBotGuard(new \Clock\SystemClock());
+        $signupGuard = $factory->signupBotGuard();
         $signupRenderedAt = $_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY] ?? null;
         unset($_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY]);
         $signupBlockReason = $signupGuard->evaluate($signupRenderedAt, $_POST[\YourAccount\SignupBotGuard::HONEYPOT_FIELD] ?? null);
@@ -168,7 +168,7 @@ switch ($op) {
         }
         PageLayout\PageLayout::header();
         echo $accountView->renderRegisterPage();
-        $_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY] = (new \YourAccount\SignupBotGuard(new \Clock\SystemClock()))->renderStamp();
+        $_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY] = $factory->signupBotGuard()->renderStamp();
         PageLayout\PageLayout::footer();
         break;
 

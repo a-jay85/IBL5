@@ -438,6 +438,7 @@ def _copy_root(root, name):
 
 
 def test_fidelity_hash_ignores_comment_only_edit(hroot):
+    """Mutation: hash the root line from m.src instead of the AST dump => fails."""
     before = _fid(hroot)
     _append(hroot, "harness/fidelity.py", "\n# comment only\n")
     _append(hroot, "harness/llm_calls.py", "\n# comment only\n")
@@ -473,6 +474,7 @@ def test_strip_last_verified_leaves_non_frontmatter_text_unchanged():
 
 
 def test_fidelity_hash_changes_on_reachable_helper_edit(hroot):
+    """Rebinds classify.strip_runner_blocks, reached through a member import."""
     before = _fid(hroot)
     _append(hroot, "harness/classify.py", REBIND_STRIP)
     after = _fid(hroot)
@@ -487,6 +489,7 @@ def test_fidelity_hash_ignores_unreachable_helper_edit(hroot):
 
 
 def test_fidelity_hash_changes_on_kept_begin_edit(hroot):
+    """The only edge is a cross-module mod.attr reference from llm_calls."""
     before = _fid(hroot)
     _append(hroot, "harness/unplanned_scope.py", '\nKEPT_BEGIN = "<!-- zz -->"\n')
     after = _fid(hroot)
@@ -521,7 +524,7 @@ def test_fidelity_hash_dynamic_getattr_hashes_whole_module(hroot):
 def test_fidelity_hash_globals_dispatch_fails_closed(hroot):
     assert _fid(hroot)
     _append(hroot, "harness/classify.py",
-            '\ndef strip_runner_blocks(text):\n    return globals()["_zz"](text)\n')
+            '\ndef strip_runner_blocks(text):\n    name = "_zz"\n    return globals()[name](text)\n')
     assert _fid(hroot) == ""
 
 

@@ -693,6 +693,22 @@ assert_present "P4b: new marker written after re-pause"        "$E2_GATE/markers
 assert_eq      "P4b: resume_count=1 carried through clear"     "$(jq -r .resume_count "$E2_GATE/markers/$P4B_SID.json" 2>/dev/null)" "1"
 
 echo ""
+echo "# P4c: --resume-paused for a plan no longer queued clears the marker and exits 2"
+reset_e2
+write_e2_plan "pausey"
+run_e2_mode marker
+P4C_SID="$(stub_sid)"
+assert_present "P4c setup: pause marker exists"          "$E2_GATE/markers/$P4C_SID.json"
+# The plan finished elsewhere: it left the queue while the marker stayed.
+rm -rf "$E2_NDIR/queue/"*pausey.md "$E2_NDIR/queue/"*pausey.md.lock
+P4C_RC=0
+NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS" CLAUDE_HEADLESS=1 \
+    timeout 30 "$E2_RUNNER" --resume-paused "$P4C_SID" > /dev/null 2>&1 || P4C_RC=$?
+assert_eq      "P4c: exits 2"                            "$P4C_RC" "2"
+assert_absent  "P4c: the pause marker is gone"           "$E2_GATE/markers/$P4C_SID.json"
+want           "P4c: retire is logged"                   "$(cat "$E2_GATE/usage-gate.log" 2>/dev/null)" "marker-retired sid=$P4C_SID reason=plan-not-queued"
+
+echo ""
 echo "# P5: --resume-paused rejects bad input with exit 2"
 reset_e2
 p5_rc() { NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS" CLAUDE_HEADLESS=1 timeout 30 "$E2_RUNNER" "$@" > /dev/null 2>&1; echo $?; }

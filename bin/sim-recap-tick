@@ -222,6 +222,7 @@ ops_state_write() { # degraded_since  degraded_count
     # "healthy", which restores the very flood temp+mv exists to prevent. And
     # each writer would think it succeeded, so nothing would log.
     local tmp="$SIM_RECAP_OPS_ALERT_STATE.tmp.$$"
+    # dry-run-ok: both callers sit after the DRY_RUN_MODE return in roster_health_transition
     if mkdir -p "$(dirname "$SIM_RECAP_OPS_ALERT_STATE")" 2>/dev/null \
        && "$SIM_RECAP_JQ_BIN" -nc --arg s "$1" --argjson c "$2" \
               '{degraded_since:$s,degraded_count:$c}' > "$tmp" 2>/dev/null \
@@ -479,7 +480,9 @@ park_unreachable() { # sim cause
     if grep -qxF "park-unreachable-$sim" "$state" 2>/dev/null; then
         return 0
     fi
+    # dry-run-ok: gate misreads: the --dry-run branch returns through dry_run before any park; this is the live path
     mkdir -p "$(dirname "$state")" 2>/dev/null
+    # dry-run-ok: gate misreads: the --dry-run branch returns through dry_run before any park; this is the live path
     printf 'park-unreachable-%s\n' "$sim" >> "$state" 2>/dev/null \
         || log "WARNING: could not write $state — the unreachable notice may repeat"
     if [ "$HOST_ID" = actions ]; then who="GitHub"; else who="the Mac"; fi

@@ -213,7 +213,9 @@ begin_log() {
     local detail
     detail=$(jq -r '[.reason, .id, (.row | if type == "object" then .id else . end)] | map(select(. != null) | tostring) | join(" ")' <<< "$PL_LINE" 2>/dev/null) || detail=""
     log "$1: ${2:-crash} rc=$PL_RC $detail"
+    # dry-run-ok: every caller runs after begin_gate's dry-run return
     mkdir -p "$CACHE_DIR"
+    # dry-run-ok: every caller runs after begin_gate's dry-run return
     printf '%s\t%s\t%s\t%s\n' "$NOW" "$1" "${2:-crash}" "$detail" >> "$BEGIN_TSV"
 }
 
@@ -919,6 +921,7 @@ wait_note() {
     [ "$key" != "$prev" ] || return 0
     dry_guard "write inbox note ($key)" || return 0
     if DISCORD_DM_CALLER=jsb-parity-watch "$JSB_BIN/discord-dm" --inbox-only "$text" >/dev/null 2>&1; then
+        # dry-run-ok: the dry_guard line above returns in a dry run
         mkdir -p "$CACHE_DIR"
         printf '%s\n' "$key" > "$WAIT_NOTE"
     else
@@ -968,6 +971,7 @@ fire_webhook() {
     WEBHOOK_OK=1
     rm -f "$WAIT_NOTE"
     if [ -z "$nolast" ]; then
+        # dry-run-ok: fire_webhook returns at its dry_guard line in a dry run
         mkdir -p "$CACHE_DIR"
         printf '%s %s %s\n' "$fp" "$NOW" "$extra" > "$LAST.tmp"
         mv "$LAST.tmp" "$LAST"
@@ -981,6 +985,7 @@ fire_webhook() {
 begin_stash_write() {
     [ -n "$BEGIN_LINE" ] || return 0
     jq -e 'type == "object" and (.status | type == "string")' <<< "$BEGIN_LINE" >/dev/null 2>&1 || return 0
+    # dry-run-ok: BEGIN_LINE is set only after begin_gate's dry-run return
     mkdir -p "$CACHE_DIR"
     if jq -cn --argjson at "$NOW" --arg line "$BEGIN_LINE" '{at: $at, line: $line}' > "$BEGIN_STASH.tmp"; then
         mv "$BEGIN_STASH.tmp" "$BEGIN_STASH"
@@ -1124,7 +1129,9 @@ main() {
             msg=$(stall_message "$key")
             route="--error"
             if printf '%s' "$msg" | "$JSB_BIN/discord-dm" --quiet ${route:+"$route"} - >/dev/null 2>&1; then
+                # dry-run-ok: inside if dry_guard, which is false in a dry run
                 mkdir -p "$CACHE_DIR"
+                # dry-run-ok: inside if dry_guard, which is false in a dry run
                 printf '%s\n' "$key" >> "$STALLS"
             else
                 log "discord-dm failed for $key; will retry next run"

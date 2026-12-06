@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+#
+# bin/check-dry-run-inert — keep a --dry-run path from writing state.
+#
+# gate-backtest-argv: --stats
+# gate-backtest-reads: bin/* bin/lib/* bin/automouse/*
+#
+# A script that takes a dry-run flag promises that a dry run writes nothing. PRs 3449,
+# 3455 and 3523 each shipped a dry-run path that still appended to a state file, made
+# a directory, or ran git fetch, and each was caught only in review (backlog#1716).
+#
+# Scope: regular files directly in bin/, bin/lib/ and bin/automouse/ that are shell
+# scripts (a bash or sh shebang, or a .sh name) and whose name does not start with
+# test-. A file is in scope when its text names DRY_RUN. Out-of-scope files are still
+# read: a helper defined there counts as a writer when a script in scope calls it.
+#
+# What the gate flags, as <relpath>:<line>: <kind>: <snippet>:
+#   dry-run-write       an unguarded write in a file that names DRY_RUN: `>>` to a
+#                       target that is not a log, tmp, lock or /dev file, mkdir or tee
+#                       on such a target, or git fetch, git push, git update-ref.
+#                       log, tmp, temp and lock count only as a whole name token
+#                       ($RUN_LOG, $TMPDIR, $logfile pass; $CATALOG, $ATTEMPTS_STATE
+#                       do not). A git command counts only by its subcommand, so
+#                       `git config --get fetch.prune` is a read. A write word in
+#                       an echo or printf argument and a `>>` shift inside (( ))
+#                       are not writes.
+#   call-to-writer      an unguarded call to a function defined in an out-of-scope
+#                       file that writes (directly or through another such function).
+#                       The line is the call site.
+#   escape-empty-reason a `# dry-run-ok:` marker with no reason.
+#
+# A write passes when:
+#   - an enclosing if tests DRY_RUN and the write sits in the branch that runs only
+#     when it is off (else of `= 1`, then of `!= 1` or `= 0`, then of
+#     `[ x ] && [ DRY_RUN != 1 ]`);
+#   - an earlier line left the function or script when the flag is on
+#     (`[ "$DRY_RUN" = 1 ] && return`, or an if whose then-branch returns or exits);
+#   - the line chains behind a test: `[ DRY_RUN = 1 ] || write`, `[ != 1 ] && write`;
+#   - the command is a wrapper function whose body tests DRY_RUN and runs "$@" only
+#     where the flag is off. The wrapper is the definition the call resolves to (same
+#     file first), not any function with that name;
+#   - the function holding the write is called only from guarded lines;
+#   - its line, or the comment line above, carries `# dry-run-ok: <reason>`.
+#
+# Tested spellings: [ "$DRY_RUN" = 1 ], [[ "$DRY_RUN" -eq 1 ]], "${DRY_RUN:-0}" = 1.
+# A prefixed name (CI_AUTOFIX_DRY_RUN) is a guard. A test on a longer name
+# (DRY_RUN_REPORT) or a name with a NO_, NOT_ or SKIP_ prefix is not. Other negating
+# prefixes (DISABLE_DRY_RUN) still count as a guard. A compound condition such as
+# `[ DRY_RUN = 1 ] && [ x != 1 ]` guards nothing.
+#
+# Limits: dynamic dispatch ("$fn" args, eval), guards split across lines with no
+# backslash, gh and curl writes, and git merge-tree --write-tree are not traced.
+# Callee names that two files define differently are skipped. Heredoc bodies are
+# not read. A write inside a quoted string is not seen.
+#
+# Usage: bin/check-dry-run-inert [--stats] [--root DIR]
+# Exit: 0 clean, 1 hits, 2 usage error or no shell file found under the root.
+
+import os
+import re
+import sys
+
+USAGE_EXIT = 2
+SCOPE_TOKEN = 'DRY_RUN'
+EXCLUDE_NAME_RE = re.compile(r'^test-')
+# git counts only when its subcommand (the first word after global options) writes, so
+# `git config --get fetch.prune` and `git help push` are reads.
+WRITE_CMD_RE = re.compile(r'(?<![\w-])(?:git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:fetch|push|update-ref)(?![\w.-])|mkdir\b|tee\b)')
+APPEND_RE = re.compile(r'(?<![>&\d])>>\s*(\S+)')
+# log, tmp, temp and lock count only as a whole name token, so $CATALOG, $ATTEMPTS_STATE
+# and $HOME/templates are state targets. A trailing dir/file/f suffix ($TMPDIR, $logfile) still counts.
+BENIGN_TARGET_RE = re.compile(r'(?i)(?:^|[^a-z0-9])(?:log|tmp|temp|lock)s?(?:dir|file|f)?(?![a-z0-9])|/dev/|^&')
+# DRY_RUN may carry a prefix (CI_AUTOFIX_DRY_RUN is a dry-run flag), but not a letter run
+# glued to it (XDRY_RUN) or a negating word (NO_, NOT_, SKIP_): those flags mean the opposite.
+DRY_TEST_RE = re.compile(r'(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:==?|-eq)\s*"?1\b')
+NEG_TEST_RE = re.compile(r'(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:!=|-ne)\s*"?1\b|(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:==?|-eq)\s*"?0\b')
+ESCAPE_RE = re.compile(r'#\s*dry-run-ok:(.*)$')
+WRAPPER_BODY_TOKEN = '"$@"'
+EMPTY_REASON_KIND = 'escape-empty-reason'
+JOIN_CONTINUATIONS = True
+BLANK_QUOTES = True
+SUPPRESS_BY_CALLERS = True
+
+SCAN_DIRS = ('bin', 'bin/lib', 'bin/automouse')
+USAGE = 'usage: check-dry-run-inert [--stats] [--root DIR]'
+
+SHEBANG_SH_RE = re.compile(r'\b(?:ba|da|z)?sh\b')
+HEREDOC_RE = re.compile(r'(?<!<)<<(?!<)(-?)\s*(["\']?)([A-Za-z_][A-Za-z0-9_]*)\2')
+RESET_RE = re.compile(r'^(?:[A-Za-z_][A-Za-z0-9_.:+-]*\s*\(\)|function\s+\w|\}\s*$|fi\s*$|done\s*$|esac\s*$)')
+FUNC_RE = re.compile(r'^(\s*)(?:function\s+)?([A-Za-z_][\w.:+-]*)\s*\(\)\s*(.*)$')
+FUNC2_RE = re.compile(r'^(\s*)function\s+([A-Za-z_][\w.:+-]*)\s*(\{.*)$')
+KW_RE = re.compile(r'(if|elif|then|else|fi|do|done|esac|while|until|for|select|case)(?![\w.:+-])')
+ASSIGN_RE = re.compile(r'[A-Za-z_]\w*\+?=(?:"[^"]*"|\'[^\']*\'|\S*)\s+')
+WORD_RE = re.compile(r'[A-Za-z_][\w.:+-]*')
+TEST_START_RE = re.compile(r'(?:\[|test\b|\(\()')
+
+# Narrowings added by the Phase 4 corpus triage. Each has its own harness case and a near-miss
+# sibling; none of the mutation-anchored constants above changed.
+EXIT_WORDS = ('return', 'exit', 'continue', 'break')
+# A CI step output file is written by design; it never holds repo or host state.
+CI_TARGET_RE = re.compile(r'GITHUB_(?:OUTPUT|STEP_SUMMARY|ENV|PATH)\b')
+# `$DRY_RUN || cmd`: a flag holding the word true or false is run as a command.
+DRY_CMD_RE = re.compile(r'^"?\$\{?(?:[A-Za-z0-9]+_)*(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?::-\w*)?\}?"?$')
+# Last statement of a function body: an unconditional exit makes the function a terminator.
+LAST_EXIT_RE = re.compile(r'^\s*exit(?:\s|$)')
+# A flag spelled with the words true and false instead of 1 and 0.
+DRY_WORD_RE = re.compile(r'(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-\w*)?\}?"?\s*==?\s*"?(true|false)\b')
+
+
+def new_frame(kind):
+    return {'t': kind, 'br': 'cond', 'cond': [], 'k': None, 'k1': None, 'pure': True,
+            'pure1': True, 'base_wet': False, 'then_wet': False, 'else_wet': False,
+            'nthen': 0, 'exit_then': False, 'exited': False}
+
+
+def frame_wet(f):
+    if f['t'] != 'if':
+        return False
+    if f['br'] == 'then':
+        return f['then_wet']
+    if f['br'] == 'else':
+        return f['else_wet']
+    return f['base_wet']
+
+
+class Scope(object):
+    def __init__(self, rel, name, line, indent):
+        self.rel = rel
+        self.name = name
+        self.line = line
+        self.indent = indent
+        self.frames = [new_frame('root')]
+        self.events = []
+        self.body = []
+
+
+class Event(object):
+    def __init__(self, rel, scope, line, raw, blank, first, static_guard, escape, snippet):
+        self.rel = rel
+        self.scope = scope
+        self.line = line
+        self.raw = raw
+        self.blank = blank
+        self.first = first
+        self.static_guard = static_guard
+        self.escape = escape
+        self.snippet = snippet
+        self.writes = False
+        self.guarded = False
+
+
+def scan_line(s, qstack):
+    """Split one physical line into code, blanked code and a trailing comment.
+
+    qstack carries open quotes across lines. Returns (code, blank, comment, cont)."""
+    code = []
+    blank = []
+    comment = ''
+    cont = False
+    n = len(s)
+    i = 0
+
+    def put(raw, blk):
+        code.append(raw)
+        blank.append(blk)
+
+    def hide(text):
+        return 'x' * len(text) if BLANK_QUOTES else text
+
+    while i < n:
+        c = s[i]
+        top = qstack[-1] if qstack else None
+        mode = top[0] if top else 'code'
+        if mode == 'sq':
+            if c == "'":
+                qstack.pop()
+                put(c, c)
+            else:
+                put(c, hide(c))
+            i += 1
+            continue
+        if mode == 'ansi':
+            if c == '\\' and i + 1 < n:
+                put(s[i:i + 2], hide(s[i:i + 2]))
+                i += 2
+                continue
+            if c == "'":
+                qstack.pop()
+                put(c, c)
+            else:
+                put(c, hide(c))
+            i += 1
+            continue
+        if mode == 'dq':
+            if c == '\\':
+                if i + 1 < n:
+                    put(s[i:i + 2], hide(s[i:i + 2]))
+                    i += 2
+                else:
+                    put(' ', ' ')
+                    i += 1
+                continue
+            if c == '"':
+                qstack.pop()
+                put(c, c)
+            elif c == '$' and s[i + 1:i + 2] == '(':
+                qstack.append(['cs', 1])
+                put('$(', '$(')
+                i += 2
+                continue
+            else:
+                put(c, hide(c))
+            i += 1
+            continue
+        # code mode, or a command substitution inside a double-quoted string
+        if c == '\\':
+            if i + 1 < n:
+                put(s[i:i + 2], 'xx')
+                i += 2
+            else:
+                cont = True
+                put(' ', ' ')
+                i += 1
+            continue
+        if c == "'":
+            qstack.append(['sq'])
+            put(c, c)
+        elif c == '"':
+            qstack.append(['dq'])
+            put(c, c)
+        elif c == '$' and s[i + 1:i + 2] == "'":
+            qstack.append(['ansi'])
+            put("$'", "$'")
+            i += 2
+            continue
+        elif c == '#' and mode == 'code' and (i == 0 or s[i - 1] in ' \t'):
+            comment = s[i:]
+            break
+        elif mode == 'cs':
+            if c == '(':
+                top[1] += 1
+            elif c == ')':
+                top[1] -= 1
+                if top[1] == 0:
+                    qstack.pop()
+            put(c, c)
+        else:
+            put(c, c)
+        i += 1
+    return ''.join(code), ''.join(blank), comment, cont
+
+
+def split_segments(b):
+    """Split blanked code on ; && || | & ( ) and standalone braces.
+
+    Returns a list of (connector, start, end, is_case_pattern)."""
+    segs = []
+    n = len(b)
+    start = 0
+    conn = ''
+    dbl = False
+    pstack = []
+    i = 0
+
+    def flush(end, pattern=False):
+        segs.append((conn, start, end, pattern))
+
+    while i < n:
+        c = b[i]
+        if not dbl and b.startswith('[[', i) and (i == 0 or b[i - 1] in ' \t;&|(!') and b[i + 2:i + 3] in (' ', '\t'):
+            dbl = True
+            i += 2
+            continue
+        if dbl:
+            if b.startswith(']]', i) and i > 0 and b[i - 1] in ' \t':
+                dbl = False
+                i += 2
+            else:
+                i += 1
+            continue
+        two = b[i:i + 2]
+        if two in ('&&', '||'):
+            flush(i)
+            conn = two
+            i += 2
+            start = i
+        elif two == ';;':
+            flush(i)
+            conn = ';;'
+            i += 2
+            start = i
+        elif c == ';':
+            flush(i)
+            conn = ';'
+            i += 1
+            start = i
+        elif c == '|':
+            if i > 0 and b[i - 1] == '>':
+                i += 1
+                continue
+            flush(i)
+            conn = '|'
+            i += 1
+            start = i
+        elif c == '&':
+            prev = b[i - 1] if i > 0 else ''
+            nxt = b[i + 1] if i + 1 < n else ''
+            if prev in ('>', '<') or nxt == '>':
+                i += 1
+                continue
+            flush(i)
+            conn = '&'
+            i += 1
+            start = i
+        elif c == '(':
+            prev = b[i - 1] if i > 0 else ''
+            if prev == '$':
+                pstack.append('cs')
+            else:
+                pstack.append('grp')
+            flush(i)
+            conn = '('
+            i += 1
+            start = i
+        elif c == ')':
+            if pstack:
+                pstack.pop()
+                flush(i)
+            else:
+                flush(i, True)
+            conn = ')'
+            i += 1
+            start = i
+        elif c in '{}' and (i == 0 or b[i - 1] in ' \t;') and (i + 1 == n or b[i + 1] in ' \t;'):
+            flush(i)
+            conn = c
+            i += 1
+            start = i
+        else:
+            i += 1
+    flush(n)
+    return segs
+
+
+def test_kind(seg):
+    """'dry', 'neg' or None for a test segment, given its raw text."""
+    s = seg.strip()
+    flip = False
+    if s.startswith('!'):
+        flip = True
+        s = s[1:].lstrip()
+    if DRY_CMD_RE.match(s):
+        return 'neg' if flip else 'dry'
+    if not TEST_START_RE.match(s):
+        return None
+    if DRY_TEST_RE.search(s):
+        kind = 'dry'
+    elif NEG_TEST_RE.search(s):
+        kind = 'neg'
+    elif DRY_WORD_RE.search(s):
+        kind = 'dry' if DRY_WORD_RE.search(s).group(1) == 'true' else 'neg'
+    else:
+        return None
+    if flip:
+        return 'neg' if kind == 'dry' else 'dry'
+    return kind
+
+
+def first_word_of(bseg):
+    s = bseg.strip()
+    while True:
+        s = s.lstrip()
+        if s.startswith('!'):
+            s = s[1:]
+            continue
+        m = ASSIGN_RE.match(s)
+        if not m:
+            break
+        s = s[m.end():]
+    m = WORD_RE.match(s)
+    if not m:
+        return ''
+    if s[m.end():m.end() + 1] in ('=', '['):
+        return ''
+    return m.group(0)
+
+
+def first_arg(rseg, bseg, pos):
+    for t in re.finditer(r'\S+', bseg[pos:]):
+        tok = t.group(0)
+        if tok.startswith('-') or re.match(r'^\d*[<>]', tok):
+            continue
+        return rseg[pos + t.start():pos + t.end()]
+    return None
+
+
+# Words that only print their arguments: `echo mkdir done` names mkdir, it does not run it.
+PRINT_WORDS = ('echo', 'printf')
+# An arithmetic expansion or command: `x=$((a >> 2))` shifts, it does not append.
+ARITH_RE = re.compile(r'\(\(.*?\)\)')
+
+
+def detect_write(rseg, bseg):
+    fw = first_word_of(bseg)
+    print_at = bseg.find(fw) + len(fw) if fw in PRINT_WORDS else -1
+    for m in WRITE_CMD_RE.finditer(bseg):
+        if print_at >= 0 and m.start() >= print_at:
+            between = bseg[print_at:m.start()]
+            if '$(' not in between and '`' not in between:
+                continue  # an argument of echo or printf, not a command
+        if m.group(0).startswith('git'):
+            return True
+        target = first_arg(rseg, bseg, m.end())
+        if target is None or BENIGN_TARGET_RE.search(target):
+            continue
+        return True
+    for m in APPEND_RE.finditer(bseg):
+        if BENIGN_TARGET_RE.search(rseg[m.start(1):m.end(1)]):
+            continue
+        if CI_TARGET_RE.search(rseg[m.start(1):m.end(1)]):
+            continue
+        return True
+    return False
+
+
+def find_terminators(text):
+    """Names of functions whose last statement is an unconditional exit.
+
+    A call to one ends the script, so `if DRY; then ...; fn; fi` is an early exit just like a
+    bare `exit`. The scan is per file: a `name() {` line and the `}` at the same indent bound the
+    body, and only an `exit` as the last statement counts (an `exit` inside an `if` is not last)."""
+    lines = text.split('\n')
+    names = set()
+    for i, line in enumerate(lines):
+        m = FUNC_RE.match(line)
+        if not m or not m.group(3).startswith('{') or m.group(3).rstrip().endswith('}'):
+            continue
+        indent = m.group(1)
+        for j in range(i + 1, len(lines)):
+            if lines[j].rstrip() == indent + '}':
+                k = j - 1
+                while k > i and (not lines[k].strip() or lines[k].lstrip().startswith('#')):
+                    k -= 1
+                if k > i and LAST_EXIT_RE.match(lines[k]):
+                    names.add(m.group(2))
+                break
+    return names
+
+
+class FileParser(object):
+    def __init__(self, rel, text):
+        self.rel = rel
+        self.top = Scope(rel, None, 0, -1)
+        self.scopes = [self.top]
+        self.stack = [self.top]
+        self.empty_escapes = []
+        self.chain = {'n': 0, 'guard': False, 'gconn': None, 'pk': None}
+        self.groups = []
+        self.terminators = find_terminators(text)
+        self.parse(text)
+
+    def parse(self, text):
+        qstack = []
+        heredocs = []
+        cur = None
+        pending = None
+        for ln, s in enumerate(text.split('\n'), 1):
+            s = s.rstrip('\r')
+            if heredocs:
+                delim, strip_tabs = heredocs[0]
+                t = s.lstrip('\t') if strip_tabs else s
+                if t == delim:
+                    heredocs.pop(0)
+                continue
+            if qstack and RESET_RE.match(s):
+                qstack = []
+                if cur is not None:
+                    self.feed(cur)
+                    cur = None
+            code, blank, comment, cont = scan_line(s, qstack)
+            esc = None
+            if comment:
+                m = ESCAPE_RE.search(comment)
+                if m:
+                    esc = m.group(1).strip()
+            if cur is None and code.strip() == '':
+                pending = esc
+                continue
+            if cur is None:
+                cur = {'line': ln, 'raw': code, 'blank': blank, 'esc': None}
+                if pending is not None:
+                    cur['esc'] = pending
+                pending = None
+            else:
+                cur['raw'] += ' ' + code
+                cur['blank'] += ' ' + blank
+            if esc is not None:
+                cur['esc'] = esc
+            for m in HEREDOC_RE.finditer(code):
+                if blank[m.start()] == '<' and '((' not in blank[:m.start()]:
+                    heredocs.append((m.group(3), m.group(1) == '-'))
+            if qstack or (cont and JOIN_CONTINUATIONS):
+                continue
+            self.feed(cur)
+            cur = None
+        if cur is not None:
+            self.feed(cur)
+
+    def feed(self, cur):
+        raw = cur['raw']
+        blank = cur['blank']
+        line = cur['line']
+        esc = cur['esc']
+        if esc == '':
+            self.empty_escapes.append(line)
+        sc = self.stack[-1]
+        sc.body.append(raw)
+        stripped = blank.strip()
+        if len(self.stack) > 1 and stripped.startswith('}'):
+            after = stripped[1:2]
+            if after == '' or not (after.isalnum() or after in '_${'):
+                indent = len(blank) - len(blank.lstrip())
+                if indent == sc.indent:
+                    self.stack.pop()
+                    return
+        m = FUNC_RE.match(blank)
+        m2 = None if m else FUNC2_RE.match(blank)
+        hit = m or m2
+        if hit:
+            indent = len(hit.group(1))
+            name = hit.group(2)
+            rest_at = hit.start(3)
+            restb = blank[rest_at:]
+            restr = raw[rest_at:]
+            lead = len(restb) - len(restb.lstrip())
+            if restb[lead:lead + 1] == '{':
+                off = lead + 1
+                restb = restb[off:]
+                restr = restr[off:]
+                scope = Scope(self.rel, name, line, indent)
+                self.scopes.append(scope)
+                self.stack.append(scope)
+                end = restb.rstrip()
+                if end.endswith('}'):
+                    cut = end.rfind('}')
+                    self.statements(scope, restr[:cut], restb[:cut], line, esc)
+                    self.stack.pop()
+                elif restb.strip():
+                    self.statements(scope, restr, restb, line, esc)
+                return
+        self.statements(sc, raw, blank, line, esc)
+
+    def find_frame(self, sc, kind):
+        for i in range(len(sc.frames) - 1, 0, -1):
+            if sc.frames[i]['t'] == kind:
+                return i
+        return None
+
+    def keyword(self, sc, kw):
+        fr = sc.frames
+        if kw == 'if':
+            fr.append(new_frame('if'))
+        elif kw == 'elif':
+            i = self.find_frame(sc, 'if')
+            if i is not None:
+                del fr[i + 1:]
+                f = fr[i]
+                f['base_wet'] = f['else_wet']
+                f['br'] = 'cond'
+                f['cond'] = []
+                f['exited'] = False
+        elif kw == 'then':
+            i = self.find_frame(sc, 'if')
+            if i is not None:
+                del fr[i + 1:]
+                self.classify(fr[i])
+        elif kw == 'else':
+            i = self.find_frame(sc, 'if')
+            if i is not None:
+                del fr[i + 1:]
+                fr[i]['br'] = 'else'
+                fr[i]['exited'] = False
+        elif kw == 'fi':
+            i = self.find_frame(sc, 'if')
+            if i is not None:
+                f = fr[i]
+                del fr[i:]
+                if f['nthen'] >= 1 and f['k1'] == 'dry' and f['pure1'] and f['exit_then']:
+                    fr[-1]['exited'] = True
+        elif kw in ('while', 'until', 'for', 'select'):
+            fr.append(new_frame('loop'))
+        elif kw == 'done':
+            i = self.find_frame(sc, 'loop')
+            if i is not None:
+                del fr[i:]
+        elif kw == 'case':
+            fr.append(new_frame('case'))
+        elif kw == 'esac':
+            i = self.find_frame(sc, 'case')
+            if i is not None:
+                del fr[i:]
+
+    def classify(self, f):
+        cond = f['cond']
+        kind = None
+        pure = True
+        if cond:
+            first = test_kind(cond[0][1])
+            conns = [c for c, _ in cond[1:]]
+            if first == 'dry':
+                if '&&' in conns:
+                    kind = None
+                elif '||' in conns:
+                    kind = 'dry'
+                    pure = False
+                else:
+                    kind = 'dry'
+            elif first == 'neg':
+                kind = None if '||' in conns else 'neg'
+            elif conns and all(c == '&&' for c in conns) and any(
+                    test_kind(seg) == 'neg' for _, seg in cond[1:]):
+                # `[ x ] && [ DRY != 1 ]`: the then branch needs every test true, so the flag is off.
+                kind = 'neg'
+        f['k'] = kind
+        f['pure'] = pure
+        f['then_wet'] = f['base_wet'] or kind == 'neg'
+        f['else_wet'] = f['base_wet'] or kind == 'dry'
+        f['nthen'] += 1
+        if f['nthen'] == 1:
+            f['k1'] = kind
+            f['pure1'] = pure
+        f['br'] = 'then'
+
+    def statements(self, sc, raw, blank, line, esc):
+        ch = self.chain
+        snippet = ' '.join(raw.split())
+        if len(snippet) > 110:
+            snippet = snippet[:107] + '...'
+        # A shift inside (( )) is not an append; blank it before the parens split the line.
+        blank = ARITH_RE.sub(lambda m: m.group(0).replace('>>', '  '), blank)
+        prev_conn = None
+        for conn, a, b, pattern in split_segments(blank):
+            rseg = raw[a:b]
+            bseg = blank[a:b]
+            if conn == '{':
+                # `[ DRY = 1 ] && {` opens a group that only a dry run enters. An exit as the
+                # group's last statement ends the dry run, like `[ DRY = 1 ] && exit`.
+                opener = ch['n'] == 1 and ((prev_conn == '&&' and ch['pk'] == 'dry')
+                                           or (prev_conn == '||' and ch['pk'] == 'neg'))
+                self.groups.append({'dry': opener, 'depth': len(sc.frames), 'leave': False})
+            elif conn == '}' and self.groups:
+                g = self.groups.pop()
+                if g['dry'] and g['leave'] and len(sc.frames) == g['depth']:
+                    sc.frames[-1]['exited'] = True
+            prev_conn = conn
+            stmt_start = conn in ('', ';', ';;', '&', '{')
+            if conn == ';;' and sc.frames[-1]['t'] == 'case':
+                # An exit in one case arm does not cover the next arm.
+                sc.frames[-1]['exited'] = False
+            if conn in ('', ';', ';;', '&'):
+                ch['n'] = 0
+                ch['guard'] = False
+                ch['pk'] = None
+            # `[ DRY != 1 ] && a || cmd` runs cmd on a dry run: a flip between && and ||
+            # ends the guard. A pipe or a group keeps it.
+            if conn in ('&&', '||') and ch['guard'] and conn != ch['gconn']:
+                ch['guard'] = False
+            if conn == '||' and ch['pk'] == 'dry':
+                ch['guard'] = True
+                ch['gconn'] = conn
+            elif conn == '&&' and ch['pk'] == 'neg':
+                ch['guard'] = True
+                ch['gconn'] = conn
+            drop_rest = False
+            while True:
+                lead = len(bseg) - len(bseg.lstrip())
+                rseg = rseg[lead:]
+                bseg = bseg[lead:]
+                m = KW_RE.match(bseg)
+                if not m:
+                    break
+                kw = m.group(1)
+                self.keyword(sc, kw)
+                rseg = rseg[m.end():]
+                bseg = bseg[m.end():]
+                if kw in ('fi', 'done', 'esac', 'for', 'select', 'case'):
+                    drop_rest = True
+                    break
+            if drop_rest or pattern or not bseg.strip():
+                continue
+            top = sc.frames[-1]
+            if top['t'] == 'if' and top['br'] == 'cond':
+                top['cond'].append((conn, rseg))
+            rs = rseg.strip()
+            first = first_word_of(bseg)
+            tk = test_kind(rs)
+            leaves = first in EXIT_WORDS or first in self.terminators
+            if (((conn == '&&' and ch['pk'] == 'dry') or (conn == '||' and ch['pk'] == 'neg'))
+                    and ch['n'] == 1 and leaves):
+                top['exited'] = True
+            if self.groups and len(sc.frames) == self.groups[-1]['depth']:
+                self.groups[-1]['leave'] = leaves and stmt_start
+            if (leaves and ch['n'] == 0 and top['t'] == 'if'
+                    and top['br'] == 'then' and top['nthen'] == 1):
+                top['exit_then'] = True
+            guarded = ch['guard'] or any(frame_wet(f) or f['exited'] for f in sc.frames)
+            sc.events.append(Event(self.rel, sc, line, rseg, bseg, first, guarded, esc, snippet))
+            ch['n'] += 1
+            ch['pk'] = tk
+
+
+def usage():
+    sys.stderr.write(USAGE + '\n')
+    sys.exit(USAGE_EXIT)
+
+
+def collect(root):
+    files = []
+    for d in SCAN_DIRS:
+        full = os.path.join(root, d)
+        if not os.path.isdir(full):
+            continue
+        for name in sorted(os.listdir(full)):
+            path = os.path.join(full, name)
+            if not os.path.isfile(path) or EXCLUDE_NAME_RE.match(name):
+                continue
+            try:
+                with open(path, encoding='utf-8', errors='replace') as fh:
+                    text = fh.read()
+            except OSError as exc:
+                sys.stderr.write('check-dry-run-inert: cannot read %s: %s\n' % (path, exc))
+                continue
+            first = text.split('\n', 1)[0]
+            is_sh = name.endswith('.sh') or (first.startswith('#!') and SHEBANG_SH_RE.search(first))
+            if is_sh:
+                files.append((d + '/' + name, text))
+    return files
+
+
+def main(argv):
+    stats = False
+    root = None
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == '--stats':
+            stats = True
+        elif a == '--root':
+            if not args:
+                usage()
+            root = args.pop(0)
+        elif a.startswith('--root='):
+            root = a[len('--root='):]
+            if not root:
+                usage()
+        else:
+            usage()
+    if root is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    files = collect(root)
+    if not files:
+        sys.stderr.write('check-dry-run-inert: no shell files found under %s (%s); '
+                         'is --root right?\n' % (root, ', '.join(SCAN_DIRS)))
+        return USAGE_EXIT
+    parsers = []
+    inscope = {}
+    for rel, text in files:
+        parsers.append(FileParser(rel, text))
+        inscope[rel] = SCOPE_TOKEN in text
+
+    funcs = {}
+    func_scopes = []
+    for p in parsers:
+        for sc in p.scopes:
+            if sc.name is not None:
+                funcs.setdefault(sc.name, []).append(sc)
+                func_scopes.append(sc)
+
+    # A wrapper is one function definition, not a name: a guarded run() in one file says
+    # nothing about an unguarded run() in another. Each statement that runs "$@" must sit
+    # where the flag is off (an else branch, or after a dry-run return). A print of "$@"
+    # (echo, printf) does not run it.
+    wrappers = set()
+    for sc in func_scopes:
+        body = '\n'.join(sc.body)
+        if not DRY_TEST_RE.search(body):
+            continue
+        runs = [ev for ev in sc.events
+                if WRAPPER_BODY_TOKEN in ev.raw and ev.first not in PRINT_WORDS]
+        if runs and all(ev.static_guard for ev in runs):
+            wrappers.add(id(sc))
+
+    def resolve(name, rel):
+        defs = funcs.get(name)
+        if not defs:
+            return None
+        for d in defs:
+            if d.rel == rel:
+                return d
+        return defs[0] if len(defs) == 1 else None
+
+    def is_wrapper(name, rel):
+        d = resolve(name, rel) if name else None
+        return d is not None and id(d) in wrappers
+
+    events = []
+    for p in parsers:
+        for sc in p.scopes:
+            for ev in sc.events:
+                ev.writes = detect_write(ev.raw, ev.blank)
+                ev.guarded = ev.static_guard or is_wrapper(ev.first, ev.rel)
+                events.append(ev)
+
+    writer = set()
+    changed = True
+    while changed:
+        changed = False
+        for sc in func_scopes:
+            if id(sc) in writer:
+                continue
+            for ev in sc.events:
+                if ev.escape is not None or ev.guarded:
+                    continue
+                callee = resolve(ev.first, ev.rel) if ev.first else None
+                if ev.writes or (callee is not None and id(callee) in writer):
+                    writer.add(id(sc))
+                    changed = True
+                    break
+
+    callsites = {}
+    for ev in events:
+        if ev.first and ev.first in funcs:
+            callee = resolve(ev.first, ev.rel)
+            if callee is not None:
+                callsites.setdefault(id(callee), []).append(ev)
+
+    dropped = set()
+    if SUPPRESS_BY_CALLERS:
+        changed = True
+        while changed:
+            changed = False
+            for sc in func_scopes:
+                sites = callsites.get(id(sc))
+                if not sites or id(sc) in dropped:
+                    continue
+                if all(ev.guarded or ev.escape is not None or id(ev.scope) in dropped
+                       for ev in sites):
+                    dropped.add(id(sc))
+                    changed = True
+
+    hits = {}
+    for ev in events:
+        if not inscope.get(ev.rel):
+            continue
+        if ev.escape is not None or ev.guarded or id(ev.scope) in dropped:
+            continue
+        if ev.writes:
+            kind = 'dry-run-write'
+        else:
+            callee = resolve(ev.first, ev.rel) if ev.first else None
+            if (callee is None or id(callee) not in writer or inscope.get(callee.rel)
+                    or id(callee) in dropped):
+                continue
+            if SCOPE_TOKEN in ev.raw:
+                continue  # the call hands the callee the dry-run flag by name
+            kind = 'call-to-writer %s (%s:%d)' % (ev.first, callee.rel, callee.line)
+        hits.setdefault((ev.rel, ev.line, kind.split(' ')[0]), (kind, ev.snippet))
+    for p in parsers:
+        if inscope.get(p.rel):
+            for line in p.empty_escapes:
+                hits[(p.rel, line, EMPTY_REASON_KIND)] = (EMPTY_REASON_KIND, 'dry-run-ok marker has no reason')
+
+    out = []
+    per_file = {}
+    for key in sorted(hits):
+        rel, line, _ = key
+        kind, snippet = hits[key]
+        out.append('%s:%d: %s: %s' % (rel, line, kind, snippet))
+        per_file[rel] = per_file.get(rel, 0) + 1
+    for row in out:
+        print(row)
+    if stats:
+        for rel in sorted(per_file):
+            print('HITS %d %s' % (per_file[rel], rel))
+        named = sum(1 for v in inscope.values() if v)
+        print('check-dry-run-inert: %d files scanned, %d name %s, %d hits'
+              % (len(parsers), named, SCOPE_TOKEN, len(out)))
+    if out:
+        sys.stderr.write(
+            'check-dry-run-inert: %d hit(s). Put the write behind a test of the dry-run\n'
+            'flag, or end the line with "# dry-run-ok: <reason>". See the header of\n'
+            'bin/check-dry-run-inert.\n' % len(out))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

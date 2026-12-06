@@ -88,8 +88,11 @@ is_exempt() { # <basename>: true for a name the harness never runs
     # check-fixture-manifest-order is a CI lint gate whose header comment is
     # its help; any argument but --manifest prints its usage line to stderr
     # and exits 2.
+    # check-dry-run-inert is a CI lint gate whose header comment is its help;
+    # any argument but --stats or --root prints its usage line to stderr and
+    # exits 2.
     case "$base" in
-        test-*|*.md|*.txt|check-composite-contracts|check-fixture-manifest-order|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-plan-path-resolution) return 0 ;;
+        test-*|*.md|*.txt|check-composite-contracts|check-dry-run-inert|check-fixture-manifest-order|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-plan-path-resolution) return 0 ;;
         check-conflicting-utility-classes) return 0 ;;
     esac
     return 1

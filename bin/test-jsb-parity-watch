@@ -67,6 +67,7 @@ sandbox() {
 echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
 [ -e "$JSB_STUB_DIR/fix/gh-fail" ] && exit 1
 if [ "$1 $2" = "pr view" ] && [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
+if [ "$1 $2" = "pr list" ]; then [ -f "$JSB_STUB_DIR/fix/gh-pr-list.txt" ] && cat "$JSB_STUB_DIR/fix/gh-pr-list.txt"; exit 0; fi
 exit 1
 STUB
     write_stub curl <<'STUB'
@@ -80,11 +81,13 @@ STUB
     write_stub pgrep <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/pgrep.argv"
+case "$*" in -lf*) [ -f "$JSB_STUB_DIR/fix/pgrep-lf" ] || exit 1; cat "$JSB_STUB_DIR/fix/pgrep-lf"; exit 0 ;; esac
 [ -e "$JSB_STUB_DIR/fix/automouse-running" ]
 STUB
     write_stub launchctl <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/launchctl.argv"
+[ -e "$JSB_STUB_DIR/fix/launchctl-fail" ] && exit 1
 if [ "$1" = "list" ]; then
     printf 'PID\tStatus\tLabel\n'
     [ -f "$JSB_STUB_DIR/fix/launchctl-list" ] && cat "$JSB_STUB_DIR/fix/launchctl-list"
@@ -108,13 +111,33 @@ STUB
 echo "$*" >> "$JSB_STUB_DIR/log/automouse-run.argv"
 STUB
     chmod 755 "$S/bin/discord-dm" "$S/bin/automouse/run"
+    write_stub route-register <<'STUB'
+#!/bin/sh
+printf '%s|' "$@" >> "$JSB_STUB_DIR/log/route-register.argv"
+echo >> "$JSB_STUB_DIR/log/route-register.argv"
+if [ -f "$JSB_STUB_DIR/fix/register-writes" ]; then
+    while [ $# -gt 1 ]; do
+        case "$1" in --row) r=$2 ;; --log) l=$2 ;; --label) b=$2 ;; --slug) s=$2 ;; --attempt) a=$2 ;; --brief) f=$2 ;; esac
+        shift
+    done
+    jq -n --arg r "$r" --arg l "$l" --arg b "$b" --arg s "$s" --arg f "$f" --argjson a "$a" --argjson t "$JSB_WATCH_NOW" \
+        '{row: $r, slug: $s, fired_at: $t, log: $l, label: $b, brief: $f, attempt: $a}' \
+        > "$JSB_STUB_DIR/parity/state/route-inflight.json"
+fi
+code=0
+[ -f "$JSB_STUB_DIR/fix/register-exit" ] && code=$(cat "$JSB_STUB_DIR/fix/register-exit")
+exit "$code"
+STUB
 }
 
 # run_watch [args...]: run the watcher in the sandbox. Env seams default to the
 # sandbox when unset and pass through unchanged when empty ("VAR= run_watch").
 run_watch() {
-    local rc
-    env HOME="$S/home" PATH="$S/stub:$PATH" TZ=UTC JSB_STUB_DIR="$S" \
+    local rc reg=()
+    if [ "${JSB_UNSET_ROUTE_REGISTER:-}" != 1 ]; then
+        reg=(JSB_WATCH_ROUTE_REGISTER="${JSB_WATCH_ROUTE_REGISTER-$S/stub/route-register}")
+    fi
+    env -u JSB_WATCH_ROUTE_REGISTER HOME="$S/home" PATH="$S/stub:$PATH" TZ=UTC JSB_STUB_DIR="$S" "${reg[@]}" \
         JSB_WATCH_PARITY_DIR="${JSB_WATCH_PARITY_DIR-$S/parity}" \
         JSB_WATCH_BIN="${JSB_WATCH_BIN-$S/bin}" \
         JSB_WATCH_PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR-$S/plannow}" \
@@ -1384,6 +1407,11 @@ route_sandbox() {
     write_stub gh <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
+if [ "$1 $2" = "pr list" ]; then
+    [ -e "$JSB_STUB_DIR/fix/gh-fail" ] && exit 1
+    [ -f "$JSB_STUB_DIR/fix/gh-pr-list.txt" ] && cat "$JSB_STUB_DIR/fix/gh-pr-list.txt"
+    exit 0
+fi
 if [ "$1 $2" = "pr view" ]; then
     if [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
     echo 'no pull requests found for branch "x"' >&2
@@ -1395,10 +1423,32 @@ STUB
     write_stub launchctl <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/launchctl.argv"
+# A bare "list" prints the whole table; "list <label>" answers for one label.
+if [ "$1" = "list" ] && [ $# -eq 1 ]; then
+    [ -e "$JSB_STUB_DIR/fix/launchctl-fail" ] && exit 1
+    printf 'PID\tStatus\tLabel\n'
+    [ -f "$JSB_STUB_DIR/fix/launchctl-list" ] && cat "$JSB_STUB_DIR/fix/launchctl-list"
+    exit 0
+fi
 [ "$1" = "list" ] && [ -e "$JSB_STUB_DIR/fix/label-loaded" ]
 STUB
     mkdir -p "$S/automouse/queue" "$S/automouse/skipped" "$S/automouse/reports" "$S/cache"
 }
+
+# foreign_job <TS> <loaded|unloaded> <brief line 1> [brief body]: a plan-now run
+# the route record does not name. loaded lists its label in launchctl.
+foreign_job() {
+    printf '%s\n%s\n' "$3" "${4:-}" > "$S/plannow/brief-$1.txt"
+    printf 'plan-now: identity slug=- resume_of=- brief=%s\n' "$S/plannow/brief-$1.txt" > "$S/plannow/plan-now-$1.log"
+    if [ "$2" = loaded ]; then printf -- '-\t0\tcom.ibl5.plan-now-%s\n' "$1" >> "$S/fix/launchctl-list"; fi
+}
+# foreign_queue <subdir> <slug> [title]: an automouse plan file under $S/automouse/<subdir>.
+foreign_queue() {
+    mkdir -p "$S/automouse/$1"
+    printf -- '---\nx: y\n---\n# %s\n' "${3:-Plan: $2}" > "$S/automouse/$1/012-$2.md"
+}
+# foreign_pr <branch> <number> <title>: one open PR in the gh pr list fixture.
+foreign_pr() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$S/fix/gh-pr-list.txt"; }
 
 # plannow_log <TS> <line>...: write a plan-now log in the sandbox.
 plannow_log() {
@@ -1762,6 +1812,26 @@ case_route_wake_bypasses_unchanged_dedupe() {
     h_eq "same wake at +21599, before 6 h: quiet" 0 "$(cnt curl)"
     NOW=$((BASE + 21600)) run_watch
     h_eq "same wake at +21600, 6 h: fires again" 1 "$(cnt curl)"
+}
+
+# --- Foreign work in flight ------------------------------------------------------
+
+case_foreign_none_route_retry_fires() {
+    route_sandbox foreign_none_route
+    std_route "$FIRED" 1 "$R_NOPLAN"
+    run_watch
+    h_eq "no foreign work: one webhook" 1 "$(cnt curl)"
+    h_contains "no foreign work: the retry wake" "$(slurp "$S/log/curl.argv")" "route-retry:pl-0007"
+    h_exists "no foreign work: verdict file written" "$S/cache/route-verdict.json"
+}
+
+case_foreign_none_port_fire_fires() {
+    sandbox foreign_none_port
+    ledger "pl-0005:captured:"
+    port_lock dead
+    run_watch
+    h_eq "no foreign work: one webhook" 1 "$(cnt curl)"
+    h_contains "no foreign work: names the row" "$(slurp "$S/log/curl.argv")" "pl-0005:"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

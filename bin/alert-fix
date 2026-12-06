@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/alert-fix — try to fix an owner alert with a headless Claude before the owner sees it.
+#
+# Usage: bin/alert-fix --recipe NAME --key KEY [--wt PATH] [--pr N] [--error] [--decision] [--] MESSAGE
+#        bin/alert-fix --run ATTEMPT_DIR | --reap | --reap-at EPOCH | --print-config | -h
+#        bin/alert-fix step RECIPE ACTION
+# ---
+# A sender calls this in place of discord-dm. Each run ends one of three ways:
+#   1. Claude fixed it and the runner's own check confirmed it: one note to #notices
+#      (discord-dm --notice), no owner DM.
+#   2. Claude did not fix it, timed out, crashed, or claimed a fix the check rejected:
+#      the owner gets the original alert plus what Claude tried and the next step.
+#   3. The alert needs a decision, or Claude cannot run: the owner gets the alert at
+#      once and no fixer starts.
+# Every failure inside the dispatcher sends the original alert plainly, so this can add
+# a fix attempt in front of an alert and never lose one. A pending record written before
+# the spawn, plus a reaper at TIMEOUT + GRACE, covers a fixer killed with kill -9.
+#
+# Flags use the space form only: --recipe=x is an unknown option. Bad argv sends the last
+# argument word plainly and exits 2.
+#
+# Tunables (unset, empty and non-numeric all take the default):
+#   ALERT_FIX_WINDOW 3600        base seconds between attempts per identity, doubling per failure
+#   ALERT_FIX_MAX_BACKOFF 86400  ceiling on that cooldown
+#   ALERT_FIX_HOLD_SECS 1800     a repeat this soon after a fix means the fix did not hold
+#   ALERT_FIX_DAILY_CAP 6        fixer spawns per local day, all identities
+#   ALERT_FIX_LOCK_TTL 2700      seconds before a lock counts as stale
+#   ALERT_FIX_TIMEOUT 1800       fixer wall clock
+#   ALERT_FIX_GRACE 300          reaper grace past the timeout
+# Path and test seams (empty means the default): ALERT_FIX_STATE_DIR, ALERT_FIX_DM_CMD,
+# ALERT_FIX_CLAUDE_BIN, ALERT_FIX_LAUNCHCTL, ALERT_FIX_WT_ROOT, ALERT_FIX_REGISTRY,
+# ALERT_FIX_GH_BIN, ALERT_FIX_NOW, ALERT_FIX_CRASH_AT.
+#
+# Rule: .claude/rules/alert-fix.md. Harness: bin/test-alert-fix.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+# The claude CLI lives in ~/.local/bin, which a launchd PATH does not carry.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SELF="$SELF_DIR/alert-fix"
+
+# shellcheck source=bin/lib/claim-file.sh
+. "$SELF_DIR/lib/claim-file.sh"
+# shellcheck source=bin/lib/launchd-job.sh
+. "$SELF_DIR/lib/launchd-job.sh"
+# shellcheck source=bin/lib/alert-fix-recipes.sh
+. "$SELF_DIR/lib/alert-fix-recipes.sh"
+
+# ---- config ----------------------------------------------------------------
+af_num() { case "${!1:-}" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "${!1}" ;; esac; }
+AF_WINDOW=$(af_num ALERT_FIX_WINDOW 3600)
+AF_MAX_BACKOFF=$(af_num ALERT_FIX_MAX_BACKOFF 86400)
+AF_HOLD=$(af_num ALERT_FIX_HOLD_SECS 1800)
+AF_DAILY_CAP=$(af_num ALERT_FIX_DAILY_CAP 6)
+AF_LOCK_TTL=$(af_num ALERT_FIX_LOCK_TTL 2700)
+AF_TIMEOUT=$(af_num ALERT_FIX_TIMEOUT 1800)
+AF_GRACE=$(af_num ALERT_FIX_GRACE 300)
+NOW=$(af_num ALERT_FIX_NOW "$(date +%s)")
+AF_STATE="${ALERT_FIX_STATE_DIR:-$HOME/.claude/state/alert-fix}"
+AF_DM_CMD="${ALERT_FIX_DM_CMD:-$SELF_DIR/discord-dm}"
+CLAUDE_BIN="${ALERT_FIX_CLAUDE_BIN:-claude}"
+AF_LAUNCHCTL="${ALERT_FIX_LAUNCHCTL:-launchctl}"
+AF_WT_ROOT="${ALERT_FIX_WT_ROOT:-$HOME/GitHub/IBL5-worktrees}"
+AF_GH="${ALERT_FIX_GH_BIN:-gh}"
+AF_REGISTRY="${ALERT_FIX_REGISTRY:-$HOME/.claude/session-registry/active.json}"
+# A login shell in a launchd job resets PATH to the system one, which finds bash 3.2 first.
+# The job scripts export this literal list so the exec lands on Homebrew bash.
+AF_JOB_PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# The fixed deny list. No recipe can shrink it, and deny wins over any allow rule that
+# the default setting sources merge in. The attempt dir lives under ~/.claude, so the
+# last two entries also keep the fixer from forging its own step.log.
+DENY=('Bash(gh pr merge:*)' 'Bash(gh pr ready:*)' 'Bash(bin/owner-approve:*)' 'Bash(git push:*)' 'Bash(gh api:*)'
+      'Edit(.claude/hooks/**)' 'Write(.claude/hooks/**)' 'Edit(bin/check-*)' 'Write(bin/check-*)'
+      'Edit(.github/workflows/**)' 'Write(.github/workflows/**)' 'Edit(bin/alert-fix)' 'Write(bin/alert-fix)'
+      'Edit(bin/lib/alert-fix-recipes.sh)' 'Write(bin/lib/alert-fix-recipes.sh)'
+      'Edit(~/.claude/**)' 'Write(~/.claude/**)')
+
+AF_MODE=dispatch
+AF_RECIPE=""; AF_KEY=""; AF_WT=""; AF_PR=""; AF_ERROR=0; AF_DECISION=0; AF_MSG=""
+AF_ARG=""; AF_LAST=""; AF_ERROR_FLAG=""
+AF_HANDOFF=""; AF_SEEN=1
+ID_NAME=""; ID=""
+
+# ---- small helpers ---------------------------------------------------------
+af_meta_get() { awk -v k="$2" 'index($0, k "=") == 1 && !f { print substr($0, length(k) + 2); f = 1 }' "$1" 2>/dev/null; }
+
+af_date_fmt() { date -d "@$1" +"$2" 2>/dev/null || date -r "$1" +"$2"; }
+
+af_crash_point() {
+    if [ "${ALERT_FIX_CRASH_AT:-}" = "$1" ]; then exit 70; fi
+    return 0
+}
+
+af_state_init() {
+    mkdir -p "$AF_STATE/id" "$AF_STATE/pending" "$AF_STATE/daily" "$AF_STATE/jobs" "$AF_STATE/logs"
+    find "$AF_STATE/jobs" "$AF_STATE/logs" -type f -mtime +1 -delete 2>/dev/null || true
+}
+
+af_set_id() { # <recipe> <key>
+    ID_NAME="${1}__${2}"
+    ID="$AF_STATE/id/$ID_NAME"
+}
+
+# af_send_owner <body>: the owner DM, with the --error flag the sender asked for.
+af_send_owner() {
+    # A failed send during dispatch leaves a mark, so the caller gets exit 1 and can retry.
+    "$AF_DM_CMD" --attempts 2 ${AF_ERROR_FLAG:+"$AF_ERROR_FLAG"} - <<< "$1" >/dev/null 2>&1 \
+        || [ -z "$AF_HANDOFF" ] || : > "$AF_HANDOFF.sendfail"
+}
+
+# af_skip <reason>: send the original message, say why no fix was tried, mark it handled.
+af_skip() {
+    local body="$AF_MSG"
+    [ -z "$1" ] || body="$AF_MSG"$'\n'"(auto-fix skipped: $1)"
+    af_send_owner "$body"
+    [ -z "$AF_HANDOFF" ] || : > "$AF_HANDOFF"
+}
+
+af_fallback_send() { # <rc>
+    printf 'alert-fix: dispatch failed rc=%s; sent the alert plainly\n' "$1" >&2
+    af_send_owner "$AF_MSG"
+}
+
+# af_cleanup_own: when this process took the lock but died before handing off to the
+# runner, drop the lock and the pending record so the reaper never sends a second copy.
+af_cleanup_own() {
+    local rec p
+    [ -n "$ID" ] && [[ "$AF_KEY" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || return 0
+    [ -e "$ID/lock/handed" ] && return 0
+    [ "$(awk '{print $1}' "$ID/lock/owner" 2>/dev/null)" = "$$" ] || return 0
+    for rec in "$AF_STATE"/pending/*.rec; do
+        [ -e "$rec" ] || continue
+        p=$(af_meta_get "$rec" pid)
+        if [ "$p" = "$$" ]; then rm -rf "$(af_meta_get "$rec" attempt)" "$rec"; fi
+    done
+    rm -rf "$ID/lock"
+    return 0
+}
+
+af_usage_error() {
+    printf 'alert-fix: %s\n' "$1" >&2
+    case "$AF_LAST" in
+        ''|-*) ;;
+        *) "$AF_DM_CMD" --attempts 2 ${AF_ERROR_FLAG:+"$AF_ERROR_FLAG"} - <<< "$AF_LAST" >/dev/null 2>&1 || true ;;
+    esac
+    exit 2
+}
+
+af_help() { sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//'; }
+
+af_parse() {
+    AF_LAST=""
+    if [ $# -gt 0 ]; then AF_LAST="${!#}"; fi
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --recipe)       AF_RECIPE="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --key)          AF_KEY="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --wt)           AF_WT="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --pr)           AF_PR="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --error)        AF_ERROR=1; AF_ERROR_FLAG="--error"; shift ;;
+            --decision)     AF_DECISION=1; shift ;;
+            --run)          AF_MODE=run; AF_ARG="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --reap)         AF_MODE=reap; shift ;;
+            --reap-at)      AF_MODE=reap-at; AF_ARG="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+            --print-config) AF_MODE=print-config; shift ;;
+            -h|--help)      AF_MODE=help; shift ;;
+            --)             shift; AF_MSG="$*"; break ;;
+            -*) af_usage_error "unknown option $1" ;;
+            *)              AF_MSG="$1"; shift ;;
+        esac
+    done
+    case "$AF_PR" in ''|*[!0-9]*) [ -z "$AF_PR" ] || af_usage_error "--pr wants a number" ;; esac
+    if [ "$AF_MODE" = dispatch ]; then
+        [ -n "$AF_MSG" ] || af_usage_error "empty message"
+        [ -n "$AF_RECIPE" ] || af_usage_error "--recipe is required"
+    fi
+}
+
+# ---- backoff and success state --------------------------------------------
+af_fail_bump() {
+    local f=0 w i=1
+    if [ -s "$ID/fails" ]; then f=$(cat "$ID/fails"); fi
+    case "$f" in ''|*[!0-9]*) f=0 ;; esac
+    f=$(( f + 1 ))
+    printf '%s\n' "$f" > "$ID/fails"
+    w="$AF_WINDOW"
+    while [ "$i" -lt "$f" ] && [ "$w" -lt "$AF_MAX_BACKOFF" ]; do
+        w=$(( w * 2 )); i=$(( i + 1 ))
+    done
+    if [ "$w" -gt "$AF_MAX_BACKOFF" ]; then w="$AF_MAX_BACKOFF"; fi
+    printf '%s\n' $(( NOW + w )) > "$ID/next_ok_at"
+}
+
+af_success_mark() {
+    printf '%s\n' "$NOW" > "$ID/last_success"
+    printf '0\n' > "$ID/fails"
+    rm -f "$ID/next_ok_at"
+}
+
+# af_take_repeats <attempt dir>: sets AF_SEEN to 1 plus the repeat lines taken.
+af_take_repeats() {
+    mv "$ID/repeats" "$1/repeats.taken" 2>/dev/null || true
+    AF_SEEN=1
+    if [ -f "$1/repeats.taken" ]; then AF_SEEN=$(( 1 + $(wc -l < "$1/repeats.taken") )); fi
+    return 0
+}
+
+# ---- can Claude run at all -------------------------------------------------
+# Prints a reason and returns 0 when it cannot. Reads the usage cache only, so the probe
+# costs no network and no tokens.
+af_claude_blocked() {
+    local f zone
+    if ! command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
+        printf 'Claude CLI missing; next step: reinstall the claude CLI on the Mac'; return 0
+    fi
+    # shellcheck source=bin/lib/usage-fetch.sh
+    # shellcheck source=bin/lib/usage-gate.sh
+    if ! { . "$SELF_DIR/lib/usage-fetch.sh" && . "$SELF_DIR/lib/usage-gate.sh"; } >/dev/null 2>&1; then
+        printf 'usage probe unavailable'; return 0
+    fi
+    if usage_auth_dead >/dev/null 2>&1; then
+        printf 'Claude login dead; next step: run claude /login on the Mac'; return 0
+    fi
+    f=$(usage_cache_path 2>/dev/null) || f=""
+    if [ -n "$f" ] && [ -s "$f" ]; then
+        zone=$(usage_zone "$(jq 'del(.fetched_at, .cred_fp)' "$f" 2>/dev/null)" 2>/dev/null) || zone=""
+        if [ "$zone" = stop ]; then
+            printf 'Claude usage at the stop zone; next step: handle this alert by hand or wait for the reset'; return 0
+        fi
+    fi
+    return 1
+}
+
+# ---- spam guard ------------------------------------------------------------
+# af_lock_stale <lockdir>: 0 when the lock holder is gone and a new owner may take it.
+af_lock_stale() {
+    local d="$1" pid ep
+    read -r pid ep < "$d/owner" 2>/dev/null || return 0
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+    case "$ep" in ''|*[!0-9]*) return 0 ;; esac
+    if [ $(( NOW - ep )) -ge "$AF_LOCK_TTL" ]; then return 0; fi
+    # Once the lock is handed to the runner only the TTL frees it: the dispatcher pid exits on purpose.
+    if [ -e "$d/handed" ]; then return 1; fi
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+    return 0
+}
+
+# af_lose: this caller lost the lock. Count it as a repeat; when the runner already
+# finished, deliver it at once so a repeat is never dropped.
+af_lose() {
+    printf '%s\t%s\n' "$NOW" "${AF_MSG%%$'\n'*}" >> "$ID/repeats"
+    if [ ! -d "$ID/lock" ]; then
+        af_send_owner "$AF_MSG"$'\n'"(auto-fix finished as this repeat arrived)"
+    fi
+    : > "$AF_HANDOFF"
+}
+
+af_guard() {
+    local ls day n nok fails
+    mkdir -p "$ID"
+    af_crash_point guard
+
+    # 2. a repeat soon after a fix means the fix did not hold
+    if [ -s "$ID/last_success" ]; then
+        ls=$(cat "$ID/last_success")
+        case "$ls" in ''|*[!0-9]*) ls=0 ;; esac
+        if [ $(( NOW - ls )) -lt "$AF_HOLD" ]; then
+            rm -f "$ID/last_success"
+            af_fail_bump
+            af_send_owner "$AF_MSG"$'\n'"(auto-fix reported this fixed at $(af_date_fmt "$ls" %H:%M) but it came back within ${AF_HOLD}s; next step: $(afr_next_step "$AF_RECIPE" "$AF_PR" "$AF_WT"))"
+            : > "$AF_HANDOFF"
+            return 0
+        fi
+    fi
+
+    # 3. cooldown after a failed attempt: deliver, never drop
+    if [ -s "$ID/next_ok_at" ]; then
+        nok=$(cat "$ID/next_ok_at")
+        case "$nok" in ''|*[!0-9]*) nok=0 ;; esac
+        if [ "$NOW" -lt "$nok" ]; then
+            fails=$(cat "$ID/fails" 2>/dev/null || echo 0)
+            af_send_owner "$AF_MSG"$'\n'"(auto-fix cooling down until $(af_date_fmt "$nok" %H:%M) after $fails failed attempts)"
+            : > "$AF_HANDOFF"
+            return 0
+        fi
+    fi
+
+    # 4. one fixer per identity
+    if mkdir "$ID/lock" 2>/dev/null && claim_file "$ID/lock/owner" printf '%s %s\n' "$$" "$NOW"; then :; elif claim_reclaim "$ID/lock" owner af_lock_stale printf '%s %s\n' "$$" "$NOW"; then :; else af_lose; return 0; fi
+
+    # 6. daily cap across identities, holding the lock
+    day=$(af_date_fmt "$NOW" %F)
+    printf '%s\n' "$ID_NAME" >> "$AF_STATE/daily/$day"
+    n=$(wc -l < "$AF_STATE/daily/$day")
+    if [ "$n" -gt "$AF_DAILY_CAP" ]; then
+        rm -rf "$ID/lock"
+        af_skip "daily cap of $AF_DAILY_CAP fixer runs reached"
+        return 0
+    fi
+
+    af_launch
+}
+
+# ---- launch ----------------------------------------------------------------
+af_launch() {
+    local h tag a deadline rc
+    h=$(printf '%s' "$ID_NAME" | cksum | cut -d' ' -f1)
+    tag="$h.$NOW.$$"
+    a="$ID/attempt"
+    rm -rf "$a"; mkdir -p "$a"
+    deadline=$(( NOW + AF_TIMEOUT + AF_GRACE ))
+    printf '%s' "$AF_MSG" > "$a/msg"
+    {
+        printf 'recipe=%s\nkey=%s\nid=%s\nwt=%s\npr=%s\nerror=%s\nstarted=%s\ndeadline=%s\n' \
+            "$AF_RECIPE" "$AF_KEY" "$ID_NAME" "$AF_WT" "$AF_PR" "$AF_ERROR" "$NOW" "$deadline"
+    } > "$a/meta"
+    # The pending record exists before any spawn, so a lost runner still gets reported.
+    printf 'attempt=%s\ndeadline=%s\npid=%s\n' "$a" "$deadline" "$$" > "$AF_STATE/pending/.$tag.tmp" \
+        && mv "$AF_STATE/pending/.$tag.tmp" "$AF_STATE/pending/$tag.rec"
+    af_crash_point launch
+
+    printf '#!/usr/bin/env bash\nexport PATH=%s\nexec %s --reap-at %s\n' "$(shq "$AF_JOB_PATH")" "$(shq "$SELF")" "$deadline" > "$AF_STATE/jobs/reap.$tag.sh"
+    chmod 700 "$AF_STATE/jobs/reap.$tag.sh"
+    rc=0
+    LAUNCHCTL_CMD="$AF_LAUNCHCTL" ljob_submit "com.ibl5.alert-fix.reap.$tag" "$AF_STATE/logs/reap.$tag.log" "$AF_STATE/jobs/reap.$tag.sh" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then af_unlaunch "$a" "$tag" "$rc"; return 0; fi
+
+    printf '#!/usr/bin/env bash\nexport PATH=%s\nexec %s --run %s\n' "$(shq "$AF_JOB_PATH")" "$(shq "$SELF")" "$(shq "$a")" > "$AF_STATE/jobs/run.$tag.sh"
+    chmod 700 "$AF_STATE/jobs/run.$tag.sh"
+    rc=0
+    LAUNCHCTL_CMD="$AF_LAUNCHCTL" ljob_submit "com.ibl5.alert-fix.run.$tag" "$AF_STATE/logs/run.$tag.log" "$AF_STATE/jobs/run.$tag.sh" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then af_unlaunch "$a" "$tag" "$rc"; return 0; fi
+
+    : > "$ID/lock/handed"
+    : > "$AF_HANDOFF"
+}
+
+af_unlaunch() { # <attempt dir> <tag> <launchd rc>
+    rm -rf "$1" "$AF_STATE/pending/$2.rec"
+    rm -rf "$ID/lock"
+    af_skip "could not start the fixer job (launchd rc=$3)"
+}
+
+# ---- reaper ----------------------------------------------------------------
+af_reap_one() { # <rec path>: runs in a subshell, so it may overwrite globals
+    local rec="$1" a body
+    AF_HANDOFF=""  # a reaped alert is another caller's; its send result is not ours
+    mv "$rec" "$rec.reaping.$$" 2>/dev/null || return 0
+    a=$(af_meta_get "$rec.reaping.$$" attempt)
+    if [ -z "$a" ] || [ ! -r "$a/meta" ]; then rm -f "$rec.reaping.$$"; return 0; fi
+    AF_RECIPE=$(af_meta_get "$a/meta" recipe); AF_KEY=$(af_meta_get "$a/meta" key)
+    AF_WT=$(af_meta_get "$a/meta" wt); AF_PR=$(af_meta_get "$a/meta" pr)
+    AF_ERROR_FLAG=""; [ "$(af_meta_get "$a/meta" error)" != 1 ] || AF_ERROR_FLAG="--error"
+    AF_MSG=$(cat "$a/msg" 2>/dev/null)
+    ID_NAME=$(af_meta_get "$a/meta" id); ID="$AF_STATE/id/$ID_NAME"
+    af_fail_bump
+    rm -rf "$ID/lock"
+    af_take_repeats "$a"
+    body="$AF_MSG"$'\n'"(auto-fix did not finish within ${AF_TIMEOUT}s: the fixer timed out or crashed; seen $AF_SEEN times; next step: $(afr_next_step "$AF_RECIPE" "$AF_PR" "$AF_WT"))"
+    af_send_owner "$body"
+    rm -f "$rec.reaping.$$"
+}
+
+af_reap() {
+    local rec d
+    for rec in "$AF_STATE"/pending/*.rec; do
+        [ -e "$rec" ] || continue
+        d=$(af_meta_get "$rec" deadline)
+        case "$d" in ''|*[!0-9]*) continue ;; esac
+        [ "$d" -le "$NOW" ] || continue
+        ( af_reap_one "$rec" ) || true
+    done
+    return 0
+}
+
+# ---- the fixer runner ------------------------------------------------------
+af_run() { # <attempt dir>
+    local a="$1" recipe wt allowed sid prompt crc last norm claim why vout vrc rec r outcome body note
+    [ -r "$a/meta" ] || exit 0
+    recipe=$(af_meta_get "$a/meta" recipe)
+    wt=$(af_meta_get "$a/meta" wt)
+    AF_KEY=$(af_meta_get "$a/meta" key); AF_PR=$(af_meta_get "$a/meta" pr)
+    AF_RECIPE="$recipe"; AF_WT="$wt"
+    AF_ERROR_FLAG=""; [ "$(af_meta_get "$a/meta" error)" != 1 ] || AF_ERROR_FLAG="--error"
+    ID_NAME=$(af_meta_get "$a/meta" id); ID="$AF_STATE/id/$ID_NAME"
+    AF_MSG=$(cat "$a/msg" 2>/dev/null)
+    export ALERT_FIX_ACTIVE=1 CLAUDE_HEADLESS=1 ALERT_FIX_ATTEMPT_DIR="$a"
+    cd "$wt" || exit 0
+    af_crash_point run-start
+    allowed=$(afr_allowed "$recipe")
+    sid=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())')
+    sid=$(printf '%s' "$sid" | tr 'A-Z' 'a-z')
+    prompt=$(afr_prompt "$recipe" "$a")
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$AF_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" --model claude-sonnet-5-5 --effort high --permission-mode dontAsk --session-id "$sid" --name "alert-fix-$recipe" --output-format text --allowedTools "$allowed" --disallowedTools "${DENY[@]}" > "$a/claude.out" 2> "$a/claude.err"   # claude-perm-ok: allowlist built by afr_allowed and asserted per recipe by bin/test-alert-fix; DENY is a fixed array and deny wins
+    crc=$?
+
+    last=$(awk 'NF{l=$0} END{print l}' "$a/claude.out")
+    norm=$(sed -E 's/^[[:space:]]*([-*>][[:space:]]+)?//; s/[*`]//g' <<< "$last")
+    if [[ "$norm" =~ ^ALERT_FIX:[[:space:]]+(FIXED|NOT_FIXED|NEEDS_OWNER)([[:space:]]+(.*))?$ ]]; then claim=${BASH_REMATCH[1]}; why=${BASH_REMATCH[3]}; else claim=NOT_FIXED; why="no valid ALERT_FIX marker"; fi
+    vout=""; vrc=0
+    if [ "$claim" = FIXED ]; then
+        vout=$(afr_verify "$recipe" "$a" 2>&1)
+        vrc=$?
+    fi
+
+    # Finish in this order so no record is reported twice and no repeat is lost.
+    rec=""
+    for r in "$AF_STATE"/pending/*.rec; do
+        [ -e "$r" ] || continue
+        if [ "$(af_meta_get "$r" attempt)" = "$a" ]; then rec="$r"; break; fi
+    done
+    [ -n "$rec" ] || exit 0
+    mv "$rec" "$rec.done.$$" 2>/dev/null || exit 0
+
+    # The hold window and the cooldown count from the outcome, not from the runner start.
+    NOW=$(af_num ALERT_FIX_NOW "$(date +%s)")
+    if [ "$claim" = FIXED ] && [ "$vrc" -eq 0 ]; then outcome=1; af_success_mark
+    elif [ "$claim" = NEEDS_OWNER ]; then outcome=3; af_fail_bump
+    else outcome=2; af_fail_bump
+    fi
+    rm -rf "$ID/lock"
+    af_take_repeats "$a"
+
+    case "$outcome" in
+        1)
+            note="alert-fix fixed $recipe $AF_KEY: ${AF_MSG%%$'\n'*}. Claude did: ${why:0:300}. Verified: $(afr_verify_desc "$recipe"). Seen $AF_SEEN times. Log: $a/claude.out"
+            "$AF_DM_CMD" --attempts 2 --notice - <<< "$note" >/dev/null 2>&1 || true
+            ;;
+        3)
+            body="$AF_MSG"$'\n'"Needs your decision: $why. Seen $AF_SEEN times."
+            af_send_owner "$body"
+            ;;
+        *)
+            body="$AF_MSG"$'\n'"Auto-fix did not fix this ($claim, claude rc=$crc"
+            [ "$claim" != FIXED ] || body="$body, verify failed: ${vout:0:300}"
+            body="$body)."
+            [ "$crc" -ne 142 ] || body="$body The fixer timed out after ${AF_TIMEOUT}s."
+            body="$body Tried: $(tail -c 1200 "$a/claude.out" 2>/dev/null). Next step: $(afr_next_step "$recipe" "$AF_PR" "$AF_WT"). Seen $AF_SEEN times."
+            af_send_owner "$body"
+            ;;
+    esac
+    rm -f "$rec.done.$$"
+    exit 0
+}
+
+# ---- step subcommand -------------------------------------------------------
+af_step_main() { # <recipe> <action>
+    if [ "${ALERT_FIX_ACTIVE:-}" != 1 ] || [ -z "${ALERT_FIX_ATTEMPT_DIR:-}" ] || [ ! -r "${ALERT_FIX_ATTEMPT_DIR}/meta" ]; then
+        echo "alert-fix step: only a fixer run may call this" >&2
+        exit 2
+    fi
+    [ $# -eq 2 ] || { echo "alert-fix step: usage: bin/alert-fix step RECIPE ACTION" >&2; exit 2; }
+    afr_step "$1" "$2"
+    exit $?
+}
+
+af_print_config() {
+    printf 'window=%s\nhold=%s\ncap=%s\nlock_ttl=%s\ntimeout=%s\ngrace=%s\nmax_backoff=%s\n' \
+        "$AF_WINDOW" "$AF_HOLD" "$AF_DAILY_CAP" "$AF_LOCK_TTL" "$AF_TIMEOUT" "$AF_GRACE" "$AF_MAX_BACKOFF"
+    printf 'state_dir=%s\nwt_root=%s\nregistry=%s\ngh=%s\n' "$AF_STATE" "$AF_WT_ROOT" "$AF_REGISTRY" "$AF_GH"
+}
+
+# ---- dispatch --------------------------------------------------------------
+af_dispatch() {
+    local reason wtr rootr
+    af_state_init
+    af_reap || true
+    af_crash_point parse-done
+    if [ "${ALERT_FIX_ACTIVE:-}" = 1 ]; then af_skip "recursion guard"; return 0; fi
+    if [ "$AF_DECISION" = 1 ]; then af_skip ""; return 0; fi
+    afr_known "$AF_RECIPE" || { af_skip "unknown recipe $AF_RECIPE"; return 0; }
+    [[ "$AF_KEY" =~ ^[A-Za-z0-9._:-]{1,80}$ ]] || { af_skip "key not stable-shaped"; return 0; }
+    # The fixer never runs in the main checkout: the worktree must sit under the worktree root.
+    wtr=$(cd "$AF_WT" 2>/dev/null && pwd -P) || wtr=""
+    rootr=$(cd "$AF_WT_ROOT" 2>/dev/null && pwd -P) || rootr=""
+    [ -n "$rootr" ] || { af_skip "no worktree root"; return 0; }
+    case "$wtr" in
+        "$rootr"/?*) AF_WT="$wtr" ;;
+        *) af_skip "no worktree"; return 0 ;;
+    esac
+    if reason=$(af_claude_blocked); then af_skip "$reason"; return 0; fi
+    af_guard
+}
+
+main() {
+    if [ "${1:-}" = step ]; then shift; af_step_main "$@"; fi
+    af_parse "$@"
+    case "$AF_MODE" in
+        help)         af_help; exit 0 ;;
+        print-config) af_print_config; exit 0 ;;
+        run)          af_run "$AF_ARG" ;;
+        reap)         af_state_init; af_reap; exit 0 ;;
+        reap-at)
+            case "$AF_ARG" in ''|*[!0-9]*) exit 2 ;; esac
+            if [ "$AF_ARG" -gt "$(date +%s)" ]; then sleep $(( AF_ARG - $(date +%s) )); fi
+            NOW=$(af_num ALERT_FIX_NOW "$(date +%s)")
+            af_state_init; af_reap; exit 0
+            ;;
+    esac
+    af_set_id "$AF_RECIPE" "$AF_KEY"
+    AF_HANDOFF="$(mktemp)"; rm -f "$AF_HANDOFF"
+    ( set -e; af_dispatch ); rc=$?
+    [ -e "$AF_HANDOFF" ] || af_fallback_send "$rc"
+    af_cleanup_own
+    rc=0
+    [ ! -e "$AF_HANDOFF.sendfail" ] || rc=1
+    rm -f "$AF_HANDOFF" "$AF_HANDOFF.sendfail"
+    exit "$rc"
+}
+
+main "$@"

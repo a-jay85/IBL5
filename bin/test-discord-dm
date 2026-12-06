@@ -509,6 +509,7 @@ run_wh() { # <statuses> ...dm-args  -> W_OUT / W_RC
         DISCORD_DM_CURL_BIN="$CURL_STUB" DISCORD_DM_SSH_BIN="$SSH_CODE" \
         DISCORD_DM_WEBHOOK_FILE="${WH_FILE:-$FAKE_WEBHOOK_FILE}" DISCORD_DM_SPOOL="$SPOOL" \
         DISCORD_DM_ERRORS_WEBHOOK_FILE="${EWH_FILE:-$TMP/absent-errors-webhook-url}" \
+        DISCORD_DM_NOTICES_WEBHOOK_FILE="${NWH_FILE:-$TMP/absent-notices-webhook-url}" \
         "$DM" --attempts 3 "$@" 2>&1); W_RC=$?
 }
 curl_calls() { grep -c '^ARGV:' "$CURL_CAP"; }
@@ -676,6 +677,69 @@ done < <(sed -n 's/^BODY://p' "$CURL_CAP")
 E11_OUT=$("$DM" --help 2>&1)
 want "E11: help names --error" "$E11_OUT" "--error"
 want_not "E11: help omits --ping" "$E11_OUT" "--ping"
+
+# -- --notice: fix notes go to the #notices webhook, then #dev, then the DM --
+FAKE_NOTICES_URL="https://discord.com/api/webhooks/3/notices-token"
+FAKE_NOTICES_FILE="$TMP/notices-webhook-url"
+printf '%s\n' "$FAKE_NOTICES_URL" > "$FAKE_NOTICES_FILE"
+
+# N1: --notice with a valid notices file posts to the notices URL; the sent log reads notices.
+N_SENT="$TMP/n-sent.log"; rm -f "$N_SENT"
+: > "$CURL_CAP"; rm -f "$CURL_N"; : > "$SPOOL"
+N1_OUT=$(CURL_STATUSES=200 DISCORD_DM_TO="$OWNER_ID" DISCORD_DM_CURL_BIN="$CURL_STUB" \
+    DISCORD_DM_SSH_BIN="$SSH_CODE" DISCORD_DM_WEBHOOK_FILE="$FAKE_WEBHOOK_FILE" \
+    DISCORD_DM_NOTICES_WEBHOOK_FILE="$FAKE_NOTICES_FILE" DISCORD_DM_SPOOL="$SPOOL" \
+    DISCORD_DM_SENT_LOG="$N_SENT" "$DM" --attempts 3 --notice "fixed" 2>&1); N1_RC=$?
+[ "$N1_RC" = 0 ] && ok "N1: --notice exits 0" || fail "N1: exit $N1_RC"
+[ "$(curl_calls)" = 1 ] && ok "N1: one curl call" || fail "N1: $(curl_calls) curl calls"
+want "N1: config holds the notices URL" "$(grep '^CONF:' "$CURL_CAP")" "url = \"$FAKE_NOTICES_URL?wait=true\""
+want_not "N1: config does not hold the dev URL" "$(grep '^CONF:' "$CURL_CAP")" "example.invalid"
+[ "$(cut -f2 "$N_SENT" | tr '\n' ' ')" = "notices " ] && ok "N1: sent log target is notices" || fail "N1: kinds: $(cut -f2 "$N_SENT" | tr '\n' ' ')"
+
+# N2: a malformed notices file falls back to #dev; with no webhook files it takes the DM path.
+# Mutation check: testing -e instead of -s on the notices file makes the empty-file case misroute.
+printf '%s\n' 'http://bad' > "$TMP/bad-notices-url"
+NWH_FILE="$TMP/bad-notices-url" run_wh 200 --notice "fixed"
+[ "$W_RC" = 0 ] && ok "N2: malformed notices file still delivers" || fail "N2: exit $W_RC"
+want "N2: config holds the dev URL" "$(grep '^CONF:' "$CURL_CAP")" "url = \"$FAKE_WEBHOOK_URL?wait=true\""
+want "N2: stderr names the malformed notices file" "$W_OUT" "notices webhook file malformed"
+want_not "N2: stderr omits the bad value" "$W_OUT" "http://bad"
+NWH_FILE="$TMP/absent-notices-webhook-url" WH_FILE="$TMP/absent-webhook-url" run_wh 200 --notice "fixed"
+[ "$W_RC" = 0 ] && ok "N2: no webhook files still delivers" || fail "N2: exit $W_RC"
+[ "$(curl_calls)" = 0 ] && ok "N2: curl never ran on the DM path" || fail "N2: $(curl_calls) curl calls"
+want "N2: the ssh DM ran" "$(cat "$R_CAP")" "http://localhost:50000/discordDM"
+
+# N3: --notice with --error or --raw is a usage error before any send.
+NWH_FILE="$FAKE_NOTICES_FILE" run_wh 200 --notice --error "x"
+[ "$W_RC" = 2 ] && [ "$(curl_calls)" = 0 ] && [ ! -s "$R_CAP" ] \
+    && ok "N3: --notice --error exits 2, no send" || fail "N3: rc=$W_RC curl=$(curl_calls)"
+want "N3: names the --error exclusion" "$W_OUT" "--notice and --error are mutually exclusive"
+NWH_FILE="$FAKE_NOTICES_FILE" run_wh 200 --notice --raw --route /x - <<< '{}'
+[ "$W_RC" = 2 ] && [ "$(curl_calls)" = 0 ] && [ ! -s "$R_CAP" ] \
+    && ok "N3: --notice --raw exits 2, no send" || fail "N3: rc=$W_RC curl=$(curl_calls)"
+want "N3: names the --raw exclusion" "$W_OUT" "--raw and --notice are mutually exclusive"
+want "N3: both forms say mutually exclusive" "$W_OUT" "mutually exclusive"
+
+# N4: the notices URL never reaches stdout, stderr or the sent log.
+NWH_FILE="$FAKE_NOTICES_FILE" run_wh 400,200 --notice "fixed"
+want_not "N4: a failed send never echoes the notices URL" "$W_OUT$(cat "$SPOOL")" "notices-token"
+want_not "N4: sent log omits the notices URL" "$(cat "$N_SENT")" "notices-token"
+want_not "N4: curl argv omits the notices URL" "$(grep '^ARGV:' "$CURL_CAP")" "notices-token"
+
+# N5: unset and empty DISCORD_DM_NOTICES_WEBHOOK_FILE both use the $HOME default.
+# Mutation check: switching the default to ${VAR-...} (no colon) makes the empty case fail.
+printf '%s\n' "$FAKE_NOTICES_URL" > "$HOME/.iblbot-notices-webhook-url"
+: > "$CURL_CAP"; rm -f "$CURL_N"
+DISCORD_DM_NOTICES_WEBHOOK_FILE="" DISCORD_DM_WEBHOOK_FILE="$FAKE_WEBHOOK_FILE" DISCORD_DM_TO="$OWNER_ID" \
+    DISCORD_DM_CURL_BIN="$CURL_STUB" DISCORD_DM_SSH_BIN="$SSH_CODE" DISCORD_DM_SPOOL="$SPOOL" \
+    DM_CAPTURE="$R_CAP" "$DM" --quiet --notice "hi" >/dev/null 2>&1
+want "N5: empty notices-file var uses the default path" "$(grep '^CONF:' "$CURL_CAP")" "$FAKE_NOTICES_URL"
+: > "$CURL_CAP"; rm -f "$CURL_N"
+env -u DISCORD_DM_NOTICES_WEBHOOK_FILE DISCORD_DM_WEBHOOK_FILE="$FAKE_WEBHOOK_FILE" DISCORD_DM_TO="$OWNER_ID" \
+    DISCORD_DM_CURL_BIN="$CURL_STUB" DISCORD_DM_SSH_BIN="$SSH_CODE" DISCORD_DM_SPOOL="$SPOOL" \
+    DM_CAPTURE="$R_CAP" "$DM" --quiet --notice "hi" >/dev/null 2>&1
+want "N5: unset notices-file var uses the default path" "$(grep '^CONF:' "$CURL_CAP")" "$FAKE_NOTICES_URL"
+rm -f "$HOME/.iblbot-notices-webhook-url"
 
 # -- notify-discord action: send.sh with a stub curl ---------------------------
 SEND="$ROOT/.github/actions/notify-discord/send.sh"

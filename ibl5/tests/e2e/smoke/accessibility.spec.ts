@@ -169,6 +169,7 @@ const publicPages: Array<{ name: string; url: string }> = [
   // Deliberately absent from KNOWN_FAILING['color-contrast'] (the .auth-links colors are fixed in auth.css)
   // and from MOBILE_KNOWN_FAILING['target-size'] (the 375px loop passes without an allowlist entry).
   { name: 'sign in', url: 'modules.php?name=YourAccount' },
+  { name: 'register', url: 'modules.php?name=YourAccount&op=new_user' },
 ];
 
 // Pages whose entrance animation (.search-result searchResultIn) would be sampled mid-fade by

@@ -1,6 +1,6 @@
 ---
 description: bin/retro-mine scans the retrospective class registry weekly and opens a draft PR that proposes one rule edit for each recurring defect family.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 # ADR-0166: Weekly retro-miner that drafts rule proposals as draft PRs
 

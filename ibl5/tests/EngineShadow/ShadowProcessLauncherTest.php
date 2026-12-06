@@ -45,7 +45,7 @@ final class ShadowProcessLauncherTest extends TestCase
         $launcher = new class ($script, $logPath, '/usr/local/bin/php', '/usr/bin/setsid') extends ShadowProcessLauncher {
             /** @var list<string> */
             public array $recordedArgv = [];
-            /** @var array<int, array{0: string, 1: string, 2?: string}> */
+            /** @var array<int, list<string>> */
             public array $recordedDescriptors = [];
 
             protected function spawn(array $argv, array $descriptors): void

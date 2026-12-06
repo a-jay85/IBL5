@@ -1431,6 +1431,11 @@ touch_at() {
 }
 
 report() { touch_at "$2" "$S/automouse/reports/2026-12-03-$1-$SLUG.md"; }
+# report_text <kind> <epoch> <text>: a report with that body and mtime.
+report_text() {
+    printf '%s\n' "$3" > "$S/automouse/reports/2026-12-03-$1-$SLUG.md"
+    touch_at "$2" "$S/automouse/reports/2026-12-03-$1-$SLUG.md"
+}
 gh_pr() { printf '{"state":"%s","number":12}\n' "$1" > "$S/fix/gh-view.json"; }
 vfile() { printf '%s' "$S/cache/route-verdict.json"; }
 verdict_line() { jq -r '"\(.verdict) \(.action) \(.reason)"' "$(vfile)" 2>/dev/null; }
@@ -1499,15 +1504,61 @@ case_route_landed_writes_verdict_and_fires() {
 case_route_done_report_without_main_commit_holds() {
     route_sandbox route_nomain
     std_route "$FIRED" 1
-    report "done" "$BASE"
-    echo 0 > "$S/fix/gh-commits"
+    report_text "done" "$BASE" "Pushed jsb-native main a619369..1bc5cb1."
+    : > "$S/fix/gh-commits"
     run_watch
     holds "done report, nothing on main"
     h_contains "nothing on main: says so" "$(out)" "not-on-main"
     h_contains "nothing on main: read commits on jsb-native" "$(slurp "$S/log/gh.argv")" "repos/a-jay85/jsb-native/commits?sha=main&since="
-    echo 1 > "$S/fix/gh-commits"
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
     run_watch
-    h_eq "commit on main: landed" "landed - done" "$(verdict_line)"
+    h_eq "the report's commit on main: landed" "landed - done" "$(verdict_line)"
+}
+
+case_route_unrelated_main_commit_holds() {
+    route_sandbox route_unrelated
+    std_route "$FIRED" 1
+    report_text "done" "$BASE" "Pushed jsb-native main a619369..1bc5cb1."
+    # Someone else's commit on main since fired_at; a619369 is the old base, not on the list.
+    printf '%s\n' 9f9f9f9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    holds "another session's commit on main"
+    h_contains "unrelated commit: not-on-main" "$(out)" "not-on-main"
+    route_sandbox route_no_sha
+    std_route "$FIRED" 1
+    report_text "done" "$BASE" "Done. No hash named here."
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    holds "report names no commit"
+}
+
+case_route_gh_error_needs_three_in_a_row() {
+    route_sandbox route_gh_err
+    std_route $((BASE - 43200)) 1
+    report "done" "$BASE"
+    # No gh-commits fixture: the commits read fails.
+    run_watch
+    holds "first gh error past the timeout"
+    h_contains "first gh error: waits" "$(out)" "gh-error"
+    run_watch --dry-run
+    h_absent "dry run: no verdict file" "$(vfile)"
+    h_eq "dry run: count not saved" "pl-0007:$((BASE - 43200)) 1" "$(cat "$S/home/.cache/jsb-parity-route-gh-errors")"
+    run_watch
+    holds "second gh error"
+    run_watch
+    h_eq "third gh error in a row: exhausted" "exhausted - gh-error" "$(verdict_line)"
+    route_sandbox route_gh_err_reset
+    std_route $((BASE - 43200)) 1
+    report "done" "$BASE"
+    run_watch
+    run_watch
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    h_absent "a clean read clears the count" "$S/home/.cache/jsb-parity-route-gh-errors"
+    rm "$S/fix/gh-commits"
+    run_watch
+    h_contains "count restarts after a clean read: waits" "$(out)" "route: wait pl-0007 $SLUG gh-error"
+    h_eq "count restarts after a clean read: one" "pl-0007:$((BASE - 43200)) 1" "$(cat "$S/home/.cache/jsb-parity-route-gh-errors")"
 }
 
 case_route_stale_done_report_ignored() {

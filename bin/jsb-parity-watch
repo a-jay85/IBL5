@@ -137,6 +137,8 @@ ROUTE_TIMEOUT_S=43200      # 12 h from the attempt's fired_at
 ROUTE_OVERDUE_S=86400      # a run still held this long gets one DM
 ROUTE_MAX_ATTEMPTS=2       # same cap as route.MAX_ROUTE_ATTEMPTS in jsb-native
 ROUTE_REWAKE_S=21600       # re-fire one unconsumed wake after 6 h
+ROUTE_GH_ERR_FILE="$CACHE_DIR/jsb-parity-route-gh-errors"
+ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 
 quiet_exit() { log "$1"; exit 0; }
 
@@ -338,9 +340,39 @@ route_fresh() {
     return 1
 }
 
+# route_report_shas <slug> <fired_at>: the commit hashes the fresh done reports name.
+route_report_shas() {
+    local slug="$1" fired="$2" f
+    for f in "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; do
+        [ -f "$f" ] || continue
+        [ "$(file_mtime "$f")" -ge "$fired" ] || continue
+        grep -owE '[0-9a-f]{7,40}' "$f" 2>/dev/null || true
+    done
+    return 0
+}
+
+# route_gh_errors <key> <hit>: the count of gh errors in a row for this attempt.
+# hit=1 adds one, hit=0 clears it. A dry run reads but never writes.
+route_gh_errors() {
+    local key="$1" hit="$2" prev_key="" n=0
+    if [ -f "$ROUTE_GH_ERR_FILE" ]; then read -r prev_key n < "$ROUTE_GH_ERR_FILE" || true; fi
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    [ "$prev_key" = "$key" ] || n=0
+    if [ "$hit" = 1 ]; then n=$((n + 1)); else n=0; fi
+    if [ "$DRY_RUN" != 1 ]; then
+        if [ "$n" = 0 ]; then
+            rm -f "$ROUTE_GH_ERR_FILE"
+        else
+            mkdir -p "$CACHE_DIR"
+            printf '%s %s\n' "$key" "$n" > "$ROUTE_GH_ERR_FILE"
+        fi
+    fi
+    echo "$n"
+}
+
 # route_landing <slug> <fired_at> <age>: the verdict for a run with a fresh done report.
 route_landing() {
-    local slug="$1" fired="$2" age="$3" view state num since n
+    local slug="$1" fired="$2" age="$3" view state num since shas t
     if view=$(gh pr view "$slug" --repo a-jay85/IBL5 --json state,number 2>&1); then
         state=$(jq -r '.state // empty' <<< "$view" 2>/dev/null) || state=""
         case "$state" in
@@ -353,14 +385,21 @@ route_landing() {
             *) echo "wait - in-flight" ;;
         esac
     elif grep -q 'no pull requests found' <<< "$view"; then
-        # A jsb-native-only route opens no IBL5 PR, so look for its commit on main.
+        # A jsb-native-only route opens no IBL5 PR. It lands when a commit its own
+        # done report names is on jsb-native main and newer than fired_at. Any other
+        # commit on main belongs to someone else, so it never counts.
         since=$(date -u -d "@$fired" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$fired" +%Y-%m-%dT%H:%M:%SZ)
-        n=$(gh api "repos/a-jay85/jsb-native/commits?sha=main&since=$since&path=tools/parity_loop&per_page=1" -q length 2>/dev/null) || n=""
-        case "$n" in
-            1) echo "landed - done" ;;
-            0) echo "wait - not-on-main" ;;
-            *) echo "wait - gh-error" ;;
-        esac
+        if ! shas=$(gh api "repos/a-jay85/jsb-native/commits?sha=main&since=$since&per_page=100" -q '.[].sha' 2>/dev/null); then
+            echo "wait - gh-error"
+            return 0
+        fi
+        for t in $(route_report_shas "$slug" "$fired"); do
+            if grep -q "^$t" <<< "$shas"; then
+                echo "landed - done"
+                return 0
+            fi
+        done
+        echo "wait - not-on-main"
     else
         echo "wait - gh-error"
     fi
@@ -409,7 +448,7 @@ route_active() {
 # route_verdict: one line "<verdict> <action> <reason>" for the route record.
 route_verdict() {
     trap - ERR
-    local row fired attempt slug lf latest label age out verdict action reason done_fresh=0
+    local row fired attempt slug lf latest label age out verdict action reason gh_errs done_fresh=0
     if [ ! -f "$ROUTE_FILE" ]; then echo "none - -"; return 0; fi
     row=$(route_field row)
     fired=$(route_field fired_at)
@@ -442,10 +481,19 @@ route_verdict() {
         out=$(route_from_log "$lf")
     fi
     read -r verdict action reason <<< "$out"
+    # One gh blip must not end a run that may have landed. Only several in a row do.
+    gh_errs=0
+    if [ "$reason" = gh-error ]; then
+        gh_errs=$(route_gh_errors "$row:$fired" 1)
+    else
+        route_gh_errors "$row:$fired" 0 >/dev/null
+    fi
     if [ "$verdict" = wait ]; then
         case "$reason" in
             gh-error)
-                if [ "$age" -ge "$ROUTE_TIMEOUT_S" ]; then verdict=exhausted; fi ;;
+                if [ "$age" -ge "$ROUTE_TIMEOUT_S" ] && [ "$gh_errs" -ge "$ROUTE_GH_ERR_MAX" ]; then
+                    verdict=exhausted
+                fi ;;
             in-flight|not-on-main)
                 if [ "$age" -ge "$ROUTE_TIMEOUT_S" ]; then
                     if route_active "$slug" "$label"; then

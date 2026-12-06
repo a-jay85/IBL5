@@ -11,6 +11,7 @@
 #   LAUNCHD_HEALTH_JOBS_LIB   override bin/lib/launchd-expected-jobs.sh
 #   LAUNCHD_HEALTH_LOG_DIR    override the log/stamp directory root
 #   LAUNCHD_HEALTH_TODAY      override today's date (YYYY-MM-DD)
+#   LAUNCHD_HEALTH_NOW_EPOCH  override the current epoch (re-arm job check)
 #
 # Exit codes: 0 = healthy  1 = >=1 problem  2 = usage error
 #
@@ -24,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="${LAUNCHD_HEALTH_LOG_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/launchd-health/logs}"
 STAMP_DIR="$LOG_DIR/stamps"
 TODAY="${LAUNCHD_HEALTH_TODAY:-$(date +%Y-%m-%d)}"
+NOW_EPOCH="${LAUNCHD_HEALTH_NOW_EPOCH:-$(date +%s)}"
 DISCORD_DM="${DISCORD_DM_BIN:-$SCRIPT_DIR/discord-dm}"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/lib/launchd-job.sh"
@@ -44,6 +46,14 @@ INFO_LINES=()
 
 add_problem() { PROBLEM_KEYS+=("$1"); PROBLEM_MSGS+=("$2"); }
 add_info()    { INFO_LINES+=("$1"); }
+
+# _lhc_epoch_fmt <epoch> — print the epoch as local "YYYY-MM-DD HH:MM".
+# Tries BSD date first (macOS), falls back to GNU date (Linux CI).
+_lhc_epoch_fmt() {
+    date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null \
+        || date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null \
+        || printf 'epoch %s\n' "$1"
+}
 
 # _lhc_date_sub2 <YYYY-MM-DD> — print the date 2 days before the argument.
 # Tries BSD date first (macOS), falls back to GNU date (Linux CI).
@@ -143,6 +153,20 @@ job_pid() {
     awk -F'\t' -v l="$1" '$3==l {print $1; f=1} END {exit !f}' <<< "$LAUNCHCTL_LIST"
 }
 
+# pending_rearm <label> — print the label of a loaded <label>-rearm-<epoch> job
+# whose epoch is still in the future. Exit 1 when there is none.
+# bin/automouse/run --disarm unloads com.ibl5.automouse on purpose and loads
+# such a job to bring it back, so the unload is planned. A re-arm job whose time
+# has passed means the re-arm failed, so it does not count.
+pending_rearm() {
+    awk -F'\t' -v p="$1-rearm-" -v now="$NOW_EPOCH" '
+        index($3, p) == 1 {
+            e = substr($3, length(p) + 1)
+            if (e ~ /^[0-9]+$/ && e + 0 > now + 0) { print $3; f = 1; exit }
+        }
+        END { exit !f }' <<< "$LAUNCHCTL_LIST"
+}
+
 # league_phase — print the Current Season Phase from the main-stack DB.
 # Runs only when a phase-gated job is missing. Returns 1 on failure or unknown value.
 league_phase() {
@@ -166,7 +190,7 @@ check_launchd() {
         add_problem "launchctl:unavailable" "launchctl list returned nothing — cannot check launchd jobs"
         return
     fi
-    local label mode pid plist_path phase phase_msg
+    local label mode pid plist_path phase phase_msg rearm
     while read -r label; do
         [ -n "$label" ] || continue
         mode="$(lej_job_mode "$label")"
@@ -187,6 +211,8 @@ check_launchd() {
                     add_problem "missing:$label" \
                         "$label plist missing — re-run its *-cron-setup script${phase_msg}"
                 fi
+            elif rearm="$(pending_rearm "$label")"; then
+                add_info "exempt:$label (disarmed on purpose; $rearm loads it again at $(_lhc_epoch_fmt "${rearm##*-}"))"
             else
                 if [ -f "$plist_path" ]; then
                     add_problem "missing:$label" \

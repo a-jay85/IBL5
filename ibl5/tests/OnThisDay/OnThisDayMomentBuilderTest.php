@@ -369,6 +369,52 @@ final class OnThisDayMomentBuilderTest extends TestCase
         return $last;
     }
 
+    private function recordMoment(string $label, int $value, string $date): Moment
+    {
+        return new Moment(
+            kind: MomentKind::RecordGame,
+            key: 'record_game:' . $date . ':1:' . $label,
+            date: $date,
+            seasonYear: (int) substr($date, 0, 4),
+            pid: 1,
+            playerName: 'Test Player',
+            teamId: 1,
+            teamName: 'Team A',
+            opponentTeamId: 2,
+            opponentName: 'Team B',
+            facts: ['value' => $value],
+            statLabel: $label,
+        );
+    }
+
+    public function testOnlyLastRecordPerLabelIsMarkedStanding(): void
+    {
+        $moments = [
+            $this->recordMoment('points', 55, '1990-01-01'),
+            $this->recordMoment('assists', 20, '1991-01-01'),
+            $this->recordMoment('points', 61, '1992-01-01'),
+            $this->recordMoment('points', 73, '1993-01-01'),
+            $this->recordMoment('assists', 22, '1994-01-01'),
+        ];
+
+        $method = new \ReflectionMethod(OnThisDayMomentBuilder::class, 'markStandingRecords');
+        /** @var list<Moment> $marked */
+        $marked = $method->invoke(new OnThisDayMomentBuilder($this->mockDb), $moments);
+
+        $this->assertSame(
+            [
+                ['value' => 55, 'standing' => 0],
+                ['value' => 20, 'standing' => 0],
+                ['value' => 61, 'standing' => 0],
+                ['value' => 73, 'standing' => 1],
+                ['value' => 22, 'standing' => 1],
+            ],
+            array_map(static fn (Moment $m): array => $m->facts, $marked)
+        );
+        $this->assertSame('record_game:1992-01-01:1:points', $marked[2]->key);
+        $this->assertSame('assists', $marked[4]->statLabel);
+    }
+
     /**
      * @param list<string> $log
      */

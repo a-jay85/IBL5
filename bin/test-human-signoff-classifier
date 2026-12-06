@@ -2558,7 +2558,9 @@ UI_R=$(bash -c 'set -euo pipefail; source "$1"; ui_renderable "$2" "a-jay85"' _ 
 same "ui_renderable: a human's deny-listed docs path prints 0" "$UI_R" 0
 ui_decide_is ui_decide_dependabot_clean_gallery_passes not-ui 1 "$UI_TMP/g-clean.json" \
     ibl5/IBLbot/package.json ibl5/IBLbot/package-lock.json
-# A clean gallery without a passing comparer self-test marker holds.
+# A clean gallery without a passing comparer self-test marker holds. The
+# "fail" and true markers pin the value check: a has("comparerSelfTest")
+# predicate would let both through.
 ui_decide_is ui_decide_no_selftest_marker_holds vr-missing 1 "$UI_TMP/g-nomarker.json" "$BACKEND"
 ui_decide_is ui_decide_selftest_marker_fail_value_holds vr-missing 1 "$UI_TMP/g-failmarker.json" "$BACKEND"
 ui_decide_is ui_decide_selftest_marker_bool_true_holds vr-missing 1 "$UI_TMP/g-truemarker.json" "$BACKEND"

@@ -118,3 +118,21 @@ FROM (
     UNION ALL SELECT 'prev-hu', 'https://iblhoops.net/ibl5/modules.php?name=Team', '', 11
     UNION ALL SELECT 'prev-sheets', NULL, 'Mozilla/5.0 (compatible; GoogleDocs; apps-spreadsheets; +http://docs.google.com) ', 10
 ) v;
+
+-- High-volume scraper: one session, 1000 hits in the current window, every hit with
+-- an internal Referer. The one-event and bare-origin rules miss it; the
+-- 1000-hits-per-session rule sets it aside as likely bot.
+INSERT INTO ibl_events
+    (request_uri, route_name, http_method, username, team_id, referer, user_agent,
+     session_id, traffic_class, http_status, action, created_at)
+SELECT
+    '/ibl5/index.php?name=standings', 'standings', 'GET', NULL, NULL,
+    'https://iblhoops.net/ibl5/modules.php?name=Team', 'events-review-fixture',
+    SHA2('erfx-lb-scraper', 256), 'anonymous-human', 200, NULL,
+    CURDATE() - INTERVAL 2 DAY + INTERVAL 17 HOUR
+FROM (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a
+CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b
+CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c;

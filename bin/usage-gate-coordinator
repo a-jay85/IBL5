@@ -132,15 +132,18 @@ check_runaway() {
     case "$count" in ''|*[!0-9]*) count=0 ;; esac
     # The 5-pause cap counts within one usage window. Once the marker's window has
     # reset, those pauses were the limit doing its job, so the count starts over.
+    # It starts over once per window: reset_window records the window already
+    # cleared, so a run that keeps exiting without a new pause still hits the cap.
     resets=$(marker_field "$sid" '.resets_at // empty')
     case "$resets" in ''|*[!0-9]*) resets="" ;; esac
     if [ -n "$resets" ] && [ "$resets" -le "$NOW" ] \
+        && [ "$(marker_field "$sid" '.reset_window // ""')" != "$resets" ] \
         && { [ "$count" -ge 5 ] || [ "$(marker_field "$sid" '.stuck_reason // ""')" = "paused-5-times" ]; }; then
         if [ "$DRY" -eq 1 ]; then
             printf 'ACTION unstick %s window-reset\n' "$sid"
             return 1
         fi
-        usage_marker_reset_runaway "$sid" || return 0
+        usage_marker_reset_runaway "$sid" "" "$resets" || return 0
         usage_log "runaway-reset sid=$sid reason=window-reset resets_at=$resets"
         send_dm "usage-gate: session $sid ($(marker_field "$sid" '.runner')) usage window reset; pause count cleared, it resumes on its own."
         return 1

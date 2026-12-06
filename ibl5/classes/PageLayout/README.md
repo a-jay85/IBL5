@@ -1,6 +1,6 @@
 ---
 description: Static header and footer rendering for legacy PHP-Nuke module pages.
-last_verified: 2026-10-04
+last_verified: 2026-12-06
 ---
 
 # PageLayout

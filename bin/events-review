@@ -460,6 +460,7 @@ WITH s AS (
     WHEN e.user_agent LIKE '%+http%' THEN 'likely-bot'
     WHEN COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net$' THEN 'likely-bot'
     WHEN COALESCE(s.hits, 1) = 1 AND NOT (COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net/') THEN 'likely-bot'
+    WHEN COALESCE(s.hits, 1) >= 1000 THEN 'likely-bot'
     ELSE 'anonymous-human' END AS k,
     CASE WHEN e.referer IS NULL OR e.referer = '' THEN 'none'
     WHEN e.referer REGEXP '(?i)^https?://(www[.])?iblhoops[.]net$' THEN 'bare-origin'

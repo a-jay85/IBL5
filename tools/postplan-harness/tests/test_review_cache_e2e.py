@@ -24,7 +24,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import fidelity, review, reviewcache
+from harness import fidelity, fidelity_delta, review, reviewcache
 from harness.adapters.llm import FixtureLlm
 from harness.review import VERIFIER_PURPOSES
 from harness.state import TerminalState, UsageLedger
@@ -250,6 +250,10 @@ def test_corrupted_cache_forces_full_run_and_rewrites(h):
     with open(h.record_file, "wb") as fh:
         fh.write(data[: len(data) // 2])
     assert reviewcache.load_record(h.state, SLUG) is None   # the truncation really corrupts it
+    # The fidelity-delta anchor is a separate record. With it intact and the diff unchanged,
+    # fidelity reuses the anchor verdict (see the test below), so drop it here to keep this
+    # test on the cold path.
+    fidelity_delta.clear_record(h.state, SLUG)
 
     run2 = h.run("run2", prior_sticky=run1.sticky)           # must not raise
     assert PURPOSES <= set(calls(run2.res))
@@ -261,6 +265,29 @@ def test_corrupted_cache_forces_full_run_and_rewrites(h):
     for arm in ("review", "fidelity"):
         assert isinstance(rec[arm], dict), arm
         assert rec[arm]["run_id"] == run2.id
+
+
+def test_corrupted_cache_with_intact_anchor_reuses_fidelity(h):
+    """A corrupted review cache re-runs the review purposes. The fidelity-delta anchor still
+    matches every per-file patch-id, so fidelity reuses the anchor verdict and writes no
+    review-cache fidelity arm."""
+    run1 = h.run("run1")
+    with open(h.record_file, "rb") as fh:
+        data = fh.read()
+    with open(h.record_file, "wb") as fh:
+        fh.write(data[: len(data) // 2])
+    assert reviewcache.load_record(h.state, SLUG) is None
+
+    run2 = h.run("run2", prior_sticky=run1.sticky)
+    assert PURPOSES - {FIDELITY_PURPOSE} <= set(calls(run2.res))
+    assert FIDELITY_PURPOSE not in calls(run2.res)
+    assert run2.res.reused_from == {"fidelity": run1.id}
+    assert run2.res.fidelity["carry_reason"] == fidelity_delta.ANCHOR_REUSE_REASON
+
+    rec = reviewcache.load_record(h.state, SLUG)
+    assert rec is not None
+    assert rec["review"]["run_id"] == run2.id
+    assert not rec.get("fidelity")
 
 
 # ---- cost and side effects of a hit ----------------------------------------------------------

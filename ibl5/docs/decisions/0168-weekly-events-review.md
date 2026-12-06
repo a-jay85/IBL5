@@ -1,6 +1,6 @@
 ---
 description: A weekly tool-less model run reads an aggregate digest of ibl_events through the SELECT-only credential and DMs recommendations to the owner. Raw URIs, user agents and identities never leave the database.
-last_verified: 2026-11-10
+last_verified: 2026-12-06
 ---
 
 # 0168. Weekly product-analytics review from ibl_events
@@ -77,3 +77,11 @@ These options were rejected:
 - A rule keyed on alpha-sorted box-score URLs. It needs `request_uri`, which the report SQL never reads, and the one-event and bare-origin rules already catch that traffic.
 
 The SQL region check in `bin/test-events-review` now allows `user_agent` inside a `WHEN` test, the same way it already allowed `referer`. A `THEN` or `ELSE` value may not name either column, so only fixed labels leave the database. `request_uri` stays banned.
+
+## Addendum 2026-12-06: high-volume sessions
+
+The 2026-12-06 review reported anonymous-human traffic up 243%. Two sessions caused it. One made 8,692 hits on 2026-11-29, and the other made 8,405 hits on 2026-12-04. Each ran for about 90 minutes and stopped at 4,000 player pages and 4,000 box scores. Every hit carried an internal Referer, so the one-event and bare-origin rules passed both sessions. From 2026-10-04 to 2026-12-05 the largest other anonymous session made 284 hits in a week, and the largest authenticated session made 141.
+
+`bin/events-review` now sets aside any anonymous session with 1,000 or more hits in a window as likely bot. The rule counts hits per session, so it needs no new column.
+
+A Referer of the site root with a trailing slash stays human. The root URL only redirects to `/ibl5/index.php`. The site sends `strict-origin-when-cross-origin`, so a visitor who moves between the `www` and bare host, or from `http` to `https`, sends exactly that origin-only Referer.

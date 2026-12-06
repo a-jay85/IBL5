@@ -377,6 +377,8 @@ bd_inflight() {
     # One jq pass over every ledger builds a slug<TAB>issue_num map; each
     # worktree is then looked up by awk. Matches on .slug only and emits
     # .issue_num only, in ledger glob order, same as the old per-ledger jq.
+    # Source 4 above already died on any malformed ledger, so a jq failure here
+    # means a ledger changed under us: fail closed rather than drop the map.
     for ledger in "$BD_REPORTS_DIR"/burndown-batch-*.json; do
         [ -e "$ledger" ] && wt_have_ledger=1
     done
@@ -384,7 +386,8 @@ bd_inflight() {
         wt_map="$(jq -r '.items[]
             | select((.slug | type) == "string")
             | "\(.slug)\t\(.issue_num)"' \
-            "$BD_REPORTS_DIR"/burndown-batch-*.json 2>/dev/null)" || true
+            "$BD_REPORTS_DIR"/burndown-batch-*.json)" \
+            || bd_die 3 "cannot read ledgers for the worktree map"
     fi
     while IFS=$'\t' read -r wpath wbranch; do
         [ -n "$wbranch" ] || continue

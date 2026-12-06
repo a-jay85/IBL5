@@ -701,6 +701,15 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+      # jq-multi-file-glob: one jq call over a glob or an array of files stops at
+      # the first bad file, and 2>/dev/null or || true hides it (backlog#1719).
+      # Whole-tree, no path filter.
+      - name: Check multi-file jq calls do not hide a bad file
+        if: ${{ !cancelled() }}
+        run: bin/check-jq-multi-file-glob
+      - name: Test the multi-file jq gate
+        if: ${{ !cancelled() }}
+        run: bin/test-check-jq-multi-file-glob
       # fixture-manifest-order: an order-by that leaves out a selected column lets
       # tied rows print in either order, so the E2E fixture-drift dump flaps with
       # no real mutation (backlog#1627). Static text lint of the manifest; no DB.

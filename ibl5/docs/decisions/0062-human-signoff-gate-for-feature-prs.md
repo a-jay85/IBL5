@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -211,3 +211,21 @@ Post-plan now re-reviews plan fidelity after its Phase 7 ci-fix loop moves the h
 An indeterminate re-review writes nothing. The sticky keeps the old tree, and owner-approve re-fires post-plan once as the 2026-11-29 Update describes. A re-review that returns NOT READY is posted as NOT READY, so owner-approve refuses. The refused re-arm keeps the PR held; only the plan-fidelity verdict moves to the head.
 
 Rejected. Letting `_rearm_after_ci_fix` arm on a re-reviewed head was rejected, because the review and conformance evidence still belongs to the Phase 6.5 tree.
+
+## Update 2026-12-06: the gallery toolchain no longer holds a Dependabot bump
+
+The owner chose on 2026-12-06 to let Dependabot patch and minor bumps of `@playwright/test`, `playwright-core`, `pixelmatch` and `pngjs` clear the hold like any other dev dependency. [PR #4572](https://github.com/a-jay85/IBL5/pull/4572) prompted it: the bump held on the `playwright` name match with a clean gallery.
+
+This update revises two earlier claims. The 2026-11-13 condition that no bumped package belongs to the gallery toolchain no longer applies. The 2026-11-27 sentence that the packages inside the VR measurement still hold is retired with it. The 2026-11-13 install-script sentence "A toolchain bump holds because that code measures the gallery" is replaced by the self-test below.
+
+The hold existed because a broken comparer could report zero changed pixels on every later PR. `bin/vr-build-gallery` now runs a comparer self-test before it writes anything. The test builds two 16x16 images in code and checks four things at the gate and strict thresholds. Identical images count 0 changed pixels. A planted 4x4 block counts exactly 16. A pngjs encode and decode returns the same pixel bytes. The decoded pair still counts 16. A failure exits 3, so the `Build VR gallery` step fails, the gallery artifact never uploads, and the gate holds as `vr-missing`.
+
+A passing run writes `"comparerSelfTest": "pass"` into the gallery JSON. `ui_gallery_count` and `_ui_view_hits_rendered` in `bin/lib/ui-change-classifier.sh` hold any gallery without that marker. A memo-hit gallery from a run that never ran the self-test therefore holds too.
+
+Every pixelmatch call in the VR stack goes through `ibl5/tests/e2e/vr-pixel-compare.ts`, so the self-test measures the same function the gallery uses. A Playwright capture bug still shows up as diffs against the committed PNG baselines. A new Chromium from an image-tag bump (ADR-0070) shows up the same way.
+
+Only patch and minor bumps clear. A major bump, a 0.x minor bump, an added or removed package, a prefix change and a downgrade still hold. `bin/test-human-signoff-classifier` pins these cases in its `dp_` rows.
+
+Open PRs whose head predates this change build a gallery without the marker. They hold until they rebase onto master and E2E runs again.
+
+The owner accepted one residual risk. A hostile Playwright release could forge a clean gallery, and no check here defends against it.

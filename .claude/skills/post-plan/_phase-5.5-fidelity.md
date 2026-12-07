@@ -1,6 +1,6 @@
 ---
 description: /post-plan Phase 5.5 — plan-intent fidelity review (a carry-forward gate that skips the spawn on an unchanged tree and plan, otherwise one Opus reviewer spawn, plus one bounded re-review after remediation), verdict parse, remediation, and sticky merge-digest comment.
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 ---
 
 # /post-plan Phase 5.5: plan-intent fidelity review & merge digest
@@ -257,7 +257,7 @@ Skip this step entirely when `FIDELITY=READY`.
 
 Run this step only when step 4 addressed **every** `Mode: in-PR` finding. Skip it when `FIDELITY=READY` (step 4 never ran) or when any finding was left unfixed.
 
-**Harness body-only recheck.** The compiled harness (`tools/postplan-harness/runner.py`) takes a shorter path when the round changed only the PR body, the head tree equals the tree the prior review recorded, the plan hash is unchanged, and every prior finding was a check-4 (PR body) finding. It runs one single-turn Sonnet call over the prior findings, the numbered added body hunks, and the diff sections they cite, and it writes a `READY` verdict file at the re-review path only when every finding is resolved and every hunk is supported. Any other result runs the full re-review below. This skill fallback has no recheck path, so it spawns the full re-review with one exception, which it shares with the harness.
+**Harness body-only recheck.** The compiled harness (`tools/postplan-harness/runner.py`) takes a shorter path when the round changed only the PR body, the head tree equals the tree the prior review recorded, the plan hash is unchanged, and every prior finding was a check-4 (PR body) finding. It runs one single-turn Sonnet call over the prior findings, the numbered added body hunks, and the diff sections they cite, and it writes a `READY` verdict file at the re-review path only when every finding is resolved and every hunk is supported. Any other result runs the full re-review below. This skill fallback has no recheck path, so it spawns the full re-review unless the skip gate below prints `RE_REVIEW=skip`.
 
 **Skip gate first.** Reuse the existing plan resolver rather than re-implementing plan lookup. `bin/lib/plan-resolve.sh` sets `$PLAN_FILE`, and the `awk` below is the same line-1-frontmatter parse the resolver uses. The `</dev/null` is load-bearing: macOS `awk` with a program and no file argument reads STDIN and hangs.
 
@@ -277,7 +277,7 @@ fi
 echo "RE_REVIEW=$([ "$AUTO_MERGE" = false ] && echo skip || echo spawn)"
 ```
 
-On `RE_REVIEW=skip`, do not spawn. The plan's author already decided a human merges this PR, so a second Opus verdict changes nothing that will happen to it. Terminal line for that case is the `auto_merge: false` row in the terminal-line recipe above.
+On `RE_REVIEW=skip`, do not spawn. The plan sets `auto_merge: false`. Terminal line for that case is the `step 4b skipped` row in the terminal-line recipe above.
 
 On `RE_REVIEW=spawn`, first delete any second verdict a previous run left at this PR's `-2` path. The findings render below and condition (12) both read that path, so a leftover file would stand in for this run's re-review. Verdict 1 stays in place.
 

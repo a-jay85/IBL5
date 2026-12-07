@@ -984,6 +984,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 ro = fidelity.fire_review_owed(worktree, master_sha, pr, sticky,
                                                inputs.current_tree, out_dir,
                                                live=live, log=log)
+            res.review_owed = ro
             log(f"phase6.5 review-owed: {ro.get('verdict')} ({ro.get('reason')})"
                 + (f"; {ro['command']}" if ro.get("command") else ""))
         if live and pr:

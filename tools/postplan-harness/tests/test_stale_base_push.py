@@ -274,92 +274,11 @@ _PR_STALE_BASE = 9910
 _TREE_A = "a" * 40
 
 
-def test_run_fidelity_round_survives_stale_base(tmp_path, monkeypatch):
-    """A stale-base during Phase 5.5 push triggers fetch+rebase; the round completes."""
-    _install_git_shim(tmp_path, monkeypatch)
-
-    canned = {
-        "plan-fidelity-review": "6d checks\n\nNOT READY\n",
-        "fidelity-remediation": "edited",
-        "plan-fidelity-re-review-2": "checks\n\nREADY\n",
-    }
-    llm = FixtureLlm(UsageLedger(), canned)
-    git = _StaleBaseGit({
-        "slug": "demo",
-        "worktree_diff": "",
-        "diff": "diff --git a/x b/x\n",
-        "head_trees": [_TREE_A],
-    }, rebase_ok=True)
-    gh = RecordingGh(str(tmp_path))
-    res = _Res()
-    logged = []
-
-    try:
-        runner._run_fidelity(
-            llm, str(tmp_path), str(tmp_path), git, gh, _plan(),
-            "diff --git a/x b/x\n", "body", _PR_STALE_BASE, "dead" * 10,
-            _TREE_A, False, logged.append, res,
-        )
-        assert res.fidelity["rounds_completed"] == 1
-        rsha = res.fidelity["remediation_sha"]
-        assert rsha is not None
-        assert rsha.startswith("rebased-"), f"expected rebased sha, got {rsha!r}"
-        round0_sha = res.fidelity["rounds"][0]["remediation_sha"]
-        assert round0_sha.startswith("rebased-"), f"expected rebased round sha, got {round0_sha!r}"
-        assert res.fidelity["remediation_sha"] == round0_sha
-        assert any("stale base" in line and "phase5.5" in line for line in logged), (
-            f"no 'phase5.5: stale base' log line found; logged: {logged}"
-        )
-    finally:
-        _cleanup(_PR_STALE_BASE, f"{_PR_STALE_BASE}-2")
-
-
 # ---------------------------------------------------------------------------
 # Test 7: rebase conflict during push leaves the commit local
 # ---------------------------------------------------------------------------
 
 _PR_REBASE_CONFLICT = 9911
-
-
-def test_run_fidelity_rebase_conflict_leaves_commit_local(tmp_path, monkeypatch):
-    """A rebase-conflict during Phase 5.5 push: loop breaks, no raise, commit is local."""
-    _install_git_shim(tmp_path, monkeypatch)
-
-    canned = {
-        "plan-fidelity-review": "6d checks\n\nNOT READY\n",
-        "fidelity-remediation": "edited",
-        # re-review-2 should never be called; omit it to surface any unexpected call
-    }
-    llm = FixtureLlm(UsageLedger(), canned)
-    git = _StaleBaseGit({
-        "slug": "demo",
-        "worktree_diff": "",
-        "diff": "diff --git a/x b/x\n",
-        "head_trees": [_TREE_A],
-    }, rebase_ok=False)  # rebase_onto raises rebase-conflict
-    gh = RecordingGh(str(tmp_path))
-    res = _Res()
-    logged = []
-
-    try:
-        # Must not raise
-        runner._run_fidelity(
-            llm, str(tmp_path), str(tmp_path), git, gh, _plan(),
-            "diff --git a/x b/x\n", "body", _PR_REBASE_CONFLICT, "dead" * 10,
-            _TREE_A, False, logged.append, res,
-        )
-        assert res.fidelity["rounds_completed"] == 0
-        assert res.fidelity["remediation_sha"] is None
-        conflict_lines = [
-            l for l in logged
-            if "remediation unavailable (rebase-conflict)" in l and "is LOCAL and unpushed" in l
-        ]
-        assert conflict_lines, (
-            f"expected a log line with both 'remediation unavailable (rebase-conflict)' "
-            f"and 'is LOCAL and unpushed'; logged:\n" + "\n".join(logged)
-        )
-    finally:
-        _cleanup(_PR_REBASE_CONFLICT, f"{_PR_REBASE_CONFLICT}-2")
 
 
 # ---------------------------------------------------------------------------

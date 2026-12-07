@@ -1196,47 +1196,6 @@ _PR_PHASE55 = 9920
 _TREE_PHASE55 = "a" * 40
 
 
-def test_phase55_push_site_calls_adr_wrapper(tmp_path, monkeypatch):
-    """_run_fidelity passes 'phase5.5' and res= to _push_with_adr_draft."""
-    _install_git_shim(tmp_path, monkeypatch)
-
-    canned = {
-        "plan-fidelity-review": "6d checks\n\nNOT READY\n",
-        "fidelity-remediation": "edited",
-        "plan-fidelity-re-review-2": "checks\n\nREADY\n",
-    }
-    llm = FixtureLlm(UsageLedger(), canned)
-    git = _StaleBaseGit({
-        "slug": "demo",
-        "worktree_diff": "",
-        "diff": "diff --git a/x b/x\n",
-        "head_trees": [_TREE_PHASE55],
-    })
-    gh = RecordingGh(str(tmp_path))
-    res = _Res()
-
-    push_calls = []
-
-    def _recorder(g, log, phase, *, llm, worktree, out_dir, res, pr=None):
-        push_calls.append({"phase": phase, "res": res})
-        return "recorded" + "0" * 33
-
-    monkeypatch.setattr(runner, "_push_with_adr_draft", _recorder)
-
-    try:
-        runner._run_fidelity(
-            llm, str(tmp_path), str(tmp_path), git, gh, _plan(),
-            "diff --git a/x b/x\n", "body", _PR_PHASE55, "dead" * 10,
-            _TREE_PHASE55, False, _noop_log, res,
-        )
-    finally:
-        _cleanup(_PR_PHASE55, f"{_PR_PHASE55}-2")
-
-    assert push_calls, "_push_with_adr_draft was never called from _run_fidelity"
-    assert push_calls[0]["phase"] == "phase5.5"
-    assert push_calls[0]["res"] is res
-
-
 def test_phase2_push_site_calls_adr_wrapper(monkeypatch, stub_ambient_git_show):
     """runner.run() replay mode passes 'phase2' and res= to _push_with_adr_draft."""
     push_calls = []

@@ -292,9 +292,14 @@ def test_unknown_reviewed_head_holds(monkeypatch):
     assert st["held"] is True and st["degraded"] is True
 
 
+HOLD_LINE = "<!-- slim-review: v1 important=1 degraded=0 -->"
+
+
 def test_mark_sticky_slim_held_keeps_marker_on_last_line():
     from harness import fidelity
-    body = f"## Verdict\n\nREADY\n{fidelity.STICKY_MARKER}\n"
+    # The way fidelity.compose_sticky ends: details, a blank line, the verdict word, the marker.
+    body = ("## Verdict\n\nsome lines\n\n</details>\n\nREADY\n"
+            f"{fidelity.STICKY_MARKER}\n")
     written = []
     gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body,
                                pr_sticky_verdict=lambda pr, b: written.append(b))
@@ -302,4 +307,30 @@ def test_mark_sticky_slim_held_keeps_marker_on_last_line():
     assert written and ret == written[-1]
     lines = [ln for ln in written[-1].split("\n") if ln.strip()]
     assert lines[-1] == fidelity.STICKY_MARKER
-    assert lines[-2] == "<!-- slim-review: v1 important=1 degraded=0 -->"
+    assert lines[-2] == "READY"
+    assert lines[-3] == HOLD_LINE
+    assert fidelity.sticky_arming_verdict(written[-1]) == "READY"
+
+
+def test_mark_sticky_slim_held_marker_only_body():
+    from harness import fidelity
+    body = f"{fidelity.STICKY_MARKER}\n"
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    runner._mark_sticky_slim_held(gh, 7, lambda m: None, 1, False)
+    lines = [ln for ln in written[-1].split("\n") if ln.strip()]
+    assert lines == [HOLD_LINE, fidelity.STICKY_MARKER]
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+def test_terminal_seat_error_disarms_before_the_stop(monkeypatch, tmp_path, kind):
+    from harness.state import HarnessError
+
+    def boom(*a, **k):
+        raise HarnessError(kind, "seat stopped")
+
+    monkeypatch.setattr(runner.slim_review, "run", boom)
+    res, _llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
+    assert res.error_kind == kind
+    assert "pr_disable_auto_merge" in _names(out)

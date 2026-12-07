@@ -749,10 +749,20 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # ---- Slim review: one read-only Opus seat; an important finding holds arming --
         if pr:
-            res.slim_review = slim_review.run(
-                llm, worktree or ".", diff if rbase.parent is None
-                else git.diff_vs_base(rbase.ref), _slim_plan_text(plan), pr,
-                (meta or {}).get("title", "") or copy["title"], body, git.branch(), log)
+            try:
+                res.slim_review = slim_review.run(
+                    llm, worktree or ".", diff if rbase.parent is None
+                    else git.diff_vs_base(rbase.ref), _slim_plan_text(plan), pr,
+                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log)
+            except HarnessError as e:
+                # The run stops on a usage limit or an expired login. An earlier run's arm
+                # must not merge the commits Phase 2 just pushed, which no seat has read.
+                if e.kind in slim_review.TERMINAL_KINDS:
+                    try:
+                        gh.pr_disable_auto_merge(pr)
+                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                raise
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
                 f"important={len(res.slim_review.get('important') or ())} "
                 f"nits={len(res.slim_review.get('nits') or ())} "
@@ -2952,12 +2962,20 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
             m = matches[-1]
             body = body[:m.start()] + line + body[m.end():]
         else:
-            # Readers need the sticky marker on the last line, so the new line goes above it.
-            head, sep, tail = body.rstrip("\n").rpartition("\n")
-            if tail == fidelity.STICKY_MARKER:
-                body = head + sep + line + "\n" + tail
+            # Readers need the sticky marker on the last line and the verdict word on the
+            # last non-blank line above it, so the new line goes above the verdict word.
+            lines = body.rstrip("\n").split("\n")
+            at = max((i for i, ln in enumerate(lines) if ln.strip() == fidelity.STICKY_MARKER),
+                     default=-1)
+            verdict_at = next((i for i in range(at - 1, -1, -1) if lines[i].strip()), -1) \
+                if at > 0 else -1
+            if verdict_at >= 0:
+                lines.insert(verdict_at, line)
+            elif at == 0:
+                lines.insert(0, line)
             else:
-                body = body.rstrip("\n") + "\n" + line
+                lines.append(line)
+            body = "\n".join(lines)
         body = body.rstrip("\n") + "\n"
         gh.pr_sticky_verdict(pr, body)
         return body

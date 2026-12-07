@@ -23,8 +23,9 @@ DIFF_INLINE_CAP = 40_000
 # The plan goes last and is capped, so a long plan can never push the diff, the file list
 # or the checklist past the adapter's MAX_PROMPT_BYTES cut.
 PLAN_INLINE_CAP = 30_000
-# The PR body and the rebase's master context are capped too, so the sum of every capped
-# part stays under MAX_PROMPT_BYTES and a long body or a busy shared file cannot degrade the seat.
+# The PR body and the rebase's master context are capped too. The capped parts add up to
+# 95 KB, so only a PR with about 300 or more changed files (the uncapped file list) can
+# still push the prompt past MAX_PROMPT_BYTES, which degrades the seat and holds the PR.
 BODY_INLINE_CAP = 10_000
 MASTER_CONTEXT_CAP = 15_000
 # A usage limit or an expired login propagates, so the run exits 3 and says to re-run,

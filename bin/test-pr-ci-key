@@ -72,6 +72,14 @@ check "first key not empty" test -n "$k1"
 check "two PRs with one cause share one key" is_out "$k1"
 check "key holds no raw SHA" not_has_text 0f9e8d7 "$FX/out"
 
+# keys_on_mutation_verdict: lines copied from real run 47766965062. The closing
+# "FAIL plan-checks mutation run exited 1" is the same on every mutation failure.
+setup_case keys_on_mutation_verdict
+red 'Plan checks' 47766965062 > "$FX/gh-checks"
+printf 'Plan checks\tRun plan checks\t2026-12-07T07:08:12.20Z TRIPPED row 21 — bin/test-check-plan-no-loosen test_repo_paths exited 1 under mutation\nPlan checks\tRun plan checks\t2026-12-07T07:11:54.27Z NOT-APPLIED row 79 — match occurs 0 times in bin/automouse/skip-fixer (need exactly 1)\nPlan checks\tRun plan checks\t2026-12-07T07:11:54.28Z NEXT-STEP row 79 — update the row\nPlan checks\tRun plan checks\t2026-12-07T07:12:02.89Z FAIL plan-checks mutation run exited 1\nPlan checks\tRun plan checks\t2026-12-07T07:12:02.89Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 4600
+check "key is the verdict line" is_out $'Plan checks\tNOT-APPLIED row 79 — match occurs 0 times in bin/automouse/skip-fixer (need exactly 1)'
+
 # ignores_phpunit_banner_and_bar: the shape .github/workflows/tests.yml prints. Neither names a cause.
 setup_case ignores_phpunit_banner_and_bar
 red 'PHPUnit' 1 > "$FX/gh-checks"

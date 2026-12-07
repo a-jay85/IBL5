@@ -4,6 +4,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
@@ -70,6 +72,42 @@ def test_unfixed_findings_upsert_one_issue(tmp_path, monkeypatch):
     assert issues[0].body.startswith("https://github.com/a-jay85/IBL5/pull/7\n")
     assert "second" in issues[0].body and "first" not in issues[0].body
     assert "maintenance" in issues[0].labels
+
+
+@pytest.mark.parametrize("prior", [3, 4])
+def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
+    """3 prior issues: the upsert converts slot 3. 4: it appends to an existing roll-up."""
+    url = "https://github.com/a-jay85/IBL5/pull/7"
+    store = followcap.MemoryStore()
+    for k in range(1, prior + 1):
+        followcap.file_followup(store, "maintenance", f"prior {k}", f"{url}\n\nnote {k}\n")
+    live = _Recorder(tmp_path)
+
+    class Gh:
+        def followup_upsert(self, title, body, label):
+            return live._followup_upsert(store, title, body, label)
+
+    inputs = _unfixed_inputs(monkeypatch)
+    res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 3, "first", 90)],
+                          fidelity={}, pr_number=7)
+    logs = []
+    first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
+    # An item after ours, and a ticked and closed roll-up, must both be handled.
+    followcap.file_followup(store, "maintenance", "later", f"{url}\n\nlater note\n")
+    rollup = next(i for i in store.issues if i.number == first)
+    rollup.body = rollup.body.replace("- [ ] Unfixed", "- [x] Unfixed")
+    rollup.state = "CLOSED"
+    before = rollup.body
+    res.findings = [Finding("code-review", "A", "a.php", 3, "second", 90)]
+    second = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
+
+    assert first is not None and second == first, logs
+    assert len(store.issues) == 3
+    assert rollup.state == "OPEN"
+    assert "- [ ] Unfixed review findings from PR #7\n" in rollup.body
+    assert "second" in rollup.body and "first" not in rollup.body
+    assert rollup.body == before.replace("- [x] Unfixed", "- [ ] Unfixed").replace(
+        "first", "second")
 
 
 def test_no_issue_when_all_fixed(monkeypatch):

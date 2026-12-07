@@ -182,7 +182,7 @@ def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
     names = _acts(out)
     assert res.arm.armed is False and any(c.number == 7 for c in res.arm.holds)
     assert names.count("pr_merge_auto") == 1
-    assert res.terminal != TerminalState.DECLINED if hasattr(TerminalState, "DECLINED") else True
+    assert res.terminal != TerminalState.HOLD_REPEAT_DECLINED, res.terminal
     assert getattr(res, "hold_repeat", None) in (None, {}), res.hold_repeat
     assert holdrepeat.load_record(str(state), slug) == before, "a held run must not touch the record"
     assert not os.path.exists(heldmarker.marker_path(str(state), slug))

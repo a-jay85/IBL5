@@ -46,9 +46,11 @@ SURFACE_PATHS = (FIDELITY_PATH, AGENT_PATH) + tuple(fidelity.PROCEDURE_PATHS)
 SCORE_RE = re.compile(r"^fidelity-eval v=([0-9a-f]{12}) c=([0-9a-f]{12}) caught=(\d+)/(\d+) passed=(\d+)/(\d+) degraded=(\d+)$")
 
 IDENTITY_ARGS = ("-c", "user.name=fidelity-eval", "-c", "user.email=eval@example.invalid",
-                 "-c", "commit.gpgsign=false")
-# The engine-freeze gate bans decompiler function names in snapshots outside engine/.
-DECOMPILE_NAME_RE = re.compile(rb"FUN_([0-9A-Fa-f]{6,})")
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+# bin/check-engine-freeze bans these tokens outside engine/, so mine skips a PR that has one.
+DECOMPILE_TOKEN_RE = re.compile(
+    r"(?:FUN|DAT|LAB)_[0-9A-Fa-f]{6,}|decompiled\.c|jsb560_decompile[d]|00_MASTER_REFERENCE\.md"
+    r"|\+0x[0-9A-Fa-f]{2,}")
 DIFF_ARGS = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false",
              "diff", "--no-ext-diff", "--no-color")
 
@@ -329,7 +331,7 @@ def _candidate(repo: Path, run: Path, pr: int, plan: bytes, packet_diff: str, *,
     if fidelity.parse_verdict(str(run / "raw-plan-fidelity-review-attempt0.txt")) not in PASS_WORDS:
         return None
     plan_text = plan.decode("utf-8", "replace")
-    if len(packet_diff) > DIFF_CAP or privacy_hits(plan_text):
+    if len(packet_diff) > DIFF_CAP or privacy_hits(plan_text) or DECOMPILE_TOKEN_RE.search(plan_text):
         return None
     try:
         info = gh_json(["pr", "view", str(pr), "--repo", GH_REPO, "--json",
@@ -341,7 +343,7 @@ def _candidate(repo: Path, run: Path, pr: int, plan: bytes, packet_diff: str, *,
     if any(lb.get("name") == "needs-a-human" for lb in info.get("labels") or []):
         return None
     body = info.get("body") or ""
-    if privacy_hits(body):
+    if privacy_hits(body) or DECOMPILE_TOKEN_RE.search(body):
         return None
     merge = (info.get("mergeCommit") or {}).get("oid") or ""
     if not merge or _git(repo, "cat-file", "-e", f"{merge}^{{commit}}").returncode != 0:
@@ -399,8 +401,8 @@ def write_fixture(rows: list[dict], corpus_path: Path) -> None:
         name = f"pr{row['pr']}"
         (corpus_dir / name).mkdir()
         # .txt: .gitignore drops pr-body.md, and the prose gate must not rewrite a verbatim snapshot.
-        (corpus_dir / name / "plan.txt").write_bytes(DECOMPILE_NAME_RE.sub(rb"routine \1", row["plan_bytes"]))
-        (corpus_dir / name / "pr-body.txt").write_bytes(DECOMPILE_NAME_RE.sub(rb"routine \1", row["body"].encode()))
+        (corpus_dir / name / "plan.txt").write_bytes(row["plan_bytes"])
+        (corpus_dir / name / "pr-body.txt").write_bytes(row["body"].encode())
         common = {"pr": row["pr"], "base": row["base"], "head": row["head"],
                   "plan": f"{name}/plan.txt", "pr_body": f"{name}/pr-body.txt",
                   "source": row["source"]}

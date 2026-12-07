@@ -1,6 +1,6 @@
 ---
 description: How to score the plan-fidelity reviewer seat offline, with the eval commands, the score line, and the recorded baseline.
-last_verified: 2026-12-03
+last_verified: 2026-12-07
 ---
 
 # Plan-fidelity eval
@@ -46,6 +46,6 @@ A run ends with one line of this shape: `fidelity-eval v=<12 hex> c=<12 hex> cau
 
 ## Baseline
 
-fidelity-eval v=edecb139c673 c=2ecc11a456fc caught=1/1 passed=1/1 degraded=0
+fidelity-eval v=adcf3ee4d64c c=343f25b97ffc caught=1/1 passed=1/1 degraded=0
 
-Recorded 2026-12-03 on 2 cases (pr4212 pair).
+Recorded 2026-12-07 on 2 cases (pr4198 pair).

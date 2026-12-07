@@ -164,13 +164,29 @@ def test_mine_omit_skips_test_paths(tmp_path):
             assert (tmp_path / "corpus" / case[key]).is_file()
 
 
-def test_write_fixture_rewrites_decompiler_names(tmp_path):
+def test_mine_skips_decompiler_tokens_and_keeps_snapshots_verbatim(tmp_path):
+    repo, packets = _empty_repo(tmp_path), tmp_path / "packets"
     name = "FUN" + "_00401a2b"
-    row = {"pr": 31, "base": "b", "head": "h", "source": "s", "omit": "src/a.py",
-           "plan_bytes": f"port {name}; grep -e 'FUN_'\n".encode(), "body": f"ports {name}\n"}
-    fe.write_fixture([row], tmp_path / "corpus.json")
-    assert (tmp_path / "pr31" / "plan.txt").read_text() == "port routine 00401a2b; grep -e 'FUN_'\n"
-    assert (tmp_path / "pr31" / "pr-body.txt").read_text() == "ports routine 00401a2b\n"
+    notes = {41: f"port {name}", 42: "grep -e 'FUN" + "_'", 43: "plain", 44: "plain"}
+    merges, plans = {}, {}
+    for pr, note in notes.items():
+        base = _git(repo, "rev-parse", "HEAD").strip()
+        files = [f"src{pr}/a.py", f"src{pr}/b.py"]
+        merges[pr] = _commit(repo, {f: f"v = {pr}\n" for f in files}, f"feat: {pr}")
+        plans[pr] = f"{_plan(*files)}\n{note}\n"
+        _packet(packets, repo, pr, base, merges[pr], plans[pr])
+
+    def gh_json(argv):
+        pr = int(argv[2])
+        return {"state": "MERGED", "mergeCommit": {"oid": merges[pr]},
+                "mergedAt": "2026-10-05T00:00:00Z", "labels": [],
+                "body": f"ports {name}\n" if pr == 44 else "b"}
+
+    rows = fe.mine(repo, packets_root=packets, gh_json=gh_json, since="2026-10-01",
+                   out_path=tmp_path / "candidates.jsonl", check_plan_bin=ROOT / "bin/check-plan")
+    assert sorted(r["pr"] for r in rows) == [42, 43]
+    fe.write_fixture(rows, tmp_path / "corpus" / "corpus.json")
+    assert (tmp_path / "corpus" / "pr42" / "plan.txt").read_text() == plans[42]
 
 
 def test_mine_gh_is_read_only():

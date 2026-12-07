@@ -21,9 +21,9 @@ One read-only Opus seat, `pr-slim-reviewer`, reviews each PR once. `tools/postpl
 - **Security audit as a checklist.** The seat prompt carries `SECURITY_CHECKLIST`: SQL binding, CSRF, authz and escaped output. A checklist hit counts as an important finding.
 - **One comment.** The findings render into the existing sticky `<!-- pr-ready-verdict -->` comment. Important findings sit above the merge digest. Nits sit in a collapsed `<details>`. Every item is collapsed to one line and escaped, so the marker stays the last line.
 - **One backlog issue.** Important findings go to one backlog issue through `_file_unfixed_findings`. Nits never reach it.
-- **One hold.** The predicate `_slim_hold` sits in front of all three `gh.pr_merge_auto` calls. It holds on an important finding or a degraded seat. On a later run it reads the audit-trail line `<!-- slim-review: v1 important=N degraded=0|1 -->` from the sticky and never the `NOT READY` line, so a conflict-report sticky does not block arming. A held run sends one DM, from the Phase 6.5 site.
+- **One hold, beside the verdict gate.** Every arm site goes through `_arm_open_pr`. It holds on an important finding or a degraded seat, and on a plan-fidelity verdict that is not READY or READY WITH NOTES (ADR-0323 addendum). A hold turns off auto-merge on a PR that was armed. On a later run it reads the audit-trail line `<!-- slim-review: v1 important=N degraded=0|1 -->` from the sticky. A commit pushed after the seat ran gets a delta review before any arm. A held run sends one DM, from the Phase 6.5 site.
 - **A degraded seat fails closed.** A seat that errors, times out or returns output the parser cannot read leaves the PR unarmed with one DM and files no issue.
-- **A sticky read error fails open.** When `_slim_hold` cannot read the sticky on a later run, it arms, as ADR-0323 does.
+- **A sticky read error fails closed.** When `_slim_hold` cannot read the sticky on a later run, it holds.
 
 Scope, paperwork and removed-guard reasons hold nothing. Arming conditions 2, 9, 20 and 21 are deleted. No surviving condition is renumbered.
 
@@ -31,7 +31,7 @@ Deleted: the nit round, the Phase 6.5 fix round, the unplanned-scope list, the r
 
 ## Not yet removed
 
-The Phase 5.5 plan-fidelity review still runs after the slim seat, with its remediation rounds, which commit and push. Arming condition 12 still holds a PR on its verdict. `fidelity.py`, `fidelity_delta.py`, `fidelity_filefix.py` and `fidelity_evidence.py` stay until a follow-up removes the runner block and condition 12 together.
+The Phase 5.5 plan-fidelity review still runs after the slim seat, with its remediation rounds, which commit and push. Its verdict still gates arming. `fidelity.py`, `fidelity_delta.py`, `fidelity_filefix.py` and `fidelity_evidence.py` stay until a follow-up removes the runner block and condition 12 together.
 
 ## Lineage
 

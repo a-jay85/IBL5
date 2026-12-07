@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-11-30
+last_verified: 2026-12-07
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -33,7 +33,7 @@ When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 
 The measurement covers one toolless code-review seat. Planning surfaces (`bin/plan-now`, the architect defs) stay at `high` by judgment, because no planning corpus exists.
 
-Re-tune trigger: a re-run of `python3 -m harness.tier_measure` in which `opus-max` beats `opus-high` under the real-gap test justifies `max` for review seats. A tie keeps `high`.
+Re-tune trigger: a new measurement in which `opus-max` beats `opus-high` under the real-gap test justifies `max` for review seats. A tie keeps `high`.
 
 ## Review-seat measurement table
 
@@ -51,7 +51,7 @@ These cells measure one toolless review seat (agent A) on the 8-case code-review
 
 Total spend $19.51 ($19.13 measured plus $0.38 in probes), under the $25.00 ceiling. Each cell ran in its own driver process with its own budget share. Opus max stopped at the time cap after 3 calls. Fable high stopped after 9 calls with 3 errors. Prior data, not re-measured: [#2996](https://github.com/a-jay85/IBL5/pull/2996) (Sonnet 5.5 vs Opus 5.5 negative-proof A/B) and [#2977](https://github.com/a-jay85/IBL5/pull/2977) (Haiku 5.5 retier).
 
-Reproduce: `python3 -m harness.tier_measure run --repo-root ../.. --out <path> --dry-run` from `tools/postplan-harness/`, then drop `--dry-run`. The $25 ceiling is a module constant.
+The `harness.tier_measure` module that ran this measurement was deleted by ADR-0328. To re-run it, restore the module from git history first. Its $25 ceiling was a module constant.
 
 ## Medium vs high
 

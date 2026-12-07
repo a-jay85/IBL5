@@ -18,14 +18,18 @@ prior_review_covers_head() {
     local pr="$1" gh="${2:-gh}" me n prog
     me="$("$gh" api user --jq .login 2>/dev/null)" || return 1
     case "$me" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+    # An issue comment counts only when its LAST non-blank line (CR stripped)
+    # is exactly the marker for the current head. Finding text that quotes a
+    # marker never sits on that line (IBL5-backlog issue 2095).
     prog='(.headRefOid // "") as $h
       | if ($h | test("\\A[0-9a-f]{40}\\z")) then
           [ (.comments[]?, .reviews[]?)
             | select(.author.login == "'"$me"'")
             | (.body // "") as $b
             | select($b | test("\\A\\s*(#{1,6} +Code review|<details><summary>✅ Code review — no issues found</summary>)"))
+            | ($b | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[-1] // "")) as $last
             | select((.commit.oid // "") == $h
-                     or ($b | contains("<!-- reviewed-head: " + $h + " -->"))) ]
+                     or $last == ("<!-- reviewed-head: " + $h + " -->")) ]
           | length
         else 0 end'
     n="$("$gh" pr view "$pr" --json comments,reviews,headRefOid --jq "$prog" 2>/dev/null)" || return 1

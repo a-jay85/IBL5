@@ -23,8 +23,9 @@ import time
 from pathlib import Path
 
 from .. import body_cap, followcap, netretry
-from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, render_body,
-                      reviewed_head_marker, visible_right_lines)
+from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
+                      reviewed_head_marker,
+                      render_body, visible_right_lines)
 from ..state import HarnessError
 
 # bin/lib/pr-sticky.sh in the harness's own checkout. Not under pr-ready/,
@@ -111,12 +112,14 @@ def _summary_lines(fs: list) -> list[str]:
     """One summary-comment line per finding; an unset label renders as Important."""
     out = []
     for f in fs:
-        line = f"- **{_LABEL_WORDS.get(f.label, 'Important')}** `{f.path}:{f.line}`"
+        line = (f"- **{_LABEL_WORDS.get(f.label, 'Important')}** "
+                f"`{neutralize_html_comments(f.path)}:{neutralize_html_comments(f.line)}`")
         if f.bug_class:
-            line += f" (bug class: `{f.bug_class}`)"
+            line += f" (bug class: `{neutralize_html_comments(f.bug_class)}`)"
         if f.other_instances:
-            line += " other instances: " + ", ".join(f"`{x}`" for x in f.other_instances)
-        out.append(line + f" — {f.body}\n\n{marker(f.label or LABEL_IMPORTANT)}\n"
+            line += " other instances: " + ", ".join(
+                f"`{neutralize_html_comments(x)}`" for x in f.other_instances)
+        out.append(line + f" — {neutralize_html_comments(f.body)}\n\n{marker(f.label or LABEL_IMPORTANT)}\n"
                    f"<!-- score: {f.score} -->")
     return out
 

@@ -48,22 +48,22 @@ pmr_rows() {
 # pmr_parse_row LINE -- sets PMR_KIND (manual|auto:ci|auto:mac), PMR_NAME,
 # PMR_LABEL (`**Row N**`), PMR_TEXT (text after the tag), PMR_VALID (1|0).
 # No tag => auto:mac agent-row, valid (ADR-0198 Update 2026-12-07); a line with no **Row N** label stays manual. A malformed tag or a bad
-# name => manual, PMR_VALID=0, PMR_TEXT keeps the whole remainder. Fail closed:
+# name => manual, PMR_VALID=0, PMR_TEXT keeps the whole remainder. So does a manual or
+# auto: tag anywhere later in an otherwise untagged row (a misplaced tag). Fail closed:
 # anything unrecognised is a person's job, so the digest lists it.
 pmr_parse_row() {
     local _l="$1" _rest _tag _nm _after
     local _re_head='^(\*\*Row [0-9]+\*\*)[[:space:]]*(.*)$'
     local _re_tag='^\[([^]]*)\][[:space:]]*(.*)$'
     local _re_link='^\[[^]]*\]\('
+    local _re_stray='\[[[:space:]]*([Mm][Aa][Nn][Uu][Aa][Ll]|[Aa][Uu][Tt][Oo]:[^]]*)[[:space:]]*\]([^(]|$)'
     _l="${_l%$'\r'}"; _l="${_l#- }"; _l="${_l#\[ \] }"
     PMR_KIND=manual; PMR_NAME=""; PMR_LABEL=""; PMR_TEXT="$_l"; PMR_VALID=1
     if [[ "$_l" =~ $_re_head ]]; then
         PMR_LABEL="${BASH_REMATCH[1]}"; _rest="${BASH_REMATCH[2]}"; PMR_TEXT="$_rest"
         PMR_KIND=auto:mac; PMR_NAME=agent-row   # untagged default
         # A row whose text opens with a markdown link `[text](url)` carries no tag.
-        if [[ "$_rest" =~ $_re_link ]]; then
-            :
-        elif [[ "$_rest" =~ $_re_tag ]]; then
+        if ! [[ "$_rest" =~ $_re_link ]] && [[ "$_rest" =~ $_re_tag ]]; then
             _tag="${BASH_REMATCH[1]}"; _after="${BASH_REMATCH[2]}"
             case "$_tag" in
                 manual) PMR_KIND=manual; PMR_NAME=""; PMR_TEXT="$_after" ;;
@@ -77,6 +77,8 @@ pmr_parse_row() {
                     fi ;;
                 *) PMR_KIND=manual; PMR_NAME=""; PMR_VALID=0 ;;   # unknown tag: fail closed
             esac
+        elif [[ "$_rest" =~ $_re_stray ]]; then
+            PMR_KIND=manual; PMR_NAME=""; PMR_VALID=0   # misplaced tag: fail closed
         fi
     fi
 }

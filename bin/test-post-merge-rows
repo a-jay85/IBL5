@@ -337,6 +337,24 @@ h_eq "owner-only manual kind" manual "$PMR_KIND"
 h_eq "owner-only manual name" "" "$PMR_NAME"
 h_eq "owner-only manual valid" 1 "$PMR_VALID"
 
+# A tag anywhere but directly after the label must not fall through to the agent default.
+while IFS= read -r _row; do
+    pmr_parse_row "$_row"
+    h_eq "misplaced-tag kind [$_row]" manual "$PMR_KIND"
+    h_eq "misplaced-tag valid [$_row]" 0 "$PMR_VALID"
+    h_eq "misplaced-tag name [$_row]" "" "$PMR_NAME"
+done <<'ROWS'
+- **Row 3** — [manual] pay the invoice
+- **Row 3** — pay the invoice [manual]
+- **Row 3**: [Manual] pay the invoice
+- **Row 3** — [auto:ci check-301] curl prod
+- **Row 3** [the runbook](https://example.com) [manual] — follow it
+ROWS
+
+pmr_parse_row '- **Row 3** — read [manual](https://example.com) first'
+h_eq "later-link-named-manual kind" auto:mac "$PMR_KIND"
+h_eq "later-link-named-manual valid" 1 "$PMR_VALID"
+
 # Gate [AM] with the real step dir: agent-row rows need no memory path any more.
 REAL_STEPS="$SCRIPT_DIR/post-merge-steps"
 printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — close superseded PR 4352 with gh pr close\n' > "$SCRATCH/p-agent-judgment.md"

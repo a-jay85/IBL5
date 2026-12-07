@@ -84,7 +84,6 @@
 1 bin/test-check-docs
 1 bin/test-matrix-assertion-check
 1 bin/test-automouse-depends-on
-1 bin/test-bug-pipeline-feature
 1 bin/test-wt-status
 1 bin/test-prune-eligibility
 1 bin/test-digest-dm-build

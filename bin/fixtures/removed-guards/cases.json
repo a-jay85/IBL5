@@ -267,5 +267,36 @@
     "expected": [
       "removed-guards:UNFILLED:try@ibl5/classes/Season/Season.php#1a2b3c4d"
     ]
+  },
+  {
+    "name": "compact-one-missing",
+    "body": "## Summary\nSome change.\n\n<!-- removed-guards:begin -->\n## Removed guards\nThe deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds.\nCompact form: removal snippets are left out so the PR body fits GitHub's length limit. Full rows: `pr-body-full.md` in the post-plan run dir, or rerun `bin/lib/deleted-guards` on the PR diff.\n**ibl5/classes/Season/Season.php** (1 key)\n- `try@ibl5/classes/Season/Season.php#1a2b3c4d` — Reason: Moved the try block into the Season factory\n**ibl5/classes/Season/SeasonTwo.php** (1 key)\n- `catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b` — Reason: <one-line reason required>\n<!-- removed-guards:end -->\n",
+    "flagged_keys": [
+      "try@ibl5/classes/Season/Season.php#1a2b3c4d",
+      "catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b"
+    ],
+    "expected": [
+      "removed-guards:UNFILLED:catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b"
+    ]
+  },
+  {
+    "name": "compact-all-filled",
+    "body": "## Summary\nSome change.\n\n<!-- removed-guards:begin -->\n## Removed guards\nThe deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds.\nCompact form: removal snippets are left out so the PR body fits GitHub's length limit. Full rows: `pr-body-full.md` in the post-plan run dir, or rerun `bin/lib/deleted-guards` on the PR diff.\n**ibl5/classes/Season/Season.php** (1 key)\n- `try@ibl5/classes/Season/Season.php#1a2b3c4d` — Reason: Moved the try block into the Season factory\n**ibl5/classes/Season/SeasonTwo.php** (1 key)\n- `catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b` — Reason: Moved the try block into the Season factory\n<!-- removed-guards:end -->\n",
+    "flagged_keys": [
+      "try@ibl5/classes/Season/Season.php#1a2b3c4d",
+      "catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b"
+    ],
+    "expected": []
+  },
+  {
+    "name": "overflow-holds",
+    "body": "## Summary\nSome change.\n\n<!-- removed-guards:begin -->\n## Removed guards\nThe deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds.\nThe flagged-key list did not fit in the PR body, so this PR holds until the body is cut down. Full rows: `pr-body-full.md` in the post-plan run dir, or rerun `bin/lib/deleted-guards` on the PR diff.\n- overflow: 2 flagged removals omitted for length; this line never parses as a key, so it always holds\n<!-- removed-guards:end -->\n",
+    "flagged_keys": [
+      "try@ibl5/classes/Season/Season.php#1a2b3c4d",
+      "catch@ibl5/classes/Season/SeasonTwo.php#5e6f7a8b"
+    ],
+    "expected": [
+      "removed-guards:MALFORMED"
+    ]
   }
 ]

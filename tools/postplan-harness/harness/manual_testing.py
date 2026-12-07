@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from harness import body_cap
 from harness.adapters import probe as probe_mod
 
 # Main-checkout helper, called by absolute path like wt-bring-up.sh calls wt-up. A copy
@@ -554,6 +555,7 @@ class _GhShim:
         return self.pr_body()
 
     def pr_edit_body(self, pr: int, body: str) -> None:
+        body, _stage = body_cap.fit_body(body)
         subprocess.run(
             ["gh", "pr", "edit", str(pr), "--body-file", "-"],
             input=body, text=True, check=True,

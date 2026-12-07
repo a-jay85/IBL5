@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import followcap, netretry
+from .. import body_cap, followcap, netretry
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, render_body,
                       reviewed_head_marker, visible_right_lines)
 from ..state import HarnessError
@@ -127,7 +127,7 @@ class RecordingGh:
                  "pr_sticky_verdict", "issue_create", "followup_create",
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
-                 "pr_resolve_thread", "pr_reply_thread", "label_remove")
+                 "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit")
 
     def __init__(self, out_dir: str, fixture: dict | None = None):
         self.out_dir = out_dir
@@ -458,6 +458,26 @@ class LiveGh(RecordingGh):
                         "-q", ".nameWithOwner").strip()
 
     # -- mutations: executed, then recorded ------------------------------
+    def _save_full_body(self, body: str) -> None:
+        """Best effort: the unfitted body, for a human reading the full removed-guards rows."""
+        try:
+            with open(os.path.join(self.out_dir, body_cap.removed_guards.FULL_BODY_FILE), "w", encoding="utf-8") as f:
+                f.write(body)
+        except OSError:
+            pass
+
+    def _fit_body(self, body: str, label: str) -> str:
+        try:
+            fitted, stage = body_cap.fit_body(body)
+        except HarnessError:
+            self._save_full_body(body)
+            raise
+        if stage != "none":
+            self._save_full_body(body)
+            self.record("pr_body_fit", label=label, stage=stage,
+                        before=body_cap.body_size(body), after=body_cap.body_size(fitted))
+        return fitted
+
     def pr_create(self, title: str, body: str, base: str) -> int:
         def found():
             rows = self._open_prs_for_branch()
@@ -471,6 +491,7 @@ class LiveGh(RecordingGh):
             return self._adopt_open_pr(before[0]["url"])
         # Transient retry needs a clean baseline: with none, one attempt (today).
         landed = found if before == [] else None  # runner calls this only when no PR exists
+        body = self._fit_body(body, "pr_create")
         argv = ("pr", "create", "--title", title, "--body", body,
                 "--base", base, "--head", self.branch)
         # A rate-limit wait relists once the GraphQL probe clears, so a fresh
@@ -622,9 +643,10 @@ class LiveGh(RecordingGh):
         self.record("pr_reply_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def pr_edit_body(self, pr: int, body: str) -> None:
-        self._gh("pr", "edit", str(pr), "--body", body)
-        self._body_override = body
-        self.record("pr_edit_body", pr=pr, body=body[:8000])
+        sent = self._fit_body(body, "pr_edit_body")
+        self._gh("pr", "edit", str(pr), "--body", sent)
+        self._body_override = sent
+        self.record("pr_edit_body", pr=pr, body=sent[:8000])
 
     def pr_merge_auto(self, pr: int) -> None:
         self._gh("pr", "merge", str(pr), "--squash", "--auto")

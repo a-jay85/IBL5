@@ -356,7 +356,7 @@ func defensiveReboundTextDraws(r *rng.RNG) [3]float64 {
 
 // reboundRetentionRoll is the uniform roll JSB takes on an offensive board
 // whose rebound-follow roll passed the cut (parity row pl-0037). The offense
-// keeps the ball when the roll is below orebProbability. Its one draw comes
+// keeps the ball when the roll is below retentionThreshold. Its one draw comes
 // from FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under the
 // wrapper label the JSB draw log uses. The draw is scaled to [0, 1) as
 // raw × 1/32768.
@@ -378,6 +378,23 @@ func offensiveReboundTextDraws(r *rng.RNG) [3]float64 {
 		u[i] = float64(r.Raw()) * (1.0 / (rng.RawMax + 1))
 	}
 	return u
+}
+
+// retentionThreshold is the bar the retention roll must fall below for the
+// offense to keep an offensive board: d88/(db8+d88) × 0.5 + 0.25, read from the
+// rebounder's own +0xD88 two-point-attempt rate and +0xDB8 offensive-rebound
+// rate, the same values twoPARate and db8Rate return. The rebound routine
+// copies the rebounder's player record and reads those two doubles. The team
+// rebound strengths pick which team wins the board and play no part here.
+// When both rates are 0 the ratio is NaN. JSB's x87 compare treats the
+// unordered result as "below", so reboundTail keeps the board. A rebounder
+// with no real-life minutes takes the rating stand-ins twoPARate and db8Rate
+// use; what JSB stores in those two doubles for such a player is not pinned.
+// The week replay pins the rule: with it, day 1 game 0 matches JSB for 24
+// more draws, through the next offensive board the offense keeps.
+func retentionThreshold(reb onCourt) float64 {
+	d88, db8 := twoPARate(reb), db8Rate(reb)
+	return d88/(db8+d88)*d90MakeShareHalf + d90MakeShareQuarter
 }
 
 // retainedBoardClockMax is the rand_int bound of the clock step JSB runs when
@@ -415,7 +432,7 @@ func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 	if !pass {
 		return boardTail{}
 	}
-	kept := reboundRetentionRoll(r) < retainP
+	kept := !(reboundRetentionRoll(r) >= retainP)
 	offensiveReboundTextDraws(r)
 	if !kept {
 		return boardTail{}

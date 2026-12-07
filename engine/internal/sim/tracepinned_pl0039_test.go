@@ -82,6 +82,12 @@ func decodePl0039Record(inRaw, outRaw json.RawMessage) (pl0039In, pl0039Out, err
 //
 // The test pins the DrawSites label too, so the replay matches the JSB draw
 // log's wrapper tag. The pl-0037 test pins where reboundTail calls the port.
+//
+// flag7 is the caller's kept-board flag. The caller sets it from the
+// rebounder's own two-point-attempt and offensive-rebound rates
+// (retentionThreshold). This capture cannot pin that decision: its in lacks
+// the retention roll and the rebounder's two-point-attempt rate. The day-1
+// week replay pins it, and rebound_retention_test.go pins the rule.
 func TestTracePinnedPl0039OffensiveReboundTextDraws(t *testing.T) {
 	if got := DrawSites["sim.offensiveReboundTextDraws"]; got != "FUN_005c6100" {
 		t.Fatalf("DrawSites[sim.offensiveReboundTextDraws] = %q, want FUN_005c6100", got)

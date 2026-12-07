@@ -107,14 +107,21 @@ const (
 // a defender's steal bin shrinks. Across six 200-game seed blocks, shooting-two
 // spanned 0.657 to 0.698 before and 0.613 to 0.703 after, with the fixture block
 // the low end, so its drop is seed noise and only shooting-two re-centers.
+// Re-captured 2026-12-07: the pl-0039 retention bar keeps more offensive
+// boards, and a putback can only shoot a two or draw a foul. Across six
+// 200-game seed blocks, non-shooting spanned 0.615 to 0.700 before and 0.640
+// to 0.730 after, and and-one-made-two 1.790 to 1.978 before and 1.988 to
+// 2.107 after, so both re-center. Shooting-two spanned 0.665 to 0.730 before
+// and 0.640 to 0.752 after, so its move is seed noise; it re-centers because
+// the fixture block left the old band.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.613, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.677, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.635, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.730, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.877, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.995, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
 	result.FoulSiteOffensiveTurnover: foulRateBand(1.040, 0.10),
 }

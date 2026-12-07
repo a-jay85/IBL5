@@ -139,7 +139,8 @@ func TestPl0025RetainedFoulEndsPossession(t *testing.T) {
 // TestPl0025RetainedFoulGameLoop runs full games and pins the loop side: after
 // a retained foul the same team starts the next possession, and the draws after
 // the sweep are the half-court clock step, the opening rand_int(2) with no
-// break pending, and a fresh ball-handler pick.
+// break pending, and a fresh ball-handler pick. The clock step takes one draw,
+// or two when it redraws once.
 func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 	b := richBundle()
 	g := bundle.Game{HomeTeamID: 3, VisitorTeamID: 7, Date: "1988-11-04", GameType: bundle.GameTypeRegular}
@@ -181,9 +182,15 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 				continue
 			}
 			restarts++
-			if d[i+2].Caller != "sim.randInt" || d[i+3].Caller != "sim.selectBallHandler" {
+			// The half-court step redraws once when it lands on trunc(pt).
+			// Replay it on the logged raws to find where the opening starts.
+			k := i + 1 + possessionTimeDraws(t, d[i+1].Value, d[i+2].Value)
+			if k+1 >= len(d) {
+				break
+			}
+			if d[k].Caller != "sim.randInt" || d[k+1].Caller != "sim.selectBallHandler" {
 				t.Fatalf("seed %d: draw %d: retained restart took %s, %s; want sim.randInt, sim.selectBallHandler",
-					seed, i, d[i+2].Caller, d[i+3].Caller)
+					seed, k, d[k].Caller, d[k+1].Caller)
 			}
 		}
 	}
@@ -191,4 +198,17 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 		t.Fatalf("no retained foul observed: %d kept possessions, %d restarts", kept, restarts)
 	}
 	t.Logf("%d kept possessions, %d half-court restarts", kept, restarts)
+}
+
+// possessionTimeDraws replays the half-court step on the two raws the game
+// logged from its first draw on and returns how many draws it took: 1, or 2
+// when the step landed on trunc(pt) and redrew once.
+func possessionTimeDraws(t *testing.T, raw0, raw1 int) int {
+	t.Helper()
+	r, err := rng.NewReplay([]int{raw0, raw1})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	possessionTime(baseTimeMid, r)
+	return len(r.Draws())
 }

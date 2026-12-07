@@ -468,12 +468,12 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	}
 	reb := selectRebounder(board, offenseWon, gs.rng)
 	// The rest of the routine: the rebound-follow roll, then the defensive
-	// play-by-play draws, or the offensive retention roll (linear
-	// orebProbability) with its play-by-play draws and, on a kept board, a
+	// play-by-play draws, or the offensive retention roll (against the
+	// rebounder's retentionThreshold) with its play-by-play draws and, on a kept board, a
 	// clock step. An offensive board whose follow roll fails the cut, or whose
 	// retention roll fails, ends the trip. The engine still credits the board
 	// to the team that won the team pick on every path.
-	tail := reboundTail(gs.rng, offenseWon, orebProbability(offStr, defStr))
+	tail := reboundTail(gs.rng, offenseWon, retentionThreshold(reb))
 	gs.emit(result.Event{
 		Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
 		TeamID: board.teamID, PlayerID: reb.PID, OffensiveRebound: offenseWon,

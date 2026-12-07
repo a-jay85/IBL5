@@ -75,7 +75,7 @@ func TestTracePinnedPl0008MissBlockCheck(t *testing.T) {
 		}
 		gs := &gameState{rng: r}
 		blocked := gs.missBlockCheck(func() bool {
-			_ = gs.blockRoll(onCourt{}, onCourt{})
+			_, _ = gs.blockRoll(nil, onCourt{}, false)
 			return *in.BlockRet != 0
 		})
 
@@ -135,16 +135,14 @@ func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
 	for i := range values {
 		values[i] = pl0032BlockPad
 	}
-	values[makeDraws+1] = 0 // uniform block roll: below every positive blockProbability
+	values[makeDraws+1] = 0 // uniform block roll: a zero roll always blocks
 	r, err = rng.NewReplay(values)
 	if err != nil {
 		t.Fatal(err)
 	}
 	offense, defense = twoTeams()
 	defender := defense.players[0]
-	defender.BLK = int(blockRatingScale)
-	defender.fatigue = 1
-	gs = &gameState{rng: r, period: 1, clock: 600}
+	gs = &gameState{rng: r, period: 1, clock: 600, leagueBlk48: 1}
 	if res := gs.threePtShot(offense, defense, offense.players[0], defender, 0, result.OriginInitial, 0); res != threePtMissed {
 		t.Fatalf("threePtShot = %v, want threePtMissed", res)
 	}

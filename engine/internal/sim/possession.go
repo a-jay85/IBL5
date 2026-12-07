@@ -397,9 +397,8 @@ func (gs *gameState) shotAttempt(offense, defense *teamState, shooter onCourt, s
 	return false, true
 }
 
-// creditMadeFieldGoal scores the points (live score, read for clutch/OT), bumps
-// the live per-shooter made-FG tally (read by the block-probability penalty),
-// and emits the make event. The box-score Game2GM/Game3GM counters are derived
+// creditMadeFieldGoal scores the points (live score, read for clutch/OT) and
+// emits the make event. The box-score Game2GM/Game3GM counters are derived
 // from that event by aggregateBoxes — no box row is written here.
 func (gs *gameState) creditMadeFieldGoal(offense *teamState, shooter onCourt, st result.ShotType, origin result.ShotOrigin, periodIdx int) {
 	pts := 2
@@ -407,10 +406,6 @@ func (gs *gameState) creditMadeFieldGoal(offense *teamState, shooter onCourt, st
 		pts = 3
 	}
 	offense.addPeriodPoints(periodIdx, pts)
-	if gs.madeFG == nil {
-		gs.madeFG = map[int]int{}
-	}
-	gs.madeFG[shooter.PID]++
 	gs.emit(result.Event{
 		Kind: result.EventShotMake, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: shooter.PID, ShotType: st, Origin: origin,

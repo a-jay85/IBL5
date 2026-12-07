@@ -107,13 +107,13 @@ func TestTracePinnedPl0038BlockTextDraws(t *testing.T) {
 }
 
 // pl0038SlotPad is the raw value fed to the block step's default-slot draw.
-// The port drops that slot, so any value works.
+// The zero roll that follows keeps that default slot, and creditBlock credits
+// whoever fills it, so any value works.
 const pl0038SlotPad = 16384
 
 // TestTracePinnedPl0038LiveDraw pins the live wiring. For every capture record
 // it runs creditBlock on a two-point miss with a stream of the slot pad, a
-// zero uniform roll (below every positive blockProbability, so the block
-// fires), then the record's three draws. creditBlock must take exactly five
+// zero uniform roll (a zero roll always blocks), then the record's three draws. creditBlock must take exactly five
 // draws: the slot from sim.randInt, the roll from sim.blockRollDraw, then the
 // three captured draws from sim.blockTextDraws. It must emit one EventBlock.
 // A missed shot with no block takes only the first two draws; the pl-0032
@@ -133,9 +133,7 @@ func TestTracePinnedPl0038LiveDraw(t *testing.T) {
 		var shooter, defender onCourt
 		shooter.PID = 7
 		defender.PID = 9
-		defender.BLK = 20
-		defender.fatigue = 1
-		gs := &gameState{rng: r, period: 1, clock: 500}
+		gs := &gameState{rng: r, period: 1, clock: 500, leagueBlk48: 1}
 		gs.creditBlock(offense, defense, shooter, defender)
 
 		d := r.Draws()

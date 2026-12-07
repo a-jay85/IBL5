@@ -47,7 +47,7 @@ func TestTeamState_GameMINIsAccumulatedNotStatic(t *testing.T) {
 // total BLK are now positive and every credit lands on a DEFENDER (the team not
 // on offense for that play), verified through the event stream.
 func TestBoxDerivation_DeferredStats(t *testing.T) {
-	b := richBundle()
+	b := withBlockRates(richBundle())
 	teamByPID := map[int]int{}
 	for _, p := range b.Players {
 		teamByPID[p.PID] = p.TeamID

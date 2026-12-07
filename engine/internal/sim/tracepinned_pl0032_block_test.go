@@ -10,8 +10,9 @@ import (
 
 // pl0032BlockPad is the value the replay feeds each block-step draw. The
 // capture logs only the make roll's draws, so the two block draws are padded.
-// At 16384 the slot draw is randInt(5) = 3 and the uniform roll is 0.5, above
-// every blockProbability, so no block fires.
+// At 16384 the slot draw is randInt(5) = 3 and the uniform roll is 0.5. The
+// test gameStates carry no league BLK/48, so blockPick's shot-type factor is
+// 0/0, every comparison against the block sum fails, and no block fires.
 const pl0032BlockPad = 16384
 
 // TestTracePinnedPl0032MissBlockDraws pins the draws that follow the live make
@@ -95,27 +96,34 @@ func TestTracePinnedPl0032MissBlockDraws(t *testing.T) {
 	}
 }
 
-// TestBlockRollDrawScalesRaw pins the block roll's cut on raw × 1/32768: a
-// full-rated, fully fresh blocker against a cold shooter blocks at
-// blockFraction × (1 − blockDirectionMod) = 0.0576. Raw 1887 scales to
-// 0.05759 and blocks. Raw 1888 scales to 0.05762 and does not.
+// TestBlockRollDrawScalesRaw pins the block roll's cut on raw × 1/32768 times
+// the lineup's miss volume. One defender with DE8 1 and no shots blocks a
+// missed two with weight 0.96 against four teammates who each miss 4.096 twos
+// per 48, a 16.384 total. Raw 1887 scales to 0.9435 and blocks. Raw 1922
+// scales to 0.9610 and does not.
 func TestBlockRollDrawScalesRaw(t *testing.T) {
-	defender := onCourt{fatigue: 1}
+	var defender onCourt
 	defender.PID = 7
-	defender.BLK = int(blockRatingScale)
+	defender.DE8 = 1
+	defender.RealLifeMIN = 48000 // real minutes and no shots: no miss volume
+	defenders := []onCourt{defender, {}, {}, {}, {}}
+	for k := 1; k < 5; k++ {
+		defenders[k].RealLifeMIN = 48000
+		defenders[k].RealLifeFGA = 4096 // 4.096 two-point attempts per 48
+	}
 	for _, tc := range []struct {
 		raw     int
 		blocked bool
 	}{
 		{raw: 1887, blocked: true},
-		{raw: 1888, blocked: false},
+		{raw: 1922, blocked: false},
 	} {
 		r, err := rng.NewReplay([]int{0, tc.raw})
 		if err != nil {
 			t.Fatal(err)
 		}
-		gs := &gameState{rng: r}
-		if got := gs.blockRoll(onCourt{}, defender); got != tc.blocked {
+		gs := &gameState{rng: r, leagueBlk48: 2}
+		if _, got := gs.blockRoll(defenders, defender, false); got != tc.blocked {
 			t.Errorf("raw %d: blocked %v, want %v", tc.raw, got, tc.blocked)
 		}
 	}

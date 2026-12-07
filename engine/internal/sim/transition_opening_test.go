@@ -90,7 +90,7 @@ func TestTransitionOpeningEmptySlotDrawsPairNoFire(t *testing.T) {
 }
 
 func openingState(r *rng.RNG) *gameState {
-	return &gameState{rng: r, gameType: bundle.GameTypeRegular, period: 1, clock: 500, madeFG: map[int]int{}}
+	return &gameState{rng: r, gameType: bundle.GameTypeRegular, period: 1, clock: 500}
 }
 
 func TestPossessionGameStartDrawsOpeningPair(t *testing.T) {

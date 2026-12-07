@@ -73,6 +73,20 @@ func richBundle() bundle.Bundle {
 	}
 }
 
+// withBlockRates gives every player a DE8 block rate and the bundle a league
+// BLK/48. The block pick weighs DE8 under a cap built from the league BLK/48,
+// and richBundle carries neither, so a test that needs blocks wraps it.
+func withBlockRates(b bundle.Bundle) bundle.Bundle {
+	b.LeagueBlk48 = 1.5
+	players := make([]bundle.Player, len(b.Players))
+	copy(players, b.Players)
+	for i := range players {
+		players[i].DE8 = 1.5
+	}
+	b.Players = players
+	return b
+}
+
 // symmetricBundle is a two-team fixture where BOTH teams carry identical ratings,
 // so any home/away scoring difference is attributable purely to home-court
 // advantage (never talent). richBundle is asymmetric by design (FGP 50 vs 46) and
@@ -546,7 +560,7 @@ func TestSimulate_PossessionBalance(t *testing.T) {
 // --- matrix #20/#21: steal & block attribution over a full game -------------
 
 func TestSimulate_StealBlockCreditedToDefenders(t *testing.T) {
-	b := richBundle()
+	b := withBlockRates(richBundle())
 	teamByPID := map[int]int{}
 	for _, p := range b.Players {
 		teamByPID[p.PID] = p.TeamID
@@ -760,7 +774,7 @@ func TestSimulate_NonDegeneracy(t *testing.T) {
 	// game. Over 400 seeds the zero-block rate is 0.75% (was 0%) and the mean is
 	// 4.697 BLK/game (was 4.685), so the regime is unchanged.
 	for _, seed := range []uint64{1, 45, 1988, 1989, 100000} {
-		g := Simulate(richBundle(), seed).Games[0]
+		g := Simulate(withBlockRates(richBundle()), seed).Games[0]
 		var totalBLK int
 		for _, tb := range g.TeamBoxes {
 			fga := tb.Game2GA + tb.Game3GA

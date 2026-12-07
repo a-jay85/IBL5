@@ -53,7 +53,12 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	}
 	// The same block check as a missed two (missBlockCheck, pl-0008): a blocked
 	// three also takes the three block-text draws.
-	blocked := gs.missBlockCheck(func() bool { return gs.blockRoll(shooter, defender) })
+	var blocker onCourt
+	blocked := gs.missBlockCheck(func() bool {
+		var ok bool
+		blocker, ok = gs.blockRoll(defense.players, defender, true)
+		return ok
+	})
 	// backlog#1841, undetermined statically (engine/docs/j27-foul-volume-3-port.md):
 	// at 94106 cVar6 = FUN_004d7e10() is 1 only when the FUN_004e3400 block roll
 	// picks a blocker, and the 1% roll at 94131-94149 sits after the
@@ -71,7 +76,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	if blocked {
 		gs.emit(result.Event{
 			Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
-			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: defender.PID,
+			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: blocker.PID,
 		})
 	}
 	return threePtMissed

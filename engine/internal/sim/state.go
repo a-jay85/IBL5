@@ -123,12 +123,6 @@ type gameState struct {
 	clock    int             // seconds remaining in the current period
 	events   []result.Event
 
-	// madeFG is the live per-shooter made-field-goal tally, keyed by PID. It is
-	// decision state (the block-probability penalty reads it — block.go), kept
-	// live like the score, NOT part of the output contract. The box score's
-	// Game2GM/Game3GM are now derived from the event stream by aggregateBoxes.
-	madeFG map[int]int
-
 	// shotVariety holds each shooter's shot-variety row for this game, keyed
 	// by PID. A row starts at zero when the game starts, and 2-point and
 	// 3-point attempts share it. fieldGoalMade reads and updates it.

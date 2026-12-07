@@ -323,7 +323,7 @@ func TestFreeze_MakeReachesTransitionPath(t *testing.T) {
 		for seed := uint64(1); seed <= 300; seed++ {
 			offense := newTeamState(b.Players, 7, false)
 			defense := newTeamState(b.Players, 3, true)
-			gs := &gameState{rng: rng.New(seed), period: 1, clock: 500, madeFG: map[int]int{}, freeze: cfg}
+			gs := &gameState{rng: rng.New(seed), period: 1, clock: 500, freeze: cfg}
 			gs.runTransitionPossession(offense, defense, 0, offense.players[0])
 			for _, e := range gs.events {
 				if e.Origin != result.OriginTransition || e.ShotType != result.ShotTwoPoint {

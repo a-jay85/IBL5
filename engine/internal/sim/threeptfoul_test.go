@@ -62,6 +62,17 @@ func threePtTestState(seed uint64) (*gameState, *teamState, *teamState) {
 	return &gameState{rng: rng.New(seed), period: 1, clock: 600}, offense, defense
 }
 
+// blockedThreeTestState is threePtTestState with block weight on every
+// defender and a league BLK/48, so a missed three can be blocked.
+func blockedThreeTestState(seed uint64) (*gameState, *teamState, *teamState) {
+	gs, offense, defense := threePtTestState(seed)
+	gs.leagueBlk48 = 10
+	for k := range defense.players {
+		defense.players[k].DE8 = 40
+	}
+	return gs, offense, defense
+}
+
 // fourPointTrials is how many guaranteed-make 3s TestThreePtFourPointPlay
 // shoots. The golden fixture makes about 5 threes over 500 seeds, too few for
 // a 1% roll, so the test drives threePtShot directly with a shot value above
@@ -139,17 +150,14 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 	// A blocked miss never rolls the foul. Scan seeds for one whose draws give
 	// a miss (shot value 0), a block, and then a draw under threePtFoulCut, so
 	// the foul would fire if the block gate were gone.
-	_, offense0, defense0 := threePtTestState(1)
+	gs0, offense0, defense0 := blockedThreeTestState(1)
 	shooter, defender := offense0.players[0], defense0.players[0]
-	defender.BLK = int(blockRatingScale)
-	defender.fatigue = 1
-	pBlock := blockProbability(defender, 0)
+	slots := blockSlotInputs(defense0.players)
 	seed := uint64(0)
 	for s := uint64(1); s <= 200000; s++ {
 		ref := rng.New(s)
-		ref.IntN(1000)  // make roll (always a miss at shot value 0)
-		randInt(ref, 5) // block step's default blocker slot
-		if blockRollDraw(ref) < pBlock && threePtFoulRoll(ref) {
+		ref.IntN(1000) // make roll (always a miss at shot value 0)
+		if blockPick(slots, true, blockCapBase(gs0.leagueBlk48), ref).slot != 0 && threePtFoulRoll(ref) {
 			seed = s
 			break
 		}
@@ -157,7 +165,7 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 	if seed == 0 {
 		t.Fatal("no seed gives a blocked miss followed by a foul-cut draw")
 	}
-	gs, offense, defense := threePtTestState(seed)
+	gs, offense, defense := blockedThreeTestState(seed)
 	res := gs.threePtShot(offense, defense, shooter, defender, 0, result.OriginInitial, 0)
 	if res != threePtMissed {
 		t.Errorf("blocked miss (seed %d): threePtShot = %v, want threePtMissed", seed, res)
@@ -181,17 +189,14 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 // the !blocked guard: the blocked miss stays a miss, the block is credited, and
 // no fouled-3 foul is charged.
 func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
-	_, offense0, defense0 := threePtTestState(1)
+	gs0, offense0, defense0 := blockedThreeTestState(1)
 	shooter, defender := offense0.players[0], defense0.players[0]
-	defender.BLK = int(blockRatingScale)
-	defender.fatigue = 1
-	pBlock := blockProbability(defender, 0)
+	slots := blockSlotInputs(defense0.players)
 	seed := uint64(0)
 	for s := uint64(1); s <= 200000; s++ {
 		ref := rng.New(s)
-		ref.IntN(1000)  // make roll (always a miss at shot value 0)
-		randInt(ref, 5) // block step's default blocker slot
-		if blockRollDraw(ref) < pBlock && threePtFoulRoll(ref) {
+		ref.IntN(1000) // make roll (always a miss at shot value 0)
+		if blockPick(slots, true, blockCapBase(gs0.leagueBlk48), ref).slot != 0 && threePtFoulRoll(ref) {
 			seed = s
 			break
 		}
@@ -199,7 +204,7 @@ func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
 	if seed == 0 {
 		t.Fatal("no seed gives a blocked miss followed by a foul-cut draw")
 	}
-	gs, offense, defense := threePtTestState(seed)
+	gs, offense, defense := blockedThreeTestState(seed)
 	res := gs.threePtShot(offense, defense, shooter, defender, 0, result.OriginInitial, 0)
 	if res != threePtMissed {
 		t.Errorf("blocked miss with a firing foul draw (seed %d): threePtShot = %v, want threePtMissed", seed, res)

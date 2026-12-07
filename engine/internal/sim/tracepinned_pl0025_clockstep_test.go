@@ -25,12 +25,12 @@ type pl0025ClockStepIn struct {
 }
 
 type pl0025ClockStepOut struct {
-	Ret int `json:"ret"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025ClockStep holds every capture record to one raw draw
-// equal to the capture's ret. The capture records no scaled value, so the test
-// scales the raw draw by the captured param as FUN_005c6100 does. Every
+// whose scaled value equals the capture's out.value, scaling in.rand[0] by the
+// captured param as FUN_005c6100 does. Every
 // half-court clock-step record then replays through possessionTime with the
 // captured pt. The port must take the jitter as one raw draw labeled
 // FUN_005c6100, add pt/2, round half up and, on a hit of trunc(pt), take one
@@ -61,10 +61,13 @@ func TestTracePinnedPl0025ClockStep(t *testing.T) {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		raw := r.Raw()
-		if raw != out.Ret {
-			t.Fatalf("record %d: raw draw %d, capture ret %d", i, raw, out.Ret)
+		if raw != in.Rand[0] {
+			t.Fatalf("record %d: raw draw %d, input rand %d", i, raw, in.Rand[0])
 		}
 		value := float64(raw) * (1.0 / (rng.RawMax + 1)) * in.Param
+		if value != out.Value {
+			t.Fatalf("record %d: scaled draw %v, capture value %v", i, value, out.Value)
+		}
 		if in.Caller != pl0025ClockStepCaller {
 			continue
 		}
@@ -97,8 +100,8 @@ func TestTracePinnedPl0025ClockStep(t *testing.T) {
 		if len(d) != wantDraws {
 			t.Fatalf("record %d: possessionTime made draws %v, want %d", i, d, wantDraws)
 		}
-		if d[0].API != "raw" || d[0].Value != out.Ret || DrawSites[d[0].Caller] != "FUN_005c6100" {
-			t.Fatalf("record %d: jitter draw %+v, want raw %d labeled FUN_005c6100", i, d[0], out.Ret)
+		if d[0].API != "raw" || d[0].Value != in.Rand[0] || DrawSites[d[0].Caller] != "FUN_005c6100" {
+			t.Fatalf("record %d: jitter draw %+v, want raw %d labeled FUN_005c6100", i, d[0], in.Rand[0])
 		}
 		if redraw && (d[1].API != "raw" || DrawSites[d[1].Caller] != "FUN_0047f5a0") {
 			t.Fatalf("record %d: redraw %+v, want a raw draw labeled FUN_0047f5a0", i, d[1])

@@ -2,32 +2,28 @@ package sim
 
 import (
 	"encoding/json"
-	"math"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0025ExactIn is one capture input: the two scale words, the scale itself
-// and the single raw draw the routine consumes.
+// pl0025ExactIn is one capture input: the scale and the single raw draw the
+// routine consumes.
 type pl0025ExactIn struct {
-	Args  []int64 `json:"args"`
 	Param float64 `json:"param"`
 	Rand  []int   `json:"rand"`
 }
 
-// pl0025ExactOut is one capture output: the raw draw and, when the capture
-// holds it, the scaled result. The recapture at bf41fec7 records only ret, so
-// Value is nil there. Value decodes a bare JSON integer as well as a float.
+// pl0025ExactOut is one capture output: the scaled draw. A bare JSON integer
+// decodes as a float.
 type pl0025ExactOut struct {
-	Ret   int      `json:"ret"`
-	Value *float64 `json:"value"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025ExactValue replays every capture record through
 // scaledDraw and asserts the scaled result equals the capture exactly, with
-// one draw whose raw value equals the capture. Records at the and-one floor
+// one draw whose raw value equals in.rand[0]. Records at the and-one floor
 // scale also replay through bucket3Weight's floor branch.
 func TestTracePinnedPl0025ExactValue(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0025.jsonl")
@@ -47,24 +43,20 @@ func TestTracePinnedPl0025ExactValue(t *testing.T) {
 		if len(in.Rand) != 1 {
 			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(in.Rand))
 		}
-		if len(in.Args) < 4 {
-			t.Fatalf("record %d: want at least 4 arg words, got %d", i, len(in.Args))
-		}
-		bits := uint64(uint32(in.Args[2])) | uint64(uint32(in.Args[3]))<<32
-		if got := math.Float64frombits(bits); got != in.Param {
-			t.Fatalf("record %d: arg words give scale %v, param is %v", i, got, in.Param)
-		}
 		r, err := rng.NewReplay(in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		got := scaledDraw(r.Float64(), in.Param)
-		if out.Value != nil && got != *out.Value {
-			t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, *out.Value)
+		if got != out.Value {
+			t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, out.Value)
+		}
+		if want := pl0025Scaled(pl0025In(in)); want != out.Value {
+			t.Fatalf("record %d: scaled raw draw = %v, capture value = %v", i, want, out.Value)
 		}
 		draws := r.Draws()
-		if len(draws) != 1 || draws[0].Value != out.Ret || out.Ret != in.Rand[0] {
-			t.Fatalf("record %d: draws %v, capture ret %d, input rand %v", i, draws, out.Ret, in.Rand)
+		if len(draws) != 1 || draws[0].Value != in.Rand[0] {
+			t.Fatalf("record %d: draws %v, input rand %v", i, draws, in.Rand)
 		}
 		if in.Param == andOneBucketFloor {
 			floor++

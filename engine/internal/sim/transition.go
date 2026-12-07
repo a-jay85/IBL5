@@ -213,8 +213,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			// Live code 3: every return goes to the foul handler (0x4d9ea2).
 			observePathEnd(tpath, pathEndFoul)
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, false, periodIdx) {
-				trip--   // a retained foul does not spend the offensive-rebound budget
-				continue // below the bonus: offense keeps the ball (transition)
+				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
 			return possNormal
 		case outcomeTurnover:

@@ -29,11 +29,11 @@ type pl0025RebounderIn struct {
 }
 
 type pl0025RebounderOut struct {
-	Ret int `json:"ret"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025Rebounder holds every capture record to one raw draw
-// equal to the capture's ret. Each rebounder-pick record must follow a team
+// whose scaled value equals the capture's out.value. Each rebounder-pick record must follow a team
 // roll scaled to 100 with no other FUN_005c6100 draw between them. Each one
 // then replays through rebounderSlot over bands whose total is the captured
 // scale. The port must draw the roll raw, scale it by raw × 1/32768 × total,
@@ -61,8 +61,11 @@ func TestTracePinnedPl0025Rebounder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		if raw := r.Raw(); raw != out.Ret {
-			t.Fatalf("record %d: raw draw %d, capture ret %d", i, raw, out.Ret)
+		if raw := r.Raw(); raw != in.Rand[0] {
+			t.Fatalf("record %d: raw draw %d, input rand %d", i, raw, in.Rand[0])
+		}
+		if got := pl0025Scaled(pl0025In{Param: in.Param, Rand: in.Rand}); got != out.Value {
+			t.Fatalf("record %d: scaled draw %v, capture value %v", i, got, out.Value)
 		}
 		pc, pp := prevCaller, prevParam
 		prevCaller, prevParam = in.Caller, in.Param
@@ -76,7 +79,7 @@ func TestTracePinnedPl0025Rebounder(t *testing.T) {
 
 		total := in.Param
 		cum := [6]float64{0, total * 0.1, total * 0.3, total * 0.5, total * 0.8, total}
-		roll := float64(out.Ret) * (1.0 / (rng.RawMax + 1)) * total
+		roll := float64(in.Rand[0]) * (1.0 / (rng.RawMax + 1)) * total
 		pad := pl0025RebounderPads[picks%len(pl0025RebounderPads)]
 		want := int(float64(pad)*(1.0/(rng.RawMax+1))*5) + 1
 		banded := false
@@ -95,14 +98,14 @@ func TestTracePinnedPl0025Rebounder(t *testing.T) {
 			t.Fatalf("record %d: pick replay: %v", i, err)
 		}
 		if got := rebounderSlot(cum, rp); got != want {
-			t.Fatalf("record %d: rebounderSlot(total %v, raw %d) = %d, want %d", i, total, out.Ret, got, want)
+			t.Fatalf("record %d: rebounderSlot(total %v, raw %d) = %d, want %d", i, total, in.Rand[0], got, want)
 		}
 		d := rp.Draws()
 		if len(d) != 2 {
 			t.Fatalf("record %d: rebounderSlot made draws %v, want 2", i, d)
 		}
-		if d[0].API != "raw" || d[0].Value != out.Ret || DrawSites[d[0].Caller] != "FUN_005c6100" {
-			t.Fatalf("record %d: roll draw %+v, want raw %d labeled FUN_005c6100", i, d[0], out.Ret)
+		if d[0].API != "raw" || d[0].Value != in.Rand[0] || DrawSites[d[0].Caller] != "FUN_005c6100" {
+			t.Fatalf("record %d: roll draw %+v, want raw %d labeled FUN_005c6100", i, d[0], in.Rand[0])
 		}
 		if d[1].API != "raw" || d[1].Value != pad || DrawSites[d[1].Caller] != "FUN_0047f5a0" {
 			t.Fatalf("record %d: default draw %+v, want raw %d labeled FUN_0047f5a0", i, d[1], pad)

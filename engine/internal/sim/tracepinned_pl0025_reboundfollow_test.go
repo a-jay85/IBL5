@@ -25,11 +25,11 @@ type pl0025ReboundFollowIn struct {
 }
 
 type pl0025ReboundFollowOut struct {
-	Ret int `json:"ret"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025ReboundFollow replays every capture record and holds
-// each to one raw draw equal to the capture's ret. Every rebound-follow record
+// each to one raw draw whose scaled value equals the capture's out.value. Every rebound-follow record
 // then replays through reboundFollowRoll. The capture logs every draw of this
 // wrapper in order, so the record after the roll shows which branch JSB took:
 // the three defensive-board text draws or the offensive-board retention roll
@@ -59,10 +59,10 @@ func TestTracePinnedPl0025ReboundFollow(t *testing.T) {
 		if len(ins[i].Rand) != 1 {
 			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(ins[i].Rand))
 		}
-		if ins[i].Rand[0] != out.Ret {
-			t.Fatalf("record %d: raw draw %d, capture ret %d", i, ins[i].Rand[0], out.Ret)
+		if got := pl0025Scaled(pl0025In{Param: ins[i].Param, Rand: ins[i].Rand}); got != out.Value {
+			t.Fatalf("record %d: scaled draw %v, capture value %v", i, got, out.Value)
 		}
-		rets[i] = out.Ret
+		rets[i] = ins[i].Rand[0]
 	}
 
 	var drbArmed, orbArmed, unarmed int

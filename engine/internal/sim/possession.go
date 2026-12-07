@@ -78,6 +78,12 @@ const (
 	possSteal                        // ended in a steal -> arms steal fast break (step 0-2)
 	possDRB                          // ended in a defensive rebound -> arms DRB push (step 2-4, Phase 4)
 	possGameStart                    // input only: flag +0x4be4 armed by the game constructor (FUN_004cee00); possession() never returns it
+	// possRetained: a non-shooting foul below the bonus. JSB ends the
+	// possession there, takes the step draw this possession's class calls for,
+	// and starts a new possession for the same offense with no break armed:
+	// clock step, opening rand_int(2), then a fresh ball-handler pick (parity
+	// row pl-0025). The game loop keeps the offense and feeds possNormal on.
+	possRetained
 )
 
 // doForcedMakeMax is the rand_int upper bound for Mechanism 2B (forced-make DO check).
@@ -195,19 +201,13 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	defBlkSum := gs.defBlockSum(defense.players)
 
 	bh := selectBallHandler(offense, gs.rng)
-	// retainedFoul marks a trip re-entered after a below-bonus non-shooting foul
-	// (J27): the offense inbounds into a fresh set, so the attempt takes the
-	// trip-0 origin even when the foul came on a putback trip.
-	openOrigin := result.OriginInitial
-	retainedFoul := false
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		// trip 0 is the initial attempt; trip > 0 is reached via a `continue`
 		// after an offensive rebound, so the attempt is a putback continuation.
-		origin := openOrigin
-		if trip > 0 && !retainedFoul {
+		origin := result.OriginInitial
+		if trip > 0 {
 			origin = result.OriginOffReb
 		}
-		retainedFoul = false
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
 		pt := selectShotType(bh, matched, gs.rng)
@@ -298,9 +298,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				observePathEnd(path, pathEndForcedFoul)
 			}
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, true, periodIdx) {
-				retainedFoul = true
-				trip--   // a retained foul does not spend the offensive-rebound budget
-				continue // below the bonus: offense keeps the ball (half-court)
+				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
 			return possNormal
 		}
@@ -358,9 +356,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// Live code 3: every return goes to the foul handler (0x4d9ea2).
 			observePathEnd(path, pathEndFoul)
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, fm, periodIdx) {
-				retainedFoul = true
-				trip--   // a retained foul does not spend the offensive-rebound budget
-				continue // below the bonus: offense keeps the ball (half-court)
+				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
 			return possNormal
 		case outcomeTurnover:

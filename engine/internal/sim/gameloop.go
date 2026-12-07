@@ -194,13 +194,19 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 				}
 			}
 			prevOutcome = outcome
+			retained := outcome == possRetained
+			if retained {
+				prevOutcome = possNormal // the retained possession starts with no break armed
+			}
 
 			// Both fives were on the floor: drain on-court energy + accrue minutes,
 			// recover the benches.
 			offense.drainAndRecover(step)
 			defense.drainAndRecover(step)
 
-			offense, defense = defense, offense
+			if !retained {
+				offense, defense = defense, offense
+			}
 			gs.clock -= step
 		}
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})

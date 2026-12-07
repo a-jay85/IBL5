@@ -24,11 +24,11 @@ type pl0025TurnoverIn struct {
 }
 
 type pl0025TurnoverOut struct {
-	Ret int `json:"ret"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025TurnoverDraws holds every capture record to one raw
-// draw equal to the capture's ret. It then pins the turnover path's draw
+// draw whose scaled value equals the capture's out.value. It then pins the turnover path's draw
 // order: JSB draws the offensive-foul roll and, only when no offensive foul
 // fires, the steal roll right after it, with no draw between them. Every
 // offensive-foul record replays through resolveTurnoverPath, which must make
@@ -54,8 +54,11 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		if got := r.Raw(); got != outs[i].Ret {
-			t.Fatalf("record %d: raw draw %d, capture ret %d", i, got, outs[i].Ret)
+		if got := r.Raw(); got != ins[i].Rand[0] {
+			t.Fatalf("record %d: raw draw %d, input rand %d", i, got, ins[i].Rand[0])
+		}
+		if got := pl0025Scaled(pl0025In{Param: ins[i].Param, Rand: ins[i].Rand}); got != outs[i].Value {
+			t.Fatalf("record %d: scaled draw %v, capture value %v", i, got, outs[i].Value)
 		}
 	}
 
@@ -70,7 +73,7 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 		if in.Param != 1 {
 			t.Fatalf("record %d: offensive-foul scale %v, want 1", i, in.Param)
 		}
-		fires := float64(outs[i].Ret)*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover
+		fires := float64(in.Rand[0])*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover
 		next := ins[i+1]
 		if fires == (next.Caller == pl0025StealCaller) {
 			t.Fatalf("record %d: offensive foul fires=%v, next caller %d", i, fires, next.Caller)

@@ -18,11 +18,9 @@ type pl0025TeamIn struct {
 	Rand   []int   `json:"rand"`
 }
 
-// pl0025TeamOut is one capture output. The recapture at bf41fec7 records only
-// ret, so Value is nil there.
+// pl0025TeamOut is one capture output: the scaled draw.
 type pl0025TeamOut struct {
-	Ret   int      `json:"ret"`
-	Value *float64 `json:"value"`
+	Value float64 `json:"value"`
 }
 
 // TestTracePinnedPl0025OpeningTeam holds every capture record to scaledDraw,
@@ -34,7 +32,6 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		t.Fatal("capture holds no records")
 	}
 	var picks []pl0025TeamIn
-	var pickOuts []pl0025TeamOut
 	var pickAt []int
 	for i, rec := range c.Records {
 		var in pl0025TeamIn
@@ -49,27 +46,30 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		if got := r.Raw(); got != out.Ret {
-			t.Fatalf("record %d: raw draw %d, capture ret %d", i, got, out.Ret)
+		if len(in.Rand) != 1 {
+			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(in.Rand))
 		}
-		if out.Value != nil {
-			rv, err := rng.NewReplay(in.Rand)
-			if err != nil {
-				t.Fatalf("record %d: replay: %v", i, err)
-			}
-			if got := scaledDraw(rv.Float64(), in.Param); got != *out.Value {
-				t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, *out.Value)
-			}
+		if got := r.Raw(); got != in.Rand[0] {
+			t.Fatalf("record %d: raw draw %d, input rand %d", i, got, in.Rand[0])
+		}
+		rv, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: replay: %v", i, err)
+		}
+		if got := scaledDraw(rv.Float64(), in.Param); got != out.Value {
+			t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, out.Value)
+		}
+		if got := pl0025Scaled(pl0025In{Param: in.Param, Rand: in.Rand}); got != out.Value {
+			t.Fatalf("record %d: scaled raw draw = %v, capture value = %v", i, got, out.Value)
 		}
 		if in.Caller == pl0025PickCaller && len(picks) < 2 {
-			picks, pickOuts, pickAt = append(picks, in), append(pickOuts, out), append(pickAt, i)
+			picks, pickAt = append(picks, in), append(pickAt, i)
 		}
 	}
-	// The recapture at bf41fec7 puts a full possession between the first two
-	// picks, so only their shared scale is checked; the drive below uses their
-	// raw values.
-	if len(picks) != 2 || picks[0].Param != picks[1].Param {
-		t.Fatalf("capture must hold two picks of one scale, got records %v", pickAt)
+	// The first two picks belong to the two teams, so their scales differ;
+	// the drive below uses only their raw values.
+	if len(picks) != 2 {
+		t.Fatalf("capture must hold two picks, got records %v", pickAt)
 	}
 
 	const visitorID, homeID = 7, 3
@@ -105,8 +105,8 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 				"sim.randInt", "sim.selectBallHandler",
 				"sim.randInt", "sim.randInt", "sim.randInt", tc.sixth,
 			})
-			if d[1].Value != pickOuts[0].Ret || d[5].Value != pickOuts[1].Ret {
-				t.Fatalf("pick draws used %d and %d, capture ret %d and %d", d[1].Value, d[5].Value, pickOuts[0].Ret, pickOuts[1].Ret)
+			if d[1].Value != picks[0].Rand[0] || d[5].Value != picks[1].Rand[0] {
+				t.Fatalf("pick draws used %d and %d, capture rand %d and %d", d[1].Value, d[5].Value, picks[0].Rand[0], picks[1].Rand[0])
 			}
 		})
 	}

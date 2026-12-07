@@ -822,9 +822,10 @@ ci_select_model() {
 # holds no token and is forbidden from running gh, so if the log is not fetched here
 # the agent gets nothing but a check name and can only guess.
 #
-# Always writes a header first (which PR / SHA / checks), then appends the tail of
-# `gh run view --log-failed`, capped at CI_AUTOFIX_LOG_MAX_BYTES — a full CI log can
-# run to megabytes and the tail is where the failure is.
+# Always writes a header first (which PR / SHA / checks). It saves the raw
+# `gh run view --log-failed` body beside <out_file> as <name>-full.log, filters it with
+# bin/pr-ci-key --filter (failed step, passing-test lines removed), then appends the tail
+# of the filtered log capped at CI_AUTOFIX_LOG_MAX_BYTES. The header names the full log.
 ci_collect_failure_log() {
     local pr="$1" head_sha="$2" failing="$3" out_file="$4"
     local first_check
@@ -853,9 +854,22 @@ ci_collect_failure_log() {
         printf '(run %s log unavailable)\n' "$run_id" >> "$out_file"
         return 0
     fi
+    # Full log beside the capped one. The filter runs from the tick's own bin (trusted side).
+    local full_path="${out_file%.log}-full.log" filtered
+    if printf '%s\n' "$raw" > "$full_path" 2>/dev/null; then
+        printf 'Full unfiltered log: %s\n' "$full_path" >> "$out_file"
+    else
+        printf 'The full log could not be saved.\n' >> "$out_file"
+    fi
+    filtered="$(printf '%s\n' "$raw" | "$SCRIPT_DIR/pr-ci-key" --filter 2>/dev/null)" || filtered=""
+    if [ -z "$filtered" ]; then
+        echo "bug-pipeline-tick: pr-ci-key --filter gave no output for run $run_id; sending the raw log" >&2
+        printf 'Log filter failed; the log below is unfiltered.\n' >> "$out_file"
+        filtered="$raw"
+    fi
     printf -- '--- gh run view %s --log-failed (tail, max %s bytes) ---\n' \
         "$run_id" "$CI_AUTOFIX_LOG_MAX_BYTES" >> "$out_file"
-    printf '%s\n' "$raw" | tail -c "$CI_AUTOFIX_LOG_MAX_BYTES" >> "$out_file"
+    printf '%s\n' "$filtered" | tail -c "$CI_AUTOFIX_LOG_MAX_BYTES" >> "$out_file"
     return 0
 }
 

@@ -4,6 +4,13 @@
 # (.claude/skills/pr-burndown/SKILL.md § Fix a shared CI failure once).
 #
 # Usage: bin/pr-ci-key N
+#        bin/pr-ci-key --filter < log    (a gh run view --log-failed body on stdin)
+#        bin/pr-ci-key --log N
+#
+# --filter prints, per job, the failed step minus passing-test noise. It never calls gh.
+# --log N fetches the same failed run the key comes from, saves the full log to
+#   ${TMPDIR:-/tmp}/pr-ci-key-N-<run>.log, prints FULL-LOG: <path> on line 1, then the
+#   filtered log. It exits 1 with nothing on stdout when there is no failed run or log.
 #
 # The key is the failed job's name, a tab, then the first of these in that job's log:
 #   - the first line starting FAIL, or the first plan-checks mutation verdict
@@ -20,9 +27,54 @@
 # key; 2 on bad arguments.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
+MODE=key
+# Filter for --filter and --log. Per job (column 1), in --log-failed order, the anchor is the
+# first line whose text starts FAIL (after indent) or ##[error], is a ##[group] naming FAIL,
+# or is a plan-checks mutation verdict. Output starts at the last ##[group] at or before the
+# anchor (job start when none); no anchor keeps the whole job. Then blank, ##[group] (unless
+# it names FAIL), ##[endgroup], [command], git new branch/tag and passing-test lines drop.
+# Kept lines print verbatim. The awk buffers and prints in END, so it reads all input.
+# Output is never empty when the input was not.
+FILTER_AWK='
+function emit_job(   i, a, s, t) {
+  a = 0; s = 1
+  for (i = 1; i <= n && !a; i++)
+    if (T[i] ~ /^[ \t]*FAIL|^##\[error\]|^##\[group\].*FAIL|^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row /) a = i
+  if (a) for (i = a; i >= 1; i--) if (T[i] ~ /^##\[group\]/) { s = i; break }
+  for (i = s; i <= n; i++) {
+    t = T[i]
+    if (t ~ /^##\[group\]/ && t !~ /FAIL/) continue
+    if (t ~ /^[ \t]*$/ || t ~ /^##\[endgroup\]/ || t ~ /^\[command\]/) continue
+    if (t ~ /^[ \t]*\* \[new (branch|tag)\]/) continue
+    if (t ~ /^[ \t]*(ok|PASS)$/ || t ~ /^[ \t]*(ok|PASS)[: \t]/ || t ~ /^[ \t]*(✓|✔)/) continue
+    out[++m] = L[i]
+  }
+  n = 0
+}
+{
+  # The message is everything after the second tab, because it may hold tabs of its own.
+  if (NF >= 3) { t = $0; sub(/^[^\t]*\t[^\t]*\t/, "", t); sub(/^[^ ]* /, "", t) } else t = $0
+  gsub(/\033\[[0-9;]*m/, "", t); sub(/\r$/, "", t)
+  if (t ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z?$/) t = ""
+  jb = (NF >= 3) ? $1 : ""
+  if (r && jb != j) emit_job()
+  j = jb
+  all[++r] = $0; L[++n] = $0; T[n] = t
+}
+END {
+  emit_job()
+  if (m == 0) { for (i = 1; i <= r; i++) print all[i] }
+  else for (i = 1; i <= m; i++) print out[i]
+}'
 
 case "${1:-}" in
   -h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"; exit 0 ;;
+  --filter)
+    [ $# -eq 1 ] || { echo "pr-ci-key: --filter takes no other arguments" >&2; exit 2; }
+    awk -F'\t' "$FILTER_AWK"; exit $? ;;
+  --log)
+    [ $# -eq 2 ] || { echo "pr-ci-key: --log takes exactly one PR number" >&2; exit 2; }
+    MODE=log; shift ;;
 esac
 [ $# -eq 1 ] || { echo "pr-ci-key: takes exactly one PR number" >&2; exit 2; }
 N="$1"
@@ -31,6 +83,14 @@ case "$N" in ''|*[!0-9]*) echo "pr-ci-key: argument must be a PR number" >&2; ex
 run=$(gh pr checks "$N" -R a-jay85/IBL5 --json bucket,name,link \
   --jq '[.[] | select(.bucket == "fail" and .name != "All checks settled" and .name != "human-signoff") | .link | capture("/runs/(?<r>[0-9]+)/").r][0] // empty' 2>/dev/null)
 case "$run" in ''|*[!0-9]*) exit 1 ;; esac
+if [ "$MODE" = log ]; then
+  full="${TMPDIR:-/tmp}/pr-ci-key-$N-$run.log"
+  gh run view "$run" -R a-jay85/IBL5 --log-failed > "$full" 2>/dev/null
+  [ -s "$full" ] || { echo "pr-ci-key: run $run has no failed-step log" >&2; exit 1; }
+  printf 'FULL-LOG: %s\n' "$full"
+  awk -F'\t' "$FILTER_AWK" < "$full"
+  exit $?
+fi
 # The awk reads all input (no early exit), so gh never takes a SIGPIPE.
 key=$(gh run view "$run" -R a-jay85/IBL5 --log-failed 2>/dev/null | awk -F'\t' '
   f { next }

@@ -386,8 +386,10 @@ cd <abs worktree path> && claude -p "$(cat $D/jobs/pN.txt)" \
 
 The job logs to `$D/jobs/pN.log` and writes its exit code to `$D/jobs/pN.rc`. T3 Code kills
 every process this session started when it releases the idle session, 120 seconds after the
-turn ends. A job that must outlive the session needs a detached launchd job from a repo
-`bin/` helper.
+turn ends. That kill takes any fix job still running, even in the middle of a rebase, a
+push or the arm step. No repo `bin/` helper launches a fix job detached. So the session must
+stay open and active until every job's `.result` file lands. Tell the owner that when you
+launch a job.
 
 Then:
 
@@ -411,9 +413,9 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
-- **No follow-up.** The default. The fix job arms the PR itself, and the required checks
-  decide the merge. The next `/pr-burndown` run reads the `.result` and lists the PR in
-  Step 7.
+- **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
+  itself, and the required checks decide the merge. A job with no `.result` yet still needs
+  this session open.
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a
   Monitor or background Bash wait on a `$D/jobs/` file. The Bash guard hook
@@ -462,6 +464,7 @@ When the owner stops or the list ends, list:
   the `stalled.txt` line from Step 1 and list every PR it prints, including ones
   this run never touched.
 - PRs fixed and armed with no owner call
-- PRs still running, with their `.result` paths
+- PRs still running, with their `.result` paths. Say that closing this session, or leaving
+  it idle, kills those jobs. A killed job may leave its PR unpushed or unarmed.
 - PRs waiting on the owner, and the decision each needs
 - PRs held, and why

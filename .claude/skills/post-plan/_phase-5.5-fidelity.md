@@ -132,7 +132,7 @@ FIDELITY_VERDICT_FILE="${FIDELITY_VERDICT_FILE:-/tmp/post-plan-fidelity-verdict-
 rm -f "$FIDELITY_VERDICT_FILE"
 ```
 
-**Bounded-re-spawn rule:** at most two `Agent` spawns per `/post-plan` run, and never more. Spawn the first reviewer now. **Exactly one re-spawn** is permitted, in step 4b, and only when **both** hold: (a) step 4's remediation addressed **every** `Mode: in-PR` finding, and (b) the plan does **not** declare `auto_merge: false`.
+**Bounded-re-spawn rule:** at most two `Agent` spawns per `/post-plan` run, and never more. Spawn the first reviewer now. **Exactly one re-spawn** is permitted, in step 4b, and only when **both** hold: (a) step 4's remediation addressed **every** `Mode: in-PR` finding, and (b) the plan does **not** declare `auto_merge: false`. That flag skips only this second review. It holds no merge.
 
 **The first verdict is never replaced.** The re-review writes a **separate file** (`/tmp/post-plan-fidelity-verdict-<N>-2.md`); verdict 1's word, findings and digest stay exactly as the reviewer wrote them. The record grows, it never gets rewritten. Never hand-edit or regenerate verdict 1 to flip its word.
 
@@ -231,7 +231,7 @@ The last line of the sticky comment, immediately above the `<!-- pr-ready-verdic
 | `NOT READY` | all fixed; step 4b re-review returned `READY` | `READY (re-review) — findings remediated in <sha> and re-reviewed clean on tree <tree>; condition (12) arms on the next /post-plan Phase 6.5 run` |
 | `NOT READY` | all fixed; step 4b re-review returned `READY WITH NOTES` | `READY WITH NOTES (re-review) — findings remediated in <sha>; the re-review on tree <tree> left non-blocking notes open` |
 | `NOT READY` | all fixed; step 4b re-review returned `NOT READY` | `NOT READY (re-review) — <what the re-review still blocks on, named>; remediate and re-run /post-plan` |
-| `NOT READY` | all fixed; step 4b skipped | `NOT READY — re-review skipped; re-run /post-plan` |
+| `NOT READY` | all fixed; step 4b skipped | `NOT READY — plan sets auto_merge: false, so the re-review was skipped; no re-run needed` |
 | `NOT READY` | something left unfixed | `NOT READY — <what remains, named>` |
 
 A `(re-review)` terminal line never carries forward. Step 1's exact match on `READY` and `READY WITH NOTES` already rejects both re-review rows, and the harness guard `_RE_REVIEW_TERMINAL_RE` in `tools/postplan-harness/harness/fidelity.py` does the same on the harness path.
@@ -277,7 +277,7 @@ fi
 echo "RE_REVIEW=$([ "$AUTO_MERGE" = false ] && echo skip || echo spawn)"
 ```
 
-On `RE_REVIEW=skip`, do not spawn. The plan sets `auto_merge: false`. Terminal line for that case is the `step 4b skipped` row in the terminal-line recipe above.
+On `RE_REVIEW=skip`, do not spawn. The plan sets `auto_merge: false`. Do not re-run `/post-plan` to get a re-review, because the same gate skips it again. Phase 6.5 still posts the advisory verdict and arms. Terminal line for that case is the `step 4b skipped` row in the terminal-line recipe above.
 
 On `RE_REVIEW=spawn`, first delete any second verdict a previous run left at this PR's `-2` path. The findings render below and condition (12) both read that path, so a leftover file would stand in for this run's re-review. Verdict 1 stays in place.
 

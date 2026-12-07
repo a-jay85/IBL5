@@ -581,12 +581,12 @@ echo `git rev-parse HEAD`
 FIXTURE_END
   expect_hits G2f "$(hit S 'git show' 2)" <<'FIXTURE_END'
 ```bash
-diff <(git show a) <(git show b)
+diff <(git show a) <(git show b) # exit-ok: fixture text for the gate under test, not a live call
 ```
 FIXTURE_END
   expect_hits G2g "$(hit S 'git log' 1)" <<'FIXTURE_END'
 ```bash
-while read -r l; do :; done < <(git log -1)
+while read -r l; do :; done < <(git log -1) # exit-ok: fixture text for the gate under test, not a live call
 ```
 FIXTURE_END
   expect_hits G2h "$(hit S 'git rev-list' 1)" <<'FIXTURE_END'

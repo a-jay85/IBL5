@@ -45,7 +45,7 @@ disposition itself: move the plan symlink `queue/` → `done/`, delete the hando
 clear the `.attempts` / `.failure` / `.cap-refunds` sidecars, and write
 `reports/YYYY-MM-DD-done-<slug>.md` if the agent did not write one.
 
-**An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge only when the plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
+**An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
 the plan in `queue/`, where it was re-claimed and re-post-planned on every iteration.
 Creating the handoff seeds the attempt counter at 1, so the impl run's post-plan is
 attempt 1 and a plan whose post-plan keeps failing gets at most `MAX_ATTEMPTS`

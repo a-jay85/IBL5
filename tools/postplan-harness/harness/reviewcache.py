@@ -23,7 +23,6 @@ SCHEMA_VERSION = 4
 # runner.py is deliberately absent: it changes on every harness PR and would void
 # the cache for edits that never touch a prompt.
 REVIEW_SOURCE_FILES = (
-    "harness/review.py",
     "harness/labels.py",
     "harness/schemas.py",
     "harness/reviewcache.py",
@@ -159,7 +158,7 @@ def _arm_hash(tag, harness_root, sources, doc_paths, doc_texts, extra_lines) -> 
 def review_version_hash(harness_root, doc_texts) -> str:
     """Code-review arm: review.py and its imports, the MODEL_MAP block, pins, thresholds,
     and the three docs review.py's prompts are condensed from. Takes no master SHA."""
-    from harness import review, reviewer_eval  # lazy: review.py never imports this module
+    from harness import reviewer_eval  # lazy
 
     try:
         with open(os.path.join(harness_root, MODEL_MAP_SOURCE)) as fh:
@@ -170,7 +169,7 @@ def review_version_hash(harness_root, doc_texts) -> str:
         return ""
     extra = [f"model-map:{_sha256(m.group(0).encode())}"]
     extra += [f"pin:{p}" for p in MODEL_PINS]
-    extra += [f"threshold:code:{review.CODE_THRESHOLD}", f"threshold:sec:{review.SEC_THRESHOLD}"]
+    extra += [f"threshold:code:80", f"threshold:sec:75"]
     return _arm_hash(REVIEW_ARM_TAG, harness_root, REVIEW_SOURCE_FILES, REVIEW_DOC_PATHS,
                      doc_texts, extra)
 

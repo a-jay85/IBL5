@@ -991,6 +991,36 @@ run_triage "$FIX"
 assert_match  "armed-no-threads-armable bucket=ARMABLE"       '^ARMABLE$'       "$(row_bucket "$OUT" 96)"
 
 
+# --- C4s: a slim review hold line on the trusted sticky keeps --arm off (ADR-0328) ---
+slim_sticky() {
+    local word="NOT READY" suffix="held"
+    if [ "$1" = 0 ] && [ "$2" = 0 ]; then word="READY"; suffix="armed"; fi
+    printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+        "$word" "$suffix" "$1" "$2"
+}
+for c4s in "1 0 HELD" "0 1 HELD" "0 0 ARMABLE"; do
+    read -r s_imp s_deg s_want <<< "$c4s"
+    FIX="$(mktemp -d -p "$TMP")"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+    pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+    jq -n --arg b "$(slim_sticky "$s_imp" "$s_deg")" \
+        '[{author_association: "OWNER", body: $b}]' > "$FIX/comments-4.json"
+    run_triage "$FIX" --arm
+    assert_match "C4s important=$s_imp degraded=$s_deg bucket=$s_want" "^$s_want$" "$(row_bucket "$OUT" 4)"
+    if [ "$s_want" = HELD ]; then
+        assert_absent "C4s important=$s_imp degraded=$s_deg no merge call" "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
+    fi
+done
+# An untrusted commenter's later sticky with a clear hold line cannot hide the owner's hold.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+jq -n --arg a "$(slim_sticky 1 0)" --arg b "$(slim_sticky 0 0)" \
+    '[{author_association: "OWNER", body: $a}, {author_association: "NONE", body: $b}]' > "$FIX/comments-4.json"
+run_triage "$FIX" --arm
+assert_match  "C4s untrusted clear sticky stays HELD" "^HELD$"   "$(row_bucket "$OUT" 4)"
+assert_absent "C4s untrusted clear sticky no merge"   "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
+
 # --- Verdict gate (V3-V11): --arm obeys the holds the post-plan sticky records ---
 # held_sticky <file> <banner-word> <suffix> [bullet...]: writes a comments fixture holding
 # one sticky in the live layout (banner, blank, `Auto-merge held:` block, blank, prose).

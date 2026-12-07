@@ -23,7 +23,7 @@ def test_local_gate_prefixes_superset_of_gate_owning():
     "bin/lib/pr-armable.sh",
     ".claude/settings.local.json",
     ".claude/skills/post-plan/SKILL.md",
-    ".claude/agents/pr-second-reviewer.md",
+    ".claude/agents/pr-slim-reviewer.md",
     "tools/postplan-harness/runner.py",
     "tools/postplan-harness/harness/armable.py",
     ".githooks/pre-commit",

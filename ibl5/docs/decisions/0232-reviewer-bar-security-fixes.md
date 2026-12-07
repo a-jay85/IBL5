@@ -1,6 +1,6 @@
 ---
 description: The in-run fix round touches a security-audit finding only while a fresh, self-checking reviewer-eval record meets the owner's bar, rechecks such a fix on a blind Opus seat, and bin/review-outcomes counts later fix commits blamed on auto-merged PRs.
-last_verified: 2026-11-07
+last_verified: 2026-12-06
 ---
 
 # ADR-0232: Gate security-audit fixes on a measured reviewer bar
@@ -42,4 +42,4 @@ The fix round asks the bar only when a security-audit item appears. Below the ba
 - `tools/postplan-harness/harness/review.py`
 - `tools/postplan-harness/harness/outcome_log.py`
 - `bin/reviewer-eval`
-- `ibl5/docs/reviewer-eval.md`
+- `ibl5/docs/reviewer-eval.md` (example)

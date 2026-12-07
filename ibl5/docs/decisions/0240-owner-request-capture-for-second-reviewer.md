@@ -1,6 +1,6 @@
 ---
 description: A script copies the owner's typed turns into a hash-sealed intent file; post-plan quotes it as the PR's Owner request and the second-reviewer seat reads it as evidence of scope, failing closed when it is missing or altered.
-last_verified: 2026-11-15
+last_verified: 2026-12-06
 ---
 
 # ADR-0240: Capture the owner's request for the second reviewer
@@ -37,6 +37,6 @@ The ADR-0231 second-reviewer seat decides whether a held PR may merge without th
 - `tools/postplan-harness/harness/owner_intent.py`
 - `tools/postplan-harness/harness/second_review.py`
 - `tools/postplan-harness/harness/gate_backtest.py`
-- `.claude/agents/pr-second-reviewer.md`
+- `.claude/agents/pr-second-reviewer.md` (example)
 - `.claude/rules/workflow-continuity.md`
 - `ibl5/docs/decisions/0231-second-reviewer-clears-holds.md`

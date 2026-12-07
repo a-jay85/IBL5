@@ -406,15 +406,14 @@ RUNNER = "tools/postplan-harness/runner.py"
 
 def _runner_diff(*changed):
     lines = [f"diff --git a/{RUNNER} b/{RUNNER}", "index 1..2 100644", f"--- a/{RUNNER}",
-             f"+++ b/{RUNNER}", "@@ -1,2 +1,2 @@", " context second_review untouched"]
+             f"+++ b/{RUNNER}", "@@ -1,2 +1,2 @@", " context slim_review untouched"]
     return "\n".join(lines + list(changed)) + "\n"
 
 
 @pytest.mark.parametrize("line", [
-    '+                second_review_verdict="CLEAN",',
     '+                plan_hold_triggers=("gate-weakening",),',
-    '+                fidelity_gate_edit_only=True,',
-    '-            inputs = second_review.review_pass(inputs, pr, git.head_tree, git.diff_vs_base, plan,',
+    '+        if _slim_hold(gh, pr, res, log):',
+    '-    res.slim_review = slim_review.run(llm, worktree, plan, diff, pr, log)',
 ])
 def test_runner_seat_feed_edit_is_self_governing(line):
     d = _derive([("M", RUNNER)], diff=_runner_diff(line))
@@ -980,7 +979,7 @@ def test_replay_raising_keeps_arming_path():
 
 @pytest.mark.parametrize("changed", [
     [("M", "bin/lib/pr-armable.sh")],
-    [("M", ".claude/agents/pr-second-reviewer.md")],
+    [("M", ".claude/agents/pr-slim-reviewer.md")],
     [("M", "bin/lib/ui-change-classifier.sh")],
     [("M", _PY_ARM), ("M", "bin/lib/pr-armable.sh")],
 ])

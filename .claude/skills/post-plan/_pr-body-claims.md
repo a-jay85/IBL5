@@ -1,6 +1,6 @@
 ---
-description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; a Removed guards block lists every flagged guard removal with a one-line reason; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
-last_verified: 2026-12-06
+description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
+last_verified: 2026-12-07
 ---
 
 # PR Body Claims
@@ -127,7 +127,7 @@ This rule has no mechanical check. The claims it covers are free-form prose, and
 
 ## Unseen-count rule
 
-The harness's pr-copy call writes no exact count (tests, cases, call sites, files, functions, rows) that its input packet does not show, and it claims only what the diff shows. When the number is not in front of it, it describes the change in words. The Phase 5.5 fidelity review's check 4 is the body-vs-diff gate for every count that reaches the body. `body_numbers.py` still corrects file, line, migration and ADR numbers and adds the test-count note described below.
+The harness's pr-copy call writes no exact count (tests, cases, call sites, files, functions, rows) that its input packet does not show, and it claims only what the diff shows. When the number is not in front of it, it describes the change in words. The slim review seat (ADR-0328) reads the body beside the diff and flags a count the diff contradicts. `body_numbers.py` still corrects file, line, migration and ADR numbers and adds the test-count note described below.
 
 **Headless.** Applies: the prompt rule runs on every harness pr-copy call.
 
@@ -135,7 +135,7 @@ The harness's pr-copy call writes no exact count (tests, cases, call sites, file
 
 A PR body names the edited items and states no count of them. Do not write how many existing assertions, tests, cases, checks, call sites, files or lines a change updated, changed or added, even when the diff shows every one of them. A hand tally of visible edits is still a hand tally. Write `updates the run_ln ordering, R-10 wording and L-7 probe assertions` in place of `two existing assertions were updated`. A number that is the subject of the change stays allowed: a threshold value the diff sets, or a row count from a query the plan asks for.
 
-This rule narrows the Unseen-count rule above, which allows a count the packet shows. It leaves the Test-count claims rule below intact: a count of tests added, copied from a runner summary line or a diff grep and placed beside its one backticked test file, is a measurement and stays legal. Check 4 of the Phase 5.5 fidelity review keeps blocking a count the diff contradicts.
+This rule narrows the Unseen-count rule above, which allows a count the packet shows. It leaves the Test-count claims rule below intact: a count of tests added, copied from a runner summary line or a diff grep and placed beside its one backticked test file, is a measurement and stays legal. The slim review seat still flags a count the diff contradicts.
 
 The harness enforces both halves. The pr-copy prompt's `EDIT COUNTS:` clause carries the rule. `strip_edit_counts` in `body_numbers.py` then drops the number from a plural count of modified items outside the protected blocks, so `Two existing assertions were updated` becomes `Existing assertions were updated`. It leaves counts of added items, files and lines to the grounded checks. It only drops a number in two positions, and it reads a hard-wrapped line together with the lines before it. The first is `_SENTENCE_START`: the number opens the text, a bullet or numbered item, or follows `.`, `!`, `?` or `:` and whitespace. Punctuation after a number label does not count, and neither does a period after a token of up to three letters or a listed longer abbreviation, so `Row 3: two tests were updated` and `No. 2 tests were updated` stay as written. A lowercase number word after `.`, `!` or `?` also stays. The second is after `and`, `but`, `the`, `these` or `those` when that word opens a clause, meaning it follows a sentence start, `,` or `;`. Any other position keeps the number, so `Just two tests were changed`, `Two out of the 3 tests were updated`, `All but two tests were changed` and `Phases 4 and 5 checks were updated` stay as written. Text inside a code span, a fenced block (backtick or `~~~`), double quotes, a blockquote line (a line that starts with `>`) or an HTML comment also stays, and so does a number of four or more digits. The prompt clause still applies to those sentences.
 
@@ -202,25 +202,6 @@ The merge-danger line is advisory and holds nothing: Phase 6.5 reads it only to 
 Trigger: backlog#1438.
 
 **Headless.** Applies: yes. The line is injected and validated mechanically; the only LLM input is the Why text.
-
-## Removed guards rule
-
-When `bin/lib/deleted-guards` flags a guard the diff removes (a `try`/`catch`, an `*_exists` check, a lock, an early null return, a shell `command -v`/`flock`/`|| true`/`trap`/`set -e`, a Python `try`/`isinstance`/`is None` return), the body carries one marker-delimited block:
-
-```
-<!-- removed-guards:begin -->
-## Removed guards
-The deleted-guard check flagged these removals. Give each one a one-line reason. A missing reason holds no merge.
-- `<kind>@<path>#<hash8>` — Reason: <one line>
-  removed: `<normalized removed line>`
-<!-- removed-guards:end -->
-```
-
-The key is `<kind>@<path>#<first 8 hex of sha1(normalized line)>`, copied from the detector output. A Reason is substantive at 15 or more characters after trimming, and is never `none`, `n/a`, `tbd`, `todo`, `unknown`, `no reason`, all dashes, all dots, or a `<...>` placeholder. A key with no reason renders `<one-line reason required>`, which fails that test. The impl session writes reasons to `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`, one `<key>\t<reason>` per line, and the body render reads them from there. A removal named in the plan's `### Intended removals` prints as `INTENDED` and needs no body bullet.
-
-Phase 6.5 re-runs the detector on the realized diff and checks every flagged key against this block. A deleted block, an unjustified key, an unbalanced or duplicated marker pair, a detector error or an unreadable body shows up as an advisory finding in the verdict and holds no merge.
-
-**Headless.** Applies: yes. The block is rendered mechanically; the only LLM input is each Reason.
 
 ## How to revert rule
 
@@ -307,16 +288,6 @@ A `## Declared scope` section lists paths this PR edits on purpose that the plan
 ```
 
 The extraction is section-bounded. It starts at the `## Declared scope` heading and stops at the next `## ` heading, so a path mentioned elsewhere in the PR body dismisses nothing. Generated marker spans (`<!-- files-changed:begin -->` through `<!-- files-changed:end -->`, and every other `<!-- name:begin -->` / `<!-- name:end -->` pair) are stripped before the section is read, so the generated block never declares anything, even when it sits under this heading. Write a reason on each bullet for the reviewer; the check reads only the path.
-
-### Kept unplanned changes (runner-written)
-
-Phase 5.5 writes this block when it keeps a change that the fidelity reviewer tagged `[unplanned-scope]` and that no post-plan fix commit introduced. It is delimited by `<!-- kept-unplanned:begin -->` and `<!-- kept-unplanned:end -->` and carries its own `## Kept unplanned changes` heading, one bullet per kept change: the behavior first, then the paths. Never move these bullets under `## Declared scope`. That section is the author's path list, and `bin/lib/plan-scope-conformance` treats every path in it as declared. Never hand-edit the block. To veto a kept change, revert it and let the next run drop the block.
-
-An entry turns a `NOT READY` verdict into `READY` (or `READY WITH NOTES` when the review has notes) only when two things hold. The reviewer's finding quotes the owner as `owner: "..."`, and that quote appears in the verified `~/claude-plans/_intent/<branch>.md` payload. A hand-edited block alone changes nothing. To qualify a plan-driven run, go to the session where the owner asked for the extra change. Run `bin/capture-intent --list`, then `bin/capture-intent <indices>` on those turns, before you fire `bin/post-plan-now`. Without that file the verdict stays `NOT READY`. The sticky lists each qualifying item under `### Kept new scope (you asked for this)` with the owner's quoted words.
-
-## Unplanned change reasons
-
-When the runner lists unplanned paths in the pr-copy prompt, write a `## Unplanned change reasons` section with one bullet per path: a backticked path, a colon, and one line on why this branch changes it. The runner moves each reason onto that path's bullet in `## Unplanned changes` and removes the section. A path with no reason shows `(no reason given)`. The scope check reads only `## Declared scope`, so a reason here never clears a note. Never put these reasons under `## Declared scope`. That section silences the note for every path it names.
 
 ## Owner request
 

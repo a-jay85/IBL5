@@ -1,6 +1,6 @@
 ---
 description: New plans list the guards a change must keep, a stdlib detector flags removed guards in a diff, automouse impl self-reviews before handoff, and arming condition (20) holds a PR whose removed guards lack a reason.
-last_verified: 2026-11-10
+last_verified: 2026-12-06
 ---
 
 # ADR-0206: Must preserve plans and the removed-guards arming hold
@@ -20,7 +20,7 @@ Move these findings earlier, in four layers that feed each other.
 1. Plan time. New plans carry a `## Must preserve` section that lists the guards the change keeps, plus an optional `### Intended removals` list. `bin/check-plan` gate `[MP]` lints the section whenever it is present. Only the authoring paths (`bin/plan-now` and plan `SKILL.md` Step 5) pass `--require-must-preserve`, so queued and legacy plans keep passing unchanged. The architect contract also asks for one near-miss matrix row per regex or parser boundary.
 2. Detection. `bin/lib/deleted-guards` reads a unified diff and reports each removed guard line (PHP, shell, Python) that does not reappear in the same file and is not an intended removal. It is the single owner of the guard taxonomy and of the `## Must preserve` grammar (`--lint-plan`). `bin/check-plan` and the Python harness call it and never re-implement it.
 3. Implementation time. Automouse impl Step 6.8 runs the shared review rubric and the detector before the handoff. Each flagged guard is restored, or justified with a one-line reason in `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`.
-4. Ship time. Post-plan renders a `## Removed guards` PR-body block from the detector output and the reasons file. Arming condition (20) holds the PR when a flagged guard lacks a substantive reason. The shared predicate is `pr_removed_guards_hold` in `bin/lib/pr-armable.sh`, mirrored in `harness/removed_guards.py` and kept in parity by `bin/fixtures/removed-guards/cases.json`. The run-local arming path re-runs the detector, so deleting the block holds the PR as `UNLISTED`. A detector error fails closed.
+4. Ship time. Post-plan renders a `## Removed guards` PR-body block from the detector output and the reasons file. Arming condition (20) holds the PR when a flagged guard lacks a substantive reason. The shared predicate is `pr_removed_guards_hold` in `bin/lib/pr-armable.sh`, mirrored in `harness/removed_guards.py` and kept in parity by `bin/fixtures/removed-guards/cases.json` (example). The run-local arming path re-runs the detector, so deleting the block holds the PR as `UNLISTED`. A detector error fails closed.
 
 ## Consequences
 

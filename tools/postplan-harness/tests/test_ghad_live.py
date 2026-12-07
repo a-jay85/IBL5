@@ -8,10 +8,10 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness import body_cap, ciwatch, removed_guards
+from harness import body_cap, ciwatch
 from harness.adapters import ghad
 from harness.adapters.ghad import LiveGh
-from harness.state import Finding
+from harness.state import Finding, HarnessError
 
 SHIM = """#!/usr/bin/env bash
 args="$*"
@@ -394,12 +394,7 @@ def test_live_job_log_uses_jobs_api_with_escape_flag(tmp_path, monkeypatch):
 # -- PR body length guard ----------------------------------------------------
 
 def _oversize_body():
-    rows = []
-    for i in range(416):
-        f = i * 31 // 416
-        path = f"ibl5/classes/Module{f:02d}/SomeFile{f:02d}.php"
-        rows.append((f"guard-call@{path}#{i:08x}", path, "guard-call", "s" * 90))
-    body = removed_guards.upsert_block("## Summary\nx\n", removed_guards.render_block(rows, {}))
+    body = "## Summary\n" + "z" * 70_000
     assert body_cap.body_size(body) > body_cap.GITHUB_BODY_LIMIT
     return body
 
@@ -408,47 +403,35 @@ def _sent(log, verb, body):
     return [c for c in calls(log) if c.startswith(verb) and "--body " + body.replace("\n", "\\n") in c]
 
 
-def test_live_pr_create_sends_fitted_body(shim, tmp_path):
+def test_live_pr_create_refuses_oversize_body(shim, tmp_path):
     body = _oversize_body()
-    fitted, stage = body_cap.fit_body(body)
-    assert stage == "compact" and body_cap.body_size(fitted) <= body_cap.BODY_CAP_BYTES
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    assert gh.pr_create("chore: t", body, "master") == 123
-    assert len(_sent(shim, "pr create", fitted)) == 1
-    assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == body
+    with pytest.raises(HarnessError):
+        gh.pr_create("chore: t", body, "master")
+    assert not [c for c in calls(shim) if c.startswith("pr create")]
+    assert (tmp_path / "out" / body_cap.FULL_BODY_FILE).read_text(encoding="utf-8") == body
 
 
-def test_live_pr_edit_body_sends_fitted_body(shim, tmp_path):
-    body = _oversize_body()
-    fitted, stage = body_cap.fit_body(body)
-    assert stage == "compact"
+def test_live_pr_edit_body_refuses_oversize_then_sends_small(shim, tmp_path):
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
     # Exercise the live writer, not RecordingGh's record-only method.
     assert type(gh).pr_edit_body is LiveGh.pr_edit_body
-    gh.pr_edit_body(123, body)
-    assert len(_sent(shim, "pr edit", fitted)) == 1
-    small = removed_guards.upsert_block("## Summary\nx\n", removed_guards.render_block(
-        [("try@a.php#0000000a", "a.php", "try", "try {"), ("try@a.php#0000000b", "a.php", "try", "try {")], {}))
+    with pytest.raises(HarnessError):
+        gh.pr_edit_body(123, _oversize_body())
+    assert not [c for c in calls(shim) if c.startswith("pr edit")]
+    small = "## Summary\nx\n"
     gh.pr_edit_body(123, small)
     assert len(_sent(shim, "pr edit", small)) == 1
 
 
-def test_live_pr_edit_body_override_matches_sent_bytes(shim, tmp_path):
-    body = _oversize_body()
-    fitted, _stage = body_cap.fit_body(body)
-    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    gh.pr_edit_body(123, body)
-    assert gh._body_override == fitted
-    assert len(_sent(shim, "pr edit", fitted)) == 1
-
-
-def test_live_second_fit_keeps_first_full_body(shim, tmp_path):
+def test_live_second_refusal_keeps_first_full_body(shim, tmp_path):
     first = _oversize_body()
     second = "later section\n" + first
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    gh.pr_edit_body(123, first)
-    gh.pr_edit_body(123, second)
-    assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == first
+    for body in (first, second):
+        with pytest.raises(HarnessError):
+            gh.pr_edit_body(123, body)
+    assert (tmp_path / "out" / body_cap.FULL_BODY_FILE).read_text(encoding="utf-8") == first
     assert (tmp_path / "out" / "pr-body-full-2.md").read_text(encoding="utf-8") == second
 
 

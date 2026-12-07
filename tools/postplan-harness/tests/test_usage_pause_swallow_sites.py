@@ -26,7 +26,6 @@ from harness import adr_draft, conflict, fidelity, usage_pause
 from harness.adapters.ghad import RecordingGh
 from harness.adapters.gitad import ReplayGit
 from harness.adapters.llm import FixtureLlm
-from harness.review import ReviewPhase
 from harness.state import (Classification, HarnessError, PlanInfo, RunResult,
                            TerminalState, UsageLedger)
 from harness.thread_ingestion import PURPOSE as THREAD_PURPOSE, run_thread_ingestion
@@ -249,26 +248,6 @@ def test_thread_ingestion_site_propagates_pause(tmp_path):
     assert llm.purposes == [THREAD_PURPOSE]
 
 
-# --- harness/review.py --------------------------------------------------------
-
-class _NullGh:
-    def post_review_findings(self, pr, sha, title, findings, covers_head=False): pass
-    def post_review_summary(self, pr, title, body): pass
-
-
-def test_review_agent_site_propagates_pause():
-    """A pause raised inside the ThreadPoolExecutor worker re-raises at f.result()."""
-    c = Classification()
-    c.has_php = True
-    c.has_modified = True
-    c.lines_php_changed = 100
-    c.has_comments_in_diff = True
-    llm = PausingLlm()
-    with pytest.raises(UsagePause):
-        ReviewPhase(llm, _NullGh()).run({}, c, PlanInfo())
-    assert llm.purposes   # at least one agent ran
-
-
 # --- runner.py ----------------------------------------------------------------
 
 def test_runner_ci_fix_site_propagates_pause(tmp_path):
@@ -394,6 +373,5 @@ def test_usage_pause_handlers_are_only_the_known_sites():
                 and "UsagePause" in _type_names(node.type))
         if n:
             counts[str(path.relative_to(ROOT))] = n
-    # runner.py: the outer run() handler and the background-review join in run()'s
-    # finally. A third site needs the same review.
-    assert counts == {"runner.py": 2, os.path.join("harness", "adr_draft.py"): 1}
+    # runner.py: the outer run() handler. A second site needs the same review.
+    assert counts == {"runner.py": 1, os.path.join("harness", "adr_draft.py"): 1}

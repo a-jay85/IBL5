@@ -295,7 +295,7 @@ def _held(*pairs, terminal=TerminalState.SHIPPED_HELD):
 def test_held_result_line_ends_with_hold_reasons():
     r = _held((7, "plan declares auto_merge: false"), (8, "feat: PR awaiting human-signoff"))
     line = runner.verdict_line(r, 0, "https://github.com/o/r/pull")
-    assert line.endswith(" findings=0 hold=(7) plan declares auto_merge: false; "
+    assert line.endswith("pull/5 hold=(7) plan declares auto_merge: false; "
                          "(8) feat: PR awaiting human-signoff")
     assert "\n" not in line
 

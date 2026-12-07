@@ -6,7 +6,9 @@ for (no body, no line, a malformed line, two lines) selects `deep`. The shell tw
 """
 from __future__ import annotations
 
+from harness.gate_backtest import FIX_TITLE_RE
 from harness.merge_danger import MalformedMergeDanger, parse_merge_danger
+from harness.state import Classification
 
 STANDARD = "standard"
 DEEP = "deep"
@@ -48,3 +50,28 @@ def max_depth(*depths: str) -> str:
     if depths and all(d == STANDARD for d in depths):
         return STANDARD
     return DEEP
+
+
+def _is_fix_title(meta: dict) -> bool:
+    title = meta.get("title") or ""
+    return bool(FIX_TITLE_RE.match(title.strip()))
+
+
+def gates_for(cls: Classification, depth: str = STANDARD) -> dict:
+    """Review gates for a diff at a depth. ReviewPhase.gates is this at the phase's depth."""
+    depth = max_depth(depth)
+    a_hist = cls.has_php and cls.lines_php_changed > 50
+    if depth == DEEP:
+        a_hist = not cls.non_code_only
+    a_comm = (not cls.non_code_only) and cls.has_comments_in_diff
+    a_core = not (cls.non_code_only or cls.engine_only)
+    g = {
+        "A": a_core or a_hist or a_comm,
+        "A_core": a_core, "A_history": a_hist, "A_comments": a_comm,
+        "C": not (cls.non_code_only or not cls.has_modified or cls.lines_php_changed <= 50),
+        "D": cls.has_e2e_specs,
+        "security": cls.has_php,
+    }
+    if depth == DEEP:
+        g["depth"] = DEEP              # deep-only key: a standard<->deep switch misses the cache
+    return g

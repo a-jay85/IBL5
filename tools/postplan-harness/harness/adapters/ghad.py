@@ -489,10 +489,9 @@ class LiveGh(RecordingGh):
 
     # -- mutations: executed, then recorded ------------------------------
     def _save_full_body(self, body: str) -> None:
-        """Best effort: the unfitted body, for a human reading the full removed-guards rows. The first
-        save takes `FULL_BODY_FILE`; later saves get a numbered name. A later body is built on the
-        compacted live one, so overwriting the first copy would lose the removal snippets."""
-        stem, ext = os.path.splitext(body_cap.removed_guards.FULL_BODY_FILE)
+        """Best effort: the body GitHub would reject, for a human to read. The first save takes
+        `FULL_BODY_FILE`; later saves get a numbered name, so no copy is overwritten."""
+        stem, ext = os.path.splitext(body_cap.FULL_BODY_FILE)
         path = os.path.join(self.out_dir, stem + ext)
         n = 1
         while os.path.exists(path):

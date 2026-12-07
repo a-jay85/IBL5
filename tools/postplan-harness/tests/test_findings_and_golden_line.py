@@ -59,11 +59,11 @@ def test_unfixed_findings_upsert_one_issue(tmp_path, monkeypatch):
             return live._followup_upsert(store, title, body, label)
 
     inputs = _unfixed_inputs(monkeypatch)
-    res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 3, "first", 90)],
-                          fidelity={}, pr_number=7)
+    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7,
+                          slim_review={"important": ["`a.php:3` first"], "nits": []})
     logs = []
     first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
-    res.findings = [Finding("code-review", "A", "a.php", 3, "second", 90)]
+    res.slim_review = {"important": ["`a.php:3` second"], "nits": []}
     second = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
     assert first is not None and second == first, logs
     issues = store.list_all()
@@ -88,8 +88,8 @@ def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
             return live._followup_upsert(store, title, body, label)
 
     inputs = _unfixed_inputs(monkeypatch)
-    res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 3, "first", 90)],
-                          fidelity={}, pr_number=7)
+    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7,
+                          slim_review={"important": ["`a.php:3` first"], "nits": []})
     logs = []
     first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
     # An item after ours, and a ticked and closed roll-up, must both be handled.
@@ -98,7 +98,7 @@ def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
     rollup.body = rollup.body.replace("- [ ] Unfixed", "- [x] Unfixed")
     rollup.state = "CLOSED"
     before = rollup.body
-    res.findings = [Finding("code-review", "A", "a.php", 3, "second", 90)]
+    res.slim_review = {"important": ["`a.php:3` second"], "nits": []}
     second = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
 
     assert first is not None and second == first, logs
@@ -117,23 +117,20 @@ def test_no_issue_when_all_fixed(monkeypatch):
         def followup_upsert(self, *a):
             calls.append(a)
 
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7)
+    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7, slim_review={})
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None
     assert calls == []
 
 
 def test_unfixed_items_keep_only_important_findings(monkeypatch):
-    res = SimpleNamespace(findings=[
-        Finding("code-review", "A", "a.php", 1, "real bug", 90, label="important"),
-        Finding("code-review", "A", "a.php", 2, "style nit", 80, label="nit"),
-        Finding("code-review", "A", "a.php", 3, "old bug", 85, label="pre-existing"),
-        Finding("code-review", "A", "a.php", 4, "unlabeled bug", 85)],
-        fidelity={}, pr_number=7)
+    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7, slim_review={
+        "important": ["`a.php:1` real bug", "`a.php:4` second bug"],
+        "nits": ["`a.php:2` style nit"]})
     items = runner._unfixed_finding_items(res, _unfixed_inputs(monkeypatch))
     joined = "\n".join(items)
-    assert "real bug" in joined and "unlabeled bug" in joined
-    assert "style nit" not in joined and "old bug" not in joined
+    assert "real bug" in joined and "second bug" in joined
+    assert "style nit" not in joined
 
 
 def test_no_issue_when_only_nits_left(monkeypatch):
@@ -144,29 +141,11 @@ def test_no_issue_when_only_nits_left(monkeypatch):
             calls.append(a)
 
     res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 2, "nit", 80,
-                                            label="nit")], fidelity={}, pr_number=7)
+                                            label="nit")], fidelity={}, pr_number=7,
+                          slim_review={"important": [], "nits": ["`a.php:2` nit"]})
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None
     assert calls == []
-
-
-def test_unfixed_items_skip_unplanned_scope_fidelity(tmp_path, monkeypatch):
-    verdict = tmp_path / "fidelity.md"
-    verdict.write_text("VERDICT: NOT READY\n\n## FINDINGS\n\n"
-                       "- [BLOCKING] [unplanned-scope] The PR edits `x.md`, which no phase lists.\n"
-                       "- [BLOCKING] The PR drops the null check the plan asked for.\n"
-                       "- [BLOCKING] Mentions [unplanned-scope] only in prose.\n")
-    monkeypatch.setattr(runner, "select_fidelity_verdict", lambda *a: ("NOT READY", "first"))
-    monkeypatch.setattr(runner.second_review, "selected_fidelity_path",
-                        lambda *a: str(verdict))
-    inputs = SimpleNamespace(fidelity_verdict=None, fidelity_verdict_2=None,
-                             fidelity_tree_2=None, current_tree=None)
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7)
-    items = runner._unfixed_finding_items(res, inputs)
-    joined = "\n".join(items)
-    assert "null check" in joined
-    assert "only in prose" in joined
-    assert "no phase lists" not in joined
 
 
 class _BodyGh:

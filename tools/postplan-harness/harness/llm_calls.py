@@ -10,7 +10,6 @@ import re
 
 from .classify import (FILES_CHANGED_BEGIN, FILES_CHANGED_END, MERGE_DIGEST_BEGIN,
                        MERGE_DIGEST_END, SCOPE_REASONS_HEADING, strip_runner_blocks)
-from . import unplanned_scope
 from .state import ArmDecision, Classification, PlanInfo
 
 # Probe allowlist sentence for manual_recheck_prompt.  Keep `at most 8 elements`
@@ -158,8 +157,6 @@ FILES_CHANGED_BLOCK_RE = re.compile(
     re.escape(FILES_CHANGED_BEGIN) + r".*?" + re.escape(FILES_CHANGED_END), re.S)
 MERGE_DIGEST_BLOCK_RE = re.compile(
     re.escape(MERGE_DIGEST_BEGIN) + r".*?" + re.escape(MERGE_DIGEST_END), re.S)
-KEPT_UNPLANNED_BLOCK_RE = re.compile(
-    re.escape(unplanned_scope.KEPT_BEGIN) + r".*?" + re.escape(unplanned_scope.KEPT_END), re.S)
 _DIFF_SECTION_RE = re.compile(r"^diff --git ", re.M)
 _DIFF_PATHS_RE = re.compile(r"^diff --git a/(\S+) b/(\S+)")
 
@@ -178,8 +175,7 @@ def _cap(s: str, n: int) -> str:
 
 def strip_machine_blocks(body: str) -> str:
     """Remove the runner-generated blocks check 4 excludes; everything else stays."""
-    stripped = MERGE_DIGEST_BLOCK_RE.sub("", FILES_CHANGED_BLOCK_RE.sub("", body or ""))
-    return KEPT_UNPLANNED_BLOCK_RE.sub("", stripped)
+    return MERGE_DIGEST_BLOCK_RE.sub("", FILES_CHANGED_BLOCK_RE.sub("", body or ""))
 
 
 def body_hunks(old_body: str, new_body: str) -> list[dict]:

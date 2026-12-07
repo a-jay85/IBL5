@@ -149,9 +149,6 @@ REPLAY_SPECS: dict[str, ReplaySpec | str] = {
     "bin/check-post-merge-recipe": ReplaySpec(
         argv=("--body-file", "{body_file}", "--repo-slug", "a-jay85/IBL5"),
     ),
-    "bin/check-reviewer-eval": ReplaySpec(
-        argv=("--body-file", "{body_file}", "--base", "{base}"),
-    ),
     # Diff-scoped hygiene: --pr diffs against the env base, set to the PR's own base.
     "bin/check-e2e-hygiene": ReplaySpec(
         argv=("--pr",), env=(("E2E_HYGIENE_BASE_REF", "{base}"),),
@@ -183,13 +180,8 @@ REPLAY_SPECS: dict[str, ReplaySpec | str] = {
 _ARMING_PATHS = (
     "tools/postplan-harness/harness/armable.py",
     "bin/lib/pr-armable.sh",
-    "tools/postplan-harness/harness/second_review.py",
     "tools/postplan-harness/harness/owner_intent.py",
-    ".claude/agents/pr-second-reviewer.md",
     "tools/postplan-harness/harness/fidelity.py",
-    # The owner reads this module's evidence line before approving a fidelity.py edit. A looser
-    # copy merged alone would mislead that approval, so its edits wait for the owner too.
-    "tools/postplan-harness/harness/fidelity_evidence.py",
     "tools/postplan-harness/harness/planfile.py",
     "bin/lib/ui-change-classifier.sh",
     "bin/lib/human-signoff-classifier.sh",
@@ -220,9 +212,11 @@ _ARMING_PATHS = (
     "bin/lib/text-hold-recheck.sh",
     ".github/workflows/text-hold-recheck.yml",
     ".github/workflows/text-hold-recheck-run.yml",
-    # The second-review seat and the plan architects read this file, so an edit to it is held
-    # like an edit to pr-second-reviewer.md.
+    # The plan architects read this file, so an edit to it is held like an arming-rule edit.
     ".claude/review-shared/_engineering-principles.md",
+    # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).
+    ".claude/agents/pr-slim-reviewer.md",
+    "tools/postplan-harness/harness/slim_review.py",
 )
 
 # runner.py builds ArmInputs and calls the seat, but most edits to it are not merge-rule
@@ -231,7 +225,7 @@ _ARMING_PATHS = (
 # closed when the file's diff section cannot be read. A line that hides these names
 # (string-built attribute names, say) still gets past this; it is a tripwire, not a proof.
 _SEAT_FEED_PATH = "tools/postplan-harness/runner.py"
-_SEAT_FEED_RE = re.compile(r"second_review|hold_trigger|gate_edit_only")
+_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold|hold_trigger")
 
 
 # --- Spec resolution -------------------------------------------------------------------------

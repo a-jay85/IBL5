@@ -196,7 +196,7 @@ def test_runner_wires_owner_section():
 def test_owner_intent_is_arming_path():
     from harness.gate_backtest import detect_gate_changes
     owner = "tools/postplan-harness/harness/owner_intent.py"
-    seat = "tools/postplan-harness/harness/second_review.py"
+    seat = "tools/postplan-harness/harness/slim_review.py"
     changes = detect_gate_changes([("A", owner), ("M", seat)], lambda p: None, {})
     got = {c.path: (c.kind, c.state) for c in changes}
     assert got == {owner: ("arming-harness", "not-replayable"),

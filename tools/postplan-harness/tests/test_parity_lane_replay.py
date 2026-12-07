@@ -110,7 +110,7 @@ def inputs_4229(files=PR_4229_FILES, branch="jsb-port-pl-0028", **over) -> ArmIn
     kw = dict(plan_auto_merge_false=True, plan_auto_merge_value="false",
               plan_hold_triggers=("trace-pinned",),
               trace_pinned_evidence="replay-unavailable:row-unparsed",
-              fidelity_verdict="NOT READY", fidelity_gate_edit_only=False)
+              fidelity_verdict="NOT READY")
     kw.update(over)
     return build_inputs(files, branch, **kw)
 

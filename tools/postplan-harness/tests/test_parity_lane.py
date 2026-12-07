@@ -129,8 +129,7 @@ import ast  # noqa: E402
 import dataclasses  # noqa: E402
 
 from harness import hold_text  # noqa: E402
-from harness.armable import (PARITY_FALLBACK_REASON, ConditionResult, evaluate,  # noqa: E402
-                             second_review_candidates)
+from harness.armable import PARITY_FALLBACK_REASON, ConditionResult, evaluate  # noqa: E402
 from tests.test_parity_lane_replay import PR_4252_FILES, _blocked, inputs_4229, inputs_4252  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -195,7 +194,6 @@ def test_parity_branch_off_lane_held_by_condition_7():
         c7 = _by_number(decision)[7]
         assert c7.blocked
         assert c7.reason.startswith(PARITY_FALLBACK_REASON)
-        assert 7 not in second_review_candidates(inp, decision.conditions)
 
 
 def test_owner_held_token_keeps_condition_7():
@@ -257,7 +255,6 @@ def test_lane_empty_token_set_keeps_condition_7(shape):
     c7 = _by_number(decision)[7]
     assert c7.blocked
     assert c7.reason.startswith("plan declares auto_merge: false")
-    assert 7 not in second_review_candidates(inp, decision.conditions)
 
 
 @pytest.mark.parametrize("tokens", [("trace-pinned",), ("golden-snapshot", "golden-new"),
@@ -285,8 +282,8 @@ def test_fallback_hold_text_plain_bullet():
 
 
 def test_resolver_leaves_unapproved_parity_branch_unchecked():
-    """No label on a parity branch keeps 'unchecked', so the nit round and the carry
-    path see the same value they saw before the lane."""
+    """No label on a parity branch keeps 'unchecked', so the carry
+    path sees the same value it saw before the lane."""
     class Raising:
         def __getattr__(self, name):
             raise AssertionError(f"{name} must not be called")

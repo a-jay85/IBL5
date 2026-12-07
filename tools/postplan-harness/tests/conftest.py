@@ -3,7 +3,7 @@
 Opt in per module with `pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")`.
 `stub_ambient_git_show` is not autouse: `test_fidelity.py` and `test_fidelity_remediation.py`
 exercise the real `_git_show` through a `git` shim on PATH, and a repo-wide patch would
-defeat them. `standard_review_depth` and `pid_reap_witness` are opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
+defeat them. `pid_reap_witness` is opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
 `isolate_live_reviewcache`, `_private_verdict_files`, `_private_log_dir`, `no_ambient_usage_gate`,
 `no_ambient_run_log`, and `_fresh_live_watch_registry`.
 """
@@ -48,17 +48,6 @@ def stub_ambient_git_show(monkeypatch):
         return bodies.get(ref_path.split(":", 1)[-1])
 
     monkeypatch.setattr(fidelity, "_git_show", _show)
-
-
-@pytest.fixture
-def standard_review_depth(monkeypatch):
-    """Pin runner's Phase 4 review depth to standard for tests that pin cache and interdiff
-    behavior at the standard tier. Replay bodies carry no two-way/localized Merge danger line,
-    so the real selection would read deep. Selection is covered by test_runner_review_depth.py."""
-    import runner
-    from harness.review import ReviewPhase
-    monkeypatch.setattr(runner, "_review_phase_for",
-                        lambda llm, gh, copy, meta, log, worktree=None: ReviewPhase(llm, gh, log=log, worktree=worktree))
 
 
 @pytest.fixture(autouse=True)
@@ -208,6 +197,27 @@ def _verdict_cache_off(monkeypatch):
     """Run every test on the unchanged verifier spawn path and keep it from writing into a real
     repository's git dir. test_verifier_verdict_cache.py turns the cache back on per test."""
     monkeypatch.setenv("POSTPLAN_VERDICT_CACHE", "0")
+
+
+SLIM_REVIEW_READY = "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+
+
+@pytest.fixture(autouse=True)
+def _slim_review_ready_default(monkeypatch):
+    """Give every FixtureLlm a clean slim-review reply, so a runner test that expects
+    arming still arms. A test that sets its own `slim-review` canned reply keeps it.
+    Also point the operator DM at /usr/bin/true, so a held or degraded slim review in a
+    test never sends a real DM; tests that count DMs set HOLDREPEAT_DM_CMD themselves."""
+    from harness.adapters import llm as _llm
+    orig_init = _llm.FixtureLlm.__init__
+
+    def _init(self, ledger, canned):
+        orig_init(self, ledger, canned)
+        if isinstance(self.canned, dict):
+            self.canned.setdefault("slim-review", SLIM_REVIEW_READY)
+
+    monkeypatch.setattr(_llm.FixtureLlm, "__init__", _init)
+    monkeypatch.setenv("HOLDREPEAT_DM_CMD", "/usr/bin/true")
 
 
 # Real-timeout reap witness (backlog#1801). A timeout test passes attempt(timeout); the

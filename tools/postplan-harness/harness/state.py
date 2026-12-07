@@ -233,8 +233,6 @@ class ConditionResult:
 class ArmDecision:
     armed: bool
     conditions: list[ConditionResult] = field(default_factory=list)
-    second_review_candidates: dict = field(default_factory=dict)  # condition number -> hold reason
-    second_review_cleared: list = field(default_factory=list)     # "(n) name: reviewer reason"
 
     @property
     def holds(self) -> list[ConditionResult]:
@@ -303,7 +301,6 @@ class RunResult:
     plan: Optional[PlanInfo] = None
     phase5: Optional[str] = None
     unresolved_conformance: list[str] = field(default_factory=list)
-    findings: list[Finding] = field(default_factory=list)
     arm: Optional[ArmDecision] = None
     ci_outcome: str = ""
     ci_head: Optional[str] = None  # commit ci_outcome is for: the remediation sha when Phase 5.5 made one
@@ -325,12 +322,12 @@ class RunResult:
     adr_draft_model: Optional[str] = None   # MODEL_MAP id the drafter ran on
     gate_fix: dict = field(default_factory=dict)  # local-gate fixer record (harness/gatefix.py); omitted from result.json when empty
     conformance_fix: dict = field(default_factory=dict)  # Phase 5.0-pre fixer record (harness/conformance_fix.py); omitted from result.json when empty
-    fix_round: dict = field(default_factory=dict)  # in-run fix-round record (harness/fix_round.py); omitted from result.json when empty
     # Phase 5.5 record: verdict_2 / reviewed_tree_2 / remediation_sha alias the last
     # remediation round; rounds (list of per-round dicts) / rounds_completed /
     # backlog_issue_numbers carry the full history.
     # An empty verdict_1 means INDETERMINATE, which holds condition (12).
     fidelity: dict = field(default_factory=dict)
+    slim_review: dict = field(default_factory=dict)  # slim reviewer record (harness/slim_review.py); omitted from result.json when empty
     thread_ingestion: dict = field(default_factory=dict)  # Phase 4.5 tallies, see harness/thread_ingestion.py
     degraded_agents: list[str] = field(default_factory=list)  # purposes whose reply was unparseable
     ledger: Optional[UsageLedger] = None
@@ -352,7 +349,7 @@ class RunResult:
 
     def to_json(self) -> str:
         d = asdict(self)
-        for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "fix_round",
+        for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "slim_review",
                     "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "red_ci_rescue", "backlog_closes"):   # unset → result.json byte-identical
             if not d.get(key):
                 d.pop(key, None)

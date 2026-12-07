@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from . import owner_intent
+from .adapters.llm import MAX_PROMPT_BYTES
 
 AGENT = "pr-slim-reviewer"
 STAGE = "slim-review"
@@ -19,6 +20,9 @@ DENIED_TOOLS = ("Bash", "Write", "Edit", "NotebookEdit", "Agent", "Skill")
 
 # Same inline cap the second reviewer used (fidelity.REMEDIATION_DIFF_INLINE_CAP).
 DIFF_INLINE_CAP = 40_000
+# The plan goes last and is capped, so a long plan can never push the diff, the file list
+# or the checklist past the adapter's MAX_PROMPT_BYTES cut.
+PLAN_INLINE_CAP = 30_000
 
 SECURITY_CHECKLIST = (
     "SQL built without `?` placeholders and `bind_param` (SQL binding).",
@@ -45,25 +49,52 @@ def _fence(text: str) -> str:
     return "`" * max(3, max((len(r) for r in runs), default=0) + 1)
 
 
+_DIFF_HEAD_RE = re.compile(r"^diff --git a/(.*) b/(.*)$")
+
+
+def changed_files(diff: str) -> list[str]:
+    """One `<status> <path>` line per file in a unified diff: A, D, M, or R for a rename."""
+    out: list[str] = []
+    cur: list[str] | None = None
+    for line in diff.splitlines():
+        m = _DIFF_HEAD_RE.match(line)
+        if m:
+            cur = ["M", m.group(2), m.group(1)]
+            out.append("")
+            continue
+        if cur is None:
+            continue
+        if line.startswith("new file mode"):
+            cur[0] = "A"
+        elif line.startswith("deleted file mode"):
+            cur[0] = "D"
+        elif line.startswith("rename from "):
+            cur[0], cur[2] = "R", line[len("rename from "):]
+        elif line.startswith("rename to "):
+            cur[1] = line[len("rename to "):]
+        out[-1] = (f"R {cur[2]} -> {cur[1]}" if cur[0] == "R"
+                   else f"{cur[0]} {cur[2] if cur[0] == 'D' else cur[1]}")
+    return [line for line in out if line]
+
+
 def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
                  pr_body: str, worktree: str, master_context: str = "") -> str:
-    """PR title and body, owner request, plan, security checklist, and the fenced diff.
+    """PR title and body, owner request, security checklist, file list, diff, then the plan.
 
-    `master_context` is master's change to the shared files after a rebase. Empty context
-    leaves the prompt byte-identical.
+    The plan goes last and is capped at PLAN_INLINE_CAP. `master_context` is master's change
+    to the shared files after a rebase. Empty context leaves the prompt byte-identical.
     """
+    files = changed_files(diff)
     cut = ""
     if len(diff.encode()) > DIFF_INLINE_CAP:
         diff = diff.encode()[:DIFF_INLINE_CAP].decode(errors="ignore")
-        cut = (f"\n\nThe diff above was cut at {DIFF_INLINE_CAP} bytes. "
-               f"Read files under `{worktree}` for the rest.")
+        cut = (f"\n\nThe diff above was cut at {DIFF_INLINE_CAP} bytes. The changed-files "
+               "list above names every file. Read each file the diff does not reach under "
+               f"`{worktree}` before you answer. A `D` file is deleted by this PR.")
     body_fence = _fence(pr_body or "")
     parts = [f"## PR\n\nTitle: {pr_title}\n\n{body_fence}text\n{pr_body or ''}\n{body_fence}"]
     if intent_section:
         parts.append(intent_section)
-    if plan_text:
-        plan_fence = _fence(plan_text)
-        parts.append(f"## Plan\n\n{plan_fence}markdown\n{plan_text}\n{plan_fence}")
     parts.append("## Security checklist\n\nA hit on any line is an important finding.\n\n"
                  + "\n".join(f"- {item}" for item in SECURITY_CHECKLIST))
     if master_context:
@@ -72,9 +103,19 @@ def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
                      "already on master and are not part of this PR. Report a finding only on a "
                      "line the diff below adds, and only when it clashes with these changes.\n\n"
                      f"{master_fence}diff\n{master_context}\n{master_fence}")
+    if files:
+        parts.append(f"## Changed files ({len(files)})\n\n"
+                     + "\n".join(f"- `{f}`" for f in files))
     diff_fence = _fence(diff)
     parts.append(f"## Diff\n\nRead files under `{worktree}` for context.\n\n"
                  f"{diff_fence}diff\n{diff}\n{diff_fence}{cut}")
+    if plan_text:
+        plan_cut = ""
+        if len(plan_text.encode()) > PLAN_INLINE_CAP:
+            plan_text = plan_text.encode()[:PLAN_INLINE_CAP].decode(errors="ignore")
+            plan_cut = f"\n\nThe plan above was cut at {PLAN_INLINE_CAP} bytes."
+        plan_fence = _fence(plan_text)
+        parts.append(f"## Plan\n\n{plan_fence}markdown\n{plan_text}\n{plan_fence}{plan_cut}")
     return "\n\n".join(parts) + "\n"
 
 
@@ -138,6 +179,9 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
         intent = owner_intent.seat_section(branch) if branch else ""
         prompt = build_prompt(diff or "", plan or "", intent, pr_title or "", pr_body or "",
                               worktree, master_context=master_context or "")
+        if len(prompt.encode()) > MAX_PROMPT_BYTES:
+            # The adapter would cut the tail, and the seat would review a partial prompt.
+            return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")
         reply = llm.call_tooled(STAGE, "opus", prompt, cwd=worktree, agent=AGENT,
                                 allowed_tools=ALLOWED_TOOLS,
                                 denied_tools=DENIED_TOOLS, advisor=False)

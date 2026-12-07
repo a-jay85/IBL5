@@ -113,6 +113,45 @@ def test_prompt_includes_intent_plan_diff(tmp_path, monkeypatch):
     assert "DIFF-BODY-LINE" in prompt
 
 
+
+_BIG_DIFF = (
+    "diff --git a/ibl5/a.php b/ibl5/a.php\n--- a/ibl5/a.php\n+++ b/ibl5/a.php\n@@ -1 +1 @@\n"
+    + "+x\n" * 30_000
+    + "diff --git a/ibl5/gone.php b/ibl5/gone.php\ndeleted file mode 100644\n"
+    "--- a/ibl5/gone.php\n+++ /dev/null\n@@ -1 +0,0 @@\n-y\n"
+    "diff --git a/ibl5/old.php b/ibl5/new.php\nsimilarity index 90%\n"
+    "rename from ibl5/old.php\nrename to ibl5/new.php\n"
+    "diff --git a/ibl5/add.php b/ibl5/add.php\nnew file mode 100644\n"
+)
+
+
+def test_changed_files_lists_every_file_with_its_status():
+    assert slim_review.changed_files(_BIG_DIFF) == [
+        "M ibl5/a.php", "D ibl5/gone.php", "R ibl5/old.php -> ibl5/new.php", "A ibl5/add.php"]
+
+
+def test_cut_diff_still_names_files_past_the_cut():
+    prompt = slim_review.build_prompt(_BIG_DIFF, "", "", "t", "b", "/wt")
+    assert "was cut at" in prompt
+    assert "D ibl5/gone.php" in prompt and "A ibl5/add.php" in prompt
+
+
+def test_long_plan_never_pushes_out_the_checklist_or_diff():
+    plan = "PLAN-LINE\n" * 50_000
+    prompt = slim_review.build_prompt("diff --git a/x b/x\nDIFF-BODY-LINE\n", plan, "", "t",
+                                      "b", "/wt")
+    assert prompt.index("Security checklist") < prompt.index("DIFF-BODY-LINE") < prompt.index("PLAN-LINE")
+    assert "The plan above was cut at" in prompt
+    assert len(prompt.encode()) < slim_review.MAX_PROMPT_BYTES
+
+
+def test_prompt_over_the_adapter_cap_is_degraded(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner_intent, "seat_section", lambda branch: "x" * 200_000)
+    llm = _RecordingLlm()
+    rec = slim_review.run(llm, str(tmp_path), "d", "", 1, "t", "b", "br", None)
+    assert rec["degraded"].startswith("prompt over") and llm.calls == []
+
+
 REMOVED_MODULES = ["nit_round", "fix_round", "unplanned_scope", "removed_guards", "removed_guard_fix", "review", "tier_measure", "verifier_replay", "second_review", "second_review_eval"]
 
 

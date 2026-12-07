@@ -449,15 +449,13 @@ def test_finding_cited_still_none_on_ambiguous_name():
     assert us._finding_cited("Touches c/y.py.", ["a/x.py", "c/y.py"]) == frozenset({"c/y.py"})
 
 
-def test_kept_block_and_approval_stay_literal():
+def test_kept_block_stays_literal():
     other = "ibl5/classes/Foo.php"
     changed = [P2105, other]
     text = f"- [BLOCKING] [unplanned-scope] Edits {other} and unplanned_scope.py."
     block = us.render_kept_block([{"hold": "12", "text": text}], {"changed_paths": changed})
     line = next(ln for ln in block.splitlines() if ln.startswith("- "))
     assert line.endswith(f"(`{other}`)")
-    approval = us.OwnerApproval(words="ship it", kept_span=line, created_at="2026-11-30T00:00:00Z")
-    assert not us.approval_covers(text, approval, changed)
     assert us._same_change_key("- [BLOCKING] [unplanned-scope] Edits unplanned_scope.py.", changed) is None
 
 

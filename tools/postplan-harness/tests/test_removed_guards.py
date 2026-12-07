@@ -224,3 +224,65 @@ def test_mark_reason_rejects_non_substantive(text):
 def test_mark_reason_prefixes_marker():
     assert rg.mark_reason("  guard moved into ValidatorX::check ") == \
         rg.HARNESS_MARKER + "guard moved into ValidatorX::check"
+
+
+# -- compact and overflow forms (PR body length guard) -----------------------
+
+KEY_B2 = KEY_B.replace("Season.php", "SeasonTwo.php")
+ROW_B2 = (KEY_B2, ROW_B[1].replace("Season.php", "SeasonTwo.php"), ROW_B[2], ROW_B[3])
+LONG_REASON = "Moved into SeasonFactory::build, which keeps the very same catch."
+
+
+def _two_file_body(reasons: dict) -> str:
+    return rg.upsert_block("## Summary\nx\n", rg.render_block([ROW_A, ROW_B2], reasons))
+
+
+def test_compact_one_missing_reason_holds():
+    body = _two_file_body({KEY_A: LONG_REASON})
+    compact = rg.compact_body(body)
+    keys = [KEY_A, KEY_B2]
+    assert "removed: `" not in compact and rg.COMPACT_NOTE in compact
+    assert rg.classify_body(compact, keys) == rg.classify_body(body, keys)
+    assert rg.classify_body(compact, keys) == [f"removed-guards:UNFILLED:{KEY_B2}"]
+    assert rg.classify_body(compact, []) == rg.classify_body(body, [])
+    assert rg.classify_body(compact, []) == [f"removed-guards:UNFILLED:{KEY_B2}"]
+
+
+def test_compact_all_reasons_clears_like_full():
+    reason = "x" * 60
+    body = _two_file_body({KEY_A: reason, KEY_B2: reason})
+    compact = rg.compact_body(body)
+    for keys in ([KEY_A, KEY_B2], []):
+        assert rg.classify_body(body, keys) == []
+        assert rg.classify_body(compact, keys) == []
+
+
+def test_compact_header_lines_never_start_with_dash():
+    compact = rg.compact_body(_two_file_body({}))
+    inner = compact.split(rg.BEGIN)[1].split(rg.END)[0].split("\n")
+    others = [l for l in inner if not rg._BULLET_RE.match(l)]
+    assert "**ibl5/classes/Season/Season.php** (1 key)" in others
+    assert "**ibl5/classes/Season/SeasonTwo.php** (1 key)" in others
+    assert not [l for l in others if l.startswith("- ")]
+
+
+def test_compact_refuses_near_miss_bullet():
+    near_miss = "- `Guard-call@x.php#zzzzzzzz` — Reason: some long reason text"
+    body = _two_file_body({}).replace(rg.END, f"{near_miss}\n{rg.END}")
+    assert rg.compact_body(body) is None
+    overflow = rg.overflow_body(body)
+    for keys in ([KEY_A, KEY_B2], []):
+        assert rg.classify_body(overflow, keys) == ["removed-guards:MALFORMED"]
+
+
+def test_set_reason_fills_compact_bullet():
+    compact = rg.compact_body(_two_file_body({KEY_A: LONG_REASON}))
+    filled = rg.set_reason(compact, KEY_B2, "a fully written reason, long enough")
+    changed = [(a, b) for a, b in zip(compact.split("\n"), filled.split("\n")) if a != b]
+    assert len(changed) == 1 and KEY_B2 in changed[0][1]
+    assert rg.classify_body(filled, [KEY_A, KEY_B2]) == []
+
+
+def test_set_reason_noop_on_overflow():
+    overflow = rg.overflow_body(_two_file_body({}))
+    assert rg.set_reason(overflow, KEY_A, "a fully written reason, long enough") == overflow

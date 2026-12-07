@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-jq-multi-file-glob. Fixtures are inline. LIVE_ cases are
+# the two call sites this PR fixes, copied from master; ISSUE_ cases are the
+# pre-fix lines backlog#1719 lists. No `git show` runs here, because CI's
+# checkout is shallow.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-jq-multi-file-glob"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+# mkcase <name>: a fresh root holding one clean script, so the scan is never empty.
+mkcase() { local r="$T/$1"; mkdir -p "$r/bin/lib"; printf '#!/usr/bin/env bash\necho ok\n' > "$r/bin/ok.sh"; printf '%s\n' "$r"; }
+# put <root> <rel>: write stdin to <root>/<rel>, creating its directory.
+put() { mkdir -p "$(dirname "$1/$2")"; cat > "$1/$2"; }
+# run_case <name> <want_rc> <pattern or ""> <gate args...>
+run_case() {
+    local name="$1" want="$2" pat="$3" out rc=0
+    shift 3
+    out="$("$GATE" "$@" 2>&1)" || rc=$?
+    if [ "$rc" != "$want" ]; then echo "FAIL $name: rc=$rc want $want"; printf '%s\n' "$out" | sed 's/^/    /'; fail=1; return 0; fi
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" <<< "$out"; then echo "FAIL $name: output lacks '$pat'"; fail=1; return 0; fi
+    echo "ok   $name"
+}
+
+F="hides its failure"
+
+r=$(mkcase LIVE_usage_gate)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -rs 'sort_by(.priority, .paused_at) | .[].session_id' "$dir"/*.json 2>/dev/null
+EOF
+run_case LIVE_usage_gate 1 "$F" --root "$r"
+
+r=$(mkcase LIVE_burndown_map)
+put "$r" bin/lib/a.sh <<'EOF'
+        wt_map="$(jq -r '.items[]
+            | select((.slug | type) == "string")
+            | "\(.slug)\t\(.issue_num)"' \
+            "$BD_REPORTS_DIR"/burndown-batch-*.json 2>/dev/null)" || true
+EOF
+run_case LIVE_burndown_map 1 "$F" --root "$r"
+
+r=$(mkcase array_or_true)
+put "$r" bin/lib/a.sh <<'EOF'
+    out="$(jq -s '.[]' "${files[@]}")" || true
+EOF
+run_case array_or_true 1 "$F" --root "$r"
+
+r=$(mkcase procsub_stderr_hidden)
+put "$r" bin/lib/a.sh <<'EOF'
+    while read -r x; do :; done < <(jq -r '.items[]' "${ledgers[@]}" 2>/dev/null)
+EOF
+run_case procsub_stderr_hidden 1 "$F" --root "$r"
+
+r=$(mkcase two_literal_json)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -s add a.json b.json 2>/dev/null
+EOF
+run_case two_literal_json 1 "$F" --root "$r"
+
+r=$(mkcase colon_noop)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -r .a "$d"/*.json || :
+EOF
+run_case colon_noop 1 "$F" --root "$r"
+
+r=$(mkcase workflow_yaml)
+put "$r" .github/workflows/x.yml <<'EOF'
+        run: jq -s . reports/*.json 2>/dev/null || true
+EOF
+run_case workflow_yaml 1 "$F" --root "$r"
+
+r=$(mkcase short_marker)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -rs '.[]' "$dir"/*.json 2>/dev/null  # jq-multi-file-ok: too short
+EOF
+run_case short_marker 1 "reason under" --root "$r"
+
+# Both PR 3435 threads (burndown.sh lines 277 and 278 at 46677a499) point at this
+# one statement.
+r=$(mkcase ISSUE_pr3435_burndown_a)
+put "$r" bin/lib/a.sh <<'EOF'
+        wt_map="$(jq -r '.items[]
+            | select((.slug | type) == "string")
+            | "\(.slug)\t\(.issue_num)"' \
+            "$BD_REPORTS_DIR"/burndown-batch-*.json 2>/dev/null)" || true
+EOF
+run_case ISSUE_pr3435_burndown_a 1 "$F" --root "$r"
+
+r=$(mkcase ISSUE_pr3435_burndown_b)
+put "$r" bin/lib/a.sh <<'EOF'
+    if [ "$wt_have_ledger" -eq 1 ]; then
+        wt_map="$(jq -r '.items[]
+            | select((.slug | type) == "string")
+            | "\(.slug)\t\(.issue_num)"' \
+            "$BD_REPORTS_DIR"/burndown-batch-*.json 2>/dev/null)" || true
+    fi
+EOF
+run_case ISSUE_pr3435_burndown_b 1 "$F" --root "$r"
+
+# bin/fleet-status at 6d72ef879: jq named through a variable, files through "$@".
+r=$(mkcase ISSUE_pr3550_fleet_status)
+put "$r" bin/lib/a.sh <<'EOF'
+    rows="$("$JQ_BIN" -rs '
+        [.[] | select(type == "object" and (.session_id // "") != "")]
+        | sort_by(.priority // 9, .paused_at // 0) | .[]
+        | [.session_id, (.runner // "?"), (.resume_cwd // ""), (.reason // ""),
+           (.window // ""), (.resets_at // "" | tostring), (.paused_at // "" | tostring),
+           (.stuck // false | tostring), (.resuming_pid // "" | tostring)]
+        | join("\u001f")' "$@" 2>/dev/null)"
+EOF
+run_case ISSUE_pr3550_fleet_status 1 "$F" --root "$r"
+
+r=$(mkcase per_file_loop)
+put "$r" bin/lib/a.sh <<'EOF'
+    for f in "$d"/*.json; do jq -r .a "$f" 2>/dev/null; done
+EOF
+run_case per_file_loop 0 "" --root "$r"
+
+r=$(mkcase loud_bd_die)
+put "$r" bin/lib/a.sh <<'EOF'
+        live_cost="$(jq -s "$live_def"' | map(.cost // 0) | add // 0' "${after_files[@]}")" \
+            || bd_die 3 "cannot read --after ledgers"
+EOF
+run_case loud_bd_die 0 "" --root "$r"
+
+r=$(mkcase procsub_loud)
+put "$r" bin/lib/a.sh <<'EOF'
+    while read -r x; do :; done < <(jq -s -r '[.[].items[] | .issue_num] | unique[]' "${after_files[@]}")
+EOF
+run_case procsub_loud 0 "" --root "$r"
+
+r=$(mkcase tolerant_filter)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -r '(.items // [])[]? | .a' "$d"/*.json 2>/dev/null
+EOF
+run_case tolerant_filter 0 "" --root "$r"
+
+r=$(mkcase valid_marker)
+put "$r" bin/lib/a.sh <<'EOF'
+    jq -rs '.[]' "$dir"/*.json 2>/dev/null  # jq-multi-file-ok: drain order tolerates one missing marker
+EOF
+run_case valid_marker 0 "" --root "$r"
+
+r=$(mkcase star_in_filter)
+put "$r" bin/lib/a.sh <<'EOF'
+    since="$(jq -rn --argjson d 3 '($d * 86400) | todate' 2>/dev/null)"
+EOF
+run_case star_in_filter 0 "" --root "$r"
+
+r=$(mkcase pjq_other_tool)
+put "$r" bin/lib/a.sh <<'EOF'
+    pjq -s . "$d"/*.json 2>/dev/null || true
+EOF
+run_case pjq_other_tool 0 "" --root "$r"
+
+r=$(mkcase comment_line)
+put "$r" bin/lib/a.sh <<'EOF'
+    # jq -s . "$d"/*.json 2>/dev/null || true
+EOF
+run_case comment_line 0 "" --root "$r"
+
+r=$(mkcase test_harness_excluded)
+put "$r" bin/test-foo <<'EOF'
+#!/usr/bin/env bash
+    jq -rs 'sort_by(.priority, .paused_at) | .[].session_id' "$dir"/*.json 2>/dev/null
+EOF
+run_case test_harness_excluded 0 "" --root "$r"
+
+r=$(mkcase fixtures_excluded)
+put "$r" bin/fixtures/x.sh <<'EOF'
+    jq -rs 'sort_by(.priority, .paused_at) | .[].session_id' "$dir"/*.json 2>/dev/null
+EOF
+run_case fixtures_excluded 0 "" --root "$r"
+
+r=$(mkcase usage_unknown_flag)
+run_case usage_unknown_flag 2 "usage:" --root "$r" --bogus
+
+r="$T/nobin"; mkdir -p "$r/tools"; printf '#!/usr/bin/env bash\necho ok\n' > "$r/tools/x.sh"
+run_case anchor_missing_no_bin 2 "anchor missing: bin/" --root "$r"
+
+r="$T/empty"; mkdir -p "$r/bin"; echo hi > "$r/bin/README.txt"
+run_case empty_scan 2 "no shell or workflow file" --root "$r"
+
+run_case help 0 "usage:" --help
+
+[ "$fail" -eq 0 ] || exit 1
+echo "all cases passed"

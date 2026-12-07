@@ -36,13 +36,13 @@ UNKNOWN_ICON = ICON_BROKEN
 # (header, hover text). Emoji headers keep the table narrow; the hover text says what each means.
 COLUMN_HEADS = (("#️⃣", "PR number"), ("💡", "What the PR is for"), ("🧪", "Tests"),
                 ("💬", "Comments"), ("📋", "Bot review"), ("↩️", "Easy undo"),
-                ("🆗", "Your OK"), ("Your call", ""))
+                ("Your call", ""))
 COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
-# (note key, css class), in the order the five status columns appear.
+# (note key, css class), in the order the four status columns appear.
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
-                ("easy_undo", "c-undo"), ("your_ok", "c-ok"))
+                ("easy_undo", "c-undo"))
 CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "fidelity-evidence", "live-run", "worktree", "Owner approvals")
+               "fidelity-evidence", "live-run", "worktree")
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f != "fidelity-evidence")
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -51,18 +51,15 @@ SHA_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-
 READY_RE = re.compile(r"^READY\b")
 VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 FIDELITY_STALE_RE = re.compile(r"\s*\(computed for head [^)]*\)")
-APPROVAL_HEAD_RE = re.compile(r"\bhead [0-9a-f]{7} ")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger|fidelity-evidence"
-                      r"|live-run|worktree|Owner approvals): ?(.*)$")
+                      r"|live-run|worktree): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
                    r" real-failures: (?P<real>.*?) \| owner-gates: (?P<gates>.*)$")
-APPROVAL_ROW_RE = re.compile(r"^  \d+\. .* (?P<mode>approve|fix-first) head [0-9a-f]{7,40}"
-                             r" \((?P<state>PR head unchanged|PR head moved past it)\)\s*$")
 VISUAL_URL_RE = re.compile(r'^https://a-jay85\.github\.io/IBL5/[^\s"<>]*$')
 MD_LINK_TARGET_RE = re.compile(r"\]\(https://(?:github\.com/a-jay85/IBL5/pull/\d+"
                                r"|a-jay85\.github\.io/IBL5/[^\s()]*)\)")
@@ -70,7 +67,7 @@ PR_URL = "https://github.com/a-jay85/IBL5/pull/{}"
 
 ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you", "title", "why_next", "call", "notes",
               "does", "undo", "risks", "options", "recommend"}
-NOTE_KEYS = {"tests", "comments", "bot_review", "easy_undo", "your_ok"}
+NOTE_KEYS = {"tests", "comments", "bot_review", "easy_undo"}
 REQUIRED_WHEN_CALL = ("title", "call", "does", "undo", "options", "recommend")
 FLAGS = ("--judgment", "--out", "--format")
 FORMATS = ("html", "markdown")
@@ -413,17 +410,11 @@ def map_comments(value: object, note: str) -> Cell:
 def map_bot_review(value: object, live_run_active: bool, note: str) -> Cell:
     if not isinstance(value, str):
         return unknown_cell()
-    banner, status = "", ""
-    if value != "none":
-        banner, sep, status = value.rpartition(" | ")
-        if not sep or not (status == "CURRENT" or status.startswith("STALE")):
-            return unknown_cell()
+    banner = VERDICT_STALE_RE.sub("", value)
     if live_run_active:
         return Cell(ICON_RUNNING, "")
     if value == "none":
         return Cell(ICON_BROKEN, note or "No review yet")
-    if status.startswith("STALE"):
-        return Cell(ICON_RISKY, note or "Review is stale")
     if READY_RE.search(banner):
         return FINE
     return Cell(ICON_BROKEN, note or "Not ready")
@@ -439,22 +430,6 @@ def map_easy_undo(value: object, note: str) -> Cell:
     if value == "missing":
         return Cell(ICON_RISKY, note or "Risk not stated")
     return Cell(ICON_RISKY, note or "Risk unclear")
-
-
-def map_your_ok(value: object, lines: List[str], note: str) -> Cell:
-    if value == "none":
-        return Cell("", "none")
-    if value != "":
-        return unknown_cell()
-    approvals = [m for m in (APPROVAL_ROW_RE.match(line) for line in lines) if m]
-    if not approvals:
-        return unknown_cell()
-    if any(line.strip().startswith("amendment: MISSING") for line in lines):
-        return Cell(ICON_BROKEN, note or "Scope not recorded")
-    last = approvals[-1]
-    if last.group("mode") == "approve" and last.group("state") == "PR head unchanged":
-        return FINE
-    return Cell(ICON_RUNNING, "")
 
 
 # --- row model ------------------------------------------------------------------
@@ -484,8 +459,6 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         "comments": map_comments(values.get("threads"), notes.get("comments", "")),
         "bot_review": map_bot_review(values.get("verdict"), live_run_active, notes.get("bot_review", "")),
         "easy_undo": map_easy_undo(values.get("merge-danger"), notes.get("easy_undo", "")),
-        "your_ok": map_your_ok(values.get("Owner approvals"), extra.get("Owner approvals", []),
-                               notes.get("your_ok", "")),
     }
     any_unknown = (
         any(values.get(name) is None or values.get(name) is UNKNOWN for name in REQUIRED_FIELDS)
@@ -546,11 +519,7 @@ def verdict_text(value: object) -> str:
         return "could not read"
     if value == "none":
         return "none yet"
-    banner, sep, status = VERDICT_STALE_RE.sub("", value).rpartition(" | ")
-    if not sep:
-        return status
-    status = status.replace("STALE", "stale: commits landed after the review")
-    return f"{banner}. {status.replace('CURRENT', 'current')}"
+    return VERDICT_STALE_RE.sub("", value)
 
 
 def visual_line(value: object) -> list:
@@ -600,14 +569,6 @@ def blocker_lines(row: Row) -> List[list]:
             lines.append(text_line("Plan-fidelity check: " + text))
     if row.cells["easy_undo"].icon != ICON_FINE:
         lines += merge_danger_lines(row)
-    ok = row.cells["your_ok"]
-    if ok.icon not in (ICON_FINE, ""):
-        approval_rows = row.extra.get("Owner approvals", [])
-        if approval_rows:
-            lines.append(text_line("Your earlier OK:"))
-            lines += [text_line(APPROVAL_HEAD_RE.sub("", line.strip())) for line in approval_rows]
-        else:
-            lines.append(text_line("Your earlier OK: could not read."))
     if row.held_reasons:
         lines.append(text_line("Why it's held:"))
         lines += [text_line(reason) for reason in row.held_reasons]

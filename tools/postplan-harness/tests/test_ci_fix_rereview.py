@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_rearm_after_ci_fix import _merge_count, _scenario
+from test_rearm_after_ci_fix import _ends_armed_after_disarm, _scenario
 from test_runner_replay import _actions, _audit
 
 HEAD2 = "c1" * 20
@@ -38,12 +38,14 @@ def test_ci_fix_rereview_verdict1_only_reposts_sticky_on_head(monkeypatch, tmp_p
     assert f"**Re-reviewed tree:** {HEAD2} (READY)" in stickies[-1]
 
 
-def test_ci_fix_rereview_never_arms(monkeypatch, tmp_path):
+def test_ci_fix_rereview_keeps_hold_advisory_and_ends_armed(monkeypatch, tmp_path):
+    """The re-review never clears hold 16, and the hold no longer stops the arm:
+    the run's final `_arm_open_pr` re-arms after the fix push disarmed it."""
     res, out, fx, flag, _ = _moved(
         monkeypatch, tmp_path, ci_fix_rereview={"verdict": "READY", "tree": HEAD2})
     assert res.arm.armed is False
     assert [c.number for c in res.arm.holds] == [16]
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
 
 
 def test_ci_fix_rereview_repins_existing_verdict2(monkeypatch, tmp_path):

@@ -1,6 +1,6 @@
 ---
 description: REST API architectural overview — auth, rate limiting, ETag caching, controller inventory, route table, and full per-endpoint reference.
-last_verified: 2026-11-09
+last_verified: 2026-12-06
 ---
 
 # API Guide
@@ -35,7 +35,6 @@ ibl5/classes/Api/
 │   ├── PlayerHistoryController.php
 │   ├── PlayerListController.php
 │   ├── PlayerStatsController.php
-│   ├── ReactionController.php
 │   ├── SeasonController.php
 │   ├── SourceDeletedController.php
 │   ├── SourceUpdatedController.php
@@ -91,7 +90,6 @@ All routes are registered in `ibl5/classes/Api/Router.php`.
 | `trades/{offerId}/decline` | `TradeDeclineController` |
 | `bug-pipeline/enqueue` | `EnqueueController` |
 | `bug-pipeline/thread-reply` | `ThreadReplyController` |
-| `bug-pipeline/reaction` | `ReactionController` |
 | `bug-pipeline/last-seen` | `LastSeenController` |
 | `bug-pipeline/state` | `PipelineStateController` |
 | `bug-pipeline/thread-by-pr` | `ThreadByPrController` |
@@ -547,30 +545,6 @@ Content-Type: application/json
 **Response `200`:** standard envelope; `data` fields: `matched` (bool — `true` if a bug report row was found and stamped).
 **Conditional requests:** not supported.
 **Errors:** `400 bad_request` — missing or empty `thread_id` or `message_id`.
-
-### POST /bug-pipeline/reaction
-Records a Discord reaction event; advances the bug report pipeline if the reaction is the configured approval emoji from the configured approver.
-**Auth:** API key required.
-**Path parameters:** none.
-**Request body:**
-- `message_id` (string, **required**) — Discord snowflake of the reacted-to message.
-- `emoji` (string, **required**) — the emoji character that was reacted.
-- `reactor_id` (string, **required**) — Discord snowflake of the user who reacted.
-Example request:
-```
-POST /ibl5/api/v1/bug-pipeline/reaction
-X-API-Key: <key>
-Content-Type: application/json
-
-{
-  "message_id": "<discord-snowflake>",
-  "emoji": "✅",
-  "reactor_id": "<discord-snowflake>"
-}
-```
-**Response `200`:** standard envelope; `data` fields: `advanced` (bool — `true` if the report was advanced to the next pipeline stage).
-**Conditional requests:** not supported.
-**Errors:** `400 bad_request` — missing or empty `message_id`, `emoji`, or `reactor_id`.
 
 ### POST /bug-pipeline/last-seen
 Updates the pipeline watermark for a channel to the given message ID (monotonic upsert).

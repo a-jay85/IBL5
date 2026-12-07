@@ -152,6 +152,8 @@ make_repo() {
     # The runner sources its stacked-base resolver from bin/lib/ beside it.
     mkdir -p "$repo/bin/lib"
     cp "$SCRIPT_DIR/lib/branch-base.sh" "$repo/bin/lib/branch-base.sh"
+    # The post-pr Depends-on / Golden-change guards source pr-armable.sh.
+    cp "$SCRIPT_DIR/lib/pr-armable.sh" "$repo/bin/lib/pr-armable.sh"
 
     # Initial commit on master so git merge-base resolves.
     printf 'fixture\n' > "$repo/.gitkeep"
@@ -410,6 +412,43 @@ want   "aao-7 pre-push gh error: advisory WARN" "$OUT" "WARN  check-adr-append-o
 absent "aao-7 pre-push gh error: not failed" "$OUT" "META-CHECK-FAILED: check-adr-append-only"
 [ "$RC" -eq 0 ] && pass "aao-7 exit 0" || fail "aao-7 exit 0 (got $RC)"
 rm -rf "$AAO_BODY" "$AAO_GH_FAIL" "$AAO_GH_OK"
+
+# ─── Case pbguard: post-pr Depends-on / Golden-change guards ─────────────────
+# pbguard_run <changed-path> <body> <env-assignments...>; sets OUT/RC.
+pbguard_run() {
+    local path="$1" body="$2"; shift 2
+    local bf; bf=$(mktemp); printf '%s\n' "$body" > "$bf"
+    REPO=$(make_repo "$FIXTURE_WORKFLOW_ALL"); BASE=$(get_base "$REPO")
+    mkdir -p "$(dirname "$REPO/$path")"; printf 'x\n' > "$REPO/$path"
+    git -C "$REPO" add .; git -C "$REPO" commit -q -m x
+    run_check_both env "$@" "$REPO/bin/run-meta-checks-local" --self-test-hook "$REPO" \
+        --base "$BASE" --stage post-pr --pr 99993 --body-file "$bf"
+    OUT="$_LAST_OUT"; RC="$_LAST_RC"; rm -rf "$REPO" "$bf"
+}
+PBG_GH_OPEN=$(mktemp -d); PBG_GH_MERGED=$(mktemp -d)
+printf '#!/bin/sh\necho %s\n' "'{\"state\":\"OPEN\"}'" > "$PBG_GH_OPEN/gh"
+printf '#!/bin/sh\necho %s\n' "'{\"state\":\"MERGED\"}'" > "$PBG_GH_MERGED/gh"
+chmod +x "$PBG_GH_OPEN/gh" "$PBG_GH_MERGED/gh"
+GOLDEN=engine/internal/sim/testdata/golden.json
+# pbguard-1 golden file changed, no Golden-change line → hard FAIL
+pbguard_run "$GOLDEN" "body"
+want   "pbguard-1 golden no reason: FAIL" "$OUT" "META-CHECK-FAILED: pr-body-guards"
+want   "pbguard-1 golden no reason: names the fix" "$OUT" "Golden-change: <reason>"
+[ "$RC" -eq 1 ] && pass "pbguard-1 exit 1" || fail "pbguard-1 exit 1 (got $RC)"
+# pbguard-2 golden file changed with a Golden-change line → PASS
+pbguard_run "$GOLDEN" "Golden-change: reseeded after the TOV fix"
+want   "pbguard-2 golden with reason: PASS" "$OUT" "PASS  pr-body-guards"
+# pbguard-3 plain change, no markers → PASS (the OPEN gh shim is never consulted)
+pbguard_run "changed.txt" "body" PATH="$PBG_GH_OPEN:$PATH"
+want   "pbguard-3 plain change: PASS" "$OUT" "PASS  pr-body-guards"
+# pbguard-4 Depends-on an open PR → hard FAIL naming it
+pbguard_run "changed.txt" "Depends-on: #4242" PATH="$PBG_GH_OPEN:$PATH"
+want   "pbguard-4 open dependency: FAIL" "$OUT" "META-CHECK-FAILED: pr-body-guards"
+want   "pbguard-4 open dependency: named" "$OUT" "depends-on:#4242"
+# pbguard-5 Depends-on a merged PR → PASS
+pbguard_run "changed.txt" "Depends-on: #4242" PATH="$PBG_GH_MERGED:$PATH"
+want   "pbguard-5 merged dependency: PASS" "$OUT" "PASS  pr-body-guards"
+rm -rf "$PBG_GH_OPEN" "$PBG_GH_MERGED"
 
 # ─── Case l: bidirectional CI-parity assertion ────────────────────────────────
 # Extract bin/<name> from the real workflow's run: blocks only (not comments).

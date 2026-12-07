@@ -41,14 +41,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, fidelity_evidence, fix_round,gatefix, gitutil, heldmarker, history_shape, holdrepeat, how_to_revert, llm_calls,
+from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, fidelity_evidence, fix_round,gatefix, gitutil, history_shape, holdrepeat, how_to_revert, llm_calls,
                      manual_rows, manual_testing, metafix, nit_round, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
                      reviewcache, same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import fidelity_delta
+from harness import labels
+from harness import body_edits
 from harness import conflict, conflict_report, fidelity_filefix
 from harness import armable as _armable_mod
-from harness import approval_ledger
-from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
@@ -82,7 +82,6 @@ from harness.classify import (BACKLOG_REPO, render_merge_digest,
 from harness.gate_backtest import upsert_gate_backtest
 from harness import merge_danger
 from harness import savedline
-from harness import plan_hold_label
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import removed_guards
 from harness import removed_guard_fix
@@ -90,7 +89,6 @@ from harness import owner_intent
 from harness import second_review
 from harness import unplanned_scope
 from harness.gate_backtest_replay import gate_backtest_result
-from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
@@ -543,7 +541,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             ok, why, ro_pr, ro_hold = _rebase_only_gate(
                 git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan=plan)
             if ok:
-                return _rebase_only(res, git, ro_pr, ro_hold, worktree, diff, log, out_dir,
+                return _rebase_only(res, git, gh, ro_pr, ro_hold, worktree, diff, log, out_dir,
                                     slug=slug, live=live, state_dir=state_dir, plan=plan)
 
         if red_ci_rescue:
@@ -554,10 +552,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       log, out_dir, slug=slug, live=live,
                                       state_dir=state_dir, plan=plan, mode=mode,
                                       fixture=fixture, run_started=run_started)
-
-        if _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log,
-                              diff_body=diff, worktree=worktree):
-            return _finish(res, out_dir)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
@@ -622,8 +616,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             log(f"phase2: pr_create intent recorded (title={copy['title']!r})")
         res.pr_number = pr
         state.checkpoint("pr-open", res)
-        if live:
-            plan_hold_label.sync(gh, pr, plan, log)
         if live and pr and sha:
             bg_ci = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                                    verify_head=True)
@@ -927,51 +919,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             log(f"phase5.0 conformance (post-remediation): {unresolved or 'clean'}"
                 + (f" resolved={resolutions}" if resolutions else ""))
 
-        # ---- Phase 4.5b: this run's own review threads -----------------
-        # They exist only after the join above. One round: fix-or-decline, then a
-        # delta re-review whose new findings stay open under condition (11).
-        def _delta_review(delta):
-            nonlocal cls, meta, cache_key, cache_files
-            n, cls, meta, cache_key, cache_files = _same_run_delta_review(
-                review_phase, meta, cls, plan, git, gh, res, delta, worktree, master_sha, log)
-            return n
-        head_before_45b = git.head()
-        sr = same_run_threads.run_same_run_pass(
-            gh, llm, git, worktree or ".", pr, pre_posting_ids, out_dir, log,
-            commit=lambda msg: _commit_with_gate_fix(
-                git, worktree, msg, log, phase="phase4.5b", llm=llm, res=res, ledger=True),
-            push=lambda: _push_with_gate_fix(git, log, "phase4.5b", llm=llm,
-                                             worktree=worktree, out_dir=out_dir,
-                                             res=res, gh=gh,
-                                             pr=(pr if isinstance(git, LiveGit) else None)),
-            outcome_log_path=os.path.join(_state_dir(out_dir, live, state_dir), outcome_log.LOG_BASENAME),
-            review_delta=_delta_review)
-        if sr.get("found") or sr.get("error"):
-            res.thread_ingestion["same_run"] = sr
         # Cycle marker: a run that logged no phase4.5 outcome still counts as one review cycle.
         outcome_log.record_cycle_marker(
             os.path.join(_state_dir(out_dir, live, state_dir), outcome_log.LOG_BASENAME),
             pr, cycle_since, log, pipeline="harness")
-        res.findings, res.scored_findings = same_run_threads.prune_findings(
-            res.findings, res.scored_findings, same_run_threads.dispositioned_keys(sr))
-        res.degraded_agents = list(res.degraded_agents) + [
-            p for p in same_run_threads.delta_degraded(sr) if p not in res.degraded_agents]
-        if git.head() != head_before_45b:
-            sha = git.head()
-            files = git.changed_files()
-            conf_files = git.conformance_files()
-            diff = git.diff_vs_base()
-            resolutions = {}
-            unresolved = conformance.check(plan, conf_files, diff, phase5_status=phase5,
-                                           resolutions=resolutions,
-                                           pr_body=gh.pr_body() or body,
-                                           read_file=git.read_worktree_file)
-            res.unresolved_conformance = unresolved
-            _write_conformance_handoff(out_dir, unresolved)
-            log(f"phase5.0 conformance (post-same-run-fix): {unresolved or 'clean'}"
-                + (f" resolved={resolutions}" if resolutions else ""))
-            _repin_fidelity_after_same_run(llm, git, gh, out_dir, worktree, plan, master_sha,
-                                           body, pr, sha, res, log)
 
         def _evaluate_arm(log_suffix=""):
             # Phases 6.7..6.5 as one re-callable unit: the fix round re-runs it on the new head,
@@ -1113,9 +1064,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 # replay-only seam for condition (15): live mode never reads this path
                 inputs.failed_checks = sorted(set((fixture or {}).get("red_ci_checks") or []))
             _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, log)
-            # Before the preview, so a cleared PR still reaches the add-only safety verdict.
-            inputs = second_review.review_pass(inputs, pr, git.head_tree, git.diff_vs_base, plan,
-                                               log, second_review.spawner(llm, worktree))
             preview = evaluate(inputs)
             if not preview.holds:
                 # only spend the add-only safety verdict when deterministic checks pass
@@ -1225,8 +1173,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     packet = fidelity.build_packet(
                         out_dir, master_sha, git.head_tree(), plan, git.diff_vs_base(review.ref), body, pr,
                         phase4b_ran=getattr(res, "phase4b_code_ran", False),
-                        worktree=worktree or ".", packet_name="fidelity-packet-fix-round",
-                        plan_text=_backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[1])
+                        worktree=worktree or ".", packet_name="fidelity-packet-fix-round")
                 except HarnessError as e:
                     log(f"phase6.5-fix: fidelity packet failed ({e.kind})")
                     return {"ran": False, "reason": "packet-failed"}
@@ -1368,9 +1315,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug,
                                 out_dir, review_phase.gates(cls), log,
                                 body_hash=reviewcache.body_hash_of(copy["summary_md"]))
-        if (live or state_dir is not None) and res.hold_repeat is None:
-            res.hold_repeat = _record_hold_repeat(res, decision, slug, worktree,
-                                                  _state_dir(out_dir, live, state_dir), log)
         if ((live or state_dir is not None)
                 and (res.fix_round or {}).get("status") in ("no-change", "accepted", "rejected")):
             holdrepeat.record_fix_round(
@@ -1471,16 +1415,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 except Exception as exc_:  # evidence must never touch the run
                     log(f"phase6.5: fidelity evidence skipped ({type(exc_).__name__})")
         if live and pr:
-            # After the posted verdict (the carry reads it) and before arming.
-            inputs, decision = _rearm_after_carry(
-                gh, git, llm, log, res, inputs, decision, worktree=worktree, pr=pr, plan=plan,
-                slug=slug, state_dir=_state_dir(out_dir, live, state_dir),
-                post_sticky=_post_sticky, ci_line=ci_line)
-        if decision.armed:
+            _file_unfixed_findings(gh, res, inputs, pr, log)
+            _write_golden_change_line(gh, git, inputs, pr, log)
+        if pr:
+            # Post-plan arms every PR it opens. `decision` stays an advisory record:
+            # required CI checks (and human-signoff for a UI diff) decide the merge.
             gh.pr_merge_auto(pr)
-        elif pr:
-            # A held run is newer evidence than any arm, hand-set ones included.
-            gh.pr_disable_auto_merge(pr)  # held-run disarm
         state.checkpoint("arm", res)
 
         if res.degraded_agents:
@@ -1489,8 +1429,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 note = ("\n\n## Review Unavailable\n\n"
                         "The compiled post-plan harness could not parse the reply from: "
                         + ", ".join(res.degraded_agents)
-                        + ". Those checks did not run; auto-merge was not armed. "
-                          "Re-run the review or review this PR by hand before merging.\n")
+                        + ". Those checks did not run. Auto-merge is armed, so required "
+                          "CI checks decide the merge. Review this PR by hand if those "
+                          "checks matter here.\n")
                 gh.pr_edit_body(pr, current + note)
 
         # ---- Phase 7/8: CI watch + confirm -----------------------------
@@ -1523,9 +1464,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         log(f"phase7 ci: exit={outcome.exit_code} failed={outcome.failed} ({outcome.evidence})")
 
         # Phase 7 fix loop: runs after Phase 6.5 arming has executed. `_ci_fix_loop` never
-        # reads or writes `decision`. Its `before_push` hook disarms an armed PR.
-        # `_rearm_after_ci_fix` (held runs) and `_recheck_armed_after_fix` (armed runs)
-        # are the only places Phase 7 may replace it. Replay enters only when the fixture scripts the
+        # reads or writes `decision`. Its `before_push` hook disarms the PR, so nothing
+        # merges between a fix push and its CI run. `_rearm_after_ci_fix` re-arms it, and
+        # `_arm_open_pr` re-arms a run whose fix loop ends red. `_rearm_after_ci_fix`
+        # is the only place Phase 7 may replace `decision`. Replay enters only when the fixture scripts the
         # re-watches, so every legacy red-CI fixture keeps its pass-through.
         fix_loop_ran = False
         fix_enabled = ("ci_fix_rewatch" in (fixture or {}) if mode == "replay"
@@ -1533,7 +1475,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         fix_push_disarmed: list[bool] = []
 
         def _disarm_before_fix_push() -> None:
-            if decision.armed and pr and not fix_push_disarmed:
+            if pr and not fix_push_disarmed:
                 gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
                 still_armed = getattr(gh, "pr_auto_merge_armed", None)
                 if still_armed is not None and still_armed(pr):
@@ -1563,7 +1505,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 f"failed={outcome.failed}")
             fix_loop_ran = True
 
-        if fix_loop_ran and outcome.exit_code == 0 and not decision.armed and pr:
+        if fix_loop_ran and outcome.exit_code == 0 and pr:
             decision = _rearm_after_ci_fix(
                 git, gh, llm, log, res, state, inputs, decision, outcome,
                 worktree=worktree, pr=pr, sha=sha, live=live, fixture=fixture,
@@ -1573,11 +1515,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                                body, pr, sha, res, log):
                 _post_sticky(decision, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
                              "plan fidelity re-reviewed on the head tree", "phase7 re-review")
-        elif fix_loop_ran and decision.armed and pr:
-            decision = _recheck_armed_after_fix(
-                git, gh, log, res, state, inputs, decision, live=live, fixture=fixture,
-                pr=pr, sha=sha, post_sticky=_post_sticky,
-                disarmed=bool(fix_push_disarmed))
 
         if _should_resolve_behind(live, pr, decision, outcome):
             sha, outcome = _resolve_behind(git, gh, log, res, worktree, pr, sha,
@@ -1588,7 +1525,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
 
-        res.terminal = _compute_terminal(res, decision.armed)
+        # A run whose fix loop ends red, or whose re-arm refused, still ends armed.
+        arm_ok = _arm_open_pr(gh, pr, log) is not False
+        res.terminal = _compute_terminal(res, bool(pr) and arm_ok)
 
         # ---- Phase 10: preview environment ------------------------------
         log("phase10: preview environment skipped — headless harness")
@@ -1755,7 +1694,7 @@ def _mark_notes_round_remediation(fid: dict) -> None:
 
 def _notes_body_round(llm, git, gh, out_dir, worktree, plan, master_sha, pr, res,
                       prior_verdict_path, findings, round_num, log):
-    """One PR-body-only pass for a READY WITH NOTES verdict whose notes are all pr-copy.
+    """One PR-body-only pass for a READY WITH NOTES verdict with notes that include pr-copy notes.
 
     ("READY", verdict_path) on a passed bounded recheck; (None, None) otherwise. On
     (None, None) the PR body reads what the READY WITH NOTES review read."""
@@ -1770,46 +1709,70 @@ def _notes_body_round(llm, git, gh, out_dir, worktree, plan, master_sha, pr, res
     if not raw_before or prior_body is None:
         rec["outcome"] = "body-unreadable"
         return None, None
-    fixed = fidelity.fix_pr_copy_notes(llm, raw_before, findings, out_dir,
-                                       round_num=round_num, log=log)
-    if fixed is None:
-        rec["outcome"] = "fix-unavailable"
+    if body_edits.protected_spans(raw_before) is None:
+        rec["outcome"] = "machine-block-unbalanced"
+        log("phase5.5 notes round: a machine marker pair in the body is unbalanced; body left as is")
         return None, None
-    fixed, restored = restore_manual_testing_section(fixed, raw_before)
-    if restored:
-        log("phase5.5 notes round: reverted fixer edit to ## Manual Testing")
-    if _protected_lines_dropped(raw_before, fixed):
-        rec["outcome"] = "protected-line-dropped"
-        log("phase5.5 notes round: fixer dropped a heading or marker line; body left as is")
-        return None, None
-    body = strip_change_blocks(fixed)
-    body = _apply_backlog_closes(body, plan, log)
-    body = _upsert_no_adr_markers(body, plan)
     name_status = name_status_text(git.diff_vs_base())
-    gh.pr_edit_body(pr, body)
-    # try/finally (no BaseException handler): any error, a UsagePause included,
-    # restores the original body and still propagates unchanged.
-    recheck_done = False
-    try:
-        v_n, _tree, path_n, reason = fidelity.body_recheck(
-            llm, git, out_dir, worktree or ".", plan, master_sha, body, prior_body,
-            pr, prior_verdict_path, name_status,
-            res.fidelity.get("plan_hash"), _plan_hash(plan),
-            round_num=round_num, log=log, notes=findings)
-        recheck_done = True
-    finally:
-        if not recheck_done:
-            rec["outcome"] = "recheck-raised"
-            try:
-                gh.pr_edit_body(pr, raw_before)
-            except Exception as restore_err:  # keep the original error visible
-                log(f"phase5.5 notes round: body restore failed after recheck error: {restore_err}")
-    if v_n == "READY":
-        rec["outcome"] = "ready"
-        return v_n, path_n
-    rec["outcome"] = reason or "recheck-declined"
-    gh.pr_edit_body(pr, raw_before)
-    log(f"phase5.5 notes round: recheck declined ({rec['outcome']}); body restored, notes file as before")
+    evidence: dict = {}
+    for attempt in (0, 1):
+        rec["attempts"] = attempt + 1
+        edits = fidelity.fix_pr_copy_notes(
+            llm, raw_before, findings, out_dir, round_num=round_num, name_status=name_status,
+            retry_evidence=evidence or None, attempt=attempt, log=log)
+        if edits is None:
+            rec["outcome"] = "fix-unavailable"
+            return None, None
+        fixed, why = body_edits.apply_edits(raw_before, edits)
+        if fixed is None:
+            rec["outcome"] = f"edit-refused:{why}"
+            log(f"phase5.5 notes round: edit set refused ({why}); body left as is")
+            return None, None
+        added = body_edits.added_comment_markers(raw_before, fixed)
+        if added:
+            rec["outcome"] = "bypass-marker-added"
+            log(f"phase5.5 notes round: edits added {len(added)} HTML comment(s); body left as is")
+            return None, None
+        fixed, restored = restore_manual_testing_section(fixed, raw_before)
+        if restored:
+            log("phase5.5 notes round: reverted fixer edit to ## Manual Testing")
+        if _protected_lines_dropped(raw_before, fixed):
+            rec["outcome"] = "protected-line-dropped"
+            log("phase5.5 notes round: fixer dropped a heading or marker line; body left as is")
+            return None, None
+        body = strip_change_blocks(fixed)
+        body = _apply_backlog_closes(body, plan, log)
+        body = _upsert_no_adr_markers(body, plan)
+        gh.pr_edit_body(pr, body)
+        evidence = {}
+        # try/finally (no BaseException handler): any error, a UsagePause included,
+        # restores the original body and still propagates unchanged.
+        recheck_done = False
+        try:
+            v_n, _tree, path_n, reason = fidelity.body_recheck(
+                llm, git, out_dir, worktree or ".", plan, master_sha, body, prior_body,
+                pr, prior_verdict_path, name_status,
+                res.fidelity.get("plan_hash"), _plan_hash(plan),
+                round_num=round_num, log=log, notes=findings,
+                evidence=evidence, attempt=attempt)
+            recheck_done = True
+        finally:
+            if not recheck_done:
+                rec["outcome"] = "recheck-raised"
+                try:
+                    gh.pr_edit_body(pr, raw_before)
+                except Exception as restore_err:  # keep the original error visible
+                    log(f"phase5.5 notes round: body restore failed after recheck error: {restore_err}")
+        if v_n == "READY":
+            rec["outcome"] = "ready"
+            return v_n, path_n
+        rec["outcome"] = reason or "recheck-declined"
+        gh.pr_edit_body(pr, raw_before)  # restore after decline
+        log(f"phase5.5 notes round: recheck declined ({rec['outcome']}); body restored")
+        if not evidence:
+            break
+        if attempt == 0:
+            log("phase5.5 notes round: retrying once with the recheck evidence")
     return None, None
 _MAX_BEHIND_RETRIES = 3
 _DEP_CATCHUP_KEY = 9   # lost-work key outside the 1..3 push/BEHIND attempt keys
@@ -3240,13 +3203,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
     # The downgrade runs first, as in Phase 6.5: the seat and the add-only safety verdict
     # must both see the posted word.
     _apply_kept_downgrade(new, res, git, gh, worktree, plan, master_sha, pr, log)
-    nd = evaluate(new)
-    preview = nd
-    if preview.second_review_candidates:
-        # Before the preview, so a cleared PR still reaches the add-only safety verdict.
-        new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,
-                                        second_review.spawner(llm, worktree))
-        preview = evaluate(new)
+    preview = evaluate(new)
     if not preview.holds:
         verdict = llm.call("safety-verdict", "haiku",
                            llm_calls.safety_verdict_prompt(new.classification, new.pr_title,
@@ -3260,58 +3217,139 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
                                                    for c in nd.holds)))
     res.rearm = {"outcome": "armed" if nd.armed else "held", "post_fix_meta_rc": rc,
                  "holds": [c.number for c in nd.holds]}
-    if ((live or state_dir is not None)
-            and holdrepeat.structural_key(nd.conditions)
-            != holdrepeat.structural_key(decision.conditions)):
-        # armed -> observe() clears the record and the held marker; a different hold set ->
-        # a fresh record (and marker clear). Same set -> leave Phase 6.5's record alone, so a
-        # single run never sends a second repeat DM.
-        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log)
     if callable(post_sticky):
         post_sticky(nd, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
-                        "arming re-evaluated on the reviewed tree", "phase7 re-arm")
-    if nd.armed:
-        gh.pr_merge_auto(pr)          # AFTER the sticky re-post: merge-digest-notify reads the last marker
+                        "review notes re-evaluated on the reviewed tree", "phase7 re-arm")
+    # The holds above are advisory; the fix push disarmed the PR, so arm it again.
+    gh.pr_merge_auto(pr)          # AFTER the sticky re-post: merge-digest-notify reads the last marker
     state.checkpoint("arm", res)
     return nd
 
 
-_FIX_PUSH_HOLD = "phase7 fix loop moved the branch past the reviewed tree"
-
-
-def _recheck_armed_after_fix(git, gh, log, res, state, inputs, decision, *, live, fixture,
-                             pr, sha, post_sticky, disarmed):
-    """Phase 7: an armed PR whose fix loop pushed, or moved the reviewed tree, ends held.
-
-    The rule `_rearm_after_ci_fix` applies to a held PR, applied to an armed one: review,
-    conformance and fidelity evidence covers the Phase 6.5 tree only (backlog#2069).
-    """
-    cur_tree = git.head_tree()
-    if not live and (fixture or {}).get("current_tree"):
-        cur_tree = fixture["current_tree"]        # replay-only seam, parity with Phase 6.5
-    if not disarmed:
-        if cur_tree == inputs.current_tree:
-            log("phase7 armed recheck: no fix push and the tree is unchanged, stays armed")
-            return decision
-        gh.pr_disable_auto_merge(pr)      # the tree moved without a fix-loop push
-    held = evaluate(dataclasses.replace(
-        inputs, current_tree=cur_tree,
-        reviewer_arming_holds=[*inputs.reviewer_arming_holds, _FIX_PUSH_HOLD]))
-    res.arm = held
-    res.rearm = {"outcome": "disarmed-fix-push", "tree_65": inputs.current_tree,
-                 "tree_now": cur_tree}
-    log(f"phase7 armed recheck: HELD, HEAD tree {inputs.current_tree[:12]} -> "
-        f"{cur_tree[:12]}; hold (21) stands")
-    if callable(post_sticky):
-        post_sticky(held, f"CI: fix loop moved {(sha or '')[:8]} past the reviewed tree; "
-                          "auto-merge is off", "phase7 armed recheck")
-    state.checkpoint("arm", res)
-    return held
-
-
 def _should_resolve_behind(live: bool, pr, decision, outcome) -> bool:
-    """Call-site predicate for the Phase 7 BEHIND-resolution entry guard."""
-    return bool(live and pr and decision.armed and outcome.exit_code == 0)
+    """Call-site predicate for the Phase 7 BEHIND-resolution entry guard.
+
+    Every opened PR is armed, so `decision` no longer gates it.
+    """
+    return bool(live and pr and outcome.exit_code == 0)
+
+
+UNFIXED_FINDINGS_LABEL = "maintenance"
+PR_URL_PREFIX = "https://github.com/a-jay85/IBL5/pull/"
+GOLDEN_LINE_RE = re.compile(r"^[ \t]*golden-change:", re.IGNORECASE | re.MULTILINE)
+GOLDEN_PLAN_TOKENS = ("golden-snapshot", "golden-new", "trace-pinned")
+
+
+_UNPLANNED_SCOPE_LEAD_RE = re.compile(
+    r"^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:\[[A-Za-z-]+\]\s+)*\[unplanned-scope\](?=\s|$)")
+
+
+def _unfixed_finding_items(res: RunResult, inputs) -> list[str]:
+    """Important review findings left after the fix round and nit round, plus the selected
+    fidelity verdict's blocking findings when it is NOT READY.
+
+    Nits and pre-existing findings stay in the PR comment only. So do `[unplanned-scope]`
+    fidelity findings: they say the plan did not list a change, which is no defect to file.
+    """
+    items = [f"`{f.path}:{f.line}`: {' '.join(str(f.body).split())}"
+             for f in (res.findings or [])
+             if getattr(f, "label", None) not in labels.NON_HOLDING_LABELS]
+    fid = res.fidelity or {}
+    selected, source = select_fidelity_verdict(
+        inputs.fidelity_verdict, inputs.fidelity_verdict_2,
+        inputs.fidelity_tree_2, inputs.current_tree)
+    if selected == "NOT READY":
+        path = second_review.selected_fidelity_path(source, fid, res.pr_number)
+        if path:
+            items += [f"Plan fidelity: {' '.join(t.split())}"
+                      for t in fidelity.blocking_finding_texts(path)
+                      if not _UNPLANNED_SCOPE_LEAD_RE.match(t)]
+    return items
+
+
+def _file_unfixed_findings(gh, res: RunResult, inputs, pr, log) -> int | None:
+    """File (or refresh) one backlog issue holding this PR's unfixed findings.
+
+    No items means no issue. A failed filing logs and never blocks arming: the
+    findings comment on the PR already holds them.
+    """
+    try:
+        items = _unfixed_finding_items(res, inputs)
+    except Exception as exc:  # advisory: never blocks the arm
+        log(f"phase6.5 unfixed findings: unreadable ({type(exc).__name__}: {exc})")
+        return None
+    if not items:
+        return None
+    title = f"Unfixed review findings from PR #{pr}"
+    body = (f"{PR_URL_PREFIX}{pr}\n\n"
+            "Post-plan armed this PR with these review findings still open. "
+            "Each one is advisory.\n\n" + "\n".join(f"- {i}" for i in items) + "\n")
+    try:
+        n = gh.followup_upsert(title, body, UNFIXED_FINDINGS_LABEL)
+    except Exception as exc:  # advisory: never blocks the arm
+        log(f"phase6.5 unfixed findings: filing FAILED ({type(exc).__name__}: {exc})")
+        return None
+    log(f"phase6.5 unfixed findings: {len(items)} item(s) in backlog issue {n}")
+    return n
+
+
+def _golden_change_reason(inputs, branch: str) -> str | None:
+    """The `Golden-change:` reason post-plan can vouch for, or None without evidence.
+
+    Evidence is a trace-pinned lift, a parity-lane lift, or a plan `hold_trigger` in
+    GOLDEN_PLAN_TOKENS. A plan token counts on its own, as the plan's declared intent:
+    `trace-pinned` yields a reason even when its trace evidence is not "ok".
+    """
+    golden, jsb = _armable_mod._golden_flags(inputs)
+    if not (golden or jsb):
+        return None
+    if _armable_mod.trace_pinned_lifts(inputs):
+        return f"trace-pinned evidence engine/trace-evidence/{branch}.json"
+    if _armable_mod.parity_lane_lifts(inputs):
+        return f"JSB parity lane branch {branch}"
+    tokens = set(inputs.plan_hold_triggers or ())
+    for token in GOLDEN_PLAN_TOKENS:
+        if token in tokens:
+            return f"plan declares hold_trigger {token}"
+    return None
+
+
+def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
+    """Append one `Golden-change:` line to the PR body when a golden or capture file changed
+    and `_golden_change_reason` gives a reason. Meta checks' Golden-change guard reads the
+    line. With no reason nothing is written, and Meta checks stays red."""
+    try:
+        reason = _golden_change_reason(inputs, git.branch())
+        if reason is None:
+            return False
+        current = gh.pr_body() or ""
+        if GOLDEN_LINE_RE.search(current):
+            return False
+        gh.pr_edit_body(pr, current.rstrip("\n") + f"\n\nGolden-change: {reason}\n")
+    except Exception as exc:  # the guard stays red; a human adds the line
+        log(f"phase6.5 golden-change line: FAILED ({type(exc).__name__}: {exc})")
+        return False
+    log(f"phase6.5 golden-change line: written ({reason})")
+    return True
+
+
+def _arm_open_pr(gh, pr, log) -> bool:
+    """Final arm: a run that opened a PR ends armed, even when its CI fix loop ends red.
+
+    No-op without a PR or when the adapter already reports the PR armed. A failed arm
+    logs and never raises. Returns False only when the arm call failed.
+    """
+    if not pr:
+        return True
+    armed = getattr(gh, "pr_auto_merge_armed", None)
+    try:
+        if callable(armed) and armed(pr):
+            return True
+        gh.pr_merge_auto(pr)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"phase7 final arm: FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
+        return False
+    return True
 
 
 def _compute_terminal(res: RunResult, armed: bool) -> TerminalState:
@@ -3910,8 +3948,6 @@ def _partition_unplanned(work, kept_all, worktree, git, gh, plan, master_sha, bo
             _declare_kept([], None, gh, body, pr, log)   # drop a stale block
         return work, []
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
-    if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=getattr(res, "slug", ""))[0]
     work, kept, held = unplanned_scope.partition(work, ctx)
     unplanned_scope.merge_kept(kept_all, kept, (ctx or {}).get("changed_paths", ()))
     res.fidelity["held_unplanned"] = [unplanned_scope.title_of(i["text"]) for i in held]
@@ -3936,141 +3972,8 @@ def _declare_kept(kept_all, ctx, gh, body, pr, log) -> None:
         log(f"phase5.5: kept-unplanned body write failed ({e.__class__.__name__}: {e})")
 
 
-def _backed_amendments(gh, plan, pr, log, slug: str = "") -> tuple[list, str | None]:
-    """(backed owner amendments, packet plan text).
-
-    Planned: the plan's `## Owner amendments` entries backed by their comments, and the plan
-    with unbacked entries stripped. Plan-blind: the authentic fix-first approval comments,
-    and the plan-blind marker followed by those amendments. ([], None) when there is none,
-    when the plan is unreadable, when a plan may exist for `slug` (fail closed), or when the
-    comments are unreadable, so the packet reads what it read before.
-    """
-    if not (plan and getattr(plan, "found", False) and getattr(plan, "path", "")):
-        return _blind_amendments(gh, plan, pr, log, slug)
-    try:
-        with open(plan.path, encoding="utf-8") as fh:
-            text = fh.read()
-    except (OSError, ValueError) as e:
-        log(f"owner-amendments: plan unreadable ({e}); packet reads the plan file")
-        return [], None
-    if not any(unplanned_scope._AMENDMENTS_HEADING_RE.match(ln) for ln in text.splitlines()):
-        return [], text
-    entries = unplanned_scope.parse_amendments(text)
-    try:
-        comments = gh.pr_comments_json(pr)
-    except Exception as exc:  # fail closed: no entry is backed
-        log(f"owner-amendments: comments unreadable; {len(entries)} entries withheld "
-            f"from the reviewer: {exc}")
-        return [], unplanned_scope.strip_unbacked(text, [])
-    backed, unbacked = unplanned_scope.backed_amendments(entries, comments)
-    for entry, reason in unbacked:
-        log(f"owner-amendments: withheld entry {entry.comment_id} ({reason})")
-    return backed, unplanned_scope.strip_unbacked(text, backed)
-
-
-def _blind_amendments(gh, plan, pr, log, slug: str) -> tuple[list, str | None]:
-    """The plan-blind channel: the PR's own fix-first approval comments are the record."""
-    if plan is None or getattr(plan, "found", None) is not False:
-        return [], None
-    if not planfile.blind_is_clean(slug, explicit_path=os.environ.get("PLAN_FILE") or None):
-        log("owner-amendments: plan not found but one may exist; comment amendments not used")
-        return [], None
-    try:
-        comments = gh.pr_comments_json(pr)
-    except Exception as exc:  # fail closed: no amendment
-        log(f"owner-amendments: plan-blind comments unreadable; none used: {exc}")
-        return [], None
-    backed = unplanned_scope.comment_amendments(comments)
-    if not backed:
-        return [], None
-    log(f"owner-amendments: plan-blind; {len(backed)} fix-first comment(s) used as amendments")
-    return backed, unplanned_scope.blind_plan_text(fidelity.PLAN_BLIND_MARKER, backed)
-
-
-_CARRY_STATES = ("no-label", "mismatch", "no-record")
-_CARRY_POLL_S = 15
-_CARRY_TIMEOUT_S = 900
-
-
-def _try_owner_approval_carry(pr, worktree, log) -> str:
-    """Run bin/owner-approve --carry and return its last RESULT word. Never raises."""
-    tool = Path(_armable_mod.HS_CLASSIFIER).parents[1] / "owner-approve"
-    try:
-        proc = subprocess.run([str(tool), str(pr), "--carry", f"--poll={_CARRY_POLL_S}"], cwd=str(worktree),
-                              capture_output=True, text=True, timeout=_CARRY_TIMEOUT_S)
-    except Exception as exc:
-        log(f"approval carry: {type(exc).__name__}")
-        return "error"  # carry crashed: keep the dropped state
-    lines = proc.stdout.splitlines()
-    for ln in lines:
-        if ln.startswith("owner-approve: not carried:"):
-            log(ln)
-    words = [ln[len("RESULT: "):].strip() for ln in lines if ln.startswith("RESULT: ")]
-    return words[-1] if words else "error"
-
-
-def _rearm_after_carry(gh, git, llm, log, res, inputs, decision, *, worktree, pr, plan, slug,
-                       state_dir, post_sticky, ci_line):
-    """Phase 6.5: carry the owner approval onto this head once this run's verdict is posted.
-
-    `bin/owner-approve --carry` reads the posted verdict, so this runs after the first
-    post_sticky call. Returns (inputs, decision), both unchanged unless the carry succeeded.
-    """
-    if not callable(post_sticky) or inputs.owner_approval not in _CARRY_STATES:
-        return inputs, decision
-    if not any(c.number == 7 for c in decision.holds):
-        return inputs, decision  # (7) is not what holds this PR; skip the CI-record wait
-    if _try_owner_approval_carry(pr, worktree, log) != "carried":
-        return inputs, decision  # carry refused: the hold stands
-    labels = gh.pr_labels()  # the carry just added human-approved
-    plan_false = bool(plan.auto_merge_false or getattr(plan, "auto_merge_value", None) == "false")
-    new = dataclasses.replace(
-        inputs, pr_labels=labels, llm_safety_holds=[],
-        owner_approval=resolve_owner_approval(gh, git, pr, labels, worktree, plan_false,
-                                              branch=git.branch()))
-    preview = evaluate(new)
-    if preview.second_review_candidates:
-        new = second_review.review_pass(new, pr, git.head_tree, git.diff_vs_base, plan, log,
-                                        second_review.spawner(llm, worktree))
-        preview = evaluate(new)
-    if not preview.holds:
-        verdict = llm.call("safety-verdict", "haiku",
-                           llm_calls.safety_verdict_prompt(new.classification, new.pr_title, preview),
-                           schemas.validate_safety_verdict)
-        new.llm_safety_holds = verdict["holds"]
-    nd = evaluate(new)
-    res.arm = nd
-    log("phase6.5 carry re-arm: " + ("ARMED" if nd.armed else
-                                     "HELD — " + "; ".join(f"({c.number}) {c.reason or c.name}"
-                                                           for c in nd.holds)))
-    if holdrepeat.structural_key(nd.conditions) != holdrepeat.structural_key(decision.conditions):
-        res.hold_repeat = _record_hold_repeat(res, nd, slug, worktree, state_dir, log)
-    post_sticky(nd, ci_line, "phase6.5 carry")
-    return new, nd
-
-
-def _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=None):
-    """The owner-approve approval bound to the current diff, or None (fail closed)."""
-    armable = _armable_mod
-    try:
-        base_ref = f"origin/{gh.pr_base_ref()}"
-        git.fetch_base(base_ref)
-        fp = armable.current_diff_fingerprint(base_ref, "HEAD", str(worktree))
-        if fp is None:
-            log("kept-downgrade: no diff fingerprint; owner approval not consulted")
-            return None
-        comments = gh.pr_comments_json(pr)
-        approval = unplanned_scope.approval_from_comments(comments, fp)
-        if approval is None:  # carry / fix-first scope fallback
-            approval = approval_carry.harness_evidence(comments, str(worktree), git.branch(), base_ref, fp, pr_body)
-        return approval
-    except Exception as exc:  # fail closed: no approval
-        log(f"kept-downgrade: owner approval unreadable: {exc}")
-        return None
-
-
 def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, log) -> None:
-    """The one posted verdict: a NOT READY whose blockers are all owner-approved kept scope posts READY (or READY WITH NOTES). Owner evidence is a captured quote, or else a bin/owner-approve comment on the current diff that lists the item. Only the selected slot of inputs and fid["posted_verdict"] move. The verdict file, verdict_1/verdict_2 and rounds keep the reviewer's word."""
+    """The one posted verdict: a NOT READY whose blockers are all owner-requested kept scope posts READY (or READY WITH NOTES). Owner evidence is a captured owner request quote. Only the selected slot of inputs and fid["posted_verdict"] move. The verdict file, verdict_1/verdict_2 and rounds keep the reviewer's word."""
     fid = res.fidelity if res.fidelity is not None else {}
     res.fidelity = fid
     for key in ("posted_verdict", "posted_source", "kept_owner_scope"):
@@ -4085,20 +3988,9 @@ def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, 
                            for t in fidelity.blocking_finding_texts(path)):
         return
     ctx = _unplanned_ctx(worktree, git, plan, master_sha, None, log)
-    if ctx is not None:
-        ctx["amendments"] = _backed_amendments(gh, plan, pr, log, slug=res.slug)[0]
     payload = owner_intent.load(res.slug)
-    approval = None
     if not unplanned_scope.downgrade_applies(path, ctx, inputs.pr_body, payload):
-        # Second evidence source: the owner's bin/owner-approve comment. Read only when
-        # the body declares a kept block, so other PRs make no extra gh calls.
-        declares_kept = unplanned_scope.KEPT_BEGIN in (inputs.pr_body or "")
-        if not declares_kept:
-            return
-        approval = _owner_approval_evidence(gh, git, worktree, pr, log, pr_body=inputs.pr_body)
-        if approval is None or not unplanned_scope.downgrade_applies(
-                path, ctx, inputs.pr_body, payload, approval=approval):
-            return
+        return
     word = unplanned_scope.owner_scope_word(path)
     if source == "verdict-2":
         inputs.fidelity_verdict_2 = word
@@ -4106,27 +3998,12 @@ def _apply_kept_downgrade(inputs, res, git, gh, worktree, plan, master_sha, pr, 
         inputs.fidelity_verdict = word
     fid["posted_verdict"], fid["posted_source"] = word, source
     texts = fidelity.blocking_finding_texts(path)
-    if approval is None:
-        amendments = (ctx or {}).get("amendments", ())
-        fid["kept_owner_scope"] = [
-            {"title": unplanned_scope.title_of(t), "quote": unplanned_scope.owner_quote(t),
-             "source": "amendment" if unplanned_scope.amendment_covers(t, amendments) else "capture"}
-            for t in texts]
-        covering = next((a for t in texts for a in amendments
-                         if unplanned_scope.amendment_covers(t, [a])), None)
-        if covering is not None:
-            log(f"phase5.5: kept scope accepted by owner amendment {covering.comment_id}")
-    else:
-        captured = [unplanned_scope.owner_evidence_ok(t, payload) for t in texts]
-        fid["kept_owner_scope"] = [
-            {"title": unplanned_scope.title_of(t),
-             "quote": unplanned_scope.owner_quote(t) if cap else approval.words,
-             "source": "capture" if cap else "owner-approval"}
-            for t, cap in zip(texts, captured)]
+    fid["kept_owner_scope"] = [
+        {"title": unplanned_scope.title_of(t), "quote": unplanned_scope.owner_quote(t),
+         "source": "capture"}
+        for t in texts]
     fid["downgraded_unplanned"] = True
     log("phase5.5: blocking findings are all kept unplanned scope; declared in PR body")
-    if approval is not None:
-        log(f"phase5.5: kept scope accepted by the owner-approve comment of {approval.created_at}")
 
 
 def _inject_removed_guards(copy: dict, plan, diff_body: str, worktree, log) -> bool:
@@ -4404,16 +4281,6 @@ def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
                                     failed_cmd=e.cmd or "git", log=log, redact=_redact)
 
 
-def _ledger_fp(git, worktree):
-    """Diff fingerprint of HEAD for the approval ledger, or None. Never raises."""
-    try:
-        base = _merge_target(git)
-        git.fetch_base(base)
-        return _armable_mod.current_diff_fingerprint(base, "HEAD", str(worktree))
-    except Exception:  # fail closed: no fingerprint, no link
-        return None
-
-
 def _head_sha(worktree) -> str:
     try:
         return subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], capture_output=True,
@@ -4422,33 +4289,14 @@ def _head_sha(worktree) -> str:
         return ""
 
 
-def _record_ledger_link(git, worktree, before, head_before, sha, log):
-    after = _ledger_fp(git, worktree)
-    if before is None or after is None:
-        log("approval ledger: fingerprint unavailable; no link recorded")
-        return
-    if before == after or not head_before:
-        return
-    try:
-        files = subprocess.run(["git", "-C", str(worktree), "diff", "--name-only", "--no-renames",
-                                head_before, sha], capture_output=True, text=True, timeout=60,
-                               check=True).stdout.splitlines()
-        branch = git.branch()
-    except (OSError, subprocess.SubprocessError):
-        log("approval ledger: changed files unreadable; no link recorded")
-        return
-    if not approval_ledger.append_link(str(worktree), branch, "fix", before, after, sha, files):
-        log("approval ledger: append failed; no link recorded")
-
-
 def _commit_with_gate_fix(git, worktree, message, log, *args, ledger: bool = False, **kwargs):
-    """Commit through the gate-fix path. ledger=True records the commit as post-plan's own."""
-    before = _ledger_fp(git, worktree) if ledger else None
-    head_before = _head_sha(worktree) if ledger else ""
-    sha = _commit_with_gate_fix_unrecorded(git, worktree, message, log, *args, **kwargs)
-    if ledger and sha:
-        _record_ledger_link(git, worktree, before, head_before, sha, log)
-    return sha
+    """Commit through the gate-fix path.
+
+    `ledger` marked post-plan's own fix commits for the retired approval carry. It is
+    accepted and ignored so the call sites stay unchanged.
+    """
+    del ledger
+    return _commit_with_gate_fix_unrecorded(git, worktree, message, log, *args, **kwargs)
 
 
 def _commit_with_gate_fix_unrecorded(git, worktree, message, log, phase="phase2", *, llm=None,
@@ -4920,7 +4768,7 @@ def _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, maste
     the passing verdict covered the Phase 6.5 tree, so the delta is the fix loop's own
     ledger commits. Writes verdict_2 / reviewed_tree_2 from a real re-review and returns
     True so the caller re-posts the sticky. Arming is untouched. An indeterminate result
-    writes nothing: the sticky keeps the old tree and owner-approve re-fires post-plan.
+    writes nothing: the sticky keeps the old tree, and the final arm still runs.
     """
     rearm = res.rearm or {}
     if rearm.get("outcome") != "refused-tree-moved":
@@ -5204,7 +5052,6 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             phase4b_ran=phase4b_ran, worktree=worktree or ".",
             review_findings=review_findings, shadow_request=True,
             conflict_resolved_paths=_packet_conflict_paths(slug),
-            plan_text=_backed_amendments(gh, plan, pr, log, slug=slug)[1],
         )
     except HarnessError as e:
         log(f"phase5.5 fidelity: packet failed ({e.kind}) - verdict indeterminate")
@@ -5462,8 +5309,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
             rec["verdict_path"] = current_verdict_path
             res.fidelity["rounds_completed"] = sum(1 for r in rounds if r["remediation_sha"])
             log(f"phase5.5 round {round_num}: body-only round left only kept unplanned-scope "
-                f"blockers; re-review skipped. "
-                f"{holdrepeat.owner_only_message(bool(getattr(plan, 'found', False)))}")
+                f"blockers; re-review skipped.")
             break  # kept-scope-only: skip re-review
         if sha == BODY_ONLY_SHA:
             prior_body = _prior_packet_body(out_dir, round_num)
@@ -5541,24 +5387,36 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
     # Notes come from whichever review produced the final verdict: the initial one or
     # a re-review round. current_verdict_path tracks that review's verdict file.
     if final_verdict == "READY WITH NOTES":
-        notes = fidelity.extract_notes(llm, current_verdict_path, log=log, pr_number=pr)
-        note_findings = fidelity.pr_copy_round_findings(notes) if pr else None
+        note_sets: dict = {}
+        notes = fidelity.extract_notes(llm, current_verdict_path, log=log, pr_number=pr,
+                                       sets=note_sets)
+        res.fidelity["bypass_notes"] = [{"title": n["title"], "detail": n.get("detail", "")}
+                                        for n in note_sets.get("bypass", [])]
+        note_findings = (fidelity.pr_copy_round_findings(note_sets.get("rewrite", []))
+                         if pr else None)
         if note_findings is not None:
             v_notes, path_notes = _notes_body_round(
                 llm, git, gh, out_dir, worktree, plan, master_sha, pr, res,
                 current_verdict_path, note_findings, len(rounds) + 1, log)
             if v_notes == "READY":
-                final_verdict = "READY"
-                current_verdict_path = path_notes
-                # Arming reads verdict 2 (tree-gated) over verdict 1, so a READY here
-                # has to land in the verdict-2 slots the way a re-review round's does.
-                res.fidelity["verdict_2"] = v_notes
-                res.fidelity["reviewed_tree_2"] = fidelity.read_reviewed_tree(path_notes)
-                res.fidelity["verdict_path"] = path_notes
-                res.fidelity["review_items"].append(
-                    {**fidelity.verdict_items(path_notes), "remediation_sha": BODY_ONLY_SHA})
-                log("phase5.5 notes round: every pr-copy note resolved; verdict READY")
-                _mark_notes_round_remediation(res.fidelity)
+                notes = [n for n in notes if n.get("kind") == "followup"]
+                if not notes and not note_sets.get("bypass"):
+                    final_verdict = "READY"
+                    current_verdict_path = path_notes
+                    # Arming reads verdict 2 (tree-gated) over verdict 1, so a READY here
+                    # has to land in the verdict-2 slots the way a re-review round's does.
+                    res.fidelity["verdict_2"] = v_notes
+                    res.fidelity["reviewed_tree_2"] = fidelity.read_reviewed_tree(path_notes)
+                    res.fidelity["verdict_path"] = path_notes
+                    res.fidelity["review_items"].append(
+                        {**fidelity.verdict_items(path_notes), "remediation_sha": BODY_ONLY_SHA})
+                    log("phase5.5 notes round: every pr-copy note resolved; verdict READY")
+                    _mark_notes_round_remediation(res.fidelity)
+                else:
+                    res.fidelity["notes_round"]["body_fixed"] = True
+                    log(f"phase5.5 notes round: pr-copy notes resolved in the body; {len(notes)} "
+                        f"followup and {len(note_sets.get('bypass', []))} bypass-request note(s) "
+                        "keep READY WITH NOTES")
         if final_verdict == "READY WITH NOTES":
             filed_notes: list = []
             nums = fidelity.file_note_issues(gh, notes, pr, log=log, filed=filed_notes)
@@ -6181,8 +6039,9 @@ def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug,
             "record_refreshed": refreshed, "rebase_line": rebase_line}
 
 
-def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir, plan):
-    """Merge origin/master, push, and stop: no review, no sticky, never armed."""
+def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir,
+                 plan):
+    """Merge origin/master, push, arm, and stop: no review, no sticky."""
     ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
                            live=live, state_dir=state_dir, plan=plan)
     res.pr_number = pr
@@ -6190,6 +6049,7 @@ def _rebase_only(res, git, pr, hold, worktree, diff, log, out_dir, *, slug, live
     log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
         f"patch_id_unchanged={bool(ro['pre_patch_id']) and ro['pre_patch_id'] == ro['post_patch_id']}")
     res.terminal = TerminalState.REBASED_HELD
+    _arm_open_pr(gh, pr, log)
     return _finish(res, out_dir)
 
 
@@ -6439,117 +6299,8 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             cleanup()
         finally:
             _active_rescue_cleanup = None
+    _arm_open_pr(gh, pr, log)  # after the red-CI rescue disarm in cleanup()
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
-
-
-def _early_hold_repeat(res, plan, conf_files, slug, out_dir, live, state_dir, log, *,
-                       diff_body: str = "", worktree: str = "") -> bool:
-    """Decline before any LLM call when condition 3's MISSING set or an UNREALISED-ASSERTION-only set repeats the prior hold.
-
-    True means `res` now carries the HOLD_REPEAT_DECLINED terminal and the caller
-    returns. Fail-open: any exception, POSTPLAN_FORCE=1, POSTPLAN_STATE_CHANGED=1, no plan, or no matching
-    record returns False and the run proceeds. Never touches res.pr_number or res.arm.
-    """
-    if os.environ.get("POSTPLAN_FORCE") == "1":
-        log("phase2 early hold-repeat: skipped (POSTPLAN_FORCE=1)")
-        return False
-    if os.environ.get("POSTPLAN_STATE_CHANGED") == "1":
-        log("phase2 early hold-repeat: skipped (POSTPLAN_STATE_CHANGED=1)")
-        return False
-    if not (live or state_dir is not None) or not (plan and plan.found):
-        return False
-    try:
-        hr_dir = _state_dir(out_dir, live, state_dir)
-        items = conformance.early_missing_items(plan, conf_files)
-        reason = holdrepeat.early_repeat_reason(hr_dir, slug, items)
-        kind = "MISSING"
-        head, tokens = "", frozenset()
-        if reason is None:
-            note = "no unrealised hold"
-            if worktree and holdrepeat.unrealised_only_parts(hr_dir, slug):
-                if not heldmarker._fetch_master(worktree):
-                    note = "fetch failed"
-                else:
-                    reason, note, tokens = holdrepeat.early_unrealised_repeat(
-                        hr_dir, slug, items, plan_path=plan.path,
-                        diff_body=diff_body, worktree=worktree)
-            if reason is None:
-                if note == "no unrealised hold":
-                    log(f"phase2 early hold-repeat: proceed ({len(items)} MISSING item(s))")
-                else:
-                    log(f"phase2 early hold-repeat: proceed ({len(items)} MISSING item(s); "
-                        f"unrealised: {note})")
-                return False
-            kind = "UNREALISED-ASSERTION"
-            head = holdrepeat.head_sha(worktree)
-        rec = holdrepeat.load_record(hr_dir, slug) or {}
-        key = rec.get("structural_key") or ""
-        try:  # suppression is advisory: a marker failure must never undo the decline
-            marker = heldmarker.write(
-                hr_dir, slug, plan_path=plan.path,
-                head_sha=head, missing_tokens=tokens,
-                now=datetime.datetime.now(datetime.timezone.utc).isoformat())
-        except Exception:  # noqa: BLE001
-            marker = None
-        marker_path, marker_new = marker if marker else ("", False)
-        dm_sent = False
-        if key and (rec.get("dm_sent_key") != key or marker_new):
-            fix_line = ("Fix the missing files, or re-fire with:\n" if kind == "MISSING"
-                        else "Push a test that realises these matrix rows, or re-fire with:\n")
-            until = (" this slug until the plan file or this hold changes.\n" if kind == "MISSING"
-                     else " this slug until the plan file, the branch head or this hold changes.\n")
-            msg = (f"post-plan declined before spending tokens: {slug}\n"
-                   f"Same hold as last run: {reason}\n"
-                   f"{fix_line}"
-                   "  bin/post-plan-now --force")
-            if marker_path:
-                msg += ("\nScheduled re-runs (bin/pr-cycle, bin/post-plan-fleet, automouse) now skip"
-                        f"{until}"
-                        f"Marker: {marker_path}\n"
-                        "To clear it: edit the plan, or delete the marker file."
-                        " bin/post-plan-now --force bypasses it for one run.")
-            dm_sent = _dm(msg)
-            if dm_sent:
-                holdrepeat.mark_dm_sent(hr_dir, slug, key)
-        res.terminal = TerminalState.HOLD_REPEAT_DECLINED
-        res.hold_repeat = {"early_decline": True, "reason": reason,
-                           "structural_key": key,
-                           "repeat_count": rec.get("repeat_count") or 0,
-                           "dm_sent": dm_sent, "marker": marker_path}
-        log(f"phase2 early hold-repeat: DECLINED, same {kind} set as last hold "
-            f"({reason}) dm={'sent' if dm_sent else 'skipped'} "
-            f"marker={'written' if marker_path else 'skipped'}")
-        return True
-    except Exception as exc:  # fail-open: a bug here must only cost tokens
-        log(f"phase2 early hold-repeat: skipped ({exc})")
-        return False
-
-
-def _record_hold_repeat(res, decision, slug, worktree, state_dir, log) -> dict | None:
-    """Advisory only: never raises, never reads or writes res.arm."""
-    try:
-        fp = _hold_fingerprint(res.plan, worktree)
-        obs = holdrepeat.observe(state_dir, slug, armed=decision.armed,
-                                 conditions=decision.conditions, fingerprint=fp,
-                                 fidelity=getattr(res, "fidelity", None),
-                                 pr=res.pr_number,
-                                 now=datetime.datetime.now(datetime.timezone.utc).isoformat())
-        out = {"action": obs.action, "key": obs.key,
-               "repeat_count": obs.repeat_count, "reasons": obs.reasons, "dm": ""}
-        if obs.action in ("cleared", "recorded"):
-            heldmarker.clear(state_dir, slug)  # new key or no hold: the marker no longer describes this hold
-        if obs.action == "repeat-dm":
-            ok = _send_hold_repeat_dm(slug, res.pr_number, obs)
-            out["dm"] = "sent" if ok else "failed"
-            if ok:
-                holdrepeat.mark_dm_sent(state_dir, slug, obs.key)
-        elif obs.action == "repeat-silent":
-            out["dm"] = "already-sent"
-        log(f"phase6.5 hold-repeat: {obs.action} x{obs.repeat_count} dm={out['dm'] or '-'}")
-        return out
-    except Exception as exc:  # advisory; a bug here must not change the run
-        log(f"phase6.5 hold-repeat: skipped ({exc})")
-        return None
 
 
 def _dm(msg: str) -> bool:
@@ -6565,30 +6316,6 @@ def _dm(msg: str) -> bool:
 
 
 HOLD_REPEAT_PR_URL = "https://github.com/a-jay85/IBL5/pull/"
-
-
-def _send_hold_repeat_dm(slug, pr, obs) -> bool:
-    """DM the operator once per repeated structural hold. True only on exit 0.
-
-    When every named reason is one only a human clears (holdrepeat.HUMAN_ONLY_CONDITIONS),
-    the DM says the PR waits on the owner's approval and gives no --force advice.
-    """
-    reasons = "; ".join(f"({n}) {reason}" for n, _name, reason in obs.reasons)
-    head = (f"post-plan held twice on the same reason: {slug} PR #{pr if pr else 'none'}\n"
-            f"Repeated hold (run {obs.repeat_count}): {reasons}\n")
-    nums = {n for n, _name, _reason in obs.reasons}
-    if nums and nums <= holdrepeat.HUMAN_ONLY_CONDITIONS:
-        link = f"{HOLD_REPEAT_PR_URL}{pr}" if pr else "no PR number recorded"
-        msg = (head
-               + "This PR is waiting on your approval. Only you can clear these reasons:\n"
-               + f"  {link}\n"
-               + "A re-run of post-plan will not clear them.")
-    else:
-        msg = (head
-               + "The next re-run with the same plan, diff, and harness will be declined\n"
-               + "before it spends tokens. Fix the reason, or re-fire with:\n"
-               + "  bin/post-plan-now --force")
-    return _dm(msg)
 
 
 def _hold_repeat_note(res: RunResult) -> str:

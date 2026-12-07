@@ -116,7 +116,8 @@ def test_validate_main_missing_corpus_exits_2(tmp_path):
 
 TREE = "c" * 40
 REPLAY = "d" * 40
-DISARM = fidelity.DISARM_LINE
+# The sticky wording mined historical PRs carry; the harness no longer writes it.
+DISARM = "Any auto-merge already set on this PR is now turned off."
 
 
 def _classify(**over):

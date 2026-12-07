@@ -44,7 +44,7 @@
 #                               #   value must be 40 lowercase hex. Saved argv keeps it, so a
 #                               #   --resume-paused replay keeps it too.
 #   bin/post-plan-now --allow-test-only  # skip only the test-only exit-5 guard; keeps the
-#                               #   in-flight, fleet-slot and holdrepeat (exit 8) guards that
+#                               #   in-flight and fleet-slot guards that
 #                               #   --force bypasses. Passed by bin/pr-cycle rescues via
 #                               #   bin/post-plan-fleet. Bare flag only.
 #   bin/post-plan-now --pr 123  # drive the worktree holding PR 123's head branch,
@@ -54,13 +54,6 @@
 # Run from anywhere inside the target worktree.
 # Exit 7: refused because $ROOT is the main checkout (ADR-0062); nothing was fired.
 # Callers key on 7 to tell "wrong tree" apart from a generic failure (exit 1).
-# Exit 8: declined because the last run for this slug held on the same structural
-# reasons, the repeat DM was already sent, and plan+diff+harness are unchanged
-# (harness/holdrepeat.py). Nothing was fired. --force overrides.
-# Exit 8 also covers an active held-unfixable marker (harness/heldmarker.py): an earlier
-# in-run decline wrote it, and the hold and the plan file's mtime are both unchanged.
-# Nothing was fired. Edit the plan or delete the marker to clear; --force bypasses.
-#
 # --pr <n> drives the worktree that has PR <n>'s head branch checked out, instead
 # of the current branch. When no worktree has that branch, --pr creates one via
 # bin/wt-new --existing; a fork PR is refused, because post-plan pushes to the head
@@ -75,7 +68,7 @@
 
 # Exit codes this script returns: 0 shipped, 3 fail-closed stop (rebase conflict or local
 # gate denial, DM sent), 6 another post-plan run holds the worktree lock, 7 main-checkout
-# refusal (cd into the right worktree), 8 declined repeat hold, 9 pre-fire verification
+# refusal (cd into the right worktree), 9 pre-fire verification
 # refused (bin/lib/prefire-verify failed or is missing), 75 usage-gate pause, 76
 # GitHub unreachable (git or gh failed), 143 SIGTERM. Any other value is the harness's crash
 # rc: the run posts the failure comment, sends the crash DM and stops.
@@ -358,42 +351,6 @@ postplan_sweep_stale_badge() {   # <pr>
     return 0
 }
 
-# Repeat-hold decline (holdrepeat.py). Returns 0 = DECLINE (prints the reason),
-# 1 = proceed. Fails open: a missing harness, python error, or any exit other
-# than 10 proceeds. --force (FORCE=1) always proceeds.
-# --state-changed (STATE_CHANGED=1) also proceeds; it skips ONLY this decline.
-postplan_holdrepeat_decline() {
-    local harness="$1" slug="$2" plan="$3" root="$4" out rc
-    HOLDREPEAT_DECLINE_OUT=""
-    [ "${FORCE:-0}" -eq 0 ] || return 1
-    [ "${STATE_CHANGED:-0}" -eq 0 ] || return 1
-    out=$(PYTHONPATH="$harness" python3 -m harness.holdrepeat check \
-            --state-dir "${HOLDREPEAT_STATE_DIR:-$harness/out/state}" \
-            --slug "$slug" --plan "$plan" --worktree "$root" 2>/dev/null) && rc=0 || rc=$?
-    [ "$rc" -eq 10 ] || return 1
-    HOLDREPEAT_DECLINE_OUT="$out"
-    printf '%s\n' "$out"
-    return 0
-}
-
-# Held-unfixable marker decline (harness/heldmarker.py). Returns 0 = DECLINE (prints
-# the reason), 1 = proceed. Fails open: a missing harness, python error, or any exit
-# other than 10 proceeds. --force (FORCE=1) and --state-changed (STATE_CHANGED=1)
-# both proceed, exactly like postplan_holdrepeat_decline.
-postplan_heldmarker_decline() {
-    local harness="$1" slug="$2" plan="$3" out rc
-    [ "${FORCE:-0}" -eq 0 ] || return 1
-    [ "${STATE_CHANGED:-0}" -eq 0 ] || return 1
-    out=$(PYTHONPATH="$harness" python3 -m harness.heldmarker check \
-            --state-dir "${HOLDREPEAT_STATE_DIR:-$harness/out/state}" \
-            --slug "$slug" --plan "$plan" \
-            --worktree "$(git rev-parse --show-toplevel 2>/dev/null)" \
-            2>/dev/null) && rc=0 || rc=$?
-    [ "$rc" -eq 10 ] || return 1
-    printf '%s\n' "$out"
-    return 0
-}
-
 # Sourced-guard: the unit test does `source bin/post-plan-now` to load blocked_ship_block, then this
 # returns before the body executes. Must sit before `set -euo pipefail` (sourcing must not alter
 # the caller's shell options).
@@ -415,11 +372,10 @@ Options:
   --force          Override the "PR already exists and working set touches no
                    production files" guard (exit 5).
   --allow-test-only  Skip only the test-only exit-5 guard. Unlike --force it keeps
-                   the in-flight, fleet-slot and holdrepeat (exit 8) guards. Passed
+                   the in-flight and fleet-slot guards. Passed
                    by bin/pr-cycle rescues through bin/post-plan-fleet. Bare flag only.
-  --state-changed  Skip only the repeat-hold decline (exit 8) and the harness's
-                   in-run copy of it (sent as POSTPLAN_STATE_CHANGED=1). Unlike
-                   --force it keeps the in-flight and production-file guards.
+  --state-changed  Has no effect on the run. Still accepted, and exported as
+                   POSTPLAN_STATE_CHANGED=1, which the harness does not read.
                    Passed by bin/pr-cycle for DIRTY or red-check rescues through
                    bin/post-plan-fleet. Bare flag only.
   --rebase-only    Pass --rebase-only to the harness: when the last hold was only
@@ -800,32 +756,6 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     fi
 fi
 
-# Exit 8: declined, repeated hold with unchanged plan+diff+harness (holdrepeat.py).
-if postplan_holdrepeat_decline \
-     "${HARNESS:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" \
-     "$SLUG" "${PLAN_OVERRIDE:-}" "$ROOT"; then
-  case "$HOLDREPEAT_DECLINE_OUT" in
-    *"owner-only hold"*)
-      echo "RESULT: post-plan DECLINED — waiting on owner approval and nothing changed" \
-           "since; no tokens spent, no PR change. Override: bin/post-plan-now --force"
-      ;;
-    *)
-      echo "RESULT: post-plan DECLINED — held twice on the same reason and nothing changed" \
-           "since; no tokens spent, no PR change. Override: bin/post-plan-now --force"
-      ;;
-  esac
-  exit 8
-fi
-# Exit 8 (marker): declined, held-unfixable marker active: same hold, plan unchanged (heldmarker.py).
-if postplan_heldmarker_decline \
-     "${HARNESS:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" \
-     "$SLUG" "${PLAN_OVERRIDE:-}"; then
-  echo "RESULT: post-plan DECLINED — held-unfixable marker active (same hold, plan unchanged);" \
-       "no tokens spent, no PR change. Clear: edit the plan or delete the marker." \
-       "Override: bin/post-plan-now --force"
-  exit 8
-fi
-
 [ -f "$PLAN_FILE" ] \
     || echo "post-plan-now: warn — no plan at $PLAN_FILE; the harness will try a slug-drift match (<prefix>-$SLUG.md) and otherwise run plan-blind. Pass --plan <abs-path> to name one explicitly." >&2
 
@@ -902,7 +832,7 @@ BADGE_FN="$(declare -f pr_sticky_find pr_sticky_delete \
 # the harness adapter turns the gate on for its own claude children after checking
 # this context, so an older harness never gates.
 HARNESS_GATE_CTX="IBL5_USAGE_GATE_RUNNER=post-plan-now IBL5_USAGE_GATE_RESUME_BIN=$(shq "$ROOT/bin/post-plan-now") IBL5_USAGE_GATE_SESSION_ID=$(shq "$SESSION_ID") "
-# The runner's in-run hold-repeat decline (runner.py _early_hold_repeat) reads this and POSTPLAN_STATE_CHANGED below.
+# The harness does not read POSTPLAN_FORCE. --force acts only on this script's guards.
 # Always set, so an ambient POSTPLAN_FORCE in the caller's shell can never leak in.
 if [ "${FORCE:-0}" -eq 1 ]; then
     HARNESS_FORCE_ENV="POSTPLAN_FORCE=1 "
@@ -912,8 +842,8 @@ fi
 # Conformance fixer kill switch (harness/conformance_fix.py): only the exact value 0 disables.
 HARNESS_CONFIX_ENV="POSTPLAN_CONFORMANCE_FIX=$(shq "${POSTPLAN_CONFORMANCE_FIX:-}") "
 HARNESS_FIXROUND_ENV="POSTPLAN_FIX_ROUND=$(shq "${POSTPLAN_FIX_ROUND:-}") "
-# Same contract for --state-changed: runner.py _early_hold_repeat skips its decline on
-# POSTPLAN_STATE_CHANGED=1. Always set, so an ambient value in the caller's shell can
+# Same for --state-changed: the harness does not read
+# POSTPLAN_STATE_CHANGED. Always set, so an ambient value in the caller's shell can
 # never leak in. --rebase-only and --red-ci-rescue already set STATE_CHANGED=1 in the arg parser.
 if [ "${STATE_CHANGED:-0}" -eq 1 ]; then
     HARNESS_STATE_CHANGED_ENV="POSTPLAN_STATE_CHANGED=1 "

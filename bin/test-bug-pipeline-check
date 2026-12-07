@@ -1167,11 +1167,8 @@ truncate_table
 seed_row 'queued'        'NULL'                       'NULL'                        'NOW()'
 seed_row 'hunting'       'NULL'                       'NOW() + INTERVAL 5 MINUTE'  'NOW()'
 seed_row 'blocked'       'NOW() + INTERVAL 1 HOUR'   'NULL'                        'NOW()'
-seed_row 'gathering'     'NULL'                       'NULL'                        'NOW()'
 seed_row 'awaiting_info' 'NULL'                       'NULL'                        'NOW()'
 seed_row 'pr_open'       'NULL'                       'NULL'                        'NOW()'
-seed_row 'planned'       'NULL'                       'NULL'                        'NOW()'
-seed_row 'awaiting_ajay' 'NULL'                       'NULL'                        'NOW()'
 run_real_check
 if grep -q 'SIGNAL: stale:' "$STUB/out.txt"; then
     bpt_fail "R10: no stale signal expected for all-fresh rows — got $(grep 'SIGNAL: stale:' "$STUB/out.txt")"

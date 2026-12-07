@@ -6,7 +6,7 @@ the Mac only, never on prod. It writes nothing to MySQL directly: every DB effec
 goes through PR #3's `/api/v1/bug-pipeline/*` PHP endpoints.
 
 Two I/O directions:
-- **Inbound (Discord → PHP):** `MessageCreate`, `MessageReactionAdd`, and a
+- **Inbound (Discord → PHP):** `MessageCreate` and a
   `ClientReady` backfill forward events to the pipeline endpoints.
 - **Outbound-command (cron → Discord):** six loopback Express endpoints
   (`127.0.0.1:50001`) let the PR #5 cron drive Discord actions.
@@ -26,7 +26,7 @@ Two I/O directions:
      (NOT a worktree slug, torn down on merge; NOT prod)
    - `API_KEY`: a valid `ibl_api_keys` key; **must be an `elevated` or `unlimited` rate-limit
      tier** so startup backfill isn't 429-throttled into silently dropping reports
-     The wake, reaction, thread-reply, last-seen, pipeline-state, thread-by-pr, source-updated, and source-deleted routes reject a `standard`-tier key with a 403, so a standard key stops the whole pipeline.
+     The wake, thread-reply, last-seen, pipeline-state, thread-by-pr, source-updated, and source-deleted routes reject a `standard`-tier key with a 403, so a standard key stops the whole pipeline.
      `bin/bug-pipeline-check` reports a standard-only bug-bot key as `botkey:standard-tier`.
    - `BUG_OPERATOR_DISCORD_ID`: the league operator's Discord user snowflake. Unset and
      empty both abort startup. The test bot's `.env.bugbot.test` needs it too.

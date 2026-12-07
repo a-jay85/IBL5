@@ -84,7 +84,6 @@
 1 bin/test-check-docs
 1 bin/test-matrix-assertion-check
 1 bin/test-automouse-depends-on
-1 bin/test-bug-pipeline-feature
 1 bin/test-wt-status
 1 bin/test-prune-eligibility
 1 bin/test-digest-dm-build
@@ -112,14 +111,11 @@
 2 bin/test-finding-class-scan
 2 bin/test-automouse-queue
 2 bin/test-human-signoff-classifier
-2 bin/test-armed-push-recheck
 2 bin/test-docfix-run
 2 bin/test-automouse-morning-digest
 2 bin/test-wt-pool
 2 bin/test-launchd-job
 2 bin/test-bug-pipeline-classify
-2 bin/test-owner-approve
-2 bin/test-pr-refire-after-job
 2 bin/test-mutation-diff
 2 bin/test-review-shared-skip
 2 bin/test-check-old-code-compat

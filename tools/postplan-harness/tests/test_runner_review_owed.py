@@ -80,7 +80,8 @@ EXPECTED_ORDER = [
     ("pr_comment", "Code review"),
     ("pr_comment", "Security audit"),
     ("pr_sticky_verdict", None),
-    ("pr_disable_auto_merge", None),
+    ("pr_merge_auto", None),
+    ("pr_merge_auto", None),  # replay gh never reports armed, so the end-of-run arm repeats
 ]
 
 
@@ -176,9 +177,9 @@ def test_arming_is_unchanged_by_every_review_owed_outcome(tmp_path, monkeypatch,
     # reorders both runs the same way.
     assert _ordered_actions(acts) == EXPECTED_ORDER
     names = [a["action"] for a in acts]
-    # The synthetic plan holds, so the held-run disarm follows the sticky post.
-    assert names[0] == "pr_status_label" and names[-2:] == ["pr_sticky_verdict",
-                                                           "pr_disable_auto_merge"]
+    # The synthetic plan holds, but holds are advisory: the arm follows the sticky post.
+    assert names[0] == "pr_status_label" and "pr_disable_auto_merge" not in names
+    assert names[-1] == "pr_merge_auto" and "pr_sticky_verdict" in names[:-1]
     assert res.terminal == base.terminal
 
 

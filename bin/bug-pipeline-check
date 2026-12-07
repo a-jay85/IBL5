@@ -178,7 +178,7 @@ check_staleness() {
  WHERE (
         (status = 'queued'
              AND updated_at < NOW() - INTERVAL 2 HOUR)
-     OR (status IN ('awaiting_info','gathering','awaiting_ajay','planned')
+     OR (status IN ('awaiting_info')
              AND updated_at < NOW() - INTERVAL 72 HOUR)
      OR (status = 'pr_open'
              AND updated_at < NOW() - INTERVAL 48 HOUR)

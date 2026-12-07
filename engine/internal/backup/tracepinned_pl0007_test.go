@@ -13,10 +13,66 @@ import (
 )
 
 // pl0007Player is one player record in a capture input. f maps a record
-// offset key ("i14" is the int at +0x14) to its value.
+// offset key ("i14" is the int at +0x14) to its value. pre holds the record's
+// int32 words from +0xD3C up to +0xE28 as the routine finds them.
 type pl0007Player struct {
 	PID int                `json:"pid"`
 	F   map[string]float64 `json:"f"`
+	Pre struct {
+		W []int64 `json:"w"`
+	} `json:"pre"`
+}
+
+// pl0007PreBase is the record offset of the first word in a player's pre block,
+// and pl0007PreWords the number of words it holds.
+const (
+	pl0007PreBase  = 0xd3c
+	pl0007PreWords = (0xe28 - pl0007PreBase) / 4
+)
+
+// pl0007PreWord returns the int32 word at record offset off from a pre block.
+func pl0007PreWord(w []int64, off int) uint32 {
+	return uint32(int32(w[(off-pl0007PreBase)/4]))
+}
+
+// pl0007PreDouble returns the double at record offset off from a pre block:
+// the word at off is the low half.
+func pl0007PreDouble(w []int64, off int) float64 {
+	return math.Float64frombits(uint64(pl0007PreWord(w, off)) | uint64(pl0007PreWord(w, off+4))<<32)
+}
+
+// pl0007Prev builds the block already on the record from its pre words. The
+// port starts from it, as the routine starts its stack copy from the record.
+func pl0007Prev(w []int64) (seasonComposites, error) {
+	if len(w) != pl0007PreWords {
+		return seasonComposites{}, fmt.Errorf("pre block holds %d words, want %d; port blocked", len(w), pl0007PreWords)
+	}
+	i := func(off int) int32 { return int32(pl0007PreWord(w, off)) }
+	d := func(off int) float64 { return pl0007PreDouble(w, off) }
+	return seasonComposites{
+		D60: i(0xd60), D64: i(0xd64), D68: i(0xd68), D80: i(0xd80),
+		D70: d(0xd70), D78: d(0xd78), D88: d(0xd88), D90: d(0xd90),
+		DA0: d(0xda0), DA8: d(0xda8), DB0: d(0xdb0), DB8: d(0xdb8),
+		DC0: d(0xdc0), DC8: d(0xdc8), DD0: d(0xdd0), DD8: d(0xdd8),
+		DE0: d(0xde0), DE8: d(0xde8), DF0: d(0xdf0),
+		DF8: i(0xdf8), DFC: i(0xdfc),
+		E00: d(0xe00), E08: d(0xe08), E10: d(0xe10), E18: d(0xe18), E20: d(0xe20),
+	}, nil
+}
+
+// pl0007Carried returns the output halves the first pass never writes, read
+// from the pre block. The test checks that the routine leaves each one as it
+// found it.
+func pl0007Carried(w []int64) map[string]uint64 {
+	f := func(off int) uint64 { return math.Float64bits(pl0007PreDouble(w, off)) }
+	i := func(off int) uint64 { return uint64(pl0007PreWord(w, off)) }
+	return map[string]uint64{
+		"dd40":    f(0xd40),
+		"dd48":    f(0xd48),
+		"dd50":    f(0xd50),
+		"dd68.hi": i(0xd6c),
+		"dd80.hi": i(0xd84),
+	}
 }
 
 type pl0007Team struct {
@@ -76,24 +132,19 @@ var pl0007OutKeys = map[string]string{
 	"players":     "pinned per player",
 	"players_t2":  "pinned per player",
 	"league_exit": "pinned: the routine leaves the league state as it found it",
-	"read_errors": "checked: only the team2 read may fail",
+	"read_errors": "checked: only the team1 and team2 reads may fail, and each failed read leaves its block out",
 	"ret":         "unpinned: the port returns nothing",
-	"team1":       "unpinned: the team-rate second pass is not ported, and the block reads all zero in 6 of 7 records",
-	"team2":       "unpinned: the team-rate second pass is not ported, and the hook fails to read it in 5 of 7 records",
+	"team1":       "unpinned: the team-rate second pass is not ported, and the hook reads the block in 1 of 3 records",
+	"team2":       "unpinned: the team-rate second pass is not ported, and the hook reads the block in none of the 3 records",
 }
 
 // pl0007Unpinned lists every player output half the capture cannot pin, with
 // the reason. The pl-0007 note in engine/docs/jsb-trace-capture.md carries the
 // same list. A key ending in ".hi" is the high int32 of a packed pair.
 var pl0007Unpinned = map[string]string{
-	"dd40":    "carried from the earlier record; the capture input holds no prior block",
-	"dd48":    "carried from the earlier record; the capture input holds no prior block",
-	"dd50":    "carried from the earlier record; the capture input holds no prior block",
-	"dd58":    "needs dc_minutes (+0xD3C) and the two coach-name strings; the capture input holds neither",
-	"dd68.hi": "carried from the earlier record; the capture input holds no prior block",
-	"dd80.hi": "carried from the earlier record; the capture input holds no prior block",
-	"dd98":    "written by the second pass, which is not ported",
-	"dde0":    "shrunk by the second pass, which is not ported",
+	"dd58": "needs the two coach-name strings, which the capture lacks; dc_minutes is in the pre block, but every captured player has conditioning 100, so the capture cannot tell the CPU-team branch from the other",
+	"dd98": "written by the second pass, which is not ported",
+	"dde0": "shrunk by the second pass, which is not ported",
 }
 
 func pl0007Line(f map[string]float64) (seasonLine, error) {
@@ -230,11 +281,14 @@ func pl0007Compare(t *testing.T, where string, got, want map[string]uint64, unpi
 // equality on every output field the capture input determines, for both
 // teams' players. The league state in the input feeds the foul-drawing rate,
 // the D90 and D78 composites built on it, the 2pt base at +0xD64 and the
-// +0xDF8 code. Every other output half must sit in pl0007Unpinned with its
-// reason, and every top-level output key in pl0007OutKeys.
+// +0xDF8 code. Each player's pre block (+0xD3C up to +0xE28 as the routine
+// finds it) is the port's prev input, so the fields the routine leaves alone
+// (+0xD40, +0xD48, +0xD50, +0xD6C, +0xD84) are pinned to their carried value.
+// Every other output half must sit in pl0007Unpinned with its reason, and
+// every top-level output key in pl0007OutKeys.
 //
-// FUN_004cfa50 calls no rand wrapper. The test still replays the captured
-// draws and asserts the port consumes none of them.
+// FUN_004cfa50 calls no rand wrapper. The capture logs the draws that sit
+// around the call. The test replays them and asserts the port consumes none.
 func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
 	if len(c.Records) == 0 {
@@ -259,13 +313,17 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 				t.Fatalf("record %d: out key %s is not accounted for", ri, k)
 			}
 		}
+		failed := map[string]bool{}
 		for _, e := range out.ReadErrors {
-			if e.At != "team2" {
+			if e.At != "team1" && e.At != "team2" {
 				t.Fatalf("record %d: read error at %s: %s", ri, e.At, e.Msg)
 			}
+			failed[e.At] = true
 		}
-		if _, ok := keys["team2"]; !ok && len(out.ReadErrors) == 0 {
-			t.Fatalf("record %d: out lacks team2 with no read error", ri)
+		for _, blk := range []string{"team1", "team2"} {
+			if _, ok := keys[blk]; ok == failed[blk] {
+				t.Fatalf("record %d: %s present=%v, read failed=%v", ri, blk, ok, failed[blk])
+			}
 		}
 		if out.LeagueExit == nil || *out.LeagueExit != in.League {
 			t.Fatalf("record %d: league_exit %+v, in league %+v", ri, out.LeagueExit, in.League)
@@ -286,21 +344,31 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 				t.Fatalf("record %d team %d: %d out players for %d in players; port blocked", ri, tm.Team, len(outPlayers), len(tm.Players))
 			}
 			lines := map[int]seasonLine{}
+			pres := map[int][]int64{}
 			for _, p := range tm.Players {
 				l, err := pl0007Line(p.F)
 				if err != nil {
 					t.Fatalf("record %d pid %d: %v", ri, p.PID, err)
 				}
 				lines[p.PID] = l
+				pres[p.PID] = p.Pre.W
 			}
 			for _, op := range outPlayers {
 				l, ok := lines[op.PID]
 				if !ok {
 					t.Fatalf("record %d team %d: out pid %d has no input record", ri, tm.Team, op.PID)
 				}
-				got := seasonCompositesFor(seasonComposites{}, l, lg)
+				prev, err := pl0007Prev(pres[op.PID])
+				if err != nil {
+					t.Fatalf("record %d pid %d: %v", ri, op.PID, err)
+				}
+				got := seasonCompositesFor(prev, l, lg)
+				gotHalves := pl0007Pinned(got)
+				for k, v := range pl0007Carried(pres[op.PID]) {
+					gotHalves[k] = v
+				}
 				where := fmt.Sprintf("record %d team %d pid %d", ri, tm.Team, op.PID)
-				pinned += pl0007Compare(t, where, pl0007Pinned(got), pl0007Halves(op.C), pl0007Unpinned)
+				pinned += pl0007Compare(t, where, gotHalves, pl0007Halves(op.C), pl0007Unpinned)
 				pinned += pl0007Compare(t, where+" x", pl0007PinnedX(got), pl0007Bits(op.X), nil)
 			}
 		}

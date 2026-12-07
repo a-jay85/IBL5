@@ -16,13 +16,18 @@ type pl0031BlockInputs struct {
 	Confidence, Conditioning, MIN, BLK int
 }
 
+// pl0031PlayerCapture is the pl-0007 capture the join reads. The 8567f51 copy
+// logs both teams of seven games, 167 players, and every pl-0031 defender is
+// among them. The later recapture logs three games and misses some.
+const pl0031PlayerCapture = "pl-0007-8567f51.jsonl"
+
 // pl0031BlockInputsByOrdinal joins the pl-0007 capture's player records by
 // ordinal. Both captures come from the same league state, and the pl-0031
 // records log no season line, so the block-rate inputs come from pl-0007. A
 // player whose inputs differ between records fails the test.
 func pl0031BlockInputsByOrdinal(t *testing.T) map[int]pl0031BlockInputs {
 	t.Helper()
-	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
+	c := jsbtrace.MustLoad(t, pl0031PlayerCapture)
 	keys := []string{"i14", "i18", "i148", "i178"}
 	got := map[int]pl0031BlockInputs{}
 	for ri, rec := range c.Records {

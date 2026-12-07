@@ -13,13 +13,18 @@ import (
 // pl0040In is one capture input: the routine's stack arguments, its raw draws
 // in draw order, the attempt's per-mille make value, the shooter's slot, and
 // the shooter's live current energy. Args index 2 is the make value and
-// index 3 the slot.
+// index 3 the slot. FTPStruct is the make value as stored on the player, and
+// EnergyCeiling the shooter's energy cap. The port reads neither: the make
+// value equals FTPStruct on every record, and with the fatigue capped at 1.0
+// no positive energy shows the ceiling at work.
 type pl0040In struct {
-	Args     []int `json:"args"`
-	Rand     []int `json:"rand"`
-	FTPValue *int  `json:"ftp_value"`
-	Slot     *int  `json:"slot"`
-	Energy   *int  `json:"energy"`
+	Args          []int `json:"args"`
+	Rand          []int `json:"rand"`
+	FTPValue      *int  `json:"ftp_value"`
+	FTPStruct     *int  `json:"ftp_struct"`
+	Slot          *int  `json:"slot"`
+	Energy        *int  `json:"energy"`
+	EnergyCeiling *int  `json:"energy_ceiling"`
 }
 
 // pl0040Out is one capture output. Made is the make flag. Only the low byte of
@@ -58,6 +63,12 @@ func decodePl0040Record(inRaw, outRaw json.RawMessage) (pl0040Record, error) {
 		return rec, errors.New("capture in carries no ftp_value; port blocked")
 	case *in.FTPValue != stackInt(in.Args[2]):
 		return rec, fmt.Errorf("capture ftp_value %d differs from args[2] %d", *in.FTPValue, in.Args[2])
+	case in.FTPStruct == nil:
+		return rec, errors.New("capture in carries no ftp_struct; port blocked")
+	case *in.FTPStruct != *in.FTPValue:
+		return rec, fmt.Errorf("capture ftp_struct %d differs from ftp_value %d", *in.FTPStruct, *in.FTPValue)
+	case in.EnergyCeiling == nil:
+		return rec, errors.New("capture in carries no energy_ceiling; port blocked")
 	case in.Slot == nil:
 		return rec, errors.New("capture in carries no slot; port blocked")
 	case *in.Slot != stackInt(in.Args[3]):
@@ -84,13 +95,15 @@ func decodePl0040Record(inRaw, outRaw json.RawMessage) (pl0040Record, error) {
 // freeThrowMade. Per record it asserts the port takes exactly the one captured
 // raw draw, logged by sim.randInt, and returns the captured make flag. The
 // capture's make value is already per-mille, so it goes in as is. The capture
-// must hold both makes and misses so a one-sided port cannot pass.
+// must hold both makes and misses so a one-sided port cannot pass. It must
+// also hold a negative-energy record whose outcome flips when energy is
+// floored at 0, so a port that floors energy, as fatigueFactor does, fails.
 func TestTracePinnedPl0040FreeThrowMade(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0040.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	makes, misses := 0, 0
+	makes, misses, floorFlips := 0, 0, 0
 	for i, raw := range c.Records {
 		rec, err := decodePl0040Record(raw.In, raw.Out)
 		if err != nil {
@@ -114,6 +127,15 @@ func TestTracePinnedPl0040FreeThrowMade(t *testing.T) {
 		if made != rec.made {
 			t.Fatalf("record %d: made %v, capture %v", i, made, rec.made)
 		}
+		if rec.energy < 0 {
+			floored, err := rng.NewReplay(rec.rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			if rollMake(float64(rec.ftpValue), fatigueFactor(rec.energy), floored) != rec.made {
+				floorFlips++
+			}
+		}
 		if made {
 			makes++
 		} else {
@@ -123,5 +145,9 @@ func TestTracePinnedPl0040FreeThrowMade(t *testing.T) {
 	if makes == 0 || misses == 0 {
 		t.Fatalf("capture holds %d makes and %d misses, want both", makes, misses)
 	}
-	t.Logf("pinned %d capture records (%d makes, %d misses)", len(c.Records), makes, misses)
+	if floorFlips == 0 {
+		t.Fatal("capture holds no negative-energy record that flooring energy at 0 would flip")
+	}
+	t.Logf("pinned %d capture records (%d makes, %d misses, %d flipped by an energy floor)",
+		len(c.Records), makes, misses, floorFlips)
 }

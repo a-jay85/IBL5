@@ -61,12 +61,6 @@ parameters:
 			path: scripts/allStarRename.php
 
 		-
-			rawMessage: 'Only booleans are allowed in a negated boolean, int given.'
-			identifier: booleanNot.exprNotBoolean
-			count: 1
-			path: scripts/allStarRename.php
-
-		-
 			rawMessage: Variable $admin might not be defined.
 			identifier: variable.undefined
 			count: 1
@@ -82,11 +76,5 @@ parameters:
 			rawMessage: 'Direct is_user() calls are banned. Use Utilities\NukeCompat adapter instead (injectable, mockable).'
 			identifier: ibl.bannedNukeGlobal
 			count: 1
-			path: scripts/updateAllTheThings.php
-
-		-
-			rawMessage: 'Only booleans are allowed in a negated boolean, int given.'
-			identifier: booleanNot.exprNotBoolean
-			count: 2
 			path: scripts/updateAllTheThings.php
 

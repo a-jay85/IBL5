@@ -1,0 +1,68 @@
+---
+description: JSB parity blocker fixer is built and pushed; the pre-ship check is blocked because the live jsb-native folder could not fast-forward.
+---
+
+# Stopped before handoff: JSB parity blocker fixer
+
+All the code is written, committed and pushed. No handoff was written, so no PR is open yet.
+
+## What blocks it
+
+The live folder `$HOME/GitHub/IBL5/jsb-native` has 2 commits that were never pushed:
+
+- `e35dbbc` parity: capture mid-routine decision sites (2026-11-25 12:00)
+- `ab50391` parity: point pl-0009 at the shot-type sites (2026-11-25 12:04)
+
+This run pushed `29fae97..7f32614` to jsb-native `origin/main` from a fresh clone. The live folder is now ahead 2 and behind 1. The plan's `git pull --ff-only` there failed with "Not possible to fast-forward". The run did not rebase, merge or edit the live folder.
+
+The prefire `matrix` stage runs its jsb-native rows inside the live folder. Row 16 fails there with `ModuleNotFoundError: tools.parity_loop.tests.test_fixer`.
+
+## Two side effects of the push
+
+1. The next parity loop `begin` will fail its pull and report `jsb-native-pull-failed` until the live folder is rebased.
+   - Deeper: `git -C $HOME/GitHub/IBL5/jsb-native pull --ff-only origin main` exited 128. Changed: no (confirmed diverged).
+2. The next push from the live folder will be rejected as non-fast-forward. Rebase it. A force-push would delete `7f32614`.
+   - Deeper: `git -C $HOME/GitHub/IBL5/jsb-native status --short --branch` shows `ahead 2, behind 1`. Changed: no.
+
+## Owner steps
+
+Do these when `parity/state/loop.lock` is absent and the other session is idle.
+
+1. `git -C $HOME/GitHub/IBL5/jsb-native pull --rebase origin main`
+2. `git -C $HOME/GitHub/IBL5/jsb-native push origin main` (this publishes the 2 commits, so it is your call)
+3. `git -C $HOME/GitHub/IBL5/jsb-native merge-base --is-ancestor 7f32614 origin/main` (exit 0 means this run's commit is still there)
+4. `cd $HOME/GitHub/IBL5-worktrees/jsb-parity-blocker-fixer && bin/post-plan-now --auto`
+
+A dry test of step 1 in `/tmp/jsbn-blocker-fixer` (branch `probe-live`) rebased with no conflicts. The combined jsb-native suite ran 274 tests: all passed, 1 skipped. That folder can be deleted once step 3 passes.
+
+## State
+
+- IBL5 branch `jsb-parity-blocker-fixer` pushed at `0cd92be0c7`. Worktree kept, tree clean at last commit.
+- jsb-native `origin/main` at `7f32614`.
+- Passed: plan conformance, plan matrix assertions (`clean`), deleted-guard check, prefire `phases`.
+- Failed: prefire `matrix` (live folder only).
+- Not run: prefire `phpunit`, `pytest`, `shell`, `exec-mutations`.
+- Tests: `bin/test-check-parity-rule-guard` passed, `bin/test-jsb-parity-watch` passed, jsb-native suite 245 passed before the push.
+- `bin/test-plan-now`: 534 passed before the near-miss cases (commit "test: cover near-miss fix slugs") were added. See the line at the end of this report for the rerun.
+- Matrix row 49 (watcher dry-run) passed from the worktree. Row 50 was tried with the new code from the temp clone against the live state and printed `{"fixer": {}, "active": {}}`.
+
+## For the PR review
+
+1. The self-review found that resolved blockers stayed in the fixer queue. `fixer_prune` in `bin/jsb-parity-watch` fixes it. This goes beyond the plan. Its test covers a blocker that comes back, and does not cover a stall that comes back. No break-it-on-purpose check was run on it.
+   - Deeper: `bin/test-jsb-parity-watch` case `case_fixer_prunes_resolved_keys` passes. Changed: yes (fixed).
+2. `fix claim` in jsb-native `fixer.py` does not check that the key is still active. The watcher cleanup covers this each time it runs.
+   - Deeper: `tools/parity_loop/fixer.py` function `claim` at `7f32614`. Changed: no.
+3. While a fix is claimed for a stall, that stall still sends the normal DM. This follows the plan steps and may be noisier than the plan header intends.
+   - Deeper: `bin/jsb-parity-watch` stall loop, `! fixer_known` condition. Changed: no.
+4. After `fix fail`, the open entry is removed. The pull guard then stops covering commits pushed since that claim, and a later `release` lists no commits. This follows the plan.
+   - Deeper: `tools/parity_loop/fixer.py` function `fail`. Changed: no.
+
+Other small additions beyond the plan: `release` also clears the over-cap and failed ids; the watcher drops a wake line once its key is claimed; a merged fix is part of the watcher fingerprint; `fire_webhook` takes the URL file as an optional second argument.
+
+## Rerun result
+
+`bin/test-plan-now` at `0cd92be0c7`: all 538 assertions passed, including the four near-miss cases.
+
+## After merge (from the plan)
+
+Register the T3 fixer task with the prompt from `bin/jsb-parity-watch-setup --print-fixer-prompt`, then pipe its webhook URL into `bin/jsb-parity-watch-setup --save-fixer-webhook`. Until then every DM behaves as before.

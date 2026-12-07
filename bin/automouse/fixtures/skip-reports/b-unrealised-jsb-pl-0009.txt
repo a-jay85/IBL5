@@ -1,0 +1,7 @@
+Plan "jsb-port-pl-0009-r4" stopped after attempt 1: its Verification Matrix could not be realised. That is a plan defect a retry cannot fix, so the remaining attempts were not spent. Fix the rows below in the plan, then requeue.
+
+## Failing rows
+
+```
+UNREALISED-ASSERTION: row 6 — Boundary: no line naming pl-0009 carries a `FUN_` label or a hex address. Inserting `FUN_xyz` into the paragraph makes the command exit 1
+```

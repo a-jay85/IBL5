@@ -19,7 +19,7 @@ use League\League;
  * and optional date range on getUnplayedGames(), which are bound, never
  * interpolated.
  *
- * Stale dc_* values (dc_teamid <> teamid or NULL) are replaced with PlrDepthChartSelector's unsubmitted values.
+ * Stale dc_* values (dc_teamid <> teamid or NULL, or ordinal above JsbConstants::WAIVERS_ORDINAL) are replaced with PlrDepthChartSelector's unsubmitted values.
  */
 final class EngineBundleRepository extends \Database\BaseMysqliRepository implements EngineBundleRepositoryInterface
 {
@@ -57,7 +57,8 @@ final class EngineBundleRepository extends \Database\BaseMysqliRepository implem
         // which Player::fromRow() reads as 0.
         $columns = implode(', ', array_map(
             static fn (string $field): string => array_key_exists($field, self::STALE_DC_VALUES)
-                ? 'CAST(CASE WHEN dc_teamid <=> teamid THEN ' . $field
+                ? 'CAST(CASE WHEN dc_teamid <=> teamid AND ordinal <= ' . \League\JsbConstants::WAIVERS_ORDINAL
+                    . ' THEN ' . $field
                     . ' ELSE ' . self::STALE_DC_VALUES[$field] . ' END AS SIGNED) AS ' . $field
                 : $field,
             Player::FIELDS

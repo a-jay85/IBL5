@@ -469,14 +469,6 @@ def test_fidelity_hash_ignores_unreachable_helper_edit(hroot):
     assert before and _fid(hroot) == before
 
 
-def test_fidelity_hash_changes_on_kept_begin_edit(hroot):
-    """The only edge is a cross-module mod.attr reference from llm_calls."""
-    before = _fid(hroot)
-    _append(hroot, "harness/unplanned_scope.py", '\nKEPT_BEGIN = "<!-- zz -->"\n')
-    after = _fid(hroot)
-    assert before and after and after != before
-
-
 def test_fidelity_hash_syntax_error_fails_closed(hroot):
     fresh = _copy_root(hroot, "fresh")
     assert _fid(hroot)
@@ -517,7 +509,7 @@ def test_fidelity_hash_star_import_fails_closed(hroot):
 
 def test_fidelity_hash_missing_helper_module_fails_closed(hroot):
     assert _fid(hroot)
-    (hroot / "harness" / "unplanned_scope.py").unlink()
+    (hroot / "harness" / "classify.py").unlink()
     assert _fid(hroot) == ""
 
 
@@ -562,7 +554,7 @@ def test_fidelity_hash_real_tree_non_empty():
 
 def test_review_hash_still_counts_comment_only_edit(hroot):
     before = _hashes(hroot)[0]
-    _append(hroot, "harness/review.py", "\n# comment only\n")
+    _append(hroot, "harness/labels.py", "\n# comment only\n")
     after = _hashes(hroot)[0]
     assert before and after and after != before
 

@@ -88,8 +88,8 @@ def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
             return live._followup_upsert(store, title, body, label)
 
     inputs = _unfixed_inputs(monkeypatch)
-    res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 3, "first", 90)],
-                          fidelity={}, pr_number=7)
+    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7,
+                          slim_review={"important": ["`a.php:3` first"], "nits": []})
     logs = []
     first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
     # An item after ours, and a ticked and closed roll-up, must both be handled.
@@ -98,7 +98,7 @@ def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
     rollup.body = rollup.body.replace("- [ ] Unfixed", "- [x] Unfixed")
     rollup.state = "CLOSED"
     before = rollup.body
-    res.findings = [Finding("code-review", "A", "a.php", 3, "second", 90)]
+    res.slim_review = {"important": ["`a.php:3` second"], "nits": []}
     second = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
 
     assert first is not None and second == first, logs

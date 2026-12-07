@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Harness for bin/pr-ci-key: the CI root-cause key /pr-burndown groups red PRs by.
+# Runs the script against a fake gh. No network.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/shims"
+export PATH="$TMP/shims:$PATH"
+
+# Fake gh: `pr checks` applies the --jq filter to $FX/gh-checks. `run view` logs the run id
+# to $FX/gh-runs and prints $FX/gh-log.
+cat > "$TMP/shims/gh" <<'SHIM'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "pr checks")
+    f=""; while [ "$#" -gt 0 ]; do [ "$1" = --jq ] && f="$2"; shift; done
+    jq -r "$f" "$FX/gh-checks" 2>/dev/null ;;
+  "run view") echo "$3" >> "$FX/gh-runs"; cat "$FX/gh-log" 2>/dev/null ;;
+  *) exit 1 ;;
+esac
+SHIM
+chmod +x "$TMP/shims/gh"
+
+PASS=0; FAIL=0; RC=0; CASE=""
+ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $CASE $1"; }
+check() {
+  local label="$1"; shift
+  if "$@"; then ok "$label"; else bad "$label"; fi
+}
+is_rc() { [ "$RC" -eq "$1" ]; }
+is_out() { [ "$(cat "$FX/out")" = "$1" ]; }
+has_text() { grep -q "$1" "$2"; }
+not_has_text() { ! grep -q "$1" "$2" 2>/dev/null; }
+setup_case() { CASE="$1"; FX="$TMP/$1"; export FX; mkdir -p "$FX"; echo "== $CASE"; }
+cikey() { (cd "$FX" && "$REPO/bin/pr-ci-key" "$@") >"$FX/out" 2>"$FX/err"; RC=$?; }
+red() { printf '[{"bucket":"fail","name":"%s","link":"https://github.com/o/r/actions/runs/%s/job/1"}]\n' "$1" "$2"; }
+
+# takes_first_fail_line: lines copied from real run 47740271762. The count line names no cause.
+setup_case takes_first_fail_line
+red 'Plan checks' 47740271762 > "$FX/gh-checks"
+printf 'Plan checks\tRun\t2026-12-06T10:00:00.1Z FAIL matrix row 16 exited 1: bin/check-docs\nPlan checks\tRun\t2026-12-06T10:00:00.2Z FAIL ibl5/classes/Boxscore/README.md\nPlan checks\tRun\t2026-12-06T10:00:00.3Z 3 failure(s) across 529 docs plus ADR transitions.\nPlan checks\tRun\t2026-12-06T10:00:00.4Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 4596
+check "exits 0" is_rc 0
+check "key is the first FAIL line" is_out $'Plan checks\tFAIL matrix row 16 exited 1: bin/check-docs'
+
+# falls_back_to_line_before_error: no FAIL line; ##[ markers are never the key.
+setup_case falls_back_to_line_before_error
+red lint 1 > "$FX/gh-checks"
+printf 'lint\tRun\t2026-12-06T10:00:00Z shellcheck found 1 problem at 3f2a9c1d\nlint\tRun\t2026-12-06T10:00:01Z ##[endgroup]\nlint\tRun\t2026-12-06T10:00:02Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 4581
+check "key is the last plain line before the error" is_out $'lint\tshellcheck found 1 problem at <sha>'
+
+# uses_real_error_text: lines copied from real run 47727961922. The progress bar names no cause.
+setup_case uses_real_error_text
+red 'PHPStan Analysis' 47727961922 > "$FX/gh-checks"
+printf 'PHPStan Analysis\tRun PHPStan\t2026-12-07T01:59:06.04Z  1416/1416 [====] 100%%\nPHPStan Analysis\tRun PHPStan\t2026-12-07T01:59:06.31Z ##[error]Only booleans are allowed in a negated boolean, int given.\n' > "$FX/gh-log"
+cikey 4602
+check "key is the error text" is_out $'PHPStan Analysis\tOnly booleans are allowed in a negated boolean, int given.'
+
+# normalizes_sha_time_pr: one cause on two PRs gives one key.
+setup_case normalizes_sha_time_pr
+red lint 1 > "$FX/gh-checks"
+printf 'lint\tRun\t2026-12-06T10:00:00Z FAIL row 3 on PR #4581 at a1b2c3d4e5f6 (2026-12-06T10:00:00Z)\nlint\tRun\t2026-12-06T10:00:01Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 4581; k1=$(cat "$FX/out")
+printf 'lint\tRun\t2026-12-07T11:22:33Z FAIL row 3 on PR #4590 at 0f9e8d7c6b5a (2026-12-07T11:22:33Z)\nlint\tRun\t2026-12-07T11:22:34Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 4590
+check "first key not empty" test -n "$k1"
+check "two PRs with one cause share one key" is_out "$k1"
+check "key holds no raw SHA" not_has_text 0f9e8d7 "$FX/out"
+
+# ignores_phpunit_banner_and_bar: the shape .github/workflows/tests.yml prints. Neither names a cause.
+setup_case ignores_phpunit_banner_and_bar
+red 'PHPUnit' 1 > "$FX/gh-checks"
+printf 'PHPUnit\tRun\t2026-12-06T10:00:00Z FAILURES!\nPHPUnit\tRun\t2026-12-06T10:00:01Z Tests: 9, Assertions: 12, Failures: 1.\nPHPUnit\tRun\t2026-12-06T10:00:02Z ========\nPHPUnit\tRun\t2026-12-06T10:00:03Z ##[error]Process completed with exit code 1.\n' > "$FX/gh-log"
+cikey 101
+check "key skips the banner and the bar" is_out $'PHPUnit\tTests: 9, Assertions: 12, Failures: 1.'
+
+# skips_aggregate_check: All checks settled listed first never picks the run.
+setup_case skips_aggregate_check
+printf '[{"bucket":"fail","name":"All checks settled","link":"https://github.com/o/r/actions/runs/111/job/1"},{"bucket":"fail","name":"Plan checks","link":"https://github.com/o/r/actions/runs/222/job/1"}]\n' > "$FX/gh-checks"
+printf 'Plan checks\tRun\t2026-12-06T10:00:00Z FAIL x\nPlan checks\tRun\t2026-12-06T10:00:01Z ##[error]boom\n' > "$FX/gh-log"
+cikey 4596
+check "reads the real check's run" has_text '^222$' "$FX/gh-runs"
+
+# no_failed_check: no key, exit 1, nothing printed.
+setup_case no_failed_check
+echo '[]' > "$FX/gh-checks"
+cikey 101
+check "no failed check exits 1" is_rc 1
+check "no failed check prints nothing" test ! -s "$FX/out"
+
+# rejects_bad_args: a second argument or a non-number exits 2 before any gh call.
+setup_case rejects_bad_args
+cikey 101 --pid
+check "two arguments exit 2" is_rc 2
+check "names the rule" has_text 'exactly one PR number' "$FX/err"
+cikey abc
+check "a non-number exits 2" is_rc 2
+check "no gh run view on bad args" test ! -e "$FX/gh-runs"
+
+echo "== $PASS passed, $FAIL failed =="
+exit $(( FAIL > 0 ? 1 : 0 ))

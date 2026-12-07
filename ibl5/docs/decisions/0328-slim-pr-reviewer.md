@@ -1,5 +1,5 @@
 ---
-description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the Phase 5.5 fidelity review, the second reviewer and every in-run fix round. An important finding or a degraded seat leaves the PR unarmed with one DM.
+description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
 last_verified: 2026-12-06
 ---
 
@@ -25,9 +25,13 @@ One read-only Opus seat, `pr-slim-reviewer`, reviews each PR once. `tools/postpl
 - **A degraded seat fails closed.** A seat that errors, times out or returns output the parser cannot read leaves the PR unarmed with one DM and files no issue.
 - **A sticky read error fails open.** When `_slim_hold` cannot read the sticky on a later run, it arms, as ADR-0323 does.
 
-Scope, paperwork and removed-guard reasons hold nothing. Arming conditions 2, 9, 12, 20 and 21 are deleted. No surviving condition is renumbered.
+Scope, paperwork and removed-guard reasons hold nothing. Arming conditions 2, 9, 20 and 21 are deleted. No surviving condition is renumbered.
 
-Deleted: the nit round, the Phase 6.5 fix round, the unplanned-scope list, the removed-guards reason demand, the Phase 4 fan-out (`review.py`) with its tier and verifier tools, the reviewer-eval CLI and CI check, the fidelity review, the second reviewer and its eval corpus. `reviewcache.py` and `reviewer_eval.py` stay, because the pre-fire record and the outcome log still import them. `fidelity.py` keeps only `compose_sticky`, the remediation constants and the names other modules still import. `pr-ready-phase6` stays, because `/pr-ready` uses it.
+Deleted: the nit round, the Phase 6.5 fix round, the unplanned-scope list, the removed-guards reason demand, the Phase 4 fan-out (`review.py`) with its tier and verifier tools, the reviewer-eval CLI and CI check, the second reviewer and its eval corpus. `reviewcache.py` and `reviewer_eval.py` stay, because the pre-fire record and the outcome log still import them. `pr-ready-phase6` stays, because `/pr-ready` uses it.
+
+## Not yet removed
+
+The Phase 5.5 plan-fidelity review still runs after the slim seat, with its remediation rounds, which commit and push. Arming condition 12 still holds a PR on its verdict. `fidelity.py`, `fidelity_delta.py`, `fidelity_filefix.py` and `fidelity_evidence.py` stay until a follow-up removes the runner block and condition 12 together.
 
 ## Lineage
 
@@ -35,6 +39,6 @@ This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (remov
 
 ## Consequences
 
-- A post-plan run makes one review call where it made five or more, and runs no fix round.
+- A post-plan run makes one slim review call in place of the Phase 4 fan-out. The Phase 5.5 review and its remediation rounds still add calls.
 - A wrong important finding holds a PR until the owner arms it by hand. A missed bug merges on green CI, as under ADR-0323.
 - The security audit is now four prompt lines read by the same seat, with no verifier behind it.

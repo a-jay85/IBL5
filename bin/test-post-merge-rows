@@ -23,7 +23,8 @@ trap 'h_cleanup' EXIT
 
 # --- 1-4: row parsing ---------------------------------------------------------------
 pmr_parse_row '- **Row 1** — run X'
-h_eq "legacy-untagged kind" manual "$PMR_KIND"
+h_eq "legacy-untagged kind" auto:mac "$PMR_KIND"
+h_eq "legacy-untagged name" agent-row "$PMR_NAME"
 h_eq "legacy-untagged valid" 1 "$PMR_VALID"
 h_eq "legacy-untagged label" '**Row 1**' "$PMR_LABEL"
 h_eq "legacy-untagged text" '— run X' "$PMR_TEXT"
@@ -44,7 +45,7 @@ h_eq "tag-auto-mac-checkbox kind" auto:mac "$PMR_KIND"
 h_eq "tag-auto-mac-checkbox name" sim-recap.install "$PMR_NAME"
 
 pmr_parse_row '- **Row 5** [the runbook](https://example.com/doc) — follow it'
-h_eq "leading-link kind" manual "$PMR_KIND"
+h_eq "leading-link kind" auto:mac "$PMR_KIND"
 h_eq "leading-link valid" 1 "$PMR_VALID"
 h_eq "leading-link text kept" '[the runbook](https://example.com/doc) — follow it' "$PMR_TEXT"
 
@@ -310,25 +311,47 @@ _o="$(set -o pipefail; pmr_plan_check "$SCRATCH/p-big.md" "$STEPS" "")"; _rc=$?
 h_eq "plan-check large plan with post-merge: row passes under pipefail" 0 "$_rc"
 h_eq "plan-check large plan prints no [AM]" "" "$_o"
 
-# --- agent-row scope: only a memory-dir path is in scope ----------------------------
-_scope() { if pmr_agent_row_in_scope "$1"; then echo yes; else echo no; fi; }
-h_eq "agent-row-scope memory path accepted" yes \
-    "$(_scope 'update ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/MEMORY.md')"
-h_eq "agent-row-scope memory-old near-miss rejected" no \
-    "$(_scope '.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory-old/x.md')"
-# shellcheck disable=SC2088  # the literal tilde is the row text under test
-h_eq "agent-row-scope rules dir near-miss rejected" no "$(_scope '~/.claude/rules/x.md')"
-h_eq "agent-row-scope prose near-miss rejected" no "$(_scope 'update the memory dir')"
+# --- untagged default and fail-closed tags (ADR-0198 Update 2026-12-07) -------------
+pmr_parse_row '- **Row 4** [see the runbook](https://example.com) — open it'
+h_eq "link-untagged kind" auto:mac "$PMR_KIND"
+h_eq "link-untagged name" agent-row "$PMR_NAME"
+h_eq "link-untagged valid" 1 "$PMR_VALID"
 
-: > "$STEPS/agent-row"
-printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — update the memory dir\n' > "$SCRATCH/p-agent-out.md"
-_o="$(pmr_plan_check "$SCRATCH/p-agent-out.md" "$STEPS" "")"; _rc=$?
-h_eq "plan-check agent-row without a memory path fails" 1 "$_rc"
-h_eq "plan-check agent-row without a memory path names [AM]" 1 "$(grep -c '^\[AM\] agent-row rows must name a file under' <<< "$_o")"
+pmr_parse_row '- **Row 5** [mannual] — typo tag'
+h_eq "typo-tag kind" manual "$PMR_KIND"
+h_eq "typo-tag valid" 0 "$PMR_VALID"
+h_eq "typo-tag name" "" "$PMR_NAME"
 
-printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — update ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/MEMORY.md\n' > "$SCRATCH/p-agent-in.md"
-_o="$(pmr_plan_check "$SCRATCH/p-agent-in.md" "$STEPS" "")"; _rc=$?
-h_eq "plan-check agent-row with a memory path passes" 0 "$_rc"
-h_eq "plan-check agent-row with a memory path prints no [AM]" "" "$_o"
+pmr_parse_row '- **Row 6** [auto:mac ../x] — bad name'
+h_eq "bad-name kind" manual "$PMR_KIND"
+h_eq "bad-name valid" 0 "$PMR_VALID"
+h_eq "bad-name name" "" "$PMR_NAME"
+
+pmr_parse_row '- run X'
+h_eq "unlabelled kind" manual "$PMR_KIND"
+h_eq "unlabelled name" "" "$PMR_NAME"
+h_eq "unlabelled label" "" "$PMR_LABEL"
+
+pmr_parse_row '- **Row 7** [manual] — log in to the Discord developer portal'
+h_eq "owner-only manual kind" manual "$PMR_KIND"
+h_eq "owner-only manual name" "" "$PMR_NAME"
+h_eq "owner-only manual valid" 1 "$PMR_VALID"
+
+# Gate [AM] with the real step dir: agent-row rows need no memory path any more.
+REAL_STEPS="$SCRIPT_DIR/post-merge-steps"
+printf '# Plan\n\n## After merge\n\n- **Row 1** [auto:mac agent-row] — close superseded PR 4352 with gh pr close\n' > "$SCRATCH/p-agent-judgment.md"
+_o="$(pmr_plan_check "$SCRATCH/p-agent-judgment.md" "$REAL_STEPS" "")"; _rc=$?
+h_eq "plan-check agent-row judgment row passes" 0 "$_rc"
+h_eq "plan-check agent-row judgment row prints no [AM]" "" "$_o"
+
+printf '# Plan\n\n## After merge\n\n- **Row 1** — tidy the memory index\n' > "$SCRATCH/p-untagged.md"
+_o="$(pmr_plan_check "$SCRATCH/p-untagged.md" "$REAL_STEPS" "")"; _rc=$?
+h_eq "plan-check untagged row passes (default step on disk)" 0 "$_rc"
+h_eq "plan-check untagged row prints no [AM]" "" "$_o"
+
+printf '# Plan\n\n## After merge\n\n- **Row 1** [manual] — log in to the Discord developer portal\n' > "$SCRATCH/p-owner-manual.md"
+_o="$(pmr_plan_check "$SCRATCH/p-owner-manual.md" "$REAL_STEPS" "")"; _rc=$?
+h_eq "plan-check owner-only manual row passes" 0 "$_rc"
+h_eq "plan-check owner-only manual row prints no [AM]" "" "$_o"
 
 h_done

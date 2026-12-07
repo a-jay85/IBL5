@@ -4,7 +4,7 @@
 # The single home of the `## After merge` row grammar (ADR-0198):
 #   - **Row N** [<tag>] — text
 # where <tag> is `manual`, `auto:ci <name>`, or `auto:mac <name>`. A row with no tag is
-# manual. Consumers: bin/after-merge-checklist, bin/digest-dm-build, bin/check-plan gate [AM],
+# auto:mac agent-row (ADR-0198 Update 2026-12-07). Consumers: bin/after-merge-checklist, bin/digest-dm-build, bin/check-plan gate [AM],
 # bin/check-post-merge-recipe and bin/post-merge-run. The auto:mac executor exists; a later
 # unit adds the auto:ci executor (see pmr_executor_ready). Tested by bin/test-post-merge-rows.
 #
@@ -47,7 +47,7 @@ pmr_rows() {
 
 # pmr_parse_row LINE -- sets PMR_KIND (manual|auto:ci|auto:mac), PMR_NAME,
 # PMR_LABEL (`**Row N**`), PMR_TEXT (text after the tag), PMR_VALID (1|0).
-# No tag => manual, valid (legacy #3264/#3286 shape). A malformed tag or a bad
+# No tag => auto:mac agent-row, valid (ADR-0198 Update 2026-12-07); a line with no **Row N** label stays manual. A malformed tag or a bad
 # name => manual, PMR_VALID=0, PMR_TEXT keeps the whole remainder. Fail closed:
 # anything unrecognised is a person's job, so the digest lists it.
 pmr_parse_row() {
@@ -59,22 +59,23 @@ pmr_parse_row() {
     PMR_KIND=manual; PMR_NAME=""; PMR_LABEL=""; PMR_TEXT="$_l"; PMR_VALID=1
     if [[ "$_l" =~ $_re_head ]]; then
         PMR_LABEL="${BASH_REMATCH[1]}"; _rest="${BASH_REMATCH[2]}"; PMR_TEXT="$_rest"
+        PMR_KIND=auto:mac; PMR_NAME=agent-row   # untagged default
         # A row whose text opens with a markdown link `[text](url)` carries no tag.
         if [[ "$_rest" =~ $_re_link ]]; then
             :
         elif [[ "$_rest" =~ $_re_tag ]]; then
             _tag="${BASH_REMATCH[1]}"; _after="${BASH_REMATCH[2]}"
             case "$_tag" in
-                manual) PMR_TEXT="$_after" ;;
+                manual) PMR_KIND=manual; PMR_NAME=""; PMR_TEXT="$_after" ;;
                 "auto:ci "*|"auto:mac "*)
                     _nm="${_tag#* }"
                     # shellcheck disable=SC2034  # PMR_TEXT is an output callers read
                     if [[ "$_nm" =~ $PMR_NAME_RE ]]; then
                         PMR_KIND="${_tag%% *}"; PMR_NAME="$_nm"; PMR_TEXT="$_after"
                     else
-                        PMR_VALID=0
+                        PMR_KIND=manual; PMR_NAME=""; PMR_VALID=0   # bad name: fail closed
                     fi ;;
-                *) PMR_VALID=0 ;;
+                *) PMR_KIND=manual; PMR_NAME=""; PMR_VALID=0 ;;   # unknown tag: fail closed
             esac
         fi
     fi
@@ -98,11 +99,6 @@ pmr_executor_ready() {
     esac
     [ -f "$PMR_BIN_DIR/$_f" ]
 }
-
-# pmr_agent_row_in_scope TEXT -- 0 iff TEXT names a path under the owner's memory dir, the
-# only tree an [auto:mac agent-row] session may write (ADR-0198 Update 2026-11-28).
-PMR_AGENT_ROW_SCOPE='.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/'
-pmr_agent_row_in_scope() { case "$1" in *"$PMR_AGENT_ROW_SCOPE"*) return 0 ;; *) return 1 ;; esac; }
 
 # pmr_is_count VALUE -- 0 iff VALUE is one or more ASCII digits and nothing else.
 pmr_is_count() { local _re='^[0-9]+$'; [[ "${1-}" =~ $_re ]]; }
@@ -188,9 +184,6 @@ pmr_plan_check() {
         case "$_seen" in *" $_n "*) _out+="[AM] After merge row $_n repeats an earlier After merge row number (bin/post-merge-run keys its done marker by number, so the second row would be skipped): $_line"$'\n' ;; esac
         _seen+="$_n "
         case "$_taken" in *" $_n "*) _out+="[AM] After merge row $_n repeats a Verification Matrix row number: $_line"$'\n' ;; esac
-        if [ "$PMR_KIND" = auto:mac ] && [ "$PMR_NAME" = agent-row ] && ! pmr_agent_row_in_scope "$PMR_TEXT"; then
-            _out+="[AM] agent-row rows must name a file under ~/$PMR_AGENT_ROW_SCOPE; other judgment rows stay [manual]: $_line"$'\n'
-        fi
         if [ "$PMR_KIND" = auto:ci ] && ! pmr_executor_ready auto:ci; then
             _out+="[AM] auto:ci has no executor on this checkout; write the row as manual: $_line"$'\n'
         fi

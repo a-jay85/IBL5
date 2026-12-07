@@ -72,7 +72,6 @@ final class PhaseRankOrderConsistencyTest extends TestCase
             . 'Fix the order in one file to match the other (PhaseRankOrderConsistencyTest).',
         );
         self::assertSame(self::GUARDED, $live);
-        self::assertSame(self::GUARDED, $tc);
     }
 
     /**

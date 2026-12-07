@@ -2686,6 +2686,15 @@ DP_SHA_B="$(printf 'B%.0s' {1..86})=="
 BOT='dependabot[bot]'
 dp_write() {
     local runtime="" extra_dev="" nested="" extra_lock="" sep="" psep="" nl=$'\n'
+    local axe_dev="" axe_ws="" axe_lock=""
+    # DP_AXE=<range> adds @axe-core/playwright in the real files' shape: the
+    # devDependencies line, the workspace line, and its package entry, whose
+    # version DP_L_AXE sets.
+    if [ -n "${DP_AXE:-}" ]; then
+        axe_dev="    \"@axe-core/playwright\": \"$DP_AXE\",${nl}"
+        axe_ws="        \"@axe-core/playwright\": \"$DP_AXE\",${nl}"
+        axe_lock="    \"@axe-core/playwright\": [\"@axe-core/playwright@${DP_L_AXE:-4.14.0}\", \"\", { \"dependencies\": { \"axe-core\": \"~${DP_L_AXE:-4.14.0}\" }, \"peerDependencies\": { \"playwright-core\": \">= 1.0.0\" } }, \"sha512-${DP_L_AXE_SHA:-$DP_SHA_A}\"],${nl}"
+    fi
     if [ -n "${DP_ZOD:-}" ]; then runtime="  \"dependencies\": {${nl}    \"zod\": \"$DP_ZOD\"${nl}  },${nl}"; fi
     if [ -n "${DP_EXTRA_DEV:-}" ]; then extra_dev="    $DP_EXTRA_DEV${nl}"; fi
     if [ "${DP_L_NESTED:-1}" = 1 ]; then
@@ -2708,7 +2717,7 @@ dp_write() {
     "build": "${DP_BUILD:-tailwindcss -i in.css -o out.css}"
   },
 ${runtime}  "devDependencies": {
-${extra_dev}    "@playwright/test": "${DP_PW:-1.65.0}",
+${extra_dev}${axe_dev}    "@playwright/test": "${DP_PW:-1.65.0}",
     "@tailwindcss/cli": "${DP_TW:-^4.3.5}",
     "daisyui": "${DP_DAISY:-5}",
     "pixelmatch": "${DP_PIX:-^8.0.0}",
@@ -2727,7 +2736,7 @@ DPEOF
     "": {
       "name": "ibl5-design",
       "devDependencies": {
-        "@playwright/test": "${DP_PW:-1.65.0}",
+${axe_ws}        "@playwright/test": "${DP_PW:-1.65.0}",
         "@tailwindcss/cli": "${DP_L_TW_WS:-${DP_TW:-^4.3.5}}",
         "daisyui": "${DP_DAISY:-5}",
         "pixelmatch": "${DP_PIX:-^8.0.0}",
@@ -2739,7 +2748,7 @@ DPEOF
     "minimatch": "${DP_L_MM:-${DP_MM:-9.0.5}}",
   },
   "packages": {
-    "@playwright/test": ["@playwright/test@${DP_L_PW:-1.65.0}", "", { "dependencies": { "playwright": "${DP_L_PW:-1.65.0}" }, "bin": { "playwright": "cli.js" } }, "sha512-${DP_L_PW_SHA:-$DP_SHA_A}"],
+${axe_lock}    "@playwright/test": ["@playwright/test@${DP_L_PW:-1.65.0}", "", { "dependencies": { "playwright": "${DP_L_PW:-1.65.0}" }, "bin": { "playwright": "cli.js" } }, "sha512-${DP_L_PW_SHA:-$DP_SHA_A}"],
     "@tailwindcss/cli": ["@tailwindcss/cli@${DP_L_TW:-4.3.5}", "", { "dependencies": { "tailwindcss": "${DP_L_TW:-4.3.5}" }, "bin": { "tailwindcss": "dist/index.mjs" } }, "sha512-${DP_L_TW_SHA:-$DP_SHA_A}"],
 ${nested}    "daisyui": ["daisyui@5.5.19", "", {}, "sha512-$DP_SHA_A"],
     "pixelmatch": ["pixelmatch@${DP_L_PIX:-8.0.0}", "", { "dependencies": { "pngjs": "^7.0.0" }, "bin": { "pixelmatch": "bin/pixelmatch" } }, "sha512-${DP_L_PIX_SHA:-$DP_SHA_A}"],
@@ -2880,6 +2889,79 @@ DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"playwright-core@1.65.1\
 dp_verdict_is dp_nested_key_version_bump_exempt not-ui "$BOT" synchronize "" "$L" "$P"
 # The toolchain name match is gone for good: no call to a missing function.
 same ui_toolchain_fn_removed "$(command grep -c '_ui_toolchain' "$UI_LIB" || true)" 0
+# @axe-core/playwright bumps (PR #4572 shape). With the toolchain name match
+# gone, a patch or minor bump clears like any dev dependency, and so does a
+# nested playwright-core move or a lookalike name. A major bump still holds.
+DP_AXE='^4.14.0' dp_reset; DP_AXE='^4.14.1' DP_L_AXE=4.14.1 DP_L_AXE_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_axe_patch_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+DP_AXE='^4.14.0' dp_reset; DP_AXE='^4.15.0' DP_L_AXE=4.15.0 DP_L_AXE_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_axe_minor_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+DP_AXE='^4.14.0' dp_reset; DP_AXE='^5.0.0' DP_L_AXE=5.0.0 DP_L_AXE_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_axe_major_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+DP_AXE='^4.14.0' dp_reset; DP_AXE='^4.14.1' DP_L_AXE=4.14.1 DP_L_AXE_SHA="$DP_SHA_B" \
+    DP_L_EXTRA="\"@axe-core/playwright/playwright-core\": [\"playwright-core@1.66.0\", \"\", {}, \"sha512-$DP_SHA_B\"]," dp_write "$DP/head"
+dp_verdict_is dp_axe_nested_playwright_core_minor_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+DP_AXE='^4.14.0' DP_PW=1.65.0 dp_reset; DP_AXE='^4.14.1' DP_L_AXE=4.14.1 DP_L_AXE_SHA="$DP_SHA_B" \
+    DP_PW=1.65.1 DP_L_PW=1.65.1 DP_L_PW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_axe_with_playwright_test_patch_exempt not-ui "$BOT" synchronize "" "$L" "$P"
+DP_AXE='^4.14.0' DP_PW=1.65.0 dp_reset; DP_AXE='^4.14.1' DP_L_AXE=4.14.1 DP_L_AXE_SHA="$DP_SHA_B" \
+    DP_PW=2.0.0 DP_L_PW=2.0.0 DP_L_PW_SHA="$DP_SHA_B" dp_write "$DP/head"
+dp_verdict_is dp_axe_with_playwright_test_major_holds ui-paths "$BOT" synchronize "" "$L" "$P"
+DP_EXTRA_DEV='"@axe-core/playwright-x": "^4.14.0",' dp_reset; DP_EXTRA_DEV='"@axe-core/playwright-x": "^4.14.1",' dp_write "$DP/head"
+dp_verdict_is dp_axe_lookalike_patch_exempt not-ui "$BOT" synchronize "" "$P"
+DP_EXTRA_DEV='"@axe-core/playwright-x": "^4.14.0",' dp_reset; DP_EXTRA_DEV='"@axe-core/playwright-x": "^5.0.0",' dp_write "$DP/head"
+dp_verdict_is dp_axe_lookalike_major_holds ui-paths "$BOT" synchronize "" "$P"
+
+# The carve-out above is safe only while the VR run never loads
+# @axe-core/playwright. dp_vr_axe_hits <ibl5_root> walks the relative import
+# graph from the VR config, the VR spec and the auth setup files, and prints
+# each reached file that imports @axe-core/playwright. rc 1 when a seed file
+# is missing, so a rename fails the case instead of passing it.
+dp_vr_axe_hits() {
+    local root="$1" f spec dir cand c queue=() seen=" "
+    for f in playwright.visual.config.ts tests/e2e/smoke/visual-regression.spec.ts \
+        tests/e2e/auth.setup.ts tests/e2e/auth-regular.setup.ts; do
+        [ -f "$root/$f" ] || return 1
+        queue+=("$root/$f")
+    done
+    while [ "${#queue[@]}" -gt 0 ]; do
+        f="${queue[0]}"; queue=("${queue[@]:1}")
+        case "$seen" in *" $f "*) continue ;; esac
+        seen="$seen$f "
+        dir="${f%/*}"
+        while IFS= read -r spec; do
+            [ -n "$spec" ] || continue
+            case "$spec" in
+                @axe-core/playwright|@axe-core/playwright/*|axe-core|axe-core/*) printf '%s\n' "${f#"$root"/}" ;;
+                ./*|../*)
+                    cand=""
+                    for c in "$dir/$spec" "$dir/$spec.ts" "$dir/$spec.js" "$dir/$spec/index.ts"; do
+                        if [ -f "$c" ]; then cand="$c"; break; fi
+                    done
+                    if [ -n "$cand" ]; then queue+=("$(cd "${cand%/*}" && pwd)/${cand##*/}"); fi ;;
+            esac
+        done < <(grep -oE "(from|import|require\\() *['\"][^'\"]+['\"]" "$f" | sed -E "s/.*['\"]([^'\"]+)['\"]$/\\1/")
+    done
+}
+DP_VRG="$UI_TMP/vrg/ibl5"
+mkdir -p "$DP_VRG/tests/e2e/smoke" "$DP_VRG/tests/e2e/helpers"
+printf "import { a } from './tests/e2e/helpers/a';\n" > "$DP_VRG/playwright.visual.config.ts"
+printf "import { b } from '../helpers/b';\n" > "$DP_VRG/tests/e2e/smoke/visual-regression.spec.ts"
+printf "import type { Page } from '@playwright/test';\n" > "$DP_VRG/tests/e2e/auth.setup.ts"
+cp "$DP_VRG/tests/e2e/auth.setup.ts" "$DP_VRG/tests/e2e/auth-regular.setup.ts"
+printf "export const a = 1;\n" > "$DP_VRG/tests/e2e/helpers/a.ts"
+printf "import AxeBuilder from '@axe-core/playwright';\nexport const b = 1;\n" > "$DP_VRG/tests/e2e/helpers/b.ts"
+same dp_vr_graph_walker_finds_transitive_axe "$(dp_vr_axe_hits "$DP_VRG")" "tests/e2e/helpers/b.ts"
+if dp_vr_axe_hits "$UI_TMP/vrg-missing" >/dev/null; then
+    h_fail dp_vr_graph_walker_missing_seed_fails "walker passed with no seed files"
+else
+    h_pass dp_vr_graph_walker_missing_seed_fails
+fi
+if DP_VR_HITS=$(dp_vr_axe_hits "$REPO_ROOT/ibl5"); then
+    h_eq dp_vr_graph_has_no_axe "" "$DP_VR_HITS"
+else
+    h_fail dp_vr_graph_has_no_axe "a VR seed file is missing; update dp_vr_axe_hits"
+fi
 dp_reset; DP_L_EXTRA='"evil": ["evil@github:evil/evil#abc123", {}, "abc123"],' dp_head_3920
 dp_verdict_is dp_lock_git_entry_holds ui-paths "$BOT" synchronize "" "$L" "$P"
 dp_reset; DP_L_EXTRA="\"evil\": [\"evil@1.0.0\", \"https://registry.evil.example/\", {}, \"sha512-$DP_SHA_A\"]," dp_head_3920

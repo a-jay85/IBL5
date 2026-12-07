@@ -744,6 +744,10 @@ test_markers_sorted_order() {
     }
     set_paused $SID_A 1; set_paused $SID_B 3; set_paused $SID_C 5; set_paused $SID_D 2
     assert_eq sorted:order "$SID_D $SID_C $SID_B $SID_A" "$(gate_run usage_markers_sorted | tr '\n' ' ' | sed 's/ $//')"
+    # A truncated marker drops only its own row (backlog#1719).
+    printf '{"session_id": "zz' > "$IBL5_USAGE_GATE_STATE_DIR/markers/zz-truncated.json"
+    assert_eq sorted:bad-marker-skipped "$SID_D $SID_C $SID_B $SID_A" "$(gate_run usage_markers_sorted | tr '\n' ' ' | sed 's/ $//')"
+    rm -f "$IBL5_USAGE_GATE_STATE_DIR/markers/zz-truncated.json"
 }
 
 test_token_exclusive() {
@@ -1414,6 +1418,26 @@ test_coord_runaway_window_reset() {
     assert_contains coord_window_reset:dm "$(cat "$T/dm.txt")" "usage window reset"
 }
 
+# The window-reset clears the cap once per window. A run that keeps exiting without
+# re-pausing leaves resets_at in the past; it must reach the cap and stay stuck
+# instead of being cleared again on every pass.
+test_coord_runaway_window_reset_once() {
+    coord_setup 50
+    coord_marker $SID_A plan-now
+    local past=$(( $(date +%s) - 60 ))
+    patch_marker $SID_A ".resume_count = 5 | .resets_at = $past"
+    run_coord --once >/dev/null 2>&1
+    wait_file "$T/launched.$SID_A"
+    assert_eq coord_window_once:latched "$past" "$(jq -r .reset_window "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq coord_window_once:one-reset-dm 1 "$(grep -o 'usage window reset' "$T/dm.txt" | wc -l | tr -d ' ')"
+    patch_marker $SID_A ".resume_count = 5 | del(.resuming_pid)"
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_eq coord_window_once:no-second-reset-dm 1 "$(grep -o 'usage window reset' "$T/dm.txt" | wc -l | tr -d ' ')"
+    assert_eq coord_window_once:stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_contains coord_window_once:stuck-dm "$(cat "$T/dm.txt")" "paused 5 times"
+}
+
 # A marker left stuck under one account gets a fresh count after a login switch,
 # because the new account has its own limits. Its window has not reset yet.
 test_coord_runaway_account_switch() {
@@ -2039,6 +2063,12 @@ test_marker_find() {
     assert_eq marker_find:other-runner 1 "$?"
     in_env "usage_marker_find post-plan-now /nowhere" >/dev/null 2>&1
     assert_eq marker_find:other-cwd 1 "$?"
+    # A truncated marker drops only its own row (backlog#1719).
+    printf '{"session_id": "zz' > "$IBL5_USAGE_GATE_STATE_DIR/markers/00-truncated.json"
+    out=$(in_env "usage_marker_find post-plan-now $cwd")
+    assert_eq marker_find:bad-marker-skipped "$SID_A" "$out"
+    out=$(in_env "usage_paused_worktrees")
+    assert_eq paused_worktrees:bad-marker-skipped "$cwd" "$out"
 }
 
 test_postrun_pause_any() {

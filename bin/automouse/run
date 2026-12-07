@@ -687,7 +687,12 @@ if [ "${1:-}" = "--resume-paused" ]; then
         *) RESUME_PLAN="" ;;
     esac
     if [ -z "$RESUME_PLAN" ]; then
-        echo "automouse-run: plan no longer queued for session $2" >&2
+        # The plan left the queue (done, skipped, or removed), so nothing can ever
+        # resume this session. Clear its marker; a kept marker makes the coordinator
+        # relaunch it every minute, since it runs detached and never sees this exit.
+        usage_marker_clear "$2"
+        usage_log "marker-retired sid=$2 reason=plan-not-queued"
+        echo "automouse-run: plan no longer queued for session $2; marker cleared" >&2
         exit 2
     fi
     set -- ${_saved[@]+"${_saved[@]}"}

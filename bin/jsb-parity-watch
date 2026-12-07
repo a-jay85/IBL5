@@ -40,16 +40,28 @@
 # One loop webhook POST and one DM per new stall key per run. Any unexpected error
 # logs one line and exits 0, so launchd never throttles the job.
 #
+# While the parity loop's route record (state/route-inflight.json under the parity
+# dir) names a route plan in flight, no row fires. The watcher classifies the run
+# from its plan-now log, the automouse files and GitHub:
+#   wait       still running; one inbox note, plus one DM after 24 h
+#   landed     the work is merged; write the verdict file and wake the loop
+#   retry      the run failed; the verdict names resume, refire or requeue
+#   exhausted  no retry can help or both attempts are used; wake the loop, one DM
+# The verdict file is jsb-parity-route-verdict.json under $HOME/.cache. The loop
+# alone writes and closes the route record.
+#
 # Usage:
 #   bin/jsb-parity-watch             # act
 #   bin/jsb-parity-watch --dry-run   # print config, row and decision lines; act on nothing
 #
 # Env seams (all optional; empty means the default): JSB_WATCH_PARITY_DIR,
 # JSB_WATCH_BIN, JSB_WATCH_PLANNOW_DIR, JSB_WATCH_NOW (epoch seconds),
-# JSB_PARITY_INTEGRATION_WT (integration worktree path).
+# JSB_PARITY_INTEGRATION_WT (integration worktree path), JSB_WATCH_AUTOMOUSE_DIR,
+# JSB_WATCH_ROUTE_VERDICT (verdict file path).
 #
 # The watcher writes only under $HOME/.cache. It never writes under the parity
-# dir, never runs parity_loop.py, and calls gh only as `pr view` (the day PR).
+# dir, never runs parity_loop.py, and only reads from GitHub: `gh pr view`
+# (the day PR and a route plan's PR) and one `gh api` commit read on jsb-native.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/opt/mariadb/bin:$HOME/.bun/bin:$HOME/.local/bin:/usr/bin:/bin"
@@ -117,6 +129,16 @@ ROW_LINES=""
 fp=""
 extra=""
 BLOCKERS_FILE="$PARITY_DIR/state/blockers.json"
+ROUTE_FILE="$PARITY_DIR/state/route-inflight.json"
+AUTOMOUSE_DIR="${JSB_WATCH_AUTOMOUSE_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+ROUTE_VERDICT_FILE="${JSB_WATCH_ROUTE_VERDICT:-$HOME/.cache/jsb-parity-route-verdict.json}"
+ROUTE_WOKE_FILE="$HOME/.cache/jsb-parity-route-woke"
+ROUTE_TIMEOUT_S=43200      # 12 h from the attempt's fired_at
+ROUTE_OVERDUE_S=86400      # a run still held this long gets one DM
+ROUTE_MAX_ATTEMPTS=2       # same cap as route.MAX_ROUTE_ATTEMPTS in jsb-native
+ROUTE_REWAKE_S=21600       # re-fire one unconsumed wake after 6 h
+ROUTE_GH_ERR_FILE="$CACHE_DIR/jsb-parity-route-gh-errors"
+ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 
 quiet_exit() { log "$1"; exit 0; }
 
@@ -258,6 +280,326 @@ capture_verdict() {
     return 0
 }
 
+# --- Route record ----------------------------------------------------------------
+# The parity loop writes the record and closes it. The watcher only reads it.
+
+# file_mtime <path>: epoch seconds, 0 when unreadable.
+file_mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
+}
+
+# route_field <key>: one field of the route record, empty when absent.
+route_field() {
+    jq -r --arg k "$1" '.[$k] // empty' "$ROUTE_FILE" 2>/dev/null || true
+}
+
+# route_slug: the record's slug, else the slug in the log's last automouse kick
+# line. Anything outside the slug alphabet counts as no slug.
+route_latest_log() {
+    trap - ERR
+    local lf="$1" base ts f next
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        base="${lf##*/}"
+        ts="${base#plan-now-}"; ts="${ts%.log}"
+        [ "$base" = "plan-now-$ts.log" ] || break
+        next=""
+        for f in "$PLANNOW_DIR"/plan-now-*.log; do
+            if [ "$f" = "$lf" ] || [ ! -f "$f" ]; then continue; fi
+            if grep -q "^plan-now: identity [^ ]* resume_of=$ts " "$f" 2>/dev/null; then next="$f"; fi
+        done
+        [ -n "$next" ] || break
+        lf="$next"
+    done
+    printf '%s' "$lf"
+    return 0
+}
+
+route_slug() {
+    trap - ERR
+    local slug lf
+    slug=$(route_field slug)
+    if [ -z "$slug" ]; then
+        lf=$(route_latest_log "$(route_field log)")
+        if [ -f "$lf" ]; then
+            slug=$(sed -n 's/^plan-now: automouse kick started: run plan \([^ ,]*\),.*$/\1/p' "$lf" 2>/dev/null | tail -n 1) || slug=""
+        fi
+    fi
+    case "$slug" in *[!A-Za-z0-9._-]*) slug="" ;; esac
+    printf '%s' "$slug"
+    return 0
+}
+
+# route_fresh <since> <file>...: 0 when one of the files exists with mtime >= since.
+route_fresh() {
+    local since="$1" f
+    shift
+    for f in "$@"; do
+        [ -e "$f" ] || continue
+        if [ "$(file_mtime "$f")" -ge "$since" ]; then return 0; fi
+    done
+    return 1
+}
+
+# route_report_shas <slug> <fired_at>: the commit hashes the fresh done reports name.
+route_report_shas() {
+    local slug="$1" fired="$2" f
+    for f in "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; do
+        [ -f "$f" ] || continue
+        [ "$(file_mtime "$f")" -ge "$fired" ] || continue
+        grep -owE '[0-9a-f]{7,40}' "$f" 2>/dev/null || true
+    done
+    return 0
+}
+
+# route_gh_errors <key> <hit>: the count of gh errors in a row for this attempt.
+# hit=1 adds one, hit=0 clears it. A dry run reads but never writes.
+route_gh_errors() {
+    local key="$1" hit="$2" prev_key="" n=0
+    if [ -f "$ROUTE_GH_ERR_FILE" ]; then read -r prev_key n < "$ROUTE_GH_ERR_FILE" || true; fi
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    [ "$prev_key" = "$key" ] || n=0
+    if [ "$hit" = 1 ]; then n=$((n + 1)); else n=0; fi
+    if [ "$DRY_RUN" != 1 ]; then
+        if [ "$n" = 0 ]; then
+            rm -f "$ROUTE_GH_ERR_FILE"
+        else
+            mkdir -p "$CACHE_DIR"
+            printf '%s %s\n' "$key" "$n" > "$ROUTE_GH_ERR_FILE"
+        fi
+    fi
+    echo "$n"
+}
+
+# route_landing <slug> <fired_at> <age>: the verdict for a run with a fresh done report.
+route_landing() {
+    local slug="$1" fired="$2" age="$3" view state num since shas t
+    if view=$(gh pr view "$slug" --repo a-jay85/IBL5 --json state,number 2>&1); then
+        state=$(jq -r '.state // empty' <<< "$view" 2>/dev/null) || state=""
+        case "$state" in
+            MERGED) echo "landed - done" ;;
+            OPEN)
+                num=$(jq -r '.number // empty' <<< "$view" 2>/dev/null) || num=""
+                if [ "$age" -ge "$ROUTE_TIMEOUT_S" ]; then echo "exhausted - pr-held:${num:-unknown}"
+                else echo "wait - pr-open"; fi ;;
+            '') echo "wait - gh-error" ;;
+            *) echo "wait - in-flight" ;;
+        esac
+    elif grep -q 'no pull requests found' <<< "$view"; then
+        # A jsb-native-only route opens no IBL5 PR. It lands when a commit its own
+        # done report names is on jsb-native main and newer than fired_at. Any other
+        # commit on main belongs to someone else, so it never counts.
+        since=$(date -u -d "@$fired" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$fired" +%Y-%m-%dT%H:%M:%SZ)
+        if ! shas=$(gh api "repos/a-jay85/jsb-native/commits?sha=main&since=$since&per_page=100" -q '.[].sha' 2>/dev/null); then
+            echo "wait - gh-error"
+            return 0
+        fi
+        for t in $(route_report_shas "$slug" "$fired"); do
+            if grep -q "^$t" <<< "$shas"; then
+                echo "landed - done"
+                return 0
+            fi
+        done
+        echo "wait - not-on-main"
+    else
+        echo "wait - gh-error"
+    fi
+}
+
+# route_from_log <log>: the verdict the log's last whole RESULT line gives. The
+# wording is bin/plan-now's, matched most specific first.
+route_from_log() {
+    local lf="$1" line="" base ts
+    if [ -f "$lf" ]; then line=$(grep '^plan-now: RESULT ' "$lf" 2>/dev/null | tail -n 1) || line=""; fi
+    case "$line" in
+        "plan-now: RESULT degraded (recovered)"*) echo "wait - in-flight" ;;
+        # plan-now resumes a paused run itself, so a second start would duplicate it.
+        "plan-now: RESULT paused"*) echo "wait - usage-paused" ;;
+        "plan-now: RESULT parked"*) echo "exhausted - claude-login" ;;
+        "plan-now: RESULT failed"*)
+            base="${lf##*/}"
+            ts="${base#plan-now-}"; ts="${ts%.log}"
+            if [ "$base" = "plan-now-$ts.log" ] && [ -f "$PLANNOW_DIR/plan-now-$ts.sh" ] \
+                && [ -f "$PLANNOW_DIR/plan-now-$ts.session" ]; then
+                echo "retry resume:$ts plan-now-failed"
+            else
+                echo "retry refire plan-now-failed"
+            fi ;;
+        "plan-now: RESULT no-plan"*) echo "retry refire plan-now-no-plan" ;;
+        "plan-now: RESULT degraded (recovery attempted)"*) echo "retry refire plan-now-recovery-attempted" ;;
+        "plan-now: RESULT degraded"*) echo "retry refire plan-now-degraded" ;;
+        "plan-now: RESULT unconfirmed"*) echo "retry refire plan-now-unconfirmed" ;;
+        *) echo "wait - in-flight" ;;
+    esac
+}
+
+# route_active <slug> <label>: 0 when launchd, the automouse queue or a process
+# still holds the run. An empty slug would match everything, so it skips both
+# slug lookups.
+route_active() {
+    local slug="$1" label="$2" f
+    if [ -n "$label" ] && launchctl list "$label" >/dev/null 2>&1; then return 0; fi
+    [ -n "$slug" ] || return 1
+    for f in "$AUTOMOUSE_DIR"/queue/*"$slug"*; do
+        if [ -e "$f" ]; then return 0; fi
+    done
+    pgrep -f "automouse/run plan $slug" >/dev/null 2>&1
+}
+
+# route_verdict: one line "<verdict> <action> <reason>" for the route record.
+route_verdict() {
+    trap - ERR
+    local row fired attempt slug lf latest label age out verdict action reason gh_errs done_fresh=0
+    if [ ! -f "$ROUTE_FILE" ]; then echo "none - -"; return 0; fi
+    row=$(route_field row)
+    fired=$(route_field fired_at)
+    case "$row" in *[!A-Za-z0-9._-]*) row="" ;; esac
+    case "$fired" in *[!0-9]*) fired="" ;; esac
+    if [ -z "$row" ] || [ -z "$fired" ]; then
+        log "route record unreadable at $ROUTE_FILE" >&2
+        echo "none - -"
+        return 0
+    fi
+    attempt=$(route_field attempt)
+    case "$attempt" in ''|*[!0-9]*) attempt=0 ;; esac
+    slug=$(route_slug)
+    lf=$(route_field log)
+    label=$(route_field label)
+    # plan-now resumes a paused run under a new log and label. Judge the newest one.
+    latest=$(route_latest_log "$lf")
+    if [ "$latest" != "$lf" ]; then
+        lf="$latest"
+        label="${latest##*/}"; label="com.ibl5.${label%.log}"
+    fi
+    age=$((NOW - fired))
+    if [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; then
+        done_fresh=1
+        out=$(route_landing "$slug" "$fired" "$age")
+    elif [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-skipped-"$slug".md \
+        "$AUTOMOUSE_DIR/skipped/$slug.md"; then
+        out="retry requeue automouse-skipped"
+    else
+        out=$(route_from_log "$lf")
+    fi
+    read -r verdict action reason <<< "$out"
+    # One gh blip must not end a run that may have landed. Only several in a row do.
+    gh_errs=0
+    if [ "$reason" = gh-error ]; then
+        gh_errs=$(route_gh_errors "$row:$fired" 1)
+    else
+        route_gh_errors "$row:$fired" 0 >/dev/null
+    fi
+    if [ "$verdict" = wait ]; then
+        case "$reason" in
+            gh-error)
+                if [ "$age" -ge "$ROUTE_TIMEOUT_S" ] && [ "$gh_errs" -ge "$ROUTE_GH_ERR_MAX" ]; then
+                    verdict=exhausted
+                fi ;;
+            in-flight|not-on-main)
+                if [ "$age" -ge "$ROUTE_TIMEOUT_S" ]; then
+                    if route_active "$slug" "$label"; then
+                        reason=in-flight
+                    else
+                        verdict=retry; action=refire; reason=timeout-12h
+                        if [ "$done_fresh" = 1 ]; then reason=done-not-on-main; fi
+                    fi
+                fi ;;
+        esac
+    fi
+    if [ "$verdict" = wait ] && [ "$reason" != pr-open ] && [ "$age" -ge "$ROUTE_OVERDUE_S" ]; then
+        reason=overdue
+    fi
+    if [ "$verdict" = retry ] && [ "$attempt" -ge "$ROUTE_MAX_ATTEMPTS" ]; then
+        verdict=exhausted
+    fi
+    echo "$verdict $action $reason"
+}
+
+# route_wake <verdict> <action> <reason>: write the verdict file and wake the loop,
+# once per verdict, row and attempt until ROUTE_REWAKE_S passes.
+route_wake() {
+    local verdict="$1" action="$2" reason="$3" row fired key prev_key="" prev_at=0
+    row=$(route_field row)
+    fired=$(route_field fired_at)
+    dry_guard "write route verdict and wake ($verdict $row)" || return 0
+    mkdir -p "$CACHE_DIR" "$(dirname "$ROUTE_VERDICT_FILE")"
+    jq -n --arg row "$row" --argjson fired "$fired" --arg v "$verdict" --arg a "$action" \
+        --arg r "$reason" --argjson at "$NOW" \
+        '{row: $row, fired_at: $fired, verdict: $v, action: $a, reason: $r, at: $at}' \
+        > "$ROUTE_VERDICT_FILE.tmp"
+    mv "$ROUTE_VERDICT_FILE.tmp" "$ROUTE_VERDICT_FILE"
+    key="$verdict:$row:$fired"
+    if [ -f "$ROUTE_WOKE_FILE" ]; then read -r prev_key prev_at < "$ROUTE_WOKE_FILE" || true; fi
+    case "$prev_at" in ''|*[!0-9]*) prev_at=0 ;; esac
+    if [ "$prev_key" = "$key" ] && [ $((NOW - prev_at)) -lt "$ROUTE_REWAKE_S" ]; then
+        log "route wake $key sent $((NOW - prev_at))s ago; not firing again yet"
+        return 0
+    fi
+    # nolast: a route wake never resets the unchanged-state timer.
+    fire_webhook "route-$verdict:$row" nolast
+    if [ "$WEBHOOK_OK" = 1 ]; then printf '%s %s\n' "$key" "$NOW" > "$ROUTE_WOKE_FILE"; fi
+    return 0
+}
+
+# route_dm <key> <text>: one DM per key, recorded with the stall keys.
+route_dm() {
+    local key="$1" msg="$2"
+    if grep -qxF -- "$key" "$STALLS" 2>/dev/null; then return 0; fi
+    dry_guard "send route DM $key" || return 0
+    if printf '%s' "$msg" | "$JSB_BIN/discord-dm" --quiet --error - >/dev/null 2>&1; then
+        mkdir -p "$CACHE_DIR"
+        printf '%s\n' "$key" >> "$STALLS"
+    else
+        log "discord-dm failed for $key; will retry next run"
+    fi
+    return 0
+}
+
+# route_holder <slug> <label> <log>: what still holds an overdue run, for its DM.
+route_holder() {
+    local slug="$1" label="$2" lf="$3" f
+    if [ "$(route_from_log "$lf")" = "wait - usage-paused" ]; then echo "a usage pause (label ${label:-?})"; return 0; fi
+    if [ -n "$slug" ]; then
+        for f in "$AUTOMOUSE_DIR"/queue/*"$slug"*; do
+            if [ -e "$f" ]; then echo "queue entry ${f##*/}"; return 0; fi
+        done
+    fi
+    echo "label ${label:-?}"
+}
+
+# route_act <verdict> <action> <reason>: act on a route record. No row fires while one exists.
+route_act() {
+    local verdict="$1" action="$2" reason="$3" row fired slug lf latest label attempt msg
+    row=$(route_field row)
+    fired=$(route_field fired_at)
+    slug=$(route_slug)
+    lf=$(route_field log)
+    label=$(route_field label)
+    # As in route_verdict: a resumed run's DM names its own log and label.
+    latest=$(route_latest_log "$lf")
+    if [ "$latest" != "$lf" ]; then
+        lf="$latest"
+        label="${latest##*/}"; label="com.ibl5.${label%.log}"
+    fi
+    attempt=$(route_field attempt)
+    echo "route: $verdict $row ${slug:--} $reason"
+    if [ "$DRY_RUN" = 1 ]; then return 0; fi
+    case "$verdict" in
+        wait)
+            if [ "$reason" = overdue ]; then
+                route_dm "route-overdue:$row:$fired" "JSB parity: route plan ${slug:-?} for $row is still held after 24 h by $(route_holder "$slug" "$label" "$lf"). Log: $lf. No retry started."
+            fi
+            wait_note "route:$row:$slug:$reason" "JSB parity: route plan ${slug:-?} for $row is in flight ($reason). No model run fired; will retry by itself." ;;
+        landed|retry)
+            route_wake "$verdict" "$action" "$reason" ;;
+        exhausted)
+            route_wake "$verdict" "$action" "$reason"
+            msg="JSB parity: route plan ${slug:-?} for $row failed after ${attempt:-?} attempts ($reason). Log: $lf. The loop parks $row as route-failed, keeps tracing other rows, and routes $row again tomorrow."
+            if [ "$reason" = claude-login ]; then msg="$msg To fix the login, run claude auth login on the Mac."; fi
+            route_dm "route-exhausted:$row:$fired" "$msg" ;;
+    esac
+    return 0
+}
+
 # day_pr_failures: post one webhook naming the failed checks of the open day PR, once
 # per head sha. This gh read is tooling only and drives no parity state, so any
 # failure of it is skipped.
@@ -336,10 +678,11 @@ fire_webhook() {
 }
 
 main() {
-    local lockdir ledger inflight captures rows recording id slug kind out verdict fact key msg route waits last_fp="" last_at=0 last_extra=""
+    local lockdir ledger inflight captures rows recording id slug kind out verdict action reason fact key msg route waits last_fp="" last_at=0 last_extra=""
 
     if [ "$DRY_RUN" = 1 ]; then
         echo "config: parity_dir=$PARITY_DIR bin=$JSB_BIN plannow_dir=$PLANNOW_DIR now=$NOW"
+        echo "config: automouse_dir=$AUTOMOUSE_DIR route_verdict=$ROUTE_VERDICT_FILE"
     fi
 
     lockdir="$PARITY_DIR/state/loop.lock"
@@ -423,6 +766,13 @@ main() {
     done
 
     day_pr_failures "$ledger"
+
+    out=$(route_verdict)
+    read -r verdict action reason <<< "$out"
+    if [ "$verdict" != none ]; then
+        route_act "$verdict" "$action" "$reason"
+        return 0
+    fi
 
     if [ -z "$FIRE_REASONS" ]; then
         echo "decision: no fire"

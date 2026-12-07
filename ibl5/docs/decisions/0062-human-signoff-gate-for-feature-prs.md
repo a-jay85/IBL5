@@ -229,3 +229,13 @@ Only patch and minor bumps clear. A major bump, a 0.x minor bump, an added or re
 Open PRs whose head predates this change build a gallery without the marker. They hold until they rebase onto master and E2E runs again.
 
 The owner accepted one residual risk. A hostile Playwright release could forge a clean gallery, and no check here defends against it.
+
+## Update 2026-12-06: `@axe-core/playwright` leaves the gallery toolchain
+
+The 2026-11-13 and 2026-11-27 Updates hold any bumped package whose name contains `playwright`. `_ui_toolchain` in `bin/lib/ui-change-classifier.sh` now treats `@axe-core/playwright` as outside that toolchain. A Dependabot patch or minor bump of it clears on a clean gallery like any other dev dependency.
+
+The owner asked for this on 2026-12-06 after [PR #4572](https://github.com/a-jay85/IBL5/pull/4572) held. That PR bumped `@axe-core/playwright` 4.14.0 to 4.14.1 with eslint and vitest, and its gallery was clean. The VR run never loads the package. `ibl5/playwright.visual.config.ts` matches only the VR spec and the auth setup files, and only `ibl5/tests/e2e/helpers/accessibility.ts` imports the package, for the a11y smoke specs.
+
+The carve-out names one exact package. Any other name containing `playwright` still holds, and so does a `playwright-core` entry nested under `@axe-core/playwright` in `bun.lock`. Case `dp_vr_graph_has_no_axe` in `bin/test-human-signoff-classifier` walks the relative imports from the VR config, the VR spec and the auth setup files. It fails when any file it reaches imports `@axe-core/playwright` or `axe-core`, so a later import into the VR path breaks CI before the exemption can go wrong.
+
+The first 2026-12-06 Update removed `_ui_toolchain` and the `playwright` name match. So the carve-out above no longer has a function to live in. Every package it named now clears a patch or minor bump, a nested `playwright-core` entry and a lookalike name included. A major bump still holds. Case `dp_vr_graph_has_no_axe` stays as the check that the VR run never loads the package.

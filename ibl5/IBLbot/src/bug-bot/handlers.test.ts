@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { Message, MessageReaction, User } from 'discord.js';
+import type { Message, User } from 'discord.js';
 
 vi.mock('./config.js', () => ({
     config: { bugChannelId: 'BUG_CHANNEL', operatorDiscordId: 'OPERATOR' },
@@ -20,7 +20,6 @@ vi.mock('./php-client.js', () => ({
     wake: vi.fn().mockResolvedValue({ id: 1, outcome: 'woke', status: 'queued' }),
     enqueue: vi.fn().mockResolvedValue({ authorized: true, report_id: 1 }),
     threadReply: vi.fn().mockResolvedValue({ matched: true }),
-    reaction: vi.fn().mockResolvedValue({ advanced: true }),
     sourceUpdated: vi.fn().mockResolvedValue({ matched: false, changed: false, revived: false, thread_id: null }),
     sourceDeleted: vi.fn().mockResolvedValue({ matched: false, dropped: false, thread_id: null }),
 }));
@@ -38,11 +37,11 @@ import {
     toRoutable,
     handleEnqueue,
     handleWake,
-    handleReaction,
     handleSourceUpdate,
     handleSourceDelete,
     type RoutableMessage,
 } from './handlers.js';
+import * as handlersModule from './handlers.js';
 import * as phpClient from './php-client.js';
 import { validateAndSanitize, downloadAttachment } from './attachments.js';
 import type { SanitizedAttachment } from './attachments.js';
@@ -364,63 +363,9 @@ describe('handleWake', () => {
     });
 });
 
-describe('handleReaction', () => {
-    beforeEach(() => vi.clearAllMocks());
-
-    function makeReaction(over: Partial<{ partial: boolean; channelId: string; channel: unknown; msgPartial: boolean }>) {
-        return {
-            partial: over.partial ?? false,
-            emoji: { name: '✅' },
-            fetch: vi.fn().mockResolvedValue(undefined),
-            message: {
-                partial: over.msgPartial ?? false,
-                id: 'MSG',
-                channelId: over.channelId ?? 'BUG_CHANNEL',
-                channel: over.channel ?? { isThread: () => false },
-                fetch: vi.fn().mockResolvedValue(undefined),
-            },
-        } as unknown as MessageReaction;
-    }
-
-    it('skips the bot\'s own reaction', async () => {
-        await handleReaction(makeReaction({}), { bot: true, id: 'BOT' } as unknown as User, 'CLIENT');
-        expect(phpClient.reaction).not.toHaveBeenCalled();
-    });
-
-    it('skips a reaction by the client user', async () => {
-        await handleReaction(makeReaction({}), { bot: false, id: 'CLIENT' } as unknown as User, 'CLIENT');
-        expect(phpClient.reaction).not.toHaveBeenCalled();
-    });
-
-    it('skips a reaction outside the bug channel (scope guard)', async () => {
-        await handleReaction(makeReaction({ channelId: 'OTHER' }), { bot: false, id: 'U' } as unknown as User, 'CLIENT');
-        expect(phpClient.reaction).not.toHaveBeenCalled();
-    });
-
-    it('skips a reaction in a thread under some OTHER parent (scope guard)', async () => {
-        const reaction = makeReaction({ channelId: 'THREAD', channel: { isThread: () => true, parentId: 'OTHER' } });
-        await handleReaction(reaction, { bot: false, id: 'U' } as unknown as User, 'CLIENT');
-        expect(phpClient.reaction).not.toHaveBeenCalled();
-    });
-
-    it('fetches partials and forwards string ids for a real user on a bug-channel message', async () => {
-        const reaction = makeReaction({ partial: true, msgPartial: true });
-        const user = { bot: false, id: '999999999999999999' } as unknown as User;
-
-        await handleReaction(reaction, user, 'CLIENT');
-
-        expect(reaction.fetch).toHaveBeenCalled();
-        expect(reaction.message.fetch).toHaveBeenCalled();
-        expect(phpClient.reaction).toHaveBeenCalledTimes(1);
-        const arg = vi.mocked(phpClient.reaction).mock.calls[0][0];
-        expect(arg).toEqual({ message_id: 'MSG', emoji: '✅', reactor_id: '999999999999999999' });
-        expect(typeof arg.reactor_id).toBe('string');
-    });
-
-    it('forwards a reaction in a thread under the bug channel (scope guard positive)', async () => {
-        const reaction = makeReaction({ channelId: 'THREAD', channel: { isThread: () => true, parentId: 'BUG_CHANNEL' } });
-        await handleReaction(reaction, { bot: false, id: 'U' } as unknown as User, 'CLIENT');
-        expect(phpClient.reaction).toHaveBeenCalledTimes(1);
+describe('feature approval path', () => {
+    it('exports no handleReaction (feature approval path removed)', () => {
+        expect('handleReaction' in handlersModule).toBe(false);
     });
 });
 

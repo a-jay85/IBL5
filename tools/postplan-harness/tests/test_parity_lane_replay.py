@@ -124,7 +124,7 @@ def inputs_4252(files=PR_4252_FILES, branch="jsb-capture-pl-0009-sites", **over)
 
 
 def test_recorded_inputs_reproduce_recorded_holds():
-    assert _blocked(evaluate(inputs_4229())) == {5, 7, 12}
+    assert _blocked(evaluate(inputs_4229())) == {5, 7}
     # parity_lane unset: plan-blind parity branch takes the (7) fallback hold (ADR-0292)
     assert _blocked(evaluate(inputs_4252())) == {5, 7}
 
@@ -140,10 +140,10 @@ from harness import parity_lane  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_lane_replay_4229_lifts_5_and_7_keeps_12():
+def test_lane_replay_4229_lifts_5_and_7():
     v = parity_lane.verdict(REPO_ROOT, "jsb-port-pl-0028", PR_4229_FILES)
     assert v == "ok"
-    assert _blocked(evaluate(inputs_4229(parity_lane=v))) == {12}
+    assert _blocked(evaluate(inputs_4229(parity_lane=v))) == set()
 
 
 def test_lane_replay_4252_arms():

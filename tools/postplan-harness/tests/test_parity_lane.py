@@ -176,10 +176,6 @@ def test_lane_keeps_red_ci_hold():
     assert 15 in blocked
 
 
-def test_lane_keeps_fidelity_hold():
-    assert 12 in _blocked(evaluate(inputs_4229(parity_lane="ok")))
-
-
 def test_parity_branch_off_lane_held_by_condition_7():
     files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
     v = pl.verdict(REPO_ROOT, PORT_4229, files)

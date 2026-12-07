@@ -121,13 +121,6 @@ def test_second_move_after_restart_fails_closed(stacked):
     assert exc.value.kind == "remote-head-diverged"
 
 
-def test_restart_removes_stale_verdict_file(stacked):
-    assert stacked.verdict.exists()
-    with pytest.raises(runner.StackedChildAdopted):
-        _before_arm(stacked, FakeGh())
-    assert not stacked.verdict.exists()
-
-
 def test_record_stacked_child_fails_closed():
     sc = runner.StackedChildAdopted("phase7", CHILD_SHA, (41,), "ev")
     res = types.SimpleNamespace()

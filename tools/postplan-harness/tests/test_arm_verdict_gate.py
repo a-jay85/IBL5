@@ -27,7 +27,7 @@ from harness import ciwatch, fidelity, heldmarker, holdrepeat, slim_review
 from harness.ciwatch import CiOutcome
 from harness.state import RunResult, TerminalState
 from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_fixture,
-                                _run_live_shaped_with, _verdict_doc)
+                                _run_live_shaped_with)
 
 PPN = os.path.join(REPO_ROOT, "bin", "post-plan-now")
 HELD_HEADING = "Advisory review notes (these do not hold the merge):"

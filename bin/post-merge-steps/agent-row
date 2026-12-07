@@ -115,12 +115,13 @@ DENY=(
     'Edit(~/.claude/settings.json)' 'Write(~/.claude/settings.json)'
 )
 run_session() {     # <prompt-file> <out-json>; the session's cwd is the main checkout
-    # claude-perm-ok: the owner chose bypassPermissions with a fixed DENY floor for this step (ADR-0198 Update 2026-12-07); deny wins and bin/test-post-merge-agent-row pins every entry
+    # The owner chose bypassPermissions with a fixed DENY floor for this step (ADR-0198 Update
+    # 2026-12-07). Deny wins, and bin/test-post-merge-agent-row pins every entry.
     ( cd "$ROOT" && perl -e 'alarm shift; exec @ARGV' "$SESSION_TIMEOUT" \
         claude -p --model claude-opus-5-5 --effort high --safe-mode --strict-mcp-config \
         --setting-sources project --no-session-persistence --permission-mode bypassPermissions \
         --add-dir "$HOME" --max-budget-usd 5.00 --output-format json \
-        --disallowedTools "${DENY[@]}" ) < "$1" > "$2" 2> "$2.err"
+        --disallowedTools "${DENY[@]}" ) < "$1" > "$2" 2> "$2.err"   # claude-perm-ok: owner-chosen bypassPermissions with the DENY floor
 }
 repo_status() { git -C "$ROOT" status --porcelain --untracked-files=all; }
 # Other work fast-forwards this checkout, so HEAD may stay or move forward. The status must match.

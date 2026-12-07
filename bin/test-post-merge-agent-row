@@ -280,6 +280,7 @@ case_not_merged_no_session() {
 case_manual_row_no_session() {
     mk_case manual_row_no_session; mk_fixtures "$ROW7" manual; run_step --pr 7
     h_eq "manual_row_no_session: exit 3" 3 "$RC"
+    h_contains "manual_row_no_session: says why" "$OUT" "is not tagged [auto:mac agent-row]"
     h_absent "manual_row_no_session: no session" "$T/claude.argv"
     h_absent "manual_row_no_session: no PATCH" "$T/patched.json"
 }

@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -2509,17 +2510,49 @@ def _read_log(path: str) -> str:
         return ""
 
 
-def _fetch_failed_log(gh, log, run_id, job_id, dest, *, wait_left, run_started):
+def _split_finished_log(dest, full_dest):
+    """Keep a finished --log-failed body byte-exact at full_dest and leave dest holding
+    only its failed step. The full copy is written first and the trimmed text swaps in
+    through a temp file, so on any write failure full_dest is removed and dest still
+    holds the full log (the prompt then names no fallback). An empty body is left alone."""
+    finished_raw = _read_log(dest)
+    if not finished_raw.strip():
+        return
+    trimmed_tmp = dest + ".tmp"
+    try:
+        shutil.copyfile(dest, full_dest)
+        with open(trimmed_tmp, "w", encoding="utf-8") as fh:
+            fh.write(cifix.trim_job_log(finished_raw, label=cifix.FINISHED_LOG_LABEL))
+        os.replace(trimmed_tmp, dest)
+    except OSError:
+        for path in (trimmed_tmp, full_dest):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _fetch_failed_log(gh, log, run_id, job_id, dest, *, wait_left, run_started,
+                      full_dest=None):
     """Fetch one failed job's log into dest. gh refuses while the run ("run N") or
     the job ("job N") is still in progress. A run refusal reads the finished job
     through the jobs API at once; otherwise refetch every _LOG_POLL_SECS until
     wait_left runs out or the ci-fix budget could no longer fund an attempt.
     Returns (ok, wait_left). On a give-up dest is removed, so nothing downstream
-    reads a refusal as a log."""
+    reads a refusal as a log. With full_dest, a finished log keeps its full text at
+    full_dest and dest holds only the failed step; the jobs-API branch never writes
+    full_dest."""
+    if full_dest is not None:
+        try:
+            os.unlink(full_dest)
+        except OSError:
+            pass
     while True:
         gh.run_log_failed(run_id, job_id, dest)
         kind = cifix.log_in_progress(_read_log(dest))
         if kind is None:
+            if full_dest:
+                _split_finished_log(dest, full_dest)
             return True, wait_left
         if kind == "run" and gh.job_log(job_id, dest):
             raw = _read_log(dest)
@@ -2973,16 +3006,21 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             diff_path = ""
 
         log_paths: dict[str, str] = {}
+        full_log_paths: dict[str, str] = {}
         refs = cifix.failed_job_refs(checks, names)
         stuck: list[str] = []
         wait_left = _LOG_WAIT_SECS
         for name, (run_id, job_id) in refs.items():
             safe_name = re.sub(r"[^A-Za-z0-9]+", "-", name)
             log_dest = os.path.join(fix_dir, f"{safe_name}.log")
+            full_dest = os.path.join(fix_dir, f"{safe_name}.full.log")
             ok, wait_left = _fetch_failed_log(gh, log, run_id, job_id, log_dest,
-                                              wait_left=wait_left, run_started=run_started)
+                                              wait_left=wait_left, run_started=run_started,
+                                              full_dest=full_dest)
             if ok:
                 log_paths[name] = log_dest
+                if os.path.exists(full_dest):
+                    full_log_paths[name] = full_dest
             else:
                 stuck.append(name)
         if stuck:
@@ -3008,7 +3046,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                         proposal_path=os.path.join(
                                                             fix_dir, cifix_ship.PROPOSAL_FILENAME),
                                                         rules_carveout=(tuple(sorted(carveout.in_diff))
-                                                                        if carveout.active else ())),
+                                                                        if carveout.active else ()),
+                                                        full_log_paths=full_log_paths),
                                     cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
                                     denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
                                     timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))

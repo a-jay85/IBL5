@@ -1209,3 +1209,33 @@ def test_quote_proposal_keeps_text_without_markers():
                 == "~~~\n" + near_miss + "\n~~~")
     once = cifix_ship._defang_markers("<!--<!---x")
     assert cifix_ship._defang_markers(once) == once
+
+
+# ---------------------------------------------------------------------------
+# Finished logs are trimmed for the prompt, with the full copy beside them
+# ---------------------------------------------------------------------------
+
+def test_ci_fix_loop_prompt_names_full_log(monkeypatch, tmp_path):
+    prefix = "PHPUnit\tUNKNOWN STEP\t2026-12-07T00:00:00.0000000Z "
+    body = "\n".join(
+        [prefix + "##[group]Run actions/checkout@v4"]
+        + [prefix + f"checkout line {i}" for i in range(50)]
+        + [prefix + "##[group]Run vendor/bin/phpunit", prefix + "##[error]boom"]
+    ) + "\n"
+    calls: list[tuple] = []
+
+    def fake_prompt(*a, **kw):
+        calls.append((a, kw))
+        return "p"
+
+    monkeypatch.setattr(runner.cifix, "ci_fix_prompt", fake_prompt)
+    gh = StateLogGh(state="FAILURE", bodies=[body])
+    _r, llm, _waits = _state_run(monkeypatch, tmp_path, gh)
+    assert len(llm.calls) == 1
+    args, kwargs = calls[-1]
+    full_path = os.path.join(str(tmp_path), "ci-fix-1", "PHPUnit.full.log")
+    assert kwargs["full_log_paths"] == {"PHPUnit": full_path}
+    with open(full_path, encoding="utf-8") as fh:
+        assert fh.read() == body
+    with open(args[3]["PHPUnit"], encoding="utf-8") as fh:
+        assert fh.read().startswith("(" + cifix.FINISHED_LOG_LABEL)

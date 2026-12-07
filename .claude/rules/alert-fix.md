@@ -32,17 +32,17 @@ Keep the old send as the else branch of an executable check, so a missing or tur
 
 Never opt in `usage-gate-coordinator` (its alerts fire because Claude cannot run) or the stuck-PR messages.
 
-Today one sender opts in: `bin/wt-gc-tick` (recipe `wt-gc-unpushed`). Its env seam `WT_GC_ALERT_FIX` turns the route off when set to an empty value, and its harness exports that empty value. The `pr-refire` recipe has no sender since ADR-0323 deleted `bin/pr-refire-after-job`. `bin/test-alert-fix` still drives the dispatcher through it.
+Today one sender opts in: `bin/wt-gc-tick` (recipe `wt-gc-unpushed`). Its env seam `WT_GC_ALERT_FIX` turns the route off when set to an empty value, and its harness exports that empty value.
 
 ## Recipes
 
 A recipe lives in `bin/lib/alert-fix-recipes.sh` and has seven parts: a name check, an allowlist, a prompt, a runner-side check, a phrase naming that check, a next step for the owner, and a `step` action. A new recipe needs all seven, plus a case in `bin/test-alert-fix` that asserts its allowlist holds no forbidden grant.
 
-The fixer ends its last line with `ALERT_FIX: FIXED <what>`, `ALERT_FIX: NOT_FIXED <why>` or `ALERT_FIX: NEEDS_OWNER <decision>`. A FIXED claim counts only after the recipe's check passes. `bin/alert-fix step RECIPE ACTION` is the one way a fixer may push or re-fire, and it refuses unless a fixer run called it.
+The fixer ends its last line with `ALERT_FIX: FIXED <what>`, `ALERT_FIX: NOT_FIXED <why>` or `ALERT_FIX: NEEDS_OWNER <decision>`. A FIXED claim counts only after the recipe's check passes. `bin/alert-fix step RECIPE ACTION` is the one way a fixer may push, and it refuses unless a fixer run called it.
 
 ## The fence
 
-The fixer gets the recipe's `--allowedTools` list and a fixed deny list in the `DENY` array of `bin/alert-fix`. The deny list blocks merge, ready, approve, push, `gh api`, hooks, gates, workflows, the dispatcher itself and `~/.claude`. Deny wins over allow. The runner never passes the skip-permissions flag, and `bin/check-claude-cli-invocation` fails a PR that adds it.
+The fixer gets the recipe's `--allowedTools` list and a fixed deny list in the `DENY` array of `bin/alert-fix`. The deny list blocks merge, ready, approve, push, `gh api`, hooks, gates, workflows, the dispatcher itself and `~/.claude`. Deny wins over allow. `--allowedTools` adds to whatever settings load, so the runner passes `--setting-sources project`: the user settings, with their broad `Bash`, `Edit` and `Write` allows, never reach the fixer. The runner never passes the skip-permissions flag, and `bin/check-claude-cli-invocation` fails a PR that adds it.
 
 ## Spam guard
 

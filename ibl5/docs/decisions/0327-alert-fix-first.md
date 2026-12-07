@@ -15,7 +15,7 @@ last_verified: 2026-12-06
 
 ## Decision
 
-A new dispatcher, `bin/alert-fix`, sits in front of `bin/discord-dm` for senders that opt in. It starts a headless Claude on a fixed recipe, checks the result itself, and sends one of three things: a note to #notices when the runner's own check confirms the fix, the original alert plus what Claude tried when it did not, or the original alert at once when the alert needs a decision or Claude cannot run. Every failure inside the dispatcher sends the original alert plainly. The fixer runs with a per-recipe `--allowedTools` list and a fixed deny list, in a launchd job that a reaper covers, under a per-identity lock, backoff and a daily cap. `bin/discord-dm --notice` posts to a new notices webhook.
+A new dispatcher, `bin/alert-fix`, sits in front of `bin/discord-dm` for senders that opt in. It starts a headless Claude on a fixed recipe, checks the result itself, and sends one of three things: a note to #notices when the runner's own check confirms the fix, the original alert plus what Claude tried when it did not, or the original alert at once when the alert needs a decision or Claude cannot run. Every failure inside the dispatcher sends the original alert plainly. The fixer runs with a per-recipe `--allowedTools` list, a fixed deny list and only the project settings (`--setting-sources project`, since an allow list adds to the user's own allows), in a launchd job that a reaper covers, under a per-identity lock, backoff and a daily cap. `bin/discord-dm --notice` posts to a new notices webhook.
 
 ## Alternatives Considered
 

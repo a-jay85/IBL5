@@ -20,7 +20,7 @@ set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 SUT="$ROOT/bin/alert-fix"
 
-ALL_CASES="rejected_flags key_near_miss env_empty_defaults recursion_guard decision_zero_spawn claude_blocked_zero_spawn dispatch_crash_delivers parallel_repeats_one_spawn daily_cap_plain backoff_repeat_delivered fix_did_not_hold stale_lock_dead_pid stale_lock_ttl ljob_fail_sends_now fixer_kill9_reaper_delivers reaper_claims_once launchd_job_text_path fixer_success_notice_only fixer_failure_owner_tried fixed_claim_verify_fails needs_owner_alert fixer_timeout_owner marker_near_miss seam_run_argv allowlist_built_value step_refuses_outside_fixer wt_gc_step_refuses_diverged step_refire_really_fires failed_send_is_reported outcome_timed_at_finish missing_wt_root_refused"
+ALL_CASES="rejected_flags key_near_miss env_empty_defaults recursion_guard decision_zero_spawn claude_blocked_zero_spawn dispatch_crash_delivers parallel_repeats_one_spawn daily_cap_plain backoff_repeat_delivered fix_did_not_hold stale_lock_dead_pid stale_lock_ttl ljob_fail_sends_now fixer_kill9_reaper_delivers reaper_claims_once launchd_job_text_path fixer_success_notice_only fixer_failure_owner_tried fixed_claim_verify_fails needs_owner_alert fixer_timeout_owner marker_near_miss seam_run_argv allowlist_built_value step_refuses_outside_fixer wt_gc_step_refuses_diverged failed_send_is_reported outcome_timed_at_finish missing_wt_root_refused"
 
 ONLY=""
 case "${1:-}" in
@@ -85,7 +85,7 @@ cat > "$TMP/bin/claude" <<'EOF'
 } > "$TMPD/claude.env"
 i=0
 for a in "$@"; do printf 'ARG%s=%s\n' "$i" "$a"; i=$((i + 1)); done > "$TMPD/claude.argv"
-if [ -e "$TMPD/claude.step" ]; then printf 'refire rc=0\n' >> "$ALERT_FIX_ATTEMPT_DIR/step.log"; fi
+if [ -e "$TMPD/claude.step" ]; then git push -q origin HEAD:refs/heads/demo >/dev/null 2>&1; fi
 if [ -s "$TMPD/claude.text" ]; then cat "$TMPD/claude.text"; fi
 sl=$(cat "$TMPD/claude.sleep" 2>/dev/null || echo 0)
 if [ "$sl" != 0 ]; then exec sleep "$sl"; fi
@@ -96,9 +96,14 @@ cat > "$TMP/bin/gh" <<'EOF'
 cat "$TMPD/gh.state" 2>/dev/null
 EOF
 chmod +x "$TMP/bin/dm" "$TMP/bin/launchctl" "$TMP/bin/claude" "$TMP/bin/gh"
-# Like the real script, the stub exits 0 without firing under CLAUDE_HEADLESS=1.
-printf '#!/usr/bin/env bash\n[ "${CLAUDE_HEADLESS:-}" != 1 ] || exit 0\n: > "$TMPD/ppn.ran"\nexit 0\n' > "$TMP/wts/demo/bin/post-plan-now"
-chmod +x "$TMP/wts/demo/bin/post-plan-now"
+# The demo worktree is a git repo on branch demo with a local bare remote. reset() leaves
+# it one commit ahead, so the wt-gc-unpushed verify fails until the fake fixer pushes.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+git init -q --bare "$TMP/demo-remote.git"
+git -C "$TMP/wts/demo" init -q -b demo
+git -C "$TMP/wts/demo" remote add origin "$TMP/demo-remote.git"
+git -C "$TMP/wts/demo" commit -q --allow-empty -m base
+git -C "$TMP/wts/demo" push -q origin demo 2>/dev/null
 
 export TMPD="$TMP"
 export HOME="$TMP/home"
@@ -119,18 +124,19 @@ ID_DIR="$TMP/state/id"
 # ---- helpers ---------------------------------------------------------------
 reset() {
     wait 2>/dev/null
-    rm -rf "$TMP/state" "$TMP/usage" "$TMP"/*.log "$TMP"/claude.* "$TMP/hold" "$TMP/launchctl.fail" "$TMP/dm.fail" "$TMP/ppn.ran" "$TMP/gh.state"
+    rm -rf "$TMP/state" "$TMP/usage" "$TMP"/*.log "$TMP"/claude.* "$TMP/hold" "$TMP/launchctl.fail" "$TMP/dm.fail" "$TMP/gh.state"
     mkdir -p "$TMP/usage"
     : > "$TMP/dm.log"; : > "$TMP/launchctl.log"
     export ALERT_FIX_NOW="$T0"
     unset ALERT_FIX_ACTIVE ALERT_FIX_CRASH_AT ALERT_FIX_DAILY_CAP ALERT_FIX_TIMEOUT ALERT_FIX_WINDOW ALERT_FIX_HOLD_SECS ALERT_FIX_LOCK_TTL ALERT_FIX_GRACE ALERT_FIX_MAX_BACKOFF
     export ALERT_FIX_CLAUDE_BIN="$TMP/bin/claude"
+    git -C "$WT" commit -q --allow-empty -m unpushed
 }
 
 # send <key> <message> [extra flags...]: one dispatch against the demo worktree.
 send() {
     local key="$1" msg="$2"; shift 2
-    "$SUT" --recipe pr-refire --key "$key" --wt "$WT" --pr 4360 "$@" -- "$msg" 2>"$TMP/send.err"
+    "$SUT" --recipe wt-gc-unpushed --key "$key" --wt "$WT" --pr 4360 "$@" -- "$msg" 2>"$TMP/send.err"
     SEND_RC=$?
 }
 
@@ -167,7 +173,7 @@ run_by_hand() { # <key> <claude text> [step]
     : > "$TMP/hold"
     send "$key" "alert for $key"
     set_claude 0 "$2" "${3:-}"
-    "$SUT" --run "$(attempt_dir pr-refire "$key")" >/dev/null 2>&1
+    "$SUT" --run "$(attempt_dir wt-gc-unpushed "$key")" >/dev/null 2>&1
     rm -f "$TMP/hold"
 }
 
@@ -179,7 +185,7 @@ case_rejected_flags() {
     h_contains "rejected_flags: stderr names the option" "$(cat "$TMP/e1")" "unknown option --recipe=x"
     h_contains "rejected_flags: last argv word is sent plainly" "$(dm_text)" "hello"
     reset
-    "$SUT" --bogus --recipe pr-refire --key pr-1 -- last-word 2>/dev/null; local rc2=$?
+    "$SUT" --bogus --recipe wt-gc-unpushed --key pr-1 -- last-word 2>/dev/null; local rc2=$?
     h_eq "rejected_flags: unknown flag exits 2" 2 "$rc2"
     h_contains "rejected_flags: unknown flag still sends the last word" "$(dm_text)" "last-word"
     h_eq "rejected_flags: no fixer spawned" 0 "$(spawn_count)"
@@ -267,7 +273,7 @@ case_dispatch_crash_delivers() {
         h_eq "dispatch_crash: crash at $p spawns nothing" 0 "$(spawn_count)"
     done
     h_eq "dispatch_crash: launch crash leaves no pending record" "" "$(ls -A "$TMP/state/pending" 2>/dev/null)"
-    h_absent "dispatch_crash: launch crash leaves no lock" "$ID_DIR/pr-refire__pr-4360/lock"
+    h_absent "dispatch_crash: launch crash leaves no lock" "$ID_DIR/wt-gc-unpushed__pr-4360/lock"
 }
 
 case_parallel_repeats_one_spawn() {
@@ -281,7 +287,7 @@ case_parallel_repeats_one_spawn() {
     h_eq "parallel_repeats: one fixer spawned" 1 "$(spawn_count)"
     h_eq "parallel_repeats: nothing sent while the fixer runs" 0 "$(dm_count)"
     set_claude 0 "ALERT_FIX: NOT_FIXED could not"
-    "$SUT" --run "$(attempt_dir pr-refire pr-4360)" >/dev/null 2>&1
+    "$SUT" --run "$(attempt_dir wt-gc-unpushed pr-4360)" >/dev/null 2>&1
     h_eq "parallel_repeats: one owner message" 1 "$(dm_count)"
     h_contains "parallel_repeats: it counts every repeat" "$(dm_text | tr 'A-Z' 'a-z')" "seen 5 times"
 }
@@ -296,7 +302,7 @@ case_daily_cap_plain() {
     h_eq "daily_cap_plain: two fixers spawned" 2 "$(spawn_count)"
     h_eq "daily_cap_plain: the third goes out plainly" 1 "$(dm_count)"
     h_contains "daily_cap_plain: names the cap" "$(dm_text)" "daily cap of 2 fixer runs reached"
-    h_absent "daily_cap_plain: the third key holds no lock" "$ID_DIR/pr-refire__pr-3/lock"
+    h_absent "daily_cap_plain: the third key holds no lock" "$ID_DIR/wt-gc-unpushed__pr-3/lock"
 }
 
 case_backoff_repeat_delivered() {
@@ -317,7 +323,7 @@ case_fix_did_not_hold() {
     : > "$TMP/hold"
     ALERT_FIX_NOW=$((T0 + 60)) send pr-4360 "it came back"
     h_contains "fix_did_not_hold: names the hold window" "$(dm_text)" "came back within 1800s"
-    h_eq "fix_did_not_hold: fails counter is 1" 1 "$(cat "$ID_DIR/pr-refire__pr-4360/fails")"
+    h_eq "fix_did_not_hold: fails counter is 1" 1 "$(cat "$ID_DIR/wt-gc-unpushed__pr-4360/fails")"
     h_eq "fix_did_not_hold: no second spawn" 1 "$(spawn_count)"
 }
 
@@ -326,7 +332,7 @@ case_stale_lock_dead_pid() {
     sleep 0 & dead=$!; wait "$dead"
     reset
     : > "$TMP/hold"
-    lock="$ID_DIR/pr-refire__pr-4360/lock"
+    lock="$ID_DIR/wt-gc-unpushed__pr-4360/lock"
     mkdir -p "$lock"
     printf '%s %s\n' "$dead" "$T0" > "$lock/owner"
     ALERT_FIX_NOW=$((T0 + 10)) send pr-4360 "dead owner"
@@ -338,14 +344,14 @@ case_stale_lock_dead_pid() {
     : > "$lock/handed"
     ALERT_FIX_NOW=$((T0 + 10)) send pr-4360 "handed"
     h_eq "stale_lock_dead_pid: handed lock is kept" 0 "$(spawn_count)"
-    h_eq "stale_lock_dead_pid: the repeat is counted" 1 "$(wc -l < "$ID_DIR/pr-refire__pr-4360/repeats" | tr -d ' ')"
+    h_eq "stale_lock_dead_pid: the repeat is counted" 1 "$(wc -l < "$ID_DIR/wt-gc-unpushed__pr-4360/repeats" | tr -d ' ')"
     h_eq "stale_lock_dead_pid: nothing sent" 0 "$(dm_count)"
 }
 
 case_stale_lock_ttl() {
     local dead lock
     sleep 0 & dead=$!; wait "$dead"
-    lock="$ID_DIR/pr-refire__pr-4360/lock"
+    lock="$ID_DIR/wt-gc-unpushed__pr-4360/lock"
     reset
     : > "$TMP/hold"
     mkdir -p "$lock"; printf '%s %s\n' "$dead" "$T0" > "$lock/owner"; : > "$lock/handed"
@@ -365,8 +371,8 @@ case_ljob_fail_sends_now() {
     h_eq "ljob_fail: sends now" 1 "$(dm_count)"
     h_contains "ljob_fail: names the failure" "$(dm_text)" "could not start the fixer job"
     h_eq "ljob_fail: no pending record" "" "$(ls -A "$TMP/state/pending" 2>/dev/null)"
-    h_absent "ljob_fail: no lock left" "$ID_DIR/pr-refire__pr-4360/lock"
-    h_absent "ljob_fail: no attempt dir left" "$ID_DIR/pr-refire__pr-4360/attempt"
+    h_absent "ljob_fail: no lock left" "$ID_DIR/wt-gc-unpushed__pr-4360/lock"
+    h_absent "ljob_fail: no attempt dir left" "$ID_DIR/wt-gc-unpushed__pr-4360/attempt"
 }
 
 case_fixer_kill9_reaper_delivers() {
@@ -386,7 +392,7 @@ case_fixer_kill9_reaper_delivers() {
     h_contains "kill9: keeps the original" "$(dm_text)" "will be killed"
     ALERT_FIX_NOW=$((T0 + 2300)) "$SUT" --reap
     h_eq "kill9: a second reap sends nothing more" 1 "$(dm_count)"
-    h_absent "kill9: the lock is gone" "$ID_DIR/pr-refire__pr-4360/lock"
+    h_absent "kill9: the lock is gone" "$ID_DIR/wt-gc-unpushed__pr-4360/lock"
 }
 
 case_reaper_claims_once() {
@@ -429,7 +435,7 @@ ALERT_FIX: FIXED re-fired post-plan" step
     h_contains "success: it is a notice" "$(dm_text)" "--notice"
     h_contains "success: it names the check" "$(dm_text)" "Verified:"
     h_not_contains "success: the owner gets nothing else" "$(grep -v -- '--notice' "$TMP/dm.log")" "post-plan"
-    h_exists "success: last_success recorded" "$ID_DIR/pr-refire__pr-4360/last_success"
+    h_exists "success: last_success recorded" "$ID_DIR/wt-gc-unpushed__pr-4360/last_success"
 }
 
 case_fixer_failure_owner_tried() {
@@ -444,7 +450,7 @@ ALERT_FIX: NOT_FIXED the log shows a merge conflict"
     h_contains "failure: keeps the original" "$(dm_text)" "post-plan not fired"
     h_contains "failure: says what was tried" "$(dm_text)" "Tried:"
     h_contains "failure: names the next step" "$(dm_text)" "Next step:"
-    h_eq "failure: cooldown set to now + 3600" $((T0 + 3600)) "$(cat "$ID_DIR/pr-refire__pr-4360/next_ok_at")"
+    h_eq "failure: cooldown set to now + 3600" $((T0 + 3600)) "$(cat "$ID_DIR/wt-gc-unpushed__pr-4360/next_ok_at")"
 }
 
 case_fixed_claim_verify_fails() {
@@ -509,9 +515,11 @@ case_seam_run_argv() {
     argv=$(cat "$TMP/claude.argv"); env=$(cat "$TMP/claude.env")
     h_contains "run_argv: permission mode" "$argv" "=dontAsk"
     h_contains "run_argv: pinned model" "$argv" "=claude-sonnet-5-5"
-    h_contains "run_argv: session name" "$argv" "=alert-fix-pr-refire"
+    h_contains "run_argv: session name" "$argv" "=alert-fix-wt-gc-unpushed"
     h_contains "run_argv: deny list present" "$argv" "Bash(gh pr merge:*)"
-    h_contains "run_argv: allowlist present" "$argv" "Bash(bin/alert-fix step pr-refire:*)"
+    h_contains "run_argv: allowlist present" "$argv" "Bash(bin/alert-fix step wt-gc-unpushed:*)"
+    h_contains "run_argv: only project settings load" "$argv" "=--setting-sources"
+    h_contains "run_argv: setting sources is project" "$argv" "=project"
     h_not_contains "run_argv: no skip-permissions flag" "$argv" "dangerously-skip-permissions"
     h_contains "run_argv: runs in the worktree" "$env" "CWD=$WT"
     h_contains "run_argv: recursion guard exported" "$env" "ACTIVE=1"
@@ -520,17 +528,16 @@ case_seam_run_argv() {
 
 case_allowlist_built_value() {
     local r a rule block
-    for r in pr-refire wt-gc-unpushed; do
-        a=$( . "$ROOT/bin/lib/alert-fix-recipes.sh"; afr_allowed "$r" )
-        for rule in "gh pr merge" "gh pr ready" "owner-approve" "git push" "gh api" "--dangerously" "Bash(rm" "Bash(curl" "Bash(*"; do
-            h_not_contains "allowlist: $r grants no [$rule]" "$a" "$rule"
-        done
-        for rule in "Bash(git log" "Bash(git diff" "Bash(git show" "Bash(git fetch"; do
-            h_not_contains "allowlist: $r grants no [$rule]" "$a" "$rule"
-        done
-        h_contains "allowlist: $r grants its step" "$a" "Bash(bin/alert-fix step $r:*)"
+    r="wt-gc-unpushed"
+    a=$( . "$ROOT/bin/lib/alert-fix-recipes.sh"; afr_allowed "$r" )
+    for rule in "gh pr merge" "gh pr ready" "owner-approve" "git push" "gh api" "--dangerously" "Bash(rm" "Bash(curl" "Bash(*"; do
+        h_not_contains "allowlist: $r grants no [$rule]" "$a" "$rule"
     done
-    a=$( . "$ROOT/bin/lib/alert-fix-recipes.sh"; afr_allowed wt-gc-unpushed )
+    for rule in "Bash(git log" "Bash(git diff" "Bash(git show" "Bash(git fetch"; do
+        h_not_contains "allowlist: $r grants no [$rule]" "$a" "$rule"
+    done
+    h_contains "allowlist: $r grants its step" "$a" "Bash(bin/alert-fix step $r:*)"
+    h_eq "allowlist: pr-refire is no longer a recipe" 1 "$( . "$ROOT/bin/lib/alert-fix-recipes.sh"; afr_known pr-refire; echo $?)"
     h_not_contains "allowlist: wt-gc-unpushed cannot edit" "$a" "Edit"
     h_not_contains "allowlist: wt-gc-unpushed cannot write" "$a" "Write"
     block=$(sed -n '/^DENY=(/,/)$/p' "$SUT")
@@ -542,34 +549,23 @@ case_allowlist_built_value() {
 case_step_refuses_outside_fixer() {
     reset
     local out rc
-    out=$("$SUT" step pr-refire refire 2>&1); rc=$?
+    out=$("$SUT" step wt-gc-unpushed push 2>&1); rc=$?
     h_eq "step_refuses: outside a fixer exits 2" 2 "$rc"
-    h_absent "step_refuses: nothing ran" "$TMP/ppn.ran"
+    h_absent "step_refuses: nothing ran" "$TMP/att/step.log"
     mkdir -p "$TMP/att"
-    out=$(ALERT_FIX_ACTIVE=1 ALERT_FIX_ATTEMPT_DIR="$TMP/att" "$SUT" step pr-refire refire 2>&1); rc=$?
+    out=$(ALERT_FIX_ACTIVE=1 ALERT_FIX_ATTEMPT_DIR="$TMP/att" "$SUT" step wt-gc-unpushed push 2>&1); rc=$?
     h_eq "step_refuses: no attempt meta exits 2" 2 "$rc"
-    h_absent "step_refuses: still nothing ran" "$TMP/ppn.ran"
+    h_absent "step_refuses: still nothing ran" "$TMP/att/step.log"
     h_contains "step_refuses: says why" "$out" "only a fixer run"
-}
-
-case_step_refire_really_fires() {
-    reset
-    local rc
-    mkdir -p "$TMP/att-fire"
-    printf 'wt=%s\npr=4360\n' "$WT" > "$TMP/att-fire/meta"
-    CLAUDE_HEADLESS=1 ALERT_FIX_ACTIVE=1 ALERT_FIX_ATTEMPT_DIR="$TMP/att-fire" "$SUT" step pr-refire refire >/dev/null 2>&1; rc=$?
-    h_eq "step_refire: exits 0" 0 "$rc"
-    h_exists "step_refire: post-plan-now fired under a headless fixer" "$TMP/ppn.ran"
-    rm -rf "$TMP/att-fire"
 }
 
 case_failed_send_is_reported() {
     reset
     local rc
-    "$SUT" --recipe pr-refire --key pr-4360 --wt "$WT" --pr 4360 --decision -- hello 2>/dev/null; rc=$?
+    "$SUT" --recipe wt-gc-unpushed --key pr-4360 --wt "$WT" --pr 4360 --decision -- hello 2>/dev/null; rc=$?
     h_eq "failed_send: a delivered alert exits 0" 0 "$rc"
     : > "$TMP/dm.fail"
-    "$SUT" --recipe pr-refire --key pr-4360 --wt "$WT" --pr 4360 --decision -- hello 2>/dev/null; rc=$?
+    "$SUT" --recipe wt-gc-unpushed --key pr-4360 --wt "$WT" --pr 4360 --decision -- hello 2>/dev/null; rc=$?
     h_eq "failed_send: a failed owner send exits 1" 1 "$rc"
     rm -f "$TMP/dm.fail"
 }
@@ -633,13 +629,13 @@ case_outcome_timed_at_finish() {
         if [ "$key" = ok ]; then set_claude 2 "ALERT_FIX: FIXED did it" step
         else set_claude 2 "ALERT_FIX: NOT_FIXED nope"; fi
         start=$(date +%s)
-        env -u ALERT_FIX_NOW "$SUT" --run "$(attempt_dir pr-refire "$key")" >/dev/null 2>&1
+        env -u ALERT_FIX_NOW "$SUT" --run "$(attempt_dir wt-gc-unpushed "$key")" >/dev/null 2>&1
         rm -f "$TMP/hold"
         if [ "$key" = ok ]; then
-            got=$(cat "$ID_DIR/pr-refire__ok/last_success" 2>/dev/null || echo 0)
+            got=$(cat "$ID_DIR/wt-gc-unpushed__ok/last_success" 2>/dev/null || echo 0)
             h_eq "timed_at_finish: hold window starts after the fixer" 1 "$(( got >= start + 2 ))"
         else
-            got=$(cat "$ID_DIR/pr-refire__bad/next_ok_at" 2>/dev/null || echo 0)
+            got=$(cat "$ID_DIR/wt-gc-unpushed__bad/next_ok_at" 2>/dev/null || echo 0)
             h_eq "timed_at_finish: cooldown starts after the fixer" 1 "$(( got >= start + 2 + 3600 ))"
         fi
     done

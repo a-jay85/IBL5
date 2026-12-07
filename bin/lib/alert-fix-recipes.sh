@@ -15,7 +15,7 @@
 # The recipes use these helpers from bin/alert-fix: af_meta_get, AF_GH, AF_REGISTRY.
 # See .claude/rules/alert-fix.md for how a sender opts in.
 
-afr_known() { case "$1" in pr-refire|wt-gc-unpushed) return 0 ;; *) return 1 ;; esac; }
+afr_known() { case "$1" in wt-gc-unpushed) return 0 ;; *) return 1 ;; esac; }
 
 # Read-only tools every recipe may use. No write, no merge, no push.
 # No git log, diff, show or fetch: a prefix grant also admits --output=<file> (which can
@@ -26,7 +26,6 @@ afr_common_allowed() {
 
 afr_allowed() {
     case "$1" in
-        pr-refire)       printf '%s Edit Write Bash(bin/wt-stack start:*) Bash(bin/alert-fix step pr-refire:*)' "$(afr_common_allowed)" ;;
         wt-gc-unpushed)  printf '%s Bash(bin/alert-fix step wt-gc-unpushed:*)' "$(afr_common_allowed)" ;;
         *)               return 1 ;;
     esac
@@ -45,11 +44,6 @@ afr_prompt() {
     pr=$(af_meta_get "$a/meta" pr)
     msg=$(cat "$a/msg" 2>/dev/null)
     case "$recipe" in
-        pr-refire)
-            printf '%s\n\n' "An owner alert fired because post-plan did not ship PR #$pr from the worktree $wt. The alert said:"
-            printf '%s\n\n' "$msg"
-            printf '%s\n\n' "Find out why post-plan did not fire or exited non-zero (the alert names a log file), repair the worktree so a re-fire can succeed, then run: bin/alert-fix step pr-refire refire. That step re-fires post-plan in the worktree and records the result. If the cause needs a human decision, do not guess."
-            ;;
         wt-gc-unpushed)
             printf '%s\n\n' "An owner alert fired because the worktree $wt, on the open PR #$pr, holds commits that are not on the remote branch. The alert said:"
             printf '%s\n\n' "$msg"
@@ -66,9 +60,6 @@ afr_prompt() {
 afr_verify() {
     local recipe="$1" a="$2" wt br n
     case "$recipe" in
-        pr-refire)
-            grep -qx 'refire rc=0' "$a/step.log" 2>/dev/null || { echo "no 'refire rc=0' line in step.log"; return 1; }
-            ;;
         wt-gc-unpushed)
             wt=$(af_meta_get "$a/meta" wt)
             br=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null) || { echo "cannot read the branch of $wt"; return 1; }
@@ -83,7 +74,6 @@ afr_verify() {
 
 afr_verify_desc() {
     case "$1" in
-        pr-refire)       printf '%s' 'bin/post-plan-now --auto exited 0 in the worktree, recorded by the alert-fix step' ;;
         wt-gc-unpushed)  printf '%s' 'the worktree has 0 commits ahead of its remote branch after a fresh fetch' ;;
         *)               printf '%s' 'unknown recipe' ;;
     esac
@@ -92,7 +82,6 @@ afr_verify_desc() {
 # afr_next_step <recipe> <pr> <wt>
 afr_next_step() {
     case "$1" in
-        pr-refire)       printf 'run bin/post-plan-now --auto by hand in %s after reading the log' "${3:-the worktree}" ;;
         wt-gc-unpushed)  printf 'push the branch by hand from %s after checking the remote' "${3:-the worktree}" ;;
         *)               printf 'handle this alert by hand' ;;
     esac
@@ -139,13 +128,6 @@ afr_step() {
     wt=$(af_meta_get "$a/meta" wt)
     pr=$(af_meta_get "$a/meta" pr)
     case "$recipe/$action" in
-        pr-refire/refire)
-            rc=0
-            # The fixer runs with CLAUDE_HEADLESS=1, which makes post-plan-now --auto skip and exit 0.
-            (cd "$wt" && env -u CLAUDE_HEADLESS ./bin/post-plan-now --auto) || rc=$?
-            printf 'refire rc=%s\n' "$rc" >> "$a/step.log"
-            return "$rc"
-            ;;
         wt-gc-unpushed/show)
             br=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null) || { echo "needs owner: cannot read the branch of $wt"; return 3; }
             git -C "$wt" fetch -q origin "$br" 2>/dev/null || { echo "needs owner: fetch of origin/$br failed"; return 3; }

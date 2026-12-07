@@ -71,9 +71,11 @@ AF_REGISTRY="${ALERT_FIX_REGISTRY:-$HOME/.claude/session-registry/active.json}"
 # The job scripts export this literal list so the exec lands on Homebrew bash.
 AF_JOB_PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-# The fixed deny list. No recipe can shrink it, and deny wins over any allow rule that
-# the default setting sources merge in. The attempt dir lives under ~/.claude, so the
-# last two entries also keep the fixer from forging its own step.log.
+# The fixed deny list. No recipe can shrink it, and deny wins over any allow rule.
+# --allowedTools adds to the settings that load, so the fixer loads only the project
+# settings (--setting-sources project): the user's broad Bash, Edit and Write allows stay
+# out and the recipe allowlist is the whole grant. The attempt dir lives under ~/.claude,
+# so the last two entries also keep the fixer from forging its own step.log.
 DENY=('Bash(gh pr merge:*)' 'Bash(gh pr ready:*)' 'Bash(bin/owner-approve:*)' 'Bash(git push:*)' 'Bash(gh api:*)'
       'Edit(.claude/hooks/**)' 'Write(.claude/hooks/**)' 'Edit(bin/check-*)' 'Write(bin/check-*)'
       'Edit(.github/workflows/**)' 'Write(.github/workflows/**)' 'Edit(bin/alert-fix)' 'Write(bin/alert-fix)'
@@ -396,7 +398,7 @@ af_run() { # <attempt dir>
     sid=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())')
     sid=$(printf '%s' "$sid" | tr 'A-Z' 'a-z')
     prompt=$(afr_prompt "$recipe" "$a")
-    perl -e 'alarm shift; exec @ARGV or exit 127' "$AF_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" --model claude-sonnet-5-5 --effort high --permission-mode dontAsk --session-id "$sid" --name "alert-fix-$recipe" --output-format text --allowedTools "$allowed" --disallowedTools "${DENY[@]}" > "$a/claude.out" 2> "$a/claude.err"   # claude-perm-ok: allowlist built by afr_allowed and asserted per recipe by bin/test-alert-fix; DENY is a fixed array and deny wins
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$AF_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" --model claude-sonnet-5-5 --effort high --permission-mode dontAsk --session-id "$sid" --name "alert-fix-$recipe" --output-format text --setting-sources project --allowedTools "$allowed" --disallowedTools "${DENY[@]}" > "$a/claude.out" 2> "$a/claude.err"   # claude-perm-ok: allowlist built by afr_allowed and asserted per recipe by bin/test-alert-fix; DENY is a fixed array and deny wins
     crc=$?
 
     last=$(awk 'NF{l=$0} END{print l}' "$a/claude.out")

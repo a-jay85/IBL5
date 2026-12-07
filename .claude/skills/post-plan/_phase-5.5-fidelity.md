@@ -418,4 +418,4 @@ Both the HTML marker and the digest heading are byte-identical to `/pr-ready`'s 
 
 Post with the find-and-update-else-create shape of `pr_sticky_upsert` in `bin/lib/pr-sticky.sh`. Grep the function name rather than trusting a line number. Do **not** write into the `/tmp/pr-ready-verdict-<N>.md` namespace. Step 3 of `.claude/review-shared/_phase7-verdict.md` ("Post the sticky verdict") writes there, and a post-plan write would collide with a concurrent run of that step on the same PR.
 
-After posting, when `FIDELITY=missing` or `FIDELITY=NOT READY`: STOP with instructions to remediate the reviewer's findings and re-run `/post-plan`. Never hand-edit the verdict file to clear it. An absent file is itself a blocking state for condition (12).
+After posting, when `FIDELITY=missing` or `FIDELITY=NOT READY`: STOP with instructions to remediate the reviewer's findings and re-run `/post-plan`. One case is exempt: the terminal line is the `step 4b skipped` row. Do not STOP or advise a re-run there. Continue to Phase 6.5. Never hand-edit the verdict file to clear it. An absent file is itself a blocking state for condition (12).

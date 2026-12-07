@@ -65,7 +65,6 @@ bpgh_ensure_issue() {
     original_text="$(printf '%s' "$row_json" | jq -r '.original_text // ""' 2>/dev/null)"
 
     local class_label="bug"
-    [ "$class" = "feature" ] && class_label="enhancement"
 
     # Advisory fields from caller scope (classifier output) with defaults.
     local title="${issue_title:-}"

@@ -86,6 +86,9 @@ STRUCTURED_THINK_LINE='Think the problem through before you answer.'
 ROSTER_ERRORS_CHANNEL_ID="${BUG_PIPELINE_ROSTER_ERRORS_CHANNEL_ID:-1119361576856715367}"
 ROSTER_ERROR_REPLY_TEXT="Thanks for flagging this! This one looks like a roster-data issue (ratings, contract, or team assignment) rather than a website bug. Those live in the league files, so the commissioner handles them. Please repost it in <#${ROSTER_ERRORS_CHANNEL_ID}> and it'll get sorted there."
 
+# Posted in-channel when a report classifies as feature. The pipeline takes bug reports only.
+FEATURE_DECLINED_REPLY_TEXT="Thanks for the idea. This channel only tracks bug reports, so feature requests are not taken here."
+
 # Posted in the bug's thread when a hunt escalates AND the human was genuinely reached AND a
 # concrete remedy exists (§ decision 6). A FIXED literal: no hunter text, no GM text — nothing
 # untrusted is echoed back into a public thread from this path.
@@ -355,7 +358,7 @@ park_blocked() { # id status
 }
 
 # ── The classifier Sonnet call (locked-down: schema-constrained, tool-starved) ──
-CLASSIFY_SCHEMA='{"type":"object","additionalProperties":false,"required":["class"],"properties":{"class":{"enum":["bug","feature","not_a_thing","roster_error"]},"bug_has_enough_info":{"type":"boolean"},"feature_is_regression":{"type":"boolean"},"clarifying_question":{"type":"string"},"issue_title":{"type":"string","maxLength":70},"severity":{"enum":["low","medium","high"]}}}'
+CLASSIFY_SCHEMA='{"type":"object","additionalProperties":false,"required":["class"],"properties":{"class":{"enum":["bug","feature","not_a_thing","roster_error"]},"bug_has_enough_info":{"type":"boolean"},"clarifying_question":{"type":"string"},"issue_title":{"type":"string","maxLength":70},"severity":{"enum":["low","medium","high"]}}}'
 GATHER_SCHEMA='{"type":"object","additionalProperties":false,"required":["enough_info"],"properties":{"enough_info":{"type":"boolean"},"next_question":{"type":"string"},"scope_estimate":{"enum":["single_pr","multi_pr"]}}}'
 
 # run_structured_call <prompt> <schema> ; sets CJ_RC, CJ_OUT (raw envelope), CJ_ERR
@@ -587,7 +590,7 @@ classify_row() { # row_json
     # file_issues_only: skip early issue creation here; file_and_close_row handles it,
     # which lets file_and_close_row distinguish a fresh issue (row.issue_number=null →
     # send reply) from a re-tick (row.issue_number already set → skip duplicate reply).
-    if { [ "$class" = "bug" ] || [ "$class" = "feature" ]; } && ! file_issues_only; then
+    if [ "$class" = "bug" ] && ! file_issues_only; then
         if [ -z "$issue_number" ] || [ "$issue_number" = "null" ]; then
             local n; n="$(bpgh_ensure_issue "$row")"
             # Persist AT THE CREATION SITE. open_thread_and_ask returns early without
@@ -630,7 +633,7 @@ classify_row() { # row_json
     # MUST sit above the file_issues_only block below, because file_and_close_row
     # calls bpgh_ensure_issue unconditionally and would file an Issue for a roster report
     # whenever BUG_PIPELINE_FILE_ISSUES_ONLY=1. The issue-minting block further up already
-    # skips this class (it tests bug/feature only), so no issue exists to clean up here.
+    # skips this class (it tests bug only), so no issue exists to clean up here.
     if [ "$class" = "roster_error" ]; then
         if cli transition "$id" dropped --class=roster_error $clear_opt >/dev/null; then
             log "classify $id: roster_error → dropped (redirected to #roster-errors)"
@@ -640,16 +643,20 @@ classify_row() { # row_json
         return 0
     fi
 
-    local enough regression question
-    enough="$(printf '%s' "$result" | jq -r '.bug_has_enough_info // false' 2>/dev/null)"
-    regression="$(printf '%s' "$result" | jq -r '.feature_is_regression // false' 2>/dev/null)"
-    question="$(printf '%s' "$result" | jq -r '.clarifying_question // "Could you share more detail so a developer can reproduce this?"' 2>/dev/null)"
-
-    # feature-regression routes to the (deferred) bug path: treat like a bug.
-    local effective_class="$class"
-    if [ "$class" = "feature" ] && [ "$regression" = "true" ]; then
-        effective_class="bug-like-regression"
+    # feature is terminal like roster_error: dropped, a fixed reply, no thread, no GitHub
+    # Issue. Same placement rule: it MUST sit above the file_issues_only block below.
+    if [ "$class" = "feature" ]; then
+        if cli transition "$id" dropped --class=feature $clear_opt >/dev/null; then
+            log "classify $id: feature → dropped (feature requests are not taken)"
+            bot_reply_to_message "$msg_id" "$FEATURE_DECLINED_REPLY_TEXT" \
+                >/dev/null || log "classify $id: feature reply failed (continuing)"
+        fi
+        return 0
     fi
+
+    local enough question
+    enough="$(printf '%s' "$result" | jq -r '.bug_has_enough_info // false' 2>/dev/null)"
+    question="$(printf '%s' "$result" | jq -r '.clarifying_question // "Could you share more detail so a developer can reproduce this?"' 2>/dev/null)"
 
     # ── §3g file-issues-only — classify, file an issue, reply, close ────────────
     # Row JSON still carries the pre-classify issue_number (may be null). If the
@@ -662,7 +669,7 @@ classify_row() { # row_json
         return 0
     fi
 
-    case "$effective_class" in
+    case "$class" in
         bug)
             if [ "$enough" = "true" ]; then
                 local tid="$thread_id"
@@ -680,25 +687,6 @@ classify_row() { # row_json
                     log "bug $id classified enough — awaiting hunter (#5b)"
             else
                 open_thread_and_ask "$row" "$id" "$thread_id" "$question" bug "$issue_opt" "$clear_opt" "$issue_number"
-            fi
-            ;;
-        bug-like-regression)
-            # #5b owns the bug path; #5a parks the regression as a classified feature (never hunts).
-            cli transition "$id" queued --class=feature $issue_opt $clear_opt >/dev/null && \
-                log "feature-regression $id parked — bug path is #5b"
-            ;;
-        feature)
-            # New feature → open a gathering thread, then hand to the feature path (Phase 5).
-            local tid="$thread_id"
-            if [ -z "$tid" ] || [ "$tid" = "null" ]; then
-                tid="$(bot_create_thread "$(printf '%s' "$row" | jq -r '.original_message_id')" "Feature: ${issue_title:-request}")"
-            fi
-            if [ -n "$tid" ]; then
-                bot_post_to_thread "$tid" "Thanks — let's flesh this out. What exactly should change, and on which screen?"
-                cli transition "$id" gathering --class=feature --thread-id="$tid" $issue_opt $clear_opt >/dev/null && \
-                    log "feature $id → gathering (thread $tid)"
-            else
-                log "feature $id: create-thread failed — safe fallback, row unchanged"
             fi
             ;;
     esac

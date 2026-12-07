@@ -133,7 +133,7 @@ func (gs *gameState) lateGameForcing(scoreDiff int, bh onCourt) (forcedMake, sho
 		return
 	}
 	// Mechanisms 2A/2B: late-game crunch block (Q4 or OT, < 25 seconds)
-	if gs.period >= 4 && gs.clock < 25 {
+	if gs.period >= forcedFoulMinPeriod && gs.clock < forcedFoulClockLimit {
 		switch {
 		case scoreDiff == -3:
 			shotClock = true

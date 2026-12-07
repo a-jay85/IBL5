@@ -179,6 +179,48 @@ git_admin_check() {
     fail_fix "main checkout changed" "git hooks or local git config changed in $MAIN; read them before any git command there"
 }
 
+# True when SCOPE allows test code in $1. Row lines come from the plan the session
+# started from, so the session cannot widen its own scope.
+in_scope() {
+    local p=$1 id row
+    case "$scope" in
+        files:*) [[ ",${scope#files:}," == *",$p,"* ]] ;;
+        rows:*)
+            for id in ${ids//,/ }; do
+                row=$(grep -E "^\| *$id *\|" <<< "$PLAN_ORIG") || continue
+                if [[ "$row" == *"$p"* || "$row" == *"${p#ibl5/}"* ]]; then return 0; fi
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+# Fail the fix unless every staged change only adds lines to a test file SCOPE allows.
+check_edit_scope() {
+    local meta p old_mode new_mode status stat
+    git -C "$WT" diff --cached --no-renames --raw -z "$BASE" > "$RUN_DIR/staged.raw" \
+        || fail_fix "edit scope unreadable" "git diff failed in $WT"
+    while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+        read -r old_mode new_mode _ _ status <<< "${meta#:}"
+        case "$status $old_mode $new_mode" in
+            "A 000000 100644" | "M 100644 100644") ;;
+            *) fail_fix "edit outside scope" "$p was deleted, retyped or changed mode" ;;
+        esac
+        case "$p" in
+            ibl5/tests/*Test.php | tools/postplan-harness/tests/test_*.py | engine/*_test.go) ;;
+            tools/postplan-harness/tests/*/test_*.py) ;;
+            *) fail_fix "edit outside scope" "$p is not an allowed test file" ;;
+        esac
+        # A * in a case pattern also spans slashes, so check the Python basename itself.
+        case "$p" in
+            *.py) [[ "${p##*/}" == test_*.py ]] || fail_fix "edit outside scope" "$p is not an allowed test file" ;;
+        esac
+        in_scope "$p" || fail_fix "edit outside scope" "$p is outside SCOPE=$scope"
+        stat=$(git -C "$WT" diff --cached --no-renames --numstat "$BASE" -- ":(literal)$p") \
+            || fail_fix "edit scope unreadable" "git diff failed for $p"
+        [[ "$stat" =~ ^[0-9]+$'\t'0$'\t' ]] || fail_fix "edit outside scope" "$p removes or rewrites lines"
+    done < "$RUN_DIR/staged.raw"
+}
+
 # Throw the session's work away: keep a copy, then reset the plan's worktree and,
 # when the live plan moved, put the original bytes back.
 # A moved stamp means a newer skip or a requeue owns the plan. Then a commit the wrapper
@@ -493,6 +535,9 @@ rm -rf "$stamp_dir"
 [ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" = "$slug" ] || fail_fix "session left the branch" "the worktree is off branch $slug"
 [ "$(git -C "$WT" rev-parse HEAD)" = "$BASE" ] || fail_fix "session moved HEAD" "the session committed or reset"
 git -C "$WT" add -A
+# The ship runs the worktree's own bin/post-plan-now before the owner reads the diff, so
+# an edit outside the allowed test files must never reach the commit.
+check_edit_scope
 committed=0
 if ! git -C "$WT" diff --cached --quiet; then
     git -C "$WT" commit -q -m "test: skip fixer additions" || fail_fix "commit" "git commit failed"

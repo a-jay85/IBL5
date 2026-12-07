@@ -299,6 +299,7 @@ EOF
         "    printf '%s\\n' '' '\`\`\`mutation' 'row: 3' 'file: bin/foo' 'match: x' 'replace: y' 'check: bin/bar --y' '\`\`\`' >> \"\$PLAN_FILE\"" \
         '}' \
         'fixed() { echo FIXED > "$VERDICT_FILE"; }' \
+        'add_test() { mkdir -p "$WORKTREE/ibl5/tests/Foo"; echo "<?php" > "$WORKTREE/ibl5/tests/Foo/FooTest.php"; }' \
         '[ -f "$FX_T/mode.claude" ] && . "$FX_T/mode.claude"' \
         'exit 0'
     mkstub "$T/stubs/caffeinate" 'while [ "${1:-}" = "-s" ]; do shift; done' 'exec "$@"'
@@ -733,7 +734,7 @@ test_stamp_moved_failure() {
     # The wrapper's own rejected commit is still removed.
     fx_setup b-test-gap.txt
     touch_link='touch -h "'"$NIGHT"'/skipped/demo.md"'
-    fx_claude "$touch_link"'; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_claude "$touch_link"'; add_test; fixed'
     : > "$T/mode.conformance"
     fx_go
     check_eq "own commit: HEAD back at base" "$FX_BASESHA" "$(git -C "$WTD" rev-parse HEAD)"
@@ -815,8 +816,8 @@ test_hold_replaces_clearable_trigger() {
 }
 
 test_superseded_before_install_resets_fixer_commit() {
-    fx_setup
-    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_setup b-test-gap.txt
+    fx_claude 'add_block; add_test; fixed'
     printf 'touch -h "%s"\n' "$NIGHT/skipped/$SLUG.md" > "$T/mode.check-plan"
     fx_go
     outcome_is superseded "outcome superseded"
@@ -828,8 +829,8 @@ test_superseded_before_install_resets_fixer_commit() {
 
 test_superseded_after_install_resets_fixer_commit() {
     local real_mv
-    fx_setup
-    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_setup b-test-gap.txt
+    fx_claude 'add_block; add_test; fixed'
     # gh runs after the first stamp check, so the next rename is the install.
     printf ': > "$FX_T/arm-mv"\n' > "$T/mode.gh"
     real_mv=$(command -v mv)
@@ -846,8 +847,8 @@ test_superseded_after_install_resets_fixer_commit() {
 }
 
 test_noship_resets_fixer_commit() {
-    fx_setup
-    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_setup b-test-gap.txt
+    fx_claude 'add_block; add_test; fixed'
     fx_go --no-ship
     outcome_is no-ship "outcome no-ship"
     head_is_base "HEAD back at base"
@@ -855,11 +856,59 @@ test_noship_resets_fixer_commit() {
     live_unchanged "live plan holds the original bytes"
 }
 
+# want_out_of_scope <label>: the run failed on the edit scope, kept nothing and did not ship.
+want_out_of_scope() {
+    post_has "edit outside scope" "$1: post holds edit outside scope"
+    outcome_is failed "$1: outcome failed"
+    no_call 'post-plan-now' "$1: no ship"
+    live_unchanged "$1: live plan holds the original bytes"
+}
+
+test_out_of_scope_edit_fails_fix() {
+    local edit
+    for edit in 'mkdir -p "$WORKTREE/bin/lib"; echo z >> "$WORKTREE/bin/lib/x"' \
+        'echo "touch \"\$FX_T/wt-ppn-ran\"" >> "$WORKTREE/bin/post-plan-now"' \
+        'mkdir -p "$WORKTREE/ibl5/tests"; echo x > "$WORKTREE/ibl5/tests/OtherTest.php"' \
+        'mkdir -p "$WORKTREE/tools/postplan-harness/tests/test_d"; echo x > "$WORKTREE/tools/postplan-harness/tests/test_d/conftest.py"' \
+        'mkdir -p "$WORKTREE/ibl5/tests/Foo"; ln -s ../../../bin/foo "$WORKTREE/ibl5/tests/Foo/FooTest.php"'; do
+        fx_setup b-test-gap.txt
+        fx_claude "add_block; $edit; fixed"
+        fx_go
+        want_out_of_scope "$edit"
+        head_is_base "$edit: HEAD back at base"
+        [ -e "$T/wt-ppn-ran" ] && bad "$edit: the edited post-plan-now ran" || ok "$edit: no edited script ran"
+    done
+    # The default fixture's scope is row 3, which names no test file.
+    fx_setup
+    fx_claude 'add_block; add_test; fixed'
+    fx_go
+    want_out_of_scope "test file no scoped row names"
+}
+
+test_rewritten_test_line_fails_fix() {
+    local base
+    fx_setup b-test-gap.txt
+    mkdir -p "$WTD/ibl5/tests/Foo"
+    printf '<?php\n// keep\n' > "$WTD/ibl5/tests/Foo/FooTest.php"
+    git -C "$WTD" add -A
+    git -C "$WTD" commit -q -m existing
+    base=$(git -C "$WTD" rev-parse HEAD)
+    fx_claude 'add_block; add_test; fixed'
+    fx_go
+    want_out_of_scope "removed test line"
+    check_eq "removed test line: HEAD unchanged" "$base" "$(git -C "$WTD" rev-parse HEAD)"
+}
+
+# A gate file the plan's own branch already changed does not block the held ship.
 test_gate_file_branch_ships_held() {
     fx_setup
-    fx_claude 'add_block; mkdir -p "$WORKTREE/bin/lib"; echo z >> "$WORKTREE/bin/lib/x"; fixed'
+    mkdir -p "$WTD/bin/lib"
+    echo z > "$WTD/bin/lib/x"
+    git -C "$WTD" add -A
+    git -C "$WTD" commit -q -m branch
+    fx_claude 'add_block; fixed'
     fx_go
-    outcome_is shipped "a fix touching a gate file ships"
+    outcome_is shipped "a branch touching a gate file ships"
     want_held "$T/shipped-plan.md" "its shipped plan parses as held"
 }
 
@@ -875,8 +924,8 @@ test_open_pr_auto_merge_disabled_before_ship() {
 }
 
 test_open_pr_state_unreadable_fails_closed() {
-    fx_setup
-    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_setup b-test-gap.txt
+    fx_claude 'add_block; add_test; fixed'
     printf 'exit 1\n' > "$T/mode.gh"
     fx_go
     post_has "open PR check" "post holds open PR check"
@@ -1371,7 +1420,7 @@ EOF
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_no_ship test_claim_files test_fixed_run_ships_with_owner_hold test_hold_replaces_clearable_trigger test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships_held test_open_pr_auto_merge_disabled_before_ship test_open_pr_state_unreadable_fails_closed test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_held test_jsb_native_noise_ignored test_dry_run_prints_hold_without_old_gate test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_no_ship test_claim_files test_fixed_run_ships_with_owner_hold test_hold_replaces_clearable_trigger test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships_held test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_open_pr_auto_merge_disabled_before_ship test_open_pr_state_unreadable_fails_closed test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_held test_jsb_native_noise_ignored test_dry_run_prints_hold_without_old_gate test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"

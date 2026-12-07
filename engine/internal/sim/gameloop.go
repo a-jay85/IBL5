@@ -89,11 +89,9 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	gs.leagueBlk48 = b.LeagueBlk48
 	gs.leagueAST48ByPos = b.LeagueAST48ByPos
 
-	// base_time is CONSTANT per game in 5.60 — the composite ratio is dead code
-	// (u = 0; tempo.go const block, J24 Phase 0). This retired the ADR-0042
-	// roster-dependent teamBaseTime stand-in. baseTimeMid is now the faithful
-	// 16.0 (J25 walkback: u=0 ⇒ the [13,16] ceiling; installed on faithfulness
-	// grounds, not pace-match — the fast-class arming-share gap is still open).
+	// base_time is a per-game constant: baseTimeMid, the 13.0 clamp floor that
+	// captures pl-0018 and pl-0019 store on every call (tempo.go const block).
+	// This retired the ADR-0042 roster-dependent teamBaseTime stand-in.
 	// But base_time being
 	// a per-game constant does NOT mean the possession step is: each possession
 	// draws its OWN jittered length from it (FUN_004e42e0 half-court step class,

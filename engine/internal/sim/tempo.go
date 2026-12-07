@@ -7,54 +7,33 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // NBA pace. See 00_MASTER_REFERENCE.md "Gameplay Adjustment Factor / Tempo".
 const tempoFactor = 1.0
 
-// base_time is CONSTANT per matchup in JSB 5.60 — the composite ratio is dead code.
+// The stored possession time is 13 seconds, the floor of the base-time
+// routine's [13, 16] clamp.
 //
-// Binary-verified 2026-07-17 (J24 Phase 0; full proof chain in jsb-native/
-// re-artifacts/jsb-J24-pace-dispersion-RE-20260716.md §8): FUN_004e4150's every
-// composite/param term is multiplied by u = CEngine+0x38, and u is unconditionally
-// 0.0 — its single writer (FUN_004cfa50 epilogue, VA 0x4d4e5a-0x4d4e79) averages two
-// stack doubles whose ONLY writers are the prologue zero-stores (VA 0x4cfb90-0x4cfbab;
-// exhaustive modrm scan of 0x4cfa50-0x4d5100). With u = 0 the ratio evaluates
-// 2880 / 0 → +inf (x87 masked div-by-zero) → clamped to the 16.0 ceiling, every call.
-// So ALL cross-matchup pace dispersion — Var(lnPOSS) ≈ 0.000721 and the positive
-// Cov(lnPOSS,lnPPS) in the archives — comes from the possession-type MIX (steal
-// transitions, DRB pushes, half-court jitter), the J24 Phases 2-4 port, NOT from a
-// roster-dependent base_time. This retired the ADR-0042 additive teamBaseTime
-// stand-in (offVolumeScale/defRatingScale channel): it modeled dispersion 5.60 does
-// not have.
+// An older binary reading (J24 Phase 0, jsb-native/re-artifacts/
+// jsb-J24-pace-dispersion-RE-20260716.md) held that the routine's scale u is
+// always 0, so its ratio ran to +inf and clamped to the 16.0 ceiling. The
+// captures say otherwise. In capture pl-0018 u sits near 1.0 in all 7 records,
+// every ratio lands between 8 and 12.5, and every record stores 13.0. In
+// capture pl-0019 the possession-clock update reads a stored time of 13 in all
+// 514 records across two games. So the live engine runs the 13.0 floor.
 //
-// The [13,16] clamp bounds below are FUN_004e4150's (00_MASTER_REFERENCE.md); with
-// u = 0 only the 16.0 ceiling is reachable — 16.0 is the FAITHFUL constant center.
+// computeBaseTime ports the full routine, but the live engine has no source for
+// its u, argA and argB, so it runs the constant. Each possession still draws
+// its own jittered step from it (possessionTime). Cross-matchup pace dispersion
+// comes from the possession-type mix (steal transitions, DRB pushes, half-court
+// jitter). ADR-0085.
 //
-// J24 PHASE 5 NO-GO (2026-07-17, archive smoke runs=4 stride=4, seed 20240601):
-// the faithful 16.0 could NOT be installed. With the Phase 2-4 fast-class mix
-// live, mean pace at 16.0 lands 114.68 poss/g (real ~104.6, gate [103.5,105.5])
-// because the engine's fast-class share is ~29% of possessions (implied
-// half-court weight 0.706 from the {13.65, 16.0} pace pair) vs real ~11.5%
-// (~24 transition markers / ~209 possessions). Var(lnPOSS) also stayed at
-// ~0.00027 (target ≥ 0.0006) and Cov(lnPOSS,lnPPS) stayed negative (−0.000049
-// vs real +0.000241) — the mix ports the step CLASSES faithfully but their
-// ARMING RATES are the engine's own steal/transition-gate rates, which fire
-// ~2.5× the real share. Closing that share gap (and the CEngine+0x30 redraw
-// flag + the +0x12c strategy_adj sub-step, since ported from the .fro file) was the J24 residual; the
-// provisional center walks back to the faithful 16.0 when it closes. ADR-0085.
-//
-// J25 RESOLUTION (2026-07-24): superseded. The NO-GO smoke above (114.68 poss/g at
-// base_time 16.0, 132.14 at 13.65) was taken on a pre-2026-07-22 engine state; only
-// post-2026-07-22 corrected pace readings are valid input, so no pace figure in that
-// block may be reused as a live reading. The walkback proceeds on the u=0 faithfulness
-// proof rather than on a pace target. Live value is now 16.0.
+// At 13.0 the engine runs about 120 possessions per team-game on the pace
+// fixture, against about 102 at 16.0. Capture pl-0019 logs about 257 clock
+// updates per JSB game, about 21 of them quick-putback steps the game loop does
+// not take yet, which fits the faster pace.
 const (
 	baseTimeLow  = 13.0
 	baseTimeHigh = 16.0
-	baseTimeMid  = 16.0 // FAITHFUL center (J25 walkback from the provisional 17.7).
-	// With u = CEngine+0x38 = 0.0 the FUN_004e4150 composite base_time ratio is dead
-	// code, so base_time collapses to the constant ceiling of the faithful [13,16]
-	// band: baseTimeMid coincides with baseTimeHigh BY CONSTRUCTION — the u=0 proof's
-	// conclusion, not a coincidence. Installed on faithfulness grounds alone: the
-	// fast-class arming-share gap is still open, and this constant is NOT a lever on
-	// it (measured — see the "Do NOT re-open" list in
-	// a-jay85/IBL5-backlog (label: jsb-native)).
+	// baseTimeMid is the live stored possession time: the clamp floor every
+	// captured call stores.
+	baseTimeMid = baseTimeLow
 )
 
 // tempoRates holds one team's seven per-game volume rates that the base-time
@@ -89,10 +68,9 @@ const (
 // before team 1's in every sum, matching the routine's addition order. Each
 // product is wrapped in float64() so Go cannot fuse it into an FMA.
 //
-// The live engine does not call this yet. It runs the constant baseTimeMid
-// on the claim above that u is always 0. Capture pl-0018 contradicts that
-// claim: u sits near 1.0 in all 7 records, every ratio lands between 8 and
-// 12.5, and every record returns the 13.0 floor.
+// The live engine does not call this. It has no source for u, argA and argB,
+// so it runs the constant baseTimeMid, the 13.0 floor every pl-0018 record
+// returns.
 func computeBaseTime(u, argA, argB, factor float64, t1, t2 tempoRates) (pt, uAfter float64) {
 	if u > 1.0 {
 		u = 1.0

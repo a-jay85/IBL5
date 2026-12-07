@@ -120,16 +120,25 @@ const (
 // six 200-game seed blocks, non-shooting spanned 0.620 to 0.730 before and
 // 0.598 to 0.677 after, with the fixture block the low end, so its drop is
 // seed noise and only non-shooting re-centers.
+// Re-captured 2026-12-07: the pl-0019 base-time port moved the stored
+// possession time from 16.0 to 13.0, so a game holds about 19% more
+// possessions and more fouls per team-game. Across six 200-game seed blocks,
+// shooting-two spanned 0.660 to 0.718 before and 0.780 to 0.870 after,
+// non-shooting 0.595 to 0.772 before and 0.772 to 0.877 after,
+// and-one-made-two 1.942 to 2.062 before and 2.243 to 2.388 after, and
+// offensive-turnover 0.907 to 1.022 before and 1.107 to 1.265 after. All four
+// re-center on the fixture block. Shooting-three, late-game and
+// non-shooting-bonus stay inside their bands.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.677, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.870, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.598, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.800, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
-	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.995, 0.10),
+	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.243, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.040, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.265, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

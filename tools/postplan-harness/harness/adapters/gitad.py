@@ -47,6 +47,7 @@ FETCH_LOCK_BACKOFF = 1.0    # seconds; attempt n sleeps n * this
 # The worktree's own copy can predate branch_base_merge_target, so never use it.
 BRANCH_BASE_LIB = Path(__file__).resolve().parents[4] / "bin" / "lib" / "branch-base.sh"
 MERGE_TARGET_TIMEOUT = 30   # seconds; covers ls-remote (10 s) + gh (5 s) + bash startup
+HEAL_TIMEOUT = 75           # seconds; heal: 3 gh calls (5 s each) + paged GraphQL (20 s) + SHA fetch (20 s) + bash startup
 _MERGE_TARGET_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 # Local gate denials (bin/pre-commit-hook, bin/pre-push-adr-hook) are deterministic:
@@ -738,7 +739,7 @@ class LiveGit:
                                f"answer; {fix}", output=proc.stderr)
         return ref
 
-    def _branch_base_lib(self, fn: str, *args: str) -> tuple[int, str]:
+    def _branch_base_lib(self, fn: str, *args: str, timeout: float = MERGE_TARGET_TIMEOUT) -> tuple[int, str]:
         """Run one bin/lib/branch-base.sh function with this worktree as its first
         argument. Returns (rc, stdout). A missing library is rc 127 and a hang is rc 124,
         so every caller sees a failure."""
@@ -749,7 +750,7 @@ class LiveGit:
                 ["bash", "-c", '. "$1" && shift && "$@"', "branch-base",
                  str(BRANCH_BASE_LIB), fn, str(self.worktree), *args],
                 cwd=str(self.worktree), capture_output=True, text=True,
-                stdin=subprocess.DEVNULL, timeout=MERGE_TARGET_TIMEOUT)
+                stdin=subprocess.DEVNULL, timeout=timeout)
         except subprocess.TimeoutExpired:
             return 124, ""
         return proc.returncode, proc.stdout
@@ -1399,11 +1400,21 @@ class LiveGit:
 
         The rule lives in bin/lib/branch-base.sh (branch_base_replay_upstream): an
         unstacked branch replays from the merge-base, a stacked one from its recorded
-        parent tip. A stacked branch with no provable tip raises base-resolve."""
+        parent tip. A stacked branch with no provable tip raises base-resolve, unless
+        branch_base_heal_merged_parent proves its parent merged and switches it to master."""
         name = self.branch()
         if not name or name == "HEAD":
             return self._run("merge-base", "HEAD", target_sha).strip()
         rc, out = self._branch_base_lib("branch_base_replay_upstream", name, target_sha)
+        if rc == 3:
+            # Stacked with no recorded tip. A merged parent heals to master only on proof
+            # (bin/lib/branch-base.sh branch_base_heal_merged_parent, ADR-0330).
+            hrc, line = self._branch_base_lib(
+                "branch_base_heal_merged_parent", name, target_sha,
+                timeout=HEAL_TIMEOUT)
+            if hrc == 0 and line.strip():
+                print(line.strip(), file=sys.stderr, flush=True)
+                rc, out = self._branch_base_lib("branch_base_replay_upstream", name, target_sha)
         if rc == 0 and out.strip():
             return out.strip()
         raise HarnessError("base-resolve", f"{name}: no provable parent tip for the replay "

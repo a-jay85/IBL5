@@ -209,6 +209,13 @@ run_hook_env "BRANCH_BASE_OFFLINE=1"; expect "hook-behind-master-blocks" 1 $?
 # child branch, no config, offline → unresolvable → block
 new_stack_repo
 run_hook_env "BRANCH_BASE_OFFLINE=1"; expect "hook-unresolvable-blocks" 1 $?
+# the same stop's hint sets iblBase first, then names the tip-recording step
+HINT_ERR="$( (cd "$REPO" && env BRANCH_BASE_OFFLINE=1 "$REPO/bin/pre-push-adr-hook" </dev/null) 2>&1 >/dev/null )"
+case "$HINT_ERR" in
+    *"git config branch.child.iblBase <parent-branch>"*"bin/burndown-loop unblock-base-done child"*)
+        h_pass "hook-unresolvable-hint-names-tip-step" ;;
+    *) h_fail "hook-unresolvable-hint-names-tip-step" "stderr lacks the iblBase line followed by 'bin/burndown-loop unblock-base-done child'" ;;
+esac
 
 # stale config pointing at master (non-ancestor of child) → D6 rejects → block
 new_stack_repo

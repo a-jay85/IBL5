@@ -374,8 +374,8 @@ Options:
   --allow-test-only  Skip only the test-only exit-5 guard. Unlike --force it keeps
                    the in-flight and fleet-slot guards. Passed
                    by bin/pr-cycle rescues through bin/post-plan-fleet. Bare flag only.
-  --state-changed  Sent to the harness as POSTPLAN_STATE_CHANGED=1. Unlike
-                   --force it keeps the in-flight and production-file guards.
+  --state-changed  Has no effect on the run. Still accepted, and exported as
+                   POSTPLAN_STATE_CHANGED=1, which the harness does not read.
                    Passed by bin/pr-cycle for DIRTY or red-check rescues through
                    bin/post-plan-fleet. Bare flag only.
   --rebase-only    Pass --rebase-only to the harness: when the last hold was only
@@ -832,7 +832,7 @@ BADGE_FN="$(declare -f pr_sticky_find pr_sticky_delete \
 # the harness adapter turns the gate on for its own claude children after checking
 # this context, so an older harness never gates.
 HARNESS_GATE_CTX="IBL5_USAGE_GATE_RUNNER=post-plan-now IBL5_USAGE_GATE_RESUME_BIN=$(shq "$ROOT/bin/post-plan-now") IBL5_USAGE_GATE_SESSION_ID=$(shq "$SESSION_ID") "
-# The runner reads this and POSTPLAN_STATE_CHANGED below.
+# The harness does not read POSTPLAN_FORCE. --force acts only on this script's guards.
 # Always set, so an ambient POSTPLAN_FORCE in the caller's shell can never leak in.
 if [ "${FORCE:-0}" -eq 1 ]; then
     HARNESS_FORCE_ENV="POSTPLAN_FORCE=1 "
@@ -842,7 +842,7 @@ fi
 # Conformance fixer kill switch (harness/conformance_fix.py): only the exact value 0 disables.
 HARNESS_CONFIX_ENV="POSTPLAN_CONFORMANCE_FIX=$(shq "${POSTPLAN_CONFORMANCE_FIX:-}") "
 HARNESS_FIXROUND_ENV="POSTPLAN_FIX_ROUND=$(shq "${POSTPLAN_FIX_ROUND:-}") "
-# Same contract for --state-changed: the runner reads
+# Same for --state-changed: the harness does not read
 # POSTPLAN_STATE_CHANGED. Always set, so an ambient value in the caller's shell can
 # never leak in. --rebase-only and --red-ci-rescue already set STATE_CHANGED=1 in the arg parser.
 if [ "${STATE_CHANGED:-0}" -eq 1 ]; then

@@ -257,7 +257,7 @@ def main():
     res = subprocess.run(['git', '-C', root, 'ls-files', '-z'],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if res.returncode != 0:
-        die_usage('git ls-files failed in %s' % root)
+        die_usage('listing tracked files failed in %s' % root)
     tracked = [p for p in res.stdout.decode('utf-8', 'replace').split('\0') if p]
 
     known = set()

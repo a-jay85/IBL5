@@ -1539,6 +1539,19 @@ case_route_slug_from_kick_line() {
     h_contains "kick skipped: holds with no slug" "$(out)" "route: wait pl-0007 - in-flight"
 }
 
+# An adopted plan-now run carries no record slug. With automouse disarmed there is no
+# kick-started line, so the slug comes from the `queue remove` line plan-now prints.
+case_route_slug_from_queue_remove_line() {
+    route_sandbox route_queue_line
+    plannow_log T1 "$IDENT" "plan-now: queued for automouse — it will implement this plan and open its PR." "plan-now: to pull it back out: bin/automouse/queue remove $SLUG" "plan-now: automouse kick skipped: run plan $SLUG, automouse disarmed."
+    route_record pl-0007 "$FIRED" "" "$S/plannow/plan-now-T1.log" "$LABEL" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    run_watch
+    h_eq "queue line: slug resolves and lands" "landed - done" "$(verdict_line)"
+    h_contains "queue line: gh asked about that slug" "$(slurp "$S/log/gh.argv")" "pr view $SLUG"
+}
+
 case_route_landed_writes_verdict_and_fires() {
     route_sandbox route_landed
     std_route "$FIRED" 1

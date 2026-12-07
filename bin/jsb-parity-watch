@@ -315,7 +315,7 @@ route_field() {
 }
 
 # route_slug: the record's slug, else the slug in the log's last automouse kick
-# line. Anything outside the slug alphabet counts as no slug.
+# line, else the slug in its last `queue remove` line. Anything outside the slug alphabet counts as no slug.
 route_latest_log() {
     trap - ERR
     local lf="$1" base ts f next
@@ -343,6 +343,9 @@ route_slug() {
         lf=$(route_latest_log "$(route_field log)")
         if [ -f "$lf" ]; then
             slug=$(sed -n 's/^plan-now: automouse kick started: run plan \([^ ,]*\),.*$/\1/p' "$lf" 2>/dev/null | tail -n 1) || slug=""
+            # No kick line (automouse disarmed, or no kick asked for): the queue line
+            # plan-now prints on every queued plan, recovered ones included.
+            [ -n "$slug" ] || slug=$(sed -n 's/^plan-now: to pull it back out: bin\/automouse\/queue remove \([^ ]*\)$/\1/p' "$lf" 2>/dev/null | tail -n 1) || slug=""
         fi
     fi
     case "$slug" in *[!A-Za-z0-9._-]*) slug="" ;; esac

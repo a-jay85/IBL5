@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+
+# One jq call over a glob, an array expansion, or two or more .json arguments
+# stops at the first file it cannot parse or index. When the same statement also
+# hides the failure (`2>/dev/null`, `&>/dev/null`, `|| true`, `|| :`), every
+# later file drops out with no trace (backlog#1719: PR 3435 in
+# bin/lib/burndown.sh, PR 3550 in bin/fleet-status).
+#
+# These pass: one jq per file in a loop, a multi-file call that fails loudly, a
+# `(.x // [])[]?` filter, or a statement line ending
+# `# jq-multi-file-ok: <reason>` (15+ chars).
+#
+# A jq call is the bare word `jq` or a quoted variable with JQ in its name, such
+# as "$JQ_BIN". A bare "$@" or "$*" argument counts as a file list.
+#
+# Whole-tree over bin/, tools/ and .github/workflows/, minus bin/test-*,
+# fixtures/ dirs and tools/postplan-harness/out/. A statement runs on across a
+# trailing backslash or an open single quote, up to MAX_JOIN lines.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* tools/* .github/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error or missing anchor.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+MARKER_MIN_LEN=15
+MAX_JOIN=40
+SELF_REL="bin/check-jq-multi-file-glob"
+JQ_RE='(^|[[:space:];|&(])jq([[:space:]]|$)|"\$\{?[A-Za-z0-9_]*JQ[A-Za-z0-9_]*\}?"([[:space:]]|$)'
+HIDE_RE='(2|&)>[[:space:]]*/dev/null|\|\|[[:space:]]*(true|:)([[:space:];)]|$)'
+TOLERANT_RE='//[[:space:]]*\[\][[:space:]]*\)[[:space:]]*\[\]\?'
+MARKER_RE='#[[:space:]]*jq-multi-file-ok:[[:space:]]*(.*)$'
+COMMENT_RE='^[[:space:]]*#'
+SHEBANG_RE='^#!.*sh([[:space:]]|$)'
+SED_SQ="s/'[^']*'/''/g"
+SED_ARR='s/"?\$\{[A-Za-z_][A-Za-z0-9_]*\[[@*]\]\}"?/@ARR@/g'
+SED_ARGV='s/"\$[@*]"/@ARR@/g'
+SED_DQ='s/"[^"]*"/""/g'
+CUT='[|;&)]*'
+
+usage() { echo "usage: bin/check-jq-multi-file-glob [--root DIR]" >&2; exit 2; }
+root="."
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root) [ $# -ge 2 ] || usage; root="$2"; shift 2 ;;
+        -h|--help) echo "usage: bin/check-jq-multi-file-glob [--root DIR]"; exit 0 ;;
+        *) usage ;;
+    esac
+done
+[ -d "$root/bin" ] || { echo "anchor missing: bin/ under $root" >&2; exit 2; }
+
+list_files() {
+    local d
+    for d in bin tools .github/workflows; do
+        [ -d "$root/$d" ] || continue
+        find "$root/$d" \( -name fixtures -o -name node_modules -o -path "$root/tools/postplan-harness/out" \) -prune -o -type f -print0
+    done
+}
+is_scanned() { # <path>: 0 for a shell or workflow file outside the exclusions
+    local rel="${1#"$root"/}" first=""
+    case "$rel" in
+        bin/test-*|"$SELF_REL") return 1 ;;
+        *.sh|*.bash|*.yml|*.yaml) return 0 ;;
+    esac
+    IFS= read -r first < "$1" || true
+    [[ "$first" =~ $SHEBANG_RE ]]
+}
+flags() { # <text from one jq token on>: 0 when it reads several files and hides failure
+    local t1 t2 args w n=0
+    local -a words=()
+    if [[ "$1" =~ $TOLERANT_RE ]]; then return 1; fi
+    t1=$(sed -E -e "$SED_SQ" -e "$SED_ARR" -e "$SED_ARGV" <<< "$1")
+    t2=$(sed -E "$SED_DQ" <<< "$t1")
+    if ! [[ "$t2" =~ $HIDE_RE ]]; then return 1; fi
+    args="${t2%%$CUT}"
+    if [[ "$args" == *@ARR@* || "$args" == *'*'* ]]; then return 0; fi
+    read -ra words <<< "$args"
+    for w in ${words[@]+"${words[@]}"}; do
+        if [[ "$w" =~ \.jsonl?$ ]]; then n=$((n + 1)); fi
+    done
+    [ "$n" -ge 2 ]
+}
+
+scanned=0 hits=0
+while IFS= read -r -d '' f; do
+    is_scanned "$f" || continue
+    scanned=$((scanned + 1))
+    grep -qE "$JQ_RE" "$f" || continue
+    rel="${f#"$root"/}"
+    mapfile -t L < "$f"
+    last=-1
+    while IFS=: read -r ln _; do
+        i=$((ln - 1))
+        if (( i <= last )) || [[ "${L[i]}" =~ $COMMENT_RE ]]; then continue; fi
+        stmt="${L[i]}" lines="${L[i]}" j=$i
+        while :; do
+            q="${stmt//[^\']/}"
+            if [[ "$stmt" =~ \\[[:space:]]*$ ]]; then stmt="${stmt%\\*}"
+            elif (( ${#q} % 2 == 0 )); then break; fi
+            if (( j + 1 >= ${#L[@]} || j + 1 - i >= MAX_JOIN )); then break; fi
+            j=$((j + 1)); stmt+=" ${L[j]}"; lines+=$'\n'"${L[j]}"
+        done
+        last=$j
+        [[ "$stmt" =~ $HIDE_RE ]] || continue
+        hit=0 rest="$stmt"
+        while [[ "$rest" =~ $JQ_RE ]]; do
+            rest="jq ${rest#*"${BASH_REMATCH[0]}"}"
+            if flags "$rest"; then hit=1; break; fi
+            rest="${rest#jq }"
+        done
+        (( hit == 1 )) || continue
+        reason=""
+        while IFS= read -r pl; do
+            if [[ "$pl" =~ $MARKER_RE ]]; then reason="${BASH_REMATCH[1]}"; fi
+        done <<< "$lines"
+        reason="${reason%"${reason##*[![:space:]]}"}"
+        if [ "${#reason}" -ge "$MARKER_MIN_LEN" ]; then continue; fi
+        shown="${L[i]#"${L[i]%%[![:space:]]*}"}"
+        if [ -n "$reason" ]; then
+            printf '%s:%s: jq-multi-file-ok reason under %s chars: %s\n' "$rel" "$ln" "$MARKER_MIN_LEN" "$shown"
+        else
+            printf '%s:%s: jq over several files hides its failure: %s\n' "$rel" "$ln" "$shown"
+        fi
+        hits=$((hits + 1))
+    done < <(grep -nE "$JQ_RE" "$f")
+done < <(list_files)
+
+if [ "$scanned" -eq 0 ]; then echo "anchor missing: no shell or workflow file under $root" >&2; exit 2; fi
+
+if [ "$hits" -gt 0 ]; then
+    printf '%s finding(s). Run one jq per file in a loop, let the call fail loudly, use a (.x // [])[]? filter, or end a line of the statement with # jq-multi-file-ok: <reason, %s+ chars>.\n' "$hits" "$MARKER_MIN_LEN"
+    exit 1
+fi
+printf 'jq-multi-file-glob: clean (%s files)\n' "$scanned"

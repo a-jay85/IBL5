@@ -3238,23 +3238,12 @@ grep -qF '**Reviewed tree:**' "$PRD_SR/_phase7-verdict.md" \
 end_case "skip-review-delta-row 30"
 fi
 
-# --- case: Phase 5.5 carry-forward gate companion assertions -----------------------------
+# --- case: sticky Plan-hash label and digest hr-stop -------------------------------------
 if should_run "skip-review-phase55-carry-forward"; then
 begin_case
-P55=".claude/skills/post-plan/_phase-5.5-fidelity.md"
-# The probe is pinned to master, never the worktree copy.
-grep -qF 'git show <MASTER_SHA>:.claude/review-shared/scripts/skip-review.sh' "$P55" \
-    || fail "_phase-5.5-fidelity.md probe not pinned to git show <MASTER_SHA>: skip-review.sh"
-# Block markers bin/test-postplan-arm-conditions extracts by name.
-for marker in 'carry-forward probe' 'carry-forward decision' 'carry-forward materialise'; do
-    grep -qF "# phase 5.5 $marker" "$P55" \
-        || fail "_phase-5.5-fidelity.md missing block marker '# phase 5.5 $marker'"
-done
-grep -qF '**Plan hash:**' "$P55" || fail "_phase-5.5-fidelity.md missing **Plan hash:** label"
-# The harness writes the same label, so the two engines can read each other's stickies.
+# The harness writes the label in the sticky audit trail, which skip-review.sh reads.
 grep -qF '**Plan hash:**' tools/postplan-harness/harness/fidelity.py \
     || fail "fidelity.py no longer writes the **Plan hash:** label"
-grep -qF '**Carried forward:**' "$P55" || fail "_phase-5.5-fidelity.md missing **Carried forward:** line"
 # The digest awk stops at a horizontal rule, scoped to the digest span (hr-stop).
 grep -qF 'in_digest && /^---$/' "$PRD_SR/scripts/skip-review.sh" \
     || fail "skip-review.sh digest awk lost its hr-stop rule"

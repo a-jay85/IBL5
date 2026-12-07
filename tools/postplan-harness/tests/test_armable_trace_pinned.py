@@ -4,7 +4,7 @@ The token lifts both holds only when it is the plan's only token, its evidence f
 harness.trace_pinned is "ok", and no raw JSB capture changed. Any other shape keeps
 the owner's hold and never reaches the second-review seat.
 """
-from harness.armable import evaluate, second_review_candidates
+from harness.armable import evaluate
 from harness.classify import classify
 from harness.state import Classification
 
@@ -53,7 +53,6 @@ def test_c5_c7_held_when_evidence_not_ok():
         assert not decision.armed
         assert {5, 7} <= _holds(decision), evidence
         assert _cond(decision, 5).reason == "golden snapshot changed in headless mode"
-        assert second_review_candidates(inp, decision.conditions) == {}
 
 
 def test_c5_held_when_extra_token():
@@ -89,7 +88,6 @@ def test_capture_dir_change_triggers_c5_and_is_not_liftable():
     assert _cond(decision, 5).reason == "golden snapshot and JSB capture changed in headless mode"
     assert not decision.armed
     assert {5, 7} <= _holds(decision)
-    assert second_review_candidates(inp, decision.conditions) == {}
 
 
 def test_unrelated_engine_file_is_not_golden():
@@ -104,4 +102,3 @@ def test_trace_pinned_without_golden_change_still_lifts_c7_only_when_ok():
                  **_PLAN_HOLD)
     decision = evaluate(inp)
     assert _holds(decision) == {7}
-    assert second_review_candidates(inp, decision.conditions) == {}

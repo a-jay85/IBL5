@@ -27,10 +27,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import labels
 from .classify import GOLDEN_PATHS, JSB_CAPTURE_PREFIX
 from .sql_comments import migration_sections, strip_added_sql_comments
-from .state import ArmDecision, Classification, ConditionResult, Finding
+from .state import ArmDecision, Classification, ConditionResult
 
 
 # Condition (7), conditional form. A plan whose line-1 frontmatter reads
@@ -254,10 +253,7 @@ def ui_hold(files: list[str], labels: list[str]) -> str:
     return "ui classifier error"
 
 
-# Second-review clear. A blind Opus seat may clear these holds, and only when every
-# blocked condition is one of them and each passes its own check below. Anything else
-# stays with the owner. The UI floor is deliberately broad: a false positive keeps a hold.
-SECOND_REVIEW_CLEARABLE = frozenset({7, 10, 12, 17})
+# Plan triggers a sql-equivalence verdict of "ok" may vouch for.
 CLEARABLE_PLAN_TRIGGERS = frozenset({"security-surface", "gate-weakening", "golden-snapshot", "sql-equivalent"})
 # Tokens the seat may rule on only after a harness-checked evidence verdict is "ok".
 # A missing, failed or stale verdict keeps the owner hold (fail closed).
@@ -358,59 +354,6 @@ def parity_fallback_detail(inp) -> str:
     return f"{PARITY_TOKEN_DETAIL}: {', '.join(extra) or 'unknown'}"
 
 
-def second_review_candidates(inp, cs) -> dict[int, str]:
-    """{condition number: hold reason} the seat may rule on; {} keeps every hold."""
-    blocked = {c.number: c for c in cs if c.blocked}
-    blocked_nums = set(blocked)
-    if not blocked_nums or not blocked_nums <= SECOND_REVIEW_CLEARABLE:
-        return {}
-    # The UI floor covers all four conditions: a UI-touching PR stays with the owner.
-    if touches_ui(_ui_paths(inp)):
-        return {}
-    if 7 in blocked_nums:
-        if inp.plan_auto_merge_value != "false" and not inp.plan_auto_merge_false:
-            return {}
-        if not plan_triggers_clearable(inp.plan_hold_triggers, inp.sql_equivalence_evidence):
-            return {}
-    if 12 in blocked_nums:
-        selected, _ = select_fidelity_verdict(inp.fidelity_verdict, inp.fidelity_verdict_2,
-                                              inp.fidelity_tree_2, inp.current_tree)
-        # A verdict that never ran is indeterminate; only a real NOT READY with
-        # gate-edit-only findings goes to the seat.
-        if (selected or "").strip() != "NOT READY" or not inp.fidelity_gate_edit_only:
-            return {}
-    if 17 in blocked_nums and inp.gate_backtest_status != "HELD":
-        return {}
-    return {n: blocked[n].reason for n in blocked_nums}
-
-
-def _apply_second_review(inp, cs, cands) -> list[str]:
-    """Unblock each candidate a fresh CLEAN verdict names; note why on the rest."""
-    if not cands:
-        return []
-    by_number = {c.number: c for c in cs}
-    fresh = bool(inp.current_tree) and inp.second_review_tree == inp.current_tree
-    if inp.second_review_verdict is None:
-        why = inp.second_review_reject_reason
-        note = f"absent, {why}" if why else "absent"
-    elif not fresh:
-        note = "stale tree"
-    elif inp.second_review_verdict == "CLEAN":
-        note = "no CLEARS line"
-    else:
-        note = f"{inp.second_review_verdict} {inp.second_review_reject_reason}".strip()
-    cleared: list[str] = []
-    for n in sorted(cands):
-        c = by_number[n]
-        if inp.second_review_verdict == "CLEAN" and fresh and n in inp.second_review_clears:
-            c.blocked = False
-            c.reason = ""
-            cleared.append(f"({n}) {c.name}: {inp.second_review_clears[n]}")
-        else:
-            c.reason = f"{c.reason}; second reviewer: {note}"
-    return cleared
-
-
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
     """Condition (9)'s enumerable hold-triggers. The bounded LLM verdict (when
@@ -436,7 +379,6 @@ class ArmInputs:
     pr_title: str
     pr_labels: list[str]
     classification: Classification
-    findings: list[Finding]
     unresolved_conformance: list[str]
     phase5_status: Optional[str]              # "pass"|"fail"|"skipped"|None(=indeterminate)
     plan_auto_merge_false: bool
@@ -453,7 +395,6 @@ class ArmInputs:
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
     llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
     fidelity_verdict: Optional[str] = None    # Phase 5.5 verdict word; None = never ran (blocks)
-    degraded_agents: list[str] = field(default_factory=list)   # unparseable review agents
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     fidelity_verdict_2: Optional[str] = None          # re-review verdict word
@@ -467,23 +408,15 @@ class ArmInputs:
     gate_backtest_status: str = "NOT-APPLICABLE"      # gate replay verdict; "HELD"/"UNKNOWN"/other blocks
     gate_backtest_reason: str = ""                    # verdict reason, surfaced in the hold line
     merge_danger_state: str = "MISSING"   # runner._arm_merge_danger_state: classify_body re-checked against the diff floor; only "TWO-WAY" arms (fail-closed default)
-    removed_guards_holds: Optional[list[str]] = None   # removed_guards.classify_body(body, flagged keys); None = never computed -> BLOCKS
     plan_auto_merge_value: Optional[str] = None   # raw line-1 `auto_merge:` value; None = absent
     owner_approval: str = "unchecked"   # (7) token from resolve_owner_approval
     plan_hold_triggers: tuple = ()                # line-1 `hold_trigger:` tokens; under auto_merge: false, () keeps condition (7) with the owner, even inside the JSB parity lane
     sql_equivalence_evidence: str = "unchecked"   # sql_equivalence.arm_input_value(); only "ok" lets `sql-equivalent` reach the seat
     trace_pinned_evidence: str = "unchecked"   # trace_pinned.arm_input_value(); only "ok" with hold_trigger exactly trace-pinned lifts (5) and (7)
     parity_lane: str = "unchecked"   # parity_lane.arm_input_value(); only "ok" on a jsb-port-*/jsb-capture-* branch lifts (5) and (7) (ADR-0292)
-    fidelity_gate_edit_only: bool = False         # every blocking fidelity finding is [GATE-EDIT]
-    second_review_verdict: Optional[str] = None   # "CLEAN"/"REJECT"; None = the seat gave no verdict
-    second_review_tree: Optional[str] = None      # tree the seat reviewed; must equal current_tree
-    second_review_clears: dict = field(default_factory=dict)  # condition number -> reviewer reason
-    second_review_reject_reason: str = ""         # REJECT text, or why the seat never ran; surfaced in the hold line
-    fidelity_blocking_findings: tuple = ()        # hold (12) BLOCKING finding texts for the seat
     branch: str = ""                              # git.branch(); "" fails the docs-refresh branch clause (fail-closed)
     retried_stages: list[str] = field(default_factory=list)   # RunResult.retries keys; only decorates a no-verdict hold reason, never clears one
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
-    reviewer_arming_holds: list[str] = field(default_factory=list)  # fidelity.reviewer_arming_holds(); condition (21), add-only; [] = neutral
 
 
 def select_fidelity_verdict(v1, v2, tree2, current_tree):
@@ -729,16 +662,6 @@ def conflict_verdict_for(branch: str, tmp_dir: str = "/tmp") -> Optional[str]:
         return None
 
 
-def holding_findings(findings) -> list:
-    """Findings that hold condition (2): score >= 80 and a label outside NON_HOLDING_LABELS.
-
-    A missing, empty or unknown label holds as Important (fail-closed).
-    """
-    return [f for f in findings
-            if (f.score or 0) >= 80
-            and getattr(f, "label", None) not in labels.NON_HOLDING_LABELS]
-
-
 def evaluate(inp: ArmInputs) -> ArmDecision:
     cs: list[ConditionResult] = []
 
@@ -751,12 +674,6 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     cond1_held = clearance != "CLEARED" and not ticked_clear
     cs.append(ConditionResult(1, "manual-testing-clearance", cond1_held,
                               f"state={clearance}" if cond1_held else ""))
-
-    # Only labels.NON_HOLDING_LABELS (nit, pre-existing) clear. A missing, empty or unknown
-    # label such as "blocker" or "Nit" holds as Important (fail-closed), like prf_label.
-    high = holding_findings(inp.findings)
-    cs.append(ConditionResult(2, "review-finding>=80", bool(high),
-                              "; ".join(f"{f.path}:{f.line} score={f.score}" for f in high)))
 
     cs.append(ConditionResult(3, "unresolved-MISSING-items", bool(inp.unresolved_conformance),
                               "; ".join(inp.unresolved_conformance)
@@ -847,13 +764,6 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
 
     u_hold = ui_hold(_ui_paths(inp), inp.pr_labels)
     cs.append(ConditionResult(8, "ui-review-floor", bool(u_hold), u_hold))
-
-    det_holds = deterministic_safety_holds(inp.classification, inp.pr_title,
-                                           merge_danger_state=inp.merge_danger_state)
-    all_holds = det_holds + list(inp.llm_safety_holds)
-    if inp.degraded_agents:
-        all_holds = all_holds + ["review unavailable: " + ", ".join(inp.degraded_agents)]
-    cs.append(ConditionResult(9, "pr-time-safety-verdict", bool(all_holds), "; ".join(all_holds)))
 
     pipe = "pipeline-authored" in inp.pr_labels
     cs.append(ConditionResult(10, "pipeline-authored-floor", pipe,
@@ -990,19 +900,4 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     xm_reason = "; ".join(parts)[:300]
     cs.append(ConditionResult(19, "exec-mutations", xm_blocked, xm_reason if xm_blocked else ""))
 
-    # Condition (20): removed guards. Every flagged removal needs a substantive body Reason.
-    rg = inp.removed_guards_holds
-    rg_blocked = rg is None or len(rg) > 0
-    rg_reason = "state=UNCOMPUTED" if rg is None else "; ".join(rg)
-    cs.append(ConditionResult(20, "removed-guards", rg_blocked, rg_reason if rg_blocked else ""))
-
-    # Condition (21): reviewer arming hold. The Phase 5.5 reviewer's typed block may ADD a
-    # hold for planned files or merge danger. It never clears (3) or (18). [] = neutral.
-    rv = inp.reviewer_arming_holds
-    cs.append(ConditionResult(21, "reviewer-arming-hold", bool(rv), "; ".join(rv) if rv else ""))
-
-    # Post-pass: the only code here that releases a hold. Fail-closed on every path.
-    cands = second_review_candidates(inp, cs)
-    cleared = _apply_second_review(inp, cs, cands)
-    return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs,
-                       second_review_candidates=cands, second_review_cleared=cleared)
+    return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs)

@@ -77,8 +77,6 @@ def _run(fx):
 
 EXPECTED_ORDER = [
     ("pr_status_label", None),
-    ("pr_comment", "Code review"),
-    ("pr_comment", "Security audit"),
     ("pr_sticky_verdict", None),
     ("pr_merge_auto", None),
     ("pr_merge_auto", None),  # replay gh never reports armed, so the end-of-run arm repeats

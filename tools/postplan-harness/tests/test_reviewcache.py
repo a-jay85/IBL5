@@ -14,7 +14,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import harness.review
 from harness import astclosure
 from harness import reviewcache as rc
 
@@ -186,14 +185,6 @@ def test_procedure_change_moves_fidelity_hash_only(hroot):
     assert fid_a != fid_b
 
 
-def test_threshold_change_moves_review_hash_only(hroot, monkeypatch):
-    before = _hashes(hroot)
-    monkeypatch.setattr(harness.review, "CODE_THRESHOLD", 81)
-    after = _hashes(hroot)
-    assert after[0] != before[0]
-    assert after[1] == before[1]
-
-
 def test_empty_procedure_blanks_fidelity_hash(hroot):
     review_v, fid_v = _hashes(hroot, procedure="")
     assert review_v and fid_v == ""
@@ -210,7 +201,7 @@ def test_review_hash_ignores_fidelity_only_inputs(hroot):
 
 def test_fidelity_hash_ignores_review_only_inputs(hroot):
     before = _hashes(hroot)
-    with open(hroot / "harness" / "review.py", "ab") as fh:
+    with open(hroot / "harness" / "labels.py", "ab") as fh:
         fh.write(b"\n# review-only change\n")
     after = _hashes(hroot)
     assert after[1] == before[1]
@@ -389,16 +380,6 @@ def test_pr_matches_rejects_other_pr():
 
 # --------------------------------------------------------------------------- model pins
 
-def test_model_pins_match_source():
-    sources = ""
-    for rel in ("harness/review.py", "runner.py"):
-        with open(os.path.join(REAL_ROOT, rel)) as fh:
-            sources += fh.read() + "\n"
-    for pin in rc.MODEL_PINS:
-        purpose, model = pin.split(":")
-        pattern = rf'"{re.escape(purpose)}",\s*"{re.escape(model)}"'
-        assert re.search(pattern, sources), f"pin {pin} not found in review.py or runner.py"
-
 
 def test_vet_fidelity_skips_cache_after_fix_round_rejudge():
     """A fix-round re-judge sets verdict_2 with no remediation_sha and no rounds.
@@ -488,14 +469,6 @@ def test_fidelity_hash_ignores_unreachable_helper_edit(hroot):
     assert before and _fid(hroot) == before
 
 
-def test_fidelity_hash_changes_on_kept_begin_edit(hroot):
-    """The only edge is a cross-module mod.attr reference from llm_calls."""
-    before = _fid(hroot)
-    _append(hroot, "harness/unplanned_scope.py", '\nKEPT_BEGIN = "<!-- zz -->"\n')
-    after = _fid(hroot)
-    assert before and after and after != before
-
-
 def test_fidelity_hash_syntax_error_fails_closed(hroot):
     fresh = _copy_root(hroot, "fresh")
     assert _fid(hroot)
@@ -536,7 +509,7 @@ def test_fidelity_hash_star_import_fails_closed(hroot):
 
 def test_fidelity_hash_missing_helper_module_fails_closed(hroot):
     assert _fid(hroot)
-    (hroot / "harness" / "unplanned_scope.py").unlink()
+    (hroot / "harness" / "classify.py").unlink()
     assert _fid(hroot) == ""
 
 
@@ -581,7 +554,7 @@ def test_fidelity_hash_real_tree_non_empty():
 
 def test_review_hash_still_counts_comment_only_edit(hroot):
     before = _hashes(hroot)[0]
-    _append(hroot, "harness/review.py", "\n# comment only\n")
+    _append(hroot, "harness/labels.py", "\n# comment only\n")
     after = _hashes(hroot)[0]
     assert before and after and after != before
 

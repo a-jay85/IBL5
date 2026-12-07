@@ -188,13 +188,9 @@ def test_error_tail_empty_inputs(text):
 
 
 def test_error_tail_matches_flat_for_short_errors():
-    from test_verdict_line import _RC3_CASES
-    gate_ids = {"gate-adr", "gate-adr-drafted", "gate-unknown",
-                "gate-stale-base", "gate-byte-budget", "gate-doc-staleness"}
-    rows = [c for c in _RC3_CASES if c[0] in gate_ids]
-    assert len(rows) == 6
-    for _id, _kind, err, _extra, _expected in rows:
-        assert " ".join(runner._error_tail(err)) == " ".join(err.split()), _id
+    for err in ("pre-push-adr-hook: ADR required", "doc staleness: 2 docs past last_verified",
+                "branch does not contain origin/master\nfetch and rebase"):
+        assert " ".join(runner._error_tail(err)) == " ".join(err.split()), err
 
 
 _ALNUM36 = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"

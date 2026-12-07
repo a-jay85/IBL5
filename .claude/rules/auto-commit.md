@@ -1,6 +1,6 @@
 ---
-description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only on a passing plan-fidelity verdict, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-06
+description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only when the slim review seat is clean and the fidelity verdict passes, required checks decide, UI diffs wait for human-approved).
+last_verified: 2026-12-07
 ---
 
 # Auto-Commit
@@ -23,6 +23,6 @@ Docs, PR bodies, and chat replies pass `bin/check-prose` (`.claude/rules/prose-s
 
 ## Merging
 
-Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
+Post-plan arms auto-merge only when the slim review seat does not hold the PR (ADR-0328) and the plan-fidelity verdict is READY or READY WITH NOTES (ADR-0323 addendum). An important finding, a degraded seat, or a NOT READY or missing verdict leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
 When the owner approves a non-UI PR, run `gh pr merge <N> --squash --auto`. For a UI PR, add the `human-approved` label as well.

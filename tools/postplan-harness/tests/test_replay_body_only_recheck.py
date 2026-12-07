@@ -11,7 +11,33 @@ HARNESS = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(HARNESS))
 
 from harness.state import HarnessError  # noqa: E402
-from test_fidelity_body_recheck import VERDICT1_CODE, VERDICT1_PURE_BODY  # noqa: E402
+
+# Copied from the deleted test_fidelity_body_recheck.py (ADR-0328).
+VERDICT1_PURE_BODY = """REVIEW-COVERAGE: CURRENT
+4. PR body vs. reality: the body says "23-case" but tests/FooTest.php has 26 cases.
+Passed: 1, 2, 3, 5, 6.
+
+## FINDINGS
+- [BLOCKING] Check 4: the PR body claims a "23-case" test file; `ibl5/tests/FooTest.php` carries 26 `test` methods.
+
+NOT READY
+
+## DIGEST
+**What changed:** x
+**Why:** x
+**Risk:** x
+**Rollback:** x
+**Verified:** x
+"""
+
+VERDICT1_CODE = VERDICT1_PURE_BODY.replace(
+    "4. PR body vs. reality: the body says \"23-case\" but tests/FooTest.php has 26 cases.\nPassed: 1, 2, 3, 5, 6.",
+    "3. Scope creep: unplanned edit to .claude/rules/foo.md.\nPassed: 1, 2, 4, 5, 6.",
+).replace(
+    "- [BLOCKING] Check 4: the PR body claims a \"23-case\" test file; `ibl5/tests/FooTest.php` carries 26 `test` methods.",
+    "- [BLOCKING] Check 3: unplanned `.claude/rules/foo.md` edit no plan phase asked for.",
+)
+
 
 SCRIPT = HARNESS / "bench" / "replay_body_only_recheck.py"
 _spec = importlib.util.spec_from_file_location("replay_body_only_recheck", SCRIPT)

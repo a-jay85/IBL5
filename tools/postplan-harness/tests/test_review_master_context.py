@@ -1,4 +1,4 @@
-"""Agent A's prompt carries master's rebase diff only when the caller passes it."""
+"""The slim seat's prompt carries master's rebase diff only when the caller passes it."""
 from __future__ import annotations
 
 import os
@@ -6,27 +6,26 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.review import agent_a_prompt
-from harness.state import Classification, PlanInfo
+from harness.slim_review import build_prompt
 
-META = {"number": 42, "title": "chore: x"}
+DIFF = "diff --git a/b.py b/b.py\n+pr line\n"
 MASTER = "diff --git a/a.py b/a.py\n-old master line\n+new master line\n"
+HEADING = "## Master changes pulled in by a rebase"
 
 
-def _cls() -> Classification:
-    return Classification(has_php=True, has_modified=True, lines_php_changed=3,
-                          files=["ibl5/classes/X.php"], filtered_diff="+<?php\n+$x = 1;\n")
+def _prompt(**kw) -> str:
+    return build_prompt(DIFF, "", "", "chore: x", "body", "/wt", **kw)
 
 
-def test_agent_a_prompt_includes_master_context():
-    prompt = agent_a_prompt(META, _cls(), PlanInfo(), master_context=MASTER)
-    block = prompt.index("MASTER CHANGES PULLED IN BY A REBASE")
+def test_slim_prompt_includes_master_context_before_diff():
+    prompt = _prompt(master_context=MASTER)
+    block = prompt.index(HEADING)
     text = prompt.index("+new master line")
-    pr = prompt.index("\n\nPR: #")
-    assert block < text < pr
+    diff = prompt.index("## Diff")
+    assert block < text < diff
 
 
-def test_agent_a_prompt_unchanged_without_master_context():
-    plain = agent_a_prompt(META, _cls(), PlanInfo())
-    assert agent_a_prompt(META, _cls(), PlanInfo(), master_context="") == plain
-    assert "MASTER CHANGES PULLED IN BY A REBASE" not in plain
+def test_slim_prompt_unchanged_without_master_context():
+    plain = _prompt()
+    assert _prompt(master_context="") == plain
+    assert HEADING not in plain

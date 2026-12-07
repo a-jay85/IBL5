@@ -73,9 +73,9 @@
 #                            Default: 1 (enabled)
 #   PR_CYCLE_REBASE_ONLY_HELD
 #                            0 disables rebase-only mode. When 1, a DIRTY PR whose last
-#                            hold record is only conditions {3,7,8}, plus 12 or 18 with
-#                            their owner-only kind (harness.holdrepeat
-#                            rebase-eligible) and whose patch-id still matches the sticky
+#                            hold record is only conditions {3,7,8}, plus 18 with its
+#                            owner-only kind (harness.holdrepeat rebase-eligible;
+#                            ADR-0328 deleted condition 12) and whose patch-id still matches the sticky
 #                            **Reviewed diff:** is fired with --rebase-only-prs: the
 #                            harness merges master, pushes, and stops before review.
 #                            BLOCKED-CHECK and non-DIRTY PRs never use it. Default: 1

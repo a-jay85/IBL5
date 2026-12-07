@@ -108,34 +108,13 @@ def test_main_path_not_ready_ends_shipped_held(monkeypatch, tmp_path):
     fx = _armable_fixture()
     _live_stubs(monkeypatch, tmp_path, fx, verdict="NOT READY")
     out = str(tmp_path / "out")
-    real = json.dumps([{"n": 1, "verdict": "real", "reason": "confirmed at line 2"}])
-    canned = {"review-agent-a": [{"path": "ibl5/classes/SomeService.php", "line": 2,
-                                  "body": "unbounded query"}],
-              "verify-findings-1": real, "verify-findings-2": real}
-    res, _ = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit, fixture=fx,
-                                   canned_extra=canned)
+    res, _ = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit, fixture=fx)
     acts = _actions(out)
     names = [a["action"] for a in acts]
     assert res.arm.armed is False, "the decision must still record the hold"
     assert names.count("pr_merge_auto") == 0, names
     assert res.terminal == TerminalState.SHIPPED_HELD, res.terminal
     assert "plan-fidelity verdict NOT READY" in _audit(out)
-    upserts = [a for a in acts if a["action"] == "followup_upsert"]
-    assert len(upserts) == 1, names
-    assert "SomeService.php:2" in upserts[0]["body"]
-    assert "unbounded query" in upserts[0]["body"]
-    # Findings go out as one summary comment, never as a review with threads.
-    assert names.count("pr_review_findings") == 1
-    assert not any("/reviews" in json.dumps(a) for a in acts)
-    from harness.adapters.ghad import LiveGh
-    live = object.__new__(LiveGh)
-    posted, api = [], []
-    live._post_summary_comment = lambda pr, text: posted.append(text)
-    live._gh = lambda *a, **k: api.append(a) or ""
-    live.record = lambda *a, **k: None
-    live.post_review_findings(999, "abc123", "Review", [res.findings[0]])
-    assert len(posted) == 1 and "unbounded query" in posted[0]
-    assert not any("reviews" in " ".join(map(str, a)) for a in api)
 
 
 def test_main_path_ready_with_notes_ends_shipped_armed(monkeypatch, tmp_path):
@@ -257,6 +236,7 @@ def test_no_arm_without_pr(monkeypatch, tmp_path):
     gh = types.SimpleNamespace(calls=[])
     gh.pr_merge_auto = lambda pr: gh.calls.append(pr)
     gh.pr_auto_merge_armed = lambda pr: False
+    gh.pr_arm_sticky_body = lambda pr: ""
     lines: list[str] = []
     runner._arm_open_pr(gh, None, lines.append, verdict="READY", source="t")
     runner._arm_open_pr(gh, 0, lines.append, verdict="READY", source="t")

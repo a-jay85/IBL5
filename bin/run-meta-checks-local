@@ -598,8 +598,6 @@ META_INPUTS_test_check_model_pins="bin/test-check-model-pins bin/check-model-pin
 META_INPUTS_test_check_engine_freeze="bin/test-check-engine-freeze bin/check-engine-freeze"
 META_INPUTS_test_check_pipefail_grep_q="bin/test-check-pipefail-grep-q bin/check-pipefail-grep-q"
 META_INPUTS_test_check_pipefail_assignment_guard="bin/test-check-pipefail-assignment-guard bin/check-pipefail-assignment-guard"
-META_INPUTS_test_check_reviewer_eval="bin/test-check-reviewer-eval bin/check-reviewer-eval bin/reviewer-eval bin/lib/harness.sh bin/lib/usage-test-isolation.sh bin/lib/branch-base.sh tools/postplan-harness/harness tools/postplan-harness/fixtures/reviewer-eval .claude/review-shared"
-META_INPUTS_reviewer_eval_validate="bin/reviewer-eval bin/lib/branch-base.sh tools/postplan-harness/harness tools/postplan-harness/fixtures/reviewer-eval .claude/review-shared"
 
 # ─── Pre-push step table ──────────────────────────────────────────────────────
 if [ "$STAGE" = "pre-push" ]; then
@@ -625,8 +623,6 @@ if [ "$STAGE" = "pre-push" ]; then
     queue_step "check-shell-portability"       hard "$BIN/check-shell-portability"
     queue_step "test-check-design-system"      hard "$BIN/test-check-design-system"
     queue_step "check-design-system"           hard "$BIN/check-design-system"
-    queue_step "test-check-reviewer-eval"     hard "$BIN/test-check-reviewer-eval"
-    queue_step "reviewer-eval-validate"        hard "$BIN/reviewer-eval" validate
     run_group_end
     run_step "test-text-hold-recheck"        hard "$BIN/test-text-hold-recheck"
 
@@ -643,14 +639,6 @@ if [ "$STAGE" = "pre-push" ]; then
         run_step "check-post-merge-recipe" hard "$BIN/check-post-merge-recipe" --body-file "$BODY_FILE"
     else
         printf 'SKIP  check-post-merge-recipe (no --body-file)\n'
-        SKIP_COUNT=$((SKIP_COUNT + 1))
-    fi
-
-    # Row 7c: pre-push form of the reviewer-eval before/after claim check
-    if [ -n "$BODY_FILE" ]; then
-        run_step "check-reviewer-eval" hard "$BIN/check-reviewer-eval" --body-file "$BODY_FILE" --base "$BASE"
-    else
-        printf 'SKIP  check-reviewer-eval (no --body-file)\n'
         SKIP_COUNT=$((SKIP_COUNT + 1))
     fi
 
@@ -676,9 +664,6 @@ if [ "$STAGE" = "post-pr" ]; then
 
     # Row 16b: live PR body post-merge recipe check (hard)
     run_step "check-post-merge-recipe" hard "$BIN/check-post-merge-recipe" --pr "$PR"
-
-    # Row 16c: live PR body reviewer-eval claim check (hard)
-    run_step "check-reviewer-eval" hard "$BIN/check-reviewer-eval" --pr "$PR" --base "$BASE"
 
     # Row 17: advisory collision check
     run_filtered_step "check-pr-collisions" advisory "prcollisions" "$BIN/check-pr-collisions" --pr "$PR"

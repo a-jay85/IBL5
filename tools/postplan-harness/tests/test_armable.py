@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness.adapters.gitad import LiveGit
 from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
                              manual_testing_clearance, all_rows_ticked)
-from harness import removed_guards
 from harness.classify import _neutralize_checkboxes
 from harness.classify import classify, GOLDEN_PATH as CLS_GOLDEN_PATH, JSB_CAPTURE_PREFIX
 from harness.manual_rows import ManualRow, _assert_no_sentinel, render_rows
@@ -22,11 +21,10 @@ BODY_HELD = "## Summary\nx\n\n## Manual Testing\n\n- [ ] eyeball the layout\n"
 
 def inputs(**kw):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), findings=[], unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
+                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
-                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY",
-                removed_guards_holds=[])
+                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     base.update(kw)
     return ArmInputs(**base)
 
@@ -44,19 +42,17 @@ def test_all_pass_arms():
 
 def test_each_condition_blocks():
     cases = [
-        inputs(pr_body=BODY_HELD),                                          # (1)
-        inputs(findings=[Finding("code-review", "A", "f.php", 1, "bug", 85)]),  # (2)
-        inputs(unresolved_conformance=["MISSING: t.php"]),                  # (3)
-        inputs(phase5_status="fail"),                                       # (4)
-        inputs(classification=Classification(golden_changed=True, files=["ibl5/classes/Trade/TradeService.php"])),         # (5) headless
-        inputs(dep_state_lookup=lambda n: "OPEN",
-               pr_body=BODY_CLEARED + "\nDepends-on: #1400\n"),             # (6)
-        inputs(plan_auto_merge_false=True),                                 # (7)
-        inputs(classification=Classification(files=["ibl5/design/input.css"])),                      # (8)
-        inputs(llm_safety_holds=["new UI needs visual judgment"]),          # (9)
-        inputs(pr_labels=["pipeline-authored"]),                            # (10)
+        (1, inputs(pr_body=BODY_HELD)),
+        (3, inputs(unresolved_conformance=["MISSING: t.php"])),
+        (4, inputs(phase5_status="fail")),
+        (5, inputs(classification=Classification(golden_changed=True, files=["ibl5/classes/Trade/TradeService.php"]))),  # headless
+        (6, inputs(dep_state_lookup=lambda n: "OPEN",
+                   pr_body=BODY_CLEARED + "\nDepends-on: #1400\n")),
+        (7, inputs(plan_auto_merge_false=True)),
+        (8, inputs(classification=Classification(files=["ibl5/design/input.css"]))),
+        (10, inputs(pr_labels=["pipeline-authored"])),
     ]
-    for i, inp in enumerate(cases, 1):
+    for i, inp in cases:
         d = evaluate(inp)
         assert not d.armed, f"condition {i} should block"
         assert any(c.number == i for c in d.holds), f"condition {i} not the blocker"
@@ -187,28 +183,6 @@ def test_dep_numbers_anchored_only():
     assert dep_numbers(body) == [1400, 1401, 7]
 
 
-def test_findings_below_80_do_not_block():
-    d = evaluate(inputs(findings=[Finding("code-review", "A", "f.php", 1, "meh", 79)]))
-    assert d.armed
-
-
-def _labeled(label):
-    f = Finding("code-review", "A", "f.php", 1, "bug", 85)
-    f.label = label
-    return f
-
-
-@pytest.mark.parametrize("label", ["blocker", "Nit", "PRE-EXISTING", "", None])
-def test_unknown_label_holds_condition_2(label):
-    d = evaluate(inputs(findings=[_labeled(label)]))
-    assert not d.armed and any(c.number == 2 for c in d.holds)
-
-
-@pytest.mark.parametrize("label", ["nit", "pre-existing"])
-def test_nit_and_preexisting_labels_do_not_hold_condition_2(label):
-    assert evaluate(inputs(findings=[_labeled(label)])).armed
-
-
 def test_phase5_skipped_does_not_block():
     assert evaluate(inputs(phase5_status="skipped")).armed
 
@@ -256,7 +230,7 @@ def test_fidelity_verdict_states(verdict, expect_armed):
 def test_fidelity_default_is_fail_closed():
     """A construction site that omits the field must HOLD, never arm."""
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(), findings=[], unresolved_conformance=[],
+                classification=Classification(), unresolved_conformance=[],
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED")
     d = evaluate(ArmInputs(**base))          # fidelity_verdict deliberately omitted
@@ -272,60 +246,9 @@ def test_condition_set_is_skill_numbered():
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
-    (20) holds unless every flagged guard removal carries a substantive Reason.
-    (21) holds when the Phase 5.5 reviewer's typed block says hold."""
+    Conditions 2, 9, 20 and 21 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
-    assert nums == list(range(1, 22))   # [1..21], one entry per SKILL condition
-
-
-def test_condition_removed_guards_uncomputed_blocks():
-    """`removed_guards_holds=None` means the run never computed (20): fail closed.
-
-    Catches `rg is None or len(rg) > 0` rewritten as `bool(rg)`, which would arm on None.
-    """
-    d = evaluate(inputs(removed_guards_holds=None))
-    assert not d.armed
-    c20 = [c for c in d.conditions if c.number == 20]
-    assert len(c20) == 1 and c20[0].blocked and c20[0].reason == "state=UNCOMPUTED"
-
-
-def test_condition_removed_guards_hold_lines_block():
-    holds = ["removed-guards:UNJUSTIFIED:try@a.php#1a2b3c4d", "removed-guards:UNLISTED:lock@b.php#0badc0de"]
-    d = evaluate(inputs(removed_guards_holds=holds))
-    assert not d.armed
-    c20 = [c for c in d.conditions if c.number == 20][0]
-    assert c20.blocked and c20.name == "removed-guards"
-    assert c20.reason == "; ".join(holds)
-
-
-def test_condition_20_blocks_on_unfilled():
-    """A lone UNFILLED line (a placeholder or filler reason) holds (20) on its own."""
-    holds = removed_guards.classify_body(
-        removed_guards.render_block([("try@a.php#1a2b3c4d", "a.php", "try", "try {")], {}),
-        ["try@a.php#1a2b3c4d"])
-    assert holds == ["removed-guards:UNFILLED:try@a.php#1a2b3c4d"]
-    d = evaluate(inputs(removed_guards_holds=holds))
-    assert not d.armed
-    c20 = [c for c in d.conditions if c.number == 20][0]
-    assert c20.blocked and c20.reason == holds[0]
-
-
-def test_condition_removed_guards_empty_arms():
-    d = evaluate(inputs(removed_guards_holds=[]))
-    assert d.armed
-    assert not [c for c in d.conditions if c.number == 20][0].blocked
-
-
-def test_conditions_1_to_19_unchanged_by_removed_guards():
-    """(20) adds a hold; it never moves conditions 1-19, armed or held."""
-    for kw in ({}, dict(merge_danger_state="ONE-WAY"), dict(phase5_status="fail"),
-               dict(pr_title="feat: x")):
-        clean = evaluate(inputs(removed_guards_holds=[], **kw))
-        held = evaluate(inputs(removed_guards_holds=["removed-guards:MALFORMED"], **kw))
-        before = [(c.number, c.blocked, c.reason) for c in clean.conditions if c.number <= 19]
-        after = [(c.number, c.blocked, c.reason) for c in held.conditions if c.number <= 19]
-        assert before == after
-        assert [c.number for c in clean.conditions][-1] == 21
+    assert nums == [n for n in range(1, 22) if n not in (2, 9, 20, 21)]   # 2, 9, 20 and 21 are retired, not renumbered
 
 
 def test_fidelity_is_additive_and_releases_nothing():
@@ -389,7 +312,6 @@ def test_gate_backtest_unknown_replay_failure_holds_condition_17():
 _CHARACTERIZATION_FIXTURES = [
     ("all-pass", {}, True, set()),
     ("pr-body-held", dict(pr_body=BODY_HELD), False, {1}),
-    ("finding-85", dict(findings=[Finding("code-review", "A", "f.php", 1, "bug", 85)]), False, {2}),
     ("unresolved-conformance", dict(unresolved_conformance=["MISSING: t.php"]), False, {3}),
     ("phase5-fail", dict(phase5_status="fail"), False, {4}),
     ("golden-headless", dict(classification=Classification(golden_changed=True, files=["ibl5/classes/Trade/TradeService.php"])), False, {5}),
@@ -397,7 +319,6 @@ _CHARACTERIZATION_FIXTURES = [
                       pr_body=BODY_CLEARED + "\nDepends-on: #1400\n"), False, {6}),
     ("plan-auto-merge-false", dict(plan_auto_merge_false=True), False, {7}),
     ("ui-css-files", dict(classification=Classification(files=["ibl5/design/input.css"])), False, {8}),
-    ("llm-safety", dict(llm_safety_holds=["new UI needs visual judgment"]), False, {9}),
     ("pipeline-authored", dict(pr_labels=["pipeline-authored"]), False, {10}),
     ("fidelity-none", dict(fidelity_verdict=None), False, {12}),
     ("unresolved-findings-none", dict(unresolved_findings=None), False, {11}),
@@ -692,7 +613,7 @@ def test_feat_pr_with_clean_remediation_loop_still_holds():
     """
     d = evaluate(inputs(classification=Classification(files=["ibl5/design/input.css"]),
                         pr_title="chore: add thing", fidelity_verdict="READY",
-                        unresolved_conformance=[], findings=[],
+                        unresolved_conformance=[],
                         plan_auto_merge_false=False))
     assert d.armed is False
     c8 = next(c for c in d.holds if c.number == 8)
@@ -703,7 +624,7 @@ def test_feat_pr_with_clean_remediation_loop_still_holds():
 def test_auto_merge_false_plan_with_clean_loop_still_holds():
     """Same clean loop, and a plan that asked not to auto-merge still holds on (7)."""
     d = evaluate(inputs(pr_title="fix: x", fidelity_verdict="READY",
-                        unresolved_conformance=[], findings=[],
+                        unresolved_conformance=[],
                         plan_auto_merge_false=True))
     assert d.armed is False
     assert any(c.number == 7 for c in d.holds)
@@ -801,7 +722,7 @@ def test_condition_19_holds_on_held_row():
 
 def test_condition_19_holds_when_step_did_not_run():
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(), findings=[], unresolved_conformance=[],
+                classification=Classification(), unresolved_conformance=[],
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
@@ -924,59 +845,7 @@ def test_condition_9_default_state_fails_closed():
     assert deterministic_safety_holds(cls, "chore: x") == _C9_HOLD
 
 
-def test_evaluate_condition_9_reads_merge_danger_state():
-    cls = _c9_cls(("ibl5/migrations/300_x.sql", ["DROP TABLE x;"]))
-    one = evaluate(inputs(classification=cls, merge_danger_state="ONE-WAY"))
-    two = evaluate(inputs(classification=cls, merge_danger_state="TWO-WAY"))
-    assert 9 in {c.number for c in one.holds}
-    assert 9 not in {c.number for c in two.holds}
-
-
 # --- condition (2): only Important findings hold ---------------------------------
-
-def test_preexisting_labeled_90_does_not_block_condition_2():
-    """Mutation: delete the label conjunct in condition (2) => this holds and fails."""
-    f = Finding("code-review", "A", "f.php", 1, "x", 90, label="pre-existing")
-    assert evaluate(inputs(findings=[f])).armed
-
-
-def test_nit_labeled_finding_does_not_block_condition_2():
-    """Mutation: lower the floor to score >= 60 => the nit holds and this fails."""
-    f = Finding("code-review", "A", "f.php", 1, "x", 79, label="nit")
-    d = evaluate(inputs(findings=[f]))
-    c2 = [c for c in d.conditions if c.number == 2][0]
-    assert d.armed
-    assert not c2.blocked
-    assert c2.reason == ""
-
-
-def test_important_labeled_90_blocks_condition_2():
-    """Mutation: compare the label to "nit" instead of "important" => armed, fails."""
-    f = Finding("code-review", "A", "f.php", 1, "x", 90, label="important")
-    assert not evaluate(inputs(findings=[f])).armed
-
-
-def test_unlabeled_90_still_blocks_condition_2():
-    """Fail-closed pin. Mutation: `(f.label or "nit")` => armed, fails."""
-    f = Finding("code-review", "A", "f.php", 1, "x", 90, label=None)
-    d = evaluate(inputs(findings=[f]))
-    c2 = [c for c in d.conditions if c.number == 2][0]
-    assert not d.armed
-    assert c2.blocked
-    assert "f.php:1 score=90" in c2.reason
-
-
-def test_finding_without_label_attribute_still_blocks_condition_2():
-    """A stub with no `label` attribute reads as Important via getattr's default."""
-    class _Stub:
-        source, agent, path, line, body, score = "code-review", "A", "f.php", 1, "x", 90
-    assert not evaluate(inputs(findings=[_Stub()])).armed
-
-
-def test_security_76_important_does_not_block_condition_2():
-    """Characterization of the >= 80 floor. Mutation: lower it to 75 => fails."""
-    f = Finding("security-audit", "security", "f.php", 1, "x", 76, label="important")
-    assert evaluate(inputs(findings=[f])).armed
 
 
 def test_condition3_hold_line_carries_fixer_note():

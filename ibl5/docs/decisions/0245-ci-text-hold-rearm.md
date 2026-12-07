@@ -1,6 +1,6 @@
 ---
 description: A pull_request edited job dispatches a master-only workflow_dispatch run that re-arms auto-merge after a PR body edit when the last post-plan run held the PR only on body-text conditions and those now pass.
-last_verified: 2026-11-12
+last_verified: 2026-12-06
 ---
 
 # ADR-0245: CI re-arms auto-merge after a body edit clears a text-only hold
@@ -30,7 +30,7 @@ Post-plan writes one machine-read line into the audit trail of a held sticky: `<
 ## Consequences
 
 - Positive: a body edit that fixes a text hold re-arms within a minute, with no command to remember.
-- Positive: CI and the harness agree on the body grammar, because the driver calls the shell twins that share `bin/fixtures/removed-guards/cases.json` with the Python classifier.
+- Positive: CI and the harness agree on the body grammar, because the driver calls the shell twins that share `bin/fixtures/removed-guards/cases.json` (example) with the Python classifier.
 - Negative: a sticky written before this change carries no record and never re-arms. Each such PR needs one post-plan run to gain a record.
 - Negative: the dispatched run cannot run before merge, because GitHub dispatches only a workflow master already carries. Until then the edited job takes its 404 no-op path. The first real body edit after merge exercises the full path.
 - Negative: `fidelity.machine_hold_record` and `THR_RECORD_RE` in `bin/lib/text-hold-recheck.sh` must change together.

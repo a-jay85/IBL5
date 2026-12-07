@@ -108,12 +108,18 @@ if [ "$DELTA_MODE" = false ]; then
 # or `REJECT <reason>`. Portable awk: no interval expressions, no gensub, no -v escapes.
 AUDIT_AWK='
   { sub(/[[:space:]]+$/, ""); L[NR] = $0 }
+  # The last slim hold line (ADR-0328) decides: an important finding or a degraded seat
+  # reruns the review even when the plan-fidelity terminal line passes.
+  /^<!-- slim-review: v1 important=[0-9]+ degraded=[01] -->$/ {
+    slim = ($0 !~ /important=0 /) || ($0 ~ /degraded=1/)
+  }
   END {
     P = "**Reviewed tree:** "
     n = NR
     if (n < 5)                                     { print "REJECT no-tree-line"; exit }
     if (L[n] != "<!-- pr-ready-verdict -->")       { print "REJECT no-tree-line"; exit }
     if (L[n-1] != "READY" && L[n-1] != "READY WITH NOTES") { print "REJECT verdict-not-ready"; exit }
+    if (slim)                                      { print "REJECT verdict-not-ready"; exit }
     if (L[n-2] != "")                              { print "REJECT no-tree-line"; exit }
     if (L[n-3] != "</details>")                    { print "REJECT no-tree-line"; exit }
     open = 0

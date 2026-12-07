@@ -40,7 +40,7 @@ def test_edit_count_rule_keeps_subject_counts_and_measured_test_counts():
 
 
 def test_edit_count_rule_keeps_check4_blocking():
-    assert "keeps blocking a count the diff contradicts" in _section("Edit-count rule")
+    assert "still flags a count the diff contradicts" in _section("Edit-count rule")
 
 
 def test_edit_count_rule_matches_harness_code():

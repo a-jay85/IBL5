@@ -760,25 +760,6 @@ def test_cf_declines_when_record_verdict_not_ready_or_remediated(tmp_path, over)
     assert any("carry-forward declined: cache-arm-unusable" in ln for ln in logs)
 
 
-def test_version_hash_unchanged_when_master_sha_moves(monkeypatch):
-    text = ["procedure body\n"]
-
-    def _find(worktree, master_sha, paths, label):
-        return text[0] + paths[0]  # same text for any master_sha; differs only by `text`
-
-    monkeypatch.setattr(fidelity, "_find_procedure", _find)
-    # Docs read the same text at any master_sha; without this stub both arms return "".
-    monkeypatch.setattr(fidelity, "_git_show", lambda wt, ref: "doc " + ref.split(":", 1)[1])
-    a = runner._harness_versions("/wt", "a" * 40, runner.HARNESS_ROOT)
-    b = runner._harness_versions("/wt", "b" * 40, runner.HARNESS_ROOT)
-    assert all(a) and a == b
-    text[0] = "procedure bodY\n"
-    c = runner._harness_versions("/wt", "a" * 40, runner.HARNESS_ROOT)
-    assert all(c)
-    assert c[1] != a[1]   # the procedure feeds the fidelity arm
-    assert c[0] == a[0]   # and never the review arm
-
-
 # --- old and new remediated footers carry forward identically -----------------
 
 V1_FIXTURE = os.path.join(
@@ -993,26 +974,6 @@ def test_sticky_records_own_change_line():
     assert "**Own change:**" not in _sticky(own_id="A" * 40)
 
 
-@pytest.mark.usefixtures("git_shim")
-def test_review_cache_arm_stores_own_id(tmp_path):
-    diff_u0 = DIFF.replace("@@ -1,3 +1,4 @@", "@@ -1,0 +2 @@")
-    expected = fidelity.own_change_id(diff_u0)
-    assert expected
-    res, spawns, _ = _drive_cf(tmp_path / "run", prior_sticky=None, canned=CANNED_READY,
-                               own_diff=diff_u0)
-    assert spawns == 1
-    assert res.fidelity["own_id"] == expected
-    res.pr_number = 99
-    key = reviewcache.make_key(diff_id=res.fidelity["diff_id"], plan_hash=res.fidelity["plan_hash"],
-                               review_version=REVIEW_VERSION, fidelity_version=VERSION,
-                               pr_title="chore: t", file_list=["a.py"])
-    cache_dir = str(tmp_path / "state")
-    runner._write_review_cache(res, key, {"a.py": "1" * 40}, None, cache_dir, "s",
-                               str(tmp_path / "out" / "live-new"), {}, lambda _m: None)
-    rec = reviewcache.load_record(cache_dir, "s")
-    assert rec["fidelity"]["own_id"] == expected
-
-
 # --- own-change carry arm -------------------------------------------------------
 
 _CTX_TEMPLATE = """\
@@ -1168,36 +1129,6 @@ def test_unreadable_own_change_diff_declines(tmp_path):
     res, spawns, logs = _own_drive(tmp_path, sticky, rec, own_diff=_boom)
     assert spawns == 1
     assert any("own-id=- own-arm=no-own-id" in ln for ln in logs), logs
-
-
-@pytest.mark.usefixtures("git_shim")
-def test_own_change_carry_keeps_reviewed_diff_in_cache_and_sticky(tmp_path):
-    old_id, new_id, own_id = _own_ids()
-    sticky, rec = _own_fixture()
-    res, spawns, _ = _own_drive(tmp_path / "hop1", sticky, rec)
-    assert spawns == 0
-    res.pr_number = 99
-    key = reviewcache.make_key(diff_id=new_id, plan_hash=OWN_PLAN_HASH,
-                               review_version=REVIEW_VERSION, fidelity_version=VERSION,
-                               pr_title="chore: t", file_list=["a.py"])
-    cache_dir = str(tmp_path / "state")
-    runner._write_review_cache(res, key, {"a.py": "1" * 40}, rec, cache_dir, "s",
-                               str(tmp_path / "out" / "live-hop1"), {}, lambda _m: None)
-    written = reviewcache.load_record(cache_dir, "s")
-    assert written["fidelity"]["diff_id"] == old_id
-    assert written["fidelity"]["own_id"] == own_id
-
-    fid = res.fidelity
-    sticky2 = fidelity.compose_sticky(
-        "rebased", "ci", fid, None, ["a", "b", "c", "d", "e"], "findings",
-        fidelity.terminal_line(fid.get("verdict_1"), None, None, None, None, 0),
-        diff_id=fid.get("diff_id", ""), plan_hash=fid.get("plan_hash", ""),
-        own_id=fid.get("own_id", ""), reused_from=res.reused_from)
-    assert fidelity.STICKY_REVIEWED_DIFF_RE.search(sticky2).group(1) == old_id
-
-    res2, spawns2, _ = _own_drive(tmp_path / "hop2", sticky2, written, diff=CTX_DIFF_C)
-    assert spawns2 == 0
-    assert res2.fidelity["carry_reason"] == "own-change"
 
 
 @pytest.mark.usefixtures("git_shim")

@@ -441,8 +441,3 @@ def test_fidelity_edit_still_holds_with_same_output_evidence():
     assert f"arming-path:{fe.FIDELITY_PATH}" in _arming_triggers(fe.FIDELITY_PATH)
     assert not any(getattr(value, "__name__", "") == "harness.fidelity_evidence"
                    for value in vars(md).values())
-
-
-def test_evidence_module_edit_draws_arming_path():
-    path = "tools/postplan-harness/harness/fidelity_evidence.py"
-    assert f"arming-path:{path}" in _arming_triggers(path)

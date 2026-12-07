@@ -55,5 +55,5 @@ def test_run_fidelity_passes_conflict_paths():
 def test_packet_diff_wired_through_run_pass():
     assert "packet_diff if packet_diff is not None else diff" in inspect.getsource(
         runner._run_fidelity)
-    assert "packet_diff=_fidelity_packet_diff(git, review, review_diff)" in inspect.getsource(
+    assert "packet_diff=_fidelity_packet_diff(git, rbase, review_diff)" in inspect.getsource(
         runner._run_pass)

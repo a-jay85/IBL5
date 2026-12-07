@@ -6,6 +6,8 @@ A separate implementation agent has already completed all code changes for this 
 
 NIGHTLY_DIR is: $HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse
 
+**Report names.** In every `reports/` filename, `<plan-name>` is `$PLAN_FILE` without `.md` (`${PLAN_FILE%.md}`). Never build it from the plan title and never shorten it. `bin/jsb-parity-watch` and the runner find reports by that exact name.
+
 The plan filename is provided at the end of this prompt as PLAN_FILE=<filename>. Read the handoff file:
 
 ```bash
@@ -69,7 +71,7 @@ For either success outcome:
    on the next iteration. If you skip this move, bin/automouse/run performs the
    disposition itself once it sees an OPEN or MERGED PR on the branch.
 
-2. Write a completion report to $NIGHTLY_DIR/reports/YYYY-MM-DD-done-<slug>.md containing:
+2. Write a completion report to $NIGHTLY_DIR/reports/YYYY-MM-DD-done-<plan-name>.md containing:
    - Plan title
    - Branch name
    - PR URL (get from: gh pr view --json url --jq '.url')
@@ -91,7 +93,7 @@ genuinely broken. A PR waiting on checks is NOT a failure and must NOT come here
 it is the second success outcome in Step 4.
 
 If ANY step fails:
-1. Write a detailed error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<slug>.md
+1. Write a detailed error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<plan-name>.md
 2. Dispose the plan to $NIGHTLY_DIR/skipped/ (not done/; never a raw `mv`):
    ```bash
    /Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "<plan-filename>" skipped

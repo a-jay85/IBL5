@@ -1,6 +1,6 @@
 ---
 description: Database migration runner, schema validator, and pending-migration tracking.
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 # Migration

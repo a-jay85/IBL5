@@ -116,6 +116,16 @@ the ratio was 3.56:1. $LONG_TAIL"
 BACKLOG_GH=false reject "ISO timestamp only" "body needs a file:line location" \
     new ci "t" "$PR
 2026-12-01T01:44:30Z job failed. $LONG_TAIL"
+# Host:port and time shapes name no file (backlog#2162). Each token is the body's only candidate.
+for tok in 'db:3306' 'localhost:8080' 'iblhoops.net:50000' 'at 01:44:30 UTC-05:00' \
+    '3:30pm-4:00pm' 'http://localhost:8080/ibl5/'; do
+    BACKLOG_GH=false reject "host/time only: $tok" "body needs a file:line location" \
+        new ci "t" "$PR
+seen at $tok in the log. $LONG_TAIL"
+done
+BACKLOG_GH=false reject "location hint names the path rule" "a path with a / or a file extension" \
+    new ci "t" "$PR
+seen at localhost:8080 in the log. $LONG_TAIL"
 if command -v python3 >/dev/null 2>&1; then
     mkfake case5-iso
     OUT="$(BACKLOG_GH="$FAKE_DIR/gh" "$SCRIPT" --dry-run new ci "t" "$PR
@@ -127,6 +137,17 @@ if command -v python3 >/dev/null 2>&1; then
 failed at 01:44:30 in bin/backlog:83. $LONG_TAIL" 2>&1)"; RC=$?
     [ "$RC" -eq 0 ] && ok "clock time plus real location exits 0" || fail "clock time plus real location exits 0 (got $RC)"
     want "clock time plus real location is accepted" "$OUT" "would-create"
+    # Paths with a / or a known extension stay accepted, out-of-repo ones included (backlog#2162).
+    n=0
+    # shellcheck disable=SC2088
+    for loc in '~/.claude/hooks/x.sh:12' '/opt/app/run:12' 'BoxscoreRepository.php:40' \
+        '.gitignore:3' 'localhost:8080 then bin/backlog:83'; do
+        n=$((n + 1)); mkfake "case5-path-$n"
+        OUT="$(BACKLOG_GH="$FAKE_DIR/gh" "$SCRIPT" --dry-run new ci "t" "$PR
+failed in $loc. $LONG_TAIL" 2>&1)"; RC=$?
+        [ "$RC" -eq 0 ] && ok "path location exits 0: $loc" || fail "path location exits 0: $loc (got $RC)"
+        want "path location is accepted: $loc" "$OUT" "would-create"
+    done
 else
     h_skip "Case 5 clock time plus real location (python3 not installed)"
 fi

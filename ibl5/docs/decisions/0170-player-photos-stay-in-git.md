@@ -1,6 +1,6 @@
 ---
 description: Player photos under ibl5/images/player stay tracked in git; records the measurements, the deploy coupling, the rejected offload options, and the thresholds that would reopen the question.
-last_verified: 2026-10-04
+last_verified: 2026-12-06
 ---
 
 # ADR-0170: Player photos stay in git

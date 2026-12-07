@@ -870,6 +870,12 @@ jobs:
       - name: Run-body expression interpolation
         if: ${{ !cancelled() }}
         run: bin/check-workflow-run-interpolation
+      # concurrency-key: a workflow_run workflow with cancel-in-progress must lead a
+      # group segment with the head SHA (and, at workflow level, the trigger event),
+      # so a skipped sibling or a stale event cannot cancel a live run (backlog#1655).
+      - name: Workflow concurrency key
+        if: ${{ !cancelled() }}
+        run: bin/check-workflow-concurrency-key
       # cron collision: two workflows on one identical cron that share a webhook
       # secret post at the same moment, and a rate-limited send drops silently
       # (backlog#1656, PR #3373). The harness runs first so a broken matcher fails

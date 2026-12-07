@@ -1,6 +1,6 @@
 ---
 description: bin/test-rebuild-css-if-source-changed pins the docker paths of the CSS auto-heal hook (watcher restart, container rebuild fallback, mtime gate) and runs in CI harness-tests.
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0173: Regression harness for the rebuild-css docker paths

@@ -584,7 +584,8 @@ GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefir
 
 Act on each exit code:
 
-- `0`: next stage. When all six return 0, proceed to Step 7.
+- `0`: next stage. When all six return 0, proceed to Step 7. Before Step 7, run
+  `### Pre-fire code review (last)` below.
 - `1`: a check failed. The output names the matrix row or stage. Fix the production
   code or the test the plan asked for. Never edit the plan's Verification Matrix, and
   never weaken an assertion. Commit a checkpoint and rerun all six stages, because
@@ -621,6 +622,43 @@ Act on each exit code:
 
 Never pass `--bypass`; the gate refuses it under `CLAUDE_HEADLESS`. If there is no
 plan file, drop `--plan "$PLAN_PATH"`. The phases, matrix and exec-mutations stages then skip, and the phpunit, pytest and shell stages still run.
+
+### Pre-fire code review (last)
+
+After all six stages return 0, run post-plan's code review on the tree before you hand off.
+It runs the main checkout's reviewer, so a finding on a gate or harness script reaches you
+while you can still fix it. Every bash block in this step is its own shell, so this one
+rebuilds the plan path. Run it in the foreground with `timeout: 600000`:
+
+```bash
+NIGHTLY_DIR="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
+PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
+GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefire-verify"
+"$GATE" --plan "$PLAN_PATH" --stage review  # prefire-review-run
+```
+
+Act on each exit code:
+
+- `0`: no findings. Proceed to Step 7.
+- `1`: the findings are printed. Fix each one you agree with. Gate-owned paths
+  (`bin/check-*`, `.github/workflows/**`, `.claude/rules/**`) count too. Write one disposition
+  per printed finding to `"$(git rev-parse --git-path prefire-dispositions.json)"`. The file is a
+  bare JSON list of `{"path", "line", "action", "reason"}`, where `action` is `fixed` or
+  `declined`. If the tree changed, commit a checkpoint and rerun all six stages. Then run the
+  same block once more with `--stage review --dispositions <that file>`. Proceed to Step 7
+  after that second review, whatever it prints. A later edit makes post-plan decline the
+  carry and review in full, which is allowed. The stage refuses a third run.
+- `3`, or the Bash call is killed at 600 s: the stage wrote no record. Proceed to Step 7.
+  Never add the review stage to `prefire_deferred`, because the fire point does not run it.
+- `2`: a usage error. Put it in the handoff notes and proceed to Step 7.
+
+Never write or edit a `*.prefire-review.json` file. Do not edit the plan file after the review,
+because the record keys on the plan's hash.
 
 ## Step 7: Write Handoff File
 

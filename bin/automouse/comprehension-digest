@@ -346,12 +346,14 @@ read, each with a one-line reason. Use plain sentences. No em-dashes and no fill
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# An empty cwd keeps the project CLAUDE.md and repo hooks out. There is no
+# An empty cwd keeps the project CLAUDE.md and repo hooks out. --setting-sources project
+# keeps user-level hooks out too: ~/.claude/hooks/resolve-pr-refs.py read "approved" in a PR
+# body and injected an owner-approval reminder that leaked into the 2026-12-06 brief. There is no
 # --dangerously-skip-permissions, so a headless -p session cannot get approval for
 # any tool. The installed CLI has no --max-turns flag, so only --disallowedTools bounds it.
 CALL_RC=0
 OUT="$(printf '%s' "$PROMPT" | ( cd "$WORK" && perl -e 'alarm shift; exec @ARGV' 300 \
-  "$CLAUDE_PATH" -p --model claude-sonnet-5-5 \
+  "$CLAUDE_PATH" -p --model claude-sonnet-5-5 --setting-sources project \
   --disallowedTools "Bash Edit Write Read Glob Grep WebFetch WebSearch Task NotebookEdit" ))" || CALL_RC=$?
 
 [ "$CALL_RC" -eq 0 ] || degraded "claude exited ${CALL_RC}"

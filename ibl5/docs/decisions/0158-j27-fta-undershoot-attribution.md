@@ -1,6 +1,6 @@
 ---
 description: The J27 FTA undershoot decomposes to foul volume; JSB 5.60's non-shooting fouls, team-foul bonus, and 3-shot trips need new engine state, so no lever ships and the levers are recorded with their measured FTA effects.
-last_verified: 2026-10-04
+last_verified: 2026-12-06
 ---
 
 # ADR-0158: Record the J27 FTA undershoot decomposition and its ruled-out levers

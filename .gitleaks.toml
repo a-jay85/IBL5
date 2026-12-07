@@ -83,9 +83,9 @@ regexes = [
   # credential; the DISCORD_DM_TO= prefix trips discord-client-id.
   '''DISCORD_DM_TO=283183467804491776''',
 
-  # Same public owner user ID, pinned as the only actor allowed to click the
-  # approve buttons in bin/approve-click-tick and checked for drift in
-  # bin/test-plan-review-seam. The OWNER_DISCORD_ID= prefix trips discord-client-id.
+  # Same public owner user ID. A Mac button runner removed on 2026-12-03 (ADR-0262
+  # Addendum) pinned it, and the literal stays in git history, so keep this entry.
+  # The OWNER_DISCORD_ID= prefix trips discord-client-id.
   '''OWNER_DISCORD_ID="283183467804491776"''',
 
   # Synthetic "Secret" fixture in tools/postplan-harness/tests/test_redact_secret_shapes.py.

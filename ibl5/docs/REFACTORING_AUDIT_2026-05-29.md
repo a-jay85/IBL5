@@ -1,6 +1,6 @@
 ---
 description: Ranked refactoring audit of ibl5/classes — dead code, duplication, ADR-boundary findings (2026-05-29).
-last_verified: 2026-10-05
+last_verified: 2026-12-06
 ---
 
 # Refactoring Audit — `ibl5/classes/` (2026-05-29)

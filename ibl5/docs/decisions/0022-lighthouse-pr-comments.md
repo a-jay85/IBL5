@@ -1,6 +1,6 @@
 ---
 description: ADR for Lighthouse PR sticky comments with per-URL scores and deltas vs master baseline
-last_verified: 2026-10-06
+last_verified: 2026-12-06
 ---
 
 # ADR-0022: Lighthouse PR Comments

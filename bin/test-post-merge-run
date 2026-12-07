@@ -38,6 +38,9 @@ mk_case() {
     printf '#!/bin/bash\nexit 3\n' > "$T/bin/post-merge-steps/fail-step"
     printf '#!/bin/bash\necho nr >> "$HOME/calls"\nexit 75\n' > "$T/bin/post-merge-steps/notready-step"
     printf '#!/bin/bash\nexit 74\n' > "$T/bin/post-merge-steps/exit74-step"
+    printf '#!/bin/bash\necho "PMR-REASON: first"\necho "PMR-REASON: claude refused: no tool for launchctl"\nexit 9\n' > "$T/bin/post-merge-steps/reason-step"
+    printf '#!/bin/bash\necho "no reason here"\nexit 4\n' > "$T/bin/post-merge-steps/quiet-step"
+    printf '#!/bin/bash\necho "PMR-REASON: claude refused: ping @everyone now"\nexit 9\n' > "$T/bin/post-merge-steps/at-step"
     # The sleep is a grandchild of the runner; it records its pid so the watchdog case can check the whole group died.
     printf '#!/bin/bash\nsleep 5 &\necho $! > "$HOME/slow.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
     ln -s ok-step "$T/bin/post-merge-steps/link-step"
@@ -137,6 +140,32 @@ h_contains "failure: DM names the log" "$(dms)" "$STATE/logs/9.row1.log"
 h_exists "failure: log written" "$STATE/logs/9.row1.log"
 run_exec
 h_eq "failure: rerun sends no second DM" 1 "$(dms | grep -c 'PR #9')"
+
+# --- 19c: a step's last PMR-REASON line reaches the DM; no reason keeps the old text ---
+mk_case reason; set_since 0
+mk_prs 10 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac reason-step] — x')"
+run_exec
+h_contains "reason: DM carries the last reason line" "$(dms)" "exit-9: claude refused: no tool for launchctl (log:"
+h_not_contains "reason: DM skips the earlier reason line" "$(dms)" "PMR-REASON"
+h_not_contains "reason: DM keeps only the last reason" "$(dms)" "first"
+
+mk_case no_reason; set_since 0
+mk_prs 11 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac quiet-step] — x')"
+run_exec
+h_contains "no_reason: DM keeps the plain fail text" "$(dms)" "Row 1 [auto:mac quiet-step]: exit-4 (log:"
+
+mk_case at_reason; set_since 0
+mk_prs 12 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac at-step] — x')"
+run_exec
+h_contains "at_reason: DM carries the reason words" "$(dms)" "everyone"
+h_not_contains "at_reason: DM holds no @" "$(dms)" "@"
+
+# --- 19d: an untagged row runs through the agent-row step (ADR-0198 Update 2026-12-07) ---
+mk_case untagged; set_since 0
+mk_prs 13 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 5** — tidy the memory index')"
+PMR_USAGE_ZONE=normal run_exec
+h_eq "untagged: agent-row step ran once for row 5" "agent-row --pr 13|1" "$(calls)"
+h_exists "untagged: done marker for row 5" "$STATE/done/13.row5"
 
 # unparseable row: no run, no DM
 mk_case unparseable; set_since 0

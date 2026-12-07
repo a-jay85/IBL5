@@ -33,6 +33,7 @@ var DrawSites = map[string]string{
 	"sim.shootingFoulDraw":                 "FUN_005c6100",
 	"sim.stealTextDraws":                   "FUN_005c6100",
 	"sim.subSweepDraws":                    "FUN_005c6100",
+	"sim.subSweepRoll":                     "FUN_005c6100",
 	"sim.threePtFoulRoll":                  "FUN_005c6100",
 	"sim.usageDominanceFlagsFor":           "",
 }

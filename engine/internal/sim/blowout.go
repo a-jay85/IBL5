@@ -8,10 +8,10 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // on; the sweep never clears it. Later lineup choices in the sweep read it to
 // rest the starters.
 //
-// Row pl-0035 pins the flag and the draws that do not depend on player state.
-// The per-slot lineup choice, and the extra draws it takes outside the
-// mid-game window, are not ported: the capture holds none of the candidate
-// fields they read. See engine/docs/jsb-trace-capture.md.
+// Row pl-0035 pins the flag here and the full per-slot choice in subsweep.go.
+// The live engine calls subSweepDraws, which takes only the draws that do not
+// depend on player state: the engine keeps no candidate ladder to feed
+// subSweep. See engine/docs/jsb-trace-capture.md.
 
 // subSweepSlots is the number of lineup slots the sweep walks: five per team,
 // with both teams on auto-sub, as every IBL team is.

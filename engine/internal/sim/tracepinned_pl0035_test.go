@@ -2,6 +2,9 @@ package sim
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
@@ -81,55 +84,223 @@ func TestTracePinnedPl0035BlowoutFlag(t *testing.T) {
 	}
 }
 
-// pl0035ExactSweeps is how many records take exactly the draws subSweepDraws
-// takes. The others take one to six more, for candidates whose energy, foul
-// count or injury counter the capture does not log.
-const pl0035ExactSweeps = 33
+// pl0035Cand is one candidate in a record's slot ladder. A missing candidate
+// logs PID 0 and null fields.
+type pl0035Cand struct {
+	PID      int  `json:"pid"`
+	Energy   *int `json:"energy"`
+	Fouls    *int `json:"fouls"`
+	Injury   *int `json:"injury"`
+	TakenIdx *int `json:"taken_idx"`
+}
 
-// TestTracePinnedPl0035SweepDraws replays every record's draw stream through
-// subSweepDraws. Every draw it takes must be raw, equal the capture's draw at
-// that index, and carry the sim.subSweepDraws label mapped to FUN_005c6100.
-// The draw count must equal the record's count exactly on the records with no
-// state-dependent extra draw, and stay below it on the rest. The test fails
-// if the exact set shrinks.
-func TestTracePinnedPl0035SweepDraws(t *testing.T) {
+// pl0035Slot is one slot's ladder and settings as the capture logs them.
+type pl0035Slot struct {
+	Team    int          `json:"team"`
+	Slot    int          `json:"slot"`
+	El      int          `json:"el"`
+	Mode78  int          `json:"mode_78"`
+	Mode98  int          `json:"mode_98"`
+	T0      float64      `json:"t0"`
+	T2      float64      `json:"t2"`
+	Staging int          `json:"staging"`
+	Cands   []pl0035Cand `json:"cands"`
+}
+
+// pl0035Draw is one logged draw: its roll, team, slot, scale, the taken
+// flags set when it was drawn, and its index in the draw stream.
+type pl0035Draw struct {
+	Site      string  `json:"site"`
+	Team      int     `json:"team"`
+	Slot      int     `json:"slot"`
+	El        int     `json:"el"`
+	Max       float64 `json:"max"`
+	Taken     []int   `json:"taken"`
+	RandIndex int     `json:"rand_index"`
+}
+
+// pl0035SweepIn adds the ladder, the draw log and the entry arrays to pl0035In.
+type pl0035SweepIn struct {
+	pl0035In
+	Slots    []pl0035Slot `json:"slots"`
+	Draws    []pl0035Draw `json:"draws"`
+	Lineup   []int        `json:"lineup_a0"`
+	Stage    []int        `json:"stage_5c"`
+	Flag44   int          `json:"flag_44"`
+	ReadErrs []string     `json:"read_errors"`
+}
+
+// pl0035SweepOut is the routine's exit state. ret is left out: it holds the
+// loop counter the routine leaves behind, which is 3 on every record by chance
+// and carries no result.
+type pl0035SweepOut struct {
+	Lineup  []int `json:"lineup_a0"`
+	Stage   []int `json:"stage_5c"`
+	Flag44  int   `json:"flag_44"`
+	Garbage int   `json:"garbage_3401"`
+}
+
+// pl0035Cand2Sweep turns a logged candidate into the port's form. The
+// sweep reads positions 0 to 4 and 9; 5 to 8 are unread.
+func pl0035Cand2Sweep(t *testing.T, rec int, c pl0035Cand, required bool) sweepCand {
+	t.Helper()
+	if c.PID == 0 {
+		if required {
+			t.Fatalf("record %d: a ladder position the sweep always reads is empty", rec)
+		}
+		return sweepCand{}
+	}
+	if c.Energy == nil || c.Fouls == nil || c.Injury == nil || c.TakenIdx == nil {
+		t.Fatalf("record %d: candidate %d lacks a field the sweep reads", rec, c.PID)
+	}
+	return sweepCand{PID: c.PID, Energy: *c.Energy, Fouls: *c.Fouls, Injury: *c.Injury, TakenIdx: *c.TakenIdx}
+}
+
+// TestTracePinnedPl0035Sweep replays every capture record through subSweep
+// with the record's draws as the stream. It asserts with exact equality every
+// draw's value, roll, team, slot, scale, taken flags and stream index; the
+// exit stage array, lineup array, flag and blowout flag. It also checks the
+// live stand-in subSweepDraws never takes more draws than the port.
+func TestTracePinnedPl0035Sweep(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	exact := 0
 	for i, rec := range c.Records {
-		var in pl0035In
+		var in pl0035SweepIn
+		var out pl0035SweepOut
 		if err := json.Unmarshal(rec.In, &in); err != nil {
 			t.Fatalf("record %d: decode in: %v", i, err)
 		}
-		if in.Autosub1 != 1 || in.Autosub2 != 1 {
-			t.Fatalf("record %d: auto-sub flags %d/%d; the port assumes both teams sub automatically", i, in.Autosub1, in.Autosub2)
+		if err := json.Unmarshal(rec.Out, &out); err != nil {
+			t.Fatalf("record %d: decode out: %v", i, err)
 		}
+		if len(in.ReadErrs) != 0 {
+			t.Fatalf("record %d: capture read errors %v", i, in.ReadErrs)
+		}
+		if len(in.Slots) != 10 || len(in.Stage) != 18 || len(in.Lineup) != 12 {
+			t.Fatalf("record %d: %d slots, %d stage, %d lineup entries; want 10, 18, 12", i, len(in.Slots), len(in.Stage), len(in.Lineup))
+		}
+		el := gameElapsedSeconds(in.Period, in.Clock)
+		sin := subSweepInput{
+			Period: in.Period, Clock: in.Clock, Score1: in.Score1, Score2: in.Score2,
+			Garbage: in.Garbage == 1,
+			AutoSub: [2]bool{in.Autosub1 != 0, in.Autosub2 != 0},
+		}
+		for _, s := range in.Slots {
+			if s.Team < 1 || s.Team > 2 || s.Slot < 1 || s.Slot > 5 || len(s.Cands) != 10 {
+				t.Fatalf("record %d: bad slot team %d slot %d with %d candidates", i, s.Team, s.Slot, len(s.Cands))
+			}
+			if s.El != el || s.Staging != 0 {
+				t.Fatalf("record %d team %d slot %d: elapsed %d (want %d), staging %d", i, s.Team, s.Slot, s.El, el, s.Staging)
+			}
+			sin.Slots[s.Team-1][s.Slot-1] = sweepSlot{
+				Starter:       pl0035Cand2Sweep(t, i, s.Cands[0], true),
+				Backup:        pl0035Cand2Sweep(t, i, s.Cands[1], true),
+				Alt1:          pl0035Cand2Sweep(t, i, s.Cands[2], false),
+				Alt2:          pl0035Cand2Sweep(t, i, s.Cands[3], false),
+				Alt3:          pl0035Cand2Sweep(t, i, s.Cands[4], false),
+				Final:         pl0035Cand2Sweep(t, i, s.Cands[9], true),
+				StarterTarget: s.T0,
+				Alt2Target:    s.T2,
+				ModeStarter:   s.Mode78,
+				ModeAlternate: s.Mode98,
+			}
+		}
+
 		rr, err := rng.NewReplay(in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		n := subSweepDraws(rr, gameElapsedSeconds(in.Period, in.Clock))
+		res, err := subSweep(rr, sin)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+
 		draws := rr.Draws()
-		if len(draws) != n {
-			t.Fatalf("record %d: returned %d, logged %d draws", i, n, len(draws))
+		if len(draws) != len(in.Rand) || len(res.Rolls) != len(in.Draws) || len(in.Draws) != len(in.Rand) {
+			t.Fatalf("record %d: took %d draws (%d logged rolls), capture has %d draws and %d logged rolls",
+				i, len(draws), len(res.Rolls), len(in.Rand), len(in.Draws))
 		}
 		for k, d := range draws {
-			if d.API != "raw" || d.Value != in.Rand[k] || d.Caller != "sim.subSweepDraws" || DrawSites[d.Caller] != "FUN_005c6100" {
-				t.Fatalf("record %d draw %d = %+v (label %q), want raw %d from sim.subSweepDraws (FUN_005c6100)",
+			if d.API != "raw" || d.Value != in.Rand[k] || d.Caller != "sim.subSweepRoll" || DrawSites[d.Caller] != "FUN_005c6100" {
+				t.Fatalf("record %d draw %d = %+v (label %q), want raw %d from sim.subSweepRoll (FUN_005c6100)",
 					i, k, d, DrawSites[d.Caller], in.Rand[k])
 			}
+			got, want := res.Rolls[k], in.Draws[k]
+			wantTaken := append([]int{}, want.Taken...)
+			sort.Ints(wantTaken)
+			if want.RandIndex != k || want.El != el || got.Site != want.Site || got.Team != want.Team || got.Slot != want.Slot ||
+				got.Scale != want.Max || !reflect.DeepEqual(got.Taken, wantTaken) {
+				t.Fatalf("record %d draw %d: port %+v, capture %+v", i, k, got, want)
+			}
 		}
-		switch {
-		case n == len(in.Rand):
-			exact++
-		case n > len(in.Rand):
-			t.Fatalf("record %d (period %d, clock %d): took %d draws, capture has %d", i, in.Period, in.Clock, n, len(in.Rand))
+
+		wantStage := append([]int{}, in.Stage...)
+		for team := 0; team < 2; team++ {
+			for slot := 0; slot < 5; slot++ {
+				wantStage[(team+1)*6+slot] = res.Picks[team][slot]
+			}
+		}
+		if !reflect.DeepEqual(wantStage, out.Stage) {
+			t.Fatalf("record %d: stage %v, capture %v", i, wantStage, out.Stage)
+		}
+		// The lineup array mirrors the home team's picks at positions 7 to 11.
+		wantLineup := append([]int{}, in.Lineup...)
+		copy(wantLineup[7:], res.Picks[1][:])
+		if !reflect.DeepEqual(wantLineup, out.Lineup) {
+			t.Fatalf("record %d: lineup %v, capture %v", i, wantLineup, out.Lineup)
+		}
+		if in.Flag44 != 0 || out.Flag44 != 0 {
+			t.Fatalf("record %d: flag %d on entry, %d on exit; the sweep clears it", i, in.Flag44, out.Flag44)
+		}
+		if want := out.Garbage == 1; res.Garbage != want {
+			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
+		}
+
+		live, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		if n := subSweepDraws(live, el); n > len(in.Rand) {
+			t.Fatalf("record %d: live stand-in took %d draws, port took %d", i, n, len(in.Rand))
 		}
 	}
-	if exact != pl0035ExactSweeps {
-		t.Fatalf("%d records match the draw count exactly, want %d", exact, pl0035ExactSweeps)
+}
+
+// TestSubSweepUnportedTails checks the port stops with an error at the two
+// tails it lacks, which the capture never reaches.
+func TestSubSweepUnportedTails(t *testing.T) {
+	stream := make([]int, 200)
+	for k := range stream {
+		stream[k] = 16384
+	}
+	fresh := sweepCand{PID: 1, Energy: 100, TakenIdx: 1}
+	slot := sweepSlot{Starter: fresh, Backup: fresh, Final: fresh, StarterTarget: 10, Alt2Target: 5, ModeStarter: 1, ModeAlternate: 1}
+	in := subSweepInput{Period: 1, Clock: 600, AutoSub: [2]bool{true, false}}
+	for s := range in.Slots[0] {
+		in.Slots[0][s] = slot
+	}
+
+	r, err := rng.NewReplay(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subSweep(r, in); !errors.Is(err, errSubSweepBenchScan) {
+		t.Fatalf("one player for five slots: err %v, want the bench-scan error", err)
+	}
+
+	in.Garbage = true
+	for s := range in.Slots[0] {
+		c := sweepCand{PID: s + 1, Energy: 100, TakenIdx: s + 1}
+		in.Slots[0][s] = sweepSlot{Starter: c, Backup: c, Final: c, StarterTarget: 10, Alt2Target: 5, ModeStarter: 1, ModeAlternate: 1}
+	}
+	r, err = rng.NewReplay(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subSweep(r, in); !errors.Is(err, errSubSweepSwap) {
+		t.Fatalf("blowout flag set: err %v, want the swap error", err)
 	}
 }
 

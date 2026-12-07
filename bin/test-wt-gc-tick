@@ -30,6 +30,9 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TICK="${WT_GC_TICK_UNDER_TEST:-$SCRIPT_DIR/wt-gc-tick}"
 CRON_SETUP="$SCRIPT_DIR/wt-gc-cron-setup"
+# Empty = plain discord-dm. No case may reach the real bin/alert-fix by default,
+# which would submit a launchd job. run_tick uses env -i, so its base set repeats this.
+export WT_GC_ALERT_FIX=
 
 # --case NAME (repeatable): run only the named cases. Shared fixtures and helpers between
 # cases still run. A mutation-matrix row uses this to fit one case inside its 30s timeout.
@@ -373,6 +376,7 @@ run_tick() {
         WT_GC_WT_REMOVE=/usr/bin/false
         WT_GC_LAUNCHCTL="$STUBBIN/launchctl-stub"
         WT_GC_DISCORD_DM="$STUBBIN/discord-dm-stub"
+        WT_GC_ALERT_FIX=
         IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR"
         WT_GC_LSOF="$STUBBIN/lsof"
         WT_GC_GH="$STUBBIN/gh-stub"
@@ -3659,6 +3663,40 @@ git -C "$ENV_MAIN" update-ref -d refs/remotes/origin/pra-br
 rt -- --force
 log_has 'PR-ALERT skip pra-br \(no origin ref\)' || note_err "leg 2: no 'no origin ref' line"
 [ "$(dm_calls)" = 0 ] || note_err "leg 2: a DM was sent with no origin ref"
+finish_case
+fi
+
+if should_run alert_fix_routed; then
+fx alert_fix_routed
+cat > "$CD/alert-fix-fake" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_CASE_DIR/af-argv"
+SH
+printf '#!/usr/bin/env bash\nexit 0\n' > "$CD/claude-fake"
+chmod +x "$CD/alert-fix-fake" "$CD/claude-fake"
+# leg 1: a set seam takes the alert, and discord-dm is not called.
+pra_setup pra-wt pra-br
+rt WT_GC_ALERT_FIX="$CD/alert-fix-fake" -- --force
+chk_rc "routed run" 0
+for want in '--recipe wt-gc-unpushed' '--key pr-4242' "--wt $PRA_WT" '--pr 4242'; do
+    grep -qF -- "$want" "$CD/af-argv" 2>/dev/null || note_err "leg 1: af argv lacks '$want'"
+done
+[ "$(dm_calls)" = 0 ] || note_err "leg 1: discord-dm was also called"
+# leg 2: an empty seam keeps the plain send.
+rm -f "$CD/af-argv"
+rt -- --force
+grep -qF -- '--attempts 2 -' "$CD/dm-argv" 2>/dev/null || note_err "leg 2: no plain send"
+[ ! -e "$CD/af-argv" ] || note_err "leg 2: empty seam still routed"
+# leg 3: an unset seam reaches the sibling bin/alert-fix. Its launchctl, DM, claude
+# and state are all fakes; the launchctl fake records the submit and refuses it.
+rm -f "$CD/dm-argv" "$CD/dm-msg" "$CD/launchctl-argv"
+rt -WT_GC_ALERT_FIX ALERT_FIX_STATE_DIR="$CD/afstate" \
+    ALERT_FIX_DM_CMD="$STUBBIN/discord-dm-stub" \
+    ALERT_FIX_LAUNCHCTL="$STUBBIN/launchctl-stub" \
+    ALERT_FIX_CLAUDE_BIN="$CD/claude-fake" \
+    ALERT_FIX_WT_ROOT="$(dirname "$PRA_WT")" -- --force
+grep -qF 'com.ibl5.alert-fix.' "$CD/launchctl-argv" 2>/dev/null || note_err "leg 3: sibling alert-fix submitted nothing"
+grep -qF 'pra: stranded change' "$CD/dm-msg" 2>/dev/null || note_err "leg 3: the alert was lost after a refused submit"
 finish_case
 fi
 

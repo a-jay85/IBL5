@@ -105,7 +105,7 @@ expect 'thread_id string-equals snowflake' '1234567890123456792' \
     "$(q "SELECT thread_id FROM ibl_bug_reports WHERE id='$ID'")"
 
 # Step 6.3 — One real tick claims it into `hunting`
-(source /tmp/bug-pipeline-test-env.sh && BUG_PIPELINE_PLAN_REVIEW_DRAIN_ENABLED=0 timeout 300 "$REPO_ROOT/bin/bug-pipeline-tick")
+(source /tmp/bug-pipeline-test-env.sh && BUG_PIPELINE_AUTOMOUSE_QUEUE='' timeout 300 "$REPO_ROOT/bin/bug-pipeline-tick")
 expect 'status=hunting' 'hunting' \
     "$(q "SELECT status FROM ibl_bug_reports WHERE id='$ID'")"
 expect 'lease_owner IS NOT NULL' '1' \
@@ -298,7 +298,7 @@ else
         # `transcript: fetched thread=<id> messages=<n>` marker to stderr when it fetches the
         # thread (thread id and count only), so 8.5 captures stderr and asserts that marker.
         TICK85_ERR="$(mktemp "${TMPDIR:-/tmp}/bpe-tick85.XXXXXX")"
-        (source /tmp/bug-pipeline-test-env.sh && BUG_PIPELINE_PLAN_REVIEW_DRAIN_ENABLED=0 timeout 300 "$REPO_ROOT/bin/bug-pipeline-tick") >/dev/null 2>"$TICK85_ERR"
+        (source /tmp/bug-pipeline-test-env.sh && BUG_PIPELINE_AUTOMOUSE_QUEUE='' timeout 300 "$REPO_ROOT/bin/bug-pipeline-tick") >/dev/null 2>"$TICK85_ERR"
         expect 'operator context reached the prompt' 1 \
             "$(grep -cF 'operator says: check the cap calc' "$CLAUDE_LOG" | awk '{print ($1 > 0) ? 1 : 0}')"
         expect 'woken row classified by the tick' 'bug' \

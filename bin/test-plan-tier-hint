@@ -523,14 +523,14 @@ cat > "$J20_BRIEF" <<'J20_EOF'
 - Frontmatter sets `auto_merge: false`.
 J20_EOF
 reset_recorder
-run_hint "$BASE_TMP/judge-rec" --signals implement --brief "$J20_BRIEF"
+run_hint "$BASE_TMP/judge-rec" --signals feat-title,auto-merge-false --brief "$J20_BRIEF"
 J20_DUMP="$(fence_dump)"
-expect_eq "J20 Signals header and all three signal lines" "1111" \
+expect_eq "J20 Signals header, both remaining signal lines, and no plan-now signal line" "1110" \
     "$(printf '%s\n' "$J20_DUMP" | awk '
         $0 == "Signals:" { h = 1 }
         $0 == "- title type feat: the PR is held for a human sign-off before merge" { a = 1 }
         $0 == "- auto_merge false: an owner signs off before merge" { b = 1 }
-        $0 == "- plan-now --implement: the plan waits on disk for a human to read it before it is queued" { c = 1 }
+        /^- plan-now / { c = 1 }
         END { printf "%d%d%d%d", h, a, b, c }')"
 J20_NEAR="$BASE_TMP/briefs/j20-near.md"
 cat > "$J20_NEAR" <<'J20N_EOF'

@@ -50,7 +50,7 @@ Usage: bin/plan-tier-hint [--files <p>[,<p>...]] [--desc <text>]
              are dropped, paths it names join --files, and the rest is capped
              at 16000 bytes
   --signals  comma-separated human-review signals, any of:
-             feat-title, auto-merge-false, implement
+             feat-title, auto-merge-false
   --explain  append a TAB and the judge's one-line reason (or the fail-safe cause)
   -h|--help  print usage, exit 0
 
@@ -125,13 +125,12 @@ if [ "$HAVE_BRIEF" -eq 1 ]; then
     BRIEF_RAW="$(cat "$BRIEF_FILE")"
 fi
 
-SIG_FEAT=0; SIG_AUTO=0; SIG_IMPL=0
+SIG_FEAT=0; SIG_AUTO=0
 while IFS= read -r sig; do
     case "$sig" in
         '') ;;
         feat-title) SIG_FEAT=1 ;;
         auto-merge-false) SIG_AUTO=1 ;;
-        implement) SIG_IMPL=1 ;;
         *) printf 'plan-tier-hint: unknown signal: %s\n' "$sig" >&2; usage >&2; exit 2 ;;
     esac
 done <<< "$(printf '%s' "$SIGNALS" | tr ',' '\n')"
@@ -256,8 +255,6 @@ SIGNAL_LINES=""
 [ "$SIG_FEAT" -eq 0 ] || SIGNAL_LINES="${SIGNAL_LINES}- title type feat: the PR is held for a human sign-off before merge
 "
 [ "$SIG_AUTO" -eq 0 ] || SIGNAL_LINES="${SIGNAL_LINES}- auto_merge false: an owner signs off before merge
-"
-[ "$SIG_IMPL" -eq 0 ] || SIGNAL_LINES="${SIGNAL_LINES}- plan-now --implement: the plan waits on disk for a human to read it before it is queued
 "
 TASK_BLOCK="$(printf '<task-%s>\nDescription: %s\nFiles:\n%s' "$NONCE" "$DESC_JUDGE" "$FILES_NL")"
 [ -z "$BRIEF_STRIPPED" ] || TASK_BLOCK="$(printf '%s\nBrief:\n%s' "$TASK_BLOCK" "$BRIEF_STRIPPED")"

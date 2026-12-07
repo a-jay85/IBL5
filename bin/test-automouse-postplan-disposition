@@ -988,6 +988,19 @@ else
     FAILED=1
 fi
 
+# s5: both prompts name reports after the plan file. A title-derived name dropped a
+# route slug's timestamp, so bin/jsb-parity-watch never saw the done report.
+for s5_prompt in "$SCRIPT_DIR/automouse/prompt-impl" "$PROMPT"; do
+    s5_name=$(basename "$s5_prompt")
+    if grep -qF '`<plan-name>` is `$PLAN_FILE` without `.md`' "$s5_prompt" \
+       && ! grep -qE -- '-(done|skipped|error)-<slug>' "$s5_prompt"; then
+        echo "ok: s5-report-names-use-plan-file ($s5_name)"
+    else
+        echo "FAIL: s5-report-names-use-plan-file — $s5_name must name reports after \$PLAN_FILE"
+        FAILED=1
+    fi
+done
+
 # ---------------------------------------------------------------------------
 # Group f — postplan_no_worktree_dispose_if_merged (stubbed collaborators)
 # ---------------------------------------------------------------------------

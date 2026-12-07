@@ -16,8 +16,9 @@ import os
 import sys
 
 from harness.statefile import safe_slug
+from harness import astclosure
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # Prompt-defining sources per arm, relative to the harness root (tools/postplan-harness).
 # runner.py is deliberately absent: it changes on every harness PR and would void
 # the cache for edits that never touch a prompt.
@@ -31,15 +32,13 @@ REVIEW_SOURCE_FILES = (
     "harness/gate_backtest.py",
     "harness/verdictcache.py",
 )
-FIDELITY_SOURCE_FILES = (
-    "harness/fidelity.py",
-    "harness/fidelity_delta.py",
-    "harness/llm_calls.py",
-    "harness/schemas.py",
-    "harness/reviewcache.py",
-    "harness/classify.py",
-    "harness/rules_budget_carveout.py",
-)
+# Fidelity roots hash whole (AST-normalized); astclosure hashes every harness name they
+# reach. reviewcache.py is no root: only file_delta, subset_diff and per_file_patch_ids
+# reach the reviewer, through fidelity_delta. SCHEMA_VERSION versions the self-hash code.
+FIDELITY_ROOT_MODULES = ("fidelity", "fidelity_delta", "rules_budget_carveout")
+# Used only after the verdict is written (remediate, compose_sticky): never walked.
+FIDELITY_POST_VERDICT_MODULES = ("fidelity_filefix", "hold_text")
+FIDELITY_SOURCE_FILES = tuple(f"harness/{m}.py" for m in FIDELITY_ROOT_MODULES)
 # Repo-relative docs each arm's reviewer reads; runner._harness_versions reads them at master_sha.
 REVIEW_DOC_PATHS = (
     ".claude/review-shared/_review-agents.md",
@@ -123,6 +122,18 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def strip_last_verified(text: str) -> str:
+    """Drop `last_verified:` lines inside the leading `---` frontmatter; every other byte counts."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        return text
+    for end in range(1, len(lines)):
+        if lines[end].rstrip("\r\n") == "---":
+            head = [ln for ln in lines[1:end] if not ln.startswith("last_verified:")]
+            return "".join([lines[0], *head, *lines[end:]])
+    return text  # unterminated frontmatter: hash as-is
+
+
 def _arm_hash(tag, harness_root, sources, doc_paths, doc_texts, extra_lines) -> str:
     """sha256 over one arm's inputs; "" (fail closed) when a source is unreadable or no doc read."""
     texts = doc_texts or {}
@@ -166,11 +177,19 @@ def review_version_hash(harness_root, doc_texts) -> str:
 
 def fidelity_version_hash(harness_root, procedure_text, doc_texts) -> str:
     """Fidelity arm and delta anchor: fidelity's prompt path, the pr-ready-phase6 agent def
-    (its model pin rides with the file), the procedure text and the docs it names."""
+    (its model pin rides with the file), the procedure text and the docs it names. The code
+    half is the AST closure; frontmatter `last_verified:` lines never count."""
     if not procedure_text:
         return ""
-    return _arm_hash(FIDELITY_ARM_TAG, harness_root, FIDELITY_SOURCE_FILES, FIDELITY_DOC_PATHS,
-                     doc_texts, [f"procedure:{_sha256(procedure_text.encode())}"])
+    code = astclosure.closure_digest(harness_root, FIDELITY_ROOT_MODULES,
+                                     FIDELITY_POST_VERDICT_MODULES)
+    if not code:
+        return ""
+    docs = {rel: None if text is None else strip_last_verified(text)
+            for rel, text in (doc_texts or {}).items()}
+    procedure = strip_last_verified(procedure_text)
+    return _arm_hash(FIDELITY_ARM_TAG, harness_root, (), FIDELITY_DOC_PATHS, docs,
+                     [f"code:{code}", f"procedure:{_sha256(procedure.encode())}"])
 
 
 def make_key(*, diff_id, plan_hash, review_version, fidelity_version, pr_title, file_list) -> dict:

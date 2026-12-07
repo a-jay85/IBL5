@@ -315,12 +315,18 @@ usage_paused_hold_live() {
 # usage_marker_find <runner> <cwd>: prints the newest marker sid whose runner and
 # resume_cwd both match; nothing (rc 1) when none does.
 usage_marker_find() {
-    local runner="${1:-}" cwd="${2:-}" dir sid
+    local runner="${1:-}" cwd="${2:-}" dir sid f row
+    local -a rows=()
     dir=$(usage_markers_dir)
     compgen -G "$dir/*.json" >/dev/null 2>&1 || return 1
-    sid=$(jq -rs --arg r "$runner" --arg c "$cwd" \
-        '[.[] | select(.runner == $r and .resume_cwd == $c)] | sort_by(.paused_at) | last | .session_id // empty' \
-        "$dir"/*.json 2>/dev/null)
+    # One jq call per marker, so a truncated file drops only its own row.
+    for f in "$dir"/*.json; do
+        row=$(jq -c '.' "$f" 2>/dev/null) || continue
+        rows+=("$row")
+    done
+    [ "${#rows[@]}" -gt 0 ] || return 1
+    sid=$(printf '%s\n' "${rows[@]}" | jq -rs --arg r "$runner" --arg c "$cwd" \
+        '[.[] | select(.runner == $r and .resume_cwd == $c)] | sort_by(.paused_at) | last | .session_id // empty') || return 1
     [ -n "$sid" ] || return 1
     printf '%s\n' "$sid"
 }
@@ -328,11 +334,13 @@ usage_marker_find() {
 # usage_paused_worktrees: prints the resume_cwd of every post-plan-now marker, one per
 # line. Nothing when no post-plan run is paused.
 usage_paused_worktrees() {
-    local dir
+    local dir f
     dir=$(usage_markers_dir)
     compgen -G "$dir/*.json" >/dev/null 2>&1 || return 0
-    jq -rs '.[] | select(.runner == "post-plan-now") | .resume_cwd // empty' \
-        "$dir"/*.json 2>/dev/null
+    # One jq call per marker, so a truncated file drops only its own row.
+    for f in "$dir"/*.json; do
+        jq -r 'select(.runner == "post-plan-now") | .resume_cwd // empty' "$f" 2>/dev/null || continue
+    done
     return 0
 }
 
@@ -500,11 +508,18 @@ usage_marker_reset_runaway() {
 }
 
 # usage_markers_sorted: sids in drain order (priority asc, then paused_at asc).
+# One jq call per marker, so a truncated file drops only its own row.
 usage_markers_sorted() {
-    local dir
+    local dir f row
+    local -a rows=()
     dir=$(usage_markers_dir)
     compgen -G "$dir/*.json" >/dev/null 2>&1 || return 0
-    jq -rs 'sort_by(.priority, .paused_at) | .[].session_id' "$dir"/*.json 2>/dev/null
+    for f in "$dir"/*.json; do
+        row=$(jq -c '{p: .priority, t: .paused_at, s: .session_id}' "$f" 2>/dev/null) || continue
+        rows+=("$row")
+    done
+    [ "${#rows[@]}" -gt 0 ] || return 0
+    printf '%s\n' "${rows[@]}" | jq -rs 'sort_by(.p, .t) | .[].s'
 }
 
 # ------------------------------------------------------------ 2d drain token
@@ -637,7 +652,7 @@ usage_argv_save() {
     dir="$(usage_state_dir)/runs"
     mkdir -p "$dir" 2>/dev/null
     jq -n '$ARGS.positional' --args -- "$@" > "$dir/$sid.argv.tmp.$$" 2>/dev/null \
-        && mv "$dir/$sid.argv.tmp.$$" "$dir/$sid.argv"
+        && mv "$dir/$sid.argv.tmp.$$" "$dir/$sid.argv"  # jq-multi-file-ok: --args passes values, jq opens no input file
 }
 
 # usage_argv_load <sid>: argv NUL-separated. Read with `while IFS= read -r -d '' a`.

@@ -20,6 +20,10 @@ PCW_MAX_PER_TICK=3     # PRs handed to one pr-cycle run (also its --max-ready)
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
 PCW_STRIKE_CAP=2       # no-op rescues per (PR, head SHA) before the tick stops relaunching
 # shellcheck disable=SC2034  # read by bin/pr-cycle-tick
+PCW_RESCUE_CHAIN_CAP=2 # red-CI rescues per chain before the tick stops and DMs once
+# shellcheck disable=SC2034  # read by bin/pr-cycle-tick
+PCW_HALT_BACKOFF_S=7200 # no launch for 2 h after a run halted before Stage 1 fired
+# shellcheck disable=SC2034  # read by bin/pr-cycle-tick
 # A launched worker's result file is overdue after 180 min: post-plan-fleet --wait tops out
 # at 7200 s and each session at timeout 5400, plus Stage 2 and launchd start-up margin.
 PCW_PENDING_MAX_AGE_S=10800
@@ -400,6 +404,76 @@ pcw_add_strike() {     # <dir> <pr> <key> [<sha>]: writes "<key> <count+1>" and 
     n=$(( $(pcw_strike_count "$1" "$2" "$3" "${4:-}") + 1 ))
     _pcw_write "$1/strikes/$2" "$3 $n" && printf '%s\n' "$n"
 }
+# rescue-chain/<pr> holds "<n> <head> <plan> <await> <inflight> <dm>": n red-CI rescues on the
+# current chain, the head the chain owns, the plan hash (pcw_plan_hash), await=1 when a settled
+# rescue may have pushed (the next head and plan the tick sees are its own), inflight = the head
+# of a launched red-CI rescue, "~<head>" for a conflict rescue, or "-", and dm=1 once the cap DM
+# went out. An outside push or a plan change starts a new chain.
+_pcw_chain_read() {   # <file>: the six fields, defaults for a missing or garbled file
+    local n="" h="" p="" a="" i="" d=""
+    if [[ -f "$1" ]]; then read -r n h p a i d < "$1" || true; fi
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    printf '%s %s %s %s %s %s\n' "$n" "${h:--}" "${p:--}" "${a:-0}" "${i:--}" "${d:-0}"
+}
+pcw_chain_count() {   # <dir> <pr> <head> <plan> [write]: prints the rescues on the current chain
+    local f="$1/rescue-chain/$2" n h p a i d
+    read -r n h p a i d <<< "$(_pcw_chain_read "$f")"
+    if [[ "$i" == "-" ]]; then
+        if [[ "$a" == 1 ]]; then h="$3"; p="$4"; a=0; fi
+        if [[ "$h" != "$3" || "$p" != "$4" ]]; then n=0; h="$3"; p="$4"; d=0; fi
+    fi
+    if [[ "${5:-}" == write ]]; then _pcw_write "$f" "$n $h $p $a $i $d"; fi
+    printf '%s\n' "$n"
+}
+pcw_chain_launch() {  # <dir> <pr> <head> <kind>: a rescue launched on <head>
+    local f="$1/rescue-chain/$2" n h p a i d mark="$3"
+    if [[ "$4" == DIRTY ]]; then
+        [[ -f "$f" ]] || return 0      # a conflict rescue never opens a chain
+        mark="~$3"
+    fi
+    read -r n h p a i d <<< "$(_pcw_chain_read "$f")"
+    _pcw_write "$f" "$n $3 $p 0 $mark $d"
+}
+pcw_chain_settle() {  # <dir> <pr> <head> <ran>: settle the launch on <head>
+    local f="$1/rescue-chain/$2" n h p a i d
+    [[ -f "$f" ]] || return 0
+    read -r n h p a i d <<< "$(_pcw_chain_read "$f")"
+    case "$i" in
+        "$3") if [[ "$4" == 1 ]]; then n=$((n + 1)); a=1; fi ;;
+        "~$3") if [[ "$4" == 1 ]]; then a=1; fi ;;      # conflict rescue: own push, not counted
+        *) return 0 ;;
+    esac
+    _pcw_write "$f" "$n $h $p $a - $d"
+}
+pcw_chain_dm_due() {  # <dir> <pr>: 0 while the current chain's cap DM has not gone out
+    local n h p a i d
+    read -r n h p a i d <<< "$(_pcw_chain_read "$1/rescue-chain/$2")"
+    [[ "$d" != 1 ]]
+}
+pcw_chain_mark_dm() { # <dir> <pr>
+    local f="$1/rescue-chain/$2" n h p a i d
+    read -r n h p a i d <<< "$(_pcw_chain_read "$f")"
+    _pcw_write "$f" "$n $h $p $a $i 1"
+}
+pcw_plan_hash() {     # <branch>: git blob id of ~/claude-plans/<branch>.md, or "none"
+    local f="${HOME:-}/claude-plans/$1.md"
+    if [[ -f "$f" ]]; then git hash-object -- "$f" 2>/dev/null || printf 'none\n'; else printf 'none\n'; fi
+}
+# halt-backoff holds "<until-epoch>". A run that halted before Stage 1 fired arms it and the
+# tick launches nothing until then. A further halt re-arms it silently; a fired rescue clears it.
+pcw_halt_backoff_until() {   # <dir>: the until-epoch, 0 when none or unreadable
+    local u=""
+    if [[ -f "$1/halt-backoff" ]]; then read -r u < "$1/halt-backoff" || true; fi
+    [[ "$u" =~ ^[0-9]+$ ]] || u=0
+    printf '%s\n' "$u"
+}
+pcw_halt_backoff_arm() {     # <dir> <now>: 0 when this starts a backoff, 1 when it re-arms one
+    local fresh=0
+    [[ -f "$1/halt-backoff" ]] && fresh=1
+    _pcw_write "$1/halt-backoff" "$(( $2 + PCW_HALT_BACKOFF_S ))"
+    return "$fresh"
+}
+pcw_halt_backoff_clear() { rm -f "$1/halt-backoff"; }
 # gate-reruns/<pr> holds "<head-sha> <n>": gate-timeout reruns issued for that head. A new
 # head SHA resets the count, because the gate re-runs on its own for a new push.
 pcw_gate_rerun_count() { _pcw_keyed_count "$1/gate-reruns/$2" "$3"; }   # <dir> <pr> <sha>
@@ -608,7 +682,7 @@ pcw_prune() {
     for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
              "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
              "$dir"/dm-stuck/* \
-             "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/*; do
+             "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/* "$dir"/rescue-chain/*; do
         [[ -f "$f" ]] || continue
         grep -qxF "$(basename "$f")" <<< "$open" || rm -f "$f"
     done

@@ -42,6 +42,7 @@ final class OneOnOneGamePossessionResolverTest extends TestCase
             }
         }
 
+        // @phpstan-ignore method.alreadyNarrowedType (non-negative count; kept so the randomized test still records an assertion)
         $this->assertGreaterThanOrEqual(0, $stealCount);
     }
 

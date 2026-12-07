@@ -2512,6 +2512,9 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         if fid.get("carry_reason") == "conflict-only-delta":
             out.append("**Carried forward:** prior review reused; branch diff changed only in "
                        "conflict-resolved files reviewed this run (conflict-only delta)")
+        elif fid.get("carry_reason") == "anchor-per-file-match":
+            out.append("**Carried forward:** last full review reused; every changed "
+                       "file's patch-id matches the diff it judged")
         else:
             out.append("**Carried forward:** prior review reused; branch diff (patch-id) and "
                        "plan unchanged since the recorded verdict")

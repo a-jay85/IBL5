@@ -7,7 +7,9 @@ fail-closed eligibility predicate, the delta packet and prompt, and the bounded 
 
 Fail-closed is the invariant. Every exception, parse miss, stale record, moved tree or
 threshold breach declines with a logged reason and the runner runs the unchanged full
-reviewer. No branch skips review, and no delta verdict is cached or carried forward.
+reviewer. The one path that skips the reviewer is the anchor reuse: when every per-file
+patch-id equals the anchor's and the anchor's verdict file still matches, the anchor verdict
+is carried forward. No delta verdict and no anchor reuse enters the review cache.
 
 The module imports nothing from `runner.py`.
 """
@@ -45,10 +47,11 @@ DECLINE_REASONS = (
     "not-live", "no-plan-hash", "no-diff-id", "no-state-dir", "no-record",
     "pr-mismatch", "version-changed", "plan-changed", "anchor-verdict-unusable",
     "anchor-ids-missing", "sticky-missing", "sticky-mismatch", "sticky-plan-mismatch",
-    "delta-cap", "current-ids-missing", "no-delta", "scope-changed", "gate-surface",
+    "delta-cap", "current-ids-missing", "scope-changed", "gate-surface",
     "unplanned-path", "too-many-files", "too-large", "delta-ratio", "no-plan-sections",
     "plan-unreadable", "packet-failed", "spawn-failed", "verdict-unparsed",
-    "verdict-unwritable")
+    "verdict-unwritable", "reuse-verdict-missing", "reuse-verdict-stale",
+    "reuse-verdict-mismatch", "reuse-no-blockers")
 
 PURPOSE = "plan-fidelity-delta-review"
 PACKET_NAME = "fidelity-packet-delta"
@@ -285,7 +288,7 @@ def eligibility(*, live, state_dir, record, pr_number, version, plan_hash, diff_
         return None, "current-ids-missing"
     delta = reviewcache.file_delta(anchor["per_file_ids"], current_per_file_ids)
     if not delta:
-        return None, "no-delta"
+        return {"reuse": True, "anchor": anchor}, None
     if any(p not in anchor["per_file_ids"] or p not in current_per_file_ids for p in delta):
         return None, "scope-changed"
     if gate_paths(delta):
@@ -350,6 +353,39 @@ def keyed_anchor_findings(findings):
 def anchor_blocker_count(findings):
     """Number of anchor blockers; the same keys build_delta_packet hands the reviewer."""
     return keyed_anchor_findings(findings)[1]
+
+
+# A no-delta match: every file's patch-id (context lines included) equals the anchor's, so
+# the diff under review is the one the anchor verdict judged.
+ANCHOR_REUSE_REASON = "anchor-per-file-match"
+
+
+def _reuse_anchor(anchor, pr_number, log, diff_id):
+    """(verdict, "", info) reusing the anchor verdict, or None so the full review runs.
+
+    Fails closed: remediation reads the MISSING items from the verdict file, so the file on
+    disk must be usable, stamped with the anchor's reviewed tree, and parse to the anchor
+    verdict. A NOT READY anchor must carry countable blockers.
+    """
+    def _decline(reason):
+        log(f"phase5.5 fidelity: delta declined ({reason})")
+        return None
+
+    path = fidelity.verdict_path(pr_number)
+    if not fidelity.verdict_file_usable(path):
+        return _decline("reuse-verdict-missing")
+    if fidelity.read_reviewed_tree(path) != anchor["reviewed_tree"]:
+        return _decline("reuse-verdict-stale")
+    verdict = fidelity.parse_verdict(path)
+    if verdict != anchor["verdict"]:
+        return _decline("reuse-verdict-mismatch")
+    if verdict == "NOT READY" and anchor_blocker_count(anchor["findings"]) == 0:
+        return _decline("reuse-no-blockers")
+    log(f"phase5.5 fidelity: review: carried forward (patch-id {diff_id[:12]}) "
+        f"({ANCHOR_REUSE_REASON}: anchor {anchor['run_id']}; "
+        "every per-file patch-id matches the anchor)")
+    return verdict, "", {"carried_forward": True, "carry_reason": ANCHOR_REUSE_REASON,
+                         "carried_from": anchor["run_id"]}
 
 
 def match_restatements(reply, blockers):
@@ -469,6 +505,8 @@ def attempt(llm, out_dir, worktree, gh, plan, diff, pr_body, pr_number, master_s
         plan_text=plan_text, current_diff=diff)
     if reason:
         return _decline(reason)
+    if ctx.get("reuse"):
+        return _reuse_anchor(ctx["anchor"], pr_number, log, diff_id)
 
     try:
         packet = build_delta_packet(
@@ -567,6 +605,15 @@ def _record_outcome(state_dir, slug, fid, *, pr_number, run_id, version, diff, f
         log("phase5.5 fidelity: delta record: skipped (no state dir)")
         return
     if fid.get("carried_forward"):
+        # A reused anchor verdict that remediation then acted on no longer matches the tree.
+        reuse_remediated = (fid.get("carry_reason") == ANCHOR_REUSE_REASON
+                            and not _body_only_rounds(fid)
+                            and bool(fid.get("remediation_sha") or fid.get("rounds_completed")
+                                     or fid.get("rounds")))
+        if reuse_remediated:
+            clear_record(state_dir, slug)
+            log("phase5.5 fidelity: delta record: cleared (remediated after anchor reuse)")
+            return
         log("phase5.5 fidelity: delta record: kept (carried forward)")
         return
 

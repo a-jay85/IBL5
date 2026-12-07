@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -140,3 +140,13 @@ The Consequences bullet "an idle tick costs a handful of `gh` reads and no Claud
 Once the step's PR and checklist checks pass, its `run_session` function runs `claude -p --model claude-sonnet-5-5` with `--max-budget-usd 1.00`. That session edits a copy of the owner's memory dir. The step copies back only validated `.md` edits, then ticks the row's box on the after-merge checklist. Each row gets its own session, so one tick can start more than one. A stop file ends the tick before this sweep, and a `--dry-run` tick starts no session.
 
 A rescue still starts no session on an idle tick. The tick exits on an empty qualifying set before it calls `bin/pr-cycle` and that worker's `_auth_probe`.
+
+## Update 2026-12-03: red-CI rescue chain cap and halt backoff
+
+A red-CI rescue that pushes a fix gets a new patch-id, so the retry key never capped a chain of rescues on one PR. The tick now counts red-CI rescues per chain in `rescue-chain/<pr>`. `PCW_RESCUE_CHAIN_CAP` is 2. When a red PR's chain already holds 2 rescues, the tick skips the third launch with the log line `red-CI rescue chain cap (<n> rescues; head <sha7>)` and sends one DM per chain.
+
+The tick tells a rescue's own push from anyone else's push. After a rescue settles, the first head and plan hash the tick sees belong to that rescue, and the chain adopts them. This holds for a conflict rescue too: a DIRTY launch marks an open chain, and its push keeps the red count, but it never opens a chain and never adds to the count. The tick observes every open PR that has a chain on every tick, so a push made while CI is pending or green is adopted too. A later head or a change to `~/claude-plans/<branch>.md` that no settled rescue explains starts a new chain at 0.
+
+A `not-fired - halt` result means the pr-cycle run stopped before Stage 1 fired, so no PR got a rescue. Such a row used to take a strike on every PR in the run. It now takes none. The tick writes the run-level `halt-backoff` file instead and launches nothing for 2 hours (`PCW_HALT_BACKOFF_S`). One DM goes out when a backoff starts. When the backoff ends, the next qualifying tick launches one run. If that run halts too, the tick re-arms the file with no new DM. A fired rescue clears the file. `not-fired - not-selected` and every other result keep their strike.
+
+When the tick's usage read fails, it still falls back to `zone=normal`, and it now logs why first: the `usage_fetch` exit code, an empty body, or a stale cache that `usage_blind_trust` refused. `PR_CYCLE_TICK_USAGE_FETCH_CMD` replaces `usage_fetch` for tests.

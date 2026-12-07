@@ -102,6 +102,8 @@ ibl5/*.plb
 
 # Bug-pipeline hunter scratch (bin/bug-pipeline-tick writes hunt-result.json into the worktree)
 ibl5/.bug-pipeline/
+# CI-autofix scratch at the worktree root (ci-failure.log, ci-failure-full.log, prompt files)
+/.bug-pipeline/
 
 # Compiled post-plan harness — runtime/real-data artifacts, never committed
 tools/postplan-harness/out/

@@ -113,5 +113,129 @@ cikey abc
 check "a non-number exits 2" is_rc 2
 check "no gh run view on bad args" test ! -e "$FX/gh-runs"
 
+cifilter() { "$REPO/bin/pr-ci-key" --filter <"$FX/gh-log" >"$FX/out" 2>"$FX/err"; RC=$?; }
+
+# filter_trims_to_failed_step: two jobs, gh step column UNKNOWN STEP; each job trims to its own failed step.
+setup_case filter_trims_to_failed_step
+J1=$'lint\tUNKNOWN STEP\t2026-12-06T10:00:00.0Z '; J2=$'phpunit\tUNKNOWN STEP\t2026-12-06T10:00:01.0Z '
+{ printf '%s%s\n' "$J1" '##[group]Run setup' "$J1" 'setup noise line' "$J1" '##[endgroup]' \
+    "$J1" '##[group]Run shellcheck' "$J1" 'FAIL lint-x' "$J1" '##[error]Process completed with exit code 1.'
+  printf '%s%s\n' "$J2" '##[group]Run composer install' "$J2" 'composer noise line' "$J2" '[command]/usr/bin/git fetch' \
+    "$J2" '##[endgroup]' "$J2" '##[group]Run phpunit' "$J2" 'ok 1 - passing case' "$J2" 'PASS tests/ATest.php' \
+    "$J2" '  ✓ renders the page' "$J2" '' "$J2" 'FAIL tests/BTest.php' "$J2" '##[error]Process completed with exit code 1.'
+  printf 'phpunit\tUNKNOWN STEP\t2026-12-06T10:00:02.5Z\n'; } > "$FX/gh-log"
+cifilter
+check "exits 0" is_rc 0
+check "job 1 earlier step trimmed" not_has_text 'setup noise line' "$FX/out"
+check "job 2 earlier step trimmed" not_has_text 'composer noise line' "$FX/out"
+check "ok line dropped" not_has_text 'ok 1 - passing case' "$FX/out"
+check "PASS line dropped" not_has_text 'PASS tests/ATest.php' "$FX/out"
+check "check-mark line dropped" not_has_text 'renders the page' "$FX/out"
+check "timestamp-only line dropped" not_has_text '02.5Z$' "$FX/out"
+check "job 1 FAIL kept" has_text 'FAIL lint-x' "$FX/out"
+check "job 2 FAIL kept" has_text 'FAIL tests/BTest.php' "$FX/out"
+check "##[error] kept" has_text '##\[error\]Process completed' "$FX/out"
+check "kept lines verbatim" has_text $'^phpunit\tUNKNOWN STEP\t2026-12-06T10:00:01.0Z FAIL tests/BTest.php$' "$FX/out"
+
+# filter_keeps_fail_groups: shaped like run 47791215288; two FAIL harness groups precede the single ##[error].
+setup_case filter_keeps_fail_groups
+P=$'Shell harnesses\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$P" '##[group]Run shell harnesses' "$P" '##[group]test-alpha (ok, 3s)' "$P" '  ok: alpha case' "$P" '##[endgroup]' \
+  "$P" '##[group]test-beta (FAIL rc=1, 51s)' "$P" '  FAIL beta case one' "$P" '##[endgroup]' \
+  "$P" '##[group]test-gamma (FAIL rc=1, 2s)' "$P" '  FAIL gamma case two' "$P" '##[endgroup]' \
+  "$P" '##[group]test-delta (ok, 1s)' "$P" '  ok: delta case' "$P" '##[endgroup]' \
+  "$P" '##[error]Process completed with exit code 1.' > "$FX/gh-log"
+cifilter
+check "first FAIL group body kept" has_text 'FAIL beta case one' "$FX/out"
+check "second FAIL group body kept" has_text 'FAIL gamma case two' "$FX/out"
+check "FAIL group header kept" has_text 'test-beta (FAIL rc=1' "$FX/out"
+check "passing group header dropped" not_has_text 'test-delta (ok' "$FX/out"
+check "ok: line dropped" not_has_text 'ok: delta case' "$FX/out"
+
+# filter_failure_summary: the PHPUnit step's FAILURE SUMMARY block survives.
+setup_case filter_failure_summary
+Q=$'PHPUnit\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$Q" '##[group]Run composer install' "$Q" 'Installing dependencies' "$Q" '##[endgroup]' \
+  "$Q" '##[group]Run vendor/bin/phpunit' "$Q" 'There was 1 failure:' "$Q" '1) Ibl5\Tests\FooTest::testBar' \
+  "$Q" 'Failed asserting that false is true.' "$Q" 'FAILURES!' "$Q" '========== FAILURE SUMMARY ==========' \
+  "$Q" '##[error]Process completed with exit code 1.' > "$FX/gh-log"
+cifilter
+check "FAILURE SUMMARY kept" has_text 'FAILURE SUMMARY' "$FX/out"
+check "assertion message kept" has_text 'Failed asserting that false is true.' "$FX/out"
+check "install step trimmed" not_has_text 'Installing dependencies' "$FX/out"
+
+# filter_no_anchor_keeps_job: no FAIL or ##[error] line; the whole job minus noise.
+setup_case filter_no_anchor_keeps_job
+R=$'lint\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$R" 'Runner image ubuntu-24.04' "$R" '##[group]Run checkout' "$R" 'checking out files' "$R" '##[endgroup]' \
+  "$R" '##[group]Run lint' "$R" 'something odd happened' "$R" 'ok 1 - fine' > "$FX/gh-log"
+cifilter
+check "job start kept" has_text 'Runner image ubuntu-24.04' "$FX/out"
+check "earlier step kept" has_text 'checking out files' "$FX/out"
+check "ok line dropped" not_has_text 'ok 1 - fine' "$FX/out"
+check "group marker dropped" not_has_text '##\[group\]' "$FX/out"
+
+# filter_near_miss_lines_kept: plain lines (no tabs), shaped like the bug-pipeline stub log.
+setup_case filter_near_miss_lines_kept
+printf '%s\n' 'not ok 3 - tap failure' 'okay this broke' 'PASSWORD reset failed' 'ok 4 - fine' > "$FX/gh-log"
+cifilter
+check "TAP not ok kept" has_text 'not ok 3 - tap failure' "$FX/out"
+check "okay prose kept" has_text 'okay this broke' "$FX/out"
+check "PASSWORD prose kept" has_text 'PASSWORD reset failed' "$FX/out"
+check "plain ok line dropped" not_has_text 'ok 4 - fine' "$FX/out"
+
+# filter_keeps_tab_led_messages: a message may hold tabs (a Go stack frame); it is not blank.
+setup_case filter_keeps_tab_led_messages
+S=$'engine\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$S" '##[group]Run go test' "$S" 'FAIL engine' "$S" $'\t/src/engine/sim.go:42' \
+  "$S" $'  \tindented tab frame' > "$FX/gh-log"
+cifilter
+check "tab-led message kept" has_text 'sim.go:42' "$FX/out"
+check "space-then-tab message kept" has_text 'indented tab frame' "$FX/out"
+
+# filter_all_noise_never_empty: every line is noise, so the raw input comes back whole.
+setup_case filter_all_noise_never_empty
+printf '%s\n' 'ok 1 - a' 'ok 2 - b' > "$FX/gh-log"
+cifilter
+check "all-noise input printed whole" is_out $'ok 1 - a\nok 2 - b'
+
+# log_mode: same failed run as the key; FULL-LOG line, byte-identical full log, filtered body.
+setup_case log_mode
+red phpunit 47800000001 > "$FX/gh-checks"
+G=$'phpunit\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$G" '##[group]Run vendor/bin/phpunit' "$G" 'ok 1 - passing case' "$G" 'FAIL tests/BTest.php' \
+  "$G" '##[error]Process completed with exit code 1.' > "$FX/gh-log"
+TMPDIR="$FX" cikey --log 4600
+check "exits 0" is_rc 0
+check "line 1 names the full log" has_text '^FULL-LOG: ' "$FX/out"
+full=$(sed -n '1s/^FULL-LOG: //p' "$FX/out")
+check "full log is the raw gh log" cmp -s "$full" "$FX/gh-log"
+check "body drops ok line" not_has_text 'ok 1 - passing case' "$FX/out"
+check "body keeps FAIL line" has_text 'FAIL tests/BTest.php' "$FX/out"
+check "fetched the failed run" has_text 47800000001 "$FX/gh-runs"
+
+# log_mode_no_failed_check: exit 1, nothing printed, no log fetched.
+setup_case log_mode_no_failed_check
+echo '[]' > "$FX/gh-checks"
+cikey --log 101
+check "no failed check exits 1" is_rc 1
+check "prints nothing" test ! -s "$FX/out"
+check "no gh run view" test ! -e "$FX/gh-runs"
+
+# rejects_new_flag_forms: each bad form exits 2 before any gh run view.
+setup_case rejects_new_flag_forms
+cikey --log
+check "--log without N exits 2" is_rc 2
+check "--log without N names the rule" has_text 'log takes exactly one PR number' "$FX/err"
+cikey --log abc
+check "--log non-number exits 2" is_rc 2
+check "--log non-number names the rule" has_text 'argument must be a PR number' "$FX/err"
+cikey --bogus
+check "unknown flag exits 2" is_rc 2
+"$REPO/bin/pr-ci-key" --filter extra </dev/null >"$FX/out" 2>"$FX/err"; RC=$?
+check "--filter with an argument exits 2" is_rc 2
+check "--filter extra names the rule" has_text 'filter takes no other arguments' "$FX/err"
+check "no gh run view on bad flags" test ! -e "$FX/gh-runs"
+
 echo "== $PASS passed, $FAIL failed =="
 exit $(( FAIL > 0 ? 1 : 0 ))

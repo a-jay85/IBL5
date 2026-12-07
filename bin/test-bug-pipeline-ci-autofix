@@ -614,6 +614,32 @@ bpt_log_has "$STUB/wt/fix-log2/.bug-pipeline" ci-failure.log \
 bpt_log_has "$STUB/wt/fix-log2/.bug-pipeline" ci-failure.log \
     "Failing checks: phpunit" "r-log-2: header names the failing check even without a run"
 
+# r-log-3 — the collected log is filtered by bin/pr-ci-key --filter, THEN tail-capped, and the
+# full raw log lands beside it. The raw log is over the 40000-byte cap with its only FAIL line
+# first, so a cap-only collector loses the FAIL line and keeps the passing lines.
+bpt_reset
+sha="$(bpt_add_wt "fix-log3")"
+bpt_set_gh_pr_list_ci "42 fix-log3 $sha"
+bpt_set_gh_pr_checks_for 42 "FAILURE phpunit"
+log3="FAIL tests/BarTest.php::testBaz"
+for i in $(seq 1 1200); do log3+=$'\n'"ok $i - passing test with a long descriptive name"; done
+log3+=$'\n##[error]Process completed with exit code 1.'
+bpt_set_gh_run_log 987654321 "$log3"
+export STUB_CI_AUTOFIX_MODE=1
+export STUB_CI_AUTOFIX_RESULT='{"result":"no_change","commit_sha":null,"changes":[],"reason":"stub"}'
+bpt_run
+unset STUB_CI_AUTOFIX_MODE STUB_CI_AUTOFIX_RESULT
+d3="$STUB/wt/fix-log3/.bug-pipeline"
+bpt_expect_eq "r-log-3: exit 0" 0 "$BPT_RC"
+bpt_log_has "$d3" ci-failure.log "FAIL tests/BarTest.php::testBaz" "r-log-3: FAIL line survives filter-then-cap"
+bpt_log_has "$d3" ci-failure.log "##[error]Process completed" "r-log-3: ##[error] line kept"
+bpt_log_lacks "$d3" ci-failure.log "ok 1200 - passing" "r-log-3: passing-test lines filtered out"
+bpt_log_has "$d3" ci-failure.log "Full unfiltered log: " "r-log-3: header names the full log"
+bpt_log_has "$d3" ci-failure.log ".bug-pipeline/ci-failure-full.log" "r-log-3: header path is the sibling file"
+bpt_log_has "$d3" ci-failure-full.log "ok 1200 - passing" "r-log-3: full log keeps every raw line"
+bpt_log_has "$d3" ci-failure-full.log "FAIL tests/BarTest.php::testBaz" "r-log-3: full log keeps the FAIL line"
+bpt_log_lacks "$d3" ci-failure.log "Log filter failed" "r-log-3: the filter ran, no fallback marker"
+
 # ═══════════════════════════════════════════════════════════════════
 # LEDGER ROWS — ledger-gated dispatch (integration via bpt_run)
 # ═══════════════════════════════════════════════════════════════════

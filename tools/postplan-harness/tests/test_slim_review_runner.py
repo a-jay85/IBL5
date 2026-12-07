@@ -1,0 +1,336 @@
+"""The slim reviewer inside the runner: the hold at every arm site, the one DM, the issue.
+
+Live-shaped replay runs reuse the fakes from test_arm_verdict_gate.py and
+test_runner_replay.py. The DM command is a script that appends one line per call.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import types
+
+import pytest
+
+HARNESS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HARNESS_ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import runner
+from harness import slim_review
+from harness.state import TerminalState
+from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
+                                    _stateful_armed)
+from test_runner_replay import _LiveShapedGit, _actions, _run_live_shaped_with
+
+IMPORTANT_REPLY = ("VERDICT: NOT READY\nIMPORTANT:\n- `ibl5/a.php:3` SQL built by concat\n"
+                   "NITS:\n- `b.md:1` typo\n")
+NITS_REPLY = "VERDICT: READY\nIMPORTANT: none\nNITS:\n- `b.md:1` typo\n"
+
+
+def _dm_log(monkeypatch, tmp_path):
+    log = tmp_path / "dm.log"
+    script = tmp_path / "fake-dm"
+    script.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexit 0\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("HOLDREPEAT_DM_CMD", str(script))
+    return log
+
+
+def _dm_lines(log):
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _names(out):
+    return [a["action"] for a in _actions(out)]
+
+
+def _run(monkeypatch, tmp_path, reply, fx=None, extra=None):
+    fx = fx or _armable_fixture()
+    _live_stubs(monkeypatch, tmp_path, fx)
+    out = str(tmp_path / "out")
+    canned = {"slim-review": reply}
+    canned.update(extra or {})
+    res, llm = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit, fixture=fx,
+                                     canned_extra=canned)
+    return res, llm, out
+
+
+def test_important_finding_unarmed_one_dm(monkeypatch, tmp_path):
+    log = _dm_log(monkeypatch, tmp_path)
+    res, _llm, out = _run(monkeypatch, tmp_path, IMPORTANT_REPLY)
+    names = _names(out)
+    assert "pr_merge_auto" not in names, names
+    assert res.slim_review["important"] == ["`ibl5/a.php:3` SQL built by concat"]
+    assert res.terminal == TerminalState.SHIPPED_HELD
+    lines = _dm_lines(log)
+    assert len(lines) == 1, lines
+    assert "held PR #" in lines[0] and "1 important finding" in lines[0]
+    stickies = [a for a in _actions(out) if a["action"] == "pr_sticky_verdict"]
+    assert stickies and "· auto-merge held" in stickies[-1]["body"]
+    assert slim_review.hold_line(res.slim_review) in stickies[-1]["body"]
+
+
+def test_nit_only_arms(monkeypatch, tmp_path):
+    log = _dm_log(monkeypatch, tmp_path)
+    res, _llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
+    names = _names(out)
+    assert names.count("pr_merge_auto") >= 1, names
+    assert res.slim_review["nits"] == ["`b.md:1` typo"]
+    assert _dm_lines(log) == []
+    assert "followup_upsert" not in names
+    stickies = [a for a in _actions(out) if a["action"] == "pr_sticky_verdict"]
+    assert "<details><summary>Nits (1)" in stickies[-1]["body"]
+    assert "· auto-merge armed" in stickies[-1]["body"]
+
+
+def test_phase7_rearm_stays_unarmed_no_second_dm(monkeypatch, tmp_path):
+    log = _dm_log(monkeypatch, tmp_path)
+    fx = _armable_fixture(ci_fix_rewatch=[{"exit": 8, "failed": ["Tests and Analysis"]},
+                                          {"exit": 0, "failed": []}],
+                          head_trees=["a" * 40])
+    seen = []
+    real_rearm = runner._rearm_after_ci_fix
+
+    def spy(*a, **k):
+        d = real_rearm(*a, **k)
+        seen.append(d)
+        return d
+
+    monkeypatch.setattr(runner, "_rearm_after_ci_fix", spy)
+    res, _llm, out = _run(monkeypatch, tmp_path, IMPORTANT_REPLY,
+                          fx=fx, extra={"ci-fix": ["edits made"]})
+    assert seen, "the Phase 7 re-arm never ran"
+    assert res.rearm and res.rearm.get("outcome") in ("armed", "held"), res.rearm
+    names = _names(out)
+    assert "pr_merge_auto" not in names, names
+    assert len(_dm_lines(log)) == 1, _dm_lines(log)
+
+
+def _gh(sticky=None, raises=False):
+    gh = types.SimpleNamespace(calls=[])
+    gh.pr_merge_auto = lambda pr: gh.calls.append(pr)
+    gh.pr_auto_merge_armed = lambda pr: False
+
+    def body(pr):
+        if raises:
+            raise OSError("gh down")
+        return sticky
+    gh.pr_sticky_body = body
+    return gh
+
+
+def _arm(gh, pr, lines, verdict="READY"):
+    return runner._arm_open_pr(gh, pr, lines.append, verdict=verdict, source="t")
+
+
+def test_arm_open_pr_reads_slim_hold_line():
+    held = "x\n<!-- slim-review: v1 important=2 degraded=0 -->\nREADY\n<!-- pr-ready-verdict -->"
+    gh = _gh(held)
+    lines: list[str] = []
+    assert _arm(gh, 12, lines) is False
+    assert gh.calls == [], "an important finding on the sticky must keep the PR unarmed"
+
+    degraded = "<!-- slim-review: v1 important=0 degraded=1 -->\n<!-- pr-ready-verdict -->"
+    gh = _gh(degraded)
+    _arm(gh, 12, lines)
+    assert gh.calls == []
+
+    # The last hold line wins, and a tree move between runs changes nothing.
+    cleared = held + "\n<!-- slim-review: v1 important=0 degraded=0 -->\n"
+    gh = _gh(cleared)
+    _arm(gh, 12, lines)
+    assert gh.calls == [12]
+
+    # A sticky saved with CRLF line endings still holds.
+    gh = _gh(held.replace("\n", "\r\n"))
+    _arm(gh, 12, lines)
+    assert gh.calls == [], "a CRLF sticky must keep the hold"
+
+
+def test_clean_slim_seat_still_needs_a_passing_fidelity_verdict():
+    clean = "<!-- slim-review: v1 important=0 degraded=0 -->\nNOT READY\n<!-- pr-ready-verdict -->"
+    for verdict in ("NOT READY", None):
+        gh = _gh(clean)
+        lines: list[str] = []
+        assert _arm(gh, 12, lines, verdict=verdict) is False
+        assert gh.calls == [], verdict
+        assert any(f"plan-fidelity verdict {verdict or 'none'}" in ln for ln in lines), lines
+
+
+def test_slim_hold_disarms_an_armed_pr():
+    held = "<!-- slim-review: v1 important=1 degraded=0 -->\nREADY\n<!-- pr-ready-verdict -->"
+    gh = _gh(held)
+    gh.pr_auto_merge_armed = lambda pr: True
+    gh.disabled = []
+    gh.pr_disable_auto_merge = lambda pr: gh.disabled.append(pr)
+    _arm(gh, 12, [])
+    assert gh.disabled == [12] and gh.calls == []
+
+
+def test_sticky_without_slim_line_follows_the_fidelity_verdict():
+    conflict = ("## Conflict report\n\nresolved `a.php`\n\nREADY\n<!-- pr-ready-verdict -->")
+    gh = _gh(conflict)
+    lines: list[str] = []
+    _arm(gh, 7, lines)
+    assert gh.calls == [7]
+    gh = _gh(None)
+    _arm(gh, 7, lines)
+    assert gh.calls == [7]
+    gh = _gh(raises=True)
+    assert _arm(gh, 7, lines) is False
+    assert gh.calls == [], "a sticky read error holds (fail-closed)"
+    assert any("slim-hold: sticky unreadable; holding" in ln for ln in lines), lines
+
+
+def test_slim_review_step_makes_no_commit(monkeypatch, tmp_path):
+    marks: list[str] = []
+    real_run = slim_review.run
+
+    def spy(*a, **k):
+        marks.append("seat")
+        return real_run(*a, **k)
+
+    monkeypatch.setattr(runner.slim_review, "run", spy)
+    res, llm, out = _run(monkeypatch, tmp_path, IMPORTANT_REPLY)
+    assert marks == ["seat"]
+    argvs = [argv for purpose, argv in llm.tooled_argvs if purpose == slim_review.STAGE]
+    assert len(argvs) == 1
+    argv = " ".join(argvs[0])
+    denied = argvs[0][argvs[0].index("--disallowedTools") + 1].split(",")
+    # A literal list: reading DENIED_TOOLS here would follow a mutated tuple.
+    for tool in ("Bash", "Write", "Edit", "NotebookEdit", "Agent", "Skill"):
+        assert tool in denied, tool
+    assert "pr-slim-reviewer" in argv
+    # Every git write the run makes happens before the seat; none sits between the
+    # seat's review and the first sticky post.
+    acts = _actions(out)
+    names = [a["action"] for a in acts]
+    first_sticky = names.index("pr_sticky_verdict")
+    review_edit = max(i for i, n in enumerate(names[:first_sticky]) if n == "pr_edit_body")
+    between = names[review_edit:first_sticky]
+    for write in ("git_commit", "commit", "git_push", "push", "push_ff"):
+        assert write not in between, between
+
+
+def test_degraded_seat_holds_without_issue(monkeypatch, tmp_path):
+    log = _dm_log(monkeypatch, tmp_path)
+    res, _llm, out = _run(monkeypatch, tmp_path,
+                          {"raise": {"kind": "llm-tooled-timeout", "detail": "slow"}})
+    names = _names(out)
+    assert res.slim_review["degraded"]
+    assert "pr_merge_auto" not in names, names
+    assert "followup_upsert" not in names, names
+    lines = _dm_lines(log)
+    assert len(lines) == 1 and "did not complete" in lines[0], lines
+
+    # A reply the parser cannot read holds the same way.
+    res2 = types.SimpleNamespace(slim_review=None)
+    res2.slim_review = slim_review.parse("VERDICT: READY\nIMPORTANT: None of these\nNITS: none")
+    assert runner._slim_hold(_gh(), 1, res2, lambda m: None) is True
+
+
+def test_unfixed_findings_important_only(monkeypatch, tmp_path):
+    _dm_log(monkeypatch, tmp_path)
+    res, _llm, out = _run(monkeypatch, tmp_path, IMPORTANT_REPLY)
+    upserts = [a for a in _actions(out) if a["action"] == "followup_upsert"]
+    assert len(upserts) == 1
+    assert "SQL built by concat" in upserts[0]["body"]
+    assert "typo" not in upserts[0]["body"], "nits never go to the issue"
+
+    res2 = types.SimpleNamespace(slim_review=None)
+    res2.slim_review = {"verdict": "READY", "important": [], "nits": ["n"], "degraded": ""}
+    assert runner._unfixed_finding_items(res2, None) == []
+
+
+
+def _post_review_env(monkeypatch, delta):
+    """Stub the reviewed..head file list and the delta seat; return the delta calls."""
+    calls: list[list[str]] = []
+    real_run = runner.subprocess.run
+
+    def fake_run(argv, *a, **k):
+        if isinstance(argv, (list, tuple)) and "--name-only" in argv:
+            return types.SimpleNamespace(returncode=0, stdout="ibl5/fix.php\0", stderr="")
+        return real_run(argv, *a, **k)
+
+    def fake_delta(git, gh, llm, worktree, plan, files, log, *, tag, pr, master_context=""):
+        calls.append(list(files))
+        return dict(delta, files=list(files))
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_delta_files_review", fake_delta)
+    return calls
+
+
+def _state(rec, head="b" * 40):
+    git = types.SimpleNamespace(head=lambda: head)
+    res = types.SimpleNamespace(slim_review=rec)
+    return runner._slim_state(git, _gh(), None, ".", None, res, 12, lambda _m: None)
+
+
+def test_commit_after_slim_review_gets_a_delta_review(monkeypatch):
+    calls = _post_review_env(monkeypatch, {"important": 1, "degraded": False,
+                                           "findings": ["`ibl5/fix.php:2` new bug"]})
+    rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40}
+    st = _state(rec)
+    assert calls == [["ibl5/fix.php"]]
+    assert st["held"] is True and st["important"] == 1
+    assert rec["important"] == ["`ibl5/fix.php:2` new bug"]
+
+
+def test_clean_delta_review_moves_the_reviewed_head(monkeypatch):
+    calls = _post_review_env(monkeypatch, {"important": 0, "degraded": False, "findings": []})
+    rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40}
+    assert _state(rec)["held"] is False
+    assert rec["head"] == "b" * 40
+    assert _state(rec)["held"] is False and len(calls) == 1, "the same head is not re-reviewed"
+
+
+def test_unknown_reviewed_head_holds(monkeypatch):
+    _post_review_env(monkeypatch, {"important": 0, "degraded": False, "findings": []})
+    st = _state({"important": [], "nits": [], "degraded": None})
+    assert st["held"] is True and st["degraded"] is True
+
+
+HOLD_LINE = "<!-- slim-review: v1 important=1 degraded=0 -->"
+
+
+def test_mark_sticky_slim_held_keeps_marker_on_last_line():
+    from harness import fidelity
+    # The way fidelity.compose_sticky ends: details, a blank line, the verdict word, the marker.
+    body = ("## Verdict\n\nsome lines\n\n</details>\n\nREADY\n"
+            f"{fidelity.STICKY_MARKER}\n")
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    ret = runner._mark_sticky_slim_held(gh, 7, lambda m: None, 1, False)
+    assert written and ret == written[-1]
+    lines = [ln for ln in written[-1].split("\n") if ln.strip()]
+    assert lines[-1] == fidelity.STICKY_MARKER
+    assert lines[-2] == "READY"
+    assert lines[-3] == HOLD_LINE
+    assert fidelity.sticky_arming_verdict(written[-1]) == "READY"
+
+
+def test_mark_sticky_slim_held_marker_only_body():
+    from harness import fidelity
+    body = f"{fidelity.STICKY_MARKER}\n"
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    runner._mark_sticky_slim_held(gh, 7, lambda m: None, 1, False)
+    lines = [ln for ln in written[-1].split("\n") if ln.strip()]
+    assert lines == [HOLD_LINE, fidelity.STICKY_MARKER]
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+def test_terminal_seat_error_disarms_before_the_stop(monkeypatch, tmp_path, kind):
+    from harness.state import HarnessError
+
+    def boom(*a, **k):
+        raise HarnessError(kind, "seat stopped")
+
+    monkeypatch.setattr(runner.slim_review, "run", boom)
+    res, _llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
+    assert res.error_kind == kind
+    assert "pr_disable_auto_merge" in _names(out)

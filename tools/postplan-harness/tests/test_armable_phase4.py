@@ -26,11 +26,11 @@ STALE = "b" * 40
 
 def inputs(**kw):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), findings=[], unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
+                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
                 unresolved_findings=[], conflict_resolved=False, current_tree=TREE,
-                merge_danger_state="TWO-WAY", removed_guards_holds=[])
+                merge_danger_state="TWO-WAY")
     base.update(kw)
     return ArmInputs(**base)
 
@@ -281,19 +281,8 @@ def test_condition_14_is_additive():
     assert not d.armed and 12 in _held(d)
 
 
-def test_preexisting_finding_in_memory_and_clean_threads_arms():
-    """Mutation: revert the condition-(2) label filter => held on 2, fails."""
-    from harness.state import Finding
-    f = Finding("code-review", "A", "f.php", 1, "x", 85, label="pre-existing")
-    d = evaluate(inputs(findings=[f], unresolved_findings=[]))
-    assert d.armed
-    assert 11 not in _held(d)
-
-
 def test_condition_11_still_holds_on_label_token_from_shell():
     """The (11) grader never parses labels: any shell token still holds."""
-    from harness.state import Finding
-    f = Finding("code-review", "A", "f.php", 1, "x", 85, label="pre-existing")
-    d = evaluate(inputs(findings=[f], unresolved_findings=["unresolved-finding:85"]))
+    d = evaluate(inputs(unresolved_findings=["unresolved-finding:85"]))
     assert 11 in _held(d)
     assert not d.armed

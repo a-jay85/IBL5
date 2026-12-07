@@ -84,3 +84,23 @@ def test_review_depth_misplaced_marker_is_deep_both_twins():
     assert _shell_depth(_SG_AFTER_WHY_BODY) == "deep"
     assert depth_for_body(_SG_AFTER_WHY_BODY) == "deep"
     assert classify_depth(_SG_AFTER_WHY_BODY) == ("deep", "self-governing")
+
+
+def test_is_fix_title_moved():
+    from harness.review_depth import _is_fix_title
+    assert _is_fix_title({"title": "fix: a bug"}) is True
+    assert _is_fix_title({"title": "feat: x"}) is False
+
+
+def test_gates_for_moved():
+    import dataclasses
+    from harness.review_depth import gates_for
+    from harness.state import Classification
+    kw = {f.name: (False if f.type in ("bool", bool) else 0) for f in dataclasses.fields(Classification)
+          if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    c = Classification(**kw)
+    c.has_php, c.lines_php_changed, c.has_modified = True, 60, True
+    base = {"A": True, "A_core": True, "A_history": True, "A_comments": False,
+            "C": True, "D": False, "security": True}
+    assert gates_for(c) == base
+    assert gates_for(c, "deep") == {**base, "depth": "deep"}

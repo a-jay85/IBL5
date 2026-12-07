@@ -34,8 +34,7 @@ _TUPLE_FIELDS = ("exec_mutations_holding", "plan_hold_triggers", "plan_checks_ho
 def encode_inputs(inp) -> dict:
     """An `ArmInputs` as the JSON-ready `inputs` dict of a corpus record. `dep_state_lookup`
     becomes `dep_states` (one entry per `Depends-on:` number in the body, an exception stored
-    as UNKNOWN) plus `dep_default`; dataclasses become `asdict` output; tuples become lists;
-    `second_review_clears` keys become strings."""
+    as UNKNOWN) plus `dep_default`; dataclasses become `asdict` output; tuples become lists."""
     from harness.armable import dep_numbers
 
     out: dict = {}
@@ -53,10 +52,6 @@ def encode_inputs(inp) -> dict:
             continue
         if f.name == "classification":
             value = dataclasses.asdict(value)
-        elif f.name == "findings":
-            value = [dataclasses.asdict(x) for x in value]
-        elif f.name == "second_review_clears":
-            value = {str(k): v for k, v in value.items()}
         elif isinstance(value, tuple):
             value = list(value)
         out[f.name] = value

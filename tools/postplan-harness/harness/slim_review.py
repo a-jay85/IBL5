@@ -1,0 +1,227 @@
+"""The slim reviewer: one read-only Opus seat that reviews a PR once per post-plan run.
+
+It answers two questions. Does the PR do what the owner asked, and would anything in it
+break production? Important findings hold auto-merge. Nits never do.
+
+Fail-closed: a seat error, a timeout or a reply the parser cannot read gives a degraded
+record, and the runner leaves the PR unarmed. The seat never touches git.
+"""
+from __future__ import annotations
+
+import re
+
+from . import owner_intent
+from .adapters.llm import MAX_PROMPT_BYTES
+
+AGENT = "pr-slim-reviewer"
+STAGE = "slim-review"
+ALLOWED_TOOLS = ("Read", "Grep", "Glob")
+DENIED_TOOLS = ("Bash", "Write", "Edit", "NotebookEdit", "Agent", "Skill")
+
+# Same inline cap the second reviewer used (fidelity.REMEDIATION_DIFF_INLINE_CAP).
+DIFF_INLINE_CAP = 40_000
+# The plan goes last and is capped, so a long plan can never push the diff, the file list
+# or the checklist past the adapter's MAX_PROMPT_BYTES cut.
+PLAN_INLINE_CAP = 30_000
+# The PR body and the rebase's master context are capped too. The capped parts add up to
+# 95 KB, so only a PR with about 300 or more changed files (the uncapped file list) can
+# still push the prompt past MAX_PROMPT_BYTES, which degrades the seat and holds the PR.
+BODY_INLINE_CAP = 10_000
+MASTER_CONTEXT_CAP = 15_000
+# A usage limit or an expired login propagates, so the run exits 3 and says to re-run,
+# instead of reading as a degraded verdict that holds the PR.
+TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired")
+
+SECURITY_CHECKLIST = (
+    "SQL built without `?` placeholders and `bind_param` (SQL binding).",
+    "A new POST or form endpoint without `CsrfGuard` validation (CSRF).",
+    "A state-changing route without an auth or authz guard (authz).",
+    "Output rendered without escaping (escaped output).",
+)
+
+HOLD_LINE_RE = re.compile(r"^<!-- slim-review: v1 important=(\d+) degraded=([01]) -->$", re.M)
+
+_VERDICT_RE = re.compile(r"^VERDICT:\s*(READY|NOT READY)\s*$")
+_HEADER_RE = re.compile(r"^(IMPORTANT|NITS):\s*(.*)$")
+
+
+def hold_line(rec: dict) -> str:
+    """The machine-readable audit-trail line the hold predicate reads back."""
+    important = len(rec.get("important") or ())
+    degraded = 1 if rec.get("degraded") else 0
+    return f"<!-- slim-review: v1 important={important} degraded={degraded} -->"
+
+
+def _fence(text: str) -> str:
+    runs = re.findall(r"`+", text)
+    return "`" * max(3, max((len(r) for r in runs), default=0) + 1)
+
+
+_DIFF_HEAD_RE = re.compile(r"^diff --git a/(.*) b/(.*)$")
+
+
+def changed_files(diff: str) -> list[str]:
+    """One `<status> <path>` line per file in a unified diff: A, D, M, or R for a rename."""
+    out: list[str] = []
+    cur: list[str] | None = None
+    for line in diff.splitlines():
+        m = _DIFF_HEAD_RE.match(line)
+        if m:
+            cur = ["M", m.group(2), m.group(1)]
+            out.append("")
+            continue
+        if cur is None:
+            continue
+        if line.startswith("new file mode"):
+            cur[0] = "A"
+        elif line.startswith("deleted file mode"):
+            cur[0] = "D"
+        elif line.startswith("rename from "):
+            cur[0], cur[2] = "R", line[len("rename from "):]
+        elif line.startswith("rename to "):
+            cur[1] = line[len("rename to "):]
+        out[-1] = (f"R {cur[2]} -> {cur[1]}" if cur[0] == "R"
+                   else f"{cur[0]} {cur[2] if cur[0] == 'D' else cur[1]}")
+    return [line for line in out if line]
+
+
+def _cap(text: str, cap: int, what: str) -> str:
+    """`text` cut to `cap` bytes, with a note naming what was cut."""
+    if len(text.encode()) <= cap:
+        return text
+    return (text.encode()[:cap].decode(errors="ignore")
+            + f"\n[{what} cut at {cap} bytes]")
+
+
+def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
+                 pr_body: str, worktree: str, master_context: str = "") -> str:
+    """PR title and body, owner request, security checklist, file list, diff, then the plan.
+
+    The plan goes last and is capped at PLAN_INLINE_CAP. `master_context` is master's change
+    to the shared files after a rebase. Empty context leaves the prompt byte-identical.
+    """
+    files = changed_files(diff)
+    cut = ""
+    if len(diff.encode()) > DIFF_INLINE_CAP:
+        diff = diff.encode()[:DIFF_INLINE_CAP].decode(errors="ignore")
+        cut = (f"\n\nThe diff above was cut at {DIFF_INLINE_CAP} bytes. The changed-files "
+               "list above names every file. Read each file the diff does not reach under "
+               f"`{worktree}` before you answer. A `D` file is deleted by this PR.")
+    pr_body = _cap(pr_body or "", BODY_INLINE_CAP, "PR body")
+    master_context = _cap(master_context or "", MASTER_CONTEXT_CAP, "master diff")
+    body_fence = _fence(pr_body or "")
+    parts = [f"## PR\n\nTitle: {pr_title}\n\n{body_fence}text\n{pr_body or ''}\n{body_fence}"]
+    if intent_section:
+        parts.append(intent_section)
+    parts.append("## Security checklist\n\nA hit on any line is an important finding.\n\n"
+                 + "\n".join(f"- {item}" for item in SECURITY_CHECKLIST))
+    if master_context:
+        master_fence = _fence(master_context)
+        parts.append("## Master changes pulled in by a rebase\n\nContext only: these lines are "
+                     "already on master and are not part of this PR. Report a finding only on a "
+                     "line the diff below adds, and only when it clashes with these changes.\n\n"
+                     f"{master_fence}diff\n{master_context}\n{master_fence}")
+    if files:
+        parts.append(f"## Changed files ({len(files)})\n\n"
+                     + "\n".join(f"- `{f}`" for f in files))
+    diff_fence = _fence(diff)
+    parts.append(f"## Diff\n\nRead files under `{worktree}` for context.\n\n"
+                 f"{diff_fence}diff\n{diff}\n{diff_fence}{cut}")
+    if plan_text:
+        plan_cut = ""
+        if len(plan_text.encode()) > PLAN_INLINE_CAP:
+            plan_text = plan_text.encode()[:PLAN_INLINE_CAP].decode(errors="ignore")
+            plan_cut = f"\n\nThe plan above was cut at {PLAN_INLINE_CAP} bytes."
+        plan_fence = _fence(plan_text)
+        parts.append(f"## Plan\n\n{plan_fence}markdown\n{plan_text}\n{plan_fence}{plan_cut}")
+    return "\n\n".join(parts) + "\n"
+
+
+def _degraded(reason: str) -> dict:
+    return {"verdict": "NOT READY", "important": [], "nits": [], "degraded": reason}
+
+
+def parse(stdout: str) -> dict:
+    """Split the seat's reply into verdict, important and nits; degraded on any doubt."""
+    text = (stdout or "").strip()
+    if not text:
+        return _degraded("empty reply")
+    if text[0] in "{[":
+        return _degraded("JSON envelope")
+    verdicts: list[str] = []
+    lists: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        vm = _VERDICT_RE.match(line)
+        if vm:
+            verdicts.append(vm.group(1))
+            current = None
+            continue
+        hm = _HEADER_RE.match(line)
+        if hm:
+            name, rest = hm.group(1), hm.group(2).strip()
+            if name in lists:
+                return _degraded(f"duplicate {name} header")
+            if rest and rest.lower() != "none":
+                return _degraded(f"{name} header followed by prose")
+            lists[name] = []
+            current = None if rest else name
+            continue
+        if current and line.startswith("- "):
+            item = " ".join(line[2:].split())
+            if item:
+                lists[current].append(item)
+        elif current and line and not line.startswith("```"):
+            # A continuation of the last bullet joins it on one line.
+            if lists[current]:
+                lists[current][-1] = " ".join((lists[current][-1] + " " + line).split())
+            else:
+                return _degraded(f"{current} header followed by prose")
+    if len(verdicts) != 1:
+        return _degraded("missing or duplicated VERDICT line")
+    if "IMPORTANT" not in lists or "NITS" not in lists:
+        return _degraded("missing IMPORTANT or NITS header")
+    verdict, important = verdicts[0], lists["IMPORTANT"]
+    if verdict == "NOT READY" and not important:
+        return _degraded("NOT READY with no important findings")
+    if verdict == "READY" and important:
+        return _degraded("READY with important findings")
+    return {"verdict": verdict, "important": important, "nits": lists["NITS"], "degraded": ""}
+
+
+def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
+        master_context: str = "") -> dict:
+    """Run the seat once. Never touches git; returns a degraded record on any failure."""
+    try:
+        intent = owner_intent.seat_section(branch) if branch else ""
+        prompt = build_prompt(diff or "", plan or "", intent, pr_title or "", pr_body or "",
+                              worktree, master_context=master_context or "")
+        if len(prompt.encode()) > MAX_PROMPT_BYTES:
+            # The adapter would cut the tail, and the seat would review a partial prompt.
+            return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")
+        reply = llm.call_tooled(STAGE, "opus", prompt, cwd=worktree, agent=AGENT,
+                                allowed_tools=ALLOWED_TOOLS,
+                                denied_tools=DENIED_TOOLS, advisor=False)
+    except Exception as e:  # noqa: BLE001 - any other seat failure is a degraded verdict
+        reason = getattr(e, "kind", "") or type(e).__name__
+        if reason in TERMINAL_KINDS:
+            raise
+        if log is not None:
+            try:
+                log(f"slim-review: seat failed on PR #{pr}: {reason}")
+            except Exception:  # noqa: BLE001
+                pass
+        return _degraded(f"seat error: {reason}")
+    return parse(reply if isinstance(reply, str) else "")
+
+
+def dm_text(rec: dict, pr: int) -> str:
+    url = f"https://github.com/a-jay85/IBL5/pull/{pr}"
+    if rec.get("degraded"):
+        return (f"slim review did not complete on PR #{pr} ({rec['degraded']}). "
+                f"Auto-merge is not armed: {url}")
+    n = len(rec.get("important") or ())
+    return (f"slim review held PR #{pr}: {n} important finding(s). Auto-merge is not armed. "
+            "Read the review comment, then arm GitHub auto-merge by hand if it is safe: "
+            f"{url}")

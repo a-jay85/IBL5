@@ -1,6 +1,6 @@
 ---
 description: Run only the post-plan harness test files you changed; CI runs the whole suite on every PR that touches the harness.
-last_verified: 2026-11-30
+last_verified: 2026-12-06
 paths:
   - "tools/postplan-harness/**"
   - "bin/post-plan-now"
@@ -26,7 +26,7 @@ CI's `Python tests (post-plan harness)` job in `.github/workflows/python-tests.y
 Run only the test files you added or changed, from `tools/postplan-harness`:
 
 ```bash
-python3 -m pytest -q tests/test_armable.py tests/test_runner_review_depth.py
+python3 -m pytest -q tests/test_armable.py tests/test_slim_review.py
 ```
 
 `bin/lib/prefire-verify` runs the same targeted selection at the fire point through its `pytest` stage, so `bin/post-plan-now` exits 9 when a mapped harness test fails. Run the stage by hand with `bin/lib/prefire-verify --stage pytest`. For a changed `bin/` script, the stage also runs each harness test file that names the script's file name. A script whose tests would put the local selection over 25 files defers to CI on its own, and the rest of the selection still runs.

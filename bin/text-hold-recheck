@@ -51,6 +51,7 @@ gh api --paginate "repos/$REPO/issues/$PR/comments" | jq -s 'add // []' \
 thr_pick_trusted_sticky "$work/comments.json" "$OWNER" | tr -d '\r' > "$work/sticky.md" \
     || { summary "NOARM sticky-error"; exit 0; }
 record=$(thr_parse_record "$work/sticky.md" || true)
+thr_slim_held "$work/sticky.md" && { summary "NOARM slim-review-held"; exit 0; }
 
 # One re-arm per sticky record: a re-arm comment posted after the sticky was last written means
 # this job already used the record, so a later manual disarm must stand.

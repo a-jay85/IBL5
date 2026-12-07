@@ -22,32 +22,16 @@ D2=$(printf 'b%.0s' $(seq 1 40))
 KEY='try@ibl5/classes/Season/Season.php#1a2b3c4d'
 MD_TWO='**Merge danger:** Door: two-way · Blast radius: localized · Why: the change only edits one season helper and its unit test'
 MD_ONE='**Merge danger:** Door: one-way · Blast radius: localized · Why: the change only edits one season helper and its unit test'
-RG_OK=$(cat <<EOF
-<!-- removed-guards:begin -->
-- \`$KEY\` — Reason: the try block moved into SeasonValidator, which now owns the error path
-<!-- removed-guards:end -->
-EOF
-)
-RG_BAD=$(cat <<EOF
-<!-- removed-guards:begin -->
-- \`$KEY\` — Reason: tbd
-<!-- removed-guards:end -->
-EOF
-)
-BODY_FIXED=$(printf '## Summary\nx\n\n%s\n\n%s\n' "$MD_TWO" "$RG_OK")
-BODY_UNFIXED=$(printf '## Summary\nx\n\n%s\n\n%s\n' "$MD_TWO" "$RG_BAD")
-BODY_ONE_WAY=$(printf '## Summary\nx\n\n%s\n\n%s\n' "$MD_ONE" "$RG_OK")
+BODY_FIXED=$(printf '## Summary\nx\n\n%s\n' "$MD_TWO")
+BODY_ONE_WAY=$(printf '## Summary\nx\n\n%s\n' "$MD_ONE")
 
 # --- decision library (matrix rows 5-19) -------------------------------------------
 
-expect only20_fixed_arms \
-    "$(thr_decide edited "$D 20" "$D" "$BODY_FIXED" "$KEY" "")" "ARM cleared=20"
+expect held20_is_not_a_text_hold \
+    "$(thr_decide edited "$D 20" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM non-text-hold:20"
 
-expect only20_unfixed_holds \
-    "$(thr_decide edited "$D 20" "$D" "$BODY_UNFIXED" "$KEY" "")" "NOARM removed-guards-still-held"
-
-expect 20_and_11_holds \
-    "$(thr_decide edited "$D 20,11" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM non-text-hold:11"
+expect 18_and_11_holds \
+    "$(thr_decide edited "$D 18:MISSING,11" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM non-text-hold:11"
 
 for tok in 18:ONE-WAY 18:SELF-GOVERNING 18 18:UNKNOWN; do
     expect "18_judged_states_hold[$tok]" \
@@ -55,7 +39,6 @@ for tok in 18:ONE-WAY 18:SELF-GOVERNING 18 18:UNKNOWN; do
 done
 
 for n in $(seq 1 21); do
-    [ "$n" = 20 ] && continue
     expect "every_other_number_holds[$n]" \
         "$(thr_decide edited "$D $n" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM non-text-hold:$n"
 done
@@ -63,10 +46,10 @@ done
 expect 18_missing_fixed_arms \
     "$(thr_decide edited "$D 18:MISSING" "$D" "$BODY_FIXED" "$KEY" "")" "ARM cleared=18:MISSING"
 expect 18_malformed_fixed_arms \
-    "$(thr_decide edited "$D 18:MALFORMED,20" "$D" "$BODY_FIXED" "$KEY" "")" "ARM cleared=18:MALFORMED,20"
+    "$(thr_decide edited "$D 18:MALFORMED" "$D" "$BODY_FIXED" "$KEY" "")" "ARM cleared=18:MALFORMED"
 
-expect 20_fixed_but_one_way_holds \
-    "$(thr_decide edited "$D 20" "$D" "$BODY_ONE_WAY" "$KEY" "")" "NOARM merge-danger-still-held"
+expect 18_fixed_but_one_way_holds \
+    "$(thr_decide edited "$D 18:MISSING" "$D" "$BODY_ONE_WAY" "$KEY" "")" "NOARM merge-danger-still-held"
 
 rec_line() { printf '<!-- pr-ready-holds: v1 diff=%s held=%s -->' "$1" "$2"; }
 printf 'Banner\n%s\n%s\n<!-- pr-ready-verdict -->\n' "$(rec_line "$D" 20)" "$(rec_line "$D" 20)" > "$TMP/dup.md"
@@ -78,6 +61,20 @@ fi
 
 printf 'Banner\n%s\n<!-- pr-ready-verdict -->\n' "$(rec_line "$D" 18:MISSING,20)" > "$TMP/good.md"
 expect record_parses "$(thr_parse_record "$TMP/good.md")" "$D 18:MISSING,20"
+
+# The last slim review hold line decides: an older clear line cannot hide a newer hold.
+for c in "0 0 clear" "1 0 held" "0 1 held"; do
+    read -r s_imp s_deg s_want <<< "$c"
+    printf 'Banner\n<!-- slim-review: v1 important=0 degraded=0 -->\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+        "$s_imp" "$s_deg" > "$TMP/slim.md"
+    got=clear
+    thr_slim_held "$TMP/slim.md" && got=held
+    expect "slim_line[$s_imp/$s_deg]" "$got" "$s_want"
+done
+printf 'Banner\n' > "$TMP/noslim.md"
+got=clear
+thr_slim_held "$TMP/noslim.md" && got=held
+expect slim_line_absent_is_clear "$got" clear
 
 # The 39-hex line kills a THR_RECORD_RE diff group loosened to diff=([0-9a-f]{39,40}).
 D39=${D:0:39}
@@ -98,41 +95,23 @@ for line in \
 done
 
 expect diff_moved_holds \
-    "$(thr_decide edited "$D 20" "$D2" "$BODY_FIXED" "$KEY" "")" "NOARM diff-moved"
+    "$(thr_decide edited "$D 18:MISSING" "$D2" "$BODY_FIXED" "$KEY" "")" "NOARM diff-moved"
 expect "diff_moved_holds[empty]" \
-    "$(thr_decide edited "$D 20" "" "$BODY_FIXED" "$KEY" "")" "NOARM no-current-diff"
+    "$(thr_decide edited "$D 18:MISSING" "" "$BODY_FIXED" "$KEY" "")" "NOARM no-current-diff"
 expect "no_record_holds" \
     "$(thr_decide edited "" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM no-record"
 
 for ev in synchronize opened reopened; do
     expect "non_edited_event_holds[$ev]" \
-        "$(thr_decide "$ev" "$D 20" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM event-not-edited"
+        "$(thr_decide "$ev" "$D 18:MISSING" "$D" "$BODY_FIXED" "$KEY" "")" "NOARM event-not-edited"
 done
 
 expect ui_hold_holds \
-    "$(thr_decide edited "$D 20" "$D" "$BODY_FIXED" "$KEY" "ui-floor:held")" "NOARM ui-hold"
-
-CASES="$ROOT/bin/fixtures/removed-guards/cases.json"
-ncases=$(jq 'length' "$CASES")
-replay_bad=0
-for ((c = 0; c < ncases; c++)); do
-    name=$(jq -r ".[$c].name" "$CASES")
-    cbody=$(jq -r ".[$c].body" "$CASES")
-    ckeys=$(jq -r ".[$c].flagged_keys | join(\"\n\")" "$CASES")
-    nexp=$(jq ".[$c].expected | length" "$CASES")
-    got=$(thr_decide edited "$D 20" "$D" "$(printf '%s\n\n%s\n' "$cbody" "$MD_TWO")" "$ckeys" "")
-    if [ "$nexp" = 0 ]; then want="ARM cleared=20"; else want="NOARM removed-guards-still-held"; fi
-    if [ "$got" != "$want" ]; then
-        fail "cases_json_replay[$name]" "got [$got] want [$want]"
-        replay_bad=1
-    fi
-done
-[ "$ncases" -gt 0 ] && [ "$replay_bad" = 0 ] && pass "cases_json_replay ($ncases cases)"
-[ "$ncases" -gt 0 ] || fail cases_json_replay "no cases read from $CASES"
+    "$(thr_decide edited "$D 18:MISSING" "$D" "$BODY_FIXED" "$KEY" "ui-floor:held")" "NOARM ui-hold"
 
 # The mallory comment kills an owner filter widened to select(true).
-STICKY_BODY=$(printf 'Banner\n%s\n<!-- pr-ready-verdict -->\n' "$(rec_line "$D" 20)")
-jq -n --arg b "$STICKY_BODY" --arg nm "$(printf 'Banner\n%s\n<!-- pr-ready-verdict -->\ntrailer\n' "$(rec_line "$D" 20)")" \
+STICKY_BODY=$(printf 'Banner\n%s\n<!-- pr-ready-verdict -->\n' "$(rec_line "$D" 18:MISSING)")
+jq -n --arg b "$STICKY_BODY" --arg nm "$(printf 'Banner\n%s\n<!-- pr-ready-verdict -->\ntrailer\n' "$(rec_line "$D" 18:MISSING)")" \
     '[{user:{login:"mallory"}, body:$b}, {user:{login:"a-jay85"}, body:$nm}]' > "$TMP/forged.json"
 expect forged_sticky_ignored "$(thr_pick_trusted_sticky "$TMP/forged.json" a-jay85)" ""
 jq -n --arg b "$STICKY_BODY" \
@@ -140,10 +119,10 @@ jq -n --arg b "$STICKY_BODY" \
     > "$TMP/owner.json"
 expect owner_sticky_picked "$(thr_pick_trusted_sticky "$TMP/owner.json" a-jay85)" "$STICKY_BODY"
 
-cleared=$(thr_cleared_comment 20)
+cleared=$(thr_cleared_comment 18:MISSING)
 case "$cleared" in
     *'<!--'*) fail cleared_comment_has_no_marker "comment carries <!--" ;;
-    'Text-hold re-check:'*'20'*) pass cleared_comment_has_no_marker ;;
+    'Text-hold re-check:'*'18:MISSING'*) pass cleared_comment_has_no_marker ;;
     *) fail cleared_comment_has_no_marker "unexpected text: $cleared" ;;
 esac
 
@@ -205,7 +184,7 @@ ncomment=$(grep -c '^pr comment 4242 ' "$TMP/gh.log" || true)
 first=$(sed -n '1p' "$TMP/gh.log")
 if [ "$D_RC" = 0 ] && [ "$nmerge" = 1 ] && [ "$ncomment" = 1 ] \
     && [ "$first" = "pr merge 4242 --auto --squash" ] && [ "$(wc -l < "$TMP/gh.log" | tr -d ' ')" = 2 ] \
-    && [ "$D_OUT" = "ARM cleared=20" ]; then
+    && [ "$D_OUT" = "ARM cleared=18:MISSING" ]; then
     pass driver_arms_and_comments
 else
     fail driver_arms_and_comments "rc=$D_RC out=[$D_OUT] log=[$log] err=[$D_ERR]"
@@ -216,7 +195,7 @@ case "$D_ERR" in
 esac
 
 run_driver "$TMP/ok.diff" --pr 4242 --event edited --dry-run
-if [ "$D_RC" = 0 ] && [ "$D_OUT" = "DRY-RUN ARM cleared=20" ] && [ ! -s "$TMP/gh.log" ]; then
+if [ "$D_RC" = 0 ] && [ "$D_OUT" = "DRY-RUN ARM cleared=18:MISSING" ] && [ ! -s "$TMP/gh.log" ]; then
     pass driver_dry_run_never_arms
 else
     fail driver_dry_run_never_arms "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"

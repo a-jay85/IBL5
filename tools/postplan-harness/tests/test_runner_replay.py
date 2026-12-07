@@ -20,7 +20,6 @@ from harness.state import HarnessError, TerminalState, UsageLedger
 from harness import cifix, ciwatch, schemas
 from harness.armable import manual_testing_clearance
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
-from harness.review import VERIFIER_PURPOSES
 from tests.arming_scenarios import (docs_only_fixture, php_review_fixture, run_scenario,
                                     visual_manual_fixture)
 
@@ -31,21 +30,6 @@ pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")
 
 
 def _all_real(count): return json.dumps([{"n": i, "verdict": "real", "reason": "verified"} for i in range(1, count + 1)])
-
-
-def _verifier_replies(count):
-    return {p: _all_real(count) for p in VERIFIER_PURPOSES}
-
-
-@pytest.fixture(autouse=True)
-def _pin_verifier_worktree(monkeypatch, tmp_path):
-    """Replay passes no worktree to run(), which would take the keep-all fallback. Pin one on the
-    review phase so the canned verifier replies drive 4D. Requests standard_review_depth first
-    (when the module uses it) so this wrap sits on top of that patch."""
-    real = runner._review_phase_for
-    monkeypatch.setattr(runner, "_review_phase_for",
-                        lambda llm, gh, copy, meta, log, worktree=None: real(
-                            llm, gh, copy, meta, log, worktree=str(tmp_path)))
 
 
 CANNED = {
@@ -81,9 +65,6 @@ def test_plan_auto_merge_false_holds():
     assert res.terminal == TerminalState.SHIPPED_ARMED
     assert any(c.number == 7 for c in res.arm.holds)
     assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
-    # php diff -> review + security agents fired
-    purposes = [c.purpose for c in res.ledger.calls]
-    assert "review-agent-a" in purposes and "security-audit" in purposes
     assert res.phase5 == "pass"    # recorded phpunit+phpstan outputs judged
 
 
@@ -117,26 +98,6 @@ def test_fixture_llm_call_missing_purpose_raises():
     with pytest.raises(HarnessError) as exc:
         llm.call("pr-copy", "sonnet", "prompt", lambda d: None)
     assert "llm-fixture-missing" in f"{exc.value} {exc.value.args} {getattr(exc.value, 'code', '')}"
-
-
-def test_finding_at_80_blocks_arming():
-    canned = dict(CANNED)
-    canned["review-agent-a"] = [{"path": "ibl5/x.php", "line": 3, "body": "real bug"}]
-    canned.update(_verifier_replies(1))
-    res, out = run_scenario(php_review_fixture(), canned)
-    assert any(c.number == 2 for c in res.arm.holds)
-    acts = _actions(out)
-    posted = [a for a in acts if a["action"] == "pr_review_findings"]
-    assert posted and posted[0]["findings"][0]["score"] == 100
-
-
-def test_llm_safety_verdict_can_add_hold():
-    canned = dict(CANNED)
-    canned["safety-verdict"] = {"holds": ["new UI needs visual judgment"]}
-    res, _ = run_scenario(docs_only_fixture(), canned)
-    assert "safety-verdict" in [c.purpose for c in res.ledger.calls]
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert {c.number for c in res.arm.holds} == {9}
 
 
 def test_no_mutating_gh_commands_ever_executed():
@@ -245,10 +206,6 @@ def test_bad_pr_copy_json_falls_back_to_commit_subject(monkeypatch):
     res = runner.run(_fixture(head_subject="fix: real subject"), out, llm, mode="replay")
     assert captured[0].commit_messages[0].split("\n", 1)[0] == "fix: real subject"
     assert "pr-copy DEGRADED" in "\n".join(res.audit)
-    # the run ships, but an unreviewed title never auto-merges
-    assert res.terminal == TerminalState.DEGRADED
-    assert "pr-copy" in res.degraded_agents
-    assert not res.arm.armed
     assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
 
 
@@ -259,7 +216,6 @@ def test_bad_pr_copy_json_without_subject_opens_feat_pr():
     res = runner.run(_fixture(pr_number=None, pr_meta=None), out, llm, mode="replay")
     creates = [a for a in _actions(out) if a.get("action") == "pr_create"]
     assert creates and creates[-1]["title"] == "feat: synthetic-degrade"
-    assert not res.arm.armed
 
 
 def _created_base(**fixture_over):
@@ -317,9 +273,6 @@ def test_bad_pr_copy_json_without_subject_on_tooling_diff_opens_chore_pr_and_sta
                      mode="replay")
     creates = [a for a in _actions(out) if a.get("action") == "pr_create"]
     assert creates and creates[-1]["title"] == "chore: synthetic-degrade"
-    assert not res.arm.armed
-    assert res.terminal == TerminalState.DEGRADED
-    assert "pr-copy" in res.degraded_agents
     assert 8 not in {c.number for c in res.arm.holds}
 
 
@@ -344,17 +297,6 @@ def test_other_pr_copy_errors_still_fail():
     llm = DegradingLlm(UsageLedger(), CANNED, {"pr-copy"}, kind="llm-timeout")
     res = runner.run(_fixture(), out, llm, mode="replay")
     assert res.terminal == TerminalState.FAILED
-
-
-def test_envelope_unwrap_reaches_findings():
-    out = tempfile.mkdtemp()
-    canned = dict(CANNED)
-    canned["review-agent-a"] = {"findings": [{"path": "a.php", "line": 1, "body": "x"}]}
-    canned.update(_verifier_replies(1))   # finding survives: three real votes
-    llm = FixtureLlm(UsageLedger(), canned)
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_ARMED   # surviving finding blocks arming
-    assert any(f.path == "a.php" for f in res.findings)
 
 
 def test_fenced_array_still_parses():
@@ -395,67 +337,6 @@ def test_string_findings_value_still_fails():
         assert False, "expected HarnessError"
     except HarnessError as e:
         assert e.kind == "schema" and "findings must be a JSON array" in str(e)
-
-
-def test_degraded_run_holds_and_reports(tmp_path):
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.DEGRADED
-    assert res.degraded_agents == ["review-agent-a"]
-    assert res.arm is not None and not res.arm.armed
-    c9 = next(c for c in res.arm.conditions if c.number == 9)
-    assert c9.blocked and "review-agent-a" in c9.reason
-    assert runner.exit_code_for(res) == 0
-    acts = _actions(out)
-    assert any(a["action"] == "pr_merge_auto" for a in acts)
-    assert any(a["action"] == "pr_edit_body" for a in acts)
-    assert any("Review Unavailable" in json.dumps(a) for a in acts)
-    assert any("review-agent-a" in json.dumps(a) for a in acts)
-    assert any(a["action"] in ("pr_create", "pr_comment") for a in acts)
-    from harness.armable import manual_testing_clearance
-    assert manual_testing_clearance(_fixture()["pr_meta"]["body"]
-                                    + "\n\n## Review Unavailable\n\nnote\n") == "CLEARED"
-
-
-def test_degraded_rerun_skips_duplicate_section(tmp_path):
-    """Re-run on a PR whose body already has ## Review Unavailable must not append a second one.
-
-    This test does NOT rely on RecordingGh._body_override resetting between
-    instantiations — which is exactly what masked the bug. Instead, the section
-    is pre-loaded into the fixture's pr_meta.body so that a fresh RecordingGh
-    (with _body_override=None) returns it from pr_body(), exactly as LiveGh
-    would on a genuine re-run.
-    """
-    out = str(tmp_path / "out")
-    pre_tagged_body = (
-        "## Manual Testing\n\nNo manual testing needed\n"
-        "\n\n## Review Unavailable\n\n"
-        "The compiled post-plan harness could not parse the reply from: "
-        "review-agent-a. Those checks did not run; auto-merge was not armed. "
-        "Re-run the review or review this PR by hand before merging.\n"
-    )
-    fx = _fixture(pr_meta={"number": 9999, "title": "fix: synthetic",
-                           "body": pre_tagged_body, "headRefOid": "deadbeef"})
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(fx, out, llm, mode="replay")
-    assert res.terminal == TerminalState.DEGRADED
-    acts = _actions(out)
-    edit_acts = [a for a in acts if a["action"] == "pr_edit_body"]
-    assert edit_acts, "expected at least one pr_edit_body action"
-    final_body = edit_acts[-1]["body"]
-    count = final_body.count("## Review Unavailable")
-    assert count == 1, (
-        f"## Review Unavailable duplicated on re-run: found {count} occurrences "
-        f"(idempotency guard missing or ineffective)"
-    )
-
-
-def test_non_invalid_output_error_still_fails_run(tmp_path):
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"], kind="llm-fixture-missing")
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.FAILED
 
 
 def test_clean_run_still_arms(tmp_path):
@@ -905,7 +786,9 @@ def test_replay_b_remediated_then_clean_says_so_and_arms(tmp_path, sticky_tmp):
     })
     assert res.terminal == TerminalState.SHIPPED_ARMED
     body = _sticky_body(out)
+    # The plan-fidelity verdict sets the terminal line; slim keeps its own hold line.
     assert body.splitlines()[-2].startswith("READY (re-review)")
+    assert "**Review 2:** READY" in body
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
     assert blob["fidelity"]["selected_source"] == "verdict-2"
@@ -924,6 +807,7 @@ def test_replay_c_failing_re_review_holds_and_never_arms(tmp_path, sticky_tmp):
     assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
     body = _sticky_body(out)
     assert "NOT READY (re-review)" in body
+    assert "**Review 4:** NOT READY" in body
     assert "- (12) The check that compares the PR to its plan did not pass" in body
     assert "**Hold code:** (12) plan-fidelity-verdict" in body
 
@@ -1322,14 +1206,10 @@ def test_background_watch_is_reaped_on_harness_error(monkeypatch, tmp_path):
     monkeypatch.setattr(ciwatch, "reap_background_watch",
                         lambda bg, **k: reaped.append(bg))
 
-    class _ExplodingReviewPhase:
-        def __init__(self, llm, gh, depth=None, **kw):
-            pass
+    def _boom(*a, **k):
+        raise HarnessError("forced-failure", "raised after the phase 2 push")
 
-        def run(self, *a, **k):
-            raise HarnessError("forced-failure", "raised after the phase 2 push")
-
-    monkeypatch.setattr(runner, "ReviewPhase", _ExplodingReviewPhase)
+    monkeypatch.setattr(runner, "_review_base", _boom)
 
     out = str(tmp_path / "out")
     res = _run_live_shaped(monkeypatch, out)
@@ -1763,17 +1643,6 @@ def test_live_shaped_out_of_band_tick_clears_condition_1(monkeypatch, tmp_path):
     assert res.manual_testing["all_ticked"] is True
 
 
-def test_live_shaped_review_unavailable_append_keeps_out_of_band_ticks(monkeypatch, tmp_path):
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res, out = _run_live_shaped_ticking(monkeypatch, tmp_path, llm=llm)
-    edits = [a for a in _actions(out) if a["action"] == "pr_edit_body"]
-    final = edits[-1]["body"]
-    assert "## Review Unavailable" in final
-    assert "- [x] **Row 1**" in final
-    assert "- [ ] **Row 1**" not in final
-    assert final.count("## Review Unavailable") == 1
-
-
 def test_live_shaped_unconfirmed_tick_keeps_condition_1_held(monkeypatch, tmp_path):
     res, _ = _run_live_shaped_ticking(
         monkeypatch, tmp_path, llm=FixtureLlm(UsageLedger(), CANNED), github_ticks=False)
@@ -1781,17 +1650,6 @@ def test_live_shaped_unconfirmed_tick_keeps_condition_1_held(monkeypatch, tmp_pa
     assert c1.blocked is True
     assert res.manual_testing["all_ticked"] is False
     assert "tick-unconfirmed:Row 1" in res.manual_testing["errors"]
-
-
-def test_replay_review_unavailable_append_keeps_phase6_writes(tmp_path):
-    fx = _fixture(pr_meta={"number": 9999, "title": "fix: synthetic",
-                           "body": "## Summary\n\nx\n", "headRefOid": "deadbeef"})
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(fx, out, llm, mode="replay")
-    final = [a for a in _actions(out) if a["action"] == "pr_edit_body"][-1]["body"]
-    assert "No manual testing needed" in final
-    assert "## Review Unavailable" in final
 
 
 # ---- Phase 7 CI fix loop ----
@@ -1886,7 +1744,7 @@ def test_phase7_ci_fix_push_disarms_once_and_run_still_ends_armed(monkeypatch, t
     monkeypatch.setattr(ciwatch, "start_background_watch", lambda *a, **k: None)
     out_green = str(tmp_path / "out_green")
     out_red = str(tmp_path / "out_red")
-    # The live-shaped fixture scripts no fidelity review. Arming now needs a passing
+    # The live-shaped fixture scripts no fidelity review. Arming needs a passing
     # verdict, so this sequencing test supplies one.
     monkeypatch.setattr(runner, "_selected_verdict", lambda res, git: ("READY", "test"))
     _run_live_shaped(monkeypatch, out_green)

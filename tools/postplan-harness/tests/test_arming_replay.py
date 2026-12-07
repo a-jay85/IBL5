@@ -49,11 +49,8 @@ def _decode(record):
 def test_codec_round_trip_preserves_decision():
     cases = [
         inputs(dep_state_lookup=lambda n: "OPEN", pr_body=BODY_CLEARED + "\nDepends-on: #1400\n"),
-        inputs(findings=[Finding("code-review", "A", "f.php", 1, "bug", 85)]),
         inputs(exec_mutations_holding=("m",), plan_hold_triggers=("gate-weakening",)),
-        inputs(plan_auto_merge_false=True, current_tree="t", second_review_verdict="CLEAN",
-               second_review_tree="t", plan_hold_triggers=("gate-weakening",),
-               second_review_clears={7: "safe, the diff keeps the gate's rejections"}),
+        inputs(plan_auto_merge_false=True, current_tree="t", plan_hold_triggers=("gate-weakening",)),
         inputs(),
         inputs(classification=Classification(files=["ibl5/design/input.css"])),
     ]
@@ -391,7 +388,7 @@ def test_replay_never_raises_on_bad_inputs(tmp_path):
 
 _LOG_OLD = 'p5_reason = "Phase 5 deterministic failure"'
 _LOG_NEW = 'p5_reason = "Phase 5 deterministic failure (see log)"'
-_POST_PASS = "    # Post-pass: the only code here that releases a hold. Fail-closed on every path.\n"
+_POST_PASS = "    return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs)\n"
 _ADD_HOLD = '    cs.append(ConditionResult(99, "fixture hold", True, "fixture"))\n'
 _MD_OLD = '    md_blocked = md != "TWO-WAY"'
 _MD_NEW = "    md_blocked = False"
@@ -403,7 +400,7 @@ def test_worktree_log_message_edit_clears_self_governing(tmp_path):
     d = merge_danger.derive_from_worktree(tree, diff)
     assert d.self_governing is False, d.why
     assert d.door == "two-way"
-    assert d.why.startswith("mechanical: replay cleared arming-path (53 inputs: 0 loosened")
+    assert d.why.startswith("mechanical: replay cleared arming-path (51 inputs: 0 loosened")
 
 
 def test_worktree_add_only_hold_clears_self_governing(tmp_path):
@@ -412,7 +409,7 @@ def test_worktree_add_only_hold_clears_self_governing(tmp_path):
     d = merge_danger.derive_from_worktree(tree, diff)
     assert d.self_governing is False, d.why
     assert "0 loosened" in d.replay_note
-    assert "53 tightened" in d.replay_note
+    assert "51 tightened" in d.replay_note
 
 
 def test_worktree_loosening_edit_keeps_self_governing(tmp_path):
@@ -421,7 +418,7 @@ def test_worktree_loosening_edit_keeps_self_governing(tmp_path):
     d = merge_danger.derive_from_worktree(tree, diff)
     assert d.self_governing is True
     assert f"arming-path:{ARMABLE}" in d.triggers
-    assert d.replay_note.startswith("replay kept arming-path (53 inputs: ")
+    assert d.replay_note.startswith("replay kept arming-path (51 inputs: ")
     assert "0 loosened" not in d.replay_note
     assert "held->armed" in d.replay_note
 

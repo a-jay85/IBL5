@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness import fix_round, mutation_repair
+from harness import mutation_repair
 from harness.mutation_repair import (eligible_rows, is_test_path, parse_new_match, parse_rows,
                                      proof_ok, rewrite_match, syntax_ok, validate_repair)
 
@@ -214,10 +214,6 @@ def test_parse_new_match_rejects_envelopes():
     for reply in ('{"NEW-MATCH": "x"}', "NEW-MATCH: a\nNEW-MATCH: b\n", "NEW-MATCH:x",
                   "NEW-MATCH: ", "NEW-MATCH: a\r\n", "", None):
         assert parse_new_match(reply) is None
-    # No repair recorded means the sticky line carries no repaired clause.
-    line = fix_round.summary_line({"status": "no-change", "reevaluate": True, "items": [],
-                                   "row_repairs": []})
-    assert "repaired" not in line
 
 
 def test_syntax_ok_by_file_type(tmp_path):

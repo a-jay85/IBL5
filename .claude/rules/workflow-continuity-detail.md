@@ -1,6 +1,6 @@
 ---
-description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only on a passing plan-fidelity verdict, then CI and human-signoff decide).
-last_verified: 2026-12-06
+description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean and the fidelity verdict passes, then CI and human-signoff decide).
+last_verified: 2026-12-07
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -23,9 +23,11 @@ branch; it survives you closing Claude Code. Engine selection:
 - **No fallback session** (ADR-0284). A harness exit outside 0, 3, 7 and 76 posts the failure
   PR comment, sends the crash DM and exits with the harness rc. No `claude -p` session starts.
   A missing `$HARNESS/run` refuses with exit **1** before any lock or launchd job.
-- **No partial resume.** The harness runs Phase 5.5's plan-intent review itself
-  (`harness/fidelity.py`), posts the sticky `<!-- pr-ready-verdict -->` comment, and feeds the
-  verdict to arming condition (12). It exits **0**, **1** or **3** only.
+- **No partial resume.** The harness runs one read-only review seat itself
+  (`harness/slim_review.py`, ADR-0328) and posts its findings in the sticky
+  `<!-- pr-ready-verdict -->` comment. An important finding or a degraded seat leaves the PR
+  unarmed with one DM. It exits **0**, **1** or **3** only.
+  The Phase 5.5 fidelity review and its remediation still run; condition (12) holds on its verdict.
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten
   on GitHub), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
@@ -74,9 +76,7 @@ gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is sti
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
 It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
 `cd` into the target worktree and re-run.
-Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
-
-**In-run fix round.** The harness runs one fix round after its review, then posts findings as one plain PR comment and files unfixed ones in one backlog issue. Detail: `tools/postplan-harness/README.md` § One fix round.
+Post-plan arms auto-merge unless the slim review seat (ADR-0328) or condition (12) holds the PR. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
 **PR-cycle skips.** `bin/pr-cycle` skips human-only holds. A DIRTY one gets rebase-only,
 a BLOCKED-CHECK one a red-CI rescue, and a stale one a full run:
@@ -92,13 +92,13 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR only when its plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
-`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile only when that PR's plan-fidelity verdict is READY or READY WITH NOTES. Once armed, the required checks decide each merge.
+the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR unless the slim review seat or condition (12) holds it. An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
+`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile unless the slim review seat or condition (12) holds that PR. Once armed, the required checks decide each merge.
 
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. Post-plan arms the PR at Phase 6.5 only when its plan-fidelity verdict is READY or READY WITH NOTES. A UI-touching diff still waits for human-signoff.
+not an error. Post-plan arms the PR at Phase 6.5 unless the slim review seat or condition (12) holds it. A UI-touching diff still waits for human-signoff.
 
 The per-branch arming marker is `$(git rev-parse --absolute-git-dir)/postplan-ready`. Only
 `~/.claude/hooks/auto-commit-reminder.sh` reads it, using it to decide which nudge to show

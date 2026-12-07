@@ -16,14 +16,11 @@ TREE = "c" * 40
 
 
 def _all_blocked():
-    """One evaluate() call where every one of the 20 conditions holds."""
+    """One evaluate() call where every one of the live conditions holds."""
     body = "## Summary\nx\n\nDepends-on: #12, #13\n"
     return evaluate(ArmInputs(
         pr_body=body, pr_title="feat: x", pr_labels=["pipeline-authored"],
         classification=Classification(golden_changed=True),
-        llm_safety_holds=["new SQL built from user input"], degraded_agents=["D"],
-        findings=[Finding(source="code-review", agent="A", path="ibl5/a.php", line=7,
-                          body="bug", score=90)],
         unresolved_conformance=["MISSING: tests/example", "MISSING-FILE: bin/x",
                                 "UNREALISED-ASSERTION: row 4"],
         phase5_status="fail", plan_auto_merge_false=True, headless=True,
@@ -33,7 +30,7 @@ def _all_blocked():
         current_tree=TREE, conflict_resolved=True, conflict_verdict=None,
         failed_checks=["PHPUnit"], meta_checks_status="HELD",
         gate_backtest_status="HELD", gate_backtest_reason="flagged 2 clean PRs",
-        merge_danger_state="ONE-WAY", removed_guards_holds=None))
+        merge_danger_state="ONE-WAY"))
 
 
 def _held_sticky(decision):
@@ -43,23 +40,23 @@ def _held_sticky(decision):
 
 def test_every_condition_has_a_plain_line_with_no_condition_name():
     decision = _all_blocked()
-    assert sorted(c.number for c in decision.holds) == list(range(1, 21))
+    assert sorted(c.number for c in decision.holds) == [n for n in range(1, 20) if n not in (2, 9)]
     body = _held_sticky(decision)
     lines = body.splitlines()
     start = lines.index("Advisory review notes (these do not hold the merge):")
-    bullets = lines[start + 1:start + 21]
+    n_holds = len(decision.holds)
+    bullets = lines[start + 1:start + 1 + n_holds]
     assert [b.split(")")[0] for b in bullets] == [f"- ({c.number}" for c in decision.holds]
     for c, bullet in zip(decision.holds, bullets):
         text = bullet.split(") ", 1)[1]
         assert c.name not in text
         assert "state=" not in text and "fail-closed" not in text
         assert "\n" not in hold_text.plain_hold(c)
-    assert lines[start + 21] == ""
+    assert lines[start + 1 + n_holds] == ""
 
 
 def test_plain_lines_keep_the_detail_a_person_needs():
     by = {c.number: hold_text.plain_hold(c) for c in _all_blocked().holds}
-    assert by[2] == "Code review found a likely bug that is not fixed yet: ibl5/a.php:7"
     assert by[3] == ("The plan asks for things this PR does not have yet: tests/example; "
                      "file bin/x; the test for matrix row 4")
     assert by[6] == ("This PR has to merge after other PRs that have not merged yet: "
@@ -67,8 +64,6 @@ def test_plain_lines_keep_the_detail_a_person_needs():
     assert by[7] == "The plan says a person must review and merge this PR."
     assert by[12] == ("The check that compares the PR to its plan did not pass "
                       "(it said NOT READY).")
-    assert by[9] == ("The safety review flagged a risk: new SQL built from user input; "
-                     "some review agents did not run (D)")
     assert by[15] == "These CI checks failed: PHPUnit."
     assert by[18] == "This change is hard to undo, so a person should merge it."
 

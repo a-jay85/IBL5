@@ -169,15 +169,6 @@ def replay_owner_only(runs: list[dict]) -> dict:
                                          now=run["ts"], fidelity=fid)
                 if getattr(obs, "action", "") == "repeat-dm":
                     holdrepeat.mark_dm_sent(sd, slug, obs.key)
-                items = fid.get("review_items") or []
-                for i, rnd in enumerate(fid.get("rounds") or []):
-                    if rnd.get("outcome") != "body-only" or i >= len(items):
-                        continue
-                    if holdrepeat.kept_scope_only(items[i].get("blocking"),
-                                                  fid.get("kept_unplanned")):
-                        out["body_only_skips"] += 1
-                        nxt = items[i + 1].get("verdict") if i + 1 < len(items) else None
-                        out["skipped_then_cleared"] += (nxt is not None and nxt != "NOT READY")
     return out
 
 

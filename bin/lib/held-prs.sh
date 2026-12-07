@@ -61,6 +61,21 @@ hp_verdict_holds() {
     if [ -n "$out" ]; then printf '%s\n' "${out% }"; fi
 }
 
+# hp_slim_held <sticky-body>: 0 when the sticky's last slim review hold line
+# (`<!-- slim-review: v1 important=N degraded=D -->`, ADR-0328) has N > 0 or D = 1.
+# A sticky with no slim line is not held here; hp_verdict_holds still reads its verdict.
+hp_slim_held() {
+    local line last=""
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        case "$line" in
+            "<!-- slim-review: v1 important="*" degraded="*" -->") last="$line" ;;
+        esac
+    done <<< "$1"
+    [[ "$last" =~ important=([0-9]+)\ degraded=([01]) ]] || return 1
+    [ "${BASH_REMATCH[1]}" -gt 0 ] || [ "${BASH_REMATCH[2]}" = 1 ]
+}
+
 # hp_check_reasons: stdin = check-runs JSON ({check_runs:[...]}). Drops
 # human-signoff first, then reports red and pending checks.
 hp_check_reasons() {

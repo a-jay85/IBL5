@@ -536,13 +536,6 @@ def test_packet_pr_body_keeps_merge_danger_line(tmp_path, git_shim):
     assert "The 20 new files add valuation math" in written
 
 
-def test_packet_pr_body_keeps_kept_unplanned_block(tmp_path, git_shim):
-    written = _packet_pr_body(tmp_path, git_shim, _PR3748_WITH_KEPT)
-    assert "KEPT-UNPLANNED-SENTINEL" in written
-    # The machine-block stripper drops this block, so build_packet must not use it.
-    assert "KEPT-UNPLANNED-SENTINEL" not in llm_calls.strip_machine_blocks(_PR3748_WITH_KEPT)
-
-
 def test_packet_pr_body_without_markers_is_unchanged(tmp_path, git_shim):
     body = "\n\n## Summary\nhand-written only\n\n"
     assert _packet_pr_body(tmp_path, git_shim, body) == body

@@ -1,13 +1,13 @@
 ---
 description: The conditional parts of plan/SKILL.md Steps 4.5 and 5 (the hold challenge, drift remediation, staleness remediation), each loaded by the /plan orchestrator one section at a time and only when its trigger fires.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 ---
 
 This file is Read-on-demand only, one section at a time. Never Read it whole. The SKILL.md Step 4.5 stub and two pointers in `_validate-and-write.md` § Step 5 each name a section and the `awk` command that loads it.
 
 ## Step 4.5: Challenge the auto-merge hold
 
-`auto_merge: false` no longer holds a merge. Post-plan arms a PR only when its plan-fidelity verdict is READY or READY WITH NOTES, and a NOT READY or missing verdict leaves it unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge. The challenge below tests whether the flag is still worth recording.
+`auto_merge: false` no longer holds a merge. Post-plan arms a PR unless the slim review seat holds it (ADR-0328). An important finding or a degraded seat leaves it unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge. The challenge below tests whether the flag is still worth recording.
 
 If you did **not** set `auto_merge: false` (Step 4 gate 14), skip the auto-merge challenge below — there is nothing to challenge there. **The pre-prod-exception challenge at the end of this step is separate and is NOT skipped**: it runs whenever the plan carries a `pre-prod-exception:` marker, armed or held, because a coverage exception and a merge hold are independent verdicts. <!-- slop-ok -->
 

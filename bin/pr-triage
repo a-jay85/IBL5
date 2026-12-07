@@ -36,8 +36,9 @@
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
-#                             one-way, missing or malformed, or a removed-guards
-#                             block with an unjustified or malformed entry
+#                             one-way, missing or malformed, or a slim review
+#                             hold line (ADR-0328) with important findings or a
+#                             degraded seat
 #   6. OPEN-THREAD (unarmed)  condition (11) is clear but a nit / pre-existing
 #                             thread is still open; never armed into a stall
 #   7. BLOCKED-DEP            an unmerged Depends-on: predecessor
@@ -781,15 +782,13 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         *open-threads-api-error*|*open-threads-cap*) thread_note="unknown open threads (thread check failed)" ;;
         *) thread_note="$n_open open review thread(s)" ;;
     esac
-    # Phase 6.5 (17), (18) and (20): read from the body, so pr-triage holds the same PRs
-    # post-plan held. (20) reads the body's removed-guards block only.
+    # Phase 6.5 (17) and (18): read from the body, so pr-triage holds the same PRs
+    # post-plan held.
     # (17) and (18) are needed because --arm once armed a PR whose body declared a one-way door.
     # A body with no merge-danger line holds too (fail-closed, as in Phase 6.5): an old
     # PR needs a two-way `**Merge danger:**` line before sign-off can arm it.
     backtest="$(pr_gate_backtest_hold "$body")"
     danger="$(pr_merge_danger_hold "$body")"
-    # Body-only: triage sees no plan or diff, so a body without the block is not held here.
-    removed="$(pr_removed_guards_hold "$body" | tr '\n' ' ')"
 
     check_states=()
     blocked_check=0
@@ -821,6 +820,13 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                  or .author_association == "COLLABORATOR") ]' 2>/dev/null || true)"
     sticky="$(printf '%s' "$trusted_json" | hp_pick_sticky || true)"
     verdict_holds="$(hp_verdict_holds "$sticky" "$comments_status")"
+    # The slim review seat (ADR-0328) records its hold only in the trusted sticky's hold
+    # line, so --arm must read it or it re-arms a PR post-plan left unarmed. A failed read
+    # or a missing sticky is held by verdict_holds above.
+    slim_held=0
+    if hp_slim_held "$sticky"; then
+        slim_held=1
+    fi
 
     held_body=0
     if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
@@ -849,7 +855,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             [ -n "$rid" ] && RERUN_HINTS="${RERUN_HINTS}hint: gh run rerun ${rid}  # ${cancelled_ctx} was CANCELLED on PR #${num}"$'\n'
         fi
     elif [ "$clearance" = "HELD" ] || [ -n "$golden" ] || [ "$held_body" = "1" ] || [ -n "$unresolved" ] \
-        || [ -n "$backtest" ] || [ -n "$danger" ] || [ -n "$removed" ]; then
+        || [ -n "$backtest" ] || [ -n "$danger" ] || [ "$slim_held" = 1 ]; then
         bucket="HELD"; action="human review"
     elif [ -n "$open_threads" ]; then
         # Unarmed, condition (11) clear, but a nit / pre-existing thread is still open.
@@ -895,7 +901,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     if [ -n "$golden" ];          then holds="${holds}${golden} "; fi
     if [ -n "$backtest" ];        then holds="${holds}${backtest} "; fi
     if [ -n "$danger" ];          then holds="${holds}${danger} "; fi
-    if [ -n "$removed" ];         then holds="${holds}${removed}"; fi
+    if [ "$slim_held" = 1 ];      then holds="${holds}slim:held "; fi
     if [ -n "$deps" ];            then holds="${holds}${deps}"; fi
     if [ -n "$feat" ];            then holds="${holds}${feat} "; fi
     if [ -n "$pipeline" ];        then holds="${holds}${pipeline}"; fi

@@ -12,24 +12,60 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // pass target, so the matched term is the pass target's assists per 48 against
 // the league rate for that slot.
 //
-// The Phase 4 accumulator (FUN_004e45a0, CEngine+0x33F0) is computed here from
-// the usage-dominance flags. Its own routine is not ported: both live call
-// sites pass empty flags, so it adds 0. Gate: skip entirely when the ball
-// handler's own slot is usage-dominant (offFlags[bh.slot]). Otherwise add each
-// listed player's positive NonMatchedTerm (+0x350) when that player's slot is
-// usage-dominant (defFlags[d.slot]). Raw sum: no fatigue, no weight, positive
-// terms only.
-func matchupQuality(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, offFlags, defFlags [6]bool) float64 {
-	var phase4 float64
-	if !offFlags[bh.slot] {
-		for _, d := range lineup {
-			if defFlags[d.slot] && d.NonMatchedTerm > 0 {
-				phase4 += d.NonMatchedTerm
+// phase4 is the Phase 4 accumulator (CEngine+0x33F0) that usageDominanceAdjust
+// returns. Both live call sites pass 0 because they do not yet feed the
+// usage-dominance flags.
+func matchupQuality(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, phase4 float64) float64 {
+	_, _, result := matchupQualityParts(bh, passSlot, lineup, leagueAST48ByPos, phase4)
+	return result
+}
+
+// usageDominanceAdjust ports FUN_004e45a0, the routine that runs just before
+// the matchup quality calculator. It builds the Phase 4 accumulator
+// (CEngine+0x33F0) and shifts the three play-type ints oo, do and po.
+//
+// bhSlot is the ball handler's slot, 1..10: slots 1..5 are one team and slots
+// 6..10 the other. flags is the per-slot usage-dominance flag array, indexed by
+// slot 1..10. Its only values are 0 and ballHandlerFlagValue: no writer sets
+// 1, 2 or 3, so the routine's branches for those values never run and its
+// seventh argument has no effect. They are not ported. terms[0][pos] is the
+// NonMatchedTerm (+0x350) of the slots-1..5 team's player at position pos
+// (1..5), and terms[1][pos] the same for the slots-6..10 team.
+//
+//   - When the ball handler's own flag is set, oo, do and po each drop by 2
+//     and the accumulator stays 0.
+//   - Otherwise, for each position on the ball handler's team whose flag is
+//     set, the opposing player at the same position adds his term when it is
+//     above 0.
+//   - Then each other flagged slot on the ball handler's team adds 1 to oo, do
+//     and po.
+//
+// Capture pl-0021 pins all four outputs bit for bit.
+func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2][6]float64, oo, do, po int) (acc float64, ooOut, doOut, poOut int) {
+	first, opp := slotPG, 1
+	if bhSlot > slotC {
+		first, opp = slotC+1, 0
+	}
+	if flags[bhSlot] == ballHandlerFlagValue {
+		oo -= 2
+		do -= 2
+		po -= 2
+	} else {
+		for pos := slotPG; pos <= slotC; pos++ {
+			v := terms[opp][pos]
+			if flags[first+pos-1] == ballHandlerFlagValue && v > 0 {
+				acc = v + acc
 			}
 		}
 	}
-	_, _, result := matchupQualityParts(bh, passSlot, lineup, leagueAST48ByPos, phase4)
-	return result
+	for s := first; s <= first+4; s++ {
+		if flags[s] == ballHandlerFlagValue && s != bhSlot {
+			oo++
+			do++
+			po++
+		}
+	}
+	return acc, oo, do, po
 }
 
 // matchupQualityParts is the routine's arithmetic. It returns the Phase 3 sum

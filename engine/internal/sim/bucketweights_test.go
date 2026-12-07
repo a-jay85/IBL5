@@ -28,7 +28,7 @@ func pathCounts(in outcomeInputs, n int, seed uint64) map[outcomeCode]int {
 func assembleInputs(foulWeight, hca float64) outcomeInputs {
 	bh := oc(slotPG, mkPlayer(1, 3, slotPG, 48))
 	defenders := fiveStarters(7)
-	mq := matchupQuality(bh, bh.slot, defenders, [6]float64{}, [6]bool{}, [6]bool{})
+	mq := matchupQuality(bh, bh.slot, defenders, [6]float64{}, 0)
 	return outcomeInputs{
 		twoPtWeight:    twoPtBucketWeight(bh) + hca,
 		threePtWeight:  threePtBucketWeight(bh),

@@ -314,6 +314,36 @@ class TeamQueryRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $result);
     }
 
+    public function testCurrentlySetStarterIgnoresWaivedRowOnOwnTeam(): void
+    {
+        $this->insertTestPlayer(200090350, 'Waived Own Team Starter', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
+            'ordinal' => 1000,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090350) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(0, $result);
+    }
+
+    public function testCurrentlySetStarterKeepsRowAtWaiversOrdinalBoundary(): void
+    {
+        $this->insertTestPlayer(200090351, 'Boundary Ordinal Starter', [
+            'dc_pg_depth' => 1,
+            'dc_teamid' => self::TEST_TID,
+            'ordinal' => 960,
+            'pos' => 'PG',
+        ]);
+        $this->db->query("UPDATE ibl_plr SET dc_pg_depth = 0 WHERE teamid = " . self::TEST_TID . " AND pid NOT IN (200090351) AND dc_pg_depth = 1");
+
+        $result = $this->repo->getCurrentlySetStarterPlayerIDForPosition(self::TEST_TID, 'PG');
+
+        self::assertSame(200090351, $result);
+    }
+
     public function testCurrentlySetStarterPrefersFreshOverStale(): void
     {
         // The stale pid is lower, so only the freshness filter can pass it over

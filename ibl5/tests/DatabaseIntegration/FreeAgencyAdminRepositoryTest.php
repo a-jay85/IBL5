@@ -126,6 +126,37 @@ class FreeAgencyAdminRepositoryTest extends DatabaseTestCase
         self::assertSame(1, $row['fa_signing_flag']);
     }
 
+    public function testUpdatePlayerContractClearsDcTeamid(): void
+    {
+        $this->insertTestPlayer(200060050, 'FA Resign Plyr', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
+        $this->insertTestPlayer(200060051, 'FA Bystander Plyr', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
+
+        $this->repo->updatePlayerContract(200060050, 1, 3, 1500, 1600, 1700, 0, 0, 0);
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200060050;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertNull($row['dc_teamid']);
+        self::assertSame(1, $row['teamid']);
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200060051;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $bystander = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($bystander);
+        self::assertSame(1, $bystander['dc_teamid']);
+    }
+
     // ── markMleUsed / markLleUsed ───────────────────────────────
 
     public function testMarkMleUsedSetsHasMleToZero(): void

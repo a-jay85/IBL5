@@ -197,8 +197,8 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 # ---------------------------------------------------------------------------
 
 def test_state_held_run_still_records(tmp_path, _st_sticky):
-    """Advisory-hold run: every opened PR ends armed (runner.py `_arm_open_pr`), so
-    terminal == 'shipped-armed', and the state file still records hold 12."""
+    """A NOT READY run is not armed (runner.py `_arm_open_pr`), so terminal ==
+    'shipped-held', and the state file still records hold 12."""
     pr = _st_sticky(7202)
     state_dir = str(tmp_path / "state")
     res, out = _state_run(
@@ -210,10 +210,10 @@ def test_state_held_run_still_records(tmp_path, _st_sticky):
         },
         state_dir,
     )
-    assert res.terminal == TerminalState.SHIPPED_ARMED
+    assert res.terminal == TerminalState.SHIPPED_HELD
 
     doc = _read_state(state_dir, "synthetic-degrade")
-    assert doc["terminal"] == "shipped-armed"
+    assert doc["terminal"] == "shipped-held"
     assert 12 in doc["arm"]["holds"]
 
     # Each verdict keeps its own tree. compose_sticky prints reviewed_tree as

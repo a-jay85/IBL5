@@ -151,7 +151,8 @@ def _is_fix_title(meta: dict) -> bool:
 
 def agent_a_prompt(meta: dict, cls: Classification, plan: PlanInfo, *,
                    run_core: bool = True, run_history: bool = False,
-                   run_comments: bool = False, any_files: bool = False) -> str:
+                   run_comments: bool = False, any_files: bool = False,
+                   master_context: str = "") -> str:
     sections = []
     if run_core:
         sections.append("Look for architectural-fitness problems: Repository/Service/View split, "
@@ -194,9 +195,16 @@ def agent_a_prompt(meta: dict, cls: Classification, plan: PlanInfo, *,
                if run_core else
                "You are a Senior Software Engineer reviewing regression risk and in-code "
                "guidance compliance.\n\n")
+    # A rebase-only overlap review shows master's change to the shared files as context.
+    # Empty context leaves the prompt byte-identical, so replay fixtures keep matching.
+    master_block = ("\n\nMASTER CHANGES PULLED IN BY A REBASE (context only: these lines are "
+                    "already on master and are not part of this PR. Report a finding only on a "
+                    "line the PR DIFF below adds, and only when it clashes with these changes):\n"
+                    + master_context) if master_context else ""
     return (
         OUTPUT_CONTRACT_HEAD + persona
         + AUTOMATIC_ZERO_NOTE + "\n\n" + REPORTABLE_BAR + "\n\n" + "\n\n".join(sections) + reuse
+        + master_block
         + f"\n\nPR: #{meta.get('number')} {meta.get('title', '')}\n"
         + f"Files changed:\n" + "\n".join(cls.files)
         + "\n\nDIFF:\n" + cls.filtered_diff + OUTPUT_CONTRACT
@@ -546,7 +554,8 @@ class ReviewPhase:
 
     def run(self, meta: dict, cls: Classification, plan: PlanInfo,
             reused: list[Finding] | None = None, *,
-            security_model: str | None = None) -> tuple[list[Finding], dict, list[dict], list[str]]:
+            security_model: str | None = None,
+            master_context: str = "") -> tuple[list[Finding], dict, list[dict], list[str]]:
         gates = self.gates(cls)
         # A fix-round security recheck: the seat runs on `security_model` even when the
         # gate is off, and reused security findings are not counted as already reviewed.
@@ -569,7 +578,8 @@ class ReviewPhase:
                           agent_a_prompt(meta, cls, plan, run_core=gates["A_core"],
                                          run_history=gates["A_history"],
                                          run_comments=gates["A_comments"],
-                                         any_files=(self.depth == DEEP))))
+                                         any_files=(self.depth == DEEP),
+                                         master_context=master_context)))
         # Agent C (previous-PR feedback) requires live gh search — replay serves
         # recorded "no prior feedback"; a live variant would add a gh-read adapter.
         if gates["D"]:

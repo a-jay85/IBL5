@@ -1,6 +1,6 @@
 ---
 name: pr-burndown
-description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
+description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge when the plan-fidelity verdict passes. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
 last_verified: 2026-12-06
 ---
 
@@ -21,7 +21,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 
 ## Rules
 
-- CI decides merges. Post-plan arms auto-merge on every PR it opens, and the required
+- CI decides merges. Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required
   checks gate it (`.claude/rules/auto-commit.md` § Merging). The `human-signoff` check
   holds a UI diff until the owner adds the `human-approved` label.
 - Fix without asking. Rebasing, fixing review findings and CI failures, regenerating
@@ -414,7 +414,7 @@ pays full price for everything. So hand each job's follow-up to the cheapest car
 can do it, and stop any watcher this session started (`TaskStop`).
 
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
-  itself, and the required checks decide the merge. A job with no `.result` yet still needs
+  itself only when the plan-fidelity verdict passes, and the required checks decide the merge. A job with no `.result` yet still needs
   this session open.
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a

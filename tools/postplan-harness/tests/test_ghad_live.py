@@ -450,3 +450,37 @@ def test_live_second_fit_keeps_first_full_body(shim, tmp_path):
     gh.pr_edit_body(123, second)
     assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == first
     assert (tmp_path / "out" / "pr-body-full-2.md").read_text(encoding="utf-8") == second
+
+
+# --- arming reads only the sticky this gh identity posted ---------------------
+
+def _arm_comments(*pairs):
+    from harness.adapters.ghad import PR_STICKY_MARKER
+    out = []
+    for body, author in pairs:
+        c = {"body": f"{body}\n{PR_STICKY_MARKER}\n"}
+        if author is not None:
+            c["viewerDidAuthor"] = author
+        out.append(c)
+    return json.dumps({"comments": out})
+
+
+def test_pr_arm_sticky_body_ignores_foreign_author(tmp_path):
+    gh, _ = _gh_returning(tmp_path, _arm_comments(("READY", False)))
+    assert gh.pr_arm_sticky_body(1) is None
+    gh, _ = _gh_returning(tmp_path, _arm_comments(("NOT READY", True), ("READY", False)))
+    body = gh.pr_arm_sticky_body(1)
+    assert body is not None and body.startswith("NOT READY")
+
+
+def test_pr_arm_sticky_body_fails_closed(tmp_path):
+    from harness.state import HarnessError
+    gh, _ = _gh_returning(tmp_path, _arm_comments(("READY", None)))
+    assert gh.pr_arm_sticky_body(1) is None
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+
+    def boom(*a, **k):
+        raise HarnessError("gh-failed", "boom")
+
+    gh._gh = boom
+    assert gh.pr_arm_sticky_body(1) is None

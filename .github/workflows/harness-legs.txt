@@ -88,6 +88,7 @@
 1 bin/test-prune-eligibility
 1 bin/test-digest-dm-build
 1 bin/test-post-plan-fail-dm
+1 bin/test-alert-fix
 1 bin/test-check-ci-image-registry
 1 bin/test-check-plan-staleness
 1 bin/test-check-relative-path-used-after-cd

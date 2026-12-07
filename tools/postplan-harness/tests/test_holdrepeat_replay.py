@@ -68,30 +68,6 @@ def test_load_runs_parses_dirname_and_skips_corrupt(tmp_path):
     assert runs[0]["armed"] is False and runs[0]["conditions"][0]["number"] == 7
 
 
-OWNER_ONLY_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures",
-                                  "holdrepeat_owner_only_replay.json")
-
-
-def _owner_only_report():
-    with open(OWNER_ONLY_FIXTURE, encoding="utf-8") as fh:
-        return rp.replay_owner_only(json.load(fh))
-
-
-def test_owner_only_replay_declines_pinned():
-    report = _owner_only_report()
-    # 3 SELF-GOVERNING repeats + 1 ONE-WAY repeat (discord-errors-route, never armed).
-    assert report["declines"] == 4
-    assert report["body_only_skips"] == 4
-
-
-def test_owner_only_replay_no_decline_of_armed_run():
-    assert _owner_only_report()["declined_then_armed"] == 0
-
-
-def test_owner_only_replay_no_skip_of_cleared_round():
-    assert _owner_only_report()["skipped_then_cleared"] == 0
-
-
 if __name__ == "__main__":
     # The plan matrix cell is this file path alone, so the file runs itself.
     import pytest

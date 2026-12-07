@@ -950,12 +950,13 @@ else echo "FAIL: h8-queue-untouched"; FAILED=1; fi
 # Group s — bin/automouse/prompt-postplan prose (Phase 6), static
 # ---------------------------------------------------------------------------
 
-# s1: HELD appears at least twice
-s1_count=$(grep -c 'HELD' "$PROMPT" || true)
+# s1: the armed-and-waiting success outcome is named at least twice (Step 4 and Error
+# Handling), so a PR still waiting on checks is never routed to skipped/.
+s1_count=$(grep -c 'waiting on' "$PROMPT" || true)
 if [ "$s1_count" -ge 2 ]; then
-    echo "ok: s1-held-named-twice"
+    echo "ok: s1-waiting-named-twice"
 else
-    echo "FAIL: s1-held-named-twice — count=$s1_count"
+    echo "FAIL: s1-waiting-named-twice — count=$s1_count"
     FAILED=1
 fi
 

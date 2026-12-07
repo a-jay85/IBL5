@@ -14,7 +14,6 @@ on:
     # to the set of workflows with a pull_request/pull_request_target trigger.
     workflows:
       - "Plan checks"
-      - Armed push recheck
       - Auto-mergeable Label
       - bun audit — tracking issue
       - Dependabot Auto-Merge

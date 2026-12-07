@@ -222,13 +222,12 @@ def test_identical_earlier_comment_does_not_count_as_landed(shim, monkeypatch, s
 
 def test_review_post_landed_then_tls_timeout_is_not_reposted(shim, monkeypatch, sleeps):
     g, log, state = shim
-    monkeypatch.setenv("GH_SHIM_LAND_THEN_FAIL", "api repos/o/r/pulls/7/reviews")
+    monkeypatch.setenv("GH_SHIM_LAND_THEN_FAIL", "pr comment")
     monkeypatch.setenv("GH_SHIM_MSG", TLS_MSG)
     finding = Finding("security-audit", "security", "a.php", 3, "x", 90)
     g.post_review_findings(7, "sha", "T", [finding])
-    assert _lines(log, "api repos/o/r/pulls/7/reviews") == 1
-    assert _lines(log, "pr comment") == 0
-    assert json.loads(state.read_text())["reviews"] == ["T"]
+    assert _lines(log, "pr comment") == 1
+    assert len(json.loads(state.read_text())["comments"]) == 1
     assert sleeps == []
 
 

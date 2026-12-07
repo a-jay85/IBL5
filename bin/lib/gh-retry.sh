@@ -2,7 +2,7 @@
 #
 # gh_retry — rerun a `gh` call when it fails for a transient reason.
 #
-# Sourced by bin/lib/burndown.sh, bin/merge-line-select, bin/settle-pr-status, bin/check-pr-checks-green and bin/owner-approve. Never executed.
+# Sourced by bin/lib/burndown.sh, bin/merge-line-select, bin/settle-pr-status and bin/check-pr-checks-green. Never executed.
 # Defines ten functions and nothing else: no top-level `set`, no `exit`, no
 # top-level commands. It reports through return codes only, so it is safe under
 # a caller's `set -euo pipefail` with PATH=/usr/bin:/bin.

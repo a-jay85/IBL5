@@ -50,9 +50,8 @@ Invoke /post-plan using the Skill tool and let it run to completion. Completion 
 steps below:
 
 - **Merged or auto-merge armed** — the PR is on its way in.
-- **PR opened but auto-merge HELD** (feat: title, human-signoff required, an unmet
-  plan autonomy contract, or any Phase 6.5 condition not met) — this is post-plan's
-  NORMAL terminal state, not a failure. A held PR stays open for a human to merge.
+- **PR opened and armed, waiting on required checks** (or on human-signoff for a UI diff) — this is post-plan's
+  NORMAL terminal state, not a failure. The PR stays open until the checks pass.
   The work has shipped. Take the steps below exactly as for a merged PR.
 
 The third outcome — /post-plan itself failed to run to completion — is Error
@@ -67,7 +66,7 @@ For either success outcome:
    # Stamp the disposition time: the morning digest selects entries by the entry's own mtime.
    touch -h "$NIGHTLY_DIR/done/<plan-filename>"
    ```
-   Do this even when auto-merge was held. Leaving the plan in queue/ does not
+   Do this even when the PR is still waiting on checks. Leaving the plan in queue/ does not
    "wait for the merge" — it makes the loop re-claim the plan and re-run post-plan
    on the next iteration. If you skip this move, bin/automouse/run performs the
    disposition itself once it sees an OPEN or MERGED PR on the branch.
@@ -90,7 +89,7 @@ For either success outcome:
 ## Error Handling
 
 If ANY step fails — /post-plan aborted, the PR could not be opened, or CI is
-genuinely broken. A HELD auto-merge is NOT a failure and must NOT come here;
+genuinely broken. A PR waiting on checks is NOT a failure and must NOT come here;
 it is the second success outcome in Step 4.
 
 If ANY step fails:

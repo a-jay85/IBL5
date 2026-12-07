@@ -1,6 +1,6 @@
 ---
 description: All work happens in a worktree; where plans live (outside the repo); worktree setup; post-plan handoff triggers.
-last_verified: 2026-11-24
+last_verified: 2026-12-03
 ---
 
 # Workflow Continuity Rule

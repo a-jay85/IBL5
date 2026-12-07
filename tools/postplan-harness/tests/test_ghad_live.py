@@ -441,6 +441,8 @@ def test_live_pr_edit_body_sends_fitted_body(shim, tmp_path):
     fitted, stage = body_cap.fit_body(body)
     assert stage == "compact"
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    # Exercise the live writer, not RecordingGh's record-only method.
+    assert type(gh).pr_edit_body is LiveGh.pr_edit_body
     gh.pr_edit_body(123, body)
     assert len(_sent(shim, "pr edit", fitted)) == 1
     small = removed_guards.upsert_block("## Summary\nx\n", removed_guards.render_block(

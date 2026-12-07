@@ -172,3 +172,40 @@ def test_run_degrades_on_seat_error(tmp_path):
             raise RuntimeError("down")
     rec = slim_review.run(_Boom(), str(tmp_path), "d", "", 1, "t", "b", "", None)
     assert rec["degraded"] and rec["verdict"] == "NOT READY" and rec["important"] == []
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+def test_run_reraises_terminal_harness_errors(tmp_path, kind):
+    from harness.state import HarnessError
+
+    class _Limit:
+        def call_tooled(self, *a, **kw):
+            raise HarnessError(kind, "x")
+    with pytest.raises(HarnessError) as ei:
+        slim_review.run(_Limit(), str(tmp_path), "d", "", 1, "t", "b", "", None)
+    assert ei.value.kind == kind
+
+
+def test_run_degrades_on_non_terminal_harness_error(tmp_path):
+    from harness.state import HarnessError
+
+    class _Slow:
+        def call_tooled(self, *a, **kw):
+            raise HarnessError("llm-timeout", "x")
+    rec = slim_review.run(_Slow(), str(tmp_path), "d", "", 1, "t", "b", "", None)
+    assert rec["degraded"]
+    assert "llm-timeout" in rec["degraded"]
+
+
+def test_build_prompt_caps_body_and_master_context():
+    prompt = slim_review.build_prompt("diff", "", "", "t", "B" * 50_000, "/wt",
+                                      master_context="M" * 50_000)
+    assert "[PR body cut at 10000 bytes]" in prompt
+    assert "[master diff cut at 15000 bytes]" in prompt
+    assert len(prompt.encode()) < slim_review.MAX_PROMPT_BYTES
+
+
+def test_build_prompt_short_body_unchanged_without_cut_note():
+    prompt = slim_review.build_prompt("diff", "", "", "t", "short body here", "/wt")
+    assert "short body here" in prompt
+    assert "PR body cut at" not in prompt

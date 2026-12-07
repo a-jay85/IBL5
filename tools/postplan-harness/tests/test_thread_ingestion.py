@@ -1776,3 +1776,9 @@ def test_followup_waits_in_defer_entry(tmp_path):
 
 # ---------------------------------------------------------------------------
 # PR body restore when the fixer's work is dropped
+
+
+def test_disposition_thread_denies_gh_pr_edit(tmp_path):
+    assert "Bash(gh pr edit:*)" in ti.THREAD_FIX_DENIED_TOOLS
+    _, _, llm = _frd(tmp_path, '{"verdict":"DECLINE","reason":"Already handled"}')
+    assert "Bash(gh pr edit:*)" in llm.kwargs[0]["denied_tools"]

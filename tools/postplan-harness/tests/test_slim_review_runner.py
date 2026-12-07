@@ -290,3 +290,16 @@ def test_unknown_reviewed_head_holds(monkeypatch):
     _post_review_env(monkeypatch, {"important": 0, "degraded": False, "findings": []})
     st = _state({"important": [], "nits": [], "degraded": None})
     assert st["held"] is True and st["degraded"] is True
+
+
+def test_mark_sticky_slim_held_keeps_marker_on_last_line():
+    from harness import fidelity
+    body = f"## Verdict\n\nREADY\n{fidelity.STICKY_MARKER}\n"
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    ret = runner._mark_sticky_slim_held(gh, 7, lambda m: None, 1, False)
+    assert written and ret == written[-1]
+    lines = [ln for ln in written[-1].split("\n") if ln.strip()]
+    assert lines[-1] == fidelity.STICKY_MARKER
+    assert lines[-2] == "<!-- slim-review: v1 important=1 degraded=0 -->"

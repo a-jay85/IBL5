@@ -23,6 +23,13 @@ DIFF_INLINE_CAP = 40_000
 # The plan goes last and is capped, so a long plan can never push the diff, the file list
 # or the checklist past the adapter's MAX_PROMPT_BYTES cut.
 PLAN_INLINE_CAP = 30_000
+# The PR body and the rebase's master context are capped too, so the sum of every capped
+# part stays under MAX_PROMPT_BYTES and a long body or a busy shared file cannot degrade the seat.
+BODY_INLINE_CAP = 10_000
+MASTER_CONTEXT_CAP = 15_000
+# A usage limit or an expired login propagates, so the run exits 3 and says to re-run,
+# instead of reading as a degraded verdict that holds the PR.
+TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired")
 
 SECURITY_CHECKLIST = (
     "SQL built without `?` placeholders and `bind_param` (SQL binding).",
@@ -77,6 +84,14 @@ def changed_files(diff: str) -> list[str]:
     return [line for line in out if line]
 
 
+def _cap(text: str, cap: int, what: str) -> str:
+    """`text` cut to `cap` bytes, with a note naming what was cut."""
+    if len(text.encode()) <= cap:
+        return text
+    return (text.encode()[:cap].decode(errors="ignore")
+            + f"\n[{what} cut at {cap} bytes]")
+
+
 def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
                  pr_body: str, worktree: str, master_context: str = "") -> str:
     """PR title and body, owner request, security checklist, file list, diff, then the plan.
@@ -91,6 +106,8 @@ def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
         cut = (f"\n\nThe diff above was cut at {DIFF_INLINE_CAP} bytes. The changed-files "
                "list above names every file. Read each file the diff does not reach under "
                f"`{worktree}` before you answer. A `D` file is deleted by this PR.")
+    pr_body = _cap(pr_body or "", BODY_INLINE_CAP, "PR body")
+    master_context = _cap(master_context or "", MASTER_CONTEXT_CAP, "master diff")
     body_fence = _fence(pr_body or "")
     parts = [f"## PR\n\nTitle: {pr_title}\n\n{body_fence}text\n{pr_body or ''}\n{body_fence}"]
     if intent_section:
@@ -185,8 +202,10 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
         reply = llm.call_tooled(STAGE, "opus", prompt, cwd=worktree, agent=AGENT,
                                 allowed_tools=ALLOWED_TOOLS,
                                 denied_tools=DENIED_TOOLS, advisor=False)
-    except Exception as e:  # noqa: BLE001 - any seat failure is a degraded verdict
+    except Exception as e:  # noqa: BLE001 - any other seat failure is a degraded verdict
         reason = getattr(e, "kind", "") or type(e).__name__
+        if reason in TERMINAL_KINDS:
+            raise
         if log is not None:
             try:
                 log(f"slim-review: seat failed on PR #{pr}: {reason}")

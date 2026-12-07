@@ -955,6 +955,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         res.fidelity = fid
         state.checkpoint("fidelity", res)
         _post_sticky = None   # bound below when a PR exists; Phase 7's re-arm re-posts through it
+        # Review the Phase 5.5 remediation commits BEFORE the sticky goes up, so its slim
+        # hold line never vouches for a head the seat has not seen.
+        slim_ = _slim_state(git, gh, llm, worktree, plan, res, pr, log) if pr else None
         if pr:
             # Posted BEFORE arming on purpose: `--auto` merges immediately when the checks
             # are already green, and merge-digest-notify.yml reads the last marker comment
@@ -1046,8 +1049,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         if pr:
             # Arm only when the slim reviewer passes the current head and the plan-fidelity
             # verdict passes. `decision` stays an advisory record: required CI checks (and
-            # human-signoff for a UI diff) decide the merge.
-            slim_ = _slim_state(git, gh, llm, worktree, plan, res, pr, log)
+            # human-signoff for a UI diff) decide the merge. `slim_` was settled above.
             sel_v, sel_src = _selected_verdict(res, git)
             _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src, slim=slim_)
             if slim_["held"] and res.slim_review:
@@ -2950,7 +2952,12 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
             m = matches[-1]
             body = body[:m.start()] + line + body[m.end():]
         else:
-            body = body.rstrip("\n") + "\n" + line
+            # Readers need the sticky marker on the last line, so the new line goes above it.
+            head, sep, tail = body.rstrip("\n").rpartition("\n")
+            if tail == fidelity.STICKY_MARKER:
+                body = head + sep + line + "\n" + tail
+            else:
+                body = body.rstrip("\n") + "\n" + line
         body = body.rstrip("\n") + "\n"
         gh.pr_sticky_verdict(pr, body)
         return body

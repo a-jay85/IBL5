@@ -22,6 +22,9 @@ from .state import HarnessError
 
 TRUSTED_LOGIN = "a-jay85"
 PURPOSE = "thread-remediation"
+# A thread fixer works on files only. Nothing puts the PR body back when its work is
+# dropped, so it may not edit the body (`gh api` is already denied).
+THREAD_FIX_DENIED_TOOLS = REMEDIATION_DENIED_TOOLS + ("Bash(gh pr edit:*)",)
 VERDICTS = ("FIX", "DECLINE")
 GATE_HOLD_CATEGORY = "gate-path"
 GATE_HOLD_MARKER = "<!-- postplan-gate-hold -->"
@@ -262,7 +265,7 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
             PURPOSE, model, prompt,
             cwd=worktree,
             allowed_tools=REMEDIATION_ALLOWED_TOOLS,
-            denied_tools=REMEDIATION_DENIED_TOOLS,
+            denied_tools=THREAD_FIX_DENIED_TOOLS,
             **kw,
         )
     except HarnessError as e:

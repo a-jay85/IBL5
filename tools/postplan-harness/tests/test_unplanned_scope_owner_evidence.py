@@ -1,4 +1,4 @@
-"""Kept unplanned scope counts as owner-approved only with a verified owner quote."""
+"""Kept unplanned scope counts as owner-requested only with a verified owner quote."""
 from __future__ import annotations
 
 import os

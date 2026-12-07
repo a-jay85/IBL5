@@ -143,6 +143,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0309](0309-lsof-table-output-gate.md) | Gate lsof table output piped into inverted filters | Accepted | `bin/check-lsof-usage` lexes every shell file under `bin/` and fails when an `lsof` table-mode stage feeds `grep -v`, `grep -qv` or `awk '!/re/'`, because the COMMAND PID header line always matches; `-t` and `-F` pass and `# lsof-ok: <reason>` opts out. |
 | [0311](0311-human-signoff-drop-hold.md) | Hold a human-signoff drop while the approval is still recording | Accepted | The write job of a drop run calls `hs_drop_hold` and skips the revoke when a matching record exists or an approving run with the same title is still in flight; after a revoke it deletes a stale `auto-mergeable` label through `hs_automerge_label_stale`. |
 | [0322](0322-workflow-concurrency-key-gate.md) | Key workflow_run concurrency groups on head SHA and trigger event | Accepted | `bin/check-workflow-concurrency-key` fails a `workflow_run` workflow that cancels in progress on a group not led by the head SHA, and at workflow level also by the trigger event; the `human-signoff` job is allowlisted against its exact group string. |
+| [0323](0323-ci-decides-merges.md) | CI alone decides merges | Accepted | Post-plan arms every PR it opens and review stays advisory. The owner approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards become Meta check steps. |
 
 ## When an ADR is Required
 

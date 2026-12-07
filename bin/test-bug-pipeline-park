@@ -25,12 +25,6 @@ bpt_expect_eq "awaiting_info idle → exactly one reminder post" 1 "$n"
 bpt_log_has  "$STUB" transition.log "--reminder-now" "reminder stamped via --reminder-now"
 bpt_log_lacks "$STUB" transition.log "parked_idle" "first idle does not park"
 
-# ── Idle reminder also fires for a gathering row ──────────────────────────────
-bpt_reset
-bpt_set_actionable '[{"id":4,"status":"gathering","class":"feature","thread_id":"88","last_gm_reply_at":null,"last_processed_at":"'"$OLD"'","created_at":"'"$OLD"'","reminder_sent_at":null,"issue_number":6}]'
-bpt_run
-bpt_log_has "$STUB" transition.log "--reminder-now" "gathering idle → reminder stamped"
-
 # ── Second idle tick (reminder old, unanswered) → parked_idle ─────────────────
 bpt_reset
 bpt_set_actionable '[{"id":3,"status":"awaiting_info","class":"bug","thread_id":"88","last_gm_reply_at":null,"last_processed_at":"'"$OLD"'","created_at":"'"$OLD"'","reminder_sent_at":"'"$OLD"'","issue_number":5}]'

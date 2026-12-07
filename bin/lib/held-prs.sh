@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Held-PR and sticky-verdict logic for `bin/pr-triage`. Pure functions: no gh calls.
+# Held-PR and sticky-banner logic for `bin/pr-triage`. Pure functions: no gh calls.
 # bin/pr-triage fetches the PR list, check-runs and comments and passes them in.
-# Fixture-tested by bin/test-pr-triage (cases H1-H13, V1-V10).
+# Fixture-tested by bin/test-pr-triage (cases H1-H13).
 
 # shellcheck source=bin/lib/ci-checks-green.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ci-checks-green.sh"
@@ -25,28 +25,6 @@ hp_pick_sticky() {
         2>/dev/null || true
 }
 
-# hp_sticky_reasons <sticky-body>: one line per `- (N) <plain sentence>` bullet in the
-# `Auto-merge held:` block, printed as-is without the `- `. Older stickies used
-# `- (N) name — reason`; both shapes start with `- (N)`, so both still parse. An armed
-# banner, no block, or the `- no arming decision recorded` bullet prints nothing.
-hp_sticky_reasons() {
-    local line bare in_block=0
-    while IFS= read -r line; do
-        line="${line%$'\r'}"
-        if [ "$in_block" = 0 ]; then
-            bare="${line//\*/}"
-            if [ "$bare" = "Auto-merge held:" ]; then in_block=1; fi
-            continue
-        fi
-        case "$line" in
-            "- ("[0-9]*) printf '%s\n' "${line#- }" ;;
-            "- "*) ;;
-            *) break ;;
-        esac
-    done <<< "$1"
-    return 0
-}
-
 # hp_verdict_banner <sticky-body>: the sticky's banner, the first line carrying
 # `· auto-merge armed` or `· auto-merge held`. Prints nothing when no line matches.
 hp_verdict_banner() {
@@ -57,41 +35,6 @@ hp_verdict_banner() {
             *"· auto-merge armed"*|*"· auto-merge held"*) printf '%s\n' "$line"; return 0 ;;
         esac
     done <<< "$1"
-    return 0
-}
-
-# hp_verdict_holds <sticky-body> <comments-status>: space-separated HOLDS tokens the
-# latest pr-ready-verdict sticky imposes. Prints nothing ONLY for a READY or READY WITH
-# NOTES banner that says `· auto-merge armed` and carries no `Auto-merge held:` reason.
-# Every other shape is a hold (fail closed). <comments-status> is `failed` when the
-# comments read failed.
-hp_verdict_holds() {
-    local body="$1" banner bare word="" reasons line num armed=0 out=""
-    if [ "${2:-ok}" = "failed" ]; then printf 'verdict:fetch-failed\n'; return 0; fi
-    if [ -z "$body" ]; then printf 'verdict:none\n'; return 0; fi
-    banner="$(hp_verdict_banner "$body")"
-    bare="${banner//\*/}"
-    bare="${bare#LATEST VERDICT: }"
-    case "$bare" in
-        "NOT READY "*) word="NOT READY" ;;
-        "READY WITH NOTES "*) word="READY WITH NOTES" ;;
-        "READY "*) word="READY" ;;
-    esac
-    if [ -z "$word" ]; then printf 'verdict:unreadable\n'; return 0; fi
-    if [ "$word" = "NOT READY" ]; then out="verdict:not-ready "; fi
-    case "$banner" in
-        *"· auto-merge armed"*) armed=1 ;;
-    esac
-    reasons="$(hp_sticky_reasons "$body")"
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        num="${line#(}"
-        num="${num%%)*}"
-        out="${out}verdict-hold:${num} "
-    done <<< "$reasons"
-    if [ "$armed" != "1" ] && [ -z "$reasons" ]; then out="${out}verdict-hold:undecided "; fi
-    out="${out% }"
-    if [ -n "$out" ]; then printf '%s\n' "$out"; fi
     return 0
 }
 
@@ -177,25 +120,4 @@ hp_armed_blockers() {
     if [ -n "$2" ]; then printf 'open review thread (%s)\n' "${2//;/,}"; fi
     hp_required_reasons "$3"
     return 0
-}
-
-# hp_owner_approve_refusal <trusted-comments-json>: when the LAST comment of the
-# owner-approve family (line-anchored markers: mode=, :armed, -carry, :refused) is
-# a refusal AND some approval (mode=) comment exists, print one plain reason.
-hp_owner_approve_refusal() {
-    jq -r '
-        def fam: (.body // "") as $b
-            | if ($b | test("(^|\n)<!-- owner-approve:refused -->")) then "refused"
-              elif ($b | test("(^|\n)<!-- owner-approve(:armed -->| mode=|-carry )")) then "clear"
-              else empty end;
-        ([ .[] | select((.body // "") | test("(^|\n)<!-- owner-approve mode=")) ] | length) as $approvals
-        | ([ .[] | {b: (.body // ""), f: fam} ] | last) as $l
-        | if $approvals > 0 and $l != null and $l.f == "refused" then
-            ([ $l.b | split("\n")[] | select(contains("Not armed by bin/owner-approve: ")) ] | first
-              // "Not armed by bin/owner-approve: reason not stated")
-            | sub("^.*Not armed by bin/owner-approve: "; "")
-            | gsub(";"; ",") | gsub("  +"; " ")
-            | "owner-approve refused: " + .
-          else empty end
-    ' <<< "${1:-[]}" 2>/dev/null || true
 }

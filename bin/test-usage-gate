@@ -744,6 +744,10 @@ test_markers_sorted_order() {
     }
     set_paused $SID_A 1; set_paused $SID_B 3; set_paused $SID_C 5; set_paused $SID_D 2
     assert_eq sorted:order "$SID_D $SID_C $SID_B $SID_A" "$(gate_run usage_markers_sorted | tr '\n' ' ' | sed 's/ $//')"
+    # A truncated marker drops only its own row (backlog#1719).
+    printf '{"session_id": "zz' > "$IBL5_USAGE_GATE_STATE_DIR/markers/zz-truncated.json"
+    assert_eq sorted:bad-marker-skipped "$SID_D $SID_C $SID_B $SID_A" "$(gate_run usage_markers_sorted | tr '\n' ' ' | sed 's/ $//')"
+    rm -f "$IBL5_USAGE_GATE_STATE_DIR/markers/zz-truncated.json"
 }
 
 test_token_exclusive() {
@@ -2059,6 +2063,12 @@ test_marker_find() {
     assert_eq marker_find:other-runner 1 "$?"
     in_env "usage_marker_find post-plan-now /nowhere" >/dev/null 2>&1
     assert_eq marker_find:other-cwd 1 "$?"
+    # A truncated marker drops only its own row (backlog#1719).
+    printf '{"session_id": "zz' > "$IBL5_USAGE_GATE_STATE_DIR/markers/00-truncated.json"
+    out=$(in_env "usage_marker_find post-plan-now $cwd")
+    assert_eq marker_find:bad-marker-skipped "$SID_A" "$out"
+    out=$(in_env "usage_paused_worktrees")
+    assert_eq paused_worktrees:bad-marker-skipped "$cwd" "$out"
 }
 
 test_postrun_pause_any() {

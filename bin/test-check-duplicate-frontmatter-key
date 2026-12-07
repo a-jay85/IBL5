@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Fixture harness for bin/check-duplicate-frontmatter-key (backlog#1717).
+# Each case builds a throwaway git repo in a mktemp dir, writes and stages
+# fixture .md files, runs the gate from inside that repo, and asserts the exit
+# code and an output substring. Nothing is written inside the IBL5 tree.
+#
+# Usage: bin/test-check-duplicate-frontmatter-key [case_name ...]
+#   No arguments runs every case. An unknown case name exits 2.
+
+case "${1:-}" in
+    -h|--help)
+        printf 'Usage: bin/test-check-duplicate-frontmatter-key [case_name ...]\n'
+        printf 'No arguments runs every case. An unknown case name exits 2.\n'
+        exit 0
+        ;;
+esac
+
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-duplicate-frontmatter-key"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+PASS=0; FAIL=0; CASE=""; REPO=""; RC=0; OUT=""; ERR=""
+new_repo() { REPO="$WORK/$CASE"; mkdir -p "$REPO"; git -C "$REPO" init -q; }
+put() { local f="$1"; shift; mkdir -p "$REPO/$(dirname "$f")"; printf '%s\n' "$@" > "$REPO/$f"; }
+stage() { git -C "$REPO" add -A; }
+run_gate() { RC=0; OUT="$(cd "$REPO" && "$SCRIPT" "$@" 2>"$WORK/err")" || RC=$?; ERR="$(cat "$WORK/err")"; }
+ok() { PASS=$((PASS + 1)); }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s: %s\n' "$CASE" "$1"; }
+expect_rc() { if [ "$RC" -eq "$1" ]; then ok; else bad "rc $RC, want $1; stdout: $OUT"; fi; }
+expect_out() { if grep -qF -- "$1" <<<"$OUT"; then ok; else bad "stdout lacks: $1"; fi; }
+expect_err() { if grep -qF -- "$1" <<<"$ERR"; then ok; else bad "stderr lacks: $1"; fi; }
+
+# one_dup_last_verified <first-line> <second-line>: the decisions README shape.
+one_dup_last_verified() {
+    new_repo
+    put ibl5/docs/decisions/README.md '---' "$1" "$2" "$3" '---' '# Decisions'
+    stage
+    run_gate
+    expect_rc 1
+    expect_out 'ibl5/docs/decisions/README.md: duplicate key last_verified (2 times)'
+}
+
+# PR #2593 shape: an identical second last_verified line.
+case_dup_identical_last_verified() {
+    one_dup_last_verified 'description: Index of decision records.' \
+        'last_verified: 2026-10-26' 'last_verified: 2026-10-26'
+}
+
+# PR #3438, first pair.
+case_dup_last_verified_dates_23_22() {
+    one_dup_last_verified 'description: x' 'last_verified: 2026-10-23' 'last_verified: 2026-10-22'
+}
+
+# PR #3438, second pair.
+case_dup_last_verified_dates_25_24() {
+    one_dup_last_verified 'description: x' 'last_verified: 2026-10-25' 'last_verified: 2026-10-24'
+}
+
+case_dup_non_last_verified_key() {
+    new_repo
+    put .claude/rules/r.md '---' 'description: a' 'last_verified: 2026-10-26' 'description: b' '---'
+    stage
+    run_gate
+    expect_rc 1
+    expect_out '.claude/rules/r.md: duplicate key description (2 times)'
+    expect_err 'FAIL: repeated frontmatter keys'
+}
+
+case_dup_three_times() {
+    new_repo
+    put ibl5/docs/x.md '---' 'last_verified: 2026-10-01' 'last_verified: 2026-10-02' \
+        'last_verified: 2026-10-03' '---'
+    stage
+    run_gate
+    expect_rc 1
+    expect_out 'duplicate key last_verified (3 times)'
+}
+
+# The directories bin/check-docs skips.
+case_dup_in_uncovered_dirs() {
+    local f
+    local files=(.claude/agents/a.md ibl5/docs/working-notes/n.md .claude/skills/s/refs/deep.md)
+    new_repo
+    for f in "${files[@]}"; do put "$f" '---' 'owner: a' 'owner: b' '---'; done
+    stage
+    run_gate
+    expect_rc 1
+    for f in "${files[@]}"; do expect_out "$f: duplicate key owner (2 times)"; done
+}
+
+case_crlf_duplicate() {
+    new_repo
+    mkdir -p "$REPO/ibl5/docs"
+    printf '%s\r\n' '---' 'last_verified: 2026-10-26' 'last_verified: 2026-10-26' '---' \
+        > "$REPO/ibl5/docs/c.md"
+    stage
+    run_gate
+    expect_rc 1
+    expect_out 'ibl5/docs/c.md: duplicate key last_verified (2 times)'
+}
+
+case_nested_key_repeated() {
+    new_repo
+    put .claude/agents/n.md '---' 'description: x' 'metadata:' '  name: a' 'other:' '  name: b' \
+        'tools:' '  - name: c' '  - name: c' '---'
+    stage
+    run_gate
+    expect_rc 0
+    expect_out 'OK:'
+}
+
+case_block_scalar_indented() {
+    new_repo
+    put .claude/skills/s/SKILL.md '---' 'description: >' '  last_verified: a' '  last_verified: b' \
+        'last_verified: 2026-10-26' '---'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_hr_in_body() {
+    new_repo
+    put ibl5/docs/h.md '---' 'last_verified: 2026-10-26' '---' 'text' '---' \
+        'last_verified: a' 'last_verified: b' '---'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_body_only_repeat() {
+    new_repo
+    put ibl5/docs/b.md '---' 'description: x' '---' 'last_verified: a' 'last_verified: b'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_no_frontmatter() {
+    new_repo
+    put ibl5/docs/n.md '# Notes' 'last_verified: a' 'last_verified: b' '---'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_unclosed_frontmatter() {
+    new_repo
+    put ibl5/docs/u.md '---' 'last_verified: a' 'last_verified: b'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_near_miss_keys() {
+    new_repo
+    put ibl5/docs/m.md '---' 'last_verified: 2026-10-26' 'Last_verified: 2026-10-26' \
+        'last_verified_by: x' 'last_verified : y' '---'
+    stage
+    run_gate
+    expect_rc 0
+}
+
+case_out_of_scope_and_untracked() {
+    new_repo
+    put notes.md '---' 'owner: a' 'owner: b' '---'
+    put bin/x.md '---' 'owner: a' 'owner: b' '---'
+    stage
+    # Written after stage, so it stays untracked.
+    put .claude/agents/u.md '---' 'owner: a' 'owner: b' '---'
+    run_gate
+    expect_rc 0
+}
+
+case_help_exits_zero() {
+    new_repo
+    run_gate --help
+    expect_rc 0
+    expect_out 'Usage:'
+}
+
+case_unknown_flag_rejected() {
+    new_repo
+    run_gate --bogus
+    expect_rc 2
+    expect_err 'Usage:'
+}
+
+if [ "$#" -gt 0 ]; then
+    names=("$@")
+    for n in "${names[@]}"; do
+        if ! declare -F "case_$n" >/dev/null; then
+            printf '%s: unknown case %s\n' "${0##*/}" "$n" >&2
+            exit 2
+        fi
+    done
+else
+    mapfile -t names < <(declare -F | awk '$3 ~ /^case_/ {print substr($3, 6)}')
+fi
+
+for CASE in "${names[@]}"; do
+    "case_$CASE"
+done
+
+printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ]

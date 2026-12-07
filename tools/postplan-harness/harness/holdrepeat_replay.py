@@ -147,28 +147,23 @@ def load_owner_only_runs(out_dir: str, since: str = "20261110") -> list[dict]:
 
 
 def replay_owner_only(runs: list[dict]) -> dict:
-    """Count what the owner-only decline and the body-only skip would have done to past runs.
+    """Count what the body-only skip would have done to past runs.
 
-    `declined_then_armed` and `skipped_then_cleared` must stay 0: each one is a run the new
-    rules would have stopped although the old path went on to arm or clear it.
+    `skipped_then_cleared` must stay 0: each one is a run the skip would have stopped
+    although the old path went on to clear it.
     """
     import tempfile
 
     by_slug: dict[str, list[dict]] = {}
     for run in runs:
         by_slug.setdefault(run["slug"], []).append(run)
-    out = {"runs": len(runs), "declines": 0, "declined_then_armed": 0,
-           "body_only_skips": 0, "skipped_then_cleared": 0}
+    out = {"runs": len(runs), "body_only_skips": 0, "skipped_then_cleared": 0}
     with tempfile.TemporaryDirectory() as sd:
         for slug, slug_runs in by_slug.items():
             slug_runs.sort(key=lambda r: r["ts"])
             for run in slug_runs:
                 fid = run.get("fidelity") or {}
                 fp = run.get("fp") or ""
-                if (not run.get("owner_refire")
-                        and holdrepeat.owner_only_decline(sd, slug, fp)):
-                    out["declines"] += 1
-                    out["declined_then_armed"] += bool(run["armed"])
                 obs = holdrepeat.observe(sd, slug, armed=bool(run["armed"]),
                                          conditions=run["conditions"], fingerprint=fp, pr=None,
                                          now=run["ts"], fidelity=fid)

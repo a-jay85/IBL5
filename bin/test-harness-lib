@@ -916,6 +916,38 @@ case_leg_modes() {
     [ "$bad" -ne 0 ] || t_ok "leg-usage-rejects"
 }
 
+# case_quiet_pass: a passing script's ::group:: block is empty; a failing one keeps its full log.
+case_quiet_pass() {
+    local d="$WORK/quietfx" nxt
+    mkdir -p "$d"
+    printf '#!/bin/sh\necho QUIET-PASS-BODY\necho "::warning::quiet-pass annotation"\n' >"$d/qp-pass"
+    printf '#!/bin/sh\nprintf "FAIL-BODY-1\\nFAIL-BODY-2"\nexit 3\n' >"$d/qp-fail"
+    chmod +x "$d/qp-pass" "$d/qp-fail"
+    run_runner "$d" -j 2 ./qp-pass ./qp-fail
+    nxt="$(awk 'index($0, "::group::./qp-pass (PASS, ") == 1 { getline n; print n }' <<<"$OUT")"
+    if [ "$nxt" = "::endgroup::" ] && ! grep -qF 'QUIET-PASS-BODY' <<<"$OUT" \
+        && ! grep -qF '::warning::quiet-pass annotation' <<<"$OUT"; then
+        t_ok "quiet-pass: passing group has no body"
+    else
+        t_bad "quiet-pass: passing group has a body (next=[$nxt]): $OUT"
+    fi
+    chk "quiet-pass: failing group header" 1 '::group::./qp-fail (FAIL rc=3, '
+    chk "quiet-pass: failing group keeps its output" 1 'FAIL-BODY-1'
+    nxt="$(awk '$0 == "FAIL-BODY-2" { getline n; print n }' <<<"$OUT")"
+    if [ "$nxt" = "::endgroup::" ]; then
+        t_ok "quiet-pass: unterminated failing log still closes its group on a new line"
+    else
+        t_bad "quiet-pass: FAIL-BODY-2 not followed by ::endgroup:: (next=[$nxt]): $OUT"
+    fi
+    if grep -qE '^PASS +[0-9]+  \./qp-pass$' <<<"$OUT" && grep -qE '^FAIL +[0-9]+  \./qp-fail$' <<<"$OUT"; then
+        t_ok "quiet-pass: timing table lists both scripts"
+    else
+        t_bad "quiet-pass: timing table missing a row: $OUT"
+    fi
+    chk "quiet-pass: summary line" 1 'Ran 2/2 scripts, 1 failed'
+    chk "quiet-pass: FAILED list on stderr" 1 '  ./qp-fail (rc=3)'
+}
+
 case_coverage_modes() {
     local d="$WORK/covfx"
     mk_leg_fixture "$d"
@@ -978,7 +1010,7 @@ if [ -z "$THL_ONLY" ] || [ "$THL_ONLY" = shard ]; then
     case_shard_primary
     case_shard_union
 fi
-if [ -z "$THL_ONLY" ] || [ "$THL_ONLY" = leg ]; then case_leg_modes; fi
+if [ -z "$THL_ONLY" ] || [ "$THL_ONLY" = leg ]; then case_leg_modes; case_quiet_pass; fi
 if [ -z "$THL_ONLY" ] || [ "$THL_ONLY" = coverage ]; then case_coverage_modes; fi
 
 if [ "$T_FAIL" -eq 0 ]; then

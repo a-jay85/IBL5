@@ -14,6 +14,7 @@
 
 BRANCH_BASE_GH_TIMEOUT_SECS=5
 BRANCH_BASE_LSREMOTE_TIMEOUT_SECS=10
+BRANCH_BASE_HEAL_NET_TIMEOUT_SECS=20
 
 # _branch_base_valid_name <name>
 # Pure-case validation with no subprocess and no Bash =~ (quoting shifted around 3.2).
@@ -221,6 +222,107 @@ branch_base_replay_upstream() {
     fi
     if git -C "$repo" merge-base --is-ancestor "$up" "$mb"; then up="$mb"; fi
     printf '%s\n' "$up"
+}
+
+# _branch_base_heal_oid <value>
+# True when <value> is a full lowercase 40-hex SHA. Every oid gh hands the heal passes
+# this before it reaches git or an unquoted word list.
+_branch_base_heal_oid() {
+    [ "${#1}" -eq 40 ] || return 1
+    case "$1" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+# branch_base_heal_merged_parent <repo_root> <branch> <target>
+# Ends a stack whose parent PR merged before any parent tip was recorded (a hand restack
+# that set only iblBase). Callers run it only after branch_base_replay_upstream returned 3.
+# <target> must be the freshly fetched origin/master tip, so the proof range below is the
+# range the replay moves. It heals only when gh shows this branch's PR targets master and
+# exactly one non-fork PR from the parent head merged into master with none open, and local
+# history shows no branch commit is parent work: none is reachable from any head the parent
+# PR ever had (final head plus every force-pushed before and after head), none is in the
+# PR's final commit list, and none shares author email and author time with a parent
+# commit. On heal it sets iblBase=master, drops iblBaseTip, prints one line, returns 0.
+# Every other outcome, a gh error or timeout included, writes and prints nothing and
+# returns 1 (ADR-0330).
+branch_base_heal_merged_parent() {
+    local repo="$1" branch="$2" target="$3" parent head tsha om base counts
+    local open merged_ok merged_all num pr_out own kind h b a heads="" n_c=0
+    local pages filtered="" more="" seen=0 missing="" n_all n_own p_ids b_ids
+    [ "${BRANCH_BASE_OFFLINE:-}" != "1" ] || return 1
+    command -v gh >/dev/null 2>&1 || return 1
+    parent="$(git -C "$repo" config --get "branch.$branch.iblBase" 2>/dev/null)" || return 1
+    [ "$parent" != master ] || return 1
+    _branch_base_valid_name "$parent" || return 1
+    if branch_base_tip_get "$repo" "$branch" >/dev/null; then return 1; fi
+    head="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}")" || return 1
+    tsha="$(git -C "$repo" rev-parse --verify --quiet "$target^{commit}")" || return 1
+    om="$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/master^{commit}")" || return 1
+    [ "$tsha" = "$om" ] || return 1
+    base="$(cd "$repo" && _branch_base_run_timed_err "$BRANCH_BASE_GH_TIMEOUT_SECS" /dev/null \
+              gh pr view "$branch" --json baseRefName --jq .baseRefName)" || base=""
+    [ "$base" = master ] || return 1
+    counts="$(cd "$repo" && _branch_base_run_timed_err "$BRANCH_BASE_GH_TIMEOUT_SECS" /dev/null \
+              gh pr list --head "$parent" --state all --limit 100 \
+              --json number,state,baseRefName,isCrossRepository \
+              --jq '[([.[]|select(.state=="OPEN")]|length), ([.[]|select(.state=="MERGED" and .baseRefName=="master" and (.isCrossRepository|not))]|length), ([.[]|select(.state=="MERGED")]|length), ([.[]|select(.state=="MERGED")][0].number // 0)]|map(tostring)|join(" ")')" || counts=""
+    read -r open merged_ok merged_all num <<<"$counts"
+    [ "${open:-x}" = 0 ] || return 1
+    [ "${merged_all:-x}" = 1 ] || return 1
+    [ "${merged_ok:-x}" = 1 ] || return 1
+    case "${num:-x}" in *[!0-9]*) return 1 ;; esac
+    pr_out="$(cd "$repo" && _branch_base_run_timed_err "$BRANCH_BASE_GH_TIMEOUT_SECS" /dev/null \
+              gh pr view "$num" --json headRefOid,commits \
+              --jq '"H \(.headRefOid)", (.commits[] | "C \(.oid)")')" || return 1
+    own="$(git -C "$repo" rev-list --no-merges "$head" --not "$om")" || return 1
+    while read -r kind h; do
+        _branch_base_heal_oid "$h" || return 1
+        case "$kind" in
+            H) heads="$heads $h" ;;
+            C) n_c=$((n_c + 1))
+               case "$own" in *"$h"*) return 1 ;; esac ;;
+            *) return 1 ;;
+        esac
+    done <<<"$pr_out"
+    [ -n "$heads" ] || return 1
+    [ "$n_c" -lt 250 ] || return 1
+    pages="$(cd "$repo" && _branch_base_run_timed_err "$BRANCH_BASE_HEAL_NET_TIMEOUT_SECS" /dev/null \
+              gh api graphql --paginate -F owner='{owner}' -F name='{repo}' -F number="$num" \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(first: 100, after: $endCursor, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { filteredCount pageInfo { hasNextPage endCursor } nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } } } } } } }' \
+              --jq '.data.repository.pullRequest.timelineItems | "P \(.filteredCount) \(.pageInfo.hasNextPage)", (.nodes[] | "N \(.beforeCommit.oid // "-") \(.afterCommit.oid // "-")")')" || return 1
+    while read -r kind b a; do
+        case "$kind" in
+            P) filtered="$b"; more="$a" ;;
+            N) { _branch_base_heal_oid "$b" && _branch_base_heal_oid "$a"; } || return 1
+               heads="$heads $b $a"; seen=$((seen + 1)) ;;
+            *) return 1 ;;
+        esac
+    done <<<"$pages"
+    [ "$more" = false ] || return 1
+    [ "$seen" = "$filtered" ] || return 1
+    for h in $heads; do
+        git -C "$repo" cat-file -e "$h^{commit}" 2>/dev/null || missing="$missing $h"
+    done
+    if [ -n "$missing" ]; then
+        # shellcheck disable=SC2086 # validated 40-hex words
+        _branch_base_run_timed "$BRANCH_BASE_HEAL_NET_TIMEOUT_SECS" git -C "$repo" fetch -q \
+            --no-tags --no-write-fetch-head origin $missing >/dev/null || return 1
+        for h in $missing; do git -C "$repo" cat-file -e "$h^{commit}" 2>/dev/null || return 1; done
+    fi
+    n_all="$(git -C "$repo" rev-list --count --no-merges "$head" --not "$om")" || return 1
+    # shellcheck disable=SC2086 # validated 40-hex words
+    n_own="$(git -C "$repo" rev-list --count --no-merges "$head" --not "$om" $heads)" || return 1
+    [ "$n_all" = "$n_own" ] || return 1
+    # shellcheck disable=SC2086 # validated 40-hex words
+    p_ids="$(git -C "$repo" log --no-merges --format='%ae %at' $heads --not "$om")" || return 1
+    b_ids="$(git -C "$repo" log --no-merges --format='%ae %at' "$head" --not "$om")" || return 1
+    if [ -n "$p_ids" ] && [ -n "$b_ids" ] \
+        && [ -n "$(comm -12 <(printf '%s\n' "$p_ids" | sort -u) <(printf '%s\n' "$b_ids" | sort -u))" ]; then
+        return 1
+    fi
+    git -C "$repo" config "branch.$branch.iblBase" master || return 1
+    git -C "$repo" config --unset "branch.$branch.iblBaseTip" 2>/dev/null || true
+    printf 'branch-base: healed %s: parent PR #%s (%s) merged into master; iblBase %s -> master, replaying from the merge-base\n' \
+        "$branch" "$num" "$parent" "$parent"
 }
 
 # branch_base_record_onto <repo_root> <branch> <onto>

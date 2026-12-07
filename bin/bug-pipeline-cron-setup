@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup for the Discord bug/feature pipeline cron (ADR-0080).
+# One-time setup for the Discord bug-report pipeline cron (ADR-0080).
 #
 # Installs a Mac-local launchd LaunchAgent (com.ibl5.bug-pipeline-cron) that fires
 # the poll-only bash driver bin/bug-pipeline-tick every 180s via StartInterval —
@@ -75,7 +75,7 @@ NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
 
 # The PRIVATE tracking repo the cron mirrors issues to (§3f). Override via env.
 BUG_PIPELINE_ISSUE_REPO="${BUG_PIPELINE_ISSUE_REPO:-a-jay85/IBL5}"
-# A-Jay's Discord snowflake (STRING) — the feature-path approver. A config value,
+# A-Jay's Discord snowflake (STRING) — pinged on needs_human escalations. A config value,
 # never derived from untrusted input. Empty until the operator sets it.
 BUG_PIPELINE_APPROVER_ID="${BUG_PIPELINE_APPROVER_ID:-}"
 
@@ -214,7 +214,7 @@ case "$ACTION" in
     # 180s. An unset var is NOT harmless here: plist_body writes ${VAR:-}, so it lands
     # as a well-formed <string></string> and launchd hands the tick an empty value that
     # reads exactly like a configured one. Both consumers of APPROVER_ID fail soft
-    # (gather stays gathering; give_up_needs_human logs "continuing"), so an empty id
+    # (give_up_needs_human logs "continuing"), so an empty id
     # would silently mean no human is ever pinged — one log line per tick, forever.
     # The same defect shipped live as an empty SIM_RECAP_DB_NAME (PR #1646). Fail at
     # install time instead. Vars with a real non-empty default (BUG_PIPELINE_ISSUE_REPO)

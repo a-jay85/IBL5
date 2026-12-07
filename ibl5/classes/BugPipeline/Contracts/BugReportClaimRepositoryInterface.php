@@ -9,8 +9,8 @@ namespace BugPipeline\Contracts;
  *
  * Groups the atomic lease primitives (single-flight claims, stale-lease reclaim,
  * blocked-hunt resume), the general transition() writer, and the conditional
- * writers transition()'s value-bind cannot express (advanceOnApproval,
- * stampThreadReply, markReminderSent, stampLastProcessed, clearBlocked).
+ * writers transition()'s value-bind cannot express (stampThreadReply,
+ * markReminderSent, stampLastProcessed, clearBlocked).
  *
  * @phpstan-import-type BugReportRow from \BugPipeline\BugReportRowCasting
  */
@@ -49,11 +49,6 @@ interface BugReportClaimRepositoryInterface
      * @param array<string, int|string|null> $opts
      */
     public function transition(int $id, string $status, array $opts = [], bool $releaseLease = false): bool;
-
-    /**
-     * @see \BugPipeline\BugReportClaimRepository::advanceOnApproval()
-     */
-    public function advanceOnApproval(string $messageId): bool;
 
     /**
      * @see \BugPipeline\BugReportClaimRepository::stampThreadReply()

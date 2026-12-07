@@ -17,7 +17,7 @@ import subprocess
 import time
 
 from .state import HarnessError
-from . import llm_calls
+from . import body_edits, llm_calls
 from . import fidelity_filefix, rules_budget_carveout
 from . import schemas
 from . import hold_text
@@ -1234,12 +1234,14 @@ def body_recheck(llm, gitad, out_dir: str, worktree: str, plan, master_sha: str,
                  pr_body: str, prior_body: str, pr_number: int | str,
                  prior_verdict_path: str, name_status: str,
                  plan_hash_at_review: str | None, plan_hash_now: str, *,
-                 round_num: int = 1, log=None, notes: list[str] | None = None
+                 round_num: int = 1, log=None, notes: list[str] | None = None,
+                 evidence: dict | None = None, attempt: int = 0
                  ) -> tuple[str | None, str | None, str | None, str | None]:
     """(verdict, reviewed_tree, verdict_path, decline_reason).
 
     Pass = ("READY", tree, path, None), with the verdict file written at re_review's
     path for this round. Decline = (None, None, None, reason) with nothing written.
+    A recheck-unresolved decline fills `evidence` with {open id: checker evidence}.
     """
     from . import schemas  # local: schemas is only needed on this path
     log = log or _noop_log
@@ -1264,11 +1266,13 @@ def body_recheck(llm, gitad, out_dir: str, worktree: str, plan, master_sha: str,
     hunks = llm_calls.body_hunks(prior_body, pr_body)
     hids = [h["id"] for h in hunks]
     cited = cited_diff_paths(name_status, findings, hunks)
-    evidence = llm_calls.diff_sections_for(gitad.diff_vs_base(), cited)
+    diff_evidence = llm_calls.diff_sections_for(gitad.diff_vs_base(), cited)
     prompt = llm_calls.pr_body_recheck_prompt(findings, hunks, prior_body, pr_body,
-                                              name_status, evidence)
-    purpose = f"plan-fidelity-body-recheck-{round_num + 1}"
-    audit = os.path.join(out_dir, f"body-recheck-{round_num + 1}.json")
+                                              name_status, diff_evidence,
+                                              notes_mode=notes is not None)
+    tag = f"{round_num + 1}" + ("-retry" if attempt else "")
+    purpose = f"plan-fidelity-body-recheck-{tag}"
+    audit = os.path.join(out_dir, f"body-recheck-{tag}.json")
     try:
         data = llm.call(purpose, "sonnet", prompt, schemas.body_recheck_validator(fids, hids),
                         normalizer=schemas.unwrap_body_recheck_envelope)
@@ -1279,8 +1283,15 @@ def body_recheck(llm, gitad, out_dir: str, worktree: str, plan, master_sha: str,
                         else "recheck-harness-error")
     _write_audit(audit, data)
     if not schemas.body_recheck_passed(data):
-        open_ids = [i["id"] for i in data.get("findings", []) + data.get("hunks", [])
-                    if i.get("status") in ("unresolved", "unsupported")]
+        added_text = {h["id"]: " ".join(h["new"])[:500] for h in hunks}
+        open_evidence = {
+            i["id"]: (f'added text "{added_text[i["id"]]}": ' if i["id"] in added_text else "")
+            + str(i.get("evidence") or "")
+            for i in data.get("findings", []) + data.get("hunks", [])
+            if i.get("status") in ("unresolved", "unsupported")}
+        open_ids = list(open_evidence)
+        if evidence is not None:
+            evidence.update(open_evidence)
         log(f"phase5.5 round {round_num}: body recheck open ids {open_ids}")
         return _decline("recheck-unresolved")
 
@@ -1451,71 +1462,102 @@ def _is_misstated_pr_copy(note: dict) -> bool:
 def pr_copy_round_findings(notes: list[dict]) -> list[str] | None:
     """Finding texts for the READY WITH NOTES body round, or None when it must not run.
 
-    Takes the list extract_notes returned, after its filters. The round runs only
-    when every kept note is a pr-copy note. An empty list or any followup returns
-    None, and the notes file as they do today."""
-    if not notes or any(n.get("kind") != "pr-copy" for n in notes):
+    Takes the rewrite set extract_notes fills. The round runs whenever that set holds
+    a pr-copy note, followups or not."""
+    pr_copy = [n for n in notes if n.get("kind") == "pr-copy"]
+    if not pr_copy:
         return None
-    return [f"{n['title']}: {n['detail']}" for n in notes]
+    return [f"{n['title']}: {n['detail']}" for n in pr_copy]
 
 
-def _is_body_fix_shape(r) -> bool:
-    return isinstance(r, dict) and isinstance(r.get("body"), str) and bool(r["body"].strip())
+def _is_edit_list_shape(r) -> bool:
+    """True when r holds 1..MAX_EDITS edits, each with a non-empty find and a str replace."""
+    if not isinstance(r, dict):
+        return False
+    edits = r.get("edits")
+    return (isinstance(edits, list) and 1 <= len(edits) <= body_edits.MAX_EDITS
+            and all(isinstance(e, dict) and isinstance(e.get("find"), str) and bool(e["find"])
+                    and isinstance(e.get("replace"), str) for e in edits))
 
 
-def _validate_body_fix(r) -> None:
+def _validate_body_edits(r) -> None:
     """llm.call validators raise on a bad reply; the CLI adapter then re-asks once."""
-    if not _is_body_fix_shape(r):
-        raise HarnessError("llm-invalid-output", "expected {\"body\": \"<non-empty text>\"}")
+    if not _is_edit_list_shape(schemas.unwrap_body_edits_envelope(r)):
+        raise HarnessError("llm-invalid-output",
+                           "expected {\"edits\": [{\"find\": ..., \"replace\": ...}]}")
 
 
-def _pr_copy_fix_prompt(pr_body: str, findings: list[str]) -> str:
+def _pr_copy_fix_prompt(pr_body: str, findings: list[str], name_status: str,
+                        retry_evidence: dict | None = None) -> str:
     listed = "\n".join(f"F{i}: {f}" for i, f in enumerate(findings, 1))
+    masked = body_edits.mask_machine_blocks(pr_body or "")
+    retry = ""
+    if retry_evidence:
+        rejected = "\n".join(f"{key}: {value}" for key, value in retry_evidence.items())
+        retry = (
+            "A checker rejected your last edits. An F id is the numbered note above. "
+            "An H id is an added piece of text that its line quotes.\n"
+            f"{rejected}\n"
+            "Send new edits against the same original body shown below.\n\n")
     return (
         "You edit a pull request body. A plan-fidelity reviewer left non-blocking notes "
-        "saying the body states something false or stale. Fix only that.\n\n"
+        "about it. Each note either says the body states something false or stale, or says "
+        "the body leaves out something the diff shows.\n\n"
         f"Notes:\n{listed}\n\n"
         "Rules:\n"
-        "- Change only the sentences a note names.\n"
-        "- Keep every heading line, every HTML comment line, and the whole "
-        "`## Manual Testing` section byte-identical.\n"
-        "- Make no claim the diff does not support.\n"
+        "- Fix false or stale text. For a left-out fact, add one short sentence only when "
+        "the changed-file list shows it.\n"
+        "- State only what the changed-file list and the notes show.\n"
+        "- Write no line numbers. Write no number, path or measurement found in neither "
+        "the changed-file list nor the notes.\n"
+        "- Never add, edit or remove an HTML comment, a heading line, or the "
+        "`## Manual Testing` section.\n"
+        "- Never add a marker such as `<!-- no-adr: ... -->` or "
+        "`<!-- adr-edit-ok: ... -->`. Only the owner writes those.\n"
+        f"- Never quote a `{body_edits.MASK}` part.\n"
         "- You have no tools. Do not describe code changes.\n\n"
-        "Reply with JSON only: {\"body\": \"<the full new body>\"}\n\n"
+        f"{retry}"
+        "Reply with JSON only: {\"edits\": [{\"find\": \"<text copied exactly from the body, "
+        "found once>\", \"replace\": \"<new text>\"}]}. Use one sentence or line per find, "
+        f"at most {body_edits.MAX_EDITS} edits.\n\n"
+        "Changed files (git diff --name-status):\n"
+        f"{(name_status or '')[:20_000]}\n\n"
         "Current body:\n<<<BODY\n"
-        f"{(pr_body or '')[:150_000]}\n"
+        f"{masked[:150_000]}\n"
         "BODY>>>\n"
     )
 
 
 def fix_pr_copy_notes(llm, pr_body: str, findings: list[str], out_dir: str, *,
-                      round_num: int, log=None) -> str | None:
-    """One Sonnet call with no tools that rewrites the PR body to answer pr-copy notes.
+                      round_num: int, name_status: str = "",
+                      retry_evidence: dict | None = None, attempt: int = 0,
+                      log=None) -> list[dict] | None:
+    """One Sonnet call with no tools that proposes find/replace edits for pr-copy notes.
 
-    Returns the new body, or None on an LLM failure, a wrong shape, or an unchanged
-    body. The call has no tools, so it cannot touch the tree."""
+    Returns the edit list, or None on an LLM failure or a wrong shape. The call has no
+    tools, so it cannot touch the tree. body_edits.apply_edits applies the list."""
     log = log or _noop_log
-    audit = os.path.join(out_dir, f"notes-body-fix-{round_num + 1}.json")
+    tag = f"{round_num + 1}" + ("-retry" if attempt else "")
+    audit = os.path.join(out_dir, f"notes-body-fix-{tag}.json")
     try:
-        data = llm.call(f"plan-fidelity-notes-body-fix-{round_num + 1}", "sonnet",
-                        _pr_copy_fix_prompt(pr_body, findings),
-                        validate=_validate_body_fix)
+        data = llm.call(f"plan-fidelity-notes-body-fix-{tag}", "sonnet",
+                        _pr_copy_fix_prompt(pr_body, findings, name_status, retry_evidence),
+                        validate=_validate_body_edits)
     except HarnessError as exc:
         _write_audit(audit, {"error": exc.kind, "detail": str(exc.detail or "")[:2000]})
         log(f"phase5.5 notes round: body fix unavailable ({exc.kind})")
         return None
-    _write_audit(audit, data if isinstance(data, dict) else {"raw": str(data)[:2000]})
-    if not _is_body_fix_shape(data):
+    _write_audit(audit, data if isinstance(data, (dict, list)) else {"raw": str(data)[:2000]})
+    norm = schemas.unwrap_body_edits_envelope(data)
+    if not _is_edit_list_shape(norm):
         log("phase5.5 notes round: body fix returned an unexpected shape")
         return None
-    if data["body"].strip() == (pr_body or "").strip():
-        log("phase5.5 notes round: body fix left the body unchanged")
-        return None
-    return data["body"]
+    return norm["edits"]
 
 
 def extract_notes(llm, verdict_path: str, log=None,
-                  pr_number: int | None = None) -> list[dict]:
+                  pr_number: int | None = None,
+                  sets: dict | None = None) -> list[dict]:
     """Extract the filable non-blocking notes from a READY WITH NOTES verdict.
 
     Two kinds survive. A `followup` names code work that outlives the merge. A
@@ -1543,6 +1585,11 @@ def extract_notes(llm, verdict_path: str, log=None,
     tooling checks apply to followups only, because a false PR body misleads whatever
     the PR touches. Followups come first in the returned list, so they claim the
     per-PR filing slots before any pr-copy note.
+
+    The return value is the filing set. A caller that passes `sets` also gets
+    `sets["rewrite"]`, every pr-copy note the body round should act on (omission-only
+    ones included), and `sets["bypass"]`, the notes asking for a check-bypass marker.
+    A bypass request is never filed or rewritten, because only the owner writes one.
     """
     log = log or _noop_log
     try:
@@ -1565,11 +1612,17 @@ def extract_notes(llm, verdict_path: str, log=None,
                      and not _is_harmless_tooling(d)]
         pr_copy = [d for d in notes if d.get("kind") == "pr-copy"
                    and _is_misstated_pr_copy(d)]
-        kept = followups + pr_copy
+        kept = [d for d in followups + pr_copy if not body_edits.is_bypass_request(d)]
+        if sets is not None:
+            rewrite = [d for d in notes if d.get("kind") == "pr-copy" and not body_edits.is_bypass_request(d)]
+            sets["rewrite"] = rewrite
+            sets["bypass"] = [d for d in followups + [n for n in notes if n.get("kind") == "pr-copy"]
+                              if body_edits.is_bypass_request(d)]
         dropped = len([d for d in raw if isinstance(d, dict)]) - len(kept)
         if dropped:
             log(f"phase5.5 notes: dropped {dropped} unfilable, already-done, "
-                "plan-artifact, comment-nit, harmless-tooling or omission-only note(s)")
+                "plan-artifact, comment-nit, harmless-tooling, bypass-request or "
+                "omission-only note(s)")
         return kept
     except HarnessError:
         return []
@@ -2366,10 +2419,16 @@ def _status_sections(fid: dict, final_word: str | None) -> list[str]:
             else:
                 where = "not filed"
             open_lines.append(f"- [ ] {linkify_refs(rec.get('title') or '')} ({where})")
-        if filed and len(notes) > len(filed):
-            open_lines.append(f"- {len(notes) - len(filed)} more notes were not filed; "
+        bypass = fid.get("bypass_notes") or []
+        for b in bypass:
+            shown = linkify_refs(b["title"].replace("<!--", "<! --"))
+            open_lines.append(f"- [ ] {shown} (not filed: asks for a PR-body marker only the owner adds)")
+        if (filed or bypass) and len(notes) > len(filed) + len(bypass):
+            open_lines.append(f"- {len(notes) - len(filed) - len(bypass)} more notes were not filed; "
                               "the reviewer verdict below lists them.")
-        if not filed:
+        # Verdict note texts cannot be matched to bypass titles, so listing them beside
+        # a bypass line would repeat it with its raw (hidden) HTML comment.
+        if not filed and not bypass:
             open_lines += [f"- [ ] {linkify_refs(t)} (not filed)" for t in notes]
         heading = "### Still open (non-blocking)"
     if open_lines:

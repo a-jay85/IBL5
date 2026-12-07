@@ -137,6 +137,15 @@ test_defect_anchor() {
     out=$("$CLASSIFY" "$tmp" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/') || out=""
     rm -f "$tmp"
     check_eq "a failing-rows block under a non-defect first line is not class b" "a unknown" "$out"
+    # A failing-rows section far past one pipe buffer still classes as b.
+    tmp=$(mktemp)
+    {
+        printf '%s\n' 'Plan "big" stopped after attempt 1: its Verification Matrix could not be realised.' '' '## Failing rows'
+        awk 'BEGIN { for (i = 1; i <= 4000; i++) print "UNREALISED-ASSERTION: row " i " - no realised check for this row" }'
+    } > "$tmp"
+    out=$("$CLASSIFY" "$tmp" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/') || out=""
+    rm -f "$tmp"
+    check_eq "a large failing-rows section is b unrealised" "b unrealised" "$out"
 }
 
 test_env_shapes() {

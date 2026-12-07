@@ -31,8 +31,10 @@ emit() { printf 'CLASS=%s RULE=%s CAUSE=%.200s\n' "$1" "$2" "$3"; exit 0; }
 # A row id quoted anywhere else (a superseded-plan report, prose, a log tail) does not count.
 defect_row() {
     head -n 1 "$body" | grep -qE "$DEFECT_HEAD_RE" || return 1
-    awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$body" \
-        | grep -m1 -E '^UNREALISED-ASSERTION: row [0-9]+'  # pipefail-ok: the function is only called as a condition
+    # One awk that reads to EOF: an early-exit reader on a pipe kills the writer with SIGPIPE on a large report.
+    awk '/^## Failing rows$/ {f=1; next} /^## / {f=0}
+        f && !found && /^UNREALISED-ASSERTION: row [0-9]+/ {print; found=1}
+        END {exit !found}' "$body"
 }
 
 # A pre-fire failure header whose first lines say master is already red.

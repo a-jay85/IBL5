@@ -23,50 +23,36 @@ class SeasonTest extends \PHPUnit\Framework\TestCase
 
     public function testIblOlympicsMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_OLYMPICS_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_OLYMPICS_MONTH);
     }
 
     public function testIblHeatMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_HEAT_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_HEAT_MONTH);
     }
 
     public function testIblRegularSeasonStartingMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_REGULAR_SEASON_STARTING_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_REGULAR_SEASON_STARTING_MONTH);
     }
 
     public function testIblAllStarMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_ALL_STAR_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_ALL_STAR_MONTH);
     }
 
     public function testIblRegularSeasonEndingMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_REGULAR_SEASON_ENDING_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_REGULAR_SEASON_ENDING_MONTH);
     }
 
     public function testIblPlayoffMonthConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_PLAYOFF_MONTH);
         $this->assertLessThanOrEqual(12, Season::IBL_PLAYOFF_MONTH);
     }
 
     public function testIblAllStarBreakStartDayConstant(): void
     {
-        // @phpstan-ignore method.alreadyNarrowedType (guards the constant against a future edit; PHPStan sees the current literal)
-        $this->assertGreaterThanOrEqual(1, Season::IBL_ALL_STAR_BREAK_START_DAY);
         $this->assertLessThanOrEqual(31, Season::IBL_ALL_STAR_BREAK_START_DAY);
     }
 

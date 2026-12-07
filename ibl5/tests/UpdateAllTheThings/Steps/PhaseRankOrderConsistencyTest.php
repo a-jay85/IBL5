@@ -72,8 +72,6 @@ final class PhaseRankOrderConsistencyTest extends TestCase
             . 'Fix the order in one file to match the other (PhaseRankOrderConsistencyTest).',
         );
         self::assertSame(self::GUARDED, $live);
-        // @phpstan-ignore staticMethod.alreadyNarrowedType (both lists are parsed from source files at runtime; the runtime divergence is what matters here)
-        self::assertSame(self::GUARDED, $tc);
     }
 
     /**

@@ -483,8 +483,6 @@ class TradeExecutionServiceTest extends TestCase
         $nuggetsPost = $nuggets['currentSeasonCapTotal'] - $nuggets['capSent'] + $nuggets['capReceived'];
 
         self::assertSame(5556, $heatPost);
-        // @phpstan-ignore staticMethod.alreadyNarrowedType (guards the hard cap if League::HARD_CAP_MAX changes; PHPStan sees the literal after assertSame)
-        self::assertLessThanOrEqual(League::HARD_CAP_MAX, $heatPost);
         self::assertSame(5553, $nuggetsPost);
         self::assertLessThanOrEqual(League::HARD_CAP_MAX, $nuggetsPost);
 

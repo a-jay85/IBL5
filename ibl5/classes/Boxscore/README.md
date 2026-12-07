@@ -1,6 +1,6 @@
 ---
 description: Processes and renders game boxscore data with pluggable progress reporting.
-last_verified: 2026-10-07
+last_verified: 2026-12-06
 ---
 
 # Boxscore

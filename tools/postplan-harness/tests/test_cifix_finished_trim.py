@@ -82,3 +82,69 @@ def test_meta_skip_reads_full_log(tmp_path):
     assert saved == META_BODY
     assert cifix.meta_log_steps(saved) == full_steps
     assert verdict == []
+
+
+_RUN_REFUSAL = "run 1 is still in progress; logs will be available when it is complete\n"
+# No `##[group]` here: a second trim would then drop the first header and hide itself.
+_JOB_BODY = "setup line\n##[error]boom\n"
+
+
+def _paths(tmp_path):
+    return tmp_path / "Meta-checks.log", tmp_path / "Meta-checks.full.log"
+
+
+def _fail_replace(monkeypatch):
+    def boom(*a, **kw):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(runner.os, "replace", boom)
+
+
+def test_finished_log_trimmed_and_full_kept(tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    assert _fetch(_Gh(FINISHED_BODY), dest, full_dest=str(full_dest)) is True
+    trimmed = dest.read_text()
+    assert trimmed.splitlines()[0].startswith("(" + cifix.FINISHED_LOG_LABEL)
+    assert "##[error]prose tell found" in trimmed
+    assert "checkout line 0" not in trimmed
+    assert full_dest.read_text() == FINISHED_BODY
+    assert full_dest.parent == dest.parent
+
+
+def test_in_progress_run_log_trimmed_once_no_full_copy(tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    gh = _Gh(_RUN_REFUSAL, job_body=_JOB_BODY)
+    assert _fetch(gh, dest, full_dest=str(full_dest)) is True
+    text = dest.read_text()
+    assert text.count("(raw jobs API log") == 1
+    assert cifix.FINISHED_LOG_LABEL not in text
+    assert not full_dest.exists()
+
+
+def test_stale_full_log_removed_before_fetch(tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    full_dest.write_text("stale\n")
+    gh = _Gh(_RUN_REFUSAL, job_body=_JOB_BODY)
+    assert _fetch(gh, dest, full_dest=str(full_dest)) is True
+    assert not full_dest.exists()
+
+
+def test_replace_failure_removes_full_copy(monkeypatch, tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    _fail_replace(monkeypatch)
+    assert _fetch(_Gh(FINISHED_BODY), dest, full_dest=str(full_dest)) is True
+    assert not full_dest.exists()
+
+
+def test_replace_failure_keeps_full_body_in_dest(monkeypatch, tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    _fail_replace(monkeypatch)
+    assert _fetch(_Gh(FINISHED_BODY), dest, full_dest=str(full_dest)) is True
+    assert dest.read_text() == FINISHED_BODY
+
+
+def test_empty_finished_log_not_split(tmp_path):
+    dest, full_dest = _paths(tmp_path)
+    assert _fetch(_Gh(""), dest, full_dest=str(full_dest)) is True
+    assert dest.read_text() == ""
+    assert not full_dest.exists()

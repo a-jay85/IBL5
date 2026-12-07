@@ -347,13 +347,14 @@ case_argv_pins() {
     h_not_contains "argv_pins: no --tools" "$argv" $'\n--tools\n'
     want="$(printf '%s\n' \
         'Bash(git push:*)' 'Bash(gh pr merge:*)' 'Bash(gh pr ready:*)' 'Bash(bin/owner-approve:*)' 'Bash(gh api:*)' \
+        'Bash(*human-approved*)' 'Bash(gh * pr merge*)' 'Bash(gh * pr ready*)' \
         'Bash(scp:*)' 'Bash(rsync:*)' 'Bash(sftp:*)' \
         'Edit(bin/post-merge-steps/**)' 'Write(bin/post-merge-steps/**)' 'Edit(bin/post-merge-run)' 'Write(bin/post-merge-run)' \
         'Edit(bin/lib/post-merge-rows.sh)' 'Write(bin/lib/post-merge-rows.sh)' 'Edit(bin/check-*)' 'Write(bin/check-*)' \
         'Edit(.github/workflows/**)' 'Write(.github/workflows/**)' \
         'Edit(~/.ibl5-post-merge-run/**)' 'Write(~/.ibl5-post-merge-run/**)' \
         'Edit(~/.claude/settings.json)' 'Write(~/.claude/settings.json)')"
-    h_eq "argv_pins: 22 DENY entries listed" 22 "$(grep -c . <<< "$want")"
+    h_eq "argv_pins: 25 DENY entries listed" 25 "$(grep -c . <<< "$want")"
     got="$(awk 'hit {print} $0 == "--disallowedTools" {hit = 1}' "$T/claude.argv")"
     h_eq "argv_pins: every DENY entry follows --disallowedTools" "$want" "$got"
 }

@@ -105,8 +105,10 @@ EOF
 # The deny floor. Deny rules hold under bypassPermissions (probe 2026-12-07). The Bash entries
 # copy bin/alert-fix; its ~/.claude/** and .claude/hooks/** Edit entries are left out on purpose,
 # because rows edit hooks and memory files. The run-state entries stop a forged done marker.
+# The wildcard entries are extra: they block the approval label and `gh -R <repo> pr merge|ready`.
 DENY=(
     'Bash(git push:*)' 'Bash(gh pr merge:*)' 'Bash(gh pr ready:*)' 'Bash(bin/owner-approve:*)' 'Bash(gh api:*)'
+    'Bash(*human-approved*)' 'Bash(gh * pr merge*)' 'Bash(gh * pr ready*)'
     'Bash(scp:*)' 'Bash(rsync:*)' 'Bash(sftp:*)'
     'Edit(bin/post-merge-steps/**)' 'Write(bin/post-merge-steps/**)' 'Edit(bin/post-merge-run)' 'Write(bin/post-merge-run)'
     'Edit(bin/lib/post-merge-rows.sh)' 'Write(bin/lib/post-merge-rows.sh)' 'Edit(bin/check-*)' 'Write(bin/check-*)'

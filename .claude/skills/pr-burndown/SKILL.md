@@ -301,6 +301,49 @@ design-fork card that offers: close it, redesign the approach, or arm it with th
 findings filed to the backlog. Count rounds by job. The reviewer gives each new edge case
 its own class name, so a count of bug classes never repeats.
 
+### Fix a shared CI failure once
+
+One master change can turn the same required check red on several PRs at once. On
+2026-12-06 one change to `bin/run-shell-harnesses` failed the plan-check mutation rows on 6
+open PRs, and six fix jobs would each have found the same cause. Group the red PRs first.
+
+Read a grouping key for each PR in the fix pile that has a failed check. Run this from the
+main checkout in one block, with `$D` and the PR numbers written in:
+
+```bash
+: > "$D/jobs/ci-keys.tsv"
+for n in <PR numbers>; do
+  k=$(bin/pr-ci-key "$n") && printf '%s\t%s\n' "$n" "$k" >> "$D/jobs/ci-keys.tsv"
+done
+cut -f2- "$D/jobs/ci-keys.tsv" | sort | uniq -c | sort -rn
+```
+
+`bin/pr-ci-key --help` says how it builds the key. A PR whose call exits 1 has no key and
+gets its own job.
+
+A key taken from the line before the error can be a line that passed. Before you group on a
+key that names no failure, read one red log in the group. When the line is not the failure,
+treat each PR in it as a group of 1.
+
+- **Group of 1.** Its own fix job, as above.
+- **Group of 2 or more.** Launch one job, on the group's highest-ranked PR (the lead). Its
+  chores name the shared cause and the sibling PRs and say: "Fix the cause in one commit
+  that changes only what the cause needs, with nothing specific to this PR. Add the line
+  `fix-commit: <full sha as pushed>` to the .result." Queue each sibling in
+  `$D/jobs/queue.txt` as `<sibling> after p<lead>`. The lead job never touches a sibling's
+  worktree, so it starts one stack at most.
+- **Lead fixed it.** Its `.result` landed with a `fix-commit:` line and names no blocker.
+  Launch one job per sibling under the Docker cap. After the rebase, its chores say: "Run
+  `git cherry-pick <fix-commit sha>`. If it conflicts, run `git cherry-pick --abort`, write
+  `blocked: cherry-pick conflict on <sha>` to the .result, and stop. Then run the check that
+  was red. If it still fails, this PR has its own cause: find and fix it. When the picked
+  commit has nothing to do with that cause, drop it with `git revert --no-edit <picked sha>`
+  before you push." Two causes can print one key, so this re-run is what proves the shared
+  fix applies. Each sibling job is an ordinary fix job and still arms its own PR.
+- **Lead did not fix it.** Its `.result` has no `fix-commit:` line or names a blocker. If it
+  says the check also fails on master, hold the siblings and say on the lead's card that
+  the fix belongs on master. Otherwise launch each sibling's own fix job.
+
 Each job is a full Opus session with its own worktree stack, and too many stacks starve
 Docker of memory. Read the Docker memory cap first:
 `docker info --format '{{.MemTotal}}' | awk '{print int($1/1e9)}'` prints it in GB.

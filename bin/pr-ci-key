@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# pr-ci-key: print the CI root-cause key of a PR's first failed Actions check.
+# /pr-burndown groups red PRs by this key so one fix job fixes a shared cause once
+# (.claude/skills/pr-burndown/SKILL.md § Fix a shared CI failure once).
+#
+# Usage: bin/pr-ci-key N
+#
+# The key is the failed job's name, a tab, then the first of these in that job's log:
+#   - the first line starting FAIL, or the first plan-checks mutation verdict
+#     (HELD, BASELINE-FAILED, NOT-APPLIED, UNDECIDED or REVERT-FAILED row N), which
+#     comes before the generic "FAIL plan-checks mutation run exited N" line;
+#   - the text of the first ##[error] line, unless it is only "Process completed with
+#     exit code N.";
+#   - the last plain line before that ##[error] line.
+# PHPUnit banners (FAILURES!, ERRORS!) and separator bars are never the key.
+# Timestamps, SHAs and PR numbers are normalized, so one cause on two PRs gives one key.
+# The All checks settled and human-signoff checks are skipped.
+#
+# Exit: 0 with the key printed; 1 with no output when there is no failed check or no
+# key; 2 on bad arguments.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+case "${1:-}" in
+  -h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"; exit 0 ;;
+esac
+[ $# -eq 1 ] || { echo "pr-ci-key: takes exactly one PR number" >&2; exit 2; }
+N="$1"
+case "$N" in ''|*[!0-9]*) echo "pr-ci-key: argument must be a PR number" >&2; exit 2 ;; esac
+
+run=$(gh pr checks "$N" -R a-jay85/IBL5 --json bucket,name,link \
+  --jq '[.[] | select(.bucket == "fail" and .name != "All checks settled" and .name != "human-signoff") | .link | capture("/runs/(?<r>[0-9]+)/").r][0] // empty' 2>/dev/null)
+case "$run" in ''|*[!0-9]*) exit 1 ;; esac
+# The awk reads all input (no early exit), so gh never takes a SIGPIPE.
+key=$(gh run view "$run" -R a-jay85/IBL5 --log-failed 2>/dev/null | awk -F'\t' '
+  f { next }
+  { t = $3; sub(/^[^ ]* /, "", t); gsub(/\033\[[0-9;]*m/, "", t) }
+  $1 != j { j = $1; p = ""; fl = "" }
+  t ~ /^##\[error\]/ {
+    e = t; sub(/^##\[error\]/, "", e)
+    if (e ~ /^Process completed with exit code [0-9]+/) e = ""
+    k = (fl != "") ? fl : ((e != "") ? e : p)
+    if (k != "") { print j "\t" k; f = 1 }
+    next
+  }
+  t ~ /^##\[/ || t == "" { next }
+  t == "FAILURES!" || t == "ERRORS!" || t !~ /[A-Za-z0-9]/ { next }
+  fl == "" && t ~ /^(FAIL|(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row )/ { fl = t }
+  { p = t }' \
+  | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/<ts>/g; s/[0-9a-f]{7,40}/<sha>/g; s/#[0-9]+/#<n>/g; s/[Pp][Rr][ -]?[0-9]+/PR <n>/g')
+[ -n "$key" ] || exit 1
+printf '%s\n' "$key"

@@ -200,3 +200,16 @@ def test_sticky_renders_filed_pr_copy_note(tmp_path):
     body = sticky_shapes.render_sticky(inputs)
     assert "Remove the stale Residual Phases block from PR body" in body
     assert "backlog#4242" in body
+
+
+def test_bypass_set_skips_filtered_notes(tmp_path):
+    valid = {"title": "Refresh the no-adr line", "kind": "pr-copy",
+             "detail": "The PR body's no-adr line is stale."}
+    done = {"title": "Delete stale no-adr comment", "kind": "pr-copy",
+            "detail": "The stale no-adr line was already fixed in this PR."}
+    unfilable = {"title": "Reviewer saw <!-- no-adr: x --> in the body", "kind": "process",
+                 "detail": "The reviewer read the marker."}
+    llm = FixtureLlm(UsageLedger(), {"fidelity-notes": [done, unfilable, valid]})
+    sets = {}
+    fidelity.extract_notes(llm, _verdict(tmp_path), sets=sets)
+    assert [n["title"] for n in sets["bypass"]] == [valid["title"]]

@@ -27,6 +27,12 @@ REASONS_FILE = "removed-guards-reasons.tsv"
 SCOPE_NOTES_END = "<!-- scope-notes:end -->"
 INTRO = "The deleted-guard check flagged these removals. Give each one a one-line reason. A missing reason holds no merge."
 REASON_MIN = 15
+FULL_BODY_FILE = "pr-body-full.md"
+COMPACT_NOTE = ("Compact form: removal snippets are left out so the PR body fits GitHub's length limit. "
+                f"Full rows: `{FULL_BODY_FILE}` in the post-plan run dir, or rerun `bin/lib/deleted-guards` on the PR diff.")
+OVERFLOW_NOTE = ("The flagged-key list did not fit in the PR body, so this PR holds until the body is cut down. "
+                 f"Full rows: `{FULL_BODY_FILE}` in the post-plan run dir, or rerun `bin/lib/deleted-guards` on the PR diff.")
+OVERFLOW_LINE = "- overflow: {n} flagged removals omitted for length; this line never parses as a key, so it always holds"
 
 _BULLET_RE = re.compile(r"^- `([a-z-]+@[^`#\s]+#[0-9a-f]{8})` — Reason: (.*)$")
 _FILLER_RE = re.compile(r"^(none|n/?a|tbd|todo|unknown|no reason|-+|\.+)\.?$")
@@ -217,6 +223,64 @@ def render_block(rows: Sequence[Sequence[str]], reasons: dict[str, str]) -> str:
         lines.append(f"  removed: `{snippet}`")
     lines.append(END)
     return "\n".join(lines)
+
+
+def _block_span(body: str) -> Optional[tuple[list[str], int, int]]:
+    """The body's lines plus the BEGIN and END line indexes when exactly one ordered span exists."""
+    lines = (body or "").split("\n")
+    marks = [l[:-1] if l.endswith("\r") else l for l in lines]
+    begins = [i for i, l in enumerate(marks) if l == BEGIN]
+    ends = [i for i, l in enumerate(marks) if l == END]
+    if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
+        return None
+    return lines, begins[0], ends[0]
+
+
+def compact_body(body: str) -> Optional[str]:
+    """`body` with the block rebuilt in compact form: every bullet kept verbatim and in order, the
+    `removed:` snippet lines dropped, one `**path** (N keys)` header per run of same-file bullets.
+    `classify_body` returns the same list on the result as on `body`, for any flagged keys.
+    None when the span is not exactly one, has no bullets, or holds a `- ` line `_BULLET_RE` rejects.
+    Bytes outside the span are untouched."""
+    span = _block_span(body)
+    if span is None:
+        return None
+    lines, b, e = span
+    bullets: list[str] = []
+    for raw in lines[b + 1:e]:
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if not line.startswith("- "):
+            continue
+        if not _BULLET_RE.match(line):
+            return None  # near-miss bullet
+        bullets.append(line)
+    if not bullets:
+        return None
+    groups: list[tuple[str, list[str]]] = []
+    for line in bullets:
+        path = _BULLET_RE.match(line).group(1).split("@", 1)[1].rsplit("#", 1)[0]
+        if groups and groups[-1][0] == path:
+            groups[-1][1].append(line)
+        else:
+            groups.append((path, [line]))
+    out = [BEGIN, "## Removed guards", INTRO, COMPACT_NOTE]
+    for path, group in groups:
+        out.append(f"**{path}** ({len(group)} key{'s' if len(group) != 1 else ''})")
+        out.extend(group)
+    out.append(END)
+    return "\n".join(lines[:b] + out + lines[e + 1:])
+
+
+def overflow_body(body: str) -> Optional[str]:
+    """`body` with the block replaced by a note plus `OVERFLOW_LINE`, which always reads MALFORMED.
+    None when the span is not exactly one. Bytes outside the span are untouched."""
+    span = _block_span(body)
+    if span is None:
+        return None
+    lines, b, e = span
+    n = sum(1 for raw in lines[b + 1:e] if raw.startswith("- "))
+    block = [BEGIN, "## Removed guards", INTRO, OVERFLOW_NOTE, OVERFLOW_LINE.format(n=n), END]
+    return "\n".join(lines[:b] + block + lines[e + 1:])
 
 
 def upsert_block(body: str, block: str) -> str:

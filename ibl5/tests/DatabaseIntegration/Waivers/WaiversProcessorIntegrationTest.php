@@ -178,4 +178,35 @@ class WaiversProcessorIntegrationTest extends DatabaseTestCase
         $this->assertSame(600, $player['salary_yr2']);
         $this->assertSame(700, $player['salary_yr3']);
     }
+
+    public function testProcessDropRefusesOtherTeamsPlayerAndLeavesRowUnchanged(): void
+    {
+        $pid = self::TEST_PID_BASE + 50;
+        $this->insertTestPlayer($pid, 'Waiver Other Drop', ['teamid' => 2, 'ordinal' => 5, 'droptime' => 0]);
+
+        $result = $this->processor->processDrop($pid, 'Metros', 5, 3000);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('You can only waive players shown on your waive list.', $result['error'] ?? '');
+        $player = $this->playerLookupRepository->getPlayerByID($pid);
+        $this->assertNotNull($player);
+        $this->assertSame(2, $player['teamid']);
+        $this->assertSame(5, $player['ordinal']);
+        $this->assertSame(0, $player['droptime']);
+    }
+
+    public function testProcessAddRefusesRosteredPlayerAndLeavesRowUnchanged(): void
+    {
+        $pid = self::TEST_PID_BASE + 51;
+        $this->insertTestPlayer($pid, 'Waiver Poach Add', ['teamid' => 2, 'ordinal' => 5, 'droptime' => 0]);
+
+        $result = $this->processor->processAdd($pid, 'Metros', 4, 4, 3000);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('That player is not available to sign.', $result['error'] ?? '');
+        $player = $this->playerLookupRepository->getPlayerByID($pid);
+        $this->assertNotNull($player);
+        $this->assertSame(2, $player['teamid']);
+        $this->assertSame(5, $player['ordinal']);
+    }
 }

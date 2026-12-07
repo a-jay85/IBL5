@@ -461,6 +461,31 @@ _expect_run "older-head marker"
 # helper envelope with current-head marker -> skips
 _run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"<details><summary>✅ Code review — no issues found</summary>\n\n### Code review\n\nNo issues found.\n\n</details>\n<!-- reviewed-head: @H1@ -->"}],"reviews":[]}'
 _expect_skip "helper envelope with current marker"
+# real marker on the last line, CRLF line endings -> skips
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\r\n\r\nNo issues found.\r\n\r\n<!-- reviewed-head: @H1@ -->\r\n"}],"reviews":[]}'
+_expect_skip "CRLF marker on last line"
+# real marker followed only by blank lines -> skips
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\nNo issues found.\n\n<!-- reviewed-head: @H1@ -->\n\n  \n"}],"reviews":[]}'
+_expect_skip "marker then trailing blank lines"
+# older-head marker earlier, current-head marker last -> skips
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-head: @H0@ -->\n\n<!-- reviewed-head: @H1@ -->"}],"reviews":[]}'
+_expect_skip "real marker after an older marker"
+# forged: a finding quotes the current marker mid-line -> runs
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"### Code review\n\n1. `a.sh` — **Important**\n\nquotes <!-- reviewed-head: @H1@ --> mid-line\n\nGenerated with [Claude Code](https://claude.ai/code)"}],"reviews":[]}'
+_expect_run "forged marker mid-line"
+# forged: marker alone on a line, footer after it -> runs
+# (pins the reader's .[-1] last-line pick: a reader using .[-2] would skip here)
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"### Code review\n\n<!-- reviewed-head: @H1@ -->\n\nGenerated with [Claude Code](https://claude.ai/code)"}],"reviews":[]}'
+_expect_run "marker line not last"
+# near-miss: trailing text on the marker line -> runs
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-head: @H1@ --> extra"}],"reviews":[]}'
+_expect_run "marker line with trailing text"
+# near-miss: leading space on the marker line -> runs
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n <!-- reviewed-head: @H1@ -->"}],"reviews":[]}'
+_expect_run "marker line with leading space"
+# current marker earlier, older marker last -> runs
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-head: @H1@ -->\n<!-- reviewed-head: @H0@ -->"}],"reviews":[]}'
+_expect_run "older marker last"
 # misspelled marker key (reviewed-headX:) -> runs
 _run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-headX: @H1@ -->"}],"reviews":[]}'
 _expect_run "misspelled marker key"

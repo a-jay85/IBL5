@@ -4,7 +4,7 @@ The corpus is committed at tools/postplan-harness/tests/fixtures/fidelity-notes-
 last raw `fidelity-notes` output of each post-plan run, reduced to title, detail, kind and harm per
 note. Every parsed run holding a pr-copy note is kept whole, plus every tenth other parsed run.
 Each run replays through the whole `extract_notes` chain (kind gate, already-done, plan-artifact,
-comment-nit, harmless-tooling), so the counts below predict live filing.
+comment-nit, harmless-tooling, bypass-request), so the counts below predict live filing.
 """
 import json
 import os
@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness import fidelity
+from harness import body_edits, fidelity
 from harness.adapters.llm import FixtureLlm
 from harness.state import UsageLedger
 
@@ -25,7 +25,7 @@ with open(_CORPUS_PATH, encoding="utf-8") as _fh:
 _ENTRY_COUNT = 430
 _PR_COPY_NOTES = 524
 _KEPT_FOLLOWUPS = 73
-_KEPT_PR_COPY = 60
+_KEPT_PR_COPY = 55
 
 _OMISSION_TITLES = (
     "Mention the jq-failure fallback in the PR body",
@@ -35,10 +35,17 @@ _OMISSION_TITLES = (
     "Mention the two new exit 10 messages in the PR body",
 )
 _MISSTATEMENT_TITLES = (
-    "Remove the stale Residual Phases block from PR body",
     "Regenerate the stale scope-notes block in PR body",
     "Fix false positives in PR body's Unplanned changes block",
     "Reword PR body claim that merge danger derivation changed",
+)
+# pr-copy notes that quote a `<!-- ... -->` marker: never filed, listed under Still open.
+_BYPASS_TITLES = (
+    "Remove the stale Residual Phases block from PR body",
+    "Delete stale no-adr comment from PR #3143 body",
+    "Add ADR-0223 to the PR body and drop stale marker",
+    "Regenerate or delete the stale scope-notes block",
+    "Remove stale codebase-map.md entry from scope-notes",
 )
 
 
@@ -104,3 +111,12 @@ def test_corpus_misstatement_notes_file(kept_by_run):
     kept = _kept_titles(kept_by_run)
     for title in _MISSTATEMENT_TITLES:
         assert title in kept, title
+
+
+def test_corpus_bypass_requests_never_file(kept_by_run):
+    by_title = {n["title"]: n for e in _ENTRIES for n in e["notes"]}
+    kept = _kept_titles(kept_by_run)
+    for title in _BYPASS_TITLES:
+        assert title in by_title, title
+        assert body_edits.is_bypass_request(by_title[title]), title
+        assert title not in kept, title

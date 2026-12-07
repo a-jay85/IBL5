@@ -182,3 +182,71 @@ func possessionTime(baseTime float64, r *rng.RNG) int {
 func transitionPushStep(r *rng.RNG) int {
 	return randInt(r, 3) + 2
 }
+
+// Possession-event codes the clock update reads. Code 7 is a transition push;
+// every other code (6 in practice) takes the half-court step.
+const (
+	clockCodeHalfCourt = 6
+	clockCodePush      = 7
+)
+
+// gameClock is the period and clock state the possession-clock update reads
+// and writes, plus the two one-byte flags it touches.
+type gameClock struct {
+	period int
+	clock  int
+	// forceRedraw makes the update replace its step with a fresh
+	// randInt(21)+3 draw, then clears itself.
+	forceRedraw bool
+	// periodEnded is set when the update runs the clock out and rolls the period.
+	periodEnded bool
+}
+
+// advanceClock ports the whole possession-clock update (parity row pl-0019).
+// It picks one step, subtracts it from the clock, and rolls the period when the
+// clock reaches zero or below.
+//
+//   - quick putback (putback true): randInt(3), so 1, 2 or 3 seconds.
+//   - transition push (code 7): transitionPushStep.
+//   - anything else: the half-court jitter step. possessionTime gets pt as
+//     stored; its tempo scale is the identity at tempoFactor 1.0, and the base
+//     time routine never stores a pt outside 1..24.
+//
+// After the class step, a set forceRedraw replaces the step with
+// randInt(21)+3 and clears the flag. A period roll adds one to the period and
+// resets the clock to 720 seconds through period 4 and to 300 after it. A quick
+// putback that rolls past period 4 onto a fresh 300-second clock is undone: the
+// period steps back, the clock is left at 1 second, and periodEnded is cleared.
+//
+// The game loop does not call this yet. It still draws its own step and runs
+// periods itself, and it has no quick-putback step or forceRedraw writer.
+func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) {
+	var step int
+	switch {
+	case putback:
+		step = randInt(r, 3)
+	case code == clockCodePush:
+		step = transitionPushStep(r)
+	default:
+		step = possessionTime(pt, r)
+	}
+	if c.forceRedraw {
+		step = randInt(r, 21) + 3
+		c.forceRedraw = false
+	}
+	c.clock -= step
+	if c.clock < 1 {
+		c.period++
+		if c.period <= regulationPeriods {
+			c.clock = quarterSeconds
+		} else {
+			c.clock = otSeconds
+		}
+		c.periodEnded = true
+	}
+	if putback && c.period > regulationPeriods && c.clock == otSeconds {
+		c.periodEnded = false
+		c.period--
+		c.clock = 1
+	}
+}

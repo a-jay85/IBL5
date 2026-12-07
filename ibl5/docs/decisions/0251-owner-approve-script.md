@@ -1,6 +1,6 @@
 ---
 description: An owner's chat approval of a PR arms auto-merge only through bin/owner-approve, which posts the approval first and then arms only when a post-plan READY verdict covers the PR head's tree.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # ADR-0251: Arm owner-approved PRs through `bin/owner-approve`, bound to the head's tree
@@ -77,3 +77,7 @@ Now `_oa_verdict refire` returns 11 for a fix-first `--finish` too. `bin/owner-a
 The script still arms only on a READY or READY WITH NOTES verdict whose tree equals the head's tree. The final verdict pass never re-fires, so a second stale verdict or a NOT READY verdict refuses. One call re-fires at most once.
 
 A fix-first record skips the diff-fingerprint test that a plain approval needs. A fix-first fix changes the PR's own lines by design, so the fingerprint cannot match. Prefire and the binding of the verdict to the head's tree do that job instead.
+
+## Update 2026-12-03: retired
+
+`bin/owner-approve`, its test and `bin/pr-refire-after-job` were deleted when CI took over merge decisions. Post-plan now arms every PR it opens, so no approval step is needed to arm one. See [ADR-0323](0323-ci-decides-merges.md).

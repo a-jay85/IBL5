@@ -1,6 +1,6 @@
 ---
 description: /plan-prompt fires its drafted prompt as a detached headless Sonnet 4.6 run via bin/plan-now, with the user-facing forks pre-resolved in-session and bin/check-plan as the quality discriminator.
-last_verified: 2026-11-18
+last_verified: 2026-12-06
 ---
 
 # ADR-0096: `/plan-prompt` auto-fires the planning run headlessly
@@ -51,3 +51,7 @@ The Decision above names a headless Sonnet 4.6 run (`claude-sonnet-4-6`). `bin/p
 - `bin/check-plan` — gates `[7]` (unresolved decisions) and `[H]` (hold justification), the discriminator this ADR relies on.
 - `.claude/rules/agent-tiering.md` and `.claude/rules/agent-tiering-detail.md` § `/plan` orchestrator model — why the orchestrator is Sonnet and the architect tier directive is load-bearing.
 - `.claude/rules/meta-tooling-bar.md` — the extend-before-add bar answered in Alternatives.
+
+## Addendum 2026-12-06: feature-request path removed
+
+The owner retired the Discord feature-request path. The classifier still labels a report `feature`, and the tick replies that feature requests are not taken and drops the row. `drive_feature_row`, `drive_ready_for_plan`, the gather prompt, the ✅ approval reaction and `POST bug-pipeline/reaction` are deleted. The ENUM values `gathering`, `awaiting_ajay` and `planned`, and the class `feature`, remain in the schema with no writer.

@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness import ciwatch
+from harness import body_cap, ciwatch, removed_guards
 from harness.adapters import ghad
 from harness.adapters.ghad import LiveGh
 from harness.state import Finding
@@ -143,56 +143,38 @@ def _three_findings():
     ]
 
 
-def _review_payload(log):
-    return json.loads(open(str(log) + ".input").read())
-
-
 def _pr_comments(log):
     return [c for c in calls(log) if c.startswith("pr comment 123")]
 
 
-# LiveGh.post_review_findings: visible-diff findings go inline, off-diff pre-existing to one summary.
-def test_review_findings_partition_inline_vs_summary_by_visibility(shim, tmp_path, diff_file):
+# LiveGh.post_review_findings: one summary comment holds every finding; no review threads.
+def test_review_findings_post_one_summary_comment_with_every_finding(shim, tmp_path, diff_file):
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
     gh.post_review_findings(123, "abc", "Code review", _three_findings())
-    comments = _review_payload(shim)["comments"]
-    assert [c["line"] for c in comments] == [3, 5]
-    assert all(c["body"].startswith("<!-- label: ") for c in comments)
     prc = _pr_comments(shim)
     assert len(prc) == 1
-    assert "a.php:999" in prc[0] and "**Pre-existing**" in prc[0]
-    assert not any("a.php:3" in c for c in prc)
+    for loc in ("a.php:3", "a.php:5", "a.php:999"):
+        assert loc in prc[0]
+    assert not any(c.startswith("api repos/o/r/pulls/123/reviews") for c in calls(shim))
+    assert not os.path.exists(str(shim) + ".input")
 
 
-def test_review_findings_important_inline_survives_offdiff_preexisting(
-        shim, tmp_path, diff_file, monkeypatch):
-    monkeypatch.setenv("GH_SHIM_API_FAIL_ON_LINE", "999")
+def test_review_findings_head_marker_survives_clipping(shim, tmp_path, diff_file):
+    sha = "a" * 40
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    gh.post_review_findings(123, "abc", "Code review", _three_findings())
-    assert any(c.startswith("api repos/o/r/pulls/123/reviews") for c in calls(shim))
-    assert [c["line"] for c in _review_payload(shim)["comments"]] == [3, 5]
-    # the Important thread was created; the only comment is the off-diff summary
+    gh.post_review_findings(123, sha, "Code review", [
+        Finding("code-review", "A", "a.php", 3, "x" * 70000, 90, label="important")],
+        covers_head=True)
     prc = _pr_comments(shim)
-    assert len(prc) == 1 and "a.php:999" in prc[0] and "a.php:3" not in prc[0]
+    assert len(prc) == 1
+    assert "clipped: GitHub comment size limit" in prc[0]
+    assert prc[0].rstrip().endswith(f"<!-- reviewed-head: {sha} -->")
 
 
-def test_review_findings_marker_is_first_line_after_truncation(shim, tmp_path, diff_file):
+def test_review_findings_without_head_cover_carry_no_marker(shim, tmp_path, diff_file):
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    gh.post_review_findings(123, "abc", "Code review", [
-        Finding("code-review", "A", "a.php", 3, "x" * 3000, 90, label="important")])
-    body = _review_payload(shim)["comments"][0]["body"]
-    lines = body.split("\n")
-    assert len(body) <= 1000
-    assert lines[0] == "<!-- label: important -->"
-    assert lines[1] == "<!-- score: 90 -->"
-
-
-def test_review_findings_without_diff_use_single_review_like_today(shim, tmp_path, monkeypatch):
-    monkeypatch.delenv("GH_SHIM_DIFF", raising=False)
-    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
-    gh.post_review_findings(123, "abc", "Code review", _three_findings())
-    assert [c["line"] for c in _review_payload(shim)["comments"]] == [3, 5, 999]
-    assert _pr_comments(shim) == []
+    gh.post_review_findings(123, "a" * 40, "Code review", _three_findings())
+    assert "reviewed-head" not in _pr_comments(shim)[0]
 
 
 def test_summary_comment_renders_label_bug_class_and_instances(shim, tmp_path, diff_file):
@@ -407,3 +389,64 @@ def test_live_job_log_uses_jobs_api_with_escape_flag(tmp_path, monkeypatch):
     second = tmp_path / "job-failed.log"
     assert gh.job_log(22, str(second)) is False
     assert not second.exists()
+
+
+# -- PR body length guard ----------------------------------------------------
+
+def _oversize_body():
+    rows = []
+    for i in range(416):
+        f = i * 31 // 416
+        path = f"ibl5/classes/Module{f:02d}/SomeFile{f:02d}.php"
+        rows.append((f"guard-call@{path}#{i:08x}", path, "guard-call", "s" * 90))
+    body = removed_guards.upsert_block("## Summary\nx\n", removed_guards.render_block(rows, {}))
+    assert body_cap.body_size(body) > body_cap.GITHUB_BODY_LIMIT
+    return body
+
+
+def _sent(log, verb, body):
+    return [c for c in calls(log) if c.startswith(verb) and "--body " + body.replace("\n", "\\n") in c]
+
+
+def test_live_pr_create_sends_fitted_body(shim, tmp_path):
+    body = _oversize_body()
+    fitted, stage = body_cap.fit_body(body)
+    assert stage == "compact" and body_cap.body_size(fitted) <= body_cap.BODY_CAP_BYTES
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    assert gh.pr_create("chore: t", body, "master") == 123
+    assert len(_sent(shim, "pr create", fitted)) == 1
+    assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == body
+
+
+def test_live_pr_edit_body_sends_fitted_body(shim, tmp_path):
+    body = _oversize_body()
+    fitted, stage = body_cap.fit_body(body)
+    assert stage == "compact"
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    # Exercise the live writer, not RecordingGh's record-only method.
+    assert type(gh).pr_edit_body is LiveGh.pr_edit_body
+    gh.pr_edit_body(123, body)
+    assert len(_sent(shim, "pr edit", fitted)) == 1
+    small = removed_guards.upsert_block("## Summary\nx\n", removed_guards.render_block(
+        [("try@a.php#0000000a", "a.php", "try", "try {"), ("try@a.php#0000000b", "a.php", "try", "try {")], {}))
+    gh.pr_edit_body(123, small)
+    assert len(_sent(shim, "pr edit", small)) == 1
+
+
+def test_live_pr_edit_body_override_matches_sent_bytes(shim, tmp_path):
+    body = _oversize_body()
+    fitted, _stage = body_cap.fit_body(body)
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    gh.pr_edit_body(123, body)
+    assert gh._body_override == fitted
+    assert len(_sent(shim, "pr edit", fitted)) == 1
+
+
+def test_live_second_fit_keeps_first_full_body(shim, tmp_path):
+    first = _oversize_body()
+    second = "later section\n" + first
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    gh.pr_edit_body(123, first)
+    gh.pr_edit_body(123, second)
+    assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == first
+    assert (tmp_path / "out" / "pr-body-full-2.md").read_text(encoding="utf-8") == second

@@ -191,7 +191,7 @@ def test_render_timeout_and_error_sanitized():
 
 
 def test_comment_body_has_no_machine_read_markers():
-    banned = ("<!-- pr-ready-verdict -->", "<!-- owner-approve", "<!-- gate-backtest",
+    banned = ("<!-- pr-ready-verdict -->", "<!-- gate-backtest",
               "<!-- removed-guards", "<!-- kept-unplanned", "<!-- score:", "<!-- label:",
               "**Merge danger:**", "Auto-merge held:")
     for status in _all_statuses():

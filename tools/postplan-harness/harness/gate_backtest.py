@@ -223,10 +223,6 @@ _ARMING_PATHS = (
     # The second-review seat and the plan architects read this file, so an edit to it is held
     # like an edit to pr-second-reviewer.md.
     ".claude/review-shared/_engineering-principles.md",
-    # The disarm-on-push rule (backlog#2069). A looser copy would leave auto-merge armed
-    # on a diff no review saw.
-    "bin/lib/armed-push-recheck.sh",
-    ".github/workflows/armed-push-recheck.yml",
 )
 
 # runner.py builds ArmInputs and calls the seat, but most edits to it are not merge-rule

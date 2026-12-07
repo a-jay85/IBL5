@@ -125,7 +125,7 @@ final class PrTriageCliTest extends TestCase
         $this->assertBucket($r['output'], 4, 'BLOCKED-CHECK');      // absent required check
         $this->assertBucket($r['output'], 1188, 'HELD');           // real Manual-Testing row
         $this->assertBucket($r['output'], 5, 'HELD');              // golden touched
-        $this->assertBucket($r['output'], 6, 'HELD');              // auto_merge: false
+        $this->assertBucket($r['output'], 6, 'ARMABLE');           // auto_merge: false no longer holds
         $this->assertBucket($r['output'], 7, 'HELD');              // prose human reviewer
         $this->assertBucket($r['output'], 8, 'BLOCKED-DEP');
         $this->assertBucket($r['output'], 9, 'FEAT-AWAITING-SIGNOFF');
@@ -141,11 +141,11 @@ final class PrTriageCliTest extends TestCase
         self::assertSame(0, $r['exit'], $r['output']);
 
         $armed = $this->mergedPrs();
-        // ONLY the two ARMABLE PRs are armed.
-        self::assertEqualsCanonicalizing([11, 12], $armed, 'merge log: ' . implode(',', $armed));
+        // The ARMABLE PRs are armed. A plan's auto_merge: false no longer holds (#6).
+        self::assertEqualsCanonicalizing([6, 11, 12], $armed, 'merge log: ' . implode(',', $armed));
 
         // The fail-closed guarantee: none of the deliberate-hold buckets armed.
-        foreach ([1, 2, 1163, 4, 1188, 5, 6, 7, 8, 9, 10] as $heldPr) {
+        foreach ([1, 2, 1163, 4, 1188, 5, 7, 8, 9, 10] as $heldPr) {
             self::assertNotContains($heldPr, $armed, "PR #$heldPr must NOT be armed");
         }
     }

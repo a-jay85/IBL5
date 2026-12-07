@@ -1,6 +1,6 @@
 ---
 description: Moves the main checkout's post-merge automation into the version-controlled bin/post-merge-hook, installed by a shim, and measures changes from ORIG_HEAD to HEAD so multi-commit pulls trigger migrate, warm-cache, and IBL6 rebuilds.
-last_verified: 2026-10-07
+last_verified: 2026-12-06
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

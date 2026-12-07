@@ -295,7 +295,6 @@ def _rescue(monkeypatch, tmp_path, *, watch=(), gh=None, ro=None, llm=None,
     monkeypatch.setattr(runner.ciwatch, "reap_background_watch", lambda *a, **k: None)
     monkeypatch.setattr(runner, "_commit_with_gate_remediation",
                         lambda *a, **k: queued.pop(0) if queued else "")
-    monkeypatch.setattr(runner, "_ledger_fp", lambda git_, worktree: None)
     monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
                         lambda *a, **kw: types.SimpleNamespace(action="noop", remote_sha="",
                                                                evidence=""))
@@ -414,8 +413,13 @@ _BRANCHES = {
 }
 
 
+_ARMS_AT_END = {"ci-fixed", "ci-fix-failed"}
+
+
 @pytest.mark.parametrize("branch", sorted(_BRANCHES) + ["marker-failed"])
-def test_rescue_never_arms(monkeypatch, tmp_path, dm_log, branch):
+def test_rescue_arms_only_after_ci_fix(monkeypatch, tmp_path, dm_log, branch):
+    """The rescue's final `_arm_open_pr` arms once a ci-fix loop ran (green or red);
+    every other branch leaves the PR as it found it."""
     spec = dict(_BRANCHES.get(branch, {"watch": [CiOutcome(8, ["Lint"], "red")]}))
     if branch == "marker-failed":
         monkeypatch.setattr(runner.holdrepeat, "mark_red_ci_attempt", lambda *a, **k: False)
@@ -423,8 +427,11 @@ def test_rescue_never_arms(monkeypatch, tmp_path, dm_log, branch):
     gh = RecordingGh(inner)
     r = _rescue(monkeypatch, tmp_path, gh=gh, **spec)
     assert r.res.red_ci_rescue["outcome"] == branch
-    assert "pr_merge_auto" not in gh.seen
-    assert inner.merges == []
+    if branch in _ARMS_AT_END:
+        assert inner.merges == [PR]
+    else:
+        assert "pr_merge_auto" not in gh.seen
+        assert inner.merges == []
     assert not r.res.arm
     assert r.res.rearm is None
     assert r.res.terminal == TerminalState.REBASED_HELD

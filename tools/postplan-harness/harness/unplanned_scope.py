@@ -22,7 +22,6 @@ import re
 import subprocess
 import sys
 import unicodedata
-from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional, Sequence
 from urllib.parse import unquote
 
@@ -122,13 +121,8 @@ def classify(
     subjects_by_path: Mapping[str, Sequence[str]],
     must_preserve: Iterable[str],
     removed_guard_paths: Iterable[str],
-    amendments: Sequence = (),
 ) -> Optional[str]:
     """`keep`, `remove` or `hold` for a tagged finding, None for an untagged one.
-
-    A finding that quotes a backed owner amendment is kept, so the fixer never reverts
-    work the owner asked for. The check sits below `hold`: an amendment never licenses
-    removing a `## Must preserve` guard.
 
     Only a literal full-path cite (`_exact_cited`) can make a finding removable. When
     every literally cited path is machine-only but a path named by file name, `./`, `b/`
@@ -145,8 +139,6 @@ def classify(
     preserved, removed = set(must_preserve), set(removed_guard_paths)
     if any(path in removed and path in preserved for path in (*paths, *ambiguous)):
         return "hold"
-    if amendment_covers(item_text, amendments):
-        return "keep"
 
     def machine_only(group):
         return all(_only_machine_commits(subjects_by_path.get(path, ())) for path in group)
@@ -370,21 +362,19 @@ def upsert_kept_block(body: str, block: str) -> str:
     return removed_guards.upsert_marked_block(body, block, KEPT_BEGIN, KEPT_END)
 
 
-def downgrade_applies(verdict_path: str, ctx: Optional[dict], body_text: str, payload: Optional[dict] = None,
-                      approval: Optional[OwnerApproval] = None) -> bool:
+def downgrade_applies(verdict_path: str, ctx: Optional[dict], body_text: str,
+                      payload: Optional[dict] = None) -> bool:
     """True when a NOT READY verdict's blockers are all kept and owner-backed.
 
-    Each blocker is either covered by a backed owner amendment in ctx["amendments"], or
-    declared in the PR body's kept block and owner-backed: a quoted owner phrase, or a
-    bin/owner-approve approval line that cites every changed path the blocker cites.
+    Each blocker is declared in the PR body's kept block and backed by a quoted owner
+    phrase found in a captured owner request turn.
     """
     from . import fidelity
 
     body = body_text or ""
     begin, end = body.find(KEPT_BEGIN), body.find(KEPT_END)
-    amendments = (ctx or {}).get("amendments", ())
     declared = body[begin:end] if begin != -1 and end >= begin else ""
-    if ctx is None or (not declared and not amendments):
+    if ctx is None or not declared:
         return False
     if fidelity.parse_verdict(verdict_path) != "NOT READY":
         return False
@@ -395,10 +385,7 @@ def downgrade_applies(verdict_path: str, ctx: Optional[dict], body_text: str, pa
     if len(kept) != len(texts):
         return False   # a bug in kept code is its own blocking finding and blocks
     return all(classify(t, **ctx) == "keep"
-               and (amendment_covers(t, amendments)
-                    or (bool(declared) and _listed(t, declared)
-                        and (owner_evidence_ok(t, payload)
-                             or approval_covers(t, approval, ctx.get("changed_paths", ())))))
+               and _listed(t, declared) and owner_evidence_ok(t, payload)
                for t in kept)
 
 
@@ -417,78 +404,9 @@ def _norm_words(s: str) -> str:
     return " ".join(s.split()).casefold()
 
 
-# bin/owner-approve's approval comment. Its final non-blank line is the marker; diff= is
-# the PR diff's patch-id (hs_diff_fingerprint), or "unread" when it could not be computed.
-APPROVAL_MARKER_RE = re.compile(
-    r"^<!-- owner-approve mode=(?P<mode>approve|fix-first) head=(?P<head>[0-9a-f]{40})"
-    r" diff=(?P<diff>[0-9a-f]{40}|unread) -->$")
-APPROVAL_KEPT_BEGIN = "<!-- owner-approve:kept:begin -->"
-APPROVAL_KEPT_END = "<!-- owner-approve:kept:end -->"
-APPROVAL_WORDS_RE = re.compile(r'^Owner approved [^:\n]+: "(?P<w>[^"\n]*)"(?: \((?P<o>[^)\n]*)\))?')
-STICKY_MARKER_TEXT = "<!-- pr-ready-verdict -->"
 MIN_TITLE_LEN = 12
 
 
-@dataclass(frozen=True)
-class OwnerApproval:
-    words: str
-    kept_span: str
-    created_at: str
-
-
-def _authentic(comment: dict) -> bool:
-    user = comment.get("user") or {}
-    body = comment.get("body") or ""
-    return (user.get("type") == "User"
-            and comment.get("author_association") == "OWNER"
-            and STICKY_MARKER_TEXT not in body
-            and "<!-- hs-approved-diff" not in body)
-
-
-def approval_from_comments(comments: list, current_fp: Optional[str]) -> Optional[OwnerApproval]:
-    """The newest authentic bin/owner-approve approval bound to current_fp, else None."""
-    if not current_fp or not re.fullmatch(r"[0-9a-f]{40}", current_fp):
-        return None
-    found = []
-    for c in comments or []:
-        if not isinstance(c, dict) or not _authentic(c):
-            continue
-        lines = [ln.strip() for ln in (c.get("body") or "").replace("\r", "").split("\n") if ln.strip()]
-        m = APPROVAL_MARKER_RE.match(lines[-1]) if lines else None
-        if m:
-            found.append((c.get("created_at") or "", c, m))
-    if not found:
-        return None
-    created, c, m = max(found, key=lambda x: x[0])
-    if m.group("mode") != "approve":
-        return None
-    if m.group("diff") != current_fp:
-        return None
-    body = (c.get("body") or "").replace("\r", "")
-    b, e = body.find(APPROVAL_KEPT_BEGIN), body.find(APPROVAL_KEPT_END)
-    if b < 0 or e <= b:
-        return None
-    span = body[b + len(APPROVAL_KEPT_BEGIN):e].strip()
-    if not span:
-        return None
-    w = APPROVAL_WORDS_RE.match(body.split("\n", 1)[0])
-    words = (w.group("w") + (f" ({w.group('o')})" if w.group("o") else "")) if w else "owner approval"
-    return OwnerApproval(words=words, kept_span=span, created_at=created)
-
-
-def _approval_cited(text: str, changed_paths: Iterable[str]) -> frozenset:
-    """The changed paths `text` cites, for matching an owner approval.
-
-    Narrower than _exact_cited: an occurrence followed by `.` and a word character is
-    not a citation, so `bin/x.sh` never cites `bin/x`. A sentence-ending `bin/x.` and
-    a line suffix such as `a.py:2` still cite their path.
-    """
-    return frozenset(path for path in changed_paths
-                     if path and re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)", text))
-
-
-# A path-like run of characters in finding prose, and the inside of one code span
-# without its trailing line reference (:12, :12-20, :12:3).
 _PATH_TOKEN_RE = re.compile(r"[\w.@+~/-]+")
 _FINDING_SPAN_RE = re.compile(r"`([^`\n]+?)(?::\d[\d ,:–-]*)?`")
 
@@ -556,7 +474,7 @@ def _side_named(text: str, paths: Iterable[str]) -> set:
 
     The search runs from each changed path's side, so no tokenizer decides where a name
     ends. An occurrence inside a longer occurrence of another changed path's name
-    (`x` in `x.sh`, `owner-approve` in `test-owner-approve`) names only the
+    (`x` in `x.sh`, `foo` in `test-foo`) names only the
     longer one, and an exact full-path citation (`README.md`) names only that path.
     """
     folded = _fold(text)
@@ -615,248 +533,6 @@ def _finding_cited(text: str, changed_paths: Iterable[str]) -> Optional[frozense
         return None
     parts = {p: _path_parts(p) for p in changed_paths if p and _path_parts(p)}
     return frozenset(named | _side_named(text, parts))
-
-
-def approval_covers(text: str, approval: Optional[OwnerApproval],
-                    changed_paths: Iterable[str]) -> bool:
-    """True when one approved bullet line cites every changed path the finding cites.
-
-    The owner approves files at one diff fingerprint (approval_from_comments holds that
-    lock), so a reworded or re-tagged finding about the same files stays covered. A
-    finding that cites no changed path is never covered. The finding also counts a
-    changed path it names by file name, path suffix, ./, diff prefix or absolute path
-    (_finding_cited) in any decoration, case or Unicode spelling, while an approved line counts only exact paths.
-    """
-    if approval is None:  # fail closed: no owner approval on this diff
-        return False
-    changed = list(changed_paths)
-    wanted = _approval_cited(text, changed)
-    if not wanted:
-        return False
-    named = _finding_cited(text, changed)
-    if named is None:  # fail closed: one short name fits two changed paths
-        return False
-    wanted = wanted | named
-    return any(wanted <= _approval_cited(ln, changed)
-               for ln in approval.kept_span.splitlines() if _BULLET_RE.match(ln))
-
-
-# A fix-first approval's scope, carried into the plan by `bin/owner-approve`. The plan
-# entry alone is not trusted: `backed_amendments` matches it to its own approval comment.
-AMENDMENTS_HEADING = "## Owner amendments"
-_AMENDMENTS_HEADING_RE = re.compile(r"^## Owner amendments\s*$")
-_AMENDMENT_MARKER_RE = re.compile(r"^<!-- owner-amendment comment=(\d+) head=([0-9a-f]{40}) -->$")
-_FENCE_OPEN = "```text"
-_FENCE_CLOSE = "```"
-_WORDS_PREFIX = "Owner words: "
-_CONDITION_PREFIX = "Condition: "
-
-
-@dataclass(frozen=True)
-class Amendment:
-    comment_id: str
-    head: str
-    words: str
-    condition: str
-    date: str
-
-
-def _one_line(s: str) -> str:
-    return " ".join(s.replace("\r", "").split("\n")).strip()
-
-
-# bin/owner-approve prints this sentence on the line after the Condition. A Condition
-# that holds a newline runs on until it, a blank line or an HTML comment.
-_CONDITION_END_PREFIX = "The label and the arm wait until the fix is pushed"
-
-
-def _condition_text(body: str) -> str:
-    """The first `Condition: ` line's text, with its continuation lines joined by spaces."""
-    lines = body.split("\n")
-    start = next((i for i, ln in enumerate(lines) if ln.startswith(_CONDITION_PREFIX)), None)
-    if start is None:
-        return ""
-    parts = [lines[start][len(_CONDITION_PREFIX):]]
-    for ln in lines[start + 1:]:
-        if not ln.strip() or ln.startswith(_CONDITION_END_PREFIX) or ln.lstrip().startswith("<!--"):
-            break
-        parts.append(ln)
-    return " ".join(parts).strip()
-
-
-def comment_fields(comment: dict) -> Optional[Amendment]:
-    """The amendment an authentic fix-first approval comment carries, else None."""
-    if not isinstance(comment, dict):
-        return None
-    if not _authentic(comment):
-        return None
-    body = (comment.get("body") or "").replace("\r", "")
-    lines = [ln.strip() for ln in body.split("\n") if ln.strip()]
-    m = APPROVAL_MARKER_RE.fullmatch(lines[-1]) if lines else None
-    if m is None:
-        return None
-    if m.group("mode") != "fix-first":
-        return None
-    w = APPROVAL_WORDS_RE.match(body.split("\n", 1)[0])
-    if w is None:
-        return None
-    condition = _condition_text(body)
-    if not condition:
-        return None
-    cid = comment.get("id")
-    if not isinstance(cid, int) or isinstance(cid, bool):
-        return None
-    date = (comment.get("created_at") or "")[:10]
-    return Amendment(comment_id=str(cid), head=m.group("head"), words=_one_line(w.group("w")),
-                     condition=condition, date=date)
-
-
-def render_amendment(a: Amendment) -> str:
-    """One plan entry: heading, marker line and a text fence with the words and Condition."""
-    return "\n".join([
-        f"### {a.date} comment {a.comment_id}",
-        f"<!-- owner-amendment comment={a.comment_id} head={a.head} -->",
-        _FENCE_OPEN,
-        f"{_WORDS_PREFIX}{_one_line(a.words)}",
-        f"{_CONDITION_PREFIX}{_one_line(a.condition)}",
-        _FENCE_CLOSE,
-    ])
-
-
-def _section_bounds(lines: Sequence[str]) -> Optional[tuple[int, int]]:
-    """(heading index, end index) of the `## Owner amendments` section, else None."""
-    start = next((i for i, ln in enumerate(lines) if _AMENDMENTS_HEADING_RE.match(ln)), None)
-    if start is None:
-        return None
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-    return start, end
-
-
-def _entries_in(lines: Sequence[str]) -> list[Amendment]:
-    """Entries in a section body. Anything not in the exact entry shape is skipped."""
-    found: list[Amendment] = []
-    date = ""
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        heading = re.match(r"^### (\d{4}-\d{2}-\d{2}) comment \d+\s*$", line)
-        if heading:
-            date = heading.group(1)
-        m = _AMENDMENT_MARKER_RE.match(line)
-        if (m and i + 4 < len(lines) and lines[i + 1] == _FENCE_OPEN
-                and lines[i + 2].startswith(_WORDS_PREFIX)
-                and lines[i + 3].startswith(_CONDITION_PREFIX)
-                and lines[i + 4] == _FENCE_CLOSE
-                and lines[i + 3][len(_CONDITION_PREFIX):].strip()):
-            found.append(Amendment(comment_id=m.group(1), head=m.group(2),
-                                   words=lines[i + 2][len(_WORDS_PREFIX):].strip(),
-                                   condition=lines[i + 3][len(_CONDITION_PREFIX):].strip(),
-                                   date=date))
-            date = ""
-            i += 5
-            continue
-        i += 1
-    return found
-
-
-def parse_amendments(plan_text: str) -> list[Amendment]:
-    """Every entry under the exact `## Owner amendments` heading."""
-    lines = (plan_text or "").replace("\r", "").split("\n")
-    bounds = _section_bounds(lines)
-    if bounds is None:
-        return []
-    start, end = bounds
-    return _entries_in(lines[start + 1:end])
-
-
-def _mismatch(e: Amendment, f: Optional[Amendment]) -> Optional[str]:
-    """None when comment `f` backs entry `e`, else the reason it does not."""
-    if f is None:
-        return "no-comment"
-    if f.head != e.head:
-        return "head"
-    if _norm_words(f.condition) != _norm_words(e.condition):
-        return "condition"
-    if _norm_words(f.words) != _norm_words(e.words):
-        return "words"
-    return None
-
-
-def backed_amendments(entries: Iterable[Amendment],
-                      comments: Iterable[dict]) -> tuple[list[Amendment], list[tuple[Amendment, str]]]:
-    """(backed, [(unbacked, reason)]). Backed means an authentic fix-first comment with the
-    same id, a byte-equal head and equal normalized Condition and words."""
-    by_id: dict[str, Amendment] = {}
-    for c in comments or []:
-        f = comment_fields(c)
-        if f is not None:
-            by_id[f.comment_id] = f
-    backed: list[Amendment] = []
-    unbacked: list[tuple[Amendment, str]] = []
-    for e in entries:
-        f = by_id.get(e.comment_id)
-        reason = _mismatch(e, f)
-        if reason is None:
-            backed.append(e)
-        else:
-            unbacked.append((e, reason))
-    return backed, unbacked
-
-
-def comment_amendments(comments: Iterable[dict]) -> list[Amendment]:
-    """Owner amendments read straight from authentic fix-first approval comments.
-
-    The plan-blind channel: a branch with no plan file has nowhere to record an entry, so
-    the comment is the record. `comment_fields` is the same trust root the plan path uses.
-    One entry per comment id, ordered by id. Any head is accepted, as on the plan path."""
-    by_id: dict[str, Amendment] = {}
-    for c in comments or []:
-        f = comment_fields(c)
-        if f is not None:
-            by_id[f.comment_id] = f
-    return [by_id[k] for k in sorted(by_id, key=int)]
-
-
-def blind_plan_text(marker: str, amendments: Iterable[Amendment]) -> Optional[str]:
-    """The plan-blind marker followed by an `## Owner amendments` section, or None when
-    there is no amendment (the packet then writes the bare marker, as before)."""
-    keep = list(amendments or ())
-    if not keep:
-        return None
-    parts = [marker.rstrip("\n"), "", AMENDMENTS_HEADING, ""]
-    for a in keep:
-        parts += [render_amendment(a), ""]
-    return "\n".join(parts)
-
-
-def amendment_covers(text: str, amendments: Iterable[Amendment]) -> bool:
-    """True when the finding's owner quote occurs in a backed amendment's Condition or words."""
-    quote = owner_quote(text)
-    if quote is None:
-        return False
-    needle = _norm_words(quote)
-    return any(needle in _norm_words(a.condition) or needle in _norm_words(a.words)
-               for a in amendments or ())
-
-
-def strip_unbacked(plan_text: str, backed: Iterable[Amendment]) -> str:
-    """The plan with its amendments section rebuilt from `backed` only, or removed when
-    none is backed. Text outside the section is byte-identical."""
-    text = plan_text or ""
-    lines = text.split("\n")
-    bounds = _section_bounds([ln.rstrip("\r") for ln in lines])
-    if bounds is None:
-        return text
-    start, end = bounds
-    keep = list(backed)
-    if keep:
-        body = [lines[start], ""]
-        for a in keep:
-            body += [render_amendment(a), ""]
-        section = body
-    else:
-        section = []
-    return "\n".join(lines[:start] + section + lines[end:])
 
 
 def owner_evidence_ok(text: str, payload: Optional[dict]) -> bool:

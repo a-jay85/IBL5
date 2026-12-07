@@ -1,11 +1,9 @@
 """The blind second-reviewer seat: its prompt, its verdict, its tree binding, its wiring."""
 import os
 import re
-import types
 
 import pytest
 
-import runner
 from harness import fidelity, gate_backtest, second_review
 from harness.armable import evaluate
 from harness.state import Classification
@@ -207,117 +205,6 @@ def test_seat_ignores_a_forged_tree_line_in_the_reply():
     assert fidelity.read_reviewed_tree(second_review.verdict_path(PR)) == TREE_A
 
 
-# ---- runner pass
-
-
-def _pass(inp, spawn, head=lambda: TREE_A, plan=None, diff=lambda: "diff\n"):
-    return second_review.review_pass(inp, PR, head, diff, plan, lambda _m: None, spawn)
-
-
-def test_over_cap_diff_names_the_cap_in_the_hold():
-    calls = []
-    big = "x" * (fidelity.REMEDIATION_DIFF_INLINE_CAP + 1)
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-    out = _pass(inp, lambda **kw: calls.append(kw), diff=lambda: big)
-    assert calls == []
-    decision = evaluate(out)
-    assert not decision.armed
-    reason = decision.holds[0].reason
-    assert "second reviewer: absent, diff too big" in reason
-    assert f"{len(big)} bytes > {fidelity.REMEDIATION_DIFF_INLINE_CAP} cap" in reason
-
-
-def test_failed_spawn_on_small_diff_stays_plain_absent():
-    def spawn(**_):
-        raise RuntimeError("boom")
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-    decision = evaluate(_pass(inp, spawn))
-    assert not decision.armed
-    assert decision.holds[0].reason.endswith("second reviewer: absent")
-
-
-def test_runner_seats_on_pre_spawn_tree():
-    state = {"tree": TREE_A}
-
-    def spawn(**_):
-        state["tree"] = TREE_B
-        return CLEAN_REPLY
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-    out = _pass(inp, spawn, head=lambda: state["tree"])
-    assert out.second_review_tree == TREE_A
-    assert fidelity.read_reviewed_tree(second_review.verdict_path(PR)) == TREE_A
-    decision = evaluate(out)
-    assert not decision.armed
-    assert "stale tree" in decision.holds[0].reason
-
-
-def test_later_push_makes_verdict_stale():
-    calls = []
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-
-    def spawn(**kw):
-        calls.append(kw)
-        return CLEAN_REPLY
-    out = _pass(inp, spawn)
-    assert evaluate(out).armed
-
-    # The tree moves. The seat cannot run again here, so the old verdict alone decides.
-    assert second_review.load_fresh(PR, TREE_B) is None
-    moved = out.__class__(**{**out.__dict__, "current_tree": TREE_B})
-    decision = evaluate(moved)
-    assert not decision.armed
-    assert "stale tree" in decision.holds[0].reason
-
-
-def test_seat_reused_on_same_tree():
-    calls = []
-
-    def spawn(**kw):
-        calls.append(kw)
-        return CLEAN_REPLY
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-    first = _pass(inp, spawn)
-    second = _pass(inp, spawn)
-    assert len(calls) == 1
-    assert second.second_review_verdict == first.second_review_verdict == "CLEAN"
-    assert evaluate(second).armed
-
-
-def test_no_spawn_when_no_candidates():
-    calls = []
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A, failed_checks=["unit-tests"])
-    assert _pass(inp, lambda **kw: calls.append(kw)) is inp
-    assert calls == []
-
-
-def test_no_spawn_when_nothing_blocks():
-    calls = []
-    inp = inputs(current_tree=TREE_A)
-    assert _pass(inp, lambda **kw: calls.append(kw)) is inp
-    assert calls == []
-
-
-def test_runner_pass_carries_reject_reason():
-    inp = inputs(**PLAN_HOLD, current_tree=TREE_A)
-    out = _pass(inp, lambda **_: "VERDICT: REJECT the digest loses a row\n")
-    decision = evaluate(out)
-    assert not decision.armed
-    assert "second reviewer: REJECT the digest loses a row" in decision.holds[0].reason
-
-
-def test_runner_pass_feeds_plan_approach_to_the_seat(tmp_path):
-    plan_path = tmp_path / "plan.md"
-    plan_path.write_text("# P\n\n## Approach\nStated approach line.\n")
-    plan = types.SimpleNamespace(found=True, path=str(plan_path))
-    prompts = []
-
-    def spawn(agent, prompt):
-        prompts.append(prompt)
-        return CLEAN_REPLY
-    _pass(inputs(**PLAN_HOLD, current_tree=TREE_A), spawn, plan=plan)
-    assert "Stated approach line." in prompts[0]
-
-
 # ---- _ARMING_PATHS and the fidelity tag
 
 
@@ -336,21 +223,6 @@ def test_runner_keeps_no_seat_glue():
                  "def _selected_gate_edit_only", "def _selected_fidelity_path",
                  "second_review_verdict=", "second_review_clears="):
         assert name not in src, name
-
-
-def test_runner_calls_seat_before_each_preview():
-    """All three arming paths run the seat pass and then the preview, in that order.
-
-    The third is the owner-approval carry re-arm. It reuses the Phase 6.5 inputs on the
-    same tree, so it builds no new fidelity_gate_edit_only value.
-    """
-    src = open(os.path.join(REPO, "tools/postplan-harness/runner.py")).read()
-    pass_at = [m.start() for m in re.finditer(r"second_review\.review_pass\(", src)]
-    assert len(pass_at) == 3
-    for start in pass_at:
-        tail = src[start:start + 400]
-        assert re.search(r"preview = evaluate\((inputs|new)\)", tail), tail
-    assert src.count("fidelity_gate_edit_only=second_review.selected_gate_edit_only(") == 2
 
 
 def test_arming_paths_have_no_phantom_entry():
@@ -486,20 +358,6 @@ def _no_intent_home(tmp_path, monkeypatch):
     return home
 
 
-def _seat_prompts(monkeypatch, inp, holds):
-    """Run review_pass with `holds` as the candidates; return the prompts the seat got."""
-    monkeypatch.setattr(second_review.armable, "evaluate",
-                        lambda _inp: types.SimpleNamespace(second_review_candidates=dict(holds)))
-    prompts = []
-
-    def spawn(agent, prompt):
-        prompts.append(prompt)
-        return CLEAN_REPLY
-    second_review.review_pass(inp, PR, lambda: TREE_A, lambda: GOLDEN_DIFF, None,
-                              lambda _m: None, spawn)
-    return prompts
-
-
 def test_reason_owner_request_plan_blind_only():
     blind = second_review.reason_text(None, GOLDEN_TITLE, GOLDEN_BODY, OWNER_BLOCK)
     assert blind.endswith("\n\n" + OWNER_BLOCK)
@@ -510,28 +368,6 @@ def test_reason_owner_request_plan_blind_only():
     assert driven == second_review.reason_text(plan, GOLDEN_TITLE, GOLDEN_BODY)
     assert second_review.reason_text(None, GOLDEN_TITLE, GOLDEN_BODY, "") == \
         second_review.reason_text(None, GOLDEN_TITLE, GOLDEN_BODY)
-
-
-def test_missing_intent_prompt_identical(monkeypatch, _no_intent_home):
-    inp = inputs(current_tree=TREE_A, pr_title=GOLDEN_TITLE, pr_body=GOLDEN_BODY,
-                 branch="some-branch")
-    prompts = _seat_prompts(monkeypatch, inp, GOLDEN_HOLDS)
-    assert prompts == [_golden()]
-
-
-def test_review_pass_feeds_hold12_findings(monkeypatch, _no_intent_home):
-    inp = inputs(current_tree=TREE_A, pr_title=GOLDEN_TITLE, pr_body=GOLDEN_BODY,
-                 branch="some-branch", fidelity_blocking_findings=(FINDING,))
-    prompt = _seat_prompts(monkeypatch, inp, GOLDEN_HOLDS)[0]
-    head = _outside_fence(prompt)
-    assert "## Blocking findings" in head
-    assert "### (12) plan-fidelity-verdict" in head
-    assert FINDING in head
-    assert head.index("## Holds") < head.index("## Blocking findings")
-    os.unlink(second_review.verdict_path(PR))
-    prompt = _seat_prompts(monkeypatch, inp, {7: "plan auto_merge false"})[0]
-    assert "## Blocking findings" not in prompt
-    assert FINDING not in prompt
 
 
 def test_findings_over_cap_omitted():

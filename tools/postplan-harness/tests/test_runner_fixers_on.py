@@ -26,7 +26,7 @@ from harness.adapters.llm import FixtureLlm
 from harness.state import UsageLedger
 from harness import statefile
 from harness.statefile import StateFile
-from test_holdrepeat_runner import CANNED, CLEAN_PLAN, SLUG, _fixture
+from test_runner_held_disarm import CANNED, CLEAN_PLAN, SLUG, _fixture
 
 # Retired names are built from pieces so the residue sweep (plan row 11) finds no literal token.
 _ARM = "ab" + "_arm"

@@ -1784,8 +1784,8 @@ fi
 # once the VS Code and tmux paragraphs landed and the sed window in fleet-status
 # grew to match — that window is a hardcoded line range, so a paragraph added to
 # the header silently pushes the tail of --help off the end unless both move.
-# 78 once the --watch alternate-screen note landed.
-HELP_LINES_BASELINE=78
+# 78 once the --watch alternate-screen note landed. 81 with the icebox `i` toggle.
+HELP_LINES_BASELINE=81
 HELP_LINES="$(printf '%s\n' "$HELP" | wc -l | tr -d ' ')"
 [ "$HELP_LINES" -eq "$HELP_LINES_BASELINE" ] \
     && pass "--help line count unchanged" \
@@ -1865,6 +1865,99 @@ elif [ "$PTY_OK" -eq 1 ]; then
     fail "watch tty: python pty helper produced no output"
 else
     printf '  skip  %s\n' "watch tty: alt-screen/clip/restore (no python3 or no pty available)"
+fi
+
+# Case 25b — icebox fold. A one-shot run lists every iced plan. --watch on a pty
+# starts folded to the header (count + `i to show`). Arrow-key bytes, which a
+# tmux mouse wheel sends, change nothing. `i` unfolds it from the same probe,
+# and the header then says `i to hide`.
+AM_ICE="$TMP/automouse-ice"; mkdir -p "$AM_ICE/queue" "$AM_ICE/icebox"
+printf '# Plan: first iced plan\n' > "$AM_ICE/icebox/010-iced-alpha.md"
+printf '# Plan: second iced plan\n' > "$AM_ICE/icebox/020-iced-beta.md"
+OUTPUT_ICE="$(run_fleet FLEET_STATUS_AUTOMOUSE_DIR="$AM_ICE")"
+assert_has "icebox plain: header counts the plans" \
+    "$OUTPUT_ICE" 'AUTOMOUSE ICEBOX  ·  2 plan\(s\)'
+assert_has "icebox plain: every plan listed" "$OUTPUT_ICE" 'iced-beta'
+assert_lacks "icebox plain: no key hint without --watch" "$OUTPUT_ICE" 'i to show'
+PTY_ICE_PY='
+import os, pty, sys, time, signal, select, fcntl, termios, struct
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], "--watch", "999"])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 200, 250, 0, 0))
+buf = b""
+deadline = time.time() + 30
+step = 0
+mark = 0
+while time.time() < deadline and step < 3:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(fd, 65536)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+    if step == 0 and b"i: icebox" in buf:
+        time.sleep(1)
+        os.write(fd, b"\x1b[A")
+        time.sleep(1)
+        mark = len(buf)
+        os.write(fd, b"i")
+        step = 1
+    elif step == 1 and b"i to hide" in buf[mark:]:
+        # The plan rows land before the footer; wait for the whole frame.
+        if b"i: icebox" in buf[buf.find(b"i to hide", mark):]:
+            step = 3
+try: os.killpg(pid, signal.SIGKILL)
+except OSError: pass
+# macOS holds the child exit while tty output is unread, so drain to EOF first.
+end = time.time() + 5
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if not r:
+        continue
+    try:
+        if not os.read(fd, 65536):
+            break
+    except OSError:
+        break
+try: os.waitpid(pid, os.WNOHANG)
+except OSError: pass
+sys.stdout.buffer.write(buf[:mark] + b"\n=====ARROW=====\n=====AFTER=====\n" + buf[mark:])
+'
+OUTPUT_PTY_ICE=""
+if [ "$PTY_OK" -eq 1 ]; then
+    OUTPUT_PTY_ICE="$(env PATH="$STUBBIN:$PATH" \
+        FLEET_STATUS_AUTOMOUSE_DIR="$AM_ICE" \
+        FLEET_STATUS_HARNESS_OUT="$OUT" \
+        FLEET_STATUS_LOG_DIR="$LOGS" \
+        FLEET_STATUS_TRANSCRIPT_ROOT="$TX" \
+        FLEET_STATUS_JQ=jq \
+        FLEET_STATUS_AUTOMOUSE_PLIST="$PLIST" \
+        FLEET_STATUS_REORDER_APP_DIR="$TMP/apps" \
+        FLEET_STATUS_OSACOMPILE="$STUBBIN/osacompile" \
+        FLEET_STATUS_PLISTBUDDY="$STUBBIN/PlistBuddy" \
+        FLEET_STATUS_CODESIGN="$STUBBIN/codesign" \
+        FLEET_STATUS_LSREGISTER="$STUBBIN/lsregister" \
+        python3 -c "$PTY_ICE_PY" "$FLEET" 2>/dev/null | LC_ALL=C tr -d '\000' || true)"
+fi
+if [ -n "$OUTPUT_PTY_ICE" ]; then
+    ICE_BEFORE="${OUTPUT_PTY_ICE%%=====ARROW=====*}"
+    ICE_AFTER="${OUTPUT_PTY_ICE##*=====AFTER=====}"
+    assert_has "icebox watch: folded header with count and show hint" \
+        "$ICE_BEFORE" '2 plan\(s\).*i to show'
+    assert_lacks "icebox watch: folded frame hides the plans" "$ICE_BEFORE" 'iced-beta'
+    assert_lacks "icebox watch: an arrow key does not unfold" "$ICE_BEFORE" 'i to hide'
+    assert_has "icebox watch: key hint on the footer" \
+        "$ICE_BEFORE" 'refreshing every 999s — i: icebox'
+    assert_has "icebox watch: i unfolds the plans" "$ICE_AFTER" 'iced-beta'
+    assert_has "icebox watch: unfolded header says i to hide" "$ICE_AFTER" 'i to hide'
+elif [ "$PTY_OK" -eq 1 ]; then
+    fail "icebox watch: python pty helper produced no output"
+else
+    printf '  skip  %s\n' "icebox watch: fold/toggle (no python3 or no pty available)"
 fi
 
 # ── PR slot ────────────────────────────────────────────────────────────────────

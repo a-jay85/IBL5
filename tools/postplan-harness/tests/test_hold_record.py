@@ -59,8 +59,8 @@ def test_record_sits_in_audit_trail_marker_last():
     assert rec[0] > diff_at
     assert lines[rec[0]] == f"<!-- pr-ready-holds: v1 diff={DIFF} held=20 -->"
     assert not any(ln.startswith("- (") and ln == lines[rec[0]] for ln in lines)
-    # The held block (`Auto-merge held:` then contiguous `- ` bullets) never holds the record.
-    held_at = lines.index("Auto-merge held:")
+    # The advisory block (its header line then contiguous `- ` bullets) never holds the record.
+    held_at = lines.index("Advisory review notes (these do not hold the merge):")
     j = held_at + 1
     while j < len(lines) and lines[j].startswith("- "):
         j += 1

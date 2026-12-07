@@ -37,7 +37,7 @@ REPAIRED_PLAN_BASENAME = "fix-round-plan.md"
 ORIGINAL_PLAN_BASENAME = "fix-round-plan.orig.md"
 _DECIDED_VERDICTS = ("CONFLICT-REVIEW=CLEAN", "CONFLICT-REVIEW=FOUND-PROBLEM")
 _UNREADABLE_DELTA = "<unreadable-delta>"
-MAX_FIX_ROUNDS = 2  # asserted by test; the runner loops at most this many rounds
+MAX_FIX_ROUNDS = 1  # asserted by test; the runner loops at most this many rounds
 MAX_ITEMS = 8               # threads first, then unthreaded findings
 DEADLINE_S = 1200           # wall clock for the whole round, re-check included
 RESULT_BASENAME = "fix-round.json"

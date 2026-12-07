@@ -115,11 +115,11 @@ if [ "$SELF_TEST" -eq 1 ]; then if self_test; then exit 0; fi; exit 1; fi
 if [ "${#FILES[@]}" -eq 0 ]; then
     LIST_TMP="$(mktemp)"
     trap 'rm -f "$LIST_TMP"' EXIT
-    if ! git -C "$ROOT" ls-files -- bin/check-plan 'bin/lib/*' 'bin/automouse/*' \
+    if ! git -C "$ROOT" ls-files -z -- bin/check-plan 'bin/lib/*' 'bin/automouse/*' \
             'tools/postplan-harness/harness/*.py' > "$LIST_TMP"; then
         echo "check-fence-aware-matrix: git ls-files failed" >&2; exit 2
     fi
-    mapfile -t FILES < "$LIST_TMP"
+    mapfile -d '' -t FILES < "$LIST_TMP"
 fi
 if [ "${#FILES[@]}" -eq 0 ]; then echo "check-fence-aware-matrix: no files to scan" >&2; exit 2; fi
 RC=0; run_scan "${FILES[@]}" || RC=$?

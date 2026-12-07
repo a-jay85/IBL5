@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-02
+last_verified: 2026-12-06
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -221,7 +221,7 @@ step 3.
    ```bash
    f=$(mktemp -t plan-prompt); : > "$f"   # write the block into "$f" first
    bin/plan-tier-hint --explain --brief "$f" \
-       --desc "$(grep -m1 '^/plan' "$f")"  # Step 4 check; add --signals implement for --implement
+       --desc "$(grep -m1 '^/plan' "$f")"  # Step 4 check
    pbcopy < "$f"
    ```
 
@@ -237,7 +237,6 @@ step 3.
 
    ```bash
    bin/plan-now --kick "$f"             # default: queue for automouse and start its run at once
-   bin/plan-now --implement "$f"        # write the plan but leave it unqueued for review
    bin/plan-now --kick --model opus "$f"  # when Step 4 said the ORCHESTRATOR wants Opus
    ```
 
@@ -247,17 +246,15 @@ step 3.
    survives closing Claude Code), then runs `bin/check-plan` on the produced plan and
    logs the verdict. Report the log path it prints; don't poll it.
 
-   **Default disposition is `--queue`.** It matches `/plan`'s own default. The fired
-   run goes design → plan → implementation → PR without a human in the loop, so the
-   block you just composed is the last human-authored input to a shipped PR. The gate
-   belongs to `bin/plan-now` itself: it queues only when the run **exits clean** *and*
-   the plan is **identified by its `PLAN_FILE:` line** *and* **`bin/check-plan`
-   passes**. A degraded run lands on disk for a human instead.
+   **Every passing plan queues.** The fired run goes design → plan → implementation →
+   PR without a human in the loop, so the block you just composed is the last
+   human-authored input to a shipped PR. The gate belongs to `bin/plan-now` itself: it
+   queues only when the run **exits clean** *and* the plan is **identified by its
+   `PLAN_FILE:` line** *and* **`bin/check-plan` and `bin/check-plan-staleness`
+   pass**. A degraded run lands on disk, and the finish DM prints the
+   `bin/automouse/queue <path>` command to queue it after a fix.
 
-   Pass `--implement` only when the user asked, in this conversation, to read the plan
-   before it implements. Nothing about the work itself selects it. The Step 4 tier
-   triggers route the architect and have no bearing on disposition. Everything else
-   queues safely because `/post-plan` always opens the PR, Phase 6.5's arming
+   Queuing is safe because `/post-plan` always opens the PR, Phase 6.5's arming
    conditions only ever *hold*, and a `feat:` title stays held by the commit-type floor
    and the `human-signoff` required check regardless. A wrong queue call costs a PR you
    read at review time.
@@ -304,9 +301,7 @@ step 3.
      caught and folded into the block, a fork you resolved at Step 4.5. This is the
      part only this run can tell them.
    - **Non-defaults, and only non-defaults.** Architect tier: name it **only when
-     `plan-architect-xhigh`**. Orchestrator: name it **only when Opus**. Disposition:
-     name it **only when `--implement`**, and then only because it means the plan is
-     waiting on them to read it.
+     `plan-architect-xhigh`**. Orchestrator: name it **only when Opus**.
 
    Report only what differs from the default path. The user designed this pipeline,
    so a sentence that is true on every run tells them nothing. When there is nothing

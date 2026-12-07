@@ -161,7 +161,7 @@ from `.claude/skills/plan-prompt/SKILL.md` Steps 3 and 4. The first line is
 - `## Step 3 architect tier`, holding a `Step 3 MUST route to <def>` directive
 - `## Sequencing`, naming the slug and base `master`
 
-Pick the tier, then check it against the hint. It reads the task line as `--desc` and the whole prompt file as `--brief`, the way `bin/plan-now` does for its tier check, and makes one paid Opus judge call per prompt in the loop below. Every reset-ready fire is a queue run, so the loop adds no `--signals implement`:
+Pick the tier, then check it against the hint. It reads the task line as `--desc` and the whole prompt file as `--brief`, the way `bin/plan-now` does for its tier check, and makes one paid Opus judge call per prompt in the loop below:
 
 ```bash
 D=/tmp/reset-ready; mkdir -p "$D/prompts"

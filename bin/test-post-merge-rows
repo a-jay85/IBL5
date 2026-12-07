@@ -349,6 +349,12 @@ _o="$(pmr_plan_check "$SCRATCH/p-untagged.md" "$REAL_STEPS" "")"; _rc=$?
 h_eq "plan-check untagged row passes (default step on disk)" 0 "$_rc"
 h_eq "plan-check untagged row prints no [AM]" "" "$_o"
 
+# The default must name the real step. A steps dir holding only `agent-rows` fails the untagged row.
+mkdir -p "$SCRATCH/steps-agent-rows" && : > "$SCRATCH/steps-agent-rows/agent-rows"
+_o="$(pmr_plan_check "$SCRATCH/p-untagged.md" "$SCRATCH/steps-agent-rows" "")"; _rc=$?
+h_eq "plan-check untagged row fails when only agent-rows exists" 1 "$_rc"
+h_contains "plan-check untagged row names the missing agent-row step" "$_o" "no bin/post-merge-steps/agent-row on disk"
+
 printf '# Plan\n\n## After merge\n\n- **Row 1** [manual] — log in to the Discord developer portal\n' > "$SCRATCH/p-owner-manual.md"
 _o="$(pmr_plan_check "$SCRATCH/p-owner-manual.md" "$REAL_STEPS" "")"; _rc=$?
 h_eq "plan-check owner-only manual row passes" 0 "$_rc"

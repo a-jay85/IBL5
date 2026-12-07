@@ -8,6 +8,7 @@
 # --prs-json, so no case touches gh or the network. HOME points at the case dir, so
 # state lands in $T/home/.ibl5-post-merge-run and never in the real home.
 # PMR_RUN_SRC overrides the executor source so a mutated scratch copy can be checked.
+# The last section runs bin/post-merge-steps/approve-dm-prod-teardown with stub gh and ssh first on PATH; it never reaches the prod host.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -35,6 +36,8 @@ mk_case() {
     printf '#!/bin/bash\ncat >> "$HOME/dm.txt"\n' > "$T/bin/discord-dm"
     printf '#!/bin/bash\necho "$*|${CLAUDE_HEADLESS:-}" >> "$HOME/calls"\n' > "$T/bin/post-merge-steps/ok-step"
     printf '#!/bin/bash\nexit 3\n' > "$T/bin/post-merge-steps/fail-step"
+    printf '#!/bin/bash\necho nr >> "$HOME/calls"\nexit 75\n' > "$T/bin/post-merge-steps/notready-step"
+    printf '#!/bin/bash\nexit 74\n' > "$T/bin/post-merge-steps/exit74-step"
     # The sleep is a grandchild of the runner; it records its pid so the watchdog case can check the whole group died.
     printf '#!/bin/bash\nsleep 5 &\necho $! > "$HOME/slow.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
     ln -s ok-step "$T/bin/post-merge-steps/link-step"
@@ -272,6 +275,46 @@ h_absent "held_dry_run: dry run writes no done marker" "$STATE/done/25.row1"
 h_eq "held_dry_run: dry run sends no DM" "" "$(dms)"
 unset PMR_USAGE_ZONE
 
+# --- 20c: a step exit 75 means not ready: held, rerun next tick, expired with a DM ---
+mk_case not_ready; set_since 0
+MERGED=$((NOW - 2 * 86400))
+mk_prs 31 "$HEAD_OID" "$MERGED" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec
+h_contains "not_ready: logs the row as pending" "$OUT" "not ready; pending"
+h_absent "not_ready: no done marker" "$STATE/done/31.row1"
+h_eq "not_ready: no DM" "" "$(dms)"
+h_eq "not_ready: marker holds epoch, step and reason" "$MERGED"$'\t'"notready-step"$'\t'"not-ready" "$(cat "$STATE/held/31.row1" 2>/dev/null)"
+run_exec
+h_eq "not_ready_rerun: next tick runs the step again" 2 "$(count_lines "$(calls)")"
+printf '#!/bin/bash\nexit 0\n' > "$T/bin/post-merge-steps/notready-step"; run_exec
+h_eq "not_ready_then_ok: done marker records ok" $'notready-step\tok' "$(cat "$STATE/done/31.row1" 2>/dev/null)"
+h_absent "not_ready_then_ok: held marker cleared" "$STATE/held/31.row1"
+
+mk_case not_ready_expired; set_since 0
+mk_prs 32 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec; printf '[]\n' > "$T/prs.json"; run_exec
+h_eq "not_ready_expired: done marker names the step" $'notready-step\theld-expired' "$(cat "$STATE/done/32.row1" 2>/dev/null)"
+h_contains "not_ready_expired: DM names the row and result" "$(dms)" "Row 1 [auto:mac notready-step]: held-expired"
+h_contains "not_ready_expired: DM gives the not-ready reason" "$(dms)" "reported not ready"
+h_absent "not_ready_expired: held marker removed" "$STATE/held/32.row1"
+
+mk_case not_ready_bad_name; set_since 0
+mkdir -p "$STATE/held"; printf '%s\tbad name!\tnot-ready\n' "$((NOW - 20 * 86400))" > "$STATE/held/33.row1"
+printf '[]\n' > "$T/prs.json"; run_exec
+h_eq "not_ready_bad_name: unsafe step name becomes unknown-step" $'unknown-step\theld-expired' "$(cat "$STATE/done/33.row1" 2>/dev/null)"
+
+mk_case exit_74; set_since 0
+mk_prs 34 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac exit74-step] — x')"
+run_exec
+h_eq "exit_74: a neighbouring code is a failure" $'exit74-step\texit-74' "$(cat "$STATE/done/34.row1" 2>/dev/null)"
+h_contains "exit_74: failure DM sent" "$(dms)" "Row 1 [auto:mac exit74-step]: exit-74"
+
+mk_case not_ready_dry_run; set_since 0
+mk_prs 35 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec; printf '[]\n' > "$T/prs.json"; run_exec --dry-run
+h_exists "not_ready_dry_run: dry run leaves the old marker" "$STATE/held/35.row1"
+h_absent "not_ready_dry_run: dry run writes no done marker" "$STATE/done/35.row1"
+
 # invocation-2-only: a marker with a non-numeric body cannot be dated, so it expires at once.
 mk_case held_corrupt; set_since 0
 printf '[]\n' > "$T/prs.json"; run_exec   # builds the state dirs
@@ -339,5 +382,82 @@ mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 7** [auto:mac row-step] — x'
 run_exec
 h_eq "pmr_row: exits 0" 0 "$RC"
 h_eq "pmr_row: argv is --pr 7 and PMR_ROW is 7" "--pr 7|7" "$(cat "$T/home/row-seen" 2>/dev/null || true)"
+
+# --- approve-dm-prod-teardown: deploy readiness and probes, gh and ssh stubbed ---
+TD_SRC="$SCRIPT_DIR/post-merge-steps/approve-dm-prod-teardown"
+TD_STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/approve-clicks.jsonl
+td_case() {   # <name>: stub gh and ssh in $T/stub; clears every TD_* knob
+    T="$SCRATCH/td_$1"; mkdir -p "$T/stub"
+    unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_GONE
+    cat > "$T/stub/gh" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$TD_DIR/gh.log"
+case "$1" in
+  pr) [ "${TD_GH_FAIL:-}" != pr ] || exit 1; printf '%s\n' "${TD_PR_OUT-1111111111111111111111111111111111111111}" ;;
+  run) [ "${TD_GH_FAIL:-}" != run ] || exit 1; printf '%s\n' "${TD_RUN_OUT-2222222222222222222222222222222222222222}" ;;
+  api) [ "${TD_GH_FAIL:-}" != api ] || exit 1; printf '%s\n' "${TD_CMP:-ahead}" ;;
+esac
+STUB
+    cat > "$T/stub/ssh" <<'STUB'
+#!/bin/bash
+cmd="${*: -1}"; echo "$cmd" >> "$TD_DIR/ssh.log"
+[ -z "${TD_SSH_FAIL:-}" ] || exit 255
+case "$cmd" in
+  *approveClicks*) printf '%s' "${TD_GET:-404}" ;;
+  *discordApproveDM*) printf '%s' "${TD_POST:-404}" ;;
+  'test ! -e'*) [ "${TD_GONE:-yes}" = yes ] ;;
+  'test -e'*) [ "${TD_GONE:-yes}" != yes ] ;;
+esac
+STUB
+    chmod +x "$T/stub/gh" "$T/stub/ssh"
+}
+td_run() {    # STOPs unless both stubs resolve first on PATH, so no case can reach prod
+    local p="$T/stub:$PATH"
+    [ "$(PATH="$p"; command -v ssh)" = "$T/stub/ssh" ] && [ "$(PATH="$p"; command -v gh)" = "$T/stub/gh" ] \
+        || { echo "STOP: gh/ssh stubs are not first on PATH; refusing to reach prod" >&2; exit 1; }
+    OUT="$(PATH="$p" TD_DIR="$T" bash "$TD_SRC" "$@" 2>&1)"; RC=$?
+}
+td_log() { cat "$T/$1.log" 2>/dev/null || true; }
+for _a in "" "--pr" "--pr 0" "--pr 12a" "--bogus"; do
+    td_case "usage_${_a//[^a-z0-9]/_}"; td_run $_a   # unquoted on purpose: one word per flag
+    h_eq "td_usage [$_a]: exits 2" 2 "$RC"
+    h_eq "td_usage [$_a]: gh never called" "" "$(td_log gh)"
+done
+td_case pr_fail; export TD_GH_FAIL=pr; td_run --pr 4562
+h_eq "td_pr_fail: gh pr view failure is not ready" 75 "$RC"; h_eq "td_pr_fail: no ssh" "" "$(td_log ssh)"
+td_case no_run; export TD_RUN_OUT=""; td_run --pr 4562
+h_eq "td_no_run: no successful production run is not ready" 75 "$RC"; h_eq "td_no_run: no ssh" "" "$(td_log ssh)"
+td_case cmp_fail; export TD_GH_FAIL=api; td_run --pr 4562
+h_eq "td_cmp_fail: compare failure (head unknown) is not ready" 75 "$RC"; h_eq "td_cmp_fail: no ssh" "" "$(td_log ssh)"
+for _s in behind diverged; do
+    td_case "cmp_$_s"; export TD_CMP="$_s"; td_run --pr 4562
+    h_eq "td_cmp_$_s: not ready" 75 "$RC"; h_eq "td_cmp_$_s: no ssh" "" "$(td_log ssh)"
+done
+td_case identical; export TD_CMP=identical; td_run --pr 4562
+h_eq "td_identical: deployed head equal to the merge is ready" 0 "$RC"
+td_case ready; td_run --pr 4562
+h_eq "td_ready: exits 0" 0 "$RC"
+h_contains "td_ready: deletes the store" "$(td_log ssh)" "rm -f -- $TD_STORE"
+h_contains "td_ready: verifies the delete" "$(td_log ssh)" "test ! -e $TD_STORE"
+h_contains "td_ready: reads the newest successful production run" "$(td_log gh)" "production --status success --limit 1"
+td_case bot_down; export TD_GET=000; td_run --pr 4562
+h_eq "td_bot_down: 000 is not ready" 75 "$RC"; h_not_contains "td_bot_down: no delete" "$(td_log ssh)" "rm -f"
+td_case ssh_fail; export TD_SSH_FAIL=1; td_run --pr 4562
+h_eq "td_ssh_fail: ssh failure is not ready" 75 "$RC"; h_not_contains "td_ssh_fail: no delete" "$(td_log ssh)" "rm -f"
+td_case stale_bot; export TD_GET=200; td_run --pr 4562
+h_eq "td_stale_bot: 200 after deploy exits 1" 1 "$RC"
+h_contains "td_stale_bot: names the cause" "$OUT" "likely not redeployed"
+h_not_contains "td_stale_bot: no delete" "$(td_log ssh)" "rm -f"
+td_case post_live; export TD_POST=200; td_run --pr 4562
+h_eq "td_post_live: POST 200 exits 1" 1 "$RC"; h_not_contains "td_post_live: no delete" "$(td_log ssh)" "rm -f"
+td_case rm_fail; export TD_GONE=no; td_run --pr 4562
+h_eq "td_rm_fail: store still present exits 1" 1 "$RC"; h_contains "td_rm_fail: says so" "$OUT" "could not delete"
+td_case dry_ready; td_run --dry-run --pr 4562
+h_eq "td_dry_ready: exits 0" 0 "$RC"; h_contains "td_dry_ready: reports the deploy" "$OUT" "deploy: ready"
+h_contains "td_dry_ready: reports the store" "$OUT" "store: absent"
+h_not_contains "td_dry_ready: no delete" "$(td_log ssh)" "rm -f"
+td_case dry_not_ready; export TD_CMP=behind; td_run --dry-run --pr 4562
+h_eq "td_dry_not_ready: exits 75" 75 "$RC"; h_eq "td_dry_not_ready: no ssh" "" "$(td_log ssh)"
+unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_GONE
 
 h_done

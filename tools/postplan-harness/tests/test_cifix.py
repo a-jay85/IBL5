@@ -400,3 +400,34 @@ def test_ci_fix_prompt_without_full_log_unchanged():
                             "/x/diff.patch", [])
     assert "  - Meta checks: /x/Meta-checks.log" in p.splitlines()
     assert "full log:" not in p
+
+
+def test_trim_job_log_label_names_finished_log():
+    def row(text):
+        return f"Meta checks\tUNKNOWN STEP\t2026-12-07T00:00:00.0000000Z {text}"
+
+    body = "\n".join(
+        [row("##[group]Run actions/checkout@v4")]
+        + [row(f"checkout line {i}") for i in range(50)]
+        + [row("##[group]Run bin/check-prose"), row("##[error]prose tell found")]
+    ) + "\n"
+    out = cifix.trim_job_log(body, label=cifix.FINISHED_LOG_LABEL)
+    assert out.splitlines()[0].startswith("(" + cifix.FINISHED_LOG_LABEL + ": lines ")
+    assert "##[error]prose tell found" in out
+    assert "checkout line 0" not in out
+
+
+def test_ci_fix_prompt_names_full_log():
+    p = cifix.ci_fix_prompt(1, 1, ["Meta checks"], {"Meta checks": "/x/Meta-checks.log"},
+                            "/x/diff.patch", [],
+                            full_log_paths={"Meta checks": "/x/Meta-checks.full.log"})
+    assert any("/x/Meta-checks.log" in ln and "full log: /x/Meta-checks.full.log" in ln
+               for ln in p.splitlines())
+
+
+def test_ci_fix_prompt_full_log_ignores_third_party():
+    p = cifix.ci_fix_prompt(1, 1, ["Meta checks", "codecov"],
+                            {"Meta checks": "/x/Meta-checks.log"}, "/x/diff.patch", [],
+                            full_log_paths={"Meta checks": "/x/Meta-checks.full.log",
+                                            "codecov": "/x/codecov.full.log"})
+    assert "  - codecov: (no Actions log: third-party check)" in p.splitlines()

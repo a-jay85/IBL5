@@ -209,7 +209,8 @@ def test_rearm_held16_fix_green_rc0_arms_and_deletes_flag(monkeypatch, tmp_path)
 def test_rearm_held16_post_fix_rc1_stays_held_flag_kept(monkeypatch, tmp_path):
     res, out, fx, flag, _ = _scenario(monkeypatch, tmp_path, meta_checks_post_rc_after_fix=1)
     assert res.arm.armed is False
-    assert res.rearm == {"outcome": "held", "post_fix_meta_rc": 1, "holds": [16]}
+    assert res.rearm == {"outcome": "held", "post_fix_meta_rc": 1, "holds": [16],
+                         "armed": True}
     assert os.path.exists(flag)
     _ends_armed_after_disarm(out)
     assert "phase7 re-arm: HELD — (16)" in _audit(out)

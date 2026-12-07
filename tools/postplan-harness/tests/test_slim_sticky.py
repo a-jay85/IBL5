@@ -30,8 +30,9 @@ def _slim(important=(), nits=(), degraded=""):
             "important": list(important), "nits": list(nits), "degraded": degraded}
 
 
-def _terminal(slim):
-    return "NOT READY" if (slim["important"] or slim["degraded"]) else "READY"
+def _terminal(fid):
+    """The runner writes the plan-fidelity verdict on the terminal line; slim has its own line."""
+    return fidelity.sticky_terminal(fid)
 
 
 def _sticky(tmp_path, slim, tree=sticky_shapes.TREE):
@@ -39,11 +40,12 @@ def _sticky(tmp_path, slim, tree=sticky_shapes.TREE):
     inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
     fid = inputs["fid"]
     fid["reviewed_tree"] = tree
+    fid["selected"] = "READY"
     decision = types.SimpleNamespace(armed=not (slim["important"] or slim["degraded"]),
                                      holds=[])
     return fidelity.compose_sticky(
         inputs["rebase_line"], inputs["ci_line"], fid, decision, inputs["digest"],
-        fidelity.findings_excerpt(fid["verdict_path"], True), _terminal(slim),
+        fidelity.findings_excerpt(fid["verdict_path"], True), _terminal(fid),
         diff_id=fid["diff_id"], plan_hash=fid["plan_hash"],
         posted_at=inputs["posted_at"], slim=slim)
 

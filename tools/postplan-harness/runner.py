@@ -757,6 +757,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 f"important={len(res.slim_review.get('important') or ())} "
                 f"nits={len(res.slim_review.get('nits') or ())} "
                 f"degraded={res.slim_review.get('degraded') or 'no'}")
+            try:
+                res.slim_review["head"] = git.head()
+            except Exception as exc_:  # an unknown head makes every arm site hold
+                log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
             state.checkpoint("slim_review", res)
 
         # ---- Phase 5.5: plan-intent fidelity review --------------------
@@ -977,7 +981,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     rebase_line, ci_line_, fid, decision_,
                     digest,
                     fidelity.findings_excerpt(vpath, fid.get("verdict_1") is not None),
-                    _slim_terminal(res) or fidelity.sticky_terminal(fid),
+                    fidelity.sticky_terminal(fid),
                     diff_id=fid.get("diff_id", ""), plan_hash=fid.get("plan_hash", ""),
                     own_id=fid.get("own_id", ""),
                     reused_from=res.reused_from,
@@ -1040,14 +1044,14 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _file_unfixed_findings(gh, res, inputs, pr, log)
             _write_golden_change_line(gh, git, inputs, pr, log)
         if pr:
-            # Post-plan arms every PR it opens unless the slim reviewer holds it. `decision`
-            # stays an advisory record: required CI checks (and human-signoff for a UI
-            # diff) decide the merge.
-            if _slim_hold(gh, pr, res, log):
-                log("phase6.5: slim review holds auto-merge")
+            # Arm only when the slim reviewer passes the current head and the plan-fidelity
+            # verdict passes. `decision` stays an advisory record: required CI checks (and
+            # human-signoff for a UI diff) decide the merge.
+            slim_ = _slim_state(git, gh, llm, worktree, plan, res, pr, log)
+            sel_v, sel_src = _selected_verdict(res, git)
+            _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src, slim=slim_)
+            if slim_["held"] and res.slim_review:
                 _dm(slim_review.dm_text(res.slim_review, pr))
-            else:
-                gh.pr_merge_auto(pr)
         state.checkpoint("arm", res)
 
         # ---- Phase 7/8: CI watch + confirm -----------------------------
@@ -1141,10 +1145,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
 
-        # A run whose fix loop ends red, or whose re-arm refused, still ends armed.
-        arm_ok = _arm_open_pr(gh, pr, log, res=res) is not False
-        slim_held = bool(res.slim_review) and _slim_hold(gh, pr, res, log)
-        res.terminal = _compute_terminal(res, bool(pr) and arm_ok and not slim_held)
+        # Final arm: only when the slim reviewer passes the current head and the
+        # plan-fidelity verdict for the current head tree passes. A held PR ends SHIPPED_HELD.
+        sel_v, sel_src = _selected_verdict(res, git)
+        arm_ok = _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src,
+                              slim=_slim_state(git, gh, llm, worktree, plan, res, pr, log))
+        res.terminal = _compute_terminal(res, bool(pr) and arm_ok)
 
         # ---- Phase 10: preview environment ------------------------------
         log("phase10: preview environment skipped — headless harness")
@@ -2740,15 +2746,18 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
                                                    for c in nd.holds)))
     res.rearm = {"outcome": "armed" if nd.armed else "held", "post_fix_meta_rc": rc,
                  "holds": [c.number for c in nd.holds]}
+    sel_v, sel_src = _selected_verdict(res, git)
+    if isinstance(res.fidelity, dict):
+        res.fidelity["selected"], res.fidelity["selected_source"] = sel_v, sel_src
     if callable(post_sticky):
         post_sticky(nd, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
                         "review notes re-evaluated on the reviewed tree", "phase7 re-arm")
-    # The holds above are advisory; the fix push disarmed the PR, so arm it again unless
-    # the slim reviewer holds it (Phase 6.5 already sent the one DM).
-    if not _slim_hold(gh, pr, res, log):
-        gh.pr_merge_auto(pr)      # AFTER the sticky re-post: merge-digest-notify reads the last marker
-    else:
-        log("phase7 re-arm: slim review holds auto-merge; not re-armed")
+    # The holds above are advisory. The fix push disarmed the PR; re-arm it only when the
+    # slim reviewer passes the current head and the plan-fidelity verdict passes. AFTER the
+    # sticky re-post: merge-digest-notify reads the last marker.
+    res.rearm["armed"] = _arm_open_pr(
+        gh, pr, log, verdict=sel_v, source=sel_src,
+        slim=_slim_state(git, gh, llm, worktree, plan, res, pr, log))
     state.checkpoint("arm", res)
     return nd
 
@@ -2810,22 +2819,13 @@ def _slim_plan_text(plan) -> str:
         return ""
 
 
-def _slim_terminal(res) -> str:
-    """The sticky's last verdict line when the slim reviewer ran, else empty."""
-    rec = getattr(res, "slim_review", None) or {}
-    if not rec:
-        return ""
-    return "NOT READY" if (rec.get("important") or rec.get("degraded")) else "READY"
-
-
 def _slim_hold(gh, pr, res, log) -> bool:
     """True when the slim reviewer holds auto-merge on `pr`.
 
     With this run's record, hold on an important finding or a degraded seat. Without
-    one (the final arm), read the last slim hold line from the sticky this gh identity
-    posted. A sticky with no slim line arms, and so does a sticky read error (logged). The terminal
-    verdict line and the reviewed tree are never read, so a Phase 7 tree move keeps the
-    hold.
+    one, read the last slim hold line from the sticky this gh identity posted. An
+    unreadable sticky holds. A sticky with no slim line (posted before the seat existed)
+    leaves the hold to the plan-fidelity verdict on the same sticky.
     """
     if res is not None and getattr(res, "slim_review", None):
         return bool(res.slim_review.get("important")) or \
@@ -2833,14 +2833,58 @@ def _slim_hold(gh, pr, res, log) -> bool:
     try:
         reader = getattr(gh, "pr_arm_sticky_body", None) or gh.pr_sticky_body
         body = (reader(pr) or "").replace("\r\n", "\n")
-    except Exception as exc:  # noqa: BLE001 - an unreadable sticky arms (fail-open)
-        log(f"slim-hold: sticky unreadable; arming ({type(exc).__name__})")
-        return False
+    except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds (fail-closed)
+        log(f"slim-hold: sticky unreadable; holding ({type(exc).__name__})")
+        return True
     matches = slim_review.HOLD_LINE_RE.findall(body)
     if not matches:
         return False
     important, degraded = matches[-1]
     return int(important) > 0 or degraded == "1"
+
+
+def _slim_state(git, gh, llm, worktree, plan, res, pr, log) -> dict:
+    """The slim reviewer's hold for the current head: {"held", "important", "degraded", "why"}.
+
+    With this run's record, a commit pushed after the review (Phase 5.5 remediation, the
+    Phase 7 CI fix) gets a slim review of the files it changed before the record counts.
+    A clean delta review moves the record's head forward, so a later arm site does not
+    review the same commits again. Its findings join the record. An unknown reviewed head
+    or a failed delta review holds. Without a record, read the sticky's slim line.
+    Never raises.
+    """
+    rec = getattr(res, "slim_review", None) if res is not None else None
+    if not rec:
+        held = bool(pr) and _slim_hold(gh, pr, None, log)
+        return {"held": held, "important": 0, "degraded": False,
+                "why": "slim hold line on the last sticky" if held else ""}
+    if not (rec.get("important") or rec.get("degraded")):
+        try:
+            head = git.head()
+            reviewed = rec.get("head")
+            if reviewed is None:
+                raise HarnessError("slim-delta", "reviewed head unknown")
+            if reviewed != head:
+                files = sorted(filter(None, subprocess.run(
+                    ["git", "-C", worktree or ".", "diff", "-z", "--name-only", reviewed, head],
+                    capture_output=True, text=True, check=True, timeout=60
+                ).stdout.split("\0")))
+                delta = _delta_files_review(git, gh, llm, worktree, plan, files, log,
+                                            tag="post-review", pr=pr)
+                rec["important"] = list(rec.get("important") or ()) + delta["findings"]
+                if delta["degraded"]:
+                    rec["degraded"] = "post-review delta review degraded"
+                else:
+                    rec["head"] = head
+        except Exception as exc:  # arming must never crash a finished run
+            log(f"slim-review: post-review delta FAILED ({type(exc).__name__}); holding")
+            rec["degraded"] = f"post-review delta failed ({type(exc).__name__})"
+    important = len(rec.get("important") or ())
+    degraded = bool(rec.get("degraded"))
+    why = ("slim review degraded" if degraded
+           else f"slim review found {important} important finding(s)" if important else "")
+    return {"held": bool(important or degraded), "important": important,
+            "degraded": degraded, "why": why}
 
 
 def _golden_change_reason(inputs, branch: str) -> str | None:
@@ -2883,22 +2927,23 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
     return True
 
 
-def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> None:
+def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str | None:
     """Raise the posted sticky's slim hold line, so a later run's `_slim_hold` keeps the hold.
 
-    Only ever raises the counts; a sticky with no slim line gets one. Never raises.
+    Only ever raises the counts; a sticky with no slim line gets one. Returns the body it
+    wrote, or None when it wrote nothing. Never raises.
     """
     try:
         reader = getattr(gh, "pr_arm_sticky_body", None) or gh.pr_sticky_body
         body = (reader(pr) or "").replace("\r\n", "\n")
         if not body:
             log(f"arm: no sticky to mark held on PR #{pr}")
-            return
+            return None
         matches = list(slim_review.HOLD_LINE_RE.finditer(body))
         old_imp, old_deg = (int(matches[-1].group(1)), matches[-1].group(2) == "1") \
             if matches else (0, False)
         if important <= old_imp and (old_deg or not degraded):
-            return  # the posted line already holds at least this much
+            return None  # the posted line already holds at least this much
         line = slim_review.hold_line({"important": [""] * max(old_imp, important),
                                       "degraded": old_deg or degraded})
         if matches:
@@ -2906,13 +2951,56 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> None:
             body = body[:m.start()] + line + body[m.end():]
         else:
             body = body.rstrip("\n") + "\n" + line
-        gh.pr_sticky_verdict(pr, body.rstrip("\n") + "\n")
+        body = body.rstrip("\n") + "\n"
+        gh.pr_sticky_verdict(pr, body)
+        return body
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
+        return None
+
+
+def _selected_verdict(res, git) -> tuple[str | None, str]:
+    """The plan-fidelity verdict that gates arming for the current head tree.
+
+    A failing re-review (verdict 2) holds even after later commits moved the tree past
+    the tree it reviewed: the newest review evidence wins over an older pass.
+    """
+    fid = res.fidelity if isinstance(res.fidelity, dict) else {}
+    v2 = fid.get("verdict_2")
+    if v2 is not None and not fidelity.verdict_allows_arm(v2):
+        return v2, "verdict-2"
+    try:
+        return select_fidelity_verdict(fid.get("verdict_1"), v2,
+                                       fid.get("reviewed_tree_2"), git.head_tree())
+    except Exception as exc:  # arming must never crash a finished run
+        return None, f"selection failed ({type(exc).__name__})"
+
+
+def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
+    """Rewrite a sticky that still reads as passing, so no later reader arms from it.
+
+    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
+    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    """
+    try:
+        if body is None:
+            body = gh.pr_arm_sticky_body(pr)
+        if not fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(body)):
+            return
+        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")]
+        at = next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
+        if at >= 0:
+            lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
+        lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
 
 
-def _slim_decline(gh, pr, log, reason: str, important: int, degraded: bool) -> bool:
-    """Leave the PR unarmed: log why, disarm an earlier arm, mark the sticky. Never raises."""
+def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
+                 degraded: bool = False) -> bool:
+    """Leave the PR unarmed: log why, disarm a PR an earlier run armed, mark the sticky
+    held. A slim hold also raises the sticky's slim hold line. Never raises."""
     log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
@@ -2920,38 +3008,43 @@ def _slim_decline(gh, pr, log, reason: str, important: int, degraded: bool) -> b
             gh.pr_disable_auto_merge(pr)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: disarm FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
-    _mark_sticky_slim_held(gh, pr, log, important, degraded)
+    body = _mark_sticky_slim_held(gh, pr, log, important, degraded) \
+        if (important or degraded) else None
+    _mark_sticky_held(gh, pr, log, reason, body)
     return False
 
 
-def _slim_arm_skip(pr, log) -> bool:
-    """Log the final arm's slim-review skip; the arm counts as done."""
-    log(f"phase7 final arm: slim review holds PR #{pr}; not armed")
-    return True
+def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
+                 slim: dict | None = None) -> bool:
+    """Arm the PR only when the slim reviewer does not hold it and the plan-fidelity
+    verdict passes (READY or READY WITH NOTES).
 
-
-def _arm_open_pr(gh, pr, log, *, res=None) -> bool:
-    """Final arm: a run that opened a PR ends armed, even when its CI fix loop ends red.
-
-    No-op without a PR or when the adapter already reports the PR armed. A failed arm
-    logs and never raises. Returns False only when the arm call failed.
-    A slim review hold skips the arm: this run's record when `res` carries one, else the
-    hold line on the posted sticky (rebase-only and red-CI rescue runs).
+    `slim` is `_slim_state`'s result; None reads the sticky's slim hold line. Either hold
+    declines through `_decline_arm`, which disarms an earlier arm. No-op without a PR.
+    Returns True when armed or already armed; False when held or the arm call failed.
+    Never raises.
     """
     if not pr:
         return True
+    if slim is None:
+        held = _slim_hold(gh, pr, None, log)
+        slim = {"held": held, "important": 0, "degraded": False,
+                "why": "slim hold line on the last sticky" if held else ""}
+    if slim["held"]:
+        return _decline_arm(gh, pr, log, slim["why"], important=slim["important"],
+                            degraded=slim["degraded"])
+    if not fidelity.verdict_allows_arm(verdict):
+        return _decline_arm(gh, pr, log, f"plan-fidelity verdict {verdict or 'none'} "
+                                         f"({source}) does not allow arming")
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
         if callable(armed) and armed(pr):
             return True
-        if res is not None and getattr(res, "slim_review", None):
-            held = _slim_hold(gh, pr, res, log)
-            if held: return _slim_arm_skip(pr, log)
-        elif _slim_hold(gh, pr, None, log): return _slim_arm_skip(pr, log)
         gh.pr_merge_auto(pr)
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 final arm: FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
         return False
+    log(f"arm: ARMED PR #{pr} on plan-fidelity verdict {verdict} ({source})")
     return True
 
 
@@ -5089,6 +5182,18 @@ def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug,
             "pre_head": pre_head, "target": target}
 
 
+def _sticky_gate_verdict(gh, pr, log) -> str | None:
+    """Verdict on the PR's last harness-posted sticky, for paths that run no review.
+
+    None on any read failure, a foreign-author sticky, or an unrecognized terminal line.
+    """
+    try:
+        return fidelity.sticky_arming_verdict(gh.pr_arm_sticky_body(pr))
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky read FAILED for PR #{pr} ({type(exc).__name__})")
+        return None
+
+
 def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     """Files both the PR and the master commits a rebase pulled in changed, and master's
     diff for them. Raises on a git failure; the caller holds on that."""
@@ -5108,7 +5213,8 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
     """Run the slim seat on only `files` of the PR's diff against master, for paths that
     skip the full review. Returns {"files", "important", "degraded", "skipped"}.
     Never raises: a failure returns degraded=True."""
-    out = {"files": sorted(files or []), "important": 0, "degraded": False, "skipped": None}
+    out = {"files": sorted(files or []), "important": 0, "degraded": False, "skipped": None,
+           "findings": []}
     if not out["files"]:
         out["skipped"] = "no files to review"
         return out
@@ -5125,7 +5231,8 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
                               log, master_context=master_context)
-        out["important"] = len(rec.get("important") or ())
+        out["findings"] = [str(f) for f in rec.get("important") or ()]
+        out["important"] = len(out["findings"])
         out["degraded"] = bool(rec.get("degraded"))
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 {tag}: interdiff review FAILED ({type(exc).__name__})")
@@ -5151,14 +5258,19 @@ def _rebase_overlap_review(git, gh, llm, worktree, plan, ro, pr, log) -> dict:
                                pr=pr, master_context=master_diff)
 
 
-def _arm_after_delta_review(gh, pr, log, review: dict, label: str) -> bool:
-    """Arm unless the slim hold line or the delta review holds. Never raises."""
+def _arm_after_delta_review(gh, pr, log, review: dict, label: str, *,
+                            verdict: str | None) -> bool:
+    """Arm unless the slim hold line, the delta review or the sticky's plan-fidelity
+    verdict holds. A delta finding's text goes into the sticky's hold reason. Never raises."""
     if review["degraded"] or review["important"]:
-        return _slim_decline(gh, pr, log, f"{label} "
-                             + ("degraded" if review["degraded"]
-                                else f"found {review['important']} important finding(s)"),
-                             review["important"], review["degraded"])
-    return _arm_open_pr(gh, pr, log)
+        why = f"{label} " + ("degraded" if review["degraded"]
+                             else f"found {review['important']} important finding(s)")
+        texts = [" ".join(t.split()) for t in (review["findings"] if "findings" in review else ())]
+        if texts:
+            why += ": " + "; ".join(texts)
+        return _decline_arm(gh, pr, log, why, important=review["important"],
+                            degraded=review["degraded"])
+    return _arm_open_pr(gh, pr, log, verdict=verdict, source="last sticky")
 
 
 def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir,
@@ -5173,12 +5285,15 @@ def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, 
     log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
         f"patch_id_unchanged={bool(ro['pre_patch_id']) and ro['pre_patch_id'] == ro['post_patch_id']}")
     res.terminal = TerminalState.REBASED_HELD
-    if _slim_hold(gh, pr, None, log):
-        ro["armed"] = _slim_decline(gh, pr, log, "slim hold line on the last sticky", 0, False)
+    ro["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
+    if _slim_hold(gh, pr, None, log) or not fidelity.verdict_allows_arm(ro["arm_verdict"]):
+        ro["armed"] = _arm_open_pr(gh, pr, log, verdict=ro["arm_verdict"],
+                                   source="last sticky")
     else:
         ro["interdiff"] = _rebase_overlap_review(git, gh, llm, worktree, plan, ro, pr, log)
         ro["armed"] = _arm_after_delta_review(gh, pr, log, ro["interdiff"],
-                                              "rebase-only overlap review")
+                                              "rebase-only overlap review",
+                                              verdict=ro["arm_verdict"])
     return _finish(res, out_dir)
 
 
@@ -5460,13 +5575,16 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             _active_rescue_cleanup = None
     # After the red-CI rescue disarm in cleanup(): arm only when the sticky's slim hold
     # line and a slim review of the CI fix's files both pass.
-    if _slim_hold(gh, pr, None, log):
-        info["armed"] = _slim_decline(gh, pr, log, "slim hold line on the last sticky", 0, False)
+    info["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
+    if _slim_hold(gh, pr, None, log) or not fidelity.verdict_allows_arm(info["arm_verdict"]):
+        info["armed"] = _arm_open_pr(gh, pr, log, verdict=info["arm_verdict"],
+                                     source="last sticky")
     else:
         info["interdiff"] = _rescue_interdiff_review(git, gh, llm, worktree, plan,
                                                      info["ci_fix_commits"], pr, log)
         info["armed"] = _arm_after_delta_review(gh, pr, log, info["interdiff"],
-                                                "red-CI rescue interdiff review")
+                                                "red-CI rescue interdiff review",
+                                                verdict=info["arm_verdict"])
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 

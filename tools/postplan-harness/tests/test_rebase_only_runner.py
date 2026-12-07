@@ -603,15 +603,16 @@ def _audit_text(out):
 
 
 def test_rebase_only_arms_without_a_holding_slim_line(tmp_path, dm, push, sentinel, ro_arm):
-    # ADR-0328: a sticky with no slim line, a clean line, or no sticky at all arms.
-    for name, body in {"plain": _sticky_body(tmp_path, "s1"),
-                       "clean": _sticky_body(tmp_path, "s2", important=0),
-                       "none": None}.items():
+    # ADR-0328: a passing sticky with no slim line or a clean line arms. No sticky at all
+    # has no plan-fidelity verdict, so it holds.
+    for name, body, want in (("plain", _sticky_body(tmp_path, "s1"), True),
+                             ("clean", _sticky_body(tmp_path, "s2", important=0), True),
+                             ("none", None, False)):
         run_dir = tmp_path / name
         run_dir.mkdir()
         res, out = _ro_run(run_dir, ro_arm, body)
-        assert _actions(out).count("pr_merge_auto") == 1, name
-        assert res.rebase_only["armed"] is True, name
+        assert _actions(out).count("pr_merge_auto") == int(want), name
+        assert res.rebase_only["armed"] is want, name
 
 
 def test_rebase_only_holds_on_slim_hold_line(tmp_path, dm, push, sentinel, ro_arm):
@@ -654,3 +655,39 @@ def test_rebase_only_passes_master_context(tmp_path, dm, push, sentinel, ro_arm)
     assert len(ro_arm.review_calls) == 1
     assert ro_arm.review_calls[0]["master_context"] == "MASTER DIFF FOR work.txt"
     assert "feature/work.txt" in ro_arm.review_calls[0]["diff"]
+
+
+# Restored from master: the plan-fidelity verdict on the last sticky gates arming.
+def test_rebase_only_arms_on_passing_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    bodies = {"ready": _sticky_body(tmp_path, "s1", v1="READY", v2=None),
+              "rereview": _sticky_body(tmp_path, "s2", v1="NOT READY", v2="READY WITH NOTES")}
+    assert "(re-review)" in bodies["rereview"]
+    for name, body in bodies.items():
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        res, out = _ro_run(run_dir, ro_arm, body)
+        assert _actions(out).count("pr_merge_auto") == 1, name
+        assert res.rebase_only["armed"] is True, name
+
+
+def test_rebase_only_holds_on_not_ready_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    body = _sticky_body(tmp_path, "s", v1="NOT READY", v2=None)
+    res, out = _ro_run(tmp_path, ro_arm, body)
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["armed"] is False
+    assert "plan-fidelity verdict NOT READY (last sticky)" in _audit_text(out)
+
+
+def test_rebase_only_holds_without_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    res, out = _ro_run(tmp_path, ro_arm, None)
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["armed"] is False
+    assert "plan-fidelity verdict none (last sticky)" in _audit_text(out)
+
+
+def test_rebase_only_skips_review_on_failing_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    ro_arm.overlap = (["feature/work.txt"], "MASTER DIFF")
+    _res, out = _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="NOT READY", v2=None))
+    assert ro_arm.overlap_calls == 0 and ro_arm.review_calls == []
+    assert "pr_merge_auto" not in _actions(out)
+

@@ -786,8 +786,8 @@ def test_replay_b_remediated_then_clean_says_so_and_arms(tmp_path, sticky_tmp):
     })
     assert res.terminal == TerminalState.SHIPPED_ARMED
     body = _sticky_body(out)
-    # The slim reviewer sets the verdict line; the fidelity rounds sit in the audit trail.
-    assert body.splitlines()[-2] == "READY"
+    # The plan-fidelity verdict sets the terminal line; slim keeps its own hold line.
+    assert body.splitlines()[-2].startswith("READY (re-review)")
     assert "**Review 2:** READY" in body
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
@@ -803,9 +803,10 @@ def test_replay_c_failing_re_review_holds_and_never_arms(tmp_path, sticky_tmp):
         "plan-fidelity-re-review-3": [_verdict_doc("NOT READY")],
         "plan-fidelity-re-review-4": [_verdict_doc("NOT READY")],
     })
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
     body = _sticky_body(out)
+    assert "NOT READY (re-review)" in body
     assert "**Review 4:** NOT READY" in body
     assert "- (12) The check that compares the PR to its plan did not pass" in body
     assert "**Hold code:** (12) plan-fidelity-verdict" in body
@@ -821,7 +822,7 @@ def test_replay_d_prose_after_the_tree_falls_back_to_verdict_1(tmp_path, sticky_
         "plan-fidelity-re-review-2": [
             _verdict_doc("READY", f"REVIEWED_TREE={REPLAY_TREE_2} after the rebase")],
     })
-    assert res.terminal == TerminalState.SHIPPED_ARMED
+    assert res.terminal == TerminalState.SHIPPED_HELD
     assert 12 in {c.number for c in res.arm.holds}
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
@@ -1743,6 +1744,9 @@ def test_phase7_ci_fix_push_disarms_once_and_run_still_ends_armed(monkeypatch, t
     monkeypatch.setattr(ciwatch, "start_background_watch", lambda *a, **k: None)
     out_green = str(tmp_path / "out_green")
     out_red = str(tmp_path / "out_red")
+    # The live-shaped fixture scripts no fidelity review. Arming needs a passing
+    # verdict, so this sequencing test supplies one.
+    monkeypatch.setattr(runner, "_selected_verdict", lambda res, git: ("READY", "test"))
     _run_live_shaped(monkeypatch, out_green)
     _run_live_shaped(monkeypatch, out_red,
                      canned_extra={"ci-fix": ["edits made"]},

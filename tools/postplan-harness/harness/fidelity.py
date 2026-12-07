@@ -2048,6 +2048,45 @@ def _sticky_prior_verdict(sticky_body: str) -> str | None:
     return None
 
 
+ARMING_VERDICT_RE = re.compile(r"^(READY WITH NOTES|NOT READY|READY)\b")
+# A run that declines to arm writes this line into a sticky that still reads as passing.
+ARM_HELD_MARKER = "<!-- postplan-arm-held -->"
+
+
+def verdict_allows_arm(verdict: str | None) -> bool:
+    """True only for a passing plan-fidelity verdict (READY or READY WITH NOTES).
+
+    None (no review, degraded reviewer), NOT READY and every unknown value hold the PR.
+    """
+    return verdict in CARRY_FORWARD_VERDICTS
+
+
+def sticky_arming_verdict(sticky_body: str | None) -> str | None:
+    """The verdict on the PR's last posted sticky, for arming without a fresh review.
+
+    Reads the last non-blank line before the LAST STICKY_MARKER line, accepts the plain
+    and the `(re-review)` forms, and matches by prefix with READY WITH NOTES tried first.
+    Returns READY, READY WITH NOTES, NOT READY, or None for any other shape.
+    """
+    if not sticky_body:
+        return None
+    lines = sticky_body.splitlines()
+    if any(line.strip() == ARM_HELD_MARKER for line in lines):
+        return None
+    marker_at = -1
+    for i, line in enumerate(lines):
+        if STICKY_MARKER in line:
+            marker_at = i
+    if marker_at < 0:
+        return None
+    last = next((ln.strip() for ln in reversed(lines[:marker_at]) if ln.strip()), None)
+    if last is None:
+        return None
+    last = last.replace("(re-review)", "").strip()
+    m = ARMING_VERDICT_RE.match(last)
+    return m.group(1) if m else None
+
+
 def diff_patch_id(diff: str) -> str:
     """`git patch-id --verbatim` of the diff under review, or "" when none can be computed.
 
@@ -2464,15 +2503,17 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     # line that does not open with a verdict word.
     verdict_word = _terminal_verdict_word(terminal) or verdict_word
     slim_holds = slim is not None and bool(slim.get("important") or slim.get("degraded"))
-    if slim is not None:
-        verdict_word = "NOT READY" if slim_holds else "READY"
+    if slim_holds:
+        verdict_word = "NOT READY"
+    # Arming needs both: no slim hold and a passing plan-fidelity verdict.
+    arm_passes = not slim_holds and verdict_allows_arm((fid or {}).get("selected"))
 
     banner = f"**{verdict_word}**"
     if findings_round and findings_round <= len(rounds):
         banner += f" (re-review, round {findings_round})"
     if posted_at:
         banner += f" — {posted_at}"
-    banner += " · auto-merge held" if slim_holds else " · auto-merge armed"
+    banner += " · auto-merge armed" if arm_passes else " · auto-merge held"
     out = [banner, ""]
 
     status = []
@@ -2541,7 +2582,7 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         if own_id and re.fullmatch(r"[0-9a-f]{40}", own_id):
             out.append(f"**Own change:** {own_id}")
         record = machine_hold_record(holds, diff_id)
-        if record:
+        if record and arm_passes:
             out.append(record)
     if slim is not None:
         out.append(slim_review.hold_line(slim))

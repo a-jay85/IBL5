@@ -1,6 +1,6 @@
 """The slim reviewer inside the runner: the hold at every arm site, the one DM, the issue.
 
-Live-shaped replay runs reuse the fakes from test_arm_unconditional.py and
+Live-shaped replay runs reuse the fakes from test_arm_verdict_gate.py and
 test_runner_replay.py. The DM command is a script that appends one line per call.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import runner
 from harness import slim_review
 from harness.state import TerminalState
-from test_arm_unconditional import (_armable_fixture, _live_stubs,  # noqa: F401
+from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
 from test_runner_replay import _LiveShapedGit, _actions, _run_live_shaped_with
 
@@ -119,48 +119,67 @@ def _gh(sticky=None, raises=False):
     return gh
 
 
+def _arm(gh, pr, lines, verdict="READY"):
+    return runner._arm_open_pr(gh, pr, lines.append, verdict=verdict, source="t")
+
+
 def test_arm_open_pr_reads_slim_hold_line():
-    held = "x\n<!-- slim-review: v1 important=2 degraded=0 -->\nNOT READY\n<!-- pr-ready-verdict -->"
+    held = "x\n<!-- slim-review: v1 important=2 degraded=0 -->\nREADY\n<!-- pr-ready-verdict -->"
     gh = _gh(held)
     lines: list[str] = []
-    assert runner._arm_open_pr(gh, 12, lines.append) is True
+    assert _arm(gh, 12, lines) is False
     assert gh.calls == [], "an important finding on the sticky must keep the PR unarmed"
 
     degraded = "<!-- slim-review: v1 important=0 degraded=1 -->\n<!-- pr-ready-verdict -->"
     gh = _gh(degraded)
-    runner._arm_open_pr(gh, 12, lines.append)
+    _arm(gh, 12, lines)
     assert gh.calls == []
 
     # The last hold line wins, and a tree move between runs changes nothing.
     cleared = held + "\n<!-- slim-review: v1 important=0 degraded=0 -->\n"
     gh = _gh(cleared)
-    runner._arm_open_pr(gh, 12, lines.append)
+    _arm(gh, 12, lines)
     assert gh.calls == [12]
 
     # A sticky saved with CRLF line endings still holds.
     gh = _gh(held.replace("\n", "\r\n"))
-    runner._arm_open_pr(gh, 12, lines.append)
+    _arm(gh, 12, lines)
     assert gh.calls == [], "a CRLF sticky must keep the hold"
 
-    # The terminal NOT READY line alone never holds.
-    gh = _gh("NOT READY\n<!-- pr-ready-verdict -->")
-    runner._arm_open_pr(gh, 12, lines.append)
-    assert gh.calls == [12]
+
+def test_clean_slim_seat_still_needs_a_passing_fidelity_verdict():
+    clean = "<!-- slim-review: v1 important=0 degraded=0 -->\nNOT READY\n<!-- pr-ready-verdict -->"
+    for verdict in ("NOT READY", None):
+        gh = _gh(clean)
+        lines: list[str] = []
+        assert _arm(gh, 12, lines, verdict=verdict) is False
+        assert gh.calls == [], verdict
+        assert any(f"plan-fidelity verdict {verdict or 'none'}" in ln for ln in lines), lines
 
 
-def test_conflict_sticky_without_slim_line_arms():
+def test_slim_hold_disarms_an_armed_pr():
+    held = "<!-- slim-review: v1 important=1 degraded=0 -->\nREADY\n<!-- pr-ready-verdict -->"
+    gh = _gh(held)
+    gh.pr_auto_merge_armed = lambda pr: True
+    gh.disabled = []
+    gh.pr_disable_auto_merge = lambda pr: gh.disabled.append(pr)
+    _arm(gh, 12, [])
+    assert gh.disabled == [12] and gh.calls == []
+
+
+def test_sticky_without_slim_line_follows_the_fidelity_verdict():
     conflict = ("## Conflict report\n\nresolved `a.php`\n\nREADY\n<!-- pr-ready-verdict -->")
     gh = _gh(conflict)
     lines: list[str] = []
-    runner._arm_open_pr(gh, 7, lines.append)
+    _arm(gh, 7, lines)
     assert gh.calls == [7]
     gh = _gh(None)
-    runner._arm_open_pr(gh, 7, lines.append)
+    _arm(gh, 7, lines)
     assert gh.calls == [7]
     gh = _gh(raises=True)
-    runner._arm_open_pr(gh, 7, lines.append)
-    assert gh.calls == [7], "a sticky read error arms (fail-open)"
-    assert any("slim-hold: sticky unreadable; arming" in ln for ln in lines), lines
+    assert _arm(gh, 7, lines) is False
+    assert gh.calls == [], "a sticky read error holds (fail-closed)"
+    assert any("slim-hold: sticky unreadable; holding" in ln for ln in lines), lines
 
 
 def test_slim_review_step_makes_no_commit(monkeypatch, tmp_path):
@@ -221,3 +240,53 @@ def test_unfixed_findings_important_only(monkeypatch, tmp_path):
     res2 = types.SimpleNamespace(slim_review=None)
     res2.slim_review = {"verdict": "READY", "important": [], "nits": ["n"], "degraded": ""}
     assert runner._unfixed_finding_items(res2, None) == []
+
+
+
+def _post_review_env(monkeypatch, delta):
+    """Stub the reviewed..head file list and the delta seat; return the delta calls."""
+    calls: list[list[str]] = []
+    real_run = runner.subprocess.run
+
+    def fake_run(argv, *a, **k):
+        if isinstance(argv, (list, tuple)) and "--name-only" in argv:
+            return types.SimpleNamespace(returncode=0, stdout="ibl5/fix.php\0", stderr="")
+        return real_run(argv, *a, **k)
+
+    def fake_delta(git, gh, llm, worktree, plan, files, log, *, tag, pr, master_context=""):
+        calls.append(list(files))
+        return dict(delta, files=list(files))
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_delta_files_review", fake_delta)
+    return calls
+
+
+def _state(rec, head="b" * 40):
+    git = types.SimpleNamespace(head=lambda: head)
+    res = types.SimpleNamespace(slim_review=rec)
+    return runner._slim_state(git, _gh(), None, ".", None, res, 12, lambda _m: None)
+
+
+def test_commit_after_slim_review_gets_a_delta_review(monkeypatch):
+    calls = _post_review_env(monkeypatch, {"important": 1, "degraded": False,
+                                           "findings": ["`ibl5/fix.php:2` new bug"]})
+    rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40}
+    st = _state(rec)
+    assert calls == [["ibl5/fix.php"]]
+    assert st["held"] is True and st["important"] == 1
+    assert rec["important"] == ["`ibl5/fix.php:2` new bug"]
+
+
+def test_clean_delta_review_moves_the_reviewed_head(monkeypatch):
+    calls = _post_review_env(monkeypatch, {"important": 0, "degraded": False, "findings": []})
+    rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40}
+    assert _state(rec)["held"] is False
+    assert rec["head"] == "b" * 40
+    assert _state(rec)["held"] is False and len(calls) == 1, "the same head is not re-reviewed"
+
+
+def test_unknown_reviewed_head_holds(monkeypatch):
+    _post_review_env(monkeypatch, {"important": 0, "degraded": False, "findings": []})
+    st = _state({"important": [], "nits": [], "degraded": None})
+    assert st["held"] is True and st["degraded"] is True

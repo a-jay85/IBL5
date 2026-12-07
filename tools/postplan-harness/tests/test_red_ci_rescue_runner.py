@@ -899,3 +899,34 @@ def test_rescue_hold_writes_slim_line_on_sticky(monkeypatch, tmp_path, dm_log):
     r, gh = _fixed(monkeypatch, tmp_path, sticky=body)
     held = gh.stickies[-1]
     assert runner.slim_review.HOLD_LINE_RE.findall(held)[-1] == ("1", "0")
+
+
+# Restored from master: the plan-fidelity verdict on the last sticky gates arming.
+NOT_READY_STICKY = f"NOT READY\n{fidelity.STICKY_MARKER}\n"
+
+
+def test_rescue_arms_with_no_finding_and_passing_sticky(monkeypatch, tmp_path, dm_log):
+    calls = _interdiff_stub(monkeypatch, important=0)
+    r, gh = _fixed(monkeypatch, tmp_path)
+    assert len(calls) == 1 and "ibl5/classes/X.php" in calls[0]["diff"]
+    assert gh.merges == [PR]
+    assert r.res.red_ci_rescue["armed"] is True
+
+
+def test_rescue_holds_on_failing_sticky_without_findings(monkeypatch, tmp_path, dm_log):
+    _interdiff_stub(monkeypatch)
+    r, gh = _fixed(monkeypatch, tmp_path, sticky=NOT_READY_STICKY)
+    assert gh.merges == []
+    assert r.res.red_ci_rescue["armed"] is False
+
+
+def test_rescue_hold_rewrites_passing_sticky(monkeypatch, tmp_path, dm_log):
+    import sticky_shapes
+    inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
+    body = sticky_shapes.render_sticky(inputs)
+    _interdiff_stub(monkeypatch, important=1)
+    r, gh = _fixed(monkeypatch, tmp_path, sticky=body)
+    held = gh.stickies[-1]
+    assert "· auto-merge held" in held
+    assert fidelity.sticky_arming_verdict(held) is None
+

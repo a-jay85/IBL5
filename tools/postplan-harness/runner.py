@@ -6130,8 +6130,8 @@ def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
         return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
                               check=True).stdout
     old_base = run("merge-base", pre_head, target).strip()
-    master_files = set(run("diff", "--name-only", old_base, target).split())
-    pr_files = set(run("diff", "--name-only", target, "HEAD").split())
+    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
+    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
     files = sorted(master_files & pr_files)
     master_diff = run("diff", old_base, target, "--", *files) if files else ""
     return files, master_diff
@@ -6404,10 +6404,10 @@ def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, log) -> dict
         files: set[str] = set()
         for line in commits:
             sha = line.split()[0]
-            files.update(subprocess.run(
-                ["git", "-C", worktree or ".", "diff-tree", "--no-commit-id", "--name-only",
-                 "-r", sha],
-                capture_output=True, text=True, check=True, timeout=60).stdout.split())
+            files.update(filter(None, subprocess.run(
+                ["git", "-C", worktree or ".", "diff-tree", "-z", "--no-commit-id",
+                 "--name-only", "-r", sha],
+                capture_output=True, text=True, check=True, timeout=60).stdout.split("\0")))
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 red-ci-rescue: interdiff review FAILED ({type(exc).__name__})")
         return {"files": [], "important": 0, "degraded": True, "skipped": None}

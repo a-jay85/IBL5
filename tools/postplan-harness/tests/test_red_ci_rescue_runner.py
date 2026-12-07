@@ -821,7 +821,7 @@ def _interdiff_stub(monkeypatch, *, findings=(), degraded=(), diff_tree_raises=F
         if isinstance(argv, (list, tuple)) and "diff-tree" in argv:
             if diff_tree_raises:
                 raise subprocess.CalledProcessError(128, argv)
-            return types.SimpleNamespace(returncode=0, stdout=fix_file + "\n", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout=fix_file + "\0", stderr="")
         return real_run(argv, *a, **k)
 
     monkeypatch.setattr(runner, "_interdiff_review", fake_interdiff)

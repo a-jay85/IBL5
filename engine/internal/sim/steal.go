@@ -67,44 +67,78 @@ func turnoverFatigue(energy int) float64 {
 	return float64((float64(float64(energy)*(1.0/30.0)) + 100.0) * 0.01)
 }
 
-// stealTerms lists each defender's steal-pool bin width, rate × fatigueFactor,
+// stealFatigue is the fatigue the steal pool weights by: turnoverFatigue capped
+// at 1.0, with no floor. Negative energy gives a fatigue below 1.0 and shrinks
+// the defender's bin, which the shared fatigueFactor (it floors energy at 0)
+// would miss; the pl-0014 capture pins this on its negative-energy records.
+func stealFatigue(energy int) float64 {
+	if f := turnoverFatigue(energy); f < 1.0 {
+		return f
+	}
+	return 1.0
+}
+
+// stealTerms lists each defender's steal-pool bin width, rate × stealFatigue,
 // in slot order, and their sum.
 func stealTerms(def []stealRollInput) ([]float64, float64) {
 	terms := make([]float64, len(def))
 	var total float64
 	for i, d := range def {
-		terms[i] = float64(d.rate * fatigueFactor(d.energy))
+		terms[i] = float64(d.rate * stealFatigue(d.energy))
 		total += terms[i]
 	}
 	return terms, total
 }
 
-// turnoverRange is the offense's turnover pool, the steal roll's range: Σ over
-// the offense of (2.0 − turnoverFatigue) × rate.
-func turnoverRange(off []stealRollInput) float64 {
+// turnoverEdges lists the offense's running turnover pool in slot order: edge
+// i is Σ over slots 0..i of (2.0 − turnoverFatigue) × rate. The last edge is
+// the steal roll's range.
+func turnoverEdges(off []stealRollInput) []float64 {
+	edges := make([]float64, len(off))
 	var total float64
-	for _, p := range off {
+	for i, p := range off {
 		total += float64((foulBaseFatigueRef - turnoverFatigue(p.energy)) * p.rate)
+		edges[i] = total
 	}
-	return total
+	return edges
 }
 
-// stealBin scans the defenders' half-open bins (prev, cum] of width terms[i]
-// for roll. When total passes ceiling, every bin edge is scaled by
-// ceiling/total, so the bins split the capped pool. A zero-width bin never
-// matches. No match returns the last index with false; no terms returns -1.
-func stealBin(terms []float64, total, ceiling, roll float64) (int, bool) {
-	if len(terms) == 0 {
-		return -1, false
+// turnoverRange is the offense's turnover pool, the steal roll's range: the
+// last turnoverEdges edge, or 0 for an empty offense.
+func turnoverRange(off []stealRollInput) float64 {
+	edges := turnoverEdges(off)
+	if len(edges) == 0 {
+		return 0
 	}
+	return edges[len(edges)-1]
+}
+
+// stealEdges lists the defenders' running steal pool in slot order, the bin
+// edges the stealer scan reads. When total passes ceiling, every running sum
+// is scaled by ceiling/total, so the edges split the capped pool.
+func stealEdges(terms []float64, total, ceiling float64) []float64 {
 	scale := 1.0
 	if total > ceiling {
 		scale = ceiling / total
 	}
-	var raw, prev float64
+	edges := make([]float64, len(terms))
+	var raw float64
 	for i, t := range terms {
 		raw += t
-		cum := raw * scale
+		edges[i] = raw * scale
+	}
+	return edges
+}
+
+// stealBin scans the defenders' half-open bins (prev, edge] from stealEdges
+// for roll. A zero-width bin never matches. No match returns the last index
+// with false; no terms returns -1.
+func stealBin(terms []float64, total, ceiling, roll float64) (int, bool) {
+	if len(terms) == 0 {
+		return -1, false
+	}
+	var prev float64
+	for i, cum := range stealEdges(terms, total, ceiling) {
 		if roll > prev && roll <= cum {
 			return i, true
 		}

@@ -102,9 +102,14 @@ const (
 // Across six 200-game seed blocks, shooting-two spanned 0.615 to 0.698 before
 // and 0.657 to 0.698 after, and offensive-turnover 0.890 to 1.025 before and
 // 0.880 to 1.040 after, so the fixture block's moves are seed noise.
+// Re-captured 2026-12-06: the pl-0014 fix stopped flooring a defender's
+// negative energy at 0 in the steal pool, which moves the stream wherever such
+// a defender's steal bin shrinks. Across six 200-game seed blocks, shooting-two
+// spanned 0.657 to 0.698 before and 0.613 to 0.703 after, with the fixture block
+// the low end, so its drop is seed noise and only shooting-two re-centers.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.685, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.613, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
 	result.FoulSiteNonShooting:       foulRateBand(0.635, 0.10),

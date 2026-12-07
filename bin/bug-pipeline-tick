@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 #
-# bin/bug-pipeline-tick — the poll-only Discord bug/feature pipeline driver (ADR-0080).
+# bin/bug-pipeline-tick — the poll-only Discord bug-report pipeline driver (ADR-0080).
 #
 # Fired every 180s by the launchd LaunchAgent (bin/bug-pipeline-cron-setup). On an
 # EMPTY tick it exits 0 having spawned ZERO `claude` processes — the cost guard is
@@ -29,7 +29,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
 Usage: bin/bug-pipeline-tick
 
-Poll-only Discord bug/feature pipeline driver (ADR-0080). Fired every 180s
+Poll-only Discord bug-report pipeline driver (ADR-0080). Fired every 180s
 by the launchd LaunchAgent (bin/bug-pipeline-cron-setup). Accepts no
 positional arguments; all tuning is via environment variables.
 
@@ -68,11 +68,8 @@ PLANS_DIR="$(plans_dir BUG_PIPELINE_PLANS_DIR)"
 IDLE_SECS="${BUG_PIPELINE_IDLE_SECS:-3600}"
 BACKOFF_SECS="${BUG_PIPELINE_BACKOFF_SECS:-1800}"
 CLASSIFY_MODEL="${BUG_PIPELINE_CLASSIFY_MODEL:-claude-sonnet-5-5}"
-PLAN_MODEL="${BUG_PIPELINE_PLAN_MODEL:-claude-sonnet-5-5}"
 CLAUDE_TIMEOUT="${BUG_PIPELINE_CLAUDE_TIMEOUT:-120}"
-PLAN_TIMEOUT="${BUG_PIPELINE_PLAN_TIMEOUT:-1800}"
 CLASSIFY_PROMPT_FILE="${BUG_PIPELINE_CLASSIFY_PROMPT:-$SCRIPT_DIR/bug-pipeline-classify-prompt}"
-GATHER_PROMPT_FILE="${BUG_PIPELINE_GATHER_PROMPT:-$SCRIPT_DIR/bug-pipeline-gather-prompt}"
 STRUCTURED_THINK_LINE='Think the problem through before you answer.'
 
 # Posted in-channel when a report classifies as roster_error: a player's ratings, contract,
@@ -359,7 +356,6 @@ park_blocked() { # id status
 
 # ── The classifier Sonnet call (locked-down: schema-constrained, tool-starved) ──
 CLASSIFY_SCHEMA='{"type":"object","additionalProperties":false,"required":["class"],"properties":{"class":{"enum":["bug","feature","not_a_thing","roster_error"]},"bug_has_enough_info":{"type":"boolean"},"clarifying_question":{"type":"string"},"issue_title":{"type":"string","maxLength":70},"severity":{"enum":["low","medium","high"]}}}'
-GATHER_SCHEMA='{"type":"object","additionalProperties":false,"required":["enough_info"],"properties":{"enough_info":{"type":"boolean"},"next_question":{"type":"string"},"scope_estimate":{"enum":["single_pr","multi_pr"]}}}'
 
 # run_structured_call <prompt> <schema> ; sets CJ_RC, CJ_OUT (raw envelope), CJ_ERR
 run_structured_call() {
@@ -707,113 +703,6 @@ open_thread_and_ask() { # row id thread_id question class issue_opt clear_opt is
     cli transition "$id" awaiting_info --class="$klass" --thread-id="$tid" $issue_opt $clear_opt >/dev/null && \
         log "bug $id thin → awaiting_info (asked: $question)"
     bpgh_add_label "$issue_number" needs-info
-}
-
-# ── Branch: feature path — gather (Case A) / ready-for-plan (Case B) ──────────
-# shellcheck disable=SC2086
-drive_feature_row() { # row_json
-    local row="$1" id status thread_id blocked clear_opt issue_number
-    id="$(printf '%s' "$row" | jq -r '.id')"
-    status="$(printf '%s' "$row" | jq -r '.status')"
-    thread_id="$(printf '%s' "$row" | jq -r '.thread_id // empty')"
-    blocked="$(printf '%s' "$row" | jq -r '.blocked_until // empty')"
-    issue_number="$(printf '%s' "$row" | jq -r '.issue_number // empty')"
-    local original_text; original_text="$(printf '%s' "$row" | jq -r '.original_text // ""')"
-    clear_opt=""; [ -n "$blocked" ] && clear_opt="--clear-blocked"
-
-    if [ "$status" = "awaiting_ajay" ]; then
-        drive_ready_for_plan "$row" "$id" "$thread_id" "$original_text" "$issue_number" "$clear_opt"
-        return 0
-    fi
-
-    # Case A — gathering with a fresh GM reply.
-    local transcript attachments_text prompt
-    transcript="$(row_transcript "$thread_id" "$(row_operator_ids "$row")")"
-    attachments_text="$(att_line "$(printf '%s' "$row" | jq -c '.attachments // []')")"
-    prompt="$(render_prompt "$(cat "$GATHER_PROMPT_FILE")" "$original_text" "$transcript" "$attachments_text" "$(row_operator_context "$row")")"
-
-    run_structured_call "$prompt" "$GATHER_SCHEMA" || true
-    if [ "$CJ_RC" -ne 0 ] || [ -z "${CJ_OUT:-}" ] || claude_env_error "${CJ_OUT:-}${CJ_ERR:-}"; then
-        if claude_env_error "${CJ_OUT:-}${CJ_ERR:-}"; then park_blocked "$id" "$status"; return 0; fi
-        log "gather $id: no usable output — safe fallback, stays gathering"; return 0
-    fi
-    local result; result="$(envelope_result "$CJ_OUT")"
-    if [ -z "$result" ]; then log "gather $id: envelope defect — safe fallback, stays gathering"; return 0; fi
-
-    # NOTE: `.enough_info // empty` is WRONG — jq's `//` treats a literal `false` as
-    # absent, collapsing false→empty. Use has() to distinguish true/false/missing.
-    local enough; enough="$(printf '%s' "$result" | jq -r 'if has("enough_info") then (.enough_info|tostring) else "missing" end' 2>/dev/null)"
-    case "$enough" in true|false) ;; *) log "gather $id: off-shape enough_info — safe fallback"; return 0 ;; esac
-
-    if [ "$enough" = "false" ]; then
-        local q; q="$(printf '%s' "$result" | jq -r '.next_question // "What else should this feature do?"' 2>/dev/null)"
-        [ -n "$thread_id" ] && bot_post_to_thread "$thread_id" "$q"
-        cli transition "$id" gathering --last-processed-now $clear_opt >/dev/null && \
-            log "gather $id: asked follow-up, stays gathering"
-    else
-        # enough_info=true → ping @A-Jay for a ✅ and record the ping message id.
-        local scope_est ping_text
-        scope_est="$(printf '%s' "$result" | jq -r 'if has("scope_estimate") then .scope_estimate else "missing" end' 2>/dev/null)"
-        ping_text="Feature ready for a plan — react ✅ to approve."
-        if [ "$scope_est" = "multi_pr" ]; then
-            ping_text="Feature ready for a plan — react ✅ to approve. ⚠️ looks multi-PR — consider planning this interactively instead of reacting ✅"
-        fi
-        local mid
-        mid="$(bot_mention "$thread_id" "$BUG_PIPELINE_APPROVER_ID" "$ping_text")"
-        if [ -n "$mid" ]; then
-            cli transition "$id" awaiting_ajay --approval-message-id="$mid" $clear_opt >/dev/null && \
-                log "gather $id: enough info → awaiting_ajay (approval msg $mid)"
-        else
-            log "gather $id: mention failed — safe fallback, stays gathering"
-        fi
-    fi
-}
-
-# Case B — ready-for-plan (awaiting_ajay AND approval_message_id IS NULL): drive Sonnet /plan.
-# shellcheck disable=SC2086,SC2012
-drive_ready_for_plan() { # row id thread_id original_text issue_number clear_opt
-    local row="$1" id="$2" thread_id="$3" original_text="$4" issue_number="$5" clear_opt="$6"
-    local transcript summary
-    transcript="$(row_transcript "$thread_id")"
-    summary="Implement this league feature request from a Discord thread. Request: ${original_text}. Discussion: ${transcript}"
-
-    mkdir -p "$PLANS_DIR"
-    local before after new_plan planlog rc
-    before="$(ls "$PLANS_DIR"/*.md 2>/dev/null | sort)"
-    planlog="$(mktemp)"
-    # --implement keeps the plan on disk, NOT auto-queued (§5 rule 1) — #5a must not implement.
-    timeout "$PLAN_TIMEOUT" "$CLAUDE_BIN" -p "/plan ${summary} --implement" \
-        --model "$PLAN_MODEL" \
-        --effort high \
-        --dangerously-skip-permissions \
-        --output-format stream-json \
-        --verbose \
-        --name "bug-pipeline-plan-${id}" \
-        > "$planlog" 2>&1 # claude-perm-ok: unattended headless plan run for a Discord feature request with no human to answer a prompt; writes a plan file
-    rc=$?
-
-    if claude_env_error "$(cat "$planlog" 2>/dev/null)"; then
-        rm -f "$planlog"; park_blocked "$id" awaiting_ajay; return 0
-    fi
-    after="$(ls "$PLANS_DIR"/*.md 2>/dev/null | sort)"
-    new_plan="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -E '\.md$' | head -1)"
-    rm -f "$planlog"
-
-    # /plan-success: exit 0 AND no env-error AND a NEW plan file exists — all three.
-    if [ "$rc" -eq 0 ] && [ -n "$new_plan" ]; then
-        [ -n "$thread_id" ] && bot_post_to_thread "$thread_id" "Plan created — see the queue."
-        cli transition "$id" planned $clear_opt >/dev/null && log "feature $id → planned ($new_plan) — STOP"
-        bpgh_comment "$issue_number" "Plan queued: $new_plan"
-    else
-        log "feature $id: /plan did not produce a new plan (rc=$rc) — escalating to needs_human"
-        cli transition "$id" needs_human $clear_opt >/dev/null && \
-            log "feature $id → needs_human"
-        [ -n "$thread_id" ] && bot_post_to_thread "$thread_id" \
-            "Auto-planning failed — this looks too big for the pipeline; let's plan it together"
-        bpgh_add_label "$issue_number" "needs-human" || true
-        bpgh_comment "$issue_number" \
-            "Auto-planning failed — /plan did not produce a plan (rc=$rc); transitioning to needs_human for interactive planning." || true
-    fi
 }
 
 # ── Branch: idle reminder (at-most-once) + park ───────────────────────────────
@@ -2041,22 +1930,6 @@ main() {
                     classify_row "$row"                 # GM replied → re-assess the bug
                 else
                     handle_idle_or_blocked "$row"       # idle reminder / park
-                fi
-                ;;
-            gathering)
-                if file_issues_only; then
-                    file_and_close_row "$row"           # drain in-flight feature row → filed
-                elif is_fresh_reply "$gm" "$proc"; then
-                    drive_feature_row "$row"            # GM replied → gather assessment (Case A)
-                else
-                    handle_idle_or_blocked "$row"
-                fi
-                ;;
-            awaiting_ajay)
-                if file_issues_only; then
-                    file_and_close_row "$row"           # drain ready-for-plan row → filed
-                else
-                    drive_feature_row "$row"            # ready-for-plan (Case B)
                 fi
                 ;;
             blocked)

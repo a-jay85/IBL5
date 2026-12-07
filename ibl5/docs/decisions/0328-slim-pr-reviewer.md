@@ -35,7 +35,7 @@ The Phase 5.5 plan-fidelity review still runs after the slim seat, with its reme
 
 ## Lineage
 
-This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (removed-guards hold), [ADR-0231](0231-second-reviewer-clears-holds.md) (second reviewer clears holds) and [ADR-0247](0247-second-reviewer-eval-corpus.md) (second-reviewer eval corpus) as far as they describe post-plan behavior. Their text stays as written. This change only tags the file paths it deletes as `(example)` in ADRs 0201, 0202, 0206, 0231, 0232, 0240, 0245, 0247 and 0323, so `bin/check-docs` finds no dead paths. The plan gate `[MP]` and `bin/lib/deleted-guards` are unchanged.
+This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (removed-guards hold), [ADR-0231](0231-second-reviewer-clears-holds.md) (second reviewer clears holds) and [ADR-0247](0247-second-reviewer-eval-corpus.md) (second-reviewer eval corpus) as far as they describe post-plan behavior. Their text stays as written. This change tags the file paths it deletes as `(example)` in ADRs 0201, 0202, 0206, 0231, 0232, 0240, 0245 and 0247, so `bin/check-docs` finds no dead paths. It also adds a dated Addendum to ADR-0323. The plan gate `[MP]` and `bin/lib/deleted-guards` are unchanged.
 
 ## Consequences
 

@@ -76,3 +76,30 @@ Each stop writes a `YYYY-MM-DD-env-stop-<slug>.md` report. Post-plan exit 76 (Gi
 ## Post-plan cap-kill hold
 
 Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINING_SECS`) and `should_hold_postplan_disposal()`: a cap-killed OPEN PR whose Phase 5.5 verdict predates the run is held in `queue/`; `notify_postplan_hold()` DMs the PR URL. Locked by `bin/test-automouse-postplan-disposition`.
+
+## Skip fixer
+
+After a run ends, `launch_skip_fixers` in `bin/automouse/run` submits one detached launchd job for each plan the run skipped that has a fresh report and no staleness marker. The job runs `bin/automouse/skip-fixer <slug>`. `bin/automouse/skip-classify` sorts the report into a class. Class a is the owner's call and is the default, and its job posts the "needs you" note. Class b is a plan defect, such as a matrix row with no realised check, and only class b starts an Opus session. Class c is the environment, and its job only logs. Decision: `ibl5/docs/decisions/0299-automouse-skip-fixer.md`.
+
+Every fixer fix ships as a PR held for the owner. The wrapper owns the hold, every gate, the commit and the ship call. The Opus session edits a work copy of the plan under the run dir, plus the test files its scope allows.
+
+1. Before the session, the wrapper writes `auto_merge: false` and `hold_trigger: other` into the live plan.
+2. After the session, it writes the same hold into the work copy, replacing any `hold_trigger` the session wrote.
+3. It runs the matrix realiser, plan conformance and `bin/check-plan` from the main checkout.
+4. It turns off auto-merge on any open PR for the branch. An unreadable PR list fails the fix.
+5. It installs the copy with one rename, checks the hold with the arming parser, and calls `bin/post-plan-now --auto --plan <plan>`.
+
+Each exit before the ship call takes the fixer commit off the branch and puts the original plan back. When the ship call refuses or pauses, the commit and the held plan both stay. The wrapper then stops the worktree stack, except on exit 6 (another run holds it) and exit 75 (replayed later).
+
+The wrapper fails the fix when the session changed the main checkout: tracked or untracked content, a HEAD move outside `origin/master`, a git hook or the local git config.
+
+Limits:
+
+- **Run lock.** `skip-fixer/run.lock` allows one fixer at a time.
+- **Supersede stamp.** The skipped link's mtime at launch. A moved stamp means a newer skip or a requeue owns the plan, so the fix does not ship. Editing the plan does not move the stamp. An edit to the live plan during the run fails the fix: the original bytes go back and the edit is saved as `plan.moved.md` in the run dir.
+- **Attempt cap.** `bin/automouse/run` launches at most two fixers per slug. A hand run of `skip-fixer` has no cap.
+- **Dead-fixer sweep.** `sweep_dead_fixers` in `bin/automouse/run` posts to the owner when a fixer claim is older than 2 hours with no outcome.
+- **Usage pause.** A fixer drains or stops in the usage-gate zone. `bin/post-plan-now` exit 75 means paused, and the wrapper posts nothing.
+- **Owner posts.** A class a skip, a failed gate and an `UNSURE` verdict each post once. `send_skip_errors` leaves a skip out of its batch post when a fixer owns it.
+
+Switch: `AUTOMOUSE_SKIP_FIXER=0` turns the launcher off, `dry` only logs the launch command, `on` is the default. Preview what one fixer would do with `bin/automouse/skip-fixer --dry-run <slug>`. A live launch needs `NIGHTLY_DIR` to equal the account's real dir, set through `SKIP_FIXER_ACCOUNT_HOME`. Tests: `bin/test-automouse-skip-fixer`.

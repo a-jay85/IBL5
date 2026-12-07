@@ -1,0 +1,57 @@
+# Pre-fire pytest failed: Match kept-unplanned findings whose titles carry a path citation
+
+The code is done, committed and pushed. It did not ship because 3 tests that already fail on master turn the pre-fire `pytest` stage red. No handoff and no PR. The plan is in `skipped/` and the worktree is kept.
+
+## Failing tests
+
+All in `tools/postplan-harness/tests/test_owner_approval_shell_parity.py`:
+
+- `test_owner_approve_refuses_stale_tree_when_rejudge_indeterminate` (`assert 2 == 4`)
+- `test_owner_approve_binds_fix_round_rereviewed_tree` (`assert (2, '') == (0, 'ACCEPT bbb...')`)
+- `test_owner_approve_refuses_fix_round_not_ready_rejudge` (`assert 2 == 4`)
+
+`bin/lib/prefire-verify --stage pytest`: 3 failed, 211 passed (13 test files).
+Log: `$HOME/GitHub/IBL5/.git/worktrees/_pool-5/prefire-verify/ca7af17572d539fbd7383f5eac00e3fa78f1b614.pytest.log`
+
+## Cause
+
+- `_oa_verdict_shell` in that test replaces the env with `PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`.
+- On this Mac that PATH picks `/bin/bash` (3.2.57). Checked with `env -i PATH=... /bin/sh -c 'command -v bash'`.
+- Sourcing `bin/lib/held-prs.sh` under `/bin/bash` prints `bash 4+ required` and exits 2.
+- The recent log for the test and `bin/owner-approve` includes `8b47badaf2 chore(shell): require bash 4+ so Mac and CI run the same shell (#4208)`. I suspect that commit started the failures. I did not run the tests on the commit before it.
+- I expect CI on Linux to get bash 5 and pass. I did not check a CI run.
+
+## The failures come from master
+
+- The same 3 tests fail in the clean main checkout on master.
+- This branch changes only `harness/unplanned_scope.py` and `tests/test_owner_approval_evidence.py`.
+- The plan's Phase 3 dry run on master `19814d33d0` already listed three failures in this file.
+
+## Everything else passed
+
+- New tests before the fix: 2 guards passed, 2 red-first tests failed.
+- After the fix: `test_owner_approval_evidence.py` 15 passed, coupling test 4 passed.
+- Conformance: exit 0. Matrix realisation: `clean`.
+- Diff file list: exactly the 2 planned files (matrix row 11).
+- Self-review: no findings >= 80. Deleted-guard check: no output, exit 0.
+- Pre-fire stages: phases, matrix (rows 4-10 and 12 deferred to CI by the gate), phpunit (skipped, nothing relevant), shell (skipped, no bin/ change), exec-mutations (all rows TRIPPED).
+
+The phases stage also printed a reminder to re-derive `hold_trigger: gate-weakening` because Phase 3 carries `**No diff:**`. It does not fail the check.
+
+## Slug
+
+The branch is `kept-title-key-path-cut`, the name the plan's shared context gives, so `bin/post-plan-now` finds the plan. I did not derive it from the title.
+
+## Next step
+
+1. Fix the test on master in its own PR. Suggested and untested: put `/opt/homebrew/bin` ahead of `/bin` in that test's `PATH`, or resolve bash from the parent env with `shutil.which("bash")`. Keep the fix off this branch, because a third file breaks matrix row 11.
+2. After that merges:
+
+```bash
+cd $HOME/GitHub/IBL5-worktrees/kept-title-key-path-cut && git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)" && git push --force-with-lease origin HEAD:refs/heads/kept-title-key-path-cut && bin/post-plan-now
+```
+
+plan-defect sentinel: not written (the matrix verdict was `clean`, and the failure comes from master)
+FAIL: checks still running: Pre-flight (composer --no-dev + migrate + validate-schema dry-run) / Deploy Rehearsal (composer --no-dev + migrate + validate-schema)
+FAIL: only 0 check-run(s) found (minimum: 1).
+[11:24:26] canary: ci-pending — master CI verdict not yet known, proceeding

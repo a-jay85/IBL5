@@ -1,0 +1,51 @@
+# Skipped (superseded plan): css-tokens-sweep-2-component-sweep
+
+The plan has no `# ` title, so this report uses the filename slug. This skip is not about scope. A merged PR replaced part of this plan, and the rest contradicts a merged rule. Its matrix also can't pass Step 6.7.
+
+- Plan: `~/claude-plans/css-tokens-sweep-2-component-sweep.md`. The queue symlink moved to `skipped/`. No `.staleness` marker was written, because the staleness check passes today and self-heal would requeue it every night.
+- No worktree was created and no handoff was written.
+- The old worktree `$HOME/GitHub/IBL5-worktrees/css-tokens-sweep-2-component-sweep` (branch head `ff99ec2da`, based on `c5929d359`) is untouched. The redo plan made its cleanup a separate housekeeping task.
+
+## Why it was skipped
+
+1. **Partly shipped already.** [#2929](https://github.com/a-jay85/IBL5/pull/2929) (`css-tokens-sweep-2-redo`, merged 2026-10-07) moved every numeric `font-weight` and `z-index` onto tokens. On master the z-index residual is 0.
+2. **It conflicts with a merged rule.** `.claude/rules/css-architecture.md:34` says the `bold` and `inherit` keywords stay as written. Plan row 9 needs zero `bold` left, and master has 19. The automouse run can't choose between them.
+3. **It conflicts with the redo decision.** The redo plan dropped the Arial-to-Barlow and Monaco-to-`--font-mono` swaps on purpose, because they change what pages look like and forced a manual hold. This plan still does both (Phase 5, rows 28, 29, 40, 41).
+4. **The old branch can't be resumed cleanly.** It is based on `c5929d359`. A rebase onto master would conflict with #2929 on the font-weight and z-index lines, including `block-fa-admin.css`, where #2929 uses `var(--z-modal, 1000)`.
+5. **Step 6.7 will always block.** Six matrix rows quote strings that a correct diff must never contain. They are examples of the bugs each row is meant to catch. Checker output against the old branch's full diff:
+
+```
+UNREALISED-ASSERTION: row 5 — White-alpha BEFORE: tokenizable `rgba(255,255,255,…)` exist (about 31). Same guard for row 17.
+  missing: rgba(255,255,255,…)
+UNREALISED-ASSERTION: row 16 — Boundary: off-scale `1.2rem` and `1.15` stay raw. Catches: dropping the terminator lookahead, which rewrites them as `var(--leading-tight)rem` and `var(--leading-none).15`.
+  missing: var(--leading-tight)rem var(--leading-none).15
+UNREALISED-ASSERTION: row 17 — White-alpha AFTER: zero tokenizable `rgba(255,255,255,…)` remain. Catches: dropping the `0?` so `.3` is missed.
+  missing: rgba(255,255,255,…)
+UNREALISED-ASSERTION: row 23 — No `color-mix` percentage carries float noise. Catches: `%s` in place of `%g` in `cm()`, emitting `85.00000000000001%`.
+  missing: 85.00000000000001%
+UNREALISED-ASSERTION: row 26 — `background: white` and `background-color: white` are gone. Catches: a pattern without `(?:-color)?` leaves 6 sites.
+  missing: (?:-color)?
+UNREALISED-ASSERTION: row 32 — Every swept-family token referenced in components is defined. Catches: a typo such as `var(--z-stickyy)`, which silently computes to `auto`.
+  missing: var(--z-stickyy)
+```
+
+A fresh run on master would produce a smaller diff than the old branch, so the same rows would fail. Step 6.7 forbids waivers and matrix edits. This is the same failure as the 2026-09-29 run.
+
+## What's left on master (2026-10-10, `4430fe7ec`)
+
+| Family | Count left |
+|---|---|
+| line-height on-scale literals | 37 |
+| white-alpha `rgba(255,255,255,…)` | 31 |
+| accent/gold raw colors | 20 |
+| swappable exact hex | 14 |
+| `background(-color): white` | 32 |
+| `font-weight: bold` keyword (kept by rule) | 19 |
+| Monaco/Menlo in `player-cards.css` | 4 lines |
+| Arial in components | 1 file |
+
+## Next step
+
+Pick one:
+- **Write a fresh plan** for the families still to do (line-height, white-alpha, accent/gold color-mix, hex, background white), based on current master. Keep backtick strings out of the matrix's "What to verify" cells unless the diff adds them, as the redo plan did. Leave out `bold` and the font swaps unless the rule changes too.
+- **Retire this plan** and remove the old worktree with `bin/wt-remove css-tokens-sweep-2-component-sweep`.

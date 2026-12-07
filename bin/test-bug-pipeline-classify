@@ -163,7 +163,7 @@ fi
 bpt_log_has "$STUB" transition.log "awaiting_info --class=bug" "thin-bug → awaiting_info"
 bpt_log_has "$STUB" curl.log "which team?" "clarifying question posted"
 
-# ── feature-stray-regression-flag: an extra field never reroutes a feature ────
+# ── feature-stray-regression-flag: a stray feature_is_regression:true never reroutes ────
 bpt_reset; bpt_set_actionable "$QUEUED"
 bpt_set_claude_result '{"class":"feature","feature_is_regression":true,"issue_title":"Regressed","severity":"high"}'
 bpt_run

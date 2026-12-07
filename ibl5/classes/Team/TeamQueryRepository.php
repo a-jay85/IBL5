@@ -246,7 +246,7 @@ class TeamQueryRepository extends \Database\BaseMysqliRepository implements Team
 
     /**
      * @see TeamQueryRepositoryInterface::getCurrentlySetStarterPlayerIDForPosition()
-     * Reads fresh rows only (dc_teamid = teamid), so a traded player's old-team chart never counts; ties go to the lowest pid.
+     * Reads fresh rows only (dc_teamid = teamid and ordinal <= JsbConstants::WAIVERS_ORDINAL), so a traded or waived player's old chart never counts; ties go to the lowest pid.
      */
     public function getCurrentlySetStarterPlayerIDForPosition(int $teamId, string $position): int
     {
@@ -257,6 +257,7 @@ class TeamQueryRepository extends \Database\BaseMysqliRepository implements Team
             WHERE teamid = ?
               AND retired = 0
               AND dc_teamid = teamid
+              AND ordinal <= " . \League\JsbConstants::WAIVERS_ORDINAL . "
               AND " . $this->depthChartDepthColumn($position) . " = 1
             ORDER BY pid
             LIMIT 1",

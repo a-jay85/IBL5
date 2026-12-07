@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration;
 
 use JsbParser\JsbImportRepository;
+use League\League;
 use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 
@@ -225,6 +226,44 @@ class LeagueControlPanelRepositoryTest extends DatabaseTestCase
         self::assertNotNull($row);
         self::assertSame(0, $row['teamid']);
         self::assertSame(0, $row['bird']);
+    }
+
+    public function testSetWaiversToFreeAgentsClearsDcTeamid(): void
+    {
+        $this->insertTestPlayer(200100038, 'Waived Stamped B10', ['teamid' => 4, 'ordinal' => 1000, 'dc_teamid' => 4]);
+
+        $this->repo->setWaiversToFreeAgents();
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200100038;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertSame(League::FREE_AGENTS_TEAMID, $row['teamid']);
+        self::assertNull($row['dc_teamid']);
+    }
+
+    public function testSetWaiversToFreeAgentsKeepsDcTeamidOnRosterRow(): void
+    {
+        $this->insertTestPlayer(200100039, 'Roster Stamped B10', ['teamid' => 4, 'ordinal' => 960, 'dc_teamid' => 4]);
+
+        $this->repo->setWaiversToFreeAgents();
+
+        $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $pid = 200100039;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertSame(4, $row['teamid']);
+        self::assertSame(4, $row['dc_teamid']);
     }
 
     // ── deleteOutdatedBuyoutsAndCash ─────────────────────────────

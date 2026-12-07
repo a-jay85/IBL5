@@ -217,10 +217,12 @@ type gameClock struct {
 // resets the clock to 720 seconds through period 4 and to 300 after it. A quick
 // putback that rolls past period 4 onto a fresh 300-second clock is undone: the
 // period steps back, the clock is left at 1 second, and periodEnded is cleared.
+// It returns the step it took. The routine never reads or writes the fast-break
+// flag, so the step class depends only on putback and code.
 //
 // The game loop does not call this yet. It still draws its own step and runs
 // periods itself, and it has no quick-putback step or forceRedraw writer.
-func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) {
+func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) int {
 	var step int
 	switch {
 	case putback:
@@ -249,4 +251,5 @@ func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG)
 		c.period--
 		c.clock = 1
 	}
+	return step
 }

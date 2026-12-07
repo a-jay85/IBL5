@@ -1,0 +1,37 @@
+Plan "homebrew-bash-5" skipped after 3 failed attempts in one night. Needs human review.
+
+## Last attempt log tail
+
+```
+prefire-verify: shell deferred to CI: bin/test-wt-compose would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-gc-tick would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-new-root would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-pool would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-preview would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-rebase would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-remove would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-stack would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-status would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell deferred to CI: bin/test-wt-sync-tick would pass the local budget (estimate 120 s, spent 203 s of 300 s)
+prefire-verify: shell passed (1 harness lines run, 147 deferred to CI over the budget)
+prefire-verify: local-mutations pass cached for tree 0188ecd (recorded 2026-11-23T12:27:48Z)
+prefire-verify: all requested stages passed (phases matrix phpunit pytest shell local-mutations)
+post-plan-now: wt-sync --only: NO-REMOTE
+post-plan-now: foreground mode on branch 'homebrew-bash-5' — engine: compiled post-plan harness (fails CLOSED on a rebase conflict or a local gate denial; falls back to the skill on other failures)
+post-plan-now: plan: $HOME/claude-plans/homebrew-bash-5.md
+bash: bash 4+ required (this is bash 3.2.57(1)-release). Run: brew install bash
+[04:35:34] homebrew-bash-5 post-plan-now exited code=2 (postplan phase)
+--- Plan #4 postplan finished at Mon Nov 23 04:35:34 PST 2026 ---
+From ssh://github.com/a-jay85/IBL5
+ * branch                  master     -> FETCH_HEAD
+Already up to date.
+IGNORE_PENDING_CHECKS active — ignoring while pending: Promote master to production
+IGNORE_FAILED_CHECKS active — ignoring failed: <none matched>
+FAIL: checks still running: Shell harness regression tests (leg 0), Shell harness regression tests (leg 1), Shell harness regression tests (leg 2)
+[04:35:37] canary: ci-pending — master CI verdict not yet known, proceeding
+Plan homebrew-bash-5.md failed 3 times — moving to skipped/.
+No Docker environment found for worktree 'homebrew-bash-5'.
+(No .wt-slug in $HOME/GitHub/IBL5-worktrees/homebrew-bash-5)
+wt-remove: kept 'homebrew-bash-5': 9 commit(s) ahead of origin/master
+
+```

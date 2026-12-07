@@ -1,0 +1,559 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# skip-fixer <slug>: one attempt at one skipped plan. The wrapper owns every gate,
+# the commit and the ship call. The claude session only edits.
+set -euo pipefail
+
+usage() { echo "usage: skip-fixer [--dry-run [--worktree <dir>] | --no-ship] [--report <file>] [--stamp <epoch>] [--claim <file>] <slug>" >&2; exit 2; }
+DRY=0; NOSHIP=0; WT_OVERRIDE=""; REPORT=""; STAMP=""; CLAIM=""; slug=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h | --help) usage_text="$(usage 2>&1)" || true; printf 'U%s\n' "${usage_text#u}"; exit 0 ;;
+        --dry-run) DRY=1; shift ;;
+        --no-ship) NOSHIP=1; shift ;;
+        --worktree) [ "$DRY" = 1 ] && [ "$#" -ge 2 ] || usage; WT_OVERRIDE=$2; shift 2 ;;
+        --report) [ "$#" -ge 2 ] || usage; REPORT=$2; shift 2 ;;
+        --stamp) [ "$#" -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]] || usage; STAMP=$2; shift 2 ;;
+        --claim) [ "$#" -ge 2 ] || usage; CLAIM=$2; shift 2 ;;
+        -*) usage ;;
+        *) [ -z "$slug" ] || usage; slug=$1; shift ;;
+    esac
+done
+[[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || usage
+if [ "$DRY" = 1 ] && [ "$NOSHIP" = 1 ]; then usage; fi
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# SKIP_FIXER_MAIN unset and empty both mean the checkout holding this script.
+MAIN="${SKIP_FIXER_MAIN:-$SELF_DIR/../..}"
+MAIN="$(cd "$MAIN" && pwd -P)"
+NIGHTLY_DIR="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse"
+FX="$NIGHTLY_DIR/skip-fixer"
+LIVE="$HOME/claude-plans/$slug.md"
+SKIPPED="$NIGHTLY_DIR/skipped/$slug.md"
+# PLAN is the plan the gates read: the live plan until the work copy exists.
+PLAN=$LIVE
+RUN_DIR=""; WT=""; BASE=""; CAUSE=""; WORK=""; PLAN_SHA=""; PLAN_ORIG=""; LOCKED=0; MOVED_NOTE=""; WORK_SHA=""; COMMITTED=""; SUPERSEDED=0; KEPT_NOTE=""
+
+# --no-ship is a rehearsal, so it prints its posts.
+post() {
+    if [ "$DRY" = 1 ] || [ "$NOSHIP" = 1 ]; then printf 'WOULD-POST: %s\n' "$1"; return 0; fi
+    printf '%s\n' "$1" | "$MAIN/bin/discord-dm" - --error --attempts 2 --quiet || true
+}
+# A plain DM, not #errors: news the owner needs no action on.
+notify() {
+    if [ "$DRY" = 1 ] || [ "$NOSHIP" = 1 ]; then printf 'WOULD-NOTIFY: %s\n' "$1"; return 0; fi
+    printf '%s\n' "$1" | "$MAIN/bin/discord-dm" - --attempts 2 --quiet || true
+}
+outcome() {
+    [ "$DRY" = 1 ] && return 0
+    printf '%s\n' "$1" > "$RUN_DIR/outcome"
+    [ -z "$CLAIM" ] || printf '%s\n' "$1" > "$CLAIM.outcome"
+}
+release_lock() {
+    [ "$LOCKED" = 1 ] || return 0
+    LOCKED=0
+    if [ "$(cat "$FX/run.lock/owner" 2>/dev/null || true)" = "$$" ]; then rm -rf "$FX/run.lock"; fi
+}
+lock_stale() {
+    local pid
+    pid=$(cat "$1/owner" 2>/dev/null) || return 0
+    ! kill -0 "$pid" 2>/dev/null
+}
+# One fixer session at a time across every launch: wait for the lock, take a dead one.
+take_lock() {
+    local waited=0 limit="${SKIP_FIXER_LOCK_WAIT:-14400}"
+    # shellcheck source=../lib/claim-file.sh
+    . "$MAIN/bin/lib/claim-file.sh"
+    while :; do
+        if mkdir "$FX/run.lock" 2>/dev/null && claim_file "$FX/run.lock/owner" printf '%s\n' "$$" 2>/dev/null; then
+            LOCKED=1; return 0
+        fi
+        if claim_reclaim "$FX/run.lock" owner lock_stale printf '%s\n' "$$" 2>/dev/null; then
+            LOCKED=1; return 0
+        fi
+        [ "$waited" -lt "$limit" ] || return 1
+        sleep 30
+        waited=$((waited + 30))
+    done
+}
+# True when the skipped/ link was re-touched or removed since the launch: a newer skip
+# or a requeue owns the plan now.
+stamp_moved() {
+    local now
+    [ -n "$STAMP" ] || return 1
+    now=$(stat -c %Y "$SKIPPED" 2>/dev/null || stat -f %m "$SKIPPED" 2>/dev/null || echo 0)
+    [ "$now" != "$STAMP" ]
+}
+# The row ids under the defect report's "## Failing rows" heading.
+report_rows() {
+    awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$REPORT" \
+        | sed -nE 's/^UNREALISED-ASSERTION: row ([^ ]+).*/\1/p'
+}
+# Ignored files the session could change outside git status, plus the ignore rules.
+ignored_snapshot() {
+    local common
+    common=$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir) || common=""
+    {
+        # List every ignored file (no --directory fold) with its content hash, so an edit
+        # inside an ignored dir shows up. Symlinks record their target path.
+        git -C "$WT" ls-files -z --others --ignored --exclude-standard \
+            | grep -zvE '(^|/)(__pycache__|\.pytest_cache|\.phpunit\.cache)(/|$)|\.pyc$|\.phpunit\.result\.cache$' \
+            | while IFS= read -r -d '' f; do
+                if [ -L "$WT/$f" ]; then printf '%s L %s\n' "$f" "$(readlink "$WT/$f")"
+                elif [ -f "$WT/$f" ]; then printf '%s %s\n' "$f" "$(git hash-object --no-filters -- "$WT/$f" 2>/dev/null)"
+                else printf '%s\n' "$f"; fi
+            done || true
+        git hash-object -- "$common/info/exclude" 2>/dev/null || true
+        git -C "$WT" config --get core.excludesFile || true
+    } | LC_ALL=C sort
+}
+
+# MAIN's ignored files, which git status hides. Two lists: the names of ignored entries
+# (a folded dir is one name), then content hashes of the files that steer a session or a
+# gate run from MAIN. Paths that other processes write all day are left out. An edit
+# inside a folded dir such as vendor/ is caught by main_folded_changed below.
+MAIN_NOISE='(^|/)(\.DS_Store$|__pycache__/|\.pytest_cache/)|\.phpunit\.result\.cache$'
+MAIN_NOISE+='|^(tools/postplan-harness/out|ibl5/logs|ibl5/tmp|ibl5/tmp-tests|ibl5/coverage)(/|$)'
+MAIN_NOISE+='|^(ibl5/test-results|test-results|ibl5/playwright-report|\.claude/automouse)(/|$)'
+MAIN_NOISE+='|^(\.claude/worktrees|ibl5/worktrees)(/|$)|^\.css-watch\.|^ibl5/(test-results\.json|infection)'
+MAIN_NOISE+='|^jsb-native(/|$)'
+main_ignored_snapshot() {
+    {
+        git -C "$MAIN" ls-files -z --others --ignored --exclude-standard --directory \
+            | grep -zvE "$MAIN_NOISE" | tr '\0' '\n' || true
+        git -C "$MAIN" ls-files -z --others --ignored --exclude-standard -- \
+            .claude/settings.local.json .mcp.json .env config.php ibl5/config.php ibl5/config \
+            ibl5/.env.test ibl5/IBLbot/.env ibl5/IBLbot/.env.bugbot ibl5/shellScripts/.env \
+            bin tools/postplan-harness/harness \
+            | while IFS= read -r -d '' f; do
+                if [ -L "$MAIN/$f" ]; then printf '%s L %s\n' "$f" "$(readlink "$MAIN/$f")"
+                else printf '%s %s\n' "$f" "$(git hash-object --no-filters -- "$MAIN/$f" 2>/dev/null)"; fi
+            done || true
+    } | LC_ALL=C sort
+}
+
+# Print the first path inside a folded ignored dir of MAIN (one ignored name for a whole
+# dir, such as vendor/) whose inode changed after the stamp file $1 was made. A session
+# can set a file's mtime back, but it cannot set its ctime back. Prints nothing when no
+# file changed.
+main_folded_changed() {
+    local stamp=$1 d hit
+    git -C "$MAIN" ls-files -z --others --ignored --exclude-standard --directory \
+        | grep -zvE "$MAIN_NOISE" \
+        | while IFS= read -r -d '' d; do
+            case $d in */) ;; *) continue ;; esac
+            hit=$(find "$MAIN/$d" -cnewer "$stamp" -print -quit 2>/dev/null) || true
+            if [ -n "$hit" ]; then printf '%s\n' "$hit"; break; fi
+        done || true
+}
+
+# MAIN's branch, its tracked edits, and the content of every untracked file. git
+# status alone misses a second edit to an already-modified file and a new file inside
+# an untracked dir. HEAD is checked apart, because a pull may move it during a run.
+main_tracked_snapshot() {
+    git -C "$MAIN" symbolic-ref -q HEAD || true
+    git -C "$MAIN" diff --binary HEAD | git hash-object --stdin
+    git -C "$MAIN" ls-files -z --others --exclude-standard \
+        | while IFS= read -r -d '' f; do
+            printf '%s %s\n' "$f" "$(git hash-object --no-filters -- "$MAIN/$f" 2>/dev/null)"
+        done | LC_ALL=C sort
+}
+# The shared hooks dir and local git config. branch.* keys change on every push and
+# worktree create, so they are left out. A symlinked hook records only its target.
+git_admin_snapshot() {
+    local common f
+    common=$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir) || return 1
+    for f in "$common/hooks/"*; do
+        if [ -L "$f" ]; then printf '%s L %s\n' "$f" "$(readlink "$f")"
+        elif [ -f "$f" ]; then
+            printf '%s %s %s\n' "$f" "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" \
+                "$(git hash-object --no-filters -- "$f")"
+        fi
+    done
+    git -C "$MAIN" config --local --list | grep -v '^branch\.' || true
+}
+# On a change, turn hooks off for the wrapper's own git calls, then stop the fix.
+git_admin_check() {
+    [ "$(git_admin_snapshot)" = "$git_admin_before" ] && return 0
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
+    fail_fix "main checkout changed" "git hooks or local git config changed in $MAIN; read them before any git command there"
+}
+
+# True when SCOPE allows test code in $1. Row lines come from the plan the session
+# started from, so the session cannot widen its own scope.
+in_scope() {
+    local p=$1 id row
+    case "$scope" in
+        files:*) [[ ",${scope#files:}," == *",$p,"* ]] ;;
+        rows:*)
+            for id in ${ids//,/ }; do
+                row=$(grep -E "^\| *$id *\|" <<< "$PLAN_ORIG") || continue
+                if [[ "$row" == *"$p"* || "$row" == *"${p#ibl5/}"* ]]; then return 0; fi
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+# Fail the fix unless every staged change only adds lines to a test file SCOPE allows.
+check_edit_scope() {
+    local meta p old_mode new_mode status stat
+    git -C "$WT" diff --cached --no-renames --raw -z "$BASE" > "$RUN_DIR/staged.raw" \
+        || fail_fix "edit scope unreadable" "git diff failed in $WT"
+    while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+        read -r old_mode new_mode _ _ status <<< "${meta#:}"
+        case "$status $old_mode $new_mode" in
+            "A 000000 100644" | "M 100644 100644") ;;
+            *) fail_fix "edit outside scope" "$p was deleted, retyped or changed mode" ;;
+        esac
+        case "$p" in
+            ibl5/tests/*Test.php | tools/postplan-harness/tests/test_*.py | engine/*_test.go) ;;
+            tools/postplan-harness/tests/*/test_*.py) ;;
+            *) fail_fix "edit outside scope" "$p is not an allowed test file" ;;
+        esac
+        # A * in a case pattern also spans slashes, so check the Python basename itself.
+        case "$p" in
+            *.py) [[ "${p##*/}" == test_*.py ]] || fail_fix "edit outside scope" "$p is not an allowed test file" ;;
+        esac
+        in_scope "$p" || fail_fix "edit outside scope" "$p is outside SCOPE=$scope"
+        stat=$(git -C "$WT" diff --cached --no-renames --numstat "$BASE" -- ":(literal)$p") \
+            || fail_fix "edit scope unreadable" "git diff failed for $p"
+        [[ "$stat" =~ ^[0-9]+$'\t'0$'\t' ]] || fail_fix "edit outside scope" "$p removes or rewrites lines"
+    done < "$RUN_DIR/staged.raw"
+}
+
+# Throw the session's work away: keep a copy, then reset the plan's worktree and,
+# when the live plan moved, put the original bytes back.
+# A moved stamp means a newer skip or a requeue owns the plan. Then a commit the wrapper
+# did not make stays, and the live plan changes only if it holds the wrapper's own install.
+# Editing the plan never moves the stamp.
+restore() {
+    local branch head now
+    if stamp_moved; then SUPERSEDED=1; fi
+    if [ -n "$WORK" ]; then cp "$WORK" "$RUN_DIR/plan.rejected.md" 2>/dev/null || true; fi
+    branch=$(git -C "$WT" symbolic-ref --short -q HEAD) || branch=""
+    if [ "$branch" = "$slug" ]; then
+        git -C "$WT" add -A 2>/dev/null || true
+        git -C "$WT" diff --cached "$BASE" > "$RUN_DIR/rejected.diff" 2>/dev/null || true
+        head=$(git -C "$WT" rev-parse HEAD) || head=""
+        if [ "$SUPERSEDED" = 0 ] || [ "$head" = "$BASE" ] || [ "$head" = "$COMMITTED" ]; then
+            git -C "$WT" reset -q --hard "$BASE" || true
+        else
+            KEPT_NOTE=" $WT holds a commit the fixer did not make, so it was not reset."
+        fi
+    else
+        echo "restore: $WT is off branch $slug; left untouched"
+    fi
+    now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
+    if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
+        cp "$LIVE" "$RUN_DIR/plan.moved.md" 2>/dev/null || true
+        if [ "$SUPERSEDED" = 1 ] && [ "$now" != "$WORK_SHA" ]; then return 0; fi
+        # The moved bytes are saved in plan.moved.md for the owner. The original
+        # bytes go back so no unchecked plan edit stays live.
+        echo "restore: live plan moved; original bytes put back. The moved bytes are in $RUN_DIR/plan.moved.md"
+        printf '%s' "$PLAN_ORIG" > "$LIVE"
+        MOVED_NOTE=" The live plan changed during the run and was put back; the changed copy is $RUN_DIR/plan.moved.md"
+    fi
+}
+# After a restore that found the stamp moved: tell the owner without an error post.
+superseded_notice() {
+    notify "skip-fixer $slug: fix not shipped; a newer skip or a requeue owns the plan now.$KEPT_NOTE Saved copies are in $RUN_DIR"
+    outcome superseded
+}
+on_exit() {
+    local rc=$?
+    release_lock || true
+    [ -f "$RUN_DIR/outcome" ] && return 0
+    if [ -f "$RUN_DIR/base.sha" ] && [ ! -f "$RUN_DIR/ship-started" ]; then restore; fi
+    if [ "$SUPERSEDED" = 1 ]; then superseded_notice; return 0; fi
+    post "skip-fixer $slug: died before a verdict (exit $rc). Owner step: read $RUN_DIR/log$MOVED_NOTE"
+    outcome died
+}
+# Stop before any session edit exists.
+fail_pre() {
+    post "skip-fixer $slug: fix not shipped ($1). Cause: $CAUSE Owner step: fix by hand, then bin/automouse/queue $slug"
+    outcome failed
+    exit 0
+}
+# Stop after the session ran: restore first.
+fail_fix() {
+    restore
+    if [ "$SUPERSEDED" = 1 ]; then superseded_notice; exit 0; fi
+    post "skip-fixer $slug: fix not shipped ($1). Cause: $2 Owner step: read $RUN_DIR/log$MOVED_NOTE"
+    outcome failed
+    exit 0
+}
+needs_owner() {
+    post "skip-fixer $slug: needs you ($1). Cause: $CAUSE Owner step: fix by hand, then bin/automouse/queue $slug"
+    outcome a
+    exit 0
+}
+# Same rule as plan_requires_judge in bin/automouse/run, failing toward "needed".
+judge_needed() {
+    local rows count model
+    rows=$("$MAIN/bin/lib/plan-model-consistency" --judge-rows "$PLAN" 2>/dev/null) || return 0
+    if grep -qx 'MANUAL_JUDGE=opus' <<< "$rows"; then return 0; fi
+    count=$(sed -n 's/^MANUAL_COUNT=//p' <<< "$rows")
+    [[ "$count" =~ ^[0-9]+$ ]] || return 0
+    [ "$count" -ge 1 ] || return 1
+    model=$("$MAIN/bin/lib/plan-impl-model" "$PLAN" 2>/dev/null) || return 0
+    [ "$model" != claude-opus-5-5 ]
+}
+is_main_checkout() {
+    local first real
+    first=$(git -C "$MAIN" worktree list --porcelain | sed -n '1s/^worktree //p') || return 0
+    real=$(cd "$1" && pwd -P) || return 0
+    [ "$real" = "$MAIN" ] || [ "$real" = "$(cd "$first" && pwd -P)" ]
+}
+
+if [ "$DRY" = 0 ]; then
+    RUN_DIR="$FX/$slug-$(date +%s)"
+    mkdir -p "$RUN_DIR"
+    printf '%s\n' "$$" > "$RUN_DIR/pid"
+    [ -z "$CLAIM" ] || printf '%s\n' "$RUN_DIR" > "$CLAIM.run"
+    exec >> "$RUN_DIR/log" 2>&1
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap on_exit EXIT
+fi
+
+# The launcher passes the one fresh report. A hand run takes the newest by mtime.
+if [ -z "$REPORT" ]; then
+    for f in "$NIGHTLY_DIR/reports/"*-skipped-"$slug".md "$NIGHTLY_DIR/reports/"*-error-"$slug".md; do
+        [ -f "$f" ] || continue
+        if [ -z "$REPORT" ] || [ "$f" -nt "$REPORT" ]; then REPORT=$f; fi
+    done
+fi
+if [ -z "$REPORT" ] || [ ! -f "$REPORT" ] || [ ! -f "$PLAN" ]; then
+    CAUSE="no report or no plan file."
+    needs_owner no-input
+fi
+line=$("$SELF_DIR/skip-classify" "$REPORT") || line="CLASS=a RULE=unknown CAUSE=classifier failed"
+class=${line#CLASS=}; class=${class%% *}
+rule=${line#*RULE=}; rule=${rule%% *}
+CAUSE=${line#*CAUSE=}
+printf '%s\n' "$line"
+
+if [ "$class" = c ]; then
+    msg="$(date +%F) $slug CLASS=c $CAUSE (report only)"
+    if [ "$DRY" = 1 ]; then
+        printf 'WOULD-LOG: %s\n' "$msg"
+    else
+        printf '%s\n' "$msg" >> "$FX/log"
+    fi
+    outcome c
+    exit 0
+fi
+if [ "$class" = a ] || [ "$rule" = rebase-plan-only ]; then
+    needs_owner "$rule"
+fi
+if judge_needed; then
+    needs_owner judge-required
+fi
+
+if [ -n "$WT_OVERRIDE" ]; then
+    WT=$WT_OVERRIDE
+else
+    WT=$(git -C "$MAIN" worktree list --porcelain | awk -v b="refs/heads/$slug" '/^worktree /{w=substr($0,10)} /^branch /{if($2==b) print w}') || WT=""
+fi
+[ -n "$WT" ] && [ -d "$WT" ] || fail_pre "no worktree"
+is_main_checkout "$WT" && fail_pre "worktree is the main checkout"
+# --worktree is dry-run only, so a real run always needs a clean tree.
+if [ -z "$WT_OVERRIDE" ]; then
+    wt_status=$(git -C "$WT" status --porcelain) || fail_pre "worktree status unreadable"
+    [ -z "$wt_status" ] || fail_pre "worktree dirty"
+fi
+
+if [ "$DRY" = 1 ]; then
+    printf 'WORKTREE: %s\nWOULD-EDIT: %s\n' "$WT" "$PLAN"
+    printf 'ALLOWED-REPO-EDITS: appended lines in test files only\n'
+    printf 'WOULD-GATE: plan-matrix-assertions conformance check-plan\n'
+    printf 'WOULD-SHIP: (cd %s && bin/post-plan-now --auto --plan %s)\n' "$WT" "$LIVE"
+    exit 0
+fi
+
+# Every check from here on needs a real run, so a dry run never reaches it.
+take_lock || fail_pre "another skip fixer held the lock for ${SKIP_FIXER_LOCK_WAIT:-14400}s"
+if stamp_moved; then
+    echo "skip-fixer $slug: superseded before the session; a newer skip or a requeue owns the plan"
+    outcome superseded
+    exit 0
+fi
+# The lock wait can last hours, so the owner may have edited the tree since the first check.
+if [ -z "$WT_OVERRIDE" ]; then
+    wt_status=$(git -C "$WT" status --porcelain) || fail_pre "worktree status unreadable"
+    [ -z "$wt_status" ] || fail_pre "worktree dirty after the lock wait"
+fi
+
+# No new claude session in the drain or stop usage zone, the rule bin/post-plan-now applies.
+# No usable usage data lets the session start.
+zone=$( . "$MAIN/bin/lib/usage-gate.sh" && usage_zone "$(usage_fetch 45 || true)" ) || zone=""
+if [ "$zone" = drain ] || [ "$zone" = stop ]; then
+    post "skip-fixer $slug: not run (usage zone $zone). Cause: $CAUSE Owner step: after the usage reset, run bin/automouse/skip-fixer $slug"
+    outcome paused
+    exit 0
+fi
+
+# The fix scope: the rows the report names, the test files it lists, or nothing.
+ids=$(report_rows | paste -sd, -) || ids=""
+case "$rule" in
+    unrealised) scope="rows:${ids:-0}" ;;
+    test-gap)
+        files=$(sed -nE 's/^MISSING(-FILE)?: ([^ ]+).*/\2/p' "$REPORT" | paste -sd, -) || files=""
+        if [ -n "$files" ]; then scope="files:$files"; else scope=none; fi ;;
+    *) scope=none ;;
+esac
+
+# An unrealised fix starts only when the plan is still unrealised on exactly the
+# report's rows. Anything else means the report is stale or the plan moved on.
+if [ "$rule" = unrealised ]; then
+    pre=$( (cd "$WT" && "$MAIN/bin/lib/plan-matrix-assertions" --verdict "$PLAN") ) || true
+    [ "${pre##*$'\n'}" = "MATRIX_VERDICT=unrealised" ] || needs_owner "matrix no longer unrealised"
+    [ -n "$ids" ] || needs_owner "report names no failing row"
+    for id in ${ids//,/ }; do
+        grep -qE "^UNREALISED-ASSERTION: row $id( |$)" <<< "$pre" || needs_owner "report row $id is no longer unrealised"
+    done
+fi
+
+# The session edits a work copy. The live plan changes only after every gate passes.
+mkdir -p "$RUN_DIR/work"
+WORK="$RUN_DIR/work/$slug.md"
+PLAN_ORIG=$(cat "$LIVE"; printf x) || fail_pre "plan unreadable"
+PLAN_ORIG=${PLAN_ORIG%x}
+PLAN_SHA=$(printf '%s' "$PLAN_ORIG" | git hash-object --stdin) || fail_pre "plan hash failed"
+printf '%s' "$PLAN_ORIG" > "$WORK"
+printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
+PLAN=$WORK
+BASE=$(git -C "$WT" rev-parse HEAD)
+printf '%s\n' "$BASE" > "$RUN_DIR/base.sha"
+main_before=$(main_tracked_snapshot) || fail_pre "main checkout status unreadable"
+main_head_before=$(git -C "$MAIN" rev-parse HEAD) || fail_pre "main checkout status unreadable"
+git_admin_before=$(git_admin_snapshot) || fail_pre "git hooks unreadable"
+main_ign_before=$(main_ignored_snapshot)
+stamp_dir=$(mktemp -d) || fail_pre "stamp dir"
+chmod 700 "$stamp_dir"
+: > "$stamp_dir/main.stamp"
+ign_before=$(ignored_snapshot)
+
+caff=""
+command -v caffeinate >/dev/null 2>&1 && caff="caffeinate -s"
+prompt="$(cat "$SELF_DIR/prompt-skip-fixer")
+SLUG=$slug
+PLAN_FILE=$WORK
+REPORT=$REPORT
+WORKTREE=$WT
+VERDICT_FILE=$RUN_DIR/verdict
+RULE=$rule
+SCOPE=$scope
+CAUSE=$CAUSE"
+# shellcheck disable=SC2086
+if ! (cd "$WT" && CLAUDE_HEADLESS=1 $caff timeout 3600 claude -p "$prompt" --dangerously-skip-permissions --model opus --effort high --name "skip-fixer-$slug" --disallowedTools "Bash(bin/post-plan-now:*),Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(git checkout:*),Bash(git switch:*),Agent"); then # claude-perm-ok: headless fixer edits the plan and tests; the wrapper gates the result and owns commit and ship
+    git_admin_check
+    fail_fix "claude session" "claude exited nonzero"
+fi
+git_admin_check
+
+WORK_SHA=$(git hash-object -- "$WORK") || fail_fix "work copy missing" "the session removed $WORK"
+verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
+[ "$verdict" = FIXED ] || fail_fix "fixer unsure" "${verdict:-no verdict written}"
+live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
+main_after=$(main_tracked_snapshot) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
+[ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
+head_now=$(git -C "$MAIN" rev-parse HEAD) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
+if [ "$head_now" != "$main_head_before" ]; then
+    { git -C "$MAIN" merge-base --is-ancestor "$main_head_before" "$head_now" \
+        && git -C "$MAIN" merge-base --is-ancestor "$head_now" refs/remotes/origin/master; } \
+        || fail_fix "main checkout changed" "HEAD moved in $MAIN outside origin/master"
+fi
+[ "$(main_ignored_snapshot)" = "$main_ign_before" ] || fail_fix "main checkout changed" "ignored files changed in $MAIN"
+folded_hit=$(main_folded_changed "$stamp_dir/main.stamp")
+rm -rf "$stamp_dir"
+[ -z "$folded_hit" ] || fail_fix "main checkout changed" "ignored file changed in $MAIN: $folded_hit"
+[ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"
+[ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" = "$slug" ] || fail_fix "session left the branch" "the worktree is off branch $slug"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$BASE" ] || fail_fix "session moved HEAD" "the session committed or reset"
+git -C "$WT" add -A
+# The ship runs the worktree's own bin/post-plan-now before the owner reads the diff, so
+# an edit outside the allowed test files must never reach the commit.
+check_edit_scope
+committed=0
+if ! git -C "$WT" diff --cached --quiet; then
+    git -C "$WT" commit -q -m "test: skip fixer additions" || fail_fix "commit" "git commit failed"
+    committed=1
+fi
+COMMITTED=$(git -C "$WT" rev-parse HEAD)
+[ "$WORK_SHA" != "$PLAN_SHA" ] || [ "$committed" = 1 ] || fail_fix "fixer changed nothing" "the plan and the tree are unchanged"
+
+# Every gate runs from MAIN, so the worktree cannot supply its own checker.
+# $RUN_DIR/plan.before.md is the record of the plan the session started from.
+printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
+last=$( (cd "$WT" && "$MAIN/bin/lib/plan-matrix-assertions" --verdict "$PLAN") | tail -n 1) || last="MATRIX_VERDICT=error"
+[ "$last" = "MATRIX_VERDICT=clean" ] || fail_fix "matrix still unrealised" "$last"
+(cd "$MAIN/tools/postplan-harness" && python3 -m harness.conformance "$PLAN" "$WT") || fail_fix "conformance" "planned files or tests are missing"
+(cd "$WT" && "$MAIN/bin/check-plan" "$PLAN") || fail_fix "check-plan" "the edited plan fails bin/check-plan"
+
+# Nothing may move between the gates and the ship.
+[ "$(git hash-object -- "$WORK")" = "$WORK_SHA" ] || fail_fix "work copy changed during the gates" "$WORK moved after the session"
+pre_ship_status=$(git -C "$WT" status --porcelain) || fail_fix "worktree status unreadable" "git status failed in $WT"
+[ -z "$pre_ship_status" ] || fail_fix "worktree changed during the gates" "$pre_ship_status"
+[ "$(git -C "$WT" rev-parse HEAD)" = "$COMMITTED" ] || fail_fix "HEAD moved during the gates" "HEAD is no longer $COMMITTED"
+
+if [ "$NOSHIP" = 1 ]; then
+    printf 'WOULD-SHIP: (cd %s && bin/post-plan-now --auto --plan %s)\n' "$WT" "$LIVE"
+    restore
+    outcome no-ship
+    exit 0
+fi
+
+# A requeue or newer skip owns the plan now: leave the live plan alone, install nothing.
+if stamp_moved; then
+    cp "$WORK" "$RUN_DIR/plan.gated.md" 2>/dev/null || true
+    restore
+    notify "skip-fixer $slug: fix passed every gate and did not ship; a newer skip or a requeue owns the plan now. The fixer commit was taken off the branch.$KEPT_NOTE Its diff is $RUN_DIR/rejected.diff and the gated copy is $RUN_DIR/plan.gated.md"
+    outcome superseded
+    exit 0
+fi
+
+# Install the gated plan in one rename, then prove the live bytes are the gated bytes.
+live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "$LIVE changed during the gates; that copy is in $RUN_DIR/plan.moved.md"
+tmp_plan=$(mktemp "$HOME/claude-plans/.skip-fixer.XXXXXX") || fail_fix "plan install" "mktemp failed"
+{ cp "$WORK" "$tmp_plan" && mv -f "$tmp_plan" "$LIVE"; } || fail_fix "plan install" "the rename failed"
+[ "$(git hash-object -- "$LIVE")" = "$WORK_SHA" ] || fail_fix "plan install" "the installed plan differs from the gated copy"
+{ diff -u "$RUN_DIR/plan.before.md" "$LIVE" || true; git -C "$WT" diff "$BASE" HEAD || true; } > "$RUN_DIR/fix.diff"
+
+# A requeue or newer skip that landed between the check above and the rename owns the
+# plan now: put the original bytes back so the requeued run never reads the edited plan.
+if stamp_moved; then
+    cp "$WORK" "$RUN_DIR/plan.gated.md" 2>/dev/null || true
+    restore
+    notify "skip-fixer $slug: fix passed every gate and did not ship; a newer skip or a requeue owns the plan now. The live plan is back to its original bytes. The fixer commit was taken off the branch.$KEPT_NOTE Its diff is $RUN_DIR/rejected.diff and the gated copy is $RUN_DIR/plan.gated.md. Diff: $RUN_DIR/fix.diff"
+    outcome superseded
+    exit 0
+fi
+
+# post-plan-now's pre-fire DB probe needs the worktree stack; the run-end reap stopped it.
+"$MAIN/bin/wt-stack" start "$(basename "$WT")" || true
+notify "skip-fixer $slug: a fix passed every gate and ships as a PR that merges on green CI. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$slug Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
+export POSTPLAN_FIRED_BY=skip-fixer
+: > "$RUN_DIR/ship-started"
+if (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --plan "$LIVE"); then
+    outcome shipped
+    echo "skip-fixer $slug: shipped"
+else
+    rc=$?
+    # No new post-plan run exists, so no Phase 5 will stop the stack. Exit 75 replays
+    # post-plan-now later and exit 6 means another run is using the stack now.
+    case "$rc" in 6|75) ;; *) "$MAIN/bin/wt-stack" stop "$(basename "$WT")" || true ;; esac
+    if [ "$rc" = 75 ]; then
+        # The usage gate saved this run; the coordinator replays it after the reset.
+        outcome paused
+        echo "skip-fixer $slug: post-plan-now paused by the usage gate; it resumes on its own"
+    elif [ "$rc" = 10 ]; then
+        post "skip-fixer $slug: verified, ship blocked by the environment (post-plan-now exit 10: Docker or the DB is down). Owner step: cd $WT && bin/wt-stack start $(basename "$WT") && POSTPLAN_FIRED_BY=skip-fixer bin/post-plan-now --auto --plan $LIVE"
+        outcome c
+    else
+        post "skip-fixer $slug: verified but not shipped (post-plan-now exit $rc). Cause: $CAUSE Owner step: cd $WT && POSTPLAN_FIRED_BY=skip-fixer bin/post-plan-now --auto --plan $LIVE"
+        outcome failed
+    fi
+fi

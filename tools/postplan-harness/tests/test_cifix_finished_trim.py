@@ -78,7 +78,7 @@ def test_meta_skip_reads_full_log(tmp_path):
     assert "Run bin/check-docs" in full_steps
     assert "Run bin/check-docs" not in cifix.meta_log_steps(trimmed)
     assert cifix.attribute_meta_failure(trimmed, ["check-prose"]) == ["check-prose"]
-    saved = (tmp_path / "ci-fix-meta-skip" / "Meta-checks.log").read_text()
+    saved = (tmp_path / "ci-fix-meta-skip/Meta-checks.log").read_text()
     assert saved == META_BODY
     assert cifix.meta_log_steps(saved) == full_steps
     assert verdict == []

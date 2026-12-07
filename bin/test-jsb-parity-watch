@@ -118,6 +118,8 @@ run_watch() {
         JSB_WATCH_PARITY_DIR="${JSB_WATCH_PARITY_DIR-$S/parity}" \
         JSB_WATCH_BIN="${JSB_WATCH_BIN-$S/bin}" \
         JSB_WATCH_PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR-$S/plannow}" \
+        JSB_WATCH_AUTOMOUSE_DIR="${JSB_WATCH_AUTOMOUSE_DIR-$S/automouse}" \
+        JSB_WATCH_ROUTE_VERDICT="${JSB_WATCH_ROUTE_VERDICT-$S/cache/route-verdict.json}" \
         JSB_WATCH_NOW="${JSB_WATCH_NOW-${NOW:-$BASE}}" \
         JSB_PARITY_INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT-$S/integ}" \
         "$REPO/bin/jsb-parity-watch" "$@" > "$S/out" 2> "$S/err"
@@ -1359,6 +1361,407 @@ case_switch_prompt_update_on_real_db_copy() {
     h_eq "UPDATE changed exactly one row" 1 "$changes"
     rm -rf "$d"
     h_absent "the database copy is deleted" "$d/copy.sqlite"
+}
+
+# --- Route record cases ----------------------------------------------------------
+
+FIRED=$((BASE - 3600))
+SLUG="jsb-parity-route-pl-0007-202612031110"
+LABEL="com.ibl5.plan-now-T1"
+IDENT="plan-now: identity slug=- resume_of=- brief=-"
+# The RESULT and kick lines below are bin/plan-now's wording.
+R_FAILED="plan-now: RESULT failed — the run did not exit cleanly."
+R_PAUSED="plan-now: RESULT paused — usage gate; auto-resumes after reset."
+R_PARKED="plan-now: RESULT parked — Claude login expired; no model call was made."
+R_RECOVERED="plan-now: RESULT degraded (recovered) — no PLAN_FILE: line, but this run's plan was identified and check-plan PASSED."
+R_NOPLAN="plan-now: RESULT no-plan — the work is already merged"
+
+# route_sandbox <name>: a sandbox whose captured row would fire, with stubs that
+# answer the route probes (gh pr view, gh api, launchctl list <label>).
+route_sandbox() {
+    sandbox "$1"
+    port_lock none
+    write_stub gh <<'STUB'
+#!/bin/sh
+echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
+if [ "$1 $2" = "pr view" ]; then
+    if [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
+    echo 'no pull requests found for branch "x"' >&2
+    exit 1
+fi
+if [ "$1" = "api" ] && [ -f "$JSB_STUB_DIR/fix/gh-commits" ]; then cat "$JSB_STUB_DIR/fix/gh-commits"; exit 0; fi
+exit 1
+STUB
+    write_stub launchctl <<'STUB'
+#!/bin/sh
+echo "$*" >> "$JSB_STUB_DIR/log/launchctl.argv"
+[ "$1" = "list" ] && [ -e "$JSB_STUB_DIR/fix/label-loaded" ]
+STUB
+    mkdir -p "$S/automouse/queue" "$S/automouse/skipped" "$S/automouse/reports" "$S/cache"
+}
+
+# plannow_log <TS> <line>...: write a plan-now log in the sandbox.
+plannow_log() {
+    local ts="$1"
+    shift
+    printf '%s\n' "$@" > "$S/plannow/plan-now-$ts.log"
+}
+
+# route_record <row> <fired_at> <slug> <log> <label> <attempt>
+route_record() {
+    jq -n --arg row "$1" --argjson fired "$2" --arg slug "$3" --arg log "$4" --arg label "$5" \
+        --argjson attempt "$6" \
+        '{row: $row, fired_at: $fired, slug: $slug, log: $log, label: $label, brief: "", attempt: $attempt}' \
+        > "$S/parity/state/route-inflight.json"
+}
+
+# std_route <fired_at> <attempt> [log line]...: pl-0007 with a log of identity plus lines.
+std_route() {
+    local fired="$1" attempt="$2"
+    shift 2
+    plannow_log T1 "$IDENT" "$@"
+    route_record pl-0007 "$fired" "$SLUG" "$S/plannow/plan-now-T1.log" "$LABEL" "$attempt"
+}
+
+# touch_at <epoch> <file>: create the file with that mtime.
+touch_at() {
+    local stamp
+    stamp=$(date -u -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -u -r "$1" +%Y%m%d%H%M.%S)
+    TZ=UTC touch -t "$stamp" "$2"
+}
+
+report() { touch_at "$2" "$S/automouse/reports/2026-12-03-$1-$SLUG.md"; }
+# report_text <kind> <epoch> <text>: a report with that body and mtime.
+report_text() {
+    printf '%s\n' "$3" > "$S/automouse/reports/2026-12-03-$1-$SLUG.md"
+    touch_at "$2" "$S/automouse/reports/2026-12-03-$1-$SLUG.md"
+}
+gh_pr() { printf '{"state":"%s","number":12}\n' "$1" > "$S/fix/gh-view.json"; }
+vfile() { printf '%s' "$S/cache/route-verdict.json"; }
+verdict_line() { jq -r '"\(.verdict) \(.action) \(.reason)"' "$(vfile)" 2>/dev/null; }
+holds() {
+    rc_is "$1: exit 0" 0
+    h_eq "$1: no webhook" 0 "$(cnt curl)"
+    h_absent "$1: no verdict file" "$(vfile)"
+}
+
+case_route_no_record_behaves_as_today() {
+    sandbox route_none_ported
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    h_eq "the ledger carries none of feeds, parked_for or last_port" 0 \
+        "$(jq '[.. | objects | select(has("feeds") or has("parked_for") or has("last_port"))] | length' "$S/parity/ledger.json")"
+    run_watch
+    no_actions "no record, ported row"
+    h_not_contains "no record: no route line" "$(out)" "route:"
+    route_sandbox route_none_captured
+    run_watch
+    h_eq "no record, captured row: fires as today" 1 "$(cnt curl)"
+    h_contains "no record: the row reason fires" "$(slurp "$S/log/curl.argv")" "pl-0001:captured-ready"
+    h_absent "no record: no verdict file" "$(vfile)"
+}
+
+case_route_inflight_holds_no_fire() {
+    route_sandbox route_hold
+    std_route "$FIRED" 1
+    run_watch
+    holds "in flight"
+    h_eq "in flight: one inbox note" 1 "$(cnt inbox-note)"
+    h_contains "in flight: note names the row" "$(slurp "$S/log/inbox-note.argv")" "pl-0007"
+}
+
+case_route_slug_from_kick_line() {
+    route_sandbox route_kick
+    plannow_log T1 "$IDENT" "plan-now: automouse kick started: run plan $SLUG, detached; the plan stays queued until that run claims it."
+    route_record pl-0007 "$FIRED" "" "$S/plannow/plan-now-T1.log" "$LABEL" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    run_watch
+    h_eq "kick line: slug resolves and lands" "landed - done" "$(verdict_line)"
+    h_contains "kick line: gh asked about that slug" "$(slurp "$S/log/gh.argv")" "pr view $SLUG"
+    route_sandbox route_kick_skipped
+    plannow_log T1 "$IDENT" "plan-now: automouse kick skipped: run plan $SLUG, already running."
+    route_record pl-0007 "$FIRED" "" "$S/plannow/plan-now-T1.log" "$LABEL" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    run_watch
+    holds "kick skipped"
+    h_absent "kick skipped: no slug, so gh is never asked" "$S/log/gh.argv"
+    h_contains "kick skipped: holds with no slug" "$(out)" "route: wait pl-0007 - in-flight"
+}
+
+case_route_landed_writes_verdict_and_fires() {
+    route_sandbox route_landed
+    std_route "$FIRED" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    run_watch
+    h_eq "landed: verdict file" "landed - done" "$(verdict_line)"
+    h_eq "landed: verdict names the attempt" "pl-0007 $FIRED" "$(jq -r '"\(.row) \(.fired_at)"' "$(vfile)")"
+    h_eq "landed: one webhook" 1 "$(cnt curl)"
+    h_contains "landed: webhook reason" "$(slurp "$S/log/curl.argv")" '"reasons":"route-landed:pl-0007"'
+}
+
+case_route_done_report_without_main_commit_holds() {
+    route_sandbox route_nomain
+    std_route "$FIRED" 1
+    report_text "done" "$BASE" "Pushed jsb-native main a619369..1bc5cb1."
+    : > "$S/fix/gh-commits"
+    run_watch
+    holds "done report, nothing on main"
+    h_contains "nothing on main: says so" "$(out)" "not-on-main"
+    h_contains "nothing on main: read commits on jsb-native" "$(slurp "$S/log/gh.argv")" "repos/a-jay85/jsb-native/commits?sha=main&since="
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    h_eq "the report's commit on main: landed" "landed - done" "$(verdict_line)"
+}
+
+case_route_unrelated_main_commit_holds() {
+    route_sandbox route_unrelated
+    std_route "$FIRED" 1
+    report_text "done" "$BASE" "Pushed jsb-native main a619369..1bc5cb1."
+    # Someone else's commit on main since fired_at; a619369 is the old base, not on the list.
+    printf '%s\n' 9f9f9f9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    holds "another session's commit on main"
+    h_contains "unrelated commit: not-on-main" "$(out)" "not-on-main"
+    route_sandbox route_no_sha
+    std_route "$FIRED" 1
+    report_text "done" "$BASE" "Done. No hash named here."
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    holds "report names no commit"
+}
+
+case_route_gh_error_needs_three_in_a_row() {
+    route_sandbox route_gh_err
+    std_route $((BASE - 43200)) 1
+    report "done" "$BASE"
+    # No gh-commits fixture: the commits read fails.
+    run_watch
+    holds "first gh error past the timeout"
+    h_contains "first gh error: waits" "$(out)" "gh-error"
+    run_watch --dry-run
+    h_absent "dry run: no verdict file" "$(vfile)"
+    h_eq "dry run: count not saved" "pl-0007:$((BASE - 43200)) 1" "$(cat "$S/home/.cache/jsb-parity-route-gh-errors")"
+    run_watch
+    holds "second gh error"
+    run_watch
+    h_eq "third gh error in a row: exhausted" "exhausted - gh-error" "$(verdict_line)"
+    route_sandbox route_gh_err_reset
+    std_route $((BASE - 43200)) 1
+    report "done" "$BASE"
+    run_watch
+    run_watch
+    printf '%s\n' 1bc5cb1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$S/fix/gh-commits"
+    run_watch
+    h_absent "a clean read clears the count" "$S/home/.cache/jsb-parity-route-gh-errors"
+    rm "$S/fix/gh-commits"
+    run_watch
+    h_contains "count restarts after a clean read: waits" "$(out)" "route: wait pl-0007 $SLUG gh-error"
+    h_eq "count restarts after a clean read: one" "pl-0007:$((BASE - 43200)) 1" "$(cat "$S/home/.cache/jsb-parity-route-gh-errors")"
+}
+
+case_route_stale_done_report_ignored() {
+    route_sandbox route_stale
+    std_route "$FIRED" 1
+    report "done" $((FIRED - 1))
+    gh_pr MERGED
+    run_watch
+    holds "stale done report"
+    h_absent "stale done report: gh never asked" "$S/log/gh.argv"
+}
+
+case_route_pr_open_waits() {
+    route_sandbox route_open
+    std_route "$FIRED" 1
+    report "done" "$BASE"
+    gh_pr OPEN
+    run_watch
+    holds "open PR"
+    h_contains "open PR: says so" "$(out)" "route: wait pl-0007 $SLUG pr-open"
+}
+
+case_route_writes_only_under_cache() {
+    route_sandbox route_readonly
+    std_route "$FIRED" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    : > "$S/stamp"
+    run_watch
+    h_eq "landed run: verdict written" "landed - done" "$(verdict_line)"
+    h_eq "landed run: nothing under the parity dir changed" "" "$(find "$S/parity" -newer "$S/stamp")"
+}
+
+case_route_dry_run_prints_hold() {
+    route_sandbox route_dry
+    std_route "$FIRED" 1
+    run_watch --dry-run
+    holds "dry run"
+    h_contains "dry run: route line" "$(out)" "route: wait pl-0007"
+    h_eq "dry run: no inbox note" 0 "$(cnt inbox-note)"
+    h_absent "dry run: no woke file" "$S/home/.cache/jsb-parity-route-woke"
+    h_absent "dry run: no note file" "$S/home/.cache/jsb-parity-watch.wait-note"
+}
+
+case_route_empty_env_seams_use_defaults() {
+    route_sandbox route_seams
+    JSB_WATCH_AUTOMOUSE_DIR="" JSB_WATCH_ROUTE_VERDICT="" run_watch --dry-run
+    h_contains "empty seams: HOME defaults" "$(out)" \
+        "config: automouse_dir=$S/home/$AMDIR route_verdict=$S/home/.cache/jsb-parity-route-verdict.json"
+}
+
+case_route_failed_with_sidecars_resumes() {
+    route_sandbox route_resume
+    std_route "$FIRED" 1 "$R_FAILED"
+    : > "$S/plannow/plan-now-T1.sh"
+    : > "$S/plannow/plan-now-T1.session"
+    run_watch
+    h_eq "failed with sidecars: resume" "retry resume:T1 plan-now-failed" "$(verdict_line)"
+}
+
+case_route_failed_without_sidecars_refires() {
+    route_sandbox route_nosidecar
+    std_route "$FIRED" 1 "$R_FAILED"
+    : > "$S/plannow/plan-now-T1.sh"
+    run_watch
+    h_eq "failed without a session sidecar: refire" "retry refire plan-now-failed" "$(verdict_line)"
+}
+
+case_route_checkplan_fail_refires() {
+    route_sandbox route_noplan
+    std_route "$FIRED" 1 "$R_NOPLAN"
+    run_watch
+    h_eq "no-plan: refire" "retry refire plan-now-no-plan" "$(verdict_line)"
+    route_sandbox route_nearmiss
+    std_route "$FIRED" 1 "the build failed" "queue title: plan-now: RESULT failed"
+    run_watch
+    holds "failed outside a RESULT line"
+}
+
+case_route_automouse_skipped_requeues() {
+    route_sandbox route_skipped
+    std_route "$FIRED" 1
+    report skipped "$BASE"
+    run_watch
+    h_eq "fresh skipped report: requeue" "retry requeue automouse-skipped" "$(verdict_line)"
+    route_sandbox route_skipped_old
+    std_route "$FIRED" 1
+    report skipped $((FIRED - 1))
+    run_watch
+    holds "old skipped report"
+}
+
+case_route_paused_holds() {
+    route_sandbox route_paused
+    std_route "$FIRED" 1 "$R_PAUSED"
+    run_watch
+    holds "paused"
+    h_contains "paused: says so" "$(out)" "usage-paused"
+    route_sandbox route_recovered
+    std_route "$FIRED" 1 "$R_RECOVERED"
+    run_watch
+    holds "degraded (recovered)"
+}
+
+case_route_paused_resume_successor_is_judged() {
+    route_sandbox route_successor
+    std_route "$FIRED" 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T1 brief=-" "plan-now: RESULT no-plan"
+    run_watch
+    h_eq "successor: the resumed run's result counts" "retry refire plan-now-no-plan" "$(verdict_line)"
+    route_sandbox route_other_successor
+    std_route "$FIRED" 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T10 brief=-" "plan-now: RESULT no-plan"
+    run_watch
+    holds "another run's resume"
+}
+
+case_route_parked_exhausts_with_login_dm() {
+    route_sandbox route_parked
+    std_route "$FIRED" 1 "$R_PARKED"
+    run_watch
+    h_eq "parked: exhausted at once" "exhausted - claude-login" "$(verdict_line)"
+    h_eq "parked: one DM" 1 "$(cnt discord-dm)"
+    h_contains "parked: DM names the login" "$(slurp "$S/log/discord-dm.stdin")" "claude auth login"
+}
+
+case_route_overdue_dms_once() {
+    route_sandbox route_overdue
+    std_route $((BASE - 86400)) 1 "$R_PAUSED"
+    run_watch
+    run_watch
+    h_eq "overdue: one DM across two runs" 1 "$(cnt discord-dm)"
+    h_contains "overdue: DM names the pause" "$(slurp "$S/log/discord-dm.stdin")" "usage pause"
+    holds "overdue"
+    # A resumed run still going: the DM names its label and log, not the paused one.
+    route_sandbox route_overdue_resumed
+    std_route $((BASE - 86400)) 1 "$R_PAUSED"
+    plannow_log T2 "plan-now: identity slug=$SLUG resume_of=T1 brief=-"
+    : > "$S/fix/label-loaded"
+    run_watch
+    h_contains "overdue resumed: DM names the new label" "$(slurp "$S/log/discord-dm.stdin")" "label com.ibl5.plan-now-T2"
+    h_contains "overdue resumed: DM names the new log" "$(slurp "$S/log/discord-dm.stdin")" "plan-now-T2.log"
+    h_not_contains "overdue resumed: no stale pause" "$(slurp "$S/log/discord-dm.stdin")" "usage pause"
+}
+
+case_route_timeout_boundary() {
+    route_sandbox route_t_before
+    std_route $((BASE - 43199)) 1
+    run_watch
+    holds "one second before the timeout"
+    route_sandbox route_t_at
+    std_route $((BASE - 43200)) 1
+    run_watch
+    h_eq "at the timeout: refire" "retry refire timeout-12h" "$(verdict_line)"
+    route_sandbox route_t_noslug
+    plannow_log T1 "$IDENT"
+    route_record pl-0007 $((BASE - 43200)) "" "$S/plannow/plan-now-T1.log" "$LABEL" 1
+    : > "$S/automouse/queue/010-unrelated.md"
+    run_watch
+    h_eq "no slug: an unrelated queue entry is not activity" "retry refire timeout-12h" "$(verdict_line)"
+}
+
+case_route_timeout_waits_while_label_loaded() {
+    route_sandbox route_t_loaded
+    std_route $((BASE - 43200)) 1
+    : > "$S/fix/label-loaded"
+    run_watch
+    holds "label still loaded"
+    h_contains "label loaded: asked launchd for it" "$(slurp "$S/log/launchctl.argv")" "list $LABEL"
+}
+
+case_route_attempt_cap_exhausted_dms_once() {
+    route_sandbox route_cap
+    std_route "$FIRED" 2 "$R_FAILED"
+    run_watch
+    h_eq "second attempt failed: exhausted" "exhausted refire plan-now-failed" "$(verdict_line)"
+    run_watch
+    h_eq "cap: one DM across two runs" 1 "$(cnt discord-dm)"
+}
+
+case_route_pr_held_past_timeout_exhausts() {
+    route_sandbox route_held
+    std_route $((BASE - 43200)) 1
+    report "done" "$BASE"
+    gh_pr OPEN
+    run_watch
+    h_eq "held PR: exhausted" "exhausted - pr-held:12" "$(verdict_line)"
+}
+
+case_route_wake_bypasses_unchanged_dedupe() {
+    route_sandbox route_rewake
+    run_watch
+    reset_logs
+    run_watch
+    h_eq "unchanged state is suppressed without a record" 0 "$(cnt curl)"
+    std_route "$FIRED" 1 "$R_NOPLAN"
+    run_watch
+    h_eq "route wake fires despite the unchanged state" 1 "$(cnt curl)"
+    reset_logs
+    NOW=$((BASE + 21599)) run_watch
+    h_eq "same wake at +21599, before 6 h: quiet" 0 "$(cnt curl)"
+    NOW=$((BASE + 21600)) run_watch
+    h_eq "same wake at +21600, 6 h: fires again" 1 "$(cnt curl)"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

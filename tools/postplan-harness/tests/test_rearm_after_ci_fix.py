@@ -46,16 +46,33 @@ def _install_stubs(monkeypatch, fx):
 
     def fake_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_sha,
                       reviewed_tree, live, log, res, **kw):
-        res.fidelity = {"verdict_1": "READY", "error_kind": None,
-                        "reviewed_tree": reviewed_tree, "verdict_path": "",
+        res.fidelity = {"verdict_1": fx.get("fidelity_verdict_1", "READY"),
+                        "error_kind": None,
+                        "reviewed_tree": fx.get("fidelity_reviewed_tree", reviewed_tree),
+                        "verdict_path": "",
                         "remediation_sha": None, "verdict_2": None,
                         "reviewed_tree_2": None, "findings_round": 0, "rounds": [],
                         "rounds_completed": 0, "backlog_issue_numbers": [],
                         "diff_id": "", "plan_hash": "", "models": []}
+        if fx.get("fidelity_verdict_2"):
+            res.fidelity["verdict_2"] = fx["fidelity_verdict_2"]
+            res.fidelity["reviewed_tree_2"] = reviewed_tree
+            res.fidelity["reviewed_tree"] = "0" * 40
         return "READY", ""
 
+    rereview_calls = []
+
+    def fake_re_review(*a, **k):
+        rereview_calls.append((a, k))
+        rr = fx.get("ci_fix_rereview")
+        if rr:
+            return rr["verdict"], rr["tree"], "rereview.md"
+        return None, None, None
+
+    fx["_rereview_calls"] = rereview_calls
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
     monkeypatch.setattr(runner, "_run_fidelity", fake_fidelity)
+    monkeypatch.setattr(runner.fidelity, "re_review", fake_re_review)
     return calls
 
 

@@ -34,6 +34,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
@@ -51,6 +52,7 @@ from harness import approval_carry
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
+from harness.prefire_review import MAX_PREFIRE_RUNS
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
                              resolve_owner_approval, select_fidelity_verdict, split_docs_refresh_rules_diffs)
@@ -92,11 +94,12 @@ from harness import planfile
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
-from harness.review import ReviewPhase
+from harness.review import ReviewPhase, _is_fix_title, gates_for as review_gates_for
+from harness import prefire_review
 from harness import review_depth
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
-                           UsageLedger)
+                           PlanInfo, UsageLedger)
 from harness.thread_ingestion import run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, ReplayGit, classify_local_gate_denial,
@@ -726,7 +729,19 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         interdiff = None if (restored is not None or key_hit) else \
             _interdiff_eligibility(cache_rec, cache_key, cache_files, cur_gates, cls)
         restored, interdiff = _review_reuse(restored, interdiff, stacked_restarts)
-        if restored is not None:
+        carried = None
+        if restored is None and interdiff is None:  # carry-after-cache
+            carried, carry_run_id = _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log, git)
+        if carried is not None:
+            log(f"prefire-carry: review carried from pre-fire run {carry_run_id} ({len(carried[0])} findings); posting")
+            res.prefire_carry = carry_run_id  # carry-attribution
+
+            def _carry_post(carried=carried):
+                review_phase.post_results(meta, carried[0], bool(carried[1]["security"]), [])  # carry-post
+                prefire_review.consume(cache_dir, slug)  # carry-consume
+                return carried
+            review_future = review_pool.submit(_carry_post)
+        elif restored is not None:
             res.reused_from["review"] = cache_rec["review"].get("run_id") or cache_rec["run_id"]
             log(f"reviewcache: review reused from {res.reused_from['review']} "
                 + ("(conflict-only delta) " if conflict_only and not key_hit else "")
@@ -1554,6 +1569,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 worktree=worktree, pr=pr, sha=sha, live=live, fixture=fixture,
                 out_dir=out_dir, state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                 flag=_mc_flag, post_sticky=_post_sticky, plan=plan, master_sha=master_sha)
+            if _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, master_sha,
+                                               body, pr, sha, res, log):
+                _post_sticky(decision, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
+                             "plan fidelity re-reviewed on the head tree", "phase7 re-review")
         elif fix_loop_ran and decision.armed and pr:
             decision = _recheck_armed_after_fix(
                 git, gh, log, res, state, inputs, decision, live=live, fixture=fixture,
@@ -2262,6 +2281,96 @@ def _review_reuse(restored, interdiff, stacked_restarts):
     if stacked_restarts:  # restart pass reviews the whole tree
         return None, None
     return restored, interdiff
+
+
+def _hunk_positions(diff: str) -> dict:
+    """{path: [new-side hunk range]} per file section. The patch-id the carry keys on
+    ignores these, so a rebase can move every line under an unchanged id."""
+    return {path: re.findall(r"^@@ -\S+ \+(\S+) @@", section, re.M)
+            for path, section in reviewcache.split_diff_by_file(diff).items()}
+
+
+def _prefire_carry(cache_dir, slug, cache_key, review, review_phase, cls, meta, log, git):
+    """(review 4-tuple, pre-fire run id) when the pre-fire record may stand in for this
+    run's review, else (None, ""). Every decline logs its reason, drops the stale record
+    and leaves today's full review to run. The carried findings were never posted, so
+    the caller posts them through ReviewPhase.post_results."""
+    def _decline(reason):
+        log(f"prefire-carry: declined ({reason}); full review runs")
+        prefire_review.consume(cache_dir, slug)
+        return None, ""
+
+    record, why = prefire_review.load(cache_dir, slug)
+    if record is None:
+        return _decline(why)
+    current = prefire_review.CarryKey(
+        slug, cache_key.get("diff_id", ""), cache_key.get("plan_hash", ""),
+        cache_key.get("review_version", ""), review_phase.depth, review.parent is not None,
+        _is_fix_title(meta or {}))
+    arm, reason = prefire_review.carry_predicate(record, current)
+    if arm is None:
+        return _decline(reason)
+    try:
+        record_gates = review_gates_for(cls, record["depth"])  # carry-record-gates
+    except (TypeError, ValueError, KeyError) as e:
+        return _decline(f"record gates unavailable: {e}")
+    restored = reviewcache.restore_review(arm, record_gates)
+    if restored is None:
+        return _decline("restore_review rejected the carried arm")
+    # The carried findings carry pre-fire line numbers; shift them onto the current hunks.
+    reviewed = record.get("hunks")
+    if not isinstance(reviewed, dict):
+        return _decline("record has no hunk positions")
+    try:
+        positions = _hunk_positions(git.diff_vs_base())
+    except (HarnessError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return _decline(f"hunk positions unreadable: {e}")
+    findings = []
+    for f in restored[0]:  # carry-hunk-remap
+        new_line, why = _remap_line(f.path, f.line, reviewed, positions)
+        if why:
+            return _decline(why)
+        if new_line != f.line:
+            log(f"prefire-carry: remapped {f.path}:{f.line} -> {new_line}")
+            f = dataclasses.replace(f, line=new_line)
+        findings.append(f)
+    scored = []
+    for s in restored[2]:  # same shift; an unmappable scored entry keeps its line
+        new_line, why = _remap_line(s.get("path"), s.get("line"), reviewed, positions)
+        scored.append(dict(s, line=new_line) if not why and new_line != s.get("line") else s)
+    for d in record.get("dispositions") or []:
+        if isinstance(d, dict):
+            log(f"prefire-carry: implementer marked {d.get('path')}:{d.get('line')} "
+                f"{d.get('action')}: {d.get('reason', '')}")
+    return (findings, review_phase.gates(cls), scored, []), record["run_id"]  # carry-current-gates
+
+
+def _hunk_range(rng) -> tuple:
+    """(start, count) from a new-side range "start" or "start,count"."""
+    start, _, count = str(rng).partition(",")
+    return int(start), int(count) if count else 1
+
+
+def _remap_line(path, line, reviewed: dict, positions: dict) -> tuple:
+    """(line, "") with `line` shifted from its pre-fire hunk to the same hunk's current
+    start, or (line, reason) when no safe shift exists. The carry already matched the
+    patch-id, so each file keeps its hunks in order and only their starts can move."""
+    if not path or not isinstance(line, int) or isinstance(line, bool):
+        return line, ""
+    old, new = reviewed.get(path), positions.get(path)
+    if old == new:
+        return line, ""
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
+        return line, f"hunk count changed since pre-fire review: {path}"
+    try:
+        pairs = [(_hunk_range(o), _hunk_range(n)) for o, n in zip(old, new)]
+    except ValueError:
+        return line, f"hunk ranges unparseable: {path}"
+    for (o_start, o_count), (n_start, _) in pairs:
+        # A count-0 hunk (pure deletion) anchors on its start line.
+        if o_start <= line <= o_start + max(o_count, 1) - 1:
+            return line + (n_start - o_start), ""
+    return line, f"finding line outside every pre-fire hunk: {path}:{line}"
 
 
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
@@ -4537,6 +4646,152 @@ def _review_phase_for(llm, gh, copy: dict, meta: dict | None, log, worktree: str
     return ReviewPhase(llm, gh, depth=depth, log=log, worktree=worktree)
 
 
+def _run_prefire_review(args, *, llm=None, state_dir: str | None = None,
+                        out_dir: str | None = None) -> int:
+    """Run the pre-fire review. A crash exits 3, since Python's default 1 means findings."""
+    try:
+        return _prefire_review_body(args, llm=llm, state_dir=state_dir, out_dir=out_dir)
+    except Exception as e:  # prefire-crash-no-record
+        traceback.print_exc()
+        print(f"prefire-review: crashed ({type(e).__name__}: {e}); no record", file=sys.stderr)
+        return 3
+
+
+def _capped_prefire_exit(prior: dict, diff_id: str) -> int:
+    """Exit code for a refused run: 0 only when the kept record reviewed this diff clean."""
+    if prior.get("diff_id") != diff_id:
+        print("prefire-review: the kept record reviewed a different diff; no new review")
+        return 3
+    arm = prior.get("review")
+    restored = reviewcache.restore_review(arm, arm.get("gates")) if isinstance(arm, dict) else None
+    if restored is None:
+        print("prefire-review: the kept record's review arm does not restore; no new review")
+        return 3
+    findings = restored[0]
+    _print_prefire_findings(findings)
+    return 1 if findings else 0
+
+
+def _print_prefire_findings(findings) -> None:
+    for f in findings:
+        print(f"{f.path}:{f.line} score={f.score} label={f.label} {(f.body or '')[:160]}")
+
+
+def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | None) -> int:
+    """--mode prefire-review: post-plan's Phase 4 review of the dirty tree, before the fire.
+
+    Writes `<state_dir>/<slug>.prefire-review.json` for post-plan's carry. Posts nothing:
+    the only gh adapter is RecordingGh. Exit 0 clean, 1 findings printed, 2 usage,
+    3 no record (degraded agent, git or LLM failure). `llm`, `state_dir` and `out_dir`
+    are test seams; live runs write under this harness copy's out/state.
+    """
+    def _err(msg):
+        print(msg, file=sys.stderr)
+
+    if not args.worktree:  # prefire-needs-worktree
+        _err("usage: runner.py --mode prefire-review --worktree <path> [--plan <path>] "
+             "[--dispositions <path>]")
+        return 2
+    worktree = os.path.abspath(args.worktree)
+    gd = subprocess.run(["git", "-C", worktree, "rev-parse", "--path-format=absolute",
+                         "--git-dir", "--git-common-dir"], capture_output=True, text=True)
+    dirs = gd.stdout.split()
+    if gd.returncode != 0 or len(dirs) != 2:
+        _err(f"prefire-review: {worktree} is not a git work tree")
+        return 2
+    if os.path.realpath(dirs[0]) == os.path.realpath(dirs[1]):
+        _err("prefire-review: refusing the main checkout; run it from a worktree")
+        return 2
+    try:
+        dispositions = prefire_review.parse_dispositions(args.dispositions) if args.dispositions else []
+    except (OSError, ValueError) as e:
+        _err(f"prefire-review: bad --dispositions: {e}")
+        return 2
+
+    git = LiveGit(worktree, state_dir=_state_dir(out_dir or "", True, state_dir or None))
+    state_dir = git.state_dir  # a live run's out/state unless a test passes its own
+    slug = git.branch()
+    branch = slug
+    review_ref = git.review_base()
+    if review_ref.parent:  # prefire-stacked-skip
+        print("stacked branch: pre-fire review skipped, no record; post-plan reviews in full")
+        prefire_review.consume(state_dir, slug)
+        return 0
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    out_dir = out_dir or os.path.join(HARNESS_ROOT, "out",
+                                      f"prefire-{statefile.safe_slug(slug)}-{stamp}")
+
+    def log(msg):
+        print(msg, file=sys.stderr)
+
+    try:
+        synth = prefire_review.synth_commit(worktree)
+        diff = git.diff_vs_base(target=synth)
+        diff_id = fidelity.diff_patch_id(diff)
+        per_file = reviewcache.per_file_patch_ids(diff)
+        if not diff.strip() or not diff_id:
+            _err("prefire-review: empty diff or no patch-id; no record")
+            return 3
+        cls = classify(git.changed_files(target=synth), diff, git.modified_files(target=synth))
+    except (HarnessError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+        _err(f"prefire-review: git failed ({e}); no record")
+        return 3
+    plan = locate_plan(slug, explicit_path=args.plan) if args.plan else PlanInfo()
+    plan_hash = _plan_hash(plan)
+    review_version = _harness_versions(worktree, _master_sha(worktree), HARNESS_ROOT, log)[0]
+
+    prior, _ = prefire_review.load(state_dir, slug)
+    prior_runs = prior.get("run_count", 0) if prior else 0
+    if prior and not prefire_review.same_cycle(prior, plan_hash):  # prefire-new-cycle
+        prior_runs = 0  # a new plan resets the cap only; retain_prior still sees the findings
+    if prior_runs >= MAX_PREFIRE_RUNS:  # prefire-run-cap
+        print(f"pre-fire review cap reached ({prefire_review.MAX_PREFIRE_RUNS} runs); "
+              "keeping the existing record")
+        return _capped_prefire_exit(prior, diff_id)
+
+    if llm is None:
+        llm = ClaudeCli(UsageLedger(), out_dir=out_dir)
+    title = "fix: " + branch if prefire_review.FIX_BRANCH_RE.search(branch) else branch  # prefire-fix-title
+    meta = {"number": 0, "headRefOid": synth, "title": title, "body": ""}
+    phase = _review_phase_for(llm, RecordingGh(out_dir), {"summary_md": ""}, meta, log, worktree)
+    try:
+        findings, gates, scored, degraded = phase.run(meta, cls, plan)
+    except HarnessError as e:
+        _err(f"prefire-review: review failed ({e.kind}); no record")
+        return 3
+    if degraded:  # prefire-degraded-no-record
+        _err("prefire-review: degraded agents " + ", ".join(degraded) + "; no record")
+        return 3
+    if prior:
+        try:
+            findings, scored = prefire_review.retain_prior(prior, per_file, findings, scored,
+                                                           dispositions)
+        except ValueError as e:
+            prefire_review.consume(state_dir, slug)
+            _err(f"prefire-review: prior record unusable ({e}); no record")
+            return 3
+    run_id = f"prefire-{stamp}"
+    arm = reviewcache.vet_review(findings, scored, degraded, gates, run_id)
+    if arm is None:
+        _err("prefire-review: review result failed vetting; no record")
+        return 3
+    doc = {"schema": prefire_review.SCHEMA_VERSION, "slug": slug, "branch": branch,
+           "diff_id": diff_id, "per_file": per_file, "plan_hash": plan_hash,
+           "hunks": _hunk_positions(diff),
+           "review_version": review_version, "depth": phase.depth,
+           "root_cause_checked": _is_fix_title(meta), "run_id": run_id,
+           "written_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "run_count": prior_runs + 1, "review": arm, "dispositions": dispositions}
+    try:
+        prefire_review.save(state_dir, slug, doc)
+    except OSError as e:
+        _err(f"prefire-review: record write failed ({e}); no record")
+        return 3
+    _print_prefire_findings(findings)
+    print(f"prefire-review: {len(findings)} finding(s); record "
+          f"{prefire_review.record_path(state_dir, slug)}")
+    return 1 if findings else 0  # prefire-exit
+
 def _interdiff_review(review_phase, meta, cls, plan, delta, keep_findings, keep_scored, log,
                       security_model=None):
     sub = dataclasses.replace(cls, filtered_diff=reviewcache.subset_diff(cls.filtered_diff, delta))
@@ -4657,6 +4912,54 @@ def _rejudge_fidelity_after_fix_round(llm, git, gh, out_dir, worktree, plan, mas
     log(f"fix-round: fidelity re-judged {rj_verdict} on tree {rj_tree}")
 
 
+def _rereview_fidelity_after_ci_fix(llm, git, gh, out_dir, worktree, plan, master_sha, body, pr,
+                                    fix_sha, res, log) -> bool:
+    """Phase 7: re-review plan fidelity on the head after the ci-fix loop moved the tree.
+
+    Runs only after `_rearm_after_ci_fix` refused with `refused-tree-moved`, and only when
+    the passing verdict covered the Phase 6.5 tree, so the delta is the fix loop's own
+    ledger commits. Writes verdict_2 / reviewed_tree_2 from a real re-review and returns
+    True so the caller re-posts the sticky. Arming is untouched. An indeterminate result
+    writes nothing: the sticky keeps the old tree and owner-approve re-fires post-plan.
+    """
+    rearm = res.rearm or {}
+    if rearm.get("outcome") != "refused-tree-moved":
+        return False
+    fid = res.fidelity
+    if not fid or not fix_sha:
+        return False
+    has_v2 = fid.get("verdict_2") is not None
+    verdict = fid.get("verdict_2") if has_v2 else fid.get("verdict_1")
+    covered = fid.get("reviewed_tree_2") if has_v2 else fid.get("reviewed_tree")
+    if verdict not in FIX_ROUND_REJUDGE_VERDICTS:
+        rearm["fidelity_rereview"] = {"outcome": "skipped-verdict-not-passing",
+                                      "verdict": verdict}
+        log(f"phase7 re-review: skipped - current verdict {verdict} does not pass")
+        return False
+    if covered != rearm.get("tree_65"):
+        rearm["fidelity_rereview"] = {"outcome": "skipped-tree-mismatch", "covered": covered}
+        log("phase7 re-review: skipped - verdict tree is not the Phase 6.5 tree; "
+            "head moved by more than the ci-fix ledger commits")
+        return False
+    v, tree, path = fidelity.re_review(
+        llm, git, out_dir, worktree or ".", plan, master_sha, gh.pr_body_fresh() or body, pr,
+        fix_sha, fid.get("verdict_path") or fidelity.verdict_path(pr),
+        round_num=fidelity.MAX_FIDELITY_ROUNDS + 1, log=log,
+        owner_section=owner_intent.seat_section(getattr(res, "slug", "") or ""))
+    if v is None or tree is None:
+        rearm["fidelity_rereview"] = {"outcome": "indeterminate", "sha": fix_sha}
+        log("phase7 re-review: indeterminate - sticky keeps the old tree; "
+            "the next run reviews the head")
+        return False
+    fid["verdict_2"] = v
+    fid["reviewed_tree_2"] = tree
+    fid["same_run_repin"] = {"sha": fix_sha, "verdict": v, "verdict_path": path}
+    rearm["fidelity_rereview"] = {"outcome": "re-reviewed", "sha": fix_sha, "verdict": v,
+                                  "tree": tree}
+    log(f"phase7 re-review: fidelity {v} on head tree {tree}")
+    return True
+
+
 def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug, out_dir,
                         gates, log, body_hash="") -> None:
     """Vet each arm and save the record. A reused arm is re-written verbatim so its
@@ -4670,6 +4973,8 @@ def _write_review_cache(res, cache_key, cache_files, cache_rec, cache_dir, slug,
                                                res.degraded_agents, gates, this_run))
         fid_arm = (prior.get("fidelity") if "fidelity" in res.reused_from
                    else reviewcache.vet_fidelity(res.fidelity, this_run))
+        if (getattr(res, "fidelity", None) or {}).get("carry_reason") == "anchor-per-file-match":
+            fid_arm = None  # an anchor reuse produces no review-cache arm
         if fid_arm and "fidelity" not in res.reused_from and body_hash:
             fid_arm = dict(fid_arm, body_hash=body_hash)   # the prose check 4 graded
         if fid_arm and "fidelity" not in res.reused_from:
@@ -4928,7 +5233,7 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
         verdict, err, delta_info = delta_hit
     log(f"phase5.5 fidelity: verdict={verdict or 'INDETERMINATE'}"
         + (f" error={err}" if err else "") + f" reviewed_tree={reviewed_tree[:12]}"
-        + (" review_kind=delta" if delta_info else ""))
+        + (" review_kind=delta" if delta_info.get("review_kind") == "delta" else ""))
     res.fidelity = {"verdict_1": verdict, "error_kind": err or None,
                     "reviewed_tree": reviewed_tree,
                     "verdict_path": fidelity.verdict_path(pr),
@@ -4938,6 +5243,8 @@ def _run_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_
                     "rounds": [], "rounds_completed": 0,
                     "backlog_issue_numbers": [],
                     "diff_id": diff_id, "own_id": own_id, "plan_hash": plan_hash, **delta_info}
+    if delta_info.get("carry_reason") == "anchor-per-file-match":
+        res.reused_from["fidelity"] = delta_info["carried_from"]
     # Shadow-mode arming record (procedure 6f). Set after the wholesale replacement above;
     # nothing on the verdict, remediation or arming path reads it.
     res.fidelity["shadow"] = (
@@ -6623,7 +6930,9 @@ def _settle_pause_marker(res: RunResult, rc: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mode", choices=["replay", "isolated"], default="replay")
+    ap.add_argument("--mode", choices=["replay", "isolated", "prefire-review"], default="replay")
+    ap.add_argument("--dispositions", help="prefire-review only: JSON list of "
+                                           "{path, line, action: fixed|declined, reason}")
     ap.add_argument("--fixture", help="fixture.json path (replay mode)")
     ap.add_argument("--worktree", help="git worktree path (isolated mode)")
     ap.add_argument("--out", default="out/run")
@@ -6646,6 +6955,8 @@ def main() -> int:
                          "CI to settle, and run ci-fix alone on a red check other than "
                          "human-signoff; never review, never arm; otherwise run normally")
     args = ap.parse_args()
+    if args.mode == "prefire-review":
+        return _run_prefire_review(args)
     if args.live and args.mode != "isolated":
         ap.error("--live is only valid with --mode isolated")
     if args.plan and args.mode != "isolated":

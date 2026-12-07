@@ -9,7 +9,8 @@
 #   bin/backlog new <label> <title> <body>
 #                                        files under the per-PR cap of 3 (4th+ fold into one roll-up issue)
 #                                        <body> must start with the origin PR URL, cite a
-#                                        file:line, and exceed 100 characters.
+#                                        file:line whose path holds a / or a file extension,
+#                                        and exceed 100 characters.
 #   bin/backlog for-pr <pr-url>          open issues whose body starts with <pr-url>
 #   bin/backlog close <n> <reason>       gh issue close <n> -c "<reason>"
 #   bin/backlog attach <n> <file>        post <file> as a comment on issue <n>; a re-run edits
@@ -56,6 +57,10 @@ HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tools/postplan-har
 PR_URL_RE='^https://github\.com/a-jay85/IBL5/pull/[0-9]+'
 PR_URL_EXACT_RE='^https://github\.com/a-jay85/IBL5/pull/[0-9]+$'
 FILE_LINE_RE='[a-zA-Z0-9_./-]+:[0-9]+'
+# validate_body only: a slash-free location must end in one of these file extensions.
+# Host suffixes (net, com, io) stay out on purpose. bin/lib/burndown.sh keeps its own
+# tracked-path filter on FILE_LINE_RE matches.
+LOCATION_EXT_RE='\.(php|phtml|inc|py|go|c|h|cc|cpp|hpp|asm|rs|rb|js|mjs|cjs|jsx|ts|tsx|vue|sh|bash|zsh|awk|jq|sql|md|txt|yml|yaml|toml|json|json5|jsonl|neon|ini|conf|cfg|env|example|xml|plist|html|htm|css|scss|tailwind|svg|csv|tsv|log|lock|diff|patch|golden|expected|out|lge|sch|rec|mod|sha256|paths|schema|gitkeep|gitconfig|gitignore|gitattributes|dockerignore|htaccess)$'
 BODY_MIN_LEN=101
 
 # validate_body <body>: print the first failed rule to stderr and return 1.
@@ -70,12 +75,14 @@ validate_body() {
         printf 'new: body must start with an origin PR URL (https://github.com/a-jay85/IBL5/pull/N)\n' >&2
         return 1
     fi
-    # A match counts only if its path part has a letter: 01:44 and 3.56:1 name no file.
-    # The T in an ISO-8601 stem (2026-12-01T01, T01) does not count, so those are dropped.
+    # A match counts only if its path part names a file: it holds a / or ends in a
+    # LOCATION_EXT_RE extension. A leading // is a URL authority (//localhost:8080), so it
+    # is dropped. That rejects hosts (db:3306, iblhoops.net:50000) and times (UTC-05:00,
+    # pm-4:00, 2026-12-01T01). The path must also have a letter: 1/2:30 names no file.
     paths="$(grep -oE -- "$FILE_LINE_RE" <<< "$body" | sed 's/:[0-9]*$//' \
-        | grep -vE '^([0-9]{4}-[0-9]{2}-[0-9]{2})?[Tt][0-9]{2}$')" || paths=''
+        | grep -vE '^//' | grep -iE -e '/' -e "$LOCATION_EXT_RE")" || paths=''
     if ! grep -q '[A-Za-z]' <<< "$paths"; then
-        printf 'new: body needs a file:line location (e.g. bin/backlog:83)\n' >&2
+        printf 'new: body needs a file:line location (a path with a / or a file extension, e.g. bin/backlog:83)\n' >&2
         return 1
     fi
     if [ "${#body}" -lt "$BODY_MIN_LEN" ]; then
@@ -95,7 +102,8 @@ Usage: bin/backlog [--dry-run] <subcommand> [args...]
                         File an issue under the per-PR cap of 3 (the 4th and later
                         fold into one roll-up issue). <body> must start with the
                         origin PR URL (https://github.com/a-jay85/IBL5/pull/N), cite
-                        a file:line, state a failure scenario, and exceed 100 chars
+                        a file:line whose path holds a / or a file extension, state
+                        a failure scenario, and exceed 100 chars
   for-pr <pr-url>       List open issues filed from <pr-url> (body starts with it)
   close <n> <reason>    Close issue #<n> with a comment
   attach <n> <file>     Post <file> (a research report) as a comment on issue #<n>.

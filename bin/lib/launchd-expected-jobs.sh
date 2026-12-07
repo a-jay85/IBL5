@@ -19,8 +19,9 @@
 #                 "Not listed" is healthy only when the phase is CONFIRMED
 #                 as something else. Unknown phase => not exempt.
 #                 No job uses this mode now (sim-recap-poll was retired).
-LEJ_EXPECTED_JOBS='com.ibl5.approve-click-tick standard
-com.ibl5.automouse standard
+# Any non-phase-gated label that is not listed is healthy while a loaded
+# <label>-rearm-<epoch> job with a future epoch exists (bin/automouse/run --disarm).
+LEJ_EXPECTED_JOBS='com.ibl5.automouse standard
 com.ibl5.automouse-morning-digest standard
 com.ibl5.backups-sync standard
 com.ibl5.bug-bot keepalive

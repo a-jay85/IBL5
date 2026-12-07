@@ -878,9 +878,48 @@ _cf_unpublished() {
     git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || _cf_prc=$?
     [ "$_cf_prc" = 1 ]
 }
+# Terminal word of the run in $LOG: result.json under harness-run-dir= wins, else terminal= on
+# the first RESULT: line. Empty when neither names one. The outcome classifier reads it too.
+_ppf_log_terminal() {
+    local _ppf_rd _ppf_t=""
+    _ppf_rd=$(grep -m1 'harness-run-dir=' "$LOG" 2>/dev/null \
+        | grep -o 'harness-run-dir=[^[:space:]]*' | cut -d= -f2 || true)
+    if [ -n "$_ppf_rd" ] && [ -f "$_ppf_rd/result.json" ]; then
+        _ppf_t=$(python3 -c \
+            'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("terminal",""))' \
+            "$_ppf_rd/result.json" 2>/dev/null || true)
+    fi
+    [ -n "$_ppf_t" ] || _ppf_t=$(grep -m1 '^RESULT:' "$LOG" 2>/dev/null \
+        | grep -o 'terminal=[a-z-]*' | cut -d= -f2 || true)
+    printf '%s' "$_ppf_t"
+}
+# rc 0 only when origin/<branch> holds the bot's fix: either the fix commit (HEAD when the
+# re-fire started), or a HEAD the re-fire published (on origin now, not reachable from
+# _cf_origin0). The second covers a re-fire that rebased the fix before pushing it. A probe
+# error answers "not published".
+_cf_fix_published() {
+    local _cf_br _cf_prc=0
+    [ -n "$_cf_fix_sha" ] || return 1
+    _cf_br=$(git -C "$CF_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    git -C "$CF_WT" merge-base --is-ancestor "$_cf_fix_sha" "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 && return 0
+    [ -n "$_cf_origin0" ] || return 1
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "refs/remotes/origin/$_cf_br" >/dev/null 2>&1 || return 1
+    git -C "$CF_WT" merge-base --is-ancestor HEAD "$_cf_origin0" >/dev/null 2>&1 || _cf_prc=$?
+    [ "$_cf_prc" = 1 ]
+}
+# rc 0 only on positive proof the re-fire landed the fix: an exit-0, non-DECLINED run whose
+# terminal is a shipped, held or rebased word (the classifier's words), or a published fix.
+_cf_refire_proved() {
+    if [ "$RC" = 0 ] && [[ "$_cf_first" != 'RESULT: post-plan DECLINED'* ]]; then
+        case "$(_ppf_log_terminal)" in
+            shipped-armed|already-shipped|shipped-held|rebased-held) return 0 ;;
+        esac
+    fi
+    _cf_fix_published
+}
 # Conflict autofix: one bounded postplan-fix --headless per (PR, head SHA), then one re-fire.
 # Gated on _hr_run = 0, so a runner takes at most one follow-up (the ceiling relies on it).
-_cf_ran=0 _cf_fixed=0 _cf_word="" _cf_rc=0 _cf_head0=""
+_cf_ran=0 _cf_fixed=0 _cf_word="" _cf_rc=0 _cf_head0="" _cf_fix_sha=""
 _cf_first=$(grep -m1 '^RESULT:' "$LOG" 2>/dev/null || true)
 if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
    && grep -qE 'rebase conflict|rebase-conflict:' <<< "$_cf_first"; then
@@ -912,6 +951,7 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 cp "$LOG" "$LOG.conflict"
                 _cf_refire_rc=0
                 _cf_origin0=$(_cf_origin_sha)
+                _cf_fix_sha=$(git -C "$CF_WT" rev-parse HEAD 2>/dev/null || true)
                 # --conflict-head0 lets post-plan-now skip its pre-launch wt-sync merge while GitHub still
                 # holds the pre-fix head; that merge would replay the conflict just fixed. The
                 # fix is a new tree, so a rebase-only PR re-fires with --state-changed (what
@@ -940,14 +980,18 @@ if [ "$CONFLICT_FIX_ARG" = 1 ] && [ "$_hr_run" = 0 ] && [ "$RC" != 124 ] \
                 elif grep -qF '(presync DIVERGED-DIRTY)' <<< "$_cf_first"; then
                     _cf_word=gave-up-refire-dirty
                     _cf_restore
-                elif { [ "$RC" != 0 ] || [[ "$_cf_first" == 'RESULT: post-plan DECLINED'* ]]; } \
-                     && _cf_unpublished; then
+                elif _cf_refire_proved; then
+                    _cf_fixed=1
+                elif _cf_unpublished; then
                     # The run ended without pushing the fix. Left on disk, the next run stops
                     # on DIVERGED-CONFLICT with no RESULT line. The attempt record blocks a loop.
                     _cf_word=gave-up-refire-unshipped
                     _cf_restore
                 else
-                    _cf_fixed=1
+                    # No proof the fix landed, and origin moved during the re-fire. A reset
+                    # could drop a commit the re-fire made, so keep the tree and report it.
+                    _cf_word=gave-up-refire-unproven
+                    echo "post-plan-fleet: conflict-fix-restore-skipped=origin-moved" >> "$LOG"
                 fi
             elif [ "$_cf_rc" = 0 ] && [ "$_cf_word" = clean ]; then
                 # A clean merge writes no pre-merge manifest, so the harness would run no
@@ -1191,9 +1235,13 @@ ${DM_NEXT}" ;;
 Fix: ${DM_NEXT}" ;;
     esac
     # A bot conflict fix that ran and gave up says so first; the paste line below is unchanged.
-    local cf_line=""
+    local cf_line="" cf_restore_note=""
     if [ "$_cf_ran" = 1 ] && [ "$_cf_fixed" = 0 ]; then
-        cf_line="Bot conflict fix gave up (${_cf_word}); worktree restored to ${_cf_restored:-unchanged}.
+        # Name a restore only when one happened.
+        if [ -n "$_cf_restored" ]; then
+            cf_restore_note="; worktree restored to ${_cf_restored}"
+        fi
+        cf_line="Bot conflict fix gave up (${_cf_word})${cf_restore_note}.
 "
     fi
     local closes_line=""
@@ -1223,13 +1271,6 @@ Or paste this to have Claude fix it:
 ${fix_cmd}"
     fi
     ljob_dm_send post-plan-fleet "$msg" ${dm_error:+"$dm_error"}
-    # The held text DM above goes first and always. A button DM that fails never suppresses it.
-    local _ppf_approve
-    # This code runs from a /tmp runner file, so BASH_SOURCE points at /tmp. Use $ROOT.
-    _ppf_approve="$ROOT/bin/approve-click-tick"
-    if [ "$verdict" = "HELD" ] && [ -x "$_ppf_approve" ]; then
-        "$_ppf_approve" --send-button="$PR" >/dev/null 2>&1 || true
-    fi
 }
 # Derive outcome word for pr-cycle summary and write to LOG BEFORE releasing the
 # slot. pr-cycle --wait returns when the live label disappears; the LOG must be fully
@@ -1243,17 +1284,7 @@ if [ "$RC" = 124 ]; then
     _ppf_outcome="timed-out"
     _ppf_reason="timeout"
 else
-    _ppf_run_dir=$(grep -m1 'harness-run-dir=' "$LOG" 2>/dev/null \
-        | grep -o 'harness-run-dir=[^[:space:]]*' | cut -d= -f2 || true)
-    _ppf_terminal=""
-    if [ -n "$_ppf_run_dir" ] && [ -f "$_ppf_run_dir/result.json" ]; then
-        _ppf_terminal=$(python3 -c \
-            'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("terminal",""))' \
-            "$_ppf_run_dir/result.json" 2>/dev/null || true)
-    fi
-    # result.json is authoritative; the RESULT: line is the fallback when it is absent.
-    [ -n "$_ppf_terminal" ] || _ppf_terminal=$(printf '%s\n' "$_ppf_result" \
-        | grep -o 'terminal=[a-z-]*' | cut -d= -f2 || true)
+    _ppf_terminal=$(_ppf_log_terminal)
     case "$_ppf_terminal" in
         rebased-held)
             _ppf_outcome="rebased"

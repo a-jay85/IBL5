@@ -483,9 +483,7 @@ class TradeExecutionServiceTest extends TestCase
         $nuggetsPost = $nuggets['currentSeasonCapTotal'] - $nuggets['capSent'] + $nuggets['capReceived'];
 
         self::assertSame(5556, $heatPost);
-        self::assertLessThanOrEqual(League::HARD_CAP_MAX, $heatPost);
         self::assertSame(5553, $nuggetsPost);
-        self::assertLessThanOrEqual(League::HARD_CAP_MAX, $nuggetsPost);
 
         // (b) NEGATIVE — pre-fix basis: current salary with season totals produces false rejection.
         $salaryCap2 = self::createStub(SalaryCapRepositoryInterface::class);

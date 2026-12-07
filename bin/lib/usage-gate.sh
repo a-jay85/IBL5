@@ -48,8 +48,12 @@ usage_zone_pct() {  # <json>
 # While it is in force and usage is below 100%, usage_zone says normal and
 # usage_pace_verdict says go, so the weekly drain and stop zones and the pace line
 # stop braking. At 100% or more usage_zone says stop anyway.
+# IBL5_USAGE_BURN_DEADLINE_OFF=1 makes this caller ignore the file. bin/burndown-loop
+# exports it, so the loop and its batches keep the weekly limits while the file lifts
+# them for every other session.
 usage_burn_deadline() {
     local f d rs now="${2:-}"
+    [ "${IBL5_USAGE_BURN_DEADLINE_OFF:-}" = 1 ] && return 0
     case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
     f="$(usage_state_dir)/burn-deadline"
     [ -r "$f" ] || return 0
@@ -477,17 +481,18 @@ usage_marker_set_stuck() {
     return 1
 }
 
-# usage_marker_reset_runaway <sid> [acct_fp]: zero the resume counter and clear the
-# stuck flag. A non-empty acct_fp is recorded as reset_acct, the account the cap was
-# last cleared for. The marker's own acct_fp is left alone: the switch fast-resume
-# still reads it.
+# usage_marker_reset_runaway <sid> [acct_fp] [resets_at]: zero the resume counter and
+# clear the stuck flag. A non-empty acct_fp is recorded as reset_acct, the account the
+# cap was last cleared for. A non-empty resets_at is recorded as reset_window, so the
+# coordinator clears the cap once per usage window. The marker's own acct_fp is left
+# alone: the switch fast-resume still reads it.
 usage_marker_reset_runaway() {
     usage_valid_sid "${1:-}" || return 1
     local f tmp
     f="$(usage_markers_dir)/$1.json"
     tmp="$f.tmp.$$"
     [ -s "$f" ] || return 1
-    if jq --arg a "${2:-}" '.resume_count = 0 | del(.stuck, .stuck_reason) | if $a != "" then .reset_acct = $a else . end' "$f" 2>/dev/null > "$tmp" && mv "$tmp" "$f"; then
+    if jq --arg a "${2:-}" --arg w "${3:-}" '.resume_count = 0 | del(.stuck, .stuck_reason) | if $a != "" then .reset_acct = $a else . end | if $w != "" then .reset_window = $w else . end' "$f" 2>/dev/null > "$tmp" && mv "$tmp" "$f"; then
         return 0
     fi
     rm -f "$tmp"

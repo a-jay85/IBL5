@@ -294,6 +294,36 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# T7b: automouse absent, a future re-arm job is loaded → exempt, exit 0
+# ---------------------------------------------------------------------------
+healthy_fixture T7b
+grep -v $'\tcom.ibl5.automouse$' "$CASE/launchctl.out" > "$CASE/launchctl.out.tmp"
+mv "$CASE/launchctl.out.tmp" "$CASE/launchctl.out"
+printf -- '-\t0\tcom.ibl5.automouse-rearm-1796576445\n' >> "$CASE/launchctl.out"
+LAUNCHD_HEALTH_NOW_EPOCH=1796500000 run_checker
+if [ "$RC" -eq 0 ] \
+    && ! grep -q 'FAIL: missing:com.ibl5.automouse$' <<< "$OUT" \
+    && grep -q 'INFO.*exempt:com.ibl5.automouse (disarmed on purpose; com.ibl5.automouse-rearm-1796576445' <<< "$OUT"; then
+    ok T7b
+else
+    fail T7b "rc=$RC out=$(printf '%s' "$OUT")"
+fi
+
+# ---------------------------------------------------------------------------
+# T7c: automouse absent, the re-arm job's time has passed → PROBLEM
+# ---------------------------------------------------------------------------
+healthy_fixture T7c
+grep -v $'\tcom.ibl5.automouse$' "$CASE/launchctl.out" > "$CASE/launchctl.out.tmp"
+mv "$CASE/launchctl.out.tmp" "$CASE/launchctl.out"
+printf -- '-\t0\tcom.ibl5.automouse-rearm-1796576445\n' >> "$CASE/launchctl.out"
+LAUNCHD_HEALTH_NOW_EPOCH=1796600000 run_checker
+if [ "$RC" -eq 1 ] && grep -q 'FAIL: missing:com.ibl5.automouse' <<< "$OUT"; then
+    ok T7c
+else
+    fail T7c "rc=$RC out=$(printf '%s' "$OUT")"
+fi
+
+# ---------------------------------------------------------------------------
 # T8: sim-recap-poll absent, db-query exits 3, empty phase → "phase unknown"
 # ---------------------------------------------------------------------------
 phase_gated_fixture T8

@@ -118,13 +118,6 @@ $app->getContainer()->set('api.controllerFactory', static function (): \Closure 
             );
         }
 
-        if ($controllerClass === \Api\Controller\ReactionController::class) {
-            return new \Api\Controller\ReactionController(
-                new \BugPipeline\BugReportRepository($db),
-                new \Api\Repository\ApiKeyRepository($db)
-            );
-        }
-
         if ($controllerClass === \Api\Controller\SourceUpdatedController::class) {
             return new \Api\Controller\SourceUpdatedController(
                 new \BugPipeline\BugReportRepository($db),

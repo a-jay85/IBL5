@@ -197,35 +197,6 @@ class BugReportClaimRepositoryTest extends DatabaseTestCase
         self::assertNotNull($row['last_gm_reply_at']);
     }
 
-    // ── advanceOnApproval ──────────────────────────────────────────────────────
-
-    public function testAdvanceOnApprovalReturnsFalseWhenNoMatch(): void
-    {
-        self::assertFalse($this->repo->advanceOnApproval('999999999999999999'));
-    }
-
-    public function testAdvanceOnApprovalNullsApprovalMessageAndReturnsTrueOnAwaitingAjay(): void
-    {
-        $id = $this->insertBugReport([
-            'status'              => 'awaiting_ajay',
-            'approval_message_id' => self::APPROVAL,
-        ]);
-        self::assertTrue($this->repo->advanceOnApproval(self::APPROVAL));
-        $row = $this->fetchBugReport($id);
-        self::assertNotNull($row);
-        self::assertNull($row['approval_message_id']);
-        self::assertSame('awaiting_ajay', $row['status']);
-    }
-
-    public function testAdvanceOnApprovalReturnsFalseWhenStatusIsNotAwaitingAjay(): void
-    {
-        $this->insertBugReport([
-            'status'              => 'queued',
-            'approval_message_id' => self::APPROVAL,
-        ]);
-        self::assertFalse($this->repo->advanceOnApproval(self::APPROVAL));
-    }
-
     // ── claimNextHuntable (pre-impl characterization pins) ─────────────────────
 
     public function testClaimNextHuntableSkipsUnclassifiedRow(): void

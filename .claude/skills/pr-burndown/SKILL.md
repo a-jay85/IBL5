@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 ---
 
 # /pr-burndown
@@ -48,7 +48,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   about it. Name it in the reply as unread, and the next run tries again.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
-  UI PR, run `gh pr edit <N> --add-label human-approved`.
+  UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
 - Do not arm a PR this run did not fix.
 - The fix job never fires post-plan, never waits on a post-plan verdict and never opens an
   interactive repair run.

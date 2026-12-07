@@ -46,7 +46,7 @@ SURFACE_PATHS = (FIDELITY_PATH, AGENT_PATH) + tuple(fidelity.PROCEDURE_PATHS)
 SCORE_RE = re.compile(r"^fidelity-eval v=([0-9a-f]{12}) c=([0-9a-f]{12}) caught=(\d+)/(\d+) passed=(\d+)/(\d+) degraded=(\d+)$")
 
 IDENTITY_ARGS = ("-c", "user.name=fidelity-eval", "-c", "user.email=eval@example.invalid",
-                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null")
+                 "-c", "commit.gpgsign=false")
 # bin/check-engine-freeze bans these tokens outside engine/, so mine skips a PR that has one.
 DECOMPILE_TOKEN_RE = re.compile(
     r"(?:FUN|DAT|LAB)_[0-9A-Fa-f]{6,}|decompiled\.c|jsb560_decompile[d]|00_MASTER_REFERENCE\.md"

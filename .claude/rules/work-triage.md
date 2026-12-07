@@ -1,6 +1,6 @@
 ---
 description: Ad-hoc vs. /plan triage, the safety mirror, and edit routing.
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 ---
 
 # Work Triage Rule
@@ -47,7 +47,7 @@ One sweep, one agent. Independent chunks get one agent each, in one message. A c
 
 Hooks deny these, and each deny message gives the route: 5+ distinct files in one turn (`plan-gate-edit.sh` Check 1), inline `Skill(plan)` (`skill-gate.sh`), and waits on job files or post-plan runs (`wait-guard.py`). Detail: `work-triage-detail.md` §§ Hard trigger, `/plan` verdict routing.
 
-Never poll on the main thread. Use `run_in_background: true` + Monitor, or a ScheduleWakeup timed to the finish. When the wait ends in an owner step, a detached script follows up. Name the completion signal first; file mtime or size is never one (`work-triage-detail.md` § The readiness predicate).
+Never poll on the main thread. Use `run_in_background: true` + Monitor, or a ScheduleWakeup timed to the finish. Name the completion signal first; file mtime or size is never one (`work-triage-detail.md` § The readiness predicate).
 
 ## Calibration
 

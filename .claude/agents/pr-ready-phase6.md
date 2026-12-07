@@ -2,7 +2,7 @@
 name: pr-ready-phase6
 description: Opus 5.5 plan-fidelity reviewer for /pr-ready Phase 6. Spawned once per run by name. It writes a verdict file and never edits repo files.
 model: claude-opus-5-5
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 disallowedTools: Agent, Edit, NotebookEdit, EnterWorktree, ExitWorktree, Skill, EnterPlanMode, ExitPlanMode
 ---
 
@@ -119,7 +119,7 @@ in this review.
    `owner: "<verbatim words>"`, and each bug in that code is its own untagged `[BLOCKING]`
    bullet, as `_plan-fidelity-review.md` check 3a specifies. A finding for a change the
    PR body's kept-unplanned block already lists repeats that bullet's title text verbatim
-   and stays `[BLOCKING]`, as check 3a also specifies.
+   and stays `[BLOCKING]`, as check 3a also specifies. The severity
    marker sits on the top-level bullet line only. A nested bullet, a `####` sub-heading,
    or a `**Finding N:**` continuation under that bullet inherits its marker and carries
    none of its own. The marker and the verdict word must agree: `NOT READY` has at least

@@ -108,7 +108,6 @@ class PlayerMenuView
     public static function render(int $playerID, ?int $currentPageType = null, ?array $colorScheme = null): string
     {
         $groups = self::getMenuGroups();
-        $activePageType = $currentPageType ?? PlayerPageType::OVERVIEW;
         $shortLabels = self::getShortLabels();
 
         // Team color CSS custom properties for accent coloring
@@ -127,7 +126,7 @@ class PlayerMenuView
                     <?php foreach ($pageTypes as $pageType):
                         $labelKey = self::getLabelKey($pageType);
                         $label = $shortLabels[$labelKey] ?? PlayerPageType::getDescription($pageType);
-                        $isActive = $activePageType === $pageType;
+                        $isActive = $currentPageType === $pageType;
                     ?>
                     <a href="<?= \Security\HtmlSanitizer::e(PlayerPageType::getUrl($playerID, $pageType)) ?>" class="plr-nav__pill<?= $isActive ? ' plr-nav__pill--active' : '' ?>"><?= \Security\HtmlSanitizer::e($label) ?></a>
                     <?php endforeach; ?>
@@ -139,7 +138,7 @@ class PlayerMenuView
                 <optgroup label="<?= \Security\HtmlSanitizer::e($groupName) ?>">
                     <?php foreach ($pageTypes as $pageType):
                         $label = PlayerPageType::getDescription($pageType);
-                        $isActive = $activePageType === $pageType;
+                        $isActive = $currentPageType === $pageType;
                     ?>
                     <option value="<?= \Security\HtmlSanitizer::e(PlayerPageType::getUrl($playerID, $pageType)) ?>" <?= $isActive ? 'selected' : '' ?>><?= \Security\HtmlSanitizer::e($label) ?></option>
                     <?php endforeach; ?>

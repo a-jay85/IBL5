@@ -919,7 +919,7 @@ launch_skip_fixers() {
     [ -f "${RUN_START_MARK:-}" ] || return 0
     # shellcheck source=../lib/launchd-job.sh
     . "$SELF_DIR/../lib/launchd-job.sh"
-    local fx="$NIGHTLY_DIR/skip-fixer" f slug stamp runner label flog fresh class c attempts
+    local fx="$NIGHTLY_DIR/skip-fixer" f slug stamp runner label flog fresh class c attempts outcome run_dir
     mkdir -p "$fx/launched"
     sweep_dead_fixers "$fx" "$mode" || true
     while IFS= read -r f; do
@@ -942,7 +942,15 @@ launch_skip_fixers() {
         for c in "$fx/launched/$slug".*; do
             [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] || continue
             # A class c fixer only logs, so its claim spends no attempt.
-            [ "$(cat "$c.outcome" 2>/dev/null || true)" = c ] && continue
+            outcome=$(cat "$c.outcome" 2>/dev/null || true)
+            [ "$outcome" = c ] && continue
+            # These outcomes can also end a fixer before its session. The fixer writes
+            # base.sha just before the session, so a run dir without it spent no attempt.
+            case "$outcome" in
+                paused | a | superseded)
+                    run_dir=$(cat "$c.run" 2>/dev/null || true)
+                    [ -d "$run_dir" ] && [ ! -e "$run_dir/base.sha" ] && continue ;;
+            esac
             attempts=$((attempts + 1))
         done
         if [ "$attempts" -ge 2 ]; then

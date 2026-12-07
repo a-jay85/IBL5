@@ -11,15 +11,23 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // freeThrowTextDraws makes JSB's two play-by-play draws for that attempt.
 func shootFreeThrows(shooter onCourt, n int, r *rng.RNG) int {
 	value := shotValueFT(shooter.FTP)
-	fatigue := fatigueFactor(shooter.energy) // live energy (inert under current curve)
 	made := 0
 	for i := 0; i < n; i++ {
-		if rollMake(value, fatigue, r) {
+		if freeThrowMade(value, shooter.energy, r) {
 			made++
 		}
 		freeThrowTextDraws(r)
 	}
 	return made
+}
+
+// freeThrowMade resolves one free-throw attempt (parity row pl-0040). It takes
+// the attempt's per-mille make value and the shooter's live current energy,
+// scales the value by fatigueFactor(energy), and makes one randInt(1000) draw.
+// The attempt is made when the scaled value is at least the draw. It takes no
+// other draw and changes no state.
+func freeThrowMade(value float64, energy int, r *rng.RNG) bool {
+	return rollMake(value, fatigueFactor(energy), r)
 }
 
 // freeThrowTextDraws ports the RNG use of the routine JSB runs right after each

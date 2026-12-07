@@ -131,6 +131,11 @@ done
 eq "F13: trailing issue groups resolve" "$(freeze_plan_issues "$T/plans/012-foo-bar-2172-2183.md")" $'2172\n2183'
 eq "F13: -v2 is not an issue" "$(freeze_plan_issues "$T/plans/012-thing-v2.md")" ""
 eq "F13: -part-2 is not an issue" "$(freeze_plan_issues "$T/plans/012-foo-part-2.md")" ""
+for f in 010-jsb-parity-route-pl-0035-202612070247.md jsb-parity-route-pl-0007.md; do
+    printf '# Plan\n' > "$T/plans/$f"
+done
+eq "F13: route row id and timestamp are not issues" "$(freeze_plan_issues "$T/plans/010-jsb-parity-route-pl-0035-202612070247.md")" ""
+eq "F13: route name with row id only is not an issue" "$(freeze_plan_issues "$T/plans/jsb-parity-route-pl-0007.md")" ""
 
 # F14: a multi-issue plan parks only when every issue is frozen.
 labels 2172 bug dev-efficiency

@@ -77,7 +77,8 @@ freeze_issue_check() {
 
 # freeze_plan_issues <plan-file>: backlog issue numbers, one per line. Reads the
 # "## Backlog issues" section; a plan without that section falls back to trailing
-# 3+ digit groups of its file name (NNN-slug-2172-2183.md gives 2172 and 2183).
+# 3+ digit groups of its file name (NNN-slug-2172-2183.md gives 2172 and 2183); only
+# groups of 3 to 6 digits with no leading zero count, so row ids (0035) and 12-digit timestamps are not issues.
 freeze_plan_issues() {
     local f="$1" name
     if grep -q '^## Backlog issues[[:space:]]*$' "$f" 2>/dev/null; then
@@ -86,7 +87,7 @@ freeze_plan_issues() {
         return 0
     fi
     name="$(basename "$f" .md)"
-    printf '%s\n' "$name" | grep -oE '(-[0-9]{3,})+$' | tr '-' '\n' | grep -E '^[0-9]+$' || true
+    printf '%s\n' "$name" | grep -oE '(-[0-9]{3,})+$' | tr '-' '\n' | grep -E '^[1-9][0-9]{2,5}$' || true
 }
 
 # freeze_plan_check <plan-file>: 0 when every resolved issue is frozen (prints one

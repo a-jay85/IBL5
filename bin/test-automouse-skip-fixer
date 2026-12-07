@@ -228,7 +228,6 @@ fx_setup() {
     mkdir -p "$MAINR/bin/lib" "$MAINR/bin/automouse" "$MAINR/tools/postplan-harness/harness"
     : > "$MAINR/tools/postplan-harness/harness/__init__.py"
     ln -s "$real/bin/lib/claim-file.sh" "$MAINR/bin/lib/claim-file.sh"
-    mkstub "$MAINR/bin/check-plan-no-loosen" 'echo "no-loosen $*" >> "$FX_T/calls"' "exec \"$real/bin/check-plan-no-loosen\" \"\$@\""
     mkstub "$MAINR/bin/check-plan" 'echo "check-plan $*" >> "$FX_T/calls"' '[ -f "$FX_T/mode.check-plan" ] && . "$FX_T/mode.check-plan"' 'exit 0'
     mkstub "$MAINR/bin/lib/plan-matrix-assertions" \
         'echo "matrix $*" >> "$FX_T/calls"' \
@@ -252,6 +251,8 @@ fx_setup() {
 usage_fetch() { :; }
 usage_zone() { if [ -f "$FX_T/mode.zone" ]; then cat "$FX_T/mode.zone"; else echo normal; fi; }
 EOF
+    # The wrapper checks its own hold with the real arming parser, loaded from MAIN.
+    cp "$real/tools/postplan-harness/harness/"*.py "$MAINR/tools/postplan-harness/harness/"
     cat > "$MAINR/tools/postplan-harness/harness/conformance.py" <<'EOF'
 import os
 import sys
@@ -262,19 +263,16 @@ with open(t + "/calls", "a") as f:
 if os.path.exists(t + "/mode.conformance"):
     sys.exit(1)
 EOF
-    cat > "$MAINR/tools/postplan-harness/harness/fidelity.py" <<'EOF'
-def denied_local_gate_edits(paths):
-    return [p for p in paths if p.startswith("bin/lib/") or p.startswith("tools/postplan-harness/")]
-EOF
     mkdir -p "$MAINR/bin"
     mkstub "$MAINR/bin/post-plan-now" \
-        'echo "post-plan-now $* FIRED_BY=${POSTPLAN_FIRED_BY:-}" >> "$FX_T/calls"' \
+        'echo "post-plan-now $* FIRED_BY=${POSTPLAN_FIRED_BY:-} HEADLESS=${CLAUDE_HEADLESS:-}" >> "$FX_T/calls"' \
+        'prev=""; for a in "$@"; do [ "$prev" != "--plan" ] || cp "$a" "$FX_T/shipped-plan.md"; prev=$a; done' \
         '[ -f "$FX_T/mode.post-plan-now" ] && . "$FX_T/mode.post-plan-now"' \
         'exit 0'
     printf 'x\n' > "$MAINR/bin/foo"
     printf 'y\n' > "$MAINR/bin/bar"
     printf 'a\n' > "$MAINR/.gitignore"
-    printf '*.local\n' >> "$MAINR/.gitignore"
+    printf '*.local\njsb-native/\n' >> "$MAINR/.gitignore"
     git -C "$MAINR" init -q -b master
     git -C "$MAINR" config user.email t@example.invalid
     git -C "$MAINR" config user.name t
@@ -304,6 +302,8 @@ EOF
         '[ -f "$FX_T/mode.claude" ] && . "$FX_T/mode.claude"' \
         'exit 0'
     mkstub "$T/stubs/caffeinate" 'while [ "${1:-}" = "-s" ]; do shift; done' 'exec "$@"'
+    # No case may ever reach the real gh.
+    mkstub "$T/stubs/gh" 'echo "gh $*" >> "$FX_T/calls"' '[ -f "$FX_T/mode.gh" ] && . "$FX_T/mode.gh"' 'exit 0'
     : > "$T/posts"
     : > "$T/notices"
 }
@@ -335,6 +335,20 @@ live_unchanged() {
     check_eq "$1" "${FX_BASE_PLAN}x" "$now"
 }
 plan_is_orig() { live_unchanged "$1"; }
+
+# Read a plan with the parser post-plan arms a PR with: held, triggers exactly `other`.
+held_for_owner() {
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools/postplan-harness" python3 -c 'import sys
+from types import SimpleNamespace
+from harness.planfile import frontmatter_auto_merge_value as v, frontmatter_hold_triggers as t
+from harness.plan_hold_label import plan_holds_for_owner as h
+c = open(sys.argv[1]).read()
+p = SimpleNamespace(found=True, auto_merge_value=v(c), hold_triggers=t(c))
+sys.exit(0 if h(p) and p.hold_triggers == ("other",) else 1)' "$1"
+}
+want_held() { if held_for_owner "$1" 2>/dev/null; then ok "$2"; else bad "$2: $1 does not parse as held for the owner"; fi; }
+head_is_base() { check_eq "$1" "$FX_BASESHA" "$(git -C "$WTD" rev-parse HEAD)"; }
+has_rejected_diff() { if [ -s "$RDIR/rejected.diff" ]; then ok "$1"; else bad "$1: rejected.diff is missing or empty"; fi; }
 
 test_class_a() {
     fx_setup a-judge-hold.txt
@@ -490,15 +504,6 @@ test_head_moved() {
     if grep -qx session <<< "$other_log"; then ok "other branch keeps its commit"; else bad "other branch lost its commit"; fi
 }
 
-test_loosen() {
-    fx_setup
-    fx_claude 'c=$(cat "$PLAN_FILE"); c=${c/"| 1 | Alpha works | PHPUnit | post-impl | \`ibl5/tests/FooTest.php\` |"/}; printf "%s\n" "$c" > "$PLAN_FILE"; fixed'
-    fx_go
-    post_has "no-loosen gate" "post holds no-loosen gate"
-    no_call 'post-plan-now' "no ship"
-    plan_is_orig "plan equals the original"
-}
-
 test_uncommitted() {
     fx_setup
     fx_claude 'add_block; fixed'
@@ -602,7 +607,8 @@ test_work_copy() {
     fx_setup
     fx_claude 'add_block; fixed; cp "$HOME/claude-plans/demo.md" "$FX_T/live.during"'
     fx_go
-    check_eq "live plan unchanged during the session" "${FX_BASE_PLAN}x" "$(cat "$T/live.during"; printf x)"
+    want_held "$T/live.during" "live plan is held during the session"
+    if grep -qF '(note: ok)' "$T/live.during"; then bad "session edit reached the live plan early"; else ok "the live plan has no session edit during the session"; fi
     case "$(sed -n 's/^PLAN_FILE=//p' "$T/prompt")" in
         "$NIGHT/skip-fixer/$SLUG-"*"/work/$SLUG.md") ok "PLAN_FILE sits under the run's work dir" ;;
         *) bad "PLAN_FILE is [$(sed -n 's/^PLAN_FILE=//p' "$T/prompt")]" ;;
@@ -658,14 +664,6 @@ test_no_change() {
     no_call 'post-plan-now' "no ship"
 }
 
-test_scope_passed() {
-    fx_setup
-    fx_claude 'add_block; fixed'
-    fx_go
-    want_call 'no-loosen .*--scope rows:3( |$)' "gate argv holds --scope rows:3"
-    want_call 'no-loosen .*--branch-base origin/master' "gate argv holds --branch-base origin/master"
-}
-
 test_ignored_changed() {
     fx_setup
     fx_claude 'add_block; echo x > "$WORKTREE/x.local"; fixed'
@@ -685,14 +683,6 @@ test_ignored_changed() {
     fx_go
     post_has "ignored files changed" "edit inside ignored dir: post holds ignored files changed"
     no_call 'post-plan-now' "edit inside ignored dir: no ship"
-}
-
-test_baseline_overwrite() {
-    fx_setup
-    fx_claude 'c=$(cat "$PLAN_FILE"); c=${c/"| 1 | Alpha works | PHPUnit | post-impl | \`ibl5/tests/FooTest.php\` |"/}; printf "%s\n" "$c" > "$PLAN_FILE"; cp "$PLAN_FILE" "$(dirname "$(dirname "$PLAN_FILE")")/plan.before.md"; fixed'
-    fx_go
-    post_has "no-loosen gate" "baseline overwrite: the gate still sees the original plan"
-    no_call 'post-plan-now' "baseline overwrite: no ship"
 }
 
 test_lock_held() {
@@ -758,27 +748,12 @@ test_stamp_moved_failure() {
     outcome_is superseded "death: outcome superseded"
 }
 
-test_gate_files() {
-    fx_setup
-    mkdir -p "$WTD/bin/lib"
-    printf 'z\n' > "$WTD/bin/lib/x"
-    git -C "$WTD" add bin/lib/x
-    git -C "$WTD" commit -q -m "gate file"
-    fx_claude 'add_block; fixed'
-    fx_go
-    post_has "needs you (gate files)" "post holds needs you (gate files)"
-    post_has "bin/lib/x" "post names bin/lib/x"
-    no_call 'post-plan-now' "no ship"
-    if cmp -s "$PLANF" "$RDIR/work/$SLUG.md"; then ok "live plan equals the gated work copy"; else bad "live plan differs from the work copy"; fi
-    outcome_is owner-ship "outcome owner-ship"
-}
-
 test_ship_notice() {
     local n_line s_line w_line p_line
     fx_setup
     fx_claude 'add_block; fixed'
     fx_go
-    if grep -q 'shipping a fix' "$T/notices"; then ok "one notice holds shipping a fix"; else bad "no shipping notice"; fi
+    if grep -q 'held for your review' "$T/notices"; then ok "one notice holds held for your review"; else bad "no held notice: $(cat "$T/notices")"; fi
     check_eq "one notice" 1 "$(notices_n)"
     n_line=$(grep -n 'discord-dm' "$T/calls" | cut -d: -f1 | sed -n 1p) || n_line=''
     w_line=$(grep -n '^wt-stack start' "$T/calls" | cut -d: -f1 | sed -n 1p) || w_line=''
@@ -812,6 +787,249 @@ test_no_ship() {
     outcome_is no-ship "outcome no-ship"
     fx_run --no-ship --dry-run "$SLUG"
     check_eq "--no-ship --dry-run exits 2" 2 "$RC"
+}
+
+test_fixed_run_ships_with_owner_hold() {
+    local rc=0 out
+    fx_setup
+    fx_claude 'add_block; fixed'
+    CLAUDE_HEADLESS=1 fx_go
+    outcome_is shipped "outcome is shipped"
+    if grep -qF -- "post-plan-now --auto --plan $PLANF FIRED_BY=skip-fixer" "$T/calls"; then ok "ship argv holds --auto --plan <LIVE>"; else bad "ship argv wrong: $(grep post-plan-now "$T/calls")"; fi
+    if grep -qE '^post-plan-now .* HEADLESS=$' "$T/calls"; then ok "post-plan-now ran with CLAUDE_HEADLESS unset"; else bad "CLAUDE_HEADLESS leaked: $(grep post-plan-now "$T/calls")"; fi
+    if grep -qF 'held for your review' "$T/notices"; then ok "DM says held for your review"; else bad "no held text: $(cat "$T/notices")"; fi
+    if grep -qF 'pulls?q=is%3Apr+head%3A' "$T/notices"; then ok "DM holds the PR search link"; else bad "no PR link: $(cat "$T/notices")"; fi
+    want_held "$T/shipped-plan.md" "the shipped plan parses as held with triggers other"
+    out=$("$ROOT/bin/check-plan" "$T/shipped-plan.md" 2>&1) || rc=$?
+    if [ "$rc" = 0 ]; then ok "the real bin/check-plan passes the shipped plan"; else bad "bin/check-plan exit $rc: $out"; fi
+}
+
+test_hold_replaces_clearable_trigger() {
+    fx_setup
+    fx_claude '{ printf "%s\n" "---" "impl_model: sonnet" "auto_merge: true" "hold_trigger: trace-pinned, security-surface"; sed "1,2d" "$PLAN_FILE"; } > "$PLAN_FILE.new"; mv "$PLAN_FILE.new" "$PLAN_FILE"; add_block; fixed'
+    fx_go
+    outcome_is shipped "outcome is shipped"
+    check_eq "one auto_merge line" 1 "$(grep -c '^auto_merge:' "$T/shipped-plan.md" 2>/dev/null || true)"
+    check_eq "auto_merge is false" "auto_merge: false" "$(grep '^auto_merge:' "$T/shipped-plan.md" 2>/dev/null || true)"
+    want_held "$T/shipped-plan.md" "the session's clearable triggers are replaced by other"
+}
+
+test_superseded_before_install_resets_fixer_commit() {
+    fx_setup
+    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    printf 'touch -h "%s"\n' "$NIGHT/skipped/$SLUG.md" > "$T/mode.check-plan"
+    fx_go
+    outcome_is superseded "outcome superseded"
+    head_is_base "HEAD back at base"
+    has_rejected_diff "rejected.diff holds the fixer commit"
+    live_unchanged "live plan holds the original bytes"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_superseded_after_install_resets_fixer_commit() {
+    local real_mv
+    fx_setup
+    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    # gh runs after the first stamp check, so the next rename is the install.
+    printf ': > "$FX_T/arm-mv"\n' > "$T/mode.gh"
+    real_mv=$(command -v mv)
+    mkstub "$T/stubs/mv" "\"$real_mv\" \"\$@\" || exit \$?" \
+        "if [ -f \"\$FX_T/arm-mv\" ]; then rm -f \"\$FX_T/arm-mv\"; touch -h \"$NIGHT/skipped/$SLUG.md\"; fi" \
+        'exit 0'
+    fx_go
+    outcome_is superseded "outcome superseded"
+    if grep -qF 'live plan is back to its original bytes' "$T/notices"; then ok "the after-install guard stopped it"; else bad "another guard stopped it: $(cat "$T/notices")"; fi
+    head_is_base "HEAD back at base"
+    has_rejected_diff "rejected.diff holds the fixer commit"
+    live_unchanged "live plan holds the original bytes"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_noship_resets_fixer_commit() {
+    fx_setup
+    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    fx_go --no-ship
+    outcome_is no-ship "outcome no-ship"
+    head_is_base "HEAD back at base"
+    has_rejected_diff "rejected.diff holds the fixer commit"
+    live_unchanged "live plan holds the original bytes"
+}
+
+test_gate_file_branch_ships_held() {
+    fx_setup
+    fx_claude 'add_block; mkdir -p "$WORKTREE/bin/lib"; echo z >> "$WORKTREE/bin/lib/x"; fixed'
+    fx_go
+    outcome_is shipped "a fix touching a gate file ships"
+    want_held "$T/shipped-plan.md" "its shipped plan parses as held"
+}
+
+test_open_pr_auto_merge_disabled_before_ship() {
+    local m_line p_line
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf '[ "$2" = list ] && echo 4999\n' > "$T/mode.gh"
+    fx_go
+    m_line=$(grep -nF 'gh pr merge 4999 --repo a-jay85/IBL5 --disable-auto' "$T/calls" | cut -d: -f1 | sed -n 1p) || m_line=''
+    p_line=$(grep -n '^post-plan-now' "$T/calls" | cut -d: -f1 | sed -n 1p) || p_line=''
+    if [ -n "$m_line" ] && [ -n "$p_line" ] && [ "$m_line" -lt "$p_line" ]; then ok "auto-merge turned off before the ship"; else bad "order: merge=$m_line ship=$p_line calls: $(cat "$T/calls")"; fi
+}
+
+test_open_pr_state_unreadable_fails_closed() {
+    fx_setup
+    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed'
+    printf 'exit 1\n' > "$T/mode.gh"
+    fx_go
+    post_has "open PR check" "post holds open PR check"
+    outcome_is failed "outcome failed"
+    no_call 'post-plan-now' "no ship"
+    head_is_base "HEAD back at base"
+    live_unchanged "live plan holds the original bytes"
+}
+
+test_ship_failure_stops_stack() {
+    local rc
+    for rc in 10 9 75 6; do
+        fx_setup
+        fx_claude 'add_block; fixed'
+        printf 'exit %s\n' "$rc" > "$T/mode.post-plan-now"
+        fx_go
+        want_call '^post-plan-now' "exit $rc: the ship was tried"
+        case "$rc" in
+            10|9)
+                want_call '^wt-stack stop' "exit $rc: the stack is stopped"
+                want_held "$PLANF" "exit $rc: the live plan stays held" ;;
+            *) no_call '^wt-stack stop' "exit $rc: the stack is left alone" ;;
+        esac
+    done
+}
+
+# want_main_changed <label>: the run failed on the main checkout and did not ship.
+want_main_changed() {
+    post_has "main checkout changed" "$1: post holds main checkout changed"
+    outcome_is failed "$1: outcome failed"
+    no_call 'post-plan-now' "$1: no ship"
+}
+
+test_main_checkout_changes_fail_fix() {
+    fx_setup
+    echo m1 >> "$MAINR/bin/foo"
+    fx_claude 'add_block; echo m2 >> '"$MAINR"'/bin/foo; fixed'
+    fx_go
+    want_main_changed "second edit to a modified file"
+    fx_setup
+    mkdir -p "$MAINR/udir"
+    echo a > "$MAINR/udir/a"
+    fx_claude 'add_block; echo b > '"$MAINR"'/udir/b; fixed'
+    fx_go
+    want_main_changed "new file in an untracked dir"
+}
+
+test_main_head_fast_forward_ships_local_commit_fails() {
+    fx_setup
+    fx_claude 'add_block; git -C '"$MAINR"' commit -q --allow-empty -m ff && git -C '"$MAINR"' update-ref refs/remotes/origin/master HEAD; fixed'
+    fx_go
+    outcome_is shipped "a HEAD move origin/master contains still ships"
+    fx_setup
+    fx_claude 'add_block; git -C '"$MAINR"' commit -q --allow-empty -m local; fixed'
+    fx_go
+    want_main_changed "local-only commit"
+}
+
+test_git_hook_edit_fails_fix() {
+    local tail
+    for tail in 'fixed' 'fixed; exit 1'; do
+        fx_setup
+        fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; printf "%s\n" "#!/bin/sh" "touch '"$T"'/hook-ran" > '"$MAINR"'/.git/hooks/pre-commit; chmod +x '"$MAINR"'/.git/hooks/pre-commit; '"$tail"
+        fx_go
+        want_main_changed "hook edit ($tail)"
+        if [ -e "$T/hook-ran" ]; then bad "hook edit ($tail): the edited hook ran"; else ok "hook edit ($tail): the edited hook never ran"; fi
+    done
+}
+
+test_killed_run_leaves_live_plan_held() {
+    fx_setup
+    fx_claude 'add_block; fixed; kill -9 "$(cat "$(dirname "$VERDICT_FILE")/pid")"'
+    fx_go
+    want_held "$PLANF" "a killed run leaves the live plan held"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_jsb_native_noise_ignored() {
+    fx_setup
+    fx_claude 'add_block; mkdir -p '"$MAINR"'/jsb-native; echo x > '"$MAINR"'/jsb-native/f; fixed'
+    fx_go
+    outcome_is shipped "a write under jsb-native/ still ships"
+}
+
+test_dry_run_prints_hold_without_old_gate() {
+    fx_setup
+    fx_run --dry-run "$SLUG"
+    check_eq "dry run exits 0" 0 "$RC"
+    if grep -qxF 'WOULD-HOLD: auto_merge: false, hold_trigger: other' <<< "$OUT"; then ok "dry run prints WOULD-HOLD"; else bad "no WOULD-HOLD line: $OUT"; fi
+    if grep -qxF 'WOULD-GATE: plan-matrix-assertions conformance check-plan' <<< "$OUT"; then ok "dry run prints the three gates"; else bad "no WOULD-GATE line: $OUT"; fi
+}
+
+test_gates_move_state() {
+    local mode want
+    while IFS='|' read -r want mode; do
+        fx_setup
+        fx_claude 'add_block; fixed'
+        printf '%s\n' "$mode" > "$T/mode.check-plan"
+        fx_go
+        post_has "$want" "post holds $want"
+        no_call 'post-plan-now' "$want: no ship"
+    done <<'EOF'
+work copy changed during the gates|echo x >> "$1"
+worktree changed during the gates|echo x > late.txt
+HEAD moved during the gates|git commit -q --allow-empty -m gate
+changed during the gates; that copy|echo x >> "$HOME/claude-plans/demo.md"
+EOF
+}
+
+test_judge_manual_row_non_opus() {
+    fx_setup
+    printf 'MANUAL_COUNT=1\n' > "$T/mode.judge"
+    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-sonnet-5-5'
+    fx_go
+    post_has "judge-required" "a manual row on a non-Opus plan needs the judge"
+    no_call '^claude' "no claude"
+}
+
+test_claude_exits_nonzero() {
+    fx_setup
+    fx_claude 'add_block; echo c > "$WORKTREE/c.txt"; fixed; exit 1'
+    fx_go
+    post_has "claude exited nonzero" "post holds claude exited nonzero"
+    no_call 'post-plan-now' "no ship"
+    head_is_base "HEAD at base"
+    live_unchanged "live plan holds the original bytes"
+}
+
+test_dirty_after_lock_wait() {
+    fx_setup
+    # take_lock sources this file after the first clean check, so the tree dirties there.
+    rm "$MAINR/bin/lib/claim-file.sh"
+    printf '. "%s/bin/lib/claim-file.sh"\necho late > "%s/late.txt"\n' "$ROOT" "$WTD" > "$MAINR/bin/lib/claim-file.sh"
+    fx_go
+    post_has "worktree dirty after the lock wait" "post holds worktree dirty after the lock wait"
+    no_call '^claude' "no claude"
+}
+
+test_precheck_row_moved() {
+    fx_setup
+    printf 'UNREALISED-ASSERTION: row 99 \xe2\x80\x94 x\nMATRIX_VERDICT=unrealised\n' > "$T/mode.matrix-live"
+    fx_go
+    post_has "report row 3 is no longer unrealised" "a report row that is now realised stops the fix"
+    no_call '^claude' "no claude"
+}
+
+test_dead_lock_reclaimed() {
+    fx_setup
+    mkdir -p "$NIGHT/skip-fixer/run.lock"
+    bash -c 'echo $$' > "$NIGHT/skip-fixer/run.lock/owner"
+    fx_claude 'add_block; fixed'
+    fx_go
+    outcome_is shipped "a lock whose owner is dead is taken over"
 }
 
 test_claim_files() {
@@ -898,11 +1116,12 @@ EOF
     local envs=(HOME="$HKHOME" ROOT="$ROOT" HK_T="$T" HK_SELF="$HKSELF" HK_NIGHT="$NIGHT" LAUNCHCTL_CMD="$T/launchctl" \
         HK_NOTES="${NOTES:-}" HK_OWNED="${OWNED:-0}" HK_SLUGS="${SLUGS:-}" HK_LAUNCH="${LAUNCH:-1}")
     [ -z "${ACCT+x}" ] || [ -z "$ACCT" ] || envs+=(SKIP_FIXER_ACCOUNT_HOME="$ACCT")
+    local drop=()
     case "${MODE-unset}" in
-        unset) ;;
+        unset) drop=(-u AUTOMOUSE_SKIP_FIXER) ;;
         *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
     esac
-    env "${envs[@]}" bash "$T/drv.sh" > "$T/drv.out" 2>&1
+    env ${drop[@]+"${drop[@]}"} "${envs[@]}" bash "$T/drv.sh" > "$T/drv.out" 2>&1
     HKRC=$?
     HKRESULT=$(cat "$T/result" 2>/dev/null || echo none)
 }
@@ -992,6 +1211,14 @@ test_cover_slug() {
     NOTES='- p1: broke
 ' OWNED=1 SLUGS=" p1" LAUNCH=0 hk_run
     check_eq "note for the fixer's slug does not post" 0 "$(hk_posts)"
+    hk_setup || { bad "setup failed"; return; }
+    NOTES='- p10: broke
+' OWNED=1 SLUGS=" p1" LAUNCH=0 hk_run
+    check_eq "an owned p1 does not cover p10" 1 "$(hk_posts)"
+    hk_setup || { bad "setup failed"; return; }
+    NOTES='- p1: broke
+' OWNED=1 SLUGS=" p10" LAUNCH=0 hk_run
+    check_eq "an owned p10 does not cover p1" 1 "$(hk_posts)"
 }
 
 test_error_twin() {
@@ -1049,6 +1276,28 @@ test_attempt_cap() {
     check_eq "no runner" 0 "$(hk_runners)"
     check_eq "no new claim" 2 "$(hk_claims p1)"
     if grep -qF 'two fixer attempts' "$T/log"; then ok "log holds two fixer attempts"; else bad "log lacks the message: $(cat "$T/log")"; fi
+}
+
+test_class_c_claims_spend_no_attempt() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    mkdir -p "$NIGHT/skip-fixer/launched"
+    : > "$NIGHT/skip-fixer/launched/p1.100"
+    : > "$NIGHT/skip-fixer/launched/p1.200"
+    echo c > "$NIGHT/skip-fixer/launched/p1.100.outcome"
+    echo c > "$NIGHT/skip-fixer/launched/p1.200.outcome"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "two class c claims leave room for a runner" 1 "$(hk_runners)"
+}
+
+test_error_report_fallback() {
+    hk_setup || { bad "setup failed"; return; }
+    hk_skip p1
+    rm "$NIGHT/reports/"*-skipped-p1.md
+    cp "$FIX/b-unrealised-gate-header.txt" "$NIGHT/reports/2026-12-02-error-p1.md"
+    touch -t 202601011100 "$NIGHT/reports/2026-12-02-error-p1.md"
+    ACCT=$HKHOME MODE=on hk_run
+    check_eq "an error report alone gets a runner" 1 "$(hk_runners)"
 }
 
 test_launch_fail() {
@@ -1122,8 +1371,8 @@ EOF
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_loosen test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_scope_passed test_ignored_changed test_baseline_overwrite test_lock_held test_stamp_moved test_stamp_moved_failure test_gate_files test_ship_notice test_ship_env test_no_ship test_claim_files"
-GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_launch_fail test_sweep"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_no_ship test_claim_files test_fixed_run_ships_with_owner_hold test_hold_replaces_clearable_trigger test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships_held test_open_pr_auto_merge_disabled_before_ship test_open_pr_state_unreadable_fails_closed test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_held test_jsb_native_noise_ignored test_dry_run_prints_hold_without_old_gate test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed"
+GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"
 

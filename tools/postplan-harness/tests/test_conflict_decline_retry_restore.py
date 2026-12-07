@@ -420,9 +420,14 @@ def test_decline_retry_refused_when_restore_write_fails(two_block):
 
 
 def test_unmerged_stages_ignores_sibling_path():
-    listing = ("100644 aaa 1\tf.txt\n100644 bbb 2\tf.txt.bak\n100644 ccc 3\tf.txt\n"
-               "100644 ddd 2\tdir/f.txt\nwarning: not a stage line\n")
+    listing = ("100644 aaa 1\tf.txt\x00100644 bbb 2\tf.txt.bak\x00100644 ccc 3\tf.txt\x00"
+               "100644 ddd 2\tdir/f.txt\x00warning: not a stage line\x00")
     assert _unmerged_stages(listing, "f.txt") == frozenset({1, 3})
+
+
+def test_unmerged_stages_matches_non_ascii_path():
+    listing = "100644 aaa 1\tcaf\u00e9 \"x\".txt\x00100644 bbb 2\tcaf\u00e9 \"x\".txt\x00"
+    assert _unmerged_stages(listing, 'caf\u00e9 "x".txt') == frozenset({1, 2})
 
 
 def test_no_decline_retry_when_retries_exhausted(two_block):

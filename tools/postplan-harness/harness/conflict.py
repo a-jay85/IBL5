@@ -596,9 +596,9 @@ RETRY_RESTORED_NOTE = (
 
 
 def _unmerged_stages(ls_files_u: str, path: str) -> frozenset[int]:
-    """Stage numbers that `git ls-files -u` lists for exactly `path`."""
+    """Stage numbers that `git ls-files -u -z` lists for exactly `path`."""
     stages = set()
-    for line in ls_files_u.splitlines():
+    for line in ls_files_u.split("\0"):
         meta, sep, name = line.partition("\t")
         fields = meta.split()
         if sep and name == path and len(fields) == 3 and fields[2].isdigit():
@@ -613,7 +613,7 @@ def _restore_for_decline_retry(run, *, worktree: str, path: str,
     try:
         if snapshot is None:
             return "no pre-attempt copy of the file"
-        found = _unmerged_stages(run("ls-files", "-u", "--", path), path)
+        found = _unmerged_stages(run("ls-files", "-u", "-z", "--", path), path)
         if found != stages:
             return f"index stages changed: expected {sorted(stages)}, found {sorted(found)}"
         before = {l for l in status_before.splitlines() if _status_path(l) != path}

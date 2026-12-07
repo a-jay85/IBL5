@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 paths: "bin/automouse/**"
 ---
 
@@ -68,7 +68,7 @@ Each phase's cost lands in `reports/YYYY-MM-DD-costs.md` and the sidecar ledger 
 
 ### Skip fixer
 
-After a run, `bin/automouse/skip-classify` sorts each skip. A plan defect with a mechanical fix (class b) goes to `bin/automouse/skip-fixer`, which edits a plan copy, gates it and ships it as a PR held for the owner. Everything else goes to the owner as before. Off switch `AUTOMOUSE_SKIP_FIXER=0`. Gates, limits and tests: `.claude/rules/automouse-workflow-detail.md` § Skip fixer.
+After a run, `bin/automouse/skip-classify` sorts each skip. A plan defect with a mechanical fix (class b) goes to `bin/automouse/skip-fixer`, which edits a plan copy, gates it and ships it as a PR that merges on green CI. Everything else goes to the owner as before. Off switch `AUTOMOUSE_SKIP_FIXER=0`. Gates, limits and tests: `.claude/rules/automouse-workflow-detail.md` § Skip fixer.
 
 ### Startup archival
 

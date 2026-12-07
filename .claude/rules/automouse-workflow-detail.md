@@ -1,6 +1,6 @@
 ---
 description: Automouse workflow detail. The plan autonomy contract (stop_condition and evidence frontmatter), the cost ledger columns, environmental stops and attempt refunds, and the delegate effort trial. Companion to automouse-workflow.md; attaches on the same paths.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 paths: "bin/automouse/**"
 ---
 
@@ -81,15 +81,12 @@ Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINI
 
 After a run ends, `launch_skip_fixers` in `bin/automouse/run` submits one detached launchd job for each plan the run skipped that has a fresh report and no staleness marker. The job runs `bin/automouse/skip-fixer <slug>`. `bin/automouse/skip-classify` sorts the report into a class. Class a is the owner's call and is the default, and its job posts the "needs you" note. Class b is a plan defect, such as a matrix row with no realised check, and only class b starts an Opus session. Class c is the environment, and its job only logs. Decision: `ibl5/docs/decisions/0299-automouse-skip-fixer.md`.
 
-Every fixer fix ships as a PR held for the owner. The wrapper owns the hold, every gate, the commit and the ship call. The Opus session edits a work copy of the plan under the run dir, plus the test files its scope allows.
+Every fixer fix ships as a PR that merges on green CI like any other PR (ADR-0323). The wrapper owns every gate, the commit and the ship call. The Opus session edits a work copy of the plan under the run dir, plus the test files its scope allows. The live plan stays untouched until the install.
 
-1. Before the session, the wrapper writes `auto_merge: false` and `hold_trigger: other` into the live plan.
-2. After the session, it writes the same hold into the work copy, replacing any `hold_trigger` the session wrote.
-3. It runs the matrix realiser, plan conformance and `bin/check-plan` from the main checkout.
-4. It turns off auto-merge on any open PR for the branch. An unreadable PR list fails the fix.
-5. It installs the copy with one rename, checks the hold with the arming parser, and calls `bin/post-plan-now --auto --plan <plan>`.
+1. After the session, the wrapper runs the matrix realiser, plan conformance and `bin/check-plan` from the main checkout.
+2. It installs the copy with one rename and calls `bin/post-plan-now --auto --plan <plan>`.
 
-Each exit before the ship call takes the fixer commit off the branch and puts the original plan back. When the ship call refuses or pauses, the commit and the held plan both stay. The wrapper then stops the worktree stack, except on exit 6 (another run holds it) and exit 75 (replayed later).
+Each exit before the ship call takes the fixer commit off the branch and puts the original plan back. When the ship call refuses or pauses, the commit and the installed plan both stay. The wrapper then stops the worktree stack, except on exit 6 (another run holds it) and exit 75 (replayed later).
 
 The wrapper fails the fix when the session changed the main checkout: tracked or untracked content, a HEAD move outside `origin/master`, a git hook or the local git config.
 

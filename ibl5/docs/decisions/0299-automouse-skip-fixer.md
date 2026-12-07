@@ -1,6 +1,6 @@
 ---
-description: "Automouse skip fixer: a Claude session fixes class-b skipped plans and ships each fix as a PR held for the owner."
-last_verified: 2026-12-06
+description: "Automouse skip fixer: a Claude session fixes class-b skipped plans and ships each fix as a PR that merges on green CI."
+last_verified: 2026-12-07
 ---
 
 # ADR-0299: Automouse skip fixer
@@ -23,16 +23,14 @@ A fixer that edits a plan or its tests can also weaken a check until it passes.
 
 For a qualifying skip, `bin/automouse/skip-fixer` runs one headless Opus session on a work copy of the plan. The wrapper then does the rest itself:
 
-1. It writes `auto_merge: false` and `hold_trigger: other` into the plan.
-2. It commits the session's test edits.
-3. It runs the gates from the main checkout: `bin/lib/plan-matrix-assertions`, plan conformance and `bin/check-plan`.
-4. It turns off auto-merge on any open PR for the branch.
-5. It installs the copy with one rename and checks the installed plan with the same parser that post-plan uses to arm a PR.
-6. It ships with `bin/post-plan-now --auto --plan <plan>`.
+1. It commits the session's test edits.
+2. It runs the gates from the main checkout: `bin/lib/plan-matrix-assertions`, plan conformance and `bin/check-plan`.
+3. It installs the copy with one rename.
+4. It ships with `bin/post-plan-now --auto --plan <plan>`.
 
-The wrapper also holds the live plan before the session starts, so a killed run cannot leave an unheld plan beside fixer edits. Every fixer PR waits for the owner, whatever files it touches.
+The live plan stays untouched until the install, so a killed run leaves no fixer edits beside it. A fixer PR merges on green CI under [ADR-0323](0323-ci-decides-merges.md), like every other PR. A UI diff still waits for the `human-approved` label.
 
-Each exit before the ship call takes the fixer commit off the branch and puts the original plan back. When `bin/post-plan-now` refuses or pauses after the ship call, the commit and the held plan both stay.
+Each exit before the ship call takes the fixer commit off the branch and puts the original plan back. When `bin/post-plan-now` refuses or pauses after the ship call, the commit and the installed plan both stay.
 
 The session must leave the main checkout alone. The wrapper compares the main checkout's tracked and untracked content, its HEAD, its git hooks and its local git config before and after the session, and fails the fix on a change.
 
@@ -50,10 +48,7 @@ Run controls:
 
 ## Alternatives Considered
 
-- **Auto-ship behind a plan-diff gate.** PR #4463 shipped fixes unattended when a script comparing the plan before and after the session found no loosened assertion. Rejected because: 14 of the 27 unresolved review threads on that PR were ways a session could fake a test and still pass the script. A string-level check cannot prove a rewritten assertion is as strong as the original.
-- **Ship without `--auto`.** Rejected because: `--auto` does not decide the hold, so dropping it holds nothing.
-- **Add the `needs-a-human` label.** Rejected because: `.github/workflows/human-signoff.yml` removes that label once its gate passes.
-- **Let the session write the hold.** Rejected because: the session could write a clearable token. The wrapper writes and checks it.
+- **Auto-ship behind a plan-diff gate.** PR #4463 shipped fixes unattended when a script comparing the plan before and after the session found no loosened assertion. Rejected because: 14 of the 27 unresolved review threads on that PR were ways a session could fake a test and still pass the script. A string-level check cannot prove a rewritten assertion is as strong as the original. Fixer PRs still merge without the owner under ADR-0323. The wrapper's own gates and CI decide the merge, and no plan-diff script does.
 - **Let the session classify the skip.** Rejected because: fixtures cannot test a model's choice, and a model errs toward trying.
 - **Tell the session to run the gates.** Rejected because: a session can skip a step. The wrapper runs them.
 - **Hook each `note_skip` call.** Rejected because: it misses disposals made by the post-plan prompt, and it races the runner's worktree cleanup.
@@ -61,8 +56,7 @@ Run controls:
 ## Consequences
 
 - Positive: a skipped plan with a fixable test gap reaches a PR without the owner editing the plan.
-- Negative: owner review load rises by about 2 to 3 PRs a week.
-- Negative: no fixer PR auto-merges. A `pr-second-reviewer` cannot clear the hold, because `other` is outside the clearable tokens in `tools/postplan-harness/harness/armable.py`.
+- Negative: about 2 to 3 more PRs a week merge on CI alone, so a weak fix is caught only by the gates and CI.
 
 ## References
 

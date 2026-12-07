@@ -32,7 +32,7 @@ LIVE="$HOME/claude-plans/$slug.md"
 SKIPPED="$NIGHTLY_DIR/skipped/$slug.md"
 # PLAN is the plan the gates read: the live plan until the work copy exists.
 PLAN=$LIVE
-RUN_DIR=""; WT=""; BASE=""; CAUSE=""; WORK=""; PLAN_SHA=""; PLAN_ORIG=""; LOCKED=0; MOVED_NOTE=""; WORK_SHA=""; COMMITTED=""; SUPERSEDED=0; KEPT_NOTE=""; HELD_SHA=""
+RUN_DIR=""; WT=""; BASE=""; CAUSE=""; WORK=""; PLAN_SHA=""; PLAN_ORIG=""; LOCKED=0; MOVED_NOTE=""; WORK_SHA=""; COMMITTED=""; SUPERSEDED=0; KEPT_NOTE=""
 
 # --no-ship is a rehearsal, so it prints its posts.
 post() {
@@ -224,8 +224,8 @@ check_edit_scope() {
 # Throw the session's work away: keep a copy, then reset the plan's worktree and,
 # when the live plan moved, put the original bytes back.
 # A moved stamp means a newer skip or a requeue owns the plan. Then a commit the wrapper
-# did not make stays, and the live plan changes only if it holds the wrapper's own hold or
-# install. Editing the plan never moves the stamp.
+# did not make stays, and the live plan changes only if it holds the wrapper's own install.
+# Editing the plan never moves the stamp.
 restore() {
     local branch head now
     if stamp_moved; then SUPERSEDED=1; fi
@@ -244,9 +244,6 @@ restore() {
         echo "restore: $WT is off branch $slug; left untouched"
     fi
     now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
-    # The bytes are the wrapper's own pre-session hold. Put the original back, also
-    # when a newer skip or a requeue owns the plan.
-    if [ -n "$HELD_SHA" ] && [ "$now" = "$HELD_SHA" ]; then printf '%s' "$PLAN_ORIG" > "$LIVE"; return 0; fi
     if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
         cp "$LIVE" "$RUN_DIR/plan.moved.md" 2>/dev/null || true
         if [ "$SUPERSEDED" = 1 ] && [ "$now" != "$WORK_SHA" ]; then return 0; fi
@@ -262,55 +259,6 @@ superseded_notice() {
     notify "skip-fixer $slug: fix not shipped; a newer skip or a requeue owns the plan now.$KEPT_NOTE Saved copies are in $RUN_DIR"
     outcome superseded
 }
-# The wrapper holds every fixer PR for the owner (ADR 0299). It sets auto_merge: false
-# and REPLACES hold_trigger with exactly `other`: a clearable, trace-pinned or lane
-# token would let the PR arm without the owner.
-inject_hold() {
-    python3 - "$1" <<'PY'
-import re, sys
-p = sys.argv[1]
-text = open(p, encoding="utf-8").read()
-lines = text.split("\n")
-hold = ["auto_merge: false", "hold_trigger: other"]
-fence = re.compile(r"^---\s*$")
-if lines and fence.match(lines[0]):
-    end = next((i for i in range(1, len(lines)) if fence.match(lines[i])), None)
-    if end is None:
-        sys.exit("inject_hold: unclosed frontmatter")
-    kept = [l for l in lines[1:end] if not re.match(r"^(auto_merge|hold_trigger):", l)]
-    lines = ["---"] + kept + hold + lines[end:]
-else:
-    lines = ["---"] + hold + ["---"] + lines
-out = "\n".join(lines)
-out = re.sub(r"(?ms)^## Automouse Hold Justification\n.*?(?=^## |\Z)", "", out)
-out = out.rstrip("\n") + """
-
-## Automouse Hold Justification
-
-**Category:** intrinsic: a skip-fixer fix rewrites planned rows, and ADR 0299 holds every one for the owner.
-
-**Decision:** Merge if every planned assertion the fixer touched still tests what the plan asked for.
-
-**Discharged by matrix rows:** the plan's own rows, which plan-matrix-assertions and conformance ran before the ship.
-
-No mechanical check can prove that a rewritten assertion is as strong as the original.
-"""
-open(p, "w", encoding="utf-8").write(out)
-PY
-}
-# True only when the real arming parser reads the plan as held for the owner.
-verify_hold() {
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$MAIN/tools/postplan-harness" python3 - "$1" <<'PY'
-import sys
-from types import SimpleNamespace
-from harness.planfile import frontmatter_auto_merge_value, frontmatter_hold_triggers
-from harness.plan_hold_label import plan_holds_for_owner
-c = open(sys.argv[1], encoding="utf-8").read()
-plan = SimpleNamespace(found=True, auto_merge_value=frontmatter_auto_merge_value(c),
-                       hold_triggers=frontmatter_hold_triggers(c))
-sys.exit(0 if plan_holds_for_owner(plan) and plan.hold_triggers == ("other",) else 1)
-PY
-}
 on_exit() {
     local rc=$?
     release_lock || true
@@ -320,10 +268,8 @@ on_exit() {
     post "skip-fixer $slug: died before a verdict (exit $rc). Owner step: read $RUN_DIR/log$MOVED_NOTE"
     outcome died
 }
-# Stop before any session edit exists. After the pre-session hold, restore() puts the
-# original plan back.
+# Stop before any session edit exists.
 fail_pre() {
-    if [ -n "$HELD_SHA" ]; then restore; fi
     post "skip-fixer $slug: fix not shipped ($1). Cause: $CAUSE Owner step: fix by hand, then bin/automouse/queue $slug"
     outcome failed
     exit 0
@@ -420,7 +366,6 @@ fi
 if [ "$DRY" = 1 ]; then
     printf 'WORKTREE: %s\nWOULD-EDIT: %s\n' "$WT" "$PLAN"
     printf 'ALLOWED-REPO-EDITS: appended lines in test files only\n'
-    printf 'WOULD-HOLD: auto_merge: false, hold_trigger: other\n'
     printf 'WOULD-GATE: plan-matrix-assertions conformance check-plan\n'
     printf 'WOULD-SHIP: (cd %s && bin/post-plan-now --auto --plan %s)\n' "$WT" "$LIVE"
     exit 0
@@ -480,13 +425,6 @@ printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
 PLAN=$WORK
 BASE=$(git -C "$WT" rev-parse HEAD)
 printf '%s\n' "$BASE" > "$RUN_DIR/base.sha"
-# Hold the live plan before the session exists. Build and check the held copy aside,
-# then rename it into place.
-hold_tmp=$(mktemp "$HOME/claude-plans/.skip-fixer.XXXXXX") || fail_fix "owner hold" "mktemp failed"
-{ printf '%s' "$PLAN_ORIG" > "$hold_tmp" && inject_hold "$hold_tmp" && verify_hold "$hold_tmp"; } \
-    || { rm -f "$hold_tmp"; fail_fix "owner hold" "the wrapper could not hold the live plan"; }
-HELD_SHA=$(git hash-object -- "$hold_tmp") || fail_fix "owner hold" "hash failed"
-mv -f "$hold_tmp" "$LIVE" || fail_fix "owner hold" "the rename failed"
 main_before=$(main_tracked_snapshot) || fail_pre "main checkout status unreadable"
 main_head_before=$(git -C "$MAIN" rev-parse HEAD) || fail_pre "main checkout status unreadable"
 git_admin_before=$(git_admin_snapshot) || fail_pre "git hooks unreadable"
@@ -518,7 +456,7 @@ WORK_SHA=$(git hash-object -- "$WORK") || fail_fix "work copy missing" "the sess
 verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
 [ "$verdict" = FIXED ] || fail_fix "fixer unsure" "${verdict:-no verdict written}"
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
-[ "$live_now" = "$HELD_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
 main_after=$(main_tracked_snapshot) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
 [ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
 head_now=$(git -C "$MAIN" rev-parse HEAD) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
@@ -545,9 +483,6 @@ if ! git -C "$WT" diff --cached --quiet; then
 fi
 COMMITTED=$(git -C "$WT" rev-parse HEAD)
 [ "$WORK_SHA" != "$PLAN_SHA" ] || [ "$committed" = 1 ] || fail_fix "fixer changed nothing" "the plan and the tree are unchanged"
-inject_hold "$WORK" || fail_fix "owner hold" "the wrapper could not write the hold into $WORK"
-verify_hold "$WORK" || fail_fix "owner hold" "the work copy does not parse as held for the owner"
-WORK_SHA=$(git hash-object -- "$WORK") || fail_fix "work copy missing" "$WORK vanished after the hold"
 
 # Every gate runs from MAIN, so the worktree cannot supply its own checker.
 # $RUN_DIR/plan.before.md is the record of the plan the session started from.
@@ -579,24 +514,12 @@ if stamp_moved; then
     exit 0
 fi
 
-# An open PR on this branch that already has auto-merge on would merge the fixer
-# commit the moment it lands. Turn that off first; an unreadable answer stops the fix.
-armed=$(gh pr list --repo a-jay85/IBL5 --head "$slug" --state open \
-    --json number,autoMergeRequest \
-    --jq '.[] | select(.autoMergeRequest != null) | .number') \
-    || fail_fix "open PR check" "gh could not list open PRs for $slug"
-for n in $armed; do
-    gh pr merge "$n" --repo a-jay85/IBL5 --disable-auto \
-        || fail_fix "open PR check" "could not turn off auto-merge on #$n"
-done
-
 # Install the gated plan in one rename, then prove the live bytes are the gated bytes.
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
-[ "$live_now" = "$HELD_SHA" ] || fail_fix "live plan changed" "$LIVE changed during the gates; that copy is in $RUN_DIR/plan.moved.md"
+[ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "$LIVE changed during the gates; that copy is in $RUN_DIR/plan.moved.md"
 tmp_plan=$(mktemp "$HOME/claude-plans/.skip-fixer.XXXXXX") || fail_fix "plan install" "mktemp failed"
 { cp "$WORK" "$tmp_plan" && mv -f "$tmp_plan" "$LIVE"; } || fail_fix "plan install" "the rename failed"
 [ "$(git hash-object -- "$LIVE")" = "$WORK_SHA" ] || fail_fix "plan install" "the installed plan differs from the gated copy"
-verify_hold "$LIVE" || fail_fix "owner hold" "the installed plan $LIVE does not parse as held for the owner"
 { diff -u "$RUN_DIR/plan.before.md" "$LIVE" || true; git -C "$WT" diff "$BASE" HEAD || true; } > "$RUN_DIR/fix.diff"
 
 # A requeue or newer skip that landed between the check above and the rename owns the
@@ -611,7 +534,7 @@ fi
 
 # post-plan-now's pre-fire DB probe needs the worktree stack; the run-end reap stopped it.
 "$MAIN/bin/wt-stack" start "$(basename "$WT")" || true
-notify "skip-fixer $slug: a fix passed every gate and ships as a PR held for your review. It never auto-merges. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$slug Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
+notify "skip-fixer $slug: a fix passed every gate and ships as a PR that merges on green CI. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$slug Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
 export POSTPLAN_FIRED_BY=skip-fixer
 : > "$RUN_DIR/ship-started"
 if (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --plan "$LIVE"); then

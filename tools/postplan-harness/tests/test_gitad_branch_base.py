@@ -504,7 +504,8 @@ def test_heal_refuses_open_parent_pr(tmp_path, monkeypatch):
 def test_heal_refuses_reused_parent_head_name(tmp_path, monkeypatch):
     def mutate(sc):
         sc["list"]["json"].append(
-            {"number": 9, "state": "MERGED", "baseRefName": "master", "isCrossRepository": False})
+            # Cross-repo keeps merged_ok at 1, so only the merged_all guard refuses.
+            {"number": 9, "state": "MERGED", "baseRefName": "master", "isCrossRepository": True})
     st, target = _happy(tmp_path, monkeypatch, mutate=mutate)
     assert _heal(st, target).returncode == 1
     assert _config(st, "branch.child.iblBase") == "parent"

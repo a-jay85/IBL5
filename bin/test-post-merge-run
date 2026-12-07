@@ -253,6 +253,21 @@ h_absent "held_runs_later: held marker cleared by the run" "$STATE/held/21.row1"
 h_eq "held_runs_later: no DM" "" "$(dms)"
 unset PMR_USAGE_ZONE
 
+# Only `normal` runs an agent-row row. `stop` and an unset zone defer it the same way drain does.
+for zone in stop unset; do
+    mk_case "held_zone_$zone"; set_since 0
+    mk_prs 25 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+    if [ "$zone" = unset ]; then unset PMR_USAGE_ZONE; else export PMR_USAGE_ZONE="$zone"; fi
+    run_exec
+    h_eq "held_zone_$zone: exits 0" 0 "$RC"
+    h_contains "held_zone_$zone: row deferred" "$OUT" "PR 25 row 1 (agent-row): usage zone $zone; deferred, pending"
+    h_exists "held_zone_$zone: held marker written" "$STATE/held/25.row1"
+    h_absent "held_zone_$zone: no done marker" "$STATE/done/25.row1"
+    h_eq "held_zone_$zone: no DM" "" "$(dms)"
+    h_eq "held_zone_$zone: step did not run" "" "$(calls)"
+    unset PMR_USAGE_ZONE
+done
+
 mk_case held_young; set_since 0
 mk_prs 22 "$HEAD_OID" "$((NOW - 13 * 86400))" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
 export PMR_USAGE_ZONE=drain; run_exec

@@ -28,7 +28,8 @@ not_merged_no_session manual_row_no_session old_checklist_no_session untagged_ol
 untagged_row_runs delete_row_e2e argv_pins
 cwd_is_main_checkout prompt_names_noop_trap prompt_forbids_ssh_writes prompt_marks_row_as_data
 repo_write_fails denial_fails refused_after_denial prompt_names_plain_ship no_verdict_keeps_words
-rc_fails"
+rc_fails checklist_author row_mismatch row70 repo_ff repo_rewind decorated trailing_space
+timeout"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -111,6 +112,14 @@ case "$MODE" in
         rm -f "$mem/feedback_old.md"
         grep -vF 'feedback_old.md' "$mem/MEMORY.md" > "$mem/MEMORY.new"; mv "$mem/MEMORY.new" "$mem/MEMORY.md" ;;
     error_rc) exit 1 ;;
+    decorated) last='- **`AGENT-ROW-VERDICT: done`**' ;;
+    trailing_space) last=$'AGENT-ROW-VERDICT: done\n \r\n\n' ;;
+    repo_ff)   # what a pull --ff-only leaves behind: a newer HEAD and a clean status
+        printf 'pulled\n' > "$T/root/pulled.txt"
+        git -C "$T/root" add pulled.txt && git -C "$T/root" commit -q -m pulled ;;
+    repo_rewind)   # same tree and a clean status, but the old HEAD is not an ancestor
+        other="$(git -C "$T/root" commit-tree 'HEAD^{tree}' -m other)" && git -C "$T/root" reset -q --soft "$other" ;;
+    timeout) sleep 5 ;;
 esac
 jq -nc --arg last "$last" --argjson d "$denials" '{is_error: false, permission_denials: $d, result: ("work log\n" + $last)}'
 STUB
@@ -372,6 +381,62 @@ case_prompt_marks_row_as_data() {
 case_prompt_names_plain_ship() {
     mk_case prompt_names_plain_ship 'done'; run_step --pr 7
     h_contains "prompt_names_plain_ship: prompt names the plain ship" "$(prompt)" "run bin/post-plan-now without --auto"
+}
+
+# --- checklist comment --------------------------------------------------------------
+case_checklist_author() {
+    mk_case checklist_author; set_comment someone-else; run_step --pr 7
+    expect_blocked checklist_author 3 "need exactly one checklist comment"
+}
+
+case_row_mismatch() {
+    mk_case row_mismatch; sed_checklist 's/restart the probe/restart another probe/' 'restart another probe'; run_step --pr 7
+    expect_blocked row_mismatch 3 "does not match the merged PR body"
+}
+
+row_line() { grep -F -- "**Row $1** " <<< "$2" || true; }
+
+case_row70() {
+    mk_case row70; run_step --pr 7
+    h_eq "row70: exit 0" 0 "$RC"
+    h_exists "row70: PATCH sent" "$T/patched.json"
+    local before after n
+    before="$(cat "$T/fx/checklist.md")"; after="$(patched)"
+    h_contains "row70: Row 7 ticked" "$after" '- [x] **Row 7** '
+    for n in 6 70; do
+        h_contains "row70: fixture has an open Row $n" "$(row_line "$n" "$before")" "- [ ] **Row $n** "
+        h_eq "row70: Row $n line is byte-identical" "$(row_line "$n" "$before")" "$(row_line "$n" "$after")"
+    done
+}
+
+# --- main checkout, verdict shape and timeout ---------------------------------------
+head_oid() { git -C "$T/root" rev-parse HEAD; }
+
+case_repo_ff() {
+    mk_case repo_ff repo_ff; local before; before="$(head_oid)"; run_step --pr 7
+    h_eq "repo_ff: HEAD moved during the session" moved "$([ "$(head_oid)" != "$before" ] && echo moved || echo same)"
+    h_eq "repo_ff: exit 0" 0 "$RC"
+    h_contains "repo_ff: box ticked" "$(patched)" '- [x] **Row 7** '
+}
+
+case_repo_rewind() {
+    mk_case repo_rewind repo_rewind; local before; before="$(head_oid)"; run_step --pr 7
+    h_eq "repo_rewind: HEAD moved during the session" moved "$([ "$(head_oid)" != "$before" ] && echo moved || echo same)"
+    expect_rejected repo_rewind 5 "main checkout changed"
+}
+
+# done_case <mode>: a decorated or padded done verdict still ticks the box.
+done_case() {
+    mk_case "$1" "$1"; run_step --pr 7
+    h_eq "$1: exit 0" 0 "$RC"
+    h_contains "$1: box ticked" "$(patched)" '- [x] **Row 7** '
+}
+case_decorated() { done_case decorated; }
+case_trailing_space() { done_case trailing_space; }
+
+case_timeout() {
+    mk_case timeout timeout; XENV+=(AGENT_ROW_TIMEOUT=1); run_step --pr 7
+    expect_rejected timeout 4 "session failed: claude exited"
 }
 
 # --- dispatch -----------------------------------------------------------------------

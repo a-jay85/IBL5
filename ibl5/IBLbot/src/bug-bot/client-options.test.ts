@@ -9,17 +9,17 @@ describe('BUG_BOT_CLIENT_OPTIONS', () => {
         expect(intents).toContain(GatewayIntentBits.Guilds);
     });
 
-    it('keeps the message, content, and reaction intents', () => {
+    it('keeps the message and content intents and drops the reaction intent', () => {
         expect(intents).toEqual(expect.arrayContaining([
             GatewayIntentBits.GuildMessages,
             GatewayIntentBits.MessageContent,
-            GatewayIntentBits.GuildMessageReactions,
         ]));
+        expect(intents).not.toContain(GatewayIntentBits.GuildMessageReactions);
     });
 
-    it('keeps the partials that let reactions fire on uncached messages', () => {
+    it('keeps only the message and channel partials', () => {
         expect(BUG_BOT_CLIENT_OPTIONS.partials).toEqual([
-            Partials.Message, Partials.Reaction, Partials.Channel,
+            Partials.Message, Partials.Channel,
         ]);
     });
 });

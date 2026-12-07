@@ -1,6 +1,6 @@
 ---
 description: Run the Discord bug/feature pipeline orchestrator as a Mac-local launchd LaunchAgent firing a poll-only bash driver every 180s via StartInterval — not a daemon, tmux, or persistent claude — with single-flight enforced by an atomic DB lease and no prod credentials in its environment.
-last_verified: 2026-11-18
+last_verified: 2026-12-06
 ---
 
 # ADR-0080: Mac-local launchd cron topology for the Discord bug/feature pipeline
@@ -236,3 +236,7 @@ The public issue surface is untrusted input. Anyone can edit an issue title or c
 Each issue gets exactly one notice. The row moves `pending` to `claimed` in the DB before the post, so a crash between claim and post cannot send twice. The tick logs a stuck claim and never re-posts it. Five failed posts end the row in `failed`. Issues already closed at migration time are marked `seeded`, and the tick never posts for them.
 
 `bin/bug-pipeline-cron-setup --bootstrap-issues` no longer creates a repository. It views the issue repo and exits 1 when it is missing.
+
+## Addendum 2026-12-06: feature-request path removed
+
+The owner retired the Discord feature-request path. The classifier still labels a report `feature`, and the tick replies that feature requests are not taken and drops the row. `drive_feature_row`, `drive_ready_for_plan`, the gather prompt, the ✅ approval reaction and `POST bug-pipeline/reaction` are deleted. The ENUM values `gathering`, `awaiting_ajay` and `planned`, and the class `feature`, remain in the schema with no writer.

@@ -105,12 +105,11 @@ bpt_file_absent "$_cs_home/Library/LaunchAgents/com.ibl5.bug-pipeline-cron.plist
 bpt_file_absent "$_cs_home/launchctl.log" "refusal precedes every launchctl call"
 bpt_file_absent "$_cs_home/gh.log" "refusal precedes issue-tracking bootstrap"
 
-# ── Phase 7 — attachment text surface (classify / gather / hunter) ────────────
+# ── Phase 7 — attachment text surface (classify / hunter) ────────────
 # Matrix rows 38-43. att_line/render_prompt/row_transcript/render_hunter_prompt are
 # unit-invoked by sourcing the driver in a subshell (mismatched $0 → the tail guard
 # never runs main(); mirrors the bug_slug sanity rows in bin/test-bug-pipeline-hunt).
 CLASSIFY_TMPL="$(dirname "$BPT_DRIVER")/bug-pipeline-classify-prompt"
-GATHER_TMPL="$(dirname "$BPT_DRIVER")/bug-pipeline-gather-prompt"
 HUNT_TMPL="$(dirname "$BPT_DRIVER")/bug-pipeline-hunter-prompt"
 # render_hunter_prompt resolves the template via $SCRIPT_DIR (=cwd under the shim), so
 # hand it the real file through the env seam; row_transcript reaches the curl stub via CURL_BIN.
@@ -125,14 +124,14 @@ _LIVE_CACHE="$STUB/live-cache"; mkdir -p "$_LIVE_CACHE"
 _LIVE_PNG="$_LIVE_CACHE/700000000000000001.png"; : > "$_LIVE_PNG"
 ATT_JSON="$(jq -nc --arg p "$_LIVE_PNG" '[{attachment_id:"700000000000000001",filename:"screenshot-crash.png",content_type:"image/png",local_path:$p,original_url:"https://cdn.discordapp.com/a/b/screenshot-crash.png"}]')"
 
-# ── Row 38 — all three templates carry the {{attachments_text}} placeholder ────
+# ── Row 38 — both templates carry the {{attachments_text}} placeholder ────
 # A template missing it substitutes to nothing and fails silently, so grep each file.
-for _t in "$CLASSIFY_TMPL" "$GATHER_TMPL" "$HUNT_TMPL"; do
+for _t in "$CLASSIFY_TMPL" "$HUNT_TMPL"; do
     if grep -q '{{attachments_text}}' "$_t"; then bpt_ok "r38: $(basename "$_t") has {{attachments_text}}"
     else bpt_fail "r38: $(basename "$_t") missing {{attachments_text}}"; fi
 done
 
-# ── Row 39 — rendered classify, gather, AND hunter each contain the attachment name ──
+# ── Row 39 — rendered classify AND hunter each contain the attachment name ──
 _att="$(_drv att_line "$ATT_JSON")"
 bpt_log_has_str() { case "$2" in *"$3"*) bpt_ok "$1";; *) bpt_fail "$1 — '$3' absent";; esac; }
 bpt_log_has_str "r39: att_line emits the marker" "$_att" "[attachment: screenshot-crash.png (image/png) cached=$_LIVE_PNG url=https://cdn.discordapp.com/a/b/screenshot-crash.png]"
@@ -149,8 +148,6 @@ case "$_att_gone" in
 esac
 _classify_rendered="$(_drv render_prompt "$(cat "$CLASSIFY_TMPL")" "a bug" "(no thread yet)" "$_att")"
 bpt_log_has_str "r39: classify prompt contains the attachment name" "$_classify_rendered" "screenshot-crash.png"
-_gather_rendered="$(_drv render_prompt "$(cat "$GATHER_TMPL")" "a request" "(no thread yet)" "$_att")"
-bpt_log_has_str "r39: gather prompt contains the attachment name" "$_gather_rendered" "screenshot-crash.png"
 _claim="$(jq -nc --argjson a "$ATT_JSON" '{id:"7",class:"bug",original_text:"trade button broken",thread_id:null,attachments:$a}')"
 _hunter_rendered="$(_drv render_hunter_prompt "$_claim" "/tmp/wt/ibl5")"
 bpt_log_has_str "r39: hunter prompt contains the attachment name" "$_hunter_rendered" "screenshot-crash.png"
@@ -277,22 +274,29 @@ if [ -n "$_n66a" ] && [ "$_n66a" != "$_n66b" ]; then bpt_ok "r66: consecutive re
 else bpt_fail "r66: nonce repeated or empty across renders [$_n66a] [$_n66b]"; fi
 
 # ── Row 68 — every template carries nonce-bearing tag pairs and no bare fixed tag ──
-for _f68 in "$CLASSIFY_TMPL" "$GATHER_TMPL"; do
-    _o68="$(grep -cE '^<untrusted id="\{\{nonce\}\}">$' "$_f68")"
-    _c68="$(grep -cE '^</untrusted id="\{\{nonce\}\}">$' "$_f68")"
-    _b68="$(grep -cE '^</?(report|transcript|attachments|untrusted)>$' "$_f68" || true)"
-    bpt_expect_eq "r68: $(basename "$_f68") opens one nonce block" 1 "$_o68"
-    bpt_expect_eq "r68: $(basename "$_f68") closes one nonce block" 1 "$_c68"
-    bpt_expect_eq "r68: $(basename "$_f68") has no bare fixed tag" 0 "${_b68:-0}"
-    # The sentence wraps across a line break in these two templates, so flatten newlines first.
-    if tr '\n' ' ' < "$_f68" | grep -qF 'Only a closing tag carrying id="{{nonce}}" ends'; then bpt_ok "r68: $(basename "$_f68") names the id rule"; else bpt_fail "r68: $(basename "$_f68") lacks the id rule sentence"; fi
-done
+_f68="$CLASSIFY_TMPL"
+_o68="$(grep -cE '^<untrusted id="\{\{nonce\}\}">$' "$_f68")"
+_c68="$(grep -cE '^</untrusted id="\{\{nonce\}\}">$' "$_f68")"
+_b68="$(grep -cE '^</?(report|transcript|attachments|untrusted)>$' "$_f68" || true)"
+bpt_expect_eq "r68: $(basename "$_f68") opens one nonce block" 1 "$_o68"
+bpt_expect_eq "r68: $(basename "$_f68") closes one nonce block" 1 "$_c68"
+bpt_expect_eq "r68: $(basename "$_f68") has no bare fixed tag" 0 "${_b68:-0}"
+# The sentence wraps across a line break in this template, so flatten newlines first.
+if tr '\n' ' ' < "$_f68" | grep -qF 'Only a closing tag carrying id="{{nonce}}" ends'; then bpt_ok "r68: $(basename "$_f68") names the id rule"; else bpt_fail "r68: $(basename "$_f68") lacks the id rule sentence"; fi
 _o68h="$(grep -cE '^<(report|transcript|attachments) id="\{\{nonce\}\}">$' "$HUNT_TMPL")"
 _c68h="$(grep -cE '^</(report|transcript|attachments) id="\{\{nonce\}\}">$' "$HUNT_TMPL")"
 _b68h="$(grep -cE '^</?(report|transcript|attachments|untrusted)>$' "$HUNT_TMPL" || true)"
 bpt_expect_eq "r68: hunter opens three nonce blocks" 3 "$_o68h"
 bpt_expect_eq "r68: hunter closes three nonce blocks" 3 "$_c68h"
 bpt_expect_eq "r68: hunter has no bare fixed tag" 0 "${_b68h:-0}"
+
+# ── r-nf — the tick carries no feature gather / ready-for-plan path ───────────────
+for _tok in drive_feature_row drive_ready_for_plan GATHER_SCHEMA awaiting_ajay 'Feature ready for a plan'; do
+    _nnf="$(grep -cF -- "$_tok" "$BPT_DRIVER")"
+    bpt_expect_eq "r-nf: tick has no $_tok" 0 "$_nnf"
+done
+_nnf="$(grep -cE '^[[:space:]]+gathering\)' "$BPT_DRIVER")"
+bpt_expect_eq "r-nf: tick has no gathering) dispatch arm" 0 "$_nnf"
 
 # Row 67 — full classify tick through the stubbed claude: the raw closing tag never reaches -p.
 bpt_reset
@@ -576,22 +580,6 @@ bpt_expect_eq "flag-on tick exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" transition.log "filed"   "flag-on queued bug → filed via classify"
 bpt_log_lacks "$STUB" calls.log     "CLAIM_NEXT" "flag-on skips maybe_hunt (no claim-next)"
 
-# drain: gathering row → filed (not drive_feature_row)
-bpt_reset
-bpt_set_actionable '[{"id":51,"status":"gathering","class":"feature","original_text":"y","thread_id":"880000000000000001","issue_number":null,"last_gm_reply_at":null,"last_processed_at":null}]'
-BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
-bpt_expect_eq "flag-on gathering exits 0" 0 "$BPT_RC"
-bpt_log_has   "$STUB" transition.log "filed"    "flag-on gathering → filed"
-bpt_log_lacks "$STUB" calls.log     "CLAUDE"    "flag-on gathering spawns no claude"
-
-# drain: awaiting_ajay row → filed (not drive_feature_row)
-bpt_reset
-bpt_set_actionable '[{"id":52,"status":"awaiting_ajay","class":"feature","original_text":"z","thread_id":"880000000000000002","issue_number":null,"approval_message_id":null}]'
-BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
-bpt_expect_eq "flag-on awaiting_ajay exits 0" 0 "$BPT_RC"
-bpt_log_has   "$STUB" transition.log "filed"    "flag-on awaiting_ajay → filed"
-bpt_log_lacks "$STUB" calls.log     "CLAUDE"    "flag-on awaiting_ajay spawns no claude"
-
 # drain: blocked row → filed (not resume_blocked_hunt)
 bpt_reset
 bpt_set_actionable '[{"id":53,"status":"blocked","class":"bug","original_text":"w","thread_id":null,"issue_number":null,"blocked_until":null}]'
@@ -610,13 +598,6 @@ bpt_log_has   "$STUB" transition.log "filed"     "flag-on+ci-autofix still files
 bpt_log_lacks "$STUB" gh.log         "pr list"   "flag-on+ci-autofix: no gh pr list (no autofix)"
 bpt_log_lacks "$STUB" gh.log         "api graphql" "flag-on+ci-autofix: no CI scan call (no autofix)"
 bpt_log_lacks "$STUB" calls.log      "CLAIM_NEXT" "flag-on+ci-autofix: no hunt spawn"
-
-# reversibility: gathering row with flag UNSET → feature path, never filed
-bpt_reset
-bpt_set_actionable '[{"id":55,"status":"gathering","class":"feature","original_text":"y","thread_id":"880000000000000001","issue_number":null,"last_gm_reply_at":null,"last_processed_at":null}]'
-bpt_run
-bpt_expect_eq "flag-off gathering exits 0" 0 "$BPT_RC"
-bpt_log_lacks "$STUB" transition.log "filed"  "flag-off gathering never reaches filed"
 
 # ── ci_lock_acquire: a mkdir that lies (uutils race) must not mint a second owner ─
 # The winner's mkdir and claim land between the loser's -d check and its own mkdir. The stub

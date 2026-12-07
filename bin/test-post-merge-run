@@ -35,6 +35,8 @@ mk_case() {
     printf '#!/bin/bash\ncat >> "$HOME/dm.txt"\n' > "$T/bin/discord-dm"
     printf '#!/bin/bash\necho "$*|${CLAUDE_HEADLESS:-}" >> "$HOME/calls"\n' > "$T/bin/post-merge-steps/ok-step"
     printf '#!/bin/bash\nexit 3\n' > "$T/bin/post-merge-steps/fail-step"
+    printf '#!/bin/bash\necho nr >> "$HOME/calls"\nexit 75\n' > "$T/bin/post-merge-steps/notready-step"
+    printf '#!/bin/bash\nexit 74\n' > "$T/bin/post-merge-steps/exit74-step"
     # The sleep is a grandchild of the runner; it records its pid so the watchdog case can check the whole group died.
     printf '#!/bin/bash\nsleep 5 &\necho $! > "$HOME/slow.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
     ln -s ok-step "$T/bin/post-merge-steps/link-step"
@@ -271,6 +273,46 @@ h_exists "held_dry_run: dry run leaves an old marker in place" "$STATE/held/25.r
 h_absent "held_dry_run: dry run writes no done marker" "$STATE/done/25.row1"
 h_eq "held_dry_run: dry run sends no DM" "" "$(dms)"
 unset PMR_USAGE_ZONE
+
+# --- 20c: a step exit 75 means not ready: held, rerun next tick, expired with a DM ---
+mk_case not_ready; set_since 0
+MERGED=$((NOW - 2 * 86400))
+mk_prs 31 "$HEAD_OID" "$MERGED" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec
+h_contains "not_ready: logs the row as pending" "$OUT" "not ready; pending"
+h_absent "not_ready: no done marker" "$STATE/done/31.row1"
+h_eq "not_ready: no DM" "" "$(dms)"
+h_eq "not_ready: marker holds epoch, step and reason" "$MERGED"$'\t'"notready-step"$'\t'"not-ready" "$(cat "$STATE/held/31.row1" 2>/dev/null)"
+run_exec
+h_eq "not_ready_rerun: next tick runs the step again" 2 "$(count_lines "$(calls)")"
+printf '#!/bin/bash\nexit 0\n' > "$T/bin/post-merge-steps/notready-step"; run_exec
+h_eq "not_ready_then_ok: done marker records ok" $'notready-step\tok' "$(cat "$STATE/done/31.row1" 2>/dev/null)"
+h_absent "not_ready_then_ok: held marker cleared" "$STATE/held/31.row1"
+
+mk_case not_ready_expired; set_since 0
+mk_prs 32 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec; printf '[]\n' > "$T/prs.json"; run_exec
+h_eq "not_ready_expired: done marker names the step" $'notready-step\theld-expired' "$(cat "$STATE/done/32.row1" 2>/dev/null)"
+h_contains "not_ready_expired: DM names the row and result" "$(dms)" "Row 1 [auto:mac notready-step]: held-expired"
+h_contains "not_ready_expired: DM gives the not-ready reason" "$(dms)" "reported not ready"
+h_absent "not_ready_expired: held marker removed" "$STATE/held/32.row1"
+
+mk_case not_ready_bad_name; set_since 0
+mkdir -p "$STATE/held"; printf '%s\tbad name!\tnot-ready\n' "$((NOW - 20 * 86400))" > "$STATE/held/33.row1"
+printf '[]\n' > "$T/prs.json"; run_exec
+h_eq "not_ready_bad_name: unsafe step name becomes unknown-step" $'unknown-step\theld-expired' "$(cat "$STATE/done/33.row1" 2>/dev/null)"
+
+mk_case exit_74; set_since 0
+mk_prs 34 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac exit74-step] — x')"
+run_exec
+h_eq "exit_74: a neighbouring code is a failure" $'exit74-step\texit-74' "$(cat "$STATE/done/34.row1" 2>/dev/null)"
+h_contains "exit_74: failure DM sent" "$(dms)" "Row 1 [auto:mac exit74-step]: exit-74"
+
+mk_case not_ready_dry_run; set_since 0
+mk_prs 35 "$HEAD_OID" "$((NOW - 20 * 86400))" "$(body_rows '- **Row 1** [auto:mac notready-step] — x')"
+run_exec; printf '[]\n' > "$T/prs.json"; run_exec --dry-run
+h_exists "not_ready_dry_run: dry run leaves the old marker" "$STATE/held/35.row1"
+h_absent "not_ready_dry_run: dry run writes no done marker" "$STATE/done/35.row1"
 
 # invocation-2-only: a marker with a non-numeric body cannot be dated, so it expires at once.
 mk_case held_corrupt; set_since 0

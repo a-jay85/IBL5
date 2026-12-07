@@ -177,9 +177,27 @@ func offQuality(offense []onCourt) float64 {
 // only). floor1 floors TVR at 1, so with the small hca the sum stays > 0 for any
 // realistic lineup; the /offQ divide is additionally guarded in foulBucketWeight.
 func offQualityWithHCA(offense []onCourt, hca float64) float64 {
-	var total float64
+	terms := make([]float64, 0, 5)
 	for _, p := range offense {
-		total += tovRate(p) - hca
+		terms = append(terms, tovRate(p))
+	}
+	return offQualityRunningSum(terms, hca, nil)
+}
+
+// offQualityRunningSum is offQualityWithHCA's arithmetic (parity row pl-0017).
+// It walks terms in lineup order and keeps a running sum: slot i holds
+// (terms[i] − hca) + slot i−1, starting from 0. It returns the last slot and
+// writes each slot into prefix while prefix has room (nil skips the writes).
+// It takes no draws and has no cap. hca is the signed per-team delta
+// (hcaDelta), 0 on the transition path. Capture pl-0017 pins every slot bit
+// for bit.
+func offQualityRunningSum(terms []float64, hca float64, prefix []float64) float64 {
+	var total float64
+	for i, d := range terms {
+		total = (d - hca) + total
+		if i < len(prefix) {
+			prefix[i] = total
+		}
 	}
 	return total
 }

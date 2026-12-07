@@ -198,9 +198,13 @@ ui_gallery_count() {
 _ui_regular_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
 
 # _ui_toolchain <package>: rc 0 when the package runs inside the Playwright
-# process that measures the VR gallery.
+# process that measures the VR gallery. @axe-core/playwright is the one
+# playwright-named package that run never loads: only the a11y smoke specs
+# import it. bin/test-human-signoff-classifier case dp_vr_graph_has_no_axe
+# walks the VR import graph and fails if that changes.
 _ui_toolchain() {
     case "$1" in
+        @axe-core/playwright) return 1 ;;
         pixelmatch|pngjs|*playwright*) return 0 ;;
     esac
     return 1

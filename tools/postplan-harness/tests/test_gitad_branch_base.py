@@ -305,3 +305,259 @@ def test_autoresolve_declines_without_recorded_tip(tmp_path):
     assert result.resolved is False
     assert "no provable parent tip" in result.reason
     assert st.adapter.head() == pre_head
+
+
+# --- heal a merged parent (branch_base_heal_merged_parent) --------------------
+
+import json
+import time
+
+from harness.adapters import gitad
+
+_FAKE_GH = r'''
+import json, os, re, subprocess, sys, time
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_LOG"], "a") as fh:
+    fh.write(" ".join(args) + "\n")
+if args[:2] == ["pr", "view"]:
+    key = "commits" if len(args) > 2 and re.fullmatch(r"\d+", args[2]) else "own"
+elif args[:2] == ["pr", "list"]:
+    key = "list"
+elif args[:2] == ["api", "graphql"]:
+    key = "graphql"
+else:
+    sys.exit(1)
+with open(os.environ["FAKE_GH_SCENARIO"]) as fh:
+    entry = json.load(fh).get(key)
+if entry is None:
+    sys.exit(1)
+if entry.get("sleep"):
+    time.sleep(entry["sleep"])
+if entry.get("rc"):
+    sys.stderr.write(entry.get("stderr", ""))
+    sys.exit(entry["rc"])
+expr = args[args.index("--jq") + 1]
+docs = entry["pages"] if key == "graphql" else [entry["json"]]
+for doc in docs:
+    proc = subprocess.run(["jq", "-r", expr], input=json.dumps(doc),
+                          capture_output=True, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    if proc.returncode:
+        sys.exit(proc.returncode)
+'''
+
+
+def _heal_gh(tmp_path, monkeypatch, scenario):
+    assert shutil.which("jq"), "jq is required by the fake gh"
+    (tmp_path / "gh-scenario.json").write_text(json.dumps(scenario))
+    bindir = tmp_path / "ghbin"
+    bindir.mkdir(exist_ok=True)
+    gh = bindir / "gh"
+    gh.write_text(f"#!{sys.executable}\n{_FAKE_GH}")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_GH_SCENARIO", str(tmp_path / "gh-scenario.json"))
+    monkeypatch.setenv("FAKE_GH_LOG", str(tmp_path / "gh.log"))
+
+
+def _commit_at(st, msg, email, epoch):
+    with open(os.path.join(st.work, f"{msg}-{epoch}.txt"), "w") as fh:
+        fh.write(f"{msg} {epoch}\n")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+           "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email,
+           "GIT_AUTHOR_DATE": f"{epoch} +0000", "GIT_COMMITTER_DATE": f"{epoch} +0000"}
+    for argv in (["add", "-A"], ["commit", "-q", "-m", msg]):
+        subprocess.run(["git", "-C", st.work, *argv], check=True, capture_output=True, env=env)
+    return st.git("rev-parse", "HEAD")
+
+
+def _heal(st, target, pre=""):
+    return subprocess.run(
+        ["bash", "-c", f'. "$1" && {pre} branch_base_heal_merged_parent "$2" "$3" "$4"',
+         "bb", str(gitad.BRANCH_BASE_LIB), st.work, "child", target],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def _gh_doc(sha_head, commits, pages, base="master", listing=None):
+    return {
+        "own": {"json": {"baseRefName": base}},
+        "list": {"json": listing if listing is not None else [
+            {"number": 7, "state": "MERGED", "baseRefName": "master", "isCrossRepository": False}]},
+        "commits": {"json": {"headRefOid": sha_head, "commits": [{"oid": c} for c in commits]}},
+        "graphql": {"pages": pages},
+    }
+
+
+def _gql_page(filtered, nodes):
+    return {"data": {"repository": {"pullRequest": {"timelineItems": {
+        "filteredCount": filtered,
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [{"beforeCommit": {"oid": b}, "afterCommit": {"oid": a}} for b, a in nodes]}}}}}
+
+
+def _unset_tip(st):
+    subprocess.run(["git", "-C", st.work, "config", "--unset", "branch.child.iblBaseTip"],
+                   capture_output=True)
+
+
+def _squash_and_prune(st, delete_parent=True):
+    st.squash_parent_into_master()
+    if delete_parent:
+        st.git("push", "-q", "origin", "--delete", "parent")
+    st.git("fetch", "-q", "--prune", "origin")
+
+
+def _happy(tmp_path, monkeypatch, delete_parent=True, offline=False, mutate=None):
+    st = _stack(tmp_path)
+    _squash_and_prune(st, delete_parent)
+    st.git("checkout", "-q", "-B", "child", "origin/master")
+    _commit_at(st, "own", "child@t", 1700000100)
+    st.git("config", "branch.child.iblBase", "parent")
+    _unset_tip(st)
+    scenario = _gh_doc(st.p2, [st.p1, st.p2], [_gql_page(0, [])])
+    if mutate:
+        mutate(scenario)
+    if not offline:
+        monkeypatch.delenv("BRANCH_BASE_OFFLINE", raising=False)
+    _heal_gh(tmp_path, monkeypatch, scenario)
+    return st, st.git("rev-parse", "origin/master")
+
+
+def _fp(tmp_path, monkeypatch, pages=None):
+    st = _stack(tmp_path)
+    st.git("checkout", "-q", "--detach", "origin/master")
+    x = _commit_at(st, "x", "t@t", 1700000010)
+    st.git("checkout", "-q", "--detach", "origin/master")
+    y = _commit_at(st, "y", "t@t", 1700000020)
+    st.git("checkout", "-q", "--detach", "origin/master")
+    st.git("merge", "--squash", y)
+    st.git("commit", "-q", "-m", "squash y")
+    st.git("push", "-q", "origin", "HEAD:master")
+    st.git("push", "-q", "origin", "--delete", "parent")
+    st.git("fetch", "-q", "--prune", "origin")
+    st.fp_x, st.fp_y = x, y
+    st.git("config", "branch.child.iblBase", "parent")
+    _unset_tip(st)
+    monkeypatch.delenv("BRANCH_BASE_OFFLINE", raising=False)
+    scenario = _gh_doc(y, [y], pages if pages is not None else [_gql_page(1, [(x, y)])])
+    _heal_gh(tmp_path, monkeypatch, scenario)
+    return st
+
+
+def _fp_child_on_x(st):
+    st.git("checkout", "-q", "-B", "child", st.fp_x)
+    _commit_at(st, "own", "child@t", 1700000200)
+
+
+def test_heal_merged_parent_switches_stack_to_master(tmp_path, monkeypatch, capsys):
+    st, target = _happy(tmp_path, monkeypatch)
+    assert st.adapter._replay_upstream(target) == st.git("merge-base", "HEAD", "origin/master")
+    assert _config(st, "branch.child.iblBase") == "master"
+    assert _config(st, "branch.child.iblBaseTip") == ""
+    cap = capsys.readouterr()
+    assert ("branch-base: healed child: parent PR #7 (parent) merged into master; "
+            "iblBase parent -> master, replaying from the merge-base") in cap.out + cap.err
+    assert st.adapter.merge_target() == "origin/master"
+
+
+def test_heal_refuses_parent_commit_in_final_list(tmp_path, monkeypatch):
+    st = _stack(tmp_path)
+    _squash_and_prune(st)
+    _unset_tip(st)
+    monkeypatch.delenv("BRANCH_BASE_OFFLINE", raising=False)
+    _heal_gh(tmp_path, monkeypatch, _gh_doc(st.m1, [st.p1, st.p2], [_gql_page(0, [])]))
+    assert _heal(st, st.git("rev-parse", "origin/master")).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_commit_from_force_pushed_parent_head(tmp_path, monkeypatch):
+    st = _fp(tmp_path, monkeypatch)
+    _fp_child_on_x(st)
+    assert _heal(st, st.git("rev-parse", "origin/master")).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_rewritten_parent_commit_by_author(tmp_path, monkeypatch):
+    st = _fp(tmp_path, monkeypatch)
+    st.git("checkout", "-q", "-B", "child", "origin/master")
+    env = {**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "GIT_COMMITTER_DATE": "1700000300 +0000"}
+    subprocess.run(["git", "-C", st.work, "cherry-pick", st.fp_x],
+                   check=True, capture_output=True, env=env)
+    assert st.git("rev-parse", "HEAD") != st.fp_x
+    _commit_at(st, "own", "child@t", 1700000200)
+    assert _heal(st, st.git("rev-parse", "origin/master")).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_open_parent_pr(tmp_path, monkeypatch):
+    def mutate(sc):
+        sc["list"]["json"].append(
+            {"number": 8, "state": "OPEN", "baseRefName": "master", "isCrossRepository": False})
+    st, target = _happy(tmp_path, monkeypatch, mutate=mutate)
+    assert _heal(st, target).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_reused_parent_head_name(tmp_path, monkeypatch):
+    def mutate(sc):
+        sc["list"]["json"].append(
+            # Cross-repo keeps merged_ok at 1, so only the merged_all guard refuses.
+            {"number": 9, "state": "MERGED", "baseRefName": "master", "isCrossRepository": True})
+    st, target = _happy(tmp_path, monkeypatch, mutate=mutate)
+    assert _heal(st, target).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_own_pr_base_not_master(tmp_path, monkeypatch):
+    st, target = _happy(tmp_path, monkeypatch,
+                        mutate=lambda sc: sc["own"]["json"].update(baseRefName="other-parent"))
+    assert _heal(st, target).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_gh_error_keeps_base_resolve_stop(tmp_path, monkeypatch):
+    def mutate(sc):
+        sc["own"] = {"rc": 1, "stderr": "error connecting to api.github.com"}
+    st, target = _happy(tmp_path, monkeypatch, mutate=mutate)
+    with pytest.raises(HarnessError) as exc:
+        st.adapter._replay_upstream(target)
+    assert exc.value.kind == "base-resolve"
+    assert "rc=3" in exc.value.detail
+    assert "unblock-base-done" in exc.value.detail
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_gh_timeout_declines_within_budget(tmp_path, monkeypatch):
+    def mutate(sc):
+        sc["own"] = {"sleep": 8, "rc": 1}
+    st, target = _happy(tmp_path, monkeypatch, mutate=mutate)
+    start = time.monotonic()
+    proc = _heal(st, target, pre="BRANCH_BASE_GH_TIMEOUT_SECS=1;")
+    assert proc.returncode == 1
+    assert time.monotonic() - start < 5
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_skipped_when_offline(tmp_path, monkeypatch):
+    st, target = _happy(tmp_path, monkeypatch, offline=True)
+    with pytest.raises(HarnessError) as exc:
+        st.adapter._replay_upstream(target)
+    assert exc.value.kind == "base-resolve"
+    log = tmp_path / "gh.log"
+    assert not log.exists() or log.read_text() == ""
+
+
+def test_heal_refuses_target_off_master(tmp_path, monkeypatch):
+    st, _ = _happy(tmp_path, monkeypatch, delete_parent=False)
+    assert _heal(st, st.git("rev-parse", "origin/parent")).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"
+
+
+def test_heal_refuses_incomplete_force_push_history(tmp_path, monkeypatch):
+    st = _fp(tmp_path, monkeypatch, pages=[_gql_page(1, [])])
+    _fp_child_on_x(st)
+    assert _heal(st, st.git("rev-parse", "origin/master")).returncode == 1
+    assert _config(st, "branch.child.iblBase") == "parent"

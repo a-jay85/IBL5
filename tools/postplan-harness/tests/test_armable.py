@@ -23,7 +23,7 @@ def inputs(**kw):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                 classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     base.update(kw)
     return ArmInputs(**base)
@@ -209,57 +209,17 @@ def test_assert_no_sentinel_has_teeth():
         _assert_no_sentinel("No manual testing needed\n")
 
 
-@pytest.mark.parametrize("verdict,expect_armed", [
-    ("READY", True),
-    ("READY WITH NOTES", True),
-    ("READY  ", True),            # trailing whitespace, as the skill's sed strips it
-    ("NOT READY", False),
-    (None, False),                # Phase 5.5 never ran — indeterminate, fail-closed
-    ("", False),
-    ("   ", False),
-    ("ready", False),             # case-sensitive, matching the skill's grep exactly
-    ("READY, mostly", False),     # not the bare verdict word
-])
-def test_fidelity_verdict_states(verdict, expect_armed):
-    d = evaluate(inputs(fidelity_verdict=verdict))
-    assert d.armed is expect_armed
-    if not expect_armed:
-        assert [c.number for c in d.holds] == [12]
-
-
-def test_fidelity_default_is_fail_closed():
-    """A construction site that omits the field must HOLD, never arm."""
-    base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(), unresolved_conformance=[],
-                phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED")
-    d = evaluate(ArmInputs(**base))          # fidelity_verdict deliberately omitted
-    assert not d.armed
-    assert any(c.number == 12 for c in d.holds)
-
-
 def test_condition_set_is_skill_numbered():
-    """The set is {1..21} with no gaps. The numbers track the SKILL's condition numbers,
+    """The numbers track the SKILL's condition numbers,
     not this list's position: (11) shells out to bin/lib/pr-armable.sh for unresolved
     review-thread findings, (14) reads the conflict-resolved flag, (15) checks for
     already-red CI checks on the PR head at arm time, and (16) checks the pre-push
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
-    Conditions 2, 9, 20 and 21 are retired."""
+    Conditions 2, 9, 12, 20 and 21 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
-    assert nums == [n for n in range(1, 22) if n not in (2, 9, 20, 21)]   # 2, 9, 20 and 21 are retired, not renumbered
-
-
-def test_fidelity_is_additive_and_releases_nothing():
-    """(12) may add a hold; it may never clear one."""
-    feat = inputs(classification=Classification(files=["ibl5/design/input.css"]))          # (8) holds
-    assert {c.number for c in evaluate(feat).holds} == {8}
-    both = inputs(classification=Classification(files=["ibl5/design/input.css"]), fidelity_verdict=None)
-    assert {c.number for c in evaluate(both).holds} == {8, 12}
-    cleared = inputs(classification=Classification(files=["ibl5/design/input.css"]), fidelity_verdict="READY")
-    assert 8 in {c.number for c in evaluate(cleared).holds}      # (12) did not release (8)
-    assert not evaluate(cleared).armed
+    assert nums == [n for n in range(1, 22) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
 
 
 @pytest.mark.parametrize("status,expected", [
@@ -320,7 +280,6 @@ _CHARACTERIZATION_FIXTURES = [
     ("plan-auto-merge-false", dict(plan_auto_merge_false=True), False, {7}),
     ("ui-css-files", dict(classification=Classification(files=["ibl5/design/input.css"])), False, {8}),
     ("pipeline-authored", dict(pr_labels=["pipeline-authored"]), False, {10}),
-    ("fidelity-none", dict(fidelity_verdict=None), False, {12}),
     ("unresolved-findings-none", dict(unresolved_findings=None), False, {11}),
     ("slug-drift", dict(plan_slug_drift="other-slug"), False, {13}),
     ("conflict-none", dict(conflict_resolved=None), False, {14}),
@@ -612,7 +571,7 @@ def test_feat_pr_with_clean_remediation_loop_still_holds():
     weakening ui_hold.
     """
     d = evaluate(inputs(classification=Classification(files=["ibl5/design/input.css"]),
-                        pr_title="chore: add thing", fidelity_verdict="READY",
+                        pr_title="chore: add thing", review_terminal="READY",
                         unresolved_conformance=[],
                         plan_auto_merge_false=False))
     assert d.armed is False
@@ -623,7 +582,7 @@ def test_feat_pr_with_clean_remediation_loop_still_holds():
 
 def test_auto_merge_false_plan_with_clean_loop_still_holds():
     """Same clean loop, and a plan that asked not to auto-merge still holds on (7)."""
-    d = evaluate(inputs(pr_title="fix: x", fidelity_verdict="READY",
+    d = evaluate(inputs(pr_title="fix: x", review_terminal="READY",
                         unresolved_conformance=[],
                         plan_auto_merge_false=True))
     assert d.armed is False
@@ -724,7 +683,7 @@ def test_condition_19_holds_when_step_did_not_run():
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                 classification=Classification(), unresolved_conformance=[],
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     d = evaluate(ArmInputs(**base))   # exec_mutations_* deliberately omitted
     c = _c19(d)
@@ -871,3 +830,33 @@ def test_condition18_holds_self_governing_state():
     assert not d.armed
     [c18] = [c for c in d.holds if c.number == 18]
     assert "state=SELF-GOVERNING" in c18.reason
+
+
+def test_arms_without_fidelity_verdict():
+    """Condition (12) is retired: no fidelity verdict anywhere still arms with zero holds."""
+    d = evaluate(inputs(review_terminal=None))
+    assert d.armed
+    assert d.holds == [] or list(d.holds) == []
+    assert not any(c.name == "plan-fidelity-verdict" for c in d.conditions)
+    assert 12 not in {c.number for c in d.conditions}
+
+
+def test_docs_refresh_holds_on_slim_not_ready():
+    """Condition (7) docs-refresh reads the slim seat's terminal word."""
+    from harness.armable import DOCS_REFRESH_TOKEN
+
+    def c7(word):
+        d = evaluate(inputs(plan_auto_merge_value=DOCS_REFRESH_TOKEN,
+                            branch="docs-stale-refresh-2026-12-07",
+                            classification=Classification(files=["ibl5/docs/a.md"]),
+                            review_terminal=word))
+        return next(c for c in d.conditions if c.number == 7)
+
+    held = c7("NOT READY")
+    assert held.blocked
+    assert "docs-refresh:verdict:NOT READY" in held.reason
+    none = c7(None)
+    assert none.blocked
+    assert "docs-refresh:verdict:<none>" in none.reason
+    ok = c7("READY")
+    assert not ok.blocked, ok.reason

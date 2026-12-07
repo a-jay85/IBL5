@@ -322,7 +322,7 @@ def _inputs(**overrides):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                 classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     base.update(overrides)
     return ArmInputs(**base)
@@ -332,7 +332,7 @@ def _qualifying(**overrides):
     """Token plus a PR that satisfies every docs-refresh clause."""
     kw = dict(plan_auto_merge_value=DOCS_REFRESH_TOKEN, branch=REFRESH_BRANCH,
               classification=Classification(files=list(QUALIFYING_FILES)),
-              merge_danger_state="TWO-WAY", fidelity_verdict="READY")
+              merge_danger_state="TWO-WAY", review_terminal="READY")
     kw.update(overrides)
     return _inputs(**kw)
 
@@ -416,9 +416,9 @@ def test_cond7_token_qualifying_does_not_hold():
                  "docs-refresh:merge-danger:ONE-WAY", id="merge-danger-one-way"),
     pytest.param(dict(merge_danger_state="MISSING"),
                  "docs-refresh:merge-danger:MISSING", id="merge-danger-missing"),
-    pytest.param(dict(fidelity_verdict="READY WITH NOTES"),
+    pytest.param(dict(review_terminal="READY WITH NOTES"),
                  "docs-refresh:verdict:READY WITH NOTES", id="verdict-notes"),
-    pytest.param(dict(fidelity_verdict=None), "docs-refresh:verdict:<none>",
+    pytest.param(dict(review_terminal=None), "docs-refresh:verdict:<none>",
                  id="verdict-none"),
 ])
 def test_cond7_token_each_failed_clause_names_it(overrides, expected):
@@ -437,17 +437,6 @@ def test_docs_refresh_evaluate_holds_rename_source():
     assert c.blocked
     assert "docs-refresh:paths:bin/x" in c.reason
     assert not d.armed
-
-
-def test_cond7_token_uses_tree_gated_verdict_2():
-    gated = dict(fidelity_verdict="READY WITH NOTES", fidelity_verdict_2="READY",
-                 fidelity_tree_2="t1")
-    ok = _cond7(evaluate(_qualifying(current_tree="t1", **gated)))
-    assert not ok.blocked
-    stale = _cond7(evaluate(_qualifying(current_tree="t2", **gated)))
-    assert stale.blocked
-    assert "READY WITH NOTES" in stale.reason
-    assert "verdict source: verdict-1" in stale.reason
 
 
 def test_cond7_token_never_releases_other_conditions():

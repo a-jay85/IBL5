@@ -1094,22 +1094,18 @@ notify() {
         run_dir=$(grep -m1 'harness-run-dir=' "$LOG" 2>/dev/null \
             | grep -o 'harness-run-dir=[^[:space:]]*' | cut -d= -f2 || true)
         if [ -n "$run_dir" ] && [ -f "$run_dir/result.json" ]; then
-            # Latest round wins: rounds non-empty -> verdict_2 (null = unconfirmed,
-            # never verdict_1). No rounds -> verdict_1 (null -> empty, falls through
-            # to the RESULT: line exactly as before). Any parse error -> empty.
+            # The verdict follows the terminal: shipped-armed -> READY, shipped-held
+            # -> HELD, else empty (falls through to the RESULT: line). Any parse
+            # error -> empty.
             # hold= lines turn each blocked Phase 6.5 arm condition into a fix hint.
             # warn= lines carry a non-blocking condition warning (e.g. (15) once the
             # aggregator is required); they never change the verdict.
             parsed=$(python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
-f = d.get("fidelity") or {}
-if f.get("rounds"):
-    v = f.get("verdict_2")
-    v = "null" if v is None else v
-else:
-    v = f.get("verdict_1") or ""
-print("terminal=%s" % (d.get("terminal") or ""))
+t = d.get("terminal") or ""
+v = {"shipped-armed": "READY", "shipped-held": "HELD"}.get(t, "")
+print("terminal=%s" % t)
 print("verdict=%s" % v)
 sticky = d.get("sticky_comment_id") or ""
 print("sticky=%s" % sticky)
@@ -1129,10 +1125,6 @@ for c in (d.get("arm") or {}).get("conditions") or []:
         h = "manual tests need you" + (": " + ", ".join(rows) if rows else "")
     elif name == "meta-checks":
         h = "meta checks failed: " + "; ".join(map(str, d.get("meta_check_failures") or []))[:150]
-    elif name == "plan-fidelity-verdict":
-        h = "fidelity review not READY: " + reason
-        if sticky:
-            h += " — <https://github.com/a-jay85/IBL5/pull/%s#issuecomment-%s>" % (pr, sticky)
     elif name == "red-ci-check":
         h = "red CI: %s — fix, then re-run" % reason
     else:
@@ -1149,12 +1141,6 @@ for c in (d.get("arm") or {}).get("conditions") or []:
             closes=$(printf '%s\n' "$parsed" | sed -n 's/^closes=//p')
             holds=$(printf '%s\n' "$parsed" | sed -n 's/^hold=/• /p')
             warns=$(printf '%s\n' "$parsed" | sed -n 's/^warn=/⚠ /p')
-            if [ "$verdict" = null ]; then
-                verdict=""; latest_unconfirmed=1
-            fi
-            if [ "$verdict" = READY ] && [ "$terminal" = shipped-held ]; then
-                verdict="HELD"
-            fi
             if [ "$terminal" = rebased-held ]; then
                 verdict="REBASED"
             fi

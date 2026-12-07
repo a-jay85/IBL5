@@ -147,14 +147,14 @@ def test_arm_open_pr_reads_slim_hold_line():
     assert gh.calls == [], "a CRLF sticky must keep the hold"
 
 
-def test_clean_slim_seat_still_needs_a_passing_fidelity_verdict():
+def test_clean_slim_seat_still_needs_a_passing_verdict_word():
     clean = "<!-- slim-review: v1 important=0 degraded=0 -->\nNOT READY\n<!-- pr-ready-verdict -->"
     for verdict in ("NOT READY", None):
         gh = _gh(clean)
         lines: list[str] = []
         assert _arm(gh, 12, lines, verdict=verdict) is False
         assert gh.calls == [], verdict
-        assert any(f"plan-fidelity verdict {verdict or 'none'}" in ln for ln in lines), lines
+        assert any(f"review verdict {verdict or 'none'}" in ln for ln in lines), lines
 
 
 def test_slim_hold_disarms_an_armed_pr():
@@ -334,3 +334,38 @@ def test_terminal_seat_error_disarms_before_the_stop(monkeypatch, tmp_path, kind
     res, _llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
     assert res.error_kind == kind
     assert "pr_disable_auto_merge" in _names(out)
+
+
+def test_runner_spawns_no_fidelity_session(monkeypatch, tmp_path):
+    # ADR-0328: the slim seat is the only reviewer. No call names the retired
+    # plan-fidelity reviewer, by agent def or by purpose.
+    res, llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
+    purposes = [p for p, _argv in llm.tooled_argvs] + [c.purpose for c in llm.ledger.calls]
+    argvs = [" ".join(argv) for _p, argv in llm.tooled_argvs]
+    assert not any("fidelity" in p for p in purposes), purposes
+    assert not any("pr-ready-phase6" in a for a in argvs), argvs
+    assert purposes.count(slim_review.STAGE) >= 1, purposes
+    assert not hasattr(res, "fidelity")
+    assert not hasattr(runner, "_run_fidelity")
+
+
+def test_slim_review_writes_done_marker(monkeypatch, tmp_path):
+    res, _llm, out = _run(monkeypatch, tmp_path, NITS_REPLY)
+    assert not res.slim_review.get("degraded")
+    assert res.pr_number
+    marker = tmp_path / f"post-plan-slim-review-{res.pr_number}.done"
+    assert marker.exists(), sorted(p.name for p in tmp_path.iterdir())
+
+
+def test_degraded_slim_review_writes_no_marker(monkeypatch, tmp_path):
+    res, _llm, out = _run(monkeypatch, tmp_path,
+                          {"raise": {"kind": "llm-tooled-timeout", "detail": "slow"}})
+    assert res.slim_review["degraded"]
+    assert not list(tmp_path.glob("post-plan-slim-review-*.done"))
+    # The writer itself skips a degraded record, and a failed write never raises.
+    logs: list[str] = []
+    runner._write_slim_done_marker(7, {"degraded": "seat error"}, logs.append)
+    assert not (tmp_path / "post-plan-slim-review-7.done").exists()
+    monkeypatch.setattr(runner, "SLIM_DONE_DIR", str(tmp_path / "missing-dir"))
+    runner._write_slim_done_marker(7, {"degraded": ""}, logs.append)
+    assert any("done marker write FAILED" in ln for ln in logs), logs

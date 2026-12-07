@@ -322,11 +322,6 @@ class RunResult:
     adr_draft_model: Optional[str] = None   # MODEL_MAP id the drafter ran on
     gate_fix: dict = field(default_factory=dict)  # local-gate fixer record (harness/gatefix.py); omitted from result.json when empty
     conformance_fix: dict = field(default_factory=dict)  # Phase 5.0-pre fixer record (harness/conformance_fix.py); omitted from result.json when empty
-    # Phase 5.5 record: verdict_2 / reviewed_tree_2 / remediation_sha alias the last
-    # remediation round; rounds (list of per-round dicts) / rounds_completed /
-    # backlog_issue_numbers carry the full history.
-    # An empty verdict_1 means INDETERMINATE, which holds condition (12).
-    fidelity: dict = field(default_factory=dict)
     slim_review: dict = field(default_factory=dict)  # slim reviewer record (harness/slim_review.py); omitted from result.json when empty
     thread_ingestion: dict = field(default_factory=dict)  # Phase 4.5 tallies, see harness/thread_ingestion.py
     degraded_agents: list[str] = field(default_factory=list)  # purposes whose reply was unparseable

@@ -25,7 +25,7 @@ def _all_blocked():
                                 "UNREALISED-ASSERTION: row 4"],
         phase5_status="fail", plan_auto_merge_false=True, headless=True,
         dep_state_lookup=lambda n: "OPEN" if n == 12 else "UNKNOWN",
-        exec_mutations_holding=None, fidelity_verdict="NOT READY",
+        exec_mutations_holding=None, review_terminal="NOT READY",
         plan_slug_drift="other-slug", unresolved_findings=["unresolved-finding:85"],
         current_tree=TREE, conflict_resolved=True, conflict_verdict=None,
         failed_checks=["PHPUnit"], meta_checks_status="HELD",

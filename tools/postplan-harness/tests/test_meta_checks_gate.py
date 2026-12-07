@@ -255,7 +255,7 @@ def test_row21_flag_blocks_even_with_clean_post_pr(tmp_path):
         plan_auto_merge_false=False,
         headless=False,
         dep_state_lookup=lambda n: "MERGED",
-        fidelity_verdict="READY",
+        review_terminal="READY",
         current_tree="abc123",
         conflict_resolved=False,
         unresolved_findings=[],

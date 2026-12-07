@@ -110,7 +110,7 @@ def inputs_4229(files=PR_4229_FILES, branch="jsb-port-pl-0028", **over) -> ArmIn
     kw = dict(plan_auto_merge_false=True, plan_auto_merge_value="false",
               plan_hold_triggers=("trace-pinned",),
               trace_pinned_evidence="replay-unavailable:row-unparsed",
-              fidelity_verdict="NOT READY")
+              review_terminal="NOT READY")
     kw.update(over)
     return build_inputs(files, branch, **kw)
 
@@ -118,7 +118,7 @@ def inputs_4229(files=PR_4229_FILES, branch="jsb-port-pl-0028", **over) -> ArmIn
 def inputs_4252(files=PR_4252_FILES, branch="jsb-capture-pl-0009-sites", **over) -> ArmInputs:
     kw = dict(plan_auto_merge_false=False, plan_auto_merge_value=None,
               plan_hold_triggers=(), trace_pinned_evidence="not-applicable",
-              fidelity_verdict="READY WITH NOTES")
+              review_terminal="READY WITH NOTES")
     kw.update(over)
     return build_inputs(files, branch, **kw)
 

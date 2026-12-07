@@ -6,7 +6,7 @@ Purpose: the criteria and verdict shape for the semantic judgment this skill exi
 
 **6b. Inputs.** Gather all five before judging anything:
 
-1. The plan file at the path your prompt names (`~/claude-plans/<branch>.md`). **Runtime Phase 1.1 confirms it exists and indexes it, but never reads the body, so you gather this input yourself** by the index-then-range procedure in `.claude/agents/pr-ready-phase6.md` § *Gathering the plan file*: `bin/plan-index` first, then `sed -n 'START,ENDp'` per section. That index is the authoritative phase roster check 1 below is accountable to. No implementation phase may go unread. This input is never missing: `SKILL.md` Phase 1.1 hard-stops the run when the plan is absent. If you have reached this phase without it, the run skipped a `STOP:`. Say so and emit `NOT READY`; do not substitute the PR body.
+1. The plan file at the path your prompt names (`~/claude-plans/<branch>.md`). **Runtime Phase 1.1 confirms it exists and indexes it, but never reads the body, so you gather this input yourself** by the index-then-range procedure in the retired Phase 6 reviewer def § *Gathering the plan file*: `bin/plan-index` first, then `sed -n 'START,ENDp'` per section. That index is the authoritative phase roster check 1 below is accountable to. No implementation phase may go unread. This input is never missing: `SKILL.md` Phase 1.1 hard-stops the run when the plan is absent. If you have reached this phase without it, the run skipped a `STOP:`. Say so and emit `NOT READY`; do not substitute the PR body.
 2. The full **post-rebase** diff: `gh pr diff <N>`, or `git diff origin/master...HEAD` locally.
 3. The PR body.
 4. The list of conflict-resolved paths recorded in runtime Phase 3.
@@ -46,7 +46,7 @@ Avoid these shapes in all prose you write:
 
 These shapes and the three clarity faults are listed in `.claude/rules/prose-style.md`.
 
-**6d. The fidelity checks.** Each check ends in a finding or a pass. Passing checks share one summary line, in the shape `.claude/agents/pr-ready-phase6.md` item 2 sets. Each check names what makes its finding **blocking** (`NOT READY`) rather than a note (`READY WITH NOTES`); when a finding is blocking, say which clause below made it so:
+**6d. The fidelity checks.** Each check ends in a finding or a pass. Passing checks share one summary line, in the shape the retired Phase 6 reviewer def item 2 sets. Each check names what makes its finding **blocking** (`NOT READY`) rather than a note (`READY WITH NOTES`); when a finding is blocking, say which clause below made it so:
 
 1. **Intent coverage.** For each of the plan's implementation phases, does a corresponding change exist in the diff? Name any phase with no diff footprint. **Blocking** unless the omission is *declared*: the plan, the PR body, or a posted comment says that phase was descoped, deferred, or split to a follow-up. A `## Plan gaps` bullet in the PR body counts as such a declaration. An undeclared missing phase is `NOT READY`; a declared one is a note.
 2. **Intent fidelity.** Where a change exists, does it do what the phase *said*, or a different thing that merely satisfies the phase's tests? This is the semantic question `/post-plan` Phase 5.0 (`tools/postplan-harness/harness/conformance.py`) structurally cannot ask: it verifies the declared test *paths* were written and does not check that the behavior matches intent. **Blocking** whenever the implemented behavior differs from the stated intent in a way a reader of the plan would not predict. This divergence is the defect class the whole skill exists to catch, so resolve doubt toward `NOT READY`. A divergence that still satisfies the phase's stated goal by a better route is a note, and must say why it is better.
@@ -79,7 +79,7 @@ These shapes and the three clarity faults are listed in `.claude/rules/prose-sty
 - **`READY WITH NOTES`**: findings exist but none matched a blocking clause in 6d; list each note.
 - **`NOT READY`**: at least one finding matched a blocking clause in 6d; each one must name the clause it matched and the concrete next action.
 
-Open each `## FINDINGS` bullet with `[BLOCKING]` or `[NOTE]` so the bullets agree with the verdict word above. The marker grammar and the agreement rule are specified in `.claude/agents/pr-ready-phase6.md` § Output contract item 2a; that item is authoritative and this clause must not restate it differently.
+Open each `## FINDINGS` bullet with `[BLOCKING]` or `[NOTE]` so the bullets agree with the verdict word above. The marker grammar and the agreement rule are specified in the retired Phase 6 reviewer def § Output contract item 2a; that item is authoritative and this clause must not restate it differently.
 
 A green CI plus a green Phase 5.0 conformance run is **not** sufficient for `READY` on its own. That combination is exactly the state this skill exists to look past.
 
@@ -110,7 +110,7 @@ No other top-level keys are allowed. The harness rejects contradictory output as
 verdict file ends with a `## DIGEST` section: the heading, then exactly five lines, each opening
 with its bold label, in this order: `**What changed:**`, `**Why:**`, `**Watch:**`,
 `**Touches:**`, `**Machine-authored fixes:**`. The full shape, the plain-language rule, and the
-never-omit-a-label rule are specified in `.claude/agents/pr-ready-phase6.md` § Output contract
+never-omit-a-label rule are specified in the retired Phase 6 reviewer def § Output contract
 item 3; that item is authoritative and this clause must not restate it differently. Three points
 that belong here, with the verdict criteria:
 

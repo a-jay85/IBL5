@@ -250,7 +250,7 @@ _EMPTY_TOKEN_PLANS = {
 def test_lane_empty_token_set_keeps_condition_7(shape):
     tokens = frontmatter_hold_triggers(_EMPTY_TOKEN_PLANS[shape])
     assert tokens == ()
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     decision = evaluate(inp)
     c7 = _by_number(decision)[7]
     assert c7.blocked
@@ -260,7 +260,7 @@ def test_lane_empty_token_set_keeps_condition_7(shape):
 @pytest.mark.parametrize("tokens", [("trace-pinned",), ("golden-snapshot", "golden-new"),
                                     ("golden-new",)])
 def test_lane_non_empty_subset_lifts_condition_7(tokens):
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     assert not _by_number(evaluate(inp))[7].blocked
 
 

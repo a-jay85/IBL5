@@ -181,9 +181,6 @@ It prints the live state the card needs:
 - **Review verdict:** the last `<!-- pr-ready-verdict -->` comment. The line reads
   `verdict: <banner> (reviewed tree <7 chars>)`. It informs the card and gates nothing.
 - **Door and blast radius:** the `Merge danger:` line in the PR body.
-- **Fidelity evidence.** When the card data has a `fidelity-evidence:` row, the page prints
-  its status words with the SHAs removed. Post-plan writes it for a PR that edits
-  `tools/postplan-harness/harness/fidelity.py`. It compares stored verdicts only.
 - **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments.
 - **Live run and worktree:** any live post-plan label, and the PR's worktree path.
 

@@ -2505,8 +2505,10 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     slim_holds = slim is not None and bool(slim.get("important") or slim.get("degraded"))
     if slim_holds:
         verdict_word = "NOT READY"
-    # Arming needs both: no slim hold and a passing plan-fidelity verdict.
-    arm_passes = not slim_holds and verdict_allows_arm((fid or {}).get("selected"))
+    # With the slim seat's record, arming needs only no slim hold (ADR-0328). Without it,
+    # a passing verdict word on the record is still required.
+    arm_passes = not slim_holds and (slim is not None
+                                     or verdict_allows_arm((fid or {}).get("selected")))
 
     banner = f"**{verdict_word}**"
     if findings_round and findings_round <= len(rounds):
@@ -2559,9 +2561,11 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         out.append("**Backlog issues filed:** " + ", ".join(
             _backlog_link(f"a-jay85/IBL5-backlog#{n}", n) for n in nums))
 
-    out.append("")
-    out.append(MERGE_DIGEST_HEADING)
-    out.extend(digest_rows_for_display(digest, fid))
+    if digest:
+        # The slim-review sticky has no digest rows, so it prints no digest heading.
+        out.append("")
+        out.append(MERGE_DIGEST_HEADING)
+        out.extend(digest_rows_for_display(digest, fid))
 
     # The digest block must END here. `_digest_labels` in bin/digest-dm-build folds every
     # later non-label, non-blank line into the LAST label's value until it hits a heading

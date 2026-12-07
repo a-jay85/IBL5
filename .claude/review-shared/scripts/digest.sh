@@ -4,6 +4,8 @@
 #
 # Contract: five lines, always, in this fixed order, each opening with its bold label —
 #   **What changed:** / **Why:** / **Watch:** / **Touches:** / **Machine-authored fixes:**
+# Retired: the harness sticky no longer carries a `### Merge digest` section; the DM fallback
+# reads `(No merge digest for this PR.)`. Kept for the skill-fallback path.
 # A sibling parser greps the `### Merge digest` heading and reads the five labels beneath
 # it, so the SHAPE must be stable even when the content is not available. Anything the
 # script cannot extract verbatim degrades to `<label> unavailable — <reason>` — never to

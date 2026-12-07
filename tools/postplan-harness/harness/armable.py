@@ -1,12 +1,13 @@
-"""Phase 6.5 — the twenty-one arming conditions as pure, typed functions.
+"""Phase 6.5 — the arming conditions as pure, typed functions.
 
 The numbers track the SKILL's condition numbers, not this list's position. The set is
-now {1..21} with no gaps: condition (11) shells out to
+{1..20} minus the retired (12): condition (11) shells out to
 `bin/lib/pr-armable.sh::pr_unresolved_findings_hold` for unresolved review-thread
 findings, condition (14) reads the run-local conflict-resolved flag, condition (15)
 probes for already-red CI checks at arm time, condition (16) checks the
 pre-push local meta-check gate, and condition (17) holds when the gate backtest
-flagged clean PRs or could not run. Condition (21) adds the Phase 5.5 reviewer's typed holds and never clears one.
+flagged clean PRs or could not run. Conditions (12) and (21) are retired with the
+Phase 5.5 fidelity review (ADR-0328); the remaining numbers are unchanged.
 
 Sole arming authority. Ported from the retired post-plan skill Phase 6.5 (2026-10-19); the skill carries no arming logic.
 Shell halves live in bin/lib/pr-armable.sh. Historically each condition was a separate model-driven
@@ -394,11 +395,9 @@ class ArmInputs:
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
     llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
-    fidelity_verdict: Optional[str] = None    # Phase 5.5 verdict word; None = never ran (blocks)
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
-    fidelity_verdict_2: Optional[str] = None          # re-review verdict word
-    fidelity_tree_2: Optional[str] = None             # REVIEWED_TREE read off verdict 2
+    review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run
     current_tree: str = ""                            # git rev-parse HEAD^{tree}
     conflict_resolved: Optional[bool] = None          # None = never consulted -> BLOCKS
     conflict_verdict: Optional[str] = None            # verdict-file line 1; None = ABSENT -> HOLDS
@@ -419,16 +418,13 @@ class ArmInputs:
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
 
 
-def select_fidelity_verdict(v1, v2, tree2, current_tree):
-    """Skill parity: verdict 2 is tree-gated, verdict 1 is NOT.
+def docs_refresh_verdict(inputs: "ArmInputs") -> Optional[str]:
+    """Condition (7)'s docs-refresh review word: the slim seat's terminal word.
 
-    Verdict 1 is deliberately not tree-gated. Phase 6 commits between 5.5 and 6.5 on the
-    ordinary path, so gating it would newly block every PR that arms today. A verdict 2
-    whose REVIEWED_TREE is absent or mismatched is stale and falls back to verdict 1.
+    `docs_refresh_holds` holds on anything but exactly READY, so a seat that did not
+    run (None or "") still records the hold.
     """
-    if v2 and tree2 and tree2 == current_tree:
-        return v2, "verdict-2"
-    return v1, "verdict-1"
+    return inputs.review_terminal
 
 
 DOCS_REFRESH_RULES_PREFIXES = (".claude/rules/", "engine/.claude/rules/")
@@ -749,13 +745,12 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
         else:
             c7_blocked, c7_reason = False, ""
     elif val == DOCS_REFRESH_TOKEN:
-        sel7, src7 = select_fidelity_verdict(inp.fidelity_verdict, inp.fidelity_verdict_2,
-                                             inp.fidelity_tree_2, inp.current_tree)
         holds7 = docs_refresh_holds(inp.branch, inp.ui_paths if inp.ui_paths is not None else inp.classification.files,
-                                    inp.merge_danger_state, sel7, rules_diffs=inp.docs_refresh_rules_diffs)
+                                    inp.merge_danger_state, docs_refresh_verdict(inp),
+                                    rules_diffs=inp.docs_refresh_rules_diffs)
         c7_blocked = bool(holds7)
         c7_reason = (f"auto_merge: {DOCS_REFRESH_TOKEN} failed: " + ", ".join(holds7)
-                     + f" (verdict source: {src7})") if holds7 else ""
+                     + " (verdict source: slim-review)") if holds7 else ""
     else:
         c7_blocked = True
         c7_reason = (f"unknown auto_merge value {val!r}; only true, false or "
@@ -797,29 +792,12 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     cs.append(ConditionResult(11, "unresolved-review-threads", bool(r), r))
 
     # Condition (13). The number tracks the skill's condition number, not this list's
-    # position: (11) now lives directly above and (12) is plan-intent fidelity. Do not
+    # position: (11) now lives directly above and (12) is retired. Do not
     # renumber this to 11 or 12.
     cs.append(ConditionResult(13, "plan-slug-drift", bool(inp.plan_slug_drift),
                               f"plan '{inp.plan_slug_drift}' adopted by slug drift — "
                               "confirm it is this branch's plan"
                               if inp.plan_slug_drift else ""))
-
-    # Condition (12) — NOT (11). The number tracks the skill's condition number, not
-    # this list's position: the skill's condition (11) (unresolved review-thread
-    # findings) reads the GitHub review-thread API and is not ported here. The
-    # harness's condition (13) above is a different condition — master's
-    # plan-slug-drift hold (PR #2164) — and does not correspond to the skill's
-    # (11). Do not renumber this to 11.
-    # Fail-closed and additive: this can only add a hold. `None` means Phase 5.5 never
-    # ran, which is indeterminate, not clean.
-    selected, source = select_fidelity_verdict(inp.fidelity_verdict, inp.fidelity_verdict_2,
-                                               inp.fidelity_tree_2, inp.current_tree)
-    fid = (selected or "").strip()
-    fid_ok = fid in ("READY", "READY WITH NOTES")
-    cs.append(ConditionResult(12, "plan-fidelity-verdict", not fid_ok,
-                              f"fidelity verdict={selected!r} (source: {source}); "
-                              "need READY or READY WITH NOTES"
-                              if not fid_ok else ""))
 
     # Condition (14) — this BRANCH carries a /post-plan auto-resolved rebase conflict.
     # The flag outlives the run that wrote it: SKILL.md Phase 2 creates it and nothing

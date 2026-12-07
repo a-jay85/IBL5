@@ -42,19 +42,18 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
 CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "fidelity-evidence", "live-run", "worktree")
-REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f != "fidelity-evidence")
+               "live-run", "worktree")
+REQUIRED_FIELDS = CARD_FIELDS
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
 
 SHA_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 READY_RE = re.compile(r"^READY\b")
 VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
-FIDELITY_STALE_RE = re.compile(r"\s*\(computed for head [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
-FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger|fidelity-evidence"
+FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
                       r"|live-run|worktree): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
@@ -462,7 +461,6 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     }
     any_unknown = (
         any(values.get(name) is None or values.get(name) is UNKNOWN for name in REQUIRED_FIELDS)
-        or values.get("fidelity-evidence") is UNKNOWN
         or (isinstance(head_value, str) and head is None)
         or any(cell.unknown for cell in cells.values())
     )
@@ -555,18 +553,6 @@ def blocker_lines(row: Row) -> List[list]:
         lines.append(text_line("The bot is working on it now."))
     elif row.cells["bot_review"].icon != ICON_FINE:
         lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))))
-    fidelity = row.values.get("fidelity-evidence")
-    if fidelity is not None:
-        text = FIDELITY_STALE_RE.sub("", fidelity) if isinstance(fidelity, str) else "could not read"
-        # bin/pr-triage appends " | CURRENT" or " | STALE". A clean comparison from
-        # harness/fidelity_evidence.py starts with "same output on", compared every
-        # function and found no changed symbol outside them.
-        status, _, freshness = text.rpartition(" | ")
-        clean = status == "pass" or (
-            status.startswith("same output on ") and "static call tree: none." in status
-            and "Not comparable:" not in status)
-        if not (clean and freshness == "CURRENT"):
-            lines.append(text_line("Plan-fidelity check: " + text))
     if row.cells["easy_undo"].icon != ICON_FINE:
         lines += merge_danger_lines(row)
     if row.held_reasons:

@@ -1728,63 +1728,6 @@ _dm_result_case() {  # $1 = case number, $2 = RESULT: line to log; stdin = resul
     HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
 }
 
-# --- case 49: dm-latest-round-verdict-wins ------------------------------------------------
-# Round 1 said NOT READY, a remediation round re-reviewed to READY, and the run armed.
-# The DM must report the latest round, not verdict_1.
-if should_run "dm-latest-round-verdict-wins"; then
-begin_case
-_dm_result_case 49 'RESULT: terminal=shipped-armed' <<'RJSON'
-{
-  "terminal": "shipped-armed",
-  "fidelity": {
-    "verdict_1": "NOT READY",
-    "verdict_2": "READY",
-    "rounds": [{"round": 1, "verdict": "READY"}],
-    "reviewed_tree_2": "abc123",
-    "error_kind": null,
-    "remediation_sha": "def456"
-  }
-}
-RJSON
-[[ -f "$_DM_CAPTURE" ]] || fail "dm-latest-round-verdict-wins: no DM sent"
-grep -q 'RESULT READY' "$_DM_CAPTURE" \
-    || fail "dm-latest-round-verdict-wins: DM did not report the latest-round READY ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -q 'NOT READY' "$_DM_CAPTURE" \
-    || fail "dm-latest-round-verdict-wins: DM reported stale verdict_1 NOT READY"
-grep -q "merge when you're ready" "$_DM_CAPTURE" \
-    || fail "dm-latest-round-verdict-wins: armed READY missing 'merge when you're ready'"
-end_case dm-latest-round-verdict-wins
-fi
-
-# --- case 50: dm-null-latest-round-is-unconfirmed -----------------------------------------
-# A round ran but verdict_2 is null (re-review never confirmed). The DM must say
-# unconfirmed and must NOT fall back to verdict_1's READY, and must NOT consult the
-# RESULT: line either: a parsed result.json is authoritative.
-if should_run "dm-null-latest-round-is-unconfirmed"; then
-begin_case
-_dm_result_case 50 'RESULT: terminal=shipped-held' <<'RJSON'
-{
-  "terminal": "shipped-held",
-  "fidelity": {
-    "verdict_1": "READY",
-    "verdict_2": null,
-    "rounds": [{"round": 1, "verdict": null}],
-    "reviewed_tree_2": null,
-    "error_kind": null,
-    "remediation_sha": "def456"
-  }
-}
-RJSON
-[[ -f "$_DM_CAPTURE" ]] || fail "dm-null-latest-round-is-unconfirmed: no DM sent"
-grep -q 'unconfirmed' "$_DM_CAPTURE" \
-    || fail "dm-null-latest-round-is-unconfirmed: DM not classified unconfirmed ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-! grep -q 'RESULT READY' "$_DM_CAPTURE" \
-    || fail "dm-null-latest-round-is-unconfirmed: DM fell back to verdict_1 READY"
-! grep -q 'RESULT HELD' "$_DM_CAPTURE" \
-    || fail "dm-null-latest-round-is-unconfirmed: DM fell through to the RESULT: line despite a parsed result.json"
-end_case dm-null-latest-round-is-unconfirmed
-fi
-
 # --- case 51: dm-held-terminal-reports-held -----------------------------------------------
 # No round ran (rounds == [] boundary), verdict READY, but the run ended shipped-held.
 # The DM must say HELD and turn each blocked arm condition into a Fix: bullet, never
@@ -1799,15 +1742,7 @@ _dm_result_case 51 'RESULT: terminal=shipped-held' <<'RJSON'
     {"number": 2, "name": "review-finding>=80", "blocked": false, "reason": ""},
     {"number": 3, "name": "manual-testing-clearance", "blocked": true, "reason": "state=HELD"}
   ]},
-  "manual_testing": {"rows": [{"id": "Row 1", "verdict": "SKIP-HUMAN"}, {"id": "V2", "verdict": "PASS"}]},
-  "fidelity": {
-    "verdict_1": "READY",
-    "verdict_2": null,
-    "rounds": [],
-    "reviewed_tree_2": null,
-    "error_kind": null,
-    "remediation_sha": null
-  }
+  "manual_testing": {"rows": [{"id": "Row 1", "verdict": "SKIP-HUMAN"}, {"id": "V2", "verdict": "PASS"}]}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-held-terminal-reports-held: no DM sent"
@@ -1841,9 +1776,7 @@ _dm_result_case 511 'RESULT: terminal=shipped-armed' <<'RJSON'
   "arm": {"armed": true, "conditions": [
     {"number": 15, "name": "red-ci-check", "blocked": false, "reason": "",
      "warning": "red CI check(s): pytest (stdlib harness) — arming anyway; the required 'All checks settled' context keeps the merge blocked until green"}
-  ]},
-  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
-    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+  ]}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-armed-warns-red-ci: no DM sent"
@@ -1868,9 +1801,7 @@ _dm_result_case 512 'RESULT: terminal=shipped-armed' <<'RJSON'
   "terminal": "shipped-armed",
   "arm": {"armed": true, "conditions": [
     {"number": 15, "name": "red-ci-check", "blocked": false, "reason": "", "warning": ""}
-  ]},
-  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
-    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+  ]}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-armed-empty-warning-silent: no DM sent"
@@ -1888,9 +1819,7 @@ _dm_result_case 513 'RESULT: terminal=shipped-armed' <<'RJSON'
 {
   "terminal": "shipped-armed",
   "backlog_closes": "backlog#2036",
-  "arm": {"armed": true, "conditions": []},
-  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
-    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+  "arm": {"armed": true, "conditions": []}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-on-merge: no DM sent"
@@ -1906,9 +1835,7 @@ _dm_result_case 514 'RESULT: terminal=shipped-armed' <<'RJSON'
 {
   "terminal": "shipped-armed",
   "backlog_closes": "none",
-  "arm": {"armed": true, "conditions": []},
-  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
-    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+  "arm": {"armed": true, "conditions": []}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-none: no DM sent"
@@ -1923,9 +1850,7 @@ begin_case
 _dm_result_case 515 'RESULT: terminal=shipped-armed' <<'RJSON'
 {
   "terminal": "shipped-armed",
-  "arm": {"armed": true, "conditions": []},
-  "fidelity": {"verdict_1": "READY", "verdict_2": null, "rounds": [],
-    "reviewed_tree_2": null, "error_kind": null, "remediation_sha": null}
+  "arm": {"armed": true, "conditions": []}
 }
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-closes-absent: no DM sent"
@@ -2183,9 +2108,8 @@ begin_case
 _dm_result_case 52 'RESULT: terminal=shipped-held' <<'RJSON'
 {
   "terminal": "shipped-armed",
-  "fidelity": {
-    "verdict_1": "NOT READY",
-    "rounds": [
+  "arm": {"armed": true, "conditions": [
+    {"number": 1, "name": "meta-checks", "blocked": true, "reason": "NOT READY
 RJSON
 [[ -f "$_DM_CAPTURE" ]] || fail "dm-malformed-result-json-falls-back: no DM sent — parse failure aborted notify"
 _dm52_count="$(grep -c 'post-plan-fleet: PR #9901' "$_DM_CAPTURE" 2>/dev/null || echo 0)"
@@ -2194,7 +2118,7 @@ _dm52_count="$(grep -c 'post-plan-fleet: PR #9901' "$_DM_CAPTURE" 2>/dev/null ||
 grep -q 'RESULT HELD' "$_DM_CAPTURE" \
     || fail "dm-malformed-result-json-falls-back: fallback did not map shipped-held to HELD ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 ! grep -q 'NOT READY' "$_DM_CAPTURE" \
-    || fail "dm-malformed-result-json-falls-back: grep-scraped verdict_1 leaked from malformed JSON"
+    || fail "dm-malformed-result-json-falls-back: a grep-scraped value leaked from malformed JSON"
 end_case dm-malformed-result-json-falls-back
 fi
 
@@ -2219,36 +2143,6 @@ grep -q 'RESULT HELD' "$_DM_CAPTURE" \
     || fail "dm-held-fallback: old READY WITH NOTES mapping leaked through"
 end_case dm-held-fallback
 fi
-
-# --- case 54: dm-held-not-ready-unchanged ------------------------------------------------
-# HELD must not suppress a failing verdict. terminal=shipped-held with verdict_1=NOT READY
-# must report NOT READY, not HELD.
-if should_run "dm-held-not-ready-unchanged"; then
-begin_case
-clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
-_cs54_dir="$SCRATCH/harness-run-54"; mkdir -p "$_cs54_dir"
-printf '%s\n' '{"terminal":"shipped-held","fidelity":{"verdict_1":"NOT READY","verdict_2":null,"rounds":[],"reviewed_tree_2":null,"error_kind":null,"remediation_sha":null}}' \
-    > "$_cs54_dir/result.json"
-_cs54="$SCRATCH/.local/bin/dm-cs-54"
-cat > "$_cs54" <<STUB
-#!/usr/bin/env bash
-printf 'harness-run-dir=$_cs54_dir\n'
-printf 'RESULT: terminal=shipped-held\n'
-STUB
-chmod +x "$_cs54"
-POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
-    POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_cs54" \
-    run_dm_driver --go >/dev/null 2>&1
-HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
-[[ -f "$_DM_CAPTURE" ]] || fail "dm-held-not-ready-unchanged: no DM sent"
-grep -q 'RESULT NOT READY' "$_DM_CAPTURE" \
-    || fail "dm-held-not-ready-unchanged: held+NOT READY did not report NOT READY ($(cat "$_DM_CAPTURE" 2>/dev/null))"
-_assert_paste_line "dm-not-ready"
-! grep -q 'RESULT HELD' "$_DM_CAPTURE" \
-    || fail "dm-held-not-ready-unchanged: HELD suppressed a failing verdict"
-end_case dm-held-not-ready-unchanged
-fi
-
 
 # --- Phase 9: push-form proof against a local bare origin ---------------------------------
 # The Phase 2 fix replaces /pr-ready step 3's bare `--force-with-lease` with an explicit
@@ -2620,36 +2514,6 @@ n_first_head=$(grep -n '^#' "$BODY" | head -1 | cut -d: -f1)
 # The digest block must still fold to exactly the five labels with the provenance line present.
 n_lbl=$(sed -n '/^### Merge digest/,/^### /p' "$BODY" | grep -c '^\*\*[^*]*:\*\*' || true)
 [[ $n_lbl -eq 5 ]] || fail "28m: digest block folds to $n_lbl labels, expected 5"
-
-# --- 28h: .claude/agents/pr-ready-phase6.md prose pins ---
-f="$PRD/../agents/pr-ready-phase6.md"
-grep -qF '## DIGEST' "$f" || fail "28h: ## DIGEST missing from pr-ready-phase6.md"
-grep -qF '**What changed:**' "$f" || fail "28h: **What changed:** missing from pr-ready-phase6.md"
-grep -qF '**Why:**' "$f" || fail "28h: **Why:** missing from pr-ready-phase6.md"
-grep -qF '**Watch:**' "$f" || fail "28h: **Watch:** missing from pr-ready-phase6.md"
-grep -qF '**Touches:**' "$f" || fail "28h: **Touches:** missing from pr-ready-phase6.md"
-grep -qF '**Machine-authored fixes:**' "$f" || fail "28h: **Machine-authored fixes:** missing from pr-ready-phase6.md"
-grep -qF 'and nothing after it' "$f" || fail "28h: 'and nothing after it' missing from pr-ready-phase6.md"
-# Voice-contract wiring: the on-demand Read and the rewrite-once self-check. Both are prose
-# instructions with no runtime signal, so a clause pin is the only mechanical proof they survive.
-grep -qF '.claude/review-shared/_prose-voice-contract.md' "$f" \
-    || fail "28h: voice-contract Read instruction missing from pr-ready-phase6.md"
-grep -qF 'bin/check-digest-prose' "$f" \
-    || fail "28h: rewrite-once linter invocation missing from pr-ready-phase6.md"
-grep -qF 'rewrite **that line once**' "$f" \
-    || fail "28h: rewrite-once discipline clause missing from pr-ready-phase6.md"
-grep -qF '.claude/skills/review-shared/' "$f" \
-    && fail "28h: pr-ready-phase6.md cites the non-existent .claude/skills/review-shared/ path"
-# Floor, not an equality pin (matches 28j below): an exact date makes every later edit to
-# pr-ready-phase6.md fail this assertion for bumping the field the doc gate requires it to bump.
-lv=$(grep -m1 -oE '^last_verified: [0-9-]+' "$f" | cut -d' ' -f2); [[ "$lv" > "2026-09-03" ]] || fail "28h: last_verified not bumped in pr-ready-phase6.md (got $lv)"
-# Digest accuracy clauses: the qualifier-survives-truncation rule and the no-circular-contrast
-# rule. Both exist because a shipped Watch line dropped its subject ("engine.yml is not a
-# required check" -> "this repo has no required checks") and contrasted a file against a fact
-# read out of that same file.
-grep -qF 'keep its qualifier in the first sentence' "$f" || fail "28h: Watch qualifier-truncation clause missing from pr-ready-phase6.md"
-grep -qF 'Never contrast a file against a fact you read out of that same file' "$f" || fail "28h: circular-contrast clause missing from pr-ready-phase6.md"
-grep -qF 'at most two sentences' "$f" || fail "28h: Watch two-sentence allowance missing from pr-ready-phase6.md"
 
 # --- 28i: _plan-fidelity-review.md prose pins ---
 f="$PRD/_plan-fidelity-review.md"

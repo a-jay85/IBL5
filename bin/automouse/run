@@ -45,6 +45,10 @@ Environment (key overrides):
   AUTOMOUSE_LOGIN_PROBE_CMD   Test seam: command whose first stdout line
                               (ok | expired:<r> | unknown:<r>) replaces the
                               real login probe. Unset or empty = real probe.
+  AUTOMOUSE_PARITY_WAKE_CMD   Test seam: shell command that replaces the launchctl
+                              kickstart which wakes com.ibl5.jsb-parity-watch when a
+                              jsb-parity-route-* plan's impl finishes. Unset or empty
+                              = real kickstart. Its failure never fails the run.
   CLAUDE_HEADLESS=1           Set automatically; gates /post-plan Phase 10.
 EOF
     exit 0
@@ -2512,6 +2516,22 @@ should_feed_failure_report() {
     [ "$1" != "$2" ] && [ -f "$3" ]
 }
 
+# wake_parity_watch_if_route <plan-name>: a JSB parity route plan's done report
+# is written before its impl exits, so wake the parity watcher now instead of
+# waiting for its hourly launchd tick. kickstart without -k never starts a second
+# copy of a running job. Never fails the run.
+wake_parity_watch_if_route() {
+    local name="${1#[0-9][0-9][0-9]-}"
+    case "$name" in jsb-parity-route-*) ;; *) return 0 ;; esac
+    printf '[%s] %s jsb-parity-route plan impl finished; waking com.ibl5.jsb-parity-watch\n' "$(date +%H:%M:%S)" "${name%.md}" >> "$LOG"
+    if [ -n "${AUTOMOUSE_PARITY_WAKE_CMD:-}" ]; then
+        bash -c "$AUTOMOUSE_PARITY_WAKE_CMD" >/dev/null 2>&1 || true
+    else
+        launchctl kickstart "gui/$(id -u)/com.ibl5.jsb-parity-watch" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
 # Map AUTOMOUSE_DELEGATE_EFFORT_TRIAL to this plan's trial arm.
 # Args: <raw_value> <plan_name>. Prints low-first, control, or nothing.
 # Unset or empty: prints nothing, rc 0, trial off, prompt byte-identical.
@@ -3176,6 +3196,7 @@ while true; do
         fi
 
         echo "--- Plan #$PLANS_RUN impl finished at $(date) ---" >> "$LOG"
+        wake_parity_watch_if_route "$PLAN_NAME"
         append_cost_row "$PLAN_NAME" impl "$IMPL_LOG_BEFORE" "$IMPL_MODEL"
 
         IMPL_DUR=$(( $(date +%s) - IMPL_START ))

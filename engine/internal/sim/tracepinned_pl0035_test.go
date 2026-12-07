@@ -156,16 +156,33 @@ func pl0035Cand2Sweep(t *testing.T, rec int, c pl0035Cand, required bool) sweepC
 	return sweepCand{PID: c.PID, Energy: *c.Energy, Fouls: *c.Fouls, Injury: *c.Injury, TakenIdx: *c.TakenIdx}
 }
 
+// pl0035SwapRecords and pl0035BenchRecords list the capture records whose sweep
+// reaches a tail the port lacks: the position swap alone, or the bench scan
+// and then the swap. The test fails if the set moves.
+var (
+	pl0035SwapRecords  = []int{46, 47, 48, 75, 76, 77, 78}
+	pl0035BenchRecords = []int{298, 299, 300, 301}
+)
+
 // TestTracePinnedPl0035Sweep replays every capture record through subSweep
-// with the record's draws as the stream. It asserts with exact equality every
-// draw's value, roll, team, slot, scale, taken flags and stream index; the
-// exit stage array, lineup array, flag and blowout flag. It also checks the
-// live stand-in subSweepDraws never takes more draws than the port.
+// with the record's draws as the stream. On all records it asserts with exact
+// equality every draw's value, roll, team, slot, scale, taken flags and stream
+// index, the exit blowout flag and the cleared flag. It also checks the live
+// stand-in subSweepDraws never takes more draws than the port.
+//
+// On a record with no tail it asserts the exit stage and lineup arrays
+// exactly. The swap and the bench scan take no draws, so the draw checks
+// still hold on the eleven tail records, but their exit order cannot be
+// pinned. The swap compares three adjacent slot pairs by per-player ratings
+// the capture does not log, and the bench scan matches each roster player's
+// position against the slot's, which the capture does not log either. On those
+// records pl0035CheckTail pins what the logged fields allow.
 func TestTracePinnedPl0035Sweep(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
+	var swapRecs, benchRecs []int
 	for i, rec := range c.Records {
 		var in pl0035SweepIn
 		var out pl0035SweepOut
@@ -178,8 +195,10 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if len(in.ReadErrs) != 0 {
 			t.Fatalf("record %d: capture read errors %v", i, in.ReadErrs)
 		}
-		if len(in.Slots) != 10 || len(in.Stage) != 18 || len(in.Lineup) != 12 {
-			t.Fatalf("record %d: %d slots, %d stage, %d lineup entries; want 10, 18, 12", i, len(in.Slots), len(in.Stage), len(in.Lineup))
+		if len(in.Slots) != 10 || len(in.Stage) != 18 || len(in.Lineup) != 12 ||
+			len(out.Stage) != 18 || len(out.Lineup) != 12 {
+			t.Fatalf("record %d: %d slots, %d/%d stage, %d/%d lineup entries; want 10, 18, 12",
+				i, len(in.Slots), len(in.Stage), len(out.Stage), len(in.Lineup), len(out.Lineup))
 		}
 		el := gameElapsedSeconds(in.Period, in.Clock)
 		sin := subSweepInput{
@@ -212,9 +231,15 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		res, err := subSweep(rr, sin)
-		if err != nil {
-			t.Fatalf("record %d: %v", i, err)
+		res, sweepErr := subSweep(rr, sin)
+		switch {
+		case sweepErr == nil:
+		case errors.Is(sweepErr, errSubSweepSwap):
+			swapRecs = append(swapRecs, i)
+		case errors.Is(sweepErr, errSubSweepBenchScan):
+			benchRecs = append(benchRecs, i)
+		default:
+			t.Fatalf("record %d: %v", i, sweepErr)
 		}
 
 		draws := rr.Draws()
@@ -235,7 +260,25 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 				t.Fatalf("record %d draw %d: port %+v, capture %+v", i, k, got, want)
 			}
 		}
+		if in.Flag44 != 0 || out.Flag44 != 0 {
+			t.Fatalf("record %d: flag %d on entry, %d on exit; the sweep clears it", i, in.Flag44, out.Flag44)
+		}
+		if want := out.Garbage == 1; res.Garbage != want {
+			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
+		}
 
+		live, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		if n := subSweepDraws(live, el); n > len(in.Rand) {
+			t.Fatalf("record %d: live stand-in took %d draws, port took %d", i, n, len(in.Rand))
+		}
+
+		if sweepErr != nil {
+			pl0035CheckTail(t, i, in, out, res, errors.Is(sweepErr, errSubSweepBenchScan))
+			continue
+		}
 		wantStage := append([]int{}, in.Stage...)
 		for team := 0; team < 2; team++ {
 			for slot := 0; slot < 5; slot++ {
@@ -251,21 +294,82 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if !reflect.DeepEqual(wantLineup, out.Lineup) {
 			t.Fatalf("record %d: lineup %v, capture %v", i, wantLineup, out.Lineup)
 		}
-		if in.Flag44 != 0 || out.Flag44 != 0 {
-			t.Fatalf("record %d: flag %d on entry, %d on exit; the sweep clears it", i, in.Flag44, out.Flag44)
-		}
-		if want := out.Garbage == 1; res.Garbage != want {
-			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
-		}
+	}
+	if !reflect.DeepEqual(swapRecs, pl0035SwapRecords) || !reflect.DeepEqual(benchRecs, pl0035BenchRecords) {
+		t.Fatalf("swap-only records %v (want %v), bench-scan records %v (want %v)",
+			swapRecs, pl0035SwapRecords, benchRecs, pl0035BenchRecords)
+	}
+}
 
-		live, err := rng.NewReplay(in.Rand)
-		if err != nil {
-			t.Fatalf("record %d: %v", i, err)
+// pl0035CheckTail pins a tail record's exit arrays as far as the logged
+// fields allow. Every entry outside the two teams' slots is unchanged. Each
+// team's exit slots hold the port's picks, with an empty slot filled by a
+// player the port did not pick, which only the bench scan can do. The order
+// must be one the swap can reach: it compares slots 1 and 2, then 3 and 4,
+// then 4 and 5, and may swap each pair. The lineup mirrors the home slots.
+func pl0035CheckTail(t *testing.T, rec int, in pl0035SweepIn, out pl0035SweepOut, res subSweepResult, bench bool) {
+	t.Helper()
+	for k := range out.Stage {
+		if k >= 6 && k <= 10 || k >= 12 && k <= 16 {
+			continue
 		}
-		if n := subSweepDraws(live, el); n > len(in.Rand) {
-			t.Fatalf("record %d: live stand-in took %d draws, port took %d", i, n, len(in.Rand))
+		if out.Stage[k] != in.Stage[k] {
+			t.Fatalf("record %d: stage[%d] = %d on exit, %d on entry; the sweep writes only the team slots", rec, k, out.Stage[k], in.Stage[k])
 		}
 	}
+	if !reflect.DeepEqual(out.Lineup[:7], in.Lineup[:7]) || !reflect.DeepEqual(out.Lineup[7:], out.Stage[12:17]) {
+		t.Fatalf("record %d: lineup %v (entry %v) does not mirror the home slots %v", rec, out.Lineup, in.Lineup, out.Stage[12:17])
+	}
+	empties := 0
+	for team := 0; team < 2; team++ {
+		picks := res.Picks[team]
+		var got [5]int
+		copy(got[:], out.Stage[(team+1)*6:(team+1)*6+5])
+		picked := map[int]bool{}
+		for _, p := range picks {
+			if p == 0 {
+				empties++
+			} else {
+				picked[p] = true
+			}
+		}
+		if !pl0035SwapReaches(picks, got, picked) {
+			t.Fatalf("record %d team %d: exit slots %v are no swap order of the port's picks %v", rec, team+1, got, picks)
+		}
+	}
+	if bench != (empties == 1) {
+		t.Fatalf("record %d: %d empty slots after the sweep, bench scan %v; want exactly one on a bench-scan record", rec, empties, bench)
+	}
+}
+
+// pl0035SwapReaches reports whether got is one of the eight orders the swap
+// can leave picks in. A 0 in picks is the empty slot: its exit entry must be a
+// player outside picked.
+func pl0035SwapReaches(picks, got [5]int, picked map[int]bool) bool {
+	pairs := [3][2]int{{0, 1}, {2, 3}, {3, 4}}
+	for mask := 0; mask < 8; mask++ {
+		q := picks
+		for b, p := range pairs {
+			if mask&(1<<b) != 0 {
+				q[p[0]], q[p[1]] = q[p[1]], q[p[0]]
+			}
+		}
+		ok := true
+		for k := range q {
+			if q[k] == 0 {
+				ok = got[k] != 0 && !picked[got[k]]
+			} else {
+				ok = got[k] == q[k]
+			}
+			if !ok {
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // TestSubSweepUnportedTails checks the port stops with an error at the two
@@ -360,4 +464,133 @@ func TestGameElapsedSeconds(t *testing.T) {
 			t.Errorf("gameElapsedSeconds(%d, %d) = %d, want %d", tc.period, tc.clock, got, tc.want)
 		}
 	}
+}
+
+// pl0035CallIn holds the fields the call-site test reads.
+type pl0035CallIn struct {
+	CallSite int   `json:"call_site"`
+	Period   int   `json:"period_4c20"`
+	Clock    int   `json:"clock_4c24"`
+	Score1   int   `json:"score1_4c2c"`
+	Score2   int   `json:"score2_4c30"`
+	Lineup   []int `json:"lineup_a0"`
+	Stage    []int `json:"stage_5c"`
+}
+
+// TestTracePinnedPl0035CallSites pins where the sweep runs, reading each
+// record's caller as an opaque key. The capture holds four callers:
+//
+//   - Period end: every record sits at the start of the next period, so the
+//     clock reads a full period and the period is 2 or more. Each game has one
+//     per period 2 to 5, so the sweep runs after period 4 even when the game
+//     ends there.
+//   - The offensive foul's second sweep: every record directly follows a
+//     record of one other caller at the same period, clock and score, and
+//     enters with that record's exit arrays. Nothing between them changes the
+//     game state.
+//   - The turnover path: the caller the second sweep follows.
+//   - The foul handler: the rest.
+//
+// The engine side is held by TestTracePinnedPl0025TurnoverDraws and
+// TestSweepCallSitesInGame.
+func TestTracePinnedPl0035CallSites(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	ins := make([]pl0035CallIn, len(c.Records))
+	outs := make([]pl0035SweepOut, len(c.Records))
+	bySite := map[int][]int{}
+	for i, rec := range c.Records {
+		if err := json.Unmarshal(rec.In, &ins[i]); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if err := json.Unmarshal(rec.Out, &outs[i]); err != nil {
+			t.Fatalf("record %d: decode out: %v", i, err)
+		}
+		bySite[ins[i].CallSite] = append(bySite[ins[i].CallSite], i)
+	}
+	if len(bySite) != 4 {
+		t.Fatalf("%d distinct callers, want 4", len(bySite))
+	}
+
+	// Split the capture into games: the period or the total score drops at
+	// each new game.
+	game := make([]int, len(ins))
+	for i := 1; i < len(ins); i++ {
+		game[i] = game[i-1]
+		if ins[i].Period < ins[i-1].Period || ins[i].Score1+ins[i].Score2 < ins[i-1].Score1+ins[i-1].Score2 {
+			game[i]++
+		}
+	}
+	games := game[len(game)-1] + 1
+
+	periodEnd, second := -1, -1
+	for site, recs := range bySite {
+		atStart := true
+		for _, i := range recs {
+			if ins[i].Period < 2 || ins[i].Clock != periodStartSeconds(ins[i].Period) {
+				atStart = false
+				break
+			}
+		}
+		if atStart {
+			if periodEnd != -1 {
+				t.Fatalf("callers %d and %d both sit only at period starts", periodEnd, site)
+			}
+			periodEnd = site
+		}
+		follows := true
+		for _, i := range recs {
+			if i == 0 || ins[i-1].CallSite == site {
+				follows = false
+				break
+			}
+			p, q := ins[i-1], ins[i]
+			if p.Period != q.Period || p.Clock != q.Clock || p.Score1 != q.Score1 || p.Score2 != q.Score2 {
+				follows = false
+				break
+			}
+		}
+		if follows {
+			if second != -1 {
+				t.Fatalf("callers %d and %d both follow another caller at the same game state", second, site)
+			}
+			second = site
+		}
+	}
+	if periodEnd == -1 || second == -1 || periodEnd == second {
+		t.Fatalf("period-end caller %d, second-sweep caller %d; want two distinct callers", periodEnd, second)
+	}
+
+	perGame := map[int][]int{}
+	for _, i := range bySite[periodEnd] {
+		perGame[game[i]] = append(perGame[game[i]], ins[i].Period)
+	}
+	if len(perGame) != games {
+		t.Fatalf("period-end sweeps in %d of %d games", len(perGame), games)
+	}
+	for g, periods := range perGame {
+		if !reflect.DeepEqual(periods, []int{2, 3, 4, 5}) {
+			t.Fatalf("game %d: period-end sweeps enter periods %v, want [2 3 4 5]", g, periods)
+		}
+	}
+
+	turnover := ins[bySite[second][0]-1].CallSite
+	if turnover == periodEnd {
+		t.Fatalf("the second sweep follows the period-end caller")
+	}
+	for _, i := range bySite[second] {
+		if ins[i-1].CallSite != turnover {
+			t.Fatalf("record %d: the second sweep follows caller %d, want %d", i, ins[i-1].CallSite, turnover)
+		}
+		if !reflect.DeepEqual(ins[i].Stage, outs[i-1].Stage) || !reflect.DeepEqual(ins[i].Lineup, outs[i-1].Lineup) {
+			t.Fatalf("record %d: entry arrays differ from record %d's exit", i, i-1)
+		}
+	}
+	foul := 0
+	for site := range bySite {
+		if site != periodEnd && site != second && site != turnover {
+			foul = site
+		}
+	}
+	t.Logf("%d games: %d foul, %d turnover, %d second, %d period-end sweeps",
+		games, len(bySite[foul]), len(bySite[turnover]), len(bySite[second]), len(bySite[periodEnd]))
 }

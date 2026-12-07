@@ -114,12 +114,18 @@ const (
 // 2.107 after, so both re-center. Shooting-two spanned 0.665 to 0.730 before
 // and 0.640 to 0.752 after, so its move is seed noise; it re-centers because
 // the fixture block left the old band.
+// Re-captured 2026-12-07: the pl-0035 call-site port added the substitution
+// sweep's fixed draws after every plain turnover, twice after every offensive
+// foul, and at every period end. It changes no odds, only the stream. Across
+// six 200-game seed blocks, non-shooting spanned 0.620 to 0.730 before and
+// 0.598 to 0.677 after, with the fixture block the low end, so its drop is
+// seed noise and only non-shooting re-centers.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.677, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.730, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.598, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(1.995, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),

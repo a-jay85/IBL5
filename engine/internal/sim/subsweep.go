@@ -14,10 +14,11 @@ import (
 // rolls, one per candidate, and some take a minutes roll and up to two gate
 // rolls on top.
 //
-// subSweep is the pure port, pinned to every record of capture pl-0035. The
-// live engine still calls subSweepDraws: it keeps no candidate ladder, minutes
-// targets or slot modes to feed subSweep, so the live sweep takes the draw
-// count without the picks.
+// subSweep is the pure port. Its draws and blowout flag match every record of
+// capture pl-0035, and its picks match every record that reaches neither
+// unported tail. The live engine still calls subSweepDraws: it keeps no
+// candidate ladder, minutes targets or slot modes to feed subSweep, so the
+// live sweep takes a fixed draw count without the picks.
 
 const (
 	// subSweepRollScale turns a raw draw into a fraction of one.
@@ -39,8 +40,10 @@ const (
 
 // errSubSweepBenchScan and errSubSweepSwap mark the two sweep tails the port
 // lacks: the bench scan for a slot no candidate could fill, and the position
-// swap that runs after it or under the blowout flag. The swap reads per-player
-// fields capture pl-0035 does not log.
+// swap that runs after it or under the blowout flag. Neither draws, so subSweep
+// finishes every slot's draws before it returns either error. The swap reads
+// per-player ratings and the bench scan reads player positions, and capture
+// pl-0035 logs neither.
 var (
 	errSubSweepBenchScan = errors.New("sim: sweep left a slot empty; the bench scan is not ported")
 	errSubSweepSwap      = errors.New("sim: blowout flag set; the position swap is not ported")
@@ -119,6 +122,7 @@ func sweepFoulTroubleAlt(fouls, period, el int) bool {
 func subSweep(r *rng.RNG, in subSweepInput) (subSweepResult, error) {
 	res := subSweepResult{Garbage: blowoutFlag(in.Period, in.Clock, in.Score1, in.Score2, in.Garbage)}
 	el := gameElapsedSeconds(in.Period, in.Clock)
+	emptySlot := false
 	for team := 0; team < 2; team++ {
 		if !in.AutoSub[team] {
 			continue
@@ -132,11 +136,17 @@ func subSweep(r *rng.RNG, in subSweepInput) (subSweepResult, error) {
 			sw := slotSweep{r: r, taken: taken, period: in.Period, el: el, team: team + 1, slot: slot + 1, log: &res.Rolls}
 			pick, ok := sw.run(in.Slots[team][slot], res.Garbage, onCourt)
 			if !ok {
-				return res, errSubSweepBenchScan
+				// The bench scan runs after the team's five slots and draws
+				// nothing, so the remaining slots still take their draws.
+				emptySlot = true
+				continue
 			}
 			res.Picks[team][slot] = pick.PID
 			taken[pick.TakenIdx] = true
 		}
+	}
+	if emptySlot {
+		return res, errSubSweepBenchScan
 	}
 	if res.Garbage {
 		return res, errSubSweepSwap

@@ -13,6 +13,15 @@ const (
 	maxOvertime       = 20 // hard ceiling so a tied game always terminates
 )
 
+// periodStartSeconds is the clock at the start of period: a full quarter in
+// regulation and a full overtime period after it.
+func periodStartSeconds(period int) int {
+	if period > regulationPeriods {
+		return otSeconds
+	}
+	return quarterSeconds
+}
+
 // simGame plays one scheduled game: four regulation quarters plus overtime
 // while tied, alternating possessions and decrementing the clock by a tempo-
 // derived possession length. It returns the full event stream and box scores
@@ -209,6 +218,10 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			}
 			gs.clock -= step
 		}
+		// JSB runs the substitution sweep when a period ends, right after the
+		// last step draw. The period and clock already read the next period's
+		// start. It runs after period 4 even when the game ends there.
+		subSweepDraws(r, gameElapsedSeconds(period+1, periodStartSeconds(period+1)))
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
 	}
 

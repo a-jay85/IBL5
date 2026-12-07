@@ -181,13 +181,26 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 			if d[i].Caller != "sim.subSweepDraws" || d[i+1].Caller != "sim.possessionTime" {
 				continue
 			}
-			restarts++
+			// Only a foul's sweep can end a retained possession. It follows the
+			// defender pick, whose last draw is a randInt. Turnover sweeps
+			// follow the turnover path's draws instead.
+			j := i
+			for j > 0 && d[j-1].Caller == "sim.subSweepDraws" {
+				j--
+			}
+			if j == 0 || d[j-1].Caller != "sim.randInt" {
+				continue
+			}
 			// The half-court step redraws once when it lands on trunc(pt).
 			// Replay it on the logged raws to find where the opening starts.
 			k := i + 1 + possessionTimeDraws(t, d[i+1].Value, d[i+2].Value)
 			if k+1 >= len(d) {
 				break
 			}
+			if d[k].Caller == "sim.subSweepDraws" {
+				continue // the step ran the period out: the period-end sweep follows, and no restart
+			}
+			restarts++
 			if d[k].Caller != "sim.randInt" || d[k+1].Caller != "sim.selectBallHandler" {
 				t.Fatalf("seed %d: draw %d: retained restart took %s, %s; want sim.randInt, sim.selectBallHandler",
 					seed, k, d[k].Caller, d[k+1].Caller)

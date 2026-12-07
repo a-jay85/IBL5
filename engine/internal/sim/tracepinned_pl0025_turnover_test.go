@@ -17,6 +17,10 @@ const (
 // pl0025TextPad stands in for the three steal-text draws a steal adds.
 var pl0025TextPad = []int{0, 0, 0}
 
+// pl0025SweepDraws is the draw count of one substitution sweep at the replay's
+// game time (period 1, clock 500), which sits outside the mid-game window.
+const pl0025SweepDraws = subSweepSlots * subSweepSlotRolls
+
 type pl0025TurnoverIn struct {
 	Caller int     `json:"caller"`
 	Param  float64 `json:"param"`
@@ -88,22 +92,31 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 		}
 		off, def := stealLineups(40, 30)
 		// A steal adds the three play-by-play draws of stealTextDraws after
-		// the steal roll. pl-0025 does not log them, so the replay pads them.
+		// the steal roll. An offensive foul adds two substitution sweeps and a
+		// plain turnover adds one. pl-0025 logs none of them, so the replay
+		// pads them.
 		pathDraws := len(raws)
-		r, err := rng.NewReplay(append(append([]int(nil), raws...), pl0025TextPad...))
+		pad := append(append([]int(nil), pl0025TextPad...), make([]int, 2*pl0025SweepDraws)...)
+		r, err := rng.NewReplay(append(append([]int(nil), raws...), pad...))
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		gs := &gameState{rng: r, period: 1, clock: 500}
 		stole := gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover)
-		want := pathDraws
-		if stole {
+		want, tail := pathDraws, "sim.subSweepDraws"
+		switch {
+		case stole:
 			want += len(pl0025TextPad)
+			tail = "sim.stealTextDraws"
 			stolen++
+		case fires:
+			want += 2 * pl0025SweepDraws
+		default:
+			want += pl0025SweepDraws
 		}
 		d := r.Draws()
 		if len(d) != want {
-			t.Fatalf("record %d: turnover path made draws %v, want %d draws", i, d, want)
+			t.Fatalf("record %d: turnover path made %d draws, want %d", i, len(d), want)
 		}
 		for k, dr := range d {
 			if k < pathDraws {
@@ -112,8 +125,8 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 				}
 				continue
 			}
-			if dr.API != "raw" || dr.Caller != "sim.stealTextDraws" {
-				t.Fatalf("record %d: draw %d = %+v, want a raw draw from stealTextDraws", i, k, dr)
+			if dr.API != "raw" || dr.Caller != tail {
+				t.Fatalf("record %d: draw %d = %+v, want a raw draw from %s", i, k, dr, tail)
 			}
 		}
 		if fires != (off.teamFouls == 1) {

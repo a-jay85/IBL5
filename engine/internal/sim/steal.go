@@ -193,9 +193,11 @@ func turnoverPool(offense *teamState) float64 {
 // resolveTurnoverPath runs the code-4 turnover path for ball handler bh and
 // reports whether it ended in a steal (which arms the defense's fast break).
 // Draw order: the offensive-foul draw, then the steal roll right after it, with
-// no draw between them. An offensive foul ends the path after its one draw. On
-// a steal the stealer pick reuses the steal roll and draws nothing, and then
-// stealTextDraws makes JSB's three play-by-play draws. An offensive foul charges bh a turnover and a personal foul
+// no draw between them. An offensive foul skips the steal roll and takes two
+// substitution sweeps (subSweepDraws). A plain turnover takes one sweep after
+// the steal roll. On a steal the stealer pick reuses the steal roll and draws
+// nothing, and then stealTextDraws makes JSB's three play-by-play draws; a
+// steal runs no sweep. An offensive foul charges bh a turnover and a personal foul
 // tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
 // toward the offense's team fouls, and shoots no free throws. JSB picks the
 // stealer from the same steal roll, and so does this port (stealSlot).
@@ -209,14 +211,21 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 		Kind: result.EventTurnover, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID,
 	})
+	elapsed := gameElapsedSeconds(gs.period, gs.clock)
 	if float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover {
 		offense.teamFouls++
 		gs.chargeFoul(offense, bh, result.FoulSiteOffensiveTurnover)
+		// JSB runs the substitution sweep twice on an offensive foul: once
+		// after the foul is charged and again after its play-by-play lines.
+		// Nothing between them draws.
+		subSweepDraws(gs.rng, elapsed)
+		subSweepDraws(gs.rng, elapsed)
 		observePathEnd(code, pathEndOffensiveFoul)
 		return false
 	}
 	slot := stealSlot(rollInputs(defense, stlRate), rollInputs(offense, tovRate), stealCapParam, gs.rng.Raw())
 	if slot == 0 {
+		subSweepDraws(gs.rng, elapsed) // a plain turnover runs one sweep right after the steal roll
 		observePathEnd(code, pathEndTurnover)
 		return false
 	}

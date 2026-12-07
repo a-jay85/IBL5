@@ -2,7 +2,10 @@ package sim
 
 import "github.com/a-jay85/IBL5/engine/internal/rng"
 
-// Substitution sweep. JSB runs it right after the defender pick on every foul.
+// Substitution sweep. JSB runs it right after the defender pick on every
+// foul, after the steal roll on a plain turnover, twice on an offensive foul,
+// and at every period end. The turnover path and the period end in this
+// engine call it at the same points.
 // It sets a sticky blowout flag once the score margin is out of reach, then
 // walks the ten lineup slots and takes its draws. The flag only ever turns
 // on; the sweep never clears it. Later lineup choices in the sweep read it to

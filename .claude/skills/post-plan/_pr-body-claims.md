@@ -1,6 +1,6 @@
 ---
 description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; a Removed guards block lists every flagged guard removal with a one-line reason; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
-last_verified: 2026-12-01
+last_verified: 2026-12-06
 ---
 
 # PR Body Claims
@@ -193,11 +193,11 @@ Either of these triggers adds the Self-governing segment and leaves the Door alo
 
 An LLM cannot add the segment in Phase 2. A human may add it in a later phase, and nobody may remove a mechanical one.
 
-An edited `bin/check-*`, `bin/lib/*`, or `.github/workflows/*.yml` stays two-way with `Blast radius: site-wide`. Condition (17) gate-backtest already holds the edits that flip past verdicts. On the 100 newest merged PRs (2026-10-11), these triggers hold 2 of 100 from paths alone: #3050 one-way for an edit under `.github/actions/notify-discord/`, and #3114 Self-governing for an arming path. #3058 edited only workflow send lines, so it now derives two-way. Treating every gate edit as one-way would have marked 38 of 100. That count takes any PR touching `.github/workflows/`, `bin/check-*`, `bin/lib/`, `.claude/hooks/` (example), or `tools/postplan-harness/harness/`.
+An edited `bin/check-*`, `bin/lib/*`, or `.github/workflows/*.yml` stays two-way with `Blast radius: site-wide`. On the 100 newest merged PRs (2026-10-11), these triggers marked 2 of 100 from paths alone: #3050 one-way for an edit under `.github/actions/notify-discord/`, and #3114 Self-governing for an arming path. #3058 edited only workflow send lines, so it now derives two-way. Treating every gate edit as one-way would have marked 38 of 100. That count takes any PR touching `.github/workflows/`, `bin/check-*`, `bin/lib/`, `.claude/hooks/` (example), or `tools/postplan-harness/harness/`.
 
 Blast radius is a mechanical floor too. The LLM or a human may widen it and never narrow it. It is `external` when a prod-external or notification trigger hit. It is `site-wide` when any gate, migration, workflow, arming path, `ibl5/.htaccess`, `ibl5/router.php`, or `ibl5/composer.json` changed. It is `localized` when at most 3 files changed and all share one parent directory. It is `module` when every path shares one module root: `ibl5/classes/<X>`, `ibl5/modules/<X>`, `tools/<X>`, or else the first path component. Anything else is `site-wide`.
 
-Phase 6.5 condition (18) refuses to arm when `Door: one-way`, when the line carries the Self-governing segment, when the line is missing or malformed, or when the body cannot be read. Its state names `ONE-WAY` when both signals are present. The merge digest DM opens a one-way merge with a `!! ONE-WAY DOOR` line and a Self-governing merge with a `!! SELF-GOVERNING: owner sign-off required` line. It shortens the DM for any other two-way localized merge. Review depth reads `deep` for any line carrying `Self-governing:`. The harness body check marks a body without one well-formed line as degraded, which also holds arming.
+The merge-danger line is advisory and holds nothing: Phase 6.5 reads it only to word the verdict. The merge digest DM opens a one-way merge with a `!! ONE-WAY DOOR` line and a Self-governing merge with a `!! SELF-GOVERNING: owner sign-off required` line. It shortens the DM for any other two-way localized merge. Review depth reads `deep` for any line carrying `Self-governing:`. The harness body check marks a body without one well-formed line as degraded.
 
 Trigger: backlog#1438.
 
@@ -210,7 +210,7 @@ When `bin/lib/deleted-guards` flags a guard the diff removes (a `try`/`catch`, a
 ```
 <!-- removed-guards:begin -->
 ## Removed guards
-The deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds.
+The deleted-guard check flagged these removals. Give each one a one-line reason. A missing reason holds no merge.
 - `<kind>@<path>#<hash8>` — Reason: <one line>
   removed: `<normalized removed line>`
 <!-- removed-guards:end -->
@@ -218,7 +218,7 @@ The deleted-guard check flagged these removals. Each needs a one-line reason, or
 
 The key is `<kind>@<path>#<first 8 hex of sha1(normalized line)>`, copied from the detector output. A Reason is substantive at 15 or more characters after trimming, and is never `none`, `n/a`, `tbd`, `todo`, `unknown`, `no reason`, all dashes, all dots, or a `<...>` placeholder. A key with no reason renders `<one-line reason required>`, which fails that test. The impl session writes reasons to `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`, one `<key>\t<reason>` per line, and the body render reads them from there. A removal named in the plan's `### Intended removals` prints as `INTENDED` and needs no body bullet.
 
-Phase 6.5 condition (20) re-runs the detector on the realized diff at arm time and checks every flagged key against this block, so deleting the block holds the PR (`UNLISTED`). An unjustified key, an unbalanced or duplicated marker pair, a detector error, or an unreadable body also holds.
+Phase 6.5 re-runs the detector on the realized diff and checks every flagged key against this block. A deleted block, an unjustified key, an unbalanced or duplicated marker pair, a detector error or an unreadable body shows up as an advisory finding in the verdict and holds no merge.
 
 **Headless.** Applies: yes. The block is rendered mechanically; the only LLM input is each Reason.
 

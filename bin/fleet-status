@@ -53,6 +53,9 @@
 #                  On a terminal it draws on the alternate screen, like top, so a
 #                  mouse scroll under tmux can't drop the pane into copy mode and
 #                  freeze an old frame. A frame taller than the pane is clipped.
+#                  There the icebox starts folded to its header line; press `i`
+#                  to show or hide its plans. The toggle redraws at once from the
+#                  last probe; the next refresh probes again.
 #
 # CLICKABLE PATHS. File paths this page names — each run's log, each queued plan,
 # and the plan a live runner is on — are emitted as OSC 8 terminal hyperlinks, so
@@ -93,7 +96,7 @@
 set -u
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-    sed -n '4,82p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,85p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
@@ -148,7 +151,7 @@ while [ $# -gt 0 ]; do
                 *) WATCH_SECS="$2"; shift ;;
             esac
             ;;
-        -h|--help) sed -n '4,82p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '4,85p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) printf 'fleet-status: unknown option %s\n' "$1" >&2; exit 2 ;;
     esac
     shift
@@ -1423,14 +1426,25 @@ EOF_Q
 # order (the order a thaw re-appends them). bin/usage-gate-coordinator thaws them
 # at the stamped weekly reset or when weekly use drops under 5%. Prints nothing
 # when the icebox is empty.
+#
+# ICEBOX_OPEN=0 folds the section to its header line, which keeps the plan count.
+# Only --watch on a terminal sets it, because only there can a keypress (`i`)
+# unfold it. A one-shot run always lists every plan. ICEBOX_KEYS adds the key hint.
+ICEBOX_OPEN=1
+ICEBOX_KEYS=0
 render_icebox() {
-    local ib="$AUTOMOUSE_DIR/icebox" list f base meta model merge title pad stamp when n=0
+    local ib="$AUTOMOUSE_DIR/icebox" list f base meta model merge title pad stamp when n=0 total hint=''
     ls "$ib"/*.md >/dev/null 2>&1 || return 0
     stamp="$(tr -dc '0-9' 2>/dev/null < "$ib/.frozen-resets-at")"
     when='thaws at the weekly reset or under 5% weekly use'
     [ -n "$stamp" ] && when="thaws $(date -r "$stamp" '+%a %-I:%M %p') or under 5% weekly use"
-    section "AUTOMOUSE ICEBOX$R$DIM  ·  $when$R"
     list="$(queue_entries_ordered "$ib")"
+    total="$(grep -c . <<< "$list")"
+    if [ "$ICEBOX_KEYS" -eq 1 ]; then
+        if [ "$ICEBOX_OPEN" -eq 1 ]; then hint='  ·  i to hide'; else hint='  ·  i to show'; fi
+    fi
+    section "AUTOMOUSE ICEBOX$R$DIM  ·  $total plan(s)  ·  $when$hint$R"
+    [ "$ICEBOX_OPEN" -eq 1 ] || return 0
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         base="$(entry_to_name "$f")"
@@ -1784,7 +1798,9 @@ render_all() {
     printf '%sFLEET STATUS%s  %s%s%s\n' "$B" "$R" "$DIM" "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$R"
     render_launchd
     render_queue
-    render_icebox
+    # Under --watch the icebox is drawn per frame, not here. A marker holds its
+    # place so an `i` toggle can redraw it without re-running every probe.
+    if [ -n "${ICEBOX_MARK:-}" ]; then printf '%s' "$ICEBOX_MARK"; else render_icebox; fi
     render_loose
     render_scheduled
     render_paused
@@ -1803,31 +1819,78 @@ if [ "$WATCH" -eq 1 ]; then
     # tmux hands the wheel to the program instead. The alternate screen has no
     # scrollback, so a frame taller than the pane is clipped from the bottom,
     # keeping the top sections, and autowrap is off so one row is one line.
+    #
+    # On a terminal the icebox starts folded and `i` toggles it. The wait between
+    # frames reads one key from /dev/tty instead of sleeping. A toggle redraws from
+    # the last probe (a full probe takes about 3s), so it shows at once. Any other
+    # key, including the arrow-key bytes a tmux mouse wheel sends on the alternate
+    # screen, is dropped and the wait runs on to the same deadline.
     alt=0
+    keys=0
+    tty_state=''
+    ICEBOX_MARK=$'\001ICEBOX\001'
     if [ -t 1 ]; then
         alt=1
+        tty_state="$(stty -g </dev/tty 2>/dev/null)" && [ -n "$tty_state" ] && keys=1
+        # No echo for the whole run, so a key pressed mid-probe never prints
+        # on the frame. The EXIT trap restores the saved settings.
+        [ "$keys" -eq 1 ] && { ICEBOX_OPEN=0; ICEBOX_KEYS=1; stty -echo </dev/tty 2>/dev/null; }
         printf '\033[?1049h\033[?7l'
-        trap 'printf "\033[?7h\033[?1049l"' EXIT
+        trap 'printf "\033[?7h\033[?1049l"; [ -n "$tty_state" ] && stty "$tty_state" </dev/tty 2>/dev/null' EXIT
         trap 'exit 130' INT TERM
     fi
+    footer="refreshing every ${WATCH_SECS}s — ctrl-c to stop"
+    [ "$keys" -eq 1 ] && footer="refreshing every ${WATCH_SECS}s — i: icebox · ctrl-c to stop"
+    # Waits until next_probe, set once per probe so a toggle never pushes the
+    # refresh back. Returns 0 when `i` was pressed, 1 when time ran out.
+    wait_for_key() {
+        local left key rc
+        while left=$(( next_probe - SECONDS )); [ "$left" -gt 0 ]; do
+            key=''
+            IFS= read -rsn1 -t "$left" key </dev/tty 2>/dev/null
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+                case "$key" in i|I) return 0 ;; esac
+                continue
+            fi
+            # Over 128 is the timeout. Anything else (EOF, no tty) must not spin,
+            # so sleep out the rest.
+            [ "$rc" -gt 128 ] || sleep "$left"
+            return 1
+        done
+        return 1
+    }
     while :; do
         [ $(( $(date +%s) - OPEN_PRS_AT )) -ge "$PR_CACHE_SECS" ] && load_open_prs
-        frame=$(render_all)
-        if [ "$alt" -eq 1 ]; then
-            rows="$(stty size </dev/tty 2>/dev/null)"; rows="${rows%% *}"
-            case "$rows" in ''|*[!0-9]*) rows=0 ;; esac
-            # Three rows below the frame: the blank line, the "refreshing"
-            # line, and the empty row its trailing newline moves the cursor to.
-            max=$(( rows - 3 ))
-            total="$(printf '%s\n' "$frame" | wc -l | tr -d ' ')"
-            if [ "$max" -gt 1 ] && [ "$total" -gt "$max" ]; then
-                frame="$(printf '%s\n' "$frame" | head -n $(( max - 1 )))
+        next_probe=$(( SECONDS + WATCH_SECS ))
+        body=$(render_all)
+        while :; do
+            ice="$(render_icebox)"
+            frame="${body%%"$ICEBOX_MARK"*}"
+            [ -n "$ice" ] && frame="$frame$ice"$'\n'
+            frame="$frame${body#*"$ICEBOX_MARK"}"
+            if [ "$alt" -eq 1 ]; then
+                rows="$(stty size </dev/tty 2>/dev/null)"; rows="${rows%% *}"
+                case "$rows" in ''|*[!0-9]*) rows=0 ;; esac
+                # Three rows below the frame: the blank line, the "refreshing"
+                # line, and the empty row its trailing newline moves the cursor to.
+                max=$(( rows - 3 ))
+                total="$(printf '%s\n' "$frame" | wc -l | tr -d ' ')"
+                if [ "$max" -gt 1 ] && [ "$total" -gt "$max" ]; then
+                    frame="$(printf '%s\n' "$frame" | head -n $(( max - 1 )))
 ${DIM}… $(( total - max + 1 )) more lines (make the pane taller, or run without --watch)${R}"
+                fi
             fi
-        fi
-        printf '\033[H\033[2J\033[3J%s\n\n%srefreshing every %ss — ctrl-c to stop%s\n' \
-            "$frame" "$DIM" "$WATCH_SECS" "$R"
-        sleep "$WATCH_SECS"
+            printf '\033[H\033[2J\033[3J%s\n\n%s%s%s\n' "$frame" "$DIM" "$footer" "$R"
+            if [ "$keys" -eq 1 ]; then
+                # `i` redraws from this probe; a timeout breaks out to probe again.
+                wait_for_key || break
+                if [ "$ICEBOX_OPEN" -eq 1 ]; then ICEBOX_OPEN=0; else ICEBOX_OPEN=1; fi
+            else
+                sleep "$WATCH_SECS"
+                break
+            fi
+        done
     done
 else
     load_open_prs

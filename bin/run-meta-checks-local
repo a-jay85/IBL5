@@ -509,6 +509,52 @@ adr_append_only_step() {
     fi
 }
 
+# pr_body_guards_step: post-pr mirror of the workflow's "Depends-on guard" and
+# "Golden-change guard" steps, which source bin/lib/pr-armable.sh. The body
+# comes from a readable --body-file, else from `gh pr view`. An unreadable body
+# is a hard FAIL, as in CI. The file list comes from git, shaped like the REST
+# pulls/N/files list (renames keep previous_filename). A failed git read leaves
+# an empty list, which pr_golden_hold treats as golden-changed (fail closed).
+# The guards run in a child bash without pipefail, matching CI's `bash -e`.
+pr_body_guards_step() {
+    local body="" have=0 files why="--body-file could not be read"
+    if [ -n "$BODY_FILE" ] && [ -r "$BODY_FILE" ]; then
+        body="$(cat "$BODY_FILE")" && have=1
+    elif command -v gh >/dev/null 2>&1; then
+        why="gh pr view failed"
+        body="$(gh pr view "$PR" --json body -q .body 2>/dev/null)" && have=1 || body=""
+    else
+        why="gh is not installed"
+    fi
+    if [ "$have" = 0 ]; then
+        run_step "pr-body-guards" hard sh -c 'printf "%s\n" "$1" >&2; exit 1' sh \
+            "cannot read the body of PR #$PR: $why. Re-run when gh works, or pass --body-file <path>."
+        return 0
+    fi
+    # -z: NUL-separated records (status, path[, new path]) so odd names stay raw.
+    files="$(git -C "$ROOT" diff -z --name-status -M "$BASE" HEAD 2>/dev/null \
+        | jq -R -s -c '(split("\u0000") | map(select(length > 0))) as $t
+            | [{i: 0}
+               | recurse(if ($t[.i] | startswith("R")) then {i: (.i + 3)}
+                         else {i: (.i + 2)} end; .i < ($t | length))
+               | select(.i < ($t | length)) | .i as $i
+               | if ($t[$i] | startswith("R"))
+                 then {filename: $t[$i + 2], status: "renamed",
+                       previous_filename: $t[$i + 1]}
+                 else {filename: $t[$i + 1], status: $t[$i]} end]')" || files=""
+    run_step "pr-body-guards" hard bash -c '
+        . "$1" || exit 1
+        rc=0
+        deps="$(pr_dep_holds "$2")"
+        if [ -n "$deps" ]; then echo "unmerged dependency: $deps" >&2; rc=1; fi
+        gold="$(pr_golden_reason_hold "$3" "$2")"
+        if [ -n "$gold" ]; then
+            echo "golden snapshot changed; add a body line '\''Golden-change: <reason>'\''" >&2
+            rc=1
+        fi
+        exit "$rc"' _ "$BIN/lib/pr-armable.sh" "$body" "$files"
+}
+
 # queue_step starts one step in the background; run_group_end waits for all of
 # them and reports in queue order, so output stays grouped and the step order
 # matches the table. bash 3.2: indexed arrays and plain wait only.
@@ -643,6 +689,9 @@ if [ "$STAGE" = "post-pr" ]; then
 
     # check-adr-append-only with the live PR body, so an adr-edit-ok marker counts.
     adr_append_only_step run
+
+    # Depends-on and Golden-change guards (workflow steps of the same names).
+    pr_body_guards_step
 
     # Write state file for the Phase 6.5 arming condition to read.
     printf '%s\n' "${FAILED:+FAILED:${FAILED# }}" > "/tmp/ibl5-meta-checks-${PR}.status"

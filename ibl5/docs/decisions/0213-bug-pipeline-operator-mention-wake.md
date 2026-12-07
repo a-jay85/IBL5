@@ -1,6 +1,6 @@
 ---
 description: The Discord bug pipeline parks every new report as dormant and wakes it only when the league operator @mentions the bot; the operator's text rides in a trusted prompt block above the untrusted GM text.
-last_verified: 2026-11-03
+last_verified: 2026-12-06
 ---
 
 # ADR-0213: Bug pipeline wakes only on an operator mention
@@ -65,3 +65,7 @@ The trust boundary is the set of API keys at the `elevated` or `unlimited` tier.
 Considered and rejected: pinning the wake route to one dedicated bot key, by key hash or a new config value. No self-service path produces a non-`standard` key, so the pin would add a column or config key without closing a reachable path. Revisit if a self-service flow ever hands out `elevated` keys.
 
 `WakeControllerTest::testElevatedTierKeyWithOperatorAuthorIdIsAccepted` and `WakeControllerTest::testElevatedTierKeyWithNonOperatorAuthorIdRejected403AndNoRepositoryCall` pin this boundary, so a change to the tier rule fails CI.
+
+## Addendum 2026-12-06: feature-request path removed
+
+The owner retired the Discord feature-request path. The classifier still labels a report `feature`, and the tick replies that feature requests are not taken and drops the row. `drive_feature_row`, `drive_ready_for_plan`, the gather prompt, the ✅ approval reaction and `POST bug-pipeline/reaction` are deleted. The ENUM values `gathering`, `awaiting_ajay` and `planned`, and the class `feature`, remain in the schema with no writer.

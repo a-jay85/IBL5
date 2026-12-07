@@ -1,0 +1,68 @@
+---
+description: CI alone decides merges. Post-plan arms every PR it opens, review and one fix round stay advisory, and the owner's approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards move into the Meta checks job.
+last_verified: 2026-12-03
+---
+
+# ADR-0323: CI decides merges
+
+**Status:** Accepted
+**Date:** 2026-12-03
+**Deciders:** Owner
+
+## Context
+
+Post-plan reviewed each PR it opened and then held the arm on a long list of conditions. A hold needed an owner step to clear: `bin/owner-approve` ([ADR-0251](0251-owner-approve-script.md)), an approval carried across a fix push, a ledger of amendments, an orange plan-hold label, and a job that re-fired post-plan after the approval ran. The armed-push recheck ([ADR-0312](0312-armed-push-recheck.md)) disarmed any push that changed an approved diff. The cost was a growing pile of held PRs and a fix loop that fought its own recheck. On 2026-12-03 the owner decided that CI alone decides merges, unless CI misses a guard whose absence would break prod.
+
+## Decision
+
+Post-plan arms every PR it opens. Review and one fix round stay, and `evaluate()` still returns a verdict, but all of it is advisory. Findings post as one PR comment that keeps the `reviewed-head` marker. Findings the fix round did not fix go into one backlog issue per PR, edited in place on a later run. Post-plan creates no review threads. Threads from humans and bots still block a merge.
+
+Two guards that held a PR in post-plan now run as steps in the Meta checks job of `.github/workflows/pr-meta-checks.yml`: `Depends-on guard` and `Golden-change guard`. They reuse `pr_dep_holds` and `pr_golden_hold` from `bin/lib/pr-armable.sh`. A golden-file change needs a `Golden-change: <reason>` line in the PR body. A failed Meta check cannot re-run itself when a dependency merges, so the 15-minute sweep in `bin/settle-pr-status` re-runs a failed Meta check once every dependency has merged.
+
+`human-signoff` is unchanged. A UI diff still waits for the `human-approved` label, and the owner adds it with `gh pr edit <N> --add-label human-approved`. A non-UI PR the owner approves in chat gets `gh pr merge <N> --squash --auto`.
+
+`/pr-burndown` becomes a plain Claude session per PR. It rebases, fixes findings and CI failures, pushes, resolves the threads it fixed and arms the PR. It never fires post-plan. It never blanket-arms a PR it did not fix, because some open PRs are held on purpose.
+
+Deleted: `bin/owner-approve` and its test, `bin/pr-refire-after-job` and its test, the approval carry, ledger and amendments harness modules, the plan-hold label module, and the armed-push recheck (workflow, script, test, live step and corpus). `bin/postplan-fix` stays, because `bin/post-plan-fleet` runs it.
+
+## What the owner gives up
+
+After merge, none of these holds a non-UI PR any more:
+
+- The owner review of parity day PRs ([ADR-0300](0300-jsb-parity-local-mode.md)). A day PR with no golden change merges on green checks. One that changes golden files stays red until its body has a `Golden-change:` line.
+- A plan's `auto_merge: false`, including destructive migrations and security surfaces.
+- Arming condition 18, the irreversible-change check.
+- Condition 20, removed guards.
+- Condition 17, the gate backtest.
+- Condition 10, the pipeline-authored floor.
+- Condition 15, red checks that are not required.
+- The review verdicts (NOT READY and the like) as merge holds.
+
+No required check replaces conditions 10, 17, 18 or 20. They judge changes to merge tooling, workflows and one-way operations, and this ADR reads them as review signals. The armed-push recheck is gone too, so a push after arming can merge a diff no review saw. The `/pr-burndown` fix session pushes to armed PRs by design.
+
+## Alternatives Considered
+
+- **Post threads, then resolve them.** Rejected because: post-plan posts from the owner's account, so a resolve-all could close the owner's own threads. A plain comment plus one backlog issue avoids it.
+- **A push-to-master re-run step.** A Meta checks step on push to master would re-run a PR after its dependency merges. Rejected because: that job lacks `actions: write`. The sweep costs up to 15 minutes of delay.
+- **Golden evidence read in CI.** CI would read trace evidence or branch prefixes for golden changes. Rejected because: CI lacks the plan and the replay data, so its copy would be weaker than a body line post-plan writes from the lift evidence.
+- **Delete `armable.py` and the shared predicates.** Rejected because: shell and harness callers (`bin/pr-triage` among them) still use the shared predicates, and the advisory notes help a reader.
+- **Keep the armed-push recheck.** Rejected because: it exists only to keep an approved diff from changing. With CI alone deciding merges, it would disarm every PR the fix session pushes to.
+
+## Consequences
+
+- Positive: no PR waits on an owner step except a UI diff or an unarmed PR the owner chose to hold.
+- Positive: the approval scripts, carry logic, ledger, label and re-fire job leave the tree, so the harness has fewer paths that can fail closed.
+- Negative: the holds listed under "What the owner gives up" are gone, and no required check replaces four of them.
+- Negative: a failed `Depends-on guard` can wait up to 15 minutes for the sweep to re-run it.
+- Negative: hold-repeat, rebase-only, red-CI rescue and held-unchanged paths in the harness, `bin/pr-cycle` and `bin/post-plan-fleet` can no longer trigger. A backlog issue tracks their removal.
+
+## Lineage
+
+It retires the owner-approval hold path of [ADR-0251](0251-owner-approve-script.md), the second-reviewer hold clearing of [ADR-0231](0231-second-reviewer-clears-holds.md), the owner-held parity day PR of [ADR-0300](0300-jsb-parity-local-mode.md), and the armed-push recheck of [ADR-0312](0312-armed-push-recheck.md). Each carries an Update section.
+
+## References
+
+- `.github/workflows/pr-meta-checks.yml`
+- `bin/settle-pr-status`
+- `bin/lib/pr-armable.sh`
+- `.claude/skills/pr-burndown/SKILL.md`

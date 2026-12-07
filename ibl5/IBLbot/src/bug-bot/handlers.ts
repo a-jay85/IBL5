@@ -2,10 +2,6 @@ import type {
     Client,
     Message,
     PartialMessage,
-    MessageReaction,
-    PartialMessageReaction,
-    User,
-    PartialUser,
 } from 'discord.js';
 import { config } from './config.js';
 import * as phpClient from './php-client.js';
@@ -154,34 +150,6 @@ export async function handleWake(msg: Message): Promise<void> {
     } catch (err) {
         console.error('handleWake: react ack failed (swallowed):', err);
     }
-}
-
-// ── Reaction handler — resolves partials, ignores the bot's own reactions ────
-export async function handleReaction(
-    reaction: MessageReaction | PartialMessageReaction,
-    user: User | PartialUser,
-    clientUserId: string,
-): Promise<void> {
-    if (user.bot || user.id === clientUserId) return;            // ignore bot's own
-    if (reaction.partial) await reaction.fetch();                // uncached post-restart
-    if (reaction.message.partial) await reaction.message.fetch();
-
-    // SCOPE GUARD (security + efficiency): only forward reactions on messages in the
-    // bug channel or a thread under it — the ✅ approval lives on a message in a
-    // bug-channel thread. GuildMessageReactions otherwise fires for EVERY reaction
-    // anywhere in the guild, POSTing each to PHP and leaking every reactor_id off a
-    // channel we don't own. Resolve partials FIRST so channel context is populated.
-    const msgChannel = reaction.message.channel;
-    const inBugScope =
-        reaction.message.channelId === config.bugChannelId ||
-        (msgChannel.isThread() && msgChannel.parentId === config.bugChannelId);
-    if (!inBugScope) return;
-
-    await phpClient.reaction({
-        message_id: reaction.message.id,
-        emoji: reaction.emoji.name ?? '',   // custom emoji may have null name
-        reactor_id: user.id,
-    });
 }
 
 // ── Source-message reconciliation: edits and deletes ────────────────────────

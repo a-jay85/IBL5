@@ -474,14 +474,6 @@ class BugReportRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * @see BugReportClaimRepository::advanceOnApproval()
-     */
-    public function advanceOnApproval(string $messageId): bool
-    {
-        return $this->claims->advanceOnApproval($messageId);
-    }
-
-    /**
      * @see BugReportClaimRepository::stampThreadReply()
      */
     public function stampThreadReply(string $threadId): bool

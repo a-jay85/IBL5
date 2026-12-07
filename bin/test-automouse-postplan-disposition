@@ -950,12 +950,13 @@ else echo "FAIL: h8-queue-untouched"; FAILED=1; fi
 # Group s — bin/automouse/prompt-postplan prose (Phase 6), static
 # ---------------------------------------------------------------------------
 
-# s1: HELD appears at least twice
-s1_count=$(grep -c 'HELD' "$PROMPT" || true)
+# s1: the armed-and-waiting success outcome is named at least twice (Step 4 and Error
+# Handling), so a PR still waiting on checks is never routed to skipped/.
+s1_count=$(grep -c 'waiting on' "$PROMPT" || true)
 if [ "$s1_count" -ge 2 ]; then
-    echo "ok: s1-held-named-twice"
+    echo "ok: s1-waiting-named-twice"
 else
-    echo "FAIL: s1-held-named-twice — count=$s1_count"
+    echo "FAIL: s1-waiting-named-twice — count=$s1_count"
     FAILED=1
 fi
 
@@ -987,6 +988,19 @@ else
     echo "FAIL: s4-handoff-key-filter-present — jq required-key filter missing from prompt-postplan"
     FAILED=1
 fi
+
+# s5: both prompts name reports after the plan file. A title-derived name dropped a
+# route slug's timestamp, so bin/jsb-parity-watch never saw the done report.
+for s5_prompt in "$SCRIPT_DIR/automouse/prompt-impl" "$PROMPT"; do
+    s5_name=$(basename "$s5_prompt")
+    if grep -qF '`<plan-name>` is `$PLAN_FILE` without `.md`' "$s5_prompt" \
+       && ! grep -qE -- '-(done|skipped|error)-<slug>' "$s5_prompt"; then
+        echo "ok: s5-report-names-use-plan-file ($s5_name)"
+    else
+        echo "FAIL: s5-report-names-use-plan-file — $s5_name must name reports after \$PLAN_FILE"
+        FAILED=1
+    fi
+done
 
 # ---------------------------------------------------------------------------
 # Group f — postplan_no_worktree_dispose_if_merged (stubbed collaborators)

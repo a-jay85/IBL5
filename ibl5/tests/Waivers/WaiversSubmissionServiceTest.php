@@ -888,6 +888,8 @@ class WaiversSubmissionServiceTest extends TestCase
         $repository = self::createStub(WaiversRepositoryInterface::class);
         $repository->method('signPlayerFromWaivers')->willReturnCallback($write);
         $repository->method('dropPlayerToWaivers')->willReturnCallback($write);
+        $repository->method('isPlayerDroppableByTeam')->willReturn(true);
+        $repository->method('isPlayerSignable')->willReturn(true);
 
         $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepo->method('getTidFromTeamname')->willReturn(7);

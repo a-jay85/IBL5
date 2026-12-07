@@ -1,6 +1,6 @@
 ---
 description: Persists and retrieves GM-saved depth chart configurations via a JSON API.
-last_verified: 2026-10-07
+last_verified: 2026-12-06
 ---
 
 # DepthChartSnapshot

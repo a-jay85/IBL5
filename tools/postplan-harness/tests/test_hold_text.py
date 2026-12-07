@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import pathlib
 import re
-import subprocess
 
 import pytest
 
@@ -13,7 +12,6 @@ from harness.armable import ArmInputs, evaluate, ui_hold
 from harness.state import Classification, ConditionResult, Finding
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
-HELD_PRS = REPO / "bin" / "lib" / "held-prs.sh"
 TREE = "c" * 40
 
 
@@ -48,7 +46,7 @@ def test_every_condition_has_a_plain_line_with_no_condition_name():
     assert sorted(c.number for c in decision.holds) == list(range(1, 21))
     body = _held_sticky(decision)
     lines = body.splitlines()
-    start = lines.index("Auto-merge held:")
+    start = lines.index("Advisory review notes (these do not hold the merge):")
     bullets = lines[start + 1:start + 21]
     assert [b.split(")")[0] for b in bullets] == [f"- ({c.number}" for c in decision.holds]
     for c, bullet in zip(decision.holds, bullets):
@@ -56,7 +54,7 @@ def test_every_condition_has_a_plain_line_with_no_condition_name():
         assert c.name not in text
         assert "state=" not in text and "fail-closed" not in text
         assert "\n" not in hold_text.plain_hold(c)
-    assert lines[start + 21] == fidelity.DISARM_LINE
+    assert lines[start + 21] == ""
 
 
 def test_plain_lines_keep_the_detail_a_person_needs():
@@ -236,16 +234,6 @@ def test_every_held_merge_danger_state_has_distinct_words():
 def test_unknown_condition_falls_back_to_name_and_reason():
     c = ConditionResult(99, "new-thing", True, "state=X")
     assert hold_text.plain_hold(c) == "new-thing — state=X"
-
-
-def test_shell_reader_still_parses_the_plain_block():
-    decision = _all_blocked()
-    body = _held_sticky(decision)
-    out = subprocess.run(
-        ["bash", "-c", 'source "$1"; hp_verdict_holds "$2" ok', "_", str(HELD_PRS), body],
-        capture_output=True, text=True, check=True).stdout.split()
-    assert out == [f"verdict-hold:{c.number}" for c in decision.holds]
-    assert len(out) == 20
 
 
 def test_self_governing_hold_text_is_not_unreadable():

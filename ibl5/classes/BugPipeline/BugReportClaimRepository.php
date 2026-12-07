@@ -221,22 +221,6 @@ class BugReportClaimRepository extends \Database\BaseMysqliRepository implements
         return $this->execute(self::TRANSITION_SQL, self::TRANSITION_TYPES, ...$params) === 1;
     }
 
-    /**
-     * Advance a report from awaiting_ajay to the ready-for-plan sub-state by NULLing
-     * approval_message_id. Status stays 'awaiting_ajay' — the cron drives /plan then sets 'planned'.
-     */
-    public function advanceOnApproval(string $messageId): bool
-    {
-        // ✅ = "ready-for-plan", NOT "planned". NULL the approval pointer and keep
-        // status='awaiting_ajay' so the cron can enumerate awaiting_ajay AND approval_message_id IS NULL.
-        return $this->execute(
-            "UPDATE `ibl_bug_reports` SET approval_message_id = NULL
-             WHERE approval_message_id = ? AND status = 'awaiting_ajay'",
-            's',
-            $messageId
-        ) === 1;
-    }
-
     public function stampThreadReply(string $threadId): bool
     {
         return $this->execute(

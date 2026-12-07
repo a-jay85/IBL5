@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+# gate-backtest-argv:
+
+# Fails when a tracked markdown file under .claude/ or ibl5/docs/ repeats a
+# top-level frontmatter key (backlog#1717: rebase merges in PRs #2593 and #3438
+# left two last_verified lines in ibl5/docs/decisions/README.md).
+# bin/check-docs runs the same rule (duplicateFrontmatterKeys) on its
+# IN_SCOPE_GLOBS only. This scan covers every tracked .md under both roots, so
+# the overlap on in-scope docs is intentional and costs well under a second.
+# Frontmatter opens on line 1 with exactly --- and closes at the next --- line.
+# An unclosed block is not frontmatter. A key matches ^[A-Za-z_][A-Za-z0-9_-]*:
+# at column 0, so indented map keys, block-scalar lines and list items never count.
+
+usage() {
+  printf 'Usage: bin/check-duplicate-frontmatter-key [--help]\n'
+  printf 'Lists tracked .md files under .claude/ and ibl5/docs/ whose frontmatter repeats a key.\n'
+  printf 'Exit 0 when clean, 1 when a key repeats, 2 on a usage error.\n'
+}
+
+[ "$#" -le 1 ] || { usage >&2; exit 2; }
+case "${1:-}" in
+  '') ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+cd "$(git rev-parse --show-toplevel)"
+# A pathspec without :(glob) magic lets * cross /, so these match every depth.
+found="$(git ls-files -z -- '.claude/*.md' 'ibl5/docs/*.md' | xargs -0 -r awk '
+  { sub(/\r$/, "") }
+  FNR == 1 { infm = ($0 == "---"); split("", cur); next }
+  infm && $0 == "---" {
+    infm = 0
+    for (k in cur) if (cur[k] > 1) printf "%s: duplicate key %s (%d times)\n", FILENAME, k, cur[k]
+    next
+  }
+  infm && match($0, /^[A-Za-z_][A-Za-z0-9_-]*:/) { cur[substr($0, 1, RLENGTH - 1)]++ }
+')"
+
+if [ -n "$found" ]; then
+  printf '%s\n' "$found"
+  printf 'FAIL: repeated frontmatter keys; keep one line per key (YAML keeps only the last).\n' >&2
+  exit 1
+fi
+printf 'OK: no repeated frontmatter keys in tracked .md under .claude/ and ibl5/docs/\n'

@@ -1,6 +1,6 @@
 ---
 description: ADR-0300. The JSB parity loop commits captures and ports to one local branch, jsb-parity-integration, and opens one owner-held PR per fully matched sim day. It replaces the per-row capture and port PRs.
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 ---
 
 # ADR-0300: JSB parity local mode
@@ -45,3 +45,7 @@ A day PR mixes captures and engine ports on a branch that is neither `jsb-port-`
 - bin/jsb-port-local
 - bin/post-merge-steps/jsb-parity-switch
 - `tools/jsb-parity/shipped.json`: the marker file.
+
+## Update 2026-12-03: day PRs no longer wait for the owner
+
+Post-plan arms every PR it opens, so a parity day PR no longer holds for owner review. A day PR that changes golden files needs a `Golden-change:` line in its body. See [ADR-0323](0323-ci-decides-merges.md).

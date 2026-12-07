@@ -167,6 +167,14 @@ def test_golden_line_written_on_lift(monkeypatch):
                     "engine/trace-evidence/my-branch.json\n")
 
 
+def test_golden_line_from_trace_pinned_token_without_lift(monkeypatch):
+    inputs = _golden_inputs(monkeypatch, golden=True, lift=False)
+    inputs.plan_hold_triggers = ("trace-pinned",)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
+    assert gh.edits == [(5, "PR body\n\nGolden-change: plan declares hold_trigger trace-pinned\n")]
+
+
 def test_golden_line_absent_without_evidence(monkeypatch):
     inputs = _golden_inputs(monkeypatch, golden=True, lift=False)
     gh = _BodyGh("PR body\n")

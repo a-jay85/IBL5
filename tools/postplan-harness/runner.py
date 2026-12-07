@@ -3269,7 +3269,12 @@ def _file_unfixed_findings(gh, res: RunResult, inputs, pr, log) -> int | None:
 
 
 def _golden_change_reason(inputs, branch: str) -> str | None:
-    """The `Golden-change:` reason post-plan can vouch for, or None without evidence."""
+    """The `Golden-change:` reason post-plan can vouch for, or None without evidence.
+
+    Evidence is a trace-pinned lift, a parity-lane lift, or a plan `hold_trigger` in
+    GOLDEN_PLAN_TOKENS. A plan token counts on its own, as the plan's declared intent:
+    `trace-pinned` yields a reason even when its trace evidence is not "ok".
+    """
     golden, jsb = _armable_mod._golden_flags(inputs)
     if not (golden or jsb):
         return None
@@ -3286,8 +3291,8 @@ def _golden_change_reason(inputs, branch: str) -> str | None:
 
 def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
     """Append one `Golden-change:` line to the PR body when a golden or capture file changed
-    and the run holds evidence for it. Meta checks' Golden-change guard reads the line.
-    Without evidence nothing is written, and Meta checks stays red."""
+    and `_golden_change_reason` gives a reason. Meta checks' Golden-change guard reads the
+    line. With no reason nothing is written, and Meta checks stays red."""
     try:
         reason = _golden_change_reason(inputs, git.branch())
         if reason is None:

@@ -1,46 +1,72 @@
 #!/usr/bin/env bash
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # After-merge step (ADR-0262 Addendum, 2026-12-03). The merge deploys IBLbot
-# without the approve-button routes. Wait until the live bot answers 404 on them,
-# then delete the bot's approve click store. It deletes that one file and never the
-# data directory, which the plan-review decisions share. Idempotent.
-# --dry-run probes once over ssh and deletes nothing.
+# without the approve-button routes. Once prod has deployed the merge and the live bot
+# answers 404 on those routes, delete the bot's approve click store. It deletes that one
+# file and never the data directory, which the plan-review decisions share. Idempotent.
+# Readiness: the newest successful main.yml run on `production` must contain the PR's
+# merge commit (GitHub compare API, so nothing is fetched). Until then, or while the bot
+# gives no answer, the step exits 75 and bin/post-merge-run retries it on a later tick
+# (ADR-0198 Update 2026-12-07). A gh or ssh failure counts as not ready, because ready
+# leads to a delete on prod. An HTTP status other than 404 after the deploy exits 1.
+# Usage: approve-dm-prod-teardown --pr <N> [--dry-run]
+# --dry-run checks the deploy, probes once over ssh, and deletes nothing.
 set -uo pipefail
 HOST=iblhoops.net
 PORT=50000
 STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/approve-clicks.jsonl
-TRIES=16
-PAUSE=35
+REPO=a-jay85/IBL5
+NOT_READY=75   # bin/post-merge-run reads this exit as "retry on a later tick" (ADR-0198)
 DRY_RUN=0
+PR=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
     --pr)
       [ "$#" -ge 2 ] || { echo 'approve-dm-prod-teardown: --pr needs a number' >&2; exit 2; }
-      shift 2 ;;
+      PR="$2"; shift 2 ;;
     *) printf 'approve-dm-prod-teardown: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+[[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo 'approve-dm-prod-teardown: --pr <N> is required (a PR number)' >&2; exit 2; }
+not_ready() { printf 'approve-dm-prod-teardown: not ready: %s\n' "$1" >&2; exit "$NOT_READY"; }
+deploy_ready() {   # exits 75 unless the newest successful production deploy contains the merge
+  local oid head st
+  oid="$(gh pr view "$PR" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // ""')" \
+    || not_ready "gh pr view $PR failed"
+  [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || not_ready "PR $PR has no merge commit"
+  head="$(gh run list --repo "$REPO" --workflow main.yml --branch production --status success \
+    --limit 1 --json headSha --jq '.[0].headSha // ""')" || not_ready "gh run list failed"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || not_ready "no successful production deploy found"
+  st="$(gh api "repos/$REPO/compare/$oid...$head" --jq '.status')" || not_ready "gh could not compare $oid with the deployed head $head"
+  case "$st" in
+    ahead|identical) echo "deploy: ready (production run head $head contains $oid)" ;;
+    *) not_ready "the newest production deploy ($head) does not contain $oid (compare: ${st:-none})" ;;
+  esac
+}
 remote() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$1"; }
 # Prints the HTTP status the bot returns for <method> <route> on its loopback port.
 http_status() {
   remote "curl -s -m 10 -o /dev/null -w '%{http_code}' -X $1 http://127.0.0.1:$PORT$2"
 }
+probe() {   # <method> <route>: returns on 404; every other answer exits
+  local code
+  code="$(http_status "$1" "$2")" || code=""
+  case "$code" in
+    404) printf '%s %s -> 404\n' "$1" "$2" ;;
+    ''|000) not_ready "$1 $2 got no answer from the bot (ssh failed or the bot is restarting)" ;;
+    [1-5][0-9][0-9]) printf 'approve-dm-prod-teardown: %s %s returned %s after the deploy finished; the bot was likely not redeployed\n' "$1" "$2" "$code" >&2; exit 1 ;;
+    *) not_ready "$1 $2 returned unreadable output" ;;
+  esac
+}
+deploy_ready   # every path, dry run included, waits on the deploy
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'GET /approveClicks -> %s\n' "$(http_status GET /approveClicks)"
   if remote "test -e $STORE"; then echo 'store: present'; else echo 'store: absent'; fi
   exit 0
 fi
-code=""
-for ((i = 1; i <= TRIES; i++)); do
-  code="$(http_status GET /approveClicks)"
-  [ "$code" = 404 ] && break
-  sleep "$PAUSE"
-done
-[ "$code" = 404 ] || { printf 'approve-dm-prod-teardown: GET /approveClicks still returns %s after %s tries; the deploy is not live\n' "${code:-none}" "$TRIES" >&2; exit 1; }
-post="$(http_status POST /discordApproveDM)"
-[ "$post" = 404 ] || { printf 'approve-dm-prod-teardown: POST /discordApproveDM returned %s, expected 404\n' "${post:-none}" >&2; exit 1; }
+probe GET /approveClicks
+probe POST /discordApproveDM
 remote "rm -f -- $STORE" && remote "test ! -e $STORE" \
   || { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
 printf 'approve-dm-prod-teardown: routes return 404 and %s is gone\n' "$STORE"

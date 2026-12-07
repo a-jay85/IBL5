@@ -34,6 +34,9 @@
 #   --error            owner webhook only: post to the #errors channel webhook
 #                      (~/.iblbot-errors-webhook-url). Falls back to the #dev
 #                      webhook, then the DM. A usage error with --raw.
+#   --notice           owner webhook only: post to the #notices channel webhook
+#                      (~/.iblbot-notices-webhook-url). Falls back to the #dev
+#                      webhook, then the DM. A usage error with --raw or --error.
 #   --chunk            split an over-cap message into ordered messages instead of
 #                      truncating it. Opt-in: the short verdict pings sent by
 #                      bin/plan-now and bin/watch-automouse-plan want truncation,
@@ -47,11 +50,12 @@
 # webhook (#errors with --error); anything else → the IBLbot DM path. Test seams:
 # DISCORD_DM_SSH_BIN, DISCORD_DM_OSASCRIPT_BIN, DISCORD_DM_CURL_BIN,
 # DISCORD_DM_WEBHOOK_FILE (default ~/.iblbot-dev-webhook-url),
-# DISCORD_DM_ERRORS_WEBHOOK_FILE (default ~/.iblbot-errors-webhook-url).
+# DISCORD_DM_ERRORS_WEBHOOK_FILE (default ~/.iblbot-errors-webhook-url),
+# DISCORD_DM_NOTICES_WEBHOOK_FILE (default ~/.iblbot-notices-webhook-url).
 #
 # Sent log: every delivered message (one line per message, not per chunk) appends
 # a tab-separated line to ${DISCORD_DM_SENT_LOG:-~/.claude/discord-dm-sent.log}:
-# ISO-8601 time, target (dev|errors|dm|route:<path>), caller, byte length, 60-char
+# ISO-8601 time, target (dev|errors|notices|dm|route:<path>), caller, byte length, 60-char
 # preview. Caller = $DISCORD_DM_CALLER, else the parent script's basename, else
 # unknown. A logging failure never changes the exit code or output. See bin/dm-volume.
 #
@@ -86,8 +90,10 @@ OSASCRIPT_BIN="${DISCORD_DM_OSASCRIPT_BIN:-osascript}"
 CURL_BIN="${DISCORD_DM_CURL_BIN:-curl}"
 WEBHOOK_FILE="${DISCORD_DM_WEBHOOK_FILE:-$HOME/.iblbot-dev-webhook-url}"
 ERRORS_WEBHOOK_FILE="${DISCORD_DM_ERRORS_WEBHOOK_FILE:-$HOME/.iblbot-errors-webhook-url}"
+NOTICES_WEBHOOK_FILE="${DISCORD_DM_NOTICES_WEBHOOK_FILE:-$HOME/.iblbot-notices-webhook-url}"
 OWNER_ID="283183467804491776"
 ERROR=0
+NOTICE=0
 INBOX_ONLY=0
 SPOOL="${DISCORD_DM_SPOOL:-$HOME/.claude/discord-dm-spool.log}"
 ID_FILE="$HOME/.iblbot-dm-id"
@@ -109,8 +115,9 @@ while [ $# -gt 0 ]; do
         --route)       ROUTE="${2:-}"; shift 2 ;;
         --raw)         RAW=1; shift ;;
         --error)       ERROR=1; shift ;;
+        --notice)      NOTICE=1; shift ;;
         --inbox-only)  INBOX_ONLY=1; shift ;;
-        -h|--help)     sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help)     sed -n '2,69p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -)             MSG=$(cat); shift ;;
         --)            shift; MSG="$*"; break ;;
         -*)            echo "discord-dm: unknown option $1" >&2; exit 2 ;;
@@ -140,8 +147,10 @@ if [ "$RAW" = 1 ]; then
     [ "$ROUTE" != "/discordDM" ] || { echo "discord-dm: --raw requires --route" >&2; exit 2; }
     [ "$CHUNK" = 0 ] || { echo "discord-dm: --raw and --chunk are mutually exclusive" >&2; exit 2; }
     [ "$ERROR" = 0 ] || { echo "discord-dm: --raw and --error are mutually exclusive" >&2; exit 2; }
+    [ "$NOTICE" = 0 ] || { echo "discord-dm: --raw and --notice are mutually exclusive" >&2; exit 2; }
     jq -e . >/dev/null 2>&1 <<< "$MSG" || { echo "discord-dm: --raw payload is not valid JSON" >&2; exit 2; }
 fi
+[ "$NOTICE" = 0 ] || [ "$ERROR" = 0 ] || { echo "discord-dm: --notice and --error are mutually exclusive" >&2; exit 2; }
 
 if [ "$RAW" = 0 ] && [ -z "$TO" ] && [ -f "$ID_FILE" ]; then
     TO=$(tr -dc '0-9' < "$ID_FILE")
@@ -178,6 +187,11 @@ if [ "$RAW" = 0 ] && [ "$TO" = "$OWNER_ID" ]; then
         WEBHOOK_URL=$(webhook_url_from "$ERRORS_WEBHOOK_FILE")
         [ -n "$WEBHOOK_URL" ] && WEBHOOK_KIND="errors"
         [ -n "$WEBHOOK_URL" ] || echo "discord-dm: errors webhook file malformed; using the #dev webhook" >&2
+    fi
+    if [ "$NOTICE" = 1 ] && [ -s "$NOTICES_WEBHOOK_FILE" ]; then
+        WEBHOOK_URL=$(webhook_url_from "$NOTICES_WEBHOOK_FILE")
+        [ -n "$WEBHOOK_URL" ] && WEBHOOK_KIND="notices"
+        [ -n "$WEBHOOK_URL" ] || echo "discord-dm: notices webhook file malformed; using the #dev webhook" >&2
     fi
     if [ -z "$WEBHOOK_URL" ] && [ -s "$WEBHOOK_FILE" ]; then
         WEBHOOK_URL=$(webhook_url_from "$WEBHOOK_FILE")
@@ -393,6 +407,7 @@ log_inbox() { # target
     [ "$RAW" = 1 ] && [ "$target" != undelivered ] && target="raw:$ROUTE"
     # An --error send that fell back to #dev or the DM must still ring in dev-inbox.
     [ "$ERROR" = 1 ] && [ "$target" != undelivered ] && target="errors"
+    [ "$NOTICE" = 1 ] && [ "$target" != undelivered ] && target="notices"
     inbox="${DISCORD_DM_INBOX:-$HOME/.claude/dev-inbox.log}"
     mkdir -p "$(dirname "$inbox")"
     size=$(stat -c %s "$inbox" 2>/dev/null || stat -f %z "$inbox" 2>/dev/null || echo 0)

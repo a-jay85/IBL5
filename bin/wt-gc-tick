@@ -156,6 +156,9 @@ WT_GC_PR_ALERT_MIN_AGE_SECS="${WT_GC_PR_ALERT_MIN_AGE_SECS-3600}"
 WT_GC_PR_ALERT_DIR="${WT_GC_PR_ALERT_DIR:-$WT_GC_LOCK_DIR/pr-alerts}"   # dedupe markers
 # Set-but-empty = no sender: the pass logs dm=unavailable and writes no marker.
 WT_GC_DISCORD_DM="${WT_GC_DISCORD_DM-$SCRIPT_DIR/discord-dm}"
+# The unpushed-commits alert goes through bin/alert-fix first (.claude/rules/alert-fix.md).
+# Set-but-empty = plain discord-dm.
+WT_GC_ALERT_FIX="${WT_GC_ALERT_FIX-$SCRIPT_DIR/alert-fix}"
 # The launchd PATH is minimal, so WT_GC_LSOF / WT_GC_GH / WT_GC_DOCKER are
 # resolved after the library loads: PATH first, then these dirs. A seam that
 # is set, even to "", is used as given and never resolved. "" or a missing
@@ -452,7 +455,11 @@ alert_unpushed_open_prs() {
             log "PR-ALERT dm=unavailable $br ('${WT_GC_DISCORD_DM}')"; failed=$((failed + 1)); continue
         fi
         dm_rc=0
-        "$WT_GC_DISCORD_DM" --attempts 2 - <<< "$msg" >> "$WT_GC_LOG" 2>&1 || dm_rc=$?
+        if [ -n "$pr" ] && [ -n "$WT_GC_ALERT_FIX" ] && [ -x "$WT_GC_ALERT_FIX" ]; then
+            "$WT_GC_ALERT_FIX" --recipe wt-gc-unpushed --key "pr-$pr" --wt "$wt_path" --pr "$pr" -- "$msg" >> "$WT_GC_LOG" 2>&1 || dm_rc=$?
+        else
+            "$WT_GC_DISCORD_DM" --attempts 2 - <<< "$msg" >> "$WT_GC_LOG" 2>&1 || dm_rc=$?
+        fi
         if [ "$dm_rc" -ne 0 ]; then
             log "PR-ALERT dm-failed $br rc=$dm_rc (retries next sweep)"; failed=$((failed + 1)); continue
         fi

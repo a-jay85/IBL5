@@ -2537,10 +2537,9 @@ grep -qF '_digest_labels' "$f" || fail "28j: _digest_labels rationale missing fr
 grep -qF 'git rev-parse --short=12 HEAD' "$f" || fail "28j: provenance capture command missing from _phase7-verdict.md"
 lv=$(grep -m1 -oE '^last_verified: [0-9-]+' "$f" | cut -d' ' -f2); [[ "$lv" > "2026-09-05" ]] || fail "28j: last_verified not bumped in _phase7-verdict.md (got $lv)"
 
-# --- 28t: harness/fidelity.py voice-contract wiring -------------------------
+# --- 28t: harness/fidelity.py cites no stale review-shared path ---------------
+# The voice-contract Read instruction left with the plan-fidelity prompt (ADR-0328).
 f="tools/postplan-harness/harness/fidelity.py"
-grep -qF '.claude/review-shared/_prose-voice-contract.md' "$f" \
-    || fail "28t: voice-contract Read instruction missing from fidelity.py"
 grep -qF '.claude/skills/review-shared/' "$f" \
     && fail "28t: fidelity.py cites the non-existent .claude/skills/review-shared/ path"
 

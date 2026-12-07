@@ -62,6 +62,20 @@ fi
 printf 'Banner\n%s\n<!-- pr-ready-verdict -->\n' "$(rec_line "$D" 18:MISSING,20)" > "$TMP/good.md"
 expect record_parses "$(thr_parse_record "$TMP/good.md")" "$D 18:MISSING,20"
 
+# The last slim review hold line decides: an older clear line cannot hide a newer hold.
+for c in "0 0 clear" "1 0 held" "0 1 held"; do
+    read -r s_imp s_deg s_want <<< "$c"
+    printf 'Banner\n<!-- slim-review: v1 important=0 degraded=0 -->\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+        "$s_imp" "$s_deg" > "$TMP/slim.md"
+    got=clear
+    thr_slim_held "$TMP/slim.md" && got=held
+    expect "slim_line[$s_imp/$s_deg]" "$got" "$s_want"
+done
+printf 'Banner\n' > "$TMP/noslim.md"
+got=clear
+thr_slim_held "$TMP/noslim.md" && got=held
+expect slim_line_absent_is_clear "$got" clear
+
 # The 39-hex line kills a THR_RECORD_RE diff group loosened to diff=([0-9a-f]{39,40}).
 D39=${D:0:39}
 i=0

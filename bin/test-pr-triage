@@ -239,33 +239,6 @@ assert_absent "C4 no update-branch"       "update-branch"                    "$(
 assert_absent "C4 no merge-line pass"     "^merge-line"                      "$(cat "$FIX/calls.log")"
 assert_status "C4 exit 0"                 0                                  "$ST"
 
-# --- C4s: a slim review hold line on the trusted sticky keeps --arm off (ADR-0328) ---
-slim_sticky() {
-    printf '## Verdict: NOT READY · auto-merge held\n\n<!-- slim-review: v1 important=%s degraded=%s -->\n<!-- pr-ready-verdict -->\n' "$1" "$2"
-}
-for c4s in "1 0 HELD" "0 1 HELD" "0 0 ARMABLE"; do
-    read -r s_imp s_deg s_want <<< "$c4s"
-    FIX="$(mktemp -d -p "$TMP")"
-    checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
-    pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
-    jq -n --arg b "$(slim_sticky "$s_imp" "$s_deg")" \
-        '[{author_association: "OWNER", body: $b}]' > "$FIX/comments-4.json"
-    run_triage "$FIX" --arm
-    assert_match "C4s important=$s_imp degraded=$s_deg bucket=$s_want" "^$s_want$" "$(row_bucket "$OUT" 4)"
-    if [ "$s_want" = HELD ]; then
-        assert_absent "C4s important=$s_imp degraded=$s_deg no merge call" "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
-    fi
-done
-# An untrusted commenter's later sticky with a clear hold line cannot hide the owner's hold.
-FIX="$(mktemp -d -p "$TMP")"
-checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
-pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
-jq -n --arg a "$(slim_sticky 1 0)" --arg b "$(slim_sticky 0 0)" \
-    '[{author_association: "OWNER", body: $a}, {author_association: "NONE", body: $b}]' > "$FIX/comments-4.json"
-run_triage "$FIX" --arm
-assert_match  "C4s untrusted clear sticky stays HELD" "^HELD$"   "$(row_bucket "$OUT" 4)"
-assert_absent "C4s untrusted clear sticky no merge"   "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
-
 # --- C5: non-BEHIND report-only (no --arm) ---
 FIX="$(mktemp -d -p "$TMP")"
 checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
@@ -1018,6 +991,122 @@ run_triage "$FIX"
 assert_match  "armed-no-threads-armable bucket=ARMABLE"       '^ARMABLE$'       "$(row_bucket "$OUT" 96)"
 
 
+# --- C4s: a slim review hold line on the trusted sticky keeps --arm off (ADR-0328) ---
+slim_sticky() {
+    local word="NOT READY" suffix="held"
+    if [ "$1" = 0 ] && [ "$2" = 0 ]; then word="READY"; suffix="armed"; fi
+    printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+        "$word" "$suffix" "$1" "$2"
+}
+for c4s in "1 0 HELD" "0 1 HELD" "0 0 ARMABLE"; do
+    read -r s_imp s_deg s_want <<< "$c4s"
+    FIX="$(mktemp -d -p "$TMP")"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+    pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+    jq -n --arg b "$(slim_sticky "$s_imp" "$s_deg")" \
+        '[{author_association: "OWNER", body: $b}]' > "$FIX/comments-4.json"
+    run_triage "$FIX" --arm
+    assert_match "C4s important=$s_imp degraded=$s_deg bucket=$s_want" "^$s_want$" "$(row_bucket "$OUT" 4)"
+    if [ "$s_want" = HELD ]; then
+        assert_absent "C4s important=$s_imp degraded=$s_deg no merge call" "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
+    fi
+done
+# An untrusted commenter's later sticky with a clear hold line cannot hide the owner's hold.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+jq -n --arg a "$(slim_sticky 1 0)" --arg b "$(slim_sticky 0 0)" \
+    '[{author_association: "OWNER", body: $a}, {author_association: "NONE", body: $b}]' > "$FIX/comments-4.json"
+run_triage "$FIX" --arm
+assert_match  "C4s untrusted clear sticky stays HELD" "^HELD$"   "$(row_bucket "$OUT" 4)"
+assert_absent "C4s untrusted clear sticky no merge"   "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+# --- Verdict gate (V3-V11): --arm obeys the holds the post-plan sticky records ---
+# held_sticky <file> <banner-word> <suffix> [bullet...]: writes a comments fixture holding
+# one sticky in the live layout (banner, blank, `Auto-merge held:` block, blank, prose).
+held_sticky() {
+    local f="$1" word="$2" suffix="$3"; shift 3
+    local body
+    body="$(printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
+    if [ "$suffix" = "held" ]; then
+        body="$body"$'\n'"Auto-merge held:"
+        local b
+        for b in "$@"; do body="$body"$'\n'"- $b"; done
+        body="$body"$'\n'
+    fi
+    body="$body"$'\n'"PR text."
+    jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
+}
+
+# v_fixture <pr>: fresh $FIX with green checks and an ARMABLE-shaped PR; the caller sets the sticky.
+v_fixture() {
+    FIX="$(mktemp -d -p "$TMP")"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' "$1").json"
+    pr_json "$1" BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+}
+# v_check <label> <pr> <bucket> <holds-ERE> <expected pr-merge calls>: plain report, then --arm.
+v_check() {
+    run_triage "$FIX"
+    assert_match "$1 bucket=$3"  "^$3\$"  "$(row_bucket "$OUT" "$2")"
+    assert_match "$1 HOLDS"      "$4"     "$(row_col "$OUT" "$2" HOLDS)"
+    rm -f "$FIX/calls.log"
+    run_triage "$FIX" --arm
+    assert_status "$1 pr merge calls" "$5" "$(grep -c '^pr merge' "$FIX/calls.log" || true)"
+}
+
+# V3: NOT READY holds even under a synthetic armed banner
+v_fixture 102
+held_sticky "$FIX/comments-102.json" "NOT READY" armed
+v_check V3 102 VERDICT-HELD 'verdict:not-ready' 0
+
+# V4 (near-miss): READYISH is not READY
+v_fixture 103
+held_sticky "$FIX/comments-103.json" "READYISH" armed
+v_check V4 103 VERDICT-HELD 'verdict:unreadable' 0
+
+# V5: no sticky at all
+v_fixture 104
+echo '[]' > "$FIX/comments-104.json"
+v_check V5 104 VERDICT-HELD 'verdict:none' 0
+
+# V6: the comments read fails
+v_fixture 105
+echo 1 > "$FIX/comments-rc-105"
+v_check V6 105 VERDICT-HELD 'verdict:fetch-failed' 0
+
+# V7: READY, armed banner, no held block -> still ARMABLE and armed
+v_fixture 106
+held_sticky "$FIX/comments-106.json" "READY" armed
+v_check V7 106 ARMABLE '^-$' 1
+
+# V8 (near-miss): NOT READY with a re-review suffix still holds
+v_fixture 107
+printf '%s\n' '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\n**NOT READY** (re-review, round 2) — 2026-11-03 01:00 UTC · auto-merge armed\n"}]' > "$FIX/comments-107.json"
+v_check V8 107 VERDICT-HELD 'verdict:not-ready' 0
+
+# V9: one unscoped --arm run, clean PR A (108) and (7)-held PR B (109): only A arms
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 108).json"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 109).json"
+{ pr_json 108 BLOCKED "$BODY_CLEAR"; pr_json 109 BLOCKED "$BODY_CLEAR"; } | jq -s . > "$FIX/prs.json"
+held_sticky "$FIX/comments-108.json" "READY" armed
+held_sticky "$FIX/comments-109.json" "READY WITH NOTES" held "(7) plan-auto-merge-hold — plan sets auto_merge: false"
+run_triage "$FIX" --arm
+assert_status "V9 exactly one pr merge call"  1  "$(grep -c '^pr merge' "$FIX/calls.log" || true)"
+assert_match  "V9 the call names A"           '^pr merge 108 --squash --auto$'  "$(cat "$FIX/calls.log")"
+assert_match  "V9 B is VERDICT-HELD"          '^VERDICT-HELD$'  "$(row_bucket "$OUT" 109)"
+
+# V10: a held banner with no recorded reason
+v_fixture 110
+held_sticky "$FIX/comments-110.json" "READY" held "no arming decision recorded"
+v_check V10 110 VERDICT-HELD 'verdict-hold:undecided' 0
+
+# V11: a forged armed sticky from a non-collaborator is ignored -> verdict:none, never armed
+v_fixture 111
+held_sticky "$FIX/comments-111.json" "READY" armed
+jq '[.[] | .author_association = "NONE"]' "$FIX/comments-111.json" > "$FIX/c.tmp" && mv "$FIX/c.tmp" "$FIX/comments-111.json"
+v_check V11 111 VERDICT-HELD 'verdict:none' 0
+
 # --- K: --card N (single-PR decision-card data) ---------------------------------
 KTREE_HEAD="$(printf 'a%.0s' $(seq 1 40))"
 KTREE_OLD="$(printf 'b%.0s' $(seq 1 40))"
@@ -1200,6 +1289,78 @@ rm "$FIX/gitcommit-$(printf '%040d' 316).json"
 run_triage "$FIX" --card 316
 assert_status "K10 missing head tree exits 1" 1 "$ST"
 assert_match  "K10 verdict unknown"          '^verdict: unknown \(fetch failed\)$' "$OUT"
+
+# --- K-EV: fidelity evidence row on the card -------------------------------------
+EV_PATH="tools/postplan-harness/harness/fidelity.py"
+EV_STATUS="same output on 3 past PRs (5 stored verdict files) for parse_verdict."
+EV_MISSING='^fidelity-evidence: missing \(this PR edits fidelity\.py and has no evidence comment\)$'
+# k_touch <n>: add fidelity.py to the view fixture's files.
+k_touch() {
+    jq --arg p "$EV_PATH" '.files += [{path: $p}]' "$FIX/view-$1.json" > "$FIX/v.tmp" && mv "$FIX/v.tmp" "$FIX/view-$1.json"
+}
+# k_evidence <N> <head40> <status> [author_association]: append an evidence comment.
+k_evidence() {
+    local n="$1" head="$2" status="$3" assoc="${4:-OWNER}" text
+    text="$(printf '<!-- fidelity-evidence head=%s base=%s -->\nfidelity-evidence: %s\n' "$head" "$KTREE_OLD" "$status")"
+    jq --arg a "$assoc" --arg b "$text" '. + [{author_association: $a, body: $b}]' "$FIX/comments-$n.json" \
+        > "$FIX/c.tmp" && mv "$FIX/c.tmp" "$FIX/comments-$n.json"
+}
+
+# K-EV1: evidence computed for the PR head -> CURRENT
+k_fixture 330
+k_touch 330
+k_evidence 330 "$(printf '%040d' 330)" "$EV_STATUS"
+run_triage "$FIX" --card 330
+assert_status "K-EV1 exit 0"                 0  "$ST"
+assert_match  "K-EV1 current"                '^fidelity-evidence: same output on 3 past PRs \(5 stored verdict files\) for parse_verdict\. \| CURRENT$' "$OUT"
+
+# K-EV2: evidence computed for another head -> STALE naming both
+k_fixture 331
+k_touch 331
+k_evidence 331 "$KTREE_OLD" "$EV_STATUS"
+run_triage "$FIX" --card 331
+assert_match  "K-EV2 stale"                  '\| STALE \(computed for head bbbbbbb, PR head [0-9a-f]{7}\)$' "$OUT"
+
+# K-EV3: touches fidelity.py with no evidence comment -> missing
+k_fixture 332
+k_touch 332
+run_triage "$FIX" --card 332
+assert_match  "K-EV3 missing"                "$EV_MISSING" "$OUT"
+
+# K-EV4: an untrusted marker comment is ignored -> missing
+k_fixture 333
+k_touch 333
+k_evidence 333 "$(printf '%040d' 333)" "$EV_STATUS" NONE
+run_triage "$FIX" --card 333
+assert_match  "K-EV4 untrusted ignored"      "$EV_MISSING" "$OUT"
+
+# K-EV5: no touch and no comment -> no row at all
+k_fixture 334
+run_triage "$FIX" --card 334
+assert_status "K-EV5 exit 0"                 0  "$ST"
+assert_absent "K-EV5 no row"                 '^fidelity-evidence:' "$OUT"
+
+# K-EV6: near-miss marker (7-hex head) -> malformed
+k_fixture 335
+k_touch 335
+k_evidence 335 abc1234 "$EV_STATUS"
+run_triage "$FIX" --card 335
+assert_match  "K-EV6 malformed"              '^fidelity-evidence: malformed evidence comment$' "$OUT"
+
+# K-EV7: comments fetch failure on a touching PR -> unknown
+k_fixture 336
+k_touch 336
+echo 1 > "$FIX/comments-rc-336"
+run_triage "$FIX" --card 336
+assert_status "K-EV7 comments failure exits 1" 1 "$ST"
+assert_match  "K-EV7 evidence unknown"       '^fidelity-evidence: unknown \(fetch failed\)$' "$OUT"
+
+# K-EV8: view failure -> file list unknown, so the evidence row is unknown
+k_fixture 337
+echo 1 > "$FIX/view-rc-337"
+run_triage "$FIX" --card 337
+assert_status "K-EV8 view failure exits 1"   1  "$ST"
+assert_match  "K-EV8 evidence unknown"       '^fidelity-evidence: unknown \(fetch failed\)$' "$OUT"
 
 # K-NOAPP: the card has no Owner approvals section, and --stuck prints no verdict-hold token
 k_fixture 340

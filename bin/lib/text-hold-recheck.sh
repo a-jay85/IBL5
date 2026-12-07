@@ -23,6 +23,16 @@ thr_pick_trusted_sticky() {
         '[.[] | select(.user.login == $o) | select((.body // "") | rtrimstr("\n") | endswith($m))] | last | .body // empty' "$1"
 }
 
+# thr_slim_held <sticky_file>: 0 when the last slim review hold line (ADR-0328) has
+# important findings or a degraded seat. Post-plan writes no holds record then, so this
+# only guards a hand-edited or older sticky.
+thr_slim_held() {
+    local last
+    last=$(grep -E '^<!-- slim-review: v1 important=[0-9]+ degraded=[01] -->$' "$1" | tail -n 1) || last=''
+    [ -n "$last" ] || return 1
+    [[ "$last" != *"important=0 degraded=0 -->" ]]
+}
+
 # thr_parse_record <sticky_file>: print "<diff> <held>" or return 1 (unreadable record).
 thr_parse_record() {
     local n line

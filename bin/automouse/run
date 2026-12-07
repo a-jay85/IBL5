@@ -1893,8 +1893,8 @@ postplan_no_worktree_dispose_if_merged() {
 
 # Print the newest Phase 5.5 fidelity verdict file for PR $1 (empty when none exist).
 # Newest wins: Phase 5.5 writes `-<N>.md` on first review and an ADDITIONAL `-<N>-2.md`
-# on re-review; it never rewrites verdict 1 (the Phase 5.5 doc that ADR-0328 deleted
-# said so at lines 27 and 150). Since ADR-0328 the harness writes no verdict file. A re-reviewed PR
+# on re-review; it never rewrites verdict 1
+# (`.claude/skills/post-plan/_phase-5.5-fidelity.md` lines 27 and 150). A re-reviewed PR
 # can carry a stale base file beside a fresh `-2`, so the base name alone is not enough.
 #
 # Always returns 0. `ls` exits non-zero whenever one of its patterns matches nothing

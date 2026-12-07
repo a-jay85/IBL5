@@ -1,6 +1,6 @@
 ---
 description: Retired /post-plan skill (ADR-0284). bin/post-plan-now runs the compiled harness only; this stub keeps path citations resolving.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 ---
 
 # /post-plan (retired)
@@ -11,4 +11,4 @@ If this skill loads, stop and tell the user to run bin/post-plan-now from the wo
 
 Tests and docs still cite the sibling files in this directory, so they stay.
 
-Since ADR-0328 the harness reviews each PR with one read-only seat (`tools/postplan-harness/harness/slim_review.py`). It runs no Phase 4 fan-out, no Phase 5.5 fidelity review, no nit round and no fix round. The seat posts its findings in the sticky `<!-- pr-ready-verdict -->` comment and files important findings in one backlog issue. An important finding or a degraded seat leaves the PR unarmed with one DM. ADR-0328 deleted the Phase 5.5 doc that used to sit in this directory.
+Since ADR-0328 the harness reviews each PR with one read-only seat (`tools/postplan-harness/harness/slim_review.py`). It runs no Phase 4 fan-out, no nit round and no Phase 6.5 fix round. The seat posts its findings in the sticky `<!-- pr-ready-verdict -->` comment and files important findings in one backlog issue. An important finding or a degraded seat leaves the PR unarmed with one DM. The Phase 5.5 plan-fidelity review (`_phase-5.5-fidelity.md`) still runs after the seat, with its remediation rounds, which commit and push. Arming condition 12 still holds a PR on its verdict.

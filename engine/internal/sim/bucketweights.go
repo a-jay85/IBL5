@@ -478,12 +478,11 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 // param_5 (home/away) paths. Its 5.60 operand is param_6 = FUN_004e3860's return
 // (pinned at the :93276-93293 call site: fVar22 → dVar1 → the double arg slot),
 // which is matchupQuality — NOT the ODPT netAdvantage, whose O(10s) scale would
-// blow past the 4·leagueTOV48 = 13.4126 redraw threshold every possession. With
-// matchupQuality's Phase 3/4 aggregates still stubbed to 0 (matchup.go), mq =
-// −(FGP·0.2 − 9.9)·0.2 ∈ roughly [−0.5, +0.8], so the shrink is a ±few-% foul-
-// share modulation today and matures automatically when those aggregates land.
-// The redraw threshold (mq > 13.4126, J16 §4) stays unreachable at stub values —
-// exactly 5.60's behavior, where realistic rosters never reach it either.
+// blow past the 4·leagueTOV48 = 13.4126 redraw threshold every possession.
+// matchupQuality's Phase 3 sum over the ball handler's lineup is live (pinned to
+// capture pl-0016); its Phase 4 accumulator still adds 0 (matchup.go). The
+// redraw threshold (mq > 13.4126, J16 §4) stays out of reach for realistic
+// rosters, as in 5.60.
 func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64, r *rng.RNG) float64 {
 	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, r)
 }

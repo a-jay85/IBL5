@@ -6,72 +6,78 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // Calculator (FUN_004e3860). Its output feeds the play-outcome selector as the
 // "net advantage" that drives the and-one bucket weight.
 //
-// J24 Phase 3/4 note: Phase 3 sums per-game defender aggregates — a MATCHED
-// term (struct +0xDC8, keyed on the ball-handler's covered slot) and a static
-// per-depth-chart NON-MATCHED term (struct +0x350, bundle-baked NonMatchedTerm,
-// live as of J25 — backup/assemble.go computeNonMatchedTerm) — and Phase 4
-// adds the CEngine+0x33F0 accumulator, still stubbed to 0. J26 REFUTED the
-// earlier "coaching-gated / .lge +0x12c strategy-field pin" reading: the gate
-// is NOT coaching — see the phase4Accumulator comment below.
-func matchupQuality(bh onCourt, passSlot int, defenders []onCourt, leagueAST48ByPos [6]float64, offFlags, defFlags [6]bool) float64 {
-	// Phase 1 — rating normalization (composite defaults to 50 when zero).
-	composite := bh.FGP
-	if composite <= 0 {
-		composite = 50
-	}
-	normalized := float64(composite)*0.2 - 9.9
-
-	// Phase 2 — fatigue factor (the ball-handler's live energy).
-	fatigue := fatigueFactor(bh.energy)
-
-	// Phase 3 — defender loop (RE §5). The MATCHED defender (covering the pass-
-	// target slot, +0xDC8) contributes (DefAST48 − leagueAST48[pos])·0.8·fatigue;
-	// every NON-MATCHED defender contributes its static per-depth-chart +0x350
-	// (bundle-baked NonMatchedTerm), scaled by fatigue. teamWeight stays 1.0 (no
-	// §6 pin scales the non-matched arm; the accumulated shape is preserved).
-	//
-	// The MATCHED slot is passSlot, the pass-target slot selectPassTarget drew for
-	// this trip. A pass target of 0 (no pass) is floored to slot 1 here, as JSB
-	// floors it inside this routine. The artifact's PG-slot weight-gate (weight=0
-	// if param_1==1) and skip-self remain unported: param_1 (possession-context
-	// flag) has no sim counterpart, and teamWeight=1.0 keeps every non-matched
-	// defender weighted. The non-matched arm is LIVE as of J25 (NonMatchedTerm =
-	// the FUN_00561c00 +0x350 bake, computed at bundle-assembly time —
-	// backup/assemble.go computeNonMatchedTerm).
-	var accumulated float64
-	const teamWeight = 1.0    // no §6 .rdata pin overrides 1.0
-	const matchedWeight = 0.8 // §6 pin 0x669E78
-	if passSlot < slotPG {
-		passSlot = slotPG
-	}
-	for _, d := range defenders {
-		if d.slot == passSlot {
-			accumulated += (d.DefAST48 - leagueAST48ByPos[d.slot]) * matchedWeight * fatigue
-		} else {
-			accumulated += d.NonMatchedTerm * fatigue * teamWeight
-		}
-	}
-
-	// Phase 4 accumulator (FUN_004e45a0, CEngine+0x33F0) — now IMPLEMENTED and
-	// consuming the flag params. Gate: skip entirely when the ball-handler's own
-	// slot is usage-dominant (offFlags[bh.slot]). Otherwise add each defender's
-	// positive NonMatchedTerm (+0x350) when that defender's slot is usage-dominant
-	// (defFlags[d.slot]). Raw sum: no fatigue scaling, no teamWeight, positive terms
-	// only. The matched defender is NOT excluded — Phase 3 consumes its DefAST48
-	// term; Phase 4 separately consumes its NonMatchedTerm (intentional double-count,
-	// RE §3). Flag provenance: FUN_004e04e0 writes {0,4} only (J26 re-trace).
-	//
-	// Production impact THIS phase: none. Both live call sites pass [6]bool{}, so
-	// no defFlags[d.slot] is true and phase4 == 0. Phase 4 goes live in Phase 3.
+// lineup is the ball handler's OWN team on the floor (the ball handler
+// included), not the defense: capture pl-0016 holds the ball handler at his own
+// slot of the row this routine walks in every record. The matched slot is the
+// pass target, so the matched term is the pass target's assists per 48 against
+// the league rate for that slot.
+//
+// The Phase 4 accumulator (FUN_004e45a0, CEngine+0x33F0) is computed here from
+// the usage-dominance flags. Its own routine is not ported: both live call
+// sites pass empty flags, so it adds 0. Gate: skip entirely when the ball
+// handler's own slot is usage-dominant (offFlags[bh.slot]). Otherwise add each
+// listed player's positive NonMatchedTerm (+0x350) when that player's slot is
+// usage-dominant (defFlags[d.slot]). Raw sum: no fatigue, no weight, positive
+// terms only.
+func matchupQuality(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, offFlags, defFlags [6]bool) float64 {
 	var phase4 float64
 	if !offFlags[bh.slot] {
-		for _, d := range defenders {
+		for _, d := range lineup {
 			if defFlags[d.slot] && d.NonMatchedTerm > 0 {
 				phase4 += d.NonMatchedTerm
 			}
 		}
 	}
-	return (accumulated + phase4 - normalized) * 0.2
+	_, _, result := matchupQualityParts(bh, passSlot, lineup, leagueAST48ByPos, phase4)
+	return result
+}
+
+// matchupQualityParts is the routine's arithmetic. It returns the Phase 3 sum
+// (acc), the Phase 1 rating term (normalized), and the result
+// (acc + phase4 − normalized) × 0.2.
+//
+//   - Phase 1: the ball handler's composite (FGP, 50 when zero) × 0.2 − 9.9.
+//   - Phase 2: fatigue = (energy / 30 + 100) × 0.01, capped at 1.0. Energy below
+//     0 is not clamped, unlike fatigueFactor.
+//   - Phase 3: walk lineup in order. Skip the ball handler himself (by PID). The
+//     pass-target slot adds (AST48 − leagueAST48[slot]) × 0.8 × fatigue. Every
+//     other slot adds NonMatchedTerm × fatigue × weight, where weight is 0 when
+//     the ball handler is in the PG slot and 1 otherwise. A pass target of 0
+//     (no pass) counts as slot 1.
+//
+// Each product is rounded on its own so no platform fuses it with the add that
+// follows; capture pl-0016 pins the unfused result bit for bit.
+func matchupQualityParts(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, phase4 float64) (acc, normalized, result float64) {
+	composite := bh.FGP
+	if composite <= 0 {
+		composite = 50
+	}
+	normalized = float64(float64(composite)*0.2) - 9.9
+
+	fatigue := (float64(bh.energy)/30.0 + 100.0) * 0.01
+	if fatigue > 1.0 {
+		fatigue = 1.0
+	}
+
+	weight := 1.0
+	if bh.slot == slotPG {
+		weight = 0.0
+	}
+	const matchedWeight = 0.8
+	if passSlot < slotPG {
+		passSlot = slotPG
+	}
+	for _, d := range lineup {
+		if d.PID == bh.PID {
+			continue
+		}
+		if d.slot != passSlot {
+			acc += float64(d.NonMatchedTerm * fatigue * weight)
+		} else {
+			acc += float64((d.DefAST48 - leagueAST48ByPos[d.slot]) * matchedWeight * fatigue)
+		}
+	}
+	return acc, normalized, (acc + phase4 - normalized) * 0.2
 }
 
 // passTargetPlayer holds the six player values the pass-target pick reads for

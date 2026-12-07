@@ -227,7 +227,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// Phase 4 stays INERT (J-fgpct-re): the usage-dominance flag is RE-pinned and
 		// MEASURED not to move FG% (fires 0.0005% of slot-evals → +0.01pp, band NOT
 		// closed). Pass [6]bool{} so phase4 == 0 (matchup.go, a-jay85/IBL5-backlog label jsb-native, J-fgpct-re).
-		mq := matchupQuality(bh, pass, defense.players, gs.leagueAST48ByPos, [6]bool{}, [6]bool{})
+		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, [6]bool{}, [6]bool{})
 
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go): live values in the normal/baseline path, league-mean

@@ -459,9 +459,17 @@ class LiveGh(RecordingGh):
 
     # -- mutations: executed, then recorded ------------------------------
     def _save_full_body(self, body: str) -> None:
-        """Best effort: the unfitted body, for a human reading the full removed-guards rows."""
+        """Best effort: the unfitted body, for a human reading the full removed-guards rows. The first
+        save takes `FULL_BODY_FILE`; later saves get a numbered name. A later body is built on the
+        compacted live one, so overwriting the first copy would lose the removal snippets."""
+        stem, ext = os.path.splitext(body_cap.removed_guards.FULL_BODY_FILE)
+        path = os.path.join(self.out_dir, stem + ext)
+        n = 1
+        while os.path.exists(path):
+            n += 1
+            path = os.path.join(self.out_dir, f"{stem}-{n}{ext}")
         try:
-            with open(os.path.join(self.out_dir, body_cap.removed_guards.FULL_BODY_FILE), "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
         except OSError:
             pass

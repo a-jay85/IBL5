@@ -458,3 +458,13 @@ def test_live_pr_edit_body_override_matches_sent_bytes(shim, tmp_path):
     gh.pr_edit_body(123, body)
     assert gh._body_override == fitted
     assert len(_sent(shim, "pr edit", fitted)) == 1
+
+
+def test_live_second_fit_keeps_first_full_body(shim, tmp_path):
+    first = _oversize_body()
+    second = "later section\n" + first
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    gh.pr_edit_body(123, first)
+    gh.pr_edit_body(123, second)
+    assert (tmp_path / "out" / removed_guards.FULL_BODY_FILE).read_text(encoding="utf-8") == first
+    assert (tmp_path / "out" / "pr-body-full-2.md").read_text(encoding="utf-8") == second

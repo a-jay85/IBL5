@@ -196,7 +196,6 @@ LOCAL_GATE_PATH_PREFIXES = GATE_OWNING_PREFIXES + (
     "bin/lib/",                          # includes bin/lib/pr-armable.sh
     "bin/test-postplan-arm-conditions",
     "bin/post-plan-",                    # post-plan-now, post-plan-fail-dm launchers
-    "bin/owner-approve",                 # merge rule: how an owner approval arms
     "tools/postplan-harness/",           # runner.py and every harness module
 )
 
@@ -1666,9 +1665,6 @@ DIGEST_UNAVAILABLE = "digest script did not produce output"
 MAX_FIDELITY_ROUNDS = 3  # round 1 is the historical single remediation
 STICKY_MARKER = "<!-- pr-ready-verdict -->"
 MERGE_DIGEST_HEADING = "### Merge digest"
-# Shown under a held sticky's `Auto-merge held:` block. A held run turns off any
-# auto-merge already set on the PR.
-DISARM_LINE = "Any auto-merge already set on this PR is now turned off."
 EXCERPT_LIMIT = 30000
 
 # Sticky-comment field parsers for the Phase 5.5 carry-forward. Anchored and exact-width,
@@ -2391,8 +2387,8 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     Ordering is a contract, not a style: every non-label line sits above `### Merge digest`
     or after the `---` that ends it. The machine-read audit trail sits after `---`, so
     `_digest_labels` never folds it into the fifth label, and the marker is the final line.
-    Expected lines are not printed: a clean rebase, a passing CI line, and an armed
-    decision leave no trace beyond the banner.
+    Expected lines are not printed: a clean rebase and a passing CI line
+    leave no trace beyond the banner.
 
     `posted_at` adds a timestamp to the banner and changes nothing else.
     """
@@ -2414,13 +2410,12 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     # line that does not open with a verdict word.
     verdict_word = _terminal_verdict_word(terminal) or verdict_word
 
-    armed = decision is not None and getattr(decision, "armed", False)
     banner = f"**{verdict_word}**"
     if findings_round and findings_round <= len(rounds):
         banner += f" (re-review, round {findings_round})"
     if posted_at:
         banner += f" — {posted_at}"
-    banner += " · auto-merge armed" if armed else " · auto-merge held"
+    banner += " · auto-merge armed"
     out = [banner, ""]
 
     status = []
@@ -2430,18 +2425,12 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         status.append(ci_line)
     if fix_round_line:
         status.append(fix_round_line)
-    # The block's shape is read by bin/lib/held-prs.sh: the exact `Auto-merge held:` line,
-    # then contiguous `- (N) ` bullets, ended by the first line that does not start `- `.
-    # The bullet text is plain words for people; the machine reason goes to the audit trail.
-    holds = []
-    if not armed:
-        status.append("Auto-merge held:")
-        holds = list(getattr(decision, "holds", []) or []) if decision is not None else []
-        if holds:
-            status.extend(f"- ({c.number}) {hold_text.plain_hold(c)}" for c in holds)
-        else:
-            status.append("- no arming decision recorded")
-        status.append(DISARM_LINE)
+    # Holds are advisory: the merge is armed regardless. The bullet text is plain words for
+    # people; the machine reason goes to the audit trail.
+    holds = list(getattr(decision, "holds", []) or []) if decision is not None else []
+    if holds:
+        status.append("Advisory review notes (these do not hold the merge):")
+        status.extend(f"- ({c.number}) {hold_text.plain_hold(c)}" for c in holds)
     if status:
         out.extend(status)
         out.append("")

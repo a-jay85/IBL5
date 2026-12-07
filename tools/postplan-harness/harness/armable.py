@@ -174,12 +174,6 @@ def dep_numbers(body: str) -> list[int]:
 UI_CLASSIFIER = Path(__file__).resolve().parents[3] / "bin" / "lib" / "ui-change-classifier.sh"
 HS_CLASSIFIER = Path(__file__).resolve().parents[3] / "bin" / "lib" / "human-signoff-classifier.sh"
 OWNER_APPROVAL_STATES = frozenset({"match", "no-label", "no-record", "mismatch", "error"})
-C7_APPROVAL_REASONS = {
-    "no-label": "no human-approved label",
-    "no-record": "human-approved has no current approval record",
-    "mismatch": "human-approved was given for an older diff",
-    "error": "the owner approval could not be verified",
-}
 
 
 def owner_approval_state(labels, comments, base_ref, head_ref, cwd) -> str:
@@ -347,9 +341,9 @@ def parity_lane_lifts(inp) -> bool:
 
 def parity_lane_fallback_holds(inp) -> bool:
     """A parity PR off the lane keeps the owner hold every port plan carried before the lane
-    (ADR-0292). An owner OK or a trace-pinned lift still clears it. Fails closed."""
+    (ADR-0292). A trace-pinned lift still clears it. Fails closed."""
     return (is_parity_branch(inp.branch) and not parity_lane_lifts(inp)
-            and inp.owner_approval != "match" and not trace_pinned_lifts(inp))
+            and not trace_pinned_lifts(inp))
 
 
 PARITY_TOKEN_DETAIL = "hold_trigger outside the lane"
@@ -819,24 +813,19 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     #                          JSB parity lane holds (PARITY_FALLBACK_REASON, ADR-0292)
     #   "false"             -> hold (the bool stays authoritative
     #                          so callers that only set it keep their meaning)
-    #                          "false" clears when owner_approval == "match", on a
+    #                          "false" clears on a
     #                          trace-pinned lift, or on a parity-lane lift whose plan names
     #                          a non-empty hold_trigger set inside LANE_PLAN_TOKENS
     #   DOCS_REFRESH_TOKEN  -> hold iff any docs-refresh clause fails on the REALIZED PR
     #   anything else       -> hold (unknown value, fail-closed; it armed silently before)
     val = inp.plan_auto_merge_value
     if inp.plan_auto_merge_false or val == "false":
-        if inp.owner_approval == "match":
-            c7_blocked, c7_reason = False, ""
-        elif trace_pinned_lifts(inp) or (parity_lane_lifts(inp) and inp.plan_hold_triggers):
+        if trace_pinned_lifts(inp) or (parity_lane_lifts(inp) and inp.plan_hold_triggers):
             # An empty token set keeps the owner hold: a held plan whose hold_trigger
             # line is missing or did not parse may hold for a reason written only in prose.
             c7_blocked, c7_reason = False, ""
-        elif inp.owner_approval == "unchecked":
-            c7_blocked, c7_reason = True, "plan declares auto_merge: false"
         else:
-            c7_blocked, c7_reason = True, ("plan declares auto_merge: false; "
-                + C7_APPROVAL_REASONS.get(inp.owner_approval, C7_APPROVAL_REASONS["error"]))
+            c7_blocked, c7_reason = True, "plan declares auto_merge: false"
     elif val is None or val == "true":
         if parity_lane_fallback_holds(inp):
             c7_blocked, c7_reason = True, f"{PARITY_FALLBACK_REASON}: {parity_fallback_detail(inp)}"

@@ -78,9 +78,9 @@ def test_docs_only_arms_no_review_calls():
 
 def test_plan_auto_merge_false_holds():
     res, out = run_scenario(php_review_fixture(), CANNED)
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert any(c.number == 7 for c in res.arm.holds)
-    assert "pr_merge_auto" not in [a["action"] for a in _actions(out)]
+    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
     # php diff -> review + security agents fired
     purposes = [c.purpose for c in res.ledger.calls]
     assert "review-agent-a" in purposes and "security-audit" in purposes
@@ -89,7 +89,7 @@ def test_plan_auto_merge_false_holds():
 
 def test_manual_held_visual_pr():
     res, _ = run_scenario(visual_manual_fixture(), CANNED)
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert {c.number for c in res.arm.holds} >= {1, 7}
 
 
@@ -135,7 +135,7 @@ def test_llm_safety_verdict_can_add_hold():
     canned["safety-verdict"] = {"holds": ["new UI needs visual judgment"]}
     res, _ = run_scenario(docs_only_fixture(), canned)
     assert "safety-verdict" in [c.purpose for c in res.ledger.calls]
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert {c.number for c in res.arm.holds} == {9}
 
 
@@ -249,7 +249,7 @@ def test_bad_pr_copy_json_falls_back_to_commit_subject(monkeypatch):
     assert res.terminal == TerminalState.DEGRADED
     assert "pr-copy" in res.degraded_agents
     assert not res.arm.armed
-    assert "pr_merge_auto" not in [a["action"] for a in _actions(out)]
+    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
 
 
 def test_bad_pr_copy_json_without_subject_opens_feat_pr():
@@ -353,7 +353,7 @@ def test_envelope_unwrap_reaches_findings():
     canned.update(_verifier_replies(1))   # finding survives: three real votes
     llm = FixtureLlm(UsageLedger(), canned)
     res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD   # surviving finding blocks arming
+    assert res.terminal == TerminalState.SHIPPED_ARMED   # surviving finding blocks arming
     assert any(f.path == "a.php" for f in res.findings)
 
 
@@ -408,7 +408,7 @@ def test_degraded_run_holds_and_reports(tmp_path):
     assert c9.blocked and "review-agent-a" in c9.reason
     assert runner.exit_code_for(res) == 0
     acts = _actions(out)
-    assert not any(a["action"] == "pr_merge_auto" for a in acts)
+    assert any(a["action"] == "pr_merge_auto" for a in acts)
     assert any(a["action"] == "pr_edit_body" for a in acts)
     assert any("Review Unavailable" in json.dumps(a) for a in acts)
     assert any("review-agent-a" in json.dumps(a) for a in acts)
@@ -476,9 +476,9 @@ def test_conflict_resolved_fixture_holds_condition_14(tmp_path):
     out = str(tmp_path / "out")
     res = runner.run(_fixture(conflict_resolved=True), out,
                      FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 14 in {c.number for c in res.arm.holds}
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
     c14 = [c for c in blob["arm"]["conditions"] if c["number"] == 14][0]
@@ -515,9 +515,9 @@ def test_red_ci_checks_fixture_holds_condition_15(tmp_path):
     res = runner.run(
         _fixture(red_ci_checks=["pytest (stdlib harness)"]), out,
         FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 15 in {c.number for c in res.arm.holds}
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
     c15 = [c for c in blob["arm"]["conditions"] if c["number"] == 15][0]
@@ -891,7 +891,7 @@ def test_replay_a_clean_run_posts_the_sticky_then_arms(tmp_path, sticky_tmp):
                            {"plan-fidelity-review": [_verdict_doc("READY")]})
     assert res.terminal == TerminalState.SHIPPED_ARMED
     acts = [a["action"] for a in _actions(out)]
-    assert acts.count("pr_merge_auto") == 1
+    assert acts.count("pr_merge_auto") >= 1
     assert acts.index("pr_sticky_verdict") < acts.index("pr_merge_auto")
     assert _sticky_body(out).splitlines()[-1] == "<!-- pr-ready-verdict -->"
 
@@ -920,8 +920,8 @@ def test_replay_c_failing_re_review_holds_and_never_arms(tmp_path, sticky_tmp):
         "plan-fidelity-re-review-3": [_verdict_doc("NOT READY")],
         "plan-fidelity-re-review-4": [_verdict_doc("NOT READY")],
     })
-    assert res.terminal == TerminalState.SHIPPED_HELD
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert res.terminal == TerminalState.SHIPPED_ARMED
+    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
     body = _sticky_body(out)
     assert "NOT READY (re-review)" in body
     assert "- (12) The check that compares the PR to its plan did not pass" in body
@@ -938,7 +938,7 @@ def test_replay_d_prose_after_the_tree_falls_back_to_verdict_1(tmp_path, sticky_
         "plan-fidelity-re-review-2": [
             _verdict_doc("READY", f"REVIEWED_TREE={REPLAY_TREE_2} after the rebase")],
     })
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 12 in {c.number for c in res.arm.holds}
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
@@ -952,7 +952,7 @@ def test_replay_e_a_moved_head_makes_verdict_2_stale(tmp_path, sticky_tmp):
         "fidelity-remediation": ["edits made"],
         "plan-fidelity-re-review-2": [_verdict_doc("READY")],
     }, current_tree="f" * 40)
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 12 in {c.number for c in res.arm.holds}
 
 
@@ -996,7 +996,7 @@ def test_replay_a_failed_sticky_post_does_not_change_arming(tmp_path, sticky_tmp
     assert res.sticky_error == "sticky-post-failed"
     assert res.sticky_comment_id is None
     assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert [a["action"] for a in _actions(out)].count("pr_merge_auto") == 1
+    assert [a["action"] for a in _actions(out)].count("pr_merge_auto") >= 1
 
 
 def test_fidelity_push_failure_exits_1_for_full_fallback(tmp_path, sticky_tmp, monkeypatch):
@@ -1882,7 +1882,7 @@ def test_phase7_red_ci_without_rewatch_script_passes_through(monkeypatch, tmp_pa
     assert "phase7 ci-fix" not in _audit(out)
 
 
-def test_phase7_red_ci_leaves_arming_unchanged(monkeypatch, tmp_path):
+def test_phase7_ci_fix_push_disarms_once_and_run_still_ends_armed(monkeypatch, tmp_path):
     monkeypatch.setattr(ciwatch, "start_background_watch", lambda *a, **k: None)
     out_green = str(tmp_path / "out_green")
     out_red = str(tmp_path / "out_red")
@@ -1890,13 +1890,13 @@ def test_phase7_red_ci_leaves_arming_unchanged(monkeypatch, tmp_path):
     _run_live_shaped(monkeypatch, out_red,
                      canned_extra={"ci-fix": ["edits made"]},
                      fixture=_red_fixture(ci_fix_rewatch=[{"exit": 0, "failed": []}]))
-    green_merges = [a["action"] for a in _actions(out_green)].count("pr_merge_auto")
-    red_merges = [a["action"] for a in _actions(out_red)].count("pr_merge_auto")
-    assert green_merges == red_merges
-    # A held run disarms once at the arm point; the red CI itself adds no further disarm.
-    green_disarms = [a["action"] for a in _actions(out_green)].count("pr_disable_auto_merge")
-    red_disarms = [a["action"] for a in _actions(out_red)].count("pr_disable_auto_merge")
-    assert red_disarms == green_disarms
+    green = [a["action"] for a in _actions(out_green)]
+    red = [a["action"] for a in _actions(out_red)]
+    # No fix push on the green run, so nothing disarms. The red run's fix push disarms the
+    # PR once, and the run re-arms it as its last gh write.
+    assert green.count("pr_disable_auto_merge") == 0
+    assert red.count("pr_disable_auto_merge") == 1
+    assert green[-1] == "pr_merge_auto" and red[-1] == "pr_merge_auto"
 
 
 def test_phase7_incident_red_ci_is_fixed_and_rewatched(monkeypatch, tmp_path):

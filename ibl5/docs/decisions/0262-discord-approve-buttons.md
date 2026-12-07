@@ -54,3 +54,7 @@ The owner removed the Discord approve buttons on 2026-12-03. pr-burndown is now 
 The removal deleted the Mac runner and its launchd job, the three bot routes, the button and modal handlers, the click store, and the `--format=discord-json` mode of `bin/pr-burndown-gadget`. The Context, Decision and Rationale above describe the flow as it ran from 2026-11-17 to 2026-12-03. Paths marked (example) no longer exist.
 
 `bin/owner-approve` did not change. Chat and pr-burndown approvals still use it, with `--fix-first`, `--finish`, `--carry` and `--detach`. Old DMs in Discord still show the buttons, and Discord answers a press on one with its own "interaction failed" notice.
+
+## Update 2026-12-03: retired
+
+The arming path this ADR names, `bin/owner-approve`, was deleted. See [ADR-0323](0323-ci-decides-merges.md).

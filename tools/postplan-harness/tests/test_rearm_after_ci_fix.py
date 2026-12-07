@@ -14,7 +14,7 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import runner
-from harness import ciwatch, heldmarker, holdrepeat
+from harness import ciwatch
 from harness.adapters.llm import FixtureLlm
 from harness.armable import meta_checks_flag_path
 from harness.state import UsageLedger
@@ -99,6 +99,18 @@ def _merge_count(out):
     return [a["action"] for a in _actions(out)].count("pr_merge_auto")
 
 
+def _acts(out):
+    return [a["action"] for a in _actions(out)]
+
+
+def _ends_armed_after_disarm(out):
+    """The fix push disarmed the PR and the run's last gh write re-armed it."""
+    acts = _acts(out)
+    assert "pr_disable_auto_merge" in acts
+    assert acts[-1] == "pr_merge_auto"
+    assert acts.index("pr_disable_auto_merge") < len(acts) - 1
+
+
 def _drive(monkeypatch, out, fx, canned_extra=None):
     res, _ = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit,
                                    fixture=fx, canned_extra=canned_extra)
@@ -115,7 +127,10 @@ def test_char_held16_plain_replay_stays_held_flag_kept(monkeypatch, tmp_path):
     res = _drive(monkeypatch, out, fx)
     assert res.arm.armed is False
     assert "phase6.5: HELD — (16)" in _audit(out)
-    assert _merge_count(out) == 0
+    # The hold is advisory: the run arms anyway and never disarms (no fix push).
+    assert res.terminal.name == "SHIPPED_ARMED"
+    assert _acts(out)[-1] == "pr_merge_auto"
+    assert "pr_disable_auto_merge" not in _acts(out)
     assert os.path.exists(flag)
     assert res.ci_outcome == "failed"
 
@@ -128,18 +143,19 @@ def test_char_held16_fix_loop_still_red_stays_held_flag_kept(monkeypatch, tmp_pa
     res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
     assert res.arm.armed is False
     assert os.path.exists(flag)
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
     assert "outcome=still-red" in _audit(out)
     assert res.ci_outcome != "green"
 
 
-def test_char_armed_at_65_fix_green_arms_exactly_once(monkeypatch, tmp_path):
+def test_char_armed_at_65_fix_green_disarms_once_and_rearms(monkeypatch, tmp_path):
     fx = _armable_fixture(monkeypatch, tmp_path,
                           ci_fix_rewatch=[{"exit": 0, "failed": []}])
     out = str(tmp_path / "out")
     res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
     assert res.ci_outcome == "green"
-    assert _merge_count(out) == 1
+    assert _acts(out).count("pr_disable_auto_merge") == 1
+    _ends_armed_after_disarm(out)
 
 
 # ---------------------------------------------------------------------------
@@ -173,10 +189,6 @@ def _scenario(monkeypatch, tmp_path, *, same_tree=True, rewatch=None, **extra):
     return res, out, fx, flag, state_dir
 
 
-def _hold_repeat_lines(out):
-    return [l for l in _audit(out).splitlines() if "phase6.5 hold-repeat:" in l]
-
-
 def test_rearm_held16_fix_green_rc0_arms_and_deletes_flag(monkeypatch, tmp_path):
     res, out, fx, flag, state_dir = _scenario(
         monkeypatch, tmp_path, meta_checks_post_rc_after_fix=0)
@@ -184,18 +196,14 @@ def test_rearm_held16_fix_green_rc0_arms_and_deletes_flag(monkeypatch, tmp_path)
     assert res.arm.armed is True
     assert res.rearm["outcome"] == "armed"
     assert not os.path.exists(flag)
-    acts = [a["action"] for a in _actions(out)]
-    assert acts.count("pr_merge_auto") == 1
+    acts = _acts(out)
     last_sticky = max(i for i, a in enumerate(acts) if a == "pr_sticky_verdict")
-    assert last_sticky < acts.index("pr_merge_auto")
+    assert last_sticky < max(i for i, a in enumerate(acts) if a == "pr_merge_auto")
     sticky_bodies = [a["body"] for a in _actions(out) if a["action"] == "pr_sticky_verdict"]
-    assert "arming re-evaluated" in sticky_bodies[-1]
+    assert "review notes re-evaluated" in sticky_bodies[-1]
     assert "phase6.5: HELD — (16)" in audit
     assert "phase7 re-arm: ARMED" in audit
     assert res.terminal.name == "SHIPPED_ARMED"
-    assert res.hold_repeat["action"] == "cleared"
-    assert holdrepeat.load_record(state_dir, fx["slug"]) is None
-    assert not os.path.exists(heldmarker.marker_path(state_dir, fx["slug"]))
 
 
 def test_rearm_held16_post_fix_rc1_stays_held_flag_kept(monkeypatch, tmp_path):
@@ -203,9 +211,8 @@ def test_rearm_held16_post_fix_rc1_stays_held_flag_kept(monkeypatch, tmp_path):
     assert res.arm.armed is False
     assert res.rearm == {"outcome": "held", "post_fix_meta_rc": 1, "holds": [16]}
     assert os.path.exists(flag)
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
     assert "phase7 re-arm: HELD — (16)" in _audit(out)
-    assert len(_hold_repeat_lines(out)) == 1
 
 
 def test_rearm_held16_cleared_but_plan_auto_merge_false_holds_on_7(monkeypatch, tmp_path):
@@ -217,14 +224,9 @@ def test_rearm_held16_cleared_but_plan_auto_merge_false_holds_on_7(monkeypatch, 
     assert res.arm.armed is False
     assert res.rearm["holds"] == [7]
     assert not os.path.exists(flag)
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
     assert "phase7 re-arm: HELD — (7)" in audit
     assert "re-arm: HELD — (16)" not in audit
-    # (7) is the only structural hold on both sides, so Phase 6.5's record stands
-    # and the run never records twice.
-    assert len(_hold_repeat_lines(out)) == 1
-    rec = holdrepeat.load_record(state_dir, fx["slug"])
-    assert rec["structural_key"] == holdrepeat.structural_key(res.arm.conditions)
 
 
 def test_rearm_held16_post_fix_rc2_unknown_stays_held(monkeypatch, tmp_path):
@@ -232,7 +234,7 @@ def test_rearm_held16_post_fix_rc2_unknown_stays_held(monkeypatch, tmp_path):
     assert res.arm.armed is False
     assert res.rearm["holds"] == [16]
     assert os.path.exists(flag)
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
     assert "rc=2 on current head; pre-push flag kept" in _audit(out)
 
 
@@ -242,21 +244,21 @@ def test_rearm_absent_after_fix_key_defaults_unknown(monkeypatch, tmp_path):
     assert res.rearm["holds"] == [16]
     assert res.rearm["post_fix_meta_rc"] == 2
     assert os.path.exists(flag)
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
 
 
 def test_rearm_refused_when_fix_loop_moved_tree(monkeypatch, tmp_path):
     res, out, fx, flag, _ = _scenario(
         monkeypatch, tmp_path, same_tree=False, meta_checks_post_rc_after_fix=0)
-    acts = [a["action"] for a in _actions(out)]
+    acts = _acts(out)
     assert res.rearm["outcome"] == "refused-tree-moved"
     assert res.rearm["tree_65"] != res.rearm["tree_now"]
     assert res.arm.armed is False
     assert [c.number for c in res.arm.holds] == [16]
     assert not os.path.exists(flag)
-    assert acts.count("pr_merge_auto") == 0
+    # A refused re-arm posts no second sticky, yet the run still ends armed.
     assert acts.count("pr_sticky_verdict") == 1
-    assert len(_hold_repeat_lines(out)) == 1
+    _ends_armed_after_disarm(out)
     assert "phase7 re-arm: REFUSED" in _audit(out)
 
 
@@ -266,7 +268,7 @@ def test_rearm_failed_check_in_green_rewatch_holds_on_15(monkeypatch, tmp_path):
         rewatch=[{"exit": 0, "failed": ["Static guards"]}])
     assert res.arm.armed is False
     assert 15 in res.rearm["holds"]
-    assert _merge_count(out) == 0
+    _ends_armed_after_disarm(out)
 
 
 def test_rearm_call_site_is_load_bearing(monkeypatch, tmp_path):
@@ -274,8 +276,10 @@ def test_rearm_call_site_is_load_bearing(monkeypatch, tmp_path):
     res, out, fx, flag, _ = _scenario(monkeypatch, tmp_path, meta_checks_post_rc_after_fix=0)
     assert res.arm.armed is False
     assert os.path.exists(flag)
-    assert _merge_count(out) == 0
     assert res.rearm is None
+    # No re-arm call: no second sticky. `_arm_open_pr` still arms at the end.
+    assert _acts(out).count("pr_sticky_verdict") == 1
+    _ends_armed_after_disarm(out)
 
 
 # ---------------------------------------------------------------------------
@@ -334,38 +338,27 @@ def _armed_fix_fixture(monkeypatch, tmp_path, **extra):
     return _armable_fixture(monkeypatch, tmp_path, **extra)
 
 
-def _acts(out):
-    return [a["action"] for a in _actions(out)]
-
-
-def test_armed_fix_push_disarms_once(monkeypatch, tmp_path):
+def test_armed_fix_push_disarms_once_then_rearms(monkeypatch, tmp_path):
     fx = _armed_fix_fixture(monkeypatch, tmp_path)
     out = str(tmp_path / "out")
     res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
     assert _acts(out).count("pr_disable_auto_merge") == 1
-    assert res.rearm["outcome"] == "disarmed-fix-push"
+    _ends_armed_after_disarm(out)
+    assert res.terminal.name == "SHIPPED_ARMED"
 
 
-def test_armed_fix_push_holds_on_21(monkeypatch, tmp_path):
-    fx = _armed_fix_fixture(monkeypatch, tmp_path)
-    out = str(tmp_path / "out")
-    res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
-    assert res.arm.armed is False
-    assert 21 in [c.number for c in res.arm.holds]
-    assert _acts(out).count("pr_merge_auto") == 1  # the Phase 6.5 arm only
-
-
-def test_armed_fix_push_red_ci_stays_held(monkeypatch, tmp_path):
+def test_armed_fix_push_red_ci_still_ends_armed(monkeypatch, tmp_path):
     fx = _armed_fix_fixture(
         monkeypatch, tmp_path,
         ci_fix_rewatch=[{"exit": 8, "failed": ["Tests and Analysis"]}])
     out = str(tmp_path / "out")
     res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
     assert _acts(out).count("pr_disable_auto_merge") == 1
-    assert res.arm.armed is False
+    assert res.ci_outcome != "green"
+    _ends_armed_after_disarm(out)
 
 
-def test_armed_fix_loop_without_push_stays_armed(monkeypatch, tmp_path):
+def test_armed_fix_loop_without_push_never_disarms(monkeypatch, tmp_path):
     fx = _armed_fix_fixture(monkeypatch, tmp_path)
     monkeypatch.setattr(
         runner, "_ci_fix_loop",
@@ -373,7 +366,8 @@ def test_armed_fix_loop_without_push_stays_armed(monkeypatch, tmp_path):
     out = str(tmp_path / "out")
     res = _drive(monkeypatch, out, fx, canned_extra={"ci-fix": ["edits made"]})
     assert _acts(out).count("pr_disable_auto_merge") == 0
-    assert res.arm.armed is True
+    assert _acts(out)[-1] == "pr_merge_auto"
+    assert res.terminal.name == "SHIPPED_ARMED"
 
 
 def test_armed_fix_push_disarm_precedes_push(monkeypatch, tmp_path):

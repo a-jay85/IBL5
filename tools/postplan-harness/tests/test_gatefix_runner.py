@@ -224,7 +224,7 @@ def test_commit_sites_use_gate_fix_wrapper():
     assert len(remediation) == 1       # run_meta_checks_local, deliberately unwired
     s0, s1 = _span("_commit_with_gate_fix")
     fix = [p for p in _call_sites("_commit_with_gate_fix") if not s0 <= p < s1]
-    assert len(fix) == 8               # includes the Phase 4.5b same-run pass, the Phase 5.0-pre fixer, the in-run fix round and the nit round
+    assert len(fix) == 7               # includes the Phase 5.0-pre fixer, the in-run fix round and the nit round
 
 
 # --- push wrapper --------------------------------------------------------------------
@@ -321,9 +321,9 @@ def test_push_sites_use_gate_fix_wrapper():
                  if not (s0 <= p < s1 or a0 <= p < a1)]
     assert adr_calls == []
     fix = [p for p in _call_sites("_push_with_gate_fix") if not s0 <= p < s1]
-    # Includes the Phase 4.5b same-run pass, the Phase 5.0-pre fixer, the in-run fix round
-    # and the nit round. Those pushes go through the wrapper like every other.
-    assert len(fix) == 9
+    # Includes the Phase 5.0-pre fixer, the in-run fix round and the nit round. Those
+    # pushes go through the wrapper like every other.
+    assert len(fix) == 8
 
 
 class _BodyGh:

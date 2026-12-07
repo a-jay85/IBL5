@@ -16,6 +16,7 @@
 #
 # Exit: 0 with the key printed; 1 with no output when there is no failed check or no
 # key; 2 on bad arguments.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
 case "${1:-}" in

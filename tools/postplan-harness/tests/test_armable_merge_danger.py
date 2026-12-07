@@ -103,8 +103,6 @@ _ADDED_ARMING_PATHS = (
     "bin/lib/text-hold-recheck.sh",
     ".github/workflows/text-hold-recheck.yml",
     ".github/workflows/text-hold-recheck-run.yml",
-    "bin/lib/armed-push-recheck.sh",
-    ".github/workflows/armed-push-recheck.yml",
 )
 
 

@@ -441,39 +441,6 @@ assert_status "H4 other author left out"             1 "$ST"
 ST=0; hp_is_held '{"author":{"login":""},"isDraft":false,"autoMergeRequest":null}' "" || ST=$?
 assert_status "H5 empty login left out"              1 "$ST"
 
-H_STICKY="$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Fidelity: PASS · auto-merge held' '' \
-    'Auto-merge held:' '- (7) auto_merge — plan sets auto_merge: false' \
-    '- (8) ui — awaiting human-approved' '' '- (99) trailing — after the block')"
-OUT="$(hp_sticky_reasons "$H_STICKY")"
-assert_match  "H6 recorded (7)"                      '^\(7\) auto_merge — plan sets auto_merge: false$' "$OUT"
-assert_match  "H6 recorded (8)"                      '^\(8\) ui — awaiting human-approved$'           "$OUT"
-assert_absent "H6 stops at block end (trailing)"     'trailing'                                         "$OUT"
-OUT="$(hp_sticky_reasons "${H_STICKY/Auto-merge held:/**Auto-merge held:**}")"
-assert_match  "H6 bold header accepted"              '^\(7\) '                                          "$OUT"
-
-# pr3267 dual-layout: the old (v1) and new (v2) sticky layouts yield the same hold reasons,
-# and a Still-open bullet in the v2 layout is never read as a hold.
-PR3267_DIR="$SCRIPT_DIR/fixtures/review-shared"
-PR3267_V1="$(jq -r '.comments[-1].body' "$PR3267_DIR/post-plan-sticky-pr3267-v1.json")"
-PR3267_V2="$(jq -r '.comments[-1].body' "$PR3267_DIR/post-plan-sticky-pr3267-v2.json")"
-PR3267_WANT='(3) plan-matrix — MISSING: tests/example'
-PR3267_V2_WANT='(3) The plan asks for things this PR does not have yet: tests/example'
-OUT="$(hp_sticky_reasons "$PR3267_V1")"
-assert_status "pr3267-v1-hold-reasons"               0 "$([ "$OUT" = "$PR3267_WANT" ] && echo 0 || echo 1)"
-OUT="$(hp_sticky_reasons "$PR3267_V2")"
-assert_status "pr3267-v2-hold-reasons"               0 "$([ "$OUT" = "$PR3267_V2_WANT" ] && echo 0 || echo 1)"
-PR3267_OPEN=$'### Still open (non-blocking)\n'
-PR3267_OPEN_NEW="${PR3267_OPEN}- (9) fake — x"$'\n'
-PR3267_V2_OPEN="${PR3267_V2/"$PR3267_OPEN"/$PR3267_OPEN_NEW}"
-assert_status "pr3267-v2-open-item-inserted"         0 "$([ "$PR3267_V2_OPEN" != "$PR3267_V2" ] && echo 0 || echo 1)"
-OUT="$(hp_sticky_reasons "$PR3267_V2_OPEN")"
-assert_status "pr3267-v2-open-item-not-a-hold"       0 "$([ "$OUT" = "$PR3267_V2_WANT" ] && echo 0 || echo 1)"
-
-OUT="$(hp_sticky_reasons "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Auto-merge held:' '- no arming decision recorded')")"
-assert_status "H7 no-decision bullet -> no reason"   0 "${#OUT}"
-OUT="$(hp_sticky_reasons "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Fidelity: PASS · auto-merge armed')")"
-assert_status "H7 armed banner -> no reason"         0 "${#OUT}"
-
 OUT="$(printf '%s\n%s\n' \
     '[{"body":"plain"},{"body":"<!-- pr-ready-verdict -->\nold"}]' \
     '[{"body":"<!-- pr-ready-verdict -->\nnew"}]' | hp_pick_sticky)"
@@ -508,28 +475,7 @@ assert_match  "H13 joined line"                      '^#5  https://x/5  fix: two
 OUT="$(hp_format_line 5 https://x/5 "t" "")"
 assert_match  "H13 no reasons -> unknown"            '  unknown$' "$OUT"
 
-# --- S1..S9: the --stuck predicate helpers (pure functions) ---
-# oa_json <body>... — a trusted-comments array, one comment per body.
-oa_json() { jq -n '$ARGS.positional | map({body: .})' --args "$@"; }
-# Comment shapes as bin/owner-approve writes them.
-OA_APPROVE=$'Owner approval: "ship it"\n\n<!-- owner-approve mode=approve head=0000000000000000000000000000000000000001 diff=unread -->'
-OA_REFUSED=$'Not armed by bin/owner-approve: no post-plan verdict comment\n\n<!-- owner-approve:refused -->'
-OA_ARMED=$'Armed by bin/owner-approve: READY verdict.\n\n<!-- owner-approve:armed -->'
-
-OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" "$OA_REFUSED")")"
-assert_status "S1 approval then refusal prints the reason" 0 \
-    "$([ "$OUT" = "owner-approve refused: no post-plan verdict comment" ] && echo 0 || echo 1)"
-OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" "$OA_REFUSED" "$OA_ARMED")")"
-assert_status "S2 a later :armed comment clears the refusal" 0 "${#OUT}"
-OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_REFUSED")")"
-assert_status "S3 refusal with no approval prints nothing"   0 "${#OUT}"
-OA_KEPT=$'Owner approval: "ship it"\n<!-- owner-approve:kept:begin -->\n- x\n<!-- owner-approve:kept:end -->\n\n<!-- owner-approve mode=approve head=0000000000000000000000000000000000000001 diff=unread -->'
-OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_KEPT" 'see <!-- owner-approve:refused --> above')")"
-assert_status "S4 mid-line quoted refusal marker prints nothing" 0 "${#OUT}"
-OUT="$(hp_owner_approve_refusal "$(oa_json "$OA_APPROVE" $'Not armed by bin/owner-approve: a; b\n\n<!-- owner-approve:refused -->')")"
-assert_status "S5 a ; in the reason becomes a comma" 0 \
-    "$([ "$OUT" = "owner-approve refused: a, b" ] && echo 0 || echo 1)"
-
+# --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"
 assert_match  "S6 failing human-signoff is named"    '^human-signoff check failing$'  "$OUT"
 OUT="$(hp_required_reasons "E2E Tests=cancelled")"
@@ -574,9 +520,6 @@ checks_json failure success success > "$FIX_A/checks-$(printf '%040d' 46).json"
 checks_json success success success \
     | jq -c '(.check_runs[] | select(.name == "E2E Tests")) |= (.status = "in_progress" | .conclusion = null)' \
     > "$FIX_A/checks-$(printf '%040d' 47).json"
-jq -n --arg b "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Fidelity: PASS · auto-merge held' '' \
-    'Auto-merge held:' '- (7) auto_merge — plan sets auto_merge: false' \
-    '- (7) auto_merge — plan sets auto_merge: false')" '[{author_association: "OWNER", body: $b}]' > "$FIX_A/comments-44.json"
 {
     held_pr 40 CLEAN fixture-me false false
     held_pr 41 CLEAN fixture-me false true
@@ -612,8 +555,7 @@ assert_absent "H-E1 other author left out"         '^#43  '                     
 assert_status "H-E1 exit 0"                        0                             "$ST"
 assert_absent "H-E1 ROWS guard satisfied"          'ERROR: reported'             "$OUT"
 assert_absent "H-E1 read-only"  'pr merge|update-branch|-X POST|-X PATCH'        "$(cat "$FIX_A/calls.log")"
-assert_match  "H-E2 two reasons, recorded first, dup dropped" \
-    '^#44  [^ ]+  chore: fixture #44  \(7\) auto_merge — plan sets auto_merge: false; merge conflict \(DIRTY\)$' "$OUT"
+assert_match  "H-E2 live reason only"            '^#44  [^ ]+  chore: fixture #44  merge conflict \(DIRTY\)$' "$OUT"
 # Mutation check: swapping ${out:-unknown} for ${out:--} in hp_format_line makes this line end "  -".
 assert_match  "H-E3 unknown"                      '^#40  https://github.com/a-jay85/IBL5-test/pull/40  chore: fixture #40  unknown$' "$OUT"
 assert_match  "H-E4 UI awaiting sign-off"        '^#45  .*  ui-awaiting-signoff$'                      "$OUT"
@@ -681,8 +623,8 @@ assert_status "S-C6 no login under --stuck exit 2"  2                           
 assert_match  "S-C6 no login names --stuck"         '[-][-]stuck needs it'           "$OUT"
 
 # --- S-E1..S-E11: bin/pr-triage --stuck end to end through the stub gh ---
-# trusted_comments <body>... — oa_json bodies posted by the repo owner.
-trusted_comments() { oa_json "$@" | jq 'map(. + {author_association: "OWNER"})'; }
+# trusted_comments <body>... — comment bodies posted by the repo owner.
+trusted_comments() { jq -n '$ARGS.positional | map({body: ., author_association: "OWNER"})' --args "$@"; }
 FIX_S="$(mktemp -d -p "$TMP")"
 for n in 80 81 82 83 84 85 86 87 88 89; do
     checks_json success success success > "$FIX_S/checks-$(printf '%040d' "$n").json"
@@ -699,10 +641,8 @@ status_json failure human-signoff > "$FIX_S/status-$(printf '%040d' 82).json"
 checks_json success success success \
     | jq -c '.check_runs[] |= (.status = "in_progress" | .conclusion = null)' \
     > "$FIX_S/checks-$(printf '%040d' 83).json"
-trusted_comments "$OA_APPROVE" "$OA_REFUSED"             > "$FIX_S/comments-80.json"
-trusted_comments "$OA_APPROVE" "$OA_REFUSED" "$OA_ARMED" > "$FIX_S/comments-85.json"
-trusted_comments "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Fidelity: PASS · auto-merge held' '' \
-    'Auto-merge held:' '- (7) auto_merge — plan sets auto_merge: false')" > "$FIX_S/comments-88.json"
+trusted_comments "plain comment" > "$FIX_S/comments-80.json"
+trusted_comments "plain comment" > "$FIX_S/comments-85.json"
 echo 1 > "$FIX_S/comments-rc-89"
 {
     held_pr 80 BLOCKED app/dependabot false true
@@ -721,17 +661,15 @@ run_triage "$FIX_S" --stuck
 assert_status "S-E1 --stuck exit 0"                0                                 "$ST"
 assert_match  "S-E1 armed dependabot PR listed"    '^#80  https://'                  "$OUT"
 assert_match  "S-E1 line names the failing signoff" '^#80  https://.*human-signoff check failing' "$OUT"
-assert_match  "S-E1 line names the refusal" \
-    '^#80  https://.*owner-approve refused: no post-plan verdict comment' "$OUT"
 assert_match  "S-E3 status-only signoff failure listed" '^#82  https://.*human-signoff check failing' "$OUT"
 assert_absent "S-E4 armed BEHIND with pending checks absent" '^#83  '                "$OUT"
 assert_absent "S-E4 armed all-green BLOCKED absent"          '^#84  '                "$OUT"
-assert_absent "S-E5 refused-then-armed PR absent"            '^#85  '                "$OUT"
+assert_absent "S-E5 armed all-green PR absent"                '^#85  '                "$OUT"
 assert_absent "S-E6 draft with failing signoff absent"       '^#86  '                "$OUT"
 assert_match  "S-E7 unarmed dependabot PR listed"  '^#87  https://'                  "$OUT"
 assert_match  "S-E7 line names the author"         '^#87  https://.*opened by app/dependabot' "$OUT"
-assert_match  "S-E8 unarmed owner PR with a sticky hold listed" \
-    '^#88  https://.*\(7\) auto_merge — plan sets auto_merge: false' "$OUT"
+assert_match  "S-E8 unarmed owner PR listed, no sticky reason" \
+    '^#88  https://.*  unknown$' "$OUT"
 assert_absent "S-E8 owner PR carries no opened-by"  '^#88  .*opened by'              "$OUT"
 assert_match  "S-E9 failed comments read lists the armed PR" \
     '^#89  https://.*could not read PR comments' "$OUT"
@@ -1053,7 +991,7 @@ run_triage "$FIX"
 assert_match  "armed-no-threads-armable bucket=ARMABLE"       '^ARMABLE$'       "$(row_bucket "$OUT" 96)"
 
 
-# --- Verdict gate (V1-V10): --arm obeys the holds the post-plan sticky records ---
+# --- Verdict gate (V3-V11): --arm obeys the holds the post-plan sticky records ---
 # held_sticky <file> <banner-word> <suffix> [bullet...]: writes a comments fixture holding
 # one sticky in the live layout (banner, blank, `Auto-merge held:` block, blank, prose).
 held_sticky() {
@@ -1070,17 +1008,6 @@ held_sticky() {
     jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
 }
 
-# V1: a (7)-held sticky on an otherwise ARMABLE PR is VERDICT-HELD and never armed
-FIX="$(mktemp -d -p "$TMP")"
-checks_json success success success > "$FIX/checks-$(printf '%040d' 100).json"
-held_sticky "$FIX/comments-100.json" "READY WITH NOTES" held "(7) plan-auto-merge-hold — plan sets auto_merge: false"
-pr_json 100 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
-run_triage "$FIX"
-assert_match  "V1 bucket=VERDICT-HELD"         '^VERDICT-HELD$'      "$(row_bucket "$OUT" 100)"
-assert_match  "V1 HOLDS names verdict-hold:7"  'verdict-hold:7'      "$(row_col "$OUT" 100 HOLDS)"
-run_triage "$FIX" --arm
-assert_absent "V1 --arm makes no pr merge call" 'pr merge'           "$(cat "$FIX/calls.log" 2>/dev/null)"
-
 # v_fixture <pr>: fresh $FIX with green checks and an ARMABLE-shaped PR; the caller sets the sticky.
 v_fixture() {
     FIX="$(mktemp -d -p "$TMP")"
@@ -1096,11 +1023,6 @@ v_check() {
     run_triage "$FIX" --arm
     assert_status "$1 pr merge calls" "$5" "$(grep -c '^pr merge' "$FIX/calls.log" || true)"
 }
-
-# V2: a (14) hold gives its own token
-v_fixture 101
-held_sticky "$FIX/comments-101.json" "READY" held "(14) conflict-auto-resolved — branch carries an auto-resolved conflict"
-v_check V2 101 VERDICT-HELD 'verdict-hold:14' 0
 
 # V3: NOT READY holds even under a synthetic armed banner
 v_fixture 102
@@ -1208,29 +1130,30 @@ assert_match  "K1 live-run none"             '^live-run: none$' "$OUT"
 assert_match  "K1 worktree none"             '^worktree: none$' "$OUT"
 assert_match  "K1 threads zero"              '^threads: 0$' "$OUT"
 
-# K2: sticky reviewed the head tree -> CURRENT
+# K2: sticky banner prints with the reviewed tree
 k_fixture 302
 k_sticky 302 "**Reviewed tree:** $KTREE_HEAD"
 run_triage "$FIX" --card 302
-assert_match  "K2 verdict CURRENT"           '^verdict: READY — 2026-11-03 01:00 UTC · auto-merge armed \| CURRENT$' "$OUT"
+assert_match  "K2 verdict banner and tree"    '^verdict: READY — 2026-11-03 01:00 UTC · auto-merge armed \(reviewed tree aaaaaaa\)$' "$OUT"
+assert_absent "K2 no CURRENT or STALE word"   'CURRENT|STALE' "$(grep '^verdict:' <<< "$OUT")"
 
-# K3: sticky reviewed an older tree -> STALE naming both
+# K3: sticky reviewed an older tree -> names that tree
 k_fixture 303
 k_sticky 303 "**Reviewed tree:** $KTREE_OLD"
 run_triage "$FIX" --card 303
-assert_match  "K3 verdict STALE"             '^verdict: .* \| STALE \(reviewed tree bbbbbbb, head tree aaaaaaa\)$' "$OUT"
+assert_match  "K3 verdict names reviewed tree" '^verdict: .* \(reviewed tree bbbbbbb\)$' "$OUT"
 
 # K3b: a Re-reviewed tree line wins over the first review's tree
 k_fixture 304
 k_sticky 304 "**Reviewed tree:** $KTREE_OLD" "**Re-reviewed tree:** $KTREE_HEAD (READY)"
 run_triage "$FIX" --card 304
-assert_match  "K3b re-review tree wins"      '\| CURRENT$' "$OUT"
+assert_match  "K3b re-review tree wins"      '\(reviewed tree aaaaaaa\)$' "$OUT"
 
-# K3c: sticky with no tree line is STALE (fail closed), never CURRENT
+# K3c: sticky with no tree line prints unrecorded
 k_fixture 305
 k_sticky 305 "**Plan hash:** 1234"
 run_triage "$FIX" --card 305
-assert_match  "K3c unrecorded tree is STALE" 'STALE \(reviewed tree unrecorded, head tree aaaaaaa\)' "$OUT"
+assert_match  "K3c unrecorded tree"          '\(reviewed tree unrecorded\)$' "$OUT"
 
 # K3d: the LAST trusted sticky wins; a forged (NONE) one is ignored
 k_fixture 306
@@ -1243,7 +1166,7 @@ jq -n --arg o "**READY** — old · auto-merge armed
     '[{author_association:"OWNER",body:$o},{author_association:"OWNER",body:$n},{author_association:"NONE",body:$f}]' \
     > "$FIX/comments-306.json"
 run_triage "$FIX" --card 306
-assert_match  "K3d last trusted sticky wins" '^verdict: NOT READY — new · auto-merge held \| CURRENT$' "$OUT"
+assert_match  "K3d last trusted sticky wins" '^verdict: NOT READY — new · auto-merge held \(reviewed tree aaaaaaa\)$' "$OUT"
 
 # K4: threads — resolved and outdated excluded; the open one is listed as path:line author: text
 k_fixture 307
@@ -1409,140 +1332,16 @@ run_triage "$FIX" --card 337
 assert_status "K-EV8 view failure exits 1"   1  "$ST"
 assert_match  "K-EV8 evidence unknown"       '^fidelity-evidence: unknown \(fetch failed\)$' "$OUT"
 
-# --- AM1..AM4: condition (7) body hold (HELD_AM_FALSE_RE) and the live-hold base ref ---
-# AM3 runs pr_owner_approval_live_hold for real: GIT_ALLOW_PROTOCOL=file makes its
-# https fetch fail at once (fail closed, no network), and a logging git wrapper
-# records the base ref pr-triage passed from .baseRefName.
-BODY_AM_FALSE="$(printf '%s\n\nauto_merge: false' "$BODY_CLEAR")"
-BODY_AM_FALSE_TIGHT="$(printf '%s\n\nauto_merge:false' "$BODY_CLEAR")"
-BODY_AM_TRUE="$(printf '%s\n\nauto_merge: true' "$BODY_CLEAR")"
+# K-NOAPP: the card has no Owner approvals section, and --stuck prints no verdict-hold token
+k_fixture 340
+run_triage "$FIX" --card 340
+assert_status "K-NOAPP card exit 0"            0  "$ST"
+assert_absent "K-NOAPP no Owner approvals"     'Owner approvals' "$OUT"
 FIX="$(mktemp -d -p "$TMP")"
-for n in 80 81 82 83; do
-    checks_json success success success > "$FIX/checks-$(printf '%040d' "$n").json"
-done
-{
-    pr_json 80 BEHIND "$BODY_AM_FALSE"
-    pr_json 81 BEHIND "$BODY_AM_TRUE"
-    pr_json 82 BEHIND "$BODY_AM_FALSE" \
-        | jq '.labels = [{name: "human-approved"}] | .baseRefName = "fixture-base"'
-    pr_json 83 BEHIND "$BODY_AM_FALSE_TIGHT"
-} | jq -s . > "$FIX/prs.json"
-AM_REAL_GIT="$(command -v git)"
-mkdir -p "$TMP/gitlog-bin"
-cat > "$TMP/gitlog-bin/git" <<GITWRAP
-#!/usr/bin/env bash
-printf '%s\n' "\$*" >> "\$FIX/git.log"
-exec "$AM_REAL_GIT" "\$@"
-GITWRAP
-chmod +x "$TMP/gitlog-bin/git"
-AM_SAVED_PATH="$PATH"
-PATH="$TMP/gitlog-bin:$PATH"
-export GIT_ALLOW_PROTOCOL=file
-run_triage "$FIX"
-unset GIT_ALLOW_PROTOCOL
-PATH="$AM_SAVED_PATH"
-assert_match  "AM1 unlabeled auto_merge: false is HELD"       '^HELD$'           "$(row_bucket "$OUT" 80)"
-assert_match  "AM1 unlabeled auto_merge: false body-hold"     '^#80 .*body-hold' "$OUT"
-assert_absent "AM2 auto_merge: true never body-holds"         '^#81 .*body-hold' "$OUT"
-assert_absent "AM2 auto_merge: true is not HELD"              '^HELD$'           "$(row_bucket "$OUT" 81)"
-assert_match  "AM3 labeled, fetch fails, still HELD"          '^HELD$'           "$(row_bucket "$OUT" 82)"
-assert_match  "AM3 labeled, fetch fails, body-hold"           '^#82 .*body-hold' "$OUT"
-assert_match  "AM3 live hold fetches the baseRefName ref" \
-    '\+refs/heads/fixture-base:refs/remotes/origin/fixture-base' "$(cat "$FIX/git.log" 2>/dev/null)"
-assert_match  "AM4 auto_merge:false with no space body-holds" '^#83 .*body-hold' "$OUT"
-
-# --- OA1..OA4: the card's Owner approvals field (harness/amendments.py card) ---
-OA_OLD_HEAD="$(printf 'c%.0s' $(seq 1 40))"
-# oa_comments <n> <assoc> <user-type>: one fix-first approval at an older head, then one
-# approve at the PR head carrying a kept block, both from the given author.
-oa_comments() {
-    local n="$1" assoc="$2" utype="$3" sha ff ap
-    sha="$(printf '%040d' "$n")"
-    ff="$(printf 'Owner approved 2026-11-23: "fix the label first" (Ship with a fix). Head %s.\n\nCondition: rename the Save button to Submit\nThe label and the arm wait until the fix is pushed.\n\n<!-- owner-approve mode=fix-first head=%s diff=unread -->' "$OA_OLD_HEAD" "$OA_OLD_HEAD")"
-    ap="$(printf 'Owner approved 2026-11-23: "ship it". Head %s.\n\n<!-- owner-approve:kept:begin -->\n- Keep the tooltip rewrite\n<!-- owner-approve:kept:end -->\n\n<!-- owner-approve mode=approve head=%s diff=unread -->' "$sha" "$sha")"
-    jq -n --arg ff "$ff" --arg ap "$ap" --arg a "$assoc" --arg t "$utype" \
-        '[{id: 5001, created_at: "2026-11-23T10:00:00Z", author_association: $a, user: {login: "o", type: $t}, body: $ff},
-          {id: 5002, created_at: "2026-11-23T11:00:00Z", author_association: $a, user: {login: "o", type: $t}, body: $ap}]'
-}
-# oa_branch <n> <branch>: point the view fixture at a flat branch name the plan resolver can match.
-oa_branch() {
-    jq --arg b "$2" '.headRefName = $b' "$FIX/view-$1.json" > "$FIX/v.tmp" && mv "$FIX/v.tmp" "$FIX/view-$1.json"
-}
-
-# OA1 card_owner_approvals_both_modes
-card_owner_approvals_both_modes() {
-k_fixture 320
-oa_comments 320 OWNER User > "$FIX/comments-320.json"
-run_triage "$FIX" --card 320
-OA_FIELD="$(sed -n '/^Owner approvals:/,$p' <<< "$OUT")"
-assert_status "OA1 card_owner_approvals_both_modes exit 0" 0 "$ST"
-assert_match  "OA1 field header"            '^Owner approvals:$' "$OA_FIELD"
-assert_match  "OA1 fix-first first, head moved" "^  1\. 2026-11-23T10:00:00Z fix-first head ccccccc \(PR head moved past it\)$" "$OA_FIELD"
-assert_match  "OA1 fix-first words"         '^     words: "fix the label first" \(Ship with a fix\)$' "$OA_FIELD"
-assert_match  "OA1 condition line"          '^     condition: "rename the Save button to Submit"$' "$OA_FIELD"
-assert_match  "OA1 plans dir missing"       '^     amendment: NOT RECORDED \(no plan resolved; one may exist\)$' "$OA_FIELD"
-assert_match  "OA1 approve second, head unchanged" '^  2\. 2026-11-23T11:00:00Z approve head 0000000 \(PR head unchanged\)$' "$OA_FIELD"
-assert_match  "OA1 approve words"           '^     words: "ship it"$' "$OA_FIELD"
-assert_match  "OA1 kept bullet"             '^     kept: Keep the tooltip rewrite$' "$OA_FIELD"
-assert_match  "OA1 order fix-first then approve" '1\. .*fix-first.*2\. .*approve' "$(tr '\n' ' ' <<< "$OA_FIELD")"
-
-}
-card_owner_approvals_both_modes
-
-# OA2 card_owner_approvals_unauthentic_ignored
-card_owner_approvals_unauthentic_ignored() {
-k_fixture 321
-jq -s 'add' <(oa_comments 321 CONTRIBUTOR User) <(oa_comments 321 OWNER Bot) > "$FIX/comments-321.json"
-run_triage "$FIX" --card 321
-assert_status "OA2 card_owner_approvals_unauthentic_ignored exit 0" 0 "$ST"
-assert_match  "OA2 none listed"             '^Owner approvals: none$' "$OUT"
-assert_absent "OA2 no marker rows"          'fix-first head|approve head' "$OUT"
-
-}
-card_owner_approvals_unauthentic_ignored
-
-# OA3 card_owner_approvals_fetch_failure_unknown
-card_owner_approvals_fetch_failure_unknown() {
-k_fixture 322
-echo 1 > "$FIX/comments-rc-322"
-run_triage "$FIX" --card 322
-assert_status "OA3 card_owner_approvals_fetch_failure_unknown exits 1" 1 "$ST"
-assert_match  "OA3 field unknown"           '^Owner approvals: unknown \(fetch failed\)$' "$OUT"
-assert_absent "OA3 never says none"         '^Owner approvals: none$' "$OUT"
-
-}
-card_owner_approvals_fetch_failure_unknown
-
-# OA4 card_owner_approvals_flags_missing_amendment
-card_owner_approvals_flags_missing_amendment() {
-k_fixture 323
-oa_comments 323 OWNER User > "$FIX/comments-323.json"
-oa_branch 323 oa-card-323
-mkdir -p "$HOME/claude-plans"
-printf '# Plan\n\n## Phase 1: x\n\nDo x.\n' > "$HOME/claude-plans/oa-card-323.md"
-run_triage "$FIX" --card 323
-assert_status "OA4 card_owner_approvals_flags_missing_amendment exit 0" 0 "$ST"
-assert_match  "OA4 names the backfill command" '^     amendment: MISSING \(run bin/owner-approve 323 --record-amendments\)$' "$OUT"
-python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness import amendments; sys.exit(amendments.main(sys.argv[2:]))' \
-    "$SCRIPT_DIR/../tools/postplan-harness" append --plan "$HOME/claude-plans/oa-card-323.md" \
-    --comments "$FIX/comments-323.json" >/dev/null
-run_triage "$FIX" --card 323
-assert_match  "OA4 recorded after append"   '^     amendment: recorded$' "$OUT"
-assert_absent "OA4 no MISSING after append" 'amendment: MISSING' "$OUT"
-rm -f "$HOME/claude-plans/oa-card-323.md"
-}
-card_owner_approvals_flags_missing_amendment
-
-# OA5 card_owner_approvals_plan_blind
-card_owner_approvals_plan_blind() {
-k_fixture 324
-oa_comments 324 OWNER User > "$FIX/comments-324.json"
-oa_branch 324 oa-card-324
-mkdir -p "$HOME/claude-plans"
-run_triage "$FIX" --card 324
-assert_status "OA5 card_owner_approvals_plan_blind exit 0" 0 "$ST"
-assert_match  "OA5 plan-blind status"       '^     amendment: in approval comment \(plan-blind\)$' "$OUT"
-}
-card_owner_approvals_plan_blind
+checks_json success success success > "$FIX/checks-$(printf '%040d' 341).json"
+held_pr 341 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --stuck
+assert_status "K-NOAPP --stuck exit 0"         0  "$ST"
+assert_absent "K-NOAPP --stuck no verdict-hold" 'verdict-hold|verdict:' "$OUT"
 
 h_done

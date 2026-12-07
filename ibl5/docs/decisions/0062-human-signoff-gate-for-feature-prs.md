@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -211,3 +211,11 @@ Post-plan now re-reviews plan fidelity after its Phase 7 ci-fix loop moves the h
 An indeterminate re-review writes nothing. The sticky keeps the old tree, and owner-approve re-fires post-plan once as the 2026-11-29 Update describes. A re-review that returns NOT READY is posted as NOT READY, so owner-approve refuses. The refused re-arm keeps the PR held; only the plan-fidelity verdict moves to the head.
 
 Rejected. Letting `_rearm_after_ci_fix` arm on a re-reviewed head was rejected, because the review and conformance evidence still belongs to the Phase 6.5 tree.
+
+## Update 2026-12-06: `@axe-core/playwright` leaves the gallery toolchain
+
+The 2026-11-13 and 2026-11-27 Updates hold any bumped package whose name contains `playwright`. `_ui_toolchain` in `bin/lib/ui-change-classifier.sh` now treats `@axe-core/playwright` as outside that toolchain. A Dependabot patch or minor bump of it clears on a clean gallery like any other dev dependency.
+
+The owner asked for this on 2026-12-06 after [PR #4572](https://github.com/a-jay85/IBL5/pull/4572) held. That PR bumped `@axe-core/playwright` 4.14.0 to 4.14.1 with eslint and vitest, and its gallery was clean. The VR run never loads the package. `ibl5/playwright.visual.config.ts` matches only the VR spec and the auth setup files, and only `ibl5/tests/e2e/helpers/accessibility.ts` imports the package, for the a11y smoke specs.
+
+The carve-out names one exact package. Any other name containing `playwright` still holds, and so does a `playwright-core` entry nested under `@axe-core/playwright` in `bun.lock`. Case `dp_vr_graph_has_no_axe` in `bin/test-human-signoff-classifier` walks the relative imports from the VR config, the VR spec and the auth setup files. It fails when any file it reaches imports `@axe-core/playwright` or `axe-core`, so a later import into the VR path breaks CI before the exemption can go wrong.

@@ -432,11 +432,14 @@ def test_behind_ci_red_after_rebase(monkeypatch):
     assert outcome.exit_code == 8
 
 
-def test_behind_loop_skipped_when_held():
-    """_should_resolve_behind is False when armed=False; merge state is never read."""
-    outcome = CiOutcome(0, [])
-    assert not runner._should_resolve_behind(True, 1, ArmDecision(armed=False), outcome)
-    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=True), outcome)
+def test_behind_loop_runs_regardless_of_decision_but_needs_green_ci():
+    """_should_resolve_behind ignores the arming decision; it needs live, a PR and green CI."""
+    ok = CiOutcome(0, [])
+    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=False), ok)
+    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=True), ok)
+    assert not runner._should_resolve_behind(True, 1, ArmDecision(armed=True), CiOutcome(1, ["x"]))
+    assert not runner._should_resolve_behind(False, 1, ArmDecision(armed=True), ok)
+    assert not runner._should_resolve_behind(True, None, ArmDecision(armed=True), ok)
 
 
 def test_merge_state_read_failure_breaks_loop(tmp_path):

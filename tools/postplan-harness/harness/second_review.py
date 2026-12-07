@@ -10,7 +10,6 @@ and the hold stands. The verdict binds to the tree captured BEFORE the spawn.
 """
 from __future__ import annotations
 
-import dataclasses
 import os
 import re
 from typing import Callable
@@ -242,36 +241,6 @@ def plan_content(plan) -> str | None:
             return fh.read()
     except OSError:
         return None
-
-
-def review_pass(inp, pr, head_tree, diff, plan, log, spawn):
-    """Fill the seat's verdict into ArmInputs. Zero tokens unless every hold is clearable."""
-    cands = armable.evaluate(inp).second_review_candidates
-    if not pr or not cands:
-        return inp
-    fresh = load_fresh(pr, inp.current_tree)
-    if fresh is None:
-        reason = reason_text(plan_content(plan), inp.pr_title, inp.pr_body,
-                             owner_intent.seat_section(getattr(inp, "branch", "") or ""))
-        findings = ({12: inp.fidelity_blocking_findings}
-                    if 12 in cands and inp.fidelity_blocking_findings else {})
-        word, tree, clears = run_seat(pr, head_tree, diff, cands, reason, spawn, findings)
-    else:
-        word, tree, clears = fresh
-    log(f"second-review: {word or 'absent'} tree={tree} clears={sorted(clears)}")
-    current_tree = inp.current_tree
-    if tree is not None and fresh is None:
-        now = head_tree()
-        if now != tree:              # the head moved during the spawn, so the verdict is stale
-            current_tree = now
-    why = reject_reason(verdict_path(pr))
-    if word is None and fresh is None:
-        why = oversize_note(diff)
-        if why:
-            log(f"second-review: not spawned ({why})")
-    return dataclasses.replace(
-        inp, current_tree=current_tree, second_review_verdict=word, second_review_tree=tree,
-        second_review_clears=clears, second_review_reject_reason=why)
 
 
 def oversize_note(diff: Callable[[], str]) -> str:

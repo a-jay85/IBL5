@@ -1,6 +1,6 @@
 ---
-description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and where the auto-merge arming decision is made.
-last_verified: 2026-12-03
+description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only on a passing plan-fidelity verdict, then CI and human-signoff decide).
+last_verified: 2026-12-06
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -74,48 +74,9 @@ gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is sti
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
 It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
 `cd` into the target worktree and re-run.
-It exits **8** when it declines a repeat hold: the last run for this slug held on the same
-structural reasons, the repeat DM was already sent, and plan, diff and harness are unchanged
-(`harness/holdrepeat.py`). Nothing fired. `--force` overrides.
-It also exits **8** on the first same-diff re-run after a hold that only the owner can clear. Two holds count: merge-danger (18) in state `SELF-GOVERNING` or `ONE-WAY`, and a fidelity hold (12) whose every blocking finding is a kept `[unplanned-scope]` item that no owner quote accepted. Conditions (1), (3), (7) and (8) may sit beside them, and any other condition keeps today's behavior. A PR body edit leaves the fingerprint unchanged, so a body note never lifts the decline. The decline prints `Waiting on owner approval. Body notes won't clear this.` and then the fix. `--force` and `--state-changed` always run, and `bin/owner-approve` passes `--state-changed`. `owner_only_decline` in `harness/holdrepeat.py` makes the call.
-The harness also declines inside a run, after the conflict probe and before its first LLM
-call, when the diff changed but condition (3)'s `MISSING:` and `MISSING-FILE:` items equal
-the ones the last hold recorded. A diff that never adds the missing files cannot clear that
-hold, so a fresh review would only spend tokens. The run ends with terminal
-`hold-repeat-declined`, exits **0**, and opens no PR.
-It prints `RESULT: post-plan DECLINED` with this phrase:
-`declined: same hold as last run (<reason>), no tokens spent`.
-It DMs once per recorded hold. A strict subset (some files added) or a new
-missing item runs normally, and so do holds on conditions (7), (8) and (13).
-A hold whose condition (3) items are only `UNREALISED-ASSERTION: row` rows gets the same
-early decline. The harness re-runs `bin/lib/plan-matrix-assertions` on the pre-merge diff and
-declines only when the row set equals the recorded one, the worktree is clean, a fresh fetch
-of `origin/master` succeeds, and no missing token from the script's stderr appears in
-`origin/master`. Any of those failing means the run proceeds, because a pushed test, an
-uncommitted edit or a master merge can realise a row. A hold that mixes MISSING items with
-UNREALISED rows keeps the MISSING rule above.
-`bin/post-plan-now --force` passes `POSTPLAN_FORCE=1` to the harness and skips this check
-too; every other launch passes `POSTPLAN_FORCE=0`.
-`bin/post-plan-now --state-changed` (and `--rebase-only`, which implies it) passes `POSTPLAN_STATE_CHANGED=1` the same way, so the harness logs `phase2 early hold-repeat: skipped (POSTPLAN_STATE_CHANGED=1)` and proceeds without writing the marker; every other launch passes `POSTPLAN_STATE_CHANGED=0`, and only the exact value `1` skips.
-The in-run decline also writes a held-unfixable marker through `harness/heldmarker.py`:
-`tools/postplan-harness/out/state/<slug>.held-unfixable.json` in the main checkout, which
-`.gitignore` already covers. It stores a hash of condition (3)'s MISSING items and
-UNREALISED-ASSERTION rows plus the plan file's mtime. For a hold with UNREALISED-ASSERTION
-rows it also stores the branch head SHA and the rows' missing tokens. That marker stays
-active only while the head SHA matches, the worktree (when checked from one) is clean, and a
-fresh `origin/master` carries none of the tokens. `bin/post-plan-now` reads the head from the
-worktree and `bin/pr-cycle` reads it from `headRefOid`. An unknown head means proceed.
-Markers written before schema version 2 read as inactive. While the hash and mtime still
-match the live hold record, `bin/post-plan-now` exits **8**
-before launching anything, and `bin/pr-cycle` Stage 1 skips the PR so its `--max-ready`
-slot goes to the next one. The decline DM names the marker. Editing the plan makes it
-stale, and so does a later run that arms or holds on a different reason. To clear it by
-hand, delete the file. `--force` and `--state-changed` bypass it for one run, and a forced
-run that holds on the same reason keeps it. Automouse treats exit **8** as terminal, so a
-decline in its resume path never trips the postplan env-breaker. The marker only
-suppresses re-runs. It never ticks a matrix row, arms a PR or changes an arming condition.
+Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-**In-run fix round.** On a first arming hold on condition (2), (3), (11), (12), (14), (16) or (19), the harness tries up to two fix rounds, then re-reviews and re-evaluates before the sticky posts. A doubtful round is discarded. `POSTPLAN_FIX_ROUND=0` disables it. Condition (21), the reviewer's hold, stays out. Detail: `tools/postplan-harness/README.md` § One fix round before the sticky verdict.
+**In-run fix round.** The harness runs one fix round after its review, then posts findings as one plain PR comment and files unfixed ones in one backlog issue. Detail: `tools/postplan-harness/README.md` § One fix round.
 
 **PR-cycle skips.** `bin/pr-cycle` skips human-only holds. A DIRTY one gets rebase-only,
 a BLOCKED-CHECK one a red-CI rescue, and a stale one a full run:
@@ -131,18 +92,13 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. Whether the PR then **auto-merges** is decided at `/post-plan` Phase 6.5, which
-honors a plan's `auto_merge: false` (see `/plan` Step 4) and otherwise leaves the PR open
-for a human to merge.
-A plan seeded by `bin/docfix-run` carries `auto_merge: docs-only-ready` instead; Phase 6.5 arms it only when the realized PR is a docs-only refresh with a two-way merge-danger line and a READY verdict, and holds it otherwise with the failed clause named.
-`bin/docfix-split` opens one PR per non-empty pile. The auto pile keeps the `docs-only-ready` plan. The held review pile goes on a `docs-content-review-` branch with `auto_merge: false`, so it never arms through `docs-only-ready`.
+the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR only when its plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
+`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile only when that PR's plan-fidelity verdict is READY or READY WITH NOTES. Once armed, the required checks decide each merge.
 
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. The merge-arming decision still happens at `/post-plan` Phase 6.5, so
-auto-opening the PR never auto-merges a UI-touching / `auto_merge: false` / visual PR without
-human signoff.
+not an error. Post-plan arms the PR at Phase 6.5 only when its plan-fidelity verdict is READY or READY WITH NOTES. A UI-touching diff still waits for human-signoff.
 
 The per-branch arming marker is `$(git rev-parse --absolute-git-dir)/postplan-ready`. Only
 `~/.claude/hooks/auto-commit-reminder.sh` reads it, using it to decide which nudge to show

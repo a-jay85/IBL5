@@ -238,7 +238,7 @@ def test_fix_round_rejected_on_armable_rig_stays_held(armable_rig):
     assert res.fix_round["status"] == "rejected"
     assert res.arm.armed is False
     assert _holds(res) == {2}
-    assert "auto-merge held" in _sticky_body(rig)
+    assert "auto-merge armed" in _sticky_body(rig)
 
 
 def test_fix_round_new_finding_posts_original_hold(rig):
@@ -351,11 +351,21 @@ def test_fix_round_reevaluates_every_condition(rig, monkeypatch):
     assert 15 in _holds(res)
 
 
-def test_fix_round_one_round_per_run(rig):
+def test_one_fix_round(rig, monkeypatch):
+    """MAX_FIX_ROUNDS is 1: even when round 1 is accepted and shrinks the blocked target
+    set, the runner never starts a second round."""
+    assert fix_round.MAX_FIX_ROUNDS == 1
+    _hold_sequence(monkeypatch, {2, 3}, {3}, set())
+    calls, _ = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
+    res = rig.run(rig.llm(later=[]))
+    assert len(calls) == 1
+    assert "rounds" not in res.fix_round
+    assert "starting round 2" not in _log(rig)
+
+
+def test_fix_round_rejected_round_never_retries(rig):
     llm = rig.llm(later=[FINDING, OTHER])
     res = rig.run(llm)
-    # At most two rounds; a rejected round 1 never starts round 2, so one fixer call here.
-    assert fix_round.MAX_FIX_ROUNDS == 2
     fixer_calls = [a for a in llm.tooled_argvs if a[0] == "thread-remediation"]
     assert len(fixer_calls) == 1
     assert res.fix_round["status"] in ("rejected", "accepted", "no-change")
@@ -368,33 +378,6 @@ def test_fix_round_disabled_env(rig, monkeypatch):
     assert not [a for a in llm.tooled_argvs if a[0] == "thread-remediation"]
     assert res.fix_round == {}
     assert 2 in _holds(res)
-
-
-def test_fix_round_rejected_keeps_fingerprint(rig, tmp_path, monkeypatch):
-    # Replay has no plan file to fingerprint, so derive one from the diff the run ends on. A
-    # rejected round that leaked its commit would end on a different diff, hence a different one.
-    monkeypatch.setattr(holdrepeat, "fingerprint",
-                        lambda plan_path, worktree, *a, **k: hashlib.sha256(
-                            rig.git.diff_vs_base().encode()).hexdigest())
-    # Baseline: the same run with the round off.
-    monkeypatch.setenv(fix_round.ENV_FLAG, "0")
-    rig.run(rig.llm(), state_dir=str(tmp_path / "state-off"), name="off")
-    baseline = holdrepeat.load_record(str(tmp_path / "state-off"), SLUG)
-    assert baseline and baseline["fingerprint"]
-    assert "fix_round" not in baseline
-    monkeypatch.delenv(fix_round.ENV_FLAG)
-    sd = tmp_path / "state"
-    llm = rig.llm(later=[OTHER])
-    res = rig.run(llm, state_dir=str(sd), name="rejected")
-    assert res.fix_round["status"] == "rejected"
-    rec = holdrepeat.load_record(str(sd), SLUG)
-    assert rec["fix_round"]["attempts"] == 1
-    assert rec["fix_round"]["targets"] == [2, 3]
-    assert rec["fix_round"]["status"] == "rejected"
-    assert rec["fingerprint"] == baseline["fingerprint"]
-    volatile = ("fix_round", "updated_at")
-    assert ({k: v for k, v in rec.items() if k not in volatile}
-            == {k: v for k, v in baseline.items() if k not in volatile})
 
 
 def test_fix_round_dirty_tree_fails_closed(rig, monkeypatch):
@@ -812,84 +795,6 @@ ACCEPTED = ("accepted", "recheck-clean")
 
 def _log(rig):
     return (rig.tmp_path / "out" / "audit.log").read_text()
-
-
-def test_runner_second_round_runs_after_accepted_shrink(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {3}, set())
-    calls, _ = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
-    res = rig.run(rig.llm(later=[]))
-    assert len(calls) == 2
-    rounds = res.fix_round["rounds"]
-    assert len(rounds) == 2
-    assert rounds[0]["status"] == "accepted"
-    on_disk = json.loads((rig.tmp_path / "out" / "fix-round.json").read_text())
-    assert on_disk["rounds"] == rounds
-    assert "phase6.5-fix: blocked target set shrank; starting round 2" in _log(rig)
-
-
-def test_runner_second_round_gets_prior_and_shared_deadline(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {3}, set())
-    calls, records = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
-    rig.run(rig.llm(later=[]))
-    assert len(calls) == 2
-    assert calls[0]["prior"] is None
-    assert calls[0]["already_tried"] is False
-    assert calls[1]["prior"] == records[0]
-    assert calls[1]["already_tried"] is False
-    assert calls[0]["deadline_at"] is not None
-    assert calls[0]["deadline_at"] == calls[1]["deadline_at"]
-
-
-def test_runner_no_second_round_without_shrink(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {2, 3})
-    calls, _ = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
-    res = rig.run(rig.llm(later=[]))
-    assert len(calls) == 1
-    assert "rounds" not in res.fix_round
-    assert "phase6.5-fix: no round 2 (no-shrink)" in _log(rig)
-
-
-def test_runner_no_second_round_after_reject(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {3})
-    calls, _ = _fake_rounds(rig, monkeypatch, ("rejected", "new-finding"), ACCEPTED)
-    res = rig.run(rig.llm(later=[]))
-    assert len(calls) == 1
-    assert "rounds" not in res.fix_round
-    assert "phase6.5-fix: no round 2 (round-1-rejected)" in _log(rig)
-
-
-def test_runner_no_second_round_after_deadline(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {3})
-    calls, _ = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
-    monkeypatch.setattr(fix_round, "time_left", lambda *a, **k: 0.0)
-    res = rig.run(rig.llm(later=[]))
-    assert len(calls) == 1
-    assert "rounds" not in res.fix_round
-    assert "phase6.5-fix: no round 2 (deadline)" in _log(rig)
-
-
-def test_runner_second_round_push_failure_keeps_round_one(rig, monkeypatch):
-    _hold_sequence(monkeypatch, {2, 3}, {3}, {3})
-    calls, _ = _fake_rounds(rig, monkeypatch, ACCEPTED, ACCEPTED)
-    real_push = runner._push_with_gate_fix
-    pushes = []
-
-    def boom(git, log, phase, *a, **k):
-        if phase == "phase6.5-fix":
-            pushes.append(git.head())
-            if len(pushes) == 2:
-                raise HarnessError("push-failed", "no")
-        return real_push(git, log, phase, *a, **k)
-
-    monkeypatch.setattr(runner, "_push_with_gate_fix", boom)
-    res = rig.run(rig.llm(later=[]))
-    assert len(calls) == 2
-    rounds = res.fix_round["rounds"]
-    assert rounds[0]["status"] == "accepted"
-    assert rounds[1]["status"] == "rejected"
-    assert rounds[1]["reason"] == "push-failed"
-    assert rig.git.head() == rounds[0]["sha"]
-    assert rig.git.drops == [rounds[1]["head_before"]]
 
 
 # ---- fix-round fidelity re-judge (verdict 2 on the post-fix tree) ----

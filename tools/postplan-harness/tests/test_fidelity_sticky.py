@@ -135,6 +135,7 @@ def _sticky(**kw):
     fid = {"verdict_1": "READY", "error_kind": None, "reviewed_tree": TREE,
            "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None}
     fid.update(kw.pop("fid", {}))
+    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     return fidelity.compose_sticky(
         kw.pop("rebase_line", "REBASE=clean (HEAD already contains origin/master)"),
         kw.pop("ci_line", "CI: local verification pass; GitHub checks are watched "
@@ -247,23 +248,23 @@ def test_re_reviewed_tree_line_is_absent_without_a_second_verdict():
 
 def test_holds_are_listed_and_a_clean_run_says_so():
     armed = _sticky()
-    assert "Auto-merge held:" not in armed
+    assert "Advisory review notes" not in armed
     assert "fourteen" not in armed
     held = _decision(fidelity_verdict="NOT READY")
     assert held.holds
     body = _sticky(decision=held)
-    assert "Auto-merge held:" in body
+    assert "Advisory review notes (these do not hold the merge):" in body
     assert ("- (12) The check that compares the PR to its plan did not pass "
             "(it said NOT READY).") in body
     for c in held.holds:
         assert f"- ({c.number}) {hold_text.plain_hold(c)}" in body
         assert f"**Hold code:** ({c.number}) {c.name} — {c.reason}" in body
         assert f"- ({c.number}) {c.name}" not in body
-    assert body.splitlines()[0].endswith("· auto-merge held")
+    assert body.splitlines()[0].endswith("· auto-merge armed")
     assert "HOLD — auto-merge not armed" not in body
     none_recorded = _sticky(decision=None)
-    assert "Auto-merge held:" in none_recorded
-    assert "- no arming decision recorded" in none_recorded
+    assert "Advisory review notes" not in none_recorded
+    assert none_recorded.splitlines()[0].endswith("· auto-merge armed")
 
 
 def test_armed_decision_says_arm():
@@ -775,6 +776,7 @@ def _sticky_ts(**kw):
     fid = {"verdict_1": "READY", "error_kind": None, "reviewed_tree": TREE,
            "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None}
     fid.update(kw.pop("fid", {}))
+    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     return fidelity.compose_sticky(
         kw.pop("rebase_line", "REBASE=clean (HEAD already contains origin/master)"),
         kw.pop("ci_line", "CI: local verification pass; GitHub checks are watched "
@@ -802,14 +804,14 @@ def test_banner_names_same_verdict_word_as_verdict_line_verdict1_path():
     """The banner is the only verdict header: line 0 carries the word."""
     body = _sticky_ts(fid={"verdict_1": "NOT READY"}, terminal="NOT READY — reason")
     lines = body.splitlines()
-    assert lines[0] == f"**NOT READY** — {TS} · auto-merge armed"
+    assert lines[0] == f"**NOT READY** — {TS} · auto-merge held"
     assert not any("Plan-fidelity verdict:" in l for l in lines)
 
 
 def test_banner_names_same_verdict_word_as_verdict_line_rereview_path():
     """Re-review path: the banner uses the graded round's verdict and names the round."""
     body = _sticky_ts(
-        fid={"verdict_1": "NOT READY", "findings_round": 2,
+        fid={"verdict_1": "NOT READY", "findings_round": 2, "selected": "READY WITH NOTES",
              "rounds": [{"remediation_sha": "dead123", "verdict": "NOT READY"},
                         {"remediation_sha": "abc1234", "verdict": "READY WITH NOTES"}]},
         terminal="READY WITH NOTES")
@@ -1040,8 +1042,7 @@ def test_sticky_layout_keeps_reader_anchors(tmp_path):
     lines = body.splitlines()
     assert lines[0].startswith("**")
     last_hold = max(i for i, ln in enumerate(lines) if ln.startswith("- ("))
-    assert lines[last_hold + 1] == fidelity.DISARM_LINE
-    assert lines[last_hold + 2] == ""
+    assert lines[last_hold + 1] == ""
     assert [i for i, ln in enumerate(lines) if re.match(r"^- \(\d", ln)] == [last_hold]
     digest = lines.index(fidelity.MERGE_DIGEST_HEADING)
     for heading in ("### Fixed in this PR", "### Still open (non-blocking)",

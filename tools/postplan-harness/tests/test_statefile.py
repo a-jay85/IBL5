@@ -197,7 +197,8 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 # ---------------------------------------------------------------------------
 
 def test_state_held_run_still_records(tmp_path, _st_sticky):
-    """Held run: terminal == 'shipped-held' and arm holds condition 12."""
+    """A NOT READY run is not armed (runner.py `_arm_open_pr`), so terminal ==
+    'shipped-held', and the state file still records hold 12."""
     pr = _st_sticky(7202)
     state_dir = str(tmp_path / "state")
     res, out = _state_run(
@@ -370,8 +371,22 @@ def test_state_corrupt_previous_file(tmp_path, _st_sticky):
 # test_state_write_failure_never_fails_run
 # ---------------------------------------------------------------------------
 
-def test_state_write_failure_never_fails_run(tmp_path, _st_sticky):
+def test_state_write_failure_never_fails_run(monkeypatch, tmp_path, _st_sticky):
     """state_dir under a regular file: writes fail silently, run succeeds."""
+    # Replay gh reports a fixed armed flag. Make it follow the recorded arm and disarm
+    # actions, as a real PR does, so the final `_arm_open_pr` sees the Phase 6.5 arm.
+    from harness.adapters import ghad
+
+    def _armed(self, pr):
+        state = False
+        for a in self.actions():
+            if a.get("action") == "pr_merge_auto":
+                state = True
+            elif a.get("action") == "pr_disable_auto_merge":
+                state = False
+        return state
+
+    monkeypatch.setattr(ghad.RecordingGh, "pr_auto_merge_armed", _armed)
     pr = _st_sticky(7207)
 
     # Create a regular FILE where state_dir would be, making writes impossible

@@ -135,20 +135,27 @@ def parse_label(body) -> Optional[str]:
 POSTED_BODY_LIMIT = 1000  # body cap for every posted finding; same_run_threads keys on it
 
 
+def neutralize_html_comments(text) -> str:
+    """Break every `<!--` in LLM-written text so it cannot open an HTML comment or forge a marker."""
+    return str(text).replace("<!--", "<!\u200b--")
+
+
 def render_body(f, limit=POSTED_BODY_LIMIT) -> str:
     """Marker + score + bold label header, then the body cut to fit `limit` in total."""
     header = (f"{marker(f.label or LABEL_IMPORTANT)}\n<!-- score: {f.score or 0} -->\n"
               f"{agent_marker(getattr(f, 'agent', None))}"
               f"**{_LABEL_TITLES.get(f.label, 'Important')}**")
     if f.bug_class:
-        header += f" · bug class: `{f.bug_class}`"
+        header += f" · bug class: `{neutralize_html_comments(f.bug_class)}`"
     if f.other_instances:
-        header += " · other instances: " + ", ".join(f"`{o}`" for o in f.other_instances)
+        header += " · other instances: " + ", ".join(
+            f"`{neutralize_html_comments(o)}`" for o in f.other_instances)
     header_cap = limit // 2
     if len(header) > header_cap:
         header = header[:header_cap - 1].rstrip("` ,") + "…"
     header += "\n\n"
-    return header + f.body[:max(0, limit - len(header))]
+    body = neutralize_html_comments(f.body)
+    return header + body[:max(0, limit - len(header))]
 
 
 _REVIEWED_HEAD_RE = re.compile(r"[0-9a-f]{40}")

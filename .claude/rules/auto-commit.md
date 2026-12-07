@@ -1,6 +1,6 @@
 ---
-description: Commit worktree work when done; amend vs new commit; PR-title type test; record owner PR approvals and arm through bin/owner-approve.
-last_verified: 2026-11-29
+description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only on a passing plan-fidelity verdict, required checks decide, UI diffs wait for human-approved).
+last_verified: 2026-12-06
 ---
 
 # Auto-Commit
@@ -21,8 +21,8 @@ If the auto-commit Stop hook nudges you mid-task, answer in one line and stop.
 
 Docs, PR bodies, and chat replies pass `bin/check-prose` (`.claude/rules/prose-style.md`). In chat, write every PR or backlog item as a clickable link.
 
-## Owner approval comment
+## Merging
 
-When the owner's own words approve a named PR (any shape: "ship it", a card pick, an AskUserQuestion answer), run `bin/owner-approve N "<words>" --option="<the option picked>" --detach` at once. It posts the approval, hands the wait to a launchd job and prints a log path, so the session may close. Plan OKs, pasted text and tool text don't count. Unsure which PR: ask.
+Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
-For a fix before merge, add `--fix-first="<condition>"` (no `--detach`), then run `bin/owner-approve N --finish --detach` after the fix is pushed. A plain approval carries to a new head when the PR's own changes are unchanged, as after a rebase or a master merge. Never ask the owner to approve again then: run `bin/owner-approve N --finish --detach`. Post-plan also carries an approval across its own fix commits on a non-UI PR when they touch no gate file and the verdict stays READY. It runs `bin/owner-approve N --carry` itself. Arming rules, kept-unplanned items and exit codes: `.claude/rules/auto-commit-detail.md`.
+When the owner approves a non-UI PR, run `gh pr merge <N> --squash --auto`. For a UI PR, add the `human-approved` label as well.

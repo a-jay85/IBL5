@@ -91,10 +91,6 @@ if [ "${STUB_CI_AUTOFIX_MODE:-0}" = 1 ]; then
     done
     exit 0
 fi
-# Simulate a successful /plan run: drop a new plan file into PLANS_DIR.
-case "$*" in
-  */plan\ *|*"/plan "*) [ "${STUB_MAKE_PLAN:-0}" = 1 ] && : > "$BUG_PIPELINE_PLANS_DIR/new-feature-plan.md" ;;
-esac
 [ -f "$STUB/claude.out" ] && cat "$STUB/claude.out"
 exit "$(cat "$STUB/claude.rc" 2>/dev/null || echo 0)"
 SH
@@ -378,7 +374,7 @@ SH
     export BUG_PIPELINE_CODE_REPO="test/code-fake"
     mkdir -p "$STUB/wt"
     # ── CI-autofix seams (ADR-0099) ──────────────────────────────────────────────
-    # Default DISABLED so the six existing suites (tick/classify/feature/park/issue/hunt)
+    # Default DISABLED so the six existing suites (tick/classify/park/issue/hunt)
     # don't emit gh pr list calls. test-bug-pipeline-ci-autofix overrides to 1 after bpt_setup.
     export BUG_PIPELINE_CI_AUTOFIX_ENABLED=0
     export BUG_PIPELINE_CI_AUTOFIX_LEDGER="$STUB/ledger.json"

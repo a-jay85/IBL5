@@ -29,9 +29,9 @@ _RED_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUI
 
 
 def _defang_markers(text: str) -> str:
-    """Break every HTML comment opener in quoted agent text. bin/owner-approve trusts
-    `<!-- pr-ready-verdict -->` and `<!-- owner-approve ... -->` in comments that the
-    owner's gh login posts, and this harness posts as that login. One pass of
+    """Break every HTML comment opener in quoted agent text. Scripts trust
+    `<!-- pr-ready-verdict -->` in comments that the owner's gh login posts, and this
+    harness posts as that login. One pass of
     str.replace cannot rebuild an opener, because the inserted space splits it."""
     return text.replace("<!--", "< !--")
 

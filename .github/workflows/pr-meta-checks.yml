@@ -156,6 +156,42 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bin/check-pr-manual-testing --pr "${{ github.event.pull_request.number }}"
 
+      # --- Merge-order guard: UNCONDITIONAL. Fails while any start-anchored
+      # `Depends-on: #N` line in the PR body names a PR that has not merged.
+      # The step name is a contract with bin/settle-pr-status, whose sweep
+      # re-runs this job once every dependency merges. Keep it byte-identical.
+      # The body is author-controlled, so it is read live and never put in a
+      # `${{ }}` expression inside run:. ---
+      - name: Depends-on guard
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          source bin/lib/pr-armable.sh
+          body="$(gh pr view "$PR_NUMBER" --json body --jq .body)"
+          holds="$(pr_dep_holds "$body")"
+          if [ -n "$holds" ]; then echo "::error::unmerged dependency: $holds"; exit 1; fi
+
+      # --- Golden-snapshot guard: UNCONDITIONAL. Fails when the PR changes the
+      # engine golden files or JSB captures and the body has no start-anchored
+      # `Golden-change: <reason>` line. A body edit re-runs it (`edited`). ---
+      - name: Golden-change guard
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          source bin/lib/pr-armable.sh
+          body="$(gh pr view "$PR_NUMBER" --json body --jq .body)"
+          files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" \
+            --paginate --slurp | jq -c 'add // []')"
+          holds="$(pr_golden_reason_hold "$files" "$body")"
+          if [ -n "$holds" ]; then
+            echo "::error::golden snapshot changed; add a body line 'Golden-change: <reason>'"
+            exit 1
+          fi
+
       # --- PR body post-merge recipe gate: UNCONDITIONAL (no path filter).
       # Lints fenced shell under any post-merge heading for a wrong repo slug,
       # a contexts-only branch-protection write (drops app_id), and a

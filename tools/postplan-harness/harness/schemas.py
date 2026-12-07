@@ -364,6 +364,19 @@ _BODY_RECHECK_ENVELOPE_KEYS = ("result", "body_recheck", "recheck", "data", "out
 _BODY_RECHECK_ITEM_KEYS = {"id", "status", "evidence"}
 
 
+def unwrap_body_edits_envelope(data):
+    """{"edits": [...]} from a bare list or a one-key wrapper; None for anything else."""
+    if isinstance(data, list):
+        return {"edits": data}
+    if isinstance(data, dict) and isinstance(data.get("edits"), list):
+        return data
+    if isinstance(data, dict) and len(data) == 1:
+        inner = next(iter(data.values()))
+        if isinstance(inner, dict) and isinstance(inner.get("edits"), list):
+            return inner
+    return None
+
+
 def unwrap_body_recheck_envelope(data):
     """Tolerant pre-pass for the body-only recheck reply.
 

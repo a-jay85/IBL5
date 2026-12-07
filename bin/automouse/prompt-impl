@@ -18,6 +18,8 @@ NIGHTLY_DIR is: $HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse
 
 The plan filename is provided at the end of this prompt as PLAN_FILE=<filename>. Do NOT scan the queue directory yourself — the bash loop has already selected this plan for you.
 
+**Report names.** In every `reports/` filename, `<plan-name>` is `$PLAN_FILE` without `.md` (`${PLAN_FILE%.md}`). Never build it from the plan title and never shorten it. `bin/jsb-parity-watch` and the runner find reports by that exact name.
+
 Read the plan file:
 
 ```bash
@@ -165,7 +167,7 @@ If `bin/check-plan-staleness` exits non-zero, the plan is STALE. Take the skip-w
 2. `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped --staleness` — never `mv` the queue entry yourself; the queue filename carries run-order state. This lands the plan in `skipped/` under its bare name.
    Then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on.
 3. The `--staleness` flag drops the `skipped/$PLAN_FILE.staleness` sidecar marker, which records this skip as a **staleness** skip (not ambiguity / already-merged / poison-pill). At the next run's top, `bin/automouse/self-heal` reads this marker and auto-requeues the plan **iff** `bin/check-plan-staleness` now passes against the freshly-pulled master; a skip without the marker is never auto-recovered.
-4. Write a STALENESS-specific report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-<slug>.md` (derive `<slug>` from the plan title). The title and body must make it visibly a **staleness skip** — clearly distinct wording from the ambiguity skip — and must list the specific unresolved repo paths the helper emitted.
+4. Write a STALENESS-specific report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-<plan-name>.md`. The title and body must make it visibly a **staleness skip** — clearly distinct wording from the ambiguity skip — and must list the specific unresolved repo paths the helper emitted.
 5. STOP.
 
 If `bin/check-plan-staleness` exits 0, the plan is fresh — continue to Step 2.6.
@@ -203,7 +205,7 @@ If a merged PR clearly implements this plan, take the already-merged disposition
 
 1. `bin/automouse/queue dispose "${PLAN_FILE%.md}" done` — never `mv` the queue entry yourself; the queue filename carries run-order state.
    Then `touch -h "$NIGHTLY_DIR/done/$PLAN_FILE"` so the entry carries the completion time the morning digest selects on.
-2. Write an ALREADY-MERGED report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-done-<slug>.md` (derive `<slug>` from the plan title). Title and body must make it visibly an **already-merged completion** — wording clearly distinct from a normal post-plan completion and from the staleness/ambiguity skips — name the merged PR (number + title), and cite which plan deliverables you confirmed present on master.
+2. Write an ALREADY-MERGED report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-done-<plan-name>.md`. Title and body must make it visibly an **already-merged completion** — wording clearly distinct from a normal post-plan completion and from the staleness/ambiguity skips — name the merged PR (number + title), and cite which plan deliverables you confirmed present on master.
 3. STOP — no worktree, no handoff.
 
 If no merged PR clearly matches, continue to Step 3.
@@ -219,7 +221,7 @@ Scope is NEVER grounds to skip. Large file counts, multi-module cascades, migrat
 Skip ONLY when the plan is genuinely ambiguous: unclear requirements, missing external context, or you cannot determine what specific code changes to make. In that case:
 1. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (no `--staleness`: an ambiguity skip must not be auto-requeued). Never `mv` the queue entry yourself; the queue filename carries run-order state.
    Then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on.
-2. Write a report to $NIGHTLY_DIR/reports/YYYY-MM-DD-skipped-<slug>.md explaining exactly WHY the plan was skipped (must cite a specific ambiguity, not scope/size)
+2. Write a report to $NIGHTLY_DIR/reports/YYYY-MM-DD-skipped-<plan-name>.md explaining exactly WHY the plan was skipped (must cite a specific ambiguity, not scope/size)
 3. Do NOT attempt partial work
 4. STOP
 
@@ -254,7 +256,7 @@ If bin/wt-new fails, do NOT move the plan out of queue/. A wt-new failure is oft
 transient (git lock contention with a concurrent run), and a plan moved to skipped/
 is never recovered. Instead:
 
-1. Write an error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<slug>.md containing the full bin/wt-new output and exit code.
+1. Write an error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<plan-name>.md containing the full bin/wt-new output and exit code.
 2. Run `git worktree prune` to drop any half-registered worktree entry, so the next attempt starts clean.
 3. Drop the retry sentinel, leaving the plan symlink where it is:
    ```bash
@@ -336,11 +338,11 @@ DIRTY=$(git status --porcelain)
 
 If BOTH `$AHEAD` and `$DIRTY` are empty (no commits ahead of master, clean working tree), the branch is identical to master — the plan is already merged. Take the already-merged disposition (the plan's work shipped — it is DONE, not skipped, so it lands in `done/`):
 
-1. `cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty` to remove the empty worktree and its local branch. The `cd` must persist and must leave the worktree, because `--if-empty` keeps any worktree that a process (your own shell included) sits in. Use the worktrees parent, not the main checkout: bash-guard Check 15 denies a persisting `cd` from this worktree into `/Users/ajaynicolas/GitHub/IBL5`, and a `(cd ... && ...)` subshell leaves your shell inside the worktree. It re-checks emptiness at removal time. If it prints a `kept` line, the worktree could not be removed: it is in use, `lsof` is missing, or its emptiness could not be verified (`bin/wt-remove` names the reason). Leave the remote branch alone, so nothing is half-cleaned. Do not take steps 2-6, and do not go on to Step 6.6, since an empty branch must never reach the post-plan agent. Instead, `/Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never `mv` the queue entry yourself), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"`. Write a report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-<slug>.md` that quotes the `kept` line and says the branch looked already merged. Do NOT write a handoff file, and STOP.
+1. `cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty` to remove the empty worktree and its local branch. The `cd` must persist and must leave the worktree, because `--if-empty` keeps any worktree that a process (your own shell included) sits in. Use the worktrees parent, not the main checkout: bash-guard Check 15 denies a persisting `cd` from this worktree into `/Users/ajaynicolas/GitHub/IBL5`, and a `(cd ... && ...)` subshell leaves your shell inside the worktree. It re-checks emptiness at removal time. If it prints a `kept` line, the worktree could not be removed: it is in use, `lsof` is missing, or its emptiness could not be verified (`bin/wt-remove` names the reason). Leave the remote branch alone, so nothing is half-cleaned. Do not take steps 2-6, and do not go on to Step 6.6, since an empty branch must never reach the post-plan agent. Instead, `/Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never `mv` the queue entry yourself), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"`. Write a report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-<plan-name>.md` that quotes the `kept` line and says the branch looked already merged. Do NOT write a handoff file, and STOP.
 2. Only after step 1 removed the worktree, delete the pushed remote branch if `bin/wt-new` created one: `git -C /Users/ajaynicolas/GitHub/IBL5 push origin --delete <slug> || true`. Step 1 ran while the remote branch still existed, so `bin/wt-remove` kept the local branch. Delete it now, only if it holds nothing master lacks: `git -C /Users/ajaynicolas/GitHub/IBL5 merge-base --is-ancestor <slug> origin/master && git -C /Users/ajaynicolas/GitHub/IBL5 branch -D <slug> || true`. A leftover local `<slug>` branch would block the next `bin/wt-new <slug>`.
 3. `/Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "${PLAN_FILE%.md}" done` — never `mv` the queue entry yourself.
    Then `touch -h "$NIGHTLY_DIR/done/$PLAN_FILE"` so the entry carries the completion time the morning digest selects on.
-4. Write an ALREADY-MERGED report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-done-<slug>.md` — same already-merged wording as Step 2.6, and note that the **empty-diff backstop** caught it (the title cross-reference did not).
+4. Write an ALREADY-MERGED report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-done-<plan-name>.md` — same already-merged wording as Step 2.6, and note that the **empty-diff backstop** caught it (the title cross-reference did not).
 5. Do NOT write a handoff file.
 6. STOP.
 
@@ -394,7 +396,7 @@ When the verdict is still `unrealised` or `unavailable` after your fix attempts,
 
 1. Do NOT write the handoff file. No handoff means no post-plan run, no PR, and no merge.
 2. Leave the worktree as it is. Do not revert, reset, or discard any work.
-3. Write `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-error-<slug>.md` (derive `<slug>` from the plan title) with the title `Matrix realisation failed: <plan title>`. List every `UNREALISED-ASSERTION:` line, its `missing:` tokens, and what you tried.
+3. Write `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-error-<plan-name>.md` with the title `Matrix realisation failed: <plan title>`. List every `UNREALISED-ASSERTION:` line, its `missing:` tokens, and what you tried.
 4. Decide whether this stop is a plan defect, meaning a retry of the same plan cannot fix it. It is one only when ALL of these hold:
    - the final verdict is `unrealised`. An `unavailable` verdict is never a plan defect, because the checker itself failed to run;
    - you are NOT stopping because of the time budget. You finished your fix attempts with time left;
@@ -713,7 +715,7 @@ STOP after writing and verifying the handoff file. The bash loop will fire the p
 
 If ANY step fails after worktree creation (Step 5):
 1. Commit and push whatever work exists on the branch (incremental checkpoint — do not lose progress)
-2. Write a detailed error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<slug>.md
+2. Write a detailed error report to $NIGHTLY_DIR/reports/YYYY-MM-DD-error-<plan-name>.md
 3. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (not done/; never a raw `mv` of the queue entry), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on
 4. Do NOT delete the worktree — preserve it for morning debugging or resume
 5. Do NOT write a handoff file — this signals failure to the bash loop

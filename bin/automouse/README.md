@@ -41,14 +41,11 @@ disposition itself: move the plan symlink `queue/` → `done/`, delete the hando
 clear the `.attempts` / `.failure` / `.cap-refunds` sidecars, and write
 `reports/YYYY-MM-DD-done-<slug>.md` if the agent did not write one.
 
-**A held-open PR counts as done.** `/post-plan` always opens the PR; its conditions
-decide only whether auto-merge arms, so a PR held for a human (a `feat:` title, an
-unmet autonomy contract, any unmet Phase 6.5 condition) is the pipeline's *normal*
-terminal state — not a failure. Agents that read "held" as "not success" used to leave
+**An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge only when the plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
 the plan in `queue/`, where it was re-claimed and re-post-planned on every iteration.
 Creating the handoff seeds the attempt counter at 1, so the impl run's post-plan is
 attempt 1 and a plan whose post-plan keeps failing gets at most `MAX_ATTEMPTS`
-post-plan runs before the claim-time cap moves it to `skipped/`. A held PR is a
+post-plan runs before the claim-time cap moves it to `skipped/`. A PR waiting on checks is a
 success, so the loop-side check files it to `done/` before it burns those attempts.
 
 The two check points:
@@ -134,5 +131,4 @@ steps **by hand on the Mac host, after this PR is merged to master and pulled**:
    ```
 
 Until step 2 is done and verified, the nightly pipeline still runs from the old
-main-checkout path — which is why this PR is `auto_merge: false` and held for human
-merge + host verification.
+main-checkout path. That is why this PR needs human merge + host verification.

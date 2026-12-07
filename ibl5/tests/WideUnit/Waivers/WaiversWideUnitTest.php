@@ -77,7 +77,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $this->mockDb->setAffectedRows(1);
 
         // Act
-        $result = $this->repository->dropPlayerToWaivers($playerID, $timestamp);
+        $result = $this->repository->dropPlayerToWaivers($playerID, 1, $this->seasonStub(), $timestamp);
 
         // Assert
         $this->assertTrue($result);
@@ -167,7 +167,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $this->suppressErrorLog();
 
         // Act
-        $result = $this->repository->dropPlayerToWaivers($playerID, $timestamp);
+        $result = $this->repository->dropPlayerToWaivers($playerID, 1, $this->seasonStub(), $timestamp);
 
         // Assert
         $this->assertFalse($result);
@@ -193,7 +193,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $this->mockDb->setAffectedRows(1);
 
         // Act
-        $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData);
+        $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $this->seasonStub());
 
         // Assert
         $this->assertTrue($result);
@@ -224,7 +224,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $this->mockDb->setAffectedRows(1);
 
         // Act
-        $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData);
+        $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $this->seasonStub());
 
         // Assert
         $this->assertTrue($result);
@@ -566,7 +566,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         ]);
 
         // Act
-        $result = $this->repository->dropPlayerToWaivers($playerID, $timestamp);
+        $result = $this->repository->dropPlayerToWaivers($playerID, 1, $this->seasonStub(), $timestamp);
 
         // Assert
         $this->assertTrue($result);
@@ -720,5 +720,13 @@ class WaiversWideUnitTest extends WideUnitTestCase
         );
 
         return $stubSeason;
+    }
+
+    private function seasonStub(bool $offseason = false): \Season\Season
+    {
+        $season = self::createStub(\Season\Season::class);
+        $season->method('isOffseasonPhase')->willReturn($offseason);
+
+        return $season;
     }
 }

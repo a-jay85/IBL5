@@ -81,7 +81,7 @@ def test_body_only_kept_scope_only_skips_rereview(tmp_path, loop_env):
     assert rec["outcome"] == runner.KEPT_SCOPE_ONLY_OUTCOME == "kept-scope-owner-only"
     assert rec["review_kind"] == "skipped"
     assert loop_env == {"re_review": 0, "body_recheck": 0}
-    assert any("re-review skipped" in m and "Waiting on owner approval" in m for m in logs)
+    assert any("re-review skipped" in m and "kept unplanned-scope" in m for m in logs)
     assert res.fidelity.get("verdict_2") is None
     assert len(res.fidelity["rounds"]) == 1
     # The skipped round still reads as NOT READY with kept-scope-only blockers, so the

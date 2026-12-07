@@ -21,41 +21,6 @@ class SeasonTest extends \PHPUnit\Framework\TestCase
     // CONSTANT TESTS
     // ============================================
 
-    public function testIblOlympicsMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_OLYMPICS_MONTH);
-    }
-
-    public function testIblHeatMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_HEAT_MONTH);
-    }
-
-    public function testIblRegularSeasonStartingMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_REGULAR_SEASON_STARTING_MONTH);
-    }
-
-    public function testIblAllStarMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_ALL_STAR_MONTH);
-    }
-
-    public function testIblRegularSeasonEndingMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_REGULAR_SEASON_ENDING_MONTH);
-    }
-
-    public function testIblPlayoffMonthConstant(): void
-    {
-        $this->assertLessThanOrEqual(12, Season::IBL_PLAYOFF_MONTH);
-    }
-
-    public function testIblAllStarBreakStartDayConstant(): void
-    {
-        $this->assertLessThanOrEqual(31, Season::IBL_ALL_STAR_BREAK_START_DAY);
-    }
-
     /**
      * Returns its argument typed as mixed so PHPStan does not constant-fold an
      * assertion that compares class constants.

@@ -135,6 +135,7 @@ def _sticky(**kw):
     fid = {"verdict_1": "READY", "error_kind": None, "reviewed_tree": TREE,
            "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None}
     fid.update(kw.pop("fid", {}))
+    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     return fidelity.compose_sticky(
         kw.pop("rebase_line", "REBASE=clean (HEAD already contains origin/master)"),
         kw.pop("ci_line", "CI: local verification pass; GitHub checks are watched "
@@ -775,6 +776,7 @@ def _sticky_ts(**kw):
     fid = {"verdict_1": "READY", "error_kind": None, "reviewed_tree": TREE,
            "remediation_sha": None, "verdict_2": None, "reviewed_tree_2": None}
     fid.update(kw.pop("fid", {}))
+    fid.setdefault("selected", fid.get("verdict_2") or fid.get("verdict_1"))
     return fidelity.compose_sticky(
         kw.pop("rebase_line", "REBASE=clean (HEAD already contains origin/master)"),
         kw.pop("ci_line", "CI: local verification pass; GitHub checks are watched "
@@ -802,14 +804,14 @@ def test_banner_names_same_verdict_word_as_verdict_line_verdict1_path():
     """The banner is the only verdict header: line 0 carries the word."""
     body = _sticky_ts(fid={"verdict_1": "NOT READY"}, terminal="NOT READY — reason")
     lines = body.splitlines()
-    assert lines[0] == f"**NOT READY** — {TS} · auto-merge armed"
+    assert lines[0] == f"**NOT READY** — {TS} · auto-merge held"
     assert not any("Plan-fidelity verdict:" in l for l in lines)
 
 
 def test_banner_names_same_verdict_word_as_verdict_line_rereview_path():
     """Re-review path: the banner uses the graded round's verdict and names the round."""
     body = _sticky_ts(
-        fid={"verdict_1": "NOT READY", "findings_round": 2,
+        fid={"verdict_1": "NOT READY", "findings_round": 2, "selected": "READY WITH NOTES",
              "rounds": [{"remediation_sha": "dead123", "verdict": "NOT READY"},
                         {"remediation_sha": "abc1234", "verdict": "READY WITH NOTES"}]},
         terminal="READY WITH NOTES")

@@ -226,6 +226,7 @@ class RescueGh:
     def merge_state_status(self, pr): return "CLEAN"
     def pr_auto_merge_armed(self, pr): return self.armed
     def pr_sticky_body(self, pr): return self.sticky
+    def pr_arm_sticky_body(self, pr): return self.sticky
     def pr_sticky_verdict(self, pr, body):
         self.stickies.append(body)
         return "1"
@@ -418,14 +419,16 @@ _ARMS_AT_END = {"ci-fixed", "ci-fix-failed"}
 
 @pytest.mark.parametrize("branch", sorted(_BRANCHES) + ["marker-failed"])
 def test_rescue_arms_only_after_ci_fix(monkeypatch, tmp_path, dm_log, branch):
-    """The rescue's final `_arm_open_pr` arms once a ci-fix loop ran (green or red);
-    every other branch leaves the PR as it found it."""
+    """With a passing sticky and a clean interdiff review, the rescue's final arm fires
+    once a ci-fix loop ran (green or red); every other branch leaves the PR as it found it."""
     spec = dict(_BRANCHES.get(branch, {"watch": [CiOutcome(8, ["Lint"], "red")]}))
     if branch == "marker-failed":
         monkeypatch.setattr(runner.holdrepeat, "mark_red_ci_attempt", lambda *a, **k: False)
-    inner = RescueGh(checks=SETTLED_RED, armed=spec.pop("armed", False))
+    _interdiff_stub(monkeypatch)
+    inner = ReviewRescueGh(checks=SETTLED_RED, armed=spec.pop("armed", False),
+                           sticky=READY_STICKY)
     gh = RecordingGh(inner)
-    r = _rescue(monkeypatch, tmp_path, gh=gh, **spec)
+    r = _rescue(monkeypatch, tmp_path, gh=gh, git=ReviewRescueGit(), **spec)
     assert r.res.red_ci_rescue["outcome"] == branch
     if branch in _ARMS_AT_END:
         assert inner.merges == [PR]
@@ -773,3 +776,126 @@ def test_rescue_budget_fits_fleet_timeout():
     m = re.search(r"^PPN_TIMEOUT_SECS=(\d+)", text, re.M)
     assert m, "PPN_TIMEOUT_SECS not found in bin/post-plan-fleet"
     assert runner._CI_FIX_WALL_BUDGET_SECS + 300 <= int(m.group(1))
+
+
+# ---------------------------------------------------------------------------
+# The rescue arm: last sticky verdict plus an interdiff review of the fix's files
+# ---------------------------------------------------------------------------
+
+READY_STICKY = f"READY\n{fidelity.STICKY_MARKER}\n"
+NOT_READY_STICKY = f"NOT READY\n{fidelity.STICKY_MARKER}\n"
+
+
+class ReviewRescueGit(RescueGit):
+    """A git fake the interdiff review can classify: one PR file, `fix_file`."""
+
+    def __init__(self, fix_file="ibl5/classes/X.php"):
+        super().__init__()
+        self.fix_file = fix_file
+
+    def _diff(self):
+        f = self.fix_file
+        return f"diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-a\n+b\n"
+
+    def changed_files(self, ref=None): return [self.fix_file]
+    def diff_vs_base(self, ref=None): return self._diff()
+    def modified_files(self): return [self.fix_file]
+
+
+class ReviewRescueGh(RescueGh):
+    def pr_meta(self): return {"number": PR, "title": "fix: x", "body": ""}
+
+
+def _interdiff_stub(monkeypatch, *, findings=(), degraded=(), diff_tree_raises=False,
+                    fix_file="ibl5/classes/X.php"):
+    """Stub the review agents and the ci-fix commit list; keep the rescue's own logic."""
+    calls: list[dict] = []
+
+    def fake_interdiff(review_phase, meta, cls, plan, delta, keep_f, keep_s, log, **kw):
+        calls.append({"delta": list(delta), **kw})
+        return list(findings), {}, [], list(degraded)
+
+    real_run = runner.subprocess.run
+
+    def fake_run(argv, *a, **k):
+        if isinstance(argv, (list, tuple)) and "diff-tree" in argv:
+            if diff_tree_raises:
+                raise subprocess.CalledProcessError(128, argv)
+            return types.SimpleNamespace(returncode=0, stdout=fix_file + "\n", stderr="")
+        return real_run(argv, *a, **k)
+
+    monkeypatch.setattr(runner, "_interdiff_review", fake_interdiff)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(runner, "_first_parent_commits", lambda *a, **k: ["bbbbbbb fix: lint"])
+    return calls
+
+
+def _finding(severity):
+    from harness.state import Finding
+    return Finding(source="code-review", agent="A", path="ibl5/classes/X.php", line=1,
+                   body="broken", severity_hint=severity)
+
+
+def _fixed(monkeypatch, tmp_path, *, sticky=READY_STICKY, fix_file="ibl5/classes/X.php"):
+    gh = ReviewRescueGh(checks=SETTLED_RED, sticky=sticky)
+    r = _rescue(monkeypatch, tmp_path, gh=gh, git=ReviewRescueGit(fix_file),
+                watch=[CiOutcome(8, ["Lint"], "red"), CiOutcome(0, [], "green")])
+    assert r.res.red_ci_rescue["outcome"] == "ci-fixed"
+    return r, gh
+
+
+def test_rescue_holds_on_important_interdiff_finding(monkeypatch, tmp_path, dm_log):
+    _interdiff_stub(monkeypatch, findings=[_finding("important")])
+    r, gh = _fixed(monkeypatch, tmp_path)
+    assert gh.merges == []
+    assert r.res.red_ci_rescue["armed"] is False
+    assert any("found 1 important finding(s)" in ln for ln in r.lines)
+
+
+def test_rescue_arms_with_no_finding_and_passing_sticky(monkeypatch, tmp_path, dm_log):
+    calls = _interdiff_stub(monkeypatch, findings=[_finding("nit")])
+    r, gh = _fixed(monkeypatch, tmp_path)
+    assert len(calls) == 1 and calls[0]["delta"] == ["ibl5/classes/X.php"]
+    assert gh.merges == [PR]
+    assert r.res.red_ci_rescue["armed"] is True
+
+
+def test_rescue_holds_on_degraded_interdiff(monkeypatch, tmp_path, dm_log):
+    _interdiff_stub(monkeypatch, degraded=["A"])
+    r, gh = _fixed(monkeypatch, tmp_path)
+    assert gh.merges == []
+    assert any("interdiff review degraded" in ln for ln in r.lines)
+
+
+def test_rescue_holds_on_failing_sticky_without_findings(monkeypatch, tmp_path, dm_log):
+    _interdiff_stub(monkeypatch)
+    r, gh = _fixed(monkeypatch, tmp_path, sticky=NOT_READY_STICKY)
+    assert gh.merges == []
+    assert r.res.red_ci_rescue["armed"] is False
+
+
+def test_rescue_skips_review_when_delta_filtered(monkeypatch, tmp_path, dm_log):
+    calls = _interdiff_stub(monkeypatch, fix_file="ibl5/composer.lock")
+    r, gh = _fixed(monkeypatch, tmp_path, fix_file="ibl5/composer.lock")
+    assert calls == []
+    assert r.res.red_ci_rescue["interdiff"]["skipped"] == "delta only in filtered-out files"
+    assert gh.merges == [PR]
+
+
+def test_rescue_interdiff_failure_holds(monkeypatch, tmp_path, dm_log):
+    calls = _interdiff_stub(monkeypatch, diff_tree_raises=True)
+    r, gh = _fixed(monkeypatch, tmp_path)
+    assert calls == []
+    assert r.res.red_ci_rescue["interdiff"]["degraded"] is True
+    assert gh.merges == []
+
+
+def test_rescue_hold_rewrites_passing_sticky(monkeypatch, tmp_path, dm_log):
+    import sticky_shapes
+    inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
+    body = sticky_shapes.render_sticky(inputs)
+    _interdiff_stub(monkeypatch, findings=[_finding("important")])
+    r, gh = _fixed(monkeypatch, tmp_path, sticky=body)
+    held = gh.stickies[-1]
+    assert "· auto-merge held" in held
+    assert fidelity.sticky_arming_verdict(held) is None

@@ -1,6 +1,6 @@
 ---
-description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed on open, CI and human-signoff decide).
-last_verified: 2026-12-03
+description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only on a passing plan-fidelity verdict, then CI and human-signoff decide).
+last_verified: 2026-12-06
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -74,7 +74,7 @@ gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is sti
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
 It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
 `cd` into the target worktree and re-run.
-Post-plan arms every PR it opens. CI and, for UI diffs, human-signoff decide the merge, so no hold-repeat decline exists.
+Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
 **In-run fix round.** The harness runs one fix round after its review, then posts findings as one plain PR comment and files unfixed ones in one backlog issue. Detail: `tools/postplan-harness/README.md` § One fix round.
 
@@ -92,13 +92,13 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR. Required CI checks and, for UI diffs, human-signoff decide the merge.
-`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms both piles, and the required checks decide each merge.
+the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR only when its plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
+`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile only when that PR's plan-fidelity verdict is READY or READY WITH NOTES. Once armed, the required checks decide each merge.
 
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. Post-plan arms the PR at Phase 6.5. A UI-touching diff still waits for human-signoff.
+not an error. Post-plan arms the PR at Phase 6.5 only when its plan-fidelity verdict is READY or READY WITH NOTES. A UI-touching diff still waits for human-signoff.
 
 The per-branch arming marker is `$(git rev-parse --absolute-git-dir)/postplan-ready`. Only
 `~/.claude/hooks/auto-commit-reminder.sh` reads it, using it to decide which nudge to show

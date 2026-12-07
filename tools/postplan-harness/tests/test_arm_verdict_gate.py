@@ -1,4 +1,4 @@
-"""Post-plan arms every PR it opens; `evaluate()`'s decision is advisory only.
+"""Post-plan arms a PR only on a passing plan-fidelity verdict; `evaluate()`'s decision is advisory only.
 
 Each test pins one arm site (Phase 6.5, Phase 7 re-arm, final arm after a red fix loop,
 red-CI rescue) or one removed hold behaviour (hold-repeat short-circuit, disarm line,
@@ -26,7 +26,7 @@ import sticky_shapes
 from harness import ciwatch, fidelity, heldmarker, holdrepeat
 from harness.ciwatch import CiOutcome
 from harness.state import RunResult, TerminalState
-from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _red_fixture,
+from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_fixture,
                                 _run_live_shaped_with, _verdict_doc)
 
 PPN = os.path.join(REPO_ROOT, "bin", "post-plan-now")
@@ -101,14 +101,12 @@ def _armable_fixture(**extra):
 
 
 # ---------------------------------------------------------------------------
-# 1. Phase 6.5 arms a NOT READY run, findings go to a follow-up issue
+# 1. A NOT READY run is held, findings still go to a follow-up issue
 # ---------------------------------------------------------------------------
 
-def test_arms_when_verdict_not_ready(monkeypatch, tmp_path):
+def test_main_path_not_ready_ends_shipped_held(monkeypatch, tmp_path):
     fx = _armable_fixture()
     _live_stubs(monkeypatch, tmp_path, fx, verdict="NOT READY")
-    # Silence the final arm so only the Phase 6.5 arm site is under test.
-    monkeypatch.setattr(runner, "_arm_open_pr", lambda *a, **k: None)
     out = str(tmp_path / "out")
     real = json.dumps([{"n": 1, "verdict": "real", "reason": "confirmed at line 2"}])
     canned = {"review-agent-a": [{"path": "ibl5/classes/SomeService.php", "line": 2,
@@ -119,7 +117,9 @@ def test_arms_when_verdict_not_ready(monkeypatch, tmp_path):
     acts = _actions(out)
     names = [a["action"] for a in acts]
     assert res.arm.armed is False, "the decision must still record the hold"
-    assert names.count("pr_merge_auto") == 1
+    assert names.count("pr_merge_auto") == 0, names
+    assert res.terminal == TerminalState.SHIPPED_HELD, res.terminal
+    assert "plan-fidelity verdict NOT READY" in _audit(out)
     upserts = [a for a in acts if a["action"] == "followup_upsert"]
     assert len(upserts) == 1, names
     assert "SomeService.php:2" in upserts[0]["body"]
@@ -136,6 +136,17 @@ def test_arms_when_verdict_not_ready(monkeypatch, tmp_path):
     live.post_review_findings(999, "abc123", "Review", [res.findings[0]])
     assert len(posted) == 1 and "unbounded query" in posted[0]
     assert not any("reviews" in " ".join(map(str, a)) for a in api)
+
+
+def test_main_path_ready_with_notes_ends_shipped_armed(monkeypatch, tmp_path):
+    fx = _armable_fixture()
+    _live_stubs(monkeypatch, tmp_path, fx, verdict="READY WITH NOTES")
+    out = str(tmp_path / "out")
+    res, _ = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit, fixture=fx)
+    names = _acts(out)
+    assert names.count("pr_merge_auto") == 1, names
+    assert res.terminal == TerminalState.SHIPPED_ARMED, res.terminal
+    assert "arm: ARMED PR" in _audit(out)
 
 
 # ---------------------------------------------------------------------------
@@ -199,8 +210,6 @@ def test_rearm_after_ci_fix_arms_when_held(monkeypatch, tmp_path):
     fx = _armable_fixture(ci_fix_rewatch=[{"exit": 8, "failed": ["Tests and Analysis"]}, {"exit": 0, "failed": []}],
                           meta_checks_post_rc_after_fix=1, head_trees=["a" * 40])
     _live_stubs(monkeypatch, tmp_path, fx)
-    # Silence the final arm so only the re-arm's own merge call is counted.
-    monkeypatch.setattr(runner, "_arm_open_pr", lambda *a, **k: None)
     # Hold on (16) at Phase 6.5 via the pre-push flag file, kept by the rc=1 re-run.
     flag = meta_checks_flag_path(fx["slug"], str(tmp_path))
     with open(flag, "w") as fh:
@@ -249,10 +258,10 @@ def test_no_arm_without_pr(monkeypatch, tmp_path):
     gh.pr_merge_auto = lambda pr: gh.calls.append(pr)
     gh.pr_auto_merge_armed = lambda pr: False
     lines: list[str] = []
-    runner._arm_open_pr(gh, None, lines.append)
-    runner._arm_open_pr(gh, 0, lines.append)
+    runner._arm_open_pr(gh, None, lines.append, verdict="READY", source="t")
+    runner._arm_open_pr(gh, 0, lines.append, verdict="READY", source="t")
     assert gh.calls == []
-    runner._arm_open_pr(gh, 12, lines.append)
+    runner._arm_open_pr(gh, 12, lines.append, verdict="READY", source="t")
     assert gh.calls == [12]
 
     # A run whose PR create fails (replay: no fixture pr_number, so create returns 0).
@@ -322,6 +331,7 @@ class _RescueGh:
     def merge_state_status(self, pr): return "CLEAN"
     def pr_auto_merge_armed(self, pr): return False
     def pr_sticky_body(self, pr): return None
+    def pr_arm_sticky_body(self, pr): return f"READY\n{fidelity.STICKY_MARKER}\n"
     def pr_sticky_verdict(self, pr, body): return "1"
     def pr_disable_auto_merge(self, pr): self.order.append("disarm")
     def pr_merge_auto(self, pr): self.order.append("arm")
@@ -418,3 +428,220 @@ def test_post_plan_now_ignores_old_hold_record(tmp_path):
     text = open(PPN, encoding="utf-8").read()
     assert "postplan_holdrepeat_decline" not in text
     assert "postplan_heldmarker_decline" not in text
+
+
+# ---------------------------------------------------------------------------
+# 8. The arming-verdict helper and the last-sticky reader
+# ---------------------------------------------------------------------------
+
+def _armed_inputs(tmp_path, v1, v2=None):
+    inputs = sticky_shapes.pr3267_inputs(tmp_path, v1=v1, v2=v2)
+    inputs["decision"] = types.SimpleNamespace(armed=True, holds=[])
+    return inputs
+
+
+def _terminal_body(line):
+    return f"banner\n\n{line}\n{fidelity.STICKY_MARKER}\n"
+
+
+def test_verdict_allows_arm_passing_set():
+    assert fidelity.verdict_allows_arm("READY") is True
+    assert fidelity.verdict_allows_arm("READY WITH NOTES") is True
+
+
+def test_verdict_allows_arm_rejects_failing_and_missing():
+    """A body of `return bool(verdict)` would arm NOT READY and INDETERMINATE; this fails it."""
+    for v in ("NOT READY", None, "", "INDETERMINATE", "ready"):
+        assert fidelity.verdict_allows_arm(v) is False, v
+
+
+def test_sticky_arming_verdict_round_trips_compose_sticky(tmp_path):
+    for i, v in enumerate(("READY", "READY WITH NOTES", "NOT READY")):
+        one = tmp_path / f"v1-{i}"
+        one.mkdir()
+        body = sticky_shapes.render_sticky(_armed_inputs(one, v))
+        assert fidelity.sticky_arming_verdict(body) == v, body.splitlines()[-3:]
+        two = tmp_path / f"v2-{i}"
+        two.mkdir()
+        body = sticky_shapes.render_sticky(_armed_inputs(two, "NOT READY", v))
+        assert fidelity.sticky_arming_verdict(body) == v, body.splitlines()[-3:]
+
+
+def test_sticky_arming_verdict_reads_pr3267_fixture():
+    path = os.path.join(REPO_ROOT, "bin", "fixtures", "review-shared",
+                        "post-plan-sticky-pr3267-v2.json")
+    with open(path, encoding="utf-8") as fh:
+        comments = json.load(fh)["comments"]
+    body = [c["body"] for c in comments if fidelity.STICKY_MARKER in c["body"]][-1]
+    assert fidelity.sticky_arming_verdict(body) == "READY WITH NOTES"
+
+
+def test_sticky_arming_verdict_legacy_with_notes_prefix():
+    body = _terminal_body("READY WITH NOTES ... the compiled harness remediates only NOT READY")
+    assert fidelity.sticky_arming_verdict(body) == "READY WITH NOTES"
+
+
+def test_sticky_arming_verdict_near_miss_returns_none():
+    for line in ("None of these READY checks ran", "Not ready yet", "Verdict: READY",
+                 "READYING"):
+        assert fidelity.sticky_arming_verdict(_terminal_body(line)) is None, line
+
+
+def test_sticky_arming_verdict_uses_last_marker():
+    body = ("NOT READY\n" + fidelity.STICKY_MARKER + "\n\nlater\n\nREADY\n"
+            + fidelity.STICKY_MARKER + "\n")
+    assert fidelity.sticky_arming_verdict(body) == "READY"
+    assert fidelity.sticky_arming_verdict("READY\nno marker here\n") is None
+    assert fidelity.sticky_arming_verdict(None) is None
+
+
+def test_sticky_arming_verdict_held_marker_returns_none(tmp_path):
+    body = sticky_shapes.render_sticky(_armed_inputs(tmp_path, "READY"))
+    assert fidelity.sticky_arming_verdict(body) == "READY"
+    lines = body.splitlines()
+    lines.insert(1, fidelity.ARM_HELD_MARKER)
+    assert fidelity.sticky_arming_verdict("\n".join(lines) + "\n") is None
+
+
+def test_sticky_arming_verdict_survives_red_ci_mark(tmp_path):
+    body = sticky_shapes.render_sticky(_armed_inputs(tmp_path, "READY"))
+    assert runner.RED_CI_STICKY_ANCHOR in body.splitlines()
+    written: list[str] = []
+    gh = types.SimpleNamespace(pr_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b) or "1")
+    runner._red_ci_mark_sticky(gh, lambda m: None, 7, "### Red CI\n\nci-fix pushed abc")
+    assert len(written) == 1 and "ci-fix pushed abc" in written[0]
+    assert fidelity.sticky_arming_verdict(written[0]) == "READY"
+
+
+# ---------------------------------------------------------------------------
+# 9. `_arm_open_pr`, `_selected_verdict` and the declined-arm sticky rewrite
+# ---------------------------------------------------------------------------
+
+class _ArmGh:
+    def __init__(self, *, armed=False, sticky=None, disarm_raises=False):
+        self.armed, self.sticky, self.disarm_raises = armed, sticky, disarm_raises
+        self.merges: list[int] = []
+        self.disarms: list[int] = []
+        self.stickies: list[str] = []
+
+    def pr_auto_merge_armed(self, pr): return self.armed
+    def pr_merge_auto(self, pr): self.merges.append(pr)
+    def pr_arm_sticky_body(self, pr): return self.sticky
+
+    def pr_disable_auto_merge(self, pr):
+        if self.disarm_raises:
+            raise RuntimeError("gh down")
+        self.disarms.append(pr)
+
+    def pr_sticky_verdict(self, pr, body):
+        self.stickies.append(body)
+        return "1"
+
+
+def _arm(gh, verdict, source="verdict-1"):
+    lines: list[str] = []
+    ok = runner._arm_open_pr(gh, 7, lines.append, verdict=verdict, source=source)
+    return ok, "\n".join(lines)
+
+
+def test_arm_open_pr_holds_on_not_ready_and_logs_verdict():
+    gh = _ArmGh()
+    ok, log = _arm(gh, "NOT READY")
+    assert ok is False and gh.merges == []
+    assert "plan-fidelity verdict NOT READY" in log
+
+
+def test_arm_open_pr_holds_on_missing_verdict():
+    gh = _ArmGh()
+    ok, log = _arm(gh, None)
+    assert ok is False and gh.merges == []
+    assert "plan-fidelity verdict none" in log
+
+
+def test_arm_open_pr_arms_on_ready_with_notes():
+    gh = _ArmGh()
+    ok, log = _arm(gh, "READY WITH NOTES")
+    assert ok is True and gh.merges == [7]
+    assert "ARMED" in log
+
+
+def test_arm_open_pr_disarms_armed_pr_on_failing_verdict():
+    gh = _ArmGh(armed=True)
+    ok, _ = _arm(gh, "NOT READY")
+    assert ok is False and gh.disarms == [7] and gh.merges == []
+
+
+def test_arm_open_pr_never_raises_on_disarm_failure():
+    gh = _ArmGh(armed=True, disarm_raises=True)
+    ok, log = _arm(gh, "NOT READY")
+    assert ok is False
+    assert "disarm FAILED" in log
+
+
+def _sel(fid, head_tree):
+    res = RunResult(terminal=TerminalState.FAILED)
+    res.fidelity = fid
+    return runner._selected_verdict(res, types.SimpleNamespace(head_tree=lambda: head_tree))
+
+
+def test_selected_verdict_rereview_replaces_verdict_1():
+    v, src = _sel({"verdict_1": "NOT READY", "verdict_2": "READY",
+                   "reviewed_tree_2": "t" * 40}, "t" * 40)
+    assert (v, src) == ("READY", "verdict-2")
+
+
+def test_selected_verdict_failing_rereview_on_stale_tree_holds():
+    v, src = _sel({"verdict_1": "READY", "verdict_2": "NOT READY",
+                   "reviewed_tree_2": "t" * 40}, "u" * 40)
+    assert (v, src) == ("NOT READY", "verdict-2")
+
+
+def _passing_sticky_with_record(tmp_path):
+    inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
+    body = sticky_shapes.render_sticky(inputs)
+    assert "· auto-merge armed" in body
+    assert "<!-- pr-ready-holds:" in body
+    return body
+
+
+def test_decline_rewrites_passing_sticky(tmp_path):
+    gh = _ArmGh(sticky=_passing_sticky_with_record(tmp_path))
+    ok, _ = _arm(gh, "NOT READY")
+    assert ok is False and len(gh.stickies) == 1
+    new = gh.stickies[0]
+    assert "· auto-merge held" in new and "· auto-merge armed" not in new
+    assert fidelity.ARM_HELD_MARKER in new.splitlines()
+    assert "<!-- pr-ready-holds:" not in new
+    assert fidelity.sticky_arming_verdict(new) is None
+
+
+def test_decline_leaves_non_passing_sticky_untouched(tmp_path):
+    inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="NOT READY", v2=None)
+    for sticky in (sticky_shapes.render_sticky(inputs), None):
+        gh = _ArmGh(sticky=sticky)
+        ok, _ = _arm(gh, "NOT READY")
+        assert ok is False and gh.stickies == []
+
+
+def test_compose_sticky_holds_record_only_on_passing_verdict(tmp_path):
+    for i, (selected, want) in enumerate((("READY", True), ("NOT READY", False),
+                                          (None, False))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        inputs = sticky_shapes.pr3267_inputs(d, v1="READY", v2=None)
+        inputs["fid"]["selected"] = selected
+        body = sticky_shapes.render_sticky(inputs)
+        assert ("<!-- pr-ready-holds:" in body) is want, selected
+
+
+def test_compose_sticky_banner_held_on_not_ready(tmp_path):
+    for i, (selected, word) in enumerate((("NOT READY", "held"), ("READY", "armed"))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        inputs = sticky_shapes.pr3267_inputs(d, v1="READY", v2=None)
+        inputs["fid"]["selected"] = selected
+        body = sticky_shapes.render_sticky(inputs)
+        assert f"auto-merge {word}" in body, selected
+        other = "armed" if word == "held" else "held"
+        assert f"auto-merge {other}" not in body, selected

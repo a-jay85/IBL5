@@ -49,7 +49,12 @@
 #                             worktree; the coordinator resumes it, so nothing to do and
 #                             --arm skips it
 #  11. UNCLEARED              no Manual-Testing section (fail-closed; never armed)
-#  12. ARMABLE                CLEARED + an armable merge-state (mergeable, or
+#  12. VERDICT-HELD           the latest `<!-- pr-ready-verdict -->` sticky is NOT READY,
+#                             lacks the `· auto-merge armed` banner, is absent, or
+#                             could not be read; --arm never arms it. HOLDS shows
+#                             `verdict:not-ready`, `verdict-hold:undecided`,
+#                             `verdict:unreadable`, `verdict:none` or `verdict:fetch-failed`
+#  13. ARMABLE                CLEARED + an armable merge-state (mergeable, or
 #                             BEHIND) + all required checks green on the current
 #                             head
 #
@@ -811,6 +816,11 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     comments_status=ok
     comments_json="$($GH_API_CMD "repos/$SLUG/issues/$num/comments" --paginate 2>/dev/null)" \
         || comments_status=failed
+    trusted_json="$(printf '%s' "$comments_json" | jq -c -s '[ .[][]?
+        | select(.author_association == "OWNER" or .author_association == "MEMBER"
+                 or .author_association == "COLLABORATOR") ]' 2>/dev/null || true)"
+    sticky="$(printf '%s' "$trusted_json" | hp_pick_sticky || true)"
+    verdict_holds="$(hp_verdict_holds "$sticky" "$comments_status")"
 
     held_body=0
     if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
@@ -860,6 +870,9 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         bucket="PAUSED"; action="none — post-plan paused by usage gate"
     elif [ "$clearance" = "UNKNOWN" ]; then
         bucket="UNCLEARED"; action="human review (no clearance)"
+    elif [ -n "$verdict_holds" ]; then
+        # The latest pr-ready-verdict sticky holds (or cannot be read): never arm.
+        bucket="VERDICT-HELD"; action="re-run post-plan (sticky verdict holds)"
     elif [ "$clearance" = "CLEARED" ] && mss_armable "$mss" && [ "$armable_checks_green" = "1" ]; then
         bucket="ARMABLE"
         if [ "$mss" = "BEHIND" ]; then
@@ -892,6 +905,9 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     holds="${holds% }"
     if [ -z "$holds" ]; then holds="-"; fi
     row_holds="$holds"
+    if [ -n "$verdict_holds" ]; then
+        if [ "$row_holds" = "-" ]; then row_holds="$verdict_holds"; else row_holds="$row_holds $verdict_holds"; fi
+    fi
 
     if [ "$STUCK" = "1" ]; then
         stuck_author="$(jq -r '.author.login // ""' <<< "$PR")"

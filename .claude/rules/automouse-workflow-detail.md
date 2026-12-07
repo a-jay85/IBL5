@@ -1,6 +1,6 @@
 ---
 description: Automouse workflow detail. The plan autonomy contract (stop_condition and evidence frontmatter), the cost ledger columns, environmental stops and attempt refunds, and the delegate effort trial. Companion to automouse-workflow.md; attaches on the same paths.
-last_verified: 2026-12-03
+last_verified: 2026-12-06
 paths: "bin/automouse/**"
 ---
 
@@ -19,7 +19,7 @@ Two **optional** line-1 fields let a plan declare *when it is done*, so `/post-p
 
 **`evidence:`** is a **single line** (not a YAML block list) of comma-separated repo-relative path tokens. Surrounding whitespace is ignored. It needs **one token minimum**, and each token must appear in the PR's changed-file list at post-plan time. Name the **deliverable artifacts**, never Verification Matrix rows.
 
-**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. `auto_merge: false` holds no merge. Only required checks, plus human-signoff on UI diffs, hold a PR.
+**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. `auto_merge: false` holds no merge. A NOT READY or missing plan-fidelity verdict leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a PR.
 
 **Malformed values fail at authoring time**, before a run is spent. `bin/check-plan` `[K]` names the specific defect. Unknown keys stay **silently ignored**. This adds two *recognised* keys and no reject-unknown-key rule.
 

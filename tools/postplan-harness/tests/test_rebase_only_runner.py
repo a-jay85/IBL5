@@ -559,3 +559,127 @@ def test_red_ci_rescue_ineligible_runs_full_path(tmp_path, dm, push, sentinel, m
     except HarnessError:
         pass
     assert sentinel == [1]
+
+
+# --- Arming: the last sticky verdict, then a review of the master overlap ------------------
+
+def _sticky_body(tmp_path, name, **kw):
+    import sticky_shapes
+    d = tmp_path / name
+    d.mkdir()
+    return sticky_shapes.render_sticky(sticky_shapes.pr3267_inputs(d, **kw))
+
+
+@pytest.fixture
+def ro_arm(monkeypatch):
+    """Point the recording gh at a chosen sticky body and stub the overlap and review."""
+    from harness.adapters.ghad import RecordingGh
+    st = types.SimpleNamespace(sticky=None, overlap=([], ""), overlap_raises=False,
+                               findings=[], degraded=[], overlap_calls=0, review_calls=[])
+    monkeypatch.setattr(RecordingGh, "pr_arm_sticky_body", lambda self, pr: st.sticky)
+
+    def fake_overlap(worktree, pre_head, target):
+        st.overlap_calls += 1
+        if st.overlap_raises:
+            raise subprocess.CalledProcessError(128, ["git", "merge-base"])
+        return st.overlap
+
+    def fake_review(review_phase, meta, cls, plan, delta, keep_f, keep_s, log, **kw):
+        st.review_calls.append({"delta": list(delta), **kw})
+        return list(st.findings), {}, [], list(st.degraded)
+    monkeypatch.setattr(runner, "_rebase_overlap", fake_overlap)
+    monkeypatch.setattr(runner, "_interdiff_review", fake_review)
+    real_gate = runner._rebase_only_gate
+
+    def gate_with_pr(*a, **k):
+        # A non-live run has no PR, and `_arm_open_pr` is a no-op without one.
+        ok, why, pr, hold = real_gate(*a, **k)
+        return ok, why, (4242 if ok else pr), hold
+    monkeypatch.setattr(runner, "_rebase_only_gate", gate_with_pr)
+    return st
+
+
+def _ro_run(tmp_path, ro_arm, sticky):
+    wt = _real_repo(tmp_path)
+    plans, _plan, _fp = _seed_live(tmp_path, wt, [7, 8])
+    ro_arm.sticky = sticky
+    res, _ledger, out = _run(tmp_path, wt, plans=plans)
+    assert res.terminal == TerminalState.REBASED_HELD
+    return res, out
+
+
+def _audit_text(out):
+    return "\n".join(p.read_text(errors="replace") for p in out.rglob("*") if p.is_file())
+
+
+def test_rebase_only_arms_on_passing_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    bodies = {"ready": _sticky_body(tmp_path, "s1", v1="READY", v2=None),
+              "rereview": _sticky_body(tmp_path, "s2", v1="NOT READY", v2="READY WITH NOTES")}
+    assert "(re-review)" in bodies["rereview"]
+    for name, body in bodies.items():
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        res, out = _ro_run(run_dir, ro_arm, body)
+        assert _actions(out).count("pr_merge_auto") == 1, name
+        assert res.rebase_only["armed"] is True, name
+
+
+def test_rebase_only_holds_on_not_ready_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    body = _sticky_body(tmp_path, "s", v1="NOT READY", v2=None)
+    res, out = _ro_run(tmp_path, ro_arm, body)
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["armed"] is False
+    assert "plan-fidelity verdict NOT READY (last sticky)" in _audit_text(out)
+
+
+def test_rebase_only_holds_without_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    res, out = _ro_run(tmp_path, ro_arm, None)
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["armed"] is False
+    assert "plan-fidelity verdict none (last sticky)" in _audit_text(out)
+
+
+def _important():
+    from harness.state import Finding
+    return Finding(source="code-review", agent="A", path="feature/work.txt", line=1,
+                   body="broken", severity_hint="important")
+
+
+def test_rebase_only_holds_on_important_overlap_finding(tmp_path, dm, push, sentinel, ro_arm):
+    ro_arm.overlap = (["feature/work.txt"], "MASTER DIFF")
+    ro_arm.findings = [_important()]
+    res, out = _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="READY", v2=None))
+    assert len(ro_arm.review_calls) == 1
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["armed"] is False
+    assert "found 1 important finding(s)" in _audit_text(out)
+
+
+def test_rebase_only_holds_on_degraded_overlap_review(tmp_path, dm, push, sentinel, ro_arm):
+    ro_arm.overlap_raises = True
+    res, out = _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="READY", v2=None))
+    assert "pr_merge_auto" not in _actions(out)
+    assert res.rebase_only["interdiff"]["degraded"] is True
+    assert "overlap review degraded" in _audit_text(out)
+
+
+def test_rebase_only_skips_review_on_failing_sticky(tmp_path, dm, push, sentinel, ro_arm):
+    ro_arm.overlap = (["feature/work.txt"], "MASTER DIFF")
+    _res, out = _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="NOT READY", v2=None))
+    assert ro_arm.overlap_calls == 0 and ro_arm.review_calls == []
+    assert "pr_merge_auto" not in _actions(out)
+
+
+def test_rebase_only_skips_review_without_overlap(tmp_path, dm, push, sentinel, ro_arm):
+    res, out = _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="READY", v2=None))
+    assert ro_arm.overlap_calls == 1 and ro_arm.review_calls == []
+    assert res.rebase_only["interdiff"]["degraded"] is False
+    assert _actions(out).count("pr_merge_auto") == 1
+
+
+def test_rebase_only_passes_master_context(tmp_path, dm, push, sentinel, ro_arm):
+    ro_arm.overlap = (["feature/work.txt"], "MASTER DIFF FOR work.txt")
+    _ro_run(tmp_path, ro_arm, _sticky_body(tmp_path, "s", v1="READY", v2=None))
+    assert len(ro_arm.review_calls) == 1
+    assert ro_arm.review_calls[0]["master_context"] == "MASTER DIFF FOR work.txt"
+    assert ro_arm.review_calls[0]["delta"] == ["feature/work.txt"]

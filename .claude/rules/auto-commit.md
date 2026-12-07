@@ -1,6 +1,6 @@
 ---
-description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed on open, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-03
+description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only on a passing plan-fidelity verdict, required checks decide, UI diffs wait for human-approved).
+last_verified: 2026-12-06
 ---
 
 # Auto-Commit
@@ -23,6 +23,6 @@ Docs, PR bodies, and chat replies pass `bin/check-prose` (`.claude/rules/prose-s
 
 ## Merging
 
-Post-plan arms auto-merge on every PR it opens, and the required checks decide the merge. List them with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`. A UI diff also waits for the `human-approved` label.
+Post-plan arms auto-merge only when the PR's plan-fidelity verdict is READY or READY WITH NOTES. A NOT READY or missing verdict leaves the PR unarmed and held for the owner. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
 When the owner approves a non-UI PR, run `gh pr merge <N> --squash --auto`. For a UI PR, add the `human-approved` label as well.

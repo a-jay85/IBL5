@@ -39,6 +39,8 @@ _RUN_LINK = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 _IN_PROGRESS = re.compile(r"\b(run|job) \d+ is still in progress\b")
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 JOB_LOG_MAX_LINES = 400
+# Header label for a finished run's `gh run view --log-failed` body (trim_job_log).
+FINISHED_LOG_LABEL = "failed step from gh run view --log-failed"
 # Check-run states that mean the linked job finished red. Any other non-empty state
 # (queued, running, or passed on a rerun) means the red may be superseded.
 _RED_STATES = ("FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR")
@@ -139,13 +141,15 @@ def log_in_progress(text: str) -> str | None:
     return None
 
 
-def trim_job_log(raw: str, max_lines: int = JOB_LOG_MAX_LINES) -> str:
+def trim_job_log(raw: str, max_lines: int = JOB_LOG_MAX_LINES,
+                 label: str = "raw jobs API log") -> str:
     """The failed step of a raw jobs-API log. Strips ANSI escapes, keeps from the last
     `##[group]` line at or before the first `##[error]` line to the end (the whole log
     when no line has `##[error]`), then the last `max_lines` lines, under a header
     naming the kept range. When that tail cap would drop the first `##[error]` (later
     steps made the log long), the window instead ends a quarter of `max_lines` after
-    that error, so the model still sees the failure."""
+    that error, so the model still sees the failure.
+    `label` names the source in the header; the default keeps the jobs-API header."""
     lines = _ANSI.sub("", raw or "").splitlines()
     start = 0
     first_err = next((i for i, ln in enumerate(lines) if "##[error]" in ln), None)
@@ -157,7 +161,7 @@ def trim_job_log(raw: str, max_lines: int = JOB_LOG_MAX_LINES) -> str:
         end = min(len(lines), first_err + max_lines // 4 + 1)
         start = max(0, end - max_lines)
     kept = lines[start:end]
-    header = f"(raw jobs API log: lines {start + 1}-{start + len(kept)} of {len(lines)})"
+    header = f"({label}: lines {start + 1}-{start + len(kept)} of {len(lines)})"
     return "\n".join([header, *kept]) + "\n"
 
 
@@ -226,15 +230,20 @@ def ci_fix_denied_edits(paths: list[str]) -> list[str]:
 
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
-                  proposal_path: str = "", rules_carveout: tuple[str, ...] = ()) -> str:
+                  proposal_path: str = "", rules_carveout: tuple[str, ...] = (),
+                  full_log_paths: dict[str, str] | None = None) -> str:
     """Build the Opus prompt for a CI fix attempt."""
     lines = [
         f"Fix the failing CI checks for PR #{pr_number}.",
         "",
         "Failing checks and their log files:",
     ]
+    full = full_log_paths or {}
     for name in names:
-        if name in log_paths:
+        if name in log_paths and name in full:
+            lines.append(f"  - {name}: {log_paths[name]} (trimmed to the failed step; "
+                         f"full log: {full[name]})")
+        elif name in log_paths:
             lines.append(f"  - {name}: {log_paths[name]}")
         else:
             lines.append(f"  - {name}: (no Actions log: third-party check)")

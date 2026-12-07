@@ -542,7 +542,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 git, gh, slug, worktree, out_dir, live, state_dir, mode, log, plan=plan)
             if ok:
                 return _rebase_only(res, git, gh, ro_pr, ro_hold, worktree, diff, log, out_dir,
-                                    slug=slug, live=live, state_dir=state_dir, plan=plan)
+                                    slug=slug, live=live, state_dir=state_dir, plan=plan,
+                                    llm=llm)
 
         if red_ci_rescue:
             ok, why, rc_pr, rc_hold, _rc_fp = _red_ci_rescue_gate(
@@ -1418,9 +1419,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _file_unfixed_findings(gh, res, inputs, pr, log)
             _write_golden_change_line(gh, git, inputs, pr, log)
         if pr:
-            # Post-plan arms every PR it opens. `decision` stays an advisory record:
-            # required CI checks (and human-signoff for a UI diff) decide the merge.
-            gh.pr_merge_auto(pr)
+            # Arm only on a passing plan-fidelity verdict. `decision` stays an advisory
+            # record; required CI checks (and human-signoff for a UI diff) decide the merge.
+            sel_v, sel_src = _selected_verdict(res, git)
+            _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src)
         state.checkpoint("arm", res)
 
         if res.degraded_agents:
@@ -1465,8 +1467,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # Phase 7 fix loop: runs after Phase 6.5 arming has executed. `_ci_fix_loop` never
         # reads or writes `decision`. Its `before_push` hook disarms the PR, so nothing
-        # merges between a fix push and its CI run. `_rearm_after_ci_fix` re-arms it, and
-        # `_arm_open_pr` re-arms a run whose fix loop ends red. `_rearm_after_ci_fix`
+        # merges between a fix push and its CI run. `_rearm_after_ci_fix` and the final
+        # `_arm_open_pr` re-arm it only on a passing plan-fidelity verdict. `_rearm_after_ci_fix`
         # is the only place Phase 7 may replace `decision`. Replay enters only when the fixture scripts the
         # re-watches, so every legacy red-CI fixture keeps its pass-through.
         fix_loop_ran = False
@@ -1525,8 +1527,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
 
-        # A run whose fix loop ends red, or whose re-arm refused, still ends armed.
-        arm_ok = _arm_open_pr(gh, pr, log) is not False
+        # Final arm: re-arm only on a passing plan-fidelity verdict for the current head
+        # tree, including a re-review the fix loop produced. A held PR ends SHIPPED_HELD.
+        sel_v, sel_src = _selected_verdict(res, git)
+        arm_ok = _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src)
         res.terminal = _compute_terminal(res, bool(pr) and arm_ok)
 
         # ---- Phase 10: preview environment ------------------------------
@@ -3212,16 +3216,21 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         new.llm_safety_holds = verdict["holds"]
     nd = evaluate(new)
     res.arm = nd
-    log("phase7 re-arm: " + ("ARMED" if nd.armed else
+    log("phase7 re-arm advisory: " + ("ARMED" if nd.armed else
                              "HELD — " + "; ".join(f"({c.number}) {c.reason or c.name}"
                                                    for c in nd.holds)))
     res.rearm = {"outcome": "armed" if nd.armed else "held", "post_fix_meta_rc": rc,
                  "holds": [c.number for c in nd.holds]}
+    sel_v, sel_src = _selected_verdict(res, git)
+    if isinstance(res.fidelity, dict):
+        res.fidelity["selected"], res.fidelity["selected_source"] = sel_v, sel_src
     if callable(post_sticky):
         post_sticky(nd, f"CI: green after Phase 7 fix loop on {(sha or '')[:8]}; "
                         "review notes re-evaluated on the reviewed tree", "phase7 re-arm")
-    # The holds above are advisory; the fix push disarmed the PR, so arm it again.
-    gh.pr_merge_auto(pr)          # AFTER the sticky re-post: merge-digest-notify reads the last marker
+    # The holds above are advisory. The fix push disarmed the PR; re-arm it only on a
+    # passing plan-fidelity verdict for the current head tree. AFTER the sticky re-post:
+    # merge-digest-notify reads the last marker.
+    res.rearm["armed"] = _arm_open_pr(gh, pr, log, verdict=sel_v, source=sel_src)
     state.checkpoint("arm", res)
     return nd
 
@@ -3333,14 +3342,68 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
     return True
 
 
-def _arm_open_pr(gh, pr, log) -> bool:
-    """Final arm: a run that opened a PR ends armed, even when its CI fix loop ends red.
+def _selected_verdict(res, git) -> tuple[str | None, str]:
+    """The plan-fidelity verdict that gates arming for the current head tree.
 
-    No-op without a PR or when the adapter already reports the PR armed. A failed arm
-    logs and never raises. Returns False only when the arm call failed.
+    A failing re-review (verdict 2) holds even after later commits moved the tree past
+    the tree it reviewed: the newest review evidence wins over an older pass.
+    """
+    fid = res.fidelity if isinstance(res.fidelity, dict) else {}
+    v2 = fid.get("verdict_2")
+    if v2 is not None and not fidelity.verdict_allows_arm(v2):
+        return v2, "verdict-2"
+    try:
+        return select_fidelity_verdict(fid.get("verdict_1"), v2,
+                                       fid.get("reviewed_tree_2"), git.head_tree())
+    except Exception as exc:  # arming must never crash a finished run
+        return None, f"selection failed ({type(exc).__name__})"
+
+
+def _mark_sticky_held(gh, pr, log, reason: str) -> None:
+    """Rewrite a sticky that still reads as passing, so no later reader arms from it.
+
+    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
+    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    """
+    try:
+        body = gh.pr_arm_sticky_body(pr)
+        if not fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(body)):
+            return
+        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")]
+        at = next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
+        if at >= 0:
+            lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
+        lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _decline_arm(gh, pr, log, reason: str) -> bool:
+    """Leave the PR unarmed: log why, disarm a PR an earlier run armed. Never raises."""
+    log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
+    armed = getattr(gh, "pr_auto_merge_armed", None)
+    try:
+        if callable(armed) and armed(pr):
+            gh.pr_disable_auto_merge(pr)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: disarm FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
+    _mark_sticky_held(gh, pr, log, reason)
+    return False
+
+
+def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str) -> bool:
+    """Arm the PR only on a passing plan-fidelity verdict (READY or READY WITH NOTES).
+
+    No-op without a PR. A failing or missing verdict declines through `_decline_arm`.
+    Returns True when armed or already armed; False when held or the arm call failed.
+    Never raises.
     """
     if not pr:
         return True
+    if not fidelity.verdict_allows_arm(verdict):
+        return _decline_arm(gh, pr, log, f"plan-fidelity verdict {verdict or 'none'} "
+                                         f"({source}) does not allow arming")
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
         if callable(armed) and armed(pr):
@@ -3349,6 +3412,7 @@ def _arm_open_pr(gh, pr, log) -> bool:
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 final arm: FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
         return False
+    log(f"arm: ARMED PR #{pr} on plan-fidelity verdict {verdict} ({source})")
     return True
 
 
@@ -4641,13 +4705,15 @@ def _prefire_review_body(args, *, llm, state_dir: str | None, out_dir: str | Non
     return 1 if findings else 0  # prefire-exit
 
 def _interdiff_review(review_phase, meta, cls, plan, delta, keep_findings, keep_scored, log,
-                      security_model=None):
+                      security_model=None, master_context=""):
     sub = dataclasses.replace(cls, filtered_diff=reviewcache.subset_diff(cls.filtered_diff, delta))
-    if security_model is None:
-        findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings)
-    else:
-        findings, gates, scored, degraded = review_phase.run(
-            meta, sub, plan, reused=keep_findings, security_model=security_model)
+    kw = {}
+    if security_model is not None:
+        kw["security_model"] = security_model
+    if master_context:
+        kw["master_context"] = master_context
+    findings, gates, scored, degraded = review_phase.run(meta, sub, plan, reused=keep_findings,
+                                                         **kw)
     log(f"reviewcache: interdiff reviewed {len(delta)} file(s), merged {len(keep_findings)} reused finding(s)")
     return (keep_findings + findings, gates, keep_scored + scored, degraded)
 
@@ -6034,14 +6100,64 @@ def _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, *, slug,
         except Exception as e:  # noqa: BLE001 - a missed refresh only costs one full run
             log(f"phase2 rebase-only: record refresh failed ({e!r}); next cycle runs full")
     log(f"phase2 rebase-only: record_refreshed={refreshed}")
+    try:
+        target = _merge_target(git)
+    except Exception as exc:  # noqa: BLE001 - the overlap review then holds as degraded
+        log(f"phase2 rebase-only: merge target unread ({type(exc).__name__})")
+        target = ""
     return {"eligible": True, "hold": hold, "pre_patch_id": pre_pid,
             "post_patch_id": post_pid, "pushed": pushed, "noop": noop,
-            "record_refreshed": refreshed, "rebase_line": rebase_line}
+            "record_refreshed": refreshed, "rebase_line": rebase_line,
+            "pre_head": pre_head, "target": target}
+
+
+def _sticky_gate_verdict(gh, pr, log) -> str | None:
+    """Verdict on the PR's last harness-posted sticky, for paths that run no review.
+
+    None on any read failure, a foreign-author sticky, or an unrecognized terminal line.
+    """
+    try:
+        return fidelity.sticky_arming_verdict(gh.pr_arm_sticky_body(pr))
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky read FAILED for PR #{pr} ({type(exc).__name__})")
+        return None
+
+
+def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
+    """Files both the PR and the master commits a rebase pulled in changed, and master's
+    diff for them. Raises on a git failure; the caller holds on that."""
+    def run(*args):
+        return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
+                              check=True).stdout
+    old_base = run("merge-base", pre_head, target).strip()
+    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
+    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
+    files = sorted(master_files & pr_files)
+    master_diff = run("diff", old_base, target, "--", *files) if files else ""
+    return files, master_diff
+
+
+def _rebase_overlap_review(git, gh, llm, worktree, plan, ro, log) -> dict:
+    """Review the overlap files with master's change as context. Never raises."""
+    if not ro.get("pushed"):
+        return {"files": [], "important": 0, "degraded": False,
+                "skipped": "push did not land"}
+    try:
+        if not ro.get("pre_head") or not ro.get("target"):
+            raise HarnessError("rebase-overlap", "rebase base unknown")
+        files, master_diff = _rebase_overlap(worktree, ro["pre_head"], ro["target"])
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"phase2 rebase-only: overlap review FAILED ({type(exc).__name__})")
+        return {"files": [], "important": 0, "degraded": True, "skipped": None}
+    return _delta_files_review(git, gh, llm, worktree, plan, files, log, tag="rebase-only",
+                               master_context=master_diff)
 
 
 def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, live, state_dir,
-                 plan):
-    """Merge origin/master, push, arm, and stop: no review, no sticky."""
+                 plan, llm=None):
+    """Merge origin/master, push, and stop. Arms only when the last sticky verdict passes
+    and a review of the files both the PR and the new master commits changed finds
+    nothing important. Posts no sticky."""
     ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
                            live=live, state_dir=state_dir, plan=plan)
     res.pr_number = pr
@@ -6049,7 +6165,19 @@ def _rebase_only(res, git, gh, pr, hold, worktree, diff, log, out_dir, *, slug, 
     log(f"phase2 rebase-only: {ro['rebase_line']}; pushed={ro['pushed']} noop={ro['noop']} "
         f"patch_id_unchanged={bool(ro['pre_patch_id']) and ro['pre_patch_id'] == ro['post_patch_id']}")
     res.terminal = TerminalState.REBASED_HELD
-    _arm_open_pr(gh, pr, log)
+    ro["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
+    if not fidelity.verdict_allows_arm(ro["arm_verdict"]):
+        ro["armed"] = _arm_open_pr(gh, pr, log, verdict=ro["arm_verdict"], source="last sticky")
+    else:
+        ro["interdiff"] = _rebase_overlap_review(git, gh, llm, worktree, plan, ro, log)
+        if ro["interdiff"]["degraded"] or ro["interdiff"]["important"]:
+            ro["armed"] = _decline_arm(
+                gh, pr, log, "rebase-only overlap review "
+                + ("degraded" if ro["interdiff"]["degraded"]
+                   else f"found {ro['interdiff']['important']} important finding(s)"))
+        else:
+            ro["armed"] = _arm_open_pr(gh, pr, log, verdict=ro["arm_verdict"],
+                                       source="last sticky")
     return _finish(res, out_dir)
 
 
@@ -6223,11 +6351,76 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
         log("phase7 red-ci-rescue: DM not sent")
 
 
+def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag,
+                        master_context="") -> dict:
+    """Review only `files` of the current PR diff, for paths that skip the full review.
+
+    Returns {"files", "important", "degraded", "skipped"}. Any finding whose severity hint
+    is not "nit" counts as important. Never raises: a failure returns degraded=True.
+    """
+    out = {"files": sorted(files or []), "important": 0, "degraded": False, "skipped": None}
+    if not out["files"]:
+        out["skipped"] = "no files to review"
+        return out
+    try:
+        review = _review_base(git, log, tag)
+        all_files = git.changed_files() if review.parent is None else git.changed_files(review.ref)
+        diff = git.diff_vs_base() if review.parent is None else git.diff_vs_base(review.ref)
+        meta = gh.pr_meta() or {}
+        cls = classify(all_files, diff, git.modified_files())
+        if not reviewcache.subset_diff(cls.filtered_diff, out["files"]):
+            out["skipped"] = "delta only in filtered-out files"
+            log(f"phase7 {tag}: delta lives only in filtered-out files; no review")
+            return out
+        review_phase = _review_phase_for(llm, gh, {}, meta, log, worktree=worktree)
+        findings, _gates, _scored, degraded = _interdiff_review(
+            review_phase, meta, cls, plan, out["files"], [], [], log,
+            master_context=master_context)
+        out["important"] = sum(1 for f in findings
+                               if getattr(f, "severity_hint", "important") != "nit")
+        out["degraded"] = bool(degraded)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"phase7 {tag}: interdiff review FAILED ({type(exc).__name__})")
+        out["degraded"] = True
+    log(f"phase7 {tag}: interdiff review of {len(out['files'])} file(s): "
+        f"important={out['important']} degraded={out['degraded']}")
+    return out
+
+
+def _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, log) -> dict:
+    """Review the files the pushed CI-fix commits changed. Never raises.
+
+    `commits` holds `_first_parent_commits` lines (`<short sha> <subject>`). No pushed
+    commit means the PR's tree carries no unreviewed change. The unknown-list placeholder
+    holds. `diff-tree` without `-m` prints nothing for a merge commit, so a master merge
+    adds no files.
+    """
+    if not commits:
+        return {"files": [], "important": 0, "degraded": False,
+                "skipped": "no pushed ci-fix commits"}
+    try:
+        if RED_CI_COMMITS_UNKNOWN in commits:
+            raise HarnessError("rescue-interdiff", "ci-fix commit list unavailable")
+        files: set[str] = set()
+        for line in commits:
+            sha = line.split()[0]
+            files.update(filter(None, subprocess.run(
+                ["git", "-C", worktree or ".", "diff-tree", "-z", "--no-commit-id",
+                 "--name-only", "-r", sha],
+                capture_output=True, text=True, check=True, timeout=60).stdout.split("\0")))
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"phase7 red-ci-rescue: interdiff review FAILED ({type(exc).__name__})")
+        return {"files": [], "important": 0, "degraded": True, "skipped": None}
+    return _delta_files_review(git, gh, llm, worktree, plan, sorted(files), log,
+                               tag="red-ci-rescue")
+
+
 def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *, slug, live,
                    state_dir, plan, mode, fixture, run_started):
     """Rebase and push like rebase-only, wait for CI, and run ci-fix alone when a check
-    other than human-signoff is red after every check settled. Never reviews, never arms;
-    every branch ends REBASED_HELD with its name in res.red_ci_rescue["outcome"]."""
+    other than human-signoff is red after every check settled. After a CI fix it reviews
+    only the fix's changed files and arms only on a passing last sticky verdict with no
+    important finding; every branch ends REBASED_HELD with its name in res.red_ci_rescue["outcome"]."""
     log(f"phase2 red-ci-rescue: prior hold {{{hold}}} is owner-only or human-only; "
         "rebasing, no review")
     ro = _rebase_only_push(git, pr, hold, worktree, diff, log, out_dir, res, slug=slug,
@@ -6299,7 +6492,19 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             cleanup()
         finally:
             _active_rescue_cleanup = None
-    _arm_open_pr(gh, pr, log)  # after the red-CI rescue disarm in cleanup()
+    # After the red-CI rescue disarm in cleanup(): arm only when the last sticky verdict
+    # passes and the interdiff review of the CI fix's files found nothing important.
+    info["arm_verdict"] = _sticky_gate_verdict(gh, pr, log)
+    info["interdiff"] = _rescue_interdiff_review(git, gh, llm, worktree, plan,
+                                                 info["ci_fix_commits"], log)
+    if info["interdiff"]["degraded"] or info["interdiff"]["important"]:
+        info["armed"] = _decline_arm(
+            gh, pr, log, "red-CI rescue interdiff review "
+            + ("degraded" if info["interdiff"]["degraded"]
+               else f"found {info['interdiff']['important']} important finding(s)"))
+    else:
+        info["armed"] = _arm_open_pr(gh, pr, log, verdict=info["arm_verdict"],
+                                     source="last sticky")
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 

@@ -207,6 +207,10 @@ class RecordingGh:
         """
         return self.fixture.get("prior_sticky_body")
 
+    def pr_arm_sticky_body(self, pr: int) -> str | None:
+        """Replay: the arming reader sees the same fixture sticky as `pr_sticky_body`."""
+        return self.fixture.get("prior_sticky_body")
+
     def pr_auto_merge_armed(self, pr: int) -> bool:
         """Replay: the fixture's `auto_merge_armed` flag, default False."""
         return bool(self.fixture.get("auto_merge_armed"))
@@ -738,6 +742,21 @@ class LiveGh(RecordingGh):
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
                       if PR_STICKY_MARKER in (c.get("body") or "")]
         except (AttributeError, TypeError):
+            return None
+        return bodies[0] if len(bodies) == 1 else None
+
+    def pr_arm_sticky_body(self, pr: int) -> str | None:
+        """The sticky body this gh identity posted, or None. For arming only.
+
+        Never touches `_code_review_seen`. Another user's comment is dropped before the
+        exactly-one count, so a forged marker neither arms nor blocks.
+        """
+        try:
+            data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
+            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+                      if PR_STICKY_MARKER in (c.get("body") or "")
+                      and c.get("viewerDidAuthor") is True]
+        except (HarnessError, ValueError, OSError, AttributeError, TypeError):
             return None
         return bodies[0] if len(bodies) == 1 else None
 

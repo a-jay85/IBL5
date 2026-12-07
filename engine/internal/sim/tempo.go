@@ -57,6 +57,69 @@ const (
 	// a-jay85/IBL5-backlog (label: jsb-native)).
 )
 
+// tempoRates holds one team's seven per-game volume rates that the base-time
+// ratio reads.
+type tempoRates struct {
+	FTComposite float64 // free-throw composite rate
+	TwoPA       float64 // 2-point attempt rate
+	ThreePA     float64 // 3-point attempt rate
+	ORB         float64 // offensive rebound rate
+	DRB         float64 // defensive rebound rate
+	STL44       float64 // steal rate, scaled by 44
+	TVR         float64 // turnover rate
+}
+
+// Constants of the base-time ratio, read from the binary's data section.
+const (
+	baseTimeMinutes   = 2880.0 // numerator constant: 48 minutes in seconds
+	baseTimeORBWeight = 0.625
+	baseTimeTermScale = 0.2
+	baseTimeDefWeight = 1.4000000000000001
+	baseTimeArgBScale = 1.25
+	baseTimeDefMult   = 4.0
+)
+
+// computeBaseTime ports the possession-length routine end to end. It returns
+// the per-game possession time and the scale u after the routine's own clamp.
+//
+// The routine clamps u to at most 1.0, then forms a ratio of both teams' rate
+// sums, each term scaled by u. It clamps that ratio to [13, 16], multiplies it
+// by (2 − factor), and falls back to 24.0 when the result is below 1 or above
+// 24. argA and argB are the routine's two stack doubles. Team 2's terms come
+// before team 1's in every sum, matching the routine's addition order. Each
+// product is wrapped in float64() so Go cannot fuse it into an FMA.
+//
+// The live engine does not call this yet. It runs the constant baseTimeMid
+// on the claim above that u is always 0. Capture pl-0018 contradicts that
+// claim: u sits near 1.0 in all 7 records, every ratio lands between 8 and
+// 12.5, and every record returns the 13.0 floor.
+func computeBaseTime(u, argA, argB, factor float64, t1, t2 tempoRates) (pt, uAfter float64) {
+	if u > 1.0 {
+		u = 1.0
+	}
+	d3 := float64(float64((t2.ORB+t1.ORB)*u) * baseTimeORBWeight)
+	d5 := float64(float64(float64(float64((t2.STL44+t2.DRB)*u)*baseTimeTermScale)+
+		float64(float64((t1.STL44+t1.DRB)*u)*baseTimeTermScale)) * baseTimeDefWeight)
+	a := float64(argA * u)
+	d4 := float64(float64((t2.TVR+t2.ThreePA+t2.TwoPA+t2.FTComposite)*u) +
+		float64((t1.TVR+t1.ThreePA+t1.TwoPA+t1.FTComposite)*u))
+	d4 = d4 - float64(float64(argB*u)*baseTimeArgBScale) - float64(a*baseTimeTermScale)
+	num := (baseTimeMinutes - (d3 + d3)) - float64(d5*baseTimeDefMult)
+	den := (d4 + d4) - (((a + a) - d3) - d5)
+	bt := num / den
+	if bt < baseTimeLow {
+		bt = baseTimeLow
+	}
+	if bt > baseTimeHigh {
+		bt = baseTimeHigh
+	}
+	pt = float64((2.0 - factor) * bt)
+	if pt < 1.0 || pt > 24.0 {
+		pt = 24.0
+	}
+	return pt, u
+}
+
 // possessionTime is the integer seconds ONE POSSESSION removes from the game
 // clock. pt = (2.0 − factor) × base_time is the same per-game constant as
 // before (at factor 1.0, pt == base_time; out-of-range pt clamps to the JSB

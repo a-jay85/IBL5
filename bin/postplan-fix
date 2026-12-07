@@ -978,6 +978,7 @@ if [ "$HEADLESS" = 1 ]; then
     if ! BASE_REF="$(branch_base_merge_target "$WT" "$branch")"; then
         echo "postplan-fix: $branch records branch.$branch.iblBase but its base did not resolve." >&2
         echo "  Record the real parent: git config branch.$branch.iblBase <parent-branch>" >&2
+        echo "  Then record the parent tip: bin/burndown-loop unblock-base-done $branch \"\$(git rev-parse origin/<parent-branch>)\" (if refused, pass the parent commit the branch sits on)" >&2
         echo "postplan-fix: headless result=gave-up-base"
         exit 1
     fi
@@ -985,7 +986,15 @@ if [ "$HEADLESS" = 1 ]; then
     BASE_SHA="$(git -C "$WT" rev-parse --verify "$BASE_REF^{commit}")"
     # Replay upstream: bin/lib/branch-base.sh branch_base_replay_upstream, the rule the harness's
     # _replay_upstream also calls (backlog#2025). A stacked branch with no provable tip stops.
-    if ! UPSTREAM="$(branch_base_replay_upstream "$WT" "$branch" "$BASE_REF")"; then
+    UP_RC=0
+    UPSTREAM="$(branch_base_replay_upstream "$WT" "$branch" "$BASE_REF")" || UP_RC=$?
+    # rc 3: stacked with no recorded tip. A merged parent heals to master only on proof (ADR-0330).
+    if [ "$UP_RC" -eq 3 ] && HEAL_LINE="$(branch_base_heal_merged_parent "$WT" "$branch" "$BASE_REF")"; then
+        printf 'postplan-fix: %s\n' "$HEAL_LINE"
+        UP_RC=0
+        UPSTREAM="$(branch_base_replay_upstream "$WT" "$branch" "$BASE_REF")" || UP_RC=$?
+    fi
+    if [ "$UP_RC" -ne 0 ]; then
         echo "postplan-fix: $branch is stacked but its parent tip is unrecorded or not in the branch." >&2
         echo "  Record it: bin/burndown-loop unblock-base-done $branch <parent-commit-it-sits-on>" >&2
         echo "postplan-fix: headless result=gave-up-base"

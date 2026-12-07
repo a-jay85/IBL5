@@ -1,6 +1,7 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
 last_verified: 2026-12-06
+last_verified: 2026-12-07
 ---
 
 # IBL5 Architecture Decision Records
@@ -145,6 +146,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0322](0322-workflow-concurrency-key-gate.md) | Key workflow_run concurrency groups on head SHA and trigger event | Accepted | `bin/check-workflow-concurrency-key` fails a `workflow_run` workflow that cancels in progress on a group not led by the head SHA, and at workflow level also by the trigger event; the `human-signoff` job is allowlisted against its exact group string. |
 | [0323](0323-ci-decides-merges.md) | CI alone decides merges | Accepted | Post-plan arms every PR it opens and review stays advisory. The owner approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards become Meta check steps. |
 | [0327](0327-alert-fix-first.md) | Try a Claude fix before an owner alert | Accepted | `bin/alert-fix` runs a headless Claude on a fixed recipe before a sender's owner alert goes out. The runner's own check decides the outcome, and every dispatcher failure sends the original alert plainly. |
+| [0330](0330-stacked-merged-parent-heal.md) | Heal a stacked branch whose parent PR merged | Accepted | `branch_base_heal_merged_parent` switches a stacked branch with no recorded tip to master when gh shows its parent PR merged and local history shows no parent commit in the branch; any gh failure keeps the ADR-0296 stop. |
 
 ## When an ADR is Required
 

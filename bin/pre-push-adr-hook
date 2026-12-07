@@ -111,8 +111,12 @@ Fetch and rebase before pushing:
   git fetch origin master
   git rebase --onto origin/master "\$(git merge-base HEAD origin/master)"
   git push --force-with-lease="refs/heads/<branch>:\$(git rev-parse origin/<branch>)" origin "HEAD:refs/heads/<branch>"
-If this branch is stacked on another PR, record its real base and retry:
+If this branch is stacked on another PR, record its real base, then the parent
+commit it sits on. Run them in this order: the second is a no-op until the first runs.
   git config branch.$CURRENT_BRANCH.iblBase <parent-branch>
+  bin/burndown-loop unblock-base-done $CURRENT_BRANCH "\$(git rev-parse origin/<parent-branch>)"
+If unblock-base-done refuses, pass the parent commit this branch actually sits on.
+Then retry the push.
 EOF
             exit 1
         fi

@@ -62,7 +62,7 @@ class ShadowProcessLauncher implements ShadowProcessLauncherInterface
      * unit tests to record argv instead of spawning a real process.
      *
      * @param list<string>                                  $argv
-     * @param array<int, array{0: string, 1: string, 2?: string}> $descriptors
+     * @param array<int, list<string>>                      $descriptors
      */
     protected function spawn(array $argv, array $descriptors): void
     {

@@ -7,7 +7,6 @@ import {
     handleEnqueue,
     handleThreadReply,
     handleWake,
-    handleReaction,
     handleSourceUpdate,
     handleSourceDelete,
 } from './handlers.js';
@@ -60,19 +59,8 @@ client.on(Events.MessageCreate, async (message) => {
     }
 });
 
-// MessageReactionAdd is deliberately NOT gated: reactions advance state via PR #3's
-// idempotent advanceOnApproval UPDATE and have no backfill to race.
-client.on(Events.MessageReactionAdd, async (reaction, user) => {
-    try {
-        const clientUserId = client.user?.id ?? '';
-        await handleReaction(reaction, user, clientUserId);
-    } catch (err) {
-        console.error('MessageReactionAdd handler error:', err);
-    }
-});
-
 // MessageUpdate / MessageDelete are deliberately NOT gated on backfillReady, for the
-// same reason as MessageReactionAdd: runBackfill enqueues with the content it fetches
+// same reason: runBackfill enqueues with the content it fetches
 // at replay time, so a backfilled row already carries the edited text, and an event
 // for a not-yet-enqueued message comes back matched:false — a harmless no-op either
 // way. Partials.Message and GatewayIntentBits.GuildMessages in client-options.ts already cover both

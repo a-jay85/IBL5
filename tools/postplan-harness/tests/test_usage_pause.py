@@ -1152,7 +1152,7 @@ def _launch(repo, tmp_path, monkeypatch, tag, state_dir, spec=None):
         if spec is not None:
             mp.setattr(runner, "classify", paused_classify)
         else:
-            mp.setattr(runner, "_early_hold_repeat", stop)
+            mp.setattr(runner, "_pr_copy", stop)
         mp.setattr(runner, "_install_sigterm_handler", lambda: None)
         res = runner.run(None, str(out), llm, mode="isolated", worktree=str(repo),
                          state_dir=str(state_dir), plans_dir=str(plans))

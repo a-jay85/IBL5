@@ -122,18 +122,6 @@ export function wake(body: WakeBody): Promise<WakeResult> {
     return apiPost<WakeResult>('wake', body);
 }
 
-export interface ReactionBody {
-    message_id: string;
-    emoji: string;
-    reactor_id: string;
-}
-export interface ReactionResult {
-    advanced: boolean;
-}
-export function reaction(body: ReactionBody): Promise<ReactionResult> {
-    return apiPost<ReactionResult>('reaction', body);
-}
-
 export interface LastSeenBody {
     channel_id: string;
     message_id: string;

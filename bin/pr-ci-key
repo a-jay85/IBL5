@@ -52,7 +52,8 @@ function emit_job(   i, a, s, t) {
   n = 0
 }
 {
-  if (NF >= 3) { t = $3; sub(/^[^ ]* /, "", t) } else t = $0
+  # The message is everything after the second tab, because it may hold tabs of its own.
+  if (NF >= 3) { t = $0; sub(/^[^\t]*\t[^\t]*\t/, "", t); sub(/^[^ ]* /, "", t) } else t = $0
   gsub(/\033\[[0-9;]*m/, "", t); sub(/\r$/, "", t)
   if (t ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+Z?$/) t = ""
   jb = (NF >= 3) ? $1 : ""

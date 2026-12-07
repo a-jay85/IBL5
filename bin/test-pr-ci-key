@@ -184,6 +184,15 @@ check "okay prose kept" has_text 'okay this broke' "$FX/out"
 check "PASSWORD prose kept" has_text 'PASSWORD reset failed' "$FX/out"
 check "plain ok line dropped" not_has_text 'ok 4 - fine' "$FX/out"
 
+# filter_keeps_tab_led_messages: a message may hold tabs (a Go stack frame); it is not blank.
+setup_case filter_keeps_tab_led_messages
+S=$'engine\tUNKNOWN STEP\t2026-12-06T10:00:00Z '
+printf '%s%s\n' "$S" '##[group]Run go test' "$S" 'FAIL engine' "$S" $'\t/src/engine/sim.go:42 +0x1d' \
+  "$S" $'  \tindented tab frame' > "$FX/gh-log"
+cifilter
+check "tab-led message kept" has_text 'sim.go:42' "$FX/out"
+check "space-then-tab message kept" has_text 'indented tab frame' "$FX/out"
+
 # filter_all_noise_never_empty: every line is noise, so the raw input comes back whole.
 setup_case filter_all_noise_never_empty
 printf '%s\n' 'ok 1 - a' 'ok 2 - b' > "$FX/gh-log"

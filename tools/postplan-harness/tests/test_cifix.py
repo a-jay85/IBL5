@@ -388,3 +388,15 @@ def test_unsettled_refs_flags_restarted_rows_only():
               row("Lint", "CANCELLED", 5)]
     names = ["PHPUnit", "Static guards", "Meta checks", "Docs", "Lint"]
     assert cifix.unsettled_refs(checks, names) == ["PHPUnit", "Meta checks"]
+
+
+def test_trim_job_log_default_header_unchanged():
+    out = cifix.trim_job_log("##[group]Run x\n##[error]boom\n")
+    assert out.splitlines()[0].startswith("(raw jobs API log: lines ")
+
+
+def test_ci_fix_prompt_without_full_log_unchanged():
+    p = cifix.ci_fix_prompt(1, 1, ["Meta checks"], {"Meta checks": "/x/Meta-checks.log"},
+                            "/x/diff.patch", [])
+    assert "  - Meta checks: /x/Meta-checks.log" in p.splitlines()
+    assert "full log:" not in p

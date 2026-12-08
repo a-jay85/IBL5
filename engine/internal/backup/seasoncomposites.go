@@ -66,6 +66,21 @@ func blockRate48(l seasonLine) float64 {
 	return float64(projectSeasonLine(l).BLK) / float64(l.MIN) * 48.0
 }
 
+// stealRate44 is the first pass's +0xDD0: the projected STL over MIN, times
+// 44. The steal roll (FUN_004e2fc0, parity row pl-0014) reads it, so the live
+// bundle builds DD0 here too.
+func stealRate44(l seasonLine) float64 {
+	return float64(projectSeasonLine(l).STL) / float64(l.MIN) * 44.0
+}
+
+// turnoverRate48 is the first pass's +0xDD8: the projected TOV over MIN, times
+// 48. +0xDE0 starts as the same value and the second pass shrinks it by usage;
+// +0xDD8 keeps the raw rate. The steal roll's turnover pool reads +0xDD8, so
+// the live bundle builds DD8 here too.
+func turnoverRate48(l seasonLine) float64 {
+	return float64(projectSeasonLine(l).TOV) / float64(l.MIN) * 48.0
+}
+
 // roundPastHalf ports FUN_0049cd10: truncate, and step up to trunc(x + 1) only
 // when the dropped fraction is strictly above 0.5. An exact .5 rounds down.
 func roundPastHalf(x float64) int32 {
@@ -145,8 +160,8 @@ func seasonCompositesFor(prev seasonComposites, l seasonLine, lg compositeLeague
 	c.DB8 = float64(p.ORB) / m * 48.0
 	c.DC0 = float64(p.REB-p.ORB) / m * 48.0
 	c.DC8 = float64(p.AST) / m * 48.0
-	c.DD0 = float64(p.STL) / m * 44.0
-	c.DD8 = float64(p.TOV) / m * 48.0
+	c.DD0 = stealRate44(l)
+	c.DD8 = turnoverRate48(l)
 	c.DE0 = c.DD8
 	c.DE8 = blockRate48(l)
 	c.DF0 = float64(p.PF-p.TOV/10) / m * 48.0

@@ -221,15 +221,12 @@ FILES_NL="$( { printf '%s' "$FILES" | tr ',' '\n'; printf '\n%s\n' "$BRIEF_PATHS
 stated_signal() { # <lowercase ERE>; exit 0 when some line states it
     printf '%s\n' "$BRIEF_STRIPPED" | LC_ALL=C awk -v re="$1" '
         { l = tolower($0); off = 0; rest = l
-          # Test every match on the line. Only the last 3 words of the same
-          # clause before a match can negate it.
+          # Test every match on the line. Any word earlier in the same clause
+          # (text after the last ; . , : ! ?) can negate it.
           while (match(rest, re)) {
               pre = substr(l, 1, off + RSTART - 1)
               sub(/.*[;.,:!?]/, "", pre)
-              n = split(pre, w, /[ \t]+/)
-              ctx = " "
-              for (i = (n > 3 ? n - 2 : 1); i <= n; i++) ctx = ctx w[i] " "
-              if (ctx !~ /(^|[^a-z])(not|never|don.?t|without|avoid|instead of)([^a-z]|$)/) f = 1
+              if (pre !~ /(^|[^a-z])(not|never|don.?t|without|avoid|instead of)([^a-z]|$)/) f = 1
               off += RSTART + RLENGTH - 1
               rest = substr(l, off + 1)
           }

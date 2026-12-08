@@ -547,6 +547,9 @@ cat > "$J20_NEG" <<'J20G_EOF'
 /plan Add a thing.
 - Do NOT set `auto_merge: false` in this plan's frontmatter.
 - Never use title type `feat:` here.
+- Do NOT ever set `auto_merge: false` here.
+- Do not set the frontmatter key `auto_merge: false`.
+- Never pick the PR title type `feat:` for this.
 J20G_EOF
 reset_recorder
 run_hint "$BASE_TMP/judge-rec" --brief "$J20_NEG"

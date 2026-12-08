@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Long-form CSS sections: daisyUI components, table patterns and sticky-header gotchas, nowrap locations, cell/row modifiers, extraction gotchas, and the orphan-CSS audit. css-architecture.md links here at each moved heading.
-last_verified: 2026-11-11
+last_verified: 2026-12-06
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -83,3 +83,5 @@ Source-token miss from `bin/check-orphan-css` is a **worklist, not a "dead" verd
 2. **Open the emitting view**, not just grep snippets. For a descendant selector (`.parent .child`), trace BOTH hops — a live `.parent` does not make `.child` live. <!-- slop-ok -->
 
 CSS removal is UI-touching → route through `/plan` with a crawl or VR diff that empirically proves the rule was dead.
+
+CI runs `bin/check-orphan-css --strict` in the Static guards job of `.github/workflows/tests.yml`. It fails on a candidate that `bin/orphan-css-baseline.txt` does not list (NEW) and on a listed class that is no longer a candidate (STALE). A NEW candidate gets a source reference, a removed rule, or a baseline line with a one-line reason. Each baseline line stays a worklist item under the steps above. A class named only in a `.md` doc or under `ibl5/design/` does not count as referenced.

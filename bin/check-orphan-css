@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Advisory tool: reports CSS class selectors in ibl5/design/**/*.css that
 # appear in neither the source corpus nor (optionally) rendered HTML.
-# Exit 0 always (advisory); --strict exits 1 when candidates remain.
+# Exit 0 by default (advisory). --strict exits 1 on a candidate missing from
+# bin/orphan-css-baseline.txt or a stale entry in it, and 2 when it is missing.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
@@ -23,11 +24,17 @@ Options:
                        Default derived from worktree slug:
                        http://<slug>.localhost/ibl5/
                        (Slug "IBL5" defaults to main.localhost.)
-  --strict             Exit 1 when candidates remain (local enforcement only).
+  --strict             Compare candidates with bin/orphan-css-baseline.txt
+                       (override: ORPHAN_CSS_BASELINE_FILE; empty = default).
+                       Exit 1 on a NEW candidate (not listed) or a STALE
+                       entry (listed, no longer a candidate); exit 2 when the
+                       file is missing. Under --crawl the STALE half is
+                       skipped. CI runs this mode.
   --self-test          Build throwaway fixtures and test filter logic; exit.
                        Tests both directions: referenced class not flagged,
                        absent class flagged, boundary correctness (alert not
                        spared by alert-error, live not spared by live_class).
+                       Also tests the --strict baseline verdicts.
                        Offline -- no app needed.
   --help, -h           Show this message.
 
@@ -43,6 +50,10 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 fi
 
 ROOT=$(git rev-parse --show-toplevel)
+
+# --strict baseline. An empty override means the default, like an unset one.
+# The ':-' matters: '${ORPHAN_CSS_BASELINE_FILE-' (no colon) would take an empty value as a path.
+BASELINE_FILE="${ORPHAN_CSS_BASELINE_FILE:-$ROOT/bin/orphan-css-baseline.txt}"
 
 # ── Flags ───────────────────────────────────────────────────────────────────
 DO_CRAWL=0
@@ -95,6 +106,43 @@ source_tokens() {
 classes_not_in_source() {
     local candidates_file="$1" tokens_file="$2"
     grep -Fxv -f "$tokens_file" "$candidates_file" || true
+}
+
+# ── Baseline (--strict) helpers ──────────────────────────────────────────────
+# Echoes the class names listed in path, one per line. '#' comments and blank
+# lines are dropped; the first whitespace-delimited field is the class.
+parse_baseline_file() {
+    local path="$1"
+    sed 's/#.*//' "$path" | awk 'NF { print $1 }'
+}
+
+# Prints "NEW <cls>" for each residue class the baseline lacks and, when
+# check_stale is 1, "STALE <cls>" for each baseline entry absent from the
+# residue. Whole-line matching, so bl-new-v2 never covers bl-new.
+# Returns 0 when both lists are empty, 1 otherwise, 2 when the file is missing.
+baseline_verdict() {
+    local residue_file="$1" baseline_file="$2" check_stale="$3"
+    if [ ! -f "$baseline_file" ]; then echo "MISSING $baseline_file"; return 2; fi
+    local listed cls new_count=0 stale_count=0
+    listed=$(mktemp)
+    parse_baseline_file "$baseline_file" | LC_ALL=C sort -u >"$listed"
+    while read -r cls; do
+        [ -n "$cls" ] || continue
+        if ! grep -qxF -- "$cls" "$listed"; then
+            echo "NEW $cls"
+            new_count=$((new_count + 1))
+        fi
+    done <"$residue_file"
+    if [ "$check_stale" = "1" ]; then
+        while read -r cls; do
+            if ! grep -qxF -- "$cls" "$residue_file"; then
+                echo "STALE $cls"
+                stale_count=$((stale_count + 1))
+            fi
+        done <"$listed"
+    fi
+    rm -f "$listed"
+    [ "$new_count" -eq 0 ] && [ "$stale_count" -eq 0 ]
 }
 
 # ── URL derivation helper ────────────────────────────────────────────────────
@@ -389,6 +437,65 @@ PHPEOF
         pass=0
     fi
 
+    # ── Rows 11-19: --strict baseline verdicts (backlog#1714) ────────────────
+    # PR 3482 shape: .ibl-card__legacy stays in CSS after its view stopped
+    # rendering it. A mention under a design/ dir or in a .md doc must not
+    # spare a class, because neither is in the source corpus.
+    local bl_dir="$fixture_dir/bl" bl_out bl_rc
+    mkdir -p "$bl_dir/src/design"
+    printf '.bl-live { color: red; }\n.ibl-card__legacy { padding: 1rem; }\n.bl-new { color: blue; }\n' \
+        >"$bl_dir/fixture.css"
+    printf '<div class="bl-live">x</div>\n' >"$bl_dir/src/view.php"
+    printf 'Old docs mention bl-new.\n' >"$bl_dir/src/notes.md"
+    printf '<div class="ibl-card__legacy">preview</div>\n' >"$bl_dir/src/design/preview.html"
+    grep -oE '\.[A-Za-z_][A-Za-z0-9_-]*' "$bl_dir/fixture.css" \
+        | sed 's/^\.//' | sort -u >"$bl_dir/cands"
+    source_tokens "$bl_dir/src" >"$bl_dir/tokens"
+    classes_not_in_source "$bl_dir/cands" "$bl_dir/tokens" >"$bl_dir/residue"
+    if grep -qx 'bl-new' "$bl_dir/residue"; then
+        echo "PASS: a .md mention does not spare bl-new"
+    else echo "FAIL: a .md mention spared bl-new" >&2; pass=0; fi
+    if grep -qx 'ibl-card__legacy' "$bl_dir/residue"; then
+        echo "PASS: a design/ mention does not spare ibl-card__legacy"
+    else echo "FAIL: a design/ mention spared ibl-card__legacy" >&2; pass=0; fi
+
+    printf '# fixture\nibl-card__legacy   # PR 3482 shape\nbl-new # composed\n' >"$bl_dir/b1"
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" "$bl_dir/b1" 1) || bl_rc=$?
+    if [ "$bl_rc" = "0" ] && [ -z "$bl_out" ]; then
+        echo "PASS: listed candidates pass --strict"
+    else echo "FAIL: listed candidates got rc=$bl_rc out='$bl_out'" >&2; pass=0; fi
+
+    printf 'ibl-card__legacy # PR 3482 shape\n' >"$bl_dir/b2"
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" "$bl_dir/b2" 0) || bl_rc=$?
+    if [ "$bl_rc" = "1" ] && grep -qx 'NEW bl-new' <<< "$bl_out"; then
+        echo "PASS: an unlisted candidate is NEW and fails --strict"
+    else echo "FAIL: unlisted candidate got rc=$bl_rc out='$bl_out'" >&2; pass=0; fi
+
+    printf 'ibl-card__legacy\n# bl-new commented out\nbl-new-v2 # longer name\n' >"$bl_dir/b3"
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" "$bl_dir/b3" 0) || bl_rc=$?
+    if [ "$bl_rc" = "1" ] && grep -qx 'NEW bl-new' <<< "$bl_out"; then
+        echo "PASS: near-miss lines (bl-new-v2, # bl-new) do not cover bl-new"
+    else echo "FAIL: a near-miss line covered bl-new (rc=$bl_rc out='$bl_out')" >&2; pass=0; fi
+
+    printf 'ibl-card__legacy\nbl-new\ngone-class # rule removed\n# just a comment\n\n' >"$bl_dir/b4"
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" "$bl_dir/b4" 1) || bl_rc=$?
+    if [ "$bl_rc" = "1" ] && grep -qx 'STALE gone-class' <<< "$bl_out"; then
+        echo "PASS: a listed non-candidate is STALE and fails --strict"
+    else echo "FAIL: stale entry got rc=$bl_rc out='$bl_out'" >&2; pass=0; fi
+    if [ "$(grep -c '^STALE' <<< "$bl_out" || true)" = "1" ]; then
+        echo "PASS: a comment line is never read as an entry"
+    else echo "FAIL: comment line read as an entry (out='$bl_out')" >&2; pass=0; fi
+
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" "$bl_dir/b4" 0) || bl_rc=$?
+    if [ "$bl_rc" = "0" ] && [ -z "$bl_out" ]; then
+        echo "PASS: --crawl mode skips the STALE half"
+    else echo "FAIL: crawl mode got rc=$bl_rc out='$bl_out'" >&2; pass=0; fi
+
+    bl_rc=0; bl_out=$(baseline_verdict "$bl_dir/residue" /nonexistent/orphan-css-baseline.txt 1) || bl_rc=$?
+    if [ "$bl_rc" = "2" ] && grep -q '^MISSING ' <<< "$bl_out"; then
+        echo "PASS: a missing baseline fails closed with rc 2"
+    else echo "FAIL: missing baseline got rc=$bl_rc" >&2; pass=0; fi
+
     rm -rf "$fixture_dir" "$candidates_file" "$residue_file" \
         "$boundary_cands" "$boundary_residue" "$src_tokens" \
         "$usc_cands" "$usc_residue" 2>/dev/null || true
@@ -532,12 +639,24 @@ else
     fi
 fi
 
+# ── Step 5: Exit policy ───────────────────────────────────────────────────────
+# Advisory: exits 0 by default. --strict compares the candidates with the
+# baseline: exit 1 on NEW or STALE, 2 when the file is missing. The STALE half
+# is skipped under --crawl, because the crawl drops listed classes that render.
+rc=0
+if [ "$STRICT" = "1" ]; then
+    echo "=== Baseline check (--strict): $BASELINE_FILE ==="
+    verdict_rc=0
+    baseline_verdict "$RESIDUE" "$BASELINE_FILE" "$((1 - DO_CRAWL))" || verdict_rc=$?
+    if [ "$verdict_rc" = "0" ]; then
+        echo "  OK: every candidate is listed and every listed class is a candidate."
+    else
+        echo "  NEW: a selector with no source token. Reference it, delete the rule, or list it with a reason." >&2
+        echo "  STALE: a listed class that is no longer a candidate. Delete its line." >&2
+        rc=$verdict_rc
+    fi
+fi
+
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 rm -f "$CANDIDATES" "$RESIDUE" "$LIVE_TOKENS" "$SOURCE_TOKENS" 2>/dev/null || true
-
-# ── Step 5: Exit policy ───────────────────────────────────────────────────────
-# Advisory: exits 0 by default; --strict exits 1 when candidates remain.
-if [ "$STRICT" = "1" ] && [ "$candidate_count" -gt 0 ]; then
-    exit 1
-fi
-exit 0
+exit "$rc"

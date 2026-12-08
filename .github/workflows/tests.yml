@@ -860,6 +860,15 @@ jobs:
         run: |
           bin/test-check-css-title-not-selectors
           bin/check-css-title-not-selectors
+      # orphan-css: a class selector in ibl5/design/**/*.css with no token in the
+      # PHP/JS/Twig/TPL/HTML corpus fails unless bin/orphan-css-baseline.txt lists
+      # it, and a listed class that stopped being a candidate fails too
+      # (backlog#1714). The self-test runs first so a broken filter fails loudly.
+      - name: Check CSS class selectors have a source reference
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-orphan-css --self-test
+          bin/check-orphan-css --strict
       # css-var-fallback: a var() on a custom property that no ibl5/design CSS
       # declares renders as unset on every page whose PHP never sets it, as
       # --page-bg did on pages that skip themeheader() (backlog#1617). The

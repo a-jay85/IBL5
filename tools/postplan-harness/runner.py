@@ -1612,7 +1612,7 @@ def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
         ciwatch.reap_background_watch(bg_ci)  # stacked child: stop the old-tree CI watch
     if pr:
         try:  # an old-tree slim review must not read as a review of the new tree
-            os.remove(os.path.join(SLIM_DONE_DIR, f"post-plan-slim-review-{pr}.done"))
+            os.remove(_slim_done_marker_path(pr))
         except OSError:
             pass
     prs = ", ".join(f"#{n}" for n in r.child_prs)
@@ -2787,6 +2787,10 @@ def _slim_terminal(res) -> str:
 SLIM_DONE_DIR = "/tmp"
 
 
+def _slim_done_marker_path(pr) -> str:
+    return os.path.join(SLIM_DONE_DIR, f"post-plan-slim-review-{pr}.done")
+
+
 def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
     """Touch the slim-review done marker after a non-degraded review. Never raises.
 
@@ -2794,7 +2798,7 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
     """
     if not pr or not rec or rec.get("degraded"):
         return
-    path = os.path.join(SLIM_DONE_DIR, f"post-plan-slim-review-{pr}.done")
+    path = _slim_done_marker_path(pr)
     try:
         with open(path, "a"):
             pass

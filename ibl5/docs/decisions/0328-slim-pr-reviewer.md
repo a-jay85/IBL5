@@ -1,5 +1,5 @@
 ---
-description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. A 2026-12-07 addendum removes the Phase 5.5 fidelity review. An important finding or a degraded seat leaves the PR unarmed with one DM.
+description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
 last_verified: 2026-12-07
 ---
 

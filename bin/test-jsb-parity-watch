@@ -2399,6 +2399,7 @@ case_begin_launchd_env_minimal() {
     begin_case launchd_env '{"status":"idle"}'
     job_path=$(. "$REPO/bin/lib/launchd-sched.sh" && printf '%s' "$LSCHED_JOB_PATH")
     env -i HOME="$S/home" PATH="$S/stub:$job_path" TZ=UTC JSB_STUB_DIR="$S" \
+        IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" \
         JSB_WATCH_ROUTE_REGISTER="$S/stub/route-register" \
         JSB_WATCH_PARITY_DIR="$S/parity" \
         JSB_WATCH_BIN="$S/bin" \

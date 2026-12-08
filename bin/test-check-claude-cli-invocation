@@ -315,6 +315,7 @@ mutant "[pf_m4]" pf_m4 '${TMO[@]+"${TMO[@]}"} ' '' no-timeout
 DT="$T/default_tree"
 mkdir -p "$DT/bin/lib" "$DT/bin/automouse"
 cp "$SCRIPT" "$DT/bin/check-claude-cli-invocation"
+cp "$HERE/lib/shell-words.py" "$HERE/lib/shfmt.pin" "$DT/bin/lib/"
 cat > "$DT/bin/automouse/bad" <<'FIX'
 #!/usr/bin/env bash
 claude -p "$1"
@@ -818,6 +819,130 @@ run_gate "$T/perm_i2061_dyn_once.sh"
 n_perm=$(grep -c ': permission: ' <<< "$OUT") || n_perm=0
 if [ "$RC" -eq 1 ] && [ "$n_perm" -eq 1 ]; then pass i2061_r4_quoted_dyn_value_once
 else fail "i2061_r4_quoted_dyn_value_once (rc=$RC, lines=$n_perm; output: $OUT)"; fi
+
+# shfmt walker rows: decoded flag spellings, near-misses, parse errors, a missing shfmt.
+noshfmt_path() { local d out="" IFS=:; for d in $PATH; do [ -x "$d/shfmt" ] || out="${out:+$out:}$d"; done; printf '%s' "$out"; }
+run_gate_noshfmt() { mkdir -p "$T/nohome"; set +e; OUT=$(env -u IBL5_SHFMT_CACHE PATH="$(noshfmt_path)" HOME="$T/nohome" "$SCRIPT" "$@" 2>&1); RC=$?; set -e; }
+cat > "$T/w_ansi_flag.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+claude -p "$p" $'\x2d-dangerously-skip-permissions'
+FIX
+expect w_ansi_flag "$T/w_ansi_flag.sh" 1
+if grep -qF 'ANSI-C escape makes this flag word not a static literal' <<< "$OUT"; then pass w_ansi_flag_message
+else fail "w_ansi_flag_message (output: $OUT)"; fi
+cat > "$T/w_backslash_flag.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+claude -p "$p" \--dangerously-skip-permissions
+FIX
+expect w_backslash_flag "$T/w_backslash_flag.sh" 1
+cat > "$T/w_empty_prefix_flag.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+claude -p "$p" ''--dangerously-skip-permissions
+FIX
+expect w_empty_prefix_flag "$T/w_empty_prefix_flag.sh" 1
+cat > "$T/w_ansi_name.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+$'cl\x61ude' -p "$p" --dangerously-skip-permissions
+FIX
+expect w_ansi_name "$T/w_ansi_name.sh" 1
+cat > "$T/w_marker_prev_line.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+# claude-cli-ok: marker sits on the line above
+claude -p "$p" --dangerously-skip-permissions
+FIX
+expect w_marker_prev_line "$T/w_marker_prev_line.sh" 1
+cat > "$T/w_heredoc_body.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+cat <<EOF
+claude -p "$p" --dangerously-skip-permissions
+EOF
+FIX
+expect w_heredoc_body "$T/w_heredoc_body.sh" 0
+cat > "$T/w_quoted_prose.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+echo "run claude -p --dangerously-skip-permissions later"
+FIX
+expect w_quoted_prose "$T/w_quoted_prose.sh" 0
+# A printf log line that names claude but is not shell (bin/automouse/run's impl-exit line) is prose.
+cat > "$T/w_pf_log_prose.sh" <<'FIX'
+#!/usr/bin/env bash
+printf '[%s] %s claude exited code=%d (impl phase)\n' "$(date +%H:%M:%S)" "$s" "$rc" >> "$LOG"
+FIX
+expect w_pf_log_prose "$T/w_pf_log_prose.sh" 0
+# An unparseable printf payload that does call claude with a flag still fails.
+cat > "$T/w_pf_unparsed_call.sh" <<'FIX'
+#!/usr/bin/env bash
+printf 'timeout 600 claude -p "%s\n' "$p" > r.sh
+FIX
+expect_class w_pf_unparsed_call "$T/w_pf_unparsed_call.sh" printf-unparsed 2
+# A payload that names claude only through an upper-case variable still reaches the walker.
+cat > "$T/w_pf_var_name.sh" <<'FIX'
+#!/usr/bin/env bash
+printf 'timeout 600 "$CLAUDE_BIN" -p "%s" --dangerously-skip-permissions\n' "$p" > r.sh
+FIX
+expect w_pf_var_name "$T/w_pf_var_name.sh" 1
+# An ANSI-C escape in the value of a literal flag name cannot change the flag.
+cat > "$T/w_ansi_value_only.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+timeout 600 claude -p "$p" --append-system-prompt=$'a\nb'
+FIX
+expect w_ansi_value_only "$T/w_ansi_value_only.sh" 0
+# The escape still counts when it sits in the flag name itself.
+cat > "$T/w_ansi_in_name.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+timeout 600 claude -p "$p" $'--dangerously-skip-permission\x73'=1
+FIX
+expect_class w_ansi_in_name "$T/w_ansi_in_name.sh" permission 3
+# A no-timeout runner that names the binary only as "$CLAUDE_BIN" is still read.
+cat > "$T/w_pf_var_no_timeout.sh" <<'FIX'
+#!/usr/bin/env bash
+printf '"$CLAUDE_BIN" -p x --dangerously-skip-permissions\n' > r.sh
+FIX
+expect_class w_pf_var_no_timeout "$T/w_pf_var_no_timeout.sh" no-timeout 2
+# An unparseable payload calling "$CLAUDE_BIN" with a flag is still a printf-unparsed finding.
+cat > "$T/w_pf_unparsed_var.sh" <<'FIX'
+#!/usr/bin/env bash
+printf 'timeout 600 "$CLAUDE_BIN" -p "%s\n' "$p" > r.sh
+FIX
+expect_class w_pf_unparsed_var "$T/w_pf_unparsed_var.sh" printf-unparsed 2
+# A claude-cli-ok marker with a reason silences printf-unparsed like every other class.
+cat > "$T/w_pf_unparsed_marker.sh" <<'FIX'
+#!/usr/bin/env bash
+printf "error: claude -p didn't return a verdict\n" >&2 # claude-cli-ok: log text
+FIX
+expect w_pf_unparsed_marker "$T/w_pf_unparsed_marker.sh" 0
+# A case pattern's ) inside a $(...) argument does not end the argv early.
+cat > "$T/w_case_in_subst.sh" <<'FIX'
+#!/usr/bin/env bash
+m=a
+r=$(timeout 5 claude -p "$(case "$m" in a) echo hi ;; esac)" --settings s.json)
+FIX
+expect_class w_case_in_subst "$T/w_case_in_subst.sh" permission 3
+cat > "$T/w_unparseable.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+claude -p "$p
+FIX
+run_gate "$T/w_unparseable.sh"
+if [ "$RC" -eq 2 ] && grep -qF 'shell-words:' <<< "$OUT" && grep -qF 'w_unparseable.sh' <<< "$OUT"; then pass w_unparseable
+else fail "w_unparseable (rc=$RC, want 2; output: $OUT)"; fi
+cat > "$T/w_no_shfmt.sh" <<'FIX'
+#!/usr/bin/env bash
+p=x
+echo hi
+FIX
+run_gate_noshfmt "$T/w_no_shfmt.sh"
+if [ "$RC" -eq 2 ] && grep -qF 'bin/install-shfmt' <<< "$OUT"; then pass w_no_shfmt
+else fail "w_no_shfmt (rc=$RC, want 2; output: $OUT)"; fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

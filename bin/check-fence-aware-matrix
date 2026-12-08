@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# check-fence-aware-matrix: every Verification Matrix reader in the plan gates
+# states how it treats markdown code fences (a-jay85/IBL5-backlog#1626).
+# A reader is a non-comment line that reads $MATRIX_FILE, matches a matrix
+# header with a regex (a bracket class or \s right after the header words), or
+# compares against "what to verify". It needs a marker on the same line or on a
+# comment-only line directly above (a trailing marker covers only its own line):
+#   # fence-aware: <where fences are stripped before this read>
+#   # fence-blind-ok: <why a fenced row cannot let a bad plan pass>
+# gate-backtest-argv:
+set -euo pipefail
+MIN_REASON=15
+MIN_AWARE=10
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FIXTURE_DIR="$ROOT/bin/fixtures/fence-aware-matrix"
+SITE_RE='\$[{]?MATRIX_FILE|hat to verify(\[|\\s)|"what to verify"'
+WRITE_RE='>[[:space:]]*"?\$[{]?MATRIX_FILE'
+# Readers this PR may not edit (follow-up: a-jay85/IBL5-backlog#2194).
+EXCLUDE_RE='^bin/lib/(plan-matrix-rows\.sh|burndown\.sh)$'
+# Text that reads no matrix: fixture data and headless prompt prose. Either may
+# quote "What to verify" as words, and neither can carry a shell comment marker.
+# Matches repo-relative paths only, as the default scan lists them.
+NONCODE_RE='^(bin|tools)/([^/]+/)*fixtures/|^bin/automouse/prompt-[^/]*$'
+
+usage() {
+    cat <<'USAGE'
+Usage: bin/check-fence-aware-matrix [--self-test] [FILE...]
+With no FILE, scans bin/check-plan, bin/lib/*, bin/automouse/* and
+tools/postplan-harness/harness/*.py, skipping fixtures/ files and
+bin/automouse/prompt-* prompts. Exit 0 clean, 1 findings, 2 usage error
+or a FILE that is missing or unreadable.
+USAGE
+}
+
+marker_ok() {
+    local s="$1" kind text
+    if [[ $s =~ \#[[:space:]]*(fence-aware|fence-blind-ok):[[:space:]]*(.*)$ ]]; then
+        kind="${BASH_REMATCH[1]}"; text="${BASH_REMATCH[2]}"
+        text="${text%"${text##*[![:space:]]}"}"
+        if [ "${kind,,}" = fence-blind-ok ]; then [ "${#text}" -ge "$MIN_REASON" ]; return; fi
+        [ "${#text}" -ge "$MIN_AWARE" ]; return
+    fi
+    return 1
+}
+
+scan_file() {
+    local path="$1" label="$2" n=0 found=0 line trimmed prev_marker=0 above_marker
+    if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+        printf 'check-fence-aware-matrix: cannot read %s (missing, not a regular file, or unreadable)\n' "$label" >&2
+        return 2
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        # A marker on the line above counts only when that line is comment-only.
+        # A trailing marker covers its own line and no other.
+        above_marker="$prev_marker"; prev_marker=0
+        if [[ $trimmed == \#* ]] && marker_ok "$line"; then prev_marker=1; fi
+        if [[ $trimmed == \#* ]]; then continue; fi
+        if ! [[ $line =~ $SITE_RE ]]; then continue; fi
+        if [[ $line =~ $WRITE_RE || $trimmed == trap\ * ]]; then continue; fi
+        if marker_ok "$line" || [ "$above_marker" -eq 1 ]; then continue; fi
+        printf 'FAIL %s:%d: matrix read with no fence disposition; add "# fence-aware: <where fences are stripped>" or "# fence-blind-ok: <why a fenced row cannot let a bad plan pass>" (%d+ chars) on this line or on a comment-only line directly above\n' "$label" "$n" "$MIN_REASON"
+        found=$((found + 1))
+    done < "$path"
+    [ "$found" -eq 0 ]
+}
+
+run_scan() {
+    local rc=0 f p src
+    for f in "$@"; do
+        if [[ $f =~ $EXCLUDE_RE ]]; then printf 'NOTE: skipped %s (owned by an open PR; see the follow-up issue)\n' "$f"; continue; fi
+        if [[ $f =~ $NONCODE_RE ]]; then continue; fi
+        p="$f"; [[ $p == /* ]] || p="$ROOT/$f"
+        src=0; scan_file "$p" "$f" || src=$?
+        if [ "$src" -eq 2 ]; then return 2; fi
+        if [ "$src" -ne 0 ]; then rc=1; fi
+    done
+    return "$rc"
+}
+
+self_test() {
+    local f name out rc fails=0 npass=0
+    for f in "$FIXTURE_DIR"/fail-*.txt "$FIXTURE_DIR"/pass-*.txt; do
+        [ -e "$f" ] || continue
+        name="$(basename "$f")"; rc=0; out="$(scan_file "$f" "$name")" || rc=$?
+        case "$name" in
+            fail-*) if [ "$rc" -eq 0 ] || ! grep -q '^FAIL ' <<< "$out"; then
+                        printf 'SELF-TEST FAIL %s: expected a finding, got none\n' "$name"; fails=$((fails + 1))
+                    else printf 'ok %s\n' "$name"; fi ;;
+            pass-*) npass=$((npass + 1))
+                    if [ "$rc" -ne 0 ]; then printf 'SELF-TEST FAIL %s: expected no finding:\n%s\n' "$name" "$out"; fails=$((fails + 1))
+                    else printf 'ok %s\n' "$name"; fi ;;
+        esac
+    done
+    for name in fail-occ1-pem-awk.txt fail-occ2-xm-matrix-file.txt; do
+        if [ ! -e "$FIXTURE_DIR/$name" ]; then printf 'SELF-TEST FAIL %s: occurrence fixture missing\n' "$name"; fails=$((fails + 1)); fi
+    done
+    rc=0; out="$(run_scan "$FIXTURE_DIR/does-not-exist.txt" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || ! grep -q 'cannot read' <<< "$out"; then
+        printf 'SELF-TEST FAIL missing-path: expected exit 2 and a "cannot read" error, got rc=%d\n' "$rc"; fails=$((fails + 1))
+    else printf 'ok missing-path\n'; fi
+    rc=0; out="$(run_scan bin/automouse/fixtures/x/plan.txt bin/automouse/prompt-x 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
+        printf 'SELF-TEST FAIL noncode-skip: expected fixture and prompt paths skipped unread, got rc=%d: %s\n' "$rc" "$out"; fails=$((fails + 1))
+    else printf 'ok noncode-skip\n'; fi
+    if [ "$npass" -lt 1 ]; then printf 'SELF-TEST FAIL: no pass-* fixture\n'; fails=$((fails + 1)); fi
+    [ "$fails" -eq 0 ]
+}
+
+SELF_TEST=0; FILES=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --self-test) SELF_TEST=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; FILES+=("$@"); break ;;
+        -*) echo "check-fence-aware-matrix: unknown flag: $1" >&2; exit 2 ;;
+        *) FILES+=("$1") ;;
+    esac
+    shift
+done
+shopt -s nocasematch
+if [ "$SELF_TEST" -eq 1 ]; then if self_test; then exit 0; fi; exit 1; fi
+if [ "${#FILES[@]}" -eq 0 ]; then
+    LIST_TMP="$(mktemp)"
+    trap 'rm -f "$LIST_TMP"' EXIT
+    if ! git -C "$ROOT" ls-files -z -- bin/check-plan 'bin/lib/*' 'bin/automouse/*' \
+            'tools/postplan-harness/harness/*.py' > "$LIST_TMP"; then
+        echo "check-fence-aware-matrix: git ls-files failed" >&2; exit 2
+    fi
+    mapfile -d '' -t FILES < "$LIST_TMP"
+fi
+if [ "${#FILES[@]}" -eq 0 ]; then echo "check-fence-aware-matrix: no files to scan" >&2; exit 2; fi
+RC=0; run_scan "${FILES[@]}" || RC=$?
+if [ "$RC" -eq 0 ]; then echo "check-fence-aware-matrix: every matrix reader states its fence handling"; exit 0; fi
+exit "$RC"

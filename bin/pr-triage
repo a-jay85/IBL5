@@ -109,7 +109,8 @@ Options:
   --held       List only my open, non-draft PRs without auto-merge enabled:
                number, URL, title, and every hold reason (live state: merge
                conflict, red/pending checks, HOLDS tokens, and the reason
-               post-plan recorded in the verdict sticky). Prints "no hold
+               post-plan recorded in the verdict sticky). A failed comments
+               read prints "could not read PR comments". Prints "no hold
                reason found" when nothing explains the hold. Read-only; cannot be combined
                with --arm (exit 2).
   --stuck      List every open, non-draft PR that needs an owner or bot

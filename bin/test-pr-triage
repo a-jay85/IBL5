@@ -524,10 +524,9 @@ Auto-merge held: post-review delta review degraded
 assert_match  "H24 block reason kept" '^post-plan held: post-review delta review degraded$' "$OUT"
 assert_match  "H24 findings named beside the block" '^post-plan held: slim review found 2 important finding' "$OUT"
 assert_status "H24 two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
-# H25 guards the new fallback only (old code had none): a block already says why,
-# so a bare hold line adds no second line.
+# H23 negative half: a block already says why, so the hold line adds no second line.
 OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/Auto-merge held: post-review delta review degraded/')")"
-assert_status "H25 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+assert_status "H23 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
 
 # --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"

@@ -2651,7 +2651,7 @@ else
     h_fail "approval race: human-signoff.yml passes ACTION and EVENT_LABEL to ui_workflow_verdict" "call not found"
 fi
 # The memo-hit fallback needs the base-ref coverage list exported to the verdict step.
-if command grep -qF 'export UI_MEMO_PATHS_FILE=' "$REPO_ROOT/.github/workflows/human-signoff.yml"; then
+if command grep -qF 'export UI_MEMO_PATHS_FILE=' "$REPO_ROOT/.github/workflows/human-signoff.yml"; then  # wiring-match-ok: greps an env export line
     h_pass "memo fallback: human-signoff.yml exports UI_MEMO_PATHS_FILE from the base-ref copy"
 else
     h_fail "memo fallback: human-signoff.yml exports UI_MEMO_PATHS_FILE from the base-ref copy" "export not found"

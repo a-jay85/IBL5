@@ -1097,6 +1097,11 @@ jobs:
         run: |
           bin/test-check-test-case-conventions
           bin/check-test-case-conventions
+      - name: Workflow wiring matchers are whole-token
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-workflow-wiring-match --self-test
+          bin/check-workflow-wiring-match
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

@@ -41,6 +41,8 @@ HQ="$TMP/hq"   # bare helper-unit fixture dir (never a real NIGHTLY_DIR)
 AQ_ONLY="${1:-}"
 # Phase 3 seam: skip the real bin/check-plan; these fixtures carry no Verification Matrix.
 export AUTOMOUSE_CHECK_PLAN=/usr/bin/true
+# Keep the started check away from the real worktrees on this machine.
+export WORKTREES_ROOT="$TMP/worktrees"
 
 # Phase 3 check-plan stubs (override per call with AUTOMOUSE_CHECK_PLAN=<stub>).
 CP_FAIL="$TMP/cp-fail"
@@ -2201,6 +2203,22 @@ if [ "$AQ_ONLY" != judge ]; then
     fi
     assert_entries "swap-started-refused: .lock keeps both entries" \
         "010-plan-sa.md 020-plan-sb.md plan-sa.md.lock"
+
+    # An environment-stop refund leaves no sidecar, only the worktree.
+    setup
+    mkplan plan-sa.md plan-sb.md
+    enq plan-sa plan-sb
+    mkdir -p "$WORKTREES_ROOT/plan-sa"
+    rq swap plan-sa plan-sb
+    h_eq "swap-started-refused: worktree alone exits 1" "1" "$RC"
+    h_contains "swap-started-refused: worktree message says has started" "$OUT" "has started"
+    assert_entries "swap-started-refused: worktree keeps both entries" \
+        "010-plan-sa.md 020-plan-sb.md"
+    rm -rf "$WORKTREES_ROOT/plan-sa"
+    mkdir -p "$WORKTREES_ROOT/plan-other"
+    rq swap plan-sa plan-sb
+    h_eq "swap-unstarted: another slug's worktree does not block" "0" "$RC"
+    rm -rf "$WORKTREES_ROOT"
 
     setup
     mkplan plan-sa.md

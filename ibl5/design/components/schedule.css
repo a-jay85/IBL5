@@ -248,7 +248,12 @@
 }
 
 .schedule-game__team-link:hover .schedule-game__team {
-    color: var(--accent-600);
+    color: var(--accent-800); /* team name hover clears 4.5:1 on gray-50 and warning-200 */
+}
+
+/* Upcoming rows hover to accent-300, where accent-800 reads 4.33:1 */
+.schedule-game--upcoming .schedule-game__team-link:hover .schedule-game__team {
+    color: var(--gray-900); /* team name hover on accent-300 upcoming rows */
 }
 
 /* Logo link */
@@ -272,11 +277,21 @@
 }
 
 .schedule-game__score-link:hover {
-    color: var(--accent-600);
+    color: var(--accent-800); /* score hover clears 4.5:1 on gray-50 and warning-200 */
 }
 
 .schedule-game__score-link.schedule-game__team--win {
     color: var(--accent-700);
+}
+
+/* The win rule above beats the plain score hover by source order */
+.schedule-game__score-link.schedule-game__team--win:hover {
+    color: var(--accent-800); /* win score hover: accent-700 reads 4.16:1 on warning-200 */
+}
+
+/* Keep last: ties the win hover at (0,3,0) and wins by source order */
+.schedule-game--upcoming .schedule-game__score-link:hover {
+    color: var(--gray-900); /* score hover on accent-300 upcoming rows */
 }
 
 /* @ symbol */

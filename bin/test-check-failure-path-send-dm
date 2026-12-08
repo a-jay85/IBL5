@@ -159,6 +159,12 @@ expect arith_guard 0 0
 fx other_var_guard < <(body_b 'if [ "$OTHER" -ne 0 ]; then send_dm "corrupt"; fi')
 expect other_var_guard 1 1 "$(at other_var_guard 'STATUS=1')"
 
+# A guard that names STATUS only as bare text and expands another variable
+# does not test STATUS. This case fails if refs() accepts any $ followed by a
+# letter, since the quoted text then reads as a failure test on STATUS.
+fx bare_name_guard < <(body_b 'if [ "$OTHER" = "STATUS -ne 0" ]; then send_dm "corrupt"; fi')
+expect bare_name_guard 1 1 "$(at bare_name_guard 'STATUS=1')"
+
 fx commented_dm < <(body_b '# if [ "$STATUS" -ne 0 ]; then send_dm "x"; fi' '    # send_dm "x"')
 expect commented_dm 1 1 "$(at commented_dm 'STATUS=1')"
 
@@ -268,6 +274,12 @@ expect guard_before 1 1 "$(at guard_before 'STATUS=1')"
 
 fx or_guard < <(body_b '[ "$STATUS" -eq 0 ] || send_dm "corrupt"')
 expect or_guard 1 1 "$(at or_guard 'STATUS=1')"
+
+# An or-list runs its DM only when the failure test is false, so a failure
+# test before || guards nothing. This case fails if any operator except ;
+# carries the test forward as a guard.
+fx or_fail_guard < <(body_b '[ "$STATUS" -ne 0 ] || send_dm "corrupt"')
+expect or_fail_guard 1 1 "$(at or_fail_guard 'STATUS=1')"
 
 # A send_dm reached through || or &&, or one that runs before the assignment,
 # does not clear the segment (PR 4540 review). The top level is one segment.

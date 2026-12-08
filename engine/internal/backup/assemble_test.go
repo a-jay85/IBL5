@@ -923,3 +923,31 @@ func TestToBundle_TeamDF0_NilWhenNoMinutes(t *testing.T) {
 		t.Errorf("team JSON carries df0 with no minutes: %s", raw)
 	}
 }
+
+// TestComputeLeaguePosTwoPtPct: per-position two-point FG% (x100) over the J18
+// population, bucketed by the .plr position string (not the depth chart), with
+// index 0 over every eligible player with a known position. Ineligible players,
+// unknown position strings and empty buckets add nothing.
+func TestComputeLeaguePosTwoPtPct(t *testing.T) {
+	players := []PlrPlayer{
+		// PG: (40-10)+(20-0) made of (90-30)+(40-0) tried = 50/100.
+		{RecordIndex: 1, Name: "A", Pos: "PG", SGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 40, RealLife3GM: 10, RealLifeFGA: 90, RealLife3GA: 30},
+		{RecordIndex: 2, Name: "B", Pos: " PG ", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 20, RealLifeFGA: 40},
+		// C: 30 made of 50 tried.
+		{RecordIndex: 3, Name: "C", Pos: "C", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 30, RealLifeFGA: 50},
+		// Unknown position string: excluded everywhere.
+		{RecordIndex: 4, Name: "D", Pos: "G", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 99, RealLifeFGA: 100},
+		// MIN not > 2×GP: excluded.
+		{RecordIndex: 5, Name: "E", Pos: "PG", RealLifeGP: 100, RealLifeMIN: 200, RealLifeFGM: 99, RealLifeFGA: 100},
+		// Beyond the scan boundary: excluded.
+		{RecordIndex: 960, Name: "F", Pos: "C", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 0, RealLifeFGA: 100},
+	}
+	got := computeLeaguePosTwoPtPct(players)
+	want := [6]float64{80.0 / 150.0 * 100, 50.0 / 100.0 * 100, 0, 0, 0, 30.0 / 50.0 * 100}
+	if got != want {
+		t.Errorf("computeLeaguePosTwoPtPct = %v, want %v", got, want)
+	}
+	if empty := computeLeaguePosTwoPtPct(nil); empty != ([6]float64{}) {
+		t.Errorf("empty population = %v, want all zero", empty)
+	}
+}

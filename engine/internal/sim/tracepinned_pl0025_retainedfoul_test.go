@@ -201,8 +201,8 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 				continue // the step ran the period out: the period-end sweep follows, and no restart
 			}
 			restarts++
-			if d[k].Caller != "sim.randInt" || d[k+1].Caller != "sim.selectBallHandler" {
-				t.Fatalf("seed %d: draw %d: retained restart took %s, %s; want sim.randInt, sim.selectBallHandler",
+			if d[k].Caller != "sim.randInt" || d[k+1].Caller != "sim.selectBallHandlerJSB" {
+				t.Fatalf("seed %d: draw %d: retained restart took %s, %s; want sim.randInt, sim.selectBallHandlerJSB",
 					seed, k, d[k].Caller, d[k+1].Caller)
 			}
 		}

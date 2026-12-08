@@ -10,11 +10,6 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// flagUnwritten seeds the flag table before each call. The routine writes only
-// 0 or 4, so a slot still holding it after the call is one the routine left
-// alone.
-const flagUnwritten = -1
-
 // pl0010Player is one on-court player in a capture input.
 type pl0010Player struct {
 	Idx  int     `json:"idx"`
@@ -45,6 +40,8 @@ type pl0010In struct {
 	HomeCourt   int            `json:"home_court"`
 	PlayType    int            `json:"play_type"`
 	P8In        int            `json:"p8_in"`
+	P6In        int            `json:"p6_in"`
+	FlagsBefore []int          `json:"flags_before"`
 	Rand        []int          `json:"rand"`
 	Lineup      []int          `json:"lineup"`
 	Players     []pl0010Player `json:"players"`
@@ -55,19 +52,19 @@ type pl0010In struct {
 }
 
 // pl0010Out is one capture output: the picked player, the picked slot, the two
-// caller bytes and the flag table after the call.
+// caller bytes, the flag table after the call and the team roll limit after
+// the call.
 type pl0010Out struct {
-	Ret       int   `json:"ret"`
-	P6        int   `json:"p6"`
-	P8        int   `json:"p8"`
-	Slot      int   `json:"slot"`
-	Flags6334 []int `json:"flags6334"`
+	Ret          int     `json:"ret"`
+	P6           int     `json:"p6"`
+	P8           int     `json:"p8"`
+	Slot         int     `json:"slot"`
+	Flags6334    []int   `json:"flags6334"`
+	TeamDa0After float64 `json:"team_da0_after"`
 }
 
 // pl0010Inputs converts one decoded capture input into the ported selector's
 // inputs. It is the only place a capture key meets a production field name.
-// The flag table starts at flagUnwritten in every slot, because the capture
-// does not hold the table's state before the call.
 func pl0010Inputs(in pl0010In) ballHandlerInputs {
 	var b ballHandlerInputs
 	for k, p := range in.Players {
@@ -93,9 +90,7 @@ func pl0010Inputs(in pl0010In) ballHandlerInputs {
 	b.P8In = in.P8In
 	b.TeamRollTerms = [4]float64{in.Team.D70, in.Team.Dd8, in.Team.Da8, in.Team.D88}
 	b.TeamRollLimit = in.Team.Da0
-	for k := range b.FlagsBefore {
-		b.FlagsBefore[k] = flagUnwritten
-	}
+	copy(b.FlagsBefore[:], in.FlagsBefore)
 	return b
 }
 
@@ -119,8 +114,8 @@ func decodePl0010(t *testing.T, i int, rec jsbtrace.Record) (pl0010In, pl0010Out
 			t.Fatalf("record %d: player %d is %d, lineup slot holds %d", i, k, p.Idx, in.Lineup[k])
 		}
 	}
-	if len(out.Flags6334) != ballHandlerFlagCount {
-		t.Fatalf("record %d: flag table has %d entries, want %d", i, len(out.Flags6334), ballHandlerFlagCount)
+	if len(out.Flags6334) != ballHandlerFlagCount || len(in.FlagsBefore) != ballHandlerFlagCount {
+		t.Fatalf("record %d: flag tables have %d and %d entries before and after, want %d", i, len(in.FlagsBefore), len(out.Flags6334), ballHandlerFlagCount)
 	}
 	if len(in.Rand) == 0 {
 		t.Fatalf("record %d: no raw draws", i)
@@ -129,16 +124,15 @@ func decodePl0010(t *testing.T, i int, rec jsbtrace.Record) (pl0010In, pl0010Out
 }
 
 // TestTracePinnedPl0010BallHandler replays every capture record through
-// selectBallHandlerJSB. It requires the exact picked player, slot, p6 and p8,
-// and the exact raw draws in order. The capture does not hold the flag table
-// from before the call, so the flag check covers the slots the routine wrote:
-// each must equal the capture's table, and the run must write at least one.
-// The p8_passthrough subtest pins that p8 passes through off play type 5 and
-// that p6 stays 0, which no capture record can show because both are 0 in all
-// of them.
-// The production selector selectBallHandler reads its one draw through Raw and
-// is labelled FUN_005c6100 in DrawSites, so the replay logs it in the form the
-// capture uses.
+// selectBallHandlerJSB, starting from the capture's flag table before the call.
+// It requires the exact picked player, slot, p6 and p8, the exact flag table
+// after the call, and the exact raw draws in order. The port does not write the
+// team roll limit, so every record must leave it unchanged, and every record
+// must pass p6 0, since the port has no p6 input. The p8_passthrough subtest
+// pins that p8 passes through off play type 5 and that p6 stays 0, which no
+// capture record can show because both are 0 in all of them.
+// The draw_form subtest pins that every draw the port takes reads Raw and is
+// labelled FUN_005c6100 in DrawSites, the form the capture uses.
 func TestTracePinnedPl0010BallHandler(t *testing.T) {
 	const name = "pl-0010.jsonl"
 	c := jsbtrace.MustLoad(t, name)
@@ -176,13 +170,18 @@ func TestTracePinnedPl0010BallHandler(t *testing.T) {
 				t.Errorf("record %d play %d: p8 %d, out.p8 %d", i, in.PlayType, got.P8, out.P8)
 			}
 			for k, v := range got.Flags {
-				if v == flagUnwritten {
-					continue
-				}
-				written++
 				if v != out.Flags6334[k] {
-					t.Errorf("record %d play %d: flag %d written %d, out.flags6334 %d", i, in.PlayType, k, v, out.Flags6334[k])
+					t.Errorf("record %d play %d: flag %d = %d, out.flags6334 %d", i, in.PlayType, k, v, out.Flags6334[k])
 				}
+				if v != in.FlagsBefore[k] {
+					written++
+				}
+			}
+			if in.P6In != 0 {
+				t.Errorf("record %d play %d: p6_in %d, want 0", i, in.PlayType, in.P6In)
+			}
+			if out.TeamDa0After != in.Team.Da0 {
+				t.Errorf("record %d play %d: team_da0_after %v, in.team.da0 %v; the port does not write the limit", i, in.PlayType, out.TeamDa0After, in.Team.Da0)
 			}
 
 			d := rp.Draws()
@@ -197,7 +196,7 @@ func TestTracePinnedPl0010BallHandler(t *testing.T) {
 		})
 	}
 	if written == 0 {
-		t.Error("no record wrote a usage-dominance flag")
+		t.Error("no record changed a usage-dominance flag")
 	}
 	// Play type 6 is the rarest captured play type, so its records are the
 	// boundary case. The _play6 subtests must exist for the run to cover it.
@@ -227,29 +226,34 @@ func TestTracePinnedPl0010BallHandler(t *testing.T) {
 			t.Errorf("p6 %d with no prior handler, want 0", got.P6)
 		}
 	})
-	// The production selector reads one raw draw, the form the capture holds.
-	// Feed it the last captured raw value of the first record and require the
-	// replay log to show that value, api "raw", and the FUN_005c6100 label.
-	t.Run("production_draw_form", func(t *testing.T) {
-		in, _ := decodePl0010(t, 0, c.Records[0])
-		want := in.Rand[len(in.Rand)-1]
-		rp, err := rng.NewReplay([]int{want})
-		if err != nil {
-			t.Fatalf("replay: %v", err)
+	// Every draw the port takes must read Raw and carry the FUN_005c6100 label,
+	// over every record, and both draw sites must show up.
+	t.Run("draw_form", func(t *testing.T) {
+		callers := map[string]int{}
+		for i, rec := range c.Records {
+			in, _ := decodePl0010(t, i, rec)
+			rp, err := rng.NewReplay(in.Rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			selectBallHandlerJSB(pl0010Inputs(in), rp)
+			for _, d := range rp.Draws() {
+				callers[d.Caller]++
+				if d.API != "raw" {
+					t.Errorf("record %d: draw api %q in %s, want raw", i, d.API, d.Caller)
+				}
+				if got := DrawSites[d.Caller]; got != "FUN_005c6100" {
+					t.Errorf("record %d: DrawSites[%q] = %q, want FUN_005c6100", i, d.Caller, got)
+				}
+			}
 		}
-		selectBallHandler(fiveEqualHandlers(), rp)
-		d := rp.Draws()
-		if len(d) != 1 {
-			t.Fatalf("selectBallHandler took %d draws, want 1", len(d))
-		}
-		if d[0].API != "raw" || d[0].Value != want {
-			t.Errorf("draw api %q value %d, want raw %d", d[0].API, d[0].Value, want)
-		}
-		if got := DrawSites[d[0].Caller]; got != "FUN_005c6100" {
-			t.Errorf("DrawSites[%q] = %q, want FUN_005c6100", d[0].Caller, got)
+		for _, k := range []string{"sim.selectBallHandlerJSB", "sim.usageDominanceFlagsFor"} {
+			if callers[k] == 0 {
+				t.Errorf("no capture record drew from %s", k)
+			}
 		}
 	})
-	t.Logf("pinned %d capture records, %d written flags", len(c.Records), written)
+	t.Logf("pinned %d capture records, %d changed flags", len(c.Records), written)
 }
 
 // TestTracePinnedPl0010BallHandlerShortStream replays every capture record with

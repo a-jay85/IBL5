@@ -89,7 +89,7 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		tipRaw int
 		sixth  string
 	}{
-		{"tip_two_gives_home_the_ball", (rng.RawMax + 1) / 2, "sim.selectBallHandler"},
+		{"tip_two_gives_home_the_ball", (rng.RawMax + 1) / 2, "sim.selectBallHandlerJSB"},
 		{"tip_one_gives_visitor_the_ball", 0, "sim.randInt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 			_ = drawsUntilExhausted(t, func() { simGame(b, g, r) })
 			d := r.Draws()
 			assertDrawCallers(t, d, []string{
-				"sim.randInt", "sim.selectBallHandler",
+				"sim.randInt", "sim.selectBallHandlerJSB",
 				"sim.randInt", "sim.randInt", "sim.randInt", tc.sixth,
 			})
 			if d[1].Value != picks[0].Rand[0] || d[5].Value != picks[1].Rand[0] {

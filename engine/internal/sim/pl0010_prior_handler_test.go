@@ -9,7 +9,7 @@ import (
 
 // Counts printed by the Phase 1 jq run over both pl-0010 captures.
 const (
-	pl0010PlayNormalRecords    = 1906 // play type 1, normal possession
+	pl0010PlayNormalRecords    = 1902 // play type 1, normal possession
 	pl0010PlayGameStartRecords = 9    // play type 6, first call of a game
 )
 

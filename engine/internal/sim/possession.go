@@ -200,7 +200,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	// blockMod returns 0, a graceful no-op.
 	defBlkSum := gs.defBlockSum(defense.players)
 
-	bh := selectBallHandler(offense, gs.rng)
+	bh := gs.pickBallHandler(offense, ballHandlerPlayPossession)
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		// trip 0 is the initial attempt; trip > 0 is reached via a `continue`
 		// after an offensive rebound, so the attempt is a putback continuation.

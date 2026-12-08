@@ -117,7 +117,8 @@ func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
 }
 
 // assertPl0009GameStart drives a whole game over the first captured records:
-// tip, the game-start handler draw (absent from the capture, so 0), then the
+// tip, the game-start handler draw (absent from the capture, so a mid-range raw
+// that lands on a slot at once; a raw of 0 lands on none and rolls again), then the
 // armed opening and the shot-type re-pick and pick. The replay runs out at the
 // pass-target pick.
 func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
@@ -136,7 +137,7 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 		}
 		return recs[i].in.Rand[0]
 	}
-	values := []int{raw(0), 0, raw(1), raw(2), raw(3), raw(4), raw(5)}
+	values := []int{raw(0), (rng.RawMax + 1) / 2, raw(1), raw(2), raw(3), raw(4), raw(5)}
 
 	b := richBundle()
 	for i := range b.Players {
@@ -148,7 +149,7 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 	}
 	exhausted := drawsUntilExhausted(t, func() { simGame(b, b.Schedule[0], r) })
 	assertDrawCallers(t, r.Draws(), []string{
-		"sim.randInt", "sim.selectBallHandler",
+		"sim.randInt", "sim.selectBallHandlerJSB",
 		"sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt",
 	})
 	for i, d := range r.Draws() {

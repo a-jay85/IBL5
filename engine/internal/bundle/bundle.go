@@ -244,6 +244,13 @@ type Bundle struct {
 	// zero entry (unwired bundle) makes the matched term reduce to DefAST48·0.8·
 	// fatigue — a graceful degrade, no divide-by-zero.
 	LeagueAST48ByPos [6]float64 `json:"league_ast48_by_pos"`
+	// LeaguePosTwoPtPct is the league two-point FG% (x100) per listed position:
+	// index 1-5 = PG/SG/SF/PF/C by the .plr position string, index 0 = every
+	// eligible player. The ball-handler pick divides by the entry for each
+	// lineup slot. Assembled once per snapshot by backup.ToBundle
+	// (computeLeaguePosTwoPtPct) over the same population as LeagueBlk48. A zero
+	// entry (unwired bundle) turns the pick's handling multiplier off.
+	LeaguePosTwoPtPct [6]float64 `json:"league_pos_two_pt_pct"`
 	// LeagueRate48 carries the league PF/TOV/FTA/FGA per-48-player-minute rates
 	// over the same J18 population (backup.computeLeagueRate48). The sim reads
 	// static pins (sim/bucketweights.go); this field lets a committed real-life

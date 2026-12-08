@@ -26,7 +26,7 @@ var DrawSites = map[string]string{
 	"sim.reboundTeamRollDraw":              "FUN_005c6100",
 	"sim.rebounderSlot":                    "FUN_005c6100",
 	"sim.selectBallHandler":                "FUN_005c6100",
-	"sim.selectBallHandlerJSB":             "",
+	"sim.selectBallHandlerJSB":             "FUN_005c6100",
 	"sim.selectDefender":                   "FUN_005c6100",
 	"sim.selectOutcome":                    "FUN_005c6100",
 	"sim.selectPassTarget":                 "FUN_005c6100",
@@ -35,5 +35,5 @@ var DrawSites = map[string]string{
 	"sim.subSweepDraws":                    "FUN_005c6100",
 	"sim.subSweepRoll":                     "FUN_005c6100",
 	"sim.threePtFoulRoll":                  "FUN_005c6100",
-	"sim.usageDominanceFlagsFor":           "",
+	"sim.usageDominanceFlagsFor":           "FUN_005c6100",
 }

@@ -88,6 +88,8 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	gs.shotBaseline = b.LeagueShotBaseline
 	gs.leagueBlk48 = b.LeagueBlk48
 	gs.leagueAST48ByPos = b.LeagueAST48ByPos
+	gs.posTwoPtPct = b.LeaguePosTwoPtPct
+	gs.ballHandlerTrace = opts.ballHandlerTrace
 
 	// base_time is a per-game constant: baseTimeMid, the 13.0 clamp floor that
 	// captures pl-0018 and pl-0019 store on every call (tempo.go const block).
@@ -116,7 +118,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// holds 0, so every later pick also gets prior handler 0.
 	// TestPl0010CapturesHoldNoPriorHandler pins that on the pl-0010 captures.
 	if len(offense.players) > 0 {
-		_ = selectBallHandler(offense, r)
+		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
 	playPeriod := func(period, seconds int) {

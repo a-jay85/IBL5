@@ -169,7 +169,7 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			teams:     noTransitionTeams,
 			prev:      possDRB,
 			raws:      []int{0, 0, 0, 0},
-			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.selectBallHandler"},
+			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.selectBallHandlerJSB"},
 			nextIndex: 4,
 		},
 		{
@@ -177,7 +177,7 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			teams:     noTransitionTeams,
 			prev:      possNormal,
 			raws:      []int{0, 0},
-			callers:   []string{"sim.randInt", "sim.selectBallHandler"},
+			callers:   []string{"sim.randInt", "sim.selectBallHandlerJSB"},
 			nextIndex: 2,
 		},
 	}

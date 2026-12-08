@@ -213,6 +213,16 @@ type gameState struct {
 	// matchupQuality Phase 3 matched-term baseline. Zero bucket → matched term
 	// reduces to DefAST48·0.8·fatigue.
 	leagueAST48ByPos [6]float64
+	// posTwoPtPct is bundle.Bundle.LeaguePosTwoPtPct, copied once per game. The
+	// ball-handler pick reads index 1-5. A zero entry (unwired bundle) turns
+	// the pick's handling multiplier off (pickBallHandler).
+	posTwoPtPct [6]float64
+	// usageFlags is the ball-handler pick's usage-dominance flag table. It
+	// starts at zero each game and every pick carries it forward; the pl-0010
+	// capture shows the same lifetime.
+	usageFlags [ballHandlerFlagCount]int
+	// ballHandlerTrace is Options.ballHandlerTrace.
+	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
 func (g *gameState) emit(e result.Event) { g.events = append(g.events, e) }

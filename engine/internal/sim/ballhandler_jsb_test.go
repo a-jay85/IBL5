@@ -10,6 +10,11 @@ import (
 // where the private pl-0010 capture is absent. The capture-pinned tests in
 // tracepinned_pl0010_test.go check exact values against JSB.
 
+// flagUnwritten seeds the flag table before each call. The routine writes only
+// 0 or 4, so a slot still holding it after the call is one the routine left
+// alone.
+const flagUnwritten = -1
+
 // jsbTestInputs returns a lineup where slot 1 holds 40 of the lineup's 100
 // two-point composite. That share clears the 0.3 flag gate and the 0.375 cap.
 // Every other slot holds 15, under the gate.

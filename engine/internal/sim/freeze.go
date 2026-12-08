@@ -587,6 +587,9 @@ type Options struct {
 	// (both assembly sites) for the J24 3PA-gap localization instrument. Nil in
 	// every shipped path; a zero-value run is byte-identical to Simulate.
 	OutcomeDiag *OutcomeDiagAccum
+	// ballHandlerTrace, when non-nil, receives every input and output of each
+	// ball-handler pick (gameState.pickBallHandler). Only package tests set it.
+	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
 // validate rejects a config that freezes an arm with no precomputed (zero) mean — a

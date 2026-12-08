@@ -342,6 +342,40 @@ func computeLeagueAST48ByPos(players []PlrPlayer) [6]float64 {
 	return out
 }
 
+// leaguePosIndex maps a .plr position string to its lineup slot, 1 (PG) to 5
+// (C). Any other string maps to 0.
+var leaguePosIndex = map[string]int{"PG": 1, "SG": 2, "SF": 3, "PF": 4, "C": 5}
+
+// computeLeaguePosTwoPtPct assembles the league two-point FG% (x100) per listed
+// position over the J18 population (j18Eligible): Σ(FGM−3GM) / Σ(FGA−3GA) × 100.
+// Index 1-5 buckets players by their .plr position string, not the depth chart;
+// the pl-0010 capture's table matches the string buckets exactly and the
+// depth-chart buckets do not. Index 0 covers every eligible player with a known
+// position. A bucket with no attempts stays 0.
+func computeLeaguePosTwoPtPct(players []PlrPlayer) [6]float64 {
+	var made, att [6]float64
+	for _, p := range players {
+		if !j18Eligible(p) {
+			continue
+		}
+		k := leaguePosIndex[strings.TrimSpace(p.Pos)]
+		if k == 0 {
+			continue
+		}
+		for _, j := range [2]int{0, k} {
+			made[j] += float64(p.RealLifeFGM - p.RealLife3GM)
+			att[j] += float64(p.RealLifeFGA - p.RealLife3GA)
+		}
+	}
+	var out [6]float64
+	for j := range out {
+		if att[j] > 0 {
+			out[j] = made[j] / att[j] * 100
+		}
+	}
+	return out
+}
+
 // primaryDepthPos returns the position slot whose depth-chart rank is the
 // starter (PGDepth==1→1, SGDepth==1→2, SFDepth==1→3, PFDepth==1→4, CDepth==1→5);
 // when none is exactly 1 (bench player), it picks the slot with the lowest
@@ -527,6 +561,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		LeagueShotBaseline: computeLeagueShotBaseline(players),
 		LeagueBlk48:        computeLeagueBlk48(players),
 		LeagueAST48ByPos:   leagueAST48ByPos,
+		LeaguePosTwoPtPct:  computeLeaguePosTwoPtPct(players),
 		LeagueRate48:       leagueRate48,
 	}, nil
 }

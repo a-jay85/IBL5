@@ -136,6 +136,13 @@ for f in 010-jsb-parity-route-pl-0035-202612070247.md jsb-parity-route-pl-0007.m
 done
 eq "F13: route row id and timestamp are not issues" "$(freeze_plan_issues "$T/plans/010-jsb-parity-route-pl-0035-202612070247.md")" ""
 eq "F13: route name with row id only is not an issue" "$(freeze_plan_issues "$T/plans/jsb-parity-route-pl-0007.md")" ""
+# A short last group means the name does not end in issue numbers, so the
+# 3+ digit groups before it do not count either.
+printf '# Plan\n' > "$T/plans/012-foo-2172-2.md"
+eq "F13: short last group hides the number before it" "$(freeze_plan_issues "$T/plans/012-foo-2172-2.md")" ""
+# A parity row id with no leading zero is still a row id.
+printf '# Plan\n' > "$T/plans/010-jsb-port-pl-1234.md"
+eq "F13: -pl-NNNN row id is not an issue" "$(freeze_plan_issues "$T/plans/010-jsb-port-pl-1234.md")" ""
 
 # F14: a multi-issue plan parks only when every issue is frozen.
 labels 2172 bug dev-efficiency
@@ -177,5 +184,14 @@ want "F17: frozen plan prints PARK" "$out" "PARK FROZEN 001-frozen.md"
 want "F17: bug plan prints RUN" "$out" "RUN  002-bugfix.md"
 eq "F17: one PARK line" "$(grep -c '^PARK ' <<< "$out")" 1
 eq "F17: one RUN line" "$(grep -c '^RUN  ' <<< "$out")" 1
+
+# F18: a closed issue is never frozen. The stub prints what gh's --jq prints:
+# a STATE:<state> line for a non-open issue, then the label names.
+printf 'STATE:CLOSED\nmaintenance\n' > "$T/labels/404"
+freeze_issue_check 404 >/dev/null; eq "F18: closed maintenance issue is not frozen" "$?" 1
+printf '# Plan\n' > "$T/plans/player-page-unknown-pid-404.md"
+freeze_plan_check "$T/plans/player-page-unknown-pid-404.md" >/dev/null
+eq "F18: a name-fallback plan on a closed issue is not parked" "$?" 1
+want "F18: gh asked for the issue state" "$(tail -1 "$T/gh.log")" "labels,state"
 
 h_done

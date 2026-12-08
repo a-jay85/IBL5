@@ -64,14 +64,18 @@ freeze_failopen_line() {
 }
 
 # freeze_issue_check <num>: 0 frozen (prints the freezing label), 1 not frozen,
-# 2 label lookup failed. stdin is /dev/null so gh never eats a caller's read loop.
+# 2 label lookup failed. A closed issue is never frozen: gh prints a STATE:<state>
+# line for any non-open issue. stdin is /dev/null so gh never eats a caller's read loop.
 freeze_issue_check() {
     local raw x
     local -a labels=()
     freeze_active || return 1  # after the end date: no gh call
-    raw="$("${BACKLOG_GH:-gh}" issue view "$1" -R "$BACKLOG_FREEZE_REPO" \
-        --json labels --jq '.labels[].name' </dev/null 2>/dev/null)" || return 2
-    while IFS= read -r x; do [ -z "$x" ] || labels+=("$x"); done <<< "$raw"
+    raw="$("${BACKLOG_GH:-gh}" issue view "$1" -R "$BACKLOG_FREEZE_REPO" --json labels,state \
+        --jq '(select(.state != "OPEN") | "STATE:" + .state), .labels[].name' </dev/null 2>/dev/null)" || return 2
+    while IFS= read -r x; do
+        case "$x" in STATE:*) return 1 ;; esac
+        [ -z "$x" ] || labels+=("$x")
+    done <<< "$raw"
     freeze_labels_frozen ${labels[@]+"${labels[@]}"}
 }
 
@@ -79,6 +83,7 @@ freeze_issue_check() {
 # "## Backlog issues" section; a plan without that section falls back to trailing
 # 3+ digit groups of its file name (NNN-slug-2172-2183.md gives 2172 and 2183); only
 # groups of 3 to 6 digits with no leading zero count, so row ids (0035) and 12-digit timestamps are not issues.
+# A parity-port name (-pl-NNNN) carries a row id, never an issue, so it resolves to none.
 freeze_plan_issues() {
     local f="$1" name
     if grep -q '^## Backlog issues[[:space:]]*$' "$f" 2>/dev/null; then
@@ -87,6 +92,7 @@ freeze_plan_issues() {
         return 0
     fi
     name="$(basename "$f" .md)"
+    case "$name" in *-pl-[0-9]*) return 0 ;; esac
     printf '%s\n' "$name" | grep -oE '(-[0-9]{3,})+$' | tr '-' '\n' | grep -E '^[1-9][0-9]{2,5}$' || true
 }
 

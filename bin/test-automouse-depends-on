@@ -881,8 +881,12 @@ write_frz_plan() {
 }
 # run_e2_frz <today>: run_e2 with the label stub and an injected date. The
 # between-plans canary is skipped so a second claim call happens without network.
+# WORKTREES_ROOT points at an empty temp dir so only a case that makes a worktree there has one.
+E2_WTS="$E2_ROOT/wts"
+mkdir -p "$E2_WTS"
 run_e2_frz() {
-    BACKLOG_GH="$E2_ROOT/gh-labels" BACKLOG_FREEZE_TODAY="$1" AUTOMOUSE_SKIP_CANARY=1 run_e2
+    WORKTREES_ROOT="$E2_WTS" BACKLOG_GH="$E2_ROOT/gh-labels" BACKLOG_FREEZE_TODAY="$1" \
+        AUTOMOUSE_SKIP_CANARY=1 run_e2
 }
 
 # FZ1 — a frozen plan is parked; the bug plan behind it is claimed
@@ -945,6 +949,47 @@ touch -t 202001010000 "$E2_NDIR/queue/frz-stale-2144.md.lock"
 run_e2_frz 2026-12-03 > /dev/null 2>&1
 want "FZ5: frozen plan with a stale lock is stolen and claimed" \
     "$(cat "$E2_TRACE" 2>/dev/null)" "frz-stale-2144.md impl"
+
+# FZ5b — impl done, post-plan failed, lock released: the handoff alone keeps it exempt
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-ho-2144" 2144
+printf '{"slug":"frz-ho-2144","worktree":"%s","branch":"frz-ho-2144"}\n' "$E2_WORKTREE" \
+    > "$E2_NDIR/handoff/frz-ho-2144.md.json"
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+TRACE_FZ5B="$(cat "$E2_TRACE" 2>/dev/null)"
+want "FZ5b: frozen plan with a handoff goes on to post-plan" "$TRACE_FZ5B" "frz-ho-2144.md postplan"
+if grep -qF 'frz-ho-2144.md impl' <<< "$TRACE_FZ5B"; then
+    fail "FZ5b: a plan with a handoff must resume post-plan, not rerun impl"
+else
+    ok "FZ5b: impl not rerun"
+fi
+
+# FZ5c — a worktree with no lock and no handoff (an interrupted impl) keeps it exempt
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-wt-2144" 2144
+mkdir -p "$E2_WTS/frz-wt-2144"
+run_e2_frz 2026-12-03 > /dev/null 2>&1
+rm -rf "$E2_WTS/frz-wt-2144"
+want "FZ5c: frozen plan with a worktree is claimed" \
+    "$(cat "$E2_TRACE" 2>/dev/null)" "frz-wt-2144.md impl"
+
+# FZ7 — single-plan mode names the freeze, not another runner
+reset_e2_clean
+echo print > "$E2_ROOT/gh-labels.mode"
+write_frz_plan "frz-single-2144" 2144
+WORKTREES_ROOT="$E2_WTS" BACKLOG_GH="$E2_ROOT/gh-labels" BACKLOG_FREEZE_TODAY=2026-12-03 \
+AUTOMOUSE_SKIP_CANARY=1 GH="$E2_GH" NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS" CLAUDE_HEADLESS=1 \
+CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
+timeout 30 "$E2_RUNNER" plan frz-single-2144 > /dev/null 2>&1 || true
+LOGTXT_FZ7="$(e2_logtxt)"
+want "FZ7: single-plan stop names the freeze" "$LOGTXT_FZ7" "Plan frz-single-2144 is frozen until 2026-12-17"
+if grep -qF 'is being processed by another runner' <<< "$LOGTXT_FZ7"; then
+    fail "FZ7: single-plan freeze must not blame another runner"
+else
+    ok "FZ7: no other-runner message"
+fi
 
 # FZ6 — one dependency-held plan beside one frozen plan: the stop names both
 reset_e2_clean

@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+#
+# A doc that names a function, method or class member the code does not have
+# misleads the next reader (backlog#1621: a fenced `->setQueryResult(` call
+# whose only trace in code sat in a fixture docblock). This gate checks every
+# symbol a tracked doc names against the tracked code.
+#
+# Two reference shapes:
+#   - inline: inside a backtick span, `::name`, `->name` and `name(` .
+#   - fenced: inside a php fence only, `->name(` and `::name(`. Names the fence
+#     declares itself with `function name` are exempt. Other fence languages and
+#     untagged fences are never scanned.
+#
+# A name counts as known when it appears (case-insensitive, as PHP and SQL
+# function names are) outside a comment in a tracked non-.md file. Comments are
+# stripped per file type first, so a name that lives only in a docblock or a
+# `#` comment is still unknown. Ghidra labels (FUN_<hex>) are skipped.
+#
+# Docs under archive, decisions, fixtures, migrations, history and audit paths
+# are out of scope. The gate, its harness, its fixtures and every .md file are
+# not part of the code corpus, so they cannot vouch for a name.
+#
+# An intentional placeholder carries `<!-- symref-ok: <reason, 15+ chars> -->`
+# on its line, or alone on the line directly above a php fence. A shorter reason
+# prints a note and the line is still scanned.
+#
+# Whole-tree, read-only, no network. Reads tracked files through `git ls-files`.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: *.md .claude/* ibl5/* engine/* tools/* bin/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error or root is not a git top level.
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+MARKER_MIN_LEN = 15
+GHIDRA_RE = re.compile(r'^FUN_[0-9A-Fa-f]+$')
+EXCLUDED_DOC_RE = re.compile(r'(^|/)(archive|\.archive|decisions|fixtures|node_modules)/|^ibl5/migrations/|^\.claude/skills/modern-web-guidance/|HISTORY|AUDIT|_SUMMARY|REFACTORING|REVIEW|[-_]audit(\.md$|[-_])')
+CORPUS_EXCLUDE_RE = re.compile(r'^bin/(check|test-check)-docs-symbol-refs$|^bin/fixtures/docs-symbol-refs/|\.md$')
+PHP_FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*php\b', re.I)
+CODE_SPAN_RE = re.compile(r'`([^`\n]+)`')
+INLINE_REF_RE = re.compile(r'(?:::|->)\s*([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*\(')
+FENCED_REF_RE = re.compile(r'(?:->|::)\s*([A-Za-z_]\w*)\s*\(')
+DECL_RE = re.compile(r'\bfunction\s+&?\s*([A-Za-z_]\w*)')
+MARKER_RE = re.compile(r'<!--\s*symref-ok:\s*(.*?)\s*-->')
+WORD_RE = re.compile(r'[A-Za-z_]\w*')
+# CommonMark: a backtick fence's info string holds no backtick, so a line like
+# "```bash``` is the tag" is an inline span and opens no fence.
+FENCE_RE = re.compile(r'^\s*(`{3,}(?!.*`)|~{3,})')
+PHP_OPEN_RE = re.compile(r'<\?(?:php\b|=)', re.I)
+HEREDOC_RE = re.compile(r'<<<[ \t]*([\'"]?)([A-Za-z_]\w*)\1[ \t]*\r?\n')
+EXT_STYLE = {
+    '.php': 'php', '.phtml': 'php',
+    '.js': 'c', '.mjs': 'c', '.cjs': 'c', '.ts': 'c', '.tsx': 'c', '.go': 'c', '.css': 'c', '.scss': 'c',
+    '.py': 'hash',
+    '.sh': 'hash', '.bash': 'hash', '.zsh': 'hash', '.yml': 'hash', '.yaml': 'hash', '.toml': 'hash', '.rb': 'hash',
+}
+SHEBANG_STYLE = (
+    ('python', 'hash'), ('bash', 'hash'), ('zsh', 'hash'), ('sh', 'hash'),
+    ('php', 'php'), ('node', 'c'),
+)
+MAX_BYTES = 2000000
+
+ROOT = '.'
+
+
+def die_usage(msg):
+    sys.stderr.write('check-docs-symbol-refs: %s\n' % msg)
+    sys.exit(2)
+
+
+def is_text(data):
+    if len(data) > MAX_BYTES:
+        return False
+    return b'\0' not in data[:8192]
+
+
+def comment_style(path):
+    base = os.path.basename(path)
+    ext = os.path.splitext(base)[1].lower()
+    if ext:
+        return EXT_STYLE.get(ext)
+    if base in ('Makefile', 'Dockerfile'):
+        return 'hash'
+    try:
+        with open(os.path.join(ROOT, path), 'rb') as fh:
+            first = fh.readline(200).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    if not first.startswith('#!'):
+        return None
+    words = first[2:].split()
+    # `#!/usr/bin/env python3` names the interpreter after env (and any env flags).
+    if words and os.path.basename(words[0]) == 'env':
+        words = [w for w in words[1:] if not w.startswith('-')]
+    interp = os.path.basename(words[0]) if words else ''
+    for prefix, style in SHEBANG_STYLE:
+        if interp.startswith(prefix):
+            return style
+    return None
+
+
+def blank(segment):
+    return re.sub(r'[^\n]', ' ', segment)
+
+
+def line_comment_end(text, i, style):
+    """Index where a `//` or `#` comment starting at i ends. In PHP, `?>` ends it too."""
+    end = text.find('\n', i)
+    end = len(text) if end < 0 else end
+    if style == 'php':
+        close = text.find('?>', i, end)
+        if close >= 0:
+            end = close
+    return end
+
+
+def strip_comments(text, style, php_open=False):
+    """Turn comment characters into spaces, keeping newlines and string text.
+
+    A PHP file starts as inline HTML, which is copied as is up to the first
+    `<?php` or `<?=`. `?>` goes back to inline HTML. Heredoc and nowdoc bodies
+    are copied as is. A php fence in a doc passes php_open=True, because a
+    snippet rarely opens with `<?php`.
+    """
+    if style is None:
+        return text
+    in_php = php_open
+    if style == 'c':
+        quote_chars = '\'"`'
+        special_re = re.compile(r'[\'"`/]')
+    elif style == 'php':
+        quote_chars = '\'"'
+        special_re = re.compile(r'[\'"/#<?]')
+    else:
+        quote_chars = '\'"'
+        special_re = re.compile(r'[\'"#]')
+    out = []
+    n = len(text)
+    i = 0
+    while i < n:
+        if style == 'php' and not in_php:
+            m = PHP_OPEN_RE.search(text, i)
+            if m is None:
+                out.append(text[i:])
+                break
+            out.append(text[i:m.end()])
+            i = m.end()
+            in_php = True
+            continue
+        m = special_re.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        i = m.start()
+        ch = text[i]
+        if ch in quote_chars:
+            # Copy the string through its closing quote; a backslash escapes the next char.
+            j = i + 1
+            while j < n:
+                c = text[j]
+                if c == '\\':
+                    j += 2
+                    continue
+                if c == ch:
+                    j += 1
+                    break
+                if c == '\n' and ch != '`' and style != 'php':
+                    break
+                j += 1
+            j = min(j, n)
+            out.append(text[i:j])
+            i = j
+            continue
+        if ch == '<':
+            hm = HEREDOC_RE.match(text, i)
+            if hm:
+                close_re = re.compile(r'^[ \t]*' + re.escape(hm.group(2)) + r'\b', re.M)
+                cm = close_re.search(text, hm.end())
+                end = n if cm is None else cm.end()
+                out.append(text[i:end])
+                i = end
+                continue
+        elif ch == '?':
+            if text[i + 1:i + 2] == '>':
+                out.append('?>')
+                i += 2
+                in_php = False
+                continue
+        elif ch == '/':
+            nxt = text[i + 1:i + 2]
+            if nxt == '/':
+                end = line_comment_end(text, i, style)
+                out.append(blank(text[i:end]))
+                i = end
+                continue
+            if nxt == '*':
+                end = text.find('*/', i + 2)
+                end = n if end < 0 else end + 2
+                out.append(blank(text[i:end]))
+                i = end
+                continue
+        elif ch == '#':
+            if style == 'php':
+                opens = text[i + 1:i + 2] != '['
+            else:
+                opens = i == 0 or text[i - 1].isspace()
+            if opens:
+                end = line_comment_end(text, i, style)
+                out.append(blank(text[i:end]))
+                i = end
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def marker_ok(line):
+    m = MARKER_RE.search(line)
+    return bool(m and len(m.group(1)) >= MARKER_MIN_LEN)
+
+
+def is_closer(line, fence):
+    # A closer uses the opener's character and is at least as long (CommonMark).
+    s = line.strip()
+    return len(s) >= len(fence) and s == fence[0] * len(s)
+
+
+def marker_alone(line):
+    # A marker excuses a php fence only when it is the whole line above it.
+    m = MARKER_RE.fullmatch(line.strip())
+    return bool(m and len(m.group(1)) >= MARKER_MIN_LEN)
+
+
+def check_name(path, lineno, name, known, findings):
+    if GHIDRA_RE.match(name):
+        return
+    if name.lower() not in known:
+        findings.append((path, lineno, name))
+
+
+def scan_doc(path, text, known, findings, notes):
+    lines = text.replace('\r', '').split('\n')
+    n = len(lines)
+    i = 0
+    while i < n:
+        line = lines[i]
+        fm = FENCE_RE.match(line)
+        if fm:
+            open_idx = i
+            fence = fm.group(1)
+            close_idx = open_idx + 1
+            while close_idx < n and not is_closer(lines[close_idx], fence):
+                close_idx += 1
+            i = close_idx + 1
+            if not PHP_FENCE_RE.match(line):
+                continue
+            prev = lines[open_idx - 1] if open_idx > 0 else ''
+            if marker_alone(prev):
+                continue
+            block = '\n'.join(lines[open_idx + 1:close_idx])
+            stripped = strip_comments(block, 'php', php_open=True)
+            declared = set(d.lower() for d in DECL_RE.findall(stripped))
+            for offset, sline in enumerate(stripped.split('\n')):
+                refs = FENCED_REF_RE.findall(sline)
+                refs = [r for r in refs if r.lower() not in declared]
+                for name in refs:
+                    check_name(path, open_idx + 2 + offset, name, known, findings)
+            continue
+        if marker_ok(line):
+            i += 1
+            continue
+        if MARKER_RE.search(line):
+            notes.append((path, i + 1))
+        for span in CODE_SPAN_RE.findall(line):
+            for m in INLINE_REF_RE.finditer(span):
+                name = m.group(1) or m.group(2)
+                check_name(path, i + 1, name, known, findings)
+        i += 1
+
+
+def main():
+    global ROOT
+    parser = argparse.ArgumentParser(
+        prog='check-docs-symbol-refs',
+        description='Fail when a doc names a symbol no tracked code uses outside comments.')
+    parser.add_argument('--root', default='.')
+    args = parser.parse_args()
+    root = args.root
+    ROOT = root
+
+    try:
+        res = subprocess.run(['git', '-C', root, 'rev-parse', '--show-toplevel'],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        die_usage('%s is not a git work-tree top level' % root)
+    if res.returncode != 0:
+        die_usage('%s is not a git work-tree top level' % root)
+    top = os.path.realpath(res.stdout.decode('utf-8', 'replace').strip())
+    if top != os.path.realpath(root):
+        die_usage('%s is not a git work-tree top level' % root)
+
+    res = subprocess.run(['git', '-C', root, 'ls-files', '-z'],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0:
+        die_usage('listing tracked files failed in %s' % root)
+    tracked = [p for p in res.stdout.decode('utf-8', 'replace').split('\0') if p]
+
+    known = set()
+    docs = []
+    for path in tracked:
+        full = os.path.join(root, path)
+        if path.endswith('.md'):
+            if EXCLUDED_DOC_RE.search(path):
+                continue
+            docs.append(path)
+            continue
+        if CORPUS_EXCLUDE_RE.search(path):
+            continue
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        try:
+            with open(full, 'rb') as fh:
+                data = fh.read(MAX_BYTES + 1)
+        except OSError:
+            continue
+        if not is_text(data):
+            continue
+        text = data.decode('utf-8', errors='replace')
+        style = comment_style(path)
+        stripped = strip_comments(text, style)
+        known.update(w.lower() for w in WORD_RE.findall(stripped))
+
+    findings = []
+    notes = []
+    for path in docs:
+        full = os.path.join(root, path)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        try:
+            with open(full, 'rb') as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        scan_doc(path, data.decode('utf-8', errors='replace'), known, findings, notes)
+
+    for path, lineno in sorted(notes):
+        print('note: %s:%d: symref-ok reason under %d chars; line still scanned' % (path, lineno, MARKER_MIN_LEN))
+    findings.sort()
+    for path, lineno, name in findings:
+        print("%s:%d: unknown symbol '%s' (no use outside comments in tracked code)" % (path, lineno, name))
+    if findings:
+        print('check-docs-symbol-refs: %d unknown symbol reference(s). Fix the name, or mark an intentional '
+              'placeholder with <!-- symref-ok: <reason, 15+ chars> --> on the line, or alone on the line directly '
+              'above a php fence.' % len(findings))
+    sys.exit(1 if findings else 0)
+
+
+if __name__ == '__main__':
+    main()

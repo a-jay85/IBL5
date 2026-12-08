@@ -987,7 +987,7 @@ case_verify_schedule() {
 }
 
 case_ci_wiring() {
-    if grep -qF 'bin/test-finding-class-scan' "$REPO_ROOT/.github/workflows/harness-legs.txt"; then ok "row 41: harness wired into harness-legs.txt"
+    if grep -qF 'bin/test-finding-class-scan' "$REPO_ROOT/.github/workflows/harness-legs.txt"; then ok "row 41: harness wired into harness-legs.txt"  # wiring-match-ok: reads the harness-legs list, one path per line
     else fail "row 41: harness not wired into harness-legs.txt"; fi
 }
 

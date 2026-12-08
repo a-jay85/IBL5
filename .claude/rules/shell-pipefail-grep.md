@@ -1,6 +1,6 @@
 ---
 description: Avoid printf-pipe-grep-q under set -o pipefail (herestring, no SIGPIPE), and keep pipeline-status traps out of errexit+pipefail bin/ scripts (two diff gates).
-last_verified: 2026-12-02
+last_verified: 2026-12-06
 paths: "bin/**"
 ---
 
@@ -32,7 +32,7 @@ PR #2174's `bin/test-architect-contract-split` used the printf-pipe form under `
 
 Any shell script with `set -o pipefail` (or `set -euo pipefail`) that pipes `echo` or `printf` into a `grep -q`-family call (`-qF`, `-qE`, `-qP`, `--quiet`). The quiet flag may come after the pattern (`grep -F "$pat" -q`), and the pipe may pass through other stages first (`echo "$x" | tr A-Z a-z | grep -q y`). Both forms exit 141 under pipefail. A `-q` after `--` is a file operand, so it does not count. `grep -c` reads to EOF and is safe (`bin/test-sigpipe-grep-q-guard` case 2). `bin/check-pipefail-grep-q` fails a PR that adds a new instance under `bin/`. The gate also flags an aggregating middle stage such as `wc -l`, which drains the producer and cannot exit 141. Rewrite those lines the same way, since the fix costs one line.
 
-The gate reads text. It only sees `echo`, `printf` and `launchctl list` producers. `launchctl list` prints about 600 lines, so `launchctl list | grep -q` reads a live job as gone; read the table once with `ljob_snapshot` and test it with `ljob_listed` (`bin/lib/launchd-job.sh`). The gate tracks quotes from the start of each line. It hides quoted text, so a quoted `;` `&` `(` `)` `|` or `#` in a middle stage or a grep pattern no longer ends the match: `echo "$x" | sed -E 's/(a)/b/' | grep -q y` and `echo "$x" | grep -E "a|b" -q` are flagged. It still misses a quoted special character inside a `"$(...)"` that holds the producer, or in a stage after producer arguments with an unquoted parenthesis such as `echo $(date)`. It also misses a backtick substitution and a line continued with a backslash, and it can misread quote state after a `$'...'` string that holds `\'`. A `2>&1` or `&>` redirect in a stage is fine. A gate pass is not proof the line is safe.
+The gate parses each file with the pinned shfmt through `bin/lib/shell-words.py` (ADR-0326), so quotes, `$'...'` strings, backticks, `$(...)` and backslash continuations read the way bash reads them. It only sees `echo`, `printf` and `launchctl list` producers. `launchctl list` prints about 600 lines, so `launchctl list | grep -q` reads a live job as gone; read the table once with `ljob_snapshot` and test it with `ljob_listed` (`bin/lib/launchd-job.sh`). A quoted `;` `&` `(` `)` `|` or `#` in a middle stage or a grep pattern does not end the match: `echo "$x" | sed -E 's/(a)/b/' | grep -q y` and `echo "$x" | grep -E "a|b" -q` are flagged. A pipeline split over several lines is judged whole. A `2>&1` or `&>` redirect in a stage is fine. A file that shfmt cannot parse, or a Mac without shfmt, makes the gate exit non-zero with a message that names `bin/install-shfmt`; there is no fallback parser. A gate pass is not proof the line is safe.
 
 With a middle stage, capture the stage's output first and feed the quiet grep a herestring:
 

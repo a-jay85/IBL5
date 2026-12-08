@@ -1853,9 +1853,11 @@ git -C "$R" checkout -q "$VR_SLUG"
 printf '%s\n' 'uses: gitleaks/gitleaks-action@v3' > "$R/.github/workflows/gitleaks.yml"
 VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
     "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
+VR_NAMES_GITLEAKS=1
+grep -qF '.github/workflows/gitleaks.yml' <<< "$VOUT" && VR_NAMES_GITLEAKS=0  # wiring-match-ok: reads the run output for the held path
 { [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
     && printf '%s' "$VOUT" | grep -qF 'path outside docfix allowlist' \
-    && printf '%s' "$VOUT" | grep -qF '.github/workflows/gitleaks.yml'; } \
+    && [ "$VR_NAMES_GITLEAKS" -eq 0 ]; } \
   && ok "(58) veronly: M change outside the docfix allowlist holds (rc 1, path guard fires)" \
   || bad "(58) veronly: path outside docfix allowlist should HOLD"
 

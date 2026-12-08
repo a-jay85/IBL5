@@ -596,13 +596,16 @@ run_group_end() {
 # only lowers the hit rate); a missing input can replay a stale pass.
 META_INPUTS_test_check_model_pins="bin/test-check-model-pins bin/check-model-pins bin/lib/current-models bin/lib/model-pins-allowlist bin/lib/harness.sh bin/lib/usage-test-isolation.sh"
 META_INPUTS_test_check_engine_freeze="bin/test-check-engine-freeze bin/check-engine-freeze"
-META_INPUTS_test_check_pipefail_grep_q="bin/test-check-pipefail-grep-q bin/check-pipefail-grep-q"
+META_INPUTS_test_check_pipefail_grep_q="bin/test-check-pipefail-grep-q bin/check-pipefail-grep-q bin/lib/shell-words.py bin/lib/shfmt.pin"
 META_INPUTS_test_check_pipefail_assignment_guard="bin/test-check-pipefail-assignment-guard bin/check-pipefail-assignment-guard"
 
 # ─── Pre-push step table ──────────────────────────────────────────────────────
 if [ "$STAGE" = "pre-push" ]; then
+    # The pipefail gates below parse shell through the pinned shfmt. Install it
+    # first, in sequence, because the queued steps start in parallel.
+    run_step "install-shfmt" hard "$BIN/install-shfmt"
     # Unconditional hard gates (rows 1-6)
-    queue_step "check-docs-self-test"          hard "$BIN/check-docs" --self-test
+    queue_step "check-docs-self-test"         hard "$BIN/check-docs" --self-test
     queue_step "check-docs-no-staleness"       hard "$BIN/check-docs" --no-staleness
     queue_step "check-docs-since"              hard "$BIN/check-docs" "--since=$BASE"
     queue_step "check-prose-self-test"         hard "$BIN/check-prose" --self-test

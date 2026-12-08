@@ -4,10 +4,10 @@
 # bin/check-claude-cli-invocation — keep `claude -p` call sites in bin/ safe.
 #
 # gate-backtest-argv: --stats
-# gate-backtest-reads: bin/* bin/lib/* bin/automouse/*
+# gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
-# Five flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
-# permission comes from backlog#1609 and backlog#1961.
+# Six flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
+# permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326.
 #   no-timeout            the call has no timeout, gtimeout or perl-alarm wrapper, so
 #                         one hung session holds its caller forever.
 #   stderr-merged-capture 2>&1 inside a $(...) capture mixes stderr text into the
@@ -30,6 +30,9 @@
 #                         tool names (Read, Write, Edit, WebFetch, mcp__*) pass. Deny-list
 #                         values are never read, but "$@", "$*" or an unquoted expansion
 #                         after a deny flag is a finding.
+#   printf-unparsed       a printf format that names claude before a flag decodes to text
+#                         shfmt cannot parse, so its runner cannot be checked. Write
+#                         the runner as a file.
 #
 # A call site is `claude -p` (or --print) at a real command position: the start of a
 # simple command, after timeout/caffeinate/env/exec/nohup/command/nice/perl wrappers,
@@ -47,18 +50,21 @@
 # A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
 # permission class; the other four checks still run on that site.
 #
-# Scope: bash files directly under bin/, bin/lib/ and bin/automouse/ (no deeper
+# Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
 # subdirectories, no test-* scripts, no Python). Not traced: commands built as
 # strings and run later (CMD="... claude -p ..."), flags appended to an array after
-# its literal, flags reached through "$@", backtick substitutions, and the body of
-# a function that execs an array.
+# its literal, flags reached through "$@", and the body of a function that execs an
+# array.
 # Flags are checked against a committed list because CI runners have no claude binary.
+# bin/lib/shell-words.py parses every file through the pinned shfmt and hands the awk
+# program one token record per line. A file shfmt cannot parse, or a missing shfmt, stops
+# the run with exit 2; the message names bin/install-shfmt. There is no fallback parser.
 # The awk program is POSIX only, so BSD awk (macOS) and mawk (Ubuntu) agree.
 # Other subdirectories (bin/hooks/, bin/fixtures/) stay unscanned.
 #
 # Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 #
-# Exit codes: 0 = clean, 1 = violation found, 2 = usage error.
+# Exit codes: 0 = clean, 1 = violation found, 2 = usage error or the walker failed.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -71,6 +77,8 @@ TIMEOUT_WORDS="timeout gtimeout"
 TIMEOUT_VAR_RE='TMO|TIMEOUT'
 MERGE_TOKEN='2>&1'
 MARKER='# claude-cli-ok:'
+WALKER="$here/lib/shell-words.py"
+case "$WALKER" in *"'"*) die "the walker path holds a single quote: $WALKER" ;; esac
 # captured from claude --help (claude --version: 2.1.327 (Claude Code)) on 2026-11-20
 # hidden flag: --help omits --max-turns; claude -p --max-turns abc x fails "must be a number", not "unknown option"
 ALLOWED_FLAGS="--add-dir --agent --agents --all --allow-dangerously-skip-permissions --allowed-tools --allowedTools --append-system-prompt --autocompact --ax-screen-reader --background --bare --betas --bg --brief --chrome --cloud --continue --dangerously-skip-permissions --debug --debug-file --desktop --disable-slash-commands --disallowed-tools --disallowedTools --effort --environment --exclude-dynamic-system-prompt-sections --fallback-model --file --fork-session --forward-subagent-text --from-pr --help --ide --include-hook-events --include-partial-messages --input-format --json-schema --max-budget-usd --mcp-config --model --name --no-chrome --no-session-persistence --output-format --permission-mode --permission-prompt-tool --permission-prompts --plugin-dir --plugin-url --print --prompt-suggestions --remote-control --remote-control-session-name-prefix --replay-user-messages --restricted --resume --safe-mode --session-id --setting-sources --settings --strict-mcp-config --system-prompt --system-prompt-snapshot --teleport --tmux --tools --verbose --version --worktree -c -d -h -n -p -r -v -w --max-turns"
@@ -87,223 +95,123 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/ and bin/automouse/ for five flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for six flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
   permission             a grant beyond read-only tools; see the header for the list
+  printf-unparsed        a printf runner payload that is not parseable shell
 
 Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
 For a permission finding only, use # claude-perm-ok: <reason>; the other checks stay on.
 
 Arguments:
-  [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/ and bin/automouse/)
+  [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/)
   --stats      print a one-line scan summary to stderr
 
-Exit codes: 0 = clean, 1 = violation found, 2 = usage error
+Exit codes: 0 = clean, 1 = violation found, 2 = usage error or the walker failed
 EOF
 }
 
 read -r -d '' AWK_PROG <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function bname(s) { sub(/^.*\//, "", s); return s }
-function unq(s) { gsub(RE_Q, "", s); return s }
-
-function reset_lexer() {
-    ntk = 0; sp = 1; kind[1] = "C"; bi[1] = 1; capf[1] = 0; bd[1] = 0; ar[1] = 0
-    wb[1] = ""; wk[1] = 0; wl[1] = 0
-    sqs = 0; hd_want = 0; hd_pending = 0; hd_dash = 0; hd_end = ""; in_hd = 0; cont = 0; arn = 0
+# ---- token reader ---------------------------------------------------------------
+# bin/lib/shell-words.py parses each file through shfmt and prints one record per line:
+#   kind TAB line TAB flags TAB value TAB raw     (value and raw are percent-encoded)
+# rec_in() turns each record into the token arrays the analysis below reads:
+#   tt  W plain word, X word with a quote, $ or backslash (or a dynamic or ANSI-C word),
+#       S separator (; ;; | || |& & &&), R redirect, "(" and ")", AO array open, AC array close
+#   tx  the text as written       tv  the word as bash reads it once quotes are removed
+#   ta  1 when the word holds a $'...' part     tl  its line     tc  1 inside $(...) or backticks
+# Reserved words and test operators become W words. Subshell parens, $( and (( become "(" and
+# the matching closers become ")". A NAME=value assignment becomes one word, and a redirect
+# such as 2>&1 becomes one R token.
+function pdec(s,    out, i) {
+    if (index(s, "%") == 0) return s
+    out = ""
+    while ((i = index(s, "%")) > 0) { out = out substr(s, 1, i - 1) PD[substr(s, i + 1, 2)]; s = substr(s, i + 3) }
+    return out s
 }
 
-function push_frame(k, newbuf, cap) {
-    sp++; kind[sp] = k; capf[sp] = cap; bd[sp] = 0; ar[sp] = 0
-    if (newbuf) { bi[sp] = sp; wb[sp] = ""; wk[sp] = 0; wl[sp] = 0 }
-    else bi[sp] = bi[sp - 1]
+function reset_tokens() {
+    ntk = 0; csp = 1; cs[1] = 0; fk[1] = "t"; pend = ""; pend_val = 0; lastr = 0
 }
 
-function emit(ty, txt, ln) {
-    ntk++; tt[ntk] = ty; tx[ntk] = txt; tc[ntk] = capf[sp]
+function emit(ty, txt, ln, val, ans) {
+    ntk++; tt[ntk] = ty; tx[ntk] = txt; tv[ntk] = val; ta[ntk] = ans; tc[ntk] = cs[csp]
     tl[ntk] = (force_ln > 0) ? force_ln : ln
 }
 
-function app(txt, ln,    k) {
-    k = bi[sp]
-    if (!wk[k]) { wk[k] = 1; wl[k] = ln }
-    wb[k] = wb[k] txt
+function emit_word(raw, val, fl, ln) {
+    emit((fl != "-" || raw ~ RE_SPECIAL) ? "X" : "W", raw, ln, val, (fl ~ /a/) ? 1 : 0)
 }
 
-function flush_word(    k, t) {
-    k = bi[sp]
-    if (!wk[k]) return
-    t = wb[k]; wb[k] = ""; wk[k] = 0
-    emit((t ~ RE_SPECIAL) ? "X" : "W", t, wl[k])
-    if (hd_want) { hd_want = 0; hd_end = unq(t); hd_pending = 1 }
-}
+# close_stmt: the walker ends every statement with a ";" record. A ")" right after one reads as a
+# plain close, so drop that ";".
+function close_stmt() { if (ntk > 0 && tt[ntk] == "S" && tx[ntk] == ";") ntk-- }
 
-# dollar: handle a $ at offset i; returns the next offset.
-function dollar(s, i, ln, indq,    nx) {
-    nx = substr(s, i + 1, 1)
-    if (nx == "(") { app("$(", ln); emit("(", "$(", ln); push_frame("$", 1, 1); return i + 2 }
-    if (nx == "{") { app("${", ln); push_frame("B", 0, 0); return i + 2 }
-    if (nx == sq && !indq) { app("$" sq, ln); sqs = 2; return i + 2 }
-    app("$", ln)
-    return i + 1
-}
+function push_frame(k, cap) { csp++; fk[csp] = k; cs[csp] = cap }
 
-function lex_line(s, ln,    n, i, c, nx, nn, rest, k, j, fd, op, kd, tmp) {
-    if (in_hd) {
-        tmp = s
-        if (hd_dash) sub(/^\t+/, "", tmp)
-        if (tmp == hd_end) in_hd = 0
+function rec_in(kind, ln, fl, val, raw,    nm) {
+    if (kind == "file") {
+        if (inpf) return
+        if (nfiles > 0) finish_file()
+        nfiles++; cur = val
+        split("", cmt)
+        reset_tokens()
         return
     }
-    n = length(s); i = 1; cont = 0
-    while (i <= n) {
-        if (sqs) {
-            rest = substr(s, i)
-            if (sqs == 1) {
-                j = index(rest, sq)
-                if (j == 0) { app(rest, ln); i = n + 1; continue }
-                app(substr(rest, 1, j), ln); i += j; sqs = 0; continue
+    if (kind == "end_file" || kind == "end") return
+    if (kind == "parse_error") { pf_perr = 1; return }
+    if (kind == "comment") { if (!inpf) cmt[ln] = val; return }
+    if (pend != "") {
+        if (kind == "word" && pend_val && csp == pend_csp) {
+            emit_word(pend raw, pend val, fl, pend_ln)
+            pend = ""
+            return
+        }
+        if (!pend_val) {
+            if (kind == "arr_open") {
+                nm = pend; sub(/\+?=$/, "", nm)
+                emit("AO", nm, pend_ln, nm, 0)
+                push_frame("a", cs[csp])
+                pend = ""
+                return
             }
-            if (!match(rest, RE_AQ)) { app(rest, ln); i = n + 1; continue }
-            c = substr(rest, RSTART, 1)
-            if (c == "\\") { app(substr(rest, 1, RSTART + 1), ln); i += RSTART + 1; continue }
-            app(substr(rest, 1, RSTART), ln); i += RSTART; sqs = 0; continue
+            emit("W", pend, pend_ln, pend, 0)
+            pend = ""
         }
-        kd = kind[sp]
-        if (kd == "D") {
-            rest = substr(s, i)
-            if (!match(rest, RE_DQ)) { app(rest, ln); i = n + 1; continue }
-            if (RSTART > 1) { app(substr(rest, 1, RSTART - 1), ln); i += RSTART - 1; continue }
-            c = substr(rest, 1, 1)
-            if (c == "\"") { app(c, ln); sp--; i++; continue }
-            if (c == "\\") {
-                if (i == n) { cont = 1; i++; continue }   # bash deletes backslash-newline inside "..."
-                app(substr(rest, 1, 2), ln); i += 2; continue
-            }
-            i = dollar(s, i, ln, 1)
-            continue
-        }
-        if (kd == "B") {
-            rest = substr(s, i)
-            if (!match(rest, RE_B)) { app(rest, ln); i = n + 1; continue }
-            if (RSTART > 1) { app(substr(rest, 1, RSTART - 1), ln); i += RSTART - 1; continue }
-            c = substr(rest, 1, 1)
-            if (c == "\"") { app(c, ln); push_frame("D", 0, 0); i++; continue }
-            if (c == sq) {
-                app(c, ln); i++
-                if (kind[sp - 1] != "D") sqs = 1
-                continue
-            }
-            if (c == "\\") { app(substr(rest, 1, 2), ln); i += 2; continue }
-            if (c == "$") { i = dollar(s, i, ln, (kind[sp - 1] == "D")); continue }
-            if (c == "{") { bd[sp]++; app(c, ln); i++; continue }
-            app(c, ln)
-            if (bd[sp] > 0) bd[sp]--; else sp--
-            i++; continue
-        }
-        c = substr(s, i, 1); k = bi[sp]
-        if (c == " " || c == "\t") { flush_word(); i++; continue }
-        if (c == sq) { app(c, ln); sqs = 1; i++; continue }
-        if (c == "\"") { app(c, ln); push_frame("D", 0, 0); i++; continue }
-        if (c == "$") { i = dollar(s, i, ln, 0); continue }
-        if (c == "\\") {
-            if (i == n) { cont = 1; i++ }
-            else { app(substr(s, i, 2), ln); i += 2 }
-            continue
-        }
-        if (c == "#") {
-            if (!wk[k]) { cmt[ln] = substr(s, i); i = n + 1 }
-            else { app(c, ln); i++ }
-            continue
-        }
-        if (c == ";") {
-            flush_word()
-            if (substr(s, i + 1, 1) == ";") { emit("S", ";;", ln); i += 2 }
-            else { emit("S", ";", ln); i++ }
-            continue
-        }
-        if (c == "|") {
-            flush_word(); nx = substr(s, i + 1, 1)
-            if (nx == "|") { emit("S", "||", ln); i += 2 }
-            else if (nx == "&") { emit("S", "|&", ln); i += 2 }
-            else { emit("S", "|", ln); i++ }
-            continue
-        }
-        if (c == "&") {
-            flush_word(); nx = substr(s, i + 1, 1)
-            if (nx == "&") { emit("S", "&&", ln); i += 2 }
-            else if (nx == ">") {
-                op = "&>"; i += 2
-                if (substr(s, i, 1) == ">") { op = "&>>"; i++ }
-                emit("R", op, ln)
-            }
-            else { emit("S", "&", ln); i++ }
-            continue
-        }
-        if (c == "<" || c == ">") {
-            if (arn > 0) { app(c, ln); i++; continue }
-            if (wk[k] && wb[k] ~ /^[0-9]+$/) { fd = wb[k]; wb[k] = ""; wk[k] = 0 }
-            else { flush_word(); fd = "" }
-            nx = substr(s, i + 1, 1); nn = substr(s, i + 2, 1)
-            if (nx == "(") { emit("(", c "(", ln); push_frame("S", 1, 0); i += 2; continue }
-            if (c == ">") {
-                if (nx == ">") op = ">>"
-                else if (nx == "&") op = ">&"
-                else if (nx == "|") op = ">|"
-                else op = ">"
-            } else {
-                if (nx == "<" && nn == "<") op = "<<<"
-                else if (nx == "<" && nn == "-") op = "<<-"
-                else if (nx == "<") op = "<<"
-                else if (nx == "&") op = "<&"
-                else op = "<"
-            }
-            i += length(op)
-            if (op ~ /&$/) {
-                rest = substr(s, i)
-                if (match(rest, /^([0-9]+-?|-)/)) { op = op substr(rest, 1, RLENGTH); i += RLENGTH }
-            }
-            emit("R", fd op, ln)
-            if ((op == "<<" || op == "<<-") && fd == "") { hd_want = 1; hd_dash = (op == "<<-") }
-            continue
-        }
-        if (c == "(") {
-            if (wk[k] && wb[k] ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=$/) {
-                tmp = wb[k]; sub(/\+?=$/, "", tmp); wb[k] = ""; wk[k] = 0
-                emit("AO", tmp, ln); push_frame("A", 1, capf[sp]); i++; continue
-            }
-            flush_word(); emit("(", "(", ln); push_frame("S", 1, capf[sp])
-            if (substr(s, i + 1, 1) == "(" || substr(s, i - 1, 1) == "(") { ar[sp] = 1; arn++ }
-            i++; continue
-        }
-        if (c == ")") {
-            flush_word()
-            if (kd == "$") { emit(")", ")", ln); sp--; app(")", ln) }
-            else if (kd == "S") { emit(")", ")", ln); if (ar[sp]) arn--; sp-- }
-            else if (kd == "A") { emit("AC", ")", ln); sp-- }
-            else emit(")", ")", ln)
-            i++; continue
-        }
-        rest = substr(s, i)
-        match(rest, RE_RUN)
-        app(substr(rest, 1, RLENGTH), ln); i += RLENGTH
     }
-    if (sqs) app(" ", ln)
-    else if (kind[sp] == "D" || kind[sp] == "B") { if (!cont) app(" ", ln) }
-    else if (!cont) {
-        flush_word()
-        if (kind[sp] != "A") emit("S", "NL", ln)
+    if (kind == "assign") { pend = val; pend_val = (raw == "1"); pend_csp = csp; pend_ln = ln; return }
+    if (kind == "word") {
+        if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
+        emit_word(raw, val, fl, ln)
+    } else if (kind == "op") {
+        if (val == "!") emit("W", "!", ln, "!", 0)
+        else emit("S", val, ln, val, 0)
+    } else if (kind == "redir") {
+        emit("R", val, ln, val, 0)
+        lastr = (val ~ /&$/) ? ntk : 0
+    } else if (kind == "kw") {
+        if (val == "(") { emit("(", "(", ln, "(", 0); push_frame("p", cs[csp]) }
+        else if (val == ")") { close_stmt(); emit(")", ")", ln, ")", 0); if (fk[csp] == "p") csp-- }
+        else if (val == "pat)") emit("S", ")", ln, ")", 0)   # a case pattern ends like a separator
+        else if (val == "((") emit("(", "(", ln, "(", 0)
+        else if (val == "))") emit(")", ")", ln, ")", 0)
+        else emit("W", val, ln, val, 0)
+    } else if (kind == "subst_open") {
+        emit("(", val, ln, val, 0)
+        push_frame("s", (val == "$(" || val == "`") ? 1 : 0)
+    } else if (kind == "subst_close") {
+        if (fk[csp] == "s") csp--
+        close_stmt()
+        emit(")", ")", ln, ")", 0)
+    } else if (kind == "arr_close") {
+        emit("AC", ")", ln, ")", 0)
+        if (fk[csp] == "a") csp--
     }
-    if (hd_pending && !sqs) { in_hd = 1; hd_pending = 0 }
-}
-
-function finish_lex() {
-    while (sp > 1) sp--
-    flush_word()
-    tt[ntk + 1] = ""; tt[ntk + 2] = ""
 }
 
 # ---- analysis over the token list ----------------------------------------------
@@ -366,7 +274,7 @@ function is_claude_word(k,    v) {
     if (tt[k] == "W") return (bname(tx[k]) == "claude")
     if (tt[k] != "X") return 0
     v = tx[k]
-    if (bname(dq(v)) == "claude") return 1
+    if (bname(tv[k]) == "claude") return 1
     return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
 }
 function gather(j,    t) {
@@ -374,7 +282,7 @@ function gather(j,    t) {
         t = tt[j]
         if (t == "(") { j = skip_nested(j) + 1; continue }
         if (t != "W" && t != "X") break
-        nav++; avt[nav] = t; avx[nav] = tx[j]; j++
+        nav++; avt[nav] = t; avx[nav] = tx[j]; avv[nav] = tv[j]; ava[nav] = ta[j]; j++
     }
 }
 # merge_scan: 1 when stderr is merged into the captured stdout of the statement s..e.
@@ -508,11 +416,11 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     }
     perm_rule(f, ln, cur, sfx)
 }
-function perm_value(f, ln, fl, v, sfx) {
+function perm_value(f, ln, fl, v, dv, sfx) {
     if (!perm_static(v)) { report(f, ln, "permission", fl " value is not a static literal: " v sfx); return }
-    perm_rules(f, ln, unq(v), sfx)
+    perm_rules(f, ln, dv, sfx)
 }
-function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
+function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
     if (perm_marker) {
         if (perm_rl > 0) return
         sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
@@ -523,8 +431,8 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
             if (perm_splits(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
             continue
         }
-        fl = v; hasv = (index(fl, "=") > 0); val = ""
-        if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl) }
+        fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
+        if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
         if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { report(f, ln, "permission", "--dangerously-skip-permissions skips every permission check" sfx); continue }
         if (fl == "--allow-dangerously-skip-permissions") { report(f, ln, "permission", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
@@ -534,10 +442,10 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
         if (fl == "--permission-mode") {
             if (!hasv) {
                 if (a + 1 > nav) { report(f, ln, "permission", "--permission-mode has no value" sfx); continue }
-                a++; val = avx[a]
+                a++; val = avx[a]; dval = avv[a]
             }
             if (!perm_static(val)) { report(f, ln, "permission", "--permission-mode value is not a static literal: " val sfx); continue }
-            mode = unq(val)
+            mode = dval
             if (!(mode in okmode)) report(f, ln, "permission", "--permission-mode " mode " is off the safe mode list (default plan dontAsk)" sfx)
             continue
         }
@@ -551,47 +459,14 @@ function perm_check(f, ln, sfx,    a, fl, v, val, hasv, mode) {
             continue
         }
         if (fl == "--allowedTools" || fl == "--allowed-tools" || fl == "--tools") {
-            if (hasv) perm_value(f, ln, fl, val, sfx)
+            if (hasv) perm_value(f, ln, fl, val, dval, sfx)
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 if (avx[a + 1] ~ /^[0-9]*[<>]/) break
-                a++; perm_value(f, ln, fl, avx[a], sfx)
+                a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue
         }
     }
-}
-# dq: the text a quoted or escaped argv word stands for. At the start of the word, empty
-# quote pairs are dropped and a $' or $" opener loses its $ (bash reads $"..." as "..."),
-# then unq deletes every quote and backslash.
-function dq(w,    sq, t, two) {
-    sq = sprintf("%c", 39)
-    t = w
-    while (1) {
-        two = substr(t, 1, 2)
-        if (two == sq sq || two == "\"\"") t = substr(t, 3)
-        else if (two == "$" sq || two == "$\"") t = substr(t, 2)
-        else break
-    }
-    return unq(t)
-}
-# perm_ansi_name: 1 when a $'...' part of w, preceded by nothing but dashes, uses an escape
-# that can change the flag: one that can spell the leading "-" ($'\x2d-permission-mode=x'),
-# or any backslash in a body that is itself a flag name or name=value (a letter follows
-# the dashes, so a frontmatter prompt that opens "---\n" passes).
-# Every $' in the word is tried, so an empty $'' ahead of the real part ($''$'\x2d-...')
-# still has its escape read. Only escapes that can spell "-" count at the front: \x2d,
-# \u002d, \U0000002d and octal \055; a prompt such as $'\x1b[1mReview' passes.
-function perm_ansi_name(w,    sq, i, o, p, t) {
-    sq = sprintf("%c", 39)
-    o = 0
-    while ((i = index(substr(w, o + 1), "$" sq)) > 0) {
-        i += o; o = i + 1
-        p = dq(substr(w, 1, i - 1))
-        if (p !~ /^-*$/) continue
-        t = p substr(w, i + 2)
-        if (t ~ /^-*\\(x2[dD]|u0*2[dD]|U0*2[dD]|0?55)/ || t ~ /^--?[A-Za-z][A-Za-z0-9-]*(=.*)?\\/) return 1
-    }
-    return 0
 }
 # perm_brace: 1 when w holds an unquoted brace expansion, a {...} with an unquoted comma
 # or ".." inside. Bash expands {"--dangerously-skip-permissions",} and
@@ -629,34 +504,35 @@ function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
 # perm_check2: pass 2 of the permission check. Each quoted or escaped word that spells a
 # flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
 # Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
-function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox) {
+function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
     if (perm_marker && perm_rl > 0) return
     psfx = perm_marker ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
     n = 0
     for (a = 1; a <= nav; a++) {
-        ot[a] = avt[a]; ox[a] = avx[a]
+        ot[a] = avt[a]; ox[a] = avx[a]; ov[a] = avv[a]
         if (perm_brace(avx[a])) { report(f, ln, "permission", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
         if (avt[a] != "X") continue
-        if (perm_ansi_name(avx[a])) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
-        u = dq(avx[a])
+        # A word that opens with a literal --name= keeps a static name; only its value is escaped.
+        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        u = avv[a]
         if (u !~ /^-/) continue
         if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
         nm = u; sub(/=.*/, "", nm)
         if (!perm_static(nm)) { report(f, ln, "permission", "flag name is not a static literal: " avx[a] psfx); continue }
         if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
-        avt[a] = "W"; avx[a] = u; n++
+        avt[a] = "W"; avx[a] = u; avv[a] = u; n++
     }
     if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
-    for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a] }
+    for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a]; avv[a] = ov[a] }
 }
 # flag_word: the flag argv word a spells once bash removes its quotes, or "" when it spells none.
 function flag_word(a,    w) {
     if (avt[a] == "W") return (avx[a] ~ /^-/) ? avx[a] : ""
-    w = dq(avx[a])
+    w = avv[a]
     return (w ~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) ? w : ""
 }
 
-# site_finish: run the five checks for one call site. av holds the argv tokens.
+# site_finish: run the five call-site checks for one call site. av holds the argv tokens.
 function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw) {
     calls++
     sfx = ""
@@ -694,7 +570,7 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
 function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
-        if (!((tt[i + 1] == "W" || tt[i + 1] == "X") && (dq(tx[i + 1]) == "-p" || dq(tx[i + 1]) == "--print"))) continue
+        if (!((tt[i + 1] == "W" || tt[i + 1] == "X") && (tv[i + 1] == "-p" || tv[i + 1] == "--print"))) continue
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
@@ -791,17 +667,40 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
     return out
 }
 
-function finish_file(    p, m, lines, q) {
-    finish_lex()
+function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
+    tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     analyze(cur, 0)
     for (p = 1; p <= npf; p++) {
-        reset_lexer()
-        force_ln = pf_line[p]
-        m = split(pf_decode(pf_text[p], pf_q[p]), lines, "\n")
-        for (q = 1; q <= m; q++) lex_line(lines[q], pf_line[p])
-        finish_lex()
+        txt = pf_decode(pf_text[p], pf_q[p])
+        # Skip a payload that cannot name claude: drop quotes, backslashes, $ and newlines (which can split the word) and look for it.
+        # One walker spawn per printf cost ~0.05s each, about 150s over bin/.
+        joined = txt; gsub(PF_SPLIT_RE, "", joined)
+        if (index(tolower(joined), "claude") == 0) continue
+        pfn = PFDIR "/pf" (++pfcount) ".sh"
+        printf "%s\n", txt > pfn
+        close(pfn)
+        reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
+        cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
+        while ((cmd | getline rec) > 0) {
+            n = split(rec, fld, "\t")
+            if (fld[1] == "end") pf_end = 1
+            rec_in(fld[1], fld[2], fld[3], pdec(fld[4]), pdec(fld[5]))
+        }
+        close(cmd)
+        inpf = 0; force_ln = 0
+        if (!pf_end) {
+            print "check-claude-cli-invocation: walker failed on a printf payload" > "/dev/stderr"
+            walker_fail = 1
+            exit 2
+        }
+        if (pf_perr) {
+            # A claude-cli-ok marker with a reason silences this class like the others.
+            if (tolower(txt) ~ PF_CALL_RE && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
+            continue
+        }
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+        force_ln = pf_line[p]
         analyze(cur, 1)
         force_ln = 0
     }
@@ -810,11 +709,9 @@ function finish_file(    p, m, lines, q) {
 BEGIN {
     sq = sprintf("%c", 39)
     RE_SPECIAL = "[" sq "\"$\\\\]"
-    RE_DQ = "[\"\\\\$]"
-    RE_B = "[\"" sq "\\\\${}]"
-    RE_AQ = "[" sq "\\\\]"
-    RE_RUN = "^[^ \t" sq "\"$\\\\;&|<>()#]+"
-    RE_Q = "[" sq "\"\\\\]"
+    # An unparseable printf payload is a runner only when claude is followed by a flag; a log line naming claude is prose.
+    PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
+    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+-"   # matched against the lowercased payload
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1
     n = split(VARIADIC, la, " "); for (i = 1; i <= n; i++) variadic[la[i]] = 1
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1
@@ -825,19 +722,18 @@ BEGIN {
     PF_ESC["e"] = sprintf("%c", 27); PF_ESC["E"] = PF_ESC["e"]; PF_ESC["f"] = sprintf("%c", 12)
     PF_ESC["n"] = "\n"; PF_ESC["r"] = "\r"; PF_ESC["t"] = "\t"; PF_ESC["v"] = sprintf("%c", 11)
     PF_ESC["\""] = "\""; PF_ESC[sq] = sq; PF_ESC["?"] = "?"
-    force_ln = 0
+    force_ln = 0; inpf = 0; walker_fail = 0; pfcount = 0
+    FS = "\t"
+    for (i = 1; i < 256; i++) PD[sprintf("%02X", i)] = sprintf("%c", i)
+    PD["00"] = ""
 }
 
-FNR == 1 {
-    if (nfiles > 0) finish_file()
-    nfiles++; cur = FILENAME
-    split("", cmt)
-    reset_lexer()
-}
-{ lex_line($0, FNR) }
+{ rec_in($1, $2, $3, pdec($4), pdec($5)) }
 
 END {
+    if (walker_fail) exit 2
     if (nfiles > 0) finish_file()
+    if (walker_fail) exit 2
     if (stats + 0 == 1) printf "check-claude-cli-invocation: scanned %d files, %d call sites, %d escaped, %d hits\n", nfiles, calls, escaped, hits > "/dev/stderr"
     exit (hits > 0 ? 1 : 0)
 }
@@ -863,7 +759,7 @@ main() {
         done
     else
         cd "$here/.."
-        for f in bin/* bin/lib/* bin/automouse/*; do
+        for f in bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*; do
             [ -f "$f" ] || continue
             case "${f##*/}" in test-*) continue ;; esac
             cands+=("$f")
@@ -894,12 +790,18 @@ main() {
         exit 0
     fi
 
-    local rc=0
-    awk -v stats="$stats" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
+    local tmpd tok rc=0
+    tmpd="$(mktemp -d)" || die "mktemp failed"
+    trap 'rm -rf "$tmpd"' EXIT
+    tok="$tmpd/tokens.tsv"
+    if ! python3 -I "$WALKER" --view=tokens --format=tsv "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
+        die "$(cat "$tmpd/walker.err")"
+    fi
+    awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \
-        "$AWK_PROG" "${files[@]}" || rc=$?
+        "$AWK_PROG" "$tok" || rc=$?
     case "$rc" in
         0) exit 0 ;;
         1)

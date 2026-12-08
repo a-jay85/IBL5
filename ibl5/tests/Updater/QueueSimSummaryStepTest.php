@@ -237,7 +237,7 @@ class QueueSimSummaryStepTest extends TestCase
         $result = $this->buildStep($dispatcher)->execute();
 
         self::assertTrue($result->success);
-        self::assertStringEndsWith('Dispatch failed; the hourly fallback will pick it up.', $result->detail);
+        self::assertStringEndsWith('Dispatch failed; the next scheduled check will pick it up.', $result->detail);
     }
 
     public function testExistingRowDoesNotDispatch(): void
@@ -390,7 +390,7 @@ class QueueSimSummaryStepTest extends TestCase
         self::assertSame(['Sim 731 recap is queued on GitHub Actions. It usually starts within a few minutes.'], $lines);
     }
 
-    public function testDispatchFailurePostsHourlyCheckLine(): void
+    public function testDispatchFailurePostsScheduledCheckLine(): void
     {
         $this->seedQueuedSim();
         $lines = [];
@@ -400,8 +400,8 @@ class QueueSimSummaryStepTest extends TestCase
 
         $result = $this->buildStep($this->failingDispatcher(), $poster)->execute();
 
-        self::assertSame(["Sim 731 recap is queued. GitHub didn't start a run, so the hourly check will pick it up."], $lines);
-        self::assertStringEndsWith('Dispatch failed; the hourly fallback will pick it up.', $result->detail);
+        self::assertSame(["Sim 731 recap is queued. GitHub didn't start a run, so the next scheduled check will pick it up."], $lines);
+        self::assertStringEndsWith('Dispatch failed; the next scheduled check will pick it up.', $result->detail);
     }
 
     public function testNullDispatcherPostsNothing(): void

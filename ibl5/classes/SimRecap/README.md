@@ -22,9 +22,9 @@ Handles the ingest of externally-generated simulation recap documents into the a
 
 `QueueSimSummaryStep` calls `GitHubDispatchClient::dispatch()` only when it queues a new sim. The client reads `ibl5/config/github-dispatch.config.php` (template: `ibl5/config/github-dispatch.config.example.php`). The client calls `workflow_dispatch` on `sim-recap.yml` first. A 200 whose body holds a `workflow_run_id` returns that id, and the step saves it in `ibl_sim_summaries.github_run_id`. Any other 2xx counts as accepted with no run id. After any 2xx the client never sends a second request, so one queued sim cannot start two runs. A transport error or a non-2xx reply falls back to `repository_dispatch` with the `sim-recap` event type, which returns no run id.
 
-A null client means dispatch is off, and the step message stays as it was. A failed dispatch changes the message only. The hourly schedule in `.github/workflows/sim-recap.yml` picks up the queued sim.
+A null client means dispatch is off, and the step message stays as it was. A failed dispatch changes the message only. The 10-minute schedule in `.github/workflows/sim-recap.yml` picks up the queued sim.
 
-After dispatch the step posts one line to #admin-chat through `QueuedAnnouncement::line()`. There are three templates: queued on GitHub Actions with a `Watch it:` run link, the same line without a link when no run id came back, and a line saying the hourly check will pick the sim up when dispatch failed. A failure to save the run id or to post the line never changes the step result.
+After dispatch the step posts one line to #admin-chat through `QueuedAnnouncement::line()`. There are three templates: queued on GitHub Actions with a `Watch it:` run link, the same line without a link when no run id came back, and a line saying the next scheduled check will pick the sim up when dispatch failed. A failure to save the run id or to post the line never changes the step result.
 
 The simSummaries page links each status cell to the GitHub Actions run when the row has a run id and the config file names the repo. Rows without a run id, and hosts without the config file, show the plain status. The token needs Actions read and write for `workflow_dispatch`. Without it the client falls back and no run link appears.
 

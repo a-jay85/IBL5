@@ -29,7 +29,7 @@ final class QueuedAnnouncement
     public static function line(int $sim, DispatchResult $result, string $repo): string
     {
         if (!$result->ok) {
-            return "Sim {$sim} recap is queued. GitHub didn't start a run, so the hourly check will pick it up.";
+            return "Sim {$sim} recap is queued. GitHub didn't start a run, so the next scheduled check will pick it up.";
         }
 
         $url = $result->runId !== null ? self::runUrl($repo, $result->runId) : null;

@@ -26,10 +26,10 @@ final class QueuedAnnouncementTest extends TestCase
         self::assertStringNotContainsString('Watch it:', $line);
     }
 
-    public function testFailureLineNamesHourlyCheck(): void
+    public function testFailureLineNamesScheduledCheck(): void
     {
         self::assertSame(
-            "Sim 753 recap is queued. GitHub didn't start a run, so the hourly check will pick it up.",
+            "Sim 753 recap is queued. GitHub didn't start a run, so the next scheduled check will pick it up.",
             QueuedAnnouncement::line(753, DispatchResult::failed(), 'a-jay85/IBL5'),
         );
     }

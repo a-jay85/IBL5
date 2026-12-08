@@ -60,7 +60,7 @@ class QueueSimSummaryStep implements PipelineStepInterface
             }
             return StepResult::success(
                 $this->getLabel(),
-                "Queued sim {$sim} for recap generation." . ($result === null ? '' : ($result->ok ? ' GitHub Actions run dispatched.' : ' Dispatch failed; the hourly fallback will pick it up.')),
+                "Queued sim {$sim} for recap generation." . ($result === null ? '' : ($result->ok ? ' GitHub Actions run dispatched.' : ' Dispatch failed; the next scheduled check will pick it up.')),
                 inlineHtml: $this->queuedHtml($sim),
             );
         }

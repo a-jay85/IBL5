@@ -398,7 +398,7 @@ final class OnThisDayGuardedGamesCharacterizationTest extends DatabaseTestCase
         }
 
         $tracker = new RecordGameTracker((int) $first);
-        $shapes = [];
+        $hits = [];
         foreach ($this->rows(self::REF_RECORD_STREAM) as $row) {
             $stats = [
                 'points' => $this->num($row, 'pts'),
@@ -418,14 +418,32 @@ final class OnThisDayGuardedGamesCharacterizationTest extends DatabaseTestCase
                 ? $this->num($row, 'home_teamid')
                 : $this->num($row, 'visitor_teamid');
             foreach ($labels as $label) {
-                $shapes[] = [
+                $hits[] = [
+                    $label,
                     MomentKind::RecordGame->value . ':' . $this->text($row, 'game_date') . ':' . $pid . ':' . $label,
                     $this->num($row, 'season_year'),
                     $teamId,
                     $opponent,
-                    json_encode(['value' => $stats[$label]], JSON_THROW_ON_ERROR),
+                    $stats[$label],
                 ];
             }
+        }
+
+        // The last record per stat label in stream order is the one that still stands.
+        $lastIndex = [];
+        foreach ($hits as $i => $hit) {
+            $lastIndex[$hit[0]] = $i;
+        }
+
+        $shapes = [];
+        foreach ($hits as $i => [$label, $key, $season, $teamId, $opponent, $value]) {
+            $shapes[] = [
+                $key,
+                $season,
+                $teamId,
+                $opponent,
+                json_encode(['value' => $value, 'standing' => $lastIndex[$label] === $i ? 1 : 0], JSON_THROW_ON_ERROR),
+            ];
         }
 
         return $shapes;

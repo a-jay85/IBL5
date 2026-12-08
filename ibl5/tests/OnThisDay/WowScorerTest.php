@@ -94,13 +94,91 @@ class WowScorerTest extends TestCase
         );
     }
 
-    public function testRecordGameOutranksFiftyPointGame(): void
+    private function makeRecord(string $statLabel, int $value, ?int $standing): Moment
     {
-        $record = $this->makeMoment(MomentKind::RecordGame, ['value' => 61]);
-        $fifty = $this->makeMoment(MomentKind::FiftyPointGame, ['points' => 55]);
+        $facts = ['value' => $value];
+        if ($standing !== null) {
+            $facts['standing'] = $standing;
+        }
+
+        return new Moment(
+            kind: MomentKind::RecordGame,
+            key: 'record_game:2000-01-01:1:' . $statLabel . ':' . $value,
+            date: '2000-01-01',
+            seasonYear: 2000,
+            pid: 1,
+            playerName: 'Test Player',
+            teamId: 1,
+            teamName: 'Team A',
+            opponentTeamId: 2,
+            opponentName: 'Team B',
+            facts: $facts,
+            statLabel: $statLabel,
+        );
+    }
+
+    public function testStandingRecordOutranksFiftyPointGame(): void
+    {
+        $record = $this->makeRecord('points', 61, 1);
+        $fifty = $this->makeMoment(MomentKind::FiftyPointGame, ['points' => 61]);
 
         $this->assertSame(WowScorer::RECORD_GAME_SCORE, $this->scorer->score($record));
         $this->assertGreaterThan($this->scorer->score($fifty), $this->scorer->score($record));
+    }
+
+    public function testPointsRecordScoreGrowsWithValue(): void
+    {
+        $this->assertSame(132, $this->scorer->score($this->makeRecord('points', 61, 0)));
+        $this->assertSame(164, $this->scorer->score($this->makeRecord('points', 77, 0)));
+        $this->assertSame(170, $this->scorer->score($this->makeRecord('points', 80, 1)));
+    }
+
+    public function testStandingPointsRecordNeverFallsBelowFloor(): void
+    {
+        $this->assertSame(WowScorer::RECORD_GAME_SCORE, $this->scorer->score($this->makeRecord('points', 61, 1)));
+    }
+
+    public function testMissingStandingCountsAsBroken(): void
+    {
+        $this->assertSame(132, $this->scorer->score($this->makeRecord('points', 61, null)));
+        $this->assertSame(WowScorer::RECORD_BROKEN_SCORE, $this->scorer->score($this->makeRecord('assists', 21, null)));
+    }
+
+    public function testNonPointsRecordStandingVersusBroken(): void
+    {
+        $this->assertSame(150, $this->scorer->score($this->makeRecord('assists', 30, 1)));
+        $this->assertSame(110, $this->scorer->score($this->makeRecord('assists', 21, 0)));
+    }
+
+    public function testBrokenPointsRecordRanksBelowLaterFiftyPointGame(): void
+    {
+        $brokenRecord = $this->makeRecord('points', 61, 0);
+        $curry = $this->makeMoment(MomentKind::FiftyPointGame, ['points' => 73], 'fifty_point:2010-01-01:9', 2010);
+
+        $this->assertSame(146, $this->scorer->score($curry));
+        $this->assertGreaterThan($this->scorer->score($brokenRecord), $this->scorer->score($curry));
+
+        $ranked = $this->scorer->rank([$brokenRecord, $curry], 2, []);
+        $this->assertSame($curry, $ranked[0]);
+        $this->assertSame($brokenRecord, $ranked[1]);
+    }
+
+    public function testBrokenAssistRecordRanksBelowFiftyPointGame(): void
+    {
+        $this->assertLessThan(
+            $this->scorer->score($this->makeMoment(MomentKind::FiftyPointGame, ['points' => 73])),
+            $this->scorer->score($this->makeRecord('assists', 21, 0))
+        );
+    }
+
+    public function testPointsRecordOutscoresSameGamesFiftyPointMoment(): void
+    {
+        foreach ([[51, 0], [61, 0], [61, 1], [80, 1]] as [$points, $standing]) {
+            $this->assertGreaterThan(
+                $this->scorer->score($this->makeMoment(MomentKind::FiftyPointGame, ['points' => $points])),
+                $this->scorer->score($this->makeRecord('points', $points, $standing))
+            );
+        }
     }
 
     public function testSeriesClincherFinalsGameSevenBonus(): void

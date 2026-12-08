@@ -63,9 +63,17 @@ class MomentFormatterTest extends TestCase
                 self::makeMoment(MomentKind::TripleDouble, ['points' => 21, 'rebounds' => 12, 'assists' => 10]),
                 'Test Player (Hawks) posted a triple-double against the Celtics: 21 pts, 12 reb, 10 ast',
             ],
-            'record game' => [
-                self::makeMoment(MomentKind::RecordGame, ['value' => 17], 'steals'),
+            'record game standing' => [
+                self::makeMoment(MomentKind::RecordGame, ['value' => 17, 'standing' => 1], 'steals'),
                 'Test Player (Hawks) set the league single-game steals record with 17 against the Celtics',
+            ],
+            'record game broken' => [
+                self::makeMoment(MomentKind::RecordGame, ['value' => 17, 'standing' => 0], 'steals'),
+                'Test Player (Hawks) set what was then the league single-game steals record with 17 against the Celtics',
+            ],
+            'record game missing standing' => [
+                self::makeMoment(MomentKind::RecordGame, ['value' => 17], 'steals'),
+                'Test Player (Hawks) set what was then the league single-game steals record with 17 against the Celtics',
             ],
             'series clincher' => [
                 self::makeMoment(MomentKind::SeriesClincher, ['round' => 3, 'wins' => 4, 'losses' => 2]),
@@ -187,12 +195,20 @@ class MomentFormatterTest extends TestCase
                     new MomentSegment('posted a triple-double against the Celtics: 21 pts, 12 reb, 10 ast', self::BOX_URL),
                 ],
             ],
-            'record game' => [
-                $linked(MomentKind::RecordGame, ['value' => 17], 'steals'),
+            'record game standing' => [
+                $linked(MomentKind::RecordGame, ['value' => 17, 'standing' => 1], 'steals'),
                 [
                     new MomentSegment('Test Player (Hawks)', self::PLAYER_URL),
                     new MomentSegment(' '),
                     new MomentSegment('set the league single-game steals record with 17 against the Celtics', self::BOX_URL),
+                ],
+            ],
+            'record game broken' => [
+                $linked(MomentKind::RecordGame, ['value' => 17, 'standing' => 0], 'steals'),
+                [
+                    new MomentSegment('Test Player (Hawks)', self::PLAYER_URL),
+                    new MomentSegment(' '),
+                    new MomentSegment('set what was then the league single-game steals record with 17 against the Celtics', self::BOX_URL),
                 ],
             ],
             'series clincher' => [

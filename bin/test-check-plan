@@ -5023,7 +5023,7 @@ _nda_parity_case "nda-parity-indented" honoured '## Phase 1: Capture the baselin
 _nda_parity_case "nda-parity-subnumbered" nophase '## Phase 2.5: Capture the baseline' 'Capture it.'
 
 # ---------------------------------------------------------------------------
-# Gate [G] fixtures (4 cases)
+# Gate [G] fixtures (6 cases)
 # ---------------------------------------------------------------------------
 # Unwired bin/test-* script in the location cell — must flag [G].
 assert_viol "gateG-unwired-script-flags" 1 '[G]' "$FM"'
@@ -5037,6 +5037,22 @@ assert_viol "gateG-wired-script-ok" 0 '[G]' "$FM"'
 | # | What to verify | Test type | Timing | Test file / location |
 |---|---------------|-----------|--------|---------------------|
 | 1 | run script | CLI-executable | post-impl | `bin/test-check-plan` |
+'
+
+# A longer name in a workflow does not wire a shorter one. The workflows run only
+# php ibl5/bin/check-boxscore-schedule-run, so root bin/check-boxscore-schedule is
+# unwired even though a substring search finds it — must flag [G].
+assert_viol "gateG-substring-suffix-flags" 1 '[G]' "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | run script | CLI-executable | post-impl | `bin/check-boxscore-schedule` |
+'
+
+# A cd ibl5 cell names the ibl5/bin/ script the workflows run — must pass.
+assert_viol "gateG-ibl5-script-wired-ok" 0 '[G]' "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | run script | CLI-executable | post-impl | `cd ibl5 && php bin/check-boxscore-schedule-run` |
 '
 
 # (one-shot) annotation as shell comment inside backticks exempts the unwired script — must pass.
@@ -6848,11 +6864,14 @@ mkdir -p "$AB_REPO/vendor/bin" "$AB_REPO/ibl5/tests/Ab" "$AB_REPO/.github/workfl
 printf '%s\n' 'jobs:' '  ab:' '    steps:' '      - run: bin/test-ab-holds && bin/test-ab-other && ./bin/test-ab-dot' \
     '      - run: $GITHUB_WORKSPACE/bin/test-ab-ws' \
     '      - run: cd ibl5 && ../bin/test-ab-up' \
+    '      - run: ibl5/bin/test-ab' \
     > "$AB_REPO/.github/workflows/ab.yml"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-dot"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-ws"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-up"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-holds"
+# A root script whose only workflow line runs a same-named ibl5/bin/ script.
+printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab"
 printf '%s\n' '#!/bin/sh' 'echo unrelated' > "$AB_REPO/bin/test-ab-other"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-unwired"
 # Gate [BX] wants every named bin/ script to exist; the (one-shot) cases name this one.
@@ -6941,6 +6960,8 @@ ab_row "AB-pass-wired-dot-slash" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test
 # A workflow that runs the script behind any /-ending prefix wires it.
 ab_row "AB-pass-wired-workspace-prefix" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab-ws'
 ab_row "AB-pass-wired-dotdot-prefix" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab-up'
+# A workflow that runs ibl5/bin/test-ab does not wire the root bin/test-ab.
+ab_row "AB-fail-wired-ibl5-dir" 1 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab'
 # A negated grep on a here-string or a pipe is still an absence check on a
 # repo file read upstream, so it needs a durable check like any other row.
 ab_row "AB-fail-herestring" 1 "out=\$(awk '/^## Step 4\\.5:/,/^<!-- end -->\$/' .claude/skills/plan/_hold.md); grep -qF 'Second challenge.' <<< \"\$out\" && ! grep -qF 'EXCESS_LINE=' <<< \"\$out\""

@@ -212,6 +212,24 @@ An indeterminate re-review writes nothing. The sticky keeps the old tree, and ow
 
 Rejected. Letting `_rearm_after_ci_fix` arm on a re-reviewed head was rejected, because the review and conformance evidence still belongs to the Phase 6.5 tree.
 
+## Update 2026-12-06: the gallery toolchain no longer holds a Dependabot bump
+
+The owner chose on 2026-12-06 to let Dependabot patch and minor bumps of `@playwright/test`, `playwright-core`, `pixelmatch` and `pngjs` clear the hold like any other dev dependency. [PR #4572](https://github.com/a-jay85/IBL5/pull/4572) prompted it: the bump held on the `playwright` name match with a clean gallery.
+
+This update revises two earlier claims. The 2026-11-13 condition that no bumped package belongs to the gallery toolchain no longer applies. The 2026-11-27 sentence that the packages inside the VR measurement still hold is retired with it. The 2026-11-13 install-script sentence "A toolchain bump holds because that code measures the gallery" is replaced by the self-test below.
+
+The hold existed because a broken comparer could report zero changed pixels on every later PR. `bin/vr-build-gallery` now runs a comparer self-test before it writes anything. The test builds two 16x16 images in code and checks four things at the gate and strict thresholds. Identical images count 0 changed pixels. A planted 4x4 block counts exactly 16. A pngjs encode and decode returns the same pixel bytes. The decoded pair still counts 16. A failure exits 3, so the `Build VR gallery` step fails, the gallery artifact never uploads, and the gate holds as `vr-missing`.
+
+A passing run writes `"comparerSelfTest": "pass"` into the gallery JSON. `ui_gallery_count` and `_ui_view_hits_rendered` in `bin/lib/ui-change-classifier.sh` hold any gallery without that marker. A memo-hit gallery from a run that never ran the self-test therefore holds too.
+
+Every pixelmatch call in the VR stack goes through `ibl5/tests/e2e/vr-pixel-compare.ts`, so the self-test measures the same function the gallery uses. A Playwright capture bug still shows up as diffs against the committed PNG baselines. A new Chromium from an image-tag bump (ADR-0070) shows up the same way.
+
+Only patch and minor bumps clear. A major bump, a 0.x minor bump, an added or removed package, a prefix change and a downgrade still hold. `bin/test-human-signoff-classifier` pins these cases in its `dp_` rows.
+
+Open PRs whose head predates this change build a gallery without the marker. They hold until they rebase onto master and E2E runs again.
+
+The owner accepted one residual risk. A hostile Playwright release could forge a clean gallery, and no check here defends against it.
+
 ## Update 2026-12-06: `@axe-core/playwright` leaves the gallery toolchain
 
 The 2026-11-13 and 2026-11-27 Updates hold any bumped package whose name contains `playwright`. `_ui_toolchain` in `bin/lib/ui-change-classifier.sh` now treats `@axe-core/playwright` as outside that toolchain. A Dependabot patch or minor bump of it clears on a clean gallery like any other dev dependency.
@@ -219,3 +237,5 @@ The 2026-11-13 and 2026-11-27 Updates hold any bumped package whose name contain
 The owner asked for this on 2026-12-06 after [PR #4572](https://github.com/a-jay85/IBL5/pull/4572) held. That PR bumped `@axe-core/playwright` 4.14.0 to 4.14.1 with eslint and vitest, and its gallery was clean. The VR run never loads the package. `ibl5/playwright.visual.config.ts` matches only the VR spec and the auth setup files, and only `ibl5/tests/e2e/helpers/accessibility.ts` imports the package, for the a11y smoke specs.
 
 The carve-out names one exact package. Any other name containing `playwright` still holds, and so does a `playwright-core` entry nested under `@axe-core/playwright` in `bun.lock`. Case `dp_vr_graph_has_no_axe` in `bin/test-human-signoff-classifier` walks the relative imports from the VR config, the VR spec and the auth setup files. It fails when any file it reaches imports `@axe-core/playwright` or `axe-core`, so a later import into the VR path breaks CI before the exemption can go wrong.
+
+The first 2026-12-06 Update removed `_ui_toolchain` and the `playwright` name match. So the carve-out above no longer has a function to live in. Every package it named now clears a patch or minor bump, a nested `playwright-core` entry and a lookalike name included. A major bump still holds. Case `dp_vr_graph_has_no_axe` stays as the check that the VR run never loads the package.

@@ -128,11 +128,13 @@ END {
     while IFS= read -r p; do
         [ -z "$p" ] || [ -e "$p" ] || { echo "coverage: exempt script does not exist: $p" >&2; fails=1; }
     done <<<"$exempt"
+    # shellcheck source=bin/lib/workflow-wiring.sh
+    . "$(cd "$(dirname "$0")" && pwd)/lib/workflow-wiring.sh"
     for t in bin/test-* ibl5/bin/test-*; do
         [ -f "$t" ] || continue
         grep -qxF "$t" <<<"$paths" && continue
         grep -qxF "$t" <<<"$exempt" && continue
-        grep -qE "(^|[^A-Za-z0-9_./-])${t}([^A-Za-z0-9_-]|\$)" .github/workflows/*.yml 2>/dev/null && continue
+        wiring_match "$PWD" "$t" "$PWD/.github/workflows" "*.yml" && continue
         echo "coverage: unlisted harness $t (add it to a leg in $file, or exempt it with a reason)" >&2
         fails=1
     done
@@ -204,6 +206,20 @@ if [ -n "$list_file" ] || [ -n "$leg" ]; then
     fi
     set --
     while IFS= read -r e; do set -- "$@" "$e"; done <<<"$entries"
+    # A harness that reaches a shell gate needs the pinned shfmt, and the gate exits 2
+    # without it. Install it once here, and put it on PATH so a harness that moves HOME
+    # still finds it.
+    for e in "$@"; do
+        read -r -a words <<<"$e"
+        for w in "${words[@]}"; do
+            case "$w" in [A-Za-z_]*=*) continue ;; esac
+            break
+        done
+        [ -f "$w" ] && grep -qE 'check-claude-cli-invocation|check-pipefail-grep-q|shell-words' "$w" || continue
+        shfmt_bin="$("$(cd "$(dirname "$0")" && pwd)/install-shfmt")" || { echo "run-shell-harnesses: bin/install-shfmt failed, and $w needs shfmt" >&2; exit 1; }
+        export PATH="${shfmt_bin%/*}:$PATH"
+        break
+    done
 fi
 [ $# -gt 0 ] || { usage >&2; exit 2; }
 [ -n "$jobs_n" ] || jobs_n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"

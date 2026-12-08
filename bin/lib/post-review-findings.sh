@@ -45,10 +45,12 @@ def prf_score: (.score | if type == "number" then . else 0 end);
 def prf_safe: gsub("<!--"; "<!\u200b--");
 def prf_bc: (.bug_class | if type == "string" then prf_safe else "" end);
 def prf_oi: (.other_instances | if type == "array" then map(select(type == "string") | prf_safe) else [] end);
-def prf_header: "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n**" + prf_word + "**"
+def prf_agent_line: ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "<!-- agent: " + . + " -->\n" else "" end);
+def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + "**" + prf_word + "**"
   + (if (prf_bc | length) > 0 then " · bug class: `" + prf_bc + "`" else "" end)
   + (if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end)
-  + "\n\n";'
+  + "\n\n";
+def prf_header: prf_header_with("");'
 
 # prf_diff_right_lines PR_NUMBER
 #   Emits "path<TAB>line" for every right-side (context or added) line in the
@@ -200,9 +202,10 @@ Found ${on_count} issue(s). See inline threads below.
 
 ${PRF_FOOTER}"
         local payload_file="$tmp/payload.json"
-        # The agent marker is written only for an allowlisted id, so a hostile
-        # value cannot inject an HTML-comment terminator into the body.
-        local comments_prog="$PRF_JQ_LABEL"'[.[] | {path, line, side:"RIGHT", body: (prf_header + ((.body // "") | tostring | prf_safe) + ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "\n<!-- agent: " + . + " -->" else "" end))}]'
+        # The agent marker sits on header line 3 (the shape labels.py writes) and
+        # is written only for an allowlisted id, so a hostile value cannot inject
+        # an HTML-comment terminator into the body.
+        local comments_prog="$PRF_JQ_LABEL"'[.[] | {path, line, side:"RIGHT", body: (prf_header_with(prf_agent_line) + ((.body // "") | tostring | prf_safe))}]'
         jq -n \
             --arg sha "$head_sha" \
             --arg ev "COMMENT" \
@@ -283,10 +286,10 @@ post_review_summary() {
 #   thread. All three are "" when absent. The post-plan harness reads them to
 #   detect its own gate-hold marker reply.
 #   `commentId` is the REST databaseId of the thread's FIRST comment — the id the
-#   replies endpoint keys on.  `score` is parsed from the `<!-- score: N -->`
-#   marker post_review_findings embeds, or null for a human-authored thread.
-#   `agent` is parsed from the `<!-- agent: X -->` marker written next to it, or
-#   null for a human thread or a finding posted before the marker existed.
+#   replies endpoint keys on.  `score` is read from header line 2
+#   (`<!-- score: N -->`) and `agent` from header line 3 (`<!-- agent: X -->`),
+#   the header post_review_findings writes. Both are null for a human thread,
+#   and a legacy footer marker reads as null.
 #   CAP: the first 100 threads only — no pagination.  A PR with more than 100
 #   review threads silently truncates here; every caller inherits that cap.
 #   A thread whose only comment was deleted yields commentId/body null, so the
@@ -314,10 +317,10 @@ prf_review_threads() {
               | {id, isResolved, isOutdated, path, line,
                  commentId: .comments.nodes[0].databaseId,
                  score: ((.comments.nodes[0].body // "")
-                         | capture("<!-- score: (?<s>[0-9]+) -->") // null
+                         | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: (?<s>[0-9]+) -->") // null
                          | if . == null then null else (.s|tonumber) end),
                  agent: ((.comments.nodes[0].body // "")
-                         | capture("<!-- agent: (?<a>[A-Za-z0-9_-]{1,32}) -->") // null
+                         | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: [0-9.]+ -->\\r?\\n<!-- agent: (?<a>[A-Za-z0-9_-]{1,32}) -->") // null
                          | if . == null then null else .a end),
                  body: (.comments.nodes[0].body // ""),
                  authorLogin: (.comments.nodes[0].author.login // ""),

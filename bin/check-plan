@@ -1986,6 +1986,8 @@ _ab_cores() {
 # _ab_path_ok <path> <segment> <cores> — 0 when the named file can carry the
 # assertion: listed as a Critical Files change target, or on disk holding a
 # core. A bin/ file must also be wired in a workflow or noted wired in this PR.
+# shellcheck source=bin/lib/workflow-wiring.sh
+. "$SCRIPT_DIR/lib/workflow-wiring.sh"
 _ab_path_ok() {
     _abp_p="${1#./}"; _abp_f="$REPO_ROOT/$_abp_p"
     case "$_abp_p" in
@@ -1993,11 +1995,10 @@ _ab_path_ok() {
         bin/*)
             case "$2" in
                 *'(wired in this PR)'*) : ;;
-                # Whole-token match with gate [BX]'s left boundary: any path
-                # prefix ending in `/` is allowed (`./`, `../`,
-                # `$GITHUB_WORKSPACE/`), but a longer script name is not.
-                *) _abp_re="$(sed 's/[.]/\\./g' <<< "$_abp_p")"
-                   grep -rqE -- "(^|[^A-Za-z0-9_.-])([^[:space:]\`]*/)?${_abp_re}([^A-Za-z0-9_.-]|\$)" "$REPO_ROOT/.github/workflows" 2>/dev/null || return 1 ;;
+                # Whole-token match through bin/lib/workflow-wiring.sh: ./, ../
+                # and $GITHUB_WORKSPACE/ prefixes count, a longer script name or
+                # another directory (an ibl5/ prefix on a root script) does not.
+                *) wiring_match "$REPO_ROOT" "$_abp_p" || return 1 ;;
             esac ;;
     esac
     grep -qxF -- "$_abp_p" <<< "$_ab_cf" && return 0
@@ -2391,7 +2392,7 @@ while IFS= read -r row; do
     cell="$(printf '%s' "$row" | awk -F'|' '{print $(NF-1)}')"
     case "$cell" in *'(one-shot)'*|*'(wired in this PR)'*) continue ;; esac
     for n in $(printf '%s' "$cell" | grep -oE 'bin/(test|check)-[A-Za-z0-9_.-]+'); do
-        grep -rqF "$n" "$GH_WF" 2>/dev/null && continue
+        wiring_match_matrix_token "$REPO_ROOT" "$n" "$GH_WF" && continue
         viol "[G] matrix row names $n but no .github/workflows/*.yml runs it — wire it (and list that workflow in ## Critical Files), or annotate it as a shell comment inside the backticks: \`cmd # (one-shot)\` or \`cmd # (wired in this PR)\` (a note after the closing backtick fails gate [V])"
     done
 done < "$MATRIX_FILE"  # fence-blind-ok: gate G per-row wiring check, a fenced row can only add a finding

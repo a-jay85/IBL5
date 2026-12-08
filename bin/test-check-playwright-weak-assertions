@@ -237,6 +237,62 @@ test('counted sections', async ({ page }) => {
 });
 TS
 }
+fx_count_split() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('count split by prettier', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(
+    page.locator('.ibl-data-table tbody tr'),
+  ).toHaveCount(5);
+  await expect(page.locator('.ibl-data-table tbody tr').first()).toContainText('Atlanta');
+  await expect(page.locator('.ibl-data-table tbody tr').first()).toBeVisible();
+});
+TS
+}
+fx_count_const() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('count through a const', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  const rows = page.locator('tr.record');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText('Atlanta');
+  await expect(page.locator('tr.record').first()).toBeVisible();
+});
+TS
+}
+fx_first_wrapped() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('wrapped chain', async ({ page }) => {
+  await page.goto('modules.php?name=Schedule');
+  await expect(
+    page
+      .locator('.schedule-game__sos-indicator .sos-tier-dot--sm')
+      .first(),
+  ).toBeVisible();
+});
+TS
+}
+fx_first_filter() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('filter chain', async ({ page }) => {
+  await page.goto('modules.php?name=FreeAgency');
+  await expect(page.locator('.fa-row').filter({ has: page.locator('td') }).first()).toBeVisible();
+});
+TS
+}
+fx_first_nested() { cat <<'TS'
+import { test, expect } from '@playwright/test';
+
+test('nested parens', async ({ page }) => {
+  await page.goto('modules.php?name=Records');
+  await expect(page.locator('div:has(span:nth-child(2))').first()).toBeVisible();
+});
+TS
+}
 fx_first_not_asserted() { cat <<'TS'
 import { test, expect } from '@playwright/test';
 
@@ -426,6 +482,11 @@ full_case() {  # full_case <case> <fixture-cmd> <path under ibl5/tests/e2e> <che
   run_gate "$d"; check "$name" "$@"
 }
 full_case nm_first_counted fx_first_counted flows/a.spec.ts 0
+full_case nm_count_split_lines fx_count_split flows/a.spec.ts 0
+full_case nm_count_through_const fx_count_const flows/a.spec.ts 0
+full_case weak_first_wrapped_chain fx_first_wrapped flows/a.spec.ts 1 =uncounted-first:1
+full_case weak_first_filter_chain fx_first_filter flows/a.spec.ts 1 =uncounted-first:1
+full_case weak_first_nested_parens fx_first_nested flows/a.spec.ts 1 =uncounted-first:1
 full_case nm_first_not_asserted fx_first_not_asserted flows/a.spec.ts 0
 full_case nm_var_used fx_var_used flows/a.spec.ts 0
 full_case nm_literal_text fx_literal_text flows/a.spec.ts 0
@@ -484,8 +545,35 @@ if want pr_stacked_iblbase; then
   git -C "$d" checkout -qb parent; fx_4352753162 > "$fl/b.spec.ts"; commit_all "$d" parent
   git -C "$d" checkout -qb child; printf '%s\n\n%s\n' "$IMPORT" "$(fx_strong)" > "$fl/c.spec.ts"; commit_all "$d" child
   git -C "$d" config branch.child.iblBase parent
+  git -C "$d" update-ref refs/remotes/origin/parent parent
   run_gate "$d" --pr; check pr_stacked_iblbase 0
   run_gate "$d" --pr --base "$m"; check pr_stacked_iblbase_control 1 +uncounted-first
+fi
+# iblBase names a branch; the gate reads it as origin/<name>, like bin/lib/branch-base.sh.
+# Local master is one commit behind origin/master, and that commit adds a weak spec.
+if want pr_iblbase_local_master_stale; then
+  d=$(mk_repo pr_iblbase_local_master_stale); fl="$d/ibl5/tests/e2e/flows"
+  fx_first_counted > "$fl/a.spec.ts"; commit_all "$d" M
+  m=$(git -C "$d" rev-parse HEAD)
+  git -C "$d" checkout -qb feature; fx_4352753162 > "$fl/b.spec.ts"; commit_all "$d" M2
+  git -C "$d" update-ref refs/remotes/origin/master HEAD; git -C "$d" update-ref refs/heads/master "$m"
+  printf '%s\n\n%s\n' "$IMPORT" "$(fx_strong)" > "$fl/c.spec.ts"; commit_all "$d" feature
+  git -C "$d" config branch.feature.iblBase master
+  run_gate "$d" --pr; check pr_iblbase_local_master_stale 0
+  git -C "$d" config branch.feature.iblBase only-local
+  git -C "$d" branch only-local "$m"
+  run_gate "$d" --pr; check pr_iblbase_no_origin_ref 2 '~origin/only-local does not resolve'
+fi
+# The base moved on after the branch forked: the base replaced a weak test, and the
+# branch only appended a strong one. The diff starts at the merge base, so the old weak
+# lines the branch still carries do not count as added.
+if want pr_base_moved_on; then
+  d=$(mk_repo pr_base_moved_on); fl="$d/ibl5/tests/e2e/flows"
+  fx_4352753162 > "$fl/a.spec.ts"; commit_all "$d" B0
+  git -C "$d" checkout -qb work; w_untouched > "$fl/a.spec.ts"; commit_all "$d" work
+  git -C "$d" checkout -q -; fx_first_counted > "$fl/a.spec.ts"; commit_all "$d" B1
+  b1=$(git -C "$d" rev-parse HEAD); git -C "$d" checkout -q work
+  run_gate "$d" --pr --base "$b1"; check pr_base_moved_on 0
 fi
 [ "$RAN" -gt 0 ] || { echo "FAIL: no case matched filter(s): $*" >&2; exit 1; }
 h_done

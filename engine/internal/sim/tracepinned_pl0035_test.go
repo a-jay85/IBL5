@@ -160,8 +160,8 @@ func pl0035Cand2Sweep(t *testing.T, rec int, c pl0035Cand, required bool) sweepC
 // reaches a tail the port lacks: the position swap alone, or the bench scan
 // and then the swap. The test fails if the set moves.
 var (
-	pl0035SwapRecords  = []int{46, 47, 48, 75, 76, 77, 78}
-	pl0035BenchRecords = []int{298, 299, 300, 301}
+	pl0035SwapRecords  = []int{34, 35, 36, 37, 38}
+	pl0035BenchRecords []int // no record in this capture reaches the bench scan
 )
 
 // TestTracePinnedPl0035Sweep replays every capture record through subSweep
@@ -172,7 +172,7 @@ var (
 //
 // On a record with no tail it asserts the exit stage and lineup arrays
 // exactly. The swap and the bench scan take no draws, so the draw checks
-// still hold on the eleven tail records, but their exit order cannot be
+// still hold on the five tail records, but their exit order cannot be
 // pinned. The swap compares three adjacent slot pairs by per-player ratings
 // the capture does not log, and the bench scan matches each roster player's
 // position against the slot's, which the capture does not log either. On those

@@ -16,9 +16,12 @@ import (
 //
 // subSweep is the pure port. Its draws and blowout flag match every record of
 // capture pl-0035, and its picks match every record that reaches neither
-// unported tail. The live engine still calls subSweepDraws: it keeps no
-// candidate ladder, minutes targets or slot modes to feed subSweep, so the
-// live sweep takes a fixed draw count without the picks.
+// unported tail. The live engine still calls subSweepDraws, so the live sweep
+// takes a fixed draw count without the picks. gameState.subLadder holds the
+// pre-game ladder, but the game loop never builds it: the bundle carries no
+// starter rating (d540) or first-pass composite (D58). No capture yet pins how
+// a ladder record maps onto a sweepSlot's candidates, minutes targets and slot
+// modes.
 
 const (
 	// subSweepRollScale turns a raw draw into a fraction of one.

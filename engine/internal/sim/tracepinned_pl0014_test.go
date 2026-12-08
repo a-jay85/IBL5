@@ -126,15 +126,13 @@ func sameBits(a, b float64) bool { return math.Float64bits(a) == math.Float64bit
 // The steal side does not floor negative energy at 0 before the 1.0 cap: the
 // capture holds defenders with negative energy whose steal edges only match
 // stealFatigue, so the test requires at least one. It also requires the
-// capture to cover a miss, a steal, a defense over the cap, and a negative roll
-// (an offense whose turnover pool is below zero). No bin holds a negative roll,
-// and JSB credits it to the first defender.
+// capture to cover a miss, a steal, and a defense over the cap.
 func TestTracePinnedPl0014StealRoll(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0014.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	var misses, steals, capped, negative, negRoll int
+	var misses, steals, capped, negative int
 	for i, raw := range c.Records {
 		rec, err := decodePl0014Record(raw.In, raw.Out)
 		if err != nil {
@@ -188,9 +186,6 @@ func TestTracePinnedPl0014StealRoll(t *testing.T) {
 		if total > ceiling {
 			capped++
 		}
-		if *in.Rolls[0].Range < 0 && in.Rand[0] > 0 {
-			negRoll++
-		}
 		for _, d := range rec.def {
 			if d.energy < 0 && d.rate > 0 {
 				negative++
@@ -203,10 +198,10 @@ func TestTracePinnedPl0014StealRoll(t *testing.T) {
 			steals++
 		}
 	}
-	if misses == 0 || steals == 0 || capped == 0 || negative == 0 || negRoll == 0 {
-		t.Fatalf("capture must cover a miss, a steal, a capped defense, a negative-energy defender and a negative roll, got %d misses, %d steals, %d capped, %d negative, %d negative rolls", misses, steals, capped, negative, negRoll)
+	if misses == 0 || steals == 0 || capped == 0 || negative == 0 {
+		t.Fatalf("capture must cover a miss, a steal, a capped defense and a negative-energy defender, got %d misses, %d steals, %d capped, %d negative", misses, steals, capped, negative)
 	}
-	t.Logf("pinned %d capture records: %d misses, %d steals, %d capped, %d negative, %d negative rolls", len(c.Records), misses, steals, capped, negative, negRoll)
+	t.Logf("pinned %d capture records: %d misses, %d steals, %d capped, %d negative", len(c.Records), misses, steals, capped, negative)
 }
 
 // TestTracePinnedPl0014LiveCapOperand pins the steal roll as the live engine

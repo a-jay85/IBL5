@@ -597,36 +597,6 @@ func TestToBundlePlayer_DFieldZeroGuards(t *testing.T) {
 	if got2.D60 != 0 {
 		t.Errorf("2PA=0: D60=%v, want 0", got2.D60)
 	}
-
-	// DD0=DD8=0 when MIN=0: the steal roll then uses its rating stand-in.
-	p3 := teamRoster(1)[0]
-	p3.PID += 300
-	p3.RealLifeMIN = 0
-	p3.RealLifeSTL, p3.RealLifeTVR = 50, 50
-	if got := assemble(p3); got.DD0 != 0 || got.DD8 != 0 {
-		t.Errorf("MIN=0: DD0=%v DD8=%v, want 0", got.DD0, got.DD8)
-	}
-}
-
-// The steal roll's DD0 and DD8 are the Confidence-projected STL/MIN×44 and
-// TOV/MIN×48, the same values seasonCompositesFor writes (pinned against the
-// pl-0007 capture). Confidence 9 with conditioning 100 gives f = 1.02, so 78
-// steals project to int(79.56) = 79 and 134 turnovers to int(131.32) = 131.
-func TestToBundlePlayer_StealRollRatesProjected(t *testing.T) {
-	p := teamRoster(1)[0]
-	p.Confidence, p.Conditioning = 9, 100
-	p.RealLifeMIN, p.RealLifeSTL, p.RealLifeTVR = 1850, 78, 134
-	got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
-	c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
-	if got.DD0 != c.DD0 || got.DD8 != c.DD8 {
-		t.Errorf("bundle DD0=%v DD8=%v, seasonCompositesFor DD0=%v DD8=%v", got.DD0, got.DD8, c.DD0, c.DD8)
-	}
-	if want := float64(79) / 1850 * 44; got.DD0 != want {
-		t.Errorf("DD0 = %v, want 79/1850×44 = %v", got.DD0, want)
-	}
-	if want := float64(131) / 1850 * 48; got.DD8 != want {
-		t.Errorf("DD8 = %v, want 131/1850×48 = %v", got.DD8, want)
-	}
 }
 
 // Row 12: computeLeagueBlk48 returns 0 on an empty qualifying population.

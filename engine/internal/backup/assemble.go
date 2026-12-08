@@ -570,12 +570,9 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 	// absent — shotdecision.go falls back to fgpToPermille for D60==0. D64 needs
 	// the league foul table, so the bundle builder sets it (twoPtBase).
 	var d80, d60 int
-	var de8, dd0, dd8 float64
+	var de8 float64
 	if p.RealLifeMIN > 0 {
-		line := plrSeasonLine(p)
-		de8 = blockRate48(line)
-		dd0 = stealRate44(line)
-		dd8 = turnoverRate48(line)
+		de8 = blockRate48(plrSeasonLine(p))
 	}
 	var defAST48 float64
 	if p.RealLifeMIN > 0 && p.RealLifeAST > 0 {
@@ -641,8 +638,6 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		D80:         d80,
 		D60:         d60,
 		DE8:         de8,
-		DD0:         dd0,
-		DD8:         dd8,
 		DefAST48:    defAST48,
 		// The +0x350 NON-MATCHED matchupQuality term, live as of J25: the full
 		// FUN_00561c00 port (computeNonMatchedTerm) fed by the ten-param league

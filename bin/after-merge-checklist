@@ -2,7 +2,7 @@
 # Usage: bin/after-merge-checklist --pr-number N --pr-url URL --pr-body-file FILE [--comment-out FILE] [--dry-run]
 #   Reads the `## After merge` section of a merged PR's body and, when it carries
 #   `- **Row N** [<tag>] — text` bullets, posts them as ONE comment on the PR. The tag is
-#   `manual`, `auto:ci <name>` or `auto:mac <name>`; an untagged row is manual. The row
+#   `manual`, `auto:ci <name>` or `auto:mac <name>`; an untagged row is auto:mac agent-row. The row
 #   grammar lives in bin/lib/post-merge-rows.sh. The section ends at
 #   `<!-- after-merge:end -->`, the next `## ` heading, or EOF.
 #   Manual rows get a checkbox. Auto rows say they run automatically, but only when
@@ -133,9 +133,9 @@ while IFS= read -r line; do
                 AUTO_CI=$((AUTO_CI + 1))
                 LINES+=("- $PMR_LABEL $PMR_TEXT _(runs automatically in CI: \`$PMR_NAME\`)_")
             elif [ "$PMR_NAME" = agent-row ]; then
-                # bin/post-merge-steps/agent-row ticks this box itself when it succeeds.
+                # bin/post-merge-steps/agent-row has Claude do the row and ticks this box when Claude reports done.
                 AUTO_MAC=$((AUTO_MAC + 1))
-                LINES+=("- [ ] $PMR_LABEL $PMR_TEXT _(runs automatically on the owner's Mac: \`$PMR_NAME\`; the box is ticked when it succeeds and a failure is reported on Discord)_")
+                LINES+=("- [ ] $PMR_LABEL $PMR_TEXT _(Claude does this on the owner's Mac: \`$PMR_NAME\`; the box is ticked when it succeeds, and a failure or refusal is reported on Discord with Claude's reason)_")
             else
                 AUTO_MAC=$((AUTO_MAC + 1))
                 LINES+=("- $PMR_LABEL $PMR_TEXT _(runs automatically on the owner's Mac: \`$PMR_NAME\`; a failure is reported on Discord)_")
@@ -177,7 +177,7 @@ fi
 # the last marker comment ("-" when that comment carries no url), or an empty string when
 # there is no marker comment.
 if ! EXISTING_URL="$(gh pr view "$PR_NUMBER" --json comments \
-        --jq '[.comments[] | select(.body | contains("<!-- after-merge-checklist -->"))] | if length == 0 then "" else (last | .url // "-") end')"; then
+        --jq '[.comments[] | select(.body | startswith("<!-- after-merge-checklist -->"))] | if length == 0 then "" else (last | .url // "-") end')"; then
     printf 'after-merge-checklist: gh pr view failed for #%s\n' "$PR_NUMBER" >&2
     exit 1
 fi

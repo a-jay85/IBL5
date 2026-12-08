@@ -96,10 +96,52 @@ type pl0007League struct {
 // pl0007In is one capture input: the stack arguments, the raw draws logged
 // over the call, the league state and the two teams' player records.
 type pl0007In struct {
-	Args   []int        `json:"args"`
-	Rand   []int        `json:"rand"`
-	League pl0007League `json:"league"`
-	Teams  []pl0007Team `json:"teams"`
+	Args      []int           `json:"args"`
+	Rand      []int           `json:"rand"`
+	League    pl0007League    `json:"league"`
+	Teams     []pl0007Team    `json:"teams"`
+	TovShrink pl0007TovShrink `json:"tov_shrink"`
+}
+
+// pl0007TovShrink is the hook's read of ten players at call time, five per
+// side: each one's PID, its +0x1E8 rating as "min", and seven composites.
+type pl0007TovShrink struct {
+	Sides []struct {
+		Side    int                  `json:"side"`
+		Players []map[string]float64 `json:"players"`
+	} `json:"sides"`
+}
+
+// pl0007CheckTovShrink checks that tov_shrink can pin nothing. Its players are
+// the on-court players of a live game, and none of them sits on either roster
+// the routine rebuilds, so the routine never writes their composites. Every
+// composite it logs is 0. A later capture that logs a rostered player, or a
+// set composite, fails here, so someone wires it into the pins.
+func pl0007CheckTovShrink(t *testing.T, ri int, in pl0007In) {
+	t.Helper()
+	rostered := map[int]bool{}
+	for _, tm := range in.Teams {
+		for _, p := range tm.Players {
+			rostered[p.PID] = true
+		}
+	}
+	if len(in.TovShrink.Sides) != 2 {
+		t.Fatalf("record %d: tov_shrink holds %d sides, want 2", ri, len(in.TovShrink.Sides))
+	}
+	for _, side := range in.TovShrink.Sides {
+		for _, p := range side.Players {
+			pid := int(p["pid"])
+			if rostered[pid] {
+				t.Fatalf("record %d: tov_shrink pid %d sits on a rebuilt roster; pin it", ri, pid)
+			}
+			for _, k := range []string{"d70", "d78", "d88", "d90", "db0", "db8", "de0"} {
+				v, ok := p[k]
+				if !ok || v != 0 {
+					t.Fatalf("record %d: tov_shrink pid %d %s = %v (logged %v), want a logged 0", ri, pid, k, v, ok)
+				}
+			}
+		}
+	}
 }
 
 // pl0007OutPlayer is one player in a capture output. c maps "d" plus a record
@@ -118,11 +160,13 @@ type pl0007ReadError struct {
 }
 
 type pl0007Out struct {
-	Ret        *int              `json:"ret"`
-	LeagueExit *pl0007League     `json:"league_exit"`
-	Players    []pl0007OutPlayer `json:"players"`
-	PlayersT2  []pl0007OutPlayer `json:"players_t2"`
-	ReadErrors []pl0007ReadError `json:"read_errors"`
+	Ret        *int               `json:"ret"`
+	Team1      map[string]float64 `json:"team1"`
+	Team2      map[string]float64 `json:"team2"`
+	LeagueExit *pl0007League      `json:"league_exit"`
+	Players    []pl0007OutPlayer  `json:"players"`
+	PlayersT2  []pl0007OutPlayer  `json:"players_t2"`
+	ReadErrors []pl0007ReadError  `json:"read_errors"`
 }
 
 // pl0007OutKeys lists every top-level output key. The test checks the pinned
@@ -134,8 +178,43 @@ var pl0007OutKeys = map[string]string{
 	"league_exit": "pinned: the routine leaves the league state as it found it",
 	"read_errors": "checked: only the team1 and team2 reads may fail, and each failed read leaves its block out",
 	"ret":         "unpinned: the port returns nothing",
-	"team1":       "unpinned: the team-rate second pass is not ported, and the hook reads the block in 1 of 3 records",
-	"team2":       "unpinned: the team-rate second pass is not ported, and the hook reads the block in none of the 3 records",
+	"team1":       "pinned when the hook could read it: equals the second side's team block built from the summed roster lines",
+	"team2":       "never read yet: the test fails if one appears, since its side is unknown",
+	"ladder":      "unpinned: the sub-sweep ladder build is not ported",
+}
+
+// pl0007TeamUnpinned lists the team-block halves the routine never writes, with
+// the reason. The capture logs no team block from before the call, so their
+// carried values cannot be checked.
+var pl0007TeamUnpinned = map[string]string{
+	"dd78":    "the routine writes no D78 on the team block",
+	"dd80.hi": "the high int32 of the packed pair is no team field the routine writes",
+	"dd90":    "the routine writes no D90 on the team block",
+	"dd98":    "the routine writes no D98 on the team block",
+	"ddb0":    "the routine writes no DB0 on the team block",
+	"dde0":    "the routine writes no DE0 on the team block",
+	"ddf8.lo": "the routine writes no +0xDF8 code on the team block",
+	"ddf8.hi": "the routine writes no +0xDFC energy on the team block",
+}
+
+// pl0007TeamPinned returns the port's value for every team-block half the
+// routine writes and the capture logs, as raw bits.
+func pl0007TeamPinned(t teamComposites) map[string]uint64 {
+	f := math.Float64bits
+	return map[string]uint64{
+		"dd70":    f(t.D70),
+		"dd80.lo": uint64(uint32(t.D80)),
+		"dd88":    f(t.D88),
+		"dda0":    f(t.DA0),
+		"dda8":    f(t.DA8),
+		"ddb8":    f(t.DB8),
+		"ddc0":    f(t.DC0),
+		"ddc8":    f(t.DC8),
+		"ddd0":    f(t.DD0),
+		"ddd8":    f(t.DD8),
+		"dde8":    f(t.DE8),
+		"ddf0":    f(t.DF0),
+	}
 }
 
 // pl0007Unpinned lists every player output half the capture cannot pin, with
@@ -143,8 +222,6 @@ var pl0007OutKeys = map[string]string{
 // same list. A key ending in ".hi" is the high int32 of a packed pair.
 var pl0007Unpinned = map[string]string{
 	"dd58": "needs the two coach-name strings, which the capture lacks; dc_minutes is in the pre block, but every captured player has conditioning 100, so the capture cannot tell the CPU-team branch from the other",
-	"dd98": "written by the second pass, which is not ported",
-	"dde0": "shrunk by the second pass, which is not ported",
 }
 
 func pl0007Line(f map[string]float64) (seasonLine, error) {
@@ -188,6 +265,7 @@ func pl0007Pinned(c seasonComposites) map[string]uint64 {
 		"dd80.lo": i(c.D80),
 		"dd88":    f(c.D88),
 		"dd90":    f(c.D90),
+		"dd98":    f(c.D98),
 		"dda0":    f(c.DA0),
 		"dda8":    f(c.DA8),
 		"ddb0":    f(c.DB0),
@@ -196,6 +274,7 @@ func pl0007Pinned(c seasonComposites) map[string]uint64 {
 		"ddc8":    f(c.DC8),
 		"ddd0":    f(c.DD0),
 		"ddd8":    f(c.DD8),
+		"dde0":    f(c.DE0),
 		"dde8":    f(c.DE8),
 		"ddf0":    f(c.DF0),
 		"ddf8.lo": i(c.DF8),
@@ -337,6 +416,7 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 			t.Fatalf("record %d: replay: %v", ri, err)
 		}
 		lg := pl0007CompositeLeague(in.League)
+		pl0007CheckTovShrink(t, ri, in)
 
 		for ti, outPlayers := range [][]pl0007OutPlayer{out.Players, out.PlayersT2} {
 			tm := in.Teams[ti]
@@ -345,13 +425,34 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 			}
 			lines := map[int]seasonLine{}
 			pres := map[int][]int64{}
+			transOff := map[int]int{}
+			roster := make([]seasonLine, 0, len(tm.Players))
 			for _, p := range tm.Players {
 				l, err := pl0007Line(p.F)
 				if err != nil {
 					t.Fatalf("record %d pid %d: %v", ri, p.PID, err)
 				}
+				to, ok := p.F["i1e8"]
+				if !ok {
+					t.Fatalf("record %d pid %d: player record lacks i1e8; port blocked", ri, p.PID)
+				}
 				lines[p.PID] = l
 				pres[p.PID] = p.Pre.W
+				transOff[p.PID] = int(to)
+				roster = append(roster, l)
+			}
+			team := teamCompositesFor(roster, lg)
+			// The hook reads the team block through a pointer it derives from
+			// the team index, and that read mostly faults. The one team1 block
+			// it did read equals the second side's summed roster bit for bit,
+			// so team1 pins side 2. No team2 block has been read yet, so its
+			// side is unknown and the test refuses one.
+			if out.Team2 != nil {
+				t.Fatalf("record %d: capture carries a team2 block; map it to a side before pinning", ri)
+			}
+			if blk := []map[string]float64{nil, out.Team1}[ti]; blk != nil {
+				where := fmt.Sprintf("record %d team block %d", ri, tm.Team)
+				pinned += pl0007Compare(t, where, pl0007TeamPinned(team), pl0007Halves(blk), pl0007TeamUnpinned)
 			}
 			for _, op := range outPlayers {
 				l, ok := lines[op.PID]
@@ -362,7 +463,7 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 				if err != nil {
 					t.Fatalf("record %d pid %d: %v", ri, op.PID, err)
 				}
-				got := seasonCompositesFor(prev, l, lg)
+				got := usageShrink(seasonCompositesFor(prev, l, lg), transOff[op.PID], team)
 				gotHalves := pl0007Pinned(got)
 				for k, v := range pl0007Carried(pres[op.PID]) {
 					gotHalves[k] = v

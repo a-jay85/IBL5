@@ -162,6 +162,12 @@ type Player struct {
 	// DD0 = int(f×STL)/MIN×44, DD8 = int((2−f)×TOV)/MIN×48
 	DD0 float64 `json:"dd0"`
 	DD8 float64 `json:"dd8"`
+	// DE0 is JSB's +0xDE0: the turnover rate after the usage shrink, which
+	// scales it by (sum − target)/sum where the target grows with the
+	// player's TO rating and the team's DRB and STL rates
+	// (backup/seasoncomposites.go usageShrink). sim tovRate reads it. Zero
+	// when the player has no real-life minutes.
+	DE0 float64 `json:"de0,omitempty"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
 	// (RealLifeAST/RealLifeMIN×48), feeding the matchupQuality Phase 3 MATCHED
 	// term (matchup.go): (DefAST48 − LeagueAST48ByPos[pos]) · 0.8 · fatigue

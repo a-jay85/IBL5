@@ -7,11 +7,11 @@ package backup
 // scaled line, snapshots five of them (FUN_00578b30), and copies the block back
 // (FUN_00405970). This file ports that first pass for one player.
 //
-// The second pass (team rates, the per-player usage shrink of +0xD90, +0xD78,
-// +0xDB0 and +0xDE0, and +0xD98) is not ported. Its shrink factor needs the
-// league foul scalar, which the pl-0007 capture does not carry. The pl-0007
-// note in engine/docs/jsb-trace-capture.md lists every field the capture leaves
-// open. The routine calls no rand wrapper, so it takes no draws.
+// The first pass also sums each player's projected line into team totals and
+// writes the team's composite block from them (teamCompositesFor). The second
+// pass then walks the roster again and shrinks each player's usage composites
+// by a team factor (usageShrink). The routine calls no rand wrapper, so it takes
+// no draws.
 
 // seasonLine is the part of the player record the first pass reads: the
 // Confidence rating (+0x14), the conditioning rating (+0x18) and the real-life
@@ -120,6 +120,10 @@ type seasonComposites struct {
 	DC0, DC8, DD0, DD8 float64
 	DE0, DE8, DF0      float64
 
+	// D98 is written by the second pass: three times the sum of the four
+	// usage composites after the shrink.
+	D98 float64
+
 	DF8, DFC int32
 
 	E00, E08, E10, E18, E20 float64
@@ -208,4 +212,115 @@ func df8Code(l seasonLine, p projectedLine, lg compositeLeague) int32 {
 		n = max(2, min(n, 5))
 	}
 	return n
+}
+
+// teamComposites is the team's composite block, which the first pass writes
+// from the summed projected lines of the team's roster, named by record offset.
+// The second pass reads DC0 and DD0.
+type teamComposites struct {
+	D60, D68, D80 int32
+
+	D70, D88, DA0, DA8 float64
+	DB8, DC0, DC8, DD0 float64
+	DD8, DE8, DF0      float64
+}
+
+// rosterSlots is the number of roster slots the first pass walks per team.
+// emptySlotMIN is the MIN an empty slot adds to the team total. In the pl-0007
+// capture, every team rostered 12 players, and on all 8 teams the shrink
+// target fits a divisor of (ΣMIN + 18)/5 exactly: one minute for each of the 18
+// empty slots. The empty slots add nothing to the other totals there.
+const (
+	rosterSlots  = 30
+	emptySlotMIN = 1
+)
+
+// teamCompositesFor builds the team block from the lines of the team's
+// rostered players. Each count is summed after the Confidence projection, as
+// the first pass accumulates it, and each empty roster slot adds emptySlotMIN.
+// The per-48 rates divide by the integer ΣMIN/5; a team with no minutes yields
+// JSB's x87 infinities and NaNs.
+func teamCompositesFor(lines []seasonLine, lg compositeLeague) teamComposites {
+	mins := max(rosterSlots-len(lines), 0) * emptySlotMIN
+	var fga, fgm, fta, ftm, tga, tgm, orb, reb, ast, stl, tov, blk, pf int
+	for _, l := range lines {
+		p := projectSeasonLine(l)
+		mins += l.MIN
+		fga += l.FGA
+		fgm += p.FGM
+		fta += l.FTA
+		ftm += p.FTM
+		tga += l.TGA
+		tgm += p.TGM
+		orb += p.ORB
+		reb += p.REB
+		ast += p.AST
+		stl += p.STL
+		tov += p.TOV
+		blk += p.BLK
+		pf += p.PF
+	}
+	d := mins / 5
+	m := float64(d)
+	var t teamComposites
+	pa2 := fga - tga
+	if pa2 > 0 {
+		t.D60 = roundPastHalf(float64(fgm-tgm) / float64(pa2) * 1000.0)
+	}
+	if fta > 0 {
+		t.D68 = roundPastHalf(float64(ftm) / float64(fta) * 1000.0)
+	}
+	if d >= 1 {
+		ft := lg.Foul
+		scale := (float64(ft.PF48*5.0) - float64(ft.TOV48*0.5)) / float64(ft.FTA48*5.0)
+		t.D70 = float64(fta) * scale / m * 48.0
+	}
+	if tga > 0 {
+		t.D80 = roundPastHalf(float64(tgm) / float64(tga) * 1000.0)
+	}
+	t.D88 = float64(pa2) / m * 48.0
+	t.DA8 = float64(tga) / m * 48.0
+	t.DB8 = float64(orb) / m * 48.0
+	t.DC0 = (float64(reb) - float64(orb)) / m * 48.0
+	t.DC8 = float64(ast) / m * 48.0
+	t.DD0 = float64(stl) / m * 44.0
+	t.DD8 = float64(tov) / m * 48.0
+	t.DE8 = float64(blk) / m * 48.0
+	t.DF0 = float64(pf) / m * 48.0
+	t.DA0 = t.DA8 + t.D88 + t.D70
+	return t
+}
+
+// usageShrink ports the second pass of FUN_004cfa50 for one player. c is the
+// player's first-pass block and transOff the player's TO rating (+0x1E8). The
+// usage target is TO × ((team DC0 + team DD0) × 0.2) × 0.04. When the target
+// or D90 is 0 or less, D90 is rebuilt from D88, D70 and DB8, which gives the
+// first-pass value again. Otherwise D90, DB0, DE0 and D78 all scale by
+// (sum − target)/sum, where sum is their total. D98 is three times the four
+// after the shrink.
+//
+// At the routine's exit the pl-0007 capture holds D90, D78 and DB0 at their
+// first-pass values (the +0xE00 snapshots), while DE0 and D98 keep the shrink.
+// So the port keeps those three as they were and returns DE0 and D98 shrunk.
+func usageShrink(c seasonComposites, transOff int, tm teamComposites) seasonComposites {
+	d90, d78, db0, de0 := c.D90, c.D78, c.DB0, c.DE0
+	// Each float64() conversion rounds the product, so Go cannot fuse it
+	// into the subtraction below (arm64 FMA). JSB rounds target to double.
+	target := float64(float64(float64(transOff)*float64((tm.DC0+tm.DD0)*0.2)) * 0.04)
+	if target <= 0 || d90 <= 0 {
+		if c.D70+c.D88 > 0 {
+			share := float64(float64(c.D88/(c.DB8+c.D88))*0.5) + 0.25
+			d90 = c.D88 - float64(c.D88/(c.D70+c.D88)*c.DB8*share)
+		}
+	} else {
+		sum := d90 + db0 + de0 + d78
+		s := (sum - target) / sum
+		d90 *= s
+		d78 *= s
+		de0 *= s
+		db0 *= s
+	}
+	c.DE0 = de0
+	c.D98 = (de0 + db0 + d90 + d78) * 3.0
+	return c
 }

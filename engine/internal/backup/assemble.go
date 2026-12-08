@@ -509,6 +509,9 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		ra.pf += p.RealLifePF
 		ra.min += p.RealLifeMIN
 	}
+	for i, de0 := range usageDE0(players, leagueRate48) {
+		bundlePlayers[i].DE0 = de0
+	}
 
 	scheduleTeams := make(map[int]bool, 32)
 	games := make([]bundle.Game, 0, len(sched))
@@ -593,6 +596,38 @@ func twoPtBase(p PlrPlayer, lr *bundle.LeagueRate48) int {
 	}
 	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
 	return int(seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg).D64)
+}
+
+// usageDE0 returns each player's +0xDE0 turnover rate after the usage shrink
+// of FUN_004cfa50's second pass, indexed like players. A team's block sums the
+// season lines of its game roster: the .plr players on that team whose
+// CanPlayInGame flag is set, the same filter sim lineup uses. Players off the
+// game roster or with no real-life minutes get 0, and so does everyone when
+// the league table is missing; the sim then keeps its raw TOV/MIN×48 rate.
+func usageDE0(players []PlrPlayer, lr *bundle.LeagueRate48) []float64 {
+	out := make([]float64, len(players))
+	if lr == nil || lr.FTA <= 0 {
+		return out
+	}
+	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	rosters := make(map[int][]seasonLine, 32)
+	for _, p := range players {
+		if p.CanPlayInGame != 0 {
+			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
+		}
+	}
+	teams := make(map[int]teamComposites, len(rosters))
+	for id, lines := range rosters {
+		teams[id] = teamCompositesFor(lines, lg)
+	}
+	for i, p := range players {
+		if p.RealLifeMIN <= 0 || p.CanPlayInGame == 0 {
+			continue
+		}
+		first := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg)
+		out[i] = usageShrink(first, p.RatingTO, teams[p.TeamID]).DE0
+	}
+	return out
 }
 
 // toBundlePlayer maps a .plr record onto bundle.Player. The ODPT pairing

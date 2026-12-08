@@ -95,6 +95,11 @@ func stlRate(p onCourt) float64 {
 // home/away term (J16 §3). floor1 floors the rating at 1, so tovRate > 0 and offQuality > 0.
 // The RealLifeMIN > 0 guard also prevents division by zero.
 func tovRate(p onCourt) float64 {
+	if p.DE0 != 0 {
+		// JSB's +0xDE0: the Confidence-projected TOV/MIN×48 after the usage
+		// shrink, built by the bundle (backup usageDE0).
+		return p.DE0
+	}
 	if p.RealLifeMIN > 0 {
 		// Real career turnovers per-48 composite — the faithful offQ signal (TOV/MIN×48).
 		return float64(p.RealLifeTVR) / float64(p.RealLifeMIN) * tovDivisor48

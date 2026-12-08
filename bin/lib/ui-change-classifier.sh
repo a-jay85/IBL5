@@ -186,29 +186,24 @@ ui_renderable() {
     if [ "$rc" = 1 ]; then echo 0; else echo 1; fi
 }
 
-# ui_gallery_count <gallery_json>: prints the gating cell count; rc 2 when malformed or nothing rendered.
+# ui_gallery_count <gallery_json>: prints the gating cell count; rc 2 when malformed, nothing rendered, or the comparer self-test marker is missing.
 ui_gallery_count() {
     local rendered
     rendered=$(jq -r '.renderedCells // 0' "$1" 2>/dev/null) || return 2
     [ "$rendered" -ge 1 ] 2>/dev/null || return 2
+    _ui_gallery_selftest_ok "$1" || return 2
     jq -r "$UI_GALLERY_JQ" "$1" 2>/dev/null || return 2
+}
+
+# _ui_gallery_selftest_ok <gallery_json>: rc 0 when bin/vr-build-gallery's
+# comparer self-test passed for this gallery (ADR-0062 Update 2026-12-06).
+# A gallery from a run that predates the self-test has no marker and holds.
+_ui_gallery_selftest_ok() {
+    jq -e '.comparerSelfTest == "pass"' "$1" >/dev/null 2>&1
 }
 
 # _ui_regular_file <path>: rc 0 for a regular file that is not a symlink.
 _ui_regular_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
-
-# _ui_toolchain <package>: rc 0 when the package runs inside the Playwright
-# process that measures the VR gallery. @axe-core/playwright is the one
-# playwright-named package that run never loads: only the a11y smoke specs
-# import it. bin/test-human-signoff-classifier case dp_vr_graph_has_no_axe
-# walks the VR import graph and fails if that changes.
-_ui_toolchain() {
-    case "$1" in
-        @axe-core/playwright) return 1 ;;
-        pixelmatch|pngjs|*playwright*) return 0 ;;
-    esac
-    return 1
-}
 
 # _ui_dev_patch_hits_only <hits>: rc 0 when every UI path hit is
 # ibl5/package.json or ibl5/bun.lock.
@@ -294,12 +289,10 @@ _ui_lock_ok() {
         if [[ $body =~ $UI_LOCK_WS_RE ]]; then
             key="${BASH_REMATCH[1]}"
             spec="${BASH_REMATCH[2]}"
-            if _ui_toolchain "$key"; then return 1; fi
             jq -e --arg k "$key" --arg v "$spec" '.devDependencies[$k] == $v' "$side/ibl5/package.json" >/dev/null 2>&1 || return 1
         elif kn=$(_ui_lock_entry_name "$body"); then
             read -r key name <<< "$kn"
             _ui_lock_key_names "$key" "$name" || return 1
-            if _ui_toolchain "$key" || _ui_toolchain "$name"; then return 1; fi
         else return 1  # any other lock line holds
         fi
     done <<< "$changes"
@@ -329,7 +322,6 @@ ui_dev_patch_exempt() {
         --slurpfile h "$head/ibl5/package.json" "$UI_DEVPATCH_JQ" 2>/dev/null) || return 1
     [ -n "$names" ] || return 1
     while IFS= read -r name; do
-        if _ui_toolchain "$name"; then return 1; fi
         n=$((n + 1))
     done <<< "$names"
     changes=$(_ui_diff_changes "$base/ibl5/package.json" "$head/ibl5/package.json") || return 1
@@ -371,6 +363,7 @@ _ui_view_hits_rendered() {
     local listed line
     if [ -z "$2" ] || ! _ui_regular_file "$2"; then return 1; fi
     command -v jq >/dev/null 2>&1 || return 1
+    _ui_gallery_selftest_ok "$2" || return 1
     listed=$(jq -er '.renderedViewFiles | if type == "array" and length > 0 and all(.[]; type == "string" and (contains("\n") | not)) then .[] else error("renderedViewFiles shape") end' "$2" 2>/dev/null) || return 1
     while IFS= read -r line; do
         grep -qxF -- "$line" <<< "$listed" || return 1

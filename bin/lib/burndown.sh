@@ -681,17 +681,14 @@ bd_autoclear_blocked() {
     done <<< "$nums"
 }
 
-# bd_group_try <num> <paths> <holder> <cost> <tier> — fold issue <num> into the picked
-# row that holds <holder>. Reads the caller's picked_rows, held_file and rank
-# through bash dynamic scope (bd_cmd_burndown's locals) and rewrites picked_rows
-# in place. Returns 1, changing nothing, unless: the holder sits in a picked row
-# of THIS round (column 1, or inside the column 2 also_closes list); the group
-# is below PO_GROUP_CAP; the new paths overlap the group's paths by
-# PO_MIN_SHARED real files; and both carry the same review hold. The row keeps
-# the higher of the two tiers (xhigh over default/error over sonnet).
-bd_group_try() {
-    local num="$1" paths="$2" holder="$3" cost="$4" tier="$5"
-    local g_row g_num g_also g_raw g_paths g_size new_also shared merged _hp
+# bd_group_can_join <paths> <holder> — the free join checks, run before the paid
+# tier judge. Returns 1 unless: the holder sits in a picked row of THIS round
+# (column 1, or inside the column 2 also_closes list); the group is below
+# PO_GROUP_CAP; the new paths overlap the group's paths by PO_MIN_SHARED real
+# files; and both carry the same review hold. Changes nothing but the g_* names,
+# which bd_group_try declares local and reads back.
+bd_group_can_join() {
+    local paths="$1" holder="$2"
     g_row="$(printf '%s' "$picked_rows" | awk -F'\t' -v h="$holder" '
         $1 == h { print; exit }
         { n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == h) { print; exit } }')"
@@ -714,6 +711,18 @@ bd_group_try() {
     g_paths="${g_raw//|/$'\n'}"
     po_overlaps "$paths" "$g_paths" || return 1
     [ "$(po_paths_hold "$paths")" = "$(po_paths_hold "$g_paths")" ] || return 1
+}
+
+# bd_group_try <num> <paths> <holder> <cost> <tier> — fold issue <num> into the picked
+# row that holds <holder>. Reads the caller's picked_rows, held_file and rank
+# through bash dynamic scope (bd_cmd_burndown's locals) and rewrites picked_rows
+# in place. Returns 1, changing nothing, unless bd_group_can_join passes and the
+# merged paths keep the row's fold answer. The row keeps the higher of the two
+# tiers (xhigh over default/error over sonnet).
+bd_group_try() {
+    local num="$1" paths="$2" holder="$3" cost="$4" tier="$5"
+    local g_row g_num g_also g_raw g_paths g_size new_also shared merged _hp
+    bd_group_can_join "$paths" "$holder" || return 1
     shared="$(po_shared "$paths" "$g_paths" | paste -sd, -)"
     if [ "$g_also" = "0" ]; then new_also="$num"; else new_also="$g_also,$num"; fi
     merged="$(printf '%s\n%s\n' "$g_paths" "$paths" | grep -v '^$' | LC_ALL=C sort -u | paste -sd'|' -)"
@@ -955,12 +964,15 @@ bd_cmd_burndown() {
             if [ -n "$conflict" ]; then
                 local c_path c_holder
                 c_path="${conflict%%	*}"; c_holder="${conflict##*	}"
-                local cost=1
-                if [ "$is_pair" -eq 0 ]; then
+                # Price only an issue that can join: bd_cost_for is a paid call.
+                local cost=1 can_join=0
+                if [ "$is_pair" -eq 0 ] && [ "$((used + 1))" -le "$budget" ] &&
+                   bd_group_can_join "$paths" "$c_holder"; then
+                    can_join=1
                     bd_cost_for "$title" "$body"
                     cost="$_bd_cost"
                 fi
-                if [ "$is_pair" -eq 0 ] && [ "$((used + cost))" -le "$budget" ] &&
+                if [ "$can_join" -eq 1 ] && [ "$((used + cost))" -le "$budget" ] &&
                    bd_group_try "$num" "$paths" "$c_holder" "$cost" "$_bd_tier"; then
                     grouped=1
                     used=$((used + cost))

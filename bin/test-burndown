@@ -903,6 +903,21 @@ OUT="$(bd_b 2>&1)"; RC=$?
 grep -qE 'SKIP +#803 .*overlap with #802 on bin/h1' <<< "$OUT" && ok "GRP2: #803 SKIP overlap with #802" || fail "GRP2: #803 SKIP overlap with #802 (got: $OUT)"
 ! grep -qE '^GROUP +#803' <<< "$OUT" && ok "GRP2: no GROUP row for #803" || fail "GRP2: no GROUP row for #803"
 
+# GRP2b: an issue that cannot join never reaches the paid tier judge.
+cat > "$T/tier-log" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${BURNDOWN_TEST_TIER_LOG:?}"
+printf 'default\n'
+STUB
+chmod +x "$T/tier-log"
+rm -f "$T/tier-grp2.log" "$T/home/claude-plans/_reports"/burndown-batch-[0-9]*.json
+OUT="$(BURNDOWN_TIER_HINT="$T/tier-log" BURNDOWN_TEST_TIER_LOG="$T/tier-grp2.log" \
+    GH_LOG="$T/gh.log" GH_FX_DIR="$T/fx" BACKLOG_GH="$T/gh" BURNDOWN_GIT="$T/git" \
+    HOME="$T/home" "$SCRIPT" burndown 2>&1)"; RC=$?
+grep -qF -- '--desc Grp 802' "$T/tier-grp2.log" 2>/dev/null && ok "GRP2b: picked #802 is priced" || fail "GRP2b: picked #802 is priced (got: $OUT)"
+grep -qE 'SKIP +#803 ' <<< "$OUT" && ok "GRP2b: #803 SKIP" || fail "GRP2b: #803 SKIP (got: $OUT)"
+! grep -qF -- '--desc Grp 803' "$T/tier-grp2.log" 2>/dev/null && ok "GRP2b: skipped #803 is not priced" || fail "GRP2b: skipped #803 is not priced"
+
 # GRP3: group cap of 3 members
 cat > "$T/fx/issues.json" <<JSON
 [$(grp_issue 804 bin/k1 bin/k2),$(grp_issue 805 bin/k1 bin/k2),$(grp_issue 806 bin/k1 bin/k2),$(grp_issue 807 bin/k1 bin/k2)]

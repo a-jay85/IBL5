@@ -2197,14 +2197,16 @@ case_begin_handoff_runs_port_no_post() {
     h_eq "handoff: no webhook" 0 "$(cnt curl)"
 }
 
+# A handoff with any stuck key goes to the model: a filled stuck.case, and the
+# near-miss "stuck":null, where the key exists but holds nothing.
 case_begin_handoff_stuck_posts() {
     local stuck n=0
-    for stuck in '{"case":"trace-missing"}' null; do
+    for stuck in '"stuck":{"case":"trace-missing"}' '"stuck":null'; do
         n=$((n + 1))
-        begin_case "begin_stuck-$n" "{\"status\":\"handoff\",\"row\":{\"id\":\"pl-0007\"},\"stuck\":$stuck}"
+        begin_case "begin_stuck-$n" "{\"status\":\"handoff\",\"row\":{\"id\":\"pl-0007\"},$stuck}"
         run_watch
-        h_eq "stuck $stuck: one webhook" 1 "$(cnt curl)"
-        h_not_contains "stuck $stuck: no port" "$(slurp "$S/log/pl.argv")" "port|"
+        h_eq "$stuck: one webhook" 1 "$(cnt curl)"
+        h_not_contains "$stuck: no port" "$(slurp "$S/log/pl.argv")" "port|"
     done
 }
 

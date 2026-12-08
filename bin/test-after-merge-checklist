@@ -120,8 +120,8 @@ Something shipped.
 
 ## After merge
 
-- **Row 3** — operator reads the nightly queue
-- [ ] **Row 7** — operator checks the Discord DM
+- **Row 3** [manual] — operator reads the nightly queue
+- [ ] **Row 7** [manual] — operator checks the Discord DM
 <!-- after-merge:end -->
 
 ## Other
@@ -172,7 +172,8 @@ run "$SCRATCH/tagged.md"
 DRIVER="$REAL_DRIVER"
 unset GITHUB_OUTPUT
 eq "exit 0" "$RC" "0"
-for _kv in manual_count=2 auto_ci_count=1 auto_mac_count=1 "comment_url=$STUB_URL" status=posted; do
+# The untagged Row 1 is auto:mac agent-row (ADR-0198 Update 2026-12-07), so it counts automatic.
+for _kv in manual_count=1 auto_ci_count=1 auto_mac_count=2 "comment_url=$STUB_URL" status=posted; do
     want "stdout carries $_kv" "$OUT" "$_kv"
     want "GITHUB_OUTPUT carries $_kv" "$(cat "$SCRATCH/gho")" "$_kv"
 done
@@ -182,6 +183,7 @@ eq "only manual rows get a checkbox" "$(grep -c -- '^- \[ \] ' "$SCRATCH/posted.
 want "auto:ci row says it runs automatically" "$_posted" 'runs automatically in CI: `check-301`'
 want "auto:mac row says it runs on the Mac" "$_posted" "runs automatically on the owner's Mac"
 want "auto:mac row says failures are reported" "$_posted" "a failure is reported on Discord"
+want "untagged row renders as an agent-row box" "$_posted" "- [ ] **Row 1** — untagged legacy row _(Claude does this on the owner's Mac:"
 
 # ---------------------------------------------------------------------------
 begin_case "auto-only"
@@ -232,8 +234,8 @@ DRIVER="$SCRATCH/tree-mac/after-merge-checklist"
 run "$SCRATCH/tagged.md"
 DRIVER="$REAL_DRIVER"
 eq "exit 0" "$RC" "0"
-want "auto:mac row with its executor is not manual" "$OUT" "manual_count=3"
-want "auto:mac row is counted automatic" "$OUT" "auto_mac_count=1"
+want "auto:mac row with its executor is not manual" "$OUT" "manual_count=2"
+want "auto:mac rows are counted automatic" "$OUT" "auto_mac_count=2"
 want "auto:ci row without its executor stays manual" "$OUT" "auto_ci_count=0"
 _posted="$(cat "$SCRATCH/posted.md")"
 want "auto:mac row says it runs on the Mac" "$_posted" "runs automatically on the owner's Mac"
@@ -252,6 +254,8 @@ eq "exit 0" "$RC" "0"
 eq "agent-row row renders with a box" "$(grep -c -- '^- \[ \] \*\*Row 7\*\*' "$SCRATCH/posted.md" || true)" "1"
 want "agent-row row is counted automatic" "$OUT" "auto_mac_count=1"
 want "agent-row row is not manual" "$OUT" "manual_count=0"
+want "agent-row row says Claude does it" "$(cat "$SCRATCH/posted.md")" "Claude does this on the owner's Mac"
+want "agent-row row says a refusal reaches Discord with the reason" "$(cat "$SCRATCH/posted.md")" "a failure or refusal is reported on Discord with Claude's reason"
 
 begin_case "other-mac-step-has-no-box"
 reset
@@ -284,6 +288,14 @@ run "$TWO_ROWS"
 eq "exit 0" "$RC" "0"
 eq "status skipped" "$(last_line "$OUT")" "status=skipped"
 want "missing url falls back to the PR URL" "$OUT" "comment_url=$PR_URL_ARG"
+
+begin_case "quoted-marker-is-not-the-checklist"
+reset
+printf '{"comments":[{"body":"Why no %s here?","url":"https://github.com/o/r/pull/42#issuecomment-5"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
+run "$TWO_ROWS"
+eq "exit 0" "$RC" "0"
+eq "status posted" "$(last_line "$OUT")" "status=posted"
+eq "one pr comment call" "$(gh_count 'pr comment')" "1"
 
 begin_case "posted-garbage-url"
 reset
@@ -419,7 +431,7 @@ reset
     printf '## After merge\n\n'
     _pad="$(printf 'x%.0s' $(seq 1 130))"
     for _i in $(seq 1 40); do
-        printf -- '- **Row %s** — %s\n' "$_i" "$_pad"
+        printf -- '- **Row %s** [manual] — %s\n' "$_i" "$_pad"
     done
     printf '<!-- after-merge:end -->\n'
 } > "$SCRATCH/many.md"

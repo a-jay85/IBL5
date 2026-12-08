@@ -76,6 +76,91 @@ hp_slim_held() {
     [ "${BASH_REMATCH[1]}" -gt 0 ] || [ "${BASH_REMATCH[2]}" = 1 ]
 }
 
+# hp_slim_reasons <sticky-body>: the slim review's hold, as compose_sticky writes it
+# (`**Important findings (N):**` then `- <finding>` lines, or `**Important findings:**
+# review did not complete (<why>)` for a degraded seat). A NOT READY sticky gets no
+# `Auto-merge held:` block, so this is the only place its reason is written. With no
+# findings block, a holding slim hold line (hp_slim_held) is named from its counts,
+# unless [have-reason] is 1 (an `Auto-merge held:` block already said why).
+# Semicolons become commas, since the report joins reasons with "; ".
+hp_slim_reasons() {
+    local body="$1" line n="" first="" text
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        if [ -n "$n" ]; then
+            case "$line" in "- "*) first="${line#- }" ;; esac
+            break
+        fi
+        case "$line" in
+            "**Important findings:** review did not complete"*)
+                text="${line#\*\*Important findings:\*\* }"
+                printf 'post-plan held: slim %s\n' "${text//;/,}"
+                return 0 ;;
+            "**Important findings ("*"):**")
+                n="${line#\*\*Important findings (}"; n="${n%%)*}" ;;
+        esac
+    done <<< "$body"
+    if [ -n "$n" ]; then
+        if [ "${#first}" -gt 160 ]; then first="${first:0:157}..."; fi
+        text="slim review found $n important finding(s)${first:+: $first}"
+        printf 'post-plan held: %s\n' "${text//;/,}"
+        return 0
+    fi
+    if [ "${2:-0}" != 1 ] && hp_slim_held "$body"; then
+        if [ "${BASH_REMATCH[2]}" = 1 ]; then
+            printf 'post-plan held: slim review did not complete\n'
+        else
+            printf 'post-plan held: slim review found %s important finding(s)\n' "${BASH_REMATCH[1]}"
+        fi
+    fi
+    return 0
+}
+
+# hp_sticky_held_reasons <sticky-body> [ok|failed]: why post-plan left the PR unarmed,
+# one "post-plan held: <why>" line per entry of the sticky's first `Auto-merge held:`
+# block (list form `- (N) why`, or one-line form `Auto-merge held: why`), then the
+# slim review's hold (hp_slim_reasons). The "(N)" hold code is dropped. With neither,
+# it still names the state, never nothing: no sticky, a held banner with no list, an
+# armed banner, or an unreadable banner. A failed comments read prints nothing here;
+# pr-triage prints "could not read PR comments" for it in both --held and --stuck.
+hp_sticky_held_reasons() {
+    local body="$1" line in_list=0 found=0 banner slim
+    if [ "${2:-ok}" = "failed" ]; then return 0; fi
+    if [ -z "$body" ]; then printf 'no post-plan verdict on this PR\n'; return 0; fi
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        if [ "$in_list" = 1 ]; then
+            case "$line" in
+                "- "*)
+                    line="${line#- }"
+                    if [[ "$line" =~ ^\([0-9]+\)\ (.*)$ ]]; then line="${BASH_REMATCH[1]}"; fi
+                    printf 'post-plan held: %s\n' "$line"
+                    found=1
+                    continue ;;
+                *) break ;;
+            esac
+        fi
+        case "$line" in
+            "Auto-merge held:") in_list=1 ;;
+            "Auto-merge held: "*)
+                printf 'post-plan held: %s\n' "${line#Auto-merge held: }"
+                found=1
+                break ;;
+        esac
+    done <<< "$body"
+    slim="$(hp_slim_reasons "$body" "$found")"
+    if [ -n "$slim" ]; then printf '%s\n' "$slim"; found=1; fi
+    if [ "$found" = 1 ]; then return 0; fi
+    banner="$(hp_verdict_banner "$body")"
+    banner="${banner//\*/}"
+    case "$banner" in
+        *"· auto-merge held"*) printf 'post-plan held it and listed no reason (%s)\n' "$banner" ;;
+        *"· auto-merge armed"*) printf 'post-plan armed it; auto-merge was turned off after\n' ;;
+        *) printf 'post-plan verdict unreadable\n' ;;
+    esac
+    return 0
+}
+
 # hp_check_reasons: stdin = check-runs JSON ({check_runs:[...]}). Drops
 # human-signoff first, then reports red and pending checks.
 hp_check_reasons() {
@@ -117,14 +202,14 @@ hp_dedupe() {
 # hp_format_line <num> <url> <title> <reason-lines>: one report line. Columns are
 # split by exactly two spaces (pr-triage's awk -F"  +" contract), so runs of spaces
 # inside the title and reasons collapse to one. Reasons join with "; ".
-# No reasons -> "unknown".
+# No reasons -> "no hold reason found".
 hp_format_line() {
     local r out="" title
     while IFS= read -r r; do
         if [ -n "$r" ]; then out="${out:+$out; }$r"; fi
     done <<< "$(printf '%s\n' "$4" | hp_dedupe)"
     title="$(printf '%s' "$3" | tr -s ' ')"
-    out="$(printf '%s' "${out:-unknown}" | tr -s ' ')"
+    out="$(printf '%s' "${out:-no hold reason found}" | tr -s ' ')"
     printf '#%s  %s  %s  %s\n' "$1" "$2" "$title" "$out"
 }
 

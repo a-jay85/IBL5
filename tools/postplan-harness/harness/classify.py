@@ -1056,6 +1056,88 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     return new_body, True
 
 
+_TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
+_DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
+# A sentence may end inside up to three closers (`.**`, `.)`, `` .` ``). Lookbehinds
+# are fixed-width, so each closer count gets its own.
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?:(?<=[.!?])|(?<=[.!?][*_)`])|(?<=[.!?][*_)`]{2})|(?<=[.!?][*_)`]{3}))\s+")
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])(?:\s+\[[ xX]\])?(?:\s+|$))?")
+# A sentence splits again after each `;`, so a real claim joined to a hedge by `;`
+# survives when the hedge clause is dropped.
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=;)\s+")
+# Wording that says the copy itself saw only part of the diff. Each cue must open
+# its clause, after at most a `Note:` or a lead-in clause about the truncation
+# ("Because the diff was truncated, "). A cue later in a clause ("Ensures the
+# summary covers only ...") is a change description and stays.
+_HEDGE_LEAD = r"^(?:note:\s*)?(?:[^,;]*\btruncat[^,;]*,\s*(?:so\s+)?)?"
+_HEDGE_SUBJECT = r"(?:this|the) (?:summary|description)"
+_HEDGE_CUE_RE = re.compile(
+    _HEDGE_LEAD + _HEDGE_SUBJECT + r" "
+    r"(?:(?:covers?|reflects?|describes?) only|only (?:covers?|reflects?|describes?))\b"
+    r"|" + _HEDGE_LEAD + r"this (?:summary|description)\b.*"
+    r"\b(?:files? shown|shown files?|visible (?:part|portion))\b"
+    r"|" + _HEDGE_LEAD + _HEDGE_SUBJECT + r" is based on\b"
+    # a clause that only announces the truncation, or draws a "so this ..." from it
+    r"|^(?:note:\s*)?the diff (?:was|is) truncated"
+    r"(?=[.!?;]?\s*$|[,;]\s*so (?:this|the (?:summary|description))\b)",
+    re.I)
+
+
+def _is_truncation_hedge(clause: str, sentence: str) -> bool:
+    return (bool(_HEDGE_CUE_RE.search(clause))
+            and all(r.search(sentence) for r in (_TRUNC_WORD_RE, _DIFF_WORD_RE)))
+
+
+def _strip_sentence(sentence: str) -> tuple[str, int]:
+    clauses = _CLAUSE_SPLIT_RE.split(sentence)
+    kept = [c for c in clauses if not _is_truncation_hedge(c, sentence)]
+    if len(kept) == len(clauses):
+        return sentence, 0
+    text = " ".join(kept)
+    if kept and kept[-1] is not clauses[-1] and text.endswith(";"):
+        text = text[:-1] + "."
+    return text, len(clauses) - len(kept)
+
+
+def strip_truncation_hedge(body: str) -> tuple[str, int]:
+    """Drop PR-copy clauses that hedge about a truncated diff.
+
+    The Phase 2 writer sees a DIFF TRUNCATED note when the branch diff passes
+    PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
+    shown because the diff was truncated"). The PR body has no truncation, so
+    every such clause is a false body claim. A clause (a sentence, split again
+    after `;`) counts when it opens with a `_HEDGE_CUE_RE` phrase and its sentence
+    holds a `truncat*` word and the word `diff`. The cues name the copy itself
+    ("this summary ... the files shown") or only announce the truncation, so a
+    real change description about diff truncation survives. A line left with
+    only a bullet marker is removed. The runner calls this only when the prompt's
+    diff was truncated. Returns `(new_body, clauses_dropped)`.
+    """
+    out: list[str] = []
+    dropped = 0
+    for line in body.split("\n"):
+        # Split off the indent and list marker so dropping the first sentence keeps them.
+        prefix = _LINE_PREFIX_RE.match(line).group()
+        parts = _SENTENCE_SPLIT_RE.split(line[len(prefix):])
+        kept: list[str] = []
+        line_dropped = 0
+        for part in parts:
+            text, n = _strip_sentence(part)
+            line_dropped += n
+            if text:
+                kept.append(text)
+        if not line_dropped:
+            out.append(line)
+            continue
+        dropped += line_dropped
+        text = " ".join(kept)
+        if not text.strip():
+            continue
+        out.append(prefix + text)
+    return "\n".join(out), dropped
+
+
 # The runner's CLEARED sentinel. "covered by", never "verified by": the fidelity
 # reviewer's check 4c reads "verified by" as an unevidenced claim that a test run
 # happened, and its remediator then rewrote the line and dropped the sentinel (#2489).

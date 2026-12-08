@@ -8,6 +8,8 @@ set -uo pipefail
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# Pin the gate-work freeze past its end date so older cases ignore the wall clock.
+export BACKLOG_FREEZE_TODAY=2026-12-17
 
 ok()   { h_pass "$1"; }
 fail() { h_fail "$1"; }
@@ -153,6 +155,14 @@ bdl() {
     GH_LOG="$T/lbl/gh.log" GH_FX_DIR="$T/lbl/fx" \
     BACKLOG_GH="$T/gh" BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" \
     HOME="$T/lbl/home" \
+    "$SCRIPT" "$@"
+}
+
+# Helper: same stubs as bd(), isolated HOME + fixtures for the gate-work freeze tests
+bdf() {
+    GH_LOG="$T/frz/gh.log" GH_FX_DIR="$T/frz/fx" \
+    BACKLOG_GH="$T/gh" BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" \
+    HOME="${FRZ_HOME:-$T/frz/home}" \
     "$SCRIPT" "$@"
 }
 
@@ -3090,6 +3100,20 @@ want "L11: label create blocked" "$GHLOG" "label create blocked"
 want "L11: label create --force" "$GHLOG" "--force"
 want "L11: --add-label blocked" "$GHLOG" "--add-label blocked"
 want "L11: marker in comment" "$GHLOG" "<!-- burndown-blocked-by: 77 -->"
+# bd_lib <fn> [args]: call one lib function in a subshell that sources the lib.
+bd_lib() ( . "$(dirname "$SCRIPT")/lib/burndown.sh"; "$@" )
+rt_json="$(jq -n --arg b "$(bd_lib bd_blocked_comment_body 77)" '{comments:[{body:$b}]}')"
+printf '%s\n' "$(bd_lib bd_last_blocked_marker "$rt_json")" > "$T/rt1.out"
+want "RT1: writer body round-trips through bd_last_blocked_marker" "$(cat "$T/rt1.out")" "77"
+# bd_marker_of <body>...: reader output for one comment per argument.
+bd_marker_of() { bd_lib bd_last_blocked_marker "$(jq -n '{comments:[$ARGS.positional[]|{body:.}]}' --args "$@")"; }
+w99="$(bd_lib bd_blocked_comment_body 99)"
+got="$(bd_marker_of "Quoted: $w99")"
+[ -z "$got" ] && ok "N1: quoted writer body reads as nothing" || fail "N1: quoted writer body reads as nothing (got $got)"
+got="$(bd_marker_of "$w99"$'\nmore text')"
+[ -z "$got" ] && ok "N2: writer body with trailing text reads as nothing" || fail "N2: writer body with trailing text reads as nothing (got $got)"
+got="$(bd_marker_of "$(bd_lib bd_blocked_comment_body 78)" "see <!-- burndown-blocked-by: 99 --> above")"
+[ "$got" = "78" ] && ok "N3: quoted marker in a later comment is ignored" || fail "N3: quoted marker in a later comment is ignored (got $got)"
 [ "$(grep -c 'issue comment' "$T/lbl/gh.log")" -eq 1 ] && ok "L11: exactly one comment" || fail "L11: exactly one comment"
 want "L11: stdout says comment posted" "$OUT" "comment posted"
 
@@ -3104,18 +3128,23 @@ l12_case() {
     n="$(grep -c 'issue comment' "$T/lbl/gh.log")"
     [ "$rc" -eq 0 ] && [ "$n" -eq "$want_n" ] && ok "L12: $label" || fail "L12: $label (rc=$rc comments=$n want=$want_n: $out)"
 }
-printf '%s' '{"comments":[{"body":"x\n\n<!-- burndown-blocked-by: 77 -->"}]}' > "$T/lbl/fx/issue-42-comments.json"
+printf '%s' '{"comments":[{"body":"Skipped by /burndown: blocked on a-jay85/IBL5#77. The blocked label clears itself once that PR merges or closes.\n\n<!-- burndown-blocked-by: 77 -->"}]}' > "$T/lbl/fx/issue-42-comments.json"
 l12_case "same PR marker posts nothing" 0 42 status=skipped reason=blocked blocked_by=77
 want "L12: same PR marker posts nothing: stdout says comment already present" "$L12_OUT" "(comment already present)"
 l12_case "different PR posts one" 1 42 status=skipped reason=blocked blocked_by=78
-printf '%s' '{"comments":[{"body":"<!-- burndown-blocked-by: 78 -->"},{"body":"<!-- burndown-blocked-by: 77 -->"}]}' > "$T/lbl/fx/issue-42-comments.json"
+printf '%s' '{"comments":[{"body":"Skipped by /burndown: blocked on a-jay85/IBL5#78. The blocked label clears itself once that PR merges or closes.\n\n<!-- burndown-blocked-by: 78 -->"},{"body":"Skipped by /burndown: blocked on a-jay85/IBL5#77. The blocked label clears itself once that PR merges or closes.\n\n<!-- burndown-blocked-by: 77 -->"}]}' > "$T/lbl/fx/issue-42-comments.json"
 l12_case "last marker wins (77)" 0 42 status=skipped reason=blocked blocked_by=77
 want "L12: last marker wins (77): stdout says comment already present" "$L12_OUT" "(comment already present)"
 l12_case "last marker wins (78 re-posts)" 1 42 status=skipped reason=blocked blocked_by=78
 rm -f "$T/lbl/fx/issue-42-comments.json"
-printf '%s' '{"comments":[{"body":"x\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
+printf '%s' '{"comments":[{"body":"Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes.\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
 l12_case "out-of-repo marker posts nothing" 0 43 status=skipped reason=out-of-repo
 want "L12: out-of-repo marker posts nothing: stdout says comment already present" "$L12_OUT" "(comment already present)"
+printf '%s' '{"comments":[{"body":"Quoted: <!-- burndown-out-of-repo --> is the marker"},{"body":"see\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
+l12_case "quoted out-of-repo marker still posts one" 1 43 status=skipped reason=out-of-repo
+rt_json="$(jq -n --arg b "$(bd_lib bd_out_of_repo_comment_body)" '{comments:[{body:$b}]}')"
+printf '%s' "$rt_json" > "$T/lbl/fx/issue-43-comments.json"
+l12_case "out-of-repo writer body round-trips" 0 43 status=skipped reason=out-of-repo
 rm -f "$T/lbl/fx/issue-43-comments.json"
 
 # ── L13: gh failures exit 3 and the ledger keeps its record ───────────────────
@@ -3167,7 +3196,7 @@ l14_reject "unknown key" 1 foo=bar
 # ── L15-L19: auto-clear of blocked labels at selection time ───────────────────
 l15_setup() {
     lbl_issues '[{"name":"blocked"}]' '[{"name":"out-of-repo"}]'
-    printf '%s' '{"comments":[{"body":"<!-- burndown-blocked-by: 900 -->"}]}' > "$T/lbl/fx/issue-40-comments.json"
+    printf '%s' '{"comments":[{"body":"Skipped by /burndown: blocked on a-jay85/IBL5#900. The blocked label clears itself once that PR merges or closes.\n\n<!-- burndown-blocked-by: 900 -->"}]}' > "$T/lbl/fx/issue-40-comments.json"
     rm -f "$T/lbl/fx/pr-view-900.json"
     : > "$T/lbl/gh.log"
 }
@@ -3749,5 +3778,57 @@ OUT="$(bdl burndown-record "$L" 42 status=skipped "why=duplicate of a merged fix
 
 OUT="$("$SCRIPT" --help 2>&1)"
 want "SR26: help lists why=" "$OUT" "blocked_by=, why= on ledger item"
+
+# ══ Gate-work freeze region: isolated HOME + fixtures ($T/frz) ════════════════
+# Each case gets its own never-used HOME, so no earlier ledger makes items in-flight.
+mkdir -p "$T/frz/home/claude-plans/_reports" "$T/frz/fx"
+echo '[]' > "$T/frz/fx/prs-open.json"
+touch "$T/frz/fx/worktrees.txt"
+cat > "$T/frz/home/claude-plans/_reports/backlog-triage-2026-09-26.md" <<'REPORT'
+# Backlog triage 2026-09-26
+
+## P2 (5)
+
+- [#60](u60) Sixty — r60
+- [#61](u61) Sixty-one — r61
+- [#62](u62) Sixty-two — r62
+- [#63](u63) Sixty-three — r63
+- [#64](u64) Sixty-four — r64
+REPORT
+touch -t 202609260000 "$T/frz/home/claude-plans/_reports/backlog-triage-2026-09-26.md"
+cp -Rp "$T/frz/home" "$T/frz/home-post"
+# #60 and #61 are tooling-only; #62 is also a bug; #63 carries the override; #64 has no labels
+cat > "$T/frz/fx/issues.json" <<'JSON'
+[
+  {"number":60,"title":"Sixty","body":"bin/a.sh:1","url":"u60","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"maintenance"}]},
+  {"number":61,"title":"Sixty-one","body":"bin/b.sh:1","url":"u61","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"dev-efficiency"}]},
+  {"number":62,"title":"Sixty-two","body":"bin/c.sh:1","url":"u62","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"bug"},{"name":"maintenance"}]},
+  {"number":63,"title":"Sixty-three","body":"bin/d.sh:1","url":"u63","updatedAt":"2026-09-20T00:00:00Z","labels":[{"name":"blocks-league-pr"},{"name":"maintenance"}]},
+  {"number":64,"title":"Sixty-four","body":"bin/e.sh:1","url":"u64","updatedAt":"2026-09-20T00:00:00Z","labels":[]}
+]
+JSON
+
+# ── FZ-B1: during the freeze, tooling-only issues are skipped, the rest picked ─
+OUT="$(BACKLOG_FREEZE_TODAY=2026-12-03 bdf burndown 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "FZ-B1: frozen run exits 0" || fail "FZ-B1: frozen run exits 0 (got $RC: $OUT)"
+FZ_ROWS="$(grep -E '^SKIP +#.*frozen until 2026-12-17' <<< "$OUT")"
+[ "$(grep -c . <<< "$FZ_ROWS")" -eq 2 ] && ok "FZ-B1: exactly two frozen SKIP rows" \
+    || fail "FZ-B1: exactly two frozen SKIP rows (got: $OUT)"
+for n in 60 61; do
+    grep -qE "^SKIP +#$n .*frozen until 2026-12-17" <<< "$FZ_ROWS" && ok "FZ-B1: #$n frozen SKIP row" \
+        || fail "FZ-B1: #$n frozen SKIP row (got: $OUT)"
+done
+for n in 62 63 64; do
+    grep -qE "^PICK +#$n " <<< "$OUT" && ok "FZ-B1: #$n PICK" || fail "FZ-B1: #$n PICK (got: $OUT)"
+    if grep -qE "^SKIP +#$n .*frozen" <<< "$OUT"; then fail "FZ-B1: #$n must not be frozen"; else ok "FZ-B1: #$n no frozen SKIP row"; fi
+done
+
+# ── FZ-B2: on the end date the same list has no frozen rows ───────────────────
+OUT="$(FRZ_HOME="$T/frz/home-post" BACKLOG_FREEZE_TODAY=2026-12-17 bdf burndown 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "FZ-B2: post-freeze run exits 0" || fail "FZ-B2: post-freeze run exits 0 (got $RC: $OUT)"
+if grep -qF "frozen until" <<< "$OUT"; then fail "FZ-B2: no frozen rows (got: $OUT)"; else ok "FZ-B2: no frozen rows"; fi
+for n in 60 61; do
+    grep -qE "^PICK +#$n " <<< "$OUT" && ok "FZ-B2: #$n PICK" || fail "FZ-B2: #$n PICK (got: $OUT)"
+done
 
 h_done

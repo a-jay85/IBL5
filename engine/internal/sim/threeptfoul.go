@@ -7,7 +7,7 @@ import (
 
 // JSB 5.60 shooting fouls on 3-point attempts (J27, a-jay85/IBL5-backlog#1838).
 // FUN_004d8570 in jsb560_decompiled.c: made-3 four-point roll 94054-94060
-// (_DAT_00669e80), missed unblocked 3 roll 94102-94150 (local_110 at 94148,
+// (_DAT_00669e80), missed 3 roll 94102-94150 (local_110 at 94148,
 // cleared at function entry 93309).
 // Write-up: engine/docs/j27-foul-volume-2-port.md.
 
@@ -59,13 +59,12 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 		blocker, ok = gs.blockRoll(defense.players, defender, true)
 		return ok
 	})
-	// backlog#1841, undetermined statically (engine/docs/j27-foul-volume-3-port.md):
-	// at 94106 cVar6 = FUN_004d7e10() is 1 only when the FUN_004e3400 block roll
-	// picks a blocker, and the 1% roll at 94131-94149 sits after the
-	// if (cVar6 == '\0') block (94108-94127) on both paths. No block-stat write is
-	// visible in the decompile, so the plan keeps the !blocked guard until a
-	// debugger read (engine/docs/x32dbg-foul-divisor-pin-runbook.md) settles it.
-	if !blocked && threePtFoulRoll(gs.rng) { // 94102-94150: fouled missed 3
+	// The missed-3 roll runs on every missed three, blocked or not (pl-0009
+	// foul3_roll records draw on both block results). When it fires, the miss
+	// becomes a fouled three on both paths and no block is credited. The
+	// capture holds no blocked record whose roll fires, so that last choice is
+	// not pinned by data.
+	if threePtFoulRoll(gs.rng) { // 94102-94150: fouled missed 3
 		gs.resolveFoulShot(offense, defense, shooter, defender, 3, false, true, false, periodIdx)
 		return threePtFouled
 	}

@@ -122,8 +122,7 @@ func TestThreePtFourPointPlay(t *testing.T) {
 
 // TestThreePtMissFoulShootsThree checks the missed-3 roll (94102-94150) over
 // the fixture seeds: fouled 3s shoot 3-FT trips, book no FGA, and never
-// follow a block. A seed-scanned direct case pins that a blocked miss never
-// rolls the foul.
+// follow a block, since a fouled miss credits no block.
 func TestThreePtMissFoulShootsThree(t *testing.T) {
 	trips := 0
 	forEachFixtureGame(t, andOneSplitSeeds, func(events []result.Event) {
@@ -138,7 +137,7 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 				t.Errorf("3-FT trip by %d follows its own 3pt %v event: the fouled miss booked an FGA", e.PlayerID, prev.Kind)
 			}
 			if i > 1 && events[i-1].Kind == result.EventFoul && events[i-2].Kind == result.EventBlock {
-				t.Errorf("3-FT trip by %d follows a block: a blocked miss rolled the foul", e.PlayerID)
+				t.Errorf("3-FT trip by %d follows a block: a fouled miss credited a block", e.PlayerID)
 			}
 		}
 	})
@@ -146,81 +145,100 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 	if trips == 0 {
 		t.Fatal("no 3-FT trip found; the fouled missed 3 never fired")
 	}
-
-	// A blocked miss never rolls the foul. Scan seeds for one whose draws give
-	// a miss (shot value 0), a block, and then a draw under threePtFoulCut, so
-	// the foul would fire if the block gate were gone.
-	gs0, offense0, defense0 := blockedThreeTestState(1)
-	shooter, defender := offense0.players[0], defense0.players[0]
-	slots := blockSlotInputs(defense0.players)
-	seed := uint64(0)
-	for s := uint64(1); s <= 200000; s++ {
-		ref := rng.New(s)
-		ref.IntN(1000) // make roll (always a miss at shot value 0)
-		if blockPick(slots, true, blockCapBase(gs0.leagueBlk48), ref).slot != 0 && threePtFoulRoll(ref) {
-			seed = s
-			break
-		}
-	}
-	if seed == 0 {
-		t.Fatal("no seed gives a blocked miss followed by a foul-cut draw")
-	}
-	gs, offense, defense := blockedThreeTestState(seed)
-	res := gs.threePtShot(offense, defense, shooter, defender, 0, result.OriginInitial, 0)
-	if res != threePtMissed {
-		t.Errorf("blocked miss (seed %d): threePtShot = %v, want threePtMissed", seed, res)
-	}
-	for _, e := range gs.events {
-		if e.Kind == result.EventFreeThrow || e.Kind == result.EventFoul {
-			t.Errorf("blocked miss (seed %d) emitted %v: a blocked miss rolled the shooting foul", seed, e.Kind)
-		}
-	}
-	if len(gs.events) == 0 || gs.events[len(gs.events)-1].Kind != result.EventBlock {
-		t.Errorf("blocked miss (seed %d) events = %+v, want attempt, miss, block", seed, gs.events)
-	}
 }
 
-// TestThreePtBlockedMissFoulVerdict pins the backlog#1841 verdict for a blocked
-// 3pt miss whose foul draw would fire. Decompile reading (jsb560_decompiled.c):
-// FUN_004d7e10 (92550-92623) returns 1 only when the FUN_004e3400 block roll
-// picks a blocker; the 1% roll (94131-94149) runs after the cVar6 == 0 block
-// (94108-94127) closes. No block-stat increment is visible anywhere in the
-// decompile, so the verdict is "undetermined statically" and the engine keeps
-// the !blocked guard: the blocked miss stays a miss, the block is credited, and
-// no fouled-3 foul is charged.
+// blockedThreeReplay shoots one missed three (shot value 0) on
+// blockedThreeTestState, with a replay RNG fed 256 raw draws of PCG seed s. It
+// returns the result, the events, the draw log, and whether the block text
+// draws ran (the shot was blocked).
+func blockedThreeReplay(t *testing.T, s uint64) (threePtResult, []result.Event, []rng.Draw, bool) {
+	t.Helper()
+	src := rng.New(s)
+	vals := make([]int, 256)
+	for i := range vals {
+		vals[i] = src.Raw()
+	}
+	r, err := rng.NewReplay(vals)
+	if err != nil {
+		t.Fatalf("seed %d: replay: %v", s, err)
+	}
+	gs, offense, defense := blockedThreeTestState(s)
+	gs.rng = r
+	res := gs.threePtShot(offense, defense, offense.players[0], defense.players[0], 0, result.OriginInitial, 0)
+	draws := r.Draws()
+	blocked := false
+	for _, d := range draws {
+		if d.Caller == "sim.blockTextDraws" {
+			blocked = true
+		}
+	}
+	return res, gs.events, draws, blocked
+}
+
+// foulDrawAfterBlock reports whether the draw log holds a raw
+// threePtFoulRoll draw after the last block text draw.
+func foulDrawAfterBlock(draws []rng.Draw) bool {
+	last := -1
+	for i, d := range draws {
+		if d.Caller == "sim.blockTextDraws" {
+			last = i
+		}
+	}
+	for _, d := range draws[last+1:] {
+		if d.Caller == "sim.threePtFoulRoll" && d.API == "raw" {
+			return true
+		}
+	}
+	return false
+}
+
+// TestThreePtBlockedMissRollsFoul pins the pl-0009 foul3_roll fact: JSB draws
+// the missed-3 foul roll on a blocked miss too. A blocked miss whose roll does
+// not fire still spends the roll's one raw draw after the block text draws,
+// stays a miss, and credits the block.
+func TestThreePtBlockedMissRollsFoul(t *testing.T) {
+	for s := uint64(1); s <= 20000; s++ {
+		res, events, draws, blocked := blockedThreeReplay(t, s)
+		if !blocked || res != threePtMissed {
+			continue
+		}
+		if !foulDrawAfterBlock(draws) {
+			t.Fatalf("blocked miss (seed %d) drew no foul roll after the block; draws %v", s, draws)
+		}
+		if len(events) == 0 || events[len(events)-1].Kind != result.EventBlock {
+			t.Fatalf("blocked miss (seed %d) events = %+v, want attempt, miss, block", s, events)
+		}
+		return
+	}
+	t.Fatal("no seed gives a blocked miss")
+}
+
+// TestThreePtBlockedMissFoulVerdict pins what a firing roll does on a blocked
+// miss: the miss becomes a fouled three, shoots a 3-FT trip, and credits no
+// block. The pl-0009 capture holds no blocked record whose roll fires, so this
+// keeps the unblocked path's outcome on both paths.
 func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
-	gs0, offense0, defense0 := blockedThreeTestState(1)
-	shooter, defender := offense0.players[0], defense0.players[0]
-	slots := blockSlotInputs(defense0.players)
-	seed := uint64(0)
 	for s := uint64(1); s <= 200000; s++ {
-		ref := rng.New(s)
-		ref.IntN(1000) // make roll (always a miss at shot value 0)
-		if blockPick(slots, true, blockCapBase(gs0.leagueBlk48), ref).slot != 0 && threePtFoulRoll(ref) {
-			seed = s
-			break
+		res, events, draws, blocked := blockedThreeReplay(t, s)
+		if !blocked || res != threePtFouled {
+			continue
 		}
-	}
-	if seed == 0 {
-		t.Fatal("no seed gives a blocked miss followed by a foul-cut draw")
-	}
-	gs, offense, defense := blockedThreeTestState(seed)
-	res := gs.threePtShot(offense, defense, shooter, defender, 0, result.OriginInitial, 0)
-	if res != threePtMissed {
-		t.Errorf("blocked miss with a firing foul draw (seed %d): threePtShot = %v, want threePtMissed", seed, res)
-	}
-	blocks := 0
-	for _, e := range gs.events {
-		switch {
-		case e.Kind == result.EventBlock:
-			blocks++
-		case e.Kind == result.EventFoul && e.FoulSite == result.FoulSiteShootingThree:
-			t.Errorf("blocked miss (seed %d) charged a fouled-3 foul", seed)
-		case e.Kind == result.EventFreeThrow:
-			t.Errorf("blocked miss (seed %d) shot %d free throws", seed, e.FTAttempts)
+		if !foulDrawAfterBlock(draws) {
+			t.Fatalf("fouled blocked miss (seed %d) drew no foul roll after the block", s)
 		}
+		trips := 0
+		for _, e := range events {
+			switch {
+			case e.Kind == result.EventBlock:
+				t.Errorf("fouled blocked miss (seed %d) credited a block", s)
+			case e.Kind == result.EventFreeThrow && e.FTAttempts == 3:
+				trips++
+			}
+		}
+		if trips != 1 {
+			t.Errorf("fouled blocked miss (seed %d) shot %d 3-FT trips, want 1", s, trips)
+		}
+		return
 	}
-	if blocks != 1 {
-		t.Errorf("blocked miss (seed %d) emitted %d EventBlock, want 1", seed, blocks)
-	}
+	t.Fatal("no seed gives a blocked miss whose foul roll fires")
 }

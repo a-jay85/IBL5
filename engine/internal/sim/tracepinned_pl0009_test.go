@@ -10,11 +10,13 @@ import (
 )
 
 // pl0009In is one site-capture input: the site name, the three shot-type
-// weights, and the raw draws the site consumed, in draw order.
+// weights, the raw draws the site consumed in draw order, and (on foul3_roll)
+// the block flag, whose low byte is the block check's result.
 type pl0009In struct {
-	Site    string `json:"site"`
-	Weights []int  `json:"weights"`
-	Rand    []int  `json:"rand"`
+	Site      string `json:"site"`
+	Weights   []int  `json:"weights"`
+	Rand      []int  `json:"rand"`
+	BlockFlag int    `json:"block_flag"`
 }
 
 // pl0009Out is one site-capture output: the chosen shot type, 1..3.
@@ -22,10 +24,16 @@ type pl0009Out struct {
 	Type int `json:"type"`
 }
 
-// pl0009PickCount is the number of pick records in pl-0009.jsonl, counted on
-// the committed capture (re-recorded at 709678271c). Update it when the capture
-// is re-recorded.
-const pl0009PickCount = 1297
+// pl0009PickCount, pl0009Foul3Count and pl0009Foul3BlockedCount are the
+// numbers of pick records, foul3_roll records, and foul3_roll records with a
+// nonzero block flag low byte in pl-0009.jsonl, counted on the committed
+// capture (re-recorded at 1ec74cead). Update them when the capture is
+// re-recorded.
+const (
+	pl0009PickCount         = 1806
+	pl0009Foul3Count        = 164
+	pl0009Foul3BlockedCount = 3
+)
 
 func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {
 	t.Helper()
@@ -40,15 +48,19 @@ func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {
 // the pick record after it form one shot-type pick, replayed through
 // selectShotType: the re-pick draw and the pick draw must be the only two raw
 // draws, in capture order, and the chosen type must equal the pick record's
-// captured type exactly. The handoff_a and handoff_b records hold draws that sit
-// between picks in the stream; the walk checks they carry draws and asserts
-// nothing on their out.
+// captured type exactly. Each foul3_roll record is the missed-3 foul roll,
+// replayed through threePtFoulRoll: its one draw must be the roll's only raw
+// draw. Its out carries no roll result, so the walk asserts the draw and counts
+// the records whose block flag is set: JSB draws the roll on a blocked miss
+// too, which threePtShot matches (TestThreePtBlockedMissRollsFoul). The
+// handoff_a and handoff_b records hold draws that sit between picks in the
+// stream; the walk checks they carry draws and asserts nothing on their out.
 func TestTracePinnedPl0009Pick(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0009.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	picks := 0
+	picks, foul3, foul3Blocked := 0, 0, 0
 	for i := 0; i < len(c.Records); i++ {
 		requireKeys(t, i, "in", c.Records[i].In, "site", "rand")
 		rec := decodePl0009In(t, i, c.Records[i].In)
@@ -56,6 +68,25 @@ func TestTracePinnedPl0009Pick(t *testing.T) {
 		case "handoff_a", "handoff_b":
 			if len(rec.Rand) == 0 {
 				t.Fatalf("record %d: %s site holds no draws", i, rec.Site)
+			}
+			continue
+		case "foul3_roll":
+			requireKeys(t, i, "in", c.Records[i].In, "block_flag")
+			if len(rec.Rand) != 1 {
+				t.Fatalf("record %d: foul3_roll holds %d draws, want 1", i, len(rec.Rand))
+			}
+			r, err := rng.NewReplay(rec.Rand)
+			if err != nil {
+				t.Fatalf("record %d: replay: %v", i, err)
+			}
+			threePtFoulRoll(r)
+			draws := r.Draws()
+			if len(draws) != 1 || draws[0].API != "raw" || draws[0].Value != rec.Rand[0] || draws[0].Caller != "sim.threePtFoulRoll" {
+				t.Fatalf("record %d: draws %v, want one raw %d from sim.threePtFoulRoll", i, draws, rec.Rand[0])
+			}
+			foul3++
+			if rec.BlockFlag&0xff != 0 {
+				foul3Blocked++
 			}
 			continue
 		case "keep":
@@ -112,5 +143,8 @@ func TestTracePinnedPl0009Pick(t *testing.T) {
 	}
 	if picks != pl0009PickCount {
 		t.Fatalf("asserted %d pick records, want %d", picks, pl0009PickCount)
+	}
+	if foul3 != pl0009Foul3Count || foul3Blocked != pl0009Foul3BlockedCount {
+		t.Fatalf("asserted %d foul3_roll records (%d blocked), want %d (%d blocked)", foul3, foul3Blocked, pl0009Foul3Count, pl0009Foul3BlockedCount)
 	}
 }

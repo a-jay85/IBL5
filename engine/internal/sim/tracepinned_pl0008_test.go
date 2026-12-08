@@ -112,8 +112,9 @@ func TestTracePinnedPl0008MissBlockCheck(t *testing.T) {
 // TestThreePtBlockedMissTakesTextDraws pins the 3pt path's use of
 // missBlockCheck. With a zero uniform roll against a rated defender the block
 // fires, so after the make roll's draws come the slot, the roll, and the three
-// block-text draws. The 1% foul roll is not taken after a block, and the shot
-// ends as a miss with one block event.
+// block-text draws. The 1% foul roll still takes its one draw after the block
+// (pl-0009 foul3_roll); the pad value does not fire it, so the shot ends as a
+// miss with one block event.
 func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
 	// Count the make roll's draws with a pad stream that never blocks.
 	probe := make([]int, 64)
@@ -147,7 +148,7 @@ func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
 		t.Fatalf("threePtShot = %v, want threePtMissed", res)
 	}
 	d := r.Draws()
-	want := []string{"sim.randInt", "sim.blockRollDraw", "sim.blockTextDraws", "sim.blockTextDraws", "sim.blockTextDraws"}
+	want := []string{"sim.randInt", "sim.blockRollDraw", "sim.blockTextDraws", "sim.blockTextDraws", "sim.blockTextDraws", "sim.threePtFoulRoll"}
 	if len(d) != makeDraws+len(want) {
 		t.Fatalf("took %d draws, want %d", len(d), makeDraws+len(want))
 	}

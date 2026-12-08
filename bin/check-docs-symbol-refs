@@ -48,7 +48,9 @@ FENCED_REF_RE = re.compile(r'(?:->|::)\s*([A-Za-z_]\w*)\s*\(')
 DECL_RE = re.compile(r'\bfunction\s+&?\s*([A-Za-z_]\w*)')
 MARKER_RE = re.compile(r'<!--\s*symref-ok:\s*(.*?)\s*-->')
 WORD_RE = re.compile(r'[A-Za-z_]\w*')
-FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})')
+# CommonMark: a backtick fence's info string holds no backtick, so a line like
+# "```bash``` is the tag" is an inline span and opens no fence.
+FENCE_RE = re.compile(r'^\s*(`{3,}(?!.*`)|~{3,})')
 PHP_OPEN_RE = re.compile(r'<\?(?:php\b|=)', re.I)
 HEREDOC_RE = re.compile(r'<<<[ \t]*([\'"]?)([A-Za-z_]\w*)\1[ \t]*\r?\n')
 EXT_STYLE = {

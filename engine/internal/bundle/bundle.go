@@ -153,6 +153,15 @@ type Player struct {
 	D60 int     `json:"d60"`
 	D64 int     `json:"d64"`
 	DE8 float64 `json:"de8"`
+	// DD0 and DD8 are JSB's +0xDD0 and +0xDD8: the Confidence-projected
+	// STL/MIN×44 and TOV/MIN×48, built in backup/seasoncomposites.go. The steal
+	// roll (sim/steal.go) reads them. DD8 is the raw turnover rate, before the
+	// usage shrink JSB applies to +0xDE0. Both are zero when the player has no
+	// real-life minutes, and the steal roll then uses its rating stand-in.
+	//
+	// DD0 = int(f×STL)/MIN×44, DD8 = int((2−f)×TOV)/MIN×48
+	DD0 float64 `json:"dd0"`
+	DD8 float64 `json:"dd8"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
 	// (RealLifeAST/RealLifeMIN×48), feeding the matchupQuality Phase 3 MATCHED
 	// term (matchup.go): (DefAST48 − LeagueAST48ByPos[pos]) · 0.8 · fatigue

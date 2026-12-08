@@ -43,6 +43,12 @@ type pl0011In struct {
 	PlayType   int          `json:"play_type"`
 	Eng171D0   int          `json:"eng_171d0"`
 	ScaledRand []pl0011Call `json:"rd_calls"`
+	// BandWeights is the four-weight band the selector rolled on, BandSum its
+	// left-to-right sum, and BandIters the number of passes the selector made.
+	BandWeights []float64 `json:"band_weights"`
+	BandSum     float64   `json:"band_sum"`
+	BandIters   int       `json:"band_iters"`
+	ForcedFoul  int       `json:"forced_foul"`
 }
 
 // pl0011Out is one capture output: the path code the selector returned.
@@ -64,7 +70,8 @@ func TestTracePinnedPl0011PlayOutcome(t *testing.T) {
 	rets := map[int]int{}
 	var putbackRetries, shotClockRetries, floorRedraws int
 	for i, rec := range c.Records {
-		requireKeys(t, i, "in", rec.In, "rand", "forced_make", "shot_clock", "play_type", "eng_171d0", "rd_calls")
+		requireKeys(t, i, "in", rec.In, "rand", "forced_make", "shot_clock", "play_type", "eng_171d0", "rd_calls",
+			"band_weights", "band_sum", "band_iters", "forced_foul")
 		requireKeys(t, i, "out", rec.Out, "ret")
 		var in pl0011In
 		var out pl0011Out
@@ -100,6 +107,26 @@ func TestTracePinnedPl0011PlayOutcome(t *testing.T) {
 			if roll.Locals != w {
 				t.Fatalf("record %d: roll %d frame %+v differs from roll 0 frame %+v", i, j, roll.Locals, w)
 			}
+		}
+		// The logged band must be the roll frame's four weights, its sum the
+		// path roll's argument, and its pass count the number of path rolls.
+		band := []float64{w.W2pt, w.W3pt, w.AndOne, w.Foul}
+		if len(in.BandWeights) != len(band) {
+			t.Fatalf("record %d: band_weights has %d entries, want %d", i, len(in.BandWeights), len(band))
+		}
+		for k := range band {
+			if in.BandWeights[k] != band[k] {
+				t.Fatalf("record %d: band_weights = %v, roll frame = %v", i, in.BandWeights, band)
+			}
+		}
+		if sum := w.W2pt + w.W3pt + w.AndOne + w.Foul; in.BandSum != sum {
+			t.Fatalf("record %d: band_sum = %v, roll frame sum = %v", i, in.BandSum, sum)
+		}
+		if in.BandIters != len(rolls) {
+			t.Fatalf("record %d: band_iters = %d, path rolls = %d", i, in.BandIters, len(rolls))
+		}
+		if in.ForcedFoul != 0 && in.ForcedFoul != 1 {
+			t.Fatalf("record %d: forced_foul = %d, want 0 or 1", i, in.ForcedFoul)
 		}
 		if want := 1 + len(floors) + 2*len(rolls) + 1; len(in.Rand) != want {
 			t.Fatalf("record %d: %d raw draws, want %d (lineup sum, %d floors, 2 per pass for %d passes, gate)",

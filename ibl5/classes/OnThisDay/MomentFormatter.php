@@ -52,7 +52,9 @@ final class MomentFormatter
                 $m->facts['assists'] ?? 0,
             ), $box)),
             MomentKind::RecordGame => $this->playerSentence($m, new MomentSegment(sprintf(
-                'set the league single-game %s record with %d against the %s',
+                ($m->facts['standing'] ?? null) === 1
+                    ? 'set the league single-game %s record with %d against the %s'
+                    : 'set what was then the league single-game %s record with %d against the %s',
                 $m->statLabel ?? 'stat',
                 $m->facts['value'] ?? 0,
                 $m->opponentName,

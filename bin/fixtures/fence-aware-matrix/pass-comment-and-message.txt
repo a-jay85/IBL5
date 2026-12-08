@@ -1,0 +1,2 @@
+# $MATRIX_FILE is fence-blind by design; a comment-only line is skipped
+    viol "[1] no verification matrix found (expected a '| # | What to verify | Test type | Timing | ... |' header)"

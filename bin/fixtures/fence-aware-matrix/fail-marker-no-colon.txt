@@ -1,0 +1,1 @@
+done < "$MATRIX_FILE"  # fence-blind-ok per-row check, a fenced row can only add a finding

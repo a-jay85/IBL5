@@ -1,0 +1,1 @@
+done < "$MATRIX_FILE"  # fence-blind-ok: too short

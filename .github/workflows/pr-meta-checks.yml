@@ -237,6 +237,9 @@ jobs:
       # .claude/rules/shell-pipefail-grep.md). Diff-only, so existing sites
       # never block. The harness runs first so a broken pattern fails loudly.
       # Hard gate. ---
+      - name: Install pinned shfmt
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: bin/install-shfmt
       - name: Run bin/check-pipefail-grep-q (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:

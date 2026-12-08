@@ -81,6 +81,7 @@ final class YourAccountFormContractTest extends TestCase
                         'user_email:email',
                         'user_password:password',
                         'user_password2:password',
+                        'website:text',
                         '_csrf_token:hidden',
                         'op:hidden',
                     ],

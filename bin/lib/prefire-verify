@@ -11,6 +11,7 @@
 #      shared test input changed or mapping failed; skipped when no PHPUnit-relevant file changed)
 # The shell stage runs the bin/test-* harness lines mapped by name to the changed bin/ files,
 # within a local time budget; every other harness, and every caller harness, is left to CI.
+# It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
 # CI job. "all" runs the rest in the local-mutations stage (bin/lib/plan-checks-block local),
 # behind the DB probe when a check needs the DB. The exec-mutations stage runs every row and
@@ -825,6 +826,45 @@ shell_lookup() { # <harness> <changed path> <list-file>; appends the harness's l
     [ "$n" -gt 0 ] || shell_note "deferred to CI: no $SHELL_LEGS line for $1 (changed: $2); CI runs it outside the legs matrix"
 }
 
+# shell_new_bin_help <base> <merge-base> <list-file>: for each script the branch ADDS directly under
+# bin/ or bin/automouse/, appends one `BIN_HELP_SKIP_OK=1 bin/test-bin-help <names>` line to <list-file>.
+shell_new_bin_help() {
+    local base="$1" mb="$2" out="$3" added path name hdr
+    local -a names=()
+    added=$(mktemp "${TMPDIR:-/tmp}/prefire-shadded.XXXXXX") || { shell_abort "cannot create a temp file"; return 0; }
+    if ! git -c core.quotePath=false diff --name-only --no-renames --diff-filter=A "$mb" -- > "$added" 2>/dev/null; then
+        rm -f "$added"; shell_abort "cannot list files added against $base"; return 0
+    fi
+    if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$added" 2>/dev/null; then
+        rm -f "$added"; shell_abort "cannot list untracked files"; return 0
+    fi
+    while IFS= read -r path; do
+        case "$path" in
+            bin/automouse/*/*) continue ;;
+            bin/automouse/*) : ;;
+            bin/*/*) continue ;;
+            bin/*) : ;;
+            *) continue ;;
+        esac
+        name="${path##*/}"
+        case "$name" in test-*|*.md|*.txt) continue ;; esac
+        [ -f "$path" ] && [ -x "$path" ] || continue
+        hdr=$(head -c 2 "$path" 2>/dev/null) || continue
+        [ "$hdr" = "#!" ] || continue
+        # The list line is later split on whitespace, so such a name cannot be passed through it.
+        case "$path" in *[[:space:]]*) shell_note "deferred to CI: new bin/ name has whitespace: $path"; continue ;; esac
+        names[${#names[@]}]="${path#bin/}"
+    done < "$added"
+    rm -f "$added"
+    [ "${#names[@]}" -gt 0 ] && [ -f bin/test-bin-help ] || return 0
+    local sorted
+    sorted=$(printf '%s\n' "${names[@]}" | LC_ALL=C sort -u) || { shell_abort "cannot sort new bin/ names"; return 0; }
+    names=()
+    while IFS= read -r name; do names[${#names[@]}]="$name"; done <<< "$sorted"
+    printf 'BIN_HELP_SKIP_OK=1 bin/test-bin-help %s\n' "${names[*]}" >> "$out"
+    shell_note "new bin/ script(s): bin/test-bin-help checks --help for ${names[*]}"
+}
+
 prefire_shell_select() { # <list-file>
     local out="$1" base mb changed path h triggered=0
     SHELL_MODE=""; SHELL_REASON=""; SHELL_NOTES=""; SHELL_NOTES_N=0
@@ -854,6 +894,7 @@ prefire_shell_select() { # <list-file>
         shell_lookup "$h" "$path" "$out"
     done < "$changed"
     rm -f "$changed"
+    if [ "$SHELL_MODE" != skip ]; then shell_new_bin_help "$base" "$mb" "$out"; fi
     if [ "$SHELL_MODE" = skip ]; then return 0; fi
     if [ "$triggered" -eq 0 ]; then
         SHELL_MODE=skip; SHELL_REASON="no bin/ path changed against $base"; return 0

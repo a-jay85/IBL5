@@ -1,6 +1,6 @@
 ---
 description: Shared posting procedure — re-check eligibility, the never-hand-write rule, dispositioning open threads, remediating trusted threads, and link format rules — used by /pr-review and /security-audit.
-last_verified: 2026-11-01
+last_verified: 2026-12-03
 ---
 
 # Review Posting Procedure (shared)
@@ -32,7 +32,7 @@ reports "structured code review never ran" and recommends a redundant re-review,
 can never be dispositioned. Observed on PRs #1956 and #2001. If neither helper call fits the
 situation, stop and say so — do not improvise a comment.
 
-`post_review_findings` renders the label itself: line 1 `<!-- label: X -->`, line 2 `<!-- score: N -->`, then a bold `Important` / `Nit` / `Pre-existing` line with the bug class and other instances. It sorts findings Important, Nit, Pre-existing and keeps at most `PRF_NIT_CAP` (5) nits. Pass `label`, `bug_class`, `other_instances` on each finding; a missing or unknown label posts as Important.
+`post_review_findings` renders the label itself: line 1 `<!-- label: X -->`, line 2 `<!-- score: N -->`, line 3 `<!-- agent: X -->` when the finding names an agent, then a bold `Important` / `Nit` / `Pre-existing` line with the bug class and other instances. Readers take score and agent from those header lines only. It sorts findings Important, Nit, Pre-existing and keeps at most `PRF_NIT_CAP` (5) nits. Pass `label`, `bug_class`, `other_instances` on each finding; a missing or unknown label posts as Important.
 
 ## Dispositioning open threads
 

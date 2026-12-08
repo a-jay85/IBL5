@@ -3,6 +3,19 @@ import { assertNoPhpErrors } from '../helpers/php-errors';
 import { deleteTestUser } from '../helpers/cleanup';
 import { seedConfirmUser, type SeedConfirmUser } from '../helpers/test-state';
 
+// The server rejects a register POST that arrives under 3 s after it rendered
+// the form (SignupBotGuard::MIN_FILL_SECONDS). Start the stopwatch after
+// page.goto resolves: the server stamps the session before it responds, so the
+// server-side gap is always at least the client-side gap.
+const SIGNUP_MIN_FILL_MS = 3200;
+
+async function waitPastSignupTimer(formLoadedAt: number): Promise<void> {
+  const remaining = SIGNUP_MIN_FILL_MS - (Date.now() - formLoadedAt);
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining));
+  }
+}
+
 // YourAccount flow tests — registration, forgot password, activation errors,
 // reset password. Login/logout is covered in login-logout.spec.ts.
 
@@ -47,9 +60,137 @@ test.describe('Registration page', () => {
   });
 });
 
+test.describe('Registration bot guard', () => {
+  // Negative tests never set a created username: each asserts deleted === 0
+  // itself, because a blocked registration must leave no auth_users row.
+  const BLOCKED_URL = /op=new_user/;
+
+  test('honeypot field is off-screen, aria-hidden, untabbable and skipped by Tab', async ({
+    page,
+    browserName,
+  }) => {
+    await page.goto('modules.php?name=YourAccount&op=new_user');
+
+    const honeypot = page.locator('#register-website');
+    await expect(honeypot).toHaveAttribute('tabindex', '-1');
+    await expect(honeypot).toHaveAttribute('autocomplete', 'off');
+    await expect(honeypot).toHaveAttribute('type', 'text');
+
+    // Not toBeVisible(): Playwright treats a 1x1 clipped box as visible.
+    const wrapper = page.locator('div[aria-hidden="true"]:has(#register-website)');
+    await expect(wrapper).toHaveCount(1);
+    expect(await wrapper.evaluate((el) => getComputedStyle(el).position)).toBe(
+      'absolute',
+    );
+    const box = await wrapper.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeLessThanOrEqual(1);
+    expect(box!.height).toBeLessThanOrEqual(1);
+
+    await page.locator('#register-password2').focus();
+    await page.keyboard.press('Tab');
+    await expect(honeypot).not.toBeFocused();
+    // WebKit skips buttons on Tab by default, so only assert focus on Chromium.
+    if (browserName === 'chromium') {
+      await expect(
+        page.locator('button[type="submit"]').filter({ hasText: /create account/i }),
+      ).toBeFocused();
+    }
+  });
+
+  test('filled honeypot blocks registration and creates no account', async ({
+    page,
+    request,
+  }) => {
+    await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
+
+    const username = `e2e_reg_hp_${Date.now().toString(36)}`;
+    await page.locator('#register-username').fill(username);
+    await page.locator('#register-email').fill(`${username}@test.example`);
+    // evaluate, not fill: fill runs actionability checks on the 1x1 box.
+    await page.locator('#register-website').evaluate((el: HTMLInputElement) => {
+      el.value = 'http://spam.example';
+    });
+
+    const submitBtn = page.locator('button[type="submit"]').filter({
+      hasText: /create account/i,
+    });
+
+    await waitPastSignupTimer(formLoadedAt);
+    await submitBtn.click();
+
+    await expect(page).toHaveURL(BLOCKED_URL);
+    await expect(page.locator('#register-username')).toHaveValue('');
+    expect((await deleteTestUser(request, username)).deleted).toBe(0);
+  });
+
+  test('submit under 3 seconds is blocked and creates no account', async ({
+    page,
+    request,
+  }) => {
+    const requestStartedAt = Date.now();
+    await page.goto('modules.php?name=YourAccount&op=new_user');
+
+    const username = `e2e_reg_fast_${Date.now().toString(36)}`;
+    await page.locator('#register-username').fill(username);
+    await page.locator('#register-email').fill(`${username}@test.example`);
+
+    expect(
+      Date.now() - requestStartedAt,
+      'runner too slow: form must be submitted within 2.5 s of the request',
+    ).toBeLessThan(2500);
+
+    const submitBtn = page.locator('button[type="submit"]').filter({
+      hasText: /create account/i,
+    });
+    await submitBtn.click();
+
+    await expect(page).toHaveURL(BLOCKED_URL);
+    await expect(page.locator('#register-username')).toHaveValue('');
+    expect((await deleteTestUser(request, username)).deleted).toBe(0);
+  });
+
+  test('forged client timestamp field does not bypass the timer', async ({
+    page,
+    request,
+  }) => {
+    const requestStartedAt = Date.now();
+    await page.goto('modules.php?name=YourAccount&op=new_user');
+
+    const username = `e2e_reg_forge_${Date.now().toString(36)}`;
+    await page.locator('form:has(#register-username)').evaluate((form) => {
+      for (const name of ['_signup_form_rendered_at', 'form_rendered_at']) {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = '0';
+        form.appendChild(input);
+      }
+    });
+    await page.locator('#register-username').fill(username);
+    await page.locator('#register-email').fill(`${username}@test.example`);
+
+    expect(
+      Date.now() - requestStartedAt,
+      'runner too slow: form must be submitted within 2.5 s of the request',
+    ).toBeLessThan(2500);
+
+    const submitBtn = page.locator('button[type="submit"]').filter({
+      hasText: /create account/i,
+    });
+    await submitBtn.click();
+
+    await expect(page).toHaveURL(BLOCKED_URL);
+    await expect(page.locator('#register-username')).toHaveValue('');
+    expect((await deleteTestUser(request, username)).deleted).toBe(0);
+  });
+});
+
 test.describe('Registration validation errors', () => {
   test('password mismatch shows error', async ({ page }) => {
     await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
 
     await page.locator('#register-username').fill('e2etest_mismatch');
     await page.locator('#register-email').fill('mismatch@test.example');
@@ -60,6 +201,7 @@ test.describe('Registration validation errors', () => {
       hasText: /create account/i,
     });
 
+    await waitPastSignupTimer(formLoadedAt);
     await submitBtn.click();
 
     await expect(page.locator('.d-alert-error[role="alert"]')).toContainText(
@@ -69,6 +211,7 @@ test.describe('Registration validation errors', () => {
 
   test('short password shows error', async ({ page }) => {
     await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
 
     await page.locator('#register-username').fill('e2etest_short');
     await page.locator('#register-email').fill('short@test.example');
@@ -79,6 +222,7 @@ test.describe('Registration validation errors', () => {
       hasText: /create account/i,
     });
 
+    await waitPastSignupTimer(formLoadedAt);
     await submitBtn.click();
 
     await expect(page.locator('.d-alert-error[role="alert"]')).toContainText(
@@ -88,6 +232,7 @@ test.describe('Registration validation errors', () => {
 
   test('invalid username shows error', async ({ page }) => {
     await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
 
     await page.locator('#register-username').fill('bad user!');
     await page.locator('#register-email').fill('invalid@test.example');
@@ -98,6 +243,7 @@ test.describe('Registration validation errors', () => {
       hasText: /create account/i,
     });
 
+    await waitPastSignupTimer(formLoadedAt);
     await submitBtn.click();
 
     // Global username guard (index.php line 23) fires before form handler,
@@ -109,6 +255,7 @@ test.describe('Registration validation errors', () => {
 test.describe('Registration: duplicate username', () => {
   test('existing username shows error', async ({ page }) => {
     await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
 
     // Use a username known to exist in the database (test user from .env.test)
     const testUser = process.env.IBL_TEST_USER || 'A-Jay';
@@ -121,6 +268,7 @@ test.describe('Registration: duplicate username', () => {
       hasText: /create account/i,
     });
 
+    await waitPastSignupTimer(formLoadedAt);
     await submitBtn.click();
 
     // Should show error about username already being taken
@@ -151,6 +299,7 @@ test.describe('Registration: successful submission', () => {
     page,
   }) => {
     await page.goto('modules.php?name=YourAccount&op=new_user');
+    const formLoadedAt = Date.now();
 
     // Use a unique username to avoid collisions across test runs
     const uniqueSuffix = Date.now().toString(36);
@@ -168,6 +317,7 @@ test.describe('Registration: successful submission', () => {
       hasText: /create account/i,
     });
 
+    await waitPastSignupTimer(formLoadedAt);
     await submitBtn.click();
 
     // Success page shows "Account Created" with activation email confirmation

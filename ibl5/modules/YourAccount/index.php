@@ -88,6 +88,15 @@ switch ($op) {
             header("Location: modules.php?name={$module_name}&op=new_user");
             die();
         }
+        $signupGuard = $factory->signupBotGuard();
+        $signupRenderedAt = $_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY] ?? null;
+        unset($_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY]);
+        $signupBlockReason = $signupGuard->evaluate($signupRenderedAt, $_POST[\YourAccount\SignupBotGuard::HONEYPOT_FIELD] ?? null);
+        if ($signupBlockReason !== null) {
+            \EventLog\EventLogger::setAction($signupBlockReason);
+            header("Location: modules.php?name={$module_name}&op=new_user");
+            die();
+        }
         $regUsername = isset($_POST['username']) && is_string($_POST['username']) ? $_POST['username'] : '';
         $regUsername = substr(htmlspecialchars(str_replace("\'", "'", trim($regUsername)), ENT_QUOTES, 'UTF-8'), 0, 25);
         $regUsername = rtrim($regUsername, '\\');
@@ -159,6 +168,7 @@ switch ($op) {
         }
         PageLayout\PageLayout::header();
         echo $accountView->renderRegisterPage();
+        $_SESSION[\YourAccount\SignupBotGuard::SESSION_KEY] = $factory->signupBotGuard()->renderStamp();
         PageLayout\PageLayout::footer();
         break;
 

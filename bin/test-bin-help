@@ -18,12 +18,20 @@
 #   - no stub was called (the handler runs before any side effect)
 #
 # Run: bin/test-bin-help [script-name ...]   (default: every script in scope)
+# A named script that is exempt (a harness, a doc, a listed CI gate) is skipped.
+# A named script that is missing, not executable, or has no shebang fails.
+# BIN_HELP_SKIP_OK=1 makes a run whose named scripts were all skipped exit 0.
+# Only a script with a bun shebang sees the worktree's ibl5/ through a symlink;
+# every other script runs with no path to the real worktree.
 # Exit 0 when all pass, 1 on any failure.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# harness.sh resets H_SKIP_OK on source, so a caller opts in through BIN_HELP_SKIP_OK=1:
+# a run where every named script is out of scope then exits 0 instead of 1.
+if [ "${BIN_HELP_SKIP_OK:-}" = 1 ]; then H_SKIP_OK=1; fi
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
@@ -33,10 +41,13 @@ fi
 SRC_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 h_tmp TMP
 
-cp -R "$SRC_BIN" "$TMP/bin"
+# -L copies the file a symlink points at (bin/db-query -> ../ibl5/bin/db-query),
+# so the copy does not reach back into the real worktree.
+cp -RL "$SRC_BIN" "$TMP/bin"
 # Bun scripts import TS modules from ibl5/ at load time, so --help needs them
-# reachable. A symlink is safe because the handler must exit before any write.
-ln -s "$SRC_BIN/../ibl5" "$TMP/ibl5"
+# reachable through $TMP/ibl5. The loop below creates that symlink only while a
+# bun script runs. A shell or PHP script with a broken --help guard would run its
+# body, and the symlink would let it write to the real worktree.
 mkdir -p "$TMP/home" "$TMP/stubs"
 STUB_LOG="$TMP/stub.log"
 
@@ -55,10 +66,12 @@ if command -v gtimeout >/dev/null 2>&1; then TIMEOUT_BIN=gtimeout
 elif command -v timeout >/dev/null 2>&1; then TIMEOUT_BIN=timeout
 fi
 
-in_scope() {
-    local f="$1" base
-    base="$(basename "$f")"
-    [ -f "$f" ] && [ -x "$f" ] || return 1
+is_script() { # <path>: an executable file that starts with a shebang
+    [ -f "$1" ] && [ -x "$1" ] && [ "$(head -c 2 "$1")" = "#!" ]
+}
+
+is_exempt() { # <basename>: true for a name the harness never runs
+    local base="$1"
     # check-composite-contracts is a CI security-policy gate with no user-facing
     # invocation; it has no --help handler by design. check-gh-pr-files-rename-old-path
     # is a CI-only hold-input gate whose header comment is its help; any
@@ -76,16 +89,27 @@ in_scope() {
     # its help; any argument but --manifest prints its usage line to stderr
     # and exits 2.
     case "$base" in
-        test-*|*.md|*.txt|check-composite-contracts|check-fixture-manifest-order|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-plan-path-resolution) return 1 ;;
-        check-conflicting-utility-classes) return 1 ;;
+        test-*|*.md|*.txt|check-composite-contracts|check-fixture-manifest-order|check-gh-pr-files-rename-old-path|check-notify-covers-cancelled-jobs|check-plan-path-resolution) return 0 ;;
+        check-conflicting-utility-classes) return 0 ;;
     esac
-    [ "$(head -c 2 "$f")" = "#!" ] || return 1
-    return 0
+    return 1
+}
+
+in_scope() { # <path>
+    ! is_exempt "$(basename "$1")" && is_script "$1"
 }
 
 targets=()
 if [ "$#" -gt 0 ]; then
-    for name in "$@"; do targets+=("$name"); done
+    # An exempt name (a harness, an exempt gate) is skipped, so a caller such as
+    # the prefire shell stage can pass every new bin/ script. A name that is not
+    # an executable script (a typo, a missing file) fails.
+    for name in "$@"; do
+        if is_exempt "$(basename "$name")"; then h_skip "$name (exempt)"
+        elif is_script "$SRC_BIN/$name"; then targets+=("$name")
+        else h_fail "$name" "not an executable script with a shebang under bin/"
+        fi
+    done
 else
     for f in "$SRC_BIN"/* "$SRC_BIN"/automouse/*; do
         in_scope "$f" || continue
@@ -101,6 +125,8 @@ for rel in "${targets[@]}"; do
         h_skip "$rel ($interp not installed)"
         continue
     fi
+    rm -f "$TMP/ibl5"
+    if [ "$interp" = bun ]; then ln -s "$SRC_BIN/../ibl5" "$TMP/ibl5"; fi
     : > "$STUB_LOG"
     out="$TMP/out"
     err="$TMP/err"

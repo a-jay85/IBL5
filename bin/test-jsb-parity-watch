@@ -73,6 +73,7 @@ STUB
     write_stub curl <<'STUB'
 #!/bin/sh
 echo "$*" >> "$JSB_STUB_DIR/log/curl.argv"
+echo curl >> "$JSB_STUB_DIR/log/timeline"
 cat >> "$JSB_STUB_DIR/log/curl.stdin"
 code=204
 [ -f "$JSB_STUB_DIR/fix/curl-code" ] && code=$(cat "$JSB_STUB_DIR/fix/curl-code")
@@ -113,6 +114,21 @@ STUB
     chmod 755 "$S/bin/discord-dm" "$S/bin/automouse/run"
     write_stub route-register <<'STUB'
 #!/bin/sh
+case "$1" in
+    begin|port|end)
+        printf '%s|' "$@" >> "$JSB_STUB_DIR/log/pl.argv"
+        echo >> "$JSB_STUB_DIR/log/pl.argv"
+        echo "$1" >> "$JSB_STUB_DIR/log/timeline"
+        if [ -f "$JSB_STUB_DIR/fix/$1.json" ]; then cat "$JSB_STUB_DIR/fix/$1.json"
+        else case "$1" in
+            begin) echo '{"status":"blocked","id":"stub-default"}' ;;
+            port) echo '{"status":"port-launched","id":"stub"}' ;;
+            end) echo '{"status":"ended"}' ;;
+        esac; fi
+        c=0
+        [ -f "$JSB_STUB_DIR/fix/$1-exit" ] && c=$(cat "$JSB_STUB_DIR/fix/$1-exit")
+        exit "$c" ;;
+esac
 printf '%s|' "$@" >> "$JSB_STUB_DIR/log/route-register.argv"
 echo >> "$JSB_STUB_DIR/log/route-register.argv"
 if [ -f "$JSB_STUB_DIR/fix/register-writes" ]; then

@@ -180,7 +180,7 @@ var pl0007OutKeys = map[string]string{
 	"ret":         "unpinned: the port returns nothing",
 	"team1":       "pinned when the hook could read it: equals the second side's team block built from the summed roster lines",
 	"team2":       "never read yet: the test fails if one appears, since its side is unknown",
-	"ladder":      "unpinned: the sub-sweep ladder build is not ported",
+	"ladder":      "unpinned: the ladder build reads inputs the capture lacks (the player fields at +0x1F8 to +0x208, the engine's mode word that picks the alternate per-position values, and the player text the routine compares), so it is not ported",
 }
 
 // pl0007TeamUnpinned lists the team-block halves the routine never writes, with

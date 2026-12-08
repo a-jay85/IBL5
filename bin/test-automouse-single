@@ -1191,6 +1191,27 @@ rm -f "$NDIR/stub-plan-defect"
 assert_queued "case17c garbled sentinel: still queued" "$NDIR/queue" plan-garbled
 check "case17c garbled sentinel: attempts file is 1" grep -qx 1 "$NDIR/queue/plan-garbled.md.attempts"
 
+# Case W — a jsb-parity-route plan's impl finish wakes the parity watcher once; a normal plan does not.
+echo "--- case W: parity route plan wakes the watcher ---"
+export AUTOMOUSE_PARITY_WAKE_CMD="echo woke >> $ROOT/wake-calls"
+reset_state; rm -f "$ROOT/wake-calls"
+seed_plan jsb-parity-route-pl-0005-202612070806
+seed_plan plan-normal
+run_single jsb-parity-route-pl-0005-202612070806
+check "caseW route plan woke the watcher once" test "$(wc -l < "$ROOT/wake-calls" 2>/dev/null | tr -d ' ')" = 1
+check "caseW log names the wake" grep -q 'waking com.ibl5.jsb-parity-watch' "$NDIR"/logs/*.log
+rm -f "$ROOT/wake-calls"
+run_single plan-normal
+check "caseW normal plan did not wake it" test ! -e "$ROOT/wake-calls"
+rm -f "$ROOT/wake-calls"
+export AUTOMOUSE_PARITY_WAKE_CMD="echo woke >> $ROOT/wake-calls; exit 7"
+seed_plan jsb-parity-route-pl-0006-202612070807
+run_single jsb-parity-route-pl-0006-202612070807
+# The stub claude exits fast, so the run ends in an env-stop report; reaching it proves the failed wake did not abort the runner.
+check "caseW failing wake cmd ran" test -e "$ROOT/wake-calls"
+check "caseW failing wake cmd did not abort the runner" test -n "$(find "$NDIR/reports" -name '*env-stop-jsb-parity-route-pl-0006*' 2>/dev/null)"
+unset AUTOMOUSE_PARITY_WAKE_CMD
+
 # Cases L1-L2 — post-plan defers below MIN_PP_SECS and resumes post-plan only.
 # l_runner <name> <sed-expr>...: runner copy with constants rewritten, stubs that log.
 LSTUB="$ROOT/lstub"

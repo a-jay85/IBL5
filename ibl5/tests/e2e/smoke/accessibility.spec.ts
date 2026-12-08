@@ -169,6 +169,9 @@ const publicPages: Array<{ name: string; url: string }> = [
   // Deliberately absent from KNOWN_FAILING['color-contrast'] (the .auth-links colors are fixed in auth.css)
   // and from MOBILE_KNOWN_FAILING['target-size'] (the 375px loop passes without an allowlist entry).
   { name: 'sign in', url: 'modules.php?name=YourAccount' },
+  // The signup honeypot is aria-hidden but its input has tabindex="-1", so axe's
+  // aria-hidden-focus rule passes. Dropping that tabindex makes this page fail.
+  { name: 'register', url: 'modules.php?name=YourAccount&op=new_user' },
 ];
 
 // Pages whose entrance animation (.search-result searchResultIn) would be sampled mid-fade by
@@ -367,6 +370,53 @@ publicTest.describe('Schedule vs-link contrast (WCAG 1.4.3)', () => {
       }
     });
   }
+});
+
+publicTest.describe('Schedule vs-link hover contrast (WCAG 1.4.3)', () => {
+  publicTest.use({ viewport: { width: 1280, height: 720 } });
+  publicTest.setTimeout(60000);
+
+  publicTest('hovered .schedule-game__vs link meets 4.5:1 on a plain row', async ({
+    page,
+    appState,
+  }) => {
+    await appState({
+      'Trivia Mode': 'Off',
+      'Current Season Phase': 'Regular Season',
+      'Current Season Ending Year': '2026',
+    });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await gotoWithRetry(page, 'modules.php?name=Schedule');
+
+    // ci-seed.sql: played rows render the <a>. A seed change that drops them fails here.
+    const link = page
+      .locator('.schedule-game:not(.schedule-game--upcoming) a.schedule-game__vs')
+      .first();
+    await expect(link).toBeVisible();
+    const before = await link.evaluate((el) => getComputedStyle(el).color);
+
+    await link.hover();
+    await expect.poll(() => link.evaluate((el) => getComputedStyle(el).color)).not.toBe(before);
+
+    // The row background transitions. A half-faded background has alpha < 1 and scores 0,
+    // so the poll waits for the solid hover color.
+    await expect
+      .poll(
+        async () => {
+          const { fg, bg } = await link.evaluate((el) => ({
+            fg: getComputedStyle(el).color,
+            bg: getComputedStyle(el.closest('.schedule-game')!).backgroundColor,
+          }));
+          const background = parseCssRgb(bg);
+          if (background.alpha < 1) {
+            return 0;
+          }
+          return contrastRatio(parseCssRgb(fg).rgb, background.rgb);
+        },
+        { timeout: 5000 },
+      )
+      .toBeGreaterThanOrEqual(4.5);
+  });
 });
 
 // --- Authenticated pages ---

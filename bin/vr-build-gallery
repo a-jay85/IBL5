@@ -38,6 +38,7 @@ import { resolve, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { renderedViewFields } from '../ibl5/tests/e2e/vr-recorder/rendered-views';
+import { comparerSelfTest, countChangedPixels, COMPARER_SELFTEST_FIELD, COMPARER_SELFTEST_PASS } from '../ibl5/tests/e2e/vr-pixel-compare';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dir, '..'); // bin/ is at repo root; .. == repo root
@@ -45,7 +46,7 @@ const ibl5Dir = resolve(repoRoot, 'ibl5');
 
 const { VR_MANIFEST } = await import(resolve(ibl5Dir, 'tests/e2e/vr-manifest.ts'));
 const { titleToModule } = await import(resolve(ibl5Dir, 'tests/e2e/vr-review-comment.ts'));
-const { triageCell, buildGalleryHtml } = await import(resolve(ibl5Dir, 'tests/e2e/vr-gallery.ts'));
+const { triageCell, buildGalleryHtml, GATE_PIXEL_THRESHOLD, STRICT_PIXEL_THRESHOLD } = await import(resolve(ibl5Dir, 'tests/e2e/vr-gallery.ts'));
 
 type Viewport = 'desktop' | 'mobile';
 type GalleryCell = { module: string; viewport: Viewport; title: string; verdict: string; isNew?: boolean; strict?: true };
@@ -80,6 +81,22 @@ for (const arg of process.argv.slice(2)) {
 if (baseSha === null || baseSha === '') {
   process.stderr.write(`--base-sha is required\n${USAGE}\n`);
   process.exit(2);
+}
+
+// Comparer self-test (ADR-0062 Update 2026-12-06). The gate trusts this gallery's
+// pixel counts, so prove pixelmatch + pngjs still catch a planted change before
+// writing anything. Exit 3 fails the `Build VR gallery` step, the gallery artifact
+// never uploads, and the human-signoff gate holds as vr-missing.
+// VR_SELFTEST_STUB_COMPARER=zero swaps in a comparer that always reports 0; it can
+// only make the self-test fail, and exists so tests can prove the fail-closed exit.
+const stubComparer = process.env.VR_SELFTEST_STUB_COMPARER === 'zero';
+const selfTestCompare = stubComparer ? () => 0 : countChangedPixels;
+for (const threshold of [GATE_PIXEL_THRESHOLD, STRICT_PIXEL_THRESHOLD]) {
+  const failure = comparerSelfTest(threshold, { compare: selfTestCompare });
+  if (failure !== null) {
+    console.error(`vr-build-gallery: comparer self-test failed at threshold ${threshold}: ${failure}`);
+    process.exit(3);
+  }
 }
 
 const SNAPSHOT_DIR = 'ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots';
@@ -287,6 +304,7 @@ writeFileSync(
       // Screens the VR run rendered. Zero means no actuals, so bin/vr-review-comment
       // keeps the PR-body block instead of clearing it.
       renderedCells: titles.length,
+      [COMPARER_SELFTEST_FIELD]: COMPARER_SELFTEST_PASS,
       ...renderedViewFields(renderedDir === null ? null : resolve(repoRoot, renderedDir), titles),
     },
     null,

@@ -1,0 +1,396 @@
+#!/usr/bin/env bash
+# test-shell-words: contract harness for bin/lib/shell-words.py and bin/install-shfmt.
+#
+# Usage: bin/test-shell-words [case]
+#
+# No argument runs every case, one argument runs that case, an unknown name exits 2.
+# Each case writes a fixture under $T and asserts exact TSV lines. The walker needs the
+# pinned shfmt (bin/install-shfmt). The no-shfmt and install cases hide or stub it.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/lib/harness.sh
+. "$SCRIPT_DIR/lib/harness.sh"
+H_FAIL_FD=2
+
+WALKER="$SCRIPT_DIR/lib/shell-words.py"
+INSTALL="$SCRIPT_DIR/install-shfmt"
+PIN="$SCRIPT_DIR/lib/shfmt.pin"
+[ -f "$WALKER" ] || { echo "STOP: no walker at $WALKER" >&2; exit 1; }
+# The walker cases need the pinned shfmt. A runner that never ran bin/install-shfmt
+# (the plan-checks job) gets it here. The installer skips the download when cached.
+python3 -I "$WALKER" --check-shfmt > /dev/null 2>&1 || "$BASH" "$INSTALL" > /dev/null \
+    || { echo "STOP: bin/install-shfmt failed, and the walker cases need shfmt" >&2; exit 1; }
+
+CASES="quoted_flag split_quotes dq_backslash_newline dq_escapes ansi_c unquoted_backslash empty_sq
+dynamic cmdsubst_nesting comment_lines heredoc_tokens_skipped multiline_continuation
+pipes_stages pipes_nested pipes_heredoc_parse pipes_heredoc_unquoted_escapes pipes_range_excludes_heredoc pipes_near_miss_quoted
+pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version parse_error_fail parse_error_record
+usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
+harness_leg_installs_shfmt"
+
+h_tmp T
+trap 'h_cleanup' EXIT
+OUT=""; ERR=""; RC=0
+
+# run <walker args...>: sets OUT, ERR, RC.
+run() {
+    RC=0
+    OUT="$(python3 -I "$WALKER" "$@" 2> "$T/err")" || RC=$?
+    ERR="$(cat "$T/err")"
+}
+
+# fx <name> <line...>: writes $T/<name> with one line per argument.
+fx() {
+    local n="$1"
+    shift
+    printf '%s\n' "$@" > "$T/$n"
+}
+
+# has <label> <kind> <line> <flags> <value> <raw>: asserts one exact tokens-view row.
+has() {
+    local label="$1" want
+    shift
+    want="$(printf '%s\t%s\t%s\t%s\t%s' "$@")"
+    if grep -qxF -- "$want" <<< "$OUT"; then
+        h_pass "$label"
+    else
+        h_fail "$label" "missing row [$want] in [$OUT]"
+    fi
+}
+
+# seq_of: prints "kind:value" for each token row (no file, comment or end rows).
+seq_of() {
+    awk -F'\t' '$1 != "file" && $1 != "comment" && $1 != "end_file" && $1 != "end" { printf "%s:%s ", $1, $4 }' <<< "$OUT"
+}
+
+case_quoted_flag() {
+    fx q.sh 'claude "--allowedTools" x'
+    run "$T/q.sh"
+    h_eq "quoted_flag: rc 0" 0 "$RC"
+    has "quoted_flag: decoded" word 1 - --allowedTools '"--allowedTools"'
+}
+
+case_split_quotes() {
+    fx s.sh "cl''aude -p x"
+    run "$T/s.sh"
+    has "split_quotes: cl''aude is claude" word 1 - claude "cl''aude"
+}
+
+case_dq_backslash_newline() {
+    fx n.sh 'claude "--al\' 'lowedTools" x'
+    run "$T/n.sh"
+    has "dq_backslash_newline: joined" word 1 - --allowedTools '"--al\%0AlowedTools"'
+}
+
+case_dq_escapes() {
+    fx e.sh 'echo "a\\b\$c\"d"'
+    run "$T/e.sh"
+    has "dq_escapes: a\\b\$c\"d" word 1 - 'a\b$c"d' '"a\\b\$c\"d"'
+}
+
+case_ansi_c() {
+    fx a.sh "x \$'\\x2d-x' \$'\\101' \$'A' \$'a\\'b' \$'\\t'"
+    run "$T/a.sh"
+    has "ansi_c: hex dash" word 1 a --x "\$'\\x2d-x'"
+    has "ansi_c: octal" word 1 a A "\$'\\101'"
+    has "ansi_c: plain letter" word 1 a A "\$'A'"
+    has "ansi_c: escaped quote" word 1 a "a'b" "\$'a\\'b'"
+    has "ansi_c: tab is encoded" word 1 a %09 "\$'\\t'"
+}
+
+case_unquoted_backslash() {
+    fx u.sh 'x \--x a\ b'
+    run "$T/u.sh"
+    has "unquoted_backslash: flag" word 1 - --x '\--x'
+    has "unquoted_backslash: escaped space" word 1 - 'a b' 'a\ b'
+}
+
+case_empty_sq() {
+    fx m.sh "x ''--x ''"
+    run "$T/m.sh"
+    has "empty_sq: prefix" word 1 - --x "''--x"
+    has "empty_sq: bare empty word" word 1 - '' "''"
+}
+
+case_dynamic() {
+    fx d.sh 'x "$X" --a=$Y'
+    run "$T/d.sh"
+    has "dynamic: quoted expansion" word 1 d '$X' '"$X"'
+    has "dynamic: flag with expansion" word 1 d '--a=$Y' '--a=$Y'
+}
+
+case_cmdsubst_nesting() {
+    fx c.sh 'x=$(claude -p "$p")'
+    run "$T/c.sh"
+    h_eq "cmdsubst_nesting: order" 'assign:x= subst_open:$( word:claude word:-p word:$p op:; subst_close:) word:$(claude -p "$p") op:; ' "$(seq_of)"
+}
+
+case_comment_lines() {
+    fx k.sh '# above' 'claude -p x # trail' "echo 'not # a comment' \"# nor this\"" 'cat <<EOF' '# in heredoc' 'EOF'
+    run "$T/k.sh"
+    has "comment_lines: line above keeps its line" comment 1 - '# above' '# above'
+    has "comment_lines: trailing comment" comment 2 - '# trail' '# trail'
+    h_eq "comment_lines: only two comments" 2 "$(grep -c '^comment' <<< "$OUT")"
+}
+
+case_heredoc_tokens_skipped() {
+    fx h.sh 'cat <<EOF' 'claude --evil' 'EOF'
+    run "$T/h.sh"
+    h_not_contains "heredoc_tokens_skipped: body words absent" "$OUT" '--evil'
+    has "heredoc_tokens_skipped: redirect kept" redir 1 - '<<' ''
+    has "heredoc_tokens_skipped: delimiter kept" word 1 - EOF EOF
+}
+
+case_multiline_continuation() {
+    fx l.sh 'claude \' '  -p x'
+    run "$T/l.sh"
+    has "multiline_continuation: first line" word 1 - claude claude
+    has "multiline_continuation: second line" word 2 - -p -p
+}
+
+case_pipes_stages() {
+    fx p.sh 'echo a | grep -q b | wc -l'
+    run --view=pipes "$T/p.sh"
+    h_contains "pipes_stages: one pipe of three" "$OUT" $'pipe\t1\t1\t3\t0'
+    h_contains "pipes_stages: stage one" "$OUT" $'stage\t1\t1\t-\techo\x1fa'
+    h_contains "pipes_stages: stage two" "$OUT" $'stage\t1\t1\t-\tgrep\x1f-q\x1fb'
+    h_contains "pipes_stages: stage three" "$OUT" $'stage\t1\t1\t-\twc\x1f-l'
+}
+
+case_pipes_compound() {
+    fx pc.sh '{ echo a; grep -q z f; v=$(echo no); } | (cat) | { wc -l; }'
+    run --view=pipes "$T/pc.sh"
+    h_contains "pipes_compound: row count includes inner commands" "$OUT" $'pipe\t1\t1\t5\t0'
+    h_contains "pipes_compound: brace group command" "$OUT" $'stage\t1\t1\tBlock\techo\x1fa'
+    h_contains "pipes_compound: subshell command" "$OUT" $'stage\t1\t1\tSubshell\tcat'
+    h_eq "pipes_compound: inner grep, substitution and last stage not listed" 0 "$(grep -cE 'grep|echo.no|wc' <<< "$OUT" || true)"
+}
+
+case_pipes_nested() {
+    fx pn.sh 'x=$(echo a | grep -q b)' 'if echo c | grep -q d; then :; fi' 'f() { echo e | grep -q f; }'
+    run --view=pipes "$T/pn.sh"
+    h_contains "pipes_nested: command substitution" "$OUT" $'pipe\t1\t1\t2\t0'
+    h_contains "pipes_nested: if condition" "$OUT" $'pipe\t2\t2\t2\t0'
+    h_contains "pipes_nested: function body" "$OUT" $'pipe\t3\t3\t2\t0'
+}
+
+case_pipes_heredoc_parse() {
+    fx ph.sh 'cat <<'"'EOF'" 'echo a | grep -q b' 'EOF' 'cat <<'"'EOF'" 'it'"'"'s (unbalanced "prose' 'EOF'
+    run --view=pipes --heredocs=parse "$T/ph.sh"
+    h_eq "pipes_heredoc_parse: rc 0" 0 "$RC"
+    h_contains "pipes_heredoc_parse: body pipe at its file line" "$OUT" $'pipe\t2\t2\t2\t1'
+    h_eq "pipes_heredoc_parse: prose body skipped" 1 "$(grep -c '^pipe' <<< "$OUT")"
+    run --view=pipes "$T/ph.sh"
+    h_eq "pipes_heredoc_parse: skip mode finds none" 0 "$(grep -c '^pipe' <<< "$OUT" || true)"
+}
+
+case_pipes_heredoc_unquoted_escapes() {
+    fx hu.sh 'cat > stub <<EOF' 'x=\$(date)' 'echo "\$x" | grep -q y' 'EOF'
+    run --view=pipes --heredocs=parse "$T/hu.sh"
+    h_contains "pipes_heredoc_unquoted_escapes: pipe at its file line" "$OUT" $'pipe\t3\t3\t2\t1'
+    fx hq.sh 'cat > stub <<'"'EOF'" 'x=\$(date)' 'echo "\$x" | grep -q y' 'EOF'
+    run --view=pipes --heredocs=parse "$T/hq.sh"
+    h_eq "pipes_heredoc_unquoted_escapes: quoted body stays raw" 0 "$(grep -c '^pipe' <<< "$OUT" || true)"
+    fx hb.sh 'cat <<EOF' 'a lone \` tick' 'echo a | grep -q b' 'EOF'
+    run --view=pipes --heredocs=parse "$T/hb.sh"
+    h_contains "pipes_heredoc_unquoted_escapes: unpaired tick falls back to raw" "$OUT" $'pipe\t3\t3\t2\t1'
+}
+
+case_pipes_range_excludes_heredoc() {
+    fx pr.sh 'cat <<EOF | grep x' 'body' 'EOF'
+    run --view=pipes "$T/pr.sh"
+    h_contains "pipes_range_excludes_heredoc: ends on line one" "$OUT" $'pipe\t1\t1\t2\t0'
+}
+
+case_pipes_near_miss_quoted() {
+    fx pq.sh "echo 'a | grep -q b'"
+    run --view=pipes "$T/pq.sh"
+    h_eq "pipes_near_miss_quoted: no pipe" 0 "$(grep -c '^pipe' <<< "$OUT" || true)"
+}
+
+case_percent_encoding() {
+    fx pe.sh "echo '50%' 'a" "b'"
+    run "$T/pe.sh"
+    has "percent_encoding: percent" word 1 - '50%25' "'50%25'"
+    has "percent_encoding: newline" word 1 - 'a%0Ab' "'a%0Ab'"
+}
+
+case_input_order() {
+    fx o1.sh 'echo one'
+    fx o2.sh 'echo two'
+    fx o3.sh 'echo three'
+    run "$T/o3.sh" "$T/o1.sh" "$T/o2.sh"
+    h_eq "input_order: arguments order" "file:$T/o3.sh file:$T/o1.sh file:$T/o2.sh" \
+        "$(awk -F'\t' '$1 == "file" { printf "%s:%s ", $1, $4 }' <<< "$OUT" | sed -E 's/ $//')"
+}
+
+case_json_shape() {
+    fx j.sh "claude \$'\\x2d-allowedTools'"
+    run --format=json "$T/j.sh"
+    h_contains "json_shape: word record" "$OUT" '"rec":"word","file":"'"$T"'/j.sh","line":1,"value":"--allowedTools","raw":"$'"'"'\\x2d-allowedTools'"'"'","dyn":false,"ansi":true}'
+    h_contains "json_shape: closing record" "$OUT" '{"rec":"end"}'
+}
+
+# bare_path <dir>: a PATH dir holding only python3.
+bare_path() {
+    mkdir -p "$1"
+    ln -sf "$(command -v python3)" "$1/python3"
+}
+
+case_no_shfmt() {
+    bare_path "$T/bare"
+    fx n1.sh 'echo hi'
+    RC=0
+    ERR="$(env -i HOME= PATH="$T/bare" "$T/bare/python3" -I "$WALKER" "$T/n1.sh" 2>&1 > /dev/null)" || RC=$?
+    h_eq "no_shfmt: exit 3" 3 "$RC"
+    h_contains "no_shfmt: names the installer" "$ERR" 'bin/install-shfmt'
+}
+
+case_wrong_version() {
+    bare_path "$T/bare"
+    mkdir -p "$T/stub"
+    printf '#!/bin/sh\necho v3.14.0\n' > "$T/stub/shfmt"
+    chmod +x "$T/stub/shfmt"
+    fx w1.sh 'echo hi'
+    RC=0
+    ERR="$(env -i HOME= PATH="$T/stub:$T/bare" "$T/bare/python3" -I "$WALKER" "$T/w1.sh" 2>&1 > /dev/null)" || RC=$?
+    h_eq "wrong_version: exit 3" 3 "$RC"
+    h_contains "wrong_version: names the pin" "$ERR" 'v3.15.0'
+    h_contains "wrong_version: names the found version" "$ERR" 'v3.14.0'
+}
+
+case_parse_error_fail() {
+    fx bad.sh 'echo "unterminated'
+    run "$T/bad.sh"
+    h_eq "parse_error_fail: exit 4" 4 "$RC"
+    h_contains "parse_error_fail: names the file" "$ERR" "$T/bad.sh"
+}
+
+case_parse_error_record() {
+    fx bad2.sh 'echo "unterminated'
+    run --parse-errors=record "$T/bad2.sh"
+    h_eq "parse_error_record: exit 0" 0 "$RC"
+    h_eq "parse_error_record: one record" 1 "$(grep -c '^parse_error' <<< "$OUT")"
+}
+
+case_usage() {
+    run --bogus "$T/o1.sh"
+    h_eq "usage: unknown flag exits 2" 2 "$RC"
+    run
+    h_eq "usage: no file exits 2" 2 "$RC"
+}
+
+case_pin() {
+    run --pin
+    h_eq "pin: prints the pinned version" v3.15.0 "$OUT"
+}
+
+# install_fixture <dir>: copies the installer and a pin whose checksums are all zeros.
+install_fixture() {
+    mkdir -p "$1/bin/lib" "$1/stubs" "$1/home"
+    cp "$INSTALL" "$1/bin/install-shfmt"
+    awk '$1 == "sha256" { $3 = "0000000000000000000000000000000000000000000000000000000000000000" } { print }' "$PIN" > "$1/bin/lib/shfmt.pin"
+}
+
+case_install_bad_flag() {
+    RC=0
+    "$INSTALL" --bogus > /dev/null 2>&1 || RC=$?
+    h_eq "install_bad_flag: exit 2" 2 "$RC"
+}
+
+case_install_checksum_mismatch() {
+    local d="$T/ic"
+    install_fixture "$d"
+    cat > "$d/stubs/curl" <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then printf 'junk' > "$2"; fi
+    shift
+done
+EOF
+    chmod +x "$d/stubs/curl"
+    RC=0
+    OUT="$(env -i HOME="$d/home" PATH="$d/stubs:/usr/bin:/bin" "$BASH" "$d/bin/install-shfmt" 2>&1)" || RC=$?
+    h_eq "install_checksum_mismatch: exit 1" 1 "$RC"
+    h_contains "install_checksum_mismatch: says so" "$OUT" 'checksum mismatch'
+}
+
+case_install_cached_no_network() {
+    local d="$T/in" target sum
+    install_fixture "$d"
+    target="$d/home/.cache/ibl5/shfmt-v3.15.0/shfmt"
+    mkdir -p "${target%/*}"
+    printf '#!/bin/sh\necho v3.15.0\n' > "$target"
+    chmod +x "$target"
+    if command -v sha256sum > /dev/null 2>&1; then sum="$(sha256sum "$target" | awk '{print $1}')"; else sum="$(shasum -a 256 "$target" | awk '{print $1}')"; fi
+    awk -v s="$sum" '$1 == "sha256" { $3 = s } { print }' "$PIN" > "$d/bin/lib/shfmt.pin"
+    printf '#!/bin/sh\nexit 9\n' > "$d/stubs/curl"
+    chmod +x "$d/stubs/curl"
+    RC=0
+    OUT="$(env -i HOME="$d/home" PATH="$d/stubs:/usr/bin:/bin" "$BASH" "$d/bin/install-shfmt" 2>&1)" || RC=$?
+    h_eq "install_cached_no_network: exit 0" 0 "$RC"
+    h_contains "install_cached_no_network: prints the target" "$OUT" "$target"
+}
+
+# wf_missing_install <workflow file>: print each gate step that runs before its job installs shfmt.
+wf_missing_install() {
+    awk '
+        /^[a-z_-]+:/ { injobs = ($0 ~ /^jobs:/) }
+        injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { inst = 0; next }
+        /bin\/install-shfmt/ { inst = 1; next }
+        /(check-claude-cli-invocation|check-pipefail-grep-q|test-shell-words|test-post-merge-agent-row|test-owner-approve)/ {
+            if ($0 ~ /^[[:space:]]*#/ || $0 ~ /name:/) next
+            if (!inst) { print FILENAME ":" FNR ": " $0 }
+        }
+    ' "$1"
+}
+
+case_workflow_jobs_install_shfmt_first() {
+    mkdir -p "$T/wf"
+    printf '%s\n' 'jobs:' '  guards:' '    steps:' '      - name: gate' '        run: bin/check-pipefail-grep-q --since=x' > "$T/wf/bad.yml"
+    OUT="$(wf_missing_install "$T/wf/bad.yml")"
+    h_contains "workflow_fixture_missing_install: flagged" "$OUT" "check-pipefail-grep-q"
+    printf '%s\n' 'jobs:' '  guards:' '    steps:' '      - name: install' '        run: bin/install-shfmt' '      - name: gate' '        run: bin/check-pipefail-grep-q --since=x' > "$T/wf/good.yml"
+    OUT="$(wf_missing_install "$T/wf/good.yml")"
+    h_eq "workflow_fixture_with_install: clean" "" "$OUT"
+    local f bad=""
+    for f in "$SCRIPT_DIR"/../.github/workflows/*.yml; do
+        bad="$bad$(wf_missing_install "$f")"
+    done
+    h_eq "real_workflows: every gate step follows its job's install step" "" "$bad"
+}
+
+# harness-tests runs its scripts from harness-legs.txt, so no workflow line names them.
+# bin/run-shell-harnesses installs shfmt for a leg that holds a gate-reaching script.
+case_harness_leg_installs_shfmt() {
+    local d="$T/leg"
+    mkdir -p "$d/bin/lib" "$d/cache"
+    cp "$SCRIPT_DIR/run-shell-harnesses" "$d/bin/"
+    cp "$SCRIPT_DIR/lib/harness-select.sh" "$d/bin/lib/"
+    printf '%s\n' '#!/bin/sh' "echo ran >> '$d/installs'" "echo '$d/cache/shfmt'" > "$d/bin/install-shfmt"
+    printf '%s\n' '#!/bin/sh' '# runs check-claude-cli-invocation' "case \"\$PATH\" in '$d/cache':*) exit 0 ;; esac" 'exit 1' > "$d/bin/test-gate-user"
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$d/bin/test-other"
+    chmod +x "$d/bin/install-shfmt" "$d/bin/test-gate-user" "$d/bin/test-other"
+    printf '%s\n' '0 X=1 bin/test-gate-user' '1 bin/test-other' > "$d/legs.txt"
+    RC=0
+    OUT="$(cd "$d" && "$BASH" bin/run-shell-harnesses --list legs.txt --leg 0 2>&1)" || RC=$?
+    h_eq "harness_leg_installs_shfmt: gate leg sees shfmt on PATH" 0 "$RC"
+    h_eq "harness_leg_installs_shfmt: installer ran once" 1 "$(grep -c ran "$d/installs" || true)"
+    rm -f "$d/installs"
+    RC=0
+    OUT="$(cd "$d" && "$BASH" bin/run-shell-harnesses --list legs.txt --leg 1 2>&1)" || RC=$?
+    h_eq "harness_leg_installs_shfmt: other leg passes" 0 "$RC"
+    h_eq "harness_leg_installs_shfmt: other leg installs nothing" no "$([ -e "$d/installs" ] && echo yes || echo no)"
+}
+
+# --- dispatch -----------------------------------------------------------------------
+[ $# -le 1 ] || { echo "usage: ${0##*/} [case]" >&2; exit 2; }
+if [ $# -eq 1 ]; then
+    declare -F "case_$1" > /dev/null || { echo "${0##*/}: unknown case: $1" >&2; exit 2; }
+    "case_$1"
+else
+    for c in $CASES; do "case_$c"; done
+fi
+h_done

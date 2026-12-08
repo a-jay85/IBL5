@@ -357,6 +357,11 @@ PLAIN_REASONS = {
 }
 
 
+# bin/lib/held-prs.sh hp_slim_reasons starts every slim review reason with this.
+SLIM_REASON_PREFIX = "post-plan held: slim review"
+SLIM_HELD_TEXT = "The post-plan review found a problem that holds the merge"
+
+
 def parse_held(text: str) -> Dict[int, Held]:
     held: Dict[int, Held] = {}
     for line in text.split("\n"):
@@ -367,9 +372,15 @@ def parse_held(text: str) -> Dict[int, Held]:
             continue  # the PR# header, blank lines
         reasons = []
         if len(columns) == 4:
-            for item in columns[3].split(";"):
-                item = item.strip()
-                if item and not TOKEN_RE.match(item):
+            items = [i.strip() for i in columns[3].split(";")]
+            # slim:held matches TOKEN_RE, so it would be dropped. The sticky's slim reason
+            # line names the finding; with no such line the card still says why.
+            slim_named = any(i.startswith(SLIM_REASON_PREFIX) for i in items)
+            for item in items:
+                if item == "slim:held":
+                    if not slim_named:
+                        reasons.append(SLIM_HELD_TEXT)
+                elif item and not TOKEN_RE.match(item):
                     reasons.append(PLAIN_REASONS.get(item) or HOLD_CODE_RE.sub("", item))
         held[number] = Held(columns[2] if len(columns) > 2 else "", reasons)
     return held

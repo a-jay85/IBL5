@@ -832,6 +832,12 @@ jobs:
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run
       # (backlog#1613). The harness runs first so a broken matcher fails loudly.
+      - name: Install pinned shfmt
+        if: ${{ !cancelled() }}
+        run: bin/install-shfmt
+      - name: Run the shell-words walker harness
+        if: ${{ !cancelled() }}
+        run: bin/test-shell-words
       - name: Check claude -p invocations are safe
         if: ${{ !cancelled() }}
         run: |
@@ -930,6 +936,11 @@ jobs:
       - name: Check path-unscoped rules byte budget
         if: ${{ !cancelled() }}
         run: bin/check-rules-byte-budget
+      # fence-aware-matrix: every Verification Matrix reader in the plan gates
+      # states its code-fence handling (a-jay85/IBL5-backlog#1626).
+      - name: Check matrix readers declare fence handling
+        if: ${{ !cancelled() }}
+        run: bin/check-fence-aware-matrix --self-test && bin/check-fence-aware-matrix
       # claude-dir-placement: a worktree's cwd is <worktree>/ibl5, so a skill or
       # agent def authored relative to cwd lands at ibl5/.claude/... — one level
       # too deep. The harness discovers neither, so the file merges CI-green and
@@ -1092,11 +1103,31 @@ jobs:
       - name: Playwright version drift guard
         if: ${{ !cancelled() }}
         run: bin/check-playwright-pinning
+      # Weak Playwright assertions on the lines this PR adds (.claude/rules/playwright-tests.md).
+      # The job checkout is depth 1, so fetch the PR base commit first. Skipped on push:
+      # master's full tree holds older hits by design.
+      - name: Playwright weak-assertion guard
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull_request event; skipping."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bin/check-playwright-weak-assertions --pr --base "$BASE_SHA"
       - name: Test-case conventions gate (begin_case/end_case pairing, bare paths)
         if: ${{ !cancelled() }}
         run: |
           bin/test-check-test-case-conventions
           bin/check-test-case-conventions
+      - name: Workflow wiring matchers are whole-token
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-workflow-wiring-match --self-test
+          bin/check-workflow-wiring-match
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

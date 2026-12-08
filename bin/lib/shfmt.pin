@@ -1,0 +1,6 @@
+# shfmt pin. Read by bin/install-shfmt and bin/lib/shell-words.py. Bump all lines together.
+version v3.15.0
+sha256 linux_amd64 f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41
+sha256 linux_arm64 80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a
+sha256 darwin_amd64 443074cbeda9421d3733e33f2600f918f92a0e3386dfd012379a7c933f06e89d
+sha256 darwin_arm64 f47c095e05b61181986ae2043ff5025b6b7232ac194a75f519ab3f8e364653a9

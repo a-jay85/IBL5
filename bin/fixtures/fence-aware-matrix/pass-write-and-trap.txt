@@ -1,0 +1,2 @@
+' "$PLAN_FILE" > "$MATRIX_FILE"
+trap 'rm -f "$MATRIX_FILE"' EXIT

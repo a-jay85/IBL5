@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# bin/install-shfmt: install the pinned shfmt into ~/.cache/ibl5/shfmt-<version>/shfmt.
+# The version and checksums live in bin/lib/shfmt.pin. CI and the Mac both run this.
+# <!-- no-adr: installer for a pinned tool; the decision lives in the shfmt shell-gate ADR -->
+#
+# Usage: bin/install-shfmt [--print-path]
+#   --print-path   print the install path and exit 0 without a download
+#
+# Exit codes: 0 = installed (path printed), 1 = download, checksum or platform error, 2 = usage.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: bin/install-shfmt [--print-path]
+
+Installs the pinned shfmt into ~/.cache/ibl5/shfmt-<version>/shfmt and prints the path.
+The version and per-platform checksums live in bin/lib/shfmt.pin.
+
+  --print-path   print the install path and exit 0 without a download
+  -h, --help     show this help
+
+Exit codes: 0 = installed, 1 = download, checksum or platform error, 2 = usage error
+EOF
+}
+
+print_path=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --print-path) print_path=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+here="${BASH_SOURCE[0]%/*}"
+pin="$here/lib/shfmt.pin"
+[ -f "$pin" ] || { echo "install-shfmt: missing pin file $pin" >&2; exit 1; }
+
+version=""
+while read -r key a b _; do
+    [ "$key" = version ] && { version="$a"; break; }
+done < "$pin"
+[ -n "$version" ] || { echo "install-shfmt: no version line in $pin" >&2; exit 1; }
+
+target="${IBL5_SHFMT_CACHE:-$HOME/.cache/ibl5}/shfmt-$version/shfmt"
+if [ "$print_path" -eq 1 ]; then
+    printf '%s\n' "$target"
+    exit 0
+fi
+
+case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    *) echo "install-shfmt: unsupported platform $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) echo "install-shfmt: unsupported platform $(uname -m)" >&2; exit 1 ;;
+esac
+platform="${os}_$arch"
+
+want=""
+while read -r key a b _; do
+    [ "$key" = sha256 ] && [ "$a" = "$platform" ] && { want="$b"; break; }
+done < "$pin"
+[ -n "$want" ] || { echo "install-shfmt: no sha256 line for $platform in $pin" >&2; exit 1; }
+
+hash_of() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | { read -r h _; printf '%s' "$h"; }
+    else
+        shasum -a 256 "$1" | { read -r h _; printf '%s' "$h"; }
+    fi
+}
+
+if [ -x "$target" ] && [ "$(hash_of "$target")" = "$want" ]; then
+    printf '%s\n' "$target"
+    exit 0
+fi
+
+mkdir -p "${target%/*}"
+tmp="$target.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+url="https://github.com/mvdan/sh/releases/download/$version/shfmt_${version}_$platform"
+curl -fsSL --retry 3 -o "$tmp" "$url" || { echo "install-shfmt: download failed: $url" >&2; exit 1; }
+got="$(hash_of "$tmp")"
+if [ "$got" != "$want" ]; then
+    echo "install-shfmt: checksum mismatch for $platform" >&2
+    exit 1
+fi
+chmod +x "$tmp"
+mv "$tmp" "$target"
+trap - EXIT
+reported="$("$target" --version)" || reported=""
+if [ "$reported" != "$version" ]; then
+    echo "install-shfmt: $target reports '$reported', want $version" >&2
+    exit 1
+fi
+printf '%s\n' "$target"

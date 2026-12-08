@@ -6,6 +6,7 @@ namespace Tests\YourAccount;
 
 use PHPUnit\Framework\TestCase;
 use YourAccount\RegistrationView;
+use YourAccount\SignupBotGuard;
 
 /**
  * @covers \YourAccount\RegistrationView
@@ -75,5 +76,50 @@ final class RegistrationViewTest extends TestCase
 
         self::assertStringContainsString('name="_csrf_token"', $html);
         self::assertStringContainsString('name="op" value="finish"', $html);
+    }
+
+    public function testRegisterPageRendersHoneypotField(): void
+    {
+        $html = $this->view->renderRegisterPage();
+
+        $previous = libxml_use_internal_errors(true);
+        $doc = new \DOMDocument();
+        $doc->loadHTML($html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        $xpath = new \DOMXPath($doc);
+        $nodes = $xpath->query('//input[@name="' . SignupBotGuard::HONEYPOT_FIELD . '"]');
+        self::assertInstanceOf(\DOMNodeList::class, $nodes);
+        self::assertSame(1, $nodes->length);
+
+        $input = $nodes->item(0);
+        self::assertInstanceOf(\DOMElement::class, $input);
+        self::assertSame('register-website', $input->getAttribute('id'));
+        self::assertSame('text', $input->getAttribute('type'));
+        self::assertSame('-1', $input->getAttribute('tabindex'));
+        self::assertSame('off', $input->getAttribute('autocomplete'));
+        self::assertSame('', $input->getAttribute('value'));
+
+        $wrapper = $input->parentNode;
+        self::assertInstanceOf(\DOMElement::class, $wrapper);
+        self::assertSame('div', $wrapper->tagName);
+        self::assertSame('sr-only', $wrapper->getAttribute('class'));
+        self::assertSame('true', $wrapper->getAttribute('aria-hidden'));
+    }
+
+    public function testHoneypotSitsBetweenLastPasswordFieldAndSubmit(): void
+    {
+        $html = $this->view->renderRegisterPage();
+
+        $password2 = strpos($html, 'id="register-password2"');
+        $honeypot = strpos($html, 'id="register-website"');
+        $submit = strpos($html, 'type="submit"');
+
+        self::assertIsInt($password2);
+        self::assertIsInt($honeypot);
+        self::assertIsInt($submit);
+        self::assertLessThan($honeypot, $password2);
+        self::assertLessThan($submit, $honeypot);
     }
 }

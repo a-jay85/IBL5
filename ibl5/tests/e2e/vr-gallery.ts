@@ -10,7 +10,7 @@
 // let us demote self-disagreeing (flaky) cells into an infra section instead of
 // reporting them as real changes.
 
-import pixelmatch from 'pixelmatch';
+import { countChangedPixels } from './vr-pixel-compare';
 import { PNG } from 'pngjs';
 import type { Viewport } from './vr-manifest';
 
@@ -87,7 +87,7 @@ function diffRatio(
 ): { ratio: number; diff: PNG; count: number } {
   const { width, height } = a;
   const diff = new PNG({ width, height });
-  const changed = pixelmatch(a.data, b.data, diff.data, width, height, { threshold });
+  const changed = countChangedPixels(a.data, b.data, diff.data, width, height, { threshold });
   return { ratio: changed / (width * height), diff, count: changed };
 }
 

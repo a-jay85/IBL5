@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-unanchored-marker-regex. Fixtures are inline: the first
+# five lines of the fail fixture are the pre-fix marker readers (backlog#1651,
+# PR #3346). No `git show` runs here, because CI's checkout is shallow.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-unanchored-marker-regex"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+pass=0
+total=0
+ok() { total=$((total + 1)); pass=$((pass + 1)); echo "ok: $1"; }
+bad() { total=$((total + 1)); echo "FAIL: $1"; }
+
+# run <args...>: sets OUT and RC.
+run() { RC=0; OUT="$("$GATE" "$@" 2>&1)" || RC=$?; }
+
+# rc_is <label> <want>
+rc_is() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (want rc $2, got $RC)"; fi; }
+
+# has <label> <token>
+has() { if grep -qF -- "$2" <<< "$OUT"; then ok "$1"; else bad "$1 (output lacks: $2)"; fi; }
+
+# --- fail root ---
+F="$T/fail"
+mkdir -p "$F/bin/lib" "$F/.github/workflows"
+cat > "$F/bin/lib/fail.sh" <<'FX'
+HS_FP_MARKER_RE='<!-- hs-approved-diff: (?<v>[0-9a-f]{40}|revoked) -->'
+    jq -r '[.comments[]?.body // "" | capture("<!-- burndown-blocked-by: (?<n>[0-9]+) -->"; "g") | .n] | last // empty' <<< "$1"
+                         | capture("<!-- score: (?<s>[0-9]+) -->") // null
+                         | capture("<!-- agent: (?<a>[A-Za-z0-9_-]{1,32}) -->") // null
+            | capture("<!-- score: (?<s>[0-9]+) -->") // null)
+x | capture("(?m)^<!-- m: (?<n>[0-9]+) -->")
+x | capture("\\A[\\s\\S]*<!-- s: (?<n>[0-9]+) -->")
+x | capture("\\A(.|\\n)*<!-- d: (?<n>[0-9]+) -->")
+x | capture("\\A.*<!-- p: (?<n>[0-9]+) -->"; "s")
+x | capture("^<!-- a: (?<n>[0-9]+) -->|<!-- b: (?<m>[0-9]+) -->")
+jq -r ".body | capture(\"<!-- e: (?<n>[0-9]+) -->\")"
+x | capture(
+    "<!-- ml: (?<n>[0-9]+) -->")
+FOO_MARKER_RE="<!-- foo: (?<n>[0-9]+) -->"
+    jq -e 'any(.comments[]?; (.body // "") | contains("<!-- burndown-out-of-repo -->"))' <<< "$c"
+FX
+cat > "$F/bin/after-merge-checklist" <<'FX'
+        --jq '[.comments[] | select(.body | contains("<!-- after-merge-checklist -->"))] | length'
+FX
+cat > "$F/.github/workflows/fail.yml" <<'FX'
+        run: gh api x --jq '.body | capture("<!-- w: (?<n>[0-9]+) -->")'
+FX
+
+run --root "$F"
+rc_is "fail-root exits 1" 1
+count="$(grep -cE '^(bin/lib/fail\.sh|\.github/workflows/fail\.yml):[0-9]+: ' <<< "$OUT")" || true
+if [ "$count" -eq 15 ]; then ok "fail-root prints exactly 15 findings"; else bad "fail-root prints exactly 15 findings (got $count)"; fi
+if grep -qE '^bin/after-merge-checklist:1: contains\(\) trusts' <<< "$OUT"; then ok "bin/after-merge-checklist scanned"; else bad "bin/after-merge-checklist scanned"; fi
+has "pre-fix HS_FP_MARKER_RE from PR #3346" "bin/lib/fail.sh:1: "
+has "pre-fix burndown reader" "bin/lib/fail.sh:2: "
+has "pre-fix review-thread score reader" "bin/lib/fail.sh:3: "
+has "pre-fix review-thread agent reader" "bin/lib/fail.sh:4: "
+has "pre-fix unresolved-findings score reader" "bin/lib/fail.sh:5: "
+has "(?m)^ is flagged" "bin/lib/fail.sh:6: "
+has "\\A[\\s\\S]* is flagged" "bin/lib/fail.sh:7: "
+has "\\A(.|\\n)* is flagged" "bin/lib/fail.sh:8: "
+has "\\A.* with the s flag is flagged" "bin/lib/fail.sh:9: "
+has "unanchored later top-level branch" "bin/lib/fail.sh:10: "
+has "escaped quote form in shell double quotes" "bin/lib/fail.sh:11: "
+has "multi-line capture reported at the capture line" "bin/lib/fail.sh:12: "
+has "double-quoted *_MARKER_RE definition" "bin/lib/fail.sh:14: "
+has "workflow dir scanned" ".github/workflows/fail.yml:1: "
+has "literal contains() marker reader is flagged" "bin/lib/fail.sh:15: contains() trusts"
+
+# --- pass root ---
+P="$T/pass"
+mkdir -p "$P/bin/lib" "$P/.github/workflows"
+cat > "$P/bin/lib/pass.sh" <<'FX'
+HS_FP_MARKER_RE='\A<!-- hs-approved-diff: (?<v>[0-9a-f]{40}|revoked) -->'
+          + ((.comments.nodes[0].body // "") | capture("^<!-- label: (?<l>[a-z-]+) -->").l)
+X_MARKER_RE='\A<!-- x: (?<n>[0-9]+) -->'
+jq --arg re "$X_MARKER_RE" '.body | capture($re)'
+    jq -r '[.comments[]?.body // "" | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- burndown-blocked-by: (?<n>[0-9]+) -->\\s*\\z") | .n] | last // empty' <<< "$1"
+# capture("<!-- c: (?<n>[0-9]+) -->") in a comment is prose, never a reader
+x | capture("(?<n>[0-9]+) items")
+x | test("<!-- label: (nit|pre-existing) -->")
+jq -r ".body | capture(\"\\\\A<!-- e: (?<n>[0-9]+) -->\")"
+x | capture("(?i)^<!-- i: (?<n>[0-9]+) -->")
+FX
+cat > "$P/bin/after-merge-checklist" <<'FX'
+        --jq '[.comments[] | select(.body | startswith("<!-- after-merge-checklist -->"))] | length'
+FX
+cat > "$P/.github/workflows/pass.yml" <<'FX'
+        run: gh api x --jq '.body | capture("\\A<!-- w: (?<n>[0-9]+) -->")'
+FX
+
+run --root "$P"
+rc_is "pass-root exits 0" 0
+has "pass-root prints check-unanchored-marker-regex: ok (7 patterns checked)" \
+    "check-unanchored-marker-regex: ok (7 patterns checked)"
+
+# --- usage errors ---
+run --bogus
+rc_is "--bogus exits 2" 2
+has "--bogus prints usage" "usage"
+run --root
+rc_is "--root with no value exits 2" 2
+run --help
+rc_is "--help exits 0" 0
+
+# --- missing scan dir ---
+M="$T/missing"
+mkdir -p "$M/bin/lib"
+echo 'true' > "$M/bin/lib/x.sh"
+run --root "$M"
+rc_is "missing .github/workflows exits 2" 2
+has "missing .github/workflows prints anchor missing" "anchor missing"
+
+# --- zero patterns ---
+Z="$T/zero"
+mkdir -p "$Z/bin/lib" "$Z/.github/workflows"
+echo 'true' > "$Z/bin/lib/x.sh"
+echo 'name: x' > "$Z/.github/workflows/x.yml"
+run --root "$Z"
+rc_is "zero patterns exits 2" 2
+has "zero patterns prints scan scope is broken" "scan scope is broken"
+
+if [ "$pass" -ne "$total" ]; then
+    echo "FAIL: $pass/$total"
+    exit 1
+fi
+echo "PASS: $pass/$total"

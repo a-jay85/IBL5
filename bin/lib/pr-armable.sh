@@ -366,8 +366,8 @@ pr_docs_refresh_rules_date_only() {
 #   <diff_file> holds every rules path with the same docs-refresh:paths:<path>.
 #   <merge_danger_state> is TWO-WAY, or the suffix of pr_merge_danger_hold's
 #   output (ONE-WAY | MISSING | MALFORMED); an empty argument reads as MISSING.
-#   <verdict_word> is the SELECTED Phase 5.5 verdict (run-local state the caller
-#   supplies); READY WITH NOTES does not qualify, by decision. Empty reads as <none>.
+#   <verdict_word> is the slim seat's terminal word (READY or NOT READY; run-local
+#   state the caller supplies). Only READY qualifies. Empty reads as <none>.
 pr_docs_refresh_hold() {
     local head_ref="$1" files_json="$2" md_state="$3" verdict="$4" diff_file="${5:-}" paths p bad=""
     case "$head_ref" in

@@ -23,11 +23,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 import sticky_shapes
-from harness import ciwatch, fidelity, heldmarker, holdrepeat
+from harness import ciwatch, fidelity, heldmarker, holdrepeat, slim_review
 from harness.ciwatch import CiOutcome
 from harness.state import RunResult, TerminalState
 from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_fixture,
-                                _run_live_shaped_with, _verdict_doc)
+                                _run_live_shaped_with)
 
 PPN = os.path.join(REPO_ROOT, "bin", "post-plan-now")
 HELD_HEADING = "Advisory review notes (these do not hold the merge):"
@@ -59,8 +59,8 @@ def _live_stubs(monkeypatch, tmp_path, fx, *, verdict="READY"):
     """Make a live-shaped replay able to reach Phase 6.5 without real subprocess calls.
 
     Same stubs as test_rearm_after_ci_fix._install_stubs: the post-pr meta-checks rc and
-    the Phase 5.5 fidelity reviewer are faked. `verdict` and `findings` set what the faked
-    reviewer leaves behind.
+    the slim review seat are faked. `verdict` "NOT READY" makes the seat report one
+    important finding; any other verdict leaves the conftest's clean seat reply.
     """
     from harness.armable import meta_checks_flag_path  # noqa: F401  (import check only)
     monkeypatch.setattr(runner, "META_CHECKS_TMP_DIR", str(tmp_path))
@@ -73,23 +73,13 @@ def _live_stubs(monkeypatch, tmp_path, fx, *, verdict="READY"):
                                          stdout="", stderr="")
         return real_run(argv, *a, **k)
 
-    verdict_path = sticky_shapes.write_verdict_file(
-        tmp_path, verdict, ["Banner and footer disagree"] if verdict == "NOT READY" else [],
-        ["A note"], name="verdict-1.md")
-
-    def fake_fidelity(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_sha,
-                      reviewed_tree, live, log, res, **kw):
-        res.fidelity = {"verdict_1": verdict, "error_kind": None,
-                        "reviewed_tree": reviewed_tree, "verdict_path": verdict_path,
-                        "remediation_sha": None, "verdict_2": None,
-                        "reviewed_tree_2": None, "findings_round": 0, "rounds": [],
-                        "rounds_completed": 0, "backlog_issue_numbers": [],
-                        "diff_id": "", "plan_hash": "", "models": []}
-        return verdict, ""
-
+    monkeypatch.setattr(runner, "SLIM_DONE_DIR", str(tmp_path))
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
-    monkeypatch.setattr(runner, "_run_fidelity", fake_fidelity)
-    monkeypatch.setattr(runner.fidelity, "re_review", lambda *a, **k: (None, None, None))
+    if verdict == "NOT READY":
+        # The slim seat is the only reviewer: a failing verdict is an important finding.
+        held = slim_review.parse("VERDICT: NOT READY\nIMPORTANT:\n"
+                                 "- `ibl5/a.php:3` Banner and footer disagree\nNITS: none\n")
+        monkeypatch.setattr(runner.slim_review, "run", lambda *a, **k: dict(held))
 
 
 def _armable_fixture(**extra):
@@ -111,10 +101,9 @@ def test_main_path_not_ready_ends_shipped_held(monkeypatch, tmp_path):
     res, _ = _run_live_shaped_with(monkeypatch, out, git_cls=_LiveShapedGit, fixture=fx)
     acts = _actions(out)
     names = [a["action"] for a in acts]
-    assert res.arm.armed is False, "the decision must still record the hold"
     assert names.count("pr_merge_auto") == 0, names
     assert res.terminal == TerminalState.SHIPPED_HELD, res.terminal
-    assert "plan-fidelity verdict NOT READY" in _audit(out)
+    assert "arm: HELD PR" in _audit(out)
 
 
 def test_main_path_ready_with_notes_ends_shipped_armed(monkeypatch, tmp_path):
@@ -529,14 +518,14 @@ def test_arm_open_pr_holds_on_not_ready_and_logs_verdict():
     gh = _ArmGh()
     ok, log = _arm(gh, "NOT READY")
     assert ok is False and gh.merges == []
-    assert "plan-fidelity verdict NOT READY" in log
+    assert "review verdict NOT READY" in log
 
 
 def test_arm_open_pr_holds_on_missing_verdict():
     gh = _ArmGh()
     ok, log = _arm(gh, None)
     assert ok is False and gh.merges == []
-    assert "plan-fidelity verdict none" in log
+    assert "review verdict none" in log
 
 
 def test_arm_open_pr_arms_on_ready_with_notes():
@@ -557,24 +546,6 @@ def test_arm_open_pr_never_raises_on_disarm_failure():
     ok, log = _arm(gh, "NOT READY")
     assert ok is False
     assert "disarm FAILED" in log
-
-
-def _sel(fid, head_tree):
-    res = RunResult(terminal=TerminalState.FAILED)
-    res.fidelity = fid
-    return runner._selected_verdict(res, types.SimpleNamespace(head_tree=lambda: head_tree))
-
-
-def test_selected_verdict_rereview_replaces_verdict_1():
-    v, src = _sel({"verdict_1": "NOT READY", "verdict_2": "READY",
-                   "reviewed_tree_2": "t" * 40}, "t" * 40)
-    assert (v, src) == ("READY", "verdict-2")
-
-
-def test_selected_verdict_failing_rereview_on_stale_tree_holds():
-    v, src = _sel({"verdict_1": "READY", "verdict_2": "NOT READY",
-                   "reviewed_tree_2": "t" * 40}, "u" * 40)
-    assert (v, src) == ("NOT READY", "verdict-2")
 
 
 def _passing_sticky_with_record(tmp_path):

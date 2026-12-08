@@ -104,27 +104,6 @@ def _cleanup_verdicts(*suffixes):
 
 # --- harness/fidelity.py ------------------------------------------------------
 
-def test_fidelity_review_site_propagates_pause(tmp_path):
-    llm = PausingLlm()
-    with pytest.raises(UsagePause):
-        fidelity.review(llm, str(tmp_path), str(tmp_path), str(tmp_path), "pause-review")
-    assert llm.purposes == ["plan-fidelity-review"]
-    assert not os.path.exists(fidelity.verdict_path("pause-review"))
-
-
-def test_fidelity_rereview_site_propagates_pause(tmp_path, git_shim):
-    llm = PausingLlm()
-    git = ReplayGit({"slug": "demo", "diff": "diff --git a/x b/x\n"})
-    try:
-        with pytest.raises(UsagePause):
-            fidelity.re_review(llm, git, str(tmp_path), str(tmp_path), _plan(),
-                               "dead" * 10, "body", "pause-rereview", "round-sha-1",
-                               fidelity.verdict_path("pause-rereview"), round_num=1,
-                               log=_NOOP)
-        assert llm.purposes == ["plan-fidelity-re-review-2"]
-    finally:
-        _cleanup_verdicts("pause-rereview-2")
-
 
 def test_fidelity_list_site_propagates_pause(tmp_path):
     verdict = tmp_path / "verdict.md"
@@ -269,23 +248,6 @@ def test_runner_ci_fix_site_propagates_pause(tmp_path):
                             out_dir=str(tmp_path), mode="replay", fixture={},
                             run_started=__import__("time").time())
     assert llm.purposes == ["ci-fix"]
-
-
-def test_runner_remediation_site_propagates_pause(tmp_path, git_shim):
-    llm = PausingLlm(pause_on={"fidelity-remediation"},
-                     replies={"plan-fidelity-review": "6d checks\n\n- finding\n\nNOT READY\n"})
-    git = ReplayGit({"slug": "demo", "worktree_diff": "", "diff": "diff --git a/x b/x\n",
-                     "head_trees": ["a" * 40, "b" * 40]})
-    res = types.SimpleNamespace(fidelity={}, adr_drafted=False, adr_path=None,
-                                adr_draft_model=None)
-    try:
-        with pytest.raises(UsagePause):
-            runner._run_fidelity(llm, str(tmp_path), str(tmp_path), git,
-                                 RecordingGh(str(tmp_path)), _plan(), "diff", "body",
-                                 9901, "dead" * 10, "a" * 40, False, _NOOP, res)
-        assert llm.purposes == ["plan-fidelity-review", "fidelity-remediation"]
-    finally:
-        _cleanup_verdicts(9901, "9901-2")
 
 
 def test_runner_manual_recheck_site_propagates_pause():

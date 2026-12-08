@@ -95,7 +95,7 @@ def _sticky_bodies(out):
 def test_replay_runs_the_real_script_in_dry_run_and_launches_nothing(tmp_path, monkeypatch):
     fired = _stub_prn(tmp_path, monkeypatch)
     res, out = _run(_fixture())
-    ro = res.fidelity["review_owed"]
+    ro = res.review_owed
     assert ro["verdict"] == "REVIEW-OWED"   # a harness sticky never carries REVIEW-COVERAGE: CURRENT
     assert ro["fired"] is False
     assert ro["command"].startswith("DRY-RUN: ")
@@ -138,7 +138,7 @@ def test_fixture_seam_replaces_the_script_in_replay(monkeypatch):
         raise AssertionError("script ran despite the review_owed seam")
     monkeypatch.setattr(runner.fidelity, "fire_review_owed", boom)
     res, out = _run(_fixture(review_owed=CANNED_UNAVAILABLE))
-    assert res.fidelity["review_owed"] == CANNED_UNAVAILABLE
+    assert res.review_owed == CANNED_UNAVAILABLE
     assert any("phase6.5 review-owed: unavailable (script-unavailable)" in l for l in res.audit)
     assert res.terminal is not runner.TerminalState.FAILED
 
@@ -184,7 +184,7 @@ def test_arming_is_unchanged_by_every_review_owed_outcome(tmp_path, monkeypatch,
 def test_no_pr_skips_the_decision(tmp_path, monkeypatch):
     fired = _stub_prn(tmp_path, monkeypatch)
     res, out = _run(_fixture(pr_number=None, pr_meta=None))
-    assert "review_owed" not in res.fidelity
+    assert res.review_owed is None
     assert not os.path.exists(os.path.join(out, "review-owed-sticky.md"))
     assert not fired.exists()
 
@@ -193,6 +193,6 @@ def test_no_pr_skips_the_decision(tmp_path, monkeypatch):
 def test_malformed_seam_falls_through_to_the_script(tmp_path, monkeypatch, bad):
     fired = _stub_prn(tmp_path, monkeypatch)
     res, out = _run(_fixture(review_owed=bad))
-    assert res.fidelity["review_owed"]["verdict"] == "REVIEW-OWED"
-    assert res.fidelity["review_owed"]["command"].startswith("DRY-RUN: ")
+    assert res.review_owed["verdict"] == "REVIEW-OWED"
+    assert res.review_owed["command"].startswith("DRY-RUN: ")
     assert not fired.exists()

@@ -12,7 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runner
 from harness.adapters import gitad
 from harness.adapters.gitad import MASTER_REVIEW_BASE, ReviewBase
-from test_review_cache_runner import _FakeGit, _plan, _section
 
 # Replay runs reach fidelity's procedure lookup; see tests/conftest.py.
 pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")

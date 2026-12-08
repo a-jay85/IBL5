@@ -1,6 +1,6 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-06
+last_verified: 2026-12-07
 ---
 
 # /fix-and-prevent remediation procedure
@@ -80,7 +80,6 @@ Pick exactly one layer from this table. Every layer exists today, and the last c
 | `pre-commit` | the local commit hook | `bin/pre-commit-hook` |
 | `plan-gates` | the plan-time gates `/plan` Step 4 runs | `bin/check-plan` |
 | `phase-4-review` | the post-plan harness review: Agent A, Agent D, and the security agent | `tools/postplan-harness/harness/review.py`, `.claude/review-shared/_review-agents.md`, `.claude/review-shared/_security-agents.md` |
-| `phase-5.5-fidelity` | the post-plan plan-intent fidelity review | `tools/postplan-harness/harness/fidelity.py`, `.claude/review-shared/_plan-fidelity-review.md` |
 | `ci-tests` | the `Tests and Analysis` CI job and the jobs it rolls up | `.github/workflows/tests.yml` |
 | `ci-e2e` | the `E2E Tests` and `Visual Regression` CI jobs | `.github/workflows/e2e-tests.yml` |
 | `ci-mutation` | the `Infection PHP (per-PR diff)` CI job | `.github/workflows/mutation-pr.yml` |
@@ -92,8 +91,7 @@ Choose by these rules, in order:
 
 1. A mechanical layer (`pre-commit`, `plan-gates`, any `ci-*`, `smoke-prod`) that already checks this defect class and missed it wins. The ladder at step 4 field 3 then extends that layer.
 2. Otherwise, pick `phase-4-review` when the defect is visible in the introducing PR's diff alone. That is the third confirmation test in `ibl5/docs/reviewer-eval.md` (example) § Adding a case.
-3. Otherwise, pick `phase-5.5-fidelity` when the defect is a gap between the plan and the diff.
-4. Otherwise, pick `none` and say what input no layer had.
+3. Otherwise, pick `none` and say what input no layer had.
 
 Record one line for step 4:
 

@@ -1,10 +1,8 @@
 """Shared fixtures for the harness test suite.
 
 Opt in per module with `pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")`.
-`stub_ambient_git_show` is not autouse: `test_fidelity.py` and `test_fidelity_remediation.py`
-exercise the real `_git_show` through a `git` shim on PATH, and a repo-wide patch would
-defeat them. `pid_reap_witness` is opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
-`isolate_live_reviewcache`, `_private_verdict_files`, `_private_log_dir`, `no_ambient_usage_gate`,
+`pid_reap_witness` is opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
+`_private_slim_done_dir`, `_private_verdict_files`, `_private_log_dir`, `no_ambient_usage_gate`,
 `no_ambient_run_log`, and `_fresh_live_watch_registry`.
 """
 from __future__ import annotations
@@ -27,27 +25,11 @@ def stub_ambient_git_show(monkeypatch):
     """Cut a replay suite's dependency on the ambient checkout's `origin/master` ref.
 
     `fidelity._git_show` shells out in the cwd. The replay fixtures pass no `worktree`, so
-    the lookup hits whatever repo pytest happens to sit in. Locally that resolves and the
-    Phase 5.5 path runs; under `actions/checkout` there is no `origin/master` ref, so every
-    lookup failed and the run degraded to `fidelity-procedure-missing` with terminal
-    `shipped-held`. Procedure lookup keeps its own coverage in `test_fidelity.py` (found in
-    either location, and missing from both), so stubbing here loses nothing and makes the
-    two environments identical. Returning None for the digest script leaves `digest_lines`
-    on its documented degrade instead of running an unrelated body through bash.
+    the lookup hits whatever repo pytest happens to sit in. Locally that resolves; under
+    `actions/checkout` there is no `origin/master` ref. Returning None for every path makes
+    the two environments identical.
     """
-    from harness import reviewcache
-
-    bodies = {path: "STUB PROCEDURE BODY\n"
-              for path in fidelity.PROCEDURE_PATHS + fidelity.REMEDIATION_PATHS}
-    # The review-cache arm hashes read these docs at master_sha; with none readable both
-    # arms fail closed and every cache row would be a vacuous miss.
-    bodies.update({path: "STUB DOC BODY\n"
-                   for path in reviewcache.REVIEW_DOC_PATHS + reviewcache.FIDELITY_DOC_PATHS})
-
-    def _show(worktree, ref_path):
-        return bodies.get(ref_path.split(":", 1)[-1])
-
-    monkeypatch.setattr(fidelity, "_git_show", _show)
+    monkeypatch.setattr(fidelity, "_git_show", lambda worktree, ref_path: None)
 
 
 @pytest.fixture(autouse=True)
@@ -141,25 +123,10 @@ def _reset_netretry_latch():
 
 
 @pytest.fixture(autouse=True)
-def isolate_live_reviewcache(tmp_path, monkeypatch):
-    """Keep live-shaped runs from sharing the harness's real `out/state` review cache.
-
-    A live run keys its state dir to the harness's own `out/state`, so without this a
-    record written by one test (or one local suite run) would turn the next live-shaped
-    run of the same slug into a cache hit.
-    """
-    from harness import reviewcache
-
-    real = os.path.realpath(os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out", "state"))
-    orig = reviewcache.record_path
-
-    def _path(state_dir, slug):
-        if os.path.realpath(state_dir) == real:
-            state_dir = str(tmp_path / "reviewcache-live-state")
-        return orig(state_dir, slug)
-
-    monkeypatch.setattr(reviewcache, "record_path", _path)
+def _private_slim_done_dir(tmp_path_factory, monkeypatch):
+    """Write the slim review done marker to a per-test dir instead of /tmp."""
+    import runner
+    monkeypatch.setattr(runner, "SLIM_DONE_DIR", str(tmp_path_factory.mktemp("slim-done")))
 
 
 @pytest.fixture(autouse=True)

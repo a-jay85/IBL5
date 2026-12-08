@@ -144,7 +144,7 @@ def test_digest_dm_build_reads_slim_sticky(tmp_path):
                             "--url", "https://example.invalid/1"], input=body,
                            capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
-    assert "a thing" in built.stdout and "No /pr-ready digest" not in built.stdout
+    assert "a thing" in built.stdout and "No merge digest for this PR" not in built.stdout
     assert "NIT-TEXT-HERE" not in built.stdout
 
 
@@ -178,6 +178,29 @@ def test_held_banner_on_important(tmp_path):
 def test_sticky_marker_constants_agree():
     from harness.adapters import ghad
     assert ghad.PR_STICKY_MARKER == fidelity.STICKY_MARKER
+
+
+def test_slim_sticky_records_reviewed_tree_and_holds():
+    # The runner's post-ADR-0328 shape: anchors from the slim block, no digest rows,
+    # the slim terminal word. text-hold-recheck and pr-cycle read these audit lines.
+    from harness.state import ConditionResult
+    tree = "a" * 40
+    diff_id = "b" * 40
+    fid = {"reviewed_tree": tree, "diff_id": diff_id, "own_id": "", "plan_hash": "c" * 64}
+    decision = types.SimpleNamespace(
+        armed=False, holds=[ConditionResult(8, "unresolved-findings", True, "1 thread")])
+    slim = _slim(nits=["`b.md:1` typo"])
+    body = fidelity.compose_sticky(
+        "", "", fid, decision, [], "", "READY",
+        diff_id=fid["diff_id"], plan_hash=fid["plan_hash"], own_id=fid["own_id"], slim=slim)
+    lines = body.splitlines()
+    assert f"**Reviewed tree:** {tree}" in lines
+    assert "**Reviewed tree:** unrecorded" not in lines
+    assert fidelity.machine_hold_record(decision.holds, diff_id) in lines
+    assert slim_review.hold_line(slim) in lines
+    assert "### Merge digest" not in body
+    assert "· auto-merge armed" in lines[0]
+    assert lines[-1] == MARKER
 
 
 def test_patch_id_blank_for_empty_diff():

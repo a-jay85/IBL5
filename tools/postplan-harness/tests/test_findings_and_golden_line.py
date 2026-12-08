@@ -45,9 +45,7 @@ def test_findings_post_as_one_comment_with_marker(tmp_path):
 
 
 def _unfixed_inputs(monkeypatch):
-    monkeypatch.setattr(runner, "select_fidelity_verdict", lambda *a: ("READY", ""))
-    return SimpleNamespace(fidelity_verdict=None, fidelity_verdict_2=None,
-                           fidelity_tree_2=None, current_tree=None)
+    return SimpleNamespace(current_tree=None)
 
 
 def test_unfixed_findings_upsert_one_issue(tmp_path, monkeypatch):
@@ -59,7 +57,7 @@ def test_unfixed_findings_upsert_one_issue(tmp_path, monkeypatch):
             return live._followup_upsert(store, title, body, label)
 
     inputs = _unfixed_inputs(monkeypatch)
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7,
+    res = SimpleNamespace(findings=[], pr_number=7,
                           slim_review={"important": ["`a.php:3` first"], "nits": []})
     logs = []
     first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
@@ -88,7 +86,7 @@ def test_unfixed_findings_refresh_rollup_item(tmp_path, monkeypatch, prior):
             return live._followup_upsert(store, title, body, label)
 
     inputs = _unfixed_inputs(monkeypatch)
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7,
+    res = SimpleNamespace(findings=[], pr_number=7,
                           slim_review={"important": ["`a.php:3` first"], "nits": []})
     logs = []
     first = runner._file_unfixed_findings(Gh(), res, inputs, 7, logs.append)
@@ -117,14 +115,14 @@ def test_no_issue_when_all_fixed(monkeypatch):
         def followup_upsert(self, *a):
             calls.append(a)
 
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7, slim_review={})
+    res = SimpleNamespace(findings=[], pr_number=7, slim_review={})
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None
     assert calls == []
 
 
 def test_unfixed_items_keep_only_important_findings(monkeypatch):
-    res = SimpleNamespace(findings=[], fidelity={}, pr_number=7, slim_review={
+    res = SimpleNamespace(findings=[], pr_number=7, slim_review={
         "important": ["`a.php:1` real bug", "`a.php:4` second bug"],
         "nits": ["`a.php:2` style nit"]})
     items = runner._unfixed_finding_items(res, _unfixed_inputs(monkeypatch))
@@ -141,7 +139,7 @@ def test_no_issue_when_only_nits_left(monkeypatch):
             calls.append(a)
 
     res = SimpleNamespace(findings=[Finding("code-review", "A", "a.php", 2, "nit", 80,
-                                            label="nit")], fidelity={}, pr_number=7,
+                                            label="nit")], pr_number=7,
                           slim_review={"important": [], "nits": ["`a.php:2` nit"]})
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None

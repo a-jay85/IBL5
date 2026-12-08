@@ -74,3 +74,7 @@ Post-plan no longer arms every PR it opens. It arms only when the selected plan-
 ## Addendum 2026-12-07: the slim review seat joins the verdict gate
 
 ADR-0328 adds a second check to the 2026-12-06 arming rule above. Post-plan arms only when the slim review seat does not hold the PR and the plan-fidelity verdict passes. The seat holds on an important finding or when it ran degraded, and it writes a `slim-review` hold line on the sticky. Rebase-only and the red-CI rescue read both that line and the verdict on the last sticky, and their small reviews now run on the slim seat. A sticky with no verdict still holds, as under the 2026-12-06 rule. Every hold also turns off auto-merge on a PR that was armed. Once a PR is armed, required CI checks and the `human-approved` label on a UI diff still decide the merge.
+
+## Addendum 2026-12-07: the plan-fidelity verdict no longer gates arming
+
+The 2026-12-06 addendum above made post-plan arm only on a READY or READY WITH NOTES plan-fidelity verdict. That review is now removed (ADR-0328 addendum of the same date). Post-plan arms when the slim review seat ran on the head and does not hold the PR. A sticky with no fidelity verdict no longer holds. Once a PR is armed, required CI checks and the `human-approved` label on a UI diff still decide the merge.

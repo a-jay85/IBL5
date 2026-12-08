@@ -168,7 +168,7 @@ class PlayerTeamJoinSitesSqlCharacterizationTest extends TestCase
                     (new \Api\Repository\ApiInjuriesRepository($db))->getInjuredPlayers();
                 },
                 [
-                    'SELECT p.uuid AS player_uuid, p.pid, p.name, p.pos, p.injured, t.teamid, t.uuid AS team_uuid, t.team_city, t.team_name FROM ibl_plr p LEFT JOIN ibl_team_info t ON p.teamid = t.teamid WHERE p.injured > 0 AND CAST(CASE WHEN (NOT (p.dc_teamid <=> p.teamid) OR p.ordinal > 960) THEN 1 ELSE p.dc_can_play_in_game END AS SIGNED) = 1 ORDER BY p.injured DESC, p.pid ASC',
+                    'SELECT p.uuid AS player_uuid, p.pid, p.name, p.pos, p.injured, t.teamid, t.uuid AS team_uuid, t.team_city, t.team_name FROM ibl_plr p LEFT JOIN ibl_team_info t ON p.teamid = t.teamid WHERE p.injured > 0 AND CAST(CASE WHEN p.retired = 0 AND (NOT (p.dc_teamid <=> p.teamid) OR p.ordinal > 960) THEN 1 ELSE p.dc_can_play_in_game END AS SIGNED) = 1 ORDER BY p.injured DESC, p.pid ASC',
                 ],
             ],
             'TrainingCampRatingsDiff-getDiffRows' => [

@@ -158,6 +158,20 @@ class ApiInjuriesRepositoryTest extends DatabaseTestCase
         $this->assertListingMatchesSelector(200002103, ['teamid' => 1, 'dc_teamid' => 1, 'ordinal' => 961], 0);
     }
 
+    public function testGetInjuredPlayersExcludesRetiredInactivePlayerPastWaivers(): void
+    {
+        $this->insertTestPlayer(200002106, 'DB Test Retired Inactive', [
+            'injured' => 3,
+            'dc_can_play_in_game' => 0,
+            'teamid' => 0,
+            'dc_teamid' => 0,
+            'ordinal' => 1000,
+            'retired' => 1,
+        ]);
+
+        self::assertNotContains(200002106, $this->listedPids());
+    }
+
     public function testGetInjuredPlayersExcludesInactivePlayerAtWaiversOrdinal(): void
     {
         $this->insertTestPlayer(200002104, 'DB Test Boundary Inactive', [

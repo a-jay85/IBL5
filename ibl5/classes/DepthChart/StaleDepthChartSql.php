@@ -19,8 +19,12 @@ final class StaleDepthChartSql
     public const STALE_CONDITION =
         '(NOT (p.dc_teamid <=> p.teamid) OR p.ordinal > ' . JsbConstants::WAIVERS_ORDINAL . ')';
 
+    /**
+     * A retired row keeps its stored flag. Retired players sit past the waivers
+     * ordinal, and EngineBundleRepository::getPlayers() reads their stored value.
+     */
     public const MASKED_CAN_PLAY =
-        'CAST(CASE WHEN ' . self::STALE_CONDITION . ' THEN 1 ELSE p.dc_can_play_in_game END AS SIGNED)';
+        'CAST(CASE WHEN p.retired = 0 AND ' . self::STALE_CONDITION . ' THEN 1 ELSE p.dc_can_play_in_game END AS SIGNED)';
 
     public const MASKED_DC_COLUMNS =
         'CAST(CASE WHEN ' . self::STALE_CONDITION . ' THEN 0 ELSE p.dc_pg_depth END AS SIGNED) AS dc_pg_depth, '

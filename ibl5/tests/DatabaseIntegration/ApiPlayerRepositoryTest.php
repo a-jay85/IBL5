@@ -171,6 +171,22 @@ class ApiPlayerRepositoryTest extends DatabaseTestCase
         self::assertArrayNotHasKey('dc_can_play_in_game_masked', $row);
     }
 
+    public function testGetAllPlayersForExportKeepsActiveForRetiredPlayerPastWaivers(): void
+    {
+        // A retired row past the waivers ordinal keeps its stored flag, as the engine reads it.
+        $this->insertTestPlayer(200002113, 'DB Test Export Retired', [
+            'teamid' => 0,
+            'dc_teamid' => 0,
+            'ordinal' => 1000,
+            'retired' => 1,
+            'dc_can_play_in_game' => 0,
+        ]);
+
+        $row = $this->findExportRow(200002113);
+
+        self::assertSame(0, $row['dc_can_play_in_game']);
+    }
+
     /**
      * @return array<string, mixed>
      */

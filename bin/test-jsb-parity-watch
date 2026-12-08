@@ -153,7 +153,7 @@ run_watch() {
     if [ "${JSB_UNSET_ROUTE_REGISTER:-}" != 1 ]; then
         reg=(JSB_WATCH_ROUTE_REGISTER="${JSB_WATCH_ROUTE_REGISTER-$S/stub/route-register}")
     fi
-    env -u JSB_WATCH_ROUTE_REGISTER HOME="$S/home" PATH="$S/stub:$PATH" TZ=UTC JSB_STUB_DIR="$S" "${reg[@]}" \
+    env -u JSB_WATCH_ROUTE_REGISTER -u JSB_PARITY_BEGIN_STASH HOME="$S/home" PATH="$S/stub:$PATH" TZ=UTC JSB_STUB_DIR="$S" "${reg[@]}" \
         JSB_WATCH_PARITY_DIR="${JSB_WATCH_PARITY_DIR-$S/parity}" \
         JSB_WATCH_BIN="${JSB_WATCH_BIN-$S/bin}" \
         JSB_WATCH_PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR-$S/plannow}" \
@@ -2413,6 +2413,105 @@ case_begin_launchd_env_minimal() {
     rc_is "launchd env: exit 0" 0
     h_contains "launchd env: begin reached" "$(out)" "begin: idle"
     h_eq "launchd env: no webhook" 0 "$(cnt curl)"
+}
+
+# A queued fix that names the handed-off row first: no port, no POST, one note.
+case_begin_handoff_foreign_skips_port() {
+    begin_case begin_handoff_foreign '{"status":"handoff","row":{"id":"pl-0007"}}'
+    mkdir -p "$S/automouse/queue"
+    printf '# pl-0007 hand fix\n' > "$S/automouse/queue/010-hand-fix-pl-0007.md"
+    run_watch
+    rc_is "foreign handoff: exit 0" 0
+    h_not_contains "foreign handoff: no port" "$(slurp "$S/log/pl.argv")" "port|"
+    h_eq "foreign handoff: no webhook" 0 "$(cnt curl)"
+    h_contains "foreign handoff: says why" "$(out)" "port skipped"
+    h_contains "foreign handoff: note names the row" "$(slurp "$S/log/inbox-note.argv")" "in flight for pl-0007"
+    begin_case begin_handoff_foreign_other '{"status":"handoff","row":{"id":"pl-0007"}}'
+    mkdir -p "$S/automouse/queue"
+    printf '# pl-0008 hand fix\n' > "$S/automouse/queue/010-hand-fix-pl-0008.md"
+    run_watch
+    h_contains "another row's fix: port still runs" "$(slurp "$S/log/pl.argv")" "port|"
+}
+
+# Two no-model answers with one status and different reasons write two notes.
+case_begin_wait_note_keys_on_reason() {
+    begin_case begin_reason '{"status":"waiting","reason":"port-running"}'
+    run_watch
+    h_contains "first reason: note names it" "$(slurp "$S/log/inbox-note.argv")" "waiting (port-running)"
+    printf '%s\n' '{"status":"waiting","reason":"integration-dirty"}' > "$S/fix/begin.json"
+    run_watch
+    h_contains "second reason: a new note" "$(slurp "$S/log/inbox-note.argv")" "waiting (integration-dirty)"
+    run_watch
+    h_eq "same reason again: no third note" 2 "$(grep -c 'begin returned' "$S/log/inbox-note.argv")"
+}
+
+STASH_REL="home/.cache/jsb-parity-begin-stash.json"
+
+case_begin_model_status_stashes_line() {
+    local line='{"status":"record","reason":"same-run-capture"}'
+    begin_case begin_stash "$line"
+    run_watch
+    h_eq "record: one webhook" 1 "$(cnt curl)"
+    h_exists "record: stash written" "$S/$STASH_REL"
+    h_eq "record: stash holds begin's line" "$line" "$(jq -r .line "$S/$STASH_REL")"
+    h_eq "record: stash time is NOW" "$BASE" "$(jq -r .at "$S/$STASH_REL")"
+}
+
+case_begin_row_stashes_begin_line_not_end() {
+    begin_case begin_stash_row '{"status":"row","row":{"id":"pl-0003"}}'
+    run_watch
+    h_eq "row: stash holds begin's row, not end's answer" "row" "$(jq -r '.line | fromjson | .status' "$S/$STASH_REL")"
+}
+
+case_begin_stash_skipped_or_removed() {
+    begin_case begin_stash_fail '{"status":"record"}'
+    printf '500' > "$S/fix/curl-code"
+    run_watch
+    h_absent "failed POST: stash removed" "$S/$STASH_REL"
+    begin_case begin_stash_port '{"status":"handoff","row":{"id":"pl-0007"}}'
+    printf '%s\n' '{"status":"blocked","id":"port-fire-failed:pl-0007"}' > "$S/fix/port.json"
+    run_watch
+    h_eq "port ran then POST: one webhook" 1 "$(cnt curl)"
+    h_absent "port ran: no stash" "$S/$STASH_REL"
+    begin_case begin_stash_crash 'garbage'
+    run_watch
+    h_eq "non-JSON begin: one webhook" 1 "$(cnt curl)"
+    h_absent "non-JSON begin: no stash" "$S/$STASH_REL"
+    begin_case begin_stash_idle '{"status":"idle"}'
+    run_watch
+    h_absent "no POST: no stash" "$S/$STASH_REL"
+    begin_case begin_stash_exit2 '{"status":"idle"}'
+    printf '2\n' > "$S/fix/begin-exit"
+    run_watch
+    h_eq "status line with exit 2: one webhook" 1 "$(cnt curl)"
+    h_absent "status line with exit 2: no stash" "$S/$STASH_REL"
+    begin_case begin_stash_endfail '{"status":"row","row":{"id":"pl-0003"}}'
+    printf '%s\n' '{"status":"blocked","id":"vm-restore"}' > "$S/fix/end.json"
+    run_watch
+    h_eq "end blocked: one webhook" 1 "$(cnt curl)"
+    h_absent "end blocked: no stash" "$S/$STASH_REL"
+}
+
+# An older pass's stash never answers a later pass, and a dry run leaves it alone.
+case_begin_stash_old_cleared_dry_run_kept() {
+    begin_case begin_stash_old '{"status":"idle"}'
+    mkdir -p "$S/home/.cache"
+    printf '%s\n' '{"at":1,"line":"{\"status\":\"row\"}"}' > "$S/$STASH_REL"
+    run_watch
+    h_absent "old stash removed before begin" "$S/$STASH_REL"
+    begin_case begin_stash_dry '{"status":"record"}'
+    mkdir -p "$S/home/.cache"
+    printf '%s\n' '{"at":1,"line":"{\"status\":\"row\"}"}' > "$S/$STASH_REL"
+    run_watch --dry-run
+    h_exists "dry run: stash kept" "$S/$STASH_REL"
+}
+
+case_begin_handoff_foreign_decision_line() {
+    begin_case begin_foreign_line '{"status":"handoff","row":{"id":"pl-0007"}}'
+    mkdir -p "$S/automouse/queue"
+    printf '# pl-0007 hand fix\n' > "$S/automouse/queue/010-hand-fix-pl-0007.md"
+    run_watch
+    h_contains "foreign handoff: decision names the foreign work" "$(out)" "decision: no fire (begin: handoff, foreign work in flight for pl-0007)"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

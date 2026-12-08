@@ -1086,8 +1086,8 @@ def strip_truncation_hedge(body: str) -> tuple[str, int]:
 
     The Phase 2 writer sees a DIFF TRUNCATED note when the branch diff passes
     PR_COPY_DIFF_CAP and sometimes repeats it ("the summary covers only the files
-    shown because the diff was truncated"). The fidelity reviewer reads the full
-    diff and flags every such sentence as a false body claim. A sentence counts
+    shown because the diff was truncated"). The PR body has no truncation, so
+    every such sentence is a false body claim. A sentence counts
     when it holds a `truncat*` word, the word `diff` and a `_HEDGE_CUE_RE` phrase.
     The cues point at the copy itself ("this summary ... the files shown") or only
     announce the truncation, so a real change description about diff truncation

@@ -10,7 +10,7 @@ import (
 // TestTracePinnedPl0009FoulDrawSite pins the shooting-foul draw that the week
 // replay of rec-20261203-0613 reaches at day 1, game 0, draw 76. For every
 // combination of the and-one, 3pt and forced flags, resolveFoulAt must take
-// its first draw as a raw draw from sim.shootingFoulDraw (FUN_005c6100), and no
+// its first draw as a raw draw from sim.shootingFoulDraw (FUN_0047f5a0), and no
 // draw may come straight from resolveFoulAt, whose DrawSites key is gone.
 func TestTracePinnedPl0009FoulDrawSite(t *testing.T) {
 	values := make([]int, 64)
@@ -31,8 +31,8 @@ func TestTracePinnedPl0009FoulDrawSite(t *testing.T) {
 				if len(d) == 0 {
 					t.Fatalf("andOne=%v threePt=%v forced=%v: no draw taken", andOne, threePt, forced)
 				}
-				if got := d[0]; got.API != "raw" || got.Value != values[0] || got.Caller != "sim.shootingFoulDraw" || DrawSites[got.Caller] != "FUN_005c6100" {
-					t.Fatalf("andOne=%v threePt=%v forced=%v: first draw = %+v, want raw %d from sim.shootingFoulDraw (FUN_005c6100)", andOne, threePt, forced, got, values[0])
+				if got := d[0]; got.API != "raw" || got.Value != values[0] || got.Caller != "sim.shootingFoulDraw" || DrawSites[got.Caller] != "FUN_0047f5a0" {
+					t.Fatalf("andOne=%v threePt=%v forced=%v: first draw = %+v, want raw %d from sim.shootingFoulDraw (FUN_0047f5a0)", andOne, threePt, forced, got, values[0])
 				}
 				for j, dr := range d {
 					if dr.Caller == "sim.(*gameState).resolveFoulAt" {

@@ -128,6 +128,11 @@ type gameState struct {
 	// 3-point attempts share it. fieldGoalMade reads and updates it.
 	shotVariety map[int]*shotVarietyRow
 
+	// subLadder is the pre-game substitution ladder that FUN_004cfa50 builds
+	// (buildSubLadder), in JSB's record layout. It is nil until the build
+	// runs. The substitution sweep will read it.
+	subLadder *subLadder
+
 	// drbPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==
 	// possDRB) or on the game-start arm (prev == possGameStart) THIS iteration

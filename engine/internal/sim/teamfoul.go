@@ -30,7 +30,7 @@ func isShootingFoul(draw float64, andOne, threePt, forced bool) bool {
 }
 
 // shootingFoulDraw makes the uniform draw isShootingFoul tests. Its one draw
-// comes from FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under
+// comes from FUN_0047f5a0 and reads r.Raw(), so a replay logs api "raw" under
 // the wrapper label the JSB draw log uses. The draw is scaled to [0, 1) as
 // raw × 1/32768.
 func shootingFoulDraw(r *rng.RNG) float64 {

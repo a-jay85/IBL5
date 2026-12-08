@@ -213,6 +213,10 @@ class DepthChartController implements DepthChartControllerInterface
      * re-renders with the user's last submitted values after a validation
      * failure, not the stale DB values.
      *
+     * A traded player's row keeps his old team's dc_* values here on purpose.
+     * The GM sees them before submitting, and the submit stamps dc_teamid.
+     * Readers with no GM review step mask them through StaleDepthChartSql (backlog#2124).
+     *
      * @param list<PlayerRow> $playersResult
      * @param array<int, array{dc_pg_depth: int, dc_sg_depth: int, dc_sf_depth: int, dc_pf_depth: int, dc_c_depth: int, dc_can_play_in_game: int, dc_minutes: int}> $override
      * @return list<PlayerRow>

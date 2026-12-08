@@ -28,6 +28,9 @@ final class EngineBundleRepository extends \Database\BaseMysqliRepository implem
      * differs from teamid). Mirrors PlrDepthChartSelector::unsubmitted(), so the
      * engine and the JSB export read a traded player's chart the same way.
      * testStaleMaskMatchesPlrDepthChartSelectorUnsubmitted pins the two together.
+     * That holds only for a charted team. chartedByPid() leaves every row of an
+     * uncharted team out of the export, so JSB keeps its own values for those
+     * players, while the engine reads their stale rows as STALE_DC_VALUES.
      */
     private const STALE_DC_VALUES = [
         'dc_minutes' => 0,

@@ -29,7 +29,8 @@ Backlog issue 1621 collected review occurrences where a doc named a method or he
 - Positive: the gate catches a name that lives on only in a comment.
 - Negative: a stale name that is still a plain code word, such as a string or a variable, passes.
 - Negative: four of the five backlog occurrences cannot fail any name-existence check: unbackticked prose (occurrence 1), prose column names, wrong arity of a real helper, and a real function that only tests call. The fixtures pin all four as known passes, with the reason beside each in `bin/fixtures/docs-symbol-refs/occurrences/SOURCES.txt`.
-- Negative: the stripper does not parse PHP heredocs. That gap can only keep extra words, so it never adds a false failure.
+- Positive: the PHP stripper copies inline HTML outside `<?php`, and heredoc and nowdoc bodies, as is. An apostrophe there cannot open a fake string that turns a later real string into a comment opener and hides real code.
+- Negative: the stripper is still a hand-written scanner. A PHP construct it does not model can keep extra words, which only lets a stale name pass.
 
 ## References
 

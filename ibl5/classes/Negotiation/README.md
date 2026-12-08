@@ -153,8 +153,8 @@ MAX_RAISE_PERCENTAGE = 0.1 // 10% max annual raise
 **Key Methods**:
 - `processNegotiation(int $playerID, string $userTeamName, string $prefix): string`
 - `getTeamFactors(string $teamName, string $playerPosition, int $playerID): array`
-- `getPositionSalaryCommitment(string $teamName, string $position, int $excludePlayerID): int`
-- `getTeamCapSpaceNextSeason(string $teamName): int`
+- `NegotiationRepository::getPositionSalaryCommitment(string $teamName, string $position, int $excludePlayerID): int` (called through `$this->repository`)
+- `NegotiationRepository::getTeamCapSpaceNextSeason(string $teamName): int` (called through `$this->repository`)
 - `ContractRules::getMaxContractSalary(int $experience): int`
 
 **Database Optimization**:

@@ -21,7 +21,7 @@
 # not part of the code corpus, so they cannot vouch for a name.
 #
 # An intentional placeholder carries `<!-- symref-ok: <reason, 15+ chars> -->`
-# on its line, or on the line directly above a php fence. A shorter reason
+# on its line, or alone on the line directly above a php fence. A shorter reason
 # prints a note and the line is still scanned.
 #
 # Whole-tree, read-only, no network. Reads tracked files through `git ls-files`.
@@ -39,16 +39,18 @@ import sys
 
 MARKER_MIN_LEN = 15
 GHIDRA_RE = re.compile(r'^FUN_[0-9A-Fa-f]+$')
-EXCLUDED_DOC_RE = re.compile(r'(^|/)(archive|\.archive|decisions|fixtures|node_modules)/|^ibl5/migrations/|^\.claude/skills/modern-web-guidance/|HISTORY|AUDIT|_SUMMARY|REFACTORING|REVIEW|audit')
+EXCLUDED_DOC_RE = re.compile(r'(^|/)(archive|\.archive|decisions|fixtures|node_modules)/|^ibl5/migrations/|^\.claude/skills/modern-web-guidance/|HISTORY|AUDIT|_SUMMARY|REFACTORING|REVIEW|[-_]audit(\.md$|[-_])')
 CORPUS_EXCLUDE_RE = re.compile(r'^bin/(check|test-check)-docs-symbol-refs$|^bin/fixtures/docs-symbol-refs/|\.md$')
-PHP_FENCE_RE = re.compile(r'^\s*(```|~~~)\s*php\b', re.I)
+PHP_FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*php\b', re.I)
 CODE_SPAN_RE = re.compile(r'`([^`\n]+)`')
 INLINE_REF_RE = re.compile(r'(?:::|->)\s*([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\s*\(')
 FENCED_REF_RE = re.compile(r'(?:->|::)\s*([A-Za-z_]\w*)\s*\(')
 DECL_RE = re.compile(r'\bfunction\s+&?\s*([A-Za-z_]\w*)')
 MARKER_RE = re.compile(r'<!--\s*symref-ok:\s*(.*?)\s*-->')
 WORD_RE = re.compile(r'[A-Za-z_]\w*')
-FENCE_RE = re.compile(r'^\s*(```|~~~)')
+FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})')
+PHP_OPEN_RE = re.compile(r'<\?(?:php\b|=)', re.I)
+HEREDOC_RE = re.compile(r'<<<[ \t]*([\'"]?)([A-Za-z_]\w*)\1[ \t]*\r?\n')
 EXT_STYLE = {
     '.php': 'php', '.phtml': 'php',
     '.js': 'c', '.mjs': 'c', '.cjs': 'c', '.ts': 'c', '.tsx': 'c', '.go': 'c', '.css': 'c', '.scss': 'c',
@@ -104,16 +106,34 @@ def blank(segment):
     return re.sub(r'[^\n]', ' ', segment)
 
 
-def strip_comments(text, style):
-    """Turn comment characters into spaces, keeping newlines and string text."""
+def line_comment_end(text, i, style):
+    """Index where a `//` or `#` comment starting at i ends. In PHP, `?>` ends it too."""
+    end = text.find('\n', i)
+    end = len(text) if end < 0 else end
+    if style == 'php':
+        close = text.find('?>', i, end)
+        if close >= 0:
+            end = close
+    return end
+
+
+def strip_comments(text, style, php_open=False):
+    """Turn comment characters into spaces, keeping newlines and string text.
+
+    A PHP file starts as inline HTML, which is copied as is up to the first
+    `<?php` or `<?=`. `?>` goes back to inline HTML. Heredoc and nowdoc bodies
+    are copied as is. A php fence in a doc passes php_open=True, because a
+    snippet rarely opens with `<?php`.
+    """
     if style is None:
         return text
+    in_php = php_open
     if style == 'c':
         quote_chars = '\'"`'
         special_re = re.compile(r'[\'"`/]')
     elif style == 'php':
         quote_chars = '\'"'
-        special_re = re.compile(r'[\'"/#]')
+        special_re = re.compile(r'[\'"/#<?]')
     else:
         quote_chars = '\'"'
         special_re = re.compile(r'[\'"#]')
@@ -121,6 +141,15 @@ def strip_comments(text, style):
     n = len(text)
     i = 0
     while i < n:
+        if style == 'php' and not in_php:
+            m = PHP_OPEN_RE.search(text, i)
+            if m is None:
+                out.append(text[i:])
+                break
+            out.append(text[i:m.end()])
+            i = m.end()
+            in_php = True
+            continue
         m = special_re.search(text, i)
         if m is None:
             out.append(text[i:])
@@ -146,11 +175,25 @@ def strip_comments(text, style):
             out.append(text[i:j])
             i = j
             continue
-        if ch == '/':
+        if ch == '<':
+            hm = HEREDOC_RE.match(text, i)
+            if hm:
+                close_re = re.compile(r'^[ \t]*' + re.escape(hm.group(2)) + r'\b', re.M)
+                cm = close_re.search(text, hm.end())
+                end = n if cm is None else cm.end()
+                out.append(text[i:end])
+                i = end
+                continue
+        elif ch == '?':
+            if text[i + 1:i + 2] == '>':
+                out.append('?>')
+                i += 2
+                in_php = False
+                continue
+        elif ch == '/':
             nxt = text[i + 1:i + 2]
             if nxt == '/':
-                end = text.find('\n', i)
-                end = n if end < 0 else end
+                end = line_comment_end(text, i, style)
                 out.append(blank(text[i:end]))
                 i = end
                 continue
@@ -166,8 +209,7 @@ def strip_comments(text, style):
             else:
                 opens = i == 0 or text[i - 1].isspace()
             if opens:
-                end = text.find('\n', i)
-                end = n if end < 0 else end
+                end = line_comment_end(text, i, style)
                 out.append(blank(text[i:end]))
                 i = end
                 continue
@@ -181,9 +223,16 @@ def marker_ok(line):
     return bool(m and len(m.group(1)) >= MARKER_MIN_LEN)
 
 
-def is_closer(line, fence_char):
+def is_closer(line, fence):
+    # A closer uses the opener's character and is at least as long (CommonMark).
     s = line.strip()
-    return len(s) >= 3 and s == fence_char * len(s)
+    return len(s) >= len(fence) and s == fence[0] * len(s)
+
+
+def marker_alone(line):
+    # A marker excuses a php fence only when it is the whole line above it.
+    m = MARKER_RE.fullmatch(line.strip())
+    return bool(m and len(m.group(1)) >= MARKER_MIN_LEN)
 
 
 def check_name(path, lineno, name, known, findings):
@@ -202,18 +251,18 @@ def scan_doc(path, text, known, findings, notes):
         fm = FENCE_RE.match(line)
         if fm:
             open_idx = i
-            fence_char = fm.group(1)[0]
+            fence = fm.group(1)
             close_idx = open_idx + 1
-            while close_idx < n and not is_closer(lines[close_idx], fence_char):
+            while close_idx < n and not is_closer(lines[close_idx], fence):
                 close_idx += 1
             i = close_idx + 1
             if not PHP_FENCE_RE.match(line):
                 continue
             prev = lines[open_idx - 1] if open_idx > 0 else ''
-            if marker_ok(prev):
+            if marker_alone(prev):
                 continue
             block = '\n'.join(lines[open_idx + 1:close_idx])
-            stripped = strip_comments(block, 'php')
+            stripped = strip_comments(block, 'php', php_open=True)
             declared = set(d.lower() for d in DECL_RE.findall(stripped))
             for offset, sline in enumerate(stripped.split('\n')):
                 refs = FENCED_REF_RE.findall(sline)
@@ -305,7 +354,7 @@ def main():
         print("%s:%d: unknown symbol '%s' (no use outside comments in tracked code)" % (path, lineno, name))
     if findings:
         print('check-docs-symbol-refs: %d unknown symbol reference(s). Fix the name, or mark an intentional '
-              'placeholder with <!-- symref-ok: <reason, 15+ chars> --> on the line, or on the line directly '
+              'placeholder with <!-- symref-ok: <reason, 15+ chars> --> on the line, or alone on the line directly '
               'above a php fence.' % len(findings))
     sys.exit(1 if findings else 0)
 

@@ -30,7 +30,9 @@ occ5_existing_function_passes inline_static_ref_unknown_fails case_insensitive_m
 marker_inline_valid_passes marker_short_reason_fails fence_marker_exempts_block
 fence_marker_blank_gap_fails fence_declared_name_passes ghidra_label_skipped ghidra_near_miss_fails
 excluded_doc_paths_pass near_miss_doc_path_fails non_php_fence_skipped
-self_script_excluded_from_corpus usage_unknown_flag usage_root_missing_value usage_root_not_toplevel"
+self_script_excluded_from_corpus php_inline_html_apostrophe_keeps_code php_heredoc_apostrophe_keeps_code
+long_fence_inner_short_fence_scanned long_text_fence_keeps_prose_in_step prose_marker_does_not_exempt_fence
+security_audit_skill_scanned dated_audit_doc_excluded usage_unknown_flag usage_root_missing_value usage_root_not_toplevel"
 
 repo=""
 CASE=""
@@ -245,6 +247,83 @@ case_self_script_excluded_from_corpus() {
     printf '#!/usr/bin/env bash\nghostSelfName() { :; }\n' >"$repo/bin/check-docs-symbol-refs"
     write_doc docs/a.md '`ghostSelfName()`'
     gate_case 1 ghostSelfName
+}
+
+case_php_inline_html_apostrophe_keeps_code() {
+    # The apostrophe in inline HTML must not open a string that turns '/*.md' into a comment.
+    new_repo "$CASE"
+    mkdir -p "$repo/views"
+    cat >"$repo/views/page.php" <<'EOF'
+<p>Don't panic</p>
+<?php
+$glob = '/*.md'; realAfterHtml();
+EOF
+    write_doc docs/a.md '`realAfterHtml()`'
+    gate_case 0
+}
+
+case_php_heredoc_apostrophe_keeps_code() {
+    new_repo "$CASE"
+    mkdir -p "$repo/views"
+    cat >"$repo/views/mail.php" <<'EOF'
+<?php
+$body = <<<EOT
+Don't reply
+EOT;
+$glob = '/*.md'; realAfterHeredoc();
+EOF
+    write_doc docs/a.md '`realAfterHeredoc()`'
+    gate_case 0
+}
+
+case_long_fence_inner_short_fence_scanned() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+````php
+$x->ghostA();
+```
+$x->ghostB();
+```
+````
+EOF
+    gate_case 1 ghostA ghostB
+}
+
+case_long_text_fence_keeps_prose_in_step() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+````text
+a lone inner ``` line, as in a doc that shows how to close a fence:
+```
+````
+
+Prose cites `ghostInsideRegion()`.
+EOF
+    gate_case 1 ghostInsideRegion
+}
+
+case_prose_marker_does_not_exempt_fence() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+Prefer `onQuery()` when calling `countX()`: <!-- symref-ok: placeholder method names -->
+```php
+$x->ghostMockApi();
+```
+EOF
+    gate_case 1 ghostMockApi
+}
+
+case_security_audit_skill_scanned() {
+    new_repo "$CASE"
+    write_doc .claude/skills/security-audit/SKILL.md '`ghostName()`'
+    gate_case 1 ghostName
+}
+
+case_dated_audit_doc_excluded() {
+    new_repo "$CASE"
+    write_doc docs/sql-injection-audit-2026-09-22.md '`ghostName()`'
+    write_doc engine/docs/team-offense-dispersion-audit.md '`ghostName()`'
+    gate_case 0
 }
 
 case_usage_unknown_flag() {

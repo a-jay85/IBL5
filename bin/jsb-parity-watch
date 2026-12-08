@@ -956,6 +956,41 @@ fire_webhook() {
     log "webhook POST ok (HTTP $code) reasons=$reasons"
 }
 
+# begin_gate: run the loop's begin before an end-of-main fire. Sets BEGIN_FIRE=1 when
+# the pass must POST and BEGIN_FIRE=0 when begin settled it with no model run.
+# Called as a plain command, so set -e and the ERR trap stay live inside it.
+begin_gate() {
+    local id
+    BEGIN_FIRE=1
+    if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would run parity begin, then fire on a model status"; return 0; fi
+    if ! begin_lock_take; then
+        log "begin: busy (another watcher pass holds $BEGIN_LOCK); no action taken"
+        BEGIN_FIRE=0; return 0
+    fi
+    trap 'begin_cleanup' EXIT
+    pl_call begin --ibl5 "$MAIN_WT"
+    if [ "$PL_STATUS" = row ]; then ROW_HELD=1; fi
+    begin_log begin "$PL_STATUS"
+    case "$PL_STATUS" in
+        row)
+            ROW_HELD=0
+            pl_call end --ibl5 "$MAIN_WT" # before the POST
+            begin_log end "$PL_STATUS"; return 0 ;;
+        waiting|idle|overlap|day-pr-fired|port-launched)
+            wait_note "begin:$PL_STATUS" "JSB parity: begin returned $PL_STATUS. No model run fired; will retry by itself."
+            BEGIN_FIRE=0; return 0 ;;
+        handoff)
+            if jq -e 'has("stuck")' <<< "$PL_LINE" >/dev/null 2>&1; then return 0; fi
+            id=$(jq -r '.row.id // empty' <<< "$PL_LINE" 2>/dev/null) || id=""
+            if [ -z "$id" ]; then return 0; fi
+            pl_call port --ibl5 "$MAIN_WT" --row "$id"
+            begin_log port "$PL_STATUS"
+            if [ "$PL_STATUS" = port-launched ]; then BEGIN_FIRE=0; fi
+            return 0 ;;
+    esac
+    return 0  # every other status, a crash or non-JSON: fire
+}
+
 main() {
     local lockdir ledger inflight captures rows recording id slug kind out verdict action reason fact key msg route waits last_fp="" last_at=0 last_extra=""
 
@@ -1093,6 +1128,11 @@ main() {
     if [ "$fp" = "$last_fp" ] && ! owner_blocked && [ $((NOW - last_at)) -lt "$REFIRE_S" ]; then
         echo "decision: fire suppressed (unchanged state, last fire $((NOW - last_at))s ago)"
         wait_note "unchanged:$fp" "JSB parity: nothing changed since the last run. No model run fired; will retry on a change or in 6 h."
+        return 0
+    fi
+    begin_gate
+    if [ "$BEGIN_FIRE" = 0 ]; then
+        echo "decision: no fire (begin: ${PL_STATUS:-busy})"
         return 0
     fi
     echo "decision: fire ($FIRE_REASONS)"

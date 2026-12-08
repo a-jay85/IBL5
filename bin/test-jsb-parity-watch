@@ -2147,6 +2147,263 @@ case_setup_plist_path_covers_python3() {
     h_contains "plist PATH has /usr/bin" "$(out)" ":/usr/bin:"
 }
 
+# --- Begin gate cases ----------------------------------------------------------------
+
+# begin_case <name> <begin-json>: a sandbox whose pass reaches the end-of-main fire,
+# with the stub loop answering begin with <begin-json>.
+begin_case() {
+    sandbox "$1"
+    ledger "pl-0001:pinned:jsb-port-pl-0001" "pl-0002:pinned:"
+    printf '%s\n' "$2" > "$S/fix/begin.json"
+}
+
+# begin_lock_held <pid> <mtime-epoch>: pre-create the watcher's begin mutex.
+begin_lock_held() {
+    mkdir -p "$S/home/.cache/jsb-parity-begin.lock"
+    printf '%s\n' "$1" > "$S/home/.cache/jsb-parity-begin.lock/pid"
+    touch_at "$2" "$S/home/.cache/jsb-parity-begin.lock/pid"
+}
+
+case_begin_no_model_status_no_post() {
+    local st n=0
+    for st in waiting idle overlap day-pr-fired port-launched; do
+        n=$((n + 1))
+        begin_case "begin_nomodel-$n" "{\"status\":\"$st\"}"
+        run_watch
+        h_eq "$st: no webhook" 0 "$(cnt curl)"
+        h_absent "$st: no fingerprint written" "$S/home/.cache/jsb-parity-watch.last"
+        h_contains "$st: decision line" "$(out)" "decision: no fire (begin: $st)"
+    done
+}
+
+case_begin_model_status_posts() {
+    local st n=0
+    for st in route-pending route-needed route-retry blocked record "done" mystery "idle "; do
+        n=$((n + 1))
+        begin_case "begin_model-$n" "{\"status\":\"$st\"}"
+        run_watch
+        h_eq "[$st]: one webhook" 1 "$(cnt curl)"
+        h_exists "[$st]: fingerprint written" "$S/home/.cache/jsb-parity-watch.last"
+    done
+}
+
+case_begin_handoff_runs_port_no_post() {
+    local line
+    begin_case begin_handoff '{"status":"handoff","row":{"id":"pl-0007"}}'
+    run_watch
+    line=$(sed -n 2p "$S/log/pl.argv")
+    h_eq "handoff: second loop call is port" "port|--ibl5|" "${line:0:12}"
+    h_contains "handoff: port names the row" "$line" "|--row|pl-0007|"
+    h_eq "handoff: no webhook" 0 "$(cnt curl)"
+}
+
+case_begin_handoff_stuck_posts() {
+    local stuck n=0
+    for stuck in '{"case":"trace-missing"}' null; do
+        n=$((n + 1))
+        begin_case "begin_stuck-$n" "{\"status\":\"handoff\",\"row\":{\"id\":\"pl-0007\"},\"stuck\":$stuck}"
+        run_watch
+        h_eq "stuck $stuck: one webhook" 1 "$(cnt curl)"
+        h_not_contains "stuck $stuck: no port" "$(slurp "$S/log/pl.argv")" "port|"
+    done
+}
+
+case_begin_handoff_port_failure_posts() {
+    local handoff='{"status":"handoff","row":{"id":"pl-0007"}}'
+    begin_case begin_portfail-1 "$handoff"
+    printf '%s\n' '{"status":"blocked","id":"port-fire-failed:pl-0007"}' > "$S/fix/port.json"
+    run_watch
+    h_eq "port blocked: one webhook" 1 "$(cnt curl)"
+    begin_case begin_portfail-2 "$handoff"
+    printf 'oops\n' > "$S/fix/port.json"
+    run_watch
+    h_eq "port non-JSON: one webhook" 1 "$(cnt curl)"
+    begin_case begin_portfail-3 "$handoff"
+    printf '%s\n' '{"status":"port-launched"}' > "$S/fix/port.json"
+    printf '3\n' > "$S/fix/port-exit"
+    run_watch
+    h_eq "port exit 3: one webhook" 1 "$(cnt curl)"
+}
+
+# begin_crashed <label>: the pass survived a broken begin and still woke the model.
+begin_crashed() {
+    rc_is "$1: exit 0" 0
+    h_eq "$1: one webhook" 1 "$(cnt curl)"
+    h_contains "$1: logged as a crash" "$(out)" "begin: crash"
+}
+
+case_begin_crash_or_garbage_posts() {
+    local body n=0
+    begin_case begin_crash-0 ""
+    : > "$S/fix/begin.json"
+    printf '1\n' > "$S/fix/begin-exit"
+    run_watch
+    begin_crashed "empty output, exit 1"
+    for body in 'not json' '[]' '{"status":5}'; do
+        n=$((n + 1))
+        begin_case "begin_crash-$n" "$body"
+        run_watch
+        begin_crashed "$body"
+    done
+    begin_case begin_crash-exit2 '{"status":"idle"}'
+    printf '2\n' > "$S/fix/begin-exit"
+    run_watch
+    begin_crashed "idle line, exit 2"
+}
+
+case_begin_row_runs_end_then_posts() {
+    begin_case begin_row '{"status":"row","row":{"id":"pl-0003"}}'
+    run_watch
+    h_eq "row: begin, end, then POST" $'begin\nend\ncurl' "$(slurp "$S/log/timeline")"
+}
+
+case_begin_row_end_blocked_posts() {
+    begin_case begin_row_blocked '{"status":"row","row":{"id":"pl-0003"}}'
+    printf '%s\n' '{"status":"blocked","id":"vm-restore"}' > "$S/fix/end.json"
+    run_watch
+    h_eq "row, end blocked: one webhook" 1 "$(cnt curl)"
+}
+
+case_begin_row_end_runs_on_error_exit() {
+    begin_case begin_row_error '{"status":"row","row":{"id":"pl-0003"}}'
+    # A directory where the TSV goes makes begin_log fail inside the gate.
+    mkdir -p "$S/home/.cache/jsb-parity-begin.tsv"
+    run_watch
+    rc_is "error after row: exit 0" 0
+    h_contains "error after row: end still ran" "$(slurp "$S/log/pl.argv")" "end|"
+    h_eq "error after row: no webhook" 0 "$(cnt curl)"
+    h_absent "error after row: mutex freed" "$S/home/.cache/jsb-parity-begin.lock"
+}
+
+case_begin_status_logged() {
+    local tsv
+    begin_case begin_logged '{"status":"idle"}'
+    run_watch
+    tsv="$S/home/.cache/jsb-parity-begin.tsv"
+    h_contains "idle: watcher log line" "$(out)" "begin: idle rc=0"
+    h_exists "idle: TSV written" "$tsv"
+    h_eq "idle: one TSV row, status in field 3" "idle" "$(awk -F'\t' '{print $3}' "$tsv" 2>/dev/null)"
+}
+
+case_begin_mutex_busy_no_post() {
+    begin_case begin_busy '{"status":"blocked"}'
+    begin_lock_held "$$" "$BASE"
+    run_watch
+    h_eq "busy: no webhook" 0 "$(cnt curl)"
+    h_absent "busy: no loop call" "$S/log/pl.argv"
+    h_contains "busy: says so" "$(out)" "begin: busy"
+    h_exists "busy: the holder keeps its lock" "$S/home/.cache/jsb-parity-begin.lock"
+}
+
+case_begin_mutex_stale_reclaimed() {
+    begin_case begin_stale-dead '{"status":"blocked"}'
+    begin_lock_held "$(sh -c 'echo $$')" "$BASE"
+    run_watch
+    h_contains "dead holder: begin runs" "$(slurp "$S/log/pl.argv")" "begin|"
+    begin_case begin_stale-old '{"status":"blocked"}'
+    begin_lock_held "$$" "$((BASE - 3610))"
+    run_watch
+    h_contains "holder aged 3610 s: begin runs" "$(slurp "$S/log/pl.argv")" "begin|"
+    begin_case begin_stale-young '{"status":"blocked"}'
+    begin_lock_held "$$" "$((BASE - 3590))"
+    run_watch
+    h_contains "holder aged 3590 s: busy" "$(out)" "begin: busy"
+    h_eq "holder aged 3590 s: no webhook" 0 "$(cnt curl)"
+}
+
+case_begin_mutex_lying_mkdir_one_owner() {
+    begin_case begin_lying '{"status":"blocked"}'
+    ( . "$REPO/bin/lib/claim-file.sh" && claim_file_lying_mkdir_stub "$S/stub" )
+    h_exists "lying mkdir: stub in place" "$S/stub/mkdir"
+    begin_lock_held "$$" "$BASE"
+    run_watch
+    h_eq "lying mkdir: no webhook" 0 "$(cnt curl)"
+    h_absent "lying mkdir: no loop call" "$S/log/pl.argv"
+}
+
+case_begin_mutex_released_after_pass() {
+    begin_case begin_release '{"status":"blocked"}'
+    run_watch
+    h_eq "released: one webhook" 1 "$(cnt curl)"
+    h_absent "released: mutex gone after the pass" "$S/home/.cache/jsb-parity-begin.lock"
+}
+
+case_begin_dry_run_runs_nothing() {
+    begin_case begin_dry '{"status":"blocked"}'
+    run_watch --dry-run
+    h_absent "dry run: no loop call" "$S/log/pl.argv"
+    h_eq "dry run: no webhook" 0 "$(cnt curl)"
+    h_contains "dry run: says what it would do" "$(out)" "dry-run: would run parity begin"
+}
+
+case_begin_suppressed_pass_skips_begin() {
+    sandbox begin_suppressed
+    ledger "pl-0001:pinned:"
+    run_watch
+    NOW=$((BASE + 21599)) run_watch
+    h_contains "second pass is suppressed" "$(out)" "fire suppressed"
+    h_eq "one begin across both passes" 1 "$(grep -c '^begin|' "$S/log/pl.argv")"
+}
+
+case_begin_day_pr_wake_not_gated() {
+    sandbox begin_day_pr
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
+    printf '%s\n' '{"status":"waiting","reason":"day-pr-open"}' > "$S/fix/begin.json"
+    run_watch
+    h_contains "day-PR wake still posts" "$(slurp "$S/log/curl.argv")" "day-pr-checks-failed"
+}
+
+case_begin_route_wake_not_gated() {
+    route_sandbox begin_route_wake
+    std_route "$FIRED" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    printf '%s\n' '{"status":"idle"}' > "$S/fix/begin.json"
+    run_watch
+    h_eq "route wake: one webhook" 1 "$(cnt curl)"
+    h_not_contains "route wake: no begin" "$(slurp "$S/log/pl.argv")" "begin|"
+}
+
+case_begin_route_dm_unaffected() {
+    route_sandbox begin_route_dm
+    std_route $((BASE - 86400)) 1 "$R_PAUSED"
+    printf '%s\n' '{"status":"idle"}' > "$S/fix/begin.json"
+    run_watch
+    run_watch
+    h_eq "route DM: one DM across two runs" 1 "$(cnt discord-dm)"
+    h_not_contains "route DM: no begin" "$(slurp "$S/log/pl.argv")" "begin|"
+}
+
+# The line the real loop printed on 2026-12-08 with every row parked.
+case_begin_captured_idle_no_post() {
+    begin_case begin_captured '{"status":"idle","reason":"all-parked","id":"all-parked:row-held:pl-0011"}'
+    run_watch
+    h_eq "captured idle line: no webhook" 0 "$(cnt curl)"
+    h_contains "captured idle line: logged" "$(out)" "begin: idle rc=0"
+}
+
+# launchd hands the job HOME and PATH only, so the watcher must reach begin with those.
+case_begin_launchd_env_minimal() {
+    local job_path
+    begin_case launchd_env '{"status":"idle"}'
+    job_path=$(. "$REPO/bin/lib/launchd-sched.sh" && printf '%s' "$LSCHED_JOB_PATH")
+    env -i HOME="$S/home" PATH="$S/stub:$job_path" TZ=UTC JSB_STUB_DIR="$S" \
+        JSB_WATCH_ROUTE_REGISTER="$S/stub/route-register" \
+        JSB_WATCH_PARITY_DIR="$S/parity" \
+        JSB_WATCH_BIN="$S/bin" \
+        JSB_WATCH_PLANNOW_DIR="$S/plannow" \
+        JSB_WATCH_AUTOMOUSE_DIR="$S/automouse" \
+        JSB_WATCH_ROUTE_VERDICT="$S/cache/route-verdict.json" \
+        JSB_WATCH_NOW="$BASE" \
+        JSB_PARITY_INTEGRATION_WT="$S/integ" \
+        "$REPO/bin/jsb-parity-watch" > "$S/out" 2> "$S/err"
+    printf '%s\n' "$?" > "$S/rc"
+    rc_is "launchd env: exit 0" 0
+    h_contains "launchd env: begin reached" "$(out)" "begin: idle"
+    h_eq "launchd env: no webhook" 0 "$(cnt curl)"
+}
+
 # --- Dispatch ------------------------------------------------------------------------
 
 ALL_CASES=""

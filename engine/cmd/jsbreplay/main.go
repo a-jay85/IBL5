@@ -115,6 +115,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	plrPath := fs.String("plr", "", "JSB .plr roster file")
 	schPath := fs.String("sch", "", "JSB .sch schedule (default: the .sch beside -plr)")
+	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes is 0)")
 	scoPre := fs.String("sco-pre", "", ".sco before the day")
 	scoPost := fs.String("sco-post", "", ".sco after the day")
 	replayPath := fs.String("replay", "", "jsb-replay/1 draw file")
@@ -153,14 +154,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
-	if err := replayDay(*plrPath, *schPath, *scoPre, *scoPost, *replayPath, *outDir); err != nil {
+	if err := replayDay(*plrPath, *schPath, *plbPath, *scoPre, *scoPost, *replayPath, *outDir); err != nil {
 		warn("%v", err)
 		return exitInput
 	}
 	return exitOK
 }
 
-func replayDay(plrPath, schPath, scoPre, scoPost, replayPath, outDir string) error {
+func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir string) error {
 	rf, err := readReplay(replayPath)
 	if err != nil {
 		return err
@@ -184,7 +185,13 @@ func replayDay(plrPath, schPath, scoPre, scoPost, replayPath, outDir string) err
 	if err != nil {
 		return err
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{})
+	var opts backup.AssembleOptions
+	if plbPath != "" {
+		if opts.Minutes, err = readPlb(plbPath); err != nil {
+			return err
+		}
+	}
+	b, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
 	}
@@ -430,6 +437,22 @@ func writeJSON(path string, v any) error {
 
 // readFile opens path and applies a backup reader, wrapping any error with
 // the path.
+// readPlb reads a .plb depth chart into the ordinal -> dc_minutes map
+// ToBundle takes. The sub ladder reads those minutes, so a replay without the
+// .plb builds a different ladder than JSB's.
+func readPlb(path string) (map[int]int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	m, err := backup.ReadPlb(f)
+	if err != nil {
+		return nil, fmt.Errorf("parse %q: %w", path, err)
+	}
+	return m, nil
+}
+
 func readFile[T any](path string, read func(io.Reader) ([]T, error)) ([]T, error) {
 	f, err := os.Open(path)
 	if err != nil {

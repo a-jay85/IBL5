@@ -58,22 +58,22 @@ type teamState struct {
 	roster      []bundle.Player
 	playerByPID map[int]bundle.Player
 
+	// sweeps counts the substitution sweeps that set this team's lineup.
+	sweeps int
+
 	// energy/minutes are keyed by PID for every eligible player (on court or
 	// bench). energy may go negative (drain is unfloored); minutes accumulates
-	// on-court seconds and is finalized into GameMIN at game end. fouledOut marks
-	// players who hit the 6th foul and can never re-enter. fouls is the live
-	// per-player personal-foul tally read by checkSubstitutions for foul-out /
-	// foul-trouble decisions — decision state kept live (like the score), NOT the
-	// output: the box GamePF is derived from EventFoul by aggregateBoxes. injured
-	// mirrors fouledOut: players hurt mid-game who can never re-enter (set by
-	// maybeInjure, read by checkSubstitutions for permanent removal). No
-	// games-missed is stored — EventInjury carries it and the Injuries slice
-	// derives from the event stream, so the boolean is all removal needs.
-	energy    map[int]float64
-	minutes   map[int]float64
-	fouledOut map[int]bool
-	injured   map[int]bool
-	fouls     map[int]int
+	// on-court seconds and is finalized into GameMIN at game end. fouls is the
+	// live per-player personal-foul tally the substitution sweep and the
+	// defender pick read. It is decision state kept live (like the score), NOT
+	// the output: the box GamePF is derived from EventFoul by aggregateBoxes.
+	// injured marks players hurt mid-game (set by maybeInjure); the sweep
+	// passes over them. No games-missed is stored — EventInjury carries it and
+	// the Injuries slice derives from the event stream.
+	energy  map[int]float64
+	minutes map[int]float64
+	injured map[int]bool
+	fouls   map[int]int
 	// teamFouls is the JSB 5.60 per-period team-foul count of fouls this team
 	// committed (J27). Zero at game start; playPeriod resets it every period.
 	teamFouls int
@@ -130,8 +130,12 @@ type gameState struct {
 
 	// subLadder is the pre-game substitution ladder that FUN_004cfa50 builds
 	// (buildSubLadder), in JSB's record layout. It is nil until the build
-	// runs. The substitution sweep will read it.
+	// runs. runSubSweep reads it.
 	subLadder *subLadder
+	// sweepTeams holds the visitor and the home team, the sweep's teams 1
+	// and 2. garbage is the blowout flag, which carries from sweep to sweep.
+	sweepTeams [2]*teamState
+	garbage    bool
 
 	// drbPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==

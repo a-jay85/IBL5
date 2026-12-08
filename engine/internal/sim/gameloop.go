@@ -91,6 +91,11 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	gs.posTwoPtPct = b.LeaguePosTwoPtPct
 	gs.ballHandlerTrace = opts.ballHandlerTrace
 
+	// JSB builds the substitution ladder once, before the tip. Every sweep
+	// reads it. The visitor is the sweep's team 1.
+	gs.sweepTeams = [2]*teamState{visitor, home}
+	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
+
 	// base_time is a per-game constant: baseTimeMid, the 13.0 clamp floor that
 	// captures pl-0018 and pl-0019 store on every call (tempo.go const block).
 	// This retired the ADR-0042 roster-dependent teamBaseTime stand-in.
@@ -127,11 +132,6 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
 		prevOutcome := periodOpeningOutcome(period)
 		for gs.clock > 0 {
-			// Dead-ball substitution sweep for both teams before the possession
-			// (foul-out / foul-trouble / fatigue). Zero RNG — see checkSubstitutions.
-			checkSubstitutions(offense, period, gs.clock, gs.emit)
-			checkSubstitutions(defense, period, gs.clock, gs.emit)
-
 			// One-iteration offset: prevOutcome going INTO possession() this
 			// iteration is what armed (or didn't) THIS possession's fast break —
 			// so it's also what governs THIS possession's step class, drawn
@@ -221,7 +221,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		// JSB runs the substitution sweep when a period ends, right after the
 		// last step draw. The period and clock already read the next period's
 		// start. It runs after period 4 even when the game ends there.
-		subSweepDraws(r, gameElapsedSeconds(period+1, periodStartSeconds(period+1)))
+		gs.runSubSweep(period+1, periodStartSeconds(period+1))
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
 	}
 

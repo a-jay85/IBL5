@@ -436,7 +436,7 @@ func TestReplayDayInputErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := replayDay(filepath.Join(dir, "nope.plr"), "", sco, c.scoPost, c.replay, dir)
+			err := replayDay(filepath.Join(dir, "nope.plr"), "", "", sco, c.scoPost, c.replay, dir)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}

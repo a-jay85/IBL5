@@ -17,9 +17,13 @@ const (
 // pl0025TextPad stands in for the three steal-text draws a steal adds.
 var pl0025TextPad = []int{0, 0, 0}
 
-// pl0025SweepDraws is the draw count of one substitution sweep at the replay's
-// game time (period 1, clock 500), which sits outside the mid-game window.
+// pl0025SweepDraws is the fewest draws one substitution sweep takes at the
+// replay's game time (period 1, clock 500), which sits outside the mid-game
+// window.
 const pl0025SweepDraws = subSweepSlots * subSweepSlotRolls
+
+// pl0025SweepPad is enough zero draws for two sweeps however many each takes.
+const pl0025SweepPad = 400
 
 type pl0025TurnoverIn struct {
 	Caller int     `json:"caller"`
@@ -96,27 +100,30 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 		// plain turnover adds one. pl-0025 logs none of them, so the replay
 		// pads them.
 		pathDraws := len(raws)
-		pad := append(append([]int(nil), pl0025TextPad...), make([]int, 2*pl0025SweepDraws)...)
+		pad := append(append([]int(nil), pl0025TextPad...), make([]int, pl0025SweepPad)...)
 		r, err := rng.NewReplay(append(append([]int(nil), raws...), pad...))
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		gs := &gameState{rng: r, period: 1, clock: 500}
+		gs := withLiveSweep(&gameState{rng: r, period: 1, clock: 500}, off, def)
 		stole := gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover)
-		want, tail := pathDraws, "sim.subSweepDraws"
+		want, tail, sweeps := pathDraws, "sim.subSweepRoll", 0
 		switch {
 		case stole:
 			want += len(pl0025TextPad)
 			tail = "sim.stealTextDraws"
 			stolen++
 		case fires:
-			want += 2 * pl0025SweepDraws
+			sweeps = 2
 		default:
-			want += pl0025SweepDraws
+			sweeps = 1
 		}
 		d := r.Draws()
-		if len(d) != want {
-			t.Fatalf("record %d: turnover path made %d draws, want %d", i, len(d), want)
+		if sweeps == 0 && len(d) != want || sweeps > 0 && len(d) < want+sweeps*pl0025SweepDraws {
+			t.Fatalf("record %d: turnover path made %d draws, want %d plus %d sweeps", i, len(d), want, sweeps)
+		}
+		if off.sweeps != sweeps || def.sweeps != sweeps {
+			t.Fatalf("record %d: %d and %d sweeps, want %d", i, off.sweeps, def.sweeps, sweeps)
 		}
 		for k, dr := range d {
 			if k < pathDraws {

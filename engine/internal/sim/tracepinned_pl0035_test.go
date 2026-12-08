@@ -167,8 +167,7 @@ var (
 // TestTracePinnedPl0035Sweep replays every capture record through subSweep
 // with the record's draws as the stream. On all records it asserts with exact
 // equality every draw's value, roll, team, slot, scale, taken flags and stream
-// index, the exit blowout flag and the cleared flag. It also checks the live
-// stand-in subSweepDraws never takes more draws than the port.
+// index, the exit blowout flag and the cleared flag.
 //
 // On a record with no tail it asserts the exit stage and lineup arrays
 // exactly. The swap and the bench scan take no draws, so the draw checks
@@ -265,14 +264,6 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		}
 		if want := out.Garbage == 1; res.Garbage != want {
 			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
-		}
-
-		live, err := rng.NewReplay(in.Rand)
-		if err != nil {
-			t.Fatalf("record %d: %v", i, err)
-		}
-		if n := subSweepDraws(live, el); n > len(in.Rand) {
-			t.Fatalf("record %d: live stand-in took %d draws, port took %d", i, n, len(in.Rand))
 		}
 
 		if sweepErr != nil {

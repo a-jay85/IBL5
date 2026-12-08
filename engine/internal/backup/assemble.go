@@ -735,6 +735,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		// the halftime reset read it. Bench recovery has no ceiling.
 		Stamina: tipoffEnergy(p.RealLifeGP, p.RealLifeMIN),
 
+		Pos:             p.Pos,
 		DCPGDepth:       p.PGDepth,
 		DCSGDepth:       p.SGDepth,
 		DCSFDepth:       p.SFDepth,

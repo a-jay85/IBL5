@@ -135,16 +135,23 @@ const (
 // after, and offensive-turnover 1.093 to 1.275 before and 1.058 to 1.240
 // after. The ranges overlap, so the fixture block's moves are mostly seed
 // noise, and only those two bands re-center on it.
+// Re-captured 2026-12-08: the pl-0035 live sweep replaced the fixed sweep
+// draws with the ported sweep, whose draw count varies with the players'
+// fouls and energy, and the fixture gained roster positions for the sub
+// ladder. Across six 200-game seed blocks, non-shooting spanned 0.723 to
+// 0.887 before and 0.760 to 0.905 after, and offensive-turnover 1.058 to
+// 1.350 before and 1.083 to 1.272 after. The ranges overlap, so the fixture
+// block's moves are seed noise, and only those two bands re-center on it.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.870, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.273, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.800, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.905, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.243, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.058, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.190, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

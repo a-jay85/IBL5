@@ -1,7 +1,5 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/rng"
-
 // Substitution sweep. JSB runs it right after the defender pick on every
 // foul, after the steal roll on a plain turnover, twice on an offensive foul,
 // and at every period end. The turnover path and the period end in this
@@ -12,12 +10,11 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // rest the starters.
 //
 // Row pl-0035 pins the flag here and the full per-slot choice in subsweep.go.
-// The live engine calls subSweepDraws, which takes only the draws that do not
-// depend on player state: the engine keeps no candidate ladder to feed
-// subSweep. See engine/docs/jsb-trace-capture.md.
+// Every call site runs the full sweep through runSubSweep (sublive.go).
 
 // subSweepSlots is the number of lineup slots the sweep walks: five per team,
-// with both teams on auto-sub, as every IBL team is.
+// with both teams on auto-sub, as every IBL team is. With subSweepSlotRolls
+// and subSweepMidGame it gives the fewest draws a sweep can take.
 const subSweepSlots = 2 * 5
 
 // subSweepSlotRolls is the number of draws every slot takes on every sweep:
@@ -46,29 +43,13 @@ func gameElapsedSeconds(period, clock int) int {
 // subSweepMidGame reports whether elapsed game seconds fall outside both the
 // windows where a slot can keep its period starter (240 seconds or less, and
 // 1380 to 1680) and the windows where it can take its backup (1200 to 1440,
-// and 2580 on). In the mid-game window every slot takes a sixth draw.
+// and 2580 on). In the mid-game window every slot takes at least a sixth
+// draw, the minutes roll.
 func subSweepMidGame(elapsed int) bool {
 	if elapsed <= 240 || (elapsed >= 1380 && elapsed <= 1680) {
 		return false
 	}
 	return (elapsed < 1200 || elapsed > 1440) && elapsed < 2580
-}
-
-// subSweepDraws takes the substitution sweep's draws that do not depend on
-// player state and returns how many it took: five per slot, plus a sixth per
-// slot in the mid-game window. Its draws come from FUN_005c6100 and read
-// r.Raw(), so a replay logs api "raw" under the wrapper label the JSB draw
-// log uses. Their values feed only the lineup choice, which is not ported, so
-// they are discarded.
-func subSweepDraws(r *rng.RNG, elapsed int) int {
-	n := subSweepSlotRolls
-	if subSweepMidGame(elapsed) {
-		n++
-	}
-	for i := 0; i < subSweepSlots*n; i++ {
-		r.Raw()
-	}
-	return subSweepSlots * n
 }
 
 // blowoutFlag returns the flag after one substitution sweep. prior is the flag

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -167,6 +168,11 @@ func rotationBundle() bundle.Bundle {
 		pid++
 		p := mkPlayer(pid, team, slot, fgp)
 		setDepthAt(&p, slot, depth)
+		// The sub ladder skips unnamed roster lines and ranks candidates by
+		// position and game-plan minutes, so each player carries all three.
+		p.Name = fmt.Sprintf("Player %d", pid)
+		p.Pos = [...]string{slotPG: "PG", slotSG: "SG", slotSF: "SF", slotPF: "PF", slotC: "C"}[slot]
+		p.DCMinutes = 36 - 12*(depth-1)
 		p.Foul = foul
 		p.Stamina = 40
 		// Real-mean shot-volume rates (composite ≈ 161) so the fixture runs at a
@@ -294,64 +300,39 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 	}
 }
 
-// --- matrix #17: a fouled-out player stops accruing minutes -----------------
+// --- matrix #17: a fouled-out player leaves the floor ----------------------
 //
-// rotationBundle's lone, foul-prone center (Foul=99, no backup) can never be
-// pulled for foul-trouble — it plays until it fouls out, then is removed for
-// good. Its minutes must stop short of a player who played the whole game. The
-// fixture has no other centers (starters/backups fill PG–PF only), so a box with
-// Pos=="C" IS one of the two lone C's.
-//
-// The seed is scanned deterministically rather than hardcoded: any RNG-shifting
-// engine change re-shuffles which seed forces the deep-tail 6-PF game, so the
-// test targets the invariant, not a particular seed. History of re-tunes: PR6's
-// per-turnover injury draws retired the historical seed 1988; the J23 base-time
-// re-center (step 14s → 13s) pushed the first qualifying seed past 200 and the
-// bound was raised 200 → 1000 (322 at baseTimeMid 13.8). The w4 shot-clock
-// foul-rescale port (jsb-shotclock-w4-foul-rescale) shifted it again: the first
-// center foul-out is now seed 318, a BUZZER foul-out where the C commits its 6th
-// on a near-final possession — its on-court seconds round to the same whole
-// GameMIN as the iron-man max, so it does not exercise the invariant. We
-// therefore require a foul-out that DEMONSTRABLY reduced minutes (GameMIN
-// strictly below the max); the first such seed is 573.
-// The pl-0028 tip-off port (jsb-port-pl-0028) flipped the start side and pushed
-// the first qualifying seed to 1216, so the bound was raised 1000 → 1500.
-// The pl-0025 opening-team fix swapped the start side again. The scan still
-// finds a qualifying seed under the 1500 bound.
-// The pl-0009 port moved the turnover path's offensive-foul draw to a raw draw,
-// which pushed the first qualifying seed to 1977, so the bound was raised
-// 1500 → 2500.
-// The pl-0036 port added three draws after every defensive rebounder pick,
-// which pushed the first qualifying seed to 3468, so the bound was raised
-// 2500 → 4000.
-//
-// Guard against a broken removal: if a fouled-out C kept playing it would log
-// GameMIN == max in every foul-out game, so no seed would ever qualify and the
-// scan would exhaust → t.Fatal. The strict reduction — not a mere tie — is the
-// proof that removal fired. (Stub-validated: disabling foul-out removal in
-// substitution.go makes this test fail, confirming the guard is live.)
-func TestSimulate_FoulOutStopsMinutes(t *testing.T) {
-	for seed := uint64(1); seed <= 4000; seed++ {
-		g := Simulate(rotationBundle(), seed).Games[0]
-
-		maxMin := 0
-		for _, pb := range g.PlayerBoxes {
-			if pb.GameMIN > maxMin {
-				maxMin = pb.GameMIN
-			}
-		}
-
-		for _, pb := range g.PlayerBoxes {
-			// Pos=="C" ⇒ a lone, backup-less center; GamePF>=6 ⇒ fouled out;
-			// GameMIN strictly below the iron-man max ⇒ removal reduced its minutes.
-			if pb.Pos == "C" && pb.GamePF >= 6 && pb.GameMIN > 0 && pb.GameMIN < maxMin {
-				return // invariant demonstrated
-			}
+// The live sweep pulls a player in foul trouble long before a sixth foul, so
+// a full game on rotationBundle never reaches one. This drives one sweep
+// directly: the lone center sits on six fouls at the start of the third
+// quarter and must leave the floor. The ladder fills his slot from the
+// forwards behind him.
+func TestRunSubSweep_FouledOutPlayerLeaves(t *testing.T) {
+	b := rotationBundle()
+	vis := newTeamState(b.Players, 7, false)
+	home := newTeamState(b.Players, 3, true)
+	center := 0
+	for _, p := range vis.players {
+		if p.slot == slotC {
+			center = p.PID
 		}
 	}
-	t.Fatal("no seed in [1,4000] produced a lone-C foul-out that reduced minutes below " +
-		"the whole-game max (foul-out removal broken, or the fixture no longer forces a " +
-		"mid-game center foul-out — re-scan and re-tune the bound as prior RNG shifts did)")
+	if center == 0 {
+		t.Fatal("visitor starts no center")
+	}
+	vis.fouls[center] = subSweepFoulOut
+	gs := &gameState{rng: rng.New(1988)}
+	gs.sweepTeams = [2]*teamState{vis, home}
+	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
+	gs.runSubSweep(3, periodStartSeconds(3))
+	for _, p := range vis.players {
+		if p.PID == center {
+			t.Fatalf("center %d with %d fouls is still on the floor in slot %d", center, subSweepFoulOut, p.slot)
+		}
+	}
+	if len(vis.players) != 5 {
+		t.Fatalf("visitor has %d players on the floor, want 5", len(vis.players))
+	}
 }
 
 // --- matrix #18: bench players who entered have minutes ---------------------

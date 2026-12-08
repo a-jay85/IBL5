@@ -109,7 +109,7 @@ func TestPl0025RetainedFoulEndsPossession(t *testing.T) {
 	seen := 0
 	for seed := uint64(1); seed <= 2000; seed++ {
 		offense, defense := noTransitionTeams()
-		gs := &gameState{rng: seededReplay(t, seed), period: 1, clock: 500}
+		gs := withLiveSweep(&gameState{rng: seededReplay(t, seed), period: 1, clock: 500}, offense, defense)
 		outcome := possession(gs, offense, defense, 0, possNormal)
 		last := gs.events[len(gs.events)-1]
 		// An offensive foul on a turnover also ends on a foul event, charged to
@@ -129,7 +129,7 @@ func TestPl0025RetainedFoulEndsPossession(t *testing.T) {
 			t.Fatalf("seed %d: retained foul has site %v, want a non-shooting site", seed, last.FoulSite)
 		}
 		d := gs.rng.Draws()
-		if got := d[len(d)-1].Caller; got != "sim.subSweepDraws" {
+		if got := d[len(d)-1].Caller; got != "sim.subSweepRoll" {
 			t.Fatalf("seed %d: retained possession's last draw is %s, want the substitution sweep", seed, got)
 		}
 	}
@@ -181,14 +181,14 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 
 		d := r.Draws()
 		for i := 0; i+3 < len(d); i++ {
-			if d[i].Caller != "sim.subSweepDraws" || d[i+1].Caller != "sim.possessionTime" {
+			if d[i].Caller != "sim.subSweepRoll" || d[i+1].Caller != "sim.possessionTime" {
 				continue
 			}
 			// Only a foul's sweep can end a retained possession. It follows the
 			// defender pick, whose last draw is a randInt. Turnover sweeps
 			// follow the turnover path's draws instead.
 			j := i
-			for j > 0 && d[j-1].Caller == "sim.subSweepDraws" {
+			for j > 0 && d[j-1].Caller == "sim.subSweepRoll" {
 				j--
 			}
 			if j == 0 || d[j-1].Caller != "sim.randInt" {
@@ -200,7 +200,7 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 			if k+1 >= len(d) {
 				break
 			}
-			if d[k].Caller == "sim.subSweepDraws" {
+			if d[k].Caller == "sim.subSweepRoll" {
 				continue // the step ran the period out: the period-end sweep follows, and no restart
 			}
 			restarts++

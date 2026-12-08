@@ -1,0 +1,182 @@
+package sim
+
+import (
+	"errors"
+	"math"
+
+	"github.com/a-jay85/IBL5/engine/internal/result"
+)
+
+// The live substitution sweep. The game loop builds the sub ladder once per
+// game from both rosters, then every sweep call site runs runSubSweep. It
+// reads the ladder and each team's live energy, fouls and injuries, runs
+// subSweep, and puts the picked players on the floor.
+
+// ladderModeLive is the starter-pick mode word. Every pl-0007 record logs 1.
+const ladderModeLive = 1
+
+// Ladder record entries the sweep reads, per JSB's record layout. The
+// starter's minutes are the first target, the first alternate's the second.
+// The second and third alternates' flags are the two slot modes.
+const (
+	ladderEntryStarter = 0
+	ladderEntryBackup  = 1
+	ladderEntryAlt1    = 2
+	ladderEntryAlt2    = 3
+	ladderEntryAlt3    = 4
+	ladderEntryFinal   = 9
+)
+
+// ladderPosText turns a trimmed roster position into the two-character text
+// the ladder matches. The .plr stores center as " C".
+func ladderPosText(pos string) string {
+	if pos == "C" {
+		return " C"
+	}
+	return pos
+}
+
+// ladderComposite is the first-pass composite D58: the GM's game-plan minutes
+// when set, else real-life minutes per game. It matches pl-0007's dd58 on
+// every player.
+func ladderComposite(dcMinutes, rlMIN, rlGP int) float64 {
+	if dcMinutes > 0 {
+		return float64(dcMinutes)
+	}
+	if rlGP > 0 {
+		return float64(rlMIN) / float64(rlGP)
+	}
+	return 0
+}
+
+// ladderInputFor builds the ladder input from the visitor's and home team's
+// eligible rosters, in roster order.
+//
+// Rating is a stand-in of 0. JSB reads its full player valuation there, and
+// the engine does not port it. The rating only moves the slot starter among
+// players tied at the lowest depth, plus that starter's score, which nothing
+// reads. Every pl-0007 record builds the same candidates, minutes and flags
+// with a rating of 0.
+func ladderInputFor(teams [2]*teamState) *ladderInput {
+	in := &ladderInput{Mode: ladderModeLive}
+	for t, ts := range teams {
+		for _, p := range ts.roster {
+			in.Teams[t] = append(in.Teams[t], ladderPlayer{
+				PID:       p.PID,
+				Named:     p.Name != "",
+				Pos:       ladderPosText(p.Pos),
+				Depth:     [5]int{p.DCPGDepth, p.DCSGDepth, p.DCSFDepth, p.DCPFDepth, p.DCCDepth},
+				Composite: ladderComposite(p.DCMinutes, p.RealLifeMIN, p.RealLifeGP),
+			})
+		}
+	}
+	return in
+}
+
+// sweepCandFor reads one ladder candidate's live state. The sweep only tests
+// energy below zero, so energy is floored to keep its sign. TakenIdx is the
+// PID: the sweep uses it only as a key.
+func (t *teamState) sweepCandFor(pid int) sweepCand {
+	if pid == 0 {
+		return sweepCand{}
+	}
+	c := sweepCand{
+		PID:      pid,
+		Energy:   int(math.Floor(t.energy[pid])),
+		Fouls:    t.fouls[pid],
+		TakenIdx: pid,
+	}
+	if t.injured[pid] {
+		c.Injury = 1
+	}
+	return c
+}
+
+// subSweepInputFor builds the sweep input from the ladder and the live game.
+// Both teams are on auto-sub: every pl-0035 record logs both flags set.
+func (gs *gameState) subSweepInputFor(period, clock int) subSweepInput {
+	v, h := gs.sweepTeams[0], gs.sweepTeams[1]
+	in := subSweepInput{
+		Period: period, Clock: clock,
+		Score1: v.score, Score2: h.score,
+		Garbage: gs.garbage,
+		AutoSub: [2]bool{true, true},
+	}
+	for t, ts := range gs.sweepTeams {
+		for s := 1; s <= 5; s++ {
+			rec := gs.subLadder.at(t+1, s)
+			in.Slots[t][s-1] = sweepSlot{
+				Starter:       ts.sweepCandFor(rec[ladderEntryStarter].Cand),
+				Backup:        ts.sweepCandFor(rec[ladderEntryBackup].Cand),
+				Alt1:          ts.sweepCandFor(rec[ladderEntryAlt1].Cand),
+				Alt2:          ts.sweepCandFor(rec[ladderEntryAlt2].Cand),
+				Alt3:          ts.sweepCandFor(rec[ladderEntryAlt3].Cand),
+				Final:         ts.sweepCandFor(rec[ladderEntryFinal].Cand),
+				StarterTarget: rec[ladderEntryStarter].Min,
+				Alt2Target:    rec[ladderEntryAlt1].Min,
+				ModeStarter:   ladderFlagWord(rec[ladderEntryAlt2].Flag),
+				ModeAlternate: ladderFlagWord(rec[ladderEntryAlt3].Flag),
+			}
+		}
+	}
+	return in
+}
+
+func ladderFlagWord(f bool) int {
+	if f {
+		return 1
+	}
+	return 0
+}
+
+// runSubSweep runs one substitution sweep at the given period and clock. It
+// does nothing before the ladder is built. The blowout flag carries over to
+// the next sweep. Each team's picks go on the floor slot by slot.
+//
+// On an unported tail the sweep has still taken all its draws. A slot the
+// bench scan would fill keeps its current player, and the picks stand without
+// the position swap.
+func (gs *gameState) runSubSweep(period, clock int) {
+	if gs.subLadder == nil || gs.sweepTeams[0] == nil || gs.sweepTeams[1] == nil {
+		return
+	}
+	res, err := subSweep(gs.rng, gs.subSweepInputFor(period, clock))
+	if err != nil && !errors.Is(err, errSubSweepBenchScan) && !errors.Is(err, errSubSweepSwap) {
+		panic(err) // subSweep returns only the two tail errors
+	}
+	gs.garbage = res.Garbage
+	for t, ts := range gs.sweepTeams {
+		ts.applySweepPicks(res.Picks[t], period, clock, gs.emit)
+	}
+}
+
+// applySweepPicks puts each slot's pick on the floor. A pick of 0 keeps the
+// slot's current player. A substitution emits the player leaving, then the
+// player coming in.
+func (t *teamState) applySweepPicks(picks [5]int, period, clock int, emit func(result.Event)) {
+	cur := make(map[int]onCourt, len(t.players))
+	for _, p := range t.players {
+		cur[p.slot] = p
+	}
+	next := make([]onCourt, 0, 5)
+	for s := 1; s <= 5; s++ {
+		old, had := cur[s]
+		pid := picks[s-1]
+		p, ok := t.playerByPID[pid]
+		if pid == 0 || !ok || (had && old.PID == pid) {
+			if had {
+				next = append(next, old)
+			}
+			continue
+		}
+		in := onCourt{Player: p, slot: s}
+		t.refreshOnCourt(&in)
+		if had {
+			emit(result.Event{Kind: result.EventSubstitution, Period: period, Clock: clock, TeamID: t.teamID, PlayerID: old.PID})
+		}
+		emit(result.Event{Kind: result.EventSubstitution, Period: period, Clock: clock, TeamID: t.teamID, PlayerID: in.PID})
+		next = append(next, in)
+	}
+	t.players = next
+	t.sweeps++
+}

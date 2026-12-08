@@ -102,8 +102,8 @@ func gamesMissedFromU(severity int, u2 float64) int {
 // the JSB draw log shows no injury draw on the code-4 turnover path, so
 // resolveTurnoverPath dropped its call, and the in-game injury stays unsimulated
 // until JSB's own injury site is ported. It does its RNG draws in FIXED ORDER:
-// exactly 1 draw when no injury, exactly 3 when one fires. checkSubstitutions
-// never draws, so the marked-injured player's forced removal stays deterministic.
+// exactly 1 draw when no injury, exactly 3 when one fires. The next
+// substitution sweep passes over the marked-injured player.
 func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
 	if gs.rng.Float64() >= injuryProbability {
 		return // no injury: exactly 1 draw consumed

@@ -424,11 +424,11 @@ func TestResolveTurnoverPath_StealDrawsOneRoll(t *testing.T) {
 	if !gsB.resolveTurnoverPath(offB, defB, offB.players[0], outcomeTurnover) {
 		t.Fatal("a steal pool above the turnover pool must steal")
 	}
-	// The steal adds stealTextDraws' three draws, and the plain turnover adds
-	// one substitution sweep. Take the other side's extra draws on each, so any
-	// further gap would come from the stealer pick.
+	// The steal adds stealTextDraws' three draws. The plain turnover's sweep
+	// draws nothing here: neither game state has a sub ladder. Take the steal's
+	// draws on the other side, so any further gap would come from the stealer
+	// pick.
 	stealTextDraws(gsA.rng)
-	subSweepDraws(gsB.rng, gameElapsedSeconds(gsB.period, gsB.clock))
 	if a, b := gsA.rng.Float64(), gsB.rng.Float64(); a != b {
 		t.Errorf("next draw after no-steal %v != after steal %v; the stealer pick drew from the RNG", a, b)
 	}

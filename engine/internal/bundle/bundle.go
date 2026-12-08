@@ -80,6 +80,9 @@ type Player struct {
 	PID    int    `json:"pid"`
 	Name   string `json:"name"`
 	TeamID int    `json:"teamid"`
+	// Pos is the roster position text, trimmed (PG, SG, SF, PF, C). The sub
+	// ladder reads it. Empty on a bundle built without a .plr.
+	Pos string `json:"pos,omitempty"`
 
 	// ODPT ratings, 1-9 scale (paired order: offense/defense per play type).
 	OO       int `json:"oo"`          // outside offense

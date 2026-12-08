@@ -22,7 +22,8 @@ import (
 // pl-0037 rebound routine port did, and to offset 0 after the pl-0008 block
 // check added text draws to a blocked three, and to offset 3 after the
 // pl-0035 call-site port added sweeps after turnovers and at period ends, and
-// to offset 2 after the pl-0019 base-time port shortened the possession step.
+// to offset 2 after the pl-0019 base-time port shortened the possession step,
+// and to offset 0 after the pl-0035 live sweep replaced the fixed sweep draws.
 func TestEveryFoulCarriesSite(t *testing.T) {
 	in, err := os.ReadFile(filepath.Join("testdata", "bundle.json"))
 	if err != nil {
@@ -32,7 +33,7 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed+2)
+	res := Simulate(b, b.Seed)
 
 	counts := map[result.FoulSite]int{}
 	fouls := 0

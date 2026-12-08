@@ -199,7 +199,8 @@ def test_rendered_rows_parse_in_bash(tmp_path):
     out = subprocess.run(["bash", "-c", script, "_", str(f)], cwd=REPO_ROOT,
                          capture_output=True, text=True, check=True).stdout.splitlines()
     # PMR_TEXT keeps the em-dash separator, so a render that changes it no longer matches.
-    assert out == ["auto:mac ok-step 1 — run it", "manual  1 — do it by hand"]
+    # An untagged row parses as auto:mac agent-row (ADR-0198 Update 2026-12-07).
+    assert out == ["auto:mac ok-step 1 — run it", "auto:mac agent-row 1 — do it by hand"]
 
 
 def test_after_merge_section_skips_fences():

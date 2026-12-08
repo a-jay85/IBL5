@@ -873,7 +873,7 @@ end_case
 
 # Every readiness marker ci_stacks_ready reads must be set by a step in the
 # Plan checks workflow, or its rows fail on every CI run.
-workflow_sets() { grep -qF -- "echo $1=1" "$REPO_ROOT/.github/workflows/plan-checks.yml"; }
+workflow_sets() { grep -qF -- "echo $1=1" "$REPO_ROOT/.github/workflows/plan-checks.yml"; }  # wiring-match-ok: greps an output-flag echo
 start_case case_ready_markers_wired
 MARKERS=$(sed -n '/^ci_stacks_ready()/,/^}/p' "$REPO_ROOT/bin/lib/plan-checks-block" | grep -oE 'IBL_CI_[A-Z]+_READY' | sort -u)
 chk "ci_stacks_ready names at least one marker" test -n "$MARKERS"

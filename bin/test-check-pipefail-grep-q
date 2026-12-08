@@ -52,6 +52,8 @@ git -C "$REPO" config maintenance.auto false
 mkdir -p "$REPO/bin" "$REPO/scripts"
 cp "$SCRIPT" "$REPO/bin/check-pipefail-grep-q"
 chmod +x "$REPO/bin/check-pipefail-grep-q"
+mkdir -p "$REPO/bin/lib"
+cp "$(dirname "$SCRIPT")/lib/shell-words.py" "$(dirname "$SCRIPT")/lib/shfmt.pin" "$REPO/bin/lib/"
 
 printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'x=1' >"$REPO/bin/p.sh"
 printf '%s\n' '#!/bin/bash' 'set -eu' 'x=1' >"$REPO/bin/np.sh"
@@ -237,6 +239,26 @@ expect_added_bad shape2-bare-operand "echo \"\$x\" $PIPE $GQ y -q"
 expect_added_bad shape2-spaced-operand "echo \"\$x\" $PIPE $GQ -F \"a b\" -q"
 expect_added_bad shape2-long-quiet "echo \"\$x\" $PIPE $GQ y --quiet"
 expect_added_bad shape2-e-then-cluster "echo \"\$x\" $PIPE $GQ -e y -qx"
+expect_added_bad shape2-quiet-digit-cluster "echo \"\$x\" $PIPE $GQ -qm1 y"
+expect_added_bad shape2-quiet-after-context "echo \"\$x\" $PIPE $GQ -qA1 y"
+expect_added_bad shape2-quiet-then-e-arg "echo \"\$x\" $PIPE $GQ -qe'^a b'"
+expect_added_bad shape2-quiet-dyn-tail "echo \"\$x\" $PIPE $GQ -qF\"\$pat\""
+expect_added_bad shape2-quiet-dyn-flags "echo \"\$x\" $PIPE $GQ -q\"\$flags\" y"
+expect_added_ok shape2-e-takes-q-as-pattern "echo \"\$x\" $PIPE $GQ -eq y"
+# Wrapper options and assignments before the producer do not hide it.
+expect_added_bad wrap-sudo-launchctl "sudo launchctl list $PIPE $GQ -q x"
+expect_added_bad wrap-timeout-k "timeout -k 2 10 launchctl list $PIPE $GQ -q x"
+expect_added_bad wrap-timeout-long "timeout --foreground 5 echo x $PIPE $GQ -q y"
+expect_added_bad wrap-env-assign "env FOO=1 echo x $PIPE $GQ -q y"
+expect_added_bad wrap-nice-n "nice -n 5 printf x $PIPE $GQ -q y"
+expect_added_bad wrap-dyn-command "\"\$TMO_BIN\" 5 launchctl list $PIPE $GQ -q y"
+expect_added_bad wrap-xargs-printf "ls $PIPE xargs printf '%s' $PIPE $GQ -q y"
+# xargs reads all of stdin, so a quiet grep it runs cannot SIGPIPE the producer.
+expect_added_ok wrap-xargs-grep-file "printf '%s\\n' \"\$f\" $PIPE xargs $GQ -q pat"
+expect_added_bad wrap-timeout-before-grep "echo x $PIPE timeout -k 2 5 $GQ -q y"
+# A compound stage that holds a producer feeds the pipe like a plain one.
+expect_added_bad compound-brace-group "{ echo \"\$a\"; echo \"\$b\"; } $PIPE $GQ -q x"
+expect_added_bad compound-subshell "(echo \"\$x\") $PIPE $GQ -q y"
 
 # Shape 3: one or more stages between the producer and the quiet grep.
 expect_added_bad shape3-one-stage "$SH3"
@@ -252,6 +274,18 @@ expect_added_bad shape3-amp-redirect-stage "echo \"\$x\" $PIPE tr a b &>/dev/nul
 # Decision: an aggregating stage (wc -l) drains the producer, so this exact line
 # cannot exit 141, but the gate stays conservative and flags it anyway.
 expect_added_bad aggregating-stage-flagged "echo \"\$x\" $PIPE wc -l $PIPE $GQ -q 1"
+
+# A compound producer stage writes into the pipe through the commands inside it.
+expect_added_bad brace-group-producer "{ echo \"\$x\"; } $PIPE $GQ -q y"
+expect_added_bad subshell-producer "(echo x) $PIPE $GQ -q y"
+expect_added_bad brace-group-two-producers "{ echo \"\$a\"; echo \"\$b\"; } $PIPE $GQ -q x"
+expect_added_bad subshell-dyn-producer "(echo \"\$x\") $PIPE $GQ -q y"
+expect_added_bad brace-group-producer-not-last "{ echo hdr; cat f; } $PIPE $GQ -q y"
+expect_added_bad loop-producer "for i in a b; do echo \"\$i\"; done $PIPE $GQ -q y"
+expect_added_bad compound-middle-producer "cat f $PIPE { echo hdr; cat; } $PIPE $GQ -q y"
+expect_added_ok brace-group-no-producer-passes "{ cat f; } $PIPE $GQ -q y"
+expect_added_ok brace-group-inner-grep-passes "{ echo a; $GQ -q b f; } $PIPE cat"
+expect_added_ok brace-group-subst-echo-passes "{ v=\$(echo x); cat f; } $PIPE $GQ -q y"
 
 # Full-scan call site: arming pipefail exposes shape lines that were not added.
 reset_repo
@@ -357,7 +391,11 @@ expect_added_ok quoted-cross-command-apostrophe-passes "echo \"it's\"; f 'c' x $
 expect_added_ok quoted-stage-grep-c-passes "echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE $GQ -c y"
 expect_added_ok quoted-stage-or-join-passes "echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE$PIPE $GQ -q y"
 expect_added_ok quoted-whole-line-passes "msg=\"echo \$x $PIPE sed 's/(a)/b/' $PIPE $GQ -q y\""
-expect_added_ok quoted-unterminated-passes "echo \"\$x $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
+# An unterminated quote is not shell, so the walker gate fails closed instead of passing the line (was: passes).
+reset_repo
+add bin/p.sh "echo \"\$x $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
+commit_all
+expect_since quoted-unterminated-fails-closed 2 'shell-words:'
 expect_added_ok quoted-comment-stage-passes "x=1  # echo \"\$x\" $PIPE sed 's/(a)/b/' $PIPE $GQ -q y"
 
 # Full scan: arming pipefail in bin/armq.sh exposes its older quoted-stage line.
@@ -372,6 +410,68 @@ add bin/np.sh 'set -o nounset -o pipefail'
 add bin/np.sh "$BAD"
 commit_all
 expect_since set-nounset-long-form 1 'bin/np.sh:5:'
+
+# shfmt walker rows: decoded quiet-flag spellings, near-misses, parse errors, a missing shfmt.
+noshfmt_path() { local d out="" IFS=:; for d in $PATH; do [ -x "$d/shfmt" ] || out="${out:+$out:}$d"; done; printf '%s' "$out"; }
+expect_noshfmt() { # <label> <want_rc> <want_substring> <gate args...>
+    local label="$1" want="$2" sub="$3" out rc=0
+    shift 3
+    mkdir -p "$REPO/../nohome"
+    out=$(cd "$REPO" && env -u IBL5_SHFMT_CACHE PATH="$(noshfmt_path)" HOME="$REPO/../nohome" bin/check-pipefail-grep-q "$@" 2>&1) || rc=$?
+    check_out "$label" "$rc" "$want" "$sub" "$out"
+}
+
+reset_repo
+add bin/w1.sh '#!/bin/bash'
+add bin/w1.sh 'set -euo pipefail'
+add bin/w1.sh "echo \"\$x\" $PIPE $GQ \$'-q' y"
+commit_all
+expect_since pf-ansi-quiet 1 'bin/w1.sh:'
+
+reset_repo
+add bin/w2.sh '#!/bin/bash'
+add bin/w2.sh 'set -euo pipefail'
+add bin/w2.sh "echo \"\$x\" $PIPE $GQ \\-q y"
+commit_all
+expect_since pf-backslash-quiet 1 'bin/w2.sh:'
+
+reset_repo
+add bin/w3.sh '#!/bin/bash'
+add bin/w3.sh 'set -euo pipefail'
+add bin/w3.sh "echo \"\$x\" $PIPE $GQ ''-q y"
+commit_all
+expect_since pf-empty-prefix-quiet 1 'bin/w3.sh:'
+
+reset_repo
+add bin/w4.sh '#!/bin/bash'
+add bin/w4.sh 'set -euo pipefail'
+add bin/w4.sh "cat <<'EOF'"
+add bin/w4.sh "$BAD"
+add bin/w4.sh 'EOF'
+commit_all
+expect_since pf-heredoc-body 1 'bin/w4.sh'
+
+reset_repo
+add bin/w5.sh '#!/bin/bash'
+add bin/w5.sh 'set -euo pipefail'
+add bin/w5.sh "echo \"x $PIPE $GQ -q y\""
+commit_all
+# Phase 6 settled this row: quoted prose is no pipeline, so the walker gate passes it (the old text gate flagged it).
+expect_since pf-quoted-prose 0 'OK'
+
+reset_repo
+add bin/w6.sh '#!/bin/bash'
+add bin/w6.sh 'set -euo pipefail'
+add bin/w6.sh 'echo "unterminated'
+commit_all
+expect_since pf-unparseable 2 'shell-words:'
+
+reset_repo
+add bin/w7.sh '#!/bin/bash'
+add bin/w7.sh 'set -euo pipefail'
+add bin/w7.sh 'x=1'
+commit_all
+expect_noshfmt pf-no-shfmt 2 'bin/install-shfmt' --since="$BASE"
 
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1

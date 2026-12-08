@@ -14,15 +14,15 @@
 # it costs one line. grep -c is never flagged: it reads to EOF, so its producer never
 # gets SIGPIPE. Only echo, printf and `launchctl list` count as producers. The
 # last one prints ~600 lines, past the pipe buffer, so its quiet-grep interlock
-# reads a live job as gone (bin/docfix-poll, 2026-11-23). Quotes are tracked from the
-# start of each line: line_is_bad also matches a copy with quoted text masked, so a
-# quoted ; & ( ) | or # in a stage or grep pattern no longer hides a line.
-# Remaining misses are listed above MASKED_PRODUCER_RE.
+# reads a live job as gone (bin/docfix-poll, 2026-11-23). The gate parses each candidate
+# file with shfmt through bin/lib/shell-words.py and judges each pipeline's stages, so
+# quotes, continued lines and heredoc bodies are read the way bash reads them.
 #
-# Only lines this branch adds are read, so older sites never block a PR. One exception:
-# when an added line is itself the pipefail setting and the file did not set pipefail at
-# the merge-base, the whole current file is scanned, because that edit is what arms every
-# older site in the file.
+# Only a pipeline that holds a line this branch adds is judged, so older sites never block
+# a PR. One exception: when an added line is itself the pipefail setting and the file did
+# not set pipefail at the merge-base, every pipeline in the current file is judged, because
+# that edit is what arms every older site in the file. A candidate file that shfmt cannot
+# parse, or a missing shfmt, stops the run with exit 2 and a message naming bin/install-shfmt.
 #
 # The base is always passed in with --since=<ref> (CI passes the PR base sha), never
 # derived from repo state. Diffs compare the working tree against the merge-base, so
@@ -33,7 +33,7 @@
 #
 # gate-backtest-argv: --since={base}
 #
-# Exit codes: 0 = pass, 1 = violation found, 2 = usage or git error.
+# Exit codes: 0 = pass, 1 = violation found, 2 = usage, git or walker error.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -46,6 +46,9 @@ die() {
     echo "check-pipefail-grep-q: $1" >&2
     exit 2
 }
+
+WALKER="$(cd "$(dirname "$0")" && pwd)/lib/shell-words.py"
+case "$WALKER" in *"'"*) die "the walker path holds a single quote: $WALKER" ;; esac
 
 since=""
 if [ "$#" -eq 0 ]; then
@@ -86,107 +89,91 @@ diff_to() {
 
 SHEBANG_RE='^#!.*[/[:space:]](bash|sh)([[:space:]]|$)'
 SET_RE='^[[:space:]]*set([[:space:]]+[-+][A-Za-z]+([[:space:]]+[a-z]+)?)*[[:space:]]+-[A-Za-z]*o[[:space:]]+pipefail'
-# Quiet-grep matcher, Bash 3.2 ERE only (no \s, \b, lookaround, non-greedy).
-# Producer: echo, printf or `launchctl list`, with any arguments up to the first
-#   single pipe.
-# Stages: zero or more intermediate pipeline stages (tr, sed, wc, ...). A stage
-#   holds no pipe, # (a trailing comment) or ; & ( ), except the >& and &>
-#   redirects, and must end on a non-pipe character, so a || join never reads
-#   as a pipe followed by an empty stage.
-# Grep args: any tokens between grep and the quiet flag, so a pattern operand
-#   may precede -q. A token never holds | ; & ( ) or a backtick, never starts
-#   with # (a comment), and is never a bare --, so a -q after -- (a file
-#   operand) or after a closing ) (a test's -eq) is not read as grep's quiet flag.
-# This raw matcher does not parse quotes. A quoted ; & ( ) | or # inside a stage
-#   or a grep pattern ends its match early. line_is_bad covers those lines with
-#   MASKED_BAD_RE below.
-# Quiet: --quiet, --silent, or a short-flag cluster holding q (-q, -qF, -Eq).
-BAD_PRODUCER_RE='(^|[^[:alnum:]_.-])(echo[[:space:]]|printf[[:space:]]|launchctl[[:space:]]+list)([^|]*[^|\\])?'
-BAD_STAGE_RE='[|]([^|;&()#]|>&|&>)*[^|;&()#\\]'
-BAD_ARG_RE='[[:space:]]+(-[^-[:space:]|;&()`][^[:space:]|;&()`]*|--[^[:space:]|;&()`]+|[^-#[:space:]|;&()`][^[:space:]|;&()`]*)'
-BAD_QUIET_RE='[[:space:]]+(--quiet|--silent|-[A-Za-z]*q)'
-BAD_RE="${BAD_PRODUCER_RE}(${BAD_STAGE_RE})*[|][[:space:]]*grep(${BAD_ARG_RE})*${BAD_QUIET_RE}"
-# Quote-masked matcher (backlog#1878). mask_quotes tracks quote state from the line
-#   start and replaces every quoted character with _, so a quoted ; & ( ) | or #
-#   can no longer end a stage. Text inside "$(...)" is hidden too, and an unquoted
-#   # after whitespace cuts the line (a comment). This producer stops at an
-#   unquoted ; & ( or ), so quotes from a later command never join an earlier
-#   echo. line_is_bad flags a line when either matcher hits, so every line BAD_RE
-#   flags stays flagged.
-# Remaining misses: quoted specials inside a "$(...)" that holds the producer,
-#   quoted specials in a stage after an unquoted ( ) or ; in the producer args,
-#   backtick substitutions, $'...' strings holding \', and continued lines.
-MASKED_PRODUCER_RE='(^|[^[:alnum:]_.-])(echo[[:space:]]|printf[[:space:]]|launchctl[[:space:]]+list)(([^|;&()]|>&|&>)*[^|;&()\\])?'
-MASKED_BAD_RE="${MASKED_PRODUCER_RE}(${BAD_STAGE_RE})*[|][[:space:]]*grep(${BAD_ARG_RE})*${BAD_QUIET_RE}"
-
-# mask_quotes <line>: set MASKED to <line> with every character inside quotes
-# replaced by _, cut at an unquoted comment. The st stack holds n (top level),
-# d (double quote) and s (inside $( or a nested paren).
-mask_quotes() {
-    local s="$1" out="" st="n" ch nx prev=" " rest inner n=${#1} i=0
-    while [ "$i" -lt "$n" ]; do
-        ch="${s:i:1}"
-        nx="${s:i+1:1}"
-        if [ "${st: -1}" = d ]; then
-            if [ "$ch" = '\' ]; then
-                out+="__"; i=$((i + 2)); prev=_; continue
-            elif [ "$ch" = '"' ]; then
-                st="${st%?}"
-                if [[ $st == *d* ]]; then out+=_; else out+='"'; fi
-            elif [ "$ch" = '$' ] && [ "$nx" = '(' ]; then
-                st+=s; out+="__"; i=$((i + 2)); prev=_; continue
-            else
-                out+=_
-            fi
-        else
-            local hide=0
-            [[ $st == *d* ]] && hide=1
-            if [ "$ch" = '\' ]; then
-                if [ "$hide" -eq 1 ]; then out+="__"; else out+="$ch$nx"; fi
-                i=$((i + 2)); prev=_; continue
-            elif [ "$ch" = "'" ]; then
-                rest="${s:i+1}"
-                if [[ $rest == *"'"* ]]; then
-                    inner="${rest%%"'"*}"
-                    if [ "$hide" -eq 1 ]; then out+="_${inner//?/_}_"; else out+="'${inner//?/_}'"; fi
-                    i=$((i + ${#inner} + 2)); prev=_; continue
-                fi
-                out+="${rest//?/_}_"
-                break
-            elif [ "$ch" = '"' ]; then
-                if [ "$hide" -eq 1 ]; then out+=_; else out+='"'; fi
-                st+=d
-            elif [ "$ch" = '$' ] && [ "$nx" = '(' ]; then
-                if [ "$hide" -eq 1 ]; then out+="__"; else out+='$('; fi
-                st+=s; i=$((i + 2)); prev=_; continue
-            elif [ "$ch" = '(' ] && [ "${st: -1}" = s ]; then
-                st+=s
-                if [ "$hide" -eq 1 ]; then out+=_; else out+='('; fi
-            elif [ "$ch" = ')' ] && [ "${st: -1}" = s ]; then
-                st="${st%?}"
-                if [ "$hide" -eq 1 ]; then out+=_; else out+=')'; fi
-            elif [ "$ch" = '#' ] && [ "$hide" -eq 0 ] && [[ $prev == [[:space:]] ]]; then
-                break
-            else
-                if [ "$hide" -eq 1 ]; then out+=_; else out+="$ch"; fi
-            fi
-        fi
-        prev="$ch"
-        i=$((i + 1))
-    done
-    MASKED="$out"
-}
-
-# line_is_bad <line>: 0 when the raw line or its quote-masked copy holds the shape.
-# The masked pass runs only on a line that names grep and holds a quote.
-line_is_bad() {
-    [[ $1 =~ $BAD_RE ]] && return 0
-    [[ $1 == *grep* ]] || return 1
-    [[ $1 == *[\"\']* ]] || return 1
-    mask_quotes "$1"
-    [[ $MASKED =~ $MASKED_BAD_RE ]]
-}
 HUNK_RE='^@@ -[0-9,]+ \+([0-9]+)'
+
+# PF_AWK: judge each pipeline the walker reports. Input is the added-lines file (path TAB line),
+# then the walker's pipes view. A pipeline is bad when an echo, printf or `launchctl list`
+# stage comes before a quiet grep stage. It is judged when it spans an added line.
+read -r -d '' PF_AWK <<'AWK' || true
+function pdec(s,    out, i) {
+    if (index(s, "%") == 0) return s
+    out = ""
+    while ((i = index(s, "%")) > 0) { out = out substr(s, 1, i - 1) PD[substr(s, i + 1, 2)]; s = substr(s, i + 3) }
+    return out s
+}
+function bname(s) { sub(/^.*\//, "", s); return s }
+function finish_pipe(    l) {
+    if (!inpipe) return
+    inpipe = 0
+    if (!bad) return
+    for (l = pline; l <= pend; l++) {
+        if ((cur SUBSEP l) in added) { print cur "\t" l; return }
+    }
+}
+# The literal text a word starts with, up to its first quote or expansion.
+function litpre(raw,    k) {
+    k = match(raw, /[$"'`\\]/)
+    return k ? substr(raw, 1, k - 1) : raw
+}
+# Quiet test for one grep short-option cluster: 1 = holds q, 2 = ends in an option that
+# takes the next word as its argument, 0 = neither. A letter that takes an argument ends
+# the cluster, so -eq is the pattern "q" while -qm1 and -qe'x' are quiet.
+function cluster(s,    k, ch) {
+    for (k = 2; k <= length(s); k++) {
+        ch = substr(s, k, 1)
+        if (ch == "q") return 1
+        if (index("efmABCdD", ch)) return (k == length(s)) ? 2 : 0
+    }
+    return 0
+}
+function is_name(v, name) { return v == name || (substr(v, 1, 1) == "/" && bname(v) == name) }
+function judge(argv,    n, w, dyn, val, i, j, c, s, r, wr) {
+    n = split(argv, w, "\037")
+    for (i = 1; i <= n; i++) {
+        dyn[i] = (substr(w[i], 1, 5) == "%DYN:")
+        val[i] = dyn[i] ? "" : pdec(w[i])
+        lit[i] = dyn[i] ? litpre(pdec(substr(w[i], 6))) : val[i]
+    }
+    i = 1
+    wr = 0
+    while (i <= n && !dyn[i]) {
+        if (bname(val[i]) in WRAP) { wr = 1; i++; continue }
+        if (wr && val[i] ~ /^(-|[0-9.]+[smhd]?$|[A-Za-z_][A-Za-z0-9_]*=)/) { i++; continue }
+        break
+    }
+    c = (i <= n && !dyn[i]) ? bname(val[i]) : ""
+    if (c == "grep" || c == "egrep" || c == "fgrep") {
+        for (j = i + 1; j <= n; j++) {
+            s = lit[j]
+            if (!dyn[j] && s == "--") break
+            if (!dyn[j] && (s == "--quiet" || s == "--silent")) { if (prod) bad = 1; return }
+            if (s !~ /^-[^-]/) continue
+            r = cluster(s)
+            if (r == 1) { if (prod) bad = 1; return }
+            if (r == 2) j++
+        }
+        return
+    }
+    # Any other stage: a producer anywhere in it counts, so wrapper options (timeout -k 2 10,
+    # nice -n 5, env FOO=1, sudo, xargs, "$TMO_BIN" 5) cannot hide it.
+    for (j = 1; j <= n; j++) {
+        if (dyn[j]) continue
+        if (is_name(val[j], "echo") || is_name(val[j], "printf")) { prod = 1; return }
+        if (is_name(val[j], "launchctl") && j + 1 <= n && !dyn[j + 1] && val[j + 1] == "list") { prod = 1; return }
+    }
+}
+BEGIN {
+    FS = "\t"
+    for (i = 1; i < 256; i++) PD[sprintf("%02X", i)] = sprintf("%c", i)
+    PD["00"] = ""
+    n = split("command builtin env nice nohup exec time timeout sudo stdbuf", wl, " "); for (i = 1; i <= n; i++) WRAP[wl[i]] = 1
+}
+FILENAME == ADDED { added[$1, $2] = 1; next }
+$1 == "file" { finish_pipe(); cur = pdec($2); next }
+$1 == "pipe" { finish_pipe(); inpipe = 1; pline = $2 + 0; pend = $3 + 0; prod = 0; bad = 0; next }
+$1 == "stage" { if (inpipe) judge($5); next }
+$1 == "end_file" || $1 == "end" { finish_pipe() }
+AWK
 
 # --no-renames: a file moved into bin/ shows every line as added.
 diff_to "$tmp/full.diff" --no-renames -U0 "$mb" -- bin/
@@ -196,6 +183,7 @@ grep -E '^(\+|@@ )' "$tmp/full.diff" >"$tmp/added.diff" || rc=$?
 
 : >"$tmp/hits"
 : >"$tmp/fullscan"
+: >"$tmp/added"
 
 path=""
 line=0
@@ -239,16 +227,14 @@ while IFS= read -r l; do
                 if [[ $c =~ $SET_RE ]]; then
                     echo "$path" >>"$tmp/fullscan"
                 fi
-                if line_is_bad "$c"; then
-                    echo "$path:$line: ${c#"${c%%[![:space:]]*}"}" >>"$tmp/hits"
-                fi
+                printf '%s\t%s\n' "$path" "$line" >>"$tmp/added"
             fi
             line=$((line + 1))
             ;;
     esac
 done <"$tmp/added.diff"
 
-# Pipefail newly armed: scan every line of the current file.
+# Pipefail newly armed: judge every line of the current file.
 if [ -s "$tmp/fullscan" ]; then
     sort -u "$tmp/fullscan" >"$tmp/fullscan.u"
     while IFS= read -r p; do
@@ -264,15 +250,22 @@ if [ -s "$tmp/fullscan" ]; then
             done <"$tmp/base.file"
         fi
         [ "$armed" -eq 1 ] && continue
-        n=0
-        while IFS= read -r x || [ -n "$x" ]; do
-            n=$((n + 1))
-            [[ $x =~ ^[[:space:]]*# ]] && continue
-            if line_is_bad "$x"; then
-                echo "$p:$n: ${x#"${x%%[![:space:]]*}"}" >>"$tmp/hits"
-            fi
-        done <"$root/$p"
+        awk -v p="$p" '{ printf "%s\t%d\n", p, NR }' "$root/$p" >>"$tmp/added"
     done <"$tmp/fullscan.u"
+fi
+
+if [ -s "$tmp/added" ]; then
+    cut -f1 "$tmp/added" | sort -u >"$tmp/cands"
+    cands=()
+    while IFS= read -r p; do cands+=("$p"); done <"$tmp/cands"
+    if ! python3 -I "$WALKER" --view=pipes --format=tsv --heredocs=parse "${cands[@]}" >"$tmp/pipes" 2>"$tmp/walker.err"; then
+        die "$(cat "$tmp/walker.err")"
+    fi
+    awk -v ADDED="$tmp/added" "$PF_AWK" "$tmp/added" "$tmp/pipes" >"$tmp/hits.raw" || die "awk failed on the pipes view"
+    while IFS=$'\t' read -r p n; do
+        c="$(sed -n "${n}p" "$root/$p")"
+        echo "$p:$n: ${c#"${c%%[![:space:]]*}"}" >>"$tmp/hits"
+    done <"$tmp/hits.raw"
 fi
 
 if [ -s "$tmp/hits" ]; then

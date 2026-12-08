@@ -15,6 +15,7 @@
 # never row text. bin/post-merge-steps/agent-row reads its own row from the merged PR body as
 # data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
 # merge digest already lists them as manual.
+# A step may print PMR-REASON: <text> lines. A failing row's DM line carries the last one, cut to 200 characters with @ removed.
 #
 # An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
 # bin/pr-cycle-tick reads the usage zone and passes it in. In any other zone, or with
@@ -166,7 +167,7 @@ hold_row() {       # <pr> <row> <merged-epoch> [<step> <reason>]: the first hold
     { printf '%s\n' "$body" > "$f.tmp" && mv "$f.tmp" "$f"; } || log "PR $1 row $2: could not record the held marker"
 }
 process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.txt
-    local pr="$1" oid="$2" merged="$3" line n step res fails=""
+    local pr="$1" oid="$2" merged="$3" line n step res _reason fails=""
     # pmr_rows drops fenced code blocks itself: a row inside a fence is documentation, not a step to run.
     pmr_rows "$TMP/body.txt" > "$TMP/rows.txt"
     while IFS= read -r line; do
@@ -190,7 +191,8 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
         fi
         log "PR $pr row $n ($PMR_NAME): $res"
         [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
-        [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res (log: $STATE/logs/$pr.row$n.log)"
+        _reason="$(grep '^PMR-REASON: ' "$STATE/logs/$pr.row$n.log" 2>/dev/null | tail -n 1 | cut -c13-212 | tr -d '@')" || _reason=""
+        [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res${_reason:+: $_reason} (log: $STATE/logs/$pr.row$n.log)"
     done < "$TMP/rows.txt"
     [ -n "$fails" ] && [ "$DRY_RUN" -eq 0 ] || return 0
     send_fail_dm "$pr" "$fails" "$pr"

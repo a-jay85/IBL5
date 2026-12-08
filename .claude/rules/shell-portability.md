@@ -1,6 +1,6 @@
 ---
 description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 paths:
   - "bin/**"
   - ".claude/skills/**/*.md"
@@ -88,6 +88,8 @@ Assume a narrow terminal (~80 chars). Any shell command exceeding ~80 characters
 In `.claude/skills/**/*.md` skill files, every fenced `bash` block runs in a separate shell process, so a variable set in one block is gone in the next. Do not set a variable in block 1 and read it in block 2. Either:
 - Use a single block for the whole sequence, or
 - Persist state to a temp file between blocks.
+
+`bin/check-skill-bash-blocks` enforces this rule in CI for `.claude/skills/` and `.claude/review-shared/`. It flags a block that reads a variable it never assigns. It also flags `git` inside `$(...)`, backticks or `<(...)`, which an isolated-worktree session refuses. When a block needs a value the model fills in, write a literal `<placeholder>` or guard the variable as `${VAR:?set VAR first}`. Today's hits sit in a baseline inside the script, and a new hit fails the build.
 
 **JSON output from skill bash:** use `printf` instead of `echo -e` for JSON strings. `echo -e` interprets escape sequences inconsistently across shells (`\n` in dash vs. bash). `printf '%s\n' "$json"` is safe everywhere.
 

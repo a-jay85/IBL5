@@ -133,3 +133,10 @@ def test_pr_copy_prompt_caps_unplanned_paths():
     prompt = pr_copy_prompt("s", _cls(), PlanInfo(), "", unplanned_paths=paths)
     assert "ibl5/p59.php" in prompt
     assert "ibl5/p60.php" not in prompt
+
+
+def test_pr_copy_prompt_tells_writer_the_truncation_note_is_private():
+    c = _cls()
+    c.filtered_diff = "x" * (PR_COPY_DIFF_CAP + 1)
+    prompt = pr_copy_prompt("some-slug", c, PlanInfo(), "")
+    assert "never mention the truncation" in prompt

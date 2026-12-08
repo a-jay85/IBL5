@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# check-workflow-wiring-match: a bin/ script that asks "does a workflow run
+# this script?" must call wiring_match from bin/lib/workflow-wiring.sh.
+# This gate flags a line that greps the workflows with a fixed-string (-F,
+# --fixed-strings, fgrep) match, or with a bracket class listing `/` (that
+# class reads ./bin/x and $GITHUB_WORKSPACE/bin/x as unwired). A line counts
+# as a workflows grep when it spells .github/workflows or a variable whose
+# name holds GH_WF. Other variable names ($WORKFLOW) escape the scan: most
+# greps through them check workflow content. Allow marker on the same line:
+#   # wiring-match-ok: <reason>
+# Exit: 0 clean, 1 hit or self-test failure, 2 usage error.
+#
+# gate-backtest-argv:
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/lib/workflow-wiring.sh
+. "$ROOT/bin/lib/workflow-wiring.sh"
+
+WWM_TARGET_RE='grep.*(\.github/workflows|\$\{?GH_WF)'
+WWM_FIXED_RE='(^|[^A-Za-z0-9_-])(fgrep([[:space:]]|$)|grep([[:space:]]+(-[A-Za-z]+|--[A-Za-z-]+(=[^[:space:]]*)?))*[[:space:]]+(-[A-Za-z]*F[A-Za-z]*|--fixed-strings)([[:space:]]|$))'
+WWM_SLASH_RE='\[\^[^]]*/[^]]*\]'
+WWM_MARK_RE='# wiring-match-ok: [^[:space:]]'
+WWM_FAILS=0
+
+wwm_classify() {  # prints the reason and returns 0 on a hit
+    local text="$1"
+    [[ $text =~ $WWM_TARGET_RE ]] || return 1
+    [[ $text =~ $WWM_MARK_RE ]] && return 1
+    if [[ $text =~ $WWM_FIXED_RE ]]; then echo "fixed-string grep over the workflows counts a longer name as wired"; return 0; fi
+    if [[ $text =~ $WWM_SLASH_RE ]]; then echo "a bracket class lists / so ./bin/x reads as unwired"; return 0; fi
+    return 1
+}
+
+wwm_scan() {
+    local hits=0 f n text reason
+    while IFS= read -r f; do
+        n=0
+        while IFS= read -r text || [ -n "$text" ]; do
+            n=$((n + 1))
+            reason="$(wwm_classify "$text")" || continue
+            printf '%s:%d: %s\n    %s\n' "${f#"$ROOT"/}" "$n" "$reason" "$text"
+            hits=$((hits + 1))
+        done < "$f"
+    done < <(grep -rlIE --exclude=check-workflow-wiring-match --exclude=workflow-wiring.sh \
+                -- "$WWM_TARGET_RE" "$ROOT/bin" | sort)
+    if [ "$hits" -gt 0 ]; then
+        echo "check-workflow-wiring-match: $hits hit(s). Call wiring_match from bin/lib/workflow-wiring.sh, or end the line with '# wiring-match-ok: <reason>'." >&2
+        return 1
+    fi
+    echo "check-workflow-wiring-match: OK"
+}
+
+wwm_expect() {  # <want 0|1> <label> <command...>
+    local want="$1" label="$2" got=0
+    shift 2
+    "$@" >/dev/null || got=1
+    if [ "$got" = "$want" ]; then echo "PASS $label"; else echo "FAIL $label (want $want, got $got)"; WWM_FAILS=1; fi
+}
+
+wwm_self_test() {
+    local tmp
+    tmp="$(mktemp -d)"
+    mkdir -p "$tmp/.github/workflows" "$tmp/bin" "$tmp/ibl5/bin"
+    : > "$tmp/bin/check-z"
+    cat > "$tmp/.github/workflows/w.yml" <<'YML'
+      - run: bin/test-ab-holds
+      - run: bin/test-aXb
+      - run: ibl5/bin/test-dir
+      - run: vendor/bin/test-vend
+      - run: bin/test-ext.sh
+      - run: bin/test-bare --self-test
+      - run: ./bin/test-dot
+      - run: ../../bin/test-up
+      - run: $GITHUB_WORKSPACE/bin/test-ws
+      - run: ${{ github.workspace }}/bin/test-expr
+      - run: "$GITHUB_WORKSPACE"/bin/test-quoted
+      - run: php ibl5/bin/check-y
+      - run: php ibl5/bin/check-z
+      - run: N="$(ibl5/bin/test-subst-dir --count)"
+      - run: N=$(../bin/test-subst-up --dry-run)
+YML
+    wwm_expect 1 F1-prefix-name     wiring_match "$tmp" bin/test-ab
+    wwm_expect 1 F2-unescaped-dot   wiring_match "$tmp" bin/test-a.b
+    wwm_expect 1 F3-ibl5-dir        wiring_match "$tmp" bin/test-dir
+    wwm_expect 1 F4-vendor-dir      wiring_match "$tmp" bin/test-vend
+    wwm_expect 1 F5-dot-suffix      wiring_match "$tmp" bin/test-ext
+    wwm_expect 0 P1-bare            wiring_match "$tmp" bin/test-bare
+    wwm_expect 0 P2-dot-slash       wiring_match "$tmp" bin/test-dot
+    wwm_expect 0 P2-dotdot          wiring_match "$tmp" bin/test-up
+    wwm_expect 0 P3-workspace-var   wiring_match "$tmp" bin/test-ws
+    wwm_expect 0 P4-workspace-expr  wiring_match "$tmp" bin/test-expr
+    wwm_expect 0 P5-quoted-var      wiring_match "$tmp" bin/test-quoted
+    wwm_expect 1 F6-subst-ibl5-dir  wiring_match "$tmp" bin/test-subst-dir
+    wwm_expect 0 P6-subst-dotdot    wiring_match "$tmp" bin/test-subst-up
+    wwm_expect 0 M1-ibl5-fallback   wiring_match_matrix_token "$tmp" bin/check-y
+    wwm_expect 1 M2-root-file-wins  wiring_match_matrix_token "$tmp" bin/check-z
+    wwm_expect 0 S1-fixed-grep      wwm_classify 'grep -rqF "$n" "$GH_WF" 2>/dev/null && continue'
+    wwm_expect 0 S2-slash-boundary  wwm_classify 'grep -qE "(^|[^A-Za-z0-9_./-])${t}([^A-Za-z0-9_-]|\$)" .github/workflows/*.yml'
+    wwm_expect 1 S3-helper-call     wwm_classify 'wiring_match "$REPO_ROOT" "$p" || return 1'
+    wwm_expect 1 S4-marked          wwm_classify 'grep -rqF "$ctx" .github/workflows # wiring-match-ok: greps a status context name'
+    wwm_expect 0 S5-empty-marker    wwm_classify 'grep -rqF "$ctx" .github/workflows # wiring-match-ok: '
+    wwm_expect 1 S6-fixed-elsewhere wwm_classify 'grep -qxF "$t" <<<"$paths"'
+    wwm_expect 0 S8-long-opt-first  wwm_classify "grep -rq --include='*.yml' -F \"\$n\" .github/workflows"
+    wwm_expect 0 S9-fgrep           wwm_classify 'fgrep -rq "$n" .github/workflows'
+    wwm_expect 1 S7-ab-shape-ok     wwm_classify 'grep -rqE -- "(^|[^A-Za-z0-9_.-])([^[:space:]\`]*/)?${re}([^A-Za-z0-9_.-]|\$)" "$REPO_ROOT/.github/workflows"'
+    rm -rf "$tmp"
+    if [ "$WWM_FAILS" -ne 0 ]; then echo "self-test: FAILED" >&2; return 1; fi
+    echo "self-test: OK"
+}
+
+wwm_usage() { echo "usage: bin/check-workflow-wiring-match [--self-test | -h | --help]"; }
+
+[ "$#" -le 1 ] || { wwm_usage >&2; exit 2; }
+case "${1:-}" in
+    '') wwm_scan ;;
+    --self-test) wwm_self_test ;;
+    -h|--help) wwm_usage ;;
+    *) echo "check-workflow-wiring-match: unknown argument: $1" >&2; wwm_usage >&2; exit 2 ;;
+esac

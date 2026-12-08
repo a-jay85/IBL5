@@ -1,7 +1,7 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-12-02
+last_verified: 2026-12-03
 ---
 
 # /reset-ready
@@ -65,9 +65,10 @@ D=/tmp/reset-ready; mkdir -p "$D"
   echo "## Automouse queue"; ls "$A/queue"
   echo "## Done"; ls "$A/done" "$A/done.archive" 2>/dev/null | grep '\.md$' | sort -u
   echo "## Skipped"; ls "$A/skipped" "$A/skipped.archive" | grep '\.md$' | sort -u
-  echo "## Open backlog"
+  echo "## Open backlog (FROZEN lines are tooling-only work frozen by bin/lib/backlog-freeze.sh; never plan them)"
   gh issue list -R a-jay85/IBL5-backlog --state open --limit 500 \
-    --json number,title,labels --jq '.[]|"backlog#\(.number) \(.title)"'
+    --json number,title,labels > "$D/backlog.json"
+  bash -c '. bin/lib/backlog-freeze.sh && freeze_filter_issues_json "$1"' _ "$D/backlog.json"
   echo "## Merged in the last 7 days"
   gh pr list --state merged --search "merged:>=$(date -v-7d +%F)" --limit 400 \
     --json number,title,changedFiles,files \

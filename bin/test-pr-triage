@@ -425,7 +425,7 @@ assert_match  "C18 no marker -> ARMABLE"            "^ARMABLE$"                 
 ST=0; OUT="$("$TRIAGE" --help 2>&1)" || ST=$?
 assert_match  "C19 --help mentions PAUSED"          "PAUSED"                                    "$OUT"
 
-# --- H1-H13: bin/lib/held-prs.sh pure functions (the `--held` view) ---
+# --- H1-H14..H20: bin/lib/held-prs.sh pure functions (the `--held` view) ---
 # shellcheck source=bin/lib/held-prs.sh
 source "$SCRIPT_DIR/lib/held-prs.sh"
 
@@ -473,7 +473,31 @@ assert_status "H12 dedupe keeps order, drops repeats" 0 "$([ "$OUT" = "a,b," ] &
 OUT="$(hp_format_line 5 https://x/5 "fix:  two  spaces" "$(printf 'r1\nr2\nr1')")"
 assert_match  "H13 joined line"                      '^#5  https://x/5  fix: two spaces  r1; r2$' "$OUT"
 OUT="$(hp_format_line 5 https://x/5 "t" "")"
-assert_match  "H13 no reasons -> unknown"            '  unknown$' "$OUT"
+assert_match  "H13 no reasons -> no hold reason found" '  no hold reason found$' "$OUT"
+
+# H14-H20: hp_sticky_held_reasons reads the sticky's first `Auto-merge held:` block.
+H_LIST=$'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nCI: fix loop moved 1f164458 past the reviewed tree; auto-merge is off\nAuto-merge held:\n- (21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree\n- (7) plan-auto-merge-hold — plan sets auto_merge: false\nAny auto-merge already set on this PR is now turned off.\n- (9) not-a-reason-after-the-list'
+OUT="$(hp_sticky_held_reasons "$H_LIST")"
+# Mutation check: dropping the (N) strip leaves "post-plan held: (21) reviewer-..." and fails this line.
+assert_match  "H14 list form first entry, code dropped" '^post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
+assert_match  "H14 list form second entry"            '^post-plan held: plan-auto-merge-hold — plan sets auto_merge: false$' "$OUT"
+assert_absent "H14 stops at the prose line"            'not-a-reason|Any auto-merge'  "$OUT"
+assert_status "H14 two lines exactly"                  2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-07 10:25:20 PST · auto-merge held\n\n<!-- postplan-arm-held -->\nAuto-merge held: plan-fidelity verdict NOT READY (verdict-1) does not allow arming\nmore prose')"
+assert_match  "H15 one-line form" '^post-plan held: plan-fidelity verdict NOT READY \(verdict-1\) does not allow arming$' "$OUT"
+assert_status "H15 one-line form is one line"          1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+OUT="$(hp_sticky_held_reasons "$H_LIST"$'\n<details>\nAuto-merge held:\n- (3) older-block-reason\n</details>')"
+assert_absent "H16 older block ignored"                'older-block-reason' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nprose only')"
+assert_match  "H17 held banner, no block" '^post-plan held it and listed no reason \(READY WITH NOTES — 2026-12-06 09:33:04 PST · auto-merge held\)$' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n')"
+assert_match  "H18 armed banner, no block" '^post-plan armed it; auto-merge was turned off after$' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\nno banner here')"
+assert_match  "H18 unreadable banner" '^post-plan verdict unreadable$' "$OUT"
+OUT="$(hp_sticky_held_reasons "")"
+assert_match  "H19 empty body" '^no post-plan verdict on this PR$' "$OUT"
+OUT="$(hp_sticky_held_reasons "$H_LIST" failed)"
+assert_status "H20 failed read prints nothing" 0 "${#OUT}"
 
 # --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"
@@ -512,8 +536,24 @@ held_pr() {
         | if $f != "" then .files = [{path: $f}] else . end'
 }
 
+# held_sticky <file> <banner-word> <suffix> [bullet...]: writes a comments fixture holding
+# one sticky in the live layout (banner, blank, `Auto-merge held:` block, blank, prose).
+held_sticky() {
+    local f="$1" word="$2" suffix="$3"; shift 3
+    local body
+    body="$(printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
+    if [ "$suffix" = "held" ]; then
+        body="$body"$'\n'"Auto-merge held:"
+        local b
+        for b in "$@"; do body="$body"$'\n'"- $b"; done
+        body="$body"$'\n'
+    fi
+    body="$body"$'\n'"PR text."
+    jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
+}
+
 FIX_A="$(mktemp -d -p "$TMP")"
-for n in 40 41 42 43 44 45 46 47 48 49 50 51; do
+for n in 40 41 42 43 44 45 46 47 48 49 50 51 52 53; do
     checks_json success success success > "$FIX_A/checks-$(printf '%040d' "$n").json"
 done
 checks_json failure success success > "$FIX_A/checks-$(printf '%040d' 46).json"
@@ -533,7 +573,12 @@ checks_json success success success \
     held_pr 49 CLEAN fixture-me false false
     held_pr 50 CLEAN fixture-me false false "chore: fixture fifty" ibl5/x.php
     held_pr 51 CLEAN fixture-me false false "chore: fixture fifty-one" ibl5/x.php
+    held_pr 52 CLEAN fixture-me false false
+    held_pr 53 CLEAN fixture-me false false
 } | jq -s . > "$FIX_A/prs.json"
+# H-E8: 52 carries a held sticky in the list form; 53 has no sticky at all.
+held_sticky "$FIX_A/comments-52.json" "READY WITH NOTES" held "(21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree"
+echo '[]' > "$FIX_A/comments-53.json"
 # The UI floor reads REST pulls/N/files (--paginate --slurp pages), not gh pr list's files.
 echo '[[{"filename":"ibl5/design/input.css","status":"modified"}]]' > "$FIX_A/rest-files-45.json"
 # H-E6: a UI file renamed to a non-UI path. gh pr list shows only the new path;
@@ -555,14 +600,18 @@ assert_absent "H-E1 other author left out"         '^#43  '                     
 assert_status "H-E1 exit 0"                        0                             "$ST"
 assert_absent "H-E1 ROWS guard satisfied"          'ERROR: reported'             "$OUT"
 assert_absent "H-E1 read-only"  'pr merge|update-branch|-X POST|-X PATCH'        "$(cat "$FIX_A/calls.log")"
-assert_match  "H-E2 live reason only"            '^#44  [^ ]+  chore: fixture #44  merge conflict \(DIRTY\)$' "$OUT"
-# Mutation check: swapping ${out:-unknown} for ${out:--} in hp_format_line makes this line end "  -".
-assert_match  "H-E3 unknown"                      '^#40  https://github.com/a-jay85/IBL5-test/pull/40  chore: fixture #40  unknown$' "$OUT"
-assert_match  "H-E4 UI awaiting sign-off"        '^#45  .*  ui-awaiting-signoff$'                      "$OUT"
-assert_match  "H-E4 red check"                     '^#46  .*  red checks: Tests and Analysis \(failure\)$' "$OUT"
-assert_match  "H-E4 pending check"                 '^#47  .*  pending checks: E2E Tests$'                  "$OUT"
-assert_match  "H-E6 rename out of a UI path holds" '^#48  .*  ui-awaiting-signoff$'                      "$OUT"
-assert_match  "H-E7 REST file read error fails closed" '^#49  .*  golden-changed; ui-classifier-error$'  "$OUT"
+assert_match  "H-E2 live reason only"            '^#44  [^ ]+  chore: fixture #44  merge conflict \(DIRTY\); post-plan armed it; auto-merge was turned off after$' "$OUT"
+# Mutation check: swapping ${out:-no hold reason found} for ${out:--} in hp_format_line,
+# or dropping hp_sticky_held_reasons from the --held reasons, changes this line's tail.
+# #40 has the default armed READY sticky, so the sticky function names that state.
+assert_match  "H-E3 armed sticky named"           '^#40  https://github.com/a-jay85/IBL5-test/pull/40  chore: fixture #40  post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "H-E8 held sticky reason on --held" '^#52  .*  post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
+assert_match  "H-E8 no sticky names that"         '^#53  .*  no post-plan verdict on this PR$' "$OUT"
+assert_match  "H-E4 UI awaiting sign-off"        '^#45  .*  ui-awaiting-signoff; post-plan armed it; auto-merge was turned off after$'                      "$OUT"
+assert_match  "H-E4 red check"                     '^#46  .*  red checks: Tests and Analysis \(failure\); post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "H-E4 pending check"                 '^#47  .*  pending checks: E2E Tests; post-plan armed it; auto-merge was turned off after$'                  "$OUT"
+assert_match  "H-E6 rename out of a UI path holds" '^#48  .*  ui-awaiting-signoff; post-plan armed it; auto-merge was turned off after$'                      "$OUT"
+assert_match  "H-E7 REST file read error fails closed" '^#49  .*  golden-changed; ui-classifier-error; post-plan armed it; auto-merge was turned off after$'  "$OUT"
 assert_match  "H-G1 REST list without golden path does not hold" '^#50  ' "$OUT"
 assert_absent "H-G1 no golden-changed on #50"      '^#50  .*golden-changed'                             "$OUT"
 assert_match  "H-G2 REST file read error holds golden" '^#51  .*golden-changed'                         "$OUT"
@@ -626,7 +675,7 @@ assert_match  "S-C6 no login names --stuck"         '[-][-]stuck needs it'      
 # trusted_comments <body>... — comment bodies posted by the repo owner.
 trusted_comments() { jq -n '$ARGS.positional | map({body: ., author_association: "OWNER"})' --args "$@"; }
 FIX_S="$(mktemp -d -p "$TMP")"
-for n in 80 81 82 83 84 85 86 87 88 89; do
+for n in 80 81 82 83 84 85 86 87 88 89 90; do
     checks_json success success success > "$FIX_S/checks-$(printf '%040d' "$n").json"
 done
 # 80, 81, 86: the human-signoff check-run fails.
@@ -644,6 +693,7 @@ checks_json success success success \
 trusted_comments "plain comment" > "$FIX_S/comments-80.json"
 trusted_comments "plain comment" > "$FIX_S/comments-85.json"
 echo 1 > "$FIX_S/comments-rc-89"
+held_sticky "$FIX_S/comments-90.json" "READY WITH NOTES" held "(21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree"
 {
     held_pr 80 BLOCKED app/dependabot false true
     held_pr 81 BLOCKED fixture-me     false true
@@ -655,6 +705,7 @@ echo 1 > "$FIX_S/comments-rc-89"
     held_pr 87 CLEAN   app/dependabot false false
     held_pr 88 CLEAN   fixture-me     false false
     held_pr 89 BLOCKED fixture-me     false true
+    held_pr 90 CLEAN   fixture-me     false false
 } | jq -s . > "$FIX_S/prs.json"
 
 run_triage "$FIX_S" --stuck
@@ -668,8 +719,10 @@ assert_absent "S-E5 armed all-green PR absent"                '^#85  '          
 assert_absent "S-E6 draft with failing signoff absent"       '^#86  '                "$OUT"
 assert_match  "S-E7 unarmed dependabot PR listed"  '^#87  https://'                  "$OUT"
 assert_match  "S-E7 line names the author"         '^#87  https://.*opened by app/dependabot' "$OUT"
-assert_match  "S-E8 unarmed owner PR listed, no sticky reason" \
-    '^#88  https://.*  unknown$' "$OUT"
+assert_match  "S-E8 unarmed owner PR listed, names the armed-then-off sticky" \
+    '^#88  https://.*  post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "S-E10 unarmed PR shows the sticky's held reason" \
+    '^#90  https://.*  post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
 assert_absent "S-E8 owner PR carries no opened-by"  '^#88  .*opened by'              "$OUT"
 assert_match  "S-E9 failed comments read lists the armed PR" \
     '^#89  https://.*could not read PR comments' "$OUT"
@@ -1022,21 +1075,6 @@ assert_match  "C4s untrusted clear sticky stays HELD" "^HELD$"   "$(row_bucket "
 assert_absent "C4s untrusted clear sticky no merge"   "pr merge" "$(cat "$FIX/calls.log" 2>/dev/null)"
 
 # --- Verdict gate (V3-V11): --arm obeys the holds the post-plan sticky records ---
-# held_sticky <file> <banner-word> <suffix> [bullet...]: writes a comments fixture holding
-# one sticky in the live layout (banner, blank, `Auto-merge held:` block, blank, prose).
-held_sticky() {
-    local f="$1" word="$2" suffix="$3"; shift 3
-    local body
-    body="$(printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
-    if [ "$suffix" = "held" ]; then
-        body="$body"$'\n'"Auto-merge held:"
-        local b
-        for b in "$@"; do body="$body"$'\n'"- $b"; done
-        body="$body"$'\n'
-    fi
-    body="$body"$'\n'"PR text."
-    jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
-}
 
 # v_fixture <pr>: fresh $FIX with green checks and an ARMABLE-shaped PR; the caller sets the sticky.
 v_fixture() {

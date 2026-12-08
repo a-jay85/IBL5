@@ -61,8 +61,9 @@
 #
 # --held lists only MY open, non-draft PRs with auto-merge NOT enabled, one line
 # each: number, URL, title, and every hold reason from live state (merge conflict,
-# red/pending checks, HOLDS tokens), de-duplicated.
-# "unknown" when nothing explains the hold. Read-only; cannot combine with --arm.
+# red/pending checks, HOLDS tokens, and the reason post-plan recorded in the sticky's
+# `Auto-merge held:` block), de-duplicated. "no hold reason found" when nothing
+# explains the hold. Read-only; cannot combine with --arm.
 # --stuck lists the --held rows for every author, plus each armed PR blocked by
 # something waiting cannot clear (failing/cancelled required check, DIRTY, open
 # thread). Pending checks and BEHIND never list it.
@@ -106,8 +107,9 @@ Options:
                reported and exits 1.
   --held       List only my open, non-draft PRs without auto-merge enabled:
                number, URL, title, and every hold reason (live state: merge
-               conflict, red/pending checks, HOLDS tokens). Prints "unknown"
-               when nothing explains the hold. Read-only; cannot be combined
+               conflict, red/pending checks, HOLDS tokens, and the reason
+               post-plan recorded in the verdict sticky). Prints "no hold
+               reason found" when nothing explains the hold. Read-only; cannot be combined
                with --arm (exit 2).
   --stuck      List every open, non-draft PR that needs an owner or bot
                step: each PR without auto-merge (any author), and each
@@ -907,6 +909,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             fi
             reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
+                hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
             hp_format_line "$num" "${url:--}" "$title" "$reasons"
         else
@@ -922,7 +925,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
 
     if [ "$HELD" = "1" ]; then
         # A failed comments read loses only the recorded reasons; live ones still print.
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON")"
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            hp_sticky_held_reasons "$sticky" "$comments_status")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"
         ROWS=$((ROWS + 1))
         continue

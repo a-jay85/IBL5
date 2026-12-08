@@ -552,7 +552,7 @@ pr_unresolved_findings_hold() {
         | select(nonholding | not)
         | "unresolved-finding:" +
           (((.comments.nodes[0].body // "")
-            | capture("<!-- score: (?<s>[0-9]+) -->") // null)
+            | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: (?<s>[0-9]+) -->") // null)
            | if . == null then "-" else .s end)
     ' 2>/dev/null) || { echo "unresolved-findings-api-error"; return 0; }
     # Skipped threads are logged to stderr only: any stdout line holds.

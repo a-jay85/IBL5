@@ -289,6 +289,14 @@ eq "exit 0" "$RC" "0"
 eq "status skipped" "$(last_line "$OUT")" "status=skipped"
 want "missing url falls back to the PR URL" "$OUT" "comment_url=$PR_URL_ARG"
 
+begin_case "quoted-marker-is-not-the-checklist"
+reset
+printf '{"comments":[{"body":"Why no %s here?","url":"https://github.com/o/r/pull/42#issuecomment-5"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
+run "$TWO_ROWS"
+eq "exit 0" "$RC" "0"
+eq "status posted" "$(last_line "$OUT")" "status=posted"
+eq "one pr comment call" "$(gh_count 'pr comment')" "1"
+
 begin_case "posted-garbage-url"
 reset
 GH_COMMENT_URL_OUT='not a url'

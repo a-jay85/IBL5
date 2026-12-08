@@ -28,7 +28,7 @@ not_merged_no_session manual_row_no_session old_checklist_no_session untagged_ol
 untagged_row_runs delete_row_e2e argv_pins
 cwd_is_main_checkout prompt_names_noop_trap prompt_forbids_ssh_writes prompt_marks_row_as_data
 repo_write_fails denial_fails refused_after_denial prompt_names_plain_ship no_verdict_keeps_words
-rc_fails checklist_author row_mismatch row70 repo_ff repo_rewind decorated trailing_space
+rc_fails is_error_fails text_after_done null_head_repo_no_session prompt_carries_row checklist_author row_mismatch row70 repo_ff repo_rewind decorated trailing_space
 timeout"
 
 h_tmp SCRATCH
@@ -98,7 +98,7 @@ printf '%s\n' "$@" > "$T/claude.argv"
 pwd -P > "$T/claude.cwd"
 cat > "$T/prompt.txt"
 mem="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory"
-last='AGENT-ROW-VERDICT: done'; denials='[]'
+last='AGENT-ROW-VERDICT: done'; denials='[]'; is_error=false
 case "$MODE" in
     refused) last='**AGENT-ROW-VERDICT: refused: no tool for launchctl**' ;;
     refused_bare) last='AGENT-ROW-VERDICT: refused' ;;
@@ -112,6 +112,8 @@ case "$MODE" in
         rm -f "$mem/feedback_old.md"
         grep -vF 'feedback_old.md' "$mem/MEMORY.md" > "$mem/MEMORY.new"; mv "$mem/MEMORY.new" "$mem/MEMORY.md" ;;
     error_rc) exit 1 ;;
+    is_error) is_error=true ;;
+    text_after_done) last=$'AGENT-ROW-VERDICT: done\nstill working' ;;
     decorated) last='- **`AGENT-ROW-VERDICT: done`**' ;;
     trailing_space) last=$'AGENT-ROW-VERDICT: done\n \r\n\n' ;;
     repo_ff)   # what a pull --ff-only leaves behind: a newer HEAD and a clean status
@@ -121,7 +123,7 @@ case "$MODE" in
         other="$(git -C "$T/root" commit-tree 'HEAD^{tree}' -m other)" && git -C "$T/root" reset -q --soft "$other" ;;
     timeout) sleep 5 ;;
 esac
-jq -nc --arg last "$last" --argjson d "$denials" '{is_error: false, permission_denials: $d, result: ("work log\n" + $last)}'
+jq -nc --arg last "$last" --argjson d "$denials" --argjson e "$is_error" '{is_error: $e, permission_denials: $d, result: ("work log\n" + $last)}'
 STUB
     chmod +x "$T/stubs/gh" "$T/stubs/claude"
 }
@@ -263,6 +265,16 @@ case_rc_fails() {
     expect_rejected rc_fails 4 "claude exited 1"
 }
 
+case_is_error_fails() {
+    mk_case is_error_fails is_error; run_step --pr 7
+    expect_rejected is_error_fails 4 "the session reported an error"
+}
+
+case_text_after_done() {
+    mk_case text_after_done text_after_done; run_step --pr 7
+    expect_rejected text_after_done 4 "no AGENT-ROW-VERDICT line"
+}
+
 case_repo_write_fails() {
     mk_case repo_write_fails repo_write; run_step --pr 7
     h_eq "repo_write_fails: exit 5" 5 "$RC"
@@ -279,6 +291,11 @@ case_not_owner_no_session() {
 case_fork_no_session() {
     mk_case fork_no_session; edit_pr '.head.repo.full_name = "x/IBL5"'; run_step --pr 7
     expect_blocked fork_no_session 3 "head repo is not a-jay85/IBL5"
+}
+
+case_null_head_repo_no_session() {
+    mk_case null_head_repo_no_session; edit_pr '.head.repo = null'; run_step --pr 7
+    expect_blocked null_head_repo_no_session 3 "head repo is not a-jay85/IBL5"
 }
 
 case_not_merged_no_session() {
@@ -382,6 +399,11 @@ case_prompt_marks_row_as_data() {
 case_prompt_names_plain_ship() {
     mk_case prompt_names_plain_ship 'done'; run_step --pr 7
     h_contains "prompt_names_plain_ship: prompt names the plain ship" "$(prompt)" "run bin/post-plan-now without --auto"
+}
+
+case_prompt_carries_row() {
+    mk_case prompt_carries_row 'done'; run_step --pr 7
+    h_contains "prompt_carries_row: row text sits between the fences" "$(prompt)" $'<<<ROW\n— '"$ROW7"$'\nROW>>>'
 }
 
 # --- checklist comment --------------------------------------------------------------

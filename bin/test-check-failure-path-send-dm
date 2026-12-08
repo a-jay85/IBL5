@@ -269,6 +269,74 @@ expect guard_before 1 1 "$(at guard_before 'STATUS=1')"
 fx or_guard < <(body_b '[ "$STATUS" -eq 0 ] || send_dm "corrupt"')
 expect or_guard 1 1 "$(at or_guard 'STATUS=1')"
 
+# A send_dm reached through || or &&, or one that runs before the assignment,
+# does not clear the segment (PR 4540 review). The top level is one segment.
+fx segment_dm_conditional <<'FX'
+rsync -a src dst || send_dm "rsync failed"
+STATUS=0
+gzip -t "$f" || STATUS=1
+exit "$STATUS"
+FX
+expect segment_dm_conditional 1 1 "$(at segment_dm_conditional 'STATUS=1')"
+
+fx segment_dm_before <<'FX'
+if c; then
+  send_dm "x"
+  STATUS=1
+fi
+exit "$STATUS"
+FX
+expect segment_dm_before 1 1 "$(at segment_dm_before 'STATUS=1')"
+
+fx segment_dm_and <<'FX'
+if c; then
+  STATUS=1
+  check && send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect segment_dm_and 1 1 "$(at segment_dm_and 'STATUS=1')"
+
+fx segment_dm_same_line <<'FX'
+if c; then STATUS=1; send_dm "x"; fi
+exit "$STATUS"
+FX
+expect segment_dm_same_line 0 0
+
+# A guard that runs on success never sends the failure DM (PR 4540 review).
+fx success_guard < <(body_b 'if [ "$STATUS" -eq 0 ]; then send_dm "backup ok"; fi')
+expect success_guard 1 1 "$(at success_guard 'STATUS=1')"
+
+fx success_inline < <(body_b '[ "$STATUS" -eq 0 ] && send_dm ok')
+expect success_inline 1 1 "$(at success_inline 'STATUS=1')"
+
+fx success_mixed < <(body_b 'if [ "$STATUS" -eq 0 ] && [ "$age" -gt 30 ]; then send_dm stale; fi')
+expect success_mixed 1 1 "$(at success_mixed 'STATUS=1')"
+
+fx success_arith < <(body_b 'if (( STATUS == 0 )); then send_dm ok; fi')
+expect success_arith 1 1 "$(at success_arith 'STATUS=1')"
+
+fx success_arith_not < <(body_b 'if (( !STATUS )); then send_dm ok; fi')
+expect success_arith_not 1 1 "$(at success_arith_not 'STATUS=1')"
+
+fx success_negated < <(body_b 'if ! [ "$STATUS" -ne 0 ]; then send_dm ok; fi')
+expect success_negated 1 1 "$(at success_negated 'STATUS=1')"
+
+fx success_negated_inline < <(body_b '! [ "$STATUS" -ne 0 ] && send_dm ok')
+expect success_negated_inline 1 1 "$(at success_negated_inline 'STATUS=1')"
+
+fx success_reversed < <(body_b 'if [ 0 -eq "$STATUS" ]; then send_dm ok; fi')
+expect success_reversed 1 1 "$(at success_reversed 'STATUS=1')"
+
+fx failure_arith_bare < <(body_b 'if (( STATUS )); then send_dm "corrupt"; fi')
+expect failure_arith_bare 0 0
+
+fx failure_gt < <(body_b '[ "$STATUS" -gt 0 ] && send_dm "corrupt"')
+expect failure_gt 0 0
+
+fx failure_eq_one < <(body_b 'if [[ $STATUS == 1 ]]; then send_dm "corrupt"; fi')
+expect failure_eq_one 0 0
+
 fx dollar_hash <<'FX'
 if c; then n=$# ; STATUS=1; fi
 exit "$STATUS"

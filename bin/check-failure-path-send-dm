@@ -5,9 +5,12 @@
 #
 # Rule: in a shell script that defines send_dm, a variable assigned a nonzero
 # integer literal and later passed to exit "$VAR" needs one of these:
-#   - a send_dm call in the same block segment as the assignment (an if branch,
-#     a loop body, a case arm, a { } group or the top level), or
-#   - a send_dm call under a later if/elif or && guard that tests that variable.
+#   - a send_dm call after the assignment in the same block segment (an if
+#     branch, a loop body, a case arm, a { } group or the top level), not
+#     reached through || or &&, or
+#   - a send_dm call under a later if/elif or && guard that tests that variable
+#     for a nonzero value. A zero test (-eq 0, == 0, (( !VAR ))) or a ! negation
+#     runs on success, so that guard does not count.
 #
 # Scope: --all scans the tracked shell files under bin/, minus bin/test-* and
 # fixtures/ directories. --files scans exactly the paths given. A file with no
@@ -31,17 +34,38 @@ usage() { echo "usage: bin/check-failure-path-send-dm --all | --files <path>..."
 die() { echo "check-failure-path-send-dm: $1" >&2; exit 2; }
 
 AWK_PROG=$(cat <<'AWK'
-function new_segment() { fseg[sp]++ }
+function new_segment() { fseg[sp]++; condreach = 0 }
 function cur_seg() { segkey = fid[sp] "." fseg[sp] }
 function add_guard(line, cond, key) { ng++; gline[ng] = line; gcond[ng] = cond; gseg[ng] = key }
 function perr(line, why) { nperr++; perrl[nperr] = line; perrw[nperr] = why }
 function refs(cond, v) { return cond ~ ("[$][{]?" v "([^A-Za-z0-9_]|$)") || (substr(cond, 1, 2) == "((" && cond ~ ("(^|[^A-Za-z0-9_$])" v "([^A-Za-z0-9_]|$)")) }
 
-function add_assign(v, line) { na++; av[na] = v; aline[na] = line; alit[na] = litword; aseg[na] = segkey }
+# True when cond holds only on the failure path of v: it names v, tests v for a
+# nonzero value, and holds no zero test on v and no negation. A guard such as
+# [ "$STATUS" -eq 0 ] runs on success, so its DM never fires for STATUS=1.
+function fail_test(cond, v,    c, n, b) {
+    if (!refs(cond, v)) return 0
+    c = " " cond " "
+    gsub(/%/, " ", c)
+    if (c ~ /[[:space:]]![[:space:]]/) return 0
+    n = "(^|[^A-Za-z0-9_])[$]?[{]?" v "([:][-=]?[0-9]*)?[}]?"
+    b = "([^A-Za-z0-9_]|$)"
+    if (c ~ (n "[ ]*(-eq|==|=|-le|<=)[ ]*0+" b)) return 0
+    if (c ~ (n "[ ]*(-lt|<)[ ]*0*1" b)) return 0
+    if (c ~ ("(^|[^A-Za-z0-9_])0+[ ]*(-eq|==|=)[ ]*" n b)) return 0
+    if (c ~ ("![ ]*[$]?[{]?" v b)) return 0
+    if (c ~ (n "[ ]*(-ne|!=|-gt|>)[ ]*0+" b)) return 1
+    if (c ~ (n "[ ]*(-ge|>=|-eq|==|=)[ ]*0*[1-9]")) return 1
+    if (c ~ ("(^|[^A-Za-z0-9_])0+[ ]*(-ne|!=|-lt|<)[ ]*" n b)) return 1
+    if (c ~ ("[(][(][ ]*[$]?[{]?" v "[}]?[ ]*[)][)]")) return 1
+    return 0
+}
+
+function add_assign(v, line) { na++; av[na] = v; aline[na] = line; alit[na] = litword; aseg[na] = segkey; aseq[na] = litseq }
 
 function push(k) {
     sp++; kind[sp] = k; fid[sp] = ++nframes; fseg[sp] = 0
-    phase[sp] = ""; cond[sp] = ""; opened[sp] = NR; patlead[sp] = 0
+    phase[sp] = ""; cond[sp] = ""; opened[sp] = NR; patlead[sp] = 0; condreach = 0
     cur_seg()
 }
 function pop() { sp--; cur_seg() }
@@ -62,7 +86,10 @@ function handle_op(op) {
     end_command()
     if (op == ";" || op == "||" || op == "|" || op == "&" || op == ")" || substr(op, 1, 2) == ";;" || op == ";&") pending = ""
     if (op == "&&" && tcond != "") pending = tcond
-    tcond = ""
+    # A command after || or && runs only on one outcome of the command before it.
+    if (op == "&&" || op == "||") condreach = 1
+    else if (op != "|") condreach = 0
+    tcond = ""; neg = 0
     if (op == ";;" || op == ";&" || op == ";;&") {
         if (need("CASE", op)) { phase[sp] = "pat"; patlead[sp] = 0 }
         cs = 1
@@ -78,7 +105,7 @@ function handle_op(op) {
 
 function terminator() {
     end_command()
-    pending = ""; tcond = ""; cs = 1; lasttok = ""
+    pending = ""; tcond = ""; cs = 1; lasttok = ""; condreach = 0; neg = 0
 }
 
 # Returns 1 when tok was a keyword at command start.
@@ -110,7 +137,7 @@ function keyword(tok) {
         pending = ""
         cs = 1
     } else if (tok == "}") { if (need("GROUP", tok)) pop(); cs = 0 }
-    else if (tok == "!") cs = 1
+    else if (tok == "!") { neg = 1; cs = 1 }
     else return 0
     return 1
 }
@@ -119,12 +146,13 @@ function walk(code,    toks, n, k, j, w, nw, tok, key, x, isassign) {
     n = split(code, toks, " ")
     for (k = 1; k <= n; k++) {
         tok = toks[k]
+        tokseq++
         nw = (k < n) ? toks[k + 1] : ""
         lasttok = tok
         if (tok != "then" && tok != "do") {
             for (j = 1; j <= sp; j++) {
                 if (phase[j] != "cond") continue
-                if (cond[j] == "") { if (tok != "!") cond[j] = tok }
+                if (cond[j] == "") cond[j] = tok
                 else cond[j] = cond[j] " " tok
             }
         }
@@ -149,7 +177,8 @@ function walk(code,    toks, n, k, j, w, nw, tok, key, x, isassign) {
             w = tok
             if (w == "send_dm" && nw != "__FNDEF__") {
                 if (pending != "") { key = "inline" (ng + 1); add_guard(NR, pending, key); dm[key] = 1 }
-                else dm[segkey] = 1
+                # Only a DM that runs whenever its segment runs clears the segment.
+                else if (!condreach) { dm[segkey] = 1; dmseq[segkey] = tokseq }
             }
             if (nw == "__FNDEF__") { k++; cs = 1; continue }
             if (w == "exit" && nw ~ /^[$][{]?[A-Za-z_]/) {
@@ -161,11 +190,11 @@ function walk(code,    toks, n, k, j, w, nw, tok, key, x, isassign) {
         }
         w = tok
         if (tcond != "") tcond = tcond " " tok
-        else if (cs && (tok == "[" || tok == "[[" || tok == "test" || substr(tok, 1, 2) == "((")) tcond = tok
+        else if (cs && (tok == "[" || tok == "[[" || tok == "test" || substr(tok, 1, 2) == "((")) tcond = (neg ? "! " : "") tok
         isassign = (tok ~ /^[A-Za-z_][A-Za-z0-9_]*[+]?=/)
         nwords++
         if (isassign) nassign++
-        if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=0*[1-9][0-9]*$/) { litvar = substr(w, 1, index(w, "=") - 1); litline = NR }
+        if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=0*[1-9][0-9]*$/) { litvar = substr(w, 1, index(w, "=") - 1); litline = NR; litseq = tokseq }
         if (litvar != "" && index(w, litvar "=") == 1) litword = w
         cs = (cs && isassign) ? 1 : 0
     }
@@ -384,10 +413,11 @@ END {
     for (a = 1; a <= na; a++) {
         if (!(av[a] in exitvar)) continue
         if (esc[aline[a]] == 1) continue
-        if (aseg[a] in dm) continue
+        # The segment's DM must run after the assignment.
+        if ((aseg[a] in dmseq) && dmseq[aseg[a]] > aseq[a]) continue
         found = 0
         for (g = 1; g <= ng; g++)
-            if (gline[g] > aline[a] && refs(gcond[g], av[a]) && (gseg[g] in dm)) found = 1
+            if (gline[g] > aline[a] && fail_test(gcond[g], av[a]) && (gseg[g] in dm)) found = 1
         if (!found) printf "HIT\t%d\t%s\t%s\n", aline[a], alit[a], (esc[aline[a]] == 2) ? "short" : ""
     }
 }

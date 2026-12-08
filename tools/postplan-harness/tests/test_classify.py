@@ -1305,6 +1305,26 @@ def test_strip_truncation_hedge_drops_self_referential_hedges(sentence):
     assert strip_truncation_hedge(sentence) == ("", 1)
 
 
+@pytest.mark.parametrize("sentence", [
+    "This summary covers only the first part of a truncated diff.",
+    "This summary only covers part of the truncated diff.",
+    "Because the diff was truncated, this summary only reflects part of the change.",
+    "This description is based on the truncated diff.",
+])
+def test_strip_truncation_hedge_drops_this_summary_hedges(sentence):
+    from harness.classify import strip_truncation_hedge
+    assert strip_truncation_hedge(sentence) == ("", 1)
+
+
+def test_strip_truncation_hedge_keeps_claim_joined_to_hedge_by_semicolon():
+    from harness.classify import strip_truncation_hedge
+    body = ("- Adds the watch loop; the summary covers only the files shown"
+            " because the diff was truncated.")
+    assert strip_truncation_hedge(body) == ("- Adds the watch loop.", 1)
+    body = "- The diff was truncated; this summary covers only the files shown."
+    assert strip_truncation_hedge(body) == ("", 2)
+
+
 @pytest.mark.parametrize("line", [
     "- Raises the cap so the reviewer's diff is no longer truncated.",
     "- Warns the reviewer when the diff is truncated.",
@@ -1316,6 +1336,9 @@ def test_strip_truncation_hedge_drops_self_referential_hedges(sentence):
     "- The diff is truncated at 60000 characters before the security call.",
     "- The review packet covers only the first 60000 characters of a truncated diff.",
     "- Lists the files shown to the reviewer when the diff is truncated.",
+    "- Adds a truncated-diff note to the review packet; this only covers the pr-copy call.",
+    "- Ensures the summary covers only visible changes when the diff is truncated.",
+    "- Checks that the description is based on the full diff when the diff is truncated.",
 ])
 def test_strip_truncation_hedge_keeps_real_changes_about_diff_truncation(line):
     from harness.classify import strip_truncation_hedge

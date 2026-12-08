@@ -830,13 +830,19 @@ case_M7() {
   expect_exit M7 2 "malformed" -- --root "$tmp/M7" --baseline "$tmp/M7.baseline"
 }
 
-# A past tree with fewer hits than the baseline passes under --ignore-stale (gate backtest).
+# Gate backtest mode: stale rows pass, new hits fail and print on stdout.
 case_M8() {
   tree_reads M8 X
   hit V X 2 > "$tmp/M8.baseline"
-  expect_exit M8 0 "" -- --root "$tmp/M8" --baseline "$tmp/M8.baseline" --ignore-stale
+  expect_exit M8 0 "" -- --root "$tmp/M8" --baseline "$tmp/M8.baseline" --backtest
   tree_reads M8b X X X
-  expect_exit M8b 1 "observed 3, baseline 2" -- --root "$tmp/M8b" --baseline "$tmp/M8.baseline" --ignore-stale
+  expect_exit M8b 1 "" -- --root "$tmp/M8b" --baseline "$tmp/M8.baseline" --backtest
+  expect_text M8b out "observed 3, baseline 2"
+  expect_text M8b out '[V] $X'
+  CHECKS=$((CHECKS + 1))
+  if grep -qF 'block opens at line' "$tmp/out"; then
+    fail "M8b: backtest output names the block line, so a shifted block misses its parent run"
+  fi
 }
 
 # --- empty scans ---

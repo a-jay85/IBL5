@@ -42,3 +42,7 @@ This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (remov
 - A post-plan run makes one slim review call in place of the Phase 4 fan-out. The Phase 5.5 review and its remediation rounds still add calls.
 - A wrong important finding holds a PR until the owner arms it by hand. A missed bug merges on green CI, as under ADR-0323.
 - The security audit is now four prompt lines read by the same seat, with no verifier behind it.
+
+## Addendum 2026-12-07: the plan-fidelity review is removed
+
+The Decision section above says the Phase 5.5 plan-fidelity review still runs after the slim seat, its verdict still gates arming, and `fidelity_delta.py`, `fidelity_filefix.py` and `fidelity_evidence.py` stay. The follow-up it names has landed. Post-plan no longer runs Phase 5.5 or its remediation rounds, and arming condition 12 is gone. `harness/fidelity.py` stays, cut down to the verdict parsing that other code still imports. The other three files are deleted. Post-plan now arms only when the slim seat ran on the head and does not hold the PR. The other hold conditions on the sticky are advisory. The Decision section also says `pr-ready-phase6` stays. That agent is now deleted too.

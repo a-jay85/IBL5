@@ -41,7 +41,7 @@ def test_missing_malformed_unreadable_block(state):
         inp = ArmInputs(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                         classification=Classification(), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                         phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                        dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                        dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                         unresolved_findings=[], conflict_resolved=False)   # merge_danger_state omitted
         expected = "MISSING"
     else:

@@ -70,7 +70,7 @@ write_card() {
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' fidelity='' live='none'
+    local visual='visual: none' door='two-way' live='none'
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -80,13 +80,12 @@ threads: $threads
 verdict: $verdict
 $visual
 merge-danger: Door: $door · Blast radius: dev tooling · Why: fixture row.
-$fidelity
 live-run: $live
 worktree: none
 CARD
 }
 
-write_card "$FIX" 4241 fidelity='fidelity-evidence: pass | CURRENT'
+write_card "$FIX" 4241
 write_card "$FIX" 4242 \
     ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none' \
     threads=$'2 (100-thread page cap hit; list may be incomplete)\n  bin/alpha:3 claude: First open comment\n  bin/beta:9 claude: Second open comment' \
@@ -100,17 +99,13 @@ echo 1 > "$FIX/card-4245.rc"
 write_card "$FIX" 4246 visual=''
 write_card "$FIX" 4247 mss=DIRTY
 write_card "$FIX" 4248 mss=BEHIND
-write_card "$FIX" 4249 title='fix(harness): rework 3f9e2b1 handling' \
-    fidelity='fidelity-evidence: pass | STALE (computed for head a9c6f71, PR head 3f9e2b1)'
+write_card "$FIX" 4249 title='fix(harness): rework 3f9e2b1 handling'
 write_card "$FIX" 4250 threads=$'1\n  bin/alpha:3 claude: <img src=x onerror=1>'
 write_card "$FIX" 4251 \
     ci='pass=40 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)'
-write_card "$FIX" 4252 \
-    fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: other_helper. | CURRENT"
-write_card "$FIX" 4253 \
-    fidelity="fidelity-evidence: same output on 12 past PRs (30 stored verdict files) for parse_verdict. Changed top-level symbols outside these functions' static call tree: none. | CURRENT"
-write_card "$FIX" 4254 mss=DIRTY \
-    fidelity='fidelity-evidence: OUTPUT CHANGED on 1 of 12 past PRs for parse_verdict. | CURRENT'
+write_card "$FIX" 4252
+write_card "$FIX" 4253
+write_card "$FIX" 4254 mss=DIRTY
 write_card "$FIX" 4255 \
     ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none'
 # Held but left out of the judgment, so its GitHub title is the one rendered.
@@ -364,7 +359,7 @@ case_stale_paren_stripped() {
     lacks 'reviewed tree' "$MAIN_HTML" output || return 1
     lacks 'computed for head' "$MAIN_HTML" output || return 1
     card="$(line_of card 4249)" || return 1
-    has 'Plan-fidelity check: pass' "$card" "4249 card"
+    lacks 'Plan-fidelity check' "$card" "4249 card"
 }
 
 # Each risk's evidence sits on its own indented line under the risk, in both formats.
@@ -437,15 +432,7 @@ case_green_card_only_the_call() {
         'Bot run' 'Screenshots' 'Live state' 'What blocks it' 'Blast radius'; do
         lacks "$gone" "$card" "4241 card" || return 1
     done
-    has '<h4>Options</h4>' "$card" "4241 card" || return 1
-    # A current clean comparison is hidden. A changed one, or one that left a
-    # changed symbol unchecked, still shows.
-    card="$(line_of card 4253)" || return 1
-    lacks 'Plan-fidelity check' "$card" "4253 card" || return 1
-    card="$(line_of card 4252)" || return 1
-    has 'Plan-fidelity check: same output on' "$card" "4252 card" || return 1
-    card="$(line_of card 4254)" || return 1
-    has 'Plan-fidelity check: OUTPUT CHANGED' "$card" "4254 card"
+    has '<h4>Options</h4>' "$card" "4241 card"
 }
 
 # A one-way door is a blocker, so its merge-danger parts come back, one item each.

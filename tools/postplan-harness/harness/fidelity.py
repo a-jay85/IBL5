@@ -1,11 +1,9 @@
-"""Phase 5.5 — the plan-intent fidelity review.
+"""Shared remediation-gate constants and sticky composition.
 
-The two places a silent wrong answer here arms a PR nobody reviewed are the verdict
-parse and the `REVIEWED_TREE` record, so both live behind module constants that Phase 4
-imports rather than re-deriving. That import *is* the drift guard the skill enforces
-with prose.
-
-`None` from `parse_verdict` means **indeterminate**, never `NOT READY`.
+The plan-fidelity review is gone (ADR-0328). This module keeps what the fixers and the
+runner still need: the gate-edit deny checks the fixers share, the diff and own-change
+ids, and `compose_sticky`, which writes the sticky verdict comment from the slim review
+seat.
 """
 from __future__ import annotations
 
@@ -14,14 +12,12 @@ import os
 import posixpath
 import re
 import subprocess
-import time
 
 from .state import HarnessError
 from . import body_edits, llm_calls
-from . import fidelity_filefix, rules_budget_carveout, slim_review
+from . import slim_review
 from . import schemas
 from . import hold_text
-from .classify import strip_runner_blocks
 
 # Anchored and multiline: a verdict word must own its whole line. Longest alternative
 # first so "READY WITH NOTES" is never truncated to "READY".
@@ -33,10 +29,6 @@ DIGEST_CUT = "## DIGEST"
 # all-bullets path.
 FINDINGS_HEADING = "## FINDINGS"
 
-# Bare hash only. Anything after the hash on that line is NOT a valid record — the
-# skill's condition (12) parser has the same property, and prose there silently
-# defeats the tree-freshness check.
-REVIEWED_TREE_RE = re.compile(r"^REVIEWED_TREE=([0-9a-f]{40})$", re.M)
 
 # The reviewer's tool budget. `Bash` is deliberately absent from the allowlist: every
 # input is already on disk in the packet, so it needs no command execution and cannot
@@ -46,13 +38,6 @@ REVIEW_ALLOWED_TOOLS = ("Read", "Grep", "Glob")
 # nothing, so the deny list is what actually takes them away.
 REVIEW_DENIED_TOOLS = ("Bash", "Write", "Edit", "NotebookEdit", "Agent")
 
-PROCEDURE_PATHS = (
-    ".claude/review-shared/_plan-fidelity-review.md",
-)
-
-REMEDIATION_PATHS = (
-    ".claude/review-shared/_phase65-remediation.md",
-)
 
 # The remediation agent may read files, edit the worktree, and fix PR-body findings with
 # `gh pr edit`. It needs Bash for that last one: PR-body findings live on GitHub, not in
@@ -83,7 +68,6 @@ REMEDIATION_DENIED_TOOLS = (
 # offset/limit.
 REMEDIATION_DIFF_INLINE_CAP = 40_000
 
-REMEDIATION_COMMIT_MSG = "chore: address Phase 5.5 plan-fidelity findings"
 
 # Arming-condition numbers whose machine-fixable work the Phase 5.5 fixer is fed, in
 # the order they are rendered into the packet. (12) is the fidelity verdict itself;
@@ -91,20 +75,11 @@ REMEDIATION_COMMIT_MSG = "chore: address Phase 5.5 plan-fidelity findings"
 # (2) review findings at or above the same score floor armable uses.
 HOLD_SOURCES = ("12", "3", "16", "2")
 HIGH_SCORE_FLOOR = 80                  # same floor as armable condition (2)
-HOLD_LABELS = {
-    "12": "plan-fidelity verdict",
-    "3": "plan-named file missing",
-    "16": "meta-check failed",
-    "2": "review finding scored >= 80",
-}
 _FINDING_BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+\S")
 # Output contract item 2a (.claude/agents/pr-ready-phase6.md): exactly `[BLOCKING]` or
 # `[NOTE]`, upper case, right after the bullet prefix. Anything else is unmarked, and an
 # unmarked bullet is blocking (fail-closed).
 _FINDING_MARKER_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+\[(BLOCKING|NOTE)\](?=\s|$)")
-_CHECK_3_LINE_RE = re.compile(r"^\s*3[.)]\s")
-_WORK_LIST_OPEN = "=== WORK LIST (each item names the arming hold it clears) ==="
-_WORK_LIST_CLOSE = "=== END WORK LIST ==="
 
 # A fixer round must never edit the machinery that decides what arms. The prompt says
 # so advisorily; this tuple is the enforcement, checked against the round's own commit
@@ -122,61 +97,18 @@ GATE_EDIT_DENY_TEXT = (
 )
 
 
+def _norm_title(t: str) -> str:
+    """Lowercase, strip non-alphanumeric-or-space, collapse spaces, first 60 chars."""
+    t = t.lower()
+    t = re.sub(r"[^a-z0-9 ]", "", t)
+    t = re.sub(r" +", " ", t).strip()
+    return t[:60]
+
+
 def denied_gate_edits(paths) -> list[str]:
     """The subset of `paths` that lies under a gate-owning prefix."""
     return [p for p in (paths or [])
             if any(str(p).startswith(prefix) for prefix in GATE_OWNING_PREFIXES)]
-
-
-def _strip_gate_paths(gitad, sha: str, hits, commit, log, out) -> str:
-    """Revert refused gate paths to the pre-round tree (`sha^`) and recommit the rest.
-
-    Returns the new commit sha, or "" when the fixer changed only gate paths. Raises
-    HarnessError("gate-path-edit") when the strip fails or the tree is unclear after it.
-    """
-    joined = ", ".join(hits)
-    log(f"phase5.5: remediation touched gate-owning paths ({joined}) - reverting them "
-        f"to {str(sha)[:12]}^ and keeping the other edits")
-    state = "tree state unknown"   # what the log may claim; narrowed as each step succeeds
-    try:
-        strip_err = gitad.strip_head_paths(sha, hits)
-        if strip_err:
-            raise HarnessError("gate-path-edit", f"{joined}: strip failed: {strip_err[:300]}")
-        state = "edits staged, no commit made"   # HEAD is back at the pre-round commit
-        new_sha = commit(REMEDIATION_COMMIT_MSG) or ""
-        state = ("recommit made locally, not pushed" if new_sha
-                 else "edits stripped, nothing to commit")
-        leftover = denied_gate_edits(gitad.conformance_files(f"{sha}^"))
-        dirty = gitad.is_dirty()
-        if leftover or dirty:
-            raise HarnessError("gate-path-edit",
-                               f"{joined}: tree unclear after strip "
-                               f"(leftover={', '.join(leftover) or 'none'}, dirty={dirty})")
-    except Exception as exc:  # noqa: BLE001 - fail closed on any strip or recommit error
-        kind = getattr(exc, "kind", exc.__class__.__name__)
-        log(f"phase5.5: remediation gate-path revert failed or tree unclear "
-            f"({kind}: {getattr(exc, 'detail', exc)}) - {state}, remediation ends")
-        out("gate-path-edit")
-        if kind == "gate-path-edit":
-            raise
-        raise HarnessError("gate-path-edit", f"{joined}: {kind}: {exc}") from exc
-    return new_sha
-
-
-def _first_line(text: str) -> str:
-    """A finding's first line in plain words: no bullet and no `[BLOCKING]` marker."""
-    line = (str(text).strip().splitlines() or [""])[0]
-    return _FINDING_MARKER_RE.sub("", line).strip()[:200]
-
-
-def gate_hold_record(paths, finding_texts) -> list[dict]:
-    """One entry per refused gate path: the path and the first blocking finding naming it."""
-    texts = [str(t) for t in (finding_texts or [])]
-    out = []
-    for p in paths:
-        finding = next((_first_line(t) for t in texts if p in t), None)
-        out.append({"path": p, "finding": finding})
-    return out
 
 
 # Local-gate fixer (harness/gatefix.py) deny list. A superset of GATE_OWNING_PREFIXES:
@@ -372,75 +304,6 @@ def _scoped_items(path: str):
     return verdict, _group_findings(scope)
 
 
-def blocking_finding_texts(verdict_path: str) -> list[str]:
-    """Full text of each explicitly `[BLOCKING]`-marked bullet under `## FINDINGS`, bullet line first.
-
-    Only this heading feeds the file-fix carve-out: the pre-digest and whole-body fallbacks
-    `_verdict_findings` uses for the work list are too loose to widen a commit permission.
-    """
-    return marked_finding_texts(verdict_path, "BLOCKING")
-
-
-# The tag sits in the lead run of bracket tags (`- [BLOCKING] [unplanned-scope] [GATE-EDIT]`),
-# never in the prose, so a finding that only mentions the tag does not count.
-_GATE_EDIT_LEAD_RE = re.compile(
-    r"^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:\[(?:BLOCKING|NOTE|unplanned-scope)\]\s+)*\[GATE-EDIT\](?=\s|$)")
-
-
-def gate_edit_only(verdict_path: str) -> bool:
-    """True when every blocking finding is tagged [GATE-EDIT] and none names an owner tag.
-
-    It reads the same items `verdict_items` counts as blocking, so an unmarked bullet under
-    NOT READY must carry the tag too. An untagged, [MERGE-RULE] or [ONE-WAY] finding stays
-    with the owner. So does a missing verdict: the list is empty, and an empty list is never
-    gate-edit-only.
-    """
-    scoped = _scoped_items(verdict_path)
-    if scoped is None:
-        return False
-    verdict, items = scoped
-    texts = [item for marker, item in items if _is_blocking(marker, verdict)]
-    if not texts:
-        return False
-    return all(_GATE_EDIT_LEAD_RE.match(t) is not None
-               and "[MERGE-RULE]" not in t and "[ONE-WAY]" not in t
-               for t in texts)
-
-
-def marked_finding_texts(verdict_path: str, marker_word: str) -> list[str]:
-    """Full text of each bullet under `## FINDINGS` carrying the given severity marker."""
-    text = _read_or_marker(verdict_path, "")
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.strip() == DIGEST_CUT:
-            lines = lines[:i]
-            break
-    body = [ln for ln in lines if not VERDICT_RE.match(ln)]
-    section = _findings_section(body)
-    if section is None:
-        return []
-    return [item for marker, item in _group_findings(section) if marker == marker_word]
-
-
-def _without_findings(verdict_text: str, texts) -> str:
-    """`verdict_text` minus every line of the given finding texts. Compares stripped lines,
-    because `_group_findings` strips each line of a finding.
-
-    Also drops the check-3 line of the summary above `## FINDINGS`. A reviewer may reword a
-    finding there, so that line cannot be matched to a finding's text. Every tagged finding
-    is a check-3 finding, and one the fixer must act on keeps its own text in the work list.
-    """
-    drop = {ln.strip() for text in texts for ln in text.splitlines() if ln.strip()}
-    kept: list[str] = []
-    in_summary = True
-    for ln in verdict_text.split("\n"):
-        in_summary = in_summary and ln.rstrip() != FINDINGS_HEADING
-        if ln.strip() in drop or (in_summary and _CHECK_3_LINE_RE.match(ln)):
-            continue
-        kept.append(ln)
-    return "\n".join(kept)
-
-
 def _render_finding(f: dict) -> str:
     """Hold (2) item text. review.py emits path/line/score/body_head; an unexpected
     shape is dumped rather than crashed on."""
@@ -492,54 +355,6 @@ def build_work_list(verdict_path: str,
     return ordered
 
 
-def work_list_sizes(items) -> dict[str, int]:
-    """Per-hold counts with every key present, which is what result.json records."""
-    sizes = {hold: 0 for hold in HOLD_SOURCES}
-    for item in (items or []):
-        hold = item.get("hold")
-        if hold in sizes:
-            sizes[hold] += 1
-    return sizes
-
-
-def render_work_list(items) -> str:
-    """The prompt block. An empty list still renders both fences, so the packet shape
-    does not change depending on how many holds happen to be live."""
-    lines = [_WORK_LIST_OPEN]
-    if not items:
-        lines.append("(empty)")
-    for item in items:
-        label = HOLD_LABELS.get(item["hold"], "unknown hold")
-        lines.append(f"[hold {item['hold']} \u2014 {label}] {item['text']}")
-    lines.append(_WORK_LIST_CLOSE)
-    return "\n".join(lines) + "\n"
-
-
-OVERRIDE = (
-    "TOOL-BUDGET OVERRIDE for this invocation. You have NO `Write` tool and NO `Bash` "
-    "tool. Do not attempt to write the verdict file — the harness writes it for you. "
-    "Emit the COMPLETE verdict document as your final message: the full 6d checks, the "
-    "6e verdict word on a line of its own (exactly one of `READY`, `READY WITH NOTES`, "
-    "or `NOT READY`), and the 6e(b) digest below a `## DIGEST` line. Read your inputs "
-    "from the packet files named in the prompt. `plan-index.txt` in the packet is the "
-    "`bin/plan-index` output for the plan; use it as the authoritative phase roster and "
-    "read `plan.md` by those line ranges. `bin/check-digest-prose` does not run on this "
-    "path, so apply `.claude/review-shared/_prose-voice-contract.md` to the digest by "
-    "hand. These are the designed tool budget, not gaps: never list the missing Write "
-    "or Bash tools, the verdict-file save, plan indexing, or the digest linter under a "
-    "\"Couldn't do\" heading or anywhere else in the verdict."
-)
-
-PLAN_BLIND_MARKER = (
-    "# PLAN-BLIND RUN\n\n"
-    "No plan file was located for this branch.\n\n"
-    "6d checks 1, 2 and 5 are **not assessable — plan-blind run**; say exactly that for\n"
-    "each rather than passing or failing them. Checks 3, 4 and 6 still run normally\n"
-    "against the diff and the PR body. A 6e verdict word and the 6e(b) digest are still\n"
-    "required. Do not treat the missing plan as a defect in the implementation.\n"
-)
-
-
 def verdict_path(pr_number: int | str) -> str:
     return f"/tmp/post-plan-fidelity-verdict-{pr_number}.md"
 
@@ -583,38 +398,6 @@ def parse_verdict(path: str) -> str | None:
     return _effective_verdict_word("\n".join(lines))
 
 
-def record_reviewed_tree(path: str, tree: str) -> None:
-    """Append a bare `REVIEWED_TREE=<tree sha>` line. Never creates the file.
-
-    `tree` must be `git rev-parse HEAD^{tree}` — a *tree* sha. A commit sha here blocks
-    condition (12) forever.
-    """
-    try:
-        with open(path) as fh:
-            text = fh.read()
-    except OSError:
-        return
-    if not text.strip():
-        return
-    if re.search(r"^REVIEWED_TREE=", text, re.M):
-        return
-    if not text.endswith("\n"):
-        text += "\n"
-    with open(path, "w") as fh:
-        fh.write(text + f"REVIEWED_TREE={tree}\n")
-
-
-def read_reviewed_tree(path: str) -> str | None:
-    """The hash of the LAST bare `REVIEWED_TREE=` line, or None."""
-    try:
-        with open(path) as fh:
-            text = fh.read()
-    except OSError:
-        return None
-    matches = REVIEWED_TREE_RE.findall(text)
-    return matches[-1] if matches else None
-
-
 def _git_show(worktree: str, ref_path: str) -> str | None:
     proc = subprocess.run(["git", "show", ref_path], cwd=worktree,
                           capture_output=True, text=True)
@@ -623,317 +406,10 @@ def _git_show(worktree: str, ref_path: str) -> str | None:
     return proc.stdout
 
 
-def _find_procedure(worktree: str, master_sha: str, paths, kind: str) -> str:
-    for candidate in paths:
-        body = _git_show(worktree, f"{master_sha}:{candidate}")
-        if body is not None:
-            return body
-    raise HarnessError(kind, f"{master_sha}: none of {', '.join(paths)}")
-
-
-PLAN_INDEX_BLIND = "(plan-blind run: no plan, so no index)\n"
-PLAN_INDEX_TIMEOUT = 30
-
-
-def _plan_index(worktree: str, plan_path: str, timeout: float | None = None) -> str:
-    """`bin/plan-index` output for the packet's plan copy.
-
-    The reviewer has no Bash, so the harness runs the index for it. Any failure becomes a
-    marker telling the reviewer to find `## ` headings with Grep instead; it never
-    aborts the packet. A hung script is cut off after `timeout` seconds (default
-    PLAN_INDEX_TIMEOUT); non-UTF-8 output is a marker too.
-    """
-    script = os.path.join(worktree, "bin", "plan-index")
-    limit = PLAN_INDEX_TIMEOUT if timeout is None else timeout
-    try:
-        proc = subprocess.run([script, plan_path], cwd=worktree,
-                              capture_output=True, text=True, timeout=limit)
-    except subprocess.TimeoutExpired:
-        return (f"(bin/plan-index timed out after {limit}s; "
-                "Grep plan.md for '^## ' instead)\n")
-    except UnicodeDecodeError as e:
-        return (f"(bin/plan-index output was not valid UTF-8: {e}; "
-                "Grep plan.md for '^## ' instead)\n")
-    except OSError as e:
-        return f"(bin/plan-index unavailable: {e}; Grep plan.md for '^## ' instead)\n"
-    if proc.returncode != 0:
-        return (f"(bin/plan-index exited {proc.returncode}: {proc.stderr.strip()}; "
-                "Grep plan.md for '^## ' instead)\n")
-    return proc.stdout
-
-
 # --- Body-only recheck eligibility: is every finding a PR-body (check 4) finding? ---
 # Derived here from what the reviewer already emits (numbered checks, the `Passed:`
 # line, the item-2a severity marker); the reviewer prompt carries no body/code tag.
 # Every unrecognised layout answers None, which routes to the full Opus re-review.
-
-BODY_CHECK_ID = "4"
-_COVERAGE_RE = re.compile(r"^REVIEW-COVERAGE:\s*(\S+)", re.M)
-_PASSED_LINE_RE = re.compile(r"^\s*\**Passed\**:\s*(.*)$", re.M)
-_SIX_D_RE = re.compile(r"^#{2,4}\s*6d\b", re.M)
-_CHECK_LINE_RE = re.compile(r"^\s*\**([1-6])[abc]?[.)]\s", re.M)
-_SIX_D_LINE_RE = re.compile(r"^\s*\**([1-6])([abc]?)[.)]\s+(.*)$")
-# The whole verdict must open with a pass word followed by end/punctuation. A pass word
-# that starts a longer clause ("None of these edits...", "Pass with one gap") is a fail.
-# A dash counts only at end of line ("None —"); "None — the test row is missing" is a fail.
-# A reason after "." or "!" passes ("pass. No UI surface.") unless it reads as a failure
-# ("None. But the diff drops X"). A false fail only costs the body-only fast path. The word
-# list is a denylist: a failure reason worded outside it still passes, as it did before.
-_SIX_D_FAIL_WORDS = (r"but|however|except|although|though|yet|missing|absent|lacks?|lacking"
-                     r"|fail\w*|drops?|dropped|omit\w*|unrealised|contradict\w*"
-                     r"|mismatch\w*|gaps?|wrong|broken|not|cannot|\w+n['’]t")
-_SIX_D_PASS_RE = re.compile(
-    r"(?i)^(?:pass(?:es|ed)?|ok|clean|n/a|none|no findings?|no issues?)\s*"
-    r"(?:[.!](?!.*\b(?:" + _SIX_D_FAIL_WORDS + r")\b)|[-\u2013\u2014]\s*$|$)")
-# Every number in a citation like "check 4", "checks 3 and 4", "checks 3/4", "Check 4 & 3".
-_BULLET_CHECK_RE = re.compile(
-    r"(?i)\bchecks?\b\s*#?\s*([1-6][abc]?(?:\s*(?:,|/|&|and/or|and|or|to|-)\s*#?\s*[1-6][abc]?)*)\b")
-_ALL_CHECKS = {1, 2, 3, 4, 5, 6}
-
-
-def _six_d_failing(head: str) -> set[int] | None:
-    """Failing check numbers from a `## 6d` block, or None when it is not 1..6 once each."""
-    m = _SIX_D_RE.search(head)
-    if not m:
-        return None
-    seen: list[int] = []
-    failing: set[int] = set()
-    for ln in head[m.end():].splitlines():
-        lm = _SIX_D_LINE_RE.match(ln)
-        if not lm:
-            continue
-        num, sub, rest = int(lm.group(1)), lm.group(2), lm.group(3)
-        if not sub:
-            seen.append(num)
-        # Drop the `Label:` prefix; a sub-line that fails fails its parent check.
-        verdict = rest.split(":", 1)[1] if ":" in rest else rest
-        if not _SIX_D_PASS_RE.search(verdict.replace("*", "").strip()):
-            failing.add(num)
-    if sorted(seen) != sorted(_ALL_CHECKS):
-        return None
-    return failing
-
-
-def body_only_findings_text(text: str) -> list[str] | None:
-    """The finding bullets (marker included, document order) when EVERY finding
-    is a PR-body (check 4) finding, else None. None is the fail-closed answer:
-    any layout the parser does not recognise is None, never []."""
-    pre = text.split(DIGEST_CUT, 1)[0]
-    if _effective_verdict_word(pre) != "NOT READY":
-        return None
-    cov =_COVERAGE_RE.search(pre)
-    if cov and cov.group(1).strip("*").upper() != "CURRENT":
-        return None
-    lines = pre.splitlines()
-    heading_at = next((i for i, ln in enumerate(lines)
-                       if ln.rstrip() == FINDINGS_HEADING), None)
-    if heading_at is None:
-        return None
-    head = "\n".join(lines[:heading_at])
-    passed_m = _PASSED_LINE_RE.search(head)
-    if passed_m:
-        passed = {int(d) for d in re.findall(r"[1-6]", passed_m.group(1))}
-        numbered = {int(n) for n in _CHECK_LINE_RE.findall(head)}
-        if numbered & passed or numbered | passed != _ALL_CHECKS:
-            return None
-        failing = numbered
-    else:
-        six_d = _six_d_failing(head)
-        if six_d is None:
-            return None
-        failing = six_d
-    if not failing or not failing <= {int(BODY_CHECK_ID)}:
-        return None
-    body = [ln for ln in lines if not VERDICT_RE.match(ln)]
-    items = _group_findings(_findings_section(body) or [])
-    if not items or any(marker is None for marker, _ in items):
-        return None
-    for _, item in items:
-        cited = [d for grp in _BULLET_CHECK_RE.findall(item) for d in re.findall(r"[1-6]", grp)]
-        if any(c != BODY_CHECK_ID for c in cited):
-            return None
-    return [item for _, item in items]
-
-
-def body_only_findings(verdict_path: str) -> list[str] | None:
-    """`body_only_findings_text` over a verdict file; unreadable or empty -> None."""
-    try:
-        with open(verdict_path) as fh:
-            text = fh.read()
-    except OSError:
-        return None
-    if not text.strip():
-        return None
-    return body_only_findings_text(text)
-
-
-def _conflict_paths_value(paths: list[str] | None) -> str:
-    """CONFLICT_RESOLVED_PATHS value. None means the caller did not read the run's list."""
-    if paths is None:
-        return "(not recorded for this packet)"
-    return ", ".join(paths) if paths else "(none — no rebase in this run auto-resolved a conflict)"
-
-
-FORCED_TRIM_NONE = "(none)"
-
-
-def _forced_trim_value(worktree: str, master_sha: str) -> str:
-    """FORCED_TRIM_PATHS value. Any failure reads as (none), so every trim stays blocking."""
-    try:
-        paths = rules_budget_carveout.forced_paths_since(worktree, master_sha)
-    except Exception:  # fail closed: a packet must never crash on this line
-        paths = frozenset()
-    return ", ".join(sorted(paths)) or FORCED_TRIM_NONE
-
-
-def build_packet(out_dir: str, master_sha: str, reviewed_tree: str, plan, diff: str,
-                 pr_body: str, pr_number: int | str, phase4b_ran: bool, *,
-                 worktree: str = ".", packet_name: str = "fidelity-packet",
-                 extra_context: str = "", review_findings: str = "",
-                 shadow_request: bool = False,
-                 conflict_resolved_paths: list[str] | None = None,
-                 plan_text: str | None = None) -> str:
-    """Write the seven `_phase-5.5-fidelity.md` Step-2 inputs as files. Returns the dir.
-
-    `plan_text`, when given, is written as `plan.md` in place of the plan file's bytes or the
-    plan-blind marker. The runner passes the plan with unbacked `## Owner amendments` entries
-    stripped, or on a plan-blind run the marker followed by the PR's fix-first amendments.
-
-    `shadow_request` asks the reviewer for the procedure 6f `## SHADOW-ARMING` block and adds
-    the `DIFF_FILES:` summary it needs. Off, `context.md` carries no shadow lines.
-    """
-    packet = os.path.join(out_dir, packet_name)
-    os.makedirs(packet, exist_ok=True)
-
-    procedure = _find_procedure(worktree, master_sha, PROCEDURE_PATHS,
-                                "fidelity-procedure-missing")
-
-    def _write(name: str, body: str) -> None:
-        with open(os.path.join(packet, name), "w") as fh:
-            fh.write(body)
-
-    _write("procedure.md", procedure)
-
-    if getattr(plan, "found", False) and getattr(plan, "path", ""):
-        try:
-            if plan_text is not None:
-                _write("plan.md", plan_text)
-            else:
-                with open(plan.path) as fh:
-                    _write("plan.md", fh.read())
-        except OSError:
-            _write("plan.md", PLAN_BLIND_MARKER)
-            _write("plan-index.txt", PLAN_INDEX_BLIND)
-        else:
-            # plan.md is on disk and intact; an index failure must not blind it.
-            try:
-                _write("plan-index.txt",
-                       _plan_index(worktree, os.path.join(packet, "plan.md")))
-            except OSError:
-                _write("plan-index.txt", PLAN_INDEX_BLIND)
-    else:
-        _write("plan.md", plan_text if plan_text is not None else PLAN_BLIND_MARKER)
-        _write("plan-index.txt", PLAN_INDEX_BLIND)
-
-    _write("diff.patch", diff or "")
-    _write("pr-body.md", strip_runner_blocks(pr_body))
-    findings_block = (
-        f"PHASE_4B_FINDINGS:\n{review_findings}\n" if review_findings else ""
-    )
-    _write("context.md",
-           "# Context\n\n"
-           f"CONFLICT_RESOLVED_PATHS: {_conflict_paths_value(conflict_resolved_paths)}\n"
-           f"FORCED_TRIM_PATHS: {_forced_trim_value(worktree, master_sha)}\n"
-           f"PHASE_4B_RAN: {'yes' if phase4b_ran else 'no'}\n"
-           + findings_block
-           + f"REVIEW_TIMESTAMP: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
-           f"MASTER_SHA: {master_sha}\n"
-           f"REVIEWED_TREE: {reviewed_tree}\n"
-           f"PR_NUMBER: {pr_number}\n"
-           f"VERDICT_OUTPUT_PATH: {verdict_path(pr_number)}\n"
-           + (shadow_context(diff) if shadow_request else "")
-           + extra_context)
-    return packet
-
-
-SHADOW_REQUEST_LINE = "SHADOW_ARMING: requested"
-DIFF_FILES_CAP = 400
-
-
-def shadow_context(diff: str) -> str:
-    """The `context.md` lines that request the shadow block: the marker plus a capped
-    `DIFF_FILES:` list of `<path> +<added> -<removed>` in diff order."""
-    from .reviewcache import split_diff_by_file   # lazy: reviewcache imports this module
-    rows = []
-    for path, section in split_diff_by_file(diff or "").items():
-        added = removed = 0
-        in_hunk = False
-        for ln in section.splitlines():
-            if ln.startswith("@@"):
-                in_hunk = True
-                continue
-            if not in_hunk:   # `---`/`+++` headers sit before the first hunk only
-                continue
-            if ln.startswith("+"):
-                added += 1
-            elif ln.startswith("-"):
-                removed += 1
-        rows.append(f"{path} +{added} -{removed}")
-    shown = rows[:DIFF_FILES_CAP]
-    if len(rows) > DIFF_FILES_CAP:
-        shown.append(f"(+{len(rows) - DIFF_FILES_CAP} more files)")
-    return f"{SHADOW_REQUEST_LINE}\nDIFF_FILES:\n" + "".join(f"{r}\n" for r in shown)
-
-
-def _pointer_prompt(packet_dir: str, pr_number: int | str) -> str:
-    return (
-        "Perform the /pr-ready runtime Phase 6 plan-intent fidelity review (sections 6b "
-        "through 6e) for PR #" f"{pr_number}.\n\n"
-        "Every input is already on disk. Read these files:\n"
-        f"  - {os.path.join(packet_dir, 'procedure.md')}  — the 6b-6e procedure; follow it exactly\n"
-        f"  - {os.path.join(packet_dir, 'plan.md')}       — the plan (or a plan-blind marker)\n"
-        f"  - {os.path.join(packet_dir, 'plan-index.txt')} — `bin/plan-index` output for plan.md\n"
-        f"  - {os.path.join(packet_dir, 'diff.patch')}    — the post-rebase diff under review\n"
-        f"  - {os.path.join(packet_dir, 'pr-body.md')}    — the PR body\n"
-        f"  - {os.path.join(packet_dir, 'context.md')}    — run context\n\n"
-        "You may also Read/Grep/Glob the worktree you are running in to ground a claim.\n"
-    )
-
-
-def _owner_suffix(section: str) -> str:
-    return f"\n\n{section}" if section else ""
-
-
-def review(llm, out_dir: str, worktree: str, packet_dir: str,
-           pr_number: int | str, reviewed_tree: str | None = None,
-           owner_section: str = "") -> tuple[str | None, str]:
-    """Run the review. Returns (verdict_word_or_None, error_kind_or_'').
-
-    A `HarnessError` from the adapter is an *indeterminate* verdict: condition (12)
-    holds and the run continues so the sticky comment can say so. It is never converted
-    into a verdict word.
-    """
-    try:
-        text = llm.call_tooled(
-            "plan-fidelity-review", "opus",
-            _pointer_prompt(packet_dir, pr_number) + _owner_suffix(owner_section),
-            cwd=worktree, agent="pr-ready-phase6",
-            allowed_tools=REVIEW_ALLOWED_TOOLS, denied_tools=REVIEW_DENIED_TOOLS,
-            add_dirs=(packet_dir,), append_system_prompt=OVERRIDE,
-            advisor=False,
-        )
-    except HarnessError as e:
-        return None, e.kind
-
-    path = verdict_path(pr_number)
-    try:
-        with open(path, "w") as fh:
-            fh.write(text if text.endswith("\n") else text + "\n")
-    except OSError:
-        return None, "fidelity-verdict-unwritable"
-    if reviewed_tree:
-        record_reviewed_tree(path, reviewed_tree)
-    return parse_verdict(path), ""
 
 
 def _read_or_marker(path: str, marker: str) -> str:
@@ -951,387 +427,9 @@ def _noop_log(_msg: str) -> None:
     return
 
 
-def remediate(llm, gitad, out_dir: str, worktree: str, packet_dir: str,
-              verdict1_path: str, master_sha: str, log=None, *,
-              commit=None, push=None, pr_number: int | str | None = None,
-              model: str = "sonnet", work_list: list[dict] | None = None,
-              outcome: dict | None = None, withheld=(), prior_denial: str = "") -> str | None:
-    """Fix the blocking findings behind a `NOT READY`. Returns the commit sha, or None.
-
-    The model edits worktree files and may fix PR-body findings via `gh pr edit`. The
-    HARNESS commits and pushes worktree edits. `git push`, `git commit`, `gh pr merge`,
-    `gh pr review` and `gh api` are denied; that denylist is a guardrail rather than a
-    sandbox, and the prompt states the contract it guards.
-
-    `commit` is the message -> sha callable. runner passes its Phase 2 gate wrapper so a
-    doc-staleness denial gets the same one-shot last_verified bump here; it is injected
-    rather than imported because runner imports this module.
-
-    `push` is the no-arg push callable, injected for the same reason. runner passes its
-    retrying push so a master that moved during the review gets a fetch + clean rebase
-    before the push instead of a bare `gitad.push()` that the pre-push hook refuses.
-
-    `model` is the alias `call_tooled` validates against its own allowlist; the runner
-    escalates it across rounds. `work_list` is the tagged union of machine-fixable
-    arming holds; omitted, it falls back to the verdict findings alone. `outcome` is an
-    out-dict the runner reads for the round record -- the return stays `str | None` so
-    no existing call site changes. `withheld` holds finding texts the runner decided itself;
-    they are cut from the verdict this fixer reads.
-    `prior_denial` is the tail of a local-gate denial that refused this round's previous attempt; the runner reset the tree and the body before this call.
-    """
-    log = log or _noop_log
-    commit = commit or gitad.commit_all
-    push = push or gitad.push
-
-    def _out(reason: str) -> None:
-        if outcome is not None:
-            outcome["reason"] = reason
-            outcome["model"] = model
-    if parse_verdict(verdict1_path) != "NOT READY":
-        _out("not-blocking")
-        return None
-    if gitad.is_dirty():
-        # _phase65-remediation.md's own precondition: a single commit_all on a dirty tree
-        # would sweep unrelated edits into the remediation commit.
-        log("phase5.5: remediation skipped - dirty worktree")
-        _out("dirty-worktree")
-        return None
-    if work_list is None:
-        work_list = build_work_list(verdict1_path, [], [], [])
-    if not work_list:
-        # Nothing to hand the fixer. Spawning one anyway is a guaranteed no-edit round.
-        log("phase5.5: remediation skipped - empty work list")
-        _out("empty-work-list")
-        return None
-
-    filefix = fidelity_filefix.snapshot(
-        [t for t in blocking_finding_texts(verdict1_path) if t not in withheld], gitad, worktree)
-    log("phase5.5: file-fix carve-out "
-        + (f"active for {', '.join(sorted(filefix.eligible))}" if filefix.active
-           else f"inactive ({filefix.reason})"))
-    filefix_note = (f"\n{fidelity_filefix.prompt_text(filefix.eligible)}\n"
-                    if filefix.active else "")
-    # Budget-forced trims (ADR-0184 carve-out module): git and --print-caps decide, never
-    # the reviewer. Adds a fix hint to the fixer's copy of the finding; the verdict file,
-    # its severity tags and the keep-unplanned path are untouched.
-    work_list = rules_budget_carveout.annotate_work_list(
-        work_list, worktree, master_sha, skip=withheld)
-
-    procedure = _find_procedure(worktree, master_sha, REMEDIATION_PATHS,
-                                "remediation-procedure-missing")
-    with open(os.path.join(packet_dir, "remediation.md"), "w") as fh:
-        fh.write(procedure)
-
-    verdict_text = _read_or_marker(verdict1_path, "(verdict unreadable)")
-    verdict_ref, withheld_note = verdict1_path, ""
-    if withheld:
-        verdict_text = _without_findings(verdict_text, withheld)
-        verdict_ref = os.path.join(packet_dir, "verdict-for-fixer.md")
-        with open(verdict_ref, "w") as fh:
-            fh.write(verdict_text)
-        withheld_note = (f"The harness decided {len(withheld)} other finding(s) itself and cut "
-                         "them from this verdict.\nDelete no code the work list does not name.\n\n")
-    diff_text = _read_or_marker(os.path.join(packet_dir, "diff.patch"), "(diff unreadable)")
-    diff_note = ""
-    if len(diff_text) > REMEDIATION_DIFF_INLINE_CAP:
-        diff_text = diff_text[:REMEDIATION_DIFF_INLINE_CAP]
-        diff_note = (f"\n[diff truncated at {REMEDIATION_DIFF_INLINE_CAP} bytes; the full "
-                     f"patch is at {os.path.join(packet_dir, 'diff.patch')} - Read it with "
-                     "offset/limit if a finding points past this cut]\n")
-    pr_note = (f"\nPR body findings: when a blocking finding is about the PR body, "
-               f"fix it with `gh pr edit {pr_number} --body-file <path>`.\n"
-               "Never edit the `## Manual Testing` section. The runner owns it and reverts\n"
-               "any change to it.\n"
-               if pr_number is not None else "")
-    prompt = (
-        "Remediate the blocking findings from the plan-intent fidelity review.\n\n"
-        "Every input you need is INLINE below. Do not Read the packet paths first; they\n"
-        "are listed only so a finding that cites a line can be re-checked.\n\n"
-        "Edit the worktree you are running in. You HAVE Bash for read-only inspection\n"
-        "and for `gh pr edit`. The following Bash commands are DENIED and must not be\n"
-        "attempted: `git push`, `git commit`, `gh pr merge`, `gh pr review`, `gh api`.\n"
-        "The harness commits and pushes your worktree edits after you finish."
-        f"{pr_note}\n"
-        "No Agent tool: do not delegate.\n"
-        f"{GATE_EDIT_DENY_TEXT}\n"
-        f"{filefix_note}"
-        "When a file you must inspect is large, Read it with offset and limit rather\n"
-        "than whole; a whole-file Read of a large file is denied in this session.\n\n"
-        "=== REMEDIATION PROCEDURE (follow it exactly) ===\n"
-        f"{procedure}\n"
-        "=== END PROCEDURE ===\n\n"
-        f"{render_work_list(work_list)}\n"
-        f"{withheld_note}"
-        "=== VERDICT ===\n"
-        f"{verdict_text}\n"
-        "=== END VERDICT ===\n\n"
-        "=== DIFF UNDER REVIEW ===\n"
-        f"{diff_text}{diff_note}"
-        "=== END DIFF ===\n\n"
-        "Reference paths (secondary; content is above):\n"
-        f"  - {os.path.join(packet_dir, 'remediation.md')}\n"
-        f"  - {verdict_ref}\n"
-        f"  - {os.path.join(packet_dir, 'diff.patch')}\n"
-    )
-    if prior_denial:
-        prompt += (
-            "\n\nA local commit gate refused the previous attempt at these fixes. "
-            "The harness reset the worktree and the PR body, so start again from "
-            "the current files. Make the same fixes so this gate passes. Never "
-            "raise a cap, disable a check, or edit a gate script. Gate output "
-            "(tail):\n\n" + prior_denial)
-    llm.call_tooled(
-        "fidelity-remediation", model, prompt, cwd=worktree,
-        allowed_tools=REMEDIATION_ALLOWED_TOOLS, denied_tools=REMEDIATION_DENIED_TOOLS,
-        add_dirs=(packet_dir,),
-    )
-    sha = commit(REMEDIATION_COMMIT_MSG)
-    if not sha:
-        # commit_all returns "" when nothing was staged: the model made no edits.
-        log("phase5.5: remediation made no edits - nothing committed or pushed")
-        _out("no-edits")
-        return None
-    # Between commit and push on purpose. Checking after the push would need a
-    # force-push to undo; checking before the commit would need a working-tree diff and
-    # a reset. A refused gate path is stripped from the local commit before anything is
-    # pushed; a strip that fails leaves the commit local, the same state the other terminal
-    # kinds leave behind.
-    hits = denied_gate_edits(gitad.conformance_files(f"{sha}^"))
-    if hits and fidelity_filefix.permit(hits, filefix, worktree, sha, log):
-        log(f"phase5.5: remediation file-fix commit allowed ({', '.join(hits)})")
-        _out("filefix-committed")
-        hits = []
-    if hits:
-        sha = _strip_gate_paths(gitad, sha, hits, commit, log, _out)
-        if outcome is not None:
-            outcome["gate_reverted"] = list(hits)
-            outcome["gate_hold"] = gate_hold_record(hits, blocking_finding_texts(verdict1_path))
-        if not sha:
-            log("phase5.5: remediation changed only gate-owning paths; all reverted, "
-                "nothing to push")
-            _out("gate-path-edit")
-            return None
-    pushed = push()
-    if pushed:
-        # A stale-base recovery inside `push` rebased the commit onto the fresh master,
-        # so the sha `commit` returned no longer names HEAD. Phase 7 watches CI on this
-        # value and re_review records it, so it has to be the sha origin now holds. A
-        # bare `gitad.push()` returns None and a disabled push returns "": both keep the
-        # commit sha, which IS HEAD when nothing rebased.
-        sha = pushed
-    log(f"phase5.5: remediation committed {str(sha)[:12]} and pushed")
-    _out("committed")
-    return sha
-
-
-def re_review(llm, gitad, out_dir: str, worktree: str, plan, master_sha: str,
-              pr_body: str, pr_number: int | str, remediation_sha: str | None,
-              verdict1_path: str, phase4b_ran: bool = False, *,
-              round_num: int = 1, shadow_request: bool = False,
-              log=None, owner_section: str = "") -> tuple[str | None, str | None, str | None]:
-    """One review per remediation round. Returns (verdict, reviewed_tree, verdict_path).
-
-    A failure here is "no re-review happened" for this round: the prior verdict stands
-    and the loop stops.
-    """
-    log = log or _noop_log
-    if not remediation_sha:
-        return None, None, None
-
-    # regenerated AFTER the push, so the diff carries the remediation commit
-    diff = gitad.diff_vs_base()
-    extra = (
-        f"VERDICT_1_PATH: {verdict1_path}\n"
-        f"REMEDIATION_COMMIT: {remediation_sha}\n"
-        "\nThis is a RE-REVIEW. Read verdict 1 at the path above and confirm each of its\n"
-        "blocking findings was addressed by the remediation commit. Report a new finding\n"
-        "only if the remediation itself introduced one.\n"
-        "A last_verified date bump in a touched doc is the harness clearing the\n"
-        "doc-staleness commit hook, not a new finding.\n"
-    )
-    packet_tree = gitad.head_tree()
-    try:
-        packet = build_packet(out_dir, master_sha, packet_tree, plan, diff,
-                              pr_body, pr_number, phase4b_ran, worktree=worktree,
-                              packet_name=f"fidelity-packet-{round_num + 1}",
-                              extra_context=extra, shadow_request=shadow_request)
-        text = llm.call_tooled(
-            f"plan-fidelity-re-review-{round_num + 1}", "opus",
-            _pointer_prompt(packet, pr_number) + _owner_suffix(owner_section),
-            cwd=worktree, agent="pr-ready-phase6",
-            allowed_tools=REVIEW_ALLOWED_TOOLS, denied_tools=REVIEW_DENIED_TOOLS,
-            add_dirs=(packet,), append_system_prompt=OVERRIDE,
-        )
-    except HarnessError as e:
-        log(f"phase5.5: re-review unavailable ({e.kind}) - verdict 1 stands")
-        return None, None, None
-
-    path2 = verdict_path(f"{pr_number}-{round_num + 1}")
-    try:
-        with open(path2, "w") as fh:
-            fh.write(text if text.endswith("\n") else text + "\n")
-    except OSError:
-        return None, None, None
-    # the recorded tree is the one the packet was built from, read once after the push
-    record_reviewed_tree(path2, packet_tree)
-    # read back from the file, never the in-memory value: a reviewer-written line with
-    # prose after the hash must yield None here exactly as the skill's parser does
-    return parse_verdict(path2), read_reviewed_tree(path2), path2
-
-
 # --- Bounded body-only recheck: the Sonnet stand-in for re_review on a body-only round.
 # It can only remove an Opus spawn. Every decline writes nothing, and the caller falls
 # through to the unchanged re_review, so it never produces NOT READY or a hold.
-
-RECHECK_DECLINE_REASONS = (
-    "prior-verdict-unparsed", "prior-tree-unrecorded", "tree-changed",
-    "plan-hash-missing", "plan-changed", "not-pure-body",
-    "recheck-unresolved", "recheck-llm-invalid-output", "recheck-schema",
-    "recheck-llm-cli", "recheck-llm-empty", "recheck-harness-error",
-    "prior-body-missing",
-)
-
-
-def body_recheck_eligibility(prior_verdict_text: str, prior_tree: str | None,
-                             current_tree: str, plan_hash_at_review: str | None,
-                             plan_hash_now: str, *, notes: list[str] | None = None
-                             ) -> tuple[list[str] | None, str | None]:
-    """Pure. (findings, None) when eligible; (None, reason) otherwise.
-
-    notes=None is the NOT READY body-only round: findings come from the verdict's
-    check-4 bullets. A list is the READY WITH NOTES notes round: the prior verdict
-    must read READY WITH NOTES and the findings are the given note texts."""
-    expected = "NOT READY" if notes is None else "READY WITH NOTES"
-    if _effective_verdict_word((prior_verdict_text or "").split(DIGEST_CUT, 1)[0]) != expected:
-        return None, "prior-verdict-unparsed"
-    if prior_tree is None:
-        return None, "prior-tree-unrecorded"
-    if prior_tree != current_tree:
-        return None, "tree-changed"
-    if not plan_hash_at_review:
-        return None, "plan-hash-missing"
-    if plan_hash_at_review != plan_hash_now:
-        return None, "plan-changed"
-    findings = (body_only_findings_text(prior_verdict_text) if notes is None
-                else (list(notes) or None))
-    if findings is None:
-        return None, "not-pure-body"
-    return findings, None
-
-
-def _name_status_paths(name_status: str) -> list[str]:
-    return [ln.split()[-1] for ln in (name_status or "").splitlines() if ln.split()]
-
-
-def cited_diff_paths(name_status: str, findings: list[str], hunks: list[dict]) -> set[str]:
-    """Diff paths a finding or an added body line cites by full path or by file name."""
-    texts = list(findings) + [ln for h in hunks for ln in h["new"]]
-    return {p for p in _name_status_paths(name_status)
-            if any(p in t or os.path.basename(p) in t for t in texts)}
-
-
-def body_recheck(llm, gitad, out_dir: str, worktree: str, plan, master_sha: str,
-                 pr_body: str, prior_body: str, pr_number: int | str,
-                 prior_verdict_path: str, name_status: str,
-                 plan_hash_at_review: str | None, plan_hash_now: str, *,
-                 round_num: int = 1, log=None, notes: list[str] | None = None,
-                 evidence: dict | None = None, attempt: int = 0
-                 ) -> tuple[str | None, str | None, str | None, str | None]:
-    """(verdict, reviewed_tree, verdict_path, decline_reason).
-
-    Pass = ("READY", tree, path, None), with the verdict file written at re_review's
-    path for this round. Decline = (None, None, None, reason) with nothing written.
-    A recheck-unresolved decline fills `evidence` with {open id: checker evidence}.
-    """
-    from . import schemas  # local: schemas is only needed on this path
-    log = log or _noop_log
-
-    def _decline(reason: str):
-        log(f"phase5.5 round {round_num}: body recheck declined ({reason})")
-        return None, None, None, reason
-
-    # Read once: the tree the predicate compares is the tree the verdict file records.
-    current_tree = gitad.head_tree()
-    try:
-        with open(prior_verdict_path) as fh:
-            prior_text = fh.read()
-    except OSError:
-        return _decline("prior-verdict-unparsed")
-    findings, reason = body_recheck_eligibility(
-        prior_text, read_reviewed_tree(prior_verdict_path), current_tree,
-        plan_hash_at_review, plan_hash_now, notes=notes)
-    if reason:
-        return _decline(reason)
-    fids = [f"F{i}" for i in range(1, len(findings) + 1)]
-    hunks = llm_calls.body_hunks(prior_body, pr_body)
-    hids = [h["id"] for h in hunks]
-    cited = cited_diff_paths(name_status, findings, hunks)
-    diff_evidence = llm_calls.diff_sections_for(gitad.diff_vs_base(), cited)
-    prompt = llm_calls.pr_body_recheck_prompt(findings, hunks, prior_body, pr_body,
-                                              name_status, diff_evidence,
-                                              notes_mode=notes is not None)
-    tag = f"{round_num + 1}" + ("-retry" if attempt else "")
-    purpose = f"plan-fidelity-body-recheck-{tag}"
-    audit = os.path.join(out_dir, f"body-recheck-{tag}.json")
-    try:
-        data = llm.call(purpose, "sonnet", prompt, schemas.body_recheck_validator(fids, hids),
-                        normalizer=schemas.unwrap_body_recheck_envelope)
-    except HarnessError as exc:
-        _write_audit(audit, {"error": exc.kind, "detail": str(exc.detail or "")[:2000]})
-        mapped = f"recheck-{exc.kind}"
-        return _decline(mapped if mapped in RECHECK_DECLINE_REASONS
-                        else "recheck-harness-error")
-    _write_audit(audit, data)
-    if not schemas.body_recheck_passed(data):
-        added_text = {h["id"]: " ".join(h["new"])[:500] for h in hunks}
-        open_evidence = {
-            i["id"]: (f'added text "{added_text[i["id"]]}": ' if i["id"] in added_text else "")
-            + str(i.get("evidence") or "")
-            for i in data.get("findings", []) + data.get("hunks", [])
-            if i.get("status") in ("unresolved", "unsupported")}
-        open_ids = list(open_evidence)
-        if evidence is not None:
-            evidence.update(open_evidence)
-        log(f"phase5.5 round {round_num}: body recheck open ids {open_ids}")
-        return _decline("recheck-unresolved")
-
-    digest = prior_text.split(DIGEST_CUT, 1)[1] if DIGEST_CUT in prior_text else "\n"
-    digest = "\n".join(ln for ln in digest.splitlines()
-                       if not REVIEWED_TREE_RE.match(ln)).strip("\n")
-    path2 = verdict_path(f"{pr_number}-{round_num + 1}")
-    text = (
-        "REVIEW-COVERAGE: CURRENT\n"
-        f"Bounded body recheck ({purpose}, sonnet, no tools): tree {current_tree} is "
-        f"unchanged since the prior review; {len(fids)} prior body finding(s) resolved; "
-        f"{len(hids)} added body hunk(s) supported. No code was re-reviewed.\n"
-        "Passed: 1, 2, 3, 4, 5, 6.\n\n"
-        f"{FINDINGS_HEADING}\n\n"
-        "READY\n\n"
-        f"{DIGEST_CUT}\n{digest}\n"
-    )
-    try:
-        with open(path2, "w") as fh:
-            fh.write(text)
-    except OSError:
-        return _decline("recheck-harness-error")
-    record_reviewed_tree(path2, current_tree)
-    return parse_verdict(path2), read_reviewed_tree(path2), path2, None
-
-
-def _write_audit(path: str, data) -> None:
-    try:
-        with open(path, "w") as fh:
-            json.dump(data, fh, indent=2)
-    except (OSError, TypeError, ValueError):
-        pass
-
-
-def _norm_title(t: str) -> str:
-    """Lowercase, strip non-alphanumeric-or-space, collapse spaces, first 60 chars."""
-    t = t.lower()
-    t = re.sub(r"[^a-z0-9 ]", "", t)
-    t = re.sub(r" +", " ", t).strip()
-    return t[:60]
 
 
 _ALREADY_DONE_RE = re.compile(
@@ -1459,102 +557,6 @@ def _is_misstated_pr_copy(note: dict) -> bool:
     return _BODY_MISSTATES_RE.search(f"{note['title']} {note['detail']}") is not None
 
 
-def pr_copy_round_findings(notes: list[dict]) -> list[str] | None:
-    """Finding texts for the READY WITH NOTES body round, or None when it must not run.
-
-    Takes the rewrite set extract_notes fills. The round runs whenever that set holds
-    a pr-copy note, followups or not."""
-    pr_copy = [n for n in notes if n.get("kind") == "pr-copy"]
-    if not pr_copy:
-        return None
-    return [f"{n['title']}: {n['detail']}" for n in pr_copy]
-
-
-def _is_edit_list_shape(r) -> bool:
-    """True when r holds 1..MAX_EDITS edits, each with a non-empty find and a str replace."""
-    if not isinstance(r, dict):
-        return False
-    edits = r.get("edits")
-    return (isinstance(edits, list) and 1 <= len(edits) <= body_edits.MAX_EDITS
-            and all(isinstance(e, dict) and isinstance(e.get("find"), str) and bool(e["find"])
-                    and isinstance(e.get("replace"), str) for e in edits))
-
-
-def _validate_body_edits(r) -> None:
-    """llm.call validators raise on a bad reply; the CLI adapter then re-asks once."""
-    if not _is_edit_list_shape(schemas.unwrap_body_edits_envelope(r)):
-        raise HarnessError("llm-invalid-output",
-                           "expected {\"edits\": [{\"find\": ..., \"replace\": ...}]}")
-
-
-def _pr_copy_fix_prompt(pr_body: str, findings: list[str], name_status: str,
-                        retry_evidence: dict | None = None) -> str:
-    listed = "\n".join(f"F{i}: {f}" for i, f in enumerate(findings, 1))
-    masked = body_edits.mask_machine_blocks(pr_body or "")
-    retry = ""
-    if retry_evidence:
-        rejected = "\n".join(f"{key}: {value}" for key, value in retry_evidence.items())
-        retry = (
-            "A checker rejected your last edits. An F id is the numbered note above. "
-            "An H id is an added piece of text that its line quotes.\n"
-            f"{rejected}\n"
-            "Send new edits against the same original body shown below.\n\n")
-    return (
-        "You edit a pull request body. A plan-fidelity reviewer left non-blocking notes "
-        "about it. Each note either says the body states something false or stale, or says "
-        "the body leaves out something the diff shows.\n\n"
-        f"Notes:\n{listed}\n\n"
-        "Rules:\n"
-        "- Fix false or stale text. For a left-out fact, add one short sentence only when "
-        "the changed-file list shows it.\n"
-        "- State only what the changed-file list and the notes show.\n"
-        "- Write no line numbers. Write no number, path or measurement found in neither "
-        "the changed-file list nor the notes.\n"
-        "- Never add, edit or remove an HTML comment, a heading line, or the "
-        "`## Manual Testing` section.\n"
-        "- Never add a marker such as `<!-- no-adr: ... -->` or "
-        "`<!-- adr-edit-ok: ... -->`. Only the owner writes those.\n"
-        f"- Never quote a `{body_edits.MASK}` part.\n"
-        "- You have no tools. Do not describe code changes.\n\n"
-        f"{retry}"
-        "Reply with JSON only: {\"edits\": [{\"find\": \"<text copied exactly from the body, "
-        "found once>\", \"replace\": \"<new text>\"}]}. Use one sentence or line per find, "
-        f"at most {body_edits.MAX_EDITS} edits.\n\n"
-        "Changed files (git diff --name-status):\n"
-        f"{(name_status or '')[:20_000]}\n\n"
-        "Current body:\n<<<BODY\n"
-        f"{masked[:150_000]}\n"
-        "BODY>>>\n"
-    )
-
-
-def fix_pr_copy_notes(llm, pr_body: str, findings: list[str], out_dir: str, *,
-                      round_num: int, name_status: str = "",
-                      retry_evidence: dict | None = None, attempt: int = 0,
-                      log=None) -> list[dict] | None:
-    """One Sonnet call with no tools that proposes find/replace edits for pr-copy notes.
-
-    Returns the edit list, or None on an LLM failure or a wrong shape. The call has no
-    tools, so it cannot touch the tree. body_edits.apply_edits applies the list."""
-    log = log or _noop_log
-    tag = f"{round_num + 1}" + ("-retry" if attempt else "")
-    audit = os.path.join(out_dir, f"notes-body-fix-{tag}.json")
-    try:
-        data = llm.call(f"plan-fidelity-notes-body-fix-{tag}", "sonnet",
-                        _pr_copy_fix_prompt(pr_body, findings, name_status, retry_evidence),
-                        validate=_validate_body_edits)
-    except HarnessError as exc:
-        _write_audit(audit, {"error": exc.kind, "detail": str(exc.detail or "")[:2000]})
-        log(f"phase5.5 notes round: body fix unavailable ({exc.kind})")
-        return None
-    _write_audit(audit, data if isinstance(data, (dict, list)) else {"raw": str(data)[:2000]})
-    norm = schemas.unwrap_body_edits_envelope(data)
-    if not _is_edit_list_shape(norm):
-        log("phase5.5 notes round: body fix returned an unexpected shape")
-        return None
-    return norm["edits"]
-
-
 def extract_notes(llm, verdict_path: str, log=None,
                   pr_number: int | None = None,
                   sets: dict | None = None) -> list[dict]:
@@ -1628,66 +630,6 @@ def extract_notes(llm, verdict_path: str, log=None,
         return []
 
 
-def file_note_issues(gh, notes: list[dict], pr_number: int, log=None,
-                     filed: list | None = None) -> list[int]:
-    """File deduped backlog issues for READY WITH NOTES notes.
-
-    The body is the PR link plus the note's own detail. It carries no verdict excerpt:
-    the verdict opens with the reviewer's process narration, so a fixed-length cut of it
-    was always off-topic and ended mid-sentence. The full verdict is the PR's sticky
-    comment, one click from the link.
-
-    Notes carry no severity. They file in list order, and `extract_notes` puts every
-    followup before any pr-copy note, so followups claim the per-PR cap of 3 first.
-    Past the cap they fold into one roll-up issue (`harness/followcap.py`). A pr-copy
-    note's title gains a `PR #<n> copy: ` prefix and its body gains the `gh pr edit`
-    command that fixes the copy after merge.
-
-    When `filed` is a list, one dict per note is appended in order: `{"title", "issue",
-    "state"}` with state `filed`, `already tracked` or `not filed`. The return value is
-    unchanged.
-    """
-    log = log or _noop_log
-    record = filed if filed is not None else []
-    if not notes:
-        return []
-    try:
-        existing = gh.issue_titles("maintenance")
-    except (HarnessError, OSError):
-        existing = []
-    seen = {_norm_title(t) for t in existing}
-    nums = []
-    pr_link = f"https://github.com/a-jay85/IBL5/pull/{pr_number}"
-    for note in notes:
-        title = note.get("title", "")
-        detail = note.get("detail", "")
-        if note.get("kind") == "pr-copy":
-            title = f"PR #{pr_number} copy: {title}"
-            detail = (f"{detail}\n\nThe PR copy stays editable after merge: "
-                      f"`gh pr edit {pr_number} -R a-jay85/IBL5 --body-file <file>` "
-                      "(or `--title`).")
-        key = _norm_title(title)
-        if key in seen:
-            log(f"phase5.5 notes: skipping duplicate '{title[:50]}'")
-            record.append({"title": title, "issue": None, "state": "already tracked"})
-            continue
-        body = f"{pr_link}\n\n{detail}"
-        try:
-            n = gh.followup_create(title, body, "maintenance")
-            if n is not None:
-                if n not in nums:
-                    nums.append(n)
-                seen.add(key)
-                log(f"phase5.5 notes: filed issue #{n} '{title[:50]}'")
-                record.append({"title": title, "issue": n, "state": "filed"})
-            else:
-                record.append({"title": title, "issue": None, "state": "not filed"})
-        except (HarnessError, OSError) as exc:
-            log(f"phase5.5 notes: followup_create failed ({exc})")
-            record.append({"title": title, "issue": None, "state": "not filed"})
-    return nums
-
-
 # --- Phase 5: sticky verdict comment composers -------------------------------
 
 # Byte-for-byte from .claude/review-shared/scripts/digest.sh. bin/digest-dm-build
@@ -1701,9 +643,6 @@ LABELS = (
     "**Machine-authored fixes:**",
 )
 
-DIGEST_SCRIPT_PATHS = (
-    ".claude/review-shared/scripts/digest.sh",
-)
 
 REVIEW_OWED_SCRIPT_PATHS = (
     ".claude/review-shared/scripts/review-owed.sh",
@@ -1715,7 +654,6 @@ REVIEW_OWED_VERDICT_RE = re.compile(r"^(REVIEW-OWED|REVIEW-CURRENT) (\S+)$")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 DIGEST_UNAVAILABLE = "digest script did not produce output"
-MAX_FIDELITY_ROUNDS = 3  # round 1 is the historical single remediation
 STICKY_MARKER = "<!-- pr-ready-verdict -->"
 MERGE_DIGEST_HEADING = "### Merge digest"
 EXCERPT_LIMIT = 30000
@@ -1748,19 +686,10 @@ def machine_hold_record(holds, diff_id: str) -> str:
     return f"{HOLD_RECORD_PREFIX} diff={diff_id} held={','.join(toks)} -->"
 
 STICKY_PLAN_HASH_RE = re.compile(r"^\*\*Plan hash:\*\* ([0-9a-f]{64})$", re.M)
-STICKY_OWN_CHANGE_RE = re.compile(r"^\*\*Own change:\*\* ([0-9a-f]{40})$", re.M)
 STICKY_REVIEW_KIND_DELTA_RE = re.compile(r"^\*\*Review kind:\*\* delta\b", re.M)
-STICKY_REUSED_FROM_RE = re.compile(r"^\*\*Reused from:\*\* (\S+) \(([a-z-]+(?:, [a-z-]+)*)\)$", re.M)
 CARRY_FORWARD_VERDICTS = ("READY", "READY WITH NOTES")
 
 _MERGE_DIGEST_HEADING_RE = re.compile(r"^#{1,6}[ \t]+Merge digest")
-
-# `record_reviewed_tree` appends `REVIEWED_TREE=<sha>` BELOW the verdict file's `## DIGEST`
-# section, and digest.sh folds any non-label line into the record above it — so the hash
-# rides out on the fifth digest label and into the merge DM. Stripped here rather than in
-# digest.sh, which /pr-ready runs too and whose label list is asserted byte-identical
-# against skip-review.sh. findings_excerpt drops the same line for the same reason.
-_REVIEWED_TREE_TAIL_RE = re.compile(r"[ \t]*REVIEWED_TREE=[0-9a-f]{40}[ \t]*$")
 
 
 def _escape_quoted(line: str) -> str:
@@ -1772,130 +701,6 @@ def _escape_quoted(line: str) -> str:
 
 # --- Shadow-mode arming record (procedure 6f). Logged beside conditions (3) and (18) in
 # result.json. Arming reads it only through reviewer_arming_holds, which can add condition (21) and never clears a hold.
-
-SHADOW_KEY = "shadow"
-
-
-def shadow_absent(reason: str) -> dict:
-    status = f"absent:{reason}"
-    return {"status": status, "states": schemas.shadow_condition_states({"status": status})}
-
-
-def read_shadow(path: str, *, source: str, reviewed_tree, plan_blind: bool) -> dict:
-    """The shadow record for one verdict file. Unreadable is `absent:verdict-unreadable`."""
-    try:
-        with open(path) as fh:
-            text = fh.read()
-    except OSError:
-        return shadow_absent("verdict-unreadable")
-    rec = schemas.extract_fidelity_shadow(text)
-    rec["source"] = source
-    rec["reviewed_tree"] = reviewed_tree
-    rec["plan_blind"] = bool(plan_blind)
-    rec["states"] = schemas.shadow_condition_states(rec)
-    return rec
-
-
-def shadow_old_outcomes(arm) -> dict:
-    """{"3", "18"} -> "hold" / "clear" from the arm decision, else "not-evaluated"."""
-    by_number = {getattr(c, "number", None): c for c in (getattr(arm, "conditions", None) or [])}
-    out = {}
-    for n in (3, 18):
-        c = by_number.get(n)
-        out[str(n)] = ("not-evaluated" if c is None
-                       else "hold" if getattr(c, "blocked", False) else "clear")
-    return out
-
-
-def finalize_shadow(shadow, arm) -> dict:
-    """A copy of the run's shadow record (or `absent:not-reached`) with the old outcomes."""
-    rec = dict(shadow) if shadow else shadow_absent("not-reached")
-    rec["old"] = shadow_old_outcomes(arm)
-    return rec
-
-
-def shadow_audit_line(shadow: dict) -> str:
-    states = shadow.get("states") or schemas.shadow_condition_states(shadow)
-    old = shadow.get("old") or {}
-    return (f"phase5.5 shadow: status={shadow.get('status')} "
-            f"cond3={states.get('3')}/{old.get('3')} "
-            f"cond18={states.get('18')}/{old.get('18')} "
-            f"body_numbers={states.get('body_numbers')}")
-
-
-def carried_shadow(cached, run_id) -> dict:
-    """A carried verdict's shadow: the cached `present` record, relabelled `carried`."""
-    if not isinstance(cached, dict) or cached.get("status") != "present":
-        return shadow_absent("carried-no-shadow")
-    rec = dict(cached)
-    rec["status"] = "carried"
-    rec["carried_from"] = run_id
-    rec["states"] = schemas.shadow_condition_states(rec)
-    return rec
-
-
-REVIEWER_HOLD_CAP = 300
-
-
-def _one_line(value) -> str:
-    return " ".join(str(value).split())
-
-
-def _landed_later(item, changed_files, diff_text: str) -> bool:
-    """True when the final diff realises a reviewer-missing item (a later commit landed it)."""
-    tok = _one_line(item.get("token", "")).strip("`")
-    if not tok:
-        return False
-    kind = item.get("kind")
-    if kind in ("file", "test"):
-        return any(p == tok or p.endswith("/" + tok) for p in changed_files)
-    if kind == "method":
-        # Only a declaration realises a method. A call, comment or string that names it does not.
-        return re.search(rf"^\+(?!\+\+ ).*\b(?:def|function|fn|func)\s+{re.escape(tok)}\b",
-                         diff_text, re.M) is not None
-    return False
-
-
-def _landed_for_arming(item, changed_files, diff_text, review_inputs):
-    """True only when the item landed in the master diff and, on a stacked run, also in
-    the review-base diff the Phase 5.5 reviewer judged. Either miss keeps the hold."""
-    if not _landed_later(item, changed_files, diff_text):
-        return False
-    if review_inputs is None:
-        return True
-    review_files, review_diff = review_inputs
-    return _landed_later(item, review_files, review_diff)
-
-
-def reviewer_arming_holds(shadow, changed_files, diff_text: str, log, *,
-                           review_inputs=None) -> list[str]:
-    """Condition (21) parts from the SHADOW-ARMING record. Add-only: it never clears a hold.
-
-    `review_inputs` is `(files, diff)` against the stacked review base, or None on the master base.
-
-    Anything but a well-formed present or carried record is neutral: [] plus one log line.
-    """
-    status = shadow.get("status") if isinstance(shadow, dict) else None
-    if status not in ("present", "carried"):
-        log(f"phase6.5: reviewer arming hold neutral (status={status})")
-        return []  # neutral: no well-formed block
-    try:
-        fields = shadow["fields"]
-        parts = []
-        pl = fields["planned_landed"]
-        if pl["hold"] is True and not shadow.get("plan_blind"):
-            items = [i for i in pl["missing"]
-                     if not _landed_for_arming(i, changed_files, diff_text, review_inputs)]
-            if items:
-                parts.append("planned-landed: " + ", ".join(
-                    f"{_one_line(i.get('kind'))}:{_one_line(i.get('token'))}" for i in items))
-        md = fields["merge_danger"]
-        if md["hold"] is True:
-            parts.append(f"merge-danger: door={_one_line(md.get('door'))}: {_one_line(md.get('why'))}")
-    except (KeyError, TypeError, AttributeError) as e:
-        log(f"phase6.5: reviewer arming hold neutral (malformed {e.__class__.__name__})")
-        return []  # neutral: malformed block
-    return [p[:REVIEWER_HOLD_CAP] for p in parts]
 
 
 def _strip_shadow_section(lines: list[str]) -> list[str]:
@@ -1946,18 +751,6 @@ def findings_excerpt(path: str, verdict_present: bool) -> str:
     if len(text) > EXCERPT_LIMIT:
         text = text[:EXCERPT_LIMIT] + "… (truncated)"
     return text
-
-
-def verdict_file_usable(path: str) -> bool:
-    """True when the verdict file would put a non-empty findings excerpt in the sticky.
-
-    Carry-forward reuses a prior verdict without re-running the reviewer, but the sticky
-    the runner then composes still quotes this file. A file gone from /tmp (a reboot),
-    unreadable, blank, or holding nothing above the digest cut would print an empty
-    excerpt and placeholder digest rows over a sticky that already had real ones. Same
-    definition as the sticky's own excerpt, so the two can never disagree.
-    """
-    return bool(findings_excerpt(path, True))
 
 
 def _fix_round_sha(fid):
@@ -2157,25 +950,6 @@ def carry_forward_predicate(sticky_body, diff_id: str,
     return verdict, ""
 
 
-def own_change_carry_diff(sticky_body, own_id: str) -> tuple[str, str]:
-    """(prior reviewed diff id, "") when the sticky records this own-change id, else
-    ("", reason). Only selects the diff to re-check; the caller must still run
-    carry_forward_predicate on the returned id, which keeps every other arm."""
-    if not sticky_body:
-        return "", "no-prior-sticky"
-    if not own_id or not re.fullmatch(r"[0-9a-f]{40}", own_id):
-        return "", "no-own-id"
-    o = STICKY_OWN_CHANGE_RE.search(sticky_body)
-    if not o:
-        return "", "no-prior-own-id"
-    if o.group(1) != own_id:
-        return "", "own-change-changed"
-    m = STICKY_REVIEWED_DIFF_RE.search(sticky_body)
-    if not m:
-        return "", "no-prior-diff-id"
-    return m.group(1), ""
-
-
 # Status lines the runner builds on every clean run. The composer prints only a line that
 # deviates from these, so a clean sticky carries no REBASE= or CI: line at all.
 _EXPECTED_REBASE_CLEAN = "REBASE=clean (HEAD already contains origin/master)"
@@ -2284,9 +1058,6 @@ def linkify_refs(text: str) -> str:
         pos = m.end()
     out.append(_link_plain(text[pos:]))
     return "".join(out)
-
-
-_WATCH_LABEL = "**Watch:**"
 
 
 def digest_rows_for_display(digest: list, fid: dict) -> list:
@@ -2505,8 +1276,10 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
     slim_holds = slim is not None and bool(slim.get("important") or slim.get("degraded"))
     if slim_holds:
         verdict_word = "NOT READY"
-    # Arming needs both: no slim hold and a passing plan-fidelity verdict.
-    arm_passes = not slim_holds and verdict_allows_arm((fid or {}).get("selected"))
+    # With the slim seat's record, arming needs only no slim hold (ADR-0328). Without it,
+    # a passing verdict word on the record is still required.
+    arm_passes = not slim_holds and (slim is not None
+                                     or verdict_allows_arm((fid or {}).get("selected")))
 
     banner = f"**{verdict_word}**"
     if findings_round and findings_round <= len(rounds):
@@ -2559,9 +1332,11 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
         out.append("**Backlog issues filed:** " + ", ".join(
             _backlog_link(f"a-jay85/IBL5-backlog#{n}", n) for n in nums))
 
-    out.append("")
-    out.append(MERGE_DIGEST_HEADING)
-    out.extend(digest_rows_for_display(digest, fid))
+    if digest:
+        # The slim-review sticky has no digest rows, so it prints no digest heading.
+        out.append("")
+        out.append(MERGE_DIGEST_HEADING)
+        out.extend(digest_rows_for_display(digest, fid))
 
     # The digest block must END here. `_digest_labels` in bin/digest-dm-build folds every
     # later non-label, non-blank line into the LAST label's value until it hits a heading
@@ -2654,48 +1429,6 @@ def _script_source(worktree, master_sha: str, paths) -> str | None:
         if body:
             return body
     return None
-
-
-def _digest_source(worktree, master_sha: str) -> str | None:
-    """First either-location path that yields a non-empty script body."""
-    return _script_source(worktree, master_sha, DIGEST_SCRIPT_PATHS)
-
-
-def digest_lines(worktree, master_sha: str, verdict_path: str, out_dir: str,
-                 verdict_present: bool) -> list:
-    """The five merge-digest lines. Never raises; degrades to five labelled placeholders.
-
-    `verdict_present=False` short-circuits before running anything, so a stale /tmp verdict
-    left by an earlier run on another PR is never digested into this comment.
-    """
-    if not verdict_present:
-        return _digest_degraded()
-    body = _digest_source(worktree, master_sha)
-    if not body:
-        return _digest_degraded()
-    script = os.path.join(out_dir, "fidelity-digest.sh")
-    try:
-        with open(script, "w") as fh:
-            fh.write(body)
-    except OSError:
-        return _digest_degraded()
-    from .adapters.llm import _run_reaped
-    try:
-        proc = _run_reaped(["bash", script, verdict_path], None, 60, worktree, os.environ)
-    except Exception:
-        return _digest_degraded()
-    if proc.returncode != 0:
-        return _digest_degraded()
-    lines = proc.stdout.rstrip("\n").split("\n")
-    if len(lines) != 5:
-        return _digest_degraded()
-    for i, lbl in enumerate(LABELS):
-        if not lines[i].startswith(lbl):
-            return _digest_degraded()
-    # digest.sh's own `<label> unavailable — <reason>` degrades pass this shape test and are
-    # used verbatim, exactly as the skill pastes them. The tree-line strip runs AFTER the
-    # shape test, so a label reduced to just its label still degrades the same way.
-    return [linkify_refs(_REVIEWED_TREE_TAIL_RE.sub("", ln)) for ln in lines]
 
 
 def _review_owed_result(verdict: str, reason: str, *, fired: bool = False,

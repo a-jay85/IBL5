@@ -176,10 +176,6 @@ def test_lane_keeps_red_ci_hold():
     assert 15 in blocked
 
 
-def test_lane_keeps_fidelity_hold():
-    assert 12 in _blocked(evaluate(inputs_4229(parity_lane="ok")))
-
-
 def test_parity_branch_off_lane_held_by_condition_7():
     files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
     v = pl.verdict(REPO_ROOT, PORT_4229, files)
@@ -250,7 +246,7 @@ _EMPTY_TOKEN_PLANS = {
 def test_lane_empty_token_set_keeps_condition_7(shape):
     tokens = frontmatter_hold_triggers(_EMPTY_TOKEN_PLANS[shape])
     assert tokens == ()
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     decision = evaluate(inp)
     c7 = _by_number(decision)[7]
     assert c7.blocked
@@ -260,7 +256,7 @@ def test_lane_empty_token_set_keeps_condition_7(shape):
 @pytest.mark.parametrize("tokens", [("trace-pinned",), ("golden-snapshot", "golden-new"),
                                     ("golden-new",)])
 def test_lane_non_empty_subset_lifts_condition_7(tokens):
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     assert not _by_number(evaluate(inp))[7].blocked
 
 

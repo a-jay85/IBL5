@@ -657,7 +657,7 @@ def test_rebase_only_passes_master_context(tmp_path, dm, push, sentinel, ro_arm)
     assert "feature/work.txt" in ro_arm.review_calls[0]["diff"]
 
 
-# Restored from master: the plan-fidelity verdict on the last sticky gates arming.
+# The review verdict on the last sticky gates arming.
 def test_rebase_only_arms_on_passing_sticky(tmp_path, dm, push, sentinel, ro_arm):
     bodies = {"ready": _sticky_body(tmp_path, "s1", v1="READY", v2=None),
               "rereview": _sticky_body(tmp_path, "s2", v1="NOT READY", v2="READY WITH NOTES")}
@@ -675,14 +675,14 @@ def test_rebase_only_holds_on_not_ready_sticky(tmp_path, dm, push, sentinel, ro_
     res, out = _ro_run(tmp_path, ro_arm, body)
     assert "pr_merge_auto" not in _actions(out)
     assert res.rebase_only["armed"] is False
-    assert "plan-fidelity verdict NOT READY (last sticky)" in _audit_text(out)
+    assert "review verdict NOT READY (last sticky)" in _audit_text(out)
 
 
 def test_rebase_only_holds_without_sticky(tmp_path, dm, push, sentinel, ro_arm):
     res, out = _ro_run(tmp_path, ro_arm, None)
     assert "pr_merge_auto" not in _actions(out)
     assert res.rebase_only["armed"] is False
-    assert "plan-fidelity verdict none (last sticky)" in _audit_text(out)
+    assert "review verdict none (last sticky)" in _audit_text(out)
 
 
 def test_rebase_only_skips_review_on_failing_sticky(tmp_path, dm, push, sentinel, ro_arm):

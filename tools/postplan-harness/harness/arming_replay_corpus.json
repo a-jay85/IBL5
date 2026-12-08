@@ -59,9 +59,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -81,7 +78,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -145,9 +143,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -169,7 +164,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -235,9 +231,6 @@
    "failed_checks": [
     "x"
    ],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -257,7 +250,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -323,9 +317,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -345,7 +336,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -409,9 +401,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -431,7 +420,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -495,9 +485,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -517,7 +504,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -581,9 +569,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -603,7 +588,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -667,9 +653,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -691,7 +674,8 @@
    "unresolved_conformance": [
     "MISSING: t.php"
    ],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -755,9 +739,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -777,7 +758,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -841,9 +823,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -863,7 +842,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -927,9 +907,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -949,7 +926,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1013,9 +991,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1035,7 +1010,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1101,9 +1077,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1123,7 +1096,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1187,9 +1161,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1209,7 +1180,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1273,9 +1245,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1295,7 +1264,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1359,9 +1329,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1381,7 +1348,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1445,9 +1413,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1467,7 +1432,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1531,9 +1497,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1553,7 +1516,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1617,9 +1581,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1641,7 +1602,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1705,9 +1667,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1727,7 +1686,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1791,9 +1751,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1815,7 +1772,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1879,9 +1837,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1901,7 +1856,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": null
+   "unresolved_findings": null,
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -1965,9 +1921,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -1989,7 +1942,8 @@
    "unresolved_conformance": [],
    "unresolved_findings": [
     "unresolved-finding:85"
-   ]
+   ],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2053,9 +2007,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2077,179 +2028,8 @@
    "unresolved_conformance": [],
    "unresolved_findings": [
     "unresolved-findings-api-error"
-   ]
-  },
-  "source": "seed"
- },
- {
-  "id": "c12-none",
-  "inputs": {
-   "aggregator_required": false,
-   "branch": "",
-   "classification": {
-    "count_css": 0,
-    "count_e2e_specs": 0,
-    "count_go": 0,
-    "count_ibl5": 0,
-    "count_lock": 0,
-    "count_md": 0,
-    "count_migration": 0,
-    "count_non_code": 0,
-    "count_php": 0,
-    "count_shell": 0,
-    "count_snapshot": 0,
-    "count_test": 0,
-    "count_total": 0,
-    "count_workflow": 0,
-    "css_only": false,
-    "docs_only": false,
-    "e2e_spec_modules": [],
-    "engine_only": false,
-    "files": [
-     "ibl5/classes/Trade/TradeService.php"
-    ],
-    "filtered_diff": "",
-    "go_touched": false,
-    "go_touched_count": 0,
-    "golden_changed": false,
-    "has_comments_in_diff": false,
-    "has_css": false,
-    "has_e2e_prod_overlap": false,
-    "has_e2e_specs": false,
-    "has_gm_visible": false,
-    "has_go": false,
-    "has_migration": false,
-    "has_modified": false,
-    "has_php": false,
-    "has_shell": false,
-    "has_skill_prose": false,
-    "has_test": false,
-    "has_workflow": false,
-    "lines_php_changed": 0,
-    "lines_shell_changed": 0,
-    "migration_only": false,
-    "non_code_only": false,
-    "retro_registry_row": "",
-    "test_only": false
-   },
-   "conflict_resolved": false,
-   "conflict_verdict": null,
-   "conformance_fix_note": "",
-   "current_tree": "",
-   "dep_default": "UNKNOWN",
-   "dep_states": {},
-   "exec_mutations_holding": [],
-   "exec_mutations_tree_suspect": false,
-   "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": null,
-   "fidelity_verdict_2": null,
-   "gate_backtest_reason": "",
-   "gate_backtest_status": "NOT-APPLICABLE",
-   "headless": true,
-   "llm_safety_holds": [],
-   "merge_danger_state": "TWO-WAY",
-   "meta_checks_status": "CLEARED",
-   "owner_approval": "unchecked",
-   "phase5_status": "pass",
-   "plan_auto_merge_false": false,
-   "plan_auto_merge_value": null,
-   "plan_checks_holding": [],
-   "plan_hold_triggers": [],
-   "plan_slug_drift": "",
-   "pr_body": "## Summary\nx\n\n## Manual Testing\n\nNo manual testing needed \u2014 covered.\n",
-   "pr_labels": [],
-   "pr_title": "chore: x",
-   "retried_stages": [],
-   "ui_paths": null,
-   "unresolved_conformance": [],
-   "unresolved_findings": []
-  },
-  "source": "seed"
- },
- {
-  "id": "c12-not-ready",
-  "inputs": {
-   "aggregator_required": false,
-   "branch": "",
-   "classification": {
-    "count_css": 0,
-    "count_e2e_specs": 0,
-    "count_go": 0,
-    "count_ibl5": 0,
-    "count_lock": 0,
-    "count_md": 0,
-    "count_migration": 0,
-    "count_non_code": 0,
-    "count_php": 0,
-    "count_shell": 0,
-    "count_snapshot": 0,
-    "count_test": 0,
-    "count_total": 0,
-    "count_workflow": 0,
-    "css_only": false,
-    "docs_only": false,
-    "e2e_spec_modules": [],
-    "engine_only": false,
-    "files": [
-     "ibl5/classes/Trade/TradeService.php"
-    ],
-    "filtered_diff": "",
-    "go_touched": false,
-    "go_touched_count": 0,
-    "golden_changed": false,
-    "has_comments_in_diff": false,
-    "has_css": false,
-    "has_e2e_prod_overlap": false,
-    "has_e2e_specs": false,
-    "has_gm_visible": false,
-    "has_go": false,
-    "has_migration": false,
-    "has_modified": false,
-    "has_php": false,
-    "has_shell": false,
-    "has_skill_prose": false,
-    "has_test": false,
-    "has_workflow": false,
-    "lines_php_changed": 0,
-    "lines_shell_changed": 0,
-    "migration_only": false,
-    "non_code_only": false,
-    "retro_registry_row": "",
-    "test_only": false
-   },
-   "conflict_resolved": false,
-   "conflict_verdict": null,
-   "conformance_fix_note": "",
-   "current_tree": "",
-   "dep_default": "UNKNOWN",
-   "dep_states": {},
-   "exec_mutations_holding": [],
-   "exec_mutations_tree_suspect": false,
-   "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "NOT READY",
-   "fidelity_verdict_2": null,
-   "gate_backtest_reason": "",
-   "gate_backtest_status": "NOT-APPLICABLE",
-   "headless": true,
-   "llm_safety_holds": [],
-   "merge_danger_state": "TWO-WAY",
-   "meta_checks_status": "CLEARED",
-   "owner_approval": "unchecked",
-   "phase5_status": "pass",
-   "plan_auto_merge_false": false,
-   "plan_auto_merge_value": null,
-   "plan_checks_holding": [],
-   "plan_hold_triggers": [],
-   "plan_slug_drift": "",
-   "pr_body": "## Summary\nx\n\n## Manual Testing\n\nNo manual testing needed \u2014 covered.\n",
-   "pr_labels": [],
-   "pr_title": "chore: x",
-   "retried_stages": [],
-   "ui_paths": null,
-   "unresolved_conformance": [],
-   "unresolved_findings": []
+   ],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2313,9 +2093,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2335,7 +2112,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2399,9 +2177,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2421,7 +2196,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2485,9 +2261,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2507,7 +2280,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2573,9 +2347,6 @@
    "failed_checks": [
     "x"
    ],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2595,7 +2366,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2659,9 +2431,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2681,7 +2450,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2745,9 +2515,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "HELD",
    "headless": true,
@@ -2767,7 +2534,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2831,9 +2599,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2853,7 +2618,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -2917,9 +2683,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -2939,7 +2702,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3003,9 +2767,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3025,7 +2786,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3089,9 +2851,6 @@
    "exec_mutations_holding": null,
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3111,7 +2870,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3177,9 +2937,6 @@
    ],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3199,7 +2956,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3263,9 +3021,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": true,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3285,7 +3040,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3349,9 +3105,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3371,7 +3124,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3435,9 +3189,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3457,95 +3208,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
-  },
-  "source": "seed"
- },
- {
-  "id": "combo-03-12",
-  "inputs": {
-   "aggregator_required": false,
-   "branch": "",
-   "classification": {
-    "count_css": 0,
-    "count_e2e_specs": 0,
-    "count_go": 0,
-    "count_ibl5": 0,
-    "count_lock": 0,
-    "count_md": 0,
-    "count_migration": 0,
-    "count_non_code": 0,
-    "count_php": 0,
-    "count_shell": 0,
-    "count_snapshot": 0,
-    "count_test": 0,
-    "count_total": 0,
-    "count_workflow": 0,
-    "css_only": false,
-    "docs_only": false,
-    "e2e_spec_modules": [],
-    "engine_only": false,
-    "files": [
-     "ibl5/classes/Trade/TradeService.php"
-    ],
-    "filtered_diff": "",
-    "go_touched": false,
-    "go_touched_count": 0,
-    "golden_changed": false,
-    "has_comments_in_diff": false,
-    "has_css": false,
-    "has_e2e_prod_overlap": false,
-    "has_e2e_specs": false,
-    "has_gm_visible": false,
-    "has_go": false,
-    "has_migration": false,
-    "has_modified": false,
-    "has_php": false,
-    "has_shell": false,
-    "has_skill_prose": false,
-    "has_test": false,
-    "has_workflow": false,
-    "lines_php_changed": 0,
-    "lines_shell_changed": 0,
-    "migration_only": false,
-    "non_code_only": false,
-    "retro_registry_row": "",
-    "test_only": false
-   },
-   "conflict_resolved": false,
-   "conflict_verdict": null,
-   "conformance_fix_note": "",
-   "current_tree": "",
-   "dep_default": "UNKNOWN",
-   "dep_states": {},
-   "exec_mutations_holding": [],
-   "exec_mutations_tree_suspect": false,
-   "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "NOT READY",
-   "fidelity_verdict_2": null,
-   "gate_backtest_reason": "",
-   "gate_backtest_status": "NOT-APPLICABLE",
-   "headless": true,
-   "llm_safety_holds": [],
-   "merge_danger_state": "TWO-WAY",
-   "meta_checks_status": "CLEARED",
-   "owner_approval": "unchecked",
-   "phase5_status": "pass",
-   "plan_auto_merge_false": false,
-   "plan_auto_merge_value": null,
-   "plan_checks_holding": [],
-   "plan_hold_triggers": [],
-   "plan_slug_drift": "",
-   "pr_body": "## Summary\nx\n\n## Manual Testing\n\nNo manual testing needed \u2014 covered.\n",
-   "pr_labels": [],
-   "pr_title": "chore: x",
-   "retried_stages": [],
-   "ui_paths": null,
-   "unresolved_conformance": [
-    "MISSING: t.php"
-   ],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3609,9 +3273,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3631,7 +3292,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3695,9 +3357,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3717,7 +3376,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3787,9 +3447,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -3809,7 +3466,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3883,9 +3541,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "HELD",
    "headless": true,
@@ -3907,7 +3562,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "READY"
   },
   "source": "seed"
  },
@@ -3978,9 +3634,6 @@
    "exec_mutations_holding": [],
    "exec_mutations_tree_suspect": false,
    "failed_checks": [],
-   "fidelity_tree_2": null,
-   "fidelity_verdict": "NOT READY",
-   "fidelity_verdict_2": null,
    "gate_backtest_reason": "",
    "gate_backtest_status": "NOT-APPLICABLE",
    "headless": true,
@@ -4000,7 +3653,8 @@
    "retried_stages": [],
    "ui_paths": null,
    "unresolved_conformance": [],
-   "unresolved_findings": []
+   "unresolved_findings": [],
+   "review_terminal": "NOT READY"
   },
   "source": "seed"
  },
@@ -4073,11 +3727,8 @@
    "ui_paths": null,
    "docs_refresh_rules_diffs": null,
    "llm_safety_holds": [],
-   "fidelity_verdict": "READY",
    "plan_slug_drift": "",
    "unresolved_findings": [],
-   "fidelity_verdict_2": null,
-   "fidelity_tree_2": null,
    "current_tree": "",
    "conflict_resolved": false,
    "conflict_verdict": null,
@@ -4095,7 +3746,8 @@
    "sql_equivalence_evidence": "unchecked",
    "branch": "",
    "retried_stages": [],
-   "conformance_fix_note": ""
+   "conformance_fix_note": "",
+   "review_terminal": "READY"
   },
   "full_list_expected": "non-engine-path: engine/docs/j27-foul-volume-port.md"
  },
@@ -4172,11 +3824,8 @@
    "ui_paths": null,
    "docs_refresh_rules_diffs": null,
    "llm_safety_holds": [],
-   "fidelity_verdict": "READY",
    "plan_slug_drift": "",
    "unresolved_findings": [],
-   "fidelity_verdict_2": null,
-   "fidelity_tree_2": null,
    "current_tree": "",
    "conflict_resolved": false,
    "conflict_verdict": null,
@@ -4194,7 +3843,8 @@
    "sql_equivalence_evidence": "unchecked",
    "branch": "",
    "retried_stages": [],
-   "conformance_fix_note": ""
+   "conformance_fix_note": "",
+   "review_terminal": "READY"
   },
   "full_list_expected": "non-engine-path: engine/docs/j27-foul-volume-2-port.md"
  },
@@ -4273,11 +3923,8 @@
    "ui_paths": null,
    "docs_refresh_rules_diffs": null,
    "llm_safety_holds": [],
-   "fidelity_verdict": "READY",
    "plan_slug_drift": "",
    "unresolved_findings": [],
-   "fidelity_verdict_2": null,
-   "fidelity_tree_2": null,
    "current_tree": "",
    "conflict_resolved": false,
    "conflict_verdict": null,
@@ -4295,7 +3942,8 @@
    "sql_equivalence_evidence": "unchecked",
    "branch": "",
    "retried_stages": [],
-   "conformance_fix_note": ""
+   "conformance_fix_note": "",
+   "review_terminal": "READY"
   },
   "full_list_expected": "non-engine-path: bin/check-docs"
  },
@@ -4376,11 +4024,8 @@
    "ui_paths": null,
    "docs_refresh_rules_diffs": null,
    "llm_safety_holds": [],
-   "fidelity_verdict": "READY",
    "plan_slug_drift": "",
    "unresolved_findings": [],
-   "fidelity_verdict_2": null,
-   "fidelity_tree_2": null,
    "current_tree": "",
    "conflict_resolved": false,
    "conflict_verdict": null,
@@ -4398,7 +4043,8 @@
    "sql_equivalence_evidence": "unchecked",
    "branch": "",
    "retried_stages": [],
-   "conformance_fix_note": ""
+   "conformance_fix_note": "",
+   "review_terminal": "READY"
   },
   "full_list_expected": "non-engine-path: engine/docs/j27-foul-volume-3-port.md"
  },
@@ -4511,11 +4157,8 @@
    "ui_paths": null,
    "docs_refresh_rules_diffs": null,
    "llm_safety_holds": [],
-   "fidelity_verdict": "READY",
    "plan_slug_drift": "",
    "unresolved_findings": [],
-   "fidelity_verdict_2": null,
-   "fidelity_tree_2": null,
    "current_tree": "",
    "conflict_resolved": false,
    "conflict_verdict": null,
@@ -4533,7 +4176,8 @@
    "sql_equivalence_evidence": "unchecked",
    "branch": "",
    "retried_stages": [],
-   "conformance_fix_note": ""
+   "conformance_fix_note": "",
+   "review_terminal": "READY"
   },
   "full_list_expected": "non-engine-path: engine/docs/j27-foul-volume-rate-port.md"
  }

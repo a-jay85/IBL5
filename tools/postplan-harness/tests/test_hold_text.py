@@ -25,7 +25,7 @@ def _all_blocked():
                                 "UNREALISED-ASSERTION: row 4"],
         phase5_status="fail", plan_auto_merge_false=True, headless=True,
         dep_state_lookup=lambda n: "OPEN" if n == 12 else "UNKNOWN",
-        exec_mutations_holding=None, fidelity_verdict="NOT READY",
+        exec_mutations_holding=None, review_terminal="NOT READY",
         plan_slug_drift="other-slug", unresolved_findings=["unresolved-finding:85"],
         current_tree=TREE, conflict_resolved=True, conflict_verdict=None,
         failed_checks=["PHPUnit"], meta_checks_status="HELD",
@@ -40,7 +40,7 @@ def _held_sticky(decision):
 
 def test_every_condition_has_a_plain_line_with_no_condition_name():
     decision = _all_blocked()
-    assert sorted(c.number for c in decision.holds) == [n for n in range(1, 20) if n not in (2, 9)]
+    assert sorted(c.number for c in decision.holds) == [n for n in range(1, 20) if n not in (2, 9, 12)]
     body = _held_sticky(decision)
     lines = body.splitlines()
     start = lines.index("Advisory review notes (these do not hold the merge):")
@@ -62,8 +62,6 @@ def test_plain_lines_keep_the_detail_a_person_needs():
     assert by[6] == ("This PR has to merge after other PRs that have not merged yet: "
                      "#12 (open), #13")
     assert by[7] == "The plan says a person must review and merge this PR."
-    assert by[12] == ("The check that compares the PR to its plan did not pass "
-                      "(it said NOT READY).")
     assert by[15] == "These CI checks failed: PHPUnit."
     assert by[18] == "This change is hard to undo, so a person should merge it."
 

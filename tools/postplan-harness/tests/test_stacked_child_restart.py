@@ -94,6 +94,14 @@ def test_phase65_restart_reaps_ci_watch(stacked):
     assert "the-old-watch" in stacked.reaped
 
 
+def test_phase65_restart_drops_old_tree_review_marker(stacked):
+    marker = os.path.join(runner.SLIM_DONE_DIR, "post-plan-slim-review-7.done")
+    open(marker, "a").close()
+    with pytest.raises(runner.StackedChildAdopted):
+        _before_arm(stacked, FakeGh())
+    assert not os.path.exists(marker)
+
+
 def test_resolve_behind_restart_propagates(stacked, monkeypatch):
     pushed = []
     monkeypatch.setattr(runner, "_push_with_lease_retry", lambda *a, **k: pushed.append(1) or SHA)
@@ -119,13 +127,6 @@ def test_second_move_after_restart_fails_closed(stacked):
     with pytest.raises(HarnessError) as exc:
         _before_arm(stacked, FakeGh(), stacked_restarts=1)
     assert exc.value.kind == "remote-head-diverged"
-
-
-def test_restart_removes_stale_verdict_file(stacked):
-    assert stacked.verdict.exists()
-    with pytest.raises(runner.StackedChildAdopted):
-        _before_arm(stacked, FakeGh())
-    assert not stacked.verdict.exists()
 
 
 def test_record_stacked_child_fails_closed():

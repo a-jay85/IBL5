@@ -152,7 +152,8 @@ def test_prompt_over_the_adapter_cap_is_degraded(tmp_path, monkeypatch):
     assert rec["degraded"].startswith("prompt over") and llm.calls == []
 
 
-REMOVED_MODULES = ["nit_round", "fix_round", "unplanned_scope", "removed_guards", "removed_guard_fix", "review", "tier_measure", "verifier_replay", "second_review", "second_review_eval"]
+REMOVED_MODULES = ["nit_round", "fix_round", "unplanned_scope", "removed_guards", "removed_guard_fix", "review", "tier_measure", "verifier_replay", "second_review", "second_review_eval",
+                   "fidelity_delta", "fidelity_filefix", "fidelity_evidence", "astclosure", "verdictcache"]
 
 
 @pytest.mark.parametrize("m", REMOVED_MODULES)
@@ -164,6 +165,8 @@ def test_removed_modules_absent(m):
         assert not re.search(needle, src, re.M), needle
     seat = os.path.join(HARNESS_ROOT, "..", "..", ".claude", "agents", "pr-second-reviewer.md")
     assert not os.path.exists(seat)
+    phase6 = os.path.join(HARNESS_ROOT, "..", "..", ".claude", "agents", "pr-ready-phase6.md")
+    assert not os.path.exists(phase6)
 
 
 def test_run_degrades_on_seat_error(tmp_path):

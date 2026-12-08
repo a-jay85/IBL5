@@ -3,7 +3,6 @@
 Covers the carried command/output fields (HarnessError, RunResult), the bounded
 redacted tail helper, the verdict arms, and the blocked-ship block.
 """
-import dataclasses
 import json
 import os
 import subprocess
@@ -20,12 +19,8 @@ from harness.state import HarnessError, RunResult, TerminalState
 
 
 def _clean_stored_json(res):
-    """What `_finish` writes for an unredacted result: the live result plus the shadow
-    record and its audit line, which `_finish` adds on a copy."""
-    fid = dict(res.fidelity or {})
-    fid["shadow"] = runner.fidelity.finalize_shadow(fid.get("shadow"), res.arm)
-    line = runner.fidelity.shadow_audit_line(fid["shadow"])
-    return dataclasses.replace(res, fidelity=fid, audit=res.audit + [line]).to_json()
+    """What `_finish` writes for an unredacted result."""
+    return res.to_json()
 
 
 @pytest.fixture()

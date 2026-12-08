@@ -1891,20 +1891,17 @@ postplan_no_worktree_dispose_if_merged() {
     return 0
 }
 
-# Print the newest Phase 5.5 fidelity verdict file for PR $1 (empty when none exist).
-# Newest wins: Phase 5.5 writes `-<N>.md` on first review and an ADDITIONAL `-<N>-2.md`
-# on re-review; it never rewrites verdict 1
-# (`.claude/skills/post-plan/_phase-5.5-fidelity.md` lines 27 and 150). A re-reviewed PR
-# can carry a stale base file beside a fresh `-2`, so the base name alone is not enough.
+# Print the slim review done marker for PR $1 (empty when none exists).
+# The harness runner touches this marker after a non-degraded slim review, so its
+# presence (and mtime) says the slim review ran for this PR.
 #
-# Always returns 0. `ls` exits non-zero whenever one of its patterns matches nothing
-# (the usual case: a base file and no `-2`), and under the runner's `set -euo pipefail`
-# that failure inside `VAR=$(…)` killed the whole run silently (2026-09-18 00:34, 01:30).
+# Always returns 0. `ls` exits non-zero when its pattern matches nothing (the usual
+# case before the review runs), and under the runner's `set -euo pipefail` that
+# failure inside `VAR=$(…)` killed the whole run silently (2026-09-18 00:34, 01:30).
 # $2 overrides the directory for tests.
-postplan_newest_verdict() {
+postplan_review_marker() {
     local pr_num=$1 dir=${2:-/tmp}
-    ls -t "$dir/post-plan-fidelity-verdict-$pr_num.md" \
-        "$dir"/post-plan-fidelity-verdict-"$pr_num"-*.md 2>/dev/null | head -1 || true
+    ls -t "$dir/post-plan-slim-review-$pr_num.done" 2>/dev/null | head -1 || true
 }
 
 # Was this phase killed by the per-phase wall clock (the `timeout` cap)?
@@ -1980,21 +1977,21 @@ postplan_release_label_after_cap() {
 # Narrow by construction — ALL THREE must hold:
 #   cap_timeout   1 iff postplan_cap_timeout said the phase was wall-killed
 #   pr_state      the state word from automouse_pr_state; only OPEN qualifies
-#   verdict_fresh 1 iff a Phase 5.5 fidelity verdict file for THIS PR was written
+#   review_fresh  1 iff the slim review done marker for THIS PR was written
 #                 during THIS post-plan phase (probe lives at the call site)
 #
 # MERGED is excluded on purpose: a merged PR means the work shipped, so holding the
 # plan would re-run post-plan against a closed branch every pass for nothing.
 #
-# verdict_fresh=1 is the "review DID run" case, and it disposes exactly as today even
+# review_fresh=1 is the "review DID run" case, and it disposes exactly as today even
 # when the PR is still OPEN and unarmed. That is the preserve-behaviour constraint,
 # not an oversight — PRs #2238 and #2239 are that case, and the Phase 1 budget raise
 # is their fix, not this guard.
 should_hold_postplan_disposal() {
-    local cap_timeout=$1 pr_state=$2 verdict_fresh=$3
+    local cap_timeout=$1 pr_state=$2 review_fresh=$3
     [ "$cap_timeout" -eq 1 ] || return 1
     [ "$pr_state" = "OPEN" ] || return 1
-    [ "$verdict_fresh" -eq 0 ]
+    [ "$review_fresh" -eq 0 ]
 }
 
 # Does this cap-timeout earn an attempt refund?
@@ -2050,7 +2047,7 @@ write_env_stop_report() {
     } > "$reports_dir/$(date +%Y-%m-%d)-env-stop-$slug.md"
 }
 
-# Post-plan was wall-killed before the Phase 5.5 fidelity review ran. The plan stays
+# Post-plan was wall-killed before the slim review ran. The plan stays
 # in queue/ because the caller simply does not call dispose_plan_done; this function's
 # whole job is to make that hold LOUD. The DM is the signal — a report file alone is
 # not one, because nobody reads reports/ unprompted, which is exactly how PRs #2216,
@@ -2071,14 +2068,14 @@ notify_postplan_hold() {
     # far enough to write one. Absence is itself informative and must not abort.
     harness_dir=$(ls -dt "$SELF_DIR/../../tools/postplan-harness/out/live-$slug-"* 2>/dev/null | head -1) || harness_dir=""
 
-    msg=$(printf 'Automouse HELD "%s" — post-plan hit the %ss wall-clock cap (exit %s after %ss) before the Phase 5.5 fidelity review ran.\n\nPR: %s\nThe PR is OPEN and UNREVIEWED. The plan was NOT moved to done/ — it stays in queue/ and post-plan re-runs next pass.\nHarness run dir: %s\nReport: %s\n' \
+    msg=$(printf 'Automouse HELD "%s" — post-plan hit the %ss wall-clock cap (exit %s after %ss) before the slim review ran.\n\nPR: %s\nThe PR is OPEN and UNREVIEWED. The plan was NOT moved to done/ — it stays in queue/ and post-plan re-runs next pass.\nHarness run dir: %s\nReport: %s\n' \
         "$slug" "$budget" "$status" "$dur" "$pr_url" "${harness_dir:-none found}" "$report")
 
     {
-        printf 'Automouse HELD "%s" — post-plan cap-timeout before Phase 5.5.\n\n' "$slug"
+        printf 'Automouse HELD "%s" — post-plan cap-timeout before the slim review.\n\n' "$slug"
         printf -- '- PR: %s (OPEN, unreviewed)\n' "$pr_url"
         printf -- '- Post-plan ran %ss against a %ss cap and exited %s.\n' "$dur" "$budget" "$status"
-        printf -- '- No Phase 5.5 fidelity verdict file was written during this phase.\n'
+        printf -- '- The slim review done marker was not written during this phase.\n'
         printf -- '- Disposition: HELD in queue/ — dispose_plan_done was deliberately skipped.\n'
         printf -- '- Harness run dir: %s\n' "${harness_dir:-none found}"
         printf '\nNext pass re-runs post-plan only: the handoff file is still present, so impl is skipped.\n'
@@ -3463,7 +3460,7 @@ while true; do
 
         PP_STATUS=0
         PP_START=$(date +%s)
-        # Freshness reference for the Phase 5.5 verdict-file probe run after this
+        # Freshness reference for the slim review done-marker probe run after this
         # phase. A bash `-nt` test against a real file is used instead of
         # `find -newermt @<epoch>`: BSD find (macOS, where automouse runs) and GNU
         # find (Linux, where CI runs the test) disagree on @epoch parsing, and
@@ -3632,7 +3629,7 @@ while true; do
                 PP_PR_URL="${PP_PR#* }"
                 PP_PR_NUM="${PP_PR_URL##*/}"
                 # Postplan cap-timeout hold: post-plan was hard-killed at its
-                # wall-clock cap AND no Phase 5.5 fidelity verdict was written during
+                # wall-clock cap AND the slim review done marker was not written during
                 # this phase, so the plan-intent review never ran and the PR is
                 # unreviewed. Filing it to done/ here is the silent-disposal defect.
                 PP_CAP=0
@@ -3640,22 +3637,22 @@ while true; do
                 if [ "$PP_CAP" -eq 1 ]; then
                     postplan_release_label_after_cap "$PP_STATUS" "$PP_PR_NUM"
                 fi
-                PP_VERDICT_NEWEST=$(postplan_newest_verdict "$PP_PR_NUM")
+                PP_REVIEW_MARKER=$(postplan_review_marker "$PP_PR_NUM")
                 # Fail-closed: 1 means "treat as reviewed", i.e. today's behaviour.
                 # It only drops to 0 when we hold a usable freshness reference AND
-                # no verdict for this PR is newer than this phase's start marker.
-                PP_VERDICT_FRESH=1
+                # no done marker for this PR is newer than this phase's start marker.
+                PP_REVIEW_FRESH=1
                 case "$PP_PR_NUM" in
                     ''|*[!0-9]*) ;;
                     *)
                         if [ -n "$PP_START_MARKER" ] && [ -e "$PP_START_MARKER" ] \
-                           && { [ -z "$PP_VERDICT_NEWEST" ] \
-                                || [ ! "$PP_VERDICT_NEWEST" -nt "$PP_START_MARKER" ]; }; then
-                            PP_VERDICT_FRESH=0
+                           && { [ -z "$PP_REVIEW_MARKER" ] \
+                                || [ ! "$PP_REVIEW_MARKER" -nt "$PP_START_MARKER" ]; }; then
+                            PP_REVIEW_FRESH=0
                         fi
                         ;;
                 esac
-                if should_hold_postplan_disposal "$PP_CAP" "$PP_PR_STATE" "$PP_VERDICT_FRESH"; then
+                if should_hold_postplan_disposal "$PP_CAP" "$PP_PR_STATE" "$PP_REVIEW_FRESH"; then
                     notify_postplan_hold "$PLAN_NAME" "$PLAN_SLUG" "$PP_PR_URL" \
                         "$PP_DUR" "$REMAINING_SECS" "$PP_STATUS"
                     note_failure "Shipping $PLAN_SLUG ran out of time before its review finished. Its PR ($PP_PR_URL) is open but unreviewed, and the plan stays queued."

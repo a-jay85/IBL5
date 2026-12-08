@@ -5,7 +5,7 @@ Covers:
     numbering collision handling, LLM error propagation
   - runner._push_with_adr_draft(): one-draft-per-run guard, stale-base passthrough,
     second-denial verdict, draft failure chaining, gate-after-commit path
-  - runner._run_fidelity() and runner.run() call sites
+  - runner.run() call sites
   - RunResult JSON serialisation of adr_* fields
   - _GATE_REMEDY["adr"] content
   - End-to-end: real git hook, draft, commit, re-push
@@ -21,18 +21,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import adr_draft, fidelity
+from harness import adr_draft
 from harness.adapters import gitad
 from harness.adapters.gitad import (
     LiveGit,
-    ReplayGit,
     _GATE_CLASSES,
     _STALE_BASE_MARKER,
     classify_local_gate_denial,
@@ -93,28 +91,6 @@ class FakeGit:
 
 
 def _noop_log(msg): pass
-
-
-# ---------------------------------------------------------------------------
-# git shim for subprocess calls inside fidelity.build_packet / fidelity.remediate
-# ---------------------------------------------------------------------------
-
-_GIT_SHIM = """#!/usr/bin/env bash
-if [ "$1" = "show" ]; then
-  echo "PROCEDURE BODY"
-  exit 0
-fi
-exit 0
-"""
-
-
-def _install_git_shim(tmp_path, monkeypatch):
-    bindir = tmp_path / "bin"
-    bindir.mkdir(exist_ok=True)
-    g = bindir / "git"
-    g.write_text(_GIT_SHIM)
-    g.chmod(g.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
 
 
 # ---------------------------------------------------------------------------
@@ -290,74 +266,6 @@ def valid_adr(number):
         "## References\n\n"
         "- `ibl5/docs/decisions/0000-template.md`\n"
     )
-
-
-# ---------------------------------------------------------------------------
-# Helpers shared by _run_fidelity tests
-# ---------------------------------------------------------------------------
-
-def _plan():
-    return types.SimpleNamespace(found=False, path="", auto_merge_false=False)
-
-
-class _Res:
-    def __init__(self):
-        self.fidelity = {}
-        self.adr_drafted = False
-        self.adr_path = None
-        self.adr_draft_model = None
-
-
-def _cleanup(*suffixes):
-    for s in suffixes:
-        p = fidelity.verdict_path(s)
-        if os.path.exists(p):
-            os.unlink(p)
-
-
-# ---------------------------------------------------------------------------
-# StaleBaseGit for _run_fidelity tests (copied from test_stale_base_push.py)
-# ---------------------------------------------------------------------------
-
-class _StaleBaseGit(ReplayGit):
-    def __init__(self, fixture, rebase_ok=True):
-        super().__init__(fixture)
-        self._push_call_count = 0
-        self._rebase_count = 0
-        self._commit_count = 0
-        self._current_sha = fixture.get("initial_sha", "initial-" + "0" * 34)
-        self.fetches = 0
-        self.rebase_ok = rebase_ok
-
-    def commit_all(self, message):
-        self._commit_count += 1
-        self._current_sha = f"commit-sha-{self._commit_count}"
-        return self._current_sha
-
-    def head(self):
-        return self._current_sha
-
-    def capture_lostwork_pre(self, key):
-        return True
-
-    def fetch_base(self, base="origin/master"):
-        self.fetches += 1
-
-    def rebase_onto(self, base="origin/master"):
-        if not self.rebase_ok:
-            raise HarnessError("rebase-conflict", "CONFLICT (content): x")
-        self._rebase_count += 1
-        if self._current_sha:
-            self._current_sha = f"rebased-{self._current_sha}"
-
-    def prove_lostwork(self, key):
-        return (True, "TREE-EQUIVALENT")
-
-    def push(self):
-        idx = self._push_call_count
-        self._push_call_count += 1
-        if idx == 0:
-            raise HarnessError("local-gate", _STALE_BASE_TEXT)
 
 
 # ---------------------------------------------------------------------------

@@ -205,7 +205,7 @@ BLOCKED-CHECK PR is exempt, so `bin/pr-cycle-tick` needs no filter: its retry ca
 a second rescue on an unchanged patch-id. A skipped PR stays in the your-turn DM under
 `**Skipped (K)**` with the condition names after `waiting on:`. The skip never arms a PR.
 
-Post-plan arms auto-merge only when the slim review seat does not hold the PR (ADR-0328) and the other arming conditions pass. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
+Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
 ### Text-hold re-check on body edit
 

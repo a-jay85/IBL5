@@ -1,28 +1,23 @@
-"""Tests for stale-base push retry and _run_fidelity integration.
+"""Tests for stale-base push retry.
 
 Covers:
   - classify_local_gate_denial / is_stale_base classification
   - _STALE_BASE_MARKER / _GATE_CLASSES declarations
   - _push_with_lease_retry: stale-base recovery, cap, ADR non-retry
-  - _run_fidelity: round survives a stale-base push, rebase conflict leaves commit local
   - _GATE_REMEDY["stale-base"] content and verdict_line rendering
 """
 from __future__ import annotations
 
 import os
-import stat
 import sys
-import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import fidelity
 from harness.adapters import gitad
 from harness.adapters.gitad import (
-    ReplayGit,
     _GATE_CLASSES,
     _STALE_BASE_MARKER,
     classify_local_gate_denial,
@@ -82,106 +77,6 @@ class FakeGit:
 
 
 def _noop_log(msg): pass
-
-
-# ---------------------------------------------------------------------------
-# git shim for subprocess calls inside fidelity.build_packet / fidelity.remediate
-# ---------------------------------------------------------------------------
-
-_GIT_SHIM = """#!/usr/bin/env bash
-if [ "$1" = "show" ]; then
-  echo "PROCEDURE BODY"
-  exit 0
-fi
-exit 0
-"""
-
-
-def _install_git_shim(tmp_path, monkeypatch):
-    bindir = tmp_path / "bin"
-    bindir.mkdir(exist_ok=True)
-    g = bindir / "git"
-    g.write_text(_GIT_SHIM)
-    g.chmod(g.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
-
-
-# ---------------------------------------------------------------------------
-# ReplayGit subclass that simulates stale-base push + fetch/rebase/prove
-# ---------------------------------------------------------------------------
-
-class _StaleBaseGit(ReplayGit):
-    """ReplayGit extended with fetch/rebase/prove and stale-base push simulation.
-
-    push() raises a stale-base local-gate on the first call; subsequent calls
-    succeed (return None).  head() returns 'rebased-<commit-sha>' once a
-    rebase has been recorded, else the bare commit sha.
-    """
-
-    def __init__(self, fixture, rebase_ok=True):
-        super().__init__(fixture)
-        self._push_call_count = 0
-        self._rebase_count = 0
-        self._commit_count = 0
-        self._current_sha = fixture.get("initial_sha", "initial-" + "0" * 34)
-        self.fetches = 0
-        self.rebase_ok = rebase_ok
-
-    # Override commit_all to return a distinct sha per commit.
-    def commit_all(self, message):
-        self._commit_count += 1
-        self._current_sha = f"commit-sha-{self._commit_count}"
-        return self._current_sha
-
-    def head(self):
-        return self._current_sha
-
-    # Methods required by _refresh_and_reprove.
-    def capture_lostwork_pre(self, key):
-        return True
-
-    def fetch_base(self, base="origin/master"):
-        self.fetches += 1
-
-    def rebase_onto(self, base="origin/master"):
-        if not self.rebase_ok:
-            raise HarnessError("rebase-conflict", "CONFLICT (content): x")
-        self._rebase_count += 1
-        if self._current_sha:
-            self._current_sha = f"rebased-{self._current_sha}"
-
-    def prove_lostwork(self, key):
-        return (True, "TREE-EQUIVALENT")
-
-    def push(self):
-        idx = self._push_call_count
-        self._push_call_count += 1
-        if idx == 0:
-            raise HarnessError("local-gate", _STALE_BASE_TEXT)
-        # subsequent calls succeed
-
-
-# ---------------------------------------------------------------------------
-# Helpers for _run_fidelity tests
-# ---------------------------------------------------------------------------
-
-def _plan():
-    return types.SimpleNamespace(found=False, path="", auto_merge_false=False)
-
-
-class _Res:
-    def __init__(self):
-        self.fidelity = {}
-        self.adr_drafted = False
-        self.adr_path = None
-        self.adr_draft_model = None
-
-
-def _cleanup(*suffixes):
-    for s in suffixes:
-        p = fidelity.verdict_path(s)
-        if os.path.exists(p):
-            os.unlink(p)
 
 
 # ---------------------------------------------------------------------------
@@ -264,21 +159,6 @@ def test_push_retry_adr_denial_is_not_retried():
     assert _ADR_TEXT in (exc_info.value.detail or "")
     assert git.rebases == 0
     assert git.pushes == 1
-
-
-# ---------------------------------------------------------------------------
-# Test 6: _run_fidelity round survives a stale-base push
-# ---------------------------------------------------------------------------
-
-_PR_STALE_BASE = 9910
-_TREE_A = "a" * 40
-
-
-# ---------------------------------------------------------------------------
-# Test 7: rebase conflict during push leaves the commit local
-# ---------------------------------------------------------------------------
-
-_PR_REBASE_CONFLICT = 9911
 
 
 # ---------------------------------------------------------------------------

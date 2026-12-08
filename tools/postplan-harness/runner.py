@@ -1605,11 +1605,16 @@ class StackedChildAdopted(Exception):
 
 
 def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
-    """Disarm, stop the old-tree CI watch, then raise."""
+    """Disarm, stop the old-tree CI watch, drop the old-tree review marker, then raise."""
     if pr:
         gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
     if bg_ci is not None:
         ciwatch.reap_background_watch(bg_ci)  # stacked child: stop the old-tree CI watch
+    if pr:
+        try:  # an old-tree slim review must not read as a review of the new tree
+            os.remove(os.path.join(SLIM_DONE_DIR, f"post-plan-slim-review-{pr}.done"))
+        except OSError:
+            pass
     prs = ", ".join(f"#{n}" for n in r.child_prs)
     log(f"{phase}: stacked child PR(s) {prs} merged into this branch; auto-merge "
         f"disarmed; restarting review, CI and arming on {r.remote_sha[:8]}")

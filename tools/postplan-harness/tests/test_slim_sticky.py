@@ -144,7 +144,7 @@ def test_digest_dm_build_reads_slim_sticky(tmp_path):
                             "--url", "https://example.invalid/1"], input=body,
                            capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
-    assert "a thing" in built.stdout and "No /pr-ready digest" not in built.stdout
+    assert "a thing" in built.stdout and "No merge digest for this PR" not in built.stdout
     assert "NIT-TEXT-HERE" not in built.stdout
 
 

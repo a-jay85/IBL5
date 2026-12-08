@@ -1893,7 +1893,7 @@ postplan_no_worktree_dispose_if_merged() {
 
 # Print the slim review done marker for PR $1 (empty when none exists).
 # The harness runner touches this marker after a non-degraded slim review, so its
-# presence (and mtime) says the plan-intent review ran for this PR.
+# presence (and mtime) says the slim review ran for this PR.
 #
 # Always returns 0. `ls` exits non-zero when its pattern matches nothing (the usual
 # case before the review runs), and under the runner's `set -euo pipefail` that

@@ -94,6 +94,14 @@ def test_phase65_restart_reaps_ci_watch(stacked):
     assert "the-old-watch" in stacked.reaped
 
 
+def test_phase65_restart_drops_old_tree_review_marker(stacked):
+    marker = os.path.join(runner.SLIM_DONE_DIR, "post-plan-slim-review-7.done")
+    open(marker, "a").close()
+    with pytest.raises(runner.StackedChildAdopted):
+        _before_arm(stacked, FakeGh())
+    assert not os.path.exists(marker)
+
+
 def test_resolve_behind_restart_propagates(stacked, monkeypatch):
     pushed = []
     monkeypatch.setattr(runner, "_push_with_lease_retry", lambda *a, **k: pushed.append(1) or SHA)

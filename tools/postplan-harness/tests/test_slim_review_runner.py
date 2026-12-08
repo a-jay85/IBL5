@@ -167,7 +167,7 @@ def test_slim_hold_disarms_an_armed_pr():
     assert gh.disabled == [12] and gh.calls == []
 
 
-def test_sticky_without_slim_line_follows_the_fidelity_verdict():
+def test_sticky_without_slim_line_follows_the_sticky_verdict():
     conflict = ("## Conflict report\n\nresolved `a.php`\n\nREADY\n<!-- pr-ready-verdict -->")
     gh = _gh(conflict)
     lines: list[str] = []

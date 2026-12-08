@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# gate-backtest-argv:
+# gate-backtest-argv: --ignore-stale
+# gate-backtest-reads: .claude/skills/* .claude/review-shared/*
 # bin/check-skill-bash-blocks -- CI gate: every fenced bash block in a skill must
 # run on its own, in its own shell, including inside an isolated worktree.
 #
@@ -30,6 +31,9 @@
 # Usage:
 #   bin/check-skill-bash-blocks                  gate mode
 #   bin/check-skill-bash-blocks --print-hits     print observed hits, exit 0
+#   bin/check-skill-bash-blocks --ignore-stale   fail on new hits only (gate backtest:
+#                                                a past tree that has fewer hits than
+#                                                today's BASELINE is no defect)
 #   bin/check-skill-bash-blocks --root DIR       scan DIR instead of the repo
 #   bin/check-skill-bash-blocks --baseline FILE  read baseline rows from FILE
 # Exit codes: 0 clean, 1 new or stale hits, 2 usage error or malformed baseline,
@@ -47,7 +51,8 @@ CONTINUATION_RE = re.compile(r"(?<!\\)(?:\\\\)*\\$")
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 ASSIGN_RE = re.compile(r"(?:^|(?<=[\s;&|({!]))([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(?!=)")
 ARITH_ASSIGN_RE = re.compile(r"(?:\+\+|--)([A-Za-z_]\w*)|([A-Za-z_]\w*)[ \t]*(?:[-+*/%]?=(?!=)|\+\+|--)")
-FOR_RE = re.compile(r"\b(?:for|select)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b")
+# `for x in ...`, and the implicit-list forms `for x; do` and `for x` + newline + `do`.
+FOR_RE = re.compile(r"\b(?:for|select)[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?=[ \t]+in\b|[ \t]+do\b|[ \t]*[;\n])")
 PRINTF_V_RE = re.compile(r"\bprintf[ \t]+-v[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
 DEFINING_COMMANDS = frozenset({"read", "mapfile", "readarray", "export", "local", "declare", "typeset", "readonly", "getopts"})
 OPTIONAL_OPS = (":-", ":=", ":?", ":+", "-", "=", "?", "+")
@@ -59,6 +64,14 @@ COMMAND_SEPARATORS_RE = re.compile(r"&&|\|\||[;|&\n]")
 
 # Words that may sit in front of the command word of a simple command.
 PREFIX_WORDS = frozenset({"!", "command", "time", "if", "then", "do", "while", "until", "elif", "else"})
+# Grouping words that open or close a compound command around the command word.
+GROUP_WORDS = frozenset({"{", "}", ")"})
+# `f()` or `f(){` in front of a one-line function body.
+FUNCTION_HEADER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_:.-]*\(\)\{?")
+# A case arm pattern, `pat)` or `(pat)`, in front of the arm's first command.
+CASE_ARM_RE = re.compile(r"[^()\s]+\)")
+# A redirect before the command word: `< f`, `2>/dev/null`, `>>log`.
+LEADING_REDIRECT_RE = re.compile(r"[0-9]*(?:<<<|<<-?|<>|>>|<|>)")
 # `>&`, `<&`, `&>` and `>|` are redirections, never command separators.
 REDIRECT_AMP_RE = re.compile(r"[<>]&|&>|>\|")
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -84,7 +97,6 @@ BASELINE = """\
 .claude/skills/plan-prompt/SKILL.md	V	f2	1
 .claude/skills/plan-prompt/SKILL.md	V	f3	1
 .claude/skills/plan/_architect-contract.md	V	DRAFT	1
-.claude/skills/post-plan/_phase-5.5-fidelity.md	S	git rev-parse	11
 .claude/skills/post-plan/_pr-body-claims.md	S	git rev-parse	2
 .claude/skills/pr-burndown/SKILL.md	V	D	2
 .claude/skills/pr-review/SKILL.md	S	git rev-parse	1
@@ -338,9 +350,35 @@ class Command:
                       for m in re.finditer(r"\S+", split[start:end])]
         self.split = split
         self.head = None
+        skip_target = False
+        in_case_header = False
         for position, (a, b) in enumerate(self.words):
             word = split[a:b]
-            if word in PREFIX_WORDS or ASSIGN_RE.match(word):
+            if skip_target:
+                skip_target = False
+                continue
+            # `case WORD in` sits in front of a same-line arm: `case $x in a) git ...`.
+            if in_case_header:
+                in_case_header = word != "in"
+                continue
+            if word == "case":
+                in_case_header = True
+                continue
+            # A subshell opener glued to the command word: `(git log`.
+            lead = len(word) - len(word.lstrip("("))
+            if lead == len(word):
+                continue
+            if lead:
+                a += lead
+                word = word[lead:]
+                self.words[position] = (a, b)
+            if (word in PREFIX_WORDS or word in GROUP_WORDS or ASSIGN_RE.match(word)
+                    or FUNCTION_HEADER_RE.fullmatch(word) or CASE_ARM_RE.fullmatch(word)):
+                continue
+            m = LEADING_REDIRECT_RE.match(word)
+            if m:
+                # A bare operator takes the next word as its target.
+                skip_target = m.end() == len(word)
                 continue
             self.head = position
             break
@@ -563,6 +601,8 @@ def main(argv):
     parser.description = "CI gate: each fenced bash block in a skill must be self-contained."
     parser.add_argument("--root", metavar="DIR", help="tree to scan (default: the repo)")
     parser.add_argument("--baseline", metavar="FILE", help="read baseline rows from FILE")
+    parser.add_argument("--ignore-stale", action="store_true",
+                        help="fail on new hits only; skip stale baseline rows")
     parser.add_argument("--print-hits", action="store_true",
                         help="print observed hits in baseline format and exit 0")
     args = parser.parse_args(argv)
@@ -590,7 +630,7 @@ def main(argv):
         return 0
 
     new = sorted(k for k in observed if observed[k] > expected.get(k, 0))
-    stale = sorted(k for k in expected if observed.get(k, 0) < expected[k])
+    stale = [] if args.ignore_stale else sorted(k for k in expected if observed.get(k, 0) < expected[k])
     if new or stale:
         report(new, stale, observed, expected, locations)
         return 1

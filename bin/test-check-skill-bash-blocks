@@ -18,7 +18,9 @@ CASES=(F1 F2 F3 F4 F5 F6
        A1 A2 A3 A4 A5 A6 A7 A8 A9
        G1 G2 G3 G4
        R1 R2
-       M1 M2 M3 M4 M5 M6 M7
+       H1 H2 H3 H4 H5 H6 H7
+       P1
+       M1 M2 M3 M4 M5 M6 M7 M8
        Z1 Z2
        U1 U2)
 
@@ -690,6 +692,84 @@ git rev-list --count "$MASTER_SHA"..HEAD   # commit count drives the squash deci
 FIXTURE_END
 }
 
+# --- command head (review thread: command-head-misparse) ---
+
+case_H1() {
+  expect_hits H1 "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+(git log "$(echo x)")
+```
+FIXTURE_END
+}
+
+case_H2() {
+  expect_hits H2 "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+{ git log "$(echo x)"; }
+```
+FIXTURE_END
+}
+
+case_H3() {
+  expect_hits H3 "" <<'FIXTURE_END'
+```bash
+{ read -r a; echo "$a"; } < f
+```
+FIXTURE_END
+}
+
+case_H4() {
+  expect_hits H4 "" <<'FIXTURE_END'
+```bash
+f() { local n; echo "${n}"; }
+g(){ read -r m; echo "$m"; }
+```
+FIXTURE_END
+}
+
+case_H5() {
+  expect_hits H5 "$(hit S 'git log' 2)" <<'FIXTURE_END'
+```bash
+case "$1" in
+  a) git log "$(echo x)" ;;
+esac
+case "$1" in b) git log "$(echo y)" ;; esac
+```
+FIXTURE_END
+}
+
+case_H6() {
+  expect_hits H6 "$(hit S 'git log' 2)" <<'FIXTURE_END'
+```bash
+< f git log "$(echo x)"
+2>/dev/null git log "$(echo y)"
+```
+FIXTURE_END
+}
+
+case_H7() {
+  expect_hits H7 "" <<'FIXTURE_END'
+```bash
+< f read -r v
+echo "$v"
+```
+FIXTURE_END
+}
+
+# --- implicit for list (review thread: implicit-for-list-false-positive) ---
+
+case_P1() {
+  expect_hits P1 "$(hit V z 1)" <<'FIXTURE_END'
+```bash
+for arg; do echo "$arg"; done
+for item
+do echo "$item"; done
+for x in a; do echo "$x"; done
+echo "for z"; echo "$z"
+```
+FIXTURE_END
+}
+
 # --- baseline matching ---
 
 # tree_reads ID NAME... -- one skill file with one bash block per NAME.
@@ -748,6 +828,15 @@ case_M7() {
   tree_reads M7 X
   printf '%s\tV\tX\n' "$SKILL" > "$tmp/M7.baseline"
   expect_exit M7 2 "malformed" -- --root "$tmp/M7" --baseline "$tmp/M7.baseline"
+}
+
+# A past tree with fewer hits than the baseline passes under --ignore-stale (gate backtest).
+case_M8() {
+  tree_reads M8 X
+  hit V X 2 > "$tmp/M8.baseline"
+  expect_exit M8 0 "" -- --root "$tmp/M8" --baseline "$tmp/M8.baseline" --ignore-stale
+  tree_reads M8b X X X
+  expect_exit M8b 1 "observed 3, baseline 2" -- --root "$tmp/M8b" --baseline "$tmp/M8.baseline" --ignore-stale
 }
 
 # --- empty scans ---

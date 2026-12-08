@@ -635,7 +635,9 @@ def main(argv):
         return 0
 
     new = sorted(k for k in observed if observed[k] > expected.get(k, 0))
-    stale = [] if args.backtest else sorted(k for k in expected if observed.get(k, 0) < expected[k])
+    stale = sorted(k for k in expected if observed.get(k, 0) < expected[k])
+    if args.backtest:
+        stale = []
     if new or stale:
         report(new, stale, observed, expected, locations,
                sys.stdout if args.backtest else sys.stderr, args.backtest)

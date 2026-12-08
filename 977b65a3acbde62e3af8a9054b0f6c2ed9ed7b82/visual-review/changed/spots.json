@@ -1,0 +1,15 @@
+[
+  {
+    "module": "on-this-day",
+    "viewport": "desktop",
+    "title": "on-this-day",
+    "index": 1,
+    "count": 1,
+    "kind": "spot",
+    "region": "top, y 536-671 px",
+    "beforeFile": "changed/on-this-day.1.before.png",
+    "afterFile": "changed/on-this-day.1.after.png",
+    "sideFile": "changed/on-this-day.1.side.png",
+    "stackFile": "changed/on-this-day.1.stack.png"
+  }
+]

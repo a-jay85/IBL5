@@ -162,6 +162,12 @@ type Player struct {
 	// DD0 = int(f×STL)/MIN×44, DD8 = int((2−f)×TOV)/MIN×48
 	DD0 float64 `json:"dd0"`
 	DD8 float64 `json:"dd8"`
+	// DF0 is JSB's +0xDF0: the Confidence-projected foul rate
+	// (PF − TOV/10)/MIN×48, both counts projected and the tenth truncated,
+	// built in backup/seasoncomposites.go. The defender pick
+	// (sim/rebound.go selectDefender) weighs it. Zero when the player has no
+	// real-life minutes.
+	DF0 float64 `json:"df0"`
 	// DE0 is JSB's +0xDE0: the turnover rate after the usage shrink, which
 	// scales it by (sum − target)/sum where the target grows with the
 	// player's TO rating and the team's DRB and STL rates

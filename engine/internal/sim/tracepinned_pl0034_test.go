@@ -9,46 +9,33 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0034Defender is one defender slot in a capture input.
-type pl0034Defender struct {
-	Slot   int `json:"slot"`
-	Idx    int `json:"idx"`
-	Energy int `json:"energy_24"`
-}
-
-// pl0034Double is one scaled-roll call: the 8-byte bound as two words, and the
-// same bound as a number.
-type pl0034Double struct {
-	Lo  uint32  `json:"lo"`
-	Hi  uint32  `json:"hi"`
-	Max float64 `json:"max"`
-}
-
-// pl0034In is one capture input: the raw draws, the five defenders, their
-// foul-trouble flags, and the scaled roll's bound (the total pick weight).
+// pl0034In is one capture input: the raw draws and, in lineup slot order, each
+// defender's live energy, foul rate and foul-trouble flag.
 type pl0034In struct {
-	Rand        []int            `json:"rand"`
-	Defenders   []pl0034Defender `json:"defenders"`
-	FoulTrouble []int            `json:"foul_trouble"`
-	RandDouble  []pl0034Double   `json:"rand_double"`
+	Rand        []int     `json:"rand"`
+	Lineup      []int     `json:"lineup"`
+	Energy      []float64 `json:"energy"`
+	DefRating   []float64 `json:"def_rating"`
+	FoulTrouble []int     `json:"foul_trouble"`
 }
 
-// pl0034Out is one capture output: the picked defender slot.
+// pl0034Out is one capture output: the picked slot, each slot's fatigue, the
+// running weight after each slot, and the scaled roll.
 type pl0034Out struct {
-	Ret *int `json:"ret"`
+	Ret     *int      `json:"ret"`
+	Fatigue []float64 `json:"fatigue"`
+	Prefix  []float64 `json:"prefix"`
+	Roll    *float64  `json:"roll"`
 }
 
-// pl0034Record is one decoded record, with defenders indexed by slot.
+// pl0034Record is one decoded record.
 type pl0034Record struct {
-	in    pl0034In
-	ret   int
-	slots [5]pl0034Defender
-	total float64
+	in  pl0034In
+	out pl0034Out
 }
 
-// loadPl0034 decodes every record and checks the capture's shape: two draws,
-// five distinct slots, five flags, and one roll bound whose two words and
-// number agree exactly.
+// loadPl0034 decodes every record and checks its shape: two draws and five
+// entries in every per-slot list.
 func loadPl0034(t *testing.T) []pl0034Record {
 	t.Helper()
 	c := jsbtrace.MustLoad(t, "pl-0034.jsonl")
@@ -57,242 +44,103 @@ func loadPl0034(t *testing.T) []pl0034Record {
 	}
 	recs := make([]pl0034Record, len(c.Records))
 	for i, rec := range c.Records {
-		var in pl0034In
-		var out pl0034Out
-		if err := json.Unmarshal(rec.In, &in); err != nil {
+		var r pl0034Record
+		if err := json.Unmarshal(rec.In, &r.in); err != nil {
 			t.Fatalf("record %d: decode in: %v", i, err)
 		}
-		if err := json.Unmarshal(rec.Out, &out); err != nil {
+		if err := json.Unmarshal(rec.Out, &r.out); err != nil {
 			t.Fatalf("record %d: decode out: %v", i, err)
 		}
-		if out.Ret == nil {
-			t.Fatalf("record %d: capture output has no ret", i)
+		if r.out.Ret == nil || r.out.Roll == nil {
+			t.Fatalf("record %d: capture output lacks ret or roll", i)
 		}
-		if len(in.Rand) != 2 || len(in.Defenders) != 5 || len(in.FoulTrouble) != 5 || len(in.RandDouble) != 1 {
-			t.Fatalf("record %d: %d draws, %d defenders, %d flags, %d bounds; want 2, 5, 5, 1",
-				i, len(in.Rand), len(in.Defenders), len(in.FoulTrouble), len(in.RandDouble))
-		}
-		r := pl0034Record{in: in, ret: *out.Ret}
-		var seen [5]bool
-		for _, d := range in.Defenders {
-			if d.Slot < slotPG || d.Slot > slotC || seen[d.Slot-1] {
-				t.Fatalf("record %d: bad or repeated slot %d", i, d.Slot)
-			}
-			seen[d.Slot-1] = true
-			r.slots[d.Slot-1] = d
-		}
-		rd := in.RandDouble[0]
-		r.total = math.Float64frombits(uint64(rd.Hi)<<32 | uint64(rd.Lo))
-		if r.total != rd.Max {
-			t.Fatalf("record %d: bound words give %v, max says %v", i, r.total, rd.Max)
+		if len(r.in.Rand) != 2 || len(r.in.Lineup) != 5 || len(r.in.Energy) != 5 ||
+			len(r.in.DefRating) != 5 || len(r.in.FoulTrouble) != 5 ||
+			len(r.out.Fatigue) != 5 || len(r.out.Prefix) != 5 {
+			t.Fatalf("record %d: %d draws, %d/%d/%d/%d/%d/%d slot entries; want 2 draws and 5 per slot list",
+				i, len(r.in.Rand), len(r.in.Lineup), len(r.in.Energy), len(r.in.DefRating),
+				len(r.in.FoulTrouble), len(r.out.Fatigue), len(r.out.Prefix))
 		}
 		recs[i] = r
 	}
 	return recs
 }
 
-// pl0034Coef is the weight one unit of foul rate adds for slot s of a record:
-// foulDefenderWeights with that slot's rate set to 1 and every other rate 0.
-func pl0034Coef(r pl0034Record, s int) float64 {
+// inputs builds the defender-pick input for each lineup slot of r.
+func (r pl0034Record) inputs() [5]foulDefenderInput {
 	var in [5]foulDefenderInput
-	in[s] = foulDefenderInput{
-		energy:      float64(r.slots[s].Energy),
-		rate:        1,
-		foulTrouble: r.in.FoulTrouble[s] != 0,
-	}
-	cum := foulDefenderWeights(in)
-	return cum[5]
-}
-
-// pl0034Solver solves each defender's foul rate from the capture's totals.
-// The capture logs only each record's total weight, so every record is one
-// linear equation in the five defenders' rates. rows holds the reduced system
-// with one pivot column per row.
-type pl0034Solver struct {
-	col  map[int]int
-	rows [][]float64
-	piv  []int
-}
-
-// newPl0034Solver builds the system from every record and reduces it by
-// Gauss-Jordan elimination with partial pivoting.
-func newPl0034Solver(recs []pl0034Record) *pl0034Solver {
-	s := &pl0034Solver{col: map[int]int{}}
-	for _, r := range recs {
-		for _, d := range r.slots {
-			if _, ok := s.col[d.Idx]; !ok {
-				s.col[d.Idx] = len(s.col)
-			}
-		}
-	}
-	n := len(s.col)
-	m := make([][]float64, len(recs))
-	for i, r := range recs {
-		m[i] = make([]float64, n+1)
-		for k, d := range r.slots {
-			m[i][s.col[d.Idx]] += pl0034Coef(r, k)
-		}
-		m[i][n] = r.total
-	}
-	rank := 0
-	for c := 0; c < n; c++ {
-		best := -1
-		for i := rank; i < len(m); i++ {
-			if math.Abs(m[i][c]) > 1e-9 && (best < 0 || math.Abs(m[i][c]) > math.Abs(m[best][c])) {
-				best = i
-			}
-		}
-		if best < 0 {
-			continue
-		}
-		m[rank], m[best] = m[best], m[rank]
-		pv := m[rank][c]
-		for j := range m[rank] {
-			m[rank][j] /= pv
-		}
-		for i := range m {
-			if i == rank || m[i][c] == 0 {
-				continue
-			}
-			f := m[i][c]
-			for j := range m[i] {
-				m[i][j] -= f * m[rank][j]
-			}
-		}
-		s.piv = append(s.piv, c)
-		rank++
-	}
-	s.rows = m[:rank]
-	return s
-}
-
-// rate returns one solution's rate for player idx: the pivot rows' right-hand
-// side, with every free rate set to 0. Only sums the capture pins (see pinned)
-// are the same in every solution.
-func (s *pl0034Solver) rate(idx int) float64 {
-	c := s.col[idx]
-	for k, p := range s.piv {
-		if p == c {
-			return s.rows[k][len(s.col)]
-		}
-	}
-	return 0
-}
-
-// pinned reports whether the weighted sum v (one weight per player column,
-// plus a spare right-hand-side slot) is fixed by the capture: v must lie in
-// the row space, so reducing it by the pivot rows leaves no player weight.
-func (s *pl0034Solver) pinned(v []float64) bool {
-	v = append([]float64(nil), v...)
-	for k, p := range s.piv {
-		if f := v[p]; f != 0 {
-			for j := range v {
-				v[j] -= f * s.rows[k][j]
-			}
-		}
-	}
-	for _, x := range v[:len(s.col)] {
-		if math.Abs(x) > 1e-7 {
-			return false
-		}
-	}
-	return true
-}
-
-// inputs builds the port's input for record r from the solved rates.
-func (s *pl0034Solver) inputs(r pl0034Record) [5]foulDefenderInput {
-	var in [5]foulDefenderInput
-	for k, d := range r.slots {
+	for k := 0; k < 5; k++ {
 		in[k] = foulDefenderInput{
-			energy:      float64(d.Energy),
-			rate:        s.rate(d.Idx),
+			energy:      r.in.Energy[k],
+			rate:        r.in.DefRating[k],
 			foulTrouble: r.in.FoulTrouble[k] != 0,
 		}
 	}
 	return in
 }
 
-// prefixPinned reports whether the running weights at slots 1 to 4 of record
-// r are all fixed by the capture, so the pick can be checked exactly.
-func (s *pl0034Solver) prefixPinned(r pl0034Record) bool {
-	v := make([]float64, len(s.col)+1)
-	for k := 0; k < 4; k++ {
-		v[s.col[r.slots[k].Idx]] += pl0034Coef(r, k)
-		if !s.pinned(v) {
-			return false
-		}
-	}
-	return true
-}
-
-// TestTracePinnedPl0034Draws replays every capture record through
-// selectDefender. Each record must take exactly the two captured raw draws in
-// order: the scaled roll under the FUN_005c6100 label, then the randInt(5)
-// default under the FUN_0047f5a0 label. The weights must also reproduce every
-// record's total from one foul rate per player, with the 2/3 foul-trouble cut
-// and the negative-energy fatigue term, within 1e-9.
-func TestTracePinnedPl0034Draws(t *testing.T) {
+// TestTracePinnedPl0034Pick replays every capture record through the defender
+// pick and asserts exact equality with every output: each slot's fatigue, the
+// running weight after each slot (which carries the 2/3 foul-trouble cut), the
+// scaled roll, and the picked slot.
+func TestTracePinnedPl0034Pick(t *testing.T) {
 	recs := loadPl0034(t)
-	s := newPl0034Solver(recs)
+	trouble := 0
 	for i, r := range recs {
-		in := s.inputs(r)
+		in := r.inputs()
+		for k := 0; k < 5; k++ {
+			if got := bucket3E88Initial(in[k].energy); got != r.out.Fatigue[k] {
+				t.Errorf("record %d slot %d: fatigue %v, capture %v", i, k+1, got, r.out.Fatigue[k])
+			}
+			if in[k].foulTrouble {
+				trouble++
+			}
+		}
 		cum := foulDefenderWeights(in)
-		if d := math.Abs(cum[5] - r.total); d > 1e-9 {
-			t.Errorf("record %d: total weight %v, capture bound %v (off by %g)", i, cum[5], r.total, d)
+		for k := 0; k < 5; k++ {
+			if cum[k+1] != r.out.Prefix[k] {
+				t.Errorf("record %d slot %d: running weight %v, capture %v", i, k+1, cum[k+1], r.out.Prefix[k])
+			}
+		}
+		if got := foulDefenderRoll(r.in.Rand[0], cum[5]); got != *r.out.Roll {
+			t.Errorf("record %d: roll %v, capture %v", i, got, *r.out.Roll)
 		}
 		rr, err := rng.NewReplay(r.in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		slot := selectDefender(in, rr)
-		if slot < slotPG || slot > slotC {
-			t.Errorf("record %d: pick %d is outside 1..5", i, slot)
+		if got := selectDefender(in, rr); got != *r.out.Ret {
+			t.Errorf("record %d: pick %d, capture %d", i, got, *r.out.Ret)
 		}
+	}
+	if trouble == 0 {
+		t.Error("no record has a defender in foul trouble, so the 2/3 cut goes unchecked")
+	}
+}
+
+// TestTracePinnedPl0034Draws checks that every capture record takes exactly
+// its two captured raw draws in order: the scaled roll under the FUN_005c6100
+// label, then the randInt(5) default under the FUN_0047f5a0 label.
+func TestTracePinnedPl0034Draws(t *testing.T) {
+	want := []struct {
+		caller, label string
+	}{{"sim.selectDefender", "FUN_005c6100"}, {"sim.randInt", "FUN_0047f5a0"}}
+	for i, r := range loadPl0034(t) {
+		rr, err := rng.NewReplay(r.in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		selectDefender(r.inputs(), rr)
 		draws := rr.Draws()
 		if len(draws) != 2 {
 			t.Fatalf("record %d: %d draws, want 2", i, len(draws))
 		}
-		want := []struct {
-			caller, label string
-		}{{"sim.selectDefender", "FUN_005c6100"}, {"sim.randInt", "FUN_0047f5a0"}}
 		for k, d := range draws {
 			if d.API != "raw" || d.Value != r.in.Rand[k] || d.Caller != want[k].caller || DrawSites[d.Caller] != want[k].label {
 				t.Errorf("record %d draw %d = %+v (label %q), want raw %d from %s (%s)",
 					i, k, d, DrawSites[d.Caller], r.in.Rand[k], want[k].caller, want[k].label)
 			}
 		}
-	}
-}
-
-// pl0034PinnedPicks is how many records have every running weight fixed by
-// the capture's totals. The others hold a defender whose rate the totals
-// cannot separate from a teammate's.
-const pl0034PinnedPicks = 119
-
-// TestTracePinnedPl0034Pick checks the picked slot with exact equality on
-// every record whose running weights at slots 1 to 4 the capture's totals pin.
-// The rates come only from the totals, so the slot is an independent check of
-// the roll scale, the band test and the scan order. The other records need a
-// capture that logs each defender's foul rate.
-func TestTracePinnedPl0034Pick(t *testing.T) {
-	recs := loadPl0034(t)
-	s := newPl0034Solver(recs)
-	checked := 0
-	for i, r := range recs {
-		if !s.prefixPinned(r) {
-			continue
-		}
-		checked++
-		rr, err := rng.NewReplay(r.in.Rand)
-		if err != nil {
-			t.Fatalf("record %d: %v", i, err)
-		}
-		if got := selectDefender(s.inputs(r), rr); got != r.ret {
-			t.Errorf("record %d: pick %d, capture %d", i, got, r.ret)
-		}
-	}
-	if checked != pl0034PinnedPicks {
-		t.Errorf("checked %d records, want %d", checked, pl0034PinnedPicks)
 	}
 }
 

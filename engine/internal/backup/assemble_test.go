@@ -603,8 +603,32 @@ func TestToBundlePlayer_DFieldZeroGuards(t *testing.T) {
 	p3.PID += 300
 	p3.RealLifeMIN = 0
 	p3.RealLifeSTL, p3.RealLifeTVR = 50, 50
-	if got := assemble(p3); got.DD0 != 0 || got.DD8 != 0 {
-		t.Errorf("MIN=0: DD0=%v DD8=%v, want 0", got.DD0, got.DD8)
+	if got := assemble(p3); got.DD0 != 0 || got.DD8 != 0 || got.DF0 != 0 {
+		t.Errorf("MIN=0: DD0=%v DD8=%v DF0=%v, want 0", got.DD0, got.DD8, got.DF0)
+	}
+}
+
+// The defender pick's DF0 is the Confidence-projected (PF − TOV/10)/MIN×48,
+// the value seasonCompositesFor writes. The two lines below are lineup players
+// in the pl-0034 capture, which logs each defender's rate. Confidence 9 gives
+// 2 − f = 0.98, so 142 fouls project to 139 and 175 turnovers to 171: 122
+// over 2275 minutes. Confidence 5 gives f = 1, so the counts stay whole.
+func TestToBundlePlayer_DefenderPickFoulRate(t *testing.T) {
+	for _, tc := range []struct {
+		conf, pf, tov, min int
+		want               float64
+	}{
+		{9, 142, 175, 2275, 2.574065934065934},
+		{5, 235, 104, 1800, 6},
+	} {
+		p := teamRoster(1)[0]
+		p.Confidence, p.Conditioning = tc.conf, 100
+		p.RealLifeMIN, p.RealLifePF, p.RealLifeTVR = tc.min, tc.pf, tc.tov
+		got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+		c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
+		if got.DF0 != tc.want || c.DF0 != tc.want {
+			t.Errorf("%+v: bundle DF0=%v, seasonCompositesFor DF0=%v, capture %v", tc, got.DF0, c.DF0, tc.want)
+		}
 	}
 }
 

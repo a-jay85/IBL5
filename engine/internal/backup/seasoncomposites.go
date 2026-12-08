@@ -81,6 +81,15 @@ func turnoverRate48(l seasonLine) float64 {
 	return float64(projectSeasonLine(l).TOV) / float64(l.MIN) * 48.0
 }
 
+// foulRate48 is the first pass's +0xDF0: the projected PF less a tenth of the
+// projected TOV (integer division), over MIN, times 48. The defender pick
+// (FUN_004e2850, parity row pl-0034) weighs it, so the live bundle builds DF0
+// here too.
+func foulRate48(l seasonLine) float64 {
+	p := projectSeasonLine(l)
+	return float64(p.PF-p.TOV/10) / float64(l.MIN) * 48.0
+}
+
 // roundPastHalf ports FUN_0049cd10: truncate, and step up to trunc(x + 1) only
 // when the dropped fraction is strictly above 0.5. An exact .5 rounds down.
 func roundPastHalf(x float64) int32 {
@@ -168,7 +177,7 @@ func seasonCompositesFor(prev seasonComposites, l seasonLine, lg compositeLeague
 	c.DD8 = turnoverRate48(l)
 	c.DE0 = c.DD8
 	c.DE8 = blockRate48(l)
-	c.DF0 = float64(p.PF-p.TOV/10) / m * 48.0
+	c.DF0 = foulRate48(l)
 	c.DA0 = c.DA8 * 4.0
 
 	if c.D88+c.D70 > 0 {

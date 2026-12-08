@@ -46,7 +46,7 @@ func foulDefenderWeights(in [5]foulDefenderInput) [6]float64 {
 // zero), the randInt draw is the pick.
 func selectDefender(in [5]foulDefenderInput, r *rng.RNG) int {
 	cum := foulDefenderWeights(in)
-	roll := float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * cum[5]
+	roll := foulDefenderRoll(r.Raw(), cum[5])
 	pick := randInt(r, 5)
 	for s := 1; s <= 5; s++ {
 		if roll <= cum[s] && cum[s-1] < roll {
@@ -56,16 +56,20 @@ func selectDefender(in [5]foulDefenderInput, r *rng.RNG) int {
 	return pick
 }
 
-// foulDefenderRate is the per-48 foul rate the defender pick weighs:
-// (PF − TOV/10) / MIN × 48 from the real-life line, or 0 with no real-life
-// minutes. It is a stand-in. The pl-0034 capture shows the true rate is an
-// integer over MIN × 48, a few fouls below PF − TOV/10 for most players, so a
-// per-player term is still missing.
+// foulDefenderRoll scales one raw draw to the pick roll in [0, total):
+// raw × 1/32768 × total.
+func foulDefenderRoll(raw int, total float64) float64 {
+	return float64(raw) * (1.0 / (rng.RawMax + 1)) * total
+}
+
+// foulDefenderRate is the per-48 foul rate the defender pick weighs: JSB's
+// +0xDF0, the Confidence-projected (PF − TOV/10)/MIN×48 the bundle carries as
+// DF0, or 0 with no real-life minutes.
 func foulDefenderRate(p bundle.Player) float64 {
 	if p.RealLifeMIN <= 0 {
 		return 0
 	}
-	return (float64(p.RealLifePF) - float64(p.RealLifeTVR)/10) / float64(p.RealLifeMIN) * 48.0
+	return p.DF0
 }
 
 // foulDefenderInputsFor reads the defender-pick inputs for the on-court five by

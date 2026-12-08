@@ -1,6 +1,6 @@
 ---
 description: ADR-0231. A blind Opus seat may clear arming conditions 7, 10, 12 and 17 when every blocked condition is one of them. The verdict binds to the tree it reviewed, and the owner keeps one-way and merge-rule changes. A PR that changes a UI path gets no seat for any of the four.
-last_verified: 2026-11-08
+last_verified: 2026-12-06
 ---
 
 # ADR-0231: A second reviewer clears the non-UI owner holds
@@ -16,7 +16,7 @@ A plan's `auto_merge: false` also recorded no reason, so arming could not tell a
 
 ## Decision
 
-Add a blind second reviewer to Phase 6.5. It lives in `tools/postplan-harness/harness/second_review.py` and `.claude/agents/pr-second-reviewer.md`.
+Add a blind second reviewer to Phase 6.5. It lives in `tools/postplan-harness/harness/second_review.py` and `.claude/agents/pr-second-reviewer.md` (example).
 
 **Clearable set.** The seat may clear conditions 7 (plan hold), 10 (pipeline-authored), 12 (fidelity) and 17 (gate backtest). It runs only when every blocked condition is in that set. Any other blocked condition means no spawn and no clear.
 
@@ -68,7 +68,11 @@ The seat runs before the preview so that a cleared PR still reaches the add-only
 - `tools/postplan-harness/tests/test_armable_second_review.py`
 - `tools/postplan-harness/tests/test_second_review_shell_parity.py`
 - `tools/postplan-harness/tests/test_second_review_backtest.py`
-- `.claude/agents/pr-second-reviewer.md`
+- `.claude/agents/pr-second-reviewer.md` (example)
 - `.claude/review-shared/_plan-fidelity-review.md`
 - `.claude/skills/plan/_validate-and-write.md`
 - `bin/lib/pr-armable.sh`
+
+## Update 2026-12-03: holds no longer gate merges
+
+Post-plan arms every PR it opens, and review verdicts are advisory, so a second reviewer has no hold to clear. See [ADR-0323](0323-ci-decides-merges.md).

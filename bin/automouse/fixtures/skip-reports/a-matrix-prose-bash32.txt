@@ -1,0 +1,61 @@
+# Matrix realisation failed: Stop test runs from faking a "killed" verdict on live post-plan runs
+
+Plan: `$HOME/claude-plans/usage-gate-killed-run-marker-resume.md` (backlog#1591)
+Worktree: `$HOME/GitHub/IBL5-worktrees/usage-gate-killed-run-marker-resume`
+Branch: `usage-gate-killed-run-marker-resume`, head `de350be08993fdd4af5305780342322f8cfe47c7`, pushed, tree clean.
+
+## What happened
+
+All 6 phases are built. Step 6.6 conformance passed. Step 6.7 returned `MATRIX_VERDICT=unrealised` for one row.
+
+I wrote no handoff, so no post-plan run, PR or merge follows. Steps 6.8, 6.9 and 7 did not run.
+
+## Unresolved row (verbatim)
+
+```
+UNREALISED-ASSERTION: row 12 — HARNESS_SEG still hands `POSTPLAN_LOG_PATH` to the harness (existing cases at `test_post_plan_now_fallback.py:452-460,1369-1416`); removing the variable from HARNESS_SEG in `bin/post-plan-now` fails them (mutation-prose: HARNESS_SEG is a generated multi-part string in bin/post-plan-now)
+  missing: test_post_plan_now_fallback.py:452-460,1369-1416
+```
+
+## Why this row cannot clear
+
+The missing token is a file name with line numbers, pointing at tests that already exist. The checker accepts a file path, or text found in the diff or a tracked file. It keeps the line numbers as part of the token. Row 12 asks for no new code. The named test file passed in my run.
+
+## What I tried
+
+I read the header of `bin/lib/plan-matrix-assertions` to learn what counts as a match. I found no real test or code change that would contain the token. I did not paste the string into a file, edit the plan, or add a waiver. A retry should not do those either.
+
+plan-defect sentinel: not written (condition 3 failed: the last runs of the harness tests were red, with 25 failures)
+
+## Test results
+
+| Check | Result |
+|---|---|
+| Matrix rows 4-12 test files (after Phase 3) | 200 passed |
+| `bin/test-usage-gate` (sub-agent's report) | 924 passed, 0 failed |
+| Harness tests related to Phases 4-5 (sub-agent's report) | 192 passed |
+| Leak count, before the fix | `single=1 full=1` |
+| Leak count, after the fix | `single=0 full=0` |
+| Corpus diff before vs after (17 lines) | empty |
+| Full harness suite, unchanged tree | 26 failed, 9192 passed, 36 skipped, 1 xfailed |
+| Full harness suite, after the fix | 25 failed, 9199 passed, 36 skipped, 1 xfailed |
+| Rerun of 4 failing files, Homebrew bash first on PATH | 25 failed, 98 passed |
+
+The 25 failures also failed on the unchanged tree. They are in `test_review_depth_parity.py`, `test_outcome_report.py` and `test_outcome_agent_attribution.py`. The one error text I recorded is `review-depth.sh: bash 4+ required (this is bash 3.2.57(1)-release)`. I did not trace the cause of the other failures. The plan says to ignore the full suite's exit code.
+
+## How to unblock (owner's call)
+
+1. Fix row 12. Change `test_post_plan_now_fallback.py:452-460,1369-1416` to `test_post_plan_now_fallback.py`, and move the line numbers outside the backticks.
+   ↳ Deeper: `git ls-files '*test_post_plan_now_fallback.py'` returns `tools/postplan-harness/tests/test_post_plan_now_fallback.py`, so the bare name matches a tracked path. Changed: no.
+2. Then ship by hand: `bin/automouse/queue remove usage-gate-killed-run-marker-resume`, then `cd $HOME/GitHub/IBL5-worktrees/usage-gate-killed-run-marker-resume && bin/post-plan-now`. The pre-fire check (`bin/lib/prefire-verify`) has not run on this tree.
+   ↳ Deeper: `.claude/rules/workflow-continuity-detail.md` and `tools/postplan-harness/harness/conformance.py:516` show post-plan holds auto-merge on unrealised rows. Changed: yes (fix row 12 before shipping).
+3. Follow-up: widen the plan gate that should have rejected this token. `bin/check-plan:2020` matches one line number or one range, and misses a comma list.
+   ↳ Deeper: `_mt_line_re` ends in `:[0-9]+(-[0-9]+)?$`. Changed: no.
+
+If automouse retries before row 12 is fixed, expect the same stop.
+
+## Notes for the PR body
+
+- I ran the full harness suite twice on the Mac, inside the plan's leak script. `.claude/rules/postplan-harness-tests.md` says not to do that.
+- I took the branch name from the plan file name.
+- One Sonnet 5.5 sub-agent wrote Phases 4 and 5. I reviewed its diff before committing.

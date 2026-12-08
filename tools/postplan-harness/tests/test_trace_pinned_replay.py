@@ -15,7 +15,7 @@ import pytest
 from harness import arming_replay
 from harness import trace_pinned as tp
 from harness.arming_replay_driver import decode
-from harness.armable import ArmInputs, evaluate, second_review_candidates
+from harness.armable import ArmInputs, evaluate
 from harness.state import Classification, Finding
 from tests.test_trace_pinned import (BRANCH, EVIDENCE, PACKAGE, TEST, _capture_text, _commit,
                                      _fake_go, _git, _stream, _write)
@@ -51,7 +51,6 @@ def test_as_merged_engine_prs_stay_held(pr):
     by_number = {c.number: c for c in decision.conditions}
     assert by_number[5].name == "golden-snapshot-headless"
     assert by_number[7].name == "plan-auto-merge-hold"
-    assert second_review_candidates(inp, decision.conditions) == {}
 
 
 # ---- synthetic trace-pinned replay ----
@@ -200,7 +199,6 @@ def test_replay_negative_cases_stay_held(tmp_path, case):
     assert 7 in blocked
     if case in ("seeds-only", "capture-added-by-same-pr"):
         assert 5 in blocked
-    assert second_review_candidates(inp, decision.conditions) == {}
 
 
 def print_replay_verdicts():

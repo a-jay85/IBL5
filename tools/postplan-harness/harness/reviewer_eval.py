@@ -1,6 +1,6 @@
 """Reviewer eval: score the post-plan PR reviewer against a corpus of known bugs.
 
-Drives the unchanged `ReviewPhase` over each corpus case offline and prints a
+Scores the reviewer over a corpus of known bugs and prints a
 one-line score (recall on confirmed bug cases, false alarms on clean cases).
 See ibl5/docs/reviewer-eval.md.
 """
@@ -25,7 +25,6 @@ from typing import Callable, Iterable, Optional, Sequence, TextIO
 from . import schemas
 from .adapters.llm import ClaudeCli, FixtureLlm
 from .classify import classify, files_from_diff, modified_files_from_diff
-from .review import VERIFIER_COUNT, ReviewPhase
 from .state import Classification, Finding, HarnessError, PlanInfo, UsageLedger
 
 # ---------------------------------------------------------------------------
@@ -147,7 +146,6 @@ def is_worse(before: Score, after: Score) -> bool:
 
 # Paths are relative to the repo root.
 REVIEW_SURFACE_PATHS = (
-    "tools/postplan-harness/harness/review.py",
     ".claude/review-shared/_review-agents.md",
     ".claude/review-shared/_security-agents.md",
     ".claude/review-shared/_review-rubric.md",
@@ -723,247 +721,6 @@ def _write_cache(path: Path, findings: Sequence[Finding], scored: Sequence[dict]
     os.replace(tmp, path)
 
 
-def review_case(root: Path, commit: str, llm: object, meta: dict,
-                cls: Classification) -> tuple[list[Finding], list[dict], list[str]]:
-    """Run ReviewPhase with its verifiers reading a detached checkout of `commit`, the way
-    the live reviewer reads the PR head. A verifier seat that errored abstains, and an
-    abstain keeps a finding unverified, so that case counts as degraded."""
-    with tempfile.TemporaryDirectory(prefix="reviewer-eval-") as tmp:
-        checkout = str(Path(tmp) / "wt")
-        r = _gitt(root, "worktree", "add", "-q", "--detach", checkout, commit)
-        if r.returncode != 0:
-            raise EvalUsageError(f"git worktree add failed for {commit}: {r.stderr.strip()}")
-        try:
-            phase = ReviewPhase(llm, NullGh(), worktree=checkout)
-            surviving, _gates, scored, degraded = phase.run(meta, cls, PlanInfo())
-        finally:
-            _gitt(root, "worktree", "remove", "--force", checkout)
-            _gitt(root, "worktree", "prune")
-    degraded = list(degraded)
-    if any(v.get("error") for rec in phase.last_votes for v in rec["votes"]):
-        degraded.append("verifier")
-    return list(surviving), list(scored), degraded
-
-
-def run_eval(root: Path, corpus: dict, *, kinds: str, case_ids: Optional[set],
-             llm_factory: Callable[[str], object], cache_dir: Optional[Path],
-             dry_run: bool, out: TextIO, runs: int = 1) -> int:
-    """Review each case `runs` times. A bug case hits only when every run hits, and a
-    clean case keeps its worst run, so one lucky sample cannot raise the score."""
-    if runs < 1:
-        raise EvalUsageError("--runs must be at least 1")
-    known = {c["id"] for c in corpus["cases"]} | {c["id"] for c in corpus["clean"]}
-    if case_ids is not None:
-        unknown = sorted(case_ids - known)
-        if unknown:
-            raise EvalUsageError(f"unknown case id(s): {', '.join(unknown)}")
-
-    def wanted(c: dict) -> bool:
-        return case_ids is None or c["id"] in case_ids
-
-    bug_cases = ([c for c in corpus["cases"] if c["status"] == "confirmed" and wanted(c)]
-                 if kinds in ("bug", "all") else [])
-    clean_cases = ([c for c in corpus["clean"] if wanted(c)]
-                   if kinds in ("clean", "all") else [])
-    excluded = sum(1 for c in corpus["cases"] if c["status"] != "confirmed")
-    v = surface_hash_worktree(root)
-    c_digest = corpus_digest({"cases": bug_cases, "clean": clean_cases})
-
-    selected = [(c, "bug") for c in bug_cases] + [(c, "clean") for c in clean_cases]
-
-    if dry_run:
-        total = 0
-        for case, kind in selected:
-            _meta, cls = case_input(root, case["commit"])
-            gates = ReviewPhase(None, NullGh()).gates(cls)
-            on = [k for k in _AGENT_GATES if gates[k]]
-            est = (len(on) + VERIFIER_COUNT) * runs    # one verifier chunk; more findings add chunks
-            total += est
-            print(f"case {case['id']} {kind} dry gates={','.join(on)} "
-                  f"diff_bytes={len(cls.filtered_diff.encode())} est_calls={est}", file=out)
-        print(f"excluded_unconfirmed={excluded}", file=out)
-        print(f"dry-run total est_calls={total}", file=out)
-        return 0
-
-    bug_out: list[CaseOutcome] = []
-    clean_out: list[CaseOutcome] = []
-    llm_calls = 0
-    flaky = 0
-    for case, kind in selected:
-        cid = case["id"]
-        expected: list[ExpectedRange] = []
-        if kind == "bug":
-            expected = accepted_ranges(case)
-        per_run: list[list[Finding]] = []
-        run_hits: list[bool] = []
-        degraded: list[str] = []
-        for k in range(1, runs + 1):
-            # Run 1 keeps the old cache name, so a --runs 1 cache stays valid.
-            tag = "" if k == 1 else f"-r{k}"
-            cache_path = (cache_dir / v / f"{cid}-{case_digest(case, kind)}{tag}.json"
-                          if cache_dir is not None else None)
-            cached = _load_cached(cache_path) if cache_path is not None else None
-            if cached is not None:
-                findings, scored, run_degraded = cached
-            else:
-                meta, cls = case_input(root, case["commit"])
-                llm = _CountingLlm(llm_factory(cid))
-                findings, scored, run_degraded = review_case(root, case["commit"], llm, meta, cls)
-                llm_calls += llm.calls
-                if cache_path is not None and not run_degraded:
-                    _write_cache(cache_path, findings, scored)
-            for s in scored:
-                print(f"  raw {s['agent']} {s['path']}:{s['line']} score={s['score']} "
-                      f"{' '.join((s.get('body_head') or '').split())[:120]}", file=out)
-            per_run.append(findings)
-            run_hits.append(case_hit(findings, expected) if kind == "bug" else bool(findings))
-            degraded += [d for d in run_degraded if d not in degraded]
-        outcome = case_outcome(case, kind, per_run, degraded)
-        worst = list(outcome.findings)
-        suffix = f" DEGRADED={','.join(degraded)}" if degraded else ""
-        if runs > 1:
-            n = sum(run_hits)
-            suffix = f" runs_{'hit' if kind == 'bug' else 'flagged'}={n}/{runs}{suffix}"
-            if 0 < n < runs:
-                flaky += 1
-                suffix += " FLAKY"
-        if kind == "bug":
-            bug_out.append(outcome)
-            print(f"case {cid} bug {'HIT' if outcome.hit else 'MISS'} findings={len(worst)} "
-                  f"file_only={file_only_count(worst, expected)}{suffix}", file=out)
-        else:
-            clean_out.append(outcome)
-            print(f"case {cid} clean flagged={len(worst)}{suffix}", file=out)
-
-    score = compute_score(bug_out, clean_out, v=v, c=c_digest)
-    print(f"excluded_unconfirmed={excluded}", file=out)
-    if runs > 1:
-        print(f"runs={runs} flaky={flaky}", file=out)
-    print(f"llm_calls={llm_calls}", file=out)
-    print(format_score_line(score), file=out)
-    return 3 if score.degraded > 0 else 0
-
-
-_SMOKE_PROMPT = ("Reply with a JSON array of findings for this diff, each {path, line, body}. "
-                 "Reply [] when there is nothing to report.\n\n"
-                 "--- a/ibl5/classes/Example.php\n+++ b/ibl5/classes/Example.php\n"
-                 "@@ -1 +1 @@\n-$a = $row['x'] ?? 0;\n+$a = $row['x'];\n")
-
-
-def smoke(llm: object) -> int:
-    try:
-        data = llm.call("review-agent-a", "sonnet", _SMOKE_PROMPT,  # type: ignore[attr-defined]
-                        schemas.validate_findings, normalizer=schemas.unwrap_findings_envelope)
-    except HarnessError as e:
-        print(f"smoke failed: {e.kind}: {e.detail}", file=sys.stderr)
-        return 1
-    print(f"smoke ok findings={len(data)}")
-    return 0
-
-
-class _Tee:
-    def __init__(self, *streams: TextIO):
-        self._streams = streams
-
-    def write(self, text: str) -> int:
-        for s in self._streams:
-            s.write(text)
-        return len(text)
-
-    def flush(self) -> None:
-        for s in self._streams:
-            s.flush()
-
-
-def _cmd_run(args: argparse.Namespace) -> int:
-    root = _repo_root(args.repo)
-    corpus_path = Path(args.corpus) if args.corpus else root / DEFAULT_CORPUS
-    corpus = load_corpus(corpus_path)
-    errors = validate_schema(corpus)
-    if errors:
-        raise EvalUsageError("; ".join(errors))
-    case_ids = {s for s in args.cases.split(",") if s} if args.cases else None
-    write_record = bool(getattr(args, "write_record", False))
-    if write_record:
-        if args.canned:
-            raise EvalUsageError("--write-record cannot record canned results")
-        if case_ids is not None or args.kinds != "all" or args.no_cache or args.dry_run:
-            raise EvalUsageError("--write-record scores the whole corpus from the cache; "
-                                 "drop --cases, --kinds, --no-cache and --dry-run")
-        from . import reviewer_bar
-        n_confirmed = reviewer_bar.confirmed_count(corpus)
-        if n_confirmed < reviewer_bar.MIN_CASES:
-            print(f"reviewer-bar: record NOT written (too-few-cases: {n_confirmed} < "
-                  f"{reviewer_bar.MIN_CASES})")
-            return 1
-    ledger = UsageLedger()
-    cache_dir: Optional[Path] = None
-    if not args.no_cache:
-        cache_dir = Path(args.cache_dir) if args.cache_dir else root / DEFAULT_CACHE_REL
-    if args.canned:
-        canned = load_corpus(Path(args.canned))
-        cache_dir = None
-
-        def factory(cid: str) -> object:
-            if cid not in canned:
-                raise EvalUsageError(f"case {cid} missing from canned file")
-            return FixtureLlm(ledger, canned[cid])
-    else:
-        shared = ClaudeCli(ledger)
-
-        def factory(cid: str) -> object:
-            return shared
-    out_fh = open(args.out, "w", encoding="utf-8") if args.out else None
-    try:
-        out: TextIO = _Tee(sys.stdout, out_fh) if out_fh else sys.stdout  # type: ignore[assignment]
-        rc = run_eval(root, corpus, kinds=args.kinds, case_ids=case_ids,
-                      llm_factory=factory, cache_dir=cache_dir,
-                      dry_run=args.dry_run, out=out, runs=args.runs)
-        if write_record and cache_dir is not None:
-            return _write_bar_record(root, corpus, cache_dir, rc, args.record_path, out)
-        return rc
-    finally:
-        if out_fh:
-            out_fh.close()
-
-
-def _write_bar_record(root: Path, corpus: dict, cache_dir: Path, rc: int,
-                      record_path: Optional[str], out: TextIO) -> int:
-    """Write the reviewer-bar record from each case's run-1 cache entry. A degraded run
-    writes nothing and keeps exit 3."""
-    from . import reviewer_bar
-    if rc == 3:
-        print("reviewer-bar: record NOT written (degraded)", file=out)
-        return rc
-    v = surface_hash_worktree(root)
-    entries: dict = {"cases": {}, "clean": {}}
-    groups = (("cases", "bug", [x for x in corpus["cases"] if x["status"] == "confirmed"]),
-              ("clean", "clean", list(corpus["clean"])))
-    for group, kind, cases in groups:
-        for case in cases:
-            path = cache_dir / v / f"{case['id']}-{case_digest(case, kind)}.json"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                parse_entry(data)
-            except (OSError, ValueError, KeyError, TypeError):
-                print(f"reviewer-bar: record NOT written (missing cache entry {case['id']})",
-                      file=out)
-                return 1
-            entries[group][case["id"]] = data
-    record = {"schema": reviewer_bar.RECORD_SCHEMA, "v": v, "c": corpus_digest(corpus),
-              "line": format_score_line(score_from_entries(corpus, entries, v=v)),
-              "written_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              "entries": entries}
-    dest = record_path or reviewer_bar.default_record_path()
-    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
-    tmp = dest + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(record, fh, sort_keys=True)
-    os.replace(tmp, dest)
-    print(f"reviewer-bar: record written {dest}", file=out)
-    return rc
-
-
 def _cmd_bar(args: argparse.Namespace) -> int:
     from . import reviewer_bar
     path = args.record_path or reviewer_bar.default_record_path()
@@ -1072,10 +829,6 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                               out=sys.stdout)
     return mine.mine_clean(root, ref=args.ref, window_days=args.window_days,
                            limit=args.limit, now=now, out=sys.stdout)
-
-
-def _cmd_smoke(args: argparse.Namespace) -> int:
-    return smoke(ClaudeCli(UsageLedger()))
 
 
 # ---------------------------------------------------------------------------
@@ -1265,24 +1018,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     v.add_argument("--repo", metavar="DIR", default=None)
     v.add_argument("--ref", metavar="REF", default="HEAD")
     v.set_defaults(func=_cmd_validate)
-    r = sub.add_parser("run", help="run the reviewer over the corpus and print the score line")
-    r.add_argument("--corpus", metavar="PATH", default=None)
-    r.add_argument("--repo", metavar="DIR", default=None)
-    r.add_argument("--kinds", choices=("bug", "clean", "all"), default="all")
-    r.add_argument("--cases", metavar="ID,ID", default=None)
-    r.add_argument("--no-cache", action="store_true")
-    r.add_argument("--cache-dir", metavar="DIR", default=None)
-    r.add_argument("--canned", metavar="FILE", default=None)
-    r.add_argument("--dry-run", action="store_true")
-    r.add_argument("--out", metavar="FILE", default=None)
-    r.add_argument("--runs", type=int, default=1, metavar="N",
-                   help="review each case N times; a bug hits only when every run hits")
-    r.add_argument("--write-record", action="store_true",
-                   help="write the reviewer-bar record from this run's cache entries")
-    r.add_argument("--record-path", metavar="FILE", default=None)
-    r.set_defaults(func=_cmd_run)
-    sm = sub.add_parser("smoke", help="one live review-agent call proving the claude -p boundary")
-    sm.set_defaults(func=_cmd_smoke)
     c = sub.add_parser("compare", help="score the base tree and this tree on one corpus and cache")
     c.add_argument("--base", metavar="REF", default="origin/master")
     c.add_argument("--corpus", metavar="PATH", default=None)

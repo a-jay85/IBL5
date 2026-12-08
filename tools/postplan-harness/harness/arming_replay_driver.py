@@ -24,12 +24,9 @@ def decode(record, ArmInputs, Classification, Finding):
             raise KeyError(f"unknown corpus field: {key}")
         kw[key] = value
     kw["classification"] = Classification(**kw["classification"])
-    kw["findings"] = [Finding(**f) for f in kw["findings"]]
     for key in ("exec_mutations_holding", "plan_hold_triggers", "plan_checks_holding"):
         if kw.get(key) is not None:
             kw[key] = tuple(kw[key])
-    if "second_review_clears" in kw:
-        kw["second_review_clears"] = {int(k): v for k, v in kw["second_review_clears"].items()}
     return ArmInputs(**kw)
 
 

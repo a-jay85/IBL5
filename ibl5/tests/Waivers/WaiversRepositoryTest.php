@@ -27,7 +27,7 @@ class WaiversRepositoryTest extends TestCase
     {
         $this->mockDb->setReturnTrue(true);
         
-        $result = $this->repository->dropPlayerToWaivers(123, 1234567890);
+        $result = $this->repository->dropPlayerToWaivers(123, 1, $this->seasonStub(), 1234567890);
         
         $this->assertTrue($result);
         
@@ -58,7 +58,8 @@ class WaiversRepositoryTest extends TestCase
         $result = $this->repository->signPlayerFromWaivers(
             123,
             $team,
-            $contractData
+            $contractData,
+            $this->seasonStub()
         );
         
         $this->assertTrue($result);
@@ -93,7 +94,8 @@ class WaiversRepositoryTest extends TestCase
         $result = $this->repository->signPlayerFromWaivers(
             123,
             $team,
-            $contractData
+            $contractData,
+            $this->seasonStub()
         );
         
         $this->assertTrue($result);
@@ -123,7 +125,8 @@ class WaiversRepositoryTest extends TestCase
         $result = $this->repository->signPlayerFromWaivers(
             456,
             $team,
-            $contractData
+            $contractData,
+            $this->seasonStub()
         );
 
         $this->assertTrue($result);
@@ -138,6 +141,39 @@ class WaiversRepositoryTest extends TestCase
         $this->assertStringContainsString('cyt = 1', $queries[0]);
         $this->assertStringContainsString('droptime', $queries[0]);
         $this->assertStringContainsString('= 0', $queries[0]);
+    }
+
+    // ==================== Single-row guard ====================
+
+    /**
+     * Every eligibility read and guarded write ends in LIMIT 1, in both phases.
+     *
+     * @return iterable<string, array{bool}>
+     */
+    public static function phaseProvider(): iterable
+    {
+        yield 'in-season' => [false];
+        yield 'offseason' => [true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('phaseProvider')]
+    public function testEligibilityReadsAndWritesEndWithLimitOne(bool $offseason): void
+    {
+        $this->mockDb->onQuery('SELECT 1 FROM ibl_plr WHERE pid', [['found' => 1]]);
+        $season = $this->seasonStub($offseason);
+
+        $this->assertTrue($this->repository->isPlayerDroppableByTeam(123, 1, $season));
+        $this->assertTrue($this->repository->isPlayerSignable(123, $season));
+        $this->mockDb->setReturnTrue(true);
+        $this->repository->dropPlayerToWaivers(123, 1, $season, 1234567890);
+        $this->repository->signPlayerFromWaivers(123, ['teamid' => 2, 'team_name' => 'T'], ['hasExistingContract' => false, 'salary' => 103], $season);
+        $this->repository->signPlayerFromWaivers(123, ['teamid' => 2, 'team_name' => 'T'], ['hasExistingContract' => true, 'salary' => 500], $season);
+
+        $prepared = $this->mockDb->getPreparedQueries();
+        $this->assertCount(5, $prepared);
+        foreach ($prepared as $sql) {
+            $this->assertMatchesRegularExpression('/\sLIMIT 1\s*$/', $sql);
+        }
     }
 
     // ==================== DI Seam ====================
@@ -155,7 +191,8 @@ class WaiversRepositoryTest extends TestCase
         $result = $repo->signPlayerFromWaivers(
             123,
             ['teamid' => 1, 'team_name' => 'Test'],
-            ['hasExistingContract' => false, 'salary' => 100]
+            ['hasExistingContract' => false, 'salary' => 100],
+            $this->seasonStub()
         );
 
         $this->assertFalse($result);
@@ -167,8 +204,15 @@ class WaiversRepositoryTest extends TestCase
         $mockDb = new MockDatabase();
         $repo = new WaiversRepository($mockDb);
         $mockDb->setReturnTrue(true);
-        $result = $repo->dropPlayerToWaivers(1, time());
+        $result = $repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), time());
         $this->assertTrue($result);
     }
 
+    private function seasonStub(bool $offseason = false): \Season\Season
+    {
+        $season = self::createStub(\Season\Season::class);
+        $season->method('isOffseasonPhase')->willReturn($offseason);
+
+        return $season;
+    }
 }

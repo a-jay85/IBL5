@@ -642,7 +642,7 @@ fi
 # Case 15 — note_stop sits only at loop break sites (static census of the runner)
 # ===========================================================================
 echo "--- case 15: note_stop break-site census ---"
-check "case15 exactly 13 note_stop sites" test "$(grep -c 'note_stop "' "$RUNNER_SRC")" = 13
+check "case15 exactly 15 note_stop sites" test "$(grep -c 'note_stop "' "$RUNNER_SRC")" = 15
 check "case15 login expiry stays note_failure" test "$(grep -cF 'note_failure "Your Claude login has expired' "$RUNNER_SRC")" = 1
 check "case15 login expiry is never note_stop" test "$(grep -c 'note_stop "Your Claude login' "$RUNNER_SRC")" = 0
 c15_far=$(awk '
@@ -852,8 +852,9 @@ C16SSTUB
 
     c16s_call_ln=$(grep -n '^    send_skip_errors$' "$RUNNER_SRC" | cut -d: -f1)
     c16s_stop_ln=$(grep -n 'send_stop_dm "\$stop_rc"' "$RUNNER_SRC" | cut -d: -f1)
-    check "case16s send_skip_errors is called once, right after send_stop_dm" \
-        test "${c16s_call_ln:-0}" = "$(( ${c16s_stop_ln:-0} + 1 ))"
+    c16s_launch_ln=$(grep -n '^    launch_skip_fixers || true$' "$RUNNER_SRC" | cut -d: -f1)
+    check "case16s send_skip_errors is called once, after send_stop_dm and the skip fixer launch" \
+        test "${c16s_launch_ln:-0}" = "$(( ${c16s_stop_ln:-0} + 1 ))" -a "${c16s_call_ln:-0}" = "$(( ${c16s_launch_ln:-0} + 1 ))"
     c16s_left=$(grep -c 'note_failure ".*skipped' "$RUNNER_SRC" || true)
     check "case16s every skipped/ note goes through note_skip (left: $c16s_left)" test "$c16s_left" = 0
 else

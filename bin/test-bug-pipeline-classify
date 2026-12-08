@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 #
 # bin/test-bug-pipeline-classify — classifier routing (§3e), thin-bug ordering,
-# feature-regression-never-hunts, and the ★ defensive-JSON safe-fallback.
+# feature-declined, and the ★ defensive-JSON safe-fallback.
 #
 # Run: bin/test-bug-pipeline-classify  (exit 0 = all pass, 1 = a case failed)
 
@@ -134,12 +134,21 @@ bpt_log_lacks "$STUB" calls.log "POST_TO_THREAD" "no thread_id → no ack posted
 bpt_log_has  "$STUB" transition.log "queued --class=bug" "create-thread failure does NOT block the queued transition"
 bpt_log_lacks "$STUB" transition.log "--thread-id=" "create-thread failure → transition carries no --thread-id"
 
-# ── feature + new → create-thread then gathering ──────────────────────────────
+# ── feature-declined → dropped with a fixed reply, NO thread, NO issue ────────
 bpt_reset; bpt_set_actionable "$QUEUED"
-bpt_set_claude_result '{"class":"feature","feature_is_regression":false,"issue_title":"Add export","severity":"low"}'
+bpt_set_claude_result '{"class":"feature","issue_title":"Add export","severity":"low"}'
 bpt_run
-bpt_log_has "$STUB" calls.log "CREATE_THREAD" "feature+new opens a thread"
-bpt_log_has "$STUB" transition.log "gathering --class=feature" "feature+new → gathering"
+bpt_log_has   "$STUB" transition.log "dropped --class=feature" "feature-declined → dropped"
+bpt_log_has   "$STUB" curl.log "feature requests are not taken" "feature-declined replies in-channel"
+bpt_log_lacks "$STUB" calls.log "CREATE_THREAD" "feature-declined opens no thread"
+bpt_log_lacks "$STUB" gh.log "issue create" "feature-declined mints no GitHub issue"
+
+# ── rsc-flags: run_structured_call's locked-down flags on the classify call ───
+bpt_reset; bpt_set_actionable "$QUEUED"
+bpt_set_claude_result '{"class":"bug","bug_has_enough_info":true,"issue_title":"Box score wrong","severity":"medium"}'
+bpt_run
+bpt_log_has "$STUB" claude.log "--json-schema" "rsc-flags: classify is schema-constrained (--json-schema)"
+bpt_log_has "$STUB" claude.log "--append-system-prompt" "rsc-flags: classify passes --append-system-prompt"
 
 # ── ★ thin-bug ordering: create-thread → post-to-thread → transition ──────────
 bpt_reset; bpt_set_actionable "$QUEUED"
@@ -154,12 +163,13 @@ fi
 bpt_log_has "$STUB" transition.log "awaiting_info --class=bug" "thin-bug → awaiting_info"
 bpt_log_has "$STUB" curl.log "which team?" "clarifying question posted"
 
-# ── feature-regression parks as feature, NEVER hunts ──────────────────────────
+# ── feature-stray-regression-flag: a stray feature_is_regression:true never reroutes ────
 bpt_reset; bpt_set_actionable "$QUEUED"
 bpt_set_claude_result '{"class":"feature","feature_is_regression":true,"issue_title":"Regressed","severity":"high"}'
 bpt_run
-bpt_log_has  "$STUB" transition.log "--class=feature" "feature-regression stays class=feature"
-bpt_log_lacks "$STUB" transition.log "hunting" "feature-regression never emits hunting"
+bpt_log_has   "$STUB" transition.log "dropped --class=feature" "feature-stray-regression-flag → dropped"
+bpt_log_lacks "$STUB" transition.log "queued"  "feature-stray-regression-flag never emits queued"
+bpt_log_lacks "$STUB" transition.log "hunting" "feature-stray-regression-flag never emits hunting"
 
 # ── issue projection: classify bug (issue_number null) → gh create + --issue ──
 bpt_reset; bpt_set_actionable "$QUEUED"
@@ -223,13 +233,14 @@ bpt_log_has   "$STUB" calls.log     "REPLY_TO_MESSAGE" "create-thread fail: fall
 bpt_log_lacks "$STUB" calls.log     "POST_TO_THREAD" "create-thread fail: no thread post"
 bpt_log_lacks "$STUB" transition.log "--thread-id="  "create-thread fail: no thread id persisted"
 
-# flag-on feature row: filed, not gathering
+# flag-on-feature-dropped: a feature report is never filed
 bpt_reset; bpt_set_actionable "$QUEUED"
 bpt_set_claude_result '{"class":"feature","issue_title":"Add dark mode","severity":"low"}'
 BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
-bpt_expect_eq "flag-on feature exits 0" 0 "$BPT_RC"
-bpt_log_has   "$STUB" transition.log "filed"       "flag-on feature → filed"
-bpt_log_lacks "$STUB" transition.log "gathering"   "flag-on feature never emits gathering"
+bpt_expect_eq "flag-on-feature-dropped exits 0" 0 "$BPT_RC"
+bpt_log_has   "$STUB" transition.log "dropped --class=feature" "flag-on-feature-dropped → dropped"
+bpt_log_lacks "$STUB" transition.log "filed"        "flag-on-feature-dropped is never filed"
+bpt_log_lacks "$STUB" gh.log         "issue create" "flag-on-feature-dropped mints no GitHub issue"
 
 # flag-on not_a_thing: still dropped (not filed)
 bpt_reset; bpt_set_actionable "$QUEUED"

@@ -26,7 +26,6 @@ from harness import adr_draft, conflict, fidelity, usage_pause
 from harness.adapters.ghad import RecordingGh
 from harness.adapters.gitad import ReplayGit
 from harness.adapters.llm import FixtureLlm
-from harness.review import ReviewPhase
 from harness.state import (Classification, HarnessError, PlanInfo, RunResult,
                            TerminalState, UsageLedger)
 from harness.thread_ingestion import PURPOSE as THREAD_PURPOSE, run_thread_ingestion
@@ -104,27 +103,6 @@ def _cleanup_verdicts(*suffixes):
 
 
 # --- harness/fidelity.py ------------------------------------------------------
-
-def test_fidelity_review_site_propagates_pause(tmp_path):
-    llm = PausingLlm()
-    with pytest.raises(UsagePause):
-        fidelity.review(llm, str(tmp_path), str(tmp_path), str(tmp_path), "pause-review")
-    assert llm.purposes == ["plan-fidelity-review"]
-    assert not os.path.exists(fidelity.verdict_path("pause-review"))
-
-
-def test_fidelity_rereview_site_propagates_pause(tmp_path, git_shim):
-    llm = PausingLlm()
-    git = ReplayGit({"slug": "demo", "diff": "diff --git a/x b/x\n"})
-    try:
-        with pytest.raises(UsagePause):
-            fidelity.re_review(llm, git, str(tmp_path), str(tmp_path), _plan(),
-                               "dead" * 10, "body", "pause-rereview", "round-sha-1",
-                               fidelity.verdict_path("pause-rereview"), round_num=1,
-                               log=_NOOP)
-        assert llm.purposes == ["plan-fidelity-re-review-2"]
-    finally:
-        _cleanup_verdicts("pause-rereview-2")
 
 
 def test_fidelity_list_site_propagates_pause(tmp_path):
@@ -249,26 +227,6 @@ def test_thread_ingestion_site_propagates_pause(tmp_path):
     assert llm.purposes == [THREAD_PURPOSE]
 
 
-# --- harness/review.py --------------------------------------------------------
-
-class _NullGh:
-    def post_review_findings(self, pr, sha, title, findings, covers_head=False): pass
-    def post_review_summary(self, pr, title, body): pass
-
-
-def test_review_agent_site_propagates_pause():
-    """A pause raised inside the ThreadPoolExecutor worker re-raises at f.result()."""
-    c = Classification()
-    c.has_php = True
-    c.has_modified = True
-    c.lines_php_changed = 100
-    c.has_comments_in_diff = True
-    llm = PausingLlm()
-    with pytest.raises(UsagePause):
-        ReviewPhase(llm, _NullGh()).run({}, c, PlanInfo())
-    assert llm.purposes   # at least one agent ran
-
-
 # --- runner.py ----------------------------------------------------------------
 
 def test_runner_ci_fix_site_propagates_pause(tmp_path):
@@ -290,23 +248,6 @@ def test_runner_ci_fix_site_propagates_pause(tmp_path):
                             out_dir=str(tmp_path), mode="replay", fixture={},
                             run_started=__import__("time").time())
     assert llm.purposes == ["ci-fix"]
-
-
-def test_runner_remediation_site_propagates_pause(tmp_path, git_shim):
-    llm = PausingLlm(pause_on={"fidelity-remediation"},
-                     replies={"plan-fidelity-review": "6d checks\n\n- finding\n\nNOT READY\n"})
-    git = ReplayGit({"slug": "demo", "worktree_diff": "", "diff": "diff --git a/x b/x\n",
-                     "head_trees": ["a" * 40, "b" * 40]})
-    res = types.SimpleNamespace(fidelity={}, adr_drafted=False, adr_path=None,
-                                adr_draft_model=None)
-    try:
-        with pytest.raises(UsagePause):
-            runner._run_fidelity(llm, str(tmp_path), str(tmp_path), git,
-                                 RecordingGh(str(tmp_path)), _plan(), "diff", "body",
-                                 9901, "dead" * 10, "a" * 40, False, _NOOP, res)
-        assert llm.purposes == ["plan-fidelity-review", "fidelity-remediation"]
-    finally:
-        _cleanup_verdicts(9901, "9901-2")
 
 
 def test_runner_manual_recheck_site_propagates_pause():
@@ -394,6 +335,5 @@ def test_usage_pause_handlers_are_only_the_known_sites():
                 and "UsagePause" in _type_names(node.type))
         if n:
             counts[str(path.relative_to(ROOT))] = n
-    # runner.py: the outer run() handler and the background-review join in run()'s
-    # finally. A third site needs the same review.
-    assert counts == {"runner.py": 2, os.path.join("harness", "adr_draft.py"): 1}
+    # runner.py: the outer run() handler. A second site needs the same review.
+    assert counts == {"runner.py": 1, os.path.join("harness", "adr_draft.py"): 1}

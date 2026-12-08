@@ -7,7 +7,7 @@
 # row this script runs the tracked step file bin/post-merge-steps/<name> once, as
 # `bash <step> --pr <N>` from this checkout, with CLAUDE_HEADLESS=1. It sends a Discord
 # message only when a step fails, times out, is unknown, or its merge commit never reached
-# this checkout within 24 hours, or when a held agent-row row expires (see below).
+# this checkout within 24 hours, or when a held row expires (see below).
 #
 # Trust rules: the PR body supplies a step NAME only (already filtered by PMR_NAME_RE). The
 # name must resolve to a regular, git-tracked, non-symlink file under bin/post-merge-steps/.
@@ -15,6 +15,7 @@
 # never row text. bin/post-merge-steps/agent-row reads its own row from the merged PR body as
 # data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
 # merge digest already lists them as manual.
+# A step may print PMR-REASON: <text> lines. A failing row's DM line carries the last one, cut to 200 characters with @ removed.
 #
 # An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.
 # bin/pr-cycle-tick reads the usage zone and passes it in. In any other zone, or with
@@ -25,6 +26,13 @@
 # is WINDOW_DAYS old: it writes the done marker (result held-expired) and DMs the owner to
 # run the row by hand. An expired row never runs automatically afterwards. A dry run writes
 # no held marker and expires nothing. Every other step kind runs in every zone.
+#
+# A step that exits 75 (PMR_NOT_READY, EX_TEMPFAIL) says it is not ready yet, for example
+# because prod has not deployed the merge. The row gets no done marker and no DM, and the
+# next sweep runs it again. The first not-ready exit writes held/<pr>.row<N> as the merge
+# epoch, the step name and `not-ready`, tab-separated, so the row expires at WINDOW_DAYS
+# like a usage-zone hold: done marker <step><TAB>held-expired, then a DM to run it by hand.
+# Any other nonzero exit is a failure, as before.
 #
 # Usage: bin/post-merge-run --tick [--dry-run] [--prs-json <file>] [--step-timeout <seconds>]
 #
@@ -38,7 +46,7 @@
 #   since                 epoch of the first run; earlier merges are never back-filled
 #   lock/                 one sweep at a time (mkdir plus a claim file holding the pid)
 #   done/<pr>.row<N>      marker per row, so a rerun never repeats a row
-#   held/<pr>.row<N>      merge epoch of an agent-row row the usage zone deferred
+#   held/<pr>.row<N>      merge epoch of a held row; a not-ready hold adds <TAB>step<TAB>not-ready
 #   logs/<pr>.row<N>.log  step output
 #   pending-dm/*.txt      failure DMs that did not send; each tick retries them
 #
@@ -81,6 +89,7 @@ done
 pmr_is_count "$STEP_TIMEOUT" && [ "$STEP_TIMEOUT" -gt 0 ] || { echo "post-merge-run: --step-timeout must be a positive integer" >&2; exit 2; }
 
 PENDING_MAX=86400
+PMR_NOT_READY=75                     # step exit code meaning "not ready yet" (EX_TEMPFAIL, ADR-0198 Update 2026-12-07)
 WINDOW_DAYS=14                       # gh search window; a held agent-row row expires at this age
 WINDOW_SECS=$((WINDOW_DAYS * 86400))
 NOW="$(date +%s)"; STATE="${HOME:?HOME is unset}/.ibl5-post-merge-run"
@@ -150,13 +159,15 @@ run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
     elif [ "$rc" -eq 0 ]; then echo ok
     else echo "exit-$rc"; fi
 }
-hold_row() {       # <pr> <row> <merged-epoch>: the first deferral records the merge epoch
-    local f="$STATE/held/$1.row$2"
+hold_row() {       # <pr> <row> <merged-epoch> [<step> <reason>]: the first hold records the marker
+    local f="$STATE/held/$1.row$2" body="$3"
     [ "$DRY_RUN" -eq 0 ] && [ ! -f "$f" ] || return 0
-    { printf '%s\n' "$3" > "$f.tmp" && mv "$f.tmp" "$f"; } || log "PR $1 row $2: could not record the held marker"
+    # A usage-zone hold keeps the bare-epoch form; a not-ready hold adds the step name and reason.
+    [ "$#" -lt 5 ] || body="$3"$'\t'"$4"$'\t'"$5"
+    { printf '%s\n' "$body" > "$f.tmp" && mv "$f.tmp" "$f"; } || log "PR $1 row $2: could not record the held marker"
 }
 process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.txt
-    local pr="$1" oid="$2" merged="$3" line n step res fails=""
+    local pr="$1" oid="$2" merged="$3" line n step res _reason fails=""
     # pmr_rows drops fenced code blocks itself: a row inside a fence is documentation, not a step to run.
     pmr_rows "$TMP/body.txt" > "$TMP/rows.txt"
     while IFS= read -r line; do
@@ -174,9 +185,14 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
         elif [ "$DRY_RUN" -eq 1 ]; then log "PR $pr row $n: would run $PMR_NAME"; continue
         else res="$(run_step "$step" "$pr" "$STATE/logs/$pr.row$n.log" "$n")"
         fi
+        if [ "$res" = "exit-$PMR_NOT_READY" ]; then   # not ready yet: no done marker, no DM, rerun next tick
+            log "PR $pr row $n ($PMR_NAME): not ready; pending, retried next tick"
+            hold_row "$pr" "$n" "$merged" "$PMR_NAME" not-ready; continue
+        fi
         log "PR $pr row $n ($PMR_NAME): $res"
         [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
-        [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res (log: $STATE/logs/$pr.row$n.log)"
+        _reason="$(grep '^PMR-REASON: ' "$STATE/logs/$pr.row$n.log" 2>/dev/null | tail -n 1 | cut -c13-212 | tr -d '@')" || _reason=""
+        [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res${_reason:+: $_reason} (log: $STATE/logs/$pr.row$n.log)"
     done < "$TMP/rows.txt"
     [ -n "$fails" ] && [ "$DRY_RUN" -eq 0 ] || return 0
     send_fail_dm "$pr" "$fails" "$pr"
@@ -190,22 +206,31 @@ send_fail_dm() {   # <pr> <fail-lines> <pending-dm name tag>
     fi
 }
 expire_held() {    # a held row whose merge is WINDOW_DAYS old gets its done marker, then a DM
-    local f b pr n merged
+    local f b pr n merged hstep hwhy why
     [ "$DRY_RUN" -eq 0 ] || return 0   # a dry run expires nothing
     for f in "$STATE"/held/*; do
         [ -f "$f" ] || continue
         b="${f##*/}"; pr="${b%%.row*}"; n="${b##*.row}"
         pmr_is_count "$pr" && pmr_is_count "$n" || continue   # skips a .tmp leftover
         if [ -f "$STATE/done/$pr.row$n" ]; then rm -f "$f"; continue; fi
-        merged="$(cat "$f" 2>/dev/null || true)"
+        merged=""; hstep=""; hwhy=""
+        IFS=$'\t' read -r merged hstep hwhy 2>/dev/null < "$f" || true
+        # A bare-epoch marker predates the step field: it is an agent-row row held by the usage zone.
+        [ -n "$hstep" ] || { hstep=agent-row; hwhy=zone; }
+        [[ "$hstep" =~ ^[A-Za-z0-9._-]+$ ]] || hstep=unknown-step
         if ! pmr_is_count "$merged"; then log "PR $pr row $n: corrupt held marker; expiring it"
         elif [ $((NOW - merged)) -lt "$WINDOW_SECS" ]; then continue
         fi
-        log "PR $pr row $n (agent-row): held-expired"
-        { printf 'agent-row\theld-expired\n' > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
+        log "PR $pr row $n ($hstep): held-expired"
+        { printf '%s\theld-expired\n' "$hstep" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
             || { log "PR $pr row $n: could not write the done marker; retrying next tick"; continue; }
         rm -f "$f"
-        send_fail_dm "$pr" $'\n'"Row $n [auto:mac agent-row]: held-expired (deferred by the usage zone until the $WINDOW_DAYS-day merged-PR window closed; it never ran)" "$pr.row$n"
+        if [ "$hwhy" = not-ready ]; then
+            why="the step reported not ready (exit $PMR_NOT_READY) on every run until the $WINDOW_DAYS-day merged-PR window closed; it never finished"
+        else
+            why="deferred by the usage zone until the $WINDOW_DAYS-day merged-PR window closed; it never ran"
+        fi
+        send_fail_dm "$pr" $'\n'"Row $n [auto:mac $hstep]: held-expired ($why)" "$pr.row$n"
     done
 }
 retry_pending_dms() {

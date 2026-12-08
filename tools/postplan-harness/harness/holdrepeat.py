@@ -58,8 +58,7 @@ CONDITION_NAMES = {
 # add a repeat DM. They join the human-only set and the owner-only decline.
 KIND_SELF_GOVERNING = "18:self-governing"
 KIND_ONE_WAY = "18:one-way"
-KIND_KEPT_SCOPE = "12:kept-unplanned-scope"
-_KIND_NUMBERS = {KIND_SELF_GOVERNING: 18, KIND_ONE_WAY: 18, KIND_KEPT_SCOPE: 12}
+_KIND_NUMBERS = {KIND_SELF_GOVERNING: 18, KIND_ONE_WAY: 18}
 SELF_GOVERNING_REASON = "state=SELF-GOVERNING"
 ONE_WAY_REASON = "state=ONE-WAY"
 # Merge-danger (18) reasons that make an owner-only kind. Both states come from the
@@ -67,10 +66,6 @@ ONE_WAY_REASON = "state=ONE-WAY"
 # MISSING, MALFORMED and UNREADABLE make no kind: a re-run can repair the body line.
 _MERGE_DANGER_KINDS = {SELF_GOVERNING_REASON: KIND_SELF_GOVERNING, ONE_WAY_REASON: KIND_ONE_WAY}
 OWNER_APPROVAL_NAME = "owner approval"
-OWNER_ONLY_MESSAGE = ("Waiting on owner approval. Body notes won't clear this. "
-                      "Revert the change, or add a plan phase for it.")
-OWNER_ONLY_MESSAGE_PLAN_BLIND = ("Waiting on owner approval. Body notes won't clear this. "
-                                 "Revert the change, or run bin/owner-approve.")
 _ITEM_PREFIX = "- [BLOCKING] "
 ELIGIBLE_EXIT = 10
 FIX_ELIGIBLE_EXIT = 10
@@ -144,56 +139,14 @@ def hold_set(conditions) -> list:
     return [_triple(c) for c in _blocked(conditions)]
 
 
-def owner_only_message(plan_found: bool) -> str:
-    return OWNER_ONLY_MESSAGE if plan_found else OWNER_ONLY_MESSAGE_PLAN_BLIND
-
-
-def kept_scope_only(blocking, kept_titles, owner_titles=()) -> bool:
-    """True when every blocking finding is a kept `[unplanned-scope]` item no owner quote accepted."""
-    from harness import unplanned_scope
-    items = [b for b in (blocking or []) if isinstance(b, str) and b.strip()]
-    if not items:
-        return False
-    kept = set(kept_titles or [])
-    owner = set(owner_titles or [])
-    for item in items:
-        line = _ITEM_PREFIX + item
-        if not unplanned_scope.is_unplanned_scope(line):
-            return False
-        title = unplanned_scope.title_of(line)
-        if title not in kept or title in owner:
-            return False
-    return True
-
-
-def _fidelity_kept_scope_only(fid) -> bool:
-    try:
-        if not isinstance(fid, dict):
-            return False
-        items = fid.get("review_items")
-        if not isinstance(items, list) or not items:
-            return False
-        last = items[-1]
-        if not isinstance(last, dict) or last.get("verdict") != "NOT READY":
-            return False
-        owner = {d["title"] for d in fid.get("kept_owner_scope") or []
-                 if isinstance(d, dict) and isinstance(d.get("title"), str)}
-        return kept_scope_only(last.get("blocking"), fid.get("kept_unplanned"), owner)
-    except Exception:  # noqa: BLE001 - fail open: no kind
-        return False
-
-
 def owner_only_kinds(conditions, fidelity=None) -> list:
-    """Kind tokens for the blocked conditions: 18 with state SELF-GOVERNING or ONE-WAY,
-    12 with kept scope only."""
+    """Kind tokens for the blocked conditions: 18 with state SELF-GOVERNING or ONE-WAY."""
     kinds = []
     for n, _name, reason in hold_set(conditions):
         if n == 18:
             for raw, kind in _MERGE_DANGER_KINDS.items():
                 if reason == normalize_reason(raw):
                     kinds.append(kind)
-        if n == 12 and _fidelity_kept_scope_only(fidelity):
-            kinds.append(KIND_KEPT_SCOPE)
     return sorted(kinds)
 
 
@@ -359,28 +312,6 @@ def refresh_fingerprint(state_dir, slug, fp: str, now: str) -> bool:
     record["updated_at"] = now
     _save_record(state_dir, slug, record)
     return True
-
-
-def fix_round_tried(state_dir, slug, target_numbers) -> bool:
-    """True when a fix round already ran for these target conditions, or the ceiling is hit."""
-    rec = load_record(state_dir, slug)
-    if not rec or not rec.get(FIX_ROUND_KEY):
-        return False
-    entry = rec[FIX_ROUND_KEY]
-    if int(entry.get("attempts") or 0) >= FIX_ROUND_RUNS_PER_BRANCH:
-        return True
-    return entry.get("targets") == sorted(target_numbers)
-
-
-def record_fix_round(state_dir, slug, *, target_numbers, status, sha) -> None:
-    """Note one fix-round attempt on the existing record. Never creates a record."""
-    rec = load_record(state_dir, slug)
-    if rec is None:
-        return
-    prior = int((rec.get(FIX_ROUND_KEY) or {}).get("attempts") or 0)
-    rec[FIX_ROUND_KEY] = {"targets": sorted(target_numbers), "status": status,
-                          "sha": sha, "attempts": prior + 1}
-    _save_record(state_dir, slug, rec)
 
 
 def _sha256(data: bytes) -> str:
@@ -671,16 +602,6 @@ def red_ci_attempted(state_dir, slug, fp: str) -> bool:
     return bool(record and fp and record.get(RED_CI_ATTEMPT_KEY) == fp)
 
 
-def owner_only_decline(state_dir, slug, current_fp: str):
-    """Names text when the last hold was owner-only and plan, diff and harness are unchanged, else None."""
-    rec = load_record(state_dir, slug)
-    if rec is None or not current_fp or current_fp != rec.get("fingerprint"):
-        return None
-    if not _valid_kinds(rec.get("hold_kinds")):
-        return None
-    return human_only_names(state_dir, slug, current_fp)
-
-
 def _hold_numbers(rec):
     """Return the set of condition numbers in the record's `hold_set`, or None.
 
@@ -702,8 +623,8 @@ def _hold_numbers(rec):
 
 def rebase_only_eligible(state_dir, slug, current_fp=None) -> bool:
     """True when the stored hold set is non-empty and every number is in {3,7,8},
-    plus 12 or 18 when the record's `hold_kinds` carries the matching owner-only kind
-    (12:kept-unplanned-scope, 18:self-governing, 18:one-way). A bare 12 or 18 (no kind) and
+    plus 18 when the record's `hold_kinds` carries the matching owner-only kind
+    (18:self-governing, 18:one-way). A bare 12 or 18 (no kind) and
     condition 1 are never eligible.
 
     Reads the record's full `hold_set` (every blocked condition, structural or
@@ -996,17 +917,11 @@ def main(argv=None) -> int:
         plan_info = locate_plan(args.slug, explicit_path=args.plan or None)
         fp = fingerprint(plan_info.path or "", args.worktree)
         decline, reason = should_decline(args.state_dir, args.slug, fp)
-        owner = None if decline else owner_only_decline(args.state_dir, args.slug, fp)
-        plan_found = bool(plan_info.path)
     except Exception as e:  # noqa: BLE001 - fail open by design
         print(f"holdrepeat: check failed ({e}); proceeding", file=sys.stderr)
         return 0
     if decline:
         print(f"holdrepeat: DECLINE {reason}")
-        return DECLINE_EXIT
-    if owner:
-        print(f"holdrepeat: DECLINE unchanged plan+diff+harness; owner-only hold ({owner}). "
-              f"{owner_only_message(plan_found)}")
         return DECLINE_EXIT
     return 0
 

@@ -38,6 +38,7 @@ trap 'rm -f "$TMP"/*.md 2>/dev/null; rmdir "$TMP" 2>/dev/null; h_cleanup' EXIT
 # `gateCR` runs only the gate [CR] bare-marker cases and exits;
 # `gateH` runs only the gate [H] hold and hold_trigger cases and exits;
 # `gateVsyntax` runs only the gate [V] parse-arm and bin/fixtures cases and exits.
+# `gatePT` runs only the gate [PT] parser-tool block (the first block) and exits.
 TCP_ONLY="${1:-}"
 h_shard_init "${CHECK_PLAN_SHARD:-}"
 
@@ -177,6 +178,130 @@ CF_MATRIX='
 |---|---|---|---|---|
 | 1 | thing works | E2E | post-impl | `tests/X.spec.ts` |
 '
+
+# --- Gate [PT]: parser-tool naming -------------------------------------------
+# Fixture corpus. Each body reproduces the triggering phase wording of one plan
+# from the 2026-12-06 backtest (~/claude-plans), so CI replays it offline.
+PT_BAD_DM='## Phase 2: Fire on substring arithmetic
+
+Add a scanner helper `_dm_substr_assign` to `tools/postplan-harness/harness/external_scope.py` and call it from `_dm_reason`.'
+PT_BAD_XARGS='## Phase 2: Add the three shared xargs patterns
+
+Add `PLAN_ROW_XRUN_RE` to `bin/lib/plan-matrix-rows.sh`. All three are regex fragments.'
+PT_BAD_PERM='## Phase 1: Add the quote-removal flag helper
+
+Run a second perm_check pass over the dequoted argv.'
+PT_BAD_LEXER='## Phase 2: Teach the lexer backslash-newline
+
+Lexer: delete backslash-newline inside a double-quoted word in `bin/check-claude-cli-invocation`.'
+PT_GOOD_SHLEX='## Phase 1: Add the xargs row parser
+
+Write `bin/lib/plan-row-xargs.py`, which splits the row with Python shlex and reads xargs options with getopt. It replaces the xargs patterns in `bin/lib/plan-matrix-rows.sh`.'
+PT_GOOD_GITLEAKS='## Phase 2: Redact public posts
+
+Pipe each post body through `gitleaks stdin` before the secret redactor writes it.'
+PT_GOOD_REASON='## Phase 1: Teach the shell lexer heredoc bodies
+
+Extend the shell lexer in `bin/check-claude-cli-invocation`.
+
+**No standard tool:** the gate runs on stock runners and must read heredoc bodies the stock libraries drop.'
+PT_GOOD_MARKER='## Phase 1: Swap the argv parser
+
+Replace the argv parser in `bin/check-claude-cli-invocation`.
+
+**Parser tool:** tree-sitter-bash'
+PT_JSB='## Phase 2: Parse the .plr roster block
+
+Extend `PlrParser::parseRecord()` to read the 4-byte contract field and parse the binary flags byte.'
+PT_NONE='## Phase 1: Add the standings column
+
+Add a streak column to the standings table.'
+PT_NEAR_QUOTED='## Phase 1: Quote the loop variable
+
+Keep the variable quoted so bash word-splits nothing, then run `bin/check-pipefail-grep-q --since=master`, `bin/test-check-claude-cli-invocation` and `tools/postplan-harness/tests/test_external_scope.py`.'
+PT_FENCED='## Phase 1: Add the example block
+
+Add the example below to the doc.
+
+```text
+Extend the shell lexer in bin/check-claude-cli-invocation.
+```'
+PT_SHORT_REASON='## Phase 1: Extend the shell lexer
+
+Extend the shell lexer.
+
+**No standard tool:** n/a'
+PT_MIDLINE_MARKER='## Phase 1: Extend the shell lexer
+
+Extend the shell lexer. This phase uses **Parser tool:** tree-sitter-bash.'
+
+# Full-gate characterization: on master these pass with exit 0 and no [PT]
+# line, so any later [PT] line or exit 1 traces back to the new gate.
+# PT_FM adds the sonnet-recipe marker so gate [S] stays quiet on these fixtures.
+PT_FM="$FM
+sonnet-recipe: gate-PT fixture; recipe completeness not under test.
+"
+assert_msg pt_full_bad_lexer 0 "WARN [PT]" "" "$PT_FM
+$PT_BAD_LEXER
+$CF_MATRIX"
+assert_msg pt_full_good_shlex 0 "" "[PT]" "$PT_FM
+$PT_GOOD_SHLEX
+$CF_MATRIX"
+# assert_pt <name> <want-hit-count> <plan-body>
+# Runs only the [PT] scan (--print-parser-tool-hits), which exits before every
+# other gate, so no other gate can fire on these bare-phase fixtures.
+assert_pt() {
+    name="$1"; want="$2"; body="$3"
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" --print-parser-tool-hits "$f" 2>&1)"; got=$?
+    n="$(printf '%s\n' "$out" | awk 'NF { c++ } END { print c + 0 }')"
+    if [ "$got" -ne 0 ]; then
+        h_fail "$name" "--print-parser-tool-hits exited $got"
+    elif [ "$n" -ne "$want" ]; then
+        h_fail "$name" "expected $want [PT] hit(s), got $n: $out"
+    else
+        h_pass "$name ($n hit)"
+    fi
+}
+
+# The four plans that edited a hand-rolled parser without naming a tool.
+assert_pt pt_bad_dm_registry      1 "$PT_BAD_DM"
+assert_pt pt_bad_xargs_heading    1 "$PT_BAD_XARGS"
+assert_pt pt_bad_perm_dequote     1 "$PT_BAD_PERM"
+assert_pt pt_bad_lexer_registry   1 "$PT_BAD_LEXER"
+# The two plans that named a tool, plus the two marker forms.
+assert_pt pt_good_shlex           0 "$PT_GOOD_SHLEX"
+assert_pt pt_good_gitleaks        0 "$PT_GOOD_GITLEAKS"
+assert_pt pt_good_reason_marker   0 "$PT_GOOD_REASON"
+assert_pt pt_good_tool_marker     0 "$PT_GOOD_MARKER"
+# Out of scope: JSB binary parser, no parsing at all, fenced trigger.
+assert_pt pt_jsb_plr_parser       0 "$PT_JSB"
+assert_pt pt_no_parsing           0 "$PT_NONE"
+assert_pt pt_fenced_trigger       0 "$PT_FENCED"
+# Near misses.
+assert_pt pt_near_quoted_and_lint 0 "$PT_NEAR_QUOTED"
+assert_pt pt_short_reason         1 "$PT_SHORT_REASON"
+assert_pt pt_midline_marker       1 "$PT_MIDLINE_MARKER"
+# Two phases, one bad and one clean: exactly one hit, on the right heading.
+assert_msg pt_two_phase_attrib 0 "WARN [PT] Phase 2: Fire on substring arithmetic" "Phase 1: Add the standings column" "$PT_FM
+$PT_NONE
+
+$PT_BAD_DM
+$CF_MATRIX"
+
+# The print mode rejects a misspelled flag and a missing plan path.
+f="$TMP/pt_flag.md"; printf '%s\n' "$PT_NONE" > "$f"
+if h_shard_take; then
+    "$GUARD" --print-parser-tool-hit "$f" >/dev/null 2>&1; got=$?
+    if [ "$got" -ne 0 ]; then h_pass "pt_misspelled_flag_rejected (exit $got)"; else h_fail pt_misspelled_flag_rejected "misspelled flag exited 0"; fi
+fi
+if h_shard_take; then
+    "$GUARD" --print-parser-tool-hits >/dev/null 2>&1; got=$?
+    if [ "$got" -eq 2 ]; then h_pass "pt_missing_path_exit2"; else h_fail pt_missing_path_exit2 "expected exit 2, got $got"; fi
+fi
+[ "$TCP_ONLY" != gatePT ] || h_done
 
 # ---------------------------------------------------------------------------
 # Gate [CR]: a ## Critical Files annotation that LEADS with a bare exempt word
@@ -4887,7 +5012,7 @@ _nda_parity_case "nda-parity-indented" honoured '## Phase 1: Capture the baselin
 _nda_parity_case "nda-parity-subnumbered" nophase '## Phase 2.5: Capture the baseline' 'Capture it.'
 
 # ---------------------------------------------------------------------------
-# Gate [G] fixtures (4 cases)
+# Gate [G] fixtures (6 cases)
 # ---------------------------------------------------------------------------
 # Unwired bin/test-* script in the location cell — must flag [G].
 assert_viol "gateG-unwired-script-flags" 1 '[G]' "$FM"'
@@ -4901,6 +5026,22 @@ assert_viol "gateG-wired-script-ok" 0 '[G]' "$FM"'
 | # | What to verify | Test type | Timing | Test file / location |
 |---|---------------|-----------|--------|---------------------|
 | 1 | run script | CLI-executable | post-impl | `bin/test-check-plan` |
+'
+
+# A longer name in a workflow does not wire a shorter one. The workflows run only
+# php ibl5/bin/check-boxscore-schedule-run, so root bin/check-boxscore-schedule is
+# unwired even though a substring search finds it — must flag [G].
+assert_viol "gateG-substring-suffix-flags" 1 '[G]' "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | run script | CLI-executable | post-impl | `bin/check-boxscore-schedule` |
+'
+
+# A cd ibl5 cell names the ibl5/bin/ script the workflows run — must pass.
+assert_viol "gateG-ibl5-script-wired-ok" 0 '[G]' "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | run script | CLI-executable | post-impl | `cd ibl5 && php bin/check-boxscore-schedule-run` |
 '
 
 # (one-shot) annotation as shell comment inside backticks exempts the unwired script — must pass.
@@ -6712,11 +6853,14 @@ mkdir -p "$AB_REPO/vendor/bin" "$AB_REPO/ibl5/tests/Ab" "$AB_REPO/.github/workfl
 printf '%s\n' 'jobs:' '  ab:' '    steps:' '      - run: bin/test-ab-holds && bin/test-ab-other && ./bin/test-ab-dot' \
     '      - run: $GITHUB_WORKSPACE/bin/test-ab-ws' \
     '      - run: cd ibl5 && ../bin/test-ab-up' \
+    '      - run: ibl5/bin/test-ab' \
     > "$AB_REPO/.github/workflows/ab.yml"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-dot"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-ws"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-up"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-holds"
+# A root script whose only workflow line runs a same-named ibl5/bin/ script.
+printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab"
 printf '%s\n' '#!/bin/sh' 'echo unrelated' > "$AB_REPO/bin/test-ab-other"
 printf '%s\n' '#!/bin/sh' '! grep -rq bgcolor2 ibl5/modules' > "$AB_REPO/bin/test-ab-unwired"
 # Gate [BX] wants every named bin/ script to exist; the (one-shot) cases name this one.
@@ -6805,6 +6949,8 @@ ab_row "AB-pass-wired-dot-slash" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test
 # A workflow that runs the script behind any /-ending prefix wires it.
 ab_row "AB-pass-wired-workspace-prefix" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab-ws'
 ab_row "AB-pass-wired-dotdot-prefix" 0 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab-up'
+# A workflow that runs ibl5/bin/test-ab does not wire the root bin/test-ab.
+ab_row "AB-fail-wired-ibl5-dir" 1 '! grep -rq bgcolor2 ibl5/modules && bin/test-ab'
 # A negated grep on a here-string or a pipe is still an absence check on a
 # repo file read upstream, so it needs a durable check like any other row.
 ab_row "AB-fail-herestring" 1 "out=\$(awk '/^## Step 4\\.5:/,/^<!-- end -->\$/' .claude/skills/plan/_hold.md); grep -qF 'Second challenge.' <<< \"\$out\" && ! grep -qF 'EXCESS_LINE=' <<< \"\$out\""

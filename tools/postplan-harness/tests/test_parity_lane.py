@@ -129,8 +129,7 @@ import ast  # noqa: E402
 import dataclasses  # noqa: E402
 
 from harness import hold_text  # noqa: E402
-from harness.armable import (PARITY_FALLBACK_REASON, ConditionResult, evaluate,  # noqa: E402
-                             second_review_candidates)
+from harness.armable import PARITY_FALLBACK_REASON, ConditionResult, evaluate  # noqa: E402
 from tests.test_parity_lane_replay import PR_4252_FILES, _blocked, inputs_4229, inputs_4252  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -177,10 +176,6 @@ def test_lane_keeps_red_ci_hold():
     assert 15 in blocked
 
 
-def test_lane_keeps_fidelity_hold():
-    assert 12 in _blocked(evaluate(inputs_4229(parity_lane="ok")))
-
-
 def test_parity_branch_off_lane_held_by_condition_7():
     files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
     v = pl.verdict(REPO_ROOT, PORT_4229, files)
@@ -195,7 +190,6 @@ def test_parity_branch_off_lane_held_by_condition_7():
         c7 = _by_number(decision)[7]
         assert c7.blocked
         assert c7.reason.startswith(PARITY_FALLBACK_REASON)
-        assert 7 not in second_review_candidates(inp, decision.conditions)
 
 
 def test_owner_held_token_keeps_condition_7():
@@ -252,18 +246,17 @@ _EMPTY_TOKEN_PLANS = {
 def test_lane_empty_token_set_keeps_condition_7(shape):
     tokens = frontmatter_hold_triggers(_EMPTY_TOKEN_PLANS[shape])
     assert tokens == ()
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     decision = evaluate(inp)
     c7 = _by_number(decision)[7]
     assert c7.blocked
     assert c7.reason.startswith("plan declares auto_merge: false")
-    assert 7 not in second_review_candidates(inp, decision.conditions)
 
 
 @pytest.mark.parametrize("tokens", [("trace-pinned",), ("golden-snapshot", "golden-new"),
                                     ("golden-new",)])
 def test_lane_non_empty_subset_lifts_condition_7(tokens):
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, fidelity_verdict="READY")
+    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
     assert not _by_number(evaluate(inp))[7].blocked
 
 
@@ -284,79 +277,9 @@ def test_fallback_hold_text_plain_bullet():
     assert "not one the harness knows" not in text
 
 
-# ---- owner OK clears the off-lane fallback hold, through the real resolver ----
-
-def _sh(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
-                           *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
-def _approved_repo(tmp_path):
-    """A worktree on a parity branch; returns it and the fingerprint of HEAD vs origin/master."""
-    origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-    repo = tmp_path / "w"
-    repo.mkdir()
-    _sh(repo, "init", "-q")
-    _sh(repo, "checkout", "-q", "-b", "master")
-    (repo / "f.txt").write_text("base\n")
-    _sh(repo, "add", "-A")
-    _sh(repo, "commit", "-q", "-m", "base")
-    _sh(repo, "remote", "add", "origin", str(origin))
-    _sh(repo, "push", "-q", "origin", "master")
-    _sh(repo, "fetch", "-q", "origin")
-    _sh(repo, "checkout", "-q", "-b", "jsb-port-pl-0001")
-    (repo / "f.txt").write_text("port\n")
-    _sh(repo, "commit", "-q", "-am", "port")
-    fp = subprocess.run(
-        ["bash", "-c", 'source "$1" && hs_diff_fingerprint "$2" "$3"', "_",
-         str(armable.HS_CLASSIFIER), "origin/master", "HEAD"],
-        cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-    return repo, fp
-
-
-class _ApprovedGh:
-    def __init__(self, fp):
-        self.fp = fp
-
-    def pr_base_ref(self):
-        return "master"
-
-    def pr_comments_json(self, pr):
-        return [{"created_at": "2026-11-01T00:00:00Z",
-                 "user": {"login": "github-actions[bot]", "type": "Bot"},
-                 "body": f"<!-- hs-approved-diff: {self.fp} -->\nRecorded."}]
-
-
-class _NoFetchGit:
-    def fetch_base(self, base):
-        pass
-
-
-@pytest.mark.parametrize("auto_merge", [None, "true"])
-def test_owner_ok_clears_off_lane_fallback_via_resolver(tmp_path, auto_merge):
-    repo, fp = _approved_repo(tmp_path)
-    labels = ["human-approved"]
-    # runner.py passes plan_false=False whenever auto_merge is absent or "true".
-    state = armable.resolve_owner_approval(_ApprovedGh(fp), _NoFetchGit(), 1, labels, repo,
-                                           plan_false=False, branch="jsb-port-pl-0001")
-    assert state == "match"
-    files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
-    inp = inputs_4229(files=files, branch="jsb-port-pl-0001", plan_auto_merge_false=False,
-                      plan_auto_merge_value=auto_merge, plan_hold_triggers=(),
-                      parity_lane="outside-lane: engine/cmd/sim/main.go",
-                      pr_labels=labels, owner_approval=state)
-    assert not _by_number(evaluate(inp))[7].blocked
-    # The same PR whose record does not match the diff keeps the hold.
-    held = armable.resolve_owner_approval(_ApprovedGh("0" * len(fp)), _NoFetchGit(), 1, labels,
-                                          repo, plan_false=False, branch="jsb-port-pl-0001")
-    assert held != "match"
-    assert _by_number(evaluate(dataclasses.replace(inp, owner_approval=held)))[7].blocked
-
-
 def test_resolver_leaves_unapproved_parity_branch_unchecked():
-    """No label on a parity branch keeps 'unchecked', so the nit round and the carry
-    path see the same value they saw before the lane."""
+    """No label on a parity branch keeps 'unchecked', so the carry
+    path sees the same value it saw before the lane."""
     class Raising:
         def __getattr__(self, name):
             raise AssertionError(f"{name} must not be called")

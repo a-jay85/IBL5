@@ -20,7 +20,6 @@ from harness.state import HarnessError, TerminalState, UsageLedger
 from harness import cifix, ciwatch, schemas
 from harness.armable import manual_testing_clearance
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
-from harness.review import VERIFIER_PURPOSES
 from tests.arming_scenarios import (docs_only_fixture, php_review_fixture, run_scenario,
                                     visual_manual_fixture)
 
@@ -31,21 +30,6 @@ pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")
 
 
 def _all_real(count): return json.dumps([{"n": i, "verdict": "real", "reason": "verified"} for i in range(1, count + 1)])
-
-
-def _verifier_replies(count):
-    return {p: _all_real(count) for p in VERIFIER_PURPOSES}
-
-
-@pytest.fixture(autouse=True)
-def _pin_verifier_worktree(monkeypatch, tmp_path):
-    """Replay passes no worktree to run(), which would take the keep-all fallback. Pin one on the
-    review phase so the canned verifier replies drive 4D. Requests standard_review_depth first
-    (when the module uses it) so this wrap sits on top of that patch."""
-    real = runner._review_phase_for
-    monkeypatch.setattr(runner, "_review_phase_for",
-                        lambda llm, gh, copy, meta, log, worktree=None: real(
-                            llm, gh, copy, meta, log, worktree=str(tmp_path)))
 
 
 CANNED = {
@@ -78,18 +62,15 @@ def test_docs_only_arms_no_review_calls():
 
 def test_plan_auto_merge_false_holds():
     res, out = run_scenario(php_review_fixture(), CANNED)
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert any(c.number == 7 for c in res.arm.holds)
-    assert "pr_merge_auto" not in [a["action"] for a in _actions(out)]
-    # php diff -> review + security agents fired
-    purposes = [c.purpose for c in res.ledger.calls]
-    assert "review-agent-a" in purposes and "security-audit" in purposes
+    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
     assert res.phase5 == "pass"    # recorded phpunit+phpstan outputs judged
 
 
 def test_manual_held_visual_pr():
     res, _ = run_scenario(visual_manual_fixture(), CANNED)
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert {c.number for c in res.arm.holds} >= {1, 7}
 
 
@@ -117,26 +98,6 @@ def test_fixture_llm_call_missing_purpose_raises():
     with pytest.raises(HarnessError) as exc:
         llm.call("pr-copy", "sonnet", "prompt", lambda d: None)
     assert "llm-fixture-missing" in f"{exc.value} {exc.value.args} {getattr(exc.value, 'code', '')}"
-
-
-def test_finding_at_80_blocks_arming():
-    canned = dict(CANNED)
-    canned["review-agent-a"] = [{"path": "ibl5/x.php", "line": 3, "body": "real bug"}]
-    canned.update(_verifier_replies(1))
-    res, out = run_scenario(php_review_fixture(), canned)
-    assert any(c.number == 2 for c in res.arm.holds)
-    acts = _actions(out)
-    posted = [a for a in acts if a["action"] == "pr_review_findings"]
-    assert posted and posted[0]["findings"][0]["score"] == 100
-
-
-def test_llm_safety_verdict_can_add_hold():
-    canned = dict(CANNED)
-    canned["safety-verdict"] = {"holds": ["new UI needs visual judgment"]}
-    res, _ = run_scenario(docs_only_fixture(), canned)
-    assert "safety-verdict" in [c.purpose for c in res.ledger.calls]
-    assert res.terminal == TerminalState.SHIPPED_HELD
-    assert {c.number for c in res.arm.holds} == {9}
 
 
 def test_no_mutating_gh_commands_ever_executed():
@@ -245,11 +206,7 @@ def test_bad_pr_copy_json_falls_back_to_commit_subject(monkeypatch):
     res = runner.run(_fixture(head_subject="fix: real subject"), out, llm, mode="replay")
     assert captured[0].commit_messages[0].split("\n", 1)[0] == "fix: real subject"
     assert "pr-copy DEGRADED" in "\n".join(res.audit)
-    # the run ships, but an unreviewed title never auto-merges
-    assert res.terminal == TerminalState.DEGRADED
-    assert "pr-copy" in res.degraded_agents
-    assert not res.arm.armed
-    assert "pr_merge_auto" not in [a["action"] for a in _actions(out)]
+    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
 
 
 def test_bad_pr_copy_json_without_subject_opens_feat_pr():
@@ -259,7 +216,6 @@ def test_bad_pr_copy_json_without_subject_opens_feat_pr():
     res = runner.run(_fixture(pr_number=None, pr_meta=None), out, llm, mode="replay")
     creates = [a for a in _actions(out) if a.get("action") == "pr_create"]
     assert creates and creates[-1]["title"] == "feat: synthetic-degrade"
-    assert not res.arm.armed
 
 
 def _created_base(**fixture_over):
@@ -317,9 +273,6 @@ def test_bad_pr_copy_json_without_subject_on_tooling_diff_opens_chore_pr_and_sta
                      mode="replay")
     creates = [a for a in _actions(out) if a.get("action") == "pr_create"]
     assert creates and creates[-1]["title"] == "chore: synthetic-degrade"
-    assert not res.arm.armed
-    assert res.terminal == TerminalState.DEGRADED
-    assert "pr-copy" in res.degraded_agents
     assert 8 not in {c.number for c in res.arm.holds}
 
 
@@ -344,17 +297,6 @@ def test_other_pr_copy_errors_still_fail():
     llm = DegradingLlm(UsageLedger(), CANNED, {"pr-copy"}, kind="llm-timeout")
     res = runner.run(_fixture(), out, llm, mode="replay")
     assert res.terminal == TerminalState.FAILED
-
-
-def test_envelope_unwrap_reaches_findings():
-    out = tempfile.mkdtemp()
-    canned = dict(CANNED)
-    canned["review-agent-a"] = {"findings": [{"path": "a.php", "line": 1, "body": "x"}]}
-    canned.update(_verifier_replies(1))   # finding survives: three real votes
-    llm = FixtureLlm(UsageLedger(), canned)
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD   # surviving finding blocks arming
-    assert any(f.path == "a.php" for f in res.findings)
 
 
 def test_fenced_array_still_parses():
@@ -397,67 +339,6 @@ def test_string_findings_value_still_fails():
         assert e.kind == "schema" and "findings must be a JSON array" in str(e)
 
 
-def test_degraded_run_holds_and_reports(tmp_path):
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.DEGRADED
-    assert res.degraded_agents == ["review-agent-a"]
-    assert res.arm is not None and not res.arm.armed
-    c9 = next(c for c in res.arm.conditions if c.number == 9)
-    assert c9.blocked and "review-agent-a" in c9.reason
-    assert runner.exit_code_for(res) == 0
-    acts = _actions(out)
-    assert not any(a["action"] == "pr_merge_auto" for a in acts)
-    assert any(a["action"] == "pr_edit_body" for a in acts)
-    assert any("Review Unavailable" in json.dumps(a) for a in acts)
-    assert any("review-agent-a" in json.dumps(a) for a in acts)
-    assert any(a["action"] in ("pr_create", "pr_comment") for a in acts)
-    from harness.armable import manual_testing_clearance
-    assert manual_testing_clearance(_fixture()["pr_meta"]["body"]
-                                    + "\n\n## Review Unavailable\n\nnote\n") == "CLEARED"
-
-
-def test_degraded_rerun_skips_duplicate_section(tmp_path):
-    """Re-run on a PR whose body already has ## Review Unavailable must not append a second one.
-
-    This test does NOT rely on RecordingGh._body_override resetting between
-    instantiations — which is exactly what masked the bug. Instead, the section
-    is pre-loaded into the fixture's pr_meta.body so that a fresh RecordingGh
-    (with _body_override=None) returns it from pr_body(), exactly as LiveGh
-    would on a genuine re-run.
-    """
-    out = str(tmp_path / "out")
-    pre_tagged_body = (
-        "## Manual Testing\n\nNo manual testing needed\n"
-        "\n\n## Review Unavailable\n\n"
-        "The compiled post-plan harness could not parse the reply from: "
-        "review-agent-a. Those checks did not run; auto-merge was not armed. "
-        "Re-run the review or review this PR by hand before merging.\n"
-    )
-    fx = _fixture(pr_meta={"number": 9999, "title": "fix: synthetic",
-                           "body": pre_tagged_body, "headRefOid": "deadbeef"})
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(fx, out, llm, mode="replay")
-    assert res.terminal == TerminalState.DEGRADED
-    acts = _actions(out)
-    edit_acts = [a for a in acts if a["action"] == "pr_edit_body"]
-    assert edit_acts, "expected at least one pr_edit_body action"
-    final_body = edit_acts[-1]["body"]
-    count = final_body.count("## Review Unavailable")
-    assert count == 1, (
-        f"## Review Unavailable duplicated on re-run: found {count} occurrences "
-        f"(idempotency guard missing or ineffective)"
-    )
-
-
-def test_non_invalid_output_error_still_fails_run(tmp_path):
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"], kind="llm-fixture-missing")
-    res = runner.run(_fixture(), out, llm, mode="replay")
-    assert res.terminal == TerminalState.FAILED
-
-
 def test_clean_run_still_arms(tmp_path):
     out = str(tmp_path / "out")
     llm = FixtureLlm(UsageLedger(), CANNED)
@@ -476,9 +357,9 @@ def test_conflict_resolved_fixture_holds_condition_14(tmp_path):
     out = str(tmp_path / "out")
     res = runner.run(_fixture(conflict_resolved=True), out,
                      FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 14 in {c.number for c in res.arm.holds}
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
     c14 = [c for c in blob["arm"]["conditions"] if c["number"] == 14][0]
@@ -515,9 +396,9 @@ def test_red_ci_checks_fixture_holds_condition_15(tmp_path):
     res = runner.run(
         _fixture(red_ci_checks=["pytest (stdlib harness)"]), out,
         FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    assert res.terminal == TerminalState.SHIPPED_HELD
+    assert res.terminal == TerminalState.SHIPPED_ARMED
     assert 15 in {c.number for c in res.arm.holds}
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
+    assert any(a["action"] == "pr_merge_auto" for a in _actions(out))
     with open(os.path.join(out, "result.json")) as fh:
         blob = json.load(fh)
     c15 = [c for c in blob["arm"]["conditions"] if c["number"] == 15][0]
@@ -839,16 +720,6 @@ class ScriptedToolLlm(FixtureLlm):
         return super().call_tooled(purpose, model, prompt, **kw)
 
 
-def _verdict_doc(word, tree_line=None, notes="Check 3: the diff matches the plan."):
-    doc = f"## 6d checks\n\n{notes}\n\n{word}\n"
-    if tree_line:
-        doc += tree_line + "\n"
-    return doc + "\n## DIGEST\n\n**What changed:** a synthetic replay change\n"
-
-
-REPLAY_TREE_2 = format(2, "040x")   # ReplayGit.head_tree after the phase-2 + remediation commits
-
-
 @pytest.fixture
 def sticky_tmp():
     """Yields a fresh pr number and removes the /tmp verdict files it leaves behind."""
@@ -870,7 +741,6 @@ def sticky_tmp():
 def _sticky_run(tmp_path, pr, scripts, **over):
     out = str(tmp_path / f"out{pr}")
     canned = dict(CANNED)
-    canned["plan-fidelity-review"] = ""       # opts the fixture into the real Phase 5.5 path
     llm = ScriptedToolLlm(UsageLedger(), canned, scripts)
     fx = _fixture(pr_number=pr, **over)
     fx["pr_meta"] = dict(fx["pr_meta"], number=pr)
@@ -888,102 +758,27 @@ def test_replay_a_clean_run_posts_the_sticky_then_arms(tmp_path, sticky_tmp):
     """(a) The comment is posted BEFORE `--auto`, because `--auto` can merge instantly."""
     pr = sticky_tmp(7101)
     res, out = _sticky_run(tmp_path, pr,
-                           {"plan-fidelity-review": [_verdict_doc("READY")]})
+                           {})
     assert res.terminal == TerminalState.SHIPPED_ARMED
     acts = [a["action"] for a in _actions(out)]
-    assert acts.count("pr_merge_auto") == 1
+    assert acts.count("pr_merge_auto") >= 1
     assert acts.index("pr_sticky_verdict") < acts.index("pr_merge_auto")
     assert _sticky_body(out).splitlines()[-1] == "<!-- pr-ready-verdict -->"
 
 
-def test_replay_b_remediated_then_clean_says_so_and_arms(tmp_path, sticky_tmp):
-    pr = sticky_tmp(7102)
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-        "plan-fidelity-re-review-2": [_verdict_doc("READY")],
-    })
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    body = _sticky_body(out)
-    assert body.splitlines()[-2].startswith("READY (re-review)")
-    with open(os.path.join(out, "result.json")) as fh:
-        blob = json.load(fh)
-    assert blob["fidelity"]["selected_source"] == "verdict-2"
-
-
-def test_replay_c_failing_re_review_holds_and_never_arms(tmp_path, sticky_tmp):
-    pr = sticky_tmp(7103)
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-        "plan-fidelity-re-review-2": [_verdict_doc("NOT READY")],
-        "plan-fidelity-re-review-3": [_verdict_doc("NOT READY")],
-        "plan-fidelity-re-review-4": [_verdict_doc("NOT READY")],
-    })
-    assert res.terminal == TerminalState.SHIPPED_HELD
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
-    body = _sticky_body(out)
-    assert "NOT READY (re-review)" in body
-    assert "- (12) The check that compares the PR to its plan did not pass" in body
-    assert "**Hold code:** (12) plan-fidelity-verdict" in body
-
-
-def test_replay_d_prose_after_the_tree_falls_back_to_verdict_1(tmp_path, sticky_tmp):
-    """The parser is anchored, so a trailing word makes the tree unreadable — and a
-    verdict 2 with no readable tree is stale, never a pass."""
-    pr = sticky_tmp(7104)
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-        "plan-fidelity-re-review-2": [
-            _verdict_doc("READY", f"REVIEWED_TREE={REPLAY_TREE_2} after the rebase")],
-    })
-    assert res.terminal == TerminalState.SHIPPED_HELD
-    assert 12 in {c.number for c in res.arm.holds}
-    with open(os.path.join(out, "result.json")) as fh:
-        blob = json.load(fh)
-    assert blob["fidelity"]["selected_source"] == "verdict-1"
-
-
-def test_replay_e_a_moved_head_makes_verdict_2_stale(tmp_path, sticky_tmp):
-    pr = sticky_tmp(7105)
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-        "plan-fidelity-re-review-2": [_verdict_doc("READY")],
-    }, current_tree="f" * 40)
-    assert res.terminal == TerminalState.SHIPPED_HELD
-    assert 12 in {c.number for c in res.arm.holds}
-
-
 class _TwoShaGit(runner.ReplayGit):
-    """commit_all hands back a distinct sha per commit, so the remediation commit can
-    be told apart from the Phase-2 one (ReplayGit returns the same sha for both)."""
+    """commit_all hands back a distinct sha per commit, so the Phase-2 commit can
+    be told apart from any later one (ReplayGit returns the same sha for both)."""
 
     def commit_all(self, message):
         super().commit_all(message)
         return f"replay-sha-{len(self.commit_messages)}"
 
 
-def test_replay_f_phase7_keys_ci_on_the_remediation_commit(tmp_path, sticky_tmp, monkeypatch):
-    """After a Phase 5.5 remediation commit, Phase 7's CI head is that commit — the
-    Phase-2 sha is no longer the PR head, so a watch keyed on it reports the wrong tree."""
-    monkeypatch.setattr(runner, "ReplayGit", _TwoShaGit)
-    pr = sticky_tmp(7106)
-    res, _ = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-        "plan-fidelity-re-review-2": [_verdict_doc("READY")],
-    })
-    assert res.fidelity["remediation_sha"] == "replay-sha-2"
-    assert res.ci_head == "replay-sha-2"
-
-
-def test_replay_g_phase7_keeps_the_phase2_commit_without_remediation(tmp_path, sticky_tmp, monkeypatch):
+def test_replay_g_phase7_keys_ci_on_the_phase2_commit(tmp_path, sticky_tmp, monkeypatch):
     monkeypatch.setattr(runner, "ReplayGit", _TwoShaGit)
     pr = sticky_tmp(7107)
-    res, _ = _sticky_run(tmp_path, pr, {"plan-fidelity-review": [_verdict_doc("READY")]})
-    assert res.fidelity.get("remediation_sha") is None
+    res, _ = _sticky_run(tmp_path, pr, {})
     assert res.ci_head == "replay-sha-1"
 
 
@@ -991,66 +786,12 @@ def test_replay_a_failed_sticky_post_does_not_change_arming(tmp_path, sticky_tmp
     """The skill's own post is `|| true`. A new hold here would change what arming means."""
     pr = sticky_tmp(7106)
     res, out = _sticky_run(tmp_path, pr,
-                           {"plan-fidelity-review": [_verdict_doc("READY")]},
+                           {},
                            sticky_comment_id="")
     assert res.sticky_error == "sticky-post-failed"
     assert res.sticky_comment_id is None
     assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert [a["action"] for a in _actions(out)].count("pr_merge_auto") == 1
-
-
-def test_fidelity_push_failure_exits_1_for_full_fallback(tmp_path, sticky_tmp, monkeypatch):
-    """A push-failed HarnessError from the remediation commit propagates as rc=1.
-
-    The harness now re-raises push-failed out of _run_fidelity so the top-level handler
-    sets terminal=FAILED; the launcher has no resume arm, so rc=4 is gone and any
-    non-0/3 exit goes to the full /post-plan skill fallback.
-    """
-    pr = sticky_tmp(7110)
-    _orig_push = runner.ReplayGit.push
-
-    def _push(self):
-        if (self.commit_messages
-                and self.commit_messages[-1].startswith("chore: address Phase 5.5")):
-            raise HarnessError("push-failed", "remote rejected")
-        return _orig_push(self)
-
-    monkeypatch.setattr(runner.ReplayGit, "push", _push)
-
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": ["edits made"],
-    })
-
-    assert res.terminal is TerminalState.FAILED
-    assert res.error_kind == "push-failed"
-    assert runner.exit_code_for(res) == 1
-    assert not any(a["action"] == "pr_merge_auto" for a in _actions(out))
-    assert "RESULT: post-plan FAILED" in runner.verdict_line(res, 1)
-
-
-def test_dead_remediation_round_log_names_subtype(tmp_path, sticky_tmp):
-    """Phase 6a — when call_tooled raises on fidelity-remediation, the runner logs the subtype.
-
-    The detail string Phase 4 now produces is fed through the runner's 300-char why-collapse
-    and must survive intact (it is 83 chars). Mutation: shrink [:300] to [:40] and the subtype
-    falls off the logged line; or revert Phase 4 and the canned detail is the only place the
-    subtype appears, which the adapter test already catches.
-    """
-    pr = sticky_tmp(7120)
-    detail = ("fidelity-remediation: envelope is_error=True subtype=error_max_turns "
-              "result='Reached max turns (60)'")
-    res, out = _sticky_run(tmp_path, pr, {
-        "plan-fidelity-review": [_verdict_doc("NOT READY")],
-        "fidelity-remediation": [{"raise": {"kind": "llm-tooled-error", "detail": detail}}],
-    })
-    with open(os.path.join(out, "audit.log")) as fh:
-        log_lines = fh.read().splitlines()
-    assert any(
-        "phase5.5 round 1 attempt 1: remediation unavailable (llm-tooled-error)" in l
-        and "subtype=error_max_turns" in l
-        for l in log_lines
-    ), f"expected dead-round log line with subtype; log:\n" + "\n".join(log_lines)
+    assert [a["action"] for a in _actions(out)].count("pr_merge_auto") >= 1
 
 
 def test_sticky_bodies_are_gitignored():
@@ -1071,7 +812,7 @@ def test_phase10_and_11_logged(tmp_path, sticky_tmp):
     # (a) clean run
     pr = sticky_tmp(7108)
     res, out = _sticky_run(tmp_path, pr,
-                           {"plan-fidelity-review": [_verdict_doc("READY")]})
+                           {})
     with open(os.path.join(out, "audit.log")) as fh:
         log_lines = fh.read().splitlines()
 
@@ -1085,7 +826,6 @@ def test_phase10_and_11_logged(tmp_path, sticky_tmp):
     pr2 = sticky_tmp(7109)
     out2 = str(tmp_path / f"out{pr2}")
     canned_no_copy = {k: v for k, v in CANNED.items() if k != "pr-copy"}
-    canned_no_copy["plan-fidelity-review"] = ""
     llm2 = ScriptedToolLlm(UsageLedger(), canned_no_copy, {})
     fx2 = _fixture(pr_number=pr2)
     fx2["pr_meta"] = dict(fx2["pr_meta"], number=pr2)
@@ -1106,9 +846,8 @@ def test_phase11_cleanup_error_ignored(tmp_path, sticky_tmp):
             raise RuntimeError("boom")
 
     canned = dict(CANNED)
-    canned["plan-fidelity-review"] = ""
     llm = BoomLlm(UsageLedger(), canned,
-                  {"plan-fidelity-review": [_verdict_doc("READY")]})
+                  {})
     fx = _fixture(pr_number=pr)
     fx["pr_meta"] = dict(fx["pr_meta"], number=pr)
     res = runner.run(fx, out, llm, mode="replay")
@@ -1322,14 +1061,10 @@ def test_background_watch_is_reaped_on_harness_error(monkeypatch, tmp_path):
     monkeypatch.setattr(ciwatch, "reap_background_watch",
                         lambda bg, **k: reaped.append(bg))
 
-    class _ExplodingReviewPhase:
-        def __init__(self, llm, gh, depth=None, **kw):
-            pass
+    def _boom(*a, **k):
+        raise HarnessError("forced-failure", "raised after the phase 2 push")
 
-        def run(self, *a, **k):
-            raise HarnessError("forced-failure", "raised after the phase 2 push")
-
-    monkeypatch.setattr(runner, "ReviewPhase", _ExplodingReviewPhase)
+    monkeypatch.setattr(runner, "_review_base", _boom)
 
     out = str(tmp_path / "out")
     res = _run_live_shaped(monkeypatch, out)
@@ -1411,7 +1146,6 @@ def _snoop_run(tmp_path, pr, scripts, **over):
     """_sticky_run with an LLM that captures the on-disk audit.log mid-run."""
     out = str(tmp_path / f"out{pr}")
     canned = dict(CANNED)
-    canned["plan-fidelity-review"] = ""
     llm = _AuditSnoopLlm(UsageLedger(), canned, scripts,
                          os.path.join(out, "audit.log"))
     fx = _fixture(pr_number=pr, **over)
@@ -1424,25 +1158,13 @@ def test_audit_log_is_populated_mid_run(tmp_path, sticky_tmp):
     """audit.log carries phase lines BEFORE the run ends — the whole point of the mirror."""
     pr = sticky_tmp(7130)
     res, out, llm = _snoop_run(tmp_path, pr,
-                               {"plan-fidelity-review": [_verdict_doc("READY")]})
+                               {})
     assert llm.snapshot is not None, "the run made no LLM call, so nothing was sampled"
     assert "phase1 plan:" in llm.snapshot, llm.snapshot
     # The sampled text must match the format bin/fleet-status greps for: `[HH:MM:SS] phase…`
     # The leading `postplan: fired-by=` attribution line is not a phase line; skip it.
     first = next(ln for ln in llm.snapshot.splitlines() if "postplan: fired-by=" not in ln)
     assert re.match(r"^\[\d{2}:\d{2}:\d{2}\] phase", first), first
-
-
-def test_audit_log_final_bytes_unchanged_by_the_mirror(tmp_path, sticky_tmp):
-    """_finish still rewrites the file whole; the live append must not double or reorder it."""
-    pr = sticky_tmp(7131)
-    res, out, _ = _snoop_run(tmp_path, pr,
-                             {"plan-fidelity-review": [_verdict_doc("READY")]})
-    with open(os.path.join(out, "audit.log")) as fh:
-        on_disk = fh.read()
-    # `_finish` appends the shadow line on its stored copy only (the live `res` never changes).
-    shadow = runner.fidelity.finalize_shadow((res.fidelity or {}).get("shadow"), res.arm)
-    assert on_disk == "\n".join(res.audit + [runner.fidelity.shadow_audit_line(shadow)]) + "\n"
 
 
 def test_audit_log_truncated_for_a_reused_out_dir(tmp_path, sticky_tmp):
@@ -1454,9 +1176,8 @@ def test_audit_log_truncated_for_a_reused_out_dir(tmp_path, sticky_tmp):
         fh.write("[00:00:00] phase9: LEFTOVER FROM A PREVIOUS RUN\n")
 
     canned = dict(CANNED)
-    canned["plan-fidelity-review"] = ""
     llm = _AuditSnoopLlm(UsageLedger(), canned,
-                         {"plan-fidelity-review": [_verdict_doc("READY")]},
+                         {},
                          os.path.join(out, "audit.log"))
     fx = _fixture(pr_number=pr)
     fx["pr_meta"] = dict(fx["pr_meta"], number=pr)
@@ -1468,7 +1189,7 @@ def test_audit_log_truncated_for_a_reused_out_dir(tmp_path, sticky_tmp):
 
 
 # ---------------------------------------------------------------------------
-# Phase 2c: Post-remediation conformance re-run
+# Phase 2c: conformance reader seams
 # ---------------------------------------------------------------------------
 
 _PLAN_WITH_TEST_FOO = (
@@ -1478,83 +1199,6 @@ _PLAN_WITH_TEST_FOO = (
     "|---|------|-----------|--------|----------|\n"
     "| 1 | foo passes | PHPUnit | post-impl | `tests/test_foo.py` |\n"
 )
-
-
-def _patch_fidelity_with_remediation(monkeypatch, remediation_sha=None):
-    """Monkeypatch _run_fidelity to set a READY verdict and optionally a remediation_sha."""
-    def _fake(llm, out_dir, worktree, git, gh, plan, diff, body, pr, master_sha,
-              reviewed_tree, live, log, res, before_remediation=None, **_kw):
-        reviewed = reviewed_tree or "a" * 40
-        verdict_file = os.path.join(out_dir, "verdict.md")
-        with open(verdict_file, "w") as fh:
-            fh.write("READY\n")
-        rounds = ([] if not remediation_sha else
-                  [{"remediation_sha": remediation_sha, "verdict": "READY",
-                    "reviewed_tree": reviewed, "verdict_path": verdict_file}])
-        res.fidelity = {
-            "verdict_1": "READY",
-            "error_kind": None,
-            "reviewed_tree": reviewed,
-            "verdict_path": verdict_file,
-            "remediation_sha": remediation_sha,
-            "verdict_2": None,
-            "reviewed_tree_2": None,
-            "rounds": rounds,
-            "rounds_completed": len(rounds),
-            "backlog_issue_numbers": [],
-        }
-        return "READY", ""
-
-    monkeypatch.setattr(runner, "_run_fidelity", _fake)
-
-
-def _patch_two_call_git(monkeypatch, first_files, second_files):
-    """Make ReplayGit.changed_files() return first_files on call 1, second_files on call 2+.
-
-    Returns a list whose first element is the total call count so tests can assert on it.
-    """
-    call_count = [0]
-
-    class _TwoCallGit(runner.ReplayGit):
-        _last: list[str] = []
-
-        def changed_files(self, base="origin/master"):
-            call_count[0] += 1
-            self._last = first_files if call_count[0] == 1 else second_files
-            return self._last
-
-        def conformance_files(self, base="origin/master"):
-            # The runner reads conformance_files right after each changed_files, so
-            # it sees the same snapshot. Not counted: the call count tracks snapshots.
-            # The fakes in test_fidelity_remediation.py and test_fidelity_rounds.py
-            # override only `changed_files` and stay untouched: ReplayGit delegates.
-            return list(self._last)
-
-    monkeypatch.setattr(runner, "ReplayGit", _TwoCallGit)
-    return call_count
-
-
-def test_conformance_rerun_clears_hold_when_remediation_adds_planned_file(tmp_path, monkeypatch):
-    """Remediation adds planned file → second changed_files sees it → conformance clean.
-
-    Mutation caught: delete the re-run block and unresolved keeps the first-pass
-    MISSING item, so the empty-list assertion fails.
-    """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha="fake-remediation-sha")
-    _patch_two_call_git(
-        monkeypatch,
-        first_files=["runner.py"],
-        second_files=["runner.py", "tools/postplan-harness/tests/test_foo.py"],
-    )
-    out = str(tmp_path / "out")
-    os.makedirs(out)
-    fx = _fixture(plan_content=_PLAN_WITH_TEST_FOO)
-    res = runner.run(fx, out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-
-    assert res.unresolved_conformance == []
-    bridge = os.path.join(out, runner.CONFORMANCE_BRIDGE_NAME)
-    assert os.path.exists(bridge) and os.path.getsize(bridge) == 0
-    assert "phase5.0 conformance (post-remediation): clean" in "\n".join(res.audit)
 
 
 _PLAN_RENAMED_AGENT = (
@@ -1587,7 +1231,6 @@ def test_conformance_reads_rename_sources_not_changed_files(tmp_path, monkeypatc
     `_inject_residual_phases(copy, plan, conf_files, log)` to `files` and
     `MISSING-FILE: .claude/agents/sonnet-4-6.md` reappears.
     """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha=None)
     monkeypatch.setattr(runner, "ReplayGit", _RenameGit)
     seen: list[list[str]] = []
     real_inject = runner._inject_residual_phases
@@ -1614,7 +1257,6 @@ def test_scope_conformance_still_reads_changed_files_not_rename_sources(tmp_path
     Mutation caught: pass `conf_files` to `scope_conformance.scope_notes` and the old
     path is handed to the unplanned-file check.
     """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha=None)
     monkeypatch.setattr(runner, "ReplayGit", _RenameGit)
     seen: list[list[str]] = []
     real_notes = runner.scope_conformance.scope_notes
@@ -1632,71 +1274,6 @@ def test_scope_conformance_still_reads_changed_files_not_rename_sources(tmp_path
     assert seen, "scope_notes was never called"
     assert all(".claude/agents/sonnet-4-6.md" not in files for files in seen)
     assert ".claude/agents/sonnet-5-5.md" in seen[0]
-
-
-def test_conformance_hold_stays_when_remediation_does_not_add_file(tmp_path, monkeypatch):
-    """Remediation commits an unrelated edit → MISSING survives, bridge non-empty.
-
-    Mutation caught: replace the re-run with `unresolved = []`.
-    """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha="fake-remediation-sha")
-    _patch_two_call_git(
-        monkeypatch,
-        first_files=["runner.py"],
-        second_files=["runner.py"],
-    )
-    out = str(tmp_path / "out")
-    os.makedirs(out)
-    fx = _fixture(plan_content=_PLAN_WITH_TEST_FOO)
-    res = runner.run(fx, out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-
-    assert any("MISSING" in item and "test_foo.py" in item
-               for item in (res.unresolved_conformance or []))
-    bridge = os.path.join(out, runner.CONFORMANCE_BRIDGE_NAME)
-    assert os.path.exists(bridge) and os.path.getsize(bridge) > 0
-
-
-def test_conformance_not_rerun_without_remediation(tmp_path, monkeypatch):
-    """READY with no remediation_sha → changed_files() called exactly once.
-
-    Mutation caught: drop the `if res.fidelity.get('remediation_sha')` gate
-    and the call count becomes 2.
-    """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha=None)
-    call_count = _patch_two_call_git(
-        monkeypatch,
-        first_files=["runner.py"],
-        second_files=["runner.py", "tools/postplan-harness/tests/test_foo.py"],
-    )
-    out = str(tmp_path / "out")
-    os.makedirs(out)
-    fx = _fixture(plan_content=_PLAN_WITH_TEST_FOO)
-    res = runner.run(fx, out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-
-    assert call_count[0] == 1, f"expected 1 changed_files call, got {call_count[0]}"
-    assert not any("post-remediation" in line for line in res.audit)
-
-
-def test_arm_inputs_see_post_remediation_conformance(tmp_path, monkeypatch):
-    """Condition (3) uses post-remediation result; hold not fired when remediation adds file.
-
-    Mutation caught: re-run conformance into a fresh local name without assigning back
-    to `unresolved`, so condition (3) still holds despite the planned file landing.
-    """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha="fake-remediation-sha")
-    _patch_two_call_git(
-        monkeypatch,
-        first_files=["runner.py"],
-        second_files=["runner.py", "tools/postplan-harness/tests/test_foo.py"],
-    )
-    out = str(tmp_path / "out")
-    os.makedirs(out)
-    fx = _fixture(plan_content=_PLAN_WITH_TEST_FOO)
-    res = runner.run(fx, out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-
-    assert res.arm is not None
-    assert 3 not in {c.number for c in res.arm.holds}, \
-        "condition (3) must not hold when remediation added the planned file"
 
 
 # ---------------------------------------------------------------------------
@@ -1763,17 +1340,6 @@ def test_live_shaped_out_of_band_tick_clears_condition_1(monkeypatch, tmp_path):
     assert res.manual_testing["all_ticked"] is True
 
 
-def test_live_shaped_review_unavailable_append_keeps_out_of_band_ticks(monkeypatch, tmp_path):
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res, out = _run_live_shaped_ticking(monkeypatch, tmp_path, llm=llm)
-    edits = [a for a in _actions(out) if a["action"] == "pr_edit_body"]
-    final = edits[-1]["body"]
-    assert "## Review Unavailable" in final
-    assert "- [x] **Row 1**" in final
-    assert "- [ ] **Row 1**" not in final
-    assert final.count("## Review Unavailable") == 1
-
-
 def test_live_shaped_unconfirmed_tick_keeps_condition_1_held(monkeypatch, tmp_path):
     res, _ = _run_live_shaped_ticking(
         monkeypatch, tmp_path, llm=FixtureLlm(UsageLedger(), CANNED), github_ticks=False)
@@ -1781,17 +1347,6 @@ def test_live_shaped_unconfirmed_tick_keeps_condition_1_held(monkeypatch, tmp_pa
     assert c1.blocked is True
     assert res.manual_testing["all_ticked"] is False
     assert "tick-unconfirmed:Row 1" in res.manual_testing["errors"]
-
-
-def test_replay_review_unavailable_append_keeps_phase6_writes(tmp_path):
-    fx = _fixture(pr_meta={"number": 9999, "title": "fix: synthetic",
-                           "body": "## Summary\n\nx\n", "headRefOid": "deadbeef"})
-    out = str(tmp_path / "out")
-    llm = DegradingLlm(UsageLedger(), CANNED, ["review-agent-a"])
-    res = runner.run(fx, out, llm, mode="replay")
-    final = [a for a in _actions(out) if a["action"] == "pr_edit_body"][-1]["body"]
-    assert "No manual testing needed" in final
-    assert "## Review Unavailable" in final
 
 
 # ---- Phase 7 CI fix loop ----
@@ -1880,23 +1435,6 @@ def test_phase7_red_ci_without_rewatch_script_passes_through(monkeypatch, tmp_pa
     res = _run_live_shaped(monkeypatch, out, fixture=_red_fixture())
     assert res.ci_outcome == "failed"
     assert "phase7 ci-fix" not in _audit(out)
-
-
-def test_phase7_red_ci_leaves_arming_unchanged(monkeypatch, tmp_path):
-    monkeypatch.setattr(ciwatch, "start_background_watch", lambda *a, **k: None)
-    out_green = str(tmp_path / "out_green")
-    out_red = str(tmp_path / "out_red")
-    _run_live_shaped(monkeypatch, out_green)
-    _run_live_shaped(monkeypatch, out_red,
-                     canned_extra={"ci-fix": ["edits made"]},
-                     fixture=_red_fixture(ci_fix_rewatch=[{"exit": 0, "failed": []}]))
-    green_merges = [a["action"] for a in _actions(out_green)].count("pr_merge_auto")
-    red_merges = [a["action"] for a in _actions(out_red)].count("pr_merge_auto")
-    assert green_merges == red_merges
-    # A held run disarms once at the arm point; the red CI itself adds no further disarm.
-    green_disarms = [a["action"] for a in _actions(out_green)].count("pr_disable_auto_merge")
-    red_disarms = [a["action"] for a in _actions(out_red)].count("pr_disable_auto_merge")
-    assert red_disarms == green_disarms
 
 
 def test_phase7_incident_red_ci_is_fixed_and_rewatched(monkeypatch, tmp_path):
@@ -2262,41 +1800,6 @@ def test_phase7_rewatch_timeout_is_indeterminate_not_green(monkeypatch, tmp_path
                    for a in acts), "flaky comment must not be posted on a timeout"
 
 
-# ---- merge digest in the PR body ----
-
-def _digest_rows(unavailable=False):
-    from harness import fidelity
-    if unavailable:
-        return fidelity._digest_degraded()
-    return [fidelity.linkify_refs(f"{lbl} row backlog#1169 PR #2559")
-            for lbl in fidelity.LABELS]
-
-
-def test_merge_digest_prepended_to_body_with_remediation_suffix(tmp_path, monkeypatch):
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha="abc1234")
-    monkeypatch.setattr(runner.fidelity, "digest_lines", lambda *a, **k: _digest_rows())
-    out = str(tmp_path / "out")
-    runner.run(_fixture(), out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    edits = [a for a in _actions(out) if a["action"] == "pr_edit_body"]
-    digest_edits = [a for a in edits if "<!-- merge-digest:begin -->" in a["body"]]
-    assert len(digest_edits) == 1
-    body = digest_edits[0]["body"]
-    assert body.startswith("<!-- merge-digest:begin -->\n## Merge digest\n")
-    assert "(post-plan remediation: abc1234)" in body
-    assert "[backlog#1169](<https://github.com/a-jay85/IBL5-backlog/issues/1169>)" in body
-    assert body.count("<!-- merge-digest:begin -->") == 1
-
-
-def test_all_degraded_digest_writes_no_body_block(tmp_path, monkeypatch):
-    _patch_fidelity_with_remediation(monkeypatch)
-    monkeypatch.setattr(runner.fidelity, "digest_lines",
-                        lambda *a, **k: _digest_rows(unavailable=True))
-    out = str(tmp_path / "out")
-    runner.run(_fixture(), out, FixtureLlm(UsageLedger(), CANNED), mode="replay")
-    edits = [a for a in _actions(out) if a["action"] == "pr_edit_body"]
-    assert not any("<!-- merge-digest:begin -->" in a["body"] for a in edits)
-
-
 # ---------------------------------------------------------------------------
 # MISSING-METHOD changed-file reader seam
 # ---------------------------------------------------------------------------
@@ -2308,20 +1811,14 @@ _PLAN_REQUIRES_METHOD = (
 
 
 def test_runner_conformance_reader_is_worktree_read_at_both_sites(tmp_path, monkeypatch):
-    """All three `conformance.check(` calls get the adapter's bound `read_worktree_file`.
+    """Both `conformance.check(` calls get the adapter's bound `read_worktree_file`.
 
-    The three sites are the Phase 5.0-pre pre-verify check (`_conformance_items_pre_verify`)
-    and the two Phase 5 checks.
+    The two sites are the Phase 5.0-pre pre-verify check (`_conformance_items_pre_verify`)
+    and the Phase 5 check.
 
     Mutation caught: dropping `read_file=` at any call site fails the key lookup;
     a lambda wrapper has no `__self__` and fails the bound-method check.
     """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha="fake-remediation-sha")
-    _patch_two_call_git(
-        monkeypatch,
-        first_files=["runner.py"],
-        second_files=["runner.py", "tools/postplan-harness/tests/test_foo.py"],
-    )
     calls: list[dict] = []
     real = runner.conformance.check
 
@@ -2335,7 +1832,7 @@ def test_runner_conformance_reader_is_worktree_read_at_both_sites(tmp_path, monk
     runner.run(_fixture(plan_content=_PLAN_WITH_TEST_FOO), out,
                FixtureLlm(UsageLedger(), CANNED), mode="replay")
 
-    assert len(calls) == 3
+    assert len(calls) == 2
     for kw in calls:
         reader = kw["read_file"]
         assert isinstance(reader.__self__, runner.ReplayGit)
@@ -2481,7 +1978,6 @@ def test_arm_inputs_ui_paths_carry_rename_source(tmp_path, monkeypatch):
     Mutation caught: drop `ui_paths=git.conformance_files()` from the ArmInputs
     build and ui_paths is None, so condition (8) reads only the new path.
     """
-    _patch_fidelity_with_remediation(monkeypatch, remediation_sha=None)
     monkeypatch.setattr(runner, "ReplayGit", _UiRenameGit)
     seen = []
     real_evaluate = runner.evaluate

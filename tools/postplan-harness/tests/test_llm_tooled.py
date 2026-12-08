@@ -77,13 +77,13 @@ def _cli(tmp_path):
 
 def test_tooled_argv_is_bounded_and_narrowed():
     argv = _tooled_argv(
-        "opus", agent="pr-ready-phase6", allowed_tools=("Read", "Grep", "Glob"),
+        "opus", agent="pr-slim-reviewer", allowed_tools=("Read", "Grep", "Glob"),
         denied_tools=("Bash", "Agent", "Edit"), add_dirs=("/tmp/wt",),
         append_system_prompt=None, setting_sources="user,project",
         max_turns=TOOLED_MAX_TURNS,
     )
     joined = " ".join(argv)
-    assert "--agent" in argv and "pr-ready-phase6" in argv
+    assert "--agent" in argv and "pr-slim-reviewer" in argv
     assert "--model" not in argv          # the def's own pin must win
     assert "--allowedTools" in argv
     assert argv[argv.index("--permission-prompts") + 1] == "none"
@@ -288,7 +288,7 @@ def test_ledger_records_usage_and_duration(shim, tmp_path):
 def test_fixture_tooled_records_argv_and_serves_canned():
     fx = FixtureLlm(UsageLedger(), {"fidelity": "VERDICT: PASS"})
     out = fx.call_tooled("fidelity", "opus", "p", cwd="/tmp",
-                         allowed_tools=("Read",), agent="pr-ready-phase6")
+                         allowed_tools=("Read",), agent="pr-slim-reviewer")
     assert out == "VERDICT: PASS"
     purpose, argv = fx.tooled_argvs[0]
     assert purpose == "fidelity"
@@ -382,7 +382,7 @@ def test_error_envelope_records_ledger_once(shim, tmp_path, monkeypatch):
 
 def _bounded_argv(**extra):
     return _tooled_argv(
-        "opus", agent="pr-ready-phase6", allowed_tools=("Read", "Grep", "Glob"),
+        "opus", agent="pr-slim-reviewer", allowed_tools=("Read", "Grep", "Glob"),
         denied_tools=("Bash", "Agent", "Edit"), add_dirs=("/tmp/wt",),
         append_system_prompt=None, setting_sources="user,project",
         max_turns=TOOLED_MAX_TURNS, **extra,

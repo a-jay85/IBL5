@@ -15,8 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness import fidelity
 from harness.adapters import ghad
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.armable import (ArmInputs, conflict_flag_path, evaluate,
-                             select_fidelity_verdict)
+from harness.armable import ArmInputs, conflict_flag_path, evaluate
 from harness.state import Classification
 
 BODY_CLEARED = "## Summary\nx\n\n## Manual Testing\n\nNo manual testing needed — covered.\n"
@@ -26,66 +25,17 @@ STALE = "b" * 40
 
 def inputs(**kw):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), findings=[], unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
+                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, current_tree=TREE,
-                merge_danger_state="TWO-WAY", removed_guards_holds=[])
+                merge_danger_state="TWO-WAY")
     base.update(kw)
     return ArmInputs(**base)
 
 
 def _held(d):
     return {c.number for c in d.holds}
-
-
-# --- condition (12) parity mirror ---------------------------------------------
-
-@pytest.mark.parametrize("name,v1,v2,tree2,arms", [
-    ("v2-fresh-ready-over-v1-not-ready", "NOT READY", "READY", TREE, True),
-    ("v2-fresh-not-ready-over-v1-ready", "READY", "NOT READY", TREE, False),
-    ("v2-stale-tree-v1-not-ready", "NOT READY", "READY", STALE, False),
-    ("v2-empty-falls-back-to-v1-ready", "READY", "", TREE, True),
-    ("v2-no-reviewed-tree-falls-back-to-v1-ready", "READY", "READY", None, True),
-    ("no-verdict-file-at-all", None, None, None, False),
-    ("v2-fresh-ready-with-notes", "NOT READY", "READY WITH NOTES", TREE, True),
-])
-def test_condition_12_parity_with_the_shell_oracle(name, v1, v2, tree2, arms):
-    d = evaluate(inputs(fidelity_verdict=v1, fidelity_verdict_2=v2, fidelity_tree_2=tree2))
-    assert d.armed is arms, name
-    if not arms:
-        assert 12 in _held(d), name
-
-
-def test_selected_source_is_named_in_the_reason():
-    d = evaluate(inputs(fidelity_verdict="READY", fidelity_verdict_2="NOT READY",
-                        fidelity_tree_2=TREE))
-    reason = [c.reason for c in d.holds if c.number == 12][0]
-    assert "source: verdict-2" in reason
-    d2 = evaluate(inputs(fidelity_verdict="NOT READY", fidelity_verdict_2=None))
-    assert "source: verdict-1" in [c.reason for c in d2.holds if c.number == 12][0]
-
-
-def test_verdict_1_is_not_tree_gated():
-    """Phase 6 commits between 5.5 and 6.5, so gating v1 would block every PR today."""
-    assert select_fidelity_verdict("READY", None, None, TREE) == ("READY", "verdict-1")
-    assert select_fidelity_verdict("READY", None, None, STALE) == ("READY", "verdict-1")
-
-
-def test_head_moved_after_review_holds_12():
-    d = evaluate(inputs(fidelity_verdict="NOT READY", fidelity_verdict_2="READY",
-                        fidelity_tree_2=TREE, current_tree=STALE))
-    assert not d.armed and 12 in _held(d)
-
-
-def test_reviewed_tree_with_trailing_prose_is_stale(tmp_path):
-    p = tmp_path / "verdict-2.md"
-    p.write_text(f"READY\nREVIEWED_TREE={TREE} (re-reviewed)\n")
-    tree2 = fidelity.read_reviewed_tree(str(p))
-    assert tree2 is None
-    d = evaluate(inputs(fidelity_verdict="READY", fidelity_verdict_2="NOT READY",
-                        fidelity_tree_2=tree2))
-    assert d.armed          # v2 is stale -> falls back to the READY v1
 
 
 # --- condition (11) -----------------------------------------------------------
@@ -140,12 +90,11 @@ def test_condition_11_unscored_hold_is_additive_with_8():
     assert not evaluate(inputs(pr_title="feat: x", classification=Classification(files=["ibl5/design/input.css"]), unresolved_findings=[])).armed
 
 
-def test_conditions_11_and_12_are_additive():
+def test_condition_11_is_additive():
     feat = inputs(pr_title="feat: shiny new GM power", classification=Classification(files=["ibl5/design/input.css"]))
     assert _held(evaluate(feat)) == {8}
-    both = inputs(pr_title="feat: shiny new GM power", classification=Classification(files=["ibl5/design/input.css"]), unresolved_findings=None,
-                  fidelity_verdict=None)
-    assert _held(evaluate(both)) == {8, 11, 12}
+    both = inputs(pr_title="feat: shiny new GM power", classification=Classification(files=["ibl5/design/input.css"]), unresolved_findings=None)
+    assert _held(evaluate(both)) == {8, 11}
     # a clear (11) cannot release the hold (8) raised
     assert not evaluate(inputs(pr_title="feat: x", classification=Classification(files=["ibl5/design/input.css"]), unresolved_findings=[])).armed
 
@@ -276,24 +225,12 @@ def test_conflict_flag_key_matches_bash(branch):
 
 def test_condition_14_is_additive():
     assert not evaluate(inputs(conflict_resolved=True)).armed
-    # a fresh NOT READY still blocks on (12) even with the flag clear
-    d = evaluate(inputs(conflict_resolved=False, fidelity_verdict="NOT READY"))
-    assert not d.armed and 12 in _held(d)
-
-
-def test_preexisting_finding_in_memory_and_clean_threads_arms():
-    """Mutation: revert the condition-(2) label filter => held on 2, fails."""
-    from harness.state import Finding
-    f = Finding("code-review", "A", "f.php", 1, "x", 85, label="pre-existing")
-    d = evaluate(inputs(findings=[f], unresolved_findings=[]))
-    assert d.armed
-    assert 11 not in _held(d)
+    # a clear flag arms
+    assert evaluate(inputs(conflict_resolved=False)).armed
 
 
 def test_condition_11_still_holds_on_label_token_from_shell():
     """The (11) grader never parses labels: any shell token still holds."""
-    from harness.state import Finding
-    f = Finding("code-review", "A", "f.php", 1, "x", 85, label="pre-existing")
-    d = evaluate(inputs(findings=[f], unresolved_findings=["unresolved-finding:85"]))
+    d = evaluate(inputs(unresolved_findings=["unresolved-finding:85"]))
     assert 11 in _held(d)
     assert not d.armed

@@ -1,6 +1,6 @@
 ---
-description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; a Removed guards block lists every flagged guard removal with a one-line reason; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
-last_verified: 2026-12-01
+description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
+last_verified: 2026-12-07
 ---
 
 # PR Body Claims
@@ -121,13 +121,13 @@ Every such claim carries its evidence inline, in one of two forms:
 
 If you cannot produce the evidence, drop the claim. Describe what the PR changes, and name the command a reviewer runs after merge to confirm the state: "After merge, `launchctl list | grep <label>` shows the job." A present-tense external-state claim with no evidence is a fabricated claim, and the reviewer treats it as one.
 
-A step the owner takes after merge is a ## After merge row, never prose. The harness copies the plan's rows into the body. When the skill engine writes the body itself, copy the plan's ## After merge section verbatim through <!-- after-merge:end -->, and write manual in place of any auto:mac tag whose step script is absent from the worktree. A row whose only action is editing files under ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/memory/ takes [auto:mac agent-row] and names that path; other judgment rows stay [manual]. bin/check-post-merge-recipe fails a body that asks for an after-merge step and carries no row.
+A step the owner takes after merge is a ## After merge row, never prose. The harness copies the plan's rows into the body. When the skill engine writes the body itself, copy the plan's ## After merge section verbatim through <!-- after-merge:end -->, and write manual in place of any auto:mac tag whose step script is absent from the worktree. A row is [auto:mac agent-row], done by a headless Opus session, unless it needs the owner (a taste or preference call, money, an outside login, a physical action); those take [manual]. bin/check-post-merge-recipe fails a body that asks for an after-merge step and carries no row.
 
 This rule has no mechanical check. The claims it covers are free-form prose, and the same phrases appear in design descriptions and quoted plans, so a pattern match would flag too many honest lines. The diff is the record of which files changed, so never list changed files by hand. The `<!-- merge-digest:begin -->` block at the top of the body is runner-owned: it mirrors the sticky verdict, so never edit it by hand.
 
 ## Unseen-count rule
 
-The harness's pr-copy call writes no exact count (tests, cases, call sites, files, functions, rows) that its input packet does not show, and it claims only what the diff shows. When the number is not in front of it, it describes the change in words. The Phase 5.5 fidelity review's check 4 is the body-vs-diff gate for every count that reaches the body. `body_numbers.py` still corrects file, line, migration and ADR numbers and adds the test-count note described below.
+The harness's pr-copy call writes no exact count (tests, cases, call sites, files, functions, rows) that its input packet does not show, and it claims only what the diff shows. When the number is not in front of it, it describes the change in words. The slim review seat (ADR-0328) reads the body beside the diff and flags a count the diff contradicts. `body_numbers.py` still corrects file, line, migration and ADR numbers and adds the test-count note described below.
 
 **Headless.** Applies: the prompt rule runs on every harness pr-copy call.
 
@@ -135,7 +135,7 @@ The harness's pr-copy call writes no exact count (tests, cases, call sites, file
 
 A PR body names the edited items and states no count of them. Do not write how many existing assertions, tests, cases, checks, call sites, files or lines a change updated, changed or added, even when the diff shows every one of them. A hand tally of visible edits is still a hand tally. Write `updates the run_ln ordering, R-10 wording and L-7 probe assertions` in place of `two existing assertions were updated`. A number that is the subject of the change stays allowed: a threshold value the diff sets, or a row count from a query the plan asks for.
 
-This rule narrows the Unseen-count rule above, which allows a count the packet shows. It leaves the Test-count claims rule below intact: a count of tests added, copied from a runner summary line or a diff grep and placed beside its one backticked test file, is a measurement and stays legal. Check 4 of the Phase 5.5 fidelity review keeps blocking a count the diff contradicts.
+This rule narrows the Unseen-count rule above, which allows a count the packet shows. It leaves the Test-count claims rule below intact: a count of tests added, copied from a runner summary line or a diff grep and placed beside its one backticked test file, is a measurement and stays legal. The slim review seat still flags a count the diff contradicts.
 
 The harness enforces both halves. The pr-copy prompt's `EDIT COUNTS:` clause carries the rule. `strip_edit_counts` in `body_numbers.py` then drops the number from a plural count of modified items outside the protected blocks, so `Two existing assertions were updated` becomes `Existing assertions were updated`. It leaves counts of added items, files and lines to the grounded checks. It only drops a number in two positions, and it reads a hard-wrapped line together with the lines before it. The first is `_SENTENCE_START`: the number opens the text, a bullet or numbered item, or follows `.`, `!`, `?` or `:` and whitespace. Punctuation after a number label does not count, and neither does a period after a token of up to three letters or a listed longer abbreviation, so `Row 3: two tests were updated` and `No. 2 tests were updated` stay as written. A lowercase number word after `.`, `!` or `?` also stays. The second is after `and`, `but`, `the`, `these` or `those` when that word opens a clause, meaning it follows a sentence start, `,` or `;`. Any other position keeps the number, so `Just two tests were changed`, `Two out of the 3 tests were updated`, `All but two tests were changed` and `Phases 4 and 5 checks were updated` stay as written. Text inside a code span, a fenced block (backtick or `~~~`), double quotes, a blockquote line (a line that starts with `>`) or an HTML comment also stays, and so does a number of four or more digits. The prompt clause still applies to those sentences.
 
@@ -187,40 +187,21 @@ A backup table plus an undo script does not make a change two-way when reverting
 
 Either of these triggers adds the Self-governing segment and leaves the Door alone:
 
-- Self-governing merge machinery. A diff touching a path in `_ARMING_PATHS` in `harness/gate_backtest.py`. The tuple names the files that decide or perform auto-merge arming: the arming conditions (`harness/armable.py`, `bin/lib/pr-armable.sh`, `harness/labels.py`), the second-review seat, the fidelity and plan parsers, the two signoff classifiers, the merge-danger floor and its helpers (`harness/merge_danger.py`, `harness/workflow_scope.py`, `harness/external_scope.py`, `harness/sql_comments.py`, `harness/rebuildable.py`, `harness/arming_replay.py`, `harness/gate_backtest.py`), and the re-arm path (`bin/text-hold-recheck` and its two workflows). `tests/test_arming_paths_drift.py` fails when `armable.py` or `merge_danger.py` imports a harness module missing from both the tuple and its helper allowlist. This is the bootstrap hazard.
+- Self-governing merge machinery. A diff touching a path in `_ARMING_PATHS` in `harness/gate_backtest.py`. The tuple names the files that decide or perform auto-merge arming: the arming conditions (`harness/armable.py`, `bin/lib/pr-armable.sh`, `harness/labels.py`), the second-review seat, the plan parsers, the two signoff classifiers, the merge-danger floor and its helpers (`harness/merge_danger.py`, `harness/workflow_scope.py`, `harness/external_scope.py`, `harness/sql_comments.py`, `harness/rebuildable.py`, `harness/arming_replay.py`, `harness/gate_backtest.py`), and the re-arm path (`bin/text-hold-recheck` and its two workflows). `tests/test_arming_paths_drift.py` fails when `armable.py` or `merge_danger.py` imports a harness module missing from both the tuple and its helper allowlist. This is the bootstrap hazard.
   When every arming-path trigger is a Python file under `harness/`, the arming replay (ADR-0246) drops the segment if no corpus decision loosens, and the Why leads with `replay cleared arming-path (…)`, `replay kept arming-path (…)`, or `replay not run (…)`.
 - Gate removal. Any `detect_gate_changes` result whose state is `removed`: a deleted `bin/check-*`, lib gate, CI workflow, or arming path.
 
 An LLM cannot add the segment in Phase 2. A human may add it in a later phase, and nobody may remove a mechanical one.
 
-An edited `bin/check-*`, `bin/lib/*`, or `.github/workflows/*.yml` stays two-way with `Blast radius: site-wide`. Condition (17) gate-backtest already holds the edits that flip past verdicts. On the 100 newest merged PRs (2026-10-11), these triggers hold 2 of 100 from paths alone: #3050 one-way for an edit under `.github/actions/notify-discord/`, and #3114 Self-governing for an arming path. #3058 edited only workflow send lines, so it now derives two-way. Treating every gate edit as one-way would have marked 38 of 100. That count takes any PR touching `.github/workflows/`, `bin/check-*`, `bin/lib/`, `.claude/hooks/` (example), or `tools/postplan-harness/harness/`.
+An edited `bin/check-*`, `bin/lib/*`, or `.github/workflows/*.yml` stays two-way with `Blast radius: site-wide`. On the 100 newest merged PRs (2026-10-11), these triggers marked 2 of 100 from paths alone: #3050 one-way for an edit under `.github/actions/notify-discord/`, and #3114 Self-governing for an arming path. #3058 edited only workflow send lines, so it now derives two-way. Treating every gate edit as one-way would have marked 38 of 100. That count takes any PR touching `.github/workflows/`, `bin/check-*`, `bin/lib/`, `.claude/hooks/` (example), or `tools/postplan-harness/harness/`.
 
 Blast radius is a mechanical floor too. The LLM or a human may widen it and never narrow it. It is `external` when a prod-external or notification trigger hit. It is `site-wide` when any gate, migration, workflow, arming path, `ibl5/.htaccess`, `ibl5/router.php`, or `ibl5/composer.json` changed. It is `localized` when at most 3 files changed and all share one parent directory. It is `module` when every path shares one module root: `ibl5/classes/<X>`, `ibl5/modules/<X>`, `tools/<X>`, or else the first path component. Anything else is `site-wide`.
 
-Phase 6.5 condition (18) refuses to arm when `Door: one-way`, when the line carries the Self-governing segment, when the line is missing or malformed, or when the body cannot be read. Its state names `ONE-WAY` when both signals are present. The merge digest DM opens a one-way merge with a `!! ONE-WAY DOOR` line and a Self-governing merge with a `!! SELF-GOVERNING: owner sign-off required` line. It shortens the DM for any other two-way localized merge. Review depth reads `deep` for any line carrying `Self-governing:`. The harness body check marks a body without one well-formed line as degraded, which also holds arming.
+The merge-danger line is advisory and holds nothing: Phase 6.5 reads it only to word the verdict. The merge digest DM opens a one-way merge with a `!! ONE-WAY DOOR` line and a Self-governing merge with a `!! SELF-GOVERNING: owner sign-off required` line. It shortens the DM for any other two-way localized merge. Review depth reads `deep` for any line carrying `Self-governing:`. The harness body check marks a body without one well-formed line as degraded.
 
 Trigger: backlog#1438.
 
 **Headless.** Applies: yes. The line is injected and validated mechanically; the only LLM input is the Why text.
-
-## Removed guards rule
-
-When `bin/lib/deleted-guards` flags a guard the diff removes (a `try`/`catch`, an `*_exists` check, a lock, an early null return, a shell `command -v`/`flock`/`|| true`/`trap`/`set -e`, a Python `try`/`isinstance`/`is None` return), the body carries one marker-delimited block:
-
-```
-<!-- removed-guards:begin -->
-## Removed guards
-The deleted-guard check flagged these removals. Each needs a one-line reason, or auto-merge holds.
-- `<kind>@<path>#<hash8>` — Reason: <one line>
-  removed: `<normalized removed line>`
-<!-- removed-guards:end -->
-```
-
-The key is `<kind>@<path>#<first 8 hex of sha1(normalized line)>`, copied from the detector output. A Reason is substantive at 15 or more characters after trimming, and is never `none`, `n/a`, `tbd`, `todo`, `unknown`, `no reason`, all dashes, all dots, or a `<...>` placeholder. A key with no reason renders `<one-line reason required>`, which fails that test. The impl session writes reasons to `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`, one `<key>\t<reason>` per line, and the body render reads them from there. A removal named in the plan's `### Intended removals` prints as `INTENDED` and needs no body bullet.
-
-Phase 6.5 condition (20) re-runs the detector on the realized diff at arm time and checks every flagged key against this block, so deleting the block holds the PR (`UNLISTED`). An unjustified key, an unbalanced or duplicated marker pair, a detector error, or an unreadable body also holds.
-
-**Headless.** Applies: yes. The block is rendered mechanically; the only LLM input is each Reason.
 
 ## How to revert rule
 
@@ -307,16 +288,6 @@ A `## Declared scope` section lists paths this PR edits on purpose that the plan
 ```
 
 The extraction is section-bounded. It starts at the `## Declared scope` heading and stops at the next `## ` heading, so a path mentioned elsewhere in the PR body dismisses nothing. Generated marker spans (`<!-- files-changed:begin -->` through `<!-- files-changed:end -->`, and every other `<!-- name:begin -->` / `<!-- name:end -->` pair) are stripped before the section is read, so the generated block never declares anything, even when it sits under this heading. Write a reason on each bullet for the reviewer; the check reads only the path.
-
-### Kept unplanned changes (runner-written)
-
-Phase 5.5 writes this block when it keeps a change that the fidelity reviewer tagged `[unplanned-scope]` and that no post-plan fix commit introduced. It is delimited by `<!-- kept-unplanned:begin -->` and `<!-- kept-unplanned:end -->` and carries its own `## Kept unplanned changes` heading, one bullet per kept change: the behavior first, then the paths. Never move these bullets under `## Declared scope`. That section is the author's path list, and `bin/lib/plan-scope-conformance` treats every path in it as declared. Never hand-edit the block. To veto a kept change, revert it and let the next run drop the block.
-
-An entry turns a `NOT READY` verdict into `READY` (or `READY WITH NOTES` when the review has notes) only when two things hold. The reviewer's finding quotes the owner as `owner: "..."`, and that quote appears in the verified `~/claude-plans/_intent/<branch>.md` payload. A hand-edited block alone changes nothing. To qualify a plan-driven run, go to the session where the owner asked for the extra change. Run `bin/capture-intent --list`, then `bin/capture-intent <indices>` on those turns, before you fire `bin/post-plan-now`. Without that file the verdict stays `NOT READY`. The sticky lists each qualifying item under `### Kept new scope (you asked for this)` with the owner's quoted words.
-
-## Unplanned change reasons
-
-When the runner lists unplanned paths in the pr-copy prompt, write a `## Unplanned change reasons` section with one bullet per path: a backticked path, a colon, and one line on why this branch changes it. The runner moves each reason onto that path's bullet in `## Unplanned changes` and removes the section. A path with no reason shows `(no reason given)`. The scope check reads only `## Declared scope`, so a reason here never clears a note. Never put these reasons under `## Declared scope`. That section silences the note for every path it names.
 
 ## Owner request
 

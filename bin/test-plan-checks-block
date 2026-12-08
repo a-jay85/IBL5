@@ -873,7 +873,7 @@ end_case
 
 # Every readiness marker ci_stacks_ready reads must be set by a step in the
 # Plan checks workflow, or its rows fail on every CI run.
-workflow_sets() { grep -qF -- "echo $1=1" "$REPO_ROOT/.github/workflows/plan-checks.yml"; }
+workflow_sets() { grep -qF -- "echo $1=1" "$REPO_ROOT/.github/workflows/plan-checks.yml"; }  # wiring-match-ok: greps an output-flag echo
 start_case case_ready_markers_wired
 MARKERS=$(sed -n '/^ci_stacks_ready()/,/^}/p' "$REPO_ROOT/bin/lib/plan-checks-block" | grep -oE 'IBL_CI_[A-Z]+_READY' | sort -u)
 chk "ci_stacks_ready names at least one marker" test -n "$MARKERS"
@@ -1161,7 +1161,7 @@ LOCAL	-	seq 3 | xargs env PATH=x actionlint x.yml
 CI	none	seq 3 | xargs -I{} env X=1 grep -c actionlint x.yml
 LOCAL	-	seq 1 | xargs -i{} php x.php https://iblhoops.net/ibl5/
 LOCAL	-	seq 1 | xargs -I{} env X=1 bunx x https://iblhoops.net/ibl5/
-CI	none	test "$(command grep -l -E '^description: .{1,200}$' .claude/agents/automouse-delegate.md .claude/agents/pr-ready-phase6.md .claude/agents/pr-second-reviewer.md .claude/agents/plan-architect.md .claude/agents/plan-architect-sonnet.md .claude/agents/plan-architect-xhigh.md | wc -l)" -eq 6
+CI	none	test "$(command grep -l -E '^description: .{1,200}$' .claude/agents/automouse-delegate.md .claude/agents/pr-slim-reviewer.md .claude/agents/plan-architect.md .claude/agents/plan-architect-sonnet.md .claude/agents/plan-architect-xhigh.md | wc -l)" -eq 5
 CI	none	test "$(git diff --name-only origin/master | sort | tr '\
 CI	none	test "$(grep -c -F 'When you cannot tell which, write' .claude/skills/plan/_validate-and-write.md)" = 0 && grep -q -F 'When a golden fits neither list, write' .claude/skills/plan/_validate-and-write.md
 LOCAL	-	docker exec php-base php -v

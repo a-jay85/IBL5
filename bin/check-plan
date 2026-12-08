@@ -289,6 +289,20 @@
 #                              with `## Executable Mutations` present, every
 #                              post-impl CLI row needs a block or a
 #                              (mutation-prose: <reason ≥15>) tag (ADR-0199).
+#   PT Parser tool naming    — WARN only (first rollout). A ## Phase/Step
+#                              section (heading included, fences stripped)
+#                              that matches a shell/argv/secret parser trigger
+#                              (shell lexer, argv parser, quote-aware, dequote,
+#                              quote-removal, quoting gaps, xargs patterns,
+#                              secret detector/redactor, or a cited hand-rolled
+#                              parser file: bin/check-claude-cli-invocation,
+#                              external_scope.py) must name a tool (shlex,
+#                              getopt, argparse, gitleaks, shfmt, bashlex,
+#                              detect-secrets, trufflehog) or carry a line
+#                              opening **Parser tool:** <tool> or
+#                              **No standard tool:** <reason ≥15>.
+#                              --print-parser-tool-hits <plan> prints the hits
+#                              and exits before every other gate.
 #
 # Deliberately NOT linted (kept as /plan Opus judgment): tests-woven-inline,
 # production-comparison classification, test-file-path presence, negative-path
@@ -349,6 +363,53 @@ set -u
 # false-positives as a missing method).
 export LC_ALL=C
 
+# [PT] parser-tool scan. Prints "<phase heading>\t<trigger>" for each
+# ## Phase/Step section whose prose (heading included, fences stripped)
+# matches a shell/argv/secret parser trigger and names no tool.
+# Lowercased input + [^a-z0-9_] boundaries keep it portable across BSD awk,
+# gawk and mawk (no \b, no (?i), no POSIX classes needed).
+pt_scan() {
+    awk '
+    function fence_ticks(s,   t) {
+        if (match(s, /^[ \t]*`+/)) {
+            t = substr(s, RSTART, RLENGTH); gsub(/[^`]/, "", t); return length(t)
+        }
+        return 0
+    }
+    function flush() {
+        if (head != "" && trig != "" && !ok) {
+            sub(/^[^A-Za-z0-9_]+/, "", trig); sub(/[^A-Za-z0-9_]+$/, "", trig)
+            printf "%s\t%s\n", head, trig
+        }
+        head = ""; trig = ""; ok = 0
+    }
+    BEGIN {
+        in_fence = 0; fence_len = 0; head = ""; trig = ""; ok = 0
+        B = "(^|[^a-z0-9_])"; E = "([^a-z0-9_]|$)"
+        STRONG = B "((shell|bash|command|argv|cli|flag|option)[- ](lexer|lexing|tokenizer|tokeniser|parser|scanner|splitter)s?|quote[- ]aware|dequot[a-z]*|quote[- ]removal|quoting gaps?|bypass spellings?|xargs (patterns?|forms?|regex(es)?|fragments?)|(secret|credential|api[- ]key)s?[- ](detector|scanner|redactor|redaction)s?)" E
+        REG = "(bin/check-claude-cli-invocation|" B "external_scope[.]py)" E
+        TOOL = B "(shlex|getopts?|argparse|gitleaks|shfmt|bashlex|detect-secrets|trufflehog)" E
+    }
+    {
+        n = fence_ticks($0)
+        # A closing fence is backticks-only AND at least as long as the opener.
+        if (in_fence) { if (n >= fence_len && $0 ~ /^[ \t]*`+[ \t]*$/) { in_fence = 0; fence_len = 0 }; next }
+        if (n >= 3)   { in_fence = 1; fence_len = n; next }
+    }
+    /^## / { flush(); if ($0 ~ /^## (Phase|Step) [0-9]/) head = $0 }
+    head == "" { next }
+    {
+        l = tolower($0)
+        if (trig == "" && match(l, STRONG)) trig = substr($0, RSTART, RLENGTH)
+        if (trig == "" && match(l, REG)) trig = substr($0, RSTART, RLENGTH)
+        if (l ~ TOOL) ok = 1
+        if ($0 ~ /^\*\*Parser tool:\*\* [^ ]/) ok = 1
+        if ($0 ~ /^\*\*No standard tool:\*\* /) { r = $0; sub(/^\*\*No standard tool:\*\* */, "", r); if (length(r) >= 15) ok = 1 }
+    }
+    END { flush() }
+    ' "$1"
+}
+
 usage() {
     echo "Usage: bin/check-plan [--print-critical-files] [--require-must-preserve] [--draft] <plan-file>" >&2
 }
@@ -367,6 +428,9 @@ REQUIRE_MP=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --print-critical-files) CF_PRINT_ONLY=1; shift ;;
+        --print-parser-tool-hits)
+            if [ $# -lt 2 ] || [ ! -f "$2" ] || [ ! -r "$2" ]; then usage; exit 2; fi
+            pt_scan "$2"; exit 0 ;;
         --draft) DRAFT_MODE=1; shift ;;
         --require-must-preserve) REQUIRE_MP=1; shift ;;
         --require-must-preserve=*) usage; exit 2 ;;
@@ -1896,6 +1960,8 @@ _ab_cores() {
 # _ab_path_ok <path> <segment> <cores> — 0 when the named file can carry the
 # assertion: listed as a Critical Files change target, or on disk holding a
 # core. A bin/ file must also be wired in a workflow or noted wired in this PR.
+# shellcheck source=bin/lib/workflow-wiring.sh
+. "$SCRIPT_DIR/lib/workflow-wiring.sh"
 _ab_path_ok() {
     _abp_p="${1#./}"; _abp_f="$REPO_ROOT/$_abp_p"
     case "$_abp_p" in
@@ -1903,11 +1969,10 @@ _ab_path_ok() {
         bin/*)
             case "$2" in
                 *'(wired in this PR)'*) : ;;
-                # Whole-token match with gate [BX]'s left boundary: any path
-                # prefix ending in `/` is allowed (`./`, `../`,
-                # `$GITHUB_WORKSPACE/`), but a longer script name is not.
-                *) _abp_re="$(sed 's/[.]/\\./g' <<< "$_abp_p")"
-                   grep -rqE -- "(^|[^A-Za-z0-9_.-])([^[:space:]\`]*/)?${_abp_re}([^A-Za-z0-9_.-]|\$)" "$REPO_ROOT/.github/workflows" 2>/dev/null || return 1 ;;
+                # Whole-token match through bin/lib/workflow-wiring.sh: ./, ../
+                # and $GITHUB_WORKSPACE/ prefixes count, a longer script name or
+                # another directory (an ibl5/ prefix on a root script) does not.
+                *) wiring_match "$REPO_ROOT" "$_abp_p" || return 1 ;;
             esac ;;
     esac
     grep -qxF -- "$_abp_p" <<< "$_ab_cf" && return 0
@@ -2288,7 +2353,7 @@ while IFS= read -r row; do
     cell="$(printf '%s' "$row" | awk -F'|' '{print $(NF-1)}')"
     case "$cell" in *'(one-shot)'*|*'(wired in this PR)'*) continue ;; esac
     for n in $(printf '%s' "$cell" | grep -oE 'bin/(test|check)-[A-Za-z0-9_.-]+'); do
-        grep -rqF "$n" "$GH_WF" 2>/dev/null && continue
+        wiring_match_matrix_token "$REPO_ROOT" "$n" "$GH_WF" && continue
         viol "[G] matrix row names $n but no .github/workflows/*.yml runs it — wire it (and list that workflow in ## Critical Files), or annotate it as a shell comment inside the backticks: \`cmd # (one-shot)\` or \`cmd # (wired in this PR)\` (a note after the closing backtick fails gate [V])"
     done
 done < "$MATRIX_FILE"
@@ -3277,6 +3342,12 @@ if [ "$_mp_rc" -eq 0 ] || [ "$_mp_rc" -eq 1 ]; then
 else
     viol "[MP] bin/lib/deleted-guards --lint-plan failed (exit $_mp_rc)"
 fi
+
+# Gate PT — parser-tool naming. Warn-only on first rollout (see header).
+while IFS=$'\t' read -r _pt_head _pt_trig; do
+    [ -n "$_pt_head" ] || continue
+    warn "WARN [PT] ${_pt_head#\#\# }: matched \"$_pt_trig\" (shell/argv/secret parser) and names no tool. Add a line '**Parser tool:** <shlex|getopt|argparse|gitleaks|shfmt --tojson|bashlex>' or '**No standard tool:** <reason, 15+ chars>' to the phase (.claude/skills/plan/_architect-contract.md § Name the parser tool)."
+done < <(pt_scan "$PLAN_FILE")
 
 # ---------------------------------------------------------------------------
 # Report.

@@ -20,10 +20,6 @@ from harness.adapters.ghad import RecordingGh
 from harness.adapters.llm import FixtureLlm
 from harness.adapters.gitad import ReplayGit
 from harness.state import HarnessError, RunResult, TerminalState, UsageLedger
-from test_fidelity_loop import (  # noqa: E402,F401  (git_shim is a fixture)
-    TREE_1, _Res as _FidelityRes, _cleanup as _fidelity_cleanup, _git as _fidelity_git,
-    _plan as _fidelity_plan, git_shim,
-)
 
 
 # ---------------------------------------------------------------------------
@@ -66,21 +62,21 @@ def _res():
 # ---------------------------------------------------------------------------
 
 def test_snapshot_is_taken_before_the_review_is_submitted():
-    """pre_posting_ids must be captured BEFORE the review worker is submitted.
+    """pre_posting_ids must be captured BEFORE the slim review seat runs.
 
     Mutation caught: moving the snapshot below the submit — the worker's posts
     could enter the snapshot and be treated as pre-existing threads.
     """
     src = _src()
     snapshot_pos = src.index("pre_posting_ids = gh.pr_thread_ids(pr)")
-    submit_pos = src.index("review_future = review_pool.submit(")
+    submit_pos = src.index("res.slim_review = slim_review.run(")
     assert snapshot_pos < submit_pos, (
-        "pre_posting_ids snapshot must appear before review_pool.submit"
+        "pre_posting_ids snapshot must appear before slim_review.run"
     )
 
 
 def test_ingestion_runs_after_snapshot_and_before_review_submit():
-    """Phase 4.5 must run after the snapshot and before the review worker starts.
+    """Phase 4.5 must run after the snapshot and before the slim review seat runs.
 
     Mutation caught: moving the call below the submit (the head could move under
     the worker's posts) or above the snapshot (the snapshot would miss nothing
@@ -89,14 +85,14 @@ def test_ingestion_runs_after_snapshot_and_before_review_submit():
     src = _src()
     s = src.index("pre_posting_ids = gh.pr_thread_ids(pr)")
     i = src.index("res.thread_ingestion = _run_thread_ingestion_phase(")
-    r = src.index("review_future = review_pool.submit(")
+    r = src.index("res.slim_review = slim_review.run(")
     assert s < i < r, (
-        "order must be snapshot, then _run_thread_ingestion_phase, then review_pool.submit"
+        "order must be snapshot, then _run_thread_ingestion_phase, then slim_review.run"
     )
 
 
 def test_fix_refreshes_head_and_meta_before_review_submit():
-    """A thread fix must refresh sha and PR meta before the review worker starts.
+    """A thread fix must refresh sha and PR meta before the slim review seat runs.
 
     Mutation caught: dropping the meta refresh; the review would checkpoint the
     pre-fix head as reviewed_head.
@@ -104,92 +100,17 @@ def test_fix_refreshes_head_and_meta_before_review_submit():
     src = _src()
     i = src.index("res.thread_ingestion = _run_thread_ingestion_phase(")
     j = src.index("if git.head() != head_before_45:")
-    r = src.index("review_future = review_pool.submit(")
-    assert i < j < r, "the head-refresh block must sit between Phase 4.5 and the submit"
+    r = src.index("res.slim_review = slim_review.run(")
+    assert i < j < r, "the head-refresh block must sit between Phase 4.5 and the slim review"
     refresh = src[j:r]
     assert "sha = git.head()" in refresh, "a thread fix must refresh sha"
     assert "gh.pr_meta()" in refresh, "a thread fix must refresh PR meta"
     assert "post-thread-fix" not in src, "the old post-thread-fix re-run block must be gone"
 
 
-def test_no_join_before_review_submit():
-    """No _join_review() call may precede the review submit.
-
-    Mutation caught: re-adding a join ahead of the worker, which serialises
-    Phase 4 and breaks the review/fidelity overlap.
-    """
-    src = _src()
-    r = src.index("review_future = review_pool.submit(")
-    assert src.find("_join_review()", 0, r) == -1, (
-        "_join_review() must not be called before review_pool.submit"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Behavioural tests
 # ---------------------------------------------------------------------------
-
-# ---- Phase 4.5b (same-run threads) source order ------------------------------------------
-
-def test_same_run_pass_runs_after_join_and_before_manual_testing():
-    src = _src()
-    j = src.index("_join_review()", src.index("before_remediation=_join_review"))
-    p = src.index("same_run_threads.run_same_run_pass(")
-    m = src.index("mt = manual_testing.run(")
-    assert j < p < m
-
-
-def test_same_run_pass_runs_after_remediation_conformance_rerun():
-    src = _src()
-    assert (src.index("phase5.0 conformance (post-remediation)")
-            < src.index("same_run_threads.run_same_run_pass("))
-
-
-def test_same_run_fix_rekeys_sha_and_reruns_conformance_before_arm():
-    src = _src()
-    p = src.index("same_run_threads.run_same_run_pass(")
-    assert (p < src.index("if git.head() != head_before_45b:")
-            < src.index("phase5.0 conformance (post-same-run-fix)")
-            < src.index("_repin_fidelity_after_same_run(llm")
-            < src.index("inputs = ArmInputs("))
-
-
-def test_same_run_block_assigns_sha():
-    """Phase 7 watches `sha`; a same-run fix commit must re-key it."""
-    src = _src()
-    start = src.index("if git.head() != head_before_45b:")
-    end = src.index("phase5.0 conformance (post-same-run-fix)")
-    # A real statement line: a commented-out `# sha = git.head()` must not satisfy this.
-    assert re.search(r"^\s+sha = git\.head\(\)\s*$", src[start:end], re.M)
-
-
-def test_same_run_prune_findings_runs_before_arm_inputs():
-    src = _src()
-    assert (src.index("same_run_threads.prune_findings(")
-            < src.index("inputs = ArmInputs("))
-
-
-def test_same_run_result_key_is_conditional():
-    src = _src()
-    cond = src.index('if sr.get("found") or sr.get("error"):')
-    assert src.index('res.thread_ingestion["same_run"] = sr') > cond
-    assert src[cond:].index('res.thread_ingestion["same_run"] = sr') < 80
-
-
-def test_same_run_wrapper_forwards_pre_ids_and_callables():
-    """Source-order fallback: no replay fixture reaches the block with a fake pass cheaply.
-
-    The call carries the pre-review snapshot, out_dir and log verbatim, and injects the
-    commit, push and delta-review callables.
-    """
-    src = _src()
-    start = src.index("same_run_threads.run_same_run_pass(")
-    end = src.index("review_delta=_delta_review)", start)
-    call = src[start:end]
-    assert "pr, pre_posting_ids, out_dir, log," in call
-    assert "commit=" in call and "push=" in call
-    assert end > start
-
 
 def test_phase45_swallows_non_gate_errors(tmp_path, monkeypatch):
     """A non-gate HarnessError must be swallowed and returned as an error dict.
@@ -488,16 +409,6 @@ def test_thread_ingestion_phase_opts_into_outdated_threads(tmp_path, monkeypatch
     assert seen["flag"] is True
 
 
-def test_same_run_pass_never_opts_into_outdated_threads():
-    """The same-run pass keeps the default: its candidates are threads this run posted."""
-    import inspect
-    from harness import same_run_threads
-    src = inspect.getsource(same_run_threads)
-    call = src[src.index("out = thread_ingestion.run_thread_ingestion("):src.index("except HarnessError", src.index("out = thread_ingestion.run_thread_ingestion("))]
-    assert "include_outdated" not in call
-    assert "keep=this_run_only(keys)" in call
-
-
 def test_thread_ingestion_remote_unreachable_propagates(tmp_path, monkeypatch):
     """remote-unreachable re-raises out of Phase 4.5 so the run reaches exit 76.
 
@@ -511,26 +422,3 @@ def test_thread_ingestion_remote_unreachable_propagates(tmp_path, monkeypatch):
         runner._run_thread_ingestion_phase(
             _gh(tmp_path), None, _git(), str(tmp_path), None, {111}, str(tmp_path), _log(), _res())
     assert ei.value.kind == "remote-unreachable"
-
-
-def test_fidelity_remediation_catch_propagates_remote_unreachable(tmp_path, git_shim,
-                                                                  monkeypatch):
-    """The Phase 5.5 remediation catch re-raises remote-unreachable like push-failed.
-
-    Mutation caught: dropping remote-unreachable from the catch's propagating kinds.
-    """
-    def _raising_remediate(*a, **kw):
-        raise HarnessError("remote-unreachable", "git push: Permission denied (publickey)")
-
-    monkeypatch.setattr(runner.fidelity, "remediate", _raising_remediate)
-    try:
-        with pytest.raises(HarnessError) as exc_info:
-            runner._run_fidelity(
-                FixtureLlm(UsageLedger(), {"plan-fidelity-review": "6d checks\n\nNOT READY\n"}),
-                str(tmp_path), str(tmp_path), _fidelity_git(), RecordingGh(str(tmp_path)),
-                _fidelity_plan(), "diff", "body", 99, "dead" * 10, TREE_1, False,
-                lambda m: None, _FidelityRes(),
-            )
-        assert exc_info.value.kind == "remote-unreachable"
-    finally:
-        _fidelity_cleanup(99)

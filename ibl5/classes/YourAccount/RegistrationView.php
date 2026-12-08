@@ -18,7 +18,9 @@ class RegistrationView
      * Render the registration page.
      *
      * Posts directly to op=finish (single-step registration). delight-auth
-     * provides built-in throttling, so no CAPTCHA is needed.
+     * throttles repeated attempts. The module's finish handler also rejects
+     * bots through SignupBotGuard: the hidden "website" honeypot must arrive
+     * empty, and the form must have been rendered at least 3 seconds earlier.
      */
     public function renderRegisterPage(): string
     {
@@ -64,6 +66,11 @@ class RegistrationView
                         <?= HtmlSanitizer::trusted($this->lockIcon()) ?>
                         <input type="password" name="user_password2" id="register-password2" class="d-input w-full auth-input--with-icon" maxlength="40" placeholder="Re-enter your password" autocomplete="new-password">
                     </div>
+                </div>
+
+                <div class="sr-only" aria-hidden="true">
+                    <label for="register-website">Website</label>
+                    <input type="text" name="website" id="register-website" value="" tabindex="-1" autocomplete="off">
                 </div>
 
                 <?= CsrfGuard::generateToken('register') ?>

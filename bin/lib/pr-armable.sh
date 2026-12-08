@@ -5,12 +5,12 @@
 #
 # Usage: source "$(dirname "$0")/lib/pr-armable.sh"
 #
-# Covers the live-derivable conditions (17: pr_gate_backtest_hold <body>; 18: pr_merge_danger_hold <body>; 20: pr_removed_guards_hold <body> [<flagged_keys>]):
+# Covers the live-derivable conditions (17: pr_gate_backtest_hold <body>; 18: pr_merge_danger_hold <body>):
 #   (1) Manual-Testing clearance   -> pr_manual_testing_clearance <body>
 #   (5) golden-snapshot touch      -> pr_golden_hold <files_json>
+#       golden-change guard (Meta) -> pr_golden_reason_hold
 #   (6) Depends-on merge-order     -> pr_dep_holds <body>
 #   (8) UI floor                   -> pr_ui_hold <rest_files_json> <labels_json>  (REST pulls/N/files, not gh pr view)
-#   (7, approval) owner approval  -> pr_owner_approval_hold / pr_owner_approval_live_hold
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
 #   (15) already-red CI checks     -> pr_red_check_hold <pr_number>
@@ -25,8 +25,7 @@
 # file, the realized diff) and cannot be evaluated for an arbitrary PR. Callers
 # fail CLOSED on them — a PR is only ARMABLE with a POSITIVE clearance signal
 # (pr_manual_testing_clearance == CLEARED), never the mere absence of holds.
-# The frontmatter read of (7) stays run-local; the owner-approval half of (7),
-# a human-approved label bound to the current diff, lives here.
+# The frontmatter read of (7) stays run-local.
 # (11) is NOT a duplicate of (2): (2) scores findings produced by the current
 # post-plan run; (11) reads live GitHub thread state, catching findings left
 # unresolved by an earlier run or by a standalone /pr-review or /security-audit.
@@ -162,56 +161,6 @@ pr_golden_hold() {
     fi
 }
 
-# pr_owner_approval_hold <base_ref> <head_ref> <comments_json_file> <labels_json>
-#   The owner-approval half of condition (7). Echoes nothing when
-#   hs_approval_state says match, `approval-<state>` otherwise, and
-#   `approval-error` when the classifier lib cannot load (fail closed).
-pr_owner_approval_hold() {
-    local labels_csv state
-    if ! declare -F hs_approval_state >/dev/null; then
-        # shellcheck source=bin/lib/human-signoff-classifier.sh
-        source "$(dirname "${BASH_SOURCE[0]}")/human-signoff-classifier.sh" 2>/dev/null || true
-    fi
-    if ! declare -F hs_approval_state >/dev/null; then
-        echo approval-error
-        return
-    fi
-    labels_csv=$(printf '%s' "$4" | jq -r '[.[]?.name // empty] | join(",")' 2>/dev/null) || labels_csv=""
-    state=$(hs_approval_state "$1" "$2" "$3" "$labels_csv" 2>/dev/null) || true
-    case "$state" in
-        match) return ;;
-        no-label|no-record|mismatch|error) echo "approval-$state" ;;
-        *) echo approval-error ;;
-    esac
-}
-
-# pr_owner_approval_live_hold <pr_number> <head_oid> <base_ref_name> <labels_json>
-#   Cross-PR form for bin/pr-triage. Fetches the base branch and
-#   refs/pull/N/head, requires FETCH_HEAD to equal <head_oid>, reads REST issue
-#   comments through GH_CMD, then calls pr_owner_approval_hold. Any fetch or
-#   read failure echoes approval-error. An unlabeled PR returns
-#   approval-no-label before any fetch or GH_CMD call.
-pr_owner_approval_live_hold() {
-    local num="$1" oid="$2" base="$3" labels_json="$4" tmp out
-    if ! printf '%s' "$labels_json" | jq -e 'any(.[]?; .name == "human-approved")' >/dev/null 2>&1; then
-        echo approval-no-label
-        return
-    fi
-    tmp=$(mktemp -d) || { echo approval-error; return; }
-    if ! { git fetch --no-tags --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" \
-            && git fetch --no-tags --quiet origin "refs/pull/$num/head" \
-            && [ "$(git rev-parse FETCH_HEAD)" = "$oid" ] \
-            && "${GH_CMD:-gh}" api --paginate --slurp "repos/${REPO_SLUG:-a-jay85/IBL5}/issues/$num/comments" > "$tmp/pages.json" \
-            && jq 'add // []' "$tmp/pages.json" > "$tmp/comments.json"; } 2>/dev/null; then
-        rm -rf "$tmp"
-        echo approval-error
-        return
-    fi
-    out=$(pr_owner_approval_hold "origin/$base" "$oid" "$tmp/comments.json" "$labels_json")
-    rm -rf "$tmp"
-    [ -z "$out" ] || printf '%s\n' "$out"
-}
-
 # pr_ui_hold <files_json> <labels_json>
 #   Phase 6.5 condition (8), the UI floor. A PR whose changed paths touch the UI
 #   (bin/lib/ui-change-classifier.sh --paths) holds for human sign-off UNLESS the
@@ -304,78 +253,6 @@ pr_merge_danger_hold() {
     case "$md_why" in *' · Self-governing:'*) echo "merge-danger:MALFORMED"; return 0 ;; esac
     case "$well" in *'Door: one-way'*) echo "merge-danger:ONE-WAY"; return 0 ;; esac
     case "$md_head" in *' · Self-governing: yes') echo "merge-danger:SELF-GOVERNING"; return 0 ;; esac
-}
-
-# pr_removed_guards_hold <body> [<flagged_keys>]
-#   Phase 6.5 condition (20). Mirrors harness/removed_guards.py classify_body.
-#   <flagged_keys> is the newline-separated run-local detector key list; bin/pr-triage omits it.
-#   1. Counts the whole-line '<!-- removed-guards:begin -->' / '<!-- removed-guards:end -->' markers.
-#   2. No begin and no end marker: prints nothing without keys; with keys, 'removed-guards:UNLISTED:<key>' per key.
-#   3. Begin or end count != 1, end before begin, no '- ' bullet, or a bad bullet -> 'removed-guards:MALFORMED' (fail-closed).
-#   4. Each bullet whose trimmed reason is empty, a none/n/a/tbd/todo word, or '<...>' -> 'removed-guards:UNFILLED:<key>';
-#      any other trimmed reason under 15 chars -> 'removed-guards:UNJUSTIFIED:<key>'.
-#      A leading '(harness-written, checker-approved) ' marker is stripped first (HARNESS_MARKER in
-#      removed_guards.py), so a marked reason is judged on its own words.
-#   5. Each flagged key with no bullet -> 'removed-guards:UNLISTED:<key>', after every UNFILLED or UNJUSTIFIED line.
-pr_removed_guards_hold() {
-    local body="$1" flagged="${2:-}" line k reason lc nl='
-'
-    local nb=0 ne=0 order_bad=0 inside=0 nbul=0 bad=0 keys="" out=""
-    local bullet_re='^- `([a-z-]+@[^`#[:space:]]+#[0-9a-f]{8})` — Reason: (.*)$'
-    local filler_re='^(none|n/?a|tbd|todo|unknown|no reason|-+|\.+)\.?$'
-    local placeholder_re='^<.*>$'
-    while IFS= read -r line; do
-        line="${line%$'\r'}"
-        case "$line" in
-            '<!-- removed-guards:begin -->') nb=$((nb + 1)); inside=1; continue ;;
-            '<!-- removed-guards:end -->')   ne=$((ne + 1)); [ "$nb" = 0 ] && order_bad=1; inside=0; continue ;;
-        esac
-        [ "$inside" = 1 ] || continue
-        case "$line" in
-            '- '*)
-                nbul=$((nbul + 1))
-                if [[ "$line" =~ $bullet_re ]]; then
-                    k="${BASH_REMATCH[1]}"; reason="${BASH_REMATCH[2]}"
-                    reason="${reason#"${reason%%[![:space:]]*}"}"; reason="${reason%"${reason##*[![:space:]]}"}"
-                    reason="${reason#'(harness-written, checker-approved) '}"
-                    reason="${reason#"${reason%%[![:space:]]*}"}"
-                    if [ "$reason" = '(harness-written, checker-approved)' ]; then reason=""; fi
-                    keys="$keys$nl$k"
-                    lc=$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]')
-                    if [ -z "$reason" ] || [[ "$lc" =~ $filler_re ]] || [[ "$reason" =~ $placeholder_re ]]; then
-                        out="$out${nl}removed-guards:UNFILLED:$k"
-                    elif [ "${#reason}" -lt 15 ]; then
-                        out="$out${nl}removed-guards:UNJUSTIFIED:$k"
-                    fi
-                else
-                    bad=1
-                fi ;;
-        esac
-    done <<EOF
-$body
-EOF
-    if [ "$nb" = 0 ] && [ "$ne" = 0 ]; then
-        while IFS= read -r k; do
-            [ -n "$k" ] && echo "removed-guards:UNLISTED:$k"
-        done <<EOF
-$flagged
-EOF
-        return 0
-    fi
-    if [ "$nb" != 1 ] || [ "$ne" != 1 ] || [ "$order_bad" = 1 ] || [ "$nbul" = 0 ] || [ "$bad" = 1 ]; then
-        echo "removed-guards:MALFORMED"; return 0
-    fi
-    while IFS= read -r k; do
-        [ -z "$k" ] && continue
-        case "$keys$nl" in
-            *"$nl$k$nl"*) ;;
-            *) out="$out${nl}removed-guards:UNLISTED:$k" ;;
-        esac
-    done <<EOF
-$flagged
-EOF
-    [ -n "$out" ] && printf '%s\n' "${out#"$nl"}"
-    return 0
 }
 
 # pr_docs_refresh_path_ok <repo-relative path>
@@ -489,8 +366,8 @@ pr_docs_refresh_rules_date_only() {
 #   <diff_file> holds every rules path with the same docs-refresh:paths:<path>.
 #   <merge_danger_state> is TWO-WAY, or the suffix of pr_merge_danger_hold's
 #   output (ONE-WAY | MISSING | MALFORMED); an empty argument reads as MISSING.
-#   <verdict_word> is the SELECTED Phase 5.5 verdict (run-local state the caller
-#   supplies); READY WITH NOTES does not qualify, by decision. Empty reads as <none>.
+#   <verdict_word> is the slim seat's terminal word (READY or NOT READY; run-local
+#   state the caller supplies). Only READY qualifies. Empty reads as <none>.
 pr_docs_refresh_hold() {
     local head_ref="$1" files_json="$2" md_state="$3" verdict="$4" diff_file="${5:-}" paths p bad=""
     case "$head_ref" in
@@ -521,6 +398,21 @@ pr_docs_refresh_hold() {
     # REQUIRED for the same reason pr_dep_holds documents: the `[ ... ] && echo`
     # above is the last command, so a passing verdict leaves rc 1 and a
     # `set -euo pipefail` caller would abort on the qualifying PR.
+    return 0
+}
+
+# pr_golden_reason_hold <files_json> <body>
+#   Meta checks golden-change guard. Echoes `golden-change-reason-missing` when
+#   pr_golden_hold reports a golden/capture change and the body has no
+#   start-anchored `Golden-change: <reason of 10+ chars>` line. Always returns 0.
+pr_golden_reason_hold() {
+    local files_json="$1" body="$2" g
+    g="$(pr_golden_hold "$files_json")"  # files-json-ok: callers pass the REST pulls/N/files list
+    [ -z "$g" ] && return 0
+    printf '%s\n' "$body" \
+        | grep -qiE '^[[:space:]]*golden-change:[[:space:]]*[^[:space:]].{9,}' \
+        && return 0
+    echo "golden-change-reason-missing"
     return 0
 }
 
@@ -573,17 +465,9 @@ pr_dep_holds() {
 #   ALWAYS holds for a human merge regardless of commit type.
 #   head_ref is optional — an absent/empty second arg behaves exactly as today
 #   (backward compatible; use ${2:-} to avoid an unbound-variable error).
-#
-#   Second-reviewer clear (twin of armable.second_review_candidates for condition 10):
-#   optional args 3 to 5 are verdict_file, current_tree, files_file (one changed path per
-#   line). A fired axis stays silent only when pr_second_review_clears_10 passes. Any missing
-#   arg keeps the hold, so every two-arg caller behaves as before.
 pr_pipeline_authored_hold() {
     local labels_json="$1"
     local head_ref="${2:-}"
-    local verdict_file="${3:-}"
-    local current_tree="${4:-}"
-    local files_file="${5:-}"
     local axes=""
     if printf '%s' "$labels_json" \
         | jq -e 'any(.[]?; .name == "pipeline-authored")' >/dev/null 2>&1; then
@@ -594,54 +478,7 @@ pr_pipeline_authored_hold() {
 }pipeline-branch"
     fi
     [ -n "$axes" ] || return 0
-    if pr_second_review_clears_10 "$verdict_file" "$current_tree" "$files_file"; then
-        return 0
-    fi
     printf '%s\n' "$axes"
-}
-
-# Copies of armable.UI_PATH_PREFIXES and armable.UI_PATH_SUFFIXES. A parity test pins them.
-PR_ARMABLE_UI_PREFIXES=(
-    "ibl5/design/"
-    "ibl5/themes/"
-    "ibl5/templates/"
-    "ibl5/jslib/"
-    "ibl5/modules/"
-    "ibl5/images/"
-)
-PR_ARMABLE_UI_SUFFIXES=(
-    ".css"
-    ".js"
-    ".html"
-    ".twig"
-    "View.php"
-)
-
-# pr_second_review_clears_10 <verdict_file> <current_tree> <files_file>
-#   Returns 0 only for a fresh CLEAN verdict that clears condition 10 on a PR with no UI
-#   file. Every other shape returns 1, including any missing arg.
-pr_second_review_clears_10() {
-    local verdict_file="${1:-}" current_tree="${2:-}" files_file="${3:-}"
-    [ -n "$verdict_file" ] && [ -n "$current_tree" ] && [ -n "$files_file" ] || return 1
-    [ -f "$verdict_file" ] && [ -f "$files_file" ] || return 1
-    local recorded last
-    # fidelity.record_reviewed_tree writes the file's last line; read_reviewed_tree parses it.
-    recorded="$(awk 'NF { line = $0 } END { print line }' "$verdict_file")"
-    [ "$recorded" = "REVIEWED_TREE=$current_tree" ] || return 1
-    grep -qE '^REVIEWED_TREE=[0-9a-f]{40}$' <<< "$recorded" || return 1
-    last="$(awk 'NF && !/^REVIEWED_TREE=/ { line = $0 } END { print line }' "$verdict_file")"
-    [ "$last" = "VERDICT: CLEAN" ] || return 1
-    grep -qE '^CLEARS 10: .{10,}$' "$verdict_file" || return 1
-    local path entry
-    while IFS= read -r path || [ -n "$path" ]; do
-        for entry in "${PR_ARMABLE_UI_PREFIXES[@]}"; do
-            case "$path" in "$entry"*) return 1 ;; esac
-        done
-        for entry in "${PR_ARMABLE_UI_SUFFIXES[@]}"; do
-            case "$path" in *"$entry") return 1 ;; esac
-        done
-    done < "$files_file"
-    return 0
 }
 
 # pr_unresolved_findings_hold <pr_number>
@@ -715,7 +552,7 @@ pr_unresolved_findings_hold() {
         | select(nonholding | not)
         | "unresolved-finding:" +
           (((.comments.nodes[0].body // "")
-            | capture("<!-- score: (?<s>[0-9]+) -->") // null)
+            | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: (?<s>[0-9]+) -->") // null)
            | if . == null then "-" else .s end)
     ' 2>/dev/null) || { echo "unresolved-findings-api-error"; return 0; }
     # Skipped threads are logged to stderr only: any stdout line holds.

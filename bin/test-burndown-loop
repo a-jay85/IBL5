@@ -1643,6 +1643,8 @@ test_unblock_chosen_at_ceiling() {
     assert_contains unblock:model "$calls_txt" "--model claude-sonnet-5-5"
     assert_contains unblock:name "$calls_txt" "--name burndown-unblock-"
     assert_contains unblock:prs-in-prompt "$calls_txt" "3:conflict,5:red"
+    assert_contains unblock:cikey-in-prompt "$calls_txt" "/bin/pr-ci-key --log <n>"
+    assert_not_contains unblock:no-cikey-placeholder "$calls_txt" "@CIKEY@"
     assert_file unblock:cooldown-file "$STATE/unblock.last"
     assert_contains unblock:done "$OUT" "unblock done prs=3:conflict,5:red rc=0 result=BURNDOWN-UNBLOCK: none"
     assert_contains unblock:recheck "$OUT" "sleep 1800s reason=unblock-recheck"

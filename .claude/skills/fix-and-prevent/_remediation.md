@@ -1,6 +1,6 @@
 ---
-description: Shared remediation procedure for /fix-and-prevent and the /post-plan Phase 5.5 in-PR fix path: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-11-10
+description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
+last_verified: 2026-12-07
 ---
 
 # /fix-and-prevent remediation procedure
@@ -17,7 +17,7 @@ into the run notes before step 1, verbatim:
 - `Mode: standalone` — invoked from `/fix-and-prevent`. You own the ship step:
   after step 5, return to `/fix-and-prevent` Step 3, which fires
   `bin/post-plan-now --auto`.
-- `Mode: in-PR`: invoked from `/post-plan` Phase 5.5 step 4. You do NOT own the ship
+- `Mode: in-PR`: kept for a caller that fixes inside an open PR. Post-plan no longer calls it (ADR-0328). You do NOT own the ship
   step: no `bin/post-plan-now`, no `gh pr create`, no auto-merge arming, no
   worktree creation, no worktree teardown, no merge. The caller commits and
   pushes.
@@ -36,7 +36,7 @@ Do not guess the mode from context.
 | Review layer + corpus case (step 2a) | yours | skipped: the PR is still in flight, so no layer has missed a shipped bug |
 | Commit / push | `bin/post-plan-now --auto` at SKILL.md Step 3 | the caller's Phase 6.5 commit + push steps |
 | Ends with | a PR opened by `/post-plan` | control returned to the caller |
-| Finding tagged `[unplanned-scope]` | Not applicable. | Classify with `harness.unplanned_scope` first; `KEEP` and `HOLD` findings are never deleted (`.claude/review-shared/_phase65-remediation.md` step 3). |
+| Finding tagged `[unplanned-scope]` | Not applicable. | No longer raised. ADR-0328 deleted the unplanned-scope list. |
 
 Everything below runs identically in both modes, except step 2a, which runs in `Mode: standalone` only.
 
@@ -80,7 +80,6 @@ Pick exactly one layer from this table. Every layer exists today, and the last c
 | `pre-commit` | the local commit hook | `bin/pre-commit-hook` |
 | `plan-gates` | the plan-time gates `/plan` Step 4 runs | `bin/check-plan` |
 | `phase-4-review` | the post-plan harness review: Agent A, Agent D, and the security agent | `tools/postplan-harness/harness/review.py`, `.claude/review-shared/_review-agents.md`, `.claude/review-shared/_security-agents.md` |
-| `phase-5.5-fidelity` | the post-plan plan-intent fidelity review | `tools/postplan-harness/harness/fidelity.py`, `.claude/review-shared/_plan-fidelity-review.md` |
 | `ci-tests` | the `Tests and Analysis` CI job and the jobs it rolls up | `.github/workflows/tests.yml` |
 | `ci-e2e` | the `E2E Tests` and `Visual Regression` CI jobs | `.github/workflows/e2e-tests.yml` |
 | `ci-mutation` | the `Infection PHP (per-PR diff)` CI job | `.github/workflows/mutation-pr.yml` |
@@ -91,9 +90,8 @@ Pick exactly one layer from this table. Every layer exists today, and the last c
 Choose by these rules, in order:
 
 1. A mechanical layer (`pre-commit`, `plan-gates`, any `ci-*`, `smoke-prod`) that already checks this defect class and missed it wins. The ladder at step 4 field 3 then extends that layer.
-2. Otherwise, pick `phase-4-review` when the defect is visible in the introducing PR's diff alone. That is the third confirmation test in `ibl5/docs/reviewer-eval.md` § Adding a case.
-3. Otherwise, pick `phase-5.5-fidelity` when the defect is a gap between the plan and the diff.
-4. Otherwise, pick `none` and say what input no layer had.
+2. Otherwise, pick `phase-4-review` when the defect is visible in the introducing PR's diff alone. That is the third confirmation test in `ibl5/docs/reviewer-eval.md` (example) § Adding a case.
+3. Otherwise, pick `none` and say what input no layer had.
 
 Record one line for step 4:
 
@@ -103,7 +101,7 @@ review layer: <layer> — <one-line reason>
 
 ### Corpus case (layer `phase-4-review` only)
 
-The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
+The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` (example) requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
 
 1. Take the introducing PR `#N` from the step 4 blame instruction.
 2. Run `gh pr view <N> --json comments --jq '[.comments[].body | select(startswith("## Code review"))] | length'`.

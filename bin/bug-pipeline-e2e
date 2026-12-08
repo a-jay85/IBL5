@@ -158,31 +158,31 @@ expect 'status=fixed' 'fixed' \
 LIST_OUT2=$(cd "$REPO_ROOT/ibl5" && DB_NAME=ibl5_bug_pipeline_test php scripts/bug-pipeline/list-pr-open.php)
 expect 'list-pr-open empty after close' '[]' "$LIST_OUT2"
 
-# ── Phase 7: Feature-path E2E and snowflake fidelity ────────────────────────
+# ── Phase 7: Second bug row E2E and snowflake fidelity ────────────────────────
 # Fixtures (fresh snowflakes, all > 2^53)
 AUTHOR2=1234567890123456793
 MESSAGE2=1234567890123456794
 THREAD2=1234567890123456795
 
-# Step 7.1 — Feature path: queued → gathering → awaiting_ajay
+# Step 7.1 — Second bug row: queued → awaiting_info → needs_human
 ID2=$(cd "$REPO_ROOT/ibl5" && DB_NAME=ibl5_bug_pipeline_test php -r '
 require __DIR__."/scripts/bug-pipeline/_bootstrap.php";
 $r = new \BugPipeline\BugReportRepository($mysqli_db);
-echo $r->enqueueAuthorizedAndAdvance("1234567890123456793","1234567890123456790","1234567890123456794","text feature report"), "\n";
+echo $r->enqueueAuthorizedAndAdvance("1234567890123456793","1234567890123456790","1234567890123456794","text second bug report"), "\n";
 ')
 (cd "$REPO_ROOT/ibl5" && DB_NAME=ibl5_bug_pipeline_test \
-    php scripts/bug-pipeline/transition.php "$ID2" queued --class=feature --thread-id=1234567890123456795) >/dev/null
-expect 'ID2 class=feature' 'feature' \
+    php scripts/bug-pipeline/transition.php "$ID2" queued --class=bug --thread-id=1234567890123456795) >/dev/null
+expect 'ID2 class=bug' 'bug' \
     "$(q "SELECT class FROM ibl_bug_reports WHERE id='$ID2'")"
 
 (cd "$REPO_ROOT/ibl5" && DB_NAME=ibl5_bug_pipeline_test \
-    php scripts/bug-pipeline/transition.php "$ID2" gathering) >/dev/null
-expect 'ID2 status=gathering' 'gathering' \
+    php scripts/bug-pipeline/transition.php "$ID2" awaiting_info) >/dev/null
+expect 'ID2 status=awaiting_info' 'awaiting_info' \
     "$(q "SELECT status FROM ibl_bug_reports WHERE id='$ID2'")"
 
 (cd "$REPO_ROOT/ibl5" && DB_NAME=ibl5_bug_pipeline_test \
-    php scripts/bug-pipeline/transition.php "$ID2" awaiting_ajay --approval-message-id=1234567890123456789) >/dev/null
-expect 'ID2 status=awaiting_ajay' 'awaiting_ajay' \
+    php scripts/bug-pipeline/transition.php "$ID2" needs_human --approval-message-id=1234567890123456789) >/dev/null
+expect 'ID2 status=needs_human' 'needs_human' \
     "$(q "SELECT status FROM ibl_bug_reports WHERE id='$ID2'")"
 
 # Row 7.d — Phase 6 row must remain untouched

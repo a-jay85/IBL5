@@ -305,7 +305,7 @@ FROZEN_REPLAY_SPEC_KEYS = frozenset({
     "bin/check-playwright-pinning", "bin/check-post-merge-recipe", "bin/check-pr-checks-green",
     "bin/check-pr-collisions", "bin/check-pr-manual-testing", "bin/check-prose",
     "bin/check-registry-trigger-rows", "bin/check-relative-path-used-after-cd",
-    "bin/check-reviewer-eval", "bin/check-rules-byte-budget", "bin/check-shell-portability",
+    "bin/check-rules-byte-budget", "bin/check-shell-portability",
     "bin/check-skill-arguments", "bin/check-vr-gallery-refs", "bin/check-workflow-checkout",
     "bin/check-workflow-run-interpolation", "bin/lib/plan-matrix-assertions",
 })

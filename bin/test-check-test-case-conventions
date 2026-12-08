@@ -71,7 +71,7 @@ end_case watch-ci-single-wake
 begin_case case-21
 grep -qx 'model: claude-sonnet-4-6' .claude/skills/pr-ready/SKILL.md \
     || fail "21a"
-grep -q 'model: opus' .claude/agents/pr-ready-phase6.md || fail "21b"
+grep -q 'model: opus' .claude/agents/pr-slim-reviewer.md || fail "21b"
 bin/pr-ready-now --help >/dev/null || fail "21c"
 end_case case-21
 FX
@@ -96,7 +96,7 @@ end_case watch-ci-single-wake
 begin_case case-21
 grep -qx 'model: claude-sonnet-4-6' "$SCRIPT_DIR/../.claude/skills/pr-ready/SKILL.md" \
     || fail "21a"
-grep -q 'model: opus' "$SCRIPT_DIR/../.claude/agents/pr-ready-phase6.md" || fail "21b"
+grep -q 'model: opus' "$SCRIPT_DIR/../.claude/agents/pr-slim-reviewer.md" || fail "21b"
 "$SCRIPT_DIR/pr-ready-now" --help >/dev/null || fail "21c"
 end_case case-21
 FX

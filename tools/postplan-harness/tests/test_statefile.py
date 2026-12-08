@@ -158,22 +158,14 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 
     # phases list
     assert [p["phase"] for p in doc["phases"]] == [
-        "pr-open", "review", "fidelity", "arm", "terminal"
+        "pr-open", "slim_review", "arm", "terminal"
     ]
 
-    # every review_agents entry has a valid sha256
-    assert doc["review_agents"], "review_agents should be non-empty after the review phase"
-    sha256_re = re.compile(r"^[0-9a-f]{64}$")
-    for k, entry in doc["review_agents"].items():
-        assert sha256_re.match(entry["findings_sha256"]), (
-            f"review_agents[{k}].findings_sha256 is not a sha256 hex string"
-        )
+    # the Phase 4 fan-out is gone (ADR-0328), so no review agent records a findings hash
+    assert not doc.get("review_agents")
 
-    # fidelity
-    assert doc["fidelity"]["verdict_1"] == "READY"
-    assert re.match(r"^[0-9a-f]{40}$", doc["fidelity"]["reviewed_tree"]), (
-        "fidelity.reviewed_tree must be a bare 40-hex sha"
-    )
+    # the plan-fidelity review is gone (ADR-0328); the key stays null
+    assert doc["fidelity"] is None
 
     # arm
     assert doc["arm"] == {"armed": True, "holds": []}
@@ -196,76 +188,10 @@ def test_state_fields_after_clean_arm(tmp_path, _st_sticky):
 # test_state_held_run_still_records
 # ---------------------------------------------------------------------------
 
-def test_state_held_run_still_records(tmp_path, _st_sticky):
-    """Held run: terminal == 'shipped-held' and arm holds condition 12."""
-    pr = _st_sticky(7202)
-    state_dir = str(tmp_path / "state")
-    res, out = _state_run(
-        tmp_path, pr,
-        {
-            "plan-fidelity-review": [_verdict_doc("NOT READY")],
-            "fidelity-remediation": ["edits made"],
-            "plan-fidelity-re-review-2": [_verdict_doc("NOT READY")],
-        },
-        state_dir,
-    )
-    assert res.terminal == TerminalState.SHIPPED_HELD
-
-    doc = _read_state(state_dir, "synthetic-degrade")
-    assert doc["terminal"] == "shipped-held"
-    assert 12 in doc["arm"]["holds"]
-
-    # Each verdict keeps its own tree. compose_sticky prints reviewed_tree as
-    # **Reviewed tree:** and reviewed_tree_2 as **Re-reviewed tree:**; collapsing
-    # the first onto the second drops verdict 1's tree from the merge digest.
-    # Condition (12) reads reviewed_tree_2 only (runner.py fidelity_tree_2), so
-    # nothing downstream wants them equal.
-    assert doc["fidelity"]["reviewed_tree"] != doc["fidelity"]["reviewed_tree_2"]
-
-    # Mutation: placing arm inside `if decision.armed:` would omit it for held runs.
-    assert "arm" in [p["phase"] for p in doc["phases"]]
-
 
 # ---------------------------------------------------------------------------
 # test_state_records_mid_fidelity_failure
 # ---------------------------------------------------------------------------
-
-def test_state_records_mid_fidelity_failure(monkeypatch, tmp_path, _st_sticky):
-    """Failure after review is recorded via the finally-block terminal checkpoint.
-
-    The run is forced to fail by patching _run_fidelity to raise HarnessError
-    ("push-failed", ...) — this mirrors the scenario in the packet description
-    (a push failure during Phase 5.5 remediation) while ensuring the error
-    propagates past all inner catches to the outer except.  The key assertion is
-    that phases == ["pr-open", "review", "terminal"], proving the terminal
-    checkpoint in finally fires even when fidelity/arm checkpoints are never reached.
-
-    Mutation: move terminal checkpoint from finally to end of try → file ends at
-    review with terminal null.
-    """
-    pr = _st_sticky(7203)
-    state_dir = str(tmp_path / "state")
-
-    def _failing_fidelity(*args, **kwargs):
-        raise HarnessError("push-failed", "remote rejected")
-
-    monkeypatch.setattr(runner, "_run_fidelity", _failing_fidelity)
-
-    out = str(tmp_path / f"out{pr}")
-    canned = dict(CANNED)
-    canned["plan-fidelity-review"] = ""
-    llm = ScriptedToolLlm(UsageLedger(), canned, {})
-    fx = _fixture(pr_number=pr)
-    fx["pr_meta"] = dict(fx["pr_meta"], number=pr)
-    res = runner.run(fx, out, llm, mode="replay", state_dir=state_dir)
-
-    assert res.terminal == TerminalState.FAILED
-    assert res.error_kind == "push-failed"
-
-    doc = _read_state(state_dir, "synthetic-degrade")
-    assert doc["terminal"] == "failed"
-    assert doc["error_kind"] == "push-failed"
-    assert [p["phase"] for p in doc["phases"]] == ["pr-open", "review", "terminal"]
 
 
 # ---------------------------------------------------------------------------
@@ -370,8 +296,22 @@ def test_state_corrupt_previous_file(tmp_path, _st_sticky):
 # test_state_write_failure_never_fails_run
 # ---------------------------------------------------------------------------
 
-def test_state_write_failure_never_fails_run(tmp_path, _st_sticky):
+def test_state_write_failure_never_fails_run(monkeypatch, tmp_path, _st_sticky):
     """state_dir under a regular file: writes fail silently, run succeeds."""
+    # Replay gh reports a fixed armed flag. Make it follow the recorded arm and disarm
+    # actions, as a real PR does, so the final `_arm_open_pr` sees the Phase 6.5 arm.
+    from harness.adapters import ghad
+
+    def _armed(self, pr):
+        state = False
+        for a in self.actions():
+            if a.get("action") == "pr_merge_auto":
+                state = True
+            elif a.get("action") == "pr_disable_auto_merge":
+                state = False
+        return state
+
+    monkeypatch.setattr(ghad.RecordingGh, "pr_auto_merge_armed", _armed)
     pr = _st_sticky(7207)
 
     # Create a regular FILE where state_dir would be, making writes impossible

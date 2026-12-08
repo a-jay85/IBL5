@@ -31,6 +31,8 @@
 #      not master. headless-stacked-unresolved: an iblBase no layer resolves prints
 #      result=gave-up-base, exits 1, and leaves HEAD alone. headless-stacked-no-tip: a stacked
 #      branch with no recorded parent tip prints result=gave-up-base and names unblock-base-done.
+#      headless-stacked-heal: the same tipless stack whose parent PR merged into master (parent
+#      branch deleted on origin) heals to iblBase=master and does not give up.
 #      headless-clean-rebase, headless-rebase-linear, headless-abort-restores-head0: the
 #      sync is a rebase, never a merge. A clean run leaves no merge commit; a resolved
 #      conflict leaves one commit on the BASE tip with the manifest pre_sha at head0; a
@@ -846,7 +848,9 @@ fi
 if should_run "headless-stacked-no-tip"; then
 stack_reset
 git -C "$MAIN" config --unset "branch.$B_STACK.iblBaseTip"
+export BRANCH_BASE_OFFLINE=1
 run_fix "$SUT" --headless "$B_STACK"
+unset BRANCH_BASE_OFFLINE
 need "rc 1" test "$RC" = 1
 need "last line is the result word" test "$(last_line "$STDOUT")" = "postplan-fix: headless result=gave-up-base"
 need "stderr names the fix" has_s "$ERR" "unblock-base-done"
@@ -862,11 +866,61 @@ run_fix "$SUT" --headless "$B_STACK"
 need "rc 1" test "$RC" = 1
 need "last line is the result word" test "$(last_line "$STDOUT")" = "postplan-fix: headless result=gave-up-base"
 need "stderr names the fix" has_s "$ERR" "git config branch."
+need "stderr names the tip step" has_s "$ERR" "Then record the parent tip: bin/burndown-loop unblock-base-done"
 need "HEAD unchanged" test "$(git -C "$WTS" rev-parse HEAD)" = "$STIP"
 need "no merge started" test ! -e "$WTS/.git" -o -z "$(git -C "$WTS" rev-parse -q --verify MERGE_HEAD 2>/dev/null)"
 need "no stub call" no_args
 stack_reset
 case_end headless-stacked-unresolved
+fi
+
+# Parent PR merged (squash) and its branch deleted on origin: the tipless stack heals to master.
+# This case rewrites origin master and stackparent, so it restores both before it ends.
+if should_run "headless-stacked-heal"; then
+stack_reset
+git -C "$MAIN" config --unset "branch.$B_STACK.iblBaseTip"
+H_OM0=$(git --git-dir="$TMP/origin.git" rev-parse refs/heads/master)
+H_SP0=$(git --git-dir="$TMP/origin.git" rev-parse refs/heads/stackparent)
+H_PCOMMITS=$(git -C "$MAIN" rev-list --no-merges "$H_SP0" --not "$H_OM0")
+H_SQ=$(git -C "$MAIN" commit-tree "$H_SP0^{tree}" -p "$H_OM0" -m "squash parent (#7)")
+git -C "$MAIN" push -q origin "$H_SQ:refs/heads/master"
+git -C "$MAIN" push -q origin ":refs/heads/stackparent"
+git -C "$WTS" reset -q --hard "$H_SQ"
+printf 'child\n' > "$WTS/child.txt"
+git -C "$WTS" add child.txt
+GIT_AUTHOR_EMAIL=child@t GIT_AUTHOR_DATE="2001-02-03T04:05:06Z" "${GITC[@]}" -C "$WTS" commit -qm child-own
+HEAL_STUB="$TMP/stub-heal"; mkdir -p "$HEAL_STUB"
+cp "$STUB/claude" "$HEAL_STUB/claude"
+{
+    printf '#!/bin/bash\n'
+    printf 'case "$1 $2" in\n'
+    printf '  "pr view")\n'
+    printf '    case "$3" in\n'
+    printf '      *[!0-9]*|"") echo master ;;\n'
+    printf '      *) echo "H %s"\n' "$H_SP0"
+    for c in $H_PCOMMITS; do printf '         echo "C %s"\n' "$c"; done
+    printf '         ;;\n'
+    printf '    esac; exit 0 ;;\n'
+    printf '  "pr list") echo "0 1 1 7"; exit 0 ;;\n'
+    printf '  "api graphql") echo "P 0 false"; exit 0 ;;\n'
+    printf 'esac\n'
+    printf 'exit 1\n'
+} > "$HEAL_STUB/gh"
+chmod +x "$HEAL_STUB/claude" "$HEAL_STUB/gh"
+STUB_SAVE="$STUB"; STUB="$HEAL_STUB"
+unset BRANCH_BASE_OFFLINE
+run_fix "$SUT" --headless "$B_STACK"
+STUB="$STUB_SAVE"
+need "stdout names the heal" has_s "$STDOUT" "postplan-fix: branch-base: healed $B_STACK: parent PR #7 (stackparent) merged into master; iblBase stackparent -> master, replaying from the merge-base"
+need "iblBase is master" test "$(git -C "$MAIN" config --get "branch.$B_STACK.iblBase")" = "master"
+need "iblBaseTip unset" test -z "$(git -C "$MAIN" config --get "branch.$B_STACK.iblBaseTip" 2>/dev/null)"
+need "did not give up" test "$(last_line "$STDOUT")" != "postplan-fix: headless result=gave-up-base"
+git --git-dir="$TMP/origin.git" update-ref refs/heads/master "$H_OM0"
+git --git-dir="$TMP/origin.git" update-ref refs/heads/stackparent "$H_SP0"
+git -C "$MAIN" update-ref refs/remotes/origin/master "$H_OM0"
+git -C "$MAIN" update-ref refs/remotes/origin/stackparent "$H_SP0"
+stack_reset
+case_end headless-stacked-heal
 fi
 
 if should_run "headless-record-failure-resets"; then

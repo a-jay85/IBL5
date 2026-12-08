@@ -274,7 +274,7 @@ fi
 # A confirmed merge is ALWAYS announced. A missing or unparseable digest degrades the
 # message; it never suppresses it. (Same invariant bin/pr-cycle held for the ledger row.)
 if [ -z "$WHAT" ] && [ -z "$WATCH" ]; then
-    printf '%s**Merged %s: %s**%s\n\n(No /pr-ready digest — armed by triage sweep or no review pass run.)\n' \
+    printf '%s**Merged %s: %s**%s\n\n(No merge digest for this PR.)\n' \
         "${TOP:+$TOP$'\n\n'}" "$PR_REF" "$TITLE_T" "$BRANCH_LINE"
     exit 0
 fi

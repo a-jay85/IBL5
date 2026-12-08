@@ -10,6 +10,8 @@
 # PR the line holds on (ADR-0081 addendum 2026-11-03). That step never changes the exit code.
 #
 # Sweep mode also re-runs human-signoff.yml for a stale head (backlog#1962, ADR-0293). That pass writes no status.
+# Sweep mode also re-runs a PR's failed Meta checks jobs once every `Depends-on: #N` PR has
+# merged and the `Depends-on guard` step was the failure (the DEPS pass). It writes no status.
 #
 # Exit codes: 0 = posted, or nothing to settle, or dry-run printed; 2 = usage or API error.
 
@@ -194,6 +196,7 @@ SIGNOFF_WORKFLOW="human-signoff.yml"
 SIGNOFF_CONTEXT="human-signoff"
 SIGNOFF_WAIT_S=7200       # 120 min: past the 60 min evaluate timeout plus queue time
 SIGNOFF_RERUN_MAX=2       # dispatches per head, from the run titles and the status history
+DEPS_RERUN_MAX=2          # highest Meta checks run_attempt the DEPS pass still re-runs
 SIGNOFF_LOOKBACK_DAYS=30  # how far back the dispatch-run list reaches
 SIGNOFF_PAGE_REACH_S=5400 # 90 min: the four job timeouts sum to 75 min, plus 15 min queue
 s_cand=0; s_disp=0; s_fail=0
@@ -289,6 +292,49 @@ signoff_rerun_pr() {
     return 0
 }
 
+# deps_rerun_pr <n> <sha> <body>
+#   The DEPS pass. Re-runs the failed jobs of a head's latest Meta checks run when its
+#   `Depends-on guard` step failed and every PR named on a start-anchored `Depends-on:`
+#   line has merged since. The guard reads the body live, so the re-run turns it green.
+#   Nothing else re-runs Meta checks after a dependency merges. Returns 0 on every path,
+#   so the sweep's exit code never changes.
+deps_rerun_pr() {
+    local n="$1" sha="$2" body="$3" lines nums runs run_id attempt concl jobs step d pr merged
+    lines="$(grep -iE '^[[:space:]]*depends-on:' <<< "$body" || true)"
+    if [ -z "$lines" ]; then echo "DEPS: PR $n: skip: no Depends-on line"; return 0; fi
+    if ! runs="$(api_get "repos/$REPO/actions/workflows/pr-meta-checks.yml/runs?head_sha=$sha&per_page=1")" \
+        || ! run_id="$(jq -er '.workflow_runs[0].id | select(type == "number") | tostring' <<< "$runs" 2>/dev/null)"; then
+        echo "DEPS: PR $n: skip: no Meta checks run for head $sha"; return 0
+    fi
+    concl="$(jq -r '.workflow_runs[0].conclusion // "none"' <<< "$runs")"
+    if [ "$concl" != failure ]; then echo "DEPS: PR $n: skip: Meta checks run $run_id is $concl"; return 0; fi
+    attempt="$(jq -r '.workflow_runs[0].run_attempt // 0' <<< "$runs")"
+    if ! [[ "$attempt" =~ ^[0-9]+$ ]] || [ "$attempt" -gt "$DEPS_RERUN_MAX" ]; then
+        echo "DEPS: PR $n: skip: run $run_id attempt $attempt is past the bound ($DEPS_RERUN_MAX)"; return 0
+    fi
+    if ! jobs="$(api_get "repos/$REPO/actions/runs/$run_id/jobs")"; then
+        echo "DEPS: PR $n: skip: jobs read failed for run $run_id"; return 0
+    fi
+    step="$(jq -r '[.jobs[]?.steps[]? | select(.name == "Depends-on guard" and .conclusion == "failure")] | length' <<< "$jobs" 2>/dev/null)" || step=0
+    if [ "${step:-0}" = 0 ]; then echo "DEPS: PR $n: skip: Depends-on guard did not fail in run $run_id"; return 0; fi
+    nums="$(grep -oE '[0-9]+' <<< "$lines" || true)"
+    if [ -z "$nums" ]; then echo "DEPS: PR $n: skip: Depends-on line names no PR number"; return 0; fi
+    while read -r d; do
+        [ -n "$d" ] || continue
+        if ! pr="$(api_get "repos/$REPO/pulls/$d")"; then
+            echo "DEPS: PR $n: skip: read failed for dependency #$d"; return 0
+        fi
+        merged="$(jq -r '.merged_at // empty' <<< "$pr" 2>/dev/null)" || merged=""
+        if [ -z "$merged" ]; then echo "DEPS: PR $n: skip: dependency #$d not merged"; return 0; fi
+    done <<< "$nums"
+    echo "DEPS: PR $n: every dependency merged; re-running failed jobs of Meta checks run $run_id (attempt $attempt)"
+    if [ "$DRY_RUN" -eq 1 ]; then echo "would POST repos/$REPO/actions/runs/$run_id/rerun-failed-jobs"; return 0; fi
+    if ! bash -c "$GH_API_CMD -X POST \"repos/$REPO/actions/runs/$run_id/rerun-failed-jobs\"" >/dev/null; then
+        echo "DEPS: re-run failed for PR $n run $run_id" >&2
+    fi
+    return 0
+}
+
 if [ "$SWEEP_SET" -eq 1 ]; then
     # Stateless re-settle for a status left pending with no further workflow_run event
     # (ADR-0149 addendum 2026-10-22: the ghost run). Every open PR is read; only a pending
@@ -297,11 +343,11 @@ if [ "$SWEEP_SET" -eq 1 ]; then
     now="${CCG_NOW_EPOCH:-$(date +%s)}"
     window=$((SWEEP_MIN * 60))
     pulls="$(api_get_paged "repos/$REPO/pulls?state=open&per_page=100")"
-    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha, draft: (.draft | tostring), base: (.base.ref // "")}]' <<< "$pulls" 2>/dev/null)"; then
+    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha, draft: (.draft | tostring), base: (.base.ref // ""), body: (.body // "" | @base64)}]' <<< "$pulls" 2>/dev/null)"; then
         echo "API read error: repos/$REPO/pulls: unparseable page list" >&2; exit 2
     fi
     open=0; stale=0; dispatched=0; failed=0
-    while IFS=$'\t' read -r n sha draft base; do
+    while IFS=$'\t' read -r n sha draft base body64; do
         [ -n "$n" ] || continue
         open=$((open + 1))
         if ! [[ "$n" =~ ^[0-9]{1,7}$ ]] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -335,7 +381,9 @@ if [ "$SWEEP_SET" -eq 1 ]; then
             *) echo "SWEEP: PR $n head $sha: $verdict" ;;
         esac
         signoff_rerun_pr "$n" "$sha" "$draft" "$base" "$combined"
-    done < <(jq -r '.[] | [.number, .sha, .draft, .base] | @tsv' <<< "$prs")
+        body="$(base64 -d <<< "${body64:-}" 2>/dev/null)" || body=""
+        deps_rerun_pr "$n" "$sha" "$body"
+    done < <(jq -r '.[] | [.number, .sha, .draft, .base, .body] | @tsv' <<< "$prs")
     echo "SWEEP: $open open PR(s), $stale stale pending (> $SWEEP_MIN min), $dispatched dispatched, $failed failed"
     echo "SIGNOFF: $s_cand candidate(s), $s_disp dispatched, $s_fail failed (bound $SIGNOFF_RERUN_MAX per head, wait ${SIGNOFF_WAIT_S}s)"
     [ "$failed" -eq 0 ] && [ "$s_fail" -eq 0 ] || exit 2

@@ -39,9 +39,9 @@ def test_one_way_state_blocks_condition_18():
 def test_missing_malformed_unreadable_block(state):
     if state == "default":
         inp = ArmInputs(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                        classification=Classification(), findings=[], unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
+                        classification=Classification(), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                         phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                        dep_state_lookup=lambda n: "MERGED", fidelity_verdict="READY",
+                        dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                         unresolved_findings=[], conflict_resolved=False)   # merge_danger_state omitted
         expected = "MISSING"
     else:
@@ -103,8 +103,6 @@ _ADDED_ARMING_PATHS = (
     "bin/lib/text-hold-recheck.sh",
     ".github/workflows/text-hold-recheck.yml",
     ".github/workflows/text-hold-recheck-run.yml",
-    "bin/lib/armed-push-recheck.sh",
-    ".github/workflows/armed-push-recheck.yml",
 )
 
 
@@ -139,7 +137,7 @@ def test_rearm_workflow_path_stays_ci_workflow():
 
 
 @pytest.mark.parametrize("path", [
-    ".claude/agents/pr-second-reviewer.md",
+    ".claude/agents/pr-slim-reviewer.md",
     ".claude/review-shared/_engineering-principles.md",
 ])
 def test_review_seat_prose_alone_is_a_held_arming_change(path):

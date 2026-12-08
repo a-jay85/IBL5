@@ -432,11 +432,14 @@ def test_behind_ci_red_after_rebase(monkeypatch):
     assert outcome.exit_code == 8
 
 
-def test_behind_loop_skipped_when_held():
-    """_should_resolve_behind is False when armed=False; merge state is never read."""
-    outcome = CiOutcome(0, [])
-    assert not runner._should_resolve_behind(True, 1, ArmDecision(armed=False), outcome)
-    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=True), outcome)
+def test_behind_loop_runs_regardless_of_decision_but_needs_green_ci():
+    """_should_resolve_behind ignores the arming decision; it needs live, a PR and green CI."""
+    ok = CiOutcome(0, [])
+    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=False), ok)
+    assert runner._should_resolve_behind(True, 1, ArmDecision(armed=True), ok)
+    assert not runner._should_resolve_behind(True, 1, ArmDecision(armed=True), CiOutcome(1, ["x"]))
+    assert not runner._should_resolve_behind(False, 1, ArmDecision(armed=True), ok)
+    assert not runner._should_resolve_behind(True, None, ArmDecision(armed=True), ok)
 
 
 def test_merge_state_read_failure_breaks_loop(tmp_path):
@@ -997,50 +1000,3 @@ def test_merge_state_read_failure_drives_resolve_behind(tmp_path, monkeypatch):
     assert res.retry_cap is None
 
 
-def test_reviewed_tree_invalidated_by_re_rebase(tmp_path, monkeypatch):
-    """#830 (condition 12): a verdict-2 reviewed before a BEHIND re-rebase carries the
-    pre-rebase tree; once _resolve_behind rewrites HEAD the tree differs, verdict 2 is
-    stale, and condition 12 falls back to the NOT READY verdict 1 and holds."""
-    from harness import fidelity
-    from harness.armable import ArmInputs, evaluate
-    from harness.state import Classification
-
-    wt, bare = _feature_repo(tmp_path)
-    _sh("git", "-C", str(wt), "push", "origin", "feature")
-    _advance_origin_master(tmp_path, bare)
-    git, argvs = _spy_live_git(wt)
-
-    verdict = tmp_path / "verdict-2.md"
-    verdict.write_text("READY\n")
-    pre_tree = git.head_tree()
-    fidelity.record_reviewed_tree(str(verdict), pre_tree)
-    tree2 = fidelity.read_reviewed_tree(str(verdict))
-    assert tree2 == pre_tree
-
-    def arm_inputs(current_tree):
-        return ArmInputs(
-            pr_body="## Summary\nx\n\n## Manual Testing\n\nNo manual testing needed — covered.\n",
-            pr_title="chore: x", pr_labels=[], classification=Classification(),
-            findings=[], unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(), phase5_status="pass",
-            plan_auto_merge_false=False, headless=True,
-            dep_state_lookup=lambda n: "MERGED", fidelity_verdict="NOT READY",
-            fidelity_verdict_2="READY", fidelity_tree_2=tree2,
-            unresolved_findings=[], conflict_resolved=False, current_tree=current_tree)
-
-    # control: HEAD unchanged -> verdict 2 is fresh and condition 12 does not hold
-    assert 12 not in {c.number for c in evaluate(arm_inputs(pre_tree)).holds}
-
-    gh = FakeGh(states=["BEHIND", "CLEAN"], strict=True)
-    res = RunResult(terminal=TerminalState.SHIPPED_ARMED)
-    _make_ci_patches(monkeypatch, outcomes=[CiOutcome(0, [])])
-    head_before = git.head()
-    runner._resolve_behind(git, gh, _noop_log, res, "", 1, head_before,
-                           CiOutcome(0, []), "/out")
-    assert git.head() != head_before, "re-rebase must rewrite HEAD"
-    post_tree = git.head_tree()
-    assert post_tree != pre_tree
-
-    decision = evaluate(arm_inputs(post_tree))
-    assert not decision.armed
-    held12 = [c for c in decision.holds if c.number == 12]
-    assert held12 and "source: verdict-1" in held12[0].reason

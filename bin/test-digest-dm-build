@@ -164,7 +164,7 @@ FIX
 run "$SCRATCH/f6"
 eq "exit 0" "$RC" "0"
 want "degraded carried" "$OUT" '**What changed:** unavailable — no Phase 6 verdict file'
-wantnot "not the fallback" "$OUT" 'No /pr-ready digest'
+wantnot "not the fallback" "$OUT" 'No merge digest for this PR'
 
 # ---------------------------------------------------------------------------
 # 7 — no digest block at all -> the fallback message, exit 0.
@@ -177,7 +177,7 @@ Rebased.
 FIX
 run "$SCRATCH/f7"
 eq "exit 0" "$RC" "0"
-want "fallback"  "$OUT" '(No /pr-ready digest — armed by triage sweep or no review pass run.)'
+want "fallback"  "$OUT" '(No merge digest for this PR.)'
 want "header"    "$OUT" '**Merged [#2200](<https://github.com/o/r/pull/2200>): Fix the thing**'
 want "url"       "$OUT" '(<https://github.com/o/r/pull/2200>)'
 wantnot "no bare url line" "$(printf '%s\n' "$OUT" | grep -x 'https://github.com/o/r/pull/2200' || true)" 'https'
@@ -189,7 +189,7 @@ begin_case "8 empty stdin"
 : > "$SCRATCH/f8"
 run "$SCRATCH/f8"
 eq "exit 0" "$RC" "0"
-want "fallback" "$OUT" '(No /pr-ready digest'
+want "fallback" "$OUT" '(No merge digest for this PR.)'
 
 # ---------------------------------------------------------------------------
 # 9 — one label present, the other absent -> name the gap, keep the half that parsed.
@@ -263,7 +263,7 @@ eq "line 1 is still the header" "$(printf '%s\n' "$OUT" | sed -n 1p)" '**Merged 
 
 run "$SCRATCH/f7" --branch 'fix-the-thing'
 eq "fallback line 2 is the branch" "$(printf '%s\n' "$OUT" | sed -n 2p)" '[fix-the-thing](<https://github.com/o/r/pull/2200>)'
-want "fallback still carried" "$OUT" '(No /pr-ready digest'
+want "fallback still carried" "$OUT" '(No merge digest for this PR.)'
 
 run "$SCRATCH/f1"
 eq "no --branch: line 2 blank" "$(printf '%s\n' "$OUT" | sed -n 2p)" ''
@@ -352,7 +352,7 @@ cat > "$SCRATCH/f14b" <<'FIX'
 Rebased.
 FIX
 run "$SCRATCH/f14b"
-want "above-heading ignored" "$OUT" '(No /pr-ready digest'
+want "above-heading ignored" "$OUT" '(No merge digest for this PR.)'
 
 # The producer really does emit bare-bold, not bulleted — case 2 must stay honest.
 begin_case "14c producer emits bare bold"

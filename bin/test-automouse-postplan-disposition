@@ -59,7 +59,7 @@ extract_fn() {
 
 for fn in automouse_pr_state automouse_branch_for_plan dispose_plan_done dispose_entry claim_pr_terminal \
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
-          postplan_newest_verdict postplan_no_worktree_dispose_if_merged claim_next_plan \
+          postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \
           parse_judge_verdict plan_requires_judge _plan_lock_stale; do
     FN_SRC="$(extract_fn "$fn")"
@@ -607,10 +607,10 @@ else
     FAILED=1
 fi
 
-# e8: discord-dm invoked via SELF_DIR, never hard-coded (postplan-hold DM + 4 login preflights [startup, pre-impl, pre-judge, pre-post-plan] + stop DM + skip-error post)
+# e8: discord-dm invoked via SELF_DIR, never hard-coded (postplan-hold DM + 4 login preflights [startup, pre-impl, pre-judge, pre-post-plan] + stop DM + skip-error post + dead-fixer sweep post)
 e8_self=$(grep -cF '"$SELF_DIR/../discord-dm"' "$RUNNER" || true)
 e8_hard=$(grep -cF 'bin/discord-dm' "$RUNNER" || true)
-if [ "$e8_self" -eq 7 ] && [ "$e8_hard" -eq 0 ]; then
+if [ "$e8_self" -eq 8 ] && [ "$e8_hard" -eq 0 ]; then
     echo "ok: e8-discord-dm-path-relative"
 else
     echo "FAIL: e8-discord-dm-path-relative — self_dir_count=$e8_self hard_count=$e8_hard"
@@ -645,16 +645,16 @@ else
     FAILED=1
 fi
 
-# e11: the call site reads the verdict through postplan_newest_verdict (group v tests it)
-if grep -cF 'PP_VERDICT_NEWEST=$(postplan_newest_verdict "$PP_PR_NUM")' "$RUNNER" | grep -qx 1; then
-    echo "ok: e11-verdict-probe-uses-helper"
+# e11: the call site reads the slim review done marker through postplan_review_marker (group v tests it)
+if grep -cF 'PP_REVIEW_MARKER=$(postplan_review_marker "$PP_PR_NUM")' "$RUNNER" | grep -qx 1; then
+    echo "ok: e11-review-probe-uses-helper"
 else
-    echo "FAIL: e11-verdict-probe-uses-helper — call site does not use postplan_newest_verdict"
+    echo "FAIL: e11-review-probe-uses-helper — call site does not use postplan_review_marker"
     FAILED=1
 fi
 
 # ---------------------------------------------------------------------------
-# Group v — postplan_newest_verdict (dynamic, under the runner's set -euo pipefail)
+# Group v — postplan_review_marker (dynamic, under the runner's set -euo pipefail)
 # ---------------------------------------------------------------------------
 # The defect: `ls` exits non-zero when one pattern matches nothing, and inside
 # `VAR=$(…)` under set -euo pipefail that killed the runner right after post-plan
@@ -663,20 +663,20 @@ fi
 
 V=$(mktemp -d)
 v_probe() {
-    ( set -euo pipefail; out=$(postplan_newest_verdict "$1" "$V"); echo "rc0:$out" )
+    ( set -euo pipefail; out=$(postplan_review_marker "$1" "$V"); echo "rc0:$out" )
 }
 
 # v1: base file only, no -2 — the crash case
-touch "$V/post-plan-fidelity-verdict-11.md"
+touch "$V/post-plan-slim-review-11.done"
 v1=$(v_probe 11)
-if [ "$v1" = "rc0:$V/post-plan-fidelity-verdict-11.md" ]; then
+if [ "$v1" = "rc0:$V/post-plan-slim-review-11.done" ]; then
     echo "ok: v1-base-only-survives-set-e"
 else
     echo "FAIL: v1-base-only-survives-set-e — got '$v1'"
     FAILED=1
 fi
 
-# v2: no verdict at all — empty, rc 0
+# v2: no marker at all — empty, rc 0
 v2=$(v_probe 22)
 if [ "$v2" = "rc0:" ]; then
     echo "ok: v2-none-empty"
@@ -685,24 +685,23 @@ else
     FAILED=1
 fi
 
-# v3: stale base + newer -2 — newest (-2) wins
-touch -t 202001010000 "$V/post-plan-fidelity-verdict-33.md"
-touch "$V/post-plan-fidelity-verdict-33-2.md"
+# v3: a stale marker is still returned (freshness is the caller's -nt test)
+touch -t 202001010000 "$V/post-plan-slim-review-33.done"
 v3=$(v_probe 33)
-if [ "$v3" = "rc0:$V/post-plan-fidelity-verdict-33-2.md" ]; then
-    echo "ok: v3-re-review-newest-wins"
+if [ "$v3" = "rc0:$V/post-plan-slim-review-33.done" ]; then
+    echo "ok: v3-stale-marker-still-returned"
 else
-    echo "FAIL: v3-re-review-newest-wins — got '$v3'"
+    echo "FAIL: v3-stale-marker-still-returned — got '$v3'"
     FAILED=1
 fi
 
-# v4: -2 only (no base) — also a one-pattern-misses case
-touch "$V/post-plan-fidelity-verdict-44-2.md"
+# v4: another PR's marker (4 vs 44) must not match — empty, rc 0
+touch "$V/post-plan-slim-review-4.done"
 v4=$(v_probe 44)
-if [ "$v4" = "rc0:$V/post-plan-fidelity-verdict-44-2.md" ]; then
-    echo "ok: v4-re-review-only-survives-set-e"
+if [ "$v4" = "rc0:" ]; then
+    echo "ok: v4-other-pr-marker-ignored"
 else
-    echo "FAIL: v4-re-review-only-survives-set-e — got '$v4'"
+    echo "FAIL: v4-other-pr-marker-ignored — got '$v4'"
     FAILED=1
 fi
 rm -rf "$V"
@@ -852,7 +851,7 @@ pb_spawn pb7-3000-spawns-uncapped    3000 3000
 pb_spawn pb8-5400-spawns-at-cap      5400 5400
 pb_spawn pb9-9000-spawns-capped      9000 5400
 
-# k10: hold direction — cap + OPEN + no verdict
+# k10: hold direction — cap + OPEN + no done marker
 if should_hold_postplan_disposal 1 OPEN 0; then echo "ok: k10-hold-direction-true"
 else echo "FAIL: k10-hold-direction-true"; FAILED=1; fi
 
@@ -950,12 +949,13 @@ else echo "FAIL: h8-queue-untouched"; FAILED=1; fi
 # Group s — bin/automouse/prompt-postplan prose (Phase 6), static
 # ---------------------------------------------------------------------------
 
-# s1: HELD appears at least twice
-s1_count=$(grep -c 'HELD' "$PROMPT" || true)
+# s1: the armed-and-waiting success outcome is named at least twice (Step 4 and Error
+# Handling), so a PR still waiting on checks is never routed to skipped/.
+s1_count=$(grep -c 'waiting on' "$PROMPT" || true)
 if [ "$s1_count" -ge 2 ]; then
-    echo "ok: s1-held-named-twice"
+    echo "ok: s1-waiting-named-twice"
 else
-    echo "FAIL: s1-held-named-twice — count=$s1_count"
+    echo "FAIL: s1-waiting-named-twice — count=$s1_count"
     FAILED=1
 fi
 
@@ -987,6 +987,19 @@ else
     echo "FAIL: s4-handoff-key-filter-present — jq required-key filter missing from prompt-postplan"
     FAILED=1
 fi
+
+# s5: both prompts name reports after the plan file. A title-derived name dropped a
+# route slug's timestamp, so bin/jsb-parity-watch never saw the done report.
+for s5_prompt in "$SCRIPT_DIR/automouse/prompt-impl" "$PROMPT"; do
+    s5_name=$(basename "$s5_prompt")
+    if grep -qF '`<plan-name>` is `$PLAN_FILE` without `.md`' "$s5_prompt" \
+       && ! grep -qE -- '-(done|skipped|error)-<slug>' "$s5_prompt"; then
+        echo "ok: s5-report-names-use-plan-file ($s5_name)"
+    else
+        echo "FAIL: s5-report-names-use-plan-file — $s5_name must name reports after \$PLAN_FILE"
+        FAILED=1
+    fi
+done
 
 # ---------------------------------------------------------------------------
 # Group f — postplan_no_worktree_dispose_if_merged (stubbed collaborators)
@@ -1404,8 +1417,10 @@ u_report w6-claim-disposes-then-claims-next "$D" "$w6_rc"
 # ---------------------------------------------------------------------------
 
 WORKFLOW="$SCRIPT_DIR/../.github/workflows/tests.yml"
+# shellcheck source=bin/lib/workflow-wiring.sh
+. "$SCRIPT_DIR/lib/workflow-wiring.sh"
 # g1: the test is wired into CI
-if grep -qF 'bin/test-automouse-postplan-disposition' "$WORKFLOW"; then
+if wiring_match "$SCRIPT_DIR/.." bin/test-automouse-postplan-disposition "$SCRIPT_DIR/../.github/workflows" tests.yml; then
     echo "ok: g1-wired-in-ci"
 else
     echo "FAIL: g1-wired-in-ci — test not found in $WORKFLOW"

@@ -4,7 +4,7 @@
 # bin/check-claude-cli-invocation — keep `claude -p` call sites in bin/ safe.
 #
 # gate-backtest-argv: --stats
-# gate-backtest-reads: bin/* bin/lib/* bin/automouse/*
+# gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
 # Five flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
 # permission comes from backlog#1609 and backlog#1961.
@@ -47,7 +47,7 @@
 # A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
 # permission class; the other four checks still run on that site.
 #
-# Scope: bash files directly under bin/, bin/lib/ and bin/automouse/ (no deeper
+# Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
 # subdirectories, no test-* scripts, no Python). Not traced: commands built as
 # strings and run later (CMD="... claude -p ..."), flags appended to an array after
 # its literal, flags reached through "$@", backtick substitutions, and the body of
@@ -87,7 +87,7 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/ and bin/automouse/ for five flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for five flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
@@ -98,7 +98,7 @@ Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
 For a permission finding only, use # claude-perm-ok: <reason>; the other checks stay on.
 
 Arguments:
-  [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/ and bin/automouse/)
+  [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/)
   --stats      print a one-line scan summary to stderr
 
 Exit codes: 0 = clean, 1 = violation found, 2 = usage error
@@ -863,7 +863,7 @@ main() {
         done
     else
         cd "$here/.."
-        for f in bin/* bin/lib/* bin/automouse/*; do
+        for f in bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*; do
             [ -f "$f" ] || continue
             case "${f##*/}" in test-*) continue ;; esac
             cands+=("$f")

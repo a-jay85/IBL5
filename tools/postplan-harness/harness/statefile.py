@@ -121,7 +121,9 @@ class StateFile:
 
             terminal = res.terminal.value if phase == "terminal" else None
 
-            fidelity = dict(res.fidelity) if res.fidelity else None
+            # The Phase 5.5 fidelity review is retired (ADR-0328). The key stays in the
+            # schema as null so a reader of an older state file sees the same shape.
+            fidelity = None
 
             arm = None
             if res.arm is not None:

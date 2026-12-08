@@ -11,7 +11,6 @@ THR_RECORD_RE='^<!-- pr-ready-holds: v1 diff=([0-9a-f]{40}) held=([0-9]+(:[A-Z][
 # thr_is_text_hold <token>: 0 only for a deterministic body-text hold.
 thr_is_text_hold() {
     case "$1" in
-        20) return 0 ;;
         18:MISSING|18:MALFORMED) return 0 ;;
         *) return 1 ;;  # non-text hold: never re-armable
     esac
@@ -22,6 +21,16 @@ thr_is_text_hold() {
 thr_pick_trusted_sticky() {
     jq -r --arg o "$2" --arg m "$THR_STICKY_MARKER" \
         '[.[] | select(.user.login == $o) | select((.body // "") | rtrimstr("\n") | endswith($m))] | last | .body // empty' "$1"
+}
+
+# thr_slim_held <sticky_file>: 0 when the last slim review hold line (ADR-0328) has
+# important findings or a degraded seat. Post-plan writes no holds record then, so this
+# only guards a hand-edited or older sticky.
+thr_slim_held() {
+    local last
+    last=$(grep -E '^<!-- slim-review: v1 important=[0-9]+ degraded=[01] -->$' "$1" | tail -n 1) || last=''
+    [ -n "$last" ] || return 1
+    [[ "$last" != *"important=0 degraded=0 -->" ]]
 }
 
 # thr_parse_record <sticky_file>: print "<diff> <held>" or return 1 (unreadable record).
@@ -49,7 +58,6 @@ thr_decide() {
     done
     [ -z "$ui_hold" ] || { echo "NOARM ui-hold"; return 0; }
     [ -z "$(pr_merge_danger_hold "$body")" ] || { echo "NOARM merge-danger-still-held"; return 0; }
-    [ -z "$(pr_removed_guards_hold "$body" "$flagged")" ] || { echo "NOARM removed-guards-still-held"; return 0; }
     echo "ARM cleared=$held"
 }
 

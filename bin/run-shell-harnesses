@@ -7,9 +7,10 @@
 # harness name. Every harness builds its own state under mktemp, so they are safe to
 # run concurrently; a harness that is not stays in its own serial workflow step.
 #
-# Each script's output goes to its own log and is printed as one ::group:: block
-# when it finishes; a pass/fail table with durations follows. Scripts start in
-# the order given (list the slowest first for the best packing).
+# Each script's output goes to its own log. When a script finishes, its ::group::
+# header prints: a failed script's log prints inside the group, and a passing
+# script's group stays empty. A pass/fail table with durations follows. Scripts
+# start in the order given (list the slowest first for the best packing).
 #
 # Usage: bin/run-shell-harnesses [-j N] <script> [<script> ...]
 #        bin/run-shell-harnesses [-j N] --list FILE --leg N
@@ -127,11 +128,13 @@ END {
     while IFS= read -r p; do
         [ -z "$p" ] || [ -e "$p" ] || { echo "coverage: exempt script does not exist: $p" >&2; fails=1; }
     done <<<"$exempt"
+    # shellcheck source=bin/lib/workflow-wiring.sh
+    . "$(cd "$(dirname "$0")" && pwd)/lib/workflow-wiring.sh"
     for t in bin/test-* ibl5/bin/test-*; do
         [ -f "$t" ] || continue
         grep -qxF "$t" <<<"$paths" && continue
         grep -qxF "$t" <<<"$exempt" && continue
-        grep -qE "(^|[^A-Za-z0-9_./-])${t}([^A-Za-z0-9_-]|\$)" .github/workflows/*.yml 2>/dev/null && continue
+        wiring_match "$PWD" "$t" "$PWD/.github/workflows" "*.yml" && continue
         echo "coverage: unlisted harness $t (add it to a leg in $file, or exempt it with a reason)" >&2
         fails=1
     done
@@ -225,8 +228,11 @@ run_one() {
     # mkdir is an atomic lock; keeps each group block contiguous across workers.
     until mkdir "$HARNESS_RUN_DIR/lock" 2>/dev/null; do sleep 0.05; done
     echo "::group::$script ($( [ "$rc" -eq 0 ] && echo PASS || echo "FAIL rc=$rc" ), ${dur}s)"
-    cat "$log"
-    [ -z "$(tail -c1 "$log")" ] || echo
+    # A passing script's log stays in its file; its group shows only the header.
+    if [ "$rc" -ne 0 ]; then
+        cat "$log"
+        [ -z "$(tail -c1 "$log")" ] || echo
+    fi
     echo "::endgroup::"
     rmdir "$HARNESS_RUN_DIR/lock"
     printf '%s\t%s\t%s\n' "$script" "$rc" "$dur" >>"$HARNESS_RUN_DIR/results.tsv"

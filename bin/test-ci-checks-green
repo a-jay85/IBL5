@@ -1033,8 +1033,15 @@ case "$*" in
                           jq -c . >> "$PFIX/line-dispatched.jsonl" ;;
     *commits/*/pulls*)    if [ -f "$PFIX/assoc-fail-once" ]; then rm -f "$PFIX/assoc-fail-once"; echo 'unexpected end of JSON input' >&2; exit 1; fi
                           if [ -f "$PFIX/assoc-empty-once" ]; then rm -f "$PFIX/assoc-empty-once"; exit 0; fi; cat "$PFIX/assoc.json" ;;
+    *"-X POST"*actions/runs/*/rerun-failed-jobs*)
+                          echo "$*" >> "$PFIX/rerun.log" ;;
+    *actions/workflows/pr-meta-checks.yml/runs\?head_sha=*)
+                          cat "$PFIX/meta-runs.json" ;;
+    *actions/runs/[0-9]*/jobs)
+                          cat "$PFIX/meta-jobs.json" ;;
     */pulls/[0-9]*)       [ -f "$PFIX/pull-404" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
-                          cat "$PFIX/pull.json" ;;
+                          d="$*"; d="${d##*/pulls/}"
+                          if [ -f "$PFIX/dep-$d.json" ]; then cat "$PFIX/dep-$d.json"; else cat "$PFIX/pull.json"; fi ;;
     *check-runs*)         [ -f "$PFIX/cr-fail" ] && exit 1; cat "$PFIX/cr.json" ;;
     *actions/runs/*/jobs\?filter=latest*) [ -f "$PFIX/jobs.json" ] || exit 1; cat "$PFIX/jobs.json" ;;
     *actions/runs*)       cat "$PFIX/wr.json" ;;
@@ -2112,5 +2119,95 @@ run_sweep --line-dispatch-force
     || { s45_ok=0; echo "  S45 with sweep -> rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR")" >&2; }
 if [ "$s45_ok" -eq 1 ] && [ "$(line_dispatched)" = "0" ]; then ok "S45 rejected --line-dispatch-force forms exit 2"
 else fail "S45 rejected --line-dispatch-force forms exit 2 (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# --- DP1-DP6: sweep mode, DEPS pass (Meta checks re-run once dependencies merge) --------------
+# Fixtures: meta-runs.json (latest pr-meta-checks.yml run for the head), meta-jobs.json (that
+# run's jobs), dep-<n>.json (pulls/<n>), rerun.log (one line per rerun-failed-jobs POST).
+# dp_pr <body> — PR 7 at $P_SHA carrying the given body; its All checks settled status is fresh.
+dp_pr() {
+    sw_open "$(jq -cn --arg b "$1" --arg sha "$P_SHA" \
+        '{number: 7, state: "open", draft: false, base: {ref: "master"}, head: {sha: $sha}, body: $b}')"
+    sg_status "$P_SHA" "[$(sg_st 'All checks settled' success "$T0")]"
+}
+# dp_run <conclusion> <run_attempt> — latest Meta checks run 555 for the head.
+dp_run() {
+    printf '{"total_count":1,"workflow_runs":[{"id":555,"conclusion":"%s","run_attempt":%s}]}' \
+        "$1" "$2" > "$PFIX/meta-runs.json"
+}
+# dp_jobs <failed-step-name> — run 555's one job, with that step failed and one step green.
+dp_jobs() {
+    printf '{"jobs":[{"name":"Meta checks","steps":[{"name":"Run bin/check-prose (self-test + added lines)","conclusion":"success"},{"name":"%s","conclusion":"failure"}]}]}' \
+        "$1" > "$PFIX/meta-jobs.json"
+}
+dp_dep() { printf '{"number":%s,"merged_at":%s}' "$1" "$2" > "$PFIX/dep-$1.json"; }
+reruns() { if [ -f "$PFIX/rerun.log" ]; then wc -l < "$PFIX/rerun.log" | tr -d ' '; else echo 0; fi; }
+dp_diag() { printf 'rc=%s reruns=%s out=%s err=%s' "$RC" "$(reruns)" "$(cat "$OUT")" "$(cat "$ERR")"; }
+DP_BODY="$(printf 'Summary\nDepends-on: #1071\nDepends-on: #1100\n')"
+
+# DP1 (row 11): failed Depends-on guard, every dependency merged, attempt 1 -> dry-run names the POST.
+new_case dp1
+dp_pr "$DP_BODY"; dp_run failure 1; dp_jobs "Depends-on guard"
+dp_dep 1071 '"2026-10-20T00:00:00Z"'; dp_dep 1100 '"2026-10-21T00:00:00Z"'
+sg_sweep $((G_UPD + 60)) --dry-run
+if [ "$RC" -eq 0 ] && grep -qF 'would POST repos/a-jay85/IBL5/actions/runs/555/rerun-failed-jobs' "$OUT" \
+        && grep -qF 'DEPS: PR 7: every dependency merged; re-running failed jobs of Meta checks run 555 (attempt 1)' "$OUT" \
+        && [ "$(reruns)" = "0" ]; then
+    ok "DP1 dry-run: failed Depends-on guard with every dependency merged prints the re-run POST"
+else fail "DP1 dry-run: failed Depends-on guard with every dependency merged prints the re-run POST ($(dp_diag))"; fi
+
+# DP2 (row 11, live): the same fixture without --dry-run POSTs rerun-failed-jobs once.
+new_case dp2
+dp_pr "$DP_BODY"; dp_run failure 1; dp_jobs "Depends-on guard"
+dp_dep 1071 '"2026-10-20T00:00:00Z"'; dp_dep 1100 '"2026-10-21T00:00:00Z"'
+sg_sweep $((G_UPD + 60))
+if [ "$RC" -eq 0 ] && [ "$(reruns)" = "1" ] \
+        && grep -qF -- '-X POST repos/a-jay85/IBL5/actions/runs/555/rerun-failed-jobs' "$PFIX/rerun.log"; then
+    ok "DP2 live: the DEPS pass POSTs rerun-failed-jobs once"
+else fail "DP2 live: the DEPS pass POSTs rerun-failed-jobs once ($(dp_diag))"; fi
+
+# DP3 (row 12): an open dependency skips with no POST.
+new_case dp3
+dp_pr "$DP_BODY"; dp_run failure 1; dp_jobs "Depends-on guard"
+dp_dep 1071 '"2026-10-20T00:00:00Z"'; dp_dep 1100 null
+sg_sweep $((G_UPD + 60)) --dry-run
+if [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] && grep -qF 'DEPS: PR 7: skip: dependency #1100 not merged' "$OUT" \
+        && ! grep -qF 'rerun-failed-jobs' "$OUT"; then
+    ok "DP3 an open dependency skips with no POST"
+else fail "DP3 an open dependency skips with no POST ($(dp_diag))"; fi
+
+# DP4 (row 12): a failure in another step skips with no POST, even with every dependency merged.
+new_case dp4
+dp_pr "$DP_BODY"; dp_run failure 1; dp_jobs "Run bin/check-pr-manual-testing"
+dp_dep 1071 '"2026-10-20T00:00:00Z"'; dp_dep 1100 '"2026-10-21T00:00:00Z"'
+sg_sweep $((G_UPD + 60)) --dry-run
+if [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] && ! grep -qF 'rerun-failed-jobs' "$OUT" \
+        && grep -qF 'DEPS: PR 7: skip: Depends-on guard did not fail in run 555' "$OUT"; then
+    ok "DP4 a failure in another step skips with no POST"
+else fail "DP4 a failure in another step skips with no POST ($(dp_diag))"; fi
+
+# DP5 (row 13): run_attempt 3 is past the bound of 2 and skips with no POST.
+new_case dp5
+dp_pr "$DP_BODY"; dp_run failure 3; dp_jobs "Depends-on guard"
+dp_dep 1071 '"2026-10-20T00:00:00Z"'; dp_dep 1100 '"2026-10-21T00:00:00Z"'
+sg_sweep $((G_UPD + 60)) --dry-run
+if [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] && ! grep -qF 'rerun-failed-jobs' "$OUT" \
+        && grep -qF 'DEPS: PR 7: skip: run 555 attempt 3 is past the bound (2)' "$OUT"; then
+    ok "DP5 run_attempt 3 skips with no POST"
+else fail "DP5 run_attempt 3 skips with no POST ($(dp_diag))"; fi
+
+# DP6: a body with no Depends-on line reads no Meta checks run, and a green run never re-runs.
+new_case dp6
+dp_pr "$(printf 'Summary\nThis depends on #1100 loosely.\n')"; dp_run failure 1; dp_jobs "Depends-on guard"
+sg_sweep $((G_UPD + 60))
+dp6_ok=0
+if [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] && grep -qF 'DEPS: PR 7: skip: no Depends-on line' "$OUT" \
+        && [ "$(calls_of 'pr-meta-checks')" = "0" ]; then dp6_ok=1; fi
+new_case dp6b
+dp_pr "$DP_BODY"; dp_run success 1; dp_jobs "Depends-on guard"
+sg_sweep $((G_UPD + 60))
+if [ "$dp6_ok" -eq 1 ] && [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] \
+        && grep -qF 'DEPS: PR 7: skip: Meta checks run 555 is success' "$OUT"; then
+    ok "DP6 no Depends-on line and a green run both skip with no POST"
+else fail "DP6 no Depends-on line and a green run both skip with no POST ($(dp_diag))"; fi
 
 h_done

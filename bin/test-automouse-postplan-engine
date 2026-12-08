@@ -748,7 +748,7 @@ dispose_plan_done() { printf 'DISPOSE\n' >> "$CALLS"; }
 automouse_branch_for_plan() { printf 'test-plan\n'; }
 automouse_pr_state() { [ "${PR_STUB:-open}" = none ] && return 1; printf 'OPEN https://github.com/a-jay85/IBL5/pull/1\n'; }
 postplan_cap_timeout() { return 1; }
-postplan_newest_verdict() { printf ''; }
+postplan_review_marker() { printf ''; }
 should_hold_postplan_disposal() { return 1; }
 notify_postplan_hold() { printf 'HOLD\n' >> "$CALLS"; }
 note_failure() { printf 'NOTE\n' >> "$CALLS"; }

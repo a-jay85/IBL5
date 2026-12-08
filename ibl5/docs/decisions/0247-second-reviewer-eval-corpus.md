@@ -1,6 +1,6 @@
 ---
 description: A hand-confirmed corpus of past held PRs scores the pr-second-reviewer seat offline, with holds frozen from the sticky comment, owner-outcome labels, a synthetic verdict key, and a second subcommand of bin/reviewer-eval.
-last_verified: 2026-11-12
+last_verified: 2026-12-06
 ---
 
 # ADR-0247: Second-reviewer eval corpus
@@ -46,4 +46,4 @@ The run prints `second-review-eval v=<surface> c=<corpus> missed_holds=a/b extra
 - `tools/postplan-harness/harness/second_review.py`
 - `tools/postplan-harness/fixtures/second-review-eval/corpus.json`
 - `bin/reviewer-eval`
-- `ibl5/docs/reviewer-eval.md`
+- `ibl5/docs/reviewer-eval.md` (example)

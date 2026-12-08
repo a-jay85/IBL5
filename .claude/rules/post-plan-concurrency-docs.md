@@ -1,6 +1,6 @@
 ---
 description: When a change adds or alters concurrency in the post-plan harness, the PR body names the fail-fast change and the tests cover every enabled agent path in submission order.
-last_verified: 2026-10-25
+last_verified: 2026-12-06
 paths: "tools/postplan-harness/**"
 ---
 
@@ -12,15 +12,15 @@ This rule applies when a change adds or alters concurrency in `tools/postplan-ha
 
 The Behavior section of the PR body names the change in failure timing. The diff alone does not show it.
 
-The review fan-out in `tools/postplan-harness/harness/review.py` shows the mechanism. Every agent task is submitted to the executor before any result is read. When one agent raises a terminal `HarnessError`, `f.result()` re-raises it. The exception leaves the `with ThreadPoolExecutor` block only after the executor joins every other worker. So one terminal failure no longer stops the remaining agents. They run to completion and are billed. The old sequential loop stopped at the first terminal error.
+The old Phase 4 review fan-out showed the mechanism before ADR-0328 deleted it. Every agent task is submitted to the executor before any result is read. When one agent raises a terminal `HarnessError`, `f.result()` re-raises it. The exception leaves the `with ThreadPoolExecutor` block only after the executor joins every other worker. So one terminal failure no longer stops the remaining agents. They run to completion and are billed. The old sequential loop stopped at the first terminal error.
 
 Write that consequence in plain words. For example: "A terminal error in one review agent no longer stops the others. All enabled agents run before the error surfaces."
 
 ## Cover every enabled agent path in tests
 
-Tests for a concurrent block exercise every enabled agent path. That includes the gated agents A, D, and security. Assert that the aggregate order equals the submission order.
+Tests for a concurrent block exercise every enabled agent path. That includes every gated agent. Assert that the aggregate order equals the submission order.
 
-Copy the pattern in `tools/postplan-harness/tests/test_review_parallel.py`. The test `test_all_three_agents_preserve_submission_order` enables all three agents and checks their order. The test `test_agents_overlap_in_time` proves the agents run concurrently.
+Write one test that enables every agent and checks their order, and one that proves the agents overlap in time. The deleted `test_review_parallel.py` held both shapes, and `git log` still shows it.
 
 Delete a test class scaffolded for an approach you abandoned. A leftover class tests code that no longer ships.
 

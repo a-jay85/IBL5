@@ -36,8 +36,9 @@
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
-#                             one-way, missing or malformed, or a removed-guards
-#                             block with an unjustified or malformed entry
+#                             one-way, missing or malformed, or a slim review
+#                             hold line (ADR-0328) with important findings or a
+#                             degraded seat
 #   6. OPEN-THREAD (unarmed)  condition (11) is clear but a nit / pre-existing
 #                             thread is still open; never armed into a stall
 #   7. BLOCKED-DEP            an unmerged Depends-on: predecessor
@@ -50,27 +51,24 @@
 #                             --arm skips it
 #  11. UNCLEARED              no Manual-Testing section (fail-closed; never armed)
 #  12. VERDICT-HELD           the latest `<!-- pr-ready-verdict -->` sticky is NOT READY,
-#                             carries an `Auto-merge held:` reason, lacks the
-#                             `· auto-merge armed` banner, is absent, or could not be
-#                             read; --arm never arms it. HOLDS shows `verdict:not-ready`,
-#                             `verdict-hold:<N>`, `verdict-hold:undecided`,
+#                             lacks the `· auto-merge armed` banner, is absent, or
+#                             could not be read; --arm never arms it. HOLDS shows
+#                             `verdict:not-ready`, `verdict-hold:undecided`,
 #                             `verdict:unreadable`, `verdict:none` or `verdict:fetch-failed`
 #  13. ARMABLE                CLEARED + an armable merge-state (mergeable, or
 #                             BEHIND) + all required checks green on the current
 #                             head
 #
 # --held lists only MY open, non-draft PRs with auto-merge NOT enabled, one line
-# each: number, URL, title, and every hold reason. Recorded reasons come first
-# (the pr-ready-verdict sticky comment's "Auto-merge held:" block), then live
-# state (merge conflict, red/pending checks, HOLDS tokens), de-duplicated.
+# each: number, URL, title, and every hold reason from live state (merge conflict,
+# red/pending checks, HOLDS tokens), de-duplicated.
 # "unknown" when nothing explains the hold. Read-only; cannot combine with --arm.
 # --stuck lists the --held rows for every author, plus each armed PR blocked by
 # something waiting cannot clear (failing/cancelled required check, DIRTY, open
-# thread, owner-approve refusal). Pending checks and BEHIND never list it.
+# thread). Pending checks and BEHIND never list it.
 #
 # --card N prints one PR's decision-card data (head, ci, open threads, sticky verdict
-# CURRENT/STALE, merge danger, visual links, live post-plan run, worktree, owner
-# approvals with each fix-first one's amendment status) in compact
+# banner and reviewed tree, merge danger, visual links, live post-plan run, worktree) in compact
 # plain text, live. Read-only; cannot combine with --arm or --held (exit 2). Fails
 # closed: a failed fetch prints `<field>: unknown (fetch failed)` and exits 1.
 #
@@ -107,25 +105,21 @@ Options:
                the merge line only, never on every BEHIND PR. A failed pass is
                reported and exits 1.
   --held       List only my open, non-draft PRs without auto-merge enabled:
-               number, URL, title, and every hold reason (the pr-ready-verdict
-               sticky's "Auto-merge held:" block, then live state: merge
+               number, URL, title, and every hold reason (live state: merge
                conflict, red/pending checks, HOLDS tokens). Prints "unknown"
                when nothing explains the hold. Read-only; cannot be combined
                with --arm (exit 2).
   --stuck      List every open, non-draft PR that needs an owner or bot
                step: each PR without auto-merge (any author), and each
                armed PR with a failing or cancelled required check, a
-               merge conflict, an open review thread, or an owner-approve
-               refusal after an approval. Same columns as --held. Read-only;
+               merge conflict or an open review thread. Same columns as --held. Read-only;
                cannot be combined with --arm, --held or --card (exit 2).
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
-               pr-ready-verdict sticky (CURRENT or STALE against the head tree),
+               pr-ready-verdict sticky (banner and reviewed tree),
                the Merge danger line, visual-review URLs, a live post-plan run
-               label, the worktree and the owner approvals (approve and
-               fix-first markers, oldest first, with each fix-first one's
-               Owner amendments status). N must be a positive integer. Read-only;
+               label and the worktree. N must be a positive integer. Read-only;
                cannot be combined with --arm or --held (exit 2). A failed fetch
                prints `<field>: unknown (fetch failed)` and exits 1.
   --help, -h   Show this message.
@@ -423,7 +417,7 @@ card_main() {
                      or .author_association == "COLLABORATOR") ]' <<< "$comments" 2>/dev/null)" || c_ok=0
     fi
     if [ "$c_ok" = 1 ]; then
-        local sticky banner reviewed rv head_tree="" tree_ok=1 vstatus urls
+        local sticky banner reviewed rv head_tree="" tree_ok=1 urls
         sticky="$(hp_pick_sticky <<< "$trusted" || true)"
         if [ -z "$sticky" ]; then
             echo "verdict: none"
@@ -444,13 +438,8 @@ card_main() {
             if [ "$tree_ok" != 1 ] || [ -z "$head_tree" ]; then
                 card_unknown verdict
             else
-                if [ -n "$reviewed" ] && [ "$reviewed" = "$head_tree" ]; then
-                    vstatus="CURRENT"
-                else
-                    rv="${reviewed:0:7}"
-                    vstatus="STALE (reviewed tree ${rv:-unrecorded}, head tree ${head_tree:0:7})"
-                fi
-                echo "verdict: $banner | $vstatus"
+                rv="${reviewed:0:7}"
+                echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
             fi
         fi
         urls="$(jq -r -s '.[][]? | .body // ""' <<< "$comments" \
@@ -466,28 +455,6 @@ card_main() {
     if [ "$view_ok" = 1 ]; then
         line="$(grep -m1 -E '^\*\*Merge danger:\*\*' <<< "$body" || true)"
         if [ -n "$line" ]; then echo "merge-danger: ${line#\*\*Merge danger:\*\* }"; else echo "merge-danger: missing"; fi
-        # Owner-card evidence for a fidelity.py edit, posted by post-plan. Display only.
-        local ev_touch ev_body ev_head ev_status
-        ev_touch="$(jq -r '[(.files // [])[].path] | index("tools/postplan-harness/harness/fidelity.py") != null' <<< "$view")"
-        if [ "$c_ok" != 1 ]; then
-            [ "$ev_touch" = true ] && card_unknown fidelity-evidence
-        else
-            ev_body="$(jq -r '[ .[] | select((.body // "") | startswith("<!-- fidelity-evidence head=")) ] | last | .body // empty' <<< "$trusted")"
-            if [ -n "$ev_body" ]; then
-                ev_head="$(head -1 <<< "$ev_body" | sed -nE 's/^<!-- fidelity-evidence head=([0-9a-f]{40}) base=[0-9a-f]{40} -->$/\1/p')"
-                ev_status="$(grep -m1 '^fidelity-evidence: ' <<< "$ev_body" | sed 's/^fidelity-evidence: //' || true)"
-                if [ -z "$ev_head" ] || [ -z "$ev_status" ]; then
-                    echo "fidelity-evidence: malformed evidence comment"
-                elif [ "$ev_head" = "$sha" ]; then
-                    echo "fidelity-evidence: $ev_status | CURRENT"
-                else
-                    echo "fidelity-evidence: $ev_status | STALE (computed for head ${ev_head:0:7}, PR head ${sha:0:7})"
-                fi
-            elif [ "$ev_touch" = true ]; then
-                echo "fidelity-evidence: missing (this PR edits fidelity.py and has no evidence comment)"
-            fi
-        fi
-
         local flat snap lc_ok=1 found="" label _p _s
         flat="$(printf '%s' "$branch" | tr -cs 'A-Za-z0-9._-' '-')"
         snap="$($PR_TRIAGE_LAUNCHCTL_CMD list 2>/dev/null)" || lc_ok=0
@@ -508,34 +475,8 @@ card_main() {
         card_unknown merge-danger
         card_unknown live-run
         card_unknown worktree
-        card_unknown fidelity-evidence  # view failed: file list unknown
     fi
 
-    # --- owner approvals: approve and fix-first markers, and whether each fix-first one
-    # has an Owner amendments entry in the branch's plan. Parsing lives in harness/amendments.py.
-    local oa_ok="$c_ok" oa_file="" oa_plan="" oa_out=""
-    if [ "$view_ok" != 1 ]; then oa_ok=0; fi
-    if [ "$oa_ok" = 1 ]; then
-        oa_file="$(mktemp)" || oa_ok=0
-    fi
-    if [ "$oa_ok" = 1 ]; then
-        printf '%s\n' "$comments" > "$oa_file"
-        oa_plan=$(
-            unset PLAN_FILE PLAN_SLUG_DRIFT
-            PLAN_SLUG="$branch"
-            # shellcheck source=bin/lib/plan-resolve.sh
-            . "$SCRIPT_DIR/lib/plan-resolve.sh"
-            resolve_plan_file 2>/dev/null
-            printf '%s' "${PLAN_FILE:-}"
-        )
-        if [ -n "$oa_plan" ] && [ ! -f "$oa_plan" ]; then oa_plan=""; fi
-        oa_out="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from harness import amendments; sys.exit(amendments.main(sys.argv[2:]))' \
-            "$SCRIPT_DIR/../tools/postplan-harness" card --comments "$oa_file" --head "$sha" \
-            ${oa_plan:+--plan "$oa_plan"} --pr "$n" \
-            --slug "$branch" --plans-dir "${PLAN_DIR:-$HOME/claude-plans}" 2>/dev/null)" || oa_ok=0
-        rm -f "$oa_file"
-    fi
-    if [ "$oa_ok" = 1 ]; then printf '%s\n' "$oa_out"; else card_unknown "Owner approvals"; fi
     return "$CARD_FAIL"
 }
 
@@ -576,7 +517,6 @@ rerun_id() {
 }
 
 EXPECTED_RED_RE='expected[ -]?red|will be RED|Expected CI check.*RED'
-HELD_AM_FALSE_RE='auto_merge:[[:space:]]*false'
 HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|DNM'
 
 PRS_JSON="$("$GH_CMD" pr list --state open --limit 200 \
@@ -819,15 +759,13 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         *open-threads-api-error*|*open-threads-cap*) thread_note="unknown open threads (thread check failed)" ;;
         *) thread_note="$n_open open review thread(s)" ;;
     esac
-    # Phase 6.5 (17), (18) and (20): read from the body, so pr-triage holds the same PRs
-    # post-plan held. (20) reads the body's removed-guards block only.
+    # Phase 6.5 (17) and (18): read from the body, so pr-triage holds the same PRs
+    # post-plan held.
     # (17) and (18) are needed because --arm once armed a PR whose body declared a one-way door.
     # A body with no merge-danger line holds too (fail-closed, as in Phase 6.5): an old
     # PR needs a two-way `**Merge danger:**` line before sign-off can arm it.
     backtest="$(pr_gate_backtest_hold "$body")"
     danger="$(pr_merge_danger_hold "$body")"
-    # Body-only: triage sees no plan or diff, so a body without the block is not held here.
-    removed="$(pr_removed_guards_hold "$body" | tr '\n' ' ')"
 
     check_states=()
     blocked_check=0
@@ -850,29 +788,26 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         blocked_check=1
     fi
 
-    # Sticky verdict: one comments read per PR, shared by the bucket chain, the HOLDS
-    # column and --held. A failed read is a hold (fail closed), never a clear.
+    # One comments read per PR for --stuck. A failed read is listed, never silently cleared.
     comments_status=ok
     comments_json="$($GH_API_CMD "repos/$SLUG/issues/$num/comments" --paginate 2>/dev/null)" \
         || comments_status=failed
-    # Only repo OWNER/MEMBER/COLLABORATOR comments count: post-plan posts the sticky with
-    # the owner's token, and anyone else could forge a READY banner. A forged sticky is
-    # absent, which gives verdict:none (a hold).
     trusted_json="$(printf '%s' "$comments_json" | jq -c -s '[ .[][]?
         | select(.author_association == "OWNER" or .author_association == "MEMBER"
                  or .author_association == "COLLABORATOR") ]' 2>/dev/null || true)"
     sticky="$(printf '%s' "$trusted_json" | hp_pick_sticky || true)"
     verdict_holds="$(hp_verdict_holds "$sticky" "$comments_status")"
+    # The slim review seat (ADR-0328) records its hold only in the trusted sticky's hold
+    # line, so --arm must read it or it re-arms a PR post-plan left unarmed. A failed read
+    # or a missing sticky is held by verdict_holds above.
+    slim_held=0
+    if hp_slim_held "$sticky"; then
+        slim_held=1
+    fi
 
     held_body=0
     if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
         held_body=1
-    elif grep -qiE "$HELD_AM_FALSE_RE" <<< "$body"; then
-        # Condition (7): human-approved clears auto_merge: false only while the
-        # recorded fingerprint matches the current diff (pr_owner_approval_live_hold).
-        if [ -n "$(pr_owner_approval_live_hold "$num" "$sha" "$base_name" "$labels" || true)" ]; then
-            held_body=1
-        fi
     fi
 
     # --- bucket (first match wins) ---
@@ -897,7 +832,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             [ -n "$rid" ] && RERUN_HINTS="${RERUN_HINTS}hint: gh run rerun ${rid}  # ${cancelled_ctx} was CANCELLED on PR #${num}"$'\n'
         fi
     elif [ "$clearance" = "HELD" ] || [ -n "$golden" ] || [ "$held_body" = "1" ] || [ -n "$unresolved" ] \
-        || [ -n "$backtest" ] || [ -n "$danger" ] || [ -n "$removed" ]; then
+        || [ -n "$backtest" ] || [ -n "$danger" ] || [ "$slim_held" = 1 ]; then
         bucket="HELD"; action="human review"
     elif [ -n "$open_threads" ]; then
         # Unarmed, condition (11) clear, but a nit / pre-existing thread is still open.
@@ -943,7 +878,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     if [ -n "$golden" ];          then holds="${holds}${golden} "; fi
     if [ -n "$backtest" ];        then holds="${holds}${backtest} "; fi
     if [ -n "$danger" ];          then holds="${holds}${danger} "; fi
-    if [ -n "$removed" ];         then holds="${holds}${removed}"; fi
+    if [ "$slim_held" = 1 ];      then holds="${holds}slim:held "; fi
     if [ -n "$deps" ];            then holds="${holds}${deps}"; fi
     if [ -n "$feat" ];            then holds="${holds}${feat} "; fi
     if [ -n "$pipeline" ];        then holds="${holds}${pipeline}"; fi
@@ -966,13 +901,11 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         if [ "$cr_status" = "failed" ]; then
             stuck_extra+="could not read check runs"$'\n'
         fi
-        stuck_extra+="$(hp_owner_approve_refusal "$trusted_json")"
         if [ -z "$am_armed" ]; then  # unarmed rows always list
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_sticky_reasons "$sticky"; \
-                hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 printf '%s\n' "$stuck_extra")"
             hp_format_line "$num" "${url:--}" "$title" "$reasons"
@@ -989,8 +922,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
 
     if [ "$HELD" = "1" ]; then
         # A failed comments read loses only the recorded reasons; live ones still print.
-        reasons="$(hp_sticky_reasons "$sticky"; \
-            hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON")"
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"
         ROWS=$((ROWS + 1))
         continue

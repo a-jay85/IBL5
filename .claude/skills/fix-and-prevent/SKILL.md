@@ -1,7 +1,7 @@
 ---
 name: fix-and-prevent
 description: "Fix a reported bug/breakage AND land the prevention for its whole defect class in one pass — use whenever the user says something is broken, wrong, failing, or asks to fix a bug; the fix alone is never the finished unit of work."
-last_verified: 2026-11-02
+last_verified: 2026-12-06
 ---
 
 # /fix-and-prevent — Fix it, then make it not happen again
@@ -82,12 +82,8 @@ the five-rung prevention ladder, the artifact-destination call, and the
 "no gate warranted" escape. Steps 1 and 2 above feed it — do not redo them.
 
 Its step 2a names the review layer that should have caught this bug, from a
-fixed list of the layers that exist today. When that layer is `phase-4-review`
-and the introducing PR carries a `## Code review` comment, the backlog item
-carries a pending reviewer-eval corpus case. A later run appends it to
-`tools/postplan-harness/fixtures/reviewer-eval/corpus.json` once this fix's
-squash commit is on master, because `bin/reviewer-eval validate` needs that
-commit. Every other outcome records in the item why no case was written.
+fixed list of the layers that exist today. ADR-0328 deleted the Phase 4 review
+and the reviewer-eval CLI, so the item writes no reviewer-eval corpus case.
 
 Two framing rules survive the relocation and are restated here because they
 govern *what you write into the ladder analysis*, not how you write it:

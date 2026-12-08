@@ -1,6 +1,6 @@
 ---
 description: Truly-manual matrix rows tagged post-merge render under a separate ## After merge PR-body section outside the Phase 6.5 condition (1) window, and a merge workflow job posts them as a checklist comment.
-last_verified: 2026-11-30
+last_verified: 2026-12-07
 ---
 
 # ADR-0198: Post-merge manual rows move to an After merge section
@@ -71,3 +71,22 @@ The 2026-11-28 update left a row that the usage zone defers pending, with no tra
 The runner now writes `held/<pr>.row<N>` under its state dir, holding the merge epoch, the first time it defers an agent-row row. A run in the normal zone that runs the row deletes the marker. At the start of each sweep, before the PR loop, the runner expires every held marker whose merge is at least `WINDOW_DAYS` old. It writes the done marker with result `held-expired` and sends the owner the usual failure DM. The DM names the PR, the row number and the step name, and it carries no row text. An expired row never runs automatically afterwards, so the owner runs it by hand. A dry run writes no held marker and expires nothing.
 
 A row that no sweep ever saw still drops with no DM. That happens only when the sweep was paused for the PR's whole window.
+
+## Update (2026-12-07): a step can exit 75 to say it is not ready yet
+
+PR 4562 merged at 00:37Z on 2026-12-04. Its Row 33 ran `approve-dm-prod-teardown`, which polled the bot for about 9 minutes, gave up at 01:02Z, and sent a DM. The main.yml deploy starts only on a push to `production`. That run started at 01:19Z and finished at 01:26Z, 49 minutes after the merge, and the owner then had to run Row 34 by hand.
+
+A step now exits 75 (EX_TEMPFAIL) when the event it waits for has not happened yet. `bin/post-merge-run` writes no done marker and sends no DM for that row, and the next sweep runs the step again. Any step may use the code. agent-row uses 2 to 8 and never 75. The first not-ready exit writes `held/<pr>.row<N>` as `<merge-epoch><TAB><step><TAB>not-ready`. The usage-zone hold still writes the bare merge epoch, and the runner reads a bare-epoch marker as an agent-row row held by the usage zone. When the merge is WINDOW_DAYS old, the sweep writes the done marker `<step><TAB>held-expired` and DMs the owner with the not-ready reason.
+
+`approve-dm-prod-teardown` now requires `--pr`. It asks gh for the PR's merge commit and for the head of the newest successful main.yml run on `production`. It then asks the GitHub compare API whether that head contains the merge, so it never fetches. A gh failure, a missing run, or a compare status other than `ahead` or `identical` exits 75. After the deploy check passes, the step still needs 404 on both bot routes before it deletes the store, because main.yml rebuilds IBLbot only when its own push range touches `ibl5/IBLbot/`. No answer from the bot exits 75. Any other HTTP status exits 1: the bot was not redeployed, and a retry will not change that.
+
+## Update (2026-12-07): one general Claude step, and Claude is the default
+
+On 2026-12-07 the owner widened `bin/post-merge-steps/agent-row` from memory-file edits to any after-merge row. PR 4577 Row 37 showed the need. Claude refused a file delete because the memory-only step gave it no tool for one, and the runner reported only an exit code.
+
+- The step runs one headless Opus 5.5 session (`claude-opus-5-5`) from the main checkout with `--permission-mode bypassPermissions`. A fixed deny list is the floor: `git push`, `gh pr merge`, `gh pr ready`, `bin/owner-approve`, `gh api`, `scp`, `rsync` and `sftp`, plus Edit and Write on the post-merge runner files, `bin/check-*`, `.github/workflows/`, the run state under `~/.ibl5-post-merge-run/` and `~/.claude/settings.json`.
+- The deny rules match command prefixes, so they cannot tell a read-only ssh command from a write. The prompt forbids ssh writes. The owner chose to rely on Opus 5.5's judgment there until a failure shows otherwise.
+- The runner still checks the PR author, the merge state and the head repo before any session. It fails the row when the main checkout changed, when the session hit a denied tool, or when the last line is not a verdict.
+- Claude ends with `AGENT-ROW-VERDICT: done` or `AGENT-ROW-VERDICT: refused: <reason>`. A refusal exits 9, leaves the box open, and prints a `PMR-REASON:` line. The step's exit codes now run from 2 to 9, and it still never exits 75. `bin/post-merge-run` adds the last such line to the failure DM.
+- A row with no tag now parses as `[auto:mac agent-row]`. A row stays `[manual]` only when it needs the owner: a taste or preference call, money, a login to an outside account, or a physical action. An untagged row merged before this change has a checklist line with no agent-row suffix, so the step refuses it before any session.
+- Gate [AM] no longer requires an agent-row row to name a memory path.

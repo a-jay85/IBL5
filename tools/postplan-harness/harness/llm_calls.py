@@ -10,7 +10,6 @@ import re
 
 from .classify import (FILES_CHANGED_BEGIN, FILES_CHANGED_END, MERGE_DIGEST_BEGIN,
                        MERGE_DIGEST_END, SCOPE_REASONS_HEADING, strip_runner_blocks)
-from . import unplanned_scope
 from .state import ArmDecision, Classification, PlanInfo
 
 # Probe allowlist sentence for manual_recheck_prompt.  Keep `at most 8 elements`
@@ -88,7 +87,10 @@ def pr_copy_prompt(slug: str, cls: Classification, plan: PlanInfo, plan_excerpt:
     truncation_note = (
         "\n\nDIFF TRUNCATED: the DIFF above stops at the first "
         f"{PR_COPY_DIFF_CAP} characters of a longer diff. State no count that spans the "
-        "full diff (total files, total tests, total call sites); describe the scope in words."
+        "full diff (total files, total tests, total call sites); describe the scope in words. "
+        "This note is for you only: never mention the truncation, the diff's length or "
+        "'the files shown' in summary_md. The reviewer reads the full diff and flags such "
+        "a sentence as false, and the runner deletes it."
         if truncated else "")
     return (
         "Write the commit/PR copy for this branch.\n\n"
@@ -158,8 +160,6 @@ FILES_CHANGED_BLOCK_RE = re.compile(
     re.escape(FILES_CHANGED_BEGIN) + r".*?" + re.escape(FILES_CHANGED_END), re.S)
 MERGE_DIGEST_BLOCK_RE = re.compile(
     re.escape(MERGE_DIGEST_BEGIN) + r".*?" + re.escape(MERGE_DIGEST_END), re.S)
-KEPT_UNPLANNED_BLOCK_RE = re.compile(
-    re.escape(unplanned_scope.KEPT_BEGIN) + r".*?" + re.escape(unplanned_scope.KEPT_END), re.S)
 _DIFF_SECTION_RE = re.compile(r"^diff --git ", re.M)
 _DIFF_PATHS_RE = re.compile(r"^diff --git a/(\S+) b/(\S+)")
 
@@ -178,8 +178,7 @@ def _cap(s: str, n: int) -> str:
 
 def strip_machine_blocks(body: str) -> str:
     """Remove the runner-generated blocks check 4 excludes; everything else stays."""
-    stripped = MERGE_DIGEST_BLOCK_RE.sub("", FILES_CHANGED_BLOCK_RE.sub("", body or ""))
-    return KEPT_UNPLANNED_BLOCK_RE.sub("", stripped)
+    return MERGE_DIGEST_BLOCK_RE.sub("", FILES_CHANGED_BLOCK_RE.sub("", body or ""))
 
 
 def body_hunks(old_body: str, new_body: str) -> list[dict]:
@@ -219,8 +218,15 @@ def diff_sections_for(diff: str, paths: set[str], cap: int = 40_000) -> str:
     return _cap("".join(picked) if picked else diff, cap)
 
 
+_OMISSION_RESOLVED_RULE = (
+    "Some findings say the body leaves something out. Such a finding is resolved when the "
+    "new body states the missing fact and the diff evidence supports it. It stays open when "
+    "the new body still leaves it out, or states it without diff support.\n")
+
+
 def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str,
-                           new_body: str, name_status: str, evidence: str) -> str:
+                           new_body: str, name_status: str, evidence: str,
+                           notes_mode: bool = False) -> str:
     """Single-turn, no-tools recheck of a PR body after a body-only remediation round.
 
     Every prior finding is enumerated F1..Fn and every added or changed body hunk
@@ -232,6 +238,9 @@ def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str
         lines = [f"- {ln}" for ln in h["old"]] + [f"+ {ln}" for ln in h["new"]]
         h_parts.append(f"{h['id']} ({h['op']}):\n" + "\n".join(lines))
     h_block = "\n\n".join(h_parts) if h_parts else "(none)"
+    omission_rule = ""
+    if notes_mode:
+        omission_rule = _OMISSION_RESOLVED_RULE + "\n"
     return (
         "You are rechecking a PR body after a body-only remediation. The code tree is "
         "unchanged since the prior review and every prior finding was about the PR body. "
@@ -246,6 +255,7 @@ def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str
         "When the packet does not let you ground a claim, answer `unresolved` / "
         "`unsupported`. A wrong `resolved` arms a merge; a wrong `unresolved` only costs "
         "a fuller review.\n\n"
+        + omission_rule +
         "## PRIOR FINDINGS\n" + _cap(f_block, _RECHECK_CAPS["findings"])
         + "\n\n## ADDED OR CHANGED BODY HUNKS\n" + _cap(h_block, _RECHECK_CAPS["hunks"])
         + "\n\n## OLD BODY\n" + _cap(strip_runner_blocks(old_body), _RECHECK_CAPS["old_body"])

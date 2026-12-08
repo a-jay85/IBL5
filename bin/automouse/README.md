@@ -25,6 +25,10 @@ When `bin/plan-now` queues a plan from a `--kick` call, or a JSB parity port pla
 | `queue` | Add/remove/list/requeue/reorder plans in the nightly queue. Enforces the `impl_model` ↔ Verification-Matrix consistency backstop via `../lib/plan-model-consistency`. Then runs the full `../check-plan` and refuses a failing plan; `--force` queues it anyway and writes a `.force-override` sidecar plus a line in `force-overrides.log`. `add <slug>` is a synonym of the bare form. `status` prints one next-action line per skipped, failed, paused, held, or forced plan. The listing's MODEL column is wide enough to render full model ids (`claude-sonnet-5-5`) unclipped. `ice <slug>…` (or `ice --all-except <slug>…`) parks queued plans in `icebox/` with their sidecars, `thaw` appends them back in order, and `icebox` lists them. `../usage-gate-coordinator` thaws the icebox by itself at the weekly usage reset, or when weekly use drops under 5%. `../fleet-status` shows the icebox under the queue. |
 | `queue-reorder-ui` | Local browser UI to drag-reorder the queue; shells out to `queue reorder` and `../lib/automouse-reorder-router.php`. Also launched by the `reorder` link on `bin/fleet-status`'s queue header. |
 | `self-heal` | Top-of-run recovery. Requeues plans skipped by the staleness gate that now pass `../check-plan-staleness` (only those carrying a `.md.staleness` sidecar marker). Moves a skipped plan whose branch has a merged PR to `done/`. |
+| `skip-classify` | Reads a skip report and prints `CLASS=<a\|b\|c> RULE=<rule> CAUSE=<text>`. Class a is the owner's call and is the default. Class b is a plan defect the skip fixer may try. Class c is the environment and is only reported. |
+| `skip-fixer` | Wrapper that `run` launches as a detached launchd job for each skipped plan after the run ends. Class a posts to the owner, class c only logs, and class b gets an Opus session that edits a work copy of the plan. The wrapper owns the run lock, the gates (matrix realiser, conformance, `../check-plan`), the commit and the `../post-plan-now --auto --plan` call. `run` caps launches at two per slug. `AUTOMOUSE_SKIP_FIXER=0` turns the launcher off, `dry` only logs the launch command. Decision: ADR-0299. |
+| `prompt-skip-fixer` | The prompt text the skip fixer's Opus session reads. |
+| `fixtures/` | Test inputs for the skip classifier (`skip-reports/`). |
 | `prompt-impl` | The implementation-phase prompt text fed to `claude -p`. |
 | `prompt-postplan` | The post-plan-phase prompt text (no longer invoked directly by the runner — `bin/post-plan-now --foreground` is invoked instead). |
 
@@ -41,14 +45,11 @@ disposition itself: move the plan symlink `queue/` → `done/`, delete the hando
 clear the `.attempts` / `.failure` / `.cap-refunds` sidecars, and write
 `reports/YYYY-MM-DD-done-<slug>.md` if the agent did not write one.
 
-**A held-open PR counts as done.** `/post-plan` always opens the PR; its conditions
-decide only whether auto-merge arms, so a PR held for a human (a `feat:` title, an
-unmet autonomy contract, any unmet Phase 6.5 condition) is the pipeline's *normal*
-terminal state — not a failure. Agents that read "held" as "not success" used to leave
+**An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
 the plan in `queue/`, where it was re-claimed and re-post-planned on every iteration.
 Creating the handoff seeds the attempt counter at 1, so the impl run's post-plan is
 attempt 1 and a plan whose post-plan keeps failing gets at most `MAX_ATTEMPTS`
-post-plan runs before the claim-time cap moves it to `skipped/`. A held PR is a
+post-plan runs before the claim-time cap moves it to `skipped/`. A PR waiting on checks is a
 success, so the loop-side check files it to `done/` before it burns those attempts.
 
 The two check points:
@@ -134,5 +135,4 @@ steps **by hand on the Mac host, after this PR is merged to master and pulled**:
    ```
 
 Until step 2 is done and verified, the nightly pipeline still runs from the old
-main-checkout path — which is why this PR is `auto_merge: false` and held for human
-merge + host verification.
+main-checkout path. That is why this PR needs human merge + host verification.

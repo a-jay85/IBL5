@@ -280,18 +280,36 @@ func reboundRating(p onCourt, offensive bool) float64 {
 // only a player with negative energy weighs less than its rating. An empty
 // slot adds 0.
 func reboundWeights(t *teamState, offensive bool) [6]float64 {
-	var w [6]float64
+	var rates, energies [5]float64
 	for _, p := range t.players {
 		if p.slot < slotPG || p.slot > slotC {
 			continue
 		}
-		w[p.slot] = reboundRating(p, offensive) * bucket3E88Initial(float64(p.energy))
+		rates[p.slot-1] = reboundRating(p, offensive)
+		energies[p.slot-1] = float64(p.energy)
 	}
+	return rebounderCum(rates, energies)
+}
+
+// rebounderCum is the running rebounder-pick weight over five slots, from
+// each slot's rebound rate and live energy (index 0 is slot 1). cum[0] = 0;
+// each slot adds rate × the bucket3E88Initial energy clamp; cum[5] is the
+// total. A slot with rate 0 adds 0. Capture pl-0041 pins it bit for bit.
+func rebounderCum(rates, energies [5]float64) [6]float64 {
 	var cum [6]float64
 	for s := 1; s <= 5; s++ {
-		cum[s] = w[s] + cum[s-1]
+		w := float64(rates[s-1] * bucket3E88Initial(energies[s-1]))
+		cum[s] = w + cum[s-1]
 	}
 	return cum
+}
+
+// rebounderPick is what rebounderSlot decides: the picked slot, the scaled
+// roll, and the randInt(5) default the pick falls back to.
+type rebounderPick struct {
+	slot     int
+	roll     float64
+	fallback int
 }
 
 // rebounderSlot picks the rebounder slot (1 to 5) from the running weights
@@ -300,15 +318,17 @@ func reboundWeights(t *teamState, offensive bool) [6]float64 {
 // (cum[s-1], cum[s]] holds the roll; the scan has no break, so the last band
 // that matches wins. When no band holds the roll (a zero roll, or a total of
 // zero), the randInt draw is the pick. Both draws happen on every call.
-func rebounderSlot(cum [6]float64, r *rng.RNG) int {
-	roll := float64(r.Raw()) * (1.0 / (rng.RawMax + 1)) * cum[5]
-	pick := randInt(r, 5)
+// Capture pl-0041 pins the roll, the default and the pick.
+func rebounderSlot(cum [6]float64, r *rng.RNG) rebounderPick {
+	roll := float64(float64(r.Raw())*(1.0/(rng.RawMax+1))) * cum[5]
+	p := rebounderPick{roll: roll, fallback: randInt(r, 5)}
+	p.slot = p.fallback
 	for s := 1; s <= 5; s++ {
 		if roll <= cum[s] && cum[s-1] < roll {
-			pick = s
+			p.slot = s
 		}
 	}
-	return pick
+	return p
 }
 
 // reboundFollowThreshold is the cut the rebound-follow roll must pass. On a
@@ -445,7 +465,7 @@ func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 // both rebounderSlot draws, even for a short lineup. When the picked slot is
 // empty (a lineup under five), the first on-court player is credited.
 func selectRebounder(t *teamState, offensive bool, r *rng.RNG) onCourt {
-	pick := rebounderSlot(reboundWeights(t, offensive), r)
+	pick := rebounderSlot(reboundWeights(t, offensive), r).slot
 	for _, p := range t.players {
 		if p.slot == pick {
 			return p

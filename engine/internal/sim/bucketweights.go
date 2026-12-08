@@ -320,10 +320,12 @@ type bucket3Inputs struct {
 }
 
 // bucket3E88Initial: min((energy/30 + 100) * 0.01, 1.0). JSB does not clamp
-// negative energy, so this does not call fatigueFactor.
+// negative energy, so this does not call fatigueFactor. The product is wrapped
+// in float64() so Go cannot fuse it into an FMA; capture pl-0041 pins the
+// unfused result bit for bit on negative energies.
 func bucket3E88Initial(energy float64) float64 {
-	e := (energy*dat66d3a8 + dat669f40) * dat669e80 // _DAT_0066d3a8, _DAT_00669f40, _DAT_00669e80
-	if dat669ed8 < e {                              // _DAT_00669ed8
+	e := (float64(energy*dat66d3a8) + dat669f40) * dat669e80 // _DAT_0066d3a8, _DAT_00669f40, _DAT_00669e80
+	if dat669ed8 < e {                                       // _DAT_00669ed8
 		return dat669ed8
 	}
 	return e

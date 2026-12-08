@@ -126,7 +126,7 @@ func TestTracePinnedPl0037ReboundRoutine(t *testing.T) {
 			for s := 1; s <= 5; s++ {
 				cum[s] = float64(s)
 			}
-			if slot := rebounderSlot(cum, r); slot < slotPG || slot > slotC {
+			if slot := rebounderSlot(cum, r).slot; slot < slotPG || slot > slotC {
 				t.Fatalf("record %d: rebounder slot %d outside 1..5", i, slot)
 			}
 			tail := reboundTail(r, offenseWon, retainP)

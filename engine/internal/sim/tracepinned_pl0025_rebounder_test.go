@@ -97,7 +97,7 @@ func TestTracePinnedPl0025Rebounder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: pick replay: %v", i, err)
 		}
-		if got := rebounderSlot(cum, rp); got != want {
+		if got := rebounderSlot(cum, rp).slot; got != want {
 			t.Fatalf("record %d: rebounderSlot(total %v, raw %d) = %d, want %d", i, total, in.Rand[0], got, want)
 		}
 		d := rp.Draws()
@@ -140,7 +140,7 @@ func TestRebounderSlotBands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: replay: %v", tc.name, err)
 		}
-		if got := rebounderSlot(tc.cum, r); got != tc.want {
+		if got := rebounderSlot(tc.cum, r).slot; got != tc.want {
 			t.Errorf("%s: rebounderSlot = %d, want %d", tc.name, got, tc.want)
 		}
 		if d := r.Draws(); len(d) != 2 {

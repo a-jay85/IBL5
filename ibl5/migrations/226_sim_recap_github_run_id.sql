@@ -4,4 +4,4 @@
 -- Additive: nullable, no default change, so code that predates this column keeps working.
 ALTER TABLE `ibl_sim_summaries`
   ADD COLUMN IF NOT EXISTS `github_run_id` BIGINT UNSIGNED NULL DEFAULT NULL
-  COMMENT 'GitHub Actions run id from workflow_dispatch; NULL when unknown';
+  COMMENT 'GitHub Actions run id from workflow_dispatch. NULL when unknown';

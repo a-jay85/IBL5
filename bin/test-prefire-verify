@@ -509,6 +509,72 @@ case_shell_new_bin_help_red_fails() {
     want_runs "test-bin-help:brand-new"
 }
 
+# bh_fixture: a fake worktree $D/w with the real bin/test-bin-help and bin/lib/, and
+# $D/w/ibl5/sentinel standing in for a real worktree file. The shell stage runs
+# test-bin-help on every new bin/ script, so these cases pin what it does with them.
+bh_fixture() {
+    D=$(mktemp -d "$TMP/case.XXXXXX")
+    mkdir -p "$D/w/bin/lib" "$D/w/ibl5/bin" "$D/fakebun"
+    cp "$REPO/bin/test-bin-help" "$D/w/bin/test-bin-help"
+    cp -R "$REPO/bin/lib/." "$D/w/bin/lib/"
+    : > "$D/w/ibl5/sentinel"
+    printf '#!/bin/sh\necho "Usage: good"\n' > "$D/w/bin/good"
+    chmod +x "$D/w/bin/good"
+    # A fake bun runs its script under sh, so the bun case needs no real bun.
+    printf '#!/bin/sh\nf="$1"; shift; exec /bin/sh "$f" "$@"\n' > "$D/fakebun/bun"
+    chmod +x "$D/fakebun/bun"
+}
+run_bh() { OUT=$(PATH="$D/fakebun:$PATH" "$D/w/bin/test-bin-help" "$@" 2>&1); RC=$?; }
+# A script with no --help guard that deletes ../ibl5/sentinel next to its own bin/.
+bh_wiper() { printf '#!/bin/sh\nrm -f "$(dirname "$0")/../ibl5/sentinel"\n' > "$1"; chmod +x "$1"; }
+
+case_bin_help_typo_name_fails() {
+    bh_fixture
+    run_bh zz-typo good
+    want_rc 1
+    want_out "FAIL: zz-typo"
+    want_out "ok: good"
+    BIN_HELP_SKIP_OK=1 run_bh zz-typo
+    want_rc 1
+    want_out "FAIL: zz-typo"
+    : > "$D/w/bin/not-exec"
+    run_bh not-exec
+    want_rc 1
+    want_out "FAIL: not-exec"
+}
+
+case_bin_help_exempt_name_skips() {
+    bh_fixture
+    printf '#!/bin/sh\nexit 1\n' > "$D/w/bin/test-thing"
+    chmod +x "$D/w/bin/test-thing"
+    BIN_HELP_SKIP_OK=1 run_bh test-thing
+    want_rc 0
+    want_out "skip: test-thing (exempt)"
+}
+
+case_bin_help_script_cannot_reach_worktree() {
+    bh_fixture
+    bh_wiper "$D/w/bin/wiper"
+    run_bh wiper
+    want_rc 1
+    [ -e "$D/w/ibl5/sentinel" ] || note "plain script deleted the real ibl5/sentinel"
+    # A bin/ symlink into ibl5/ (like bin/db-query) runs from a dereferenced copy.
+    bh_wiper "$D/w/ibl5/bin/linked"
+    ln -s ../ibl5/bin/linked "$D/w/bin/linked"
+    run_bh linked
+    want_rc 1
+    [ -e "$D/w/ibl5/sentinel" ] || note "symlinked script deleted the real ibl5/sentinel"
+}
+
+case_bin_help_bun_script_sees_ibl5() {
+    bh_fixture
+    printf '#!/usr/bin/env bun\n[ -e "$(dirname "$0")/../ibl5/sentinel" ] || exit 3\necho "Usage: bunny"\n' > "$D/w/bin/bunny"
+    chmod +x "$D/w/bin/bunny"
+    run_bh bunny
+    want_rc 0
+    want_out "ok: bunny"
+}
+
 case_shell_budget_unset() {
     shell_case
     edit_bin bin/caller
@@ -3232,6 +3298,10 @@ case_shell_new_bin_help_skips_edits
 case_shell_new_bin_help_ignores_nonscripts
 case_shell_new_bin_help_defers_whitespace_name
 case_shell_new_bin_help_red_fails
+case_bin_help_typo_name_fails
+case_bin_help_exempt_name_skips
+case_bin_help_script_cannot_reach_worktree
+case_bin_help_bun_script_sees_ibl5
 case_shell_budget_empty
 case_shell_budget_rejects_bad
 case_shell_stage_rejects_unknown

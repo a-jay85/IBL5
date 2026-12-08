@@ -7,10 +7,22 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use DepthChartSnapshot\DepthChartSnapshotRepository;
+use PlrParser\PlrDepthChartSelector;
+use Tests\PlrParser\JsbExportFixtures;
 
 #[Group('database')]
 class DepthChartSnapshotRepositoryTest extends DatabaseTestCase
 {
+    private const STORED_CHART = [
+        'teamid' => 1,
+        'ordinal' => 100,
+        'dc_pg_depth' => 1,
+        'dc_minutes' => 30,
+        'dc_can_play_in_game' => 0,
+        'dc_of' => 1,
+        'dc_bh' => 1,
+    ];
+
     private DepthChartSnapshotRepository $repo;
 
     protected function setUp(): void
@@ -278,6 +290,66 @@ class DepthChartSnapshotRepositoryTest extends DatabaseTestCase
         self::assertArrayHasKey('dc_minutes', $first);
         self::assertArrayHasKey('dc_of', $first);
         self::assertArrayHasKey('dc_bh', $first);
+    }
+
+    public function testGetLiveRosterSettingsMasksTradedPlayerToUnsubmitted(): void
+    {
+        $pid = 200139331;
+        $this->insertTestPlayer($pid, 'Live Roster Traded', [
+            'dc_teamid' => 2,
+            'retired' => 0,
+            ...self::STORED_CHART,
+        ]);
+
+        $selectorRow = JsbExportFixtures::chartRow($pid, 1, ['dc_teamid' => 2, ...self::STORED_CHART]);
+        self::assertTrue((new \ReflectionMethod(PlrDepthChartSelector::class, 'isStale'))->invoke(null, $selectorRow));
+        $expected = (new \ReflectionMethod(PlrDepthChartSelector::class, 'unsubmitted'))->invoke(null, $selectorRow);
+        self::assertIsArray($expected);
+
+        $row = $this->findLiveRosterRow($pid);
+
+        $dcKeys = array_filter(
+            array_keys($expected),
+            static fn (int|string $key): bool => str_starts_with((string) $key, 'dc_') && $key !== 'dc_teamid'
+        );
+        self::assertNotSame([], $dcKeys);
+        foreach ($dcKeys as $key) {
+            self::assertSame($expected[$key], $row[$key], (string) $key);
+        }
+    }
+
+    public function testGetLiveRosterSettingsKeepsFreshChartAndRowShape(): void
+    {
+        $pid = 200139332;
+        $this->insertTestPlayer($pid, 'Live Roster Fresh', [
+            'dc_teamid' => 1,
+            'retired' => 0,
+            ...self::STORED_CHART,
+        ]);
+
+        $row = $this->findLiveRosterRow($pid);
+
+        self::assertSame(1, $row['dc_pg_depth']);
+        self::assertSame(30, $row['dc_minutes']);
+        self::assertSame(0, $row['dc_can_play_in_game']);
+        self::assertSame(
+            ['pid', 'name', 'ordinal', 'dc_pg_depth', 'dc_sg_depth', 'dc_sf_depth', 'dc_pf_depth', 'dc_c_depth', 'dc_can_play_in_game', 'dc_minutes', 'dc_of', 'dc_df', 'dc_oi', 'dc_di', 'dc_bh'],
+            array_keys($row)
+        );
+    }
+
+    /**
+     * @return array<string, int|string>
+     */
+    private function findLiveRosterRow(int $pid): array
+    {
+        foreach ($this->repo->getLiveRosterSettings(1) as $row) {
+            if ($row['pid'] === $pid) {
+                return $row;
+            }
+        }
+
+        self::fail('No live roster row for pid ' . $pid);
     }
 
     // ── findActiveChartForTeamOnDate ───────────────────────────────

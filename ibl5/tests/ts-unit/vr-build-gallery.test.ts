@@ -57,11 +57,17 @@ describe('bin/vr-build-gallery', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  function run(): { stderr: string; status: number | null } {
+  // Every subprocess env starts from process.env with the self-test stub
+  // removed, so a stray VR_SELFTEST_STUB_COMPARER in the caller's shell never
+  // leaks into a test that expects the real comparer.
+  function run(stub?: string): { stderr: string; status: number | null } {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.VR_SELFTEST_STUB_COMPARER;
+    if (stub !== undefined) env.VR_SELFTEST_STUB_COMPARER = stub;
     const res = spawnSync(
       'bun',
       [script, `--base-sha=${headSha}`, `--actuals=${act}`, `--out-dir=${out}`, `--gallery-json=${json}`],
-      { cwd: repoRoot, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+      { cwd: repoRoot, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], env },
     );
     return { stderr: res.stderr, status: res.status };
   }
@@ -77,8 +83,33 @@ describe('bin/vr-build-gallery', () => {
     expect(res.status).toBe(0);
     expect(res.stderr).toBe('vr-build-gallery: 0 changed, 0 new, 0 infra/flake\n');
     expect(readFileSync(json, 'utf-8')).toBe(
-      JSON.stringify({ changedCells: [], newCells: [], flakeCells: [], renderedCells: 1 }, null, 2) + '\n',
+      JSON.stringify({ changedCells: [], newCells: [], flakeCells: [], renderedCells: 1, comparerSelfTest: 'pass' }, null, 2) + '\n',
     );
+  });
+
+  it('writes the comparer self-test marker', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    const res = run();
+    expect(res.status).toBe(0);
+    expect(JSON.parse(readFileSync(json, 'utf-8')).comparerSelfTest).toBe('pass');
+  });
+
+  it('exits 3 with no gallery when the comparer is stubbed to zero', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    const res = run('zero');
+    expect(res.status).toBe(3);
+    expect(res.stderr).toContain('comparer self-test failed');
+    expect(existsSync(json)).toBe(false);
+  });
+
+  it('empty VR_SELFTEST_STUB_COMPARER runs the real comparer', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    const res = run('');
+    expect(res.status).toBe(0);
+    expect(JSON.parse(readFileSync(json, 'utf-8')).comparerSelfTest).toBe('pass');
   });
 
   it('G1b: no actuals records zero rendered cells', () => {
@@ -95,7 +126,7 @@ describe('bin/vr-build-gallery', () => {
     expect(res.status).toBe(0);
     expect(res.stderr).toContain('vr-build-gallery: 1 changed, 0 new, 0 infra/flake');
     const parsed = JSON.parse(readFileSync(json, 'utf-8'));
-    expect(Object.keys(parsed).sort()).toEqual(['changedCells', 'flakeCells', 'newCells', 'renderedCells']);
+    expect(Object.keys(parsed).sort()).toEqual(['changedCells', 'comparerSelfTest', 'flakeCells', 'newCells', 'renderedCells']);
     expect(Object.keys(parsed.changedCells[0]).sort()).toEqual(['module', 'strict', 'title', 'viewport']);
     expect(parsed.changedCells[0].title).toBe('standings');
     expect(parsed.changedCells[0].viewport).toBe('desktop');

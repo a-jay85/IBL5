@@ -518,6 +518,28 @@ HELD
     has 'human-signoff check failing' "$card" "77 card"
 }
 
+# G-S2: slim:held is a token, so the card shows the sticky's slim reason, or plain
+# words when pr-triage printed no slim reason line.
+case_slim_hold_shown_plain() {
+    local dir="$TMP/fix-slim" out="$TMP/out/slim.html" log doc card
+    mkdir -p "$dir"
+    write_card "$dir" 78 mss=BLOCKED title='Fix slim'
+    write_card "$dir" 79 mss=BLOCKED title='Bare slim'
+    cat > "$dir/held.txt" <<'HELD'
+PR#  URL  TITLE  REASONS
+#78  https://github.com/a-jay85/IBL5/pull/78  Fix slim  slim:held; post-plan held: slim review found 1 important finding(s): `bin/x:3` breaks prod
+#79  https://github.com/a-jay85/IBL5/pull/79  Bare slim  slim:held
+HELD
+    write_judgment "$TMP/slim.json"
+    log="$(run_gadget "$dir" "$TMP/slim.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    card="$(line_of card 78 "$doc")" || return 1
+    has 'slim review found 1 important finding' "$card" "78 card" || return 1
+    lacks 'The post-plan review found a problem' "$card" "78 card" || return 1
+    card="$(line_of card 79 "$doc")" || return 1
+    has 'The post-plan review found a problem that holds the merge' "$card" "79 card"
+}
+
 case_judgment_rejects_hold_code() {
     rejects_judgment holdcode 'prs[0].call: holds a hold code' \
         '{"number": 4241, "owner_call": false, "call": "Waiting on (7)"}'
@@ -666,7 +688,8 @@ CASES=(
     pr_number_and_title_split card_summary_says_more card_body_click_closes
     merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
-    held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed judgment_rejects_hold_code
+    held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
+    judgment_rejects_hold_code
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept

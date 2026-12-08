@@ -738,6 +738,32 @@ fenced)
     fi
     ;;
 
+fenced-nested-width)
+    # A four-backtick example holding a three-backtick line sits above the real
+    # matrix. A toggle that ignores fence width stays stuck inside a fence and
+    # skips row 9; the width-aware walk closes the fence only on four backticks.
+    {
+        printf '````\n'
+        printf '```\n'
+        printf '| 8 | `FIXTURE_FENCE_SYMBOL` inside fence | CLI-executable | post-impl | `bin/t` |\n'
+        printf '````\n'
+        printf '\n'
+        printf '| # | What to verify | Test type | Timing | Test file / location |\n'
+        printf '|---|---|---|---|---|\n'
+        printf '| 9 | `FIXTURE_FENCE_SYMBOL` outside fence | CLI-executable | post-impl | `bin/t` |\n'
+    } > "$root/plan.md"
+    printf '+unrelated\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    rc=$?
+    row8=$(printf '%s' "$out" | grep -c 'row 8' || true)
+    row9=$(printf '%s' "$out" | grep -c 'UNREALISED-ASSERTION: row 9' || true)
+    if [ "$rc" -eq 0 ] && [ "$row8" -eq 0 ] && [ "$row9" -eq 1 ]; then
+        ok "fenced-nested-width"
+    else
+        fail "fenced-nested-width (rc=$rc, row8=$row8, row9=$row9, out=$out)"
+    fi
+    ;;
+
 preexisting-tree-token)
     plan_fixture '| 6 | `FIXTURE_OLD_SYMBOL` should still be here | CLI-executable | post-impl | `bin/test-it` |' \
         > "$root/plan.md"
@@ -1739,7 +1765,7 @@ ext-repo-path-token)
 
 *)
     printf 'Unknown case: %s\n' "$case" >&2
-    printf 'Valid cases: absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token step67 prefire all\n' >&2
+    printf 'Valid cases: absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token step67 prefire all\n' >&2
     exit 2
     ;;
 esac
@@ -1751,7 +1777,7 @@ rm -rf "$root"
 
 ARG="${1:-all}"
 
-CASES="absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token"
+CASES="absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token"
 
 if [ "$ARG" = "all" ]; then
     for c in $CASES; do

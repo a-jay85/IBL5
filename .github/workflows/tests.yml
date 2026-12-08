@@ -701,6 +701,15 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+
+      # A bot-comment marker read without a body-start anchor trusts a copy
+      # quoted anywhere in the body (backlog#1651). Whole-tree, no path filter.
+      - name: Check bot-comment marker regexes are anchored
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-unanchored-marker-regex
+          bin/check-unanchored-marker-regex
+
       # jq-multi-file-glob: one jq call over a glob or an array of files stops at
       # the first bad file, and 2>/dev/null or || true hides it (backlog#1719).
       # Whole-tree, no path filter.
@@ -823,6 +832,12 @@ jobs:
       # $(...) capture mixes stderr into the parsed verdict, a prompt after a variadic
       # tool flag is read as a tool name, and an unlisted flag aborts the run
       # (backlog#1613). The harness runs first so a broken matcher fails loudly.
+      - name: Install pinned shfmt
+        if: ${{ !cancelled() }}
+        run: bin/install-shfmt
+      - name: Run the shell-words walker harness
+        if: ${{ !cancelled() }}
+        run: bin/test-shell-words
       - name: Check claude -p invocations are safe
         if: ${{ !cancelled() }}
         run: |
@@ -845,6 +860,15 @@ jobs:
         run: |
           bin/test-check-css-title-not-selectors
           bin/check-css-title-not-selectors
+      # orphan-css: a class selector in ibl5/design/**/*.css with no token in the
+      # PHP/JS/Twig/TPL/HTML corpus fails unless bin/orphan-css-baseline.txt lists
+      # it, and a listed class that stopped being a candidate fails too
+      # (backlog#1714). The self-test runs first so a broken filter fails loudly.
+      - name: Check CSS class selectors have a source reference
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-orphan-css --self-test
+          bin/check-orphan-css --strict
       # css-var-fallback: a var() on a custom property that no ibl5/design CSS
       # declares renders as unset on every page whose PHP never sets it, as
       # --page-bg did on pages that skip themeheader() (backlog#1617). The
@@ -921,6 +945,11 @@ jobs:
       - name: Check path-unscoped rules byte budget
         if: ${{ !cancelled() }}
         run: bin/check-rules-byte-budget
+      # fence-aware-matrix: every Verification Matrix reader in the plan gates
+      # states its code-fence handling (a-jay85/IBL5-backlog#1626).
+      - name: Check matrix readers declare fence handling
+        if: ${{ !cancelled() }}
+        run: bin/check-fence-aware-matrix --self-test && bin/check-fence-aware-matrix
       # claude-dir-placement: a worktree's cwd is <worktree>/ibl5, so a skill or
       # agent def authored relative to cwd lands at ibl5/.claude/... — one level
       # too deep. The harness discovers neither, so the file merges CI-green and
@@ -938,6 +967,12 @@ jobs:
         run: |
           bin/check-skill-arguments --self-test
           bin/check-skill-arguments
+      # skill-bash-blocks: each fenced bash block in a skill runs in its own shell, so a
+      # variable assigned in an earlier block reads empty with no error, and an
+      # isolated-worktree session refuses git inside $(...). Backlog #1646.
+      - name: Check skill bash blocks are self-contained
+        if: ${{ !cancelled() }}
+        run: bin/check-skill-bash-blocks
       # shallow-fetch guard: a shallow fetch inside repo tooling is safe on a CI
       # runner but silently CREATES .git/shallow in a full local clone, grafting
       # origin/<base> to one commit. merge-base then returns nothing and the next
@@ -1077,11 +1112,31 @@ jobs:
       - name: Playwright version drift guard
         if: ${{ !cancelled() }}
         run: bin/check-playwright-pinning
+      # Weak Playwright assertions on the lines this PR adds (.claude/rules/playwright-tests.md).
+      # The job checkout is depth 1, so fetch the PR base commit first. Skipped on push:
+      # master's full tree holds older hits by design.
+      - name: Playwright weak-assertion guard
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Not a pull_request event; skipping."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bin/check-playwright-weak-assertions --pr --base "$BASE_SHA"
       - name: Test-case conventions gate (begin_case/end_case pairing, bare paths)
         if: ${{ !cancelled() }}
         run: |
           bin/test-check-test-case-conventions
           bin/check-test-case-conventions
+      - name: Workflow wiring matchers are whole-token
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-workflow-wiring-match --self-test
+          bin/check-workflow-wiring-match
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

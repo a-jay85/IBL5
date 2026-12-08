@@ -87,7 +87,7 @@ JUDGE_RAW=$(awk '
 ' "$PLAN_FILE" 2>/dev/null)
 
 # No Verification Matrix at all -> not this script's gate to report.
-if ! grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE"; then
+if ! grep -qiE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE"; then  # fence-blind-ok: presence probe, a fenced header only keeps the consistency check running
     if [ "$MODE" = judge-rows ]; then
         printf 'MANUAL_COUNT=0\nMANUAL_JUDGE=%s\n' "$JUDGE_RAW"
     fi
@@ -101,7 +101,7 @@ fi
 # neither manual nor tagged emit nothing. The token only counts in the location
 # cell (last non-empty cell), at its start or after a `;`.
 ROW_RECORDS=$(awk '
-    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-blind-ok: superset read, a fenced row only adds holds or judge rows; one declaration check is in the follow-up
     inm && !/^[[:space:]]*\|/ { inm=0 }
     inm {
         raw = $0

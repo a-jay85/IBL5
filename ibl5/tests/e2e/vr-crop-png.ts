@@ -5,7 +5,7 @@
 // The mask is pixelmatch's own diff at the gate threshold with `diffMask`,
 // keeping only the red diff pixels. Anti-aliased (yellow) pixels are not
 // counted, so a crop marks the same pixels the VR gate counts.
-import pixelmatch from 'pixelmatch';
+import { countChangedPixels } from './vr-pixel-compare';
 import { PNG } from 'pngjs';
 import {
   DEFAULT_FOCUS,
@@ -38,7 +38,7 @@ function redMask(a: PNG, ay0: number, b: PNG, by0: number, rows: number): Uint8A
   if (rows <= 0) return mask;
   const slice = (p: PNG, y0: number) => p.data.subarray(y0 * width * 4, (y0 + rows) * width * 4);
   const out = new PNG({ width, height: rows });
-  pixelmatch(slice(a, ay0), slice(b, by0), out.data, width, rows, {
+  countChangedPixels(slice(a, ay0), slice(b, by0), out.data, width, rows, {
     threshold: GATE_PIXEL_THRESHOLD,
     diffMask: true,
     diffColor: [255, 0, 0],

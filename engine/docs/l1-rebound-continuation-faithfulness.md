@@ -74,8 +74,8 @@ premise (see "Plan-premise correction" below).
   condition). `local_15c` is the **offensive-retain flag**: cleared to 0 at
   `jsb560_decompiled.c:93048` before the loop, and set **only** from the rebound
   handler's return at the four call sites `93828`, `93863`, `94019`, `94144`
-  (e.g. `local_15c = …CONCAT31(local_15c._1_3_, uVar9)` where `uVar9 =
-  FUN_004d6f00()`).
+  (e.g. `local_15c = …CONCAT31(local_15c._1_3_, uVar9)` where <!-- symref-ok: external API: Ghidra decompiler macro -->
+  `uVar9 = FUN_004d6f00()`).
 - **There is no counted index and no hard cap.** No `maxOffensiveRebounds = 8`
   analogue exists: the loop has no iteration counter compared to a constant, and the
   exit (`94379`) tests *only* the retain flag. The loop is
@@ -123,7 +123,7 @@ The handler `FUN_004d6f00` (def `jsb560_decompiled.c:92131`) issues its rolls vi
 `FUN_005c6100(…, hi-dword-of-scale)`:
 
 1. **FUN_004e22a0's single roll — gate-1, "which team".** Called at
-   `jsb560_decompiled.c:92162`; its `rand_double(0,100)` is at
+   `jsb560_decompiled.c:92162`; its `rand_double(0,100)` is at <!-- symref-ok: function inside the JSB binary -->
    `jsb560_decompiled.c:97403` (`FUN_005c6100(0, 0x40590000)`, `0x40590000` = hi
    dword of `100.0`). The sqrt-blended team value is compared to the roll at
    `jsb560_decompiled.c:97405` (`if ((float10)local_c < fVar7) iVar3 = iVar6;`),
@@ -136,7 +136,7 @@ The handler `FUN_004d6f00` (def `jsb560_decompiled.c:92131`) issues its rolls vi
 3. **Handler draw B — gate-2, the retention roll.** `fVar6 = FUN_005c6100(…,
    0x3ff00000)` at `jsb560_decompiled.c:92200`, compared at `92201-92203` to
    `off/(off+def)×0.5 + 0.25`. On pass it sets the retain flag
-   (`param_1 = …CONCAT31(…,1)`, `jsb560_decompiled.c:92204`) and the new ball handler
+   (`param_1 = …CONCAT31(…,1)`, `jsb560_decompiled.c:92204`) and the new ball handler <!-- symref-ok: external API: Ghidra decompiler macro -->
    (`*(param_1 + 0x4c1c) = rebounder`, `jsb560_decompiled.c:92205`). **The retain
    flag is set ONLY here** — verified: it is the only assignment of the low byte to
    1 inside the handler, so a continuation requires *both* gate-1 = offense *and*

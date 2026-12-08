@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+#
+# bin/test-check-docs-symbol-refs — hermetic regression test for bin/check-docs-symbol-refs.
+#
+# Run: bin/test-check-docs-symbol-refs [case...|all]
+#   exit 0 = all selected cases pass, 1 = at least one failed, 2 = unknown case
+#
+# Each case builds a scratch git repo from bin/fixtures/docs-symbol-refs/base, writes the case
+# doc(s) under docs/, stages everything (no commit; the gate reads the index through
+# `git ls-files`), runs the gate with --root, and checks the exit code and the names it prints.
+# Nothing reads HOME or global git config, so the harness runs under `env -i`.
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-docs-symbol-refs"
+FIX="$REPO_ROOT/bin/fixtures/docs-symbol-refs"
+
+h_tmp T
+export TMPDIR="$T/tmp"
+mkdir -p "$TMPDIR"
+export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@t.com GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@t.com
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+ALL_CASES="occ3_fenced_stale_call_fails occ3_fenced_real_call_passes string_comment_opener_keeps_code
+comment_only_definition_fails occ1_prose_names_pass occ2_prose_columns_pass occ4_arity_passes
+occ5_existing_function_passes inline_static_ref_unknown_fails case_insensitive_match_passes
+marker_inline_valid_passes marker_short_reason_fails fence_marker_exempts_block
+fence_marker_blank_gap_fails fence_declared_name_passes ghidra_label_skipped ghidra_near_miss_fails
+excluded_doc_paths_pass near_miss_doc_path_fails non_php_fence_skipped inline_triple_backtick_span_not_fence
+self_script_excluded_from_corpus php_inline_html_apostrophe_keeps_code php_heredoc_apostrophe_keeps_code
+long_fence_inner_short_fence_scanned long_text_fence_keeps_prose_in_step prose_marker_does_not_exempt_fence
+security_audit_skill_scanned dated_audit_doc_excluded usage_unknown_flag usage_root_missing_value usage_root_not_toplevel"
+
+repo=""
+CASE=""
+OUT=""
+RC=0
+
+# new_repo <name>: a scratch repo holding the fixture base tree and an empty docs/ dir.
+new_repo() {
+    repo="$T/$1"
+    mkdir -p "$repo"
+    git -C "$repo" init -q
+    cp -R "$FIX/base/." "$repo/"
+    mkdir -p "$repo/docs"
+}
+
+# stage: index everything (no commit).
+stage() {
+    git -C "$repo" add -A
+}
+
+# write_doc <relpath> <text>: write a doc under the scratch repo, creating its directory.
+write_doc() {
+    mkdir -p "$(dirname "$repo/$1")"
+    printf '%s\n' "$2" >"$repo/$1"
+}
+
+# run_gate [args...]: run the gate, capture stdout+stderr in OUT and the exit code in RC.
+run_gate() {
+    RC=0
+    OUT=$("$GATE" "$@" 2>&1) || RC=$?
+}
+
+# verdict <want_rc> [needle...]: one h_pass/h_fail for the case, naming the first problem.
+verdict() {
+    local want="$1" needle reason=""
+    shift
+    if [ "$RC" != "$want" ]; then
+        reason="exit $RC, want $want: $OUT"
+    else
+        for needle in "$@"; do
+            case "$OUT" in
+                *"$needle"*) ;;
+                *) reason="output lacks [$needle]: $OUT"; break ;;
+            esac
+        done
+    fi
+    if [ -z "$reason" ]; then
+        h_pass "$CASE"
+    else
+        h_fail "$CASE" "$reason"
+    fi
+}
+
+# gate_case <want_rc> [needle...]: stage, run the gate on the scratch repo, judge.
+gate_case() {
+    stage
+    run_gate --root "$repo"
+    verdict "$@"
+}
+
+case_occ3_fenced_stale_call_fails() {
+    new_repo "$CASE"
+    cp "$FIX/occurrences/occ3.md" "$repo/docs/occ3.md"
+    gate_case 1 setQueryResult
+}
+
+case_occ3_fenced_real_call_passes() {
+    # Goes red if the gate's known-name collection is emptied, e.g. known.update(()).
+    new_repo "$CASE"
+    sed 's/setQueryResult/setMockData/' "$FIX/occurrences/occ3.md" >"$repo/docs/occ3.md"
+    gate_case 0
+}
+
+case_string_comment_opener_keeps_code() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`realAfterString()`'
+    gate_case 0
+}
+
+case_comment_only_definition_fails() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`ghostPyName()` and `ghostJsName()`'
+    gate_case 1 ghostPyName ghostJsName
+}
+
+case_occ1_prose_names_pass() {
+    new_repo "$CASE"
+    cp "$FIX/occurrences/occ1.md" "$repo/docs/occ1.md"
+    gate_case 0
+}
+
+case_occ2_prose_columns_pass() {
+    new_repo "$CASE"
+    cp "$FIX/occurrences/occ2.md" "$repo/docs/occ2.md"
+    gate_case 0
+}
+
+case_occ4_arity_passes() {
+    new_repo "$CASE"
+    cp "$FIX/occurrences/occ4.md" "$repo/docs/occ4.md"
+    gate_case 0
+}
+
+case_occ5_existing_function_passes() {
+    new_repo "$CASE"
+    cp "$FIX/occurrences/occ5.md" "$repo/docs/occ5.md"
+    gate_case 0
+}
+
+case_inline_static_ref_unknown_fails() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`Widget::ghostMethod`'
+    gate_case 1 ghostMethod
+}
+
+case_case_insensitive_match_passes() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`SetMockData()`'
+    gate_case 0
+}
+
+case_marker_inline_valid_passes() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`ghostName()` <!-- symref-ok: placeholder used by this case -->'
+    gate_case 0
+}
+
+case_marker_short_reason_fails() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`ghostName()` <!-- symref-ok: short -->'
+    gate_case 1 ghostName 'reason under 15 chars'
+}
+
+case_fence_marker_exempts_block() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+<!-- symref-ok: placeholder call shown for illustration -->
+```php
+$x->ghostCall();
+```
+EOF
+    gate_case 0
+}
+
+case_fence_marker_blank_gap_fails() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+<!-- symref-ok: placeholder call shown for illustration -->
+
+```php
+$x->ghostCall();
+```
+EOF
+    gate_case 1 ghostCall
+}
+
+case_fence_declared_name_passes() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+```php
+function helperX() {}
+$this->helperX();
+```
+EOF
+    gate_case 0
+}
+
+case_ghidra_label_skipped() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`FUN_'"004e2220"'()`'
+    gate_case 0
+}
+
+case_ghidra_near_miss_fails() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`FUN_zz()`'
+    gate_case 1 FUN_zz
+}
+
+case_excluded_doc_paths_pass() {
+    new_repo "$CASE"
+    write_doc docs/decisions/0001-x.md '`ghostName()`'
+    write_doc notes/archive/x.md '`ghostName()`'
+    write_doc docs/HISTORY.md '`ghostName()`'
+    write_doc ibl5/migrations/007_x.md '`ghostName()`'
+    gate_case 0
+}
+
+case_near_miss_doc_path_fails() {
+    new_repo "$CASE"
+    write_doc docs/decisions-old/x.md '`ghostName()`'
+    gate_case 1 ghostName
+}
+
+case_non_php_fence_skipped() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+```bash
+$x->ghostCall();
+```
+
+```
+$x->ghostCall();
+```
+EOF
+    gate_case 0
+}
+
+case_inline_triple_backtick_span_not_fence() {
+    # CommonMark: a backtick fence's info string cannot hold a backtick, so this
+    # line is an inline span. The later ghost ref must still be reported.
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+```bash``` is the tag we use.
+
+Call `ghostAfter()` next.
+EOF
+    gate_case 1 ghostAfter
+}
+
+case_self_script_excluded_from_corpus() {
+    new_repo "$CASE"
+    mkdir -p "$repo/bin"
+    printf '#!/usr/bin/env bash\nghostSelfName() { :; }\n' >"$repo/bin/check-docs-symbol-refs"
+    write_doc docs/a.md '`ghostSelfName()`'
+    gate_case 1 ghostSelfName
+}
+
+case_php_inline_html_apostrophe_keeps_code() {
+    # The apostrophe in inline HTML must not open a string that turns '/*.md' into a comment.
+    new_repo "$CASE"
+    mkdir -p "$repo/views"
+    cat >"$repo/views/page.php" <<'EOF'
+<p>Don't panic</p>
+<?php
+$glob = '/*.md'; realAfterHtml();
+EOF
+    write_doc docs/a.md '`realAfterHtml()`'
+    gate_case 0
+}
+
+case_php_heredoc_apostrophe_keeps_code() {
+    new_repo "$CASE"
+    mkdir -p "$repo/views"
+    cat >"$repo/views/mail.php" <<'EOF'
+<?php
+$body = <<<EOT
+Don't reply
+EOT;
+$glob = '/*.md'; realAfterHeredoc();
+EOF
+    write_doc docs/a.md '`realAfterHeredoc()`'
+    gate_case 0
+}
+
+case_long_fence_inner_short_fence_scanned() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+````php
+$x->ghostA();
+```
+$x->ghostB();
+```
+````
+EOF
+    gate_case 1 ghostA ghostB
+}
+
+case_long_text_fence_keeps_prose_in_step() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+````text
+a lone inner ``` line, as in a doc that shows how to close a fence:
+```
+````
+
+Prose cites `ghostInsideRegion()`.
+EOF
+    gate_case 1 ghostInsideRegion
+}
+
+case_prose_marker_does_not_exempt_fence() {
+    new_repo "$CASE"
+    cat >"$repo/docs/a.md" <<'EOF'
+Prefer `onQuery()` when calling `countX()`: <!-- symref-ok: placeholder method names -->
+```php
+$x->ghostMockApi();
+```
+EOF
+    gate_case 1 ghostMockApi
+}
+
+case_security_audit_skill_scanned() {
+    new_repo "$CASE"
+    write_doc .claude/skills/security-audit/SKILL.md '`ghostName()`'
+    gate_case 1 ghostName
+}
+
+case_dated_audit_doc_excluded() {
+    new_repo "$CASE"
+    write_doc docs/sql-injection-audit-2026-09-22.md '`ghostName()`'
+    write_doc engine/docs/team-offense-dispersion-audit.md '`ghostName()`'
+    gate_case 0
+}
+
+case_usage_unknown_flag() {
+    new_repo "$CASE"
+    stage
+    run_gate --root "$repo" --bogus
+    verdict 2
+}
+
+case_usage_root_missing_value() {
+    new_repo "$CASE"
+    stage
+    run_gate --root
+    verdict 2
+}
+
+case_usage_root_not_toplevel() {
+    new_repo "$CASE"
+    write_doc docs/a.md '`ghostName()`'
+    stage
+    run_gate --root "$repo/docs"
+    verdict 2
+}
+
+SELECTED=""
+if [ "$#" -eq 0 ]; then
+    SELECTED="$ALL_CASES"
+else
+    for arg in "$@"; do
+        if [ "$arg" = all ]; then
+            SELECTED="$SELECTED $ALL_CASES"
+            continue
+        fi
+        case " $(printf '%s' "$ALL_CASES" | tr '\n' ' ') " in
+            *" $arg "*) SELECTED="$SELECTED $arg" ;;
+            *)
+                printf 'unknown case: %s\ncases: %s\n' "$arg" "$(printf '%s' "$ALL_CASES" | tr '\n' ' ')" >&2
+                exit 2
+                ;;
+        esac
+    done
+fi
+
+for CASE in $SELECTED; do
+    "case_$CASE"
+done
+
+h_done

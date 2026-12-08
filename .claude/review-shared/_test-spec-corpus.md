@@ -352,6 +352,7 @@ Why good: Outside Agent D's scope — the agent only runs when spec files are in
 **3g. Branch gated by unreachable configuration**
 
 Production diff adds:
+<!-- symref-ok: hypothetical diff in a review fixture -->
 ```php
 if ($config->isFeatureFlagEnabled('beta-dashboard')) {
     echo '<div class="beta-dash">...</div>';

@@ -156,7 +156,7 @@ Collection endpoints paginate via `ibl5/classes/Api/Pagination/Paginator.php`. Q
 | `sort` | endpoint-specific | Allowed values listed per endpoint |
 | `order` | `asc` | `asc` or `desc` |
 
-For `/players`, `/teams`, and `/games`, the allowed `sort` values are the keys of the repository's `SORT_COLUMNS` map (`ApiPlayerRepository`, `ApiTeamRepository`, `ApiGameRepository`). The controller passes those keys to `Paginator`, which falls back to the default sort for any other value. The repository then builds the `ORDER BY` column and direction from literals, so `BanSqlStringConcatenationRule` can prove the identifier is constant. `Paginator` no longer builds SQL text; `Paginator::getOrderByClause()` was removed.
+For `/players`, `/teams`, and `/games`, the allowed `sort` values are the keys of the repository's `SORT_COLUMNS` map (`ApiPlayerRepository`, `ApiTeamRepository`, `ApiGameRepository`). The controller passes those keys to `Paginator`, which falls back to the default sort for any other value. The repository then builds the `ORDER BY` column and direction from literals, so `BanSqlStringConcatenationRule` can prove the identifier is constant. `Paginator` no longer builds SQL text; `Paginator::getOrderByClause()` was removed. <!-- symref-ok: historical note naming a removed method -->
 
 The pagination block appears inside `meta` in the success envelope alongside `timestamp` and `version`:
 

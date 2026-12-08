@@ -136,8 +136,16 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   review-tree move, such as
   `reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree`, or an
   owner-asked scope note, and every check is green, give it a hold or close card with
-  "arm it" as the pick. Otherwise route the why like the matching
+  "arm it" as the pick. On the card, say what changed after the review: find the
+  reviewed commit (`git reflog` in the worktree, matching the verdict's reviewed tree) and
+  diff its own changes against the head's. Otherwise route the why like the matching
   reason above.
+- `post-plan held: slim review found N important finding(s): <title>`. Read the finding in
+  the verdict comment. When the fix is clear, the fix pile covers it. When it needs a call,
+  give it a design-fork card.
+- `post-plan held: slim review did not complete (<why>)`. The review never ran on this head.
+  Confirm no post-plan run is live, then fire a fresh post-plan run in the PR's worktree
+  (`bin/post-plan-now --auto`) for a new verdict. Make no card until it lands.
 - `no hold reason found`. No live state or verdict explains the hold. This is a pr-triage
   bug: say so in the reply and file it to a-jay85/IBL5-backlog.
 

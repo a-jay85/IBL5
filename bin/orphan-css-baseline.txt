@@ -1,0 +1,16 @@
+# Baseline for bin/check-orphan-css --strict (backlog#1714).
+# One class per line: the class name, then '#' and why no source token names it.
+# --strict fails on a candidate missing here (NEW) and on a line here that is
+# no longer a candidate (STALE). Delete a line when its class gains a source
+# token or its CSS rule is removed. Add a line only for a class composed at
+# run time, after opening the emitting view
+# (.claude/rules/css-architecture-detail.md, Orphan-CSS Audit).
+game-boxscore__panel--away   # composed from prefix game-boxscore__panel-- in ibl5/classes/GameBoxscore/GameBoxscoreView.php
+game-boxscore__panel--home   # composed from prefix game-boxscore__panel-- in ibl5/classes/GameBoxscore/GameBoxscoreView.php
+game-boxscore__team--home    # composed from prefix game-boxscore__team-- in ibl5/classes/GameBoxscore/GameBoxscoreView.php
+schedule-                    # comment artefact: schedule.css comment "reuses .schedule-* classes"
+txn-badge--1                 # composed from prefix txn-badge-- in ibl5/classes/TransactionHistory/TransactionHistoryView.php
+txn-badge--3                 # composed from prefix txn-badge-- in ibl5/classes/TransactionHistory/TransactionHistoryView.php
+txn-badge--8                 # composed from prefix txn-badge-- in ibl5/classes/TransactionHistory/TransactionHistoryView.php
+txn-badge--10                # composed from prefix txn-badge-- in ibl5/classes/TransactionHistory/TransactionHistoryView.php
+txn-badge--14                # composed from prefix txn-badge-- in ibl5/classes/TransactionHistory/TransactionHistoryView.php

@@ -126,10 +126,9 @@ func TestBranchBShrink_OverShrinkClampedByWeight(t *testing.T) {
 // foul bucket has a side-symmetric base plus the small ±0.2 half-court HCA legs
 // (superseding the ADR-0082 home-deterministic/away-stochastic stand-in), so `s`
 // depends on `hca` through the foul weight and the exact home-minus-away delta is not
-// invariant across BranchB ON/OFF — that property is replaced by: (a) the 2pt home
-// weight gains +hcaScaled after s-scaling (sign preserved); (b) the home foul weight
-// is positive (guard against sign flip from s); (c) BranchB ON produces a lower home
-// 2pt weight than BranchB OFF (s < 1 — shrink engaged). BranchB is an OFF-by-default
+// invariant across BranchB ON/OFF — that property is replaced by: (a) BranchB ON produces
+// a lower home 2pt weight than BranchB OFF (s < 1 — shrink engaged); (b) the home
+// foul weight is positive (guard against sign flip from s). BranchB is an OFF-by-default
 // diagnostic not exercised by any shipped path, golden snapshot, or SIGN gate.
 func TestPlayBuckets_HCADeltaInvariantToBranchB(t *testing.T) {
 	bh := oc(slotPG, mkPlayer(1, 3, slotPG, 48))
@@ -137,13 +136,13 @@ func TestPlayBuckets_HCADeltaInvariantToBranchB(t *testing.T) {
 	defense := &teamState{players: fiveStarters(7)}
 
 	hcaHome := hcaDelta(bundle.GameTypeRegular, true) // +0.2 (raw, foul legs B/C)
-	hcaScaled := hcaHome * hcaSite2BasisScale         // scaled site-2 addend (legs A/D)
+	hcaScaled := hcaHome * hcaSite2BasisScale         // rating-path and-one addend (leg D)
 
-	// BranchB OFF: home 2pt = raw2pt + hca, home foul = det_home.
+	// BranchB OFF: home 2pt = raw2pt, home foul = det_home.
 	gsOff := &gameState{rng: rng.New(42)}
 	offH2, _, offHF, _ := gsOff.playBuckets(bh, offense, defense, hcaHome, hcaScaled, 0, true, true)
 
-	// BranchB ON: home 2pt = s*raw2pt + hca, home foul = s*det_home (s < 1).
+	// BranchB ON: home 2pt = s*raw2pt, home foul = s*det_home (s < 1).
 	gsOn := &gameState{rng: rng.New(42)}
 	gsOn.freeze.BranchB = true
 	onH2, _, onHF, _ := gsOn.playBuckets(bh, offense, defense, hcaHome, hcaScaled, 0, true, true)
@@ -152,7 +151,7 @@ func TestPlayBuckets_HCADeltaInvariantToBranchB(t *testing.T) {
 	if onH2 >= offH2 {
 		t.Errorf("BranchB ON home 2pt %.4f ≥ OFF %.4f — shrink not engaged", onH2, offH2)
 	}
-	// (c) Home foul weight is positive in both modes.
+	// (b) Home foul weight is positive in both modes.
 	if offHF <= 0 || onHF <= 0 {
 		t.Errorf("home foul weight non-positive: off=%.4f on=%.4f", offHF, onHF)
 	}

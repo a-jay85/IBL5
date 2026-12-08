@@ -496,7 +496,11 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	for _, p := range players {
 		rosterTeams[p.TeamID] = true
 		bp := toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams)
-		bp.D64 = twoPtBase(p, leagueRate48)
+		if c, ok := firstPass(p, leagueRate48); ok {
+			bp.D64 = int(c.D64)
+			bp.Composites = true
+			bp.D70, bp.DB8, bp.D78, bp.D90 = c.D70, c.DB8, c.D78, c.D90
+		}
 		bundlePlayers = append(bundlePlayers, bp)
 		ra := rates[p.TeamID]
 		if ra == nil {
@@ -591,11 +595,23 @@ func plrSeasonLine(p PlrPlayer) seasonLine {
 // when the player has no real-life minutes or the league table is missing,
 // and the sim then builds its stand-in (sim.computeD64Base).
 func twoPtBase(p PlrPlayer, lr *bundle.LeagueRate48) int {
+	c, _ := firstPass(p, lr)
+	return int(c.D64)
+}
+
+// firstPass is the player's FUN_004cfa50 first-pass block, built from the
+// Confidence-projected season line and this league's PF/48, TOV/48 and
+// FTA/48 table. ok is false, and the block zero, when the player has no
+// real-life minutes or the league table is missing; the sim then keeps its
+// stand-ins. The block's D90 and D78 are what the play-outcome selector and
+// its code-3 chain read: the second pass leaves both at these values
+// (usageShrink).
+func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 	if p.RealLifeMIN <= 0 || lr == nil || lr.FTA <= 0 {
-		return 0
+		return seasonComposites{}, false
 	}
 	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
-	return int(seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg).D64)
+	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
 }
 
 // usageDE0 returns each player's +0xDE0 turnover rate after the usage shrink

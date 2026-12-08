@@ -1,6 +1,8 @@
 package sim
 
 import (
+	"math"
+
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
@@ -39,8 +41,8 @@ import (
 //     stochastic stand-in); the ±0.2 site-2/site-3 HCA legs are the small RAW delta the
 //     R1 rewrite over-symmetrized away and Phase 5 restores. Net foul is anti-home (leg B
 //     dominates leg C by ~an order of magnitude, ratio ~0.91) — the home MARGIN is a
-//     scoring phenomenon (the 2pt +hcaScaled leg A and e88/e90 and-one leg D,
-//     possession.go), not a foul one.
+//     scoring phenomenon (the e88/e90 and-one leg D, possession.go), not a
+//     foul one.
 //     The result is returned unscaled, on the raw 5.60 e80 basis that the
 //     index-3 and-one chain (bucket3Weight) shares.
 //
@@ -174,17 +176,27 @@ func per48Min(stat, minutes int) float64 {
 }
 
 // db8Rate is the +0xDB8 per-48 offensive-rebound rate, extracted from
-// twoPtBucketWeight: ORB/MIN×48 with real-life minutes, else the rating stand-in.
+// twoPtBucketWeight. A bundle-built player carries JSB's first-pass value, the
+// Confidence-projected ORB/MIN×48 (bundle.Player.Composites). Otherwise it is
+// ORB/MIN×48 with real-life minutes, else the rating stand-in.
 func db8Rate(p onCourt) float64 {
+	if p.Composites {
+		return p.DB8
+	}
 	if p.RealLifeMIN > 0 {
 		return per48Min(p.RealLifeORB, p.RealLifeMIN)
 	}
 	return floor1(p.ORB) * orbRateScale
 }
 
-// d70Rate is the +0xD70 FTA-weighted rate, extracted from twoPtBucketWeight:
+// d70Rate is the +0xD70 FTA-weighted rate, extracted from twoPtBucketWeight. A
+// bundle-built player carries JSB's first-pass value, whose league factor comes
+// from the bundle's own league table (bundle.Player.Composites). Otherwise it is
 // FTA/MIN×48 × d70LeagueScalar with real-life minutes, else the rating stand-in.
 func d70Rate(p onCourt) float64 {
+	if p.Composites {
+		return p.D70
+	}
 	if p.RealLifeMIN > 0 {
 		return per48Min(p.RealLifeFTA, p.RealLifeMIN) * d70LeagueScalar
 	}
@@ -200,8 +212,12 @@ func d70Rate(p onCourt) float64 {
 // else-0 store. Rookies (RealLifeMIN == 0) take JSB's else-0 branch: their
 // divides yield NaN and fail both guards. When d88+d70 <= 0, JSB skips the
 // +0xD90 store and keeps a prior value the trace could not confirm; this port
-// returns 0 there.
+// returns 0 there. A bundle-built player carries JSB's first-pass +0xD78
+// instead (bundle.Player.Composites).
 func d78Composite(p onCourt) float64 {
+	if p.Composites {
+		return p.D78
+	}
 	if p.RealLifeMIN <= 0 {
 		return 0
 	}
@@ -262,7 +278,15 @@ func twoPARate(p onCourt) float64 {
 // multiplier never amplifies this bucket. The composite is O(10s), keeping the
 // 0.6-floored foul bucket a realistic minority share and field-goal attempts the
 // majority path.
+//
+// A bundle-built player carries JSB's first-pass +0xD90 (bundle.Player.Composites):
+// the same formula over the Confidence-projected ORB and the league factor of the
+// bundle's own league table. The play-outcome selector reads that value as is.
+// A NaN there (no 2PA and no ORB) falls through to the guarded formula below.
 func twoPtBucketWeight(p onCourt) float64 {
+	if p.Composites && !math.IsNaN(p.D90) {
+		return p.D90
+	}
 	d88, db8, d70 := twoPARate(p), db8Rate(p), d70Rate(p)
 	// Guard both composite divisions. The real-rate path can yield d88 == 0 (a
 	// player who took no FGs) where the stand-in's floor1 always made d88 > 0; with
@@ -317,6 +341,39 @@ type bucket3Inputs struct {
 	lineupD78  float64 // dVar5: sum of +0xD78 over the offense five
 	lineupSum3 float64 // sum of +0xDE0 + +0xDB0 + +0xD90 over the offense five
 	defDF0     float64 // defending team +0xDF0
+	league     bucket3League
+}
+
+// bucket3League holds the league per-48 rates the FUN_004e1ba0 chain reads
+// from the engine: PF (+0x6938), TOV (+0x68D8), FTA (+0x6728) and FGA
+// (+0x6668). JSB loads them from the season's .plr each run, so they move from
+// league file to league file. Capture pl-0007 records the PF, TOV and FTA
+// values, and they equal the bundle's LeagueRate48 rows.
+type bucket3League struct {
+	pf, tov, fta, fga float64
+}
+
+// staticBucket3League is the fallback for a bundle with no LeagueRate48 (a
+// DB-built or hand-built test bundle). It holds the J18 pins.
+var staticBucket3League = bucket3League{pf: leaguePF48, tov: leagueTOV48, fta: leagueFTA48, fga: leagueFGA48}
+
+// bucket3LeagueFor returns the bundle's live league rates, or the static pins
+// when the bundle carries none or a rate the chain would divide by is not
+// positive.
+func bucket3LeagueFor(lr *bundle.LeagueRate48) bucket3League {
+	if lr == nil || !(lr.TOV > 0) || !(lr.FTA+lr.FGA+lr.TOV > 0) {
+		return staticBucket3League
+	}
+	return bucket3League{pf: lr.PF, tov: lr.TOV, fta: lr.FTA, fga: lr.FGA}
+}
+
+// orStatic returns lg, or the static pins when lg is the zero value (a
+// gameState built by hand, without gameloop's bundle read).
+func (lg bucket3League) orStatic() bucket3League {
+	if lg == (bucket3League{}) {
+		return staticBucket3League
+	}
+	return lg
 }
 
 // bucket3E88Initial: min((energy/30 + 100) * 0.01, 1.0). JSB does not clamp
@@ -351,9 +408,9 @@ func bucket3E88(in bucket3Inputs) (float64, bool) {
 		return 0, false
 	}
 	// _DAT_0066d318 (branchBTeamScale), _DAT_00669e78 (dat669e78)
-	dVar7 := in.lineupSum3 * branchBTeamScale / ((leagueFTA48 + leagueFGA48 + leagueTOV48) * dat669e78)
+	dVar7 := in.lineupSum3 * branchBTeamScale / ((in.league.fta + in.league.fga + in.league.tov) * dat669e78)
 	// _DAT_00669e78 (dat669e78), _DAT_00669ea0 (defQualityCapTeamMult)
-	v := bucket3Clamp(in.defDF0*dat669e78*dVar7, leaguePF48*dat669e78*dVar7*defQualityCapTeamMult)
+	v := bucket3Clamp(in.defDF0*dat669e78*dVar7, in.league.pf*dat669e78*dVar7*defQualityCapTeamMult)
 	return (v / in.lineupD78) * in.bhD78 * bucket3E88Initial(in.energy), true
 }
 
@@ -384,11 +441,11 @@ func bucket3Weight(e88, mq, hcaRaw float64, halfCourt bool, r *rng.RNG) float64 
 // (a team absent from bundle.Teams, or one with no real-life minutes). Every
 // lineup term is a per-player composite; the caller's 3pt weight never enters,
 // because the OReb path zeroes it.
-func bucket3InputsFor(bh onCourt, offense []onCourt, def *bundle.Team) (bucket3Inputs, bool) {
+func bucket3InputsFor(bh onCourt, offense []onCourt, def *bundle.Team, lg bucket3League) (bucket3Inputs, bool) {
 	if def == nil || def.DF0 == nil {
 		return bucket3Inputs{}, false
 	}
-	in := bucket3Inputs{energy: float64(bh.energy), bhD78: d78Composite(bh), defDF0: *def.DF0}
+	in := bucket3Inputs{energy: float64(bh.energy), bhD78: d78Composite(bh), defDF0: *def.DF0, league: lg}
 	for _, p := range offense {
 		in.lineupD78 += d78Composite(p)
 		in.lineupSum3 += tovRate(p) + threePtBucketWeight(p) + twoPtBucketWeight(p) // +0xDE0 + +0xDB0 + +0xD90
@@ -403,10 +460,11 @@ func bucket3InputsFor(bh onCourt, offense []onCourt, def *bundle.Team) (bucket3I
 // half-court trip, andOneBucketWeight on transition), which never draws.
 // The defensive lineup sum (liveDefMatchupQuality) runs first and takes one
 // randInt(5) draw ahead of both indexes; its value is the foul coupling's defQ.
-func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.Team, hca, hcaRaw, hcaScaled, mq float64, halfCourt bool, r *rng.RNG) (andOneW, foulW float64) {
+func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.Team, lg bucket3League, hca, hcaRaw, hcaScaled, mq float64, halfCourt bool, r *rng.RNG) (andOneW, foulW float64) {
+	lg = lg.orStatic()
 	defQ := liveDefMatchupQuality(defenders, r)
 	ported := false
-	if in, ok := bucket3InputsFor(bh, offense, def); ok {
+	if in, ok := bucket3InputsFor(bh, offense, def, lg); ok {
 		if e88, ok := bucket3E88(in); ok {
 			andOneW = bucket3Weight(e88, mq, hcaRaw, halfCourt, r)
 			ported = true
@@ -419,7 +477,7 @@ func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.
 	default:
 		andOneW = andOneBucketWeight(mq, bh)
 	}
-	foulW = foulBucketWeightDefQ(bh, offense, defQ, hca, mq, r)
+	foulW = foulBucketWeightDefQ(bh, offense, defQ, hca, mq, lg.tov, r)
 	return andOneW, foulW
 }
 
@@ -460,7 +518,7 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 // fouls (ratio ~0.91). leg C's own sign is conditional on sign(defQ − baseline) — it
 // is pro-home only for a strong-steal defense — but the defQ cap bounds it far below
 // leg B, so the net is anti-home either way. The home MARGIN is carried by the SCORING
-// legs (2pt +hcaScaled leg A, and-one leg D — possession.go), not by fouls. The BASE
+// leg (and-one leg D — possession.go), not by fouls. The BASE
 // two-arm structure is side-symmetric (Fable-confirmed,
 // superseding the ADR-0082 home-deterministic/away-stochastic stand-in); only the
 // small ±0.2 delta is home/away-dependent.
@@ -486,13 +544,13 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 // redraw threshold (mq > 13.4126, J16 §4) stays out of reach for realistic
 // rosters, as in 5.60.
 func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64, r *rng.RNG) float64 {
-	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, r)
+	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, leagueTOV48, r)
 }
 
 // foulBucketWeightDefQ is foulBucketWeight with defQ supplied by the caller,
 // so it holds the FUN_004e3860 foul-bucket body and its floor redraw. The live
 // outcome step passes liveDefMatchupQuality's value.
-func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq float64, r *rng.RNG) float64 {
+func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq, tov48 float64, r *rng.RNG) float64 {
 	// leg B (site-2 e80, decompile :97160): the foul BASE is reduced by the RAW s·hca
 	// BEFORE the coupling factor. Home (hca>0) → smaller base → home draws FEWER fouls
 	// (anti-home). RAW, not scaled: the base is on the faithful CEngine TOV48 basis.
@@ -503,8 +561,9 @@ func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq float64, 
 	// magnitude, so the net is anti-home (ratio ~0.91) regardless of leg C's sign.
 	offQ := offQualityWithHCA(offense, hca)
 	// :97164 net-advantage shrink (J18 item 6): straight-line in 5.60, so it applies
-	// on the defensive offQ ≤ 0 path too.
-	shrink := 1.0 - mq/(4.0*leagueTOV48)
+	// on the defensive offQ ≤ 0 path too. tov48 is the league TOV/48 the
+	// bucket-3 chain reads (bucket3League.tov).
+	shrink := 1.0 - mq/(4.0*tov48)
 	// offQ ≤ 0 is a divide-by-zero guard (unreachable: floor1 ⇒ offQ > 0): base
 	// only, no factor, no redraw. Otherwise base takes the coupling factor, and
 	// a non-positive weight redraws. Both paths share the one unscaled return.

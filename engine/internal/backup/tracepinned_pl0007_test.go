@@ -484,7 +484,8 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 // builds each player's D64 from a .plr record and the league per-48 table the
 // bundle carries. The test fills both from the capture input and checks every
 // player's D64 against the captured +0xD64, so the value the sim reads at
-// shot time (sim.computeD64Base) is JSB's.
+// shot time (sim.computeD64Base) is JSB's. It also checks the +0xD70, +0xDB8,
+// +0xD78 and +0xD90 composites firstPass hands to the bundle.
 func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
 	n := 0
@@ -522,6 +523,20 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 			want := int(int32(math.Float64bits(op.C["dd60"]) >> 32))
 			if got := twoPtBase(p, lr); got != want {
 				t.Fatalf("record %d pid %d: twoPtBase %d, capture D64 %d", ri, op.PID, got, want)
+			}
+			// The composites ToBundle copies onto the bundle player (bundle.Player
+			// D70/DB8/D78/D90) must be JSB's bit for bit too.
+			cp, ok := firstPass(p, lr)
+			if !ok {
+				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)
+			}
+			for _, f := range []struct {
+				key string
+				got float64
+			}{{"dd70", cp.D70}, {"ddb8", cp.DB8}, {"dd78", cp.D78}, {"dd90", cp.D90}} {
+				if want := op.C[f.key]; math.Float64bits(f.got) != math.Float64bits(want) {
+					t.Fatalf("record %d pid %d: firstPass %s = %.17g, capture %.17g", ri, op.PID, f.key, f.got, want)
+				}
 			}
 			n++
 		}

@@ -177,6 +177,22 @@ type Player struct {
 	// (backup/seasoncomposites.go usageShrink). sim tovRate reads it. Zero
 	// when the player has no real-life minutes.
 	DE0 float64 `json:"de0,omitempty"`
+	// Composites is set when D70, DB8, D78 and D90 hold JSB's first-pass
+	// +0xD70, +0xDB8, +0xD78 and +0xD90, built in backup/seasoncomposites.go
+	// from the Confidence-projected season line and the bundle's own league
+	// PF/TOV/FTA per-48 table. The play-outcome weights, the code-3 chain, the
+	// matchup and rebound reads all take these. When it is false (no real-life
+	// minutes, or no league table) the sim keeps its rating and real-life
+	// stand-ins.
+	//
+	// D70 = FTA·S/MIN×48 with S = (PF48·5 − TOV48·0.5)/(FTA48·5) over the league table
+	// DB8 = int(f×ORB)/MIN×48
+	// D90 = D88 − D88/(D70+D88)·DB8·(D88/(DB8+D88)·0.5 + 0.25)
+	Composites bool    `json:"composites,omitempty"`
+	D70        float64 `json:"d70,omitempty"`
+	DB8        float64 `json:"db8,omitempty"`
+	D78        float64 `json:"d78,omitempty"`
+	D90        float64 `json:"d90,omitempty"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
 	// (RealLifeAST/RealLifeMIN×48), feeding the matchupQuality Phase 3 MATCHED
 	// term (matchup.go): (DefAST48 − LeagueAST48ByPos[pos]) · 0.8 · fatigue

@@ -32,11 +32,15 @@ func threePtPropensity(p onCourt) float64 {
 }
 
 // playBuckets assembles the 2pt/3pt/foul play-outcome bucket weights for one
-// attempt, threading the two HCA magnitudes (decompile :97157-97164, param_5==1):
-//   - hcaScaled (= hca·hcaSite2BasisScale) is the SCALED site-2 made-shot addend
-//     (leg A): +hcaScaled home / −hcaScaled away on the O(10s) 2pt bucket.
+// attempt. The 2pt weight is the handler's +0xD90 composite with no home-court
+// term: in FUN_004e1ba0 the param_5==1 block (decompile :97157-97161) moves
+// only e88 (code 3) and e80 (code 4). Capture pl-0011 agrees: every record has
+// hca=1, and each handler that shows up on both offense teams carries the same
+// 2pt weight. HCA reaches the outcome only through those two weights:
 //   - hca (RAW ±0.2) feeds the foul bucket, where the base (leg B) and offQ (leg C)
 //     carry the raw delta on the faithful CEngine TOV48 basis — see foulBucketWeight.
+//   - hcaScaled (= hca·hcaSite2BasisScale) feeds only the rating-path and-one
+//     stand-in (halfCourtAndOneWeight), used when the bucket-3 chain cannot run.
 //
 // Callers pass 0 for both on the transition path (param_5==0, fully symmetric) and
 // for ASG (hcaDelta returns 0). andOneW is JSB index 3, drawn before the index-4
@@ -55,14 +59,14 @@ func (gs *gameState) playBuckets(bh onCourt, offense, defense *teamState, hca, h
 		raw3pt = threePtBucketWeight(bh)
 	}
 	// foulW is live code 3 (foul); tov is live code 4 (turnover, foulBucketWeight).
-	foulW, tov := andOneAndFoulWeights(bh, offense.players, defense.players, defense.team, hca, hca, hcaScaled, mq, halfCourt, gs.rng)
+	foulW, tov := andOneAndFoulWeights(bh, offense.players, defense.players, defense.team, gs.bucket3League, hca, hca, hcaScaled, mq, halfCourt, gs.rng)
 	if !gs.freeze.BranchB {
 		tov = gs.recordFoulWeight(tov)
-		return twoPtBucketWeight(bh) + hcaScaled, raw3pt, tov, foulW
+		return twoPtBucketWeight(bh), raw3pt, tov, foulW
 	}
 	raw2pt := twoPtBucketWeight(bh)
 	s2, s3, sf := gs.branchBShrink(raw2pt, raw3pt, tov, offense.drbRate, offense.astRate, bh.TransOff)
-	return s2 + hcaScaled, s3, sf, foulW
+	return s2, s3, sf, foulW
 }
 
 // possOutcome classifies how a possession ended, so the caller can route both
@@ -234,11 +238,11 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// substitutes when an arm is frozen for the ADR-0043 attribution.
 		sv2 := applyClutch(gs.makeValue2pt(net, bh, mq, origin, gs.leagueBlk48, defBlkSum), bh.Clutch, gs.period, scoreDiff)
 		// Home-court advantage (raw delta = +0.2 home / −0.2 away, 0 for ASG),
-		// re-homed to all four half-court legs (J15 Phase 5, decompile :97157-97164):
-		// the 2pt made-shot bucket (leg A) and and-one (leg D, below) take the SCALED
-		// delta; the foul base (leg B) and offQ (leg C) take the RAW delta inside
-		// foulBucketWeight. hcaScaled preserves the ~10% proportional made-bucket effect
-		// across the O(10s) 2pt basis (hcaSite2BasisScale, gametype.go).
+		// decompile :97157-97164. The 2pt weight takes none of it (playBuckets).
+		// The foul base (leg B) and offQ (leg C) take the RAW delta inside
+		// foulBucketWeight, and the ported and-one chain (leg D) adds the RAW
+		// delta to e88. hcaScaled feeds only the rating-path and-one stand-in
+		// (halfCourtAndOneWeight, hcaSite2BasisScale in gametype.go).
 		hca := hcaDelta(gs.gameType, offense.isHome)
 		hcaScaled := hca * hcaSite2BasisScale
 		twoPtW, threePtW, tovW, foulW := gs.playBuckets(bh, offense, defense, hca, hcaScaled, mq, true, true)

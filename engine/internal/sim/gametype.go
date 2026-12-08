@@ -28,9 +28,10 @@ const (
 	// constructor FUN_004cee00). It is applied at the three HCA sites as
 	// (team×2−3)×0.2 → +0.2 for the home team, −0.2 for the away team. ASG init
 	// overwrites the magnitude to 0.0 (L669) — HCA is neutralized for all-star
-	// games. The four HCA legs this engine models (leg A: scaled made-shot 2pt;
-	// leg B: raw foul base; leg C: raw offQ divisor; leg D: scaled and-one — all
-	// at decompile :97157-97163) are wired in possession.go / bucketweights.go.
+	// games. The three HCA legs this engine models (leg B: raw foul base; leg C:
+	// raw offQ divisor; leg D: and-one — all at decompile :97157-97163) are wired
+	// in possession.go / bucketweights.go. The 2pt weight takes no HCA term
+	// (playBuckets).
 	hcaMagnitude = 0.2
 
 	// hcaSite2BasisScale converts the raw ±0.2 HCA delta (5.60 native e88 units,
@@ -45,9 +46,11 @@ const (
 	// that paired .sco margin (≈3.32), NOT the pooled-corpus 4.12 — which has no
 	// runnable instrument here; see the J15 program's paired-comparator note.
 	//
-	// It applies ONLY to the SCALED legs — the site-2 made-shot bucket (leg A) and
-	// the and-one channel (leg D, e90 = param_6·0.25 + e88, which inherits e88's
-	// +hca). The FOUL legs use the RAW ±0.2: the foul base (leg B, e80 −= s·hca) and
+	// It applies ONLY to the rating-path and-one stand-in (halfCourtAndOneWeight,
+	// leg D when the bucket-3 chain cannot run; e90 = param_6·0.25 + e88, which
+	// inherits e88's +hca). It once also fed a 2pt made-shot addend (leg A), but
+	// FUN_004e1ba0's HCA block never touches the 2pt weight, so that addend is
+	// gone. The FOUL legs use the RAW ±0.2: the foul base (leg B, e80 −= s·hca) and
 	// the offensive-quality divisor (leg C, offQ −= s·hca per player) are built on
 	// the faithful CEngine per-48 basis (leagueTOV48 = 3.353143 IS the 5.60 value,
 	// teamquality.go), so the decompile's raw 0.2 is already in-basis there — scaling
@@ -102,11 +105,11 @@ func isASG(gt bundle.GameType) bool {
 
 // hcaDelta is the per-team home-court-advantage delta for the given game type:
 // +hcaMagnitude for the home team, −hcaMagnitude for the away team, and 0 for
-// either team in an ASG (where the magnitude is zeroed). It feeds all four modeled
+// either team in an ASG (where the magnitude is zeroed). It feeds all three modeled
 // HCA legs at the half-court play-outcome selector (decompile :97157-97164,
 // param_5==1; 00_MASTER_REFERENCE.md L657-712 site table):
-//   - leg A (site-2 e88): the made-shot bucket gains +delta·hcaSite2BasisScale (PRO-home scoring).
-//   - leg D (e90 and-one): inherits e88's +delta·hcaSite2BasisScale.
+//   - leg D (e90 and-one): inherits e88's +delta (raw on the ported chain,
+//     +delta·hcaSite2BasisScale on the rating-path stand-in).
 //   - leg B (site-2 e80): the foul BASE loses raw delta before the factor (ANTI-home).
 //   - leg C (site-3 offQ): each offensive player's offQuality term loses raw delta,
 //     shrinking the foul divisor for the home team so the coupling factor moves off 1

@@ -218,6 +218,10 @@ type gameState struct {
 	// leagueBlk48=0, so blockMod returns 0 — a no-op fallback requiring no
 	// separate accessor.
 	leagueBlk48 float64
+	// bucket3League is the league PF/TOV/FTA/FGA per-48 rates the bucket-3
+	// chain reads (bucket3LeagueFor over bundle.Bundle.LeagueRate48), copied
+	// once per game. The zero value falls back to the static pins.
+	bucket3League bucket3League
 	// leagueAST48ByPos is bundle.Bundle.LeagueAST48ByPos, copied once per game;
 	// matchupQuality Phase 3 matched-term baseline. Zero bucket → matched term
 	// reduces to DefAST48·0.8·fatigue.

@@ -87,6 +87,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// back to leagueBaselineFallback via shotBaselineOrFallback below.
 	gs.shotBaseline = b.LeagueShotBaseline
 	gs.leagueBlk48 = b.LeagueBlk48
+	gs.bucket3League = bucket3LeagueFor(b.LeagueRate48)
 	gs.leagueAST48ByPos = b.LeagueAST48ByPos
 	gs.posTwoPtPct = b.LeaguePosTwoPtPct
 	gs.ballHandlerTrace = opts.ballHandlerTrace

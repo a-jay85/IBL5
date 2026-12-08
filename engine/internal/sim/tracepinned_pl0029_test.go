@@ -200,7 +200,7 @@ func TestTracePinnedPl0029LiveDraw(t *testing.T) {
 			if err != nil {
 				t.Fatalf("record %d: replay: %v", i, err)
 			}
-			andOneAndFoulWeights(off[0], off, defenders, &noDF0, 0.2, 0.2, 0.5, 0.1, halfCourt, r)
+			andOneAndFoulWeights(off[0], off, defenders, &noDF0, staticBucket3League, 0.2, 0.2, 0.5, 0.1, halfCourt, r)
 			d := r.Draws()
 			if len(d) != len(in.Rand) {
 				t.Fatalf("record %d halfCourt=%v: took %d draws, capture holds %d", i, halfCourt, len(d), len(in.Rand))

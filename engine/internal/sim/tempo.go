@@ -198,8 +198,11 @@ type gameClock struct {
 // It returns the step it took. The routine never reads or writes the fast-break
 // flag, so the step class depends only on putback and code.
 //
-// The game loop does not call this yet. It still draws its own step and runs
-// periods itself, and it has no quick-putback step or forceRedraw writer.
+// The game loop does not call this yet. It draws the half-court and push steps
+// through the same helpers and runs periods itself. reboundTail draws the
+// quick-putback step with the same bound, but the trip that takes it has no
+// undo for a putback that runs out the clock after period 4. No engine code
+// writes forceRedraw.
 func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) int {
 	var step int
 	switch {

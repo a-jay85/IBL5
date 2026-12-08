@@ -30,6 +30,9 @@ type pl0019In struct {
 	Branch string       `json:"branch"`
 	Draws  []pl0019Draw `json:"draws"`
 	Rand   []int        `json:"rand"`
+	// ReadErrors lists the fields the hook failed to read. A record with any
+	// entry is too thin to pin, so the decoder rejects it.
+	ReadErrors []json.RawMessage `json:"read_errors"`
 }
 
 // pl0019Out is one capture output. ClockAfter and B30After are the clock and
@@ -68,6 +71,8 @@ func decodePl0019Record(inRaw, outRaw json.RawMessage) (pl0019In, pl0019Out, err
 		return in, out, errors.New("capture in lacks flag, code, pt or b30; port blocked")
 	case in.Clock == nil || in.Period == nil:
 		return in, out, errors.New("capture in lacks clock or period; port blocked")
+	case len(in.ReadErrors) != 0:
+		return in, out, fmt.Errorf("capture in logs %d read errors; port blocked", len(in.ReadErrors))
 	case len(in.Draws) != len(in.Rand):
 		return in, out, fmt.Errorf("capture in logs %d draw sites for %d rand values", len(in.Draws), len(in.Rand))
 	case out.Ret == nil || out.ClockAfter == nil || out.B30After == nil:
@@ -81,8 +86,9 @@ func decodePl0019Record(inRaw, outRaw json.RawMessage) (pl0019In, pl0019Out, err
 // exact equality on the step, the clock after, the redraw flag after and the
 // returned register, and that the port makes exactly the logged draws, in
 // order, under the logged labels. It also checks that every record's stored
-// possession time equals the one the live game loop feeds the clock step, so
-// the replay and the live engine cannot drift apart.
+// possession time equals the one the live game loop feeds the clock step, and
+// that every quick-putback step equals the live kept-board step, so the replay
+// and the live engine cannot drift apart.
 func TestTracePinnedPl0019ClockUpdate(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0019.jsonl")
 	if len(c.Records) == 0 {
@@ -156,8 +162,25 @@ func TestTracePinnedPl0019ClockUpdate(t *testing.T) {
 		if undone {
 			counts["putback_undo"]++
 		}
+
+		// The live engine takes a kept offensive board's clock step in
+		// reboundTail, not through advanceClock. Replay the same draw through
+		// that step's bound so the live step cannot drift from the capture.
+		if putback && *in.B30 == 0 && !gc.periodEnded && !undone {
+			lr, err := rng.NewReplay(in.Rand)
+			if err != nil {
+				t.Fatalf("record %d: live replay: %v", i, err)
+			}
+			if live := randInt(lr, retainedBoardClockMax); live != step {
+				t.Fatalf("record %d (%s): live kept-board step %d, capture %d", i, in.Branch, live, step)
+			}
+			counts["live_putback"]++
+		}
 	}
-	for _, key := range []string{"flag3", "push3", "hc_raw", "hc_redraw", "b30_redraw", "period_roll", "putback_undo"} {
+	// putback_undo is not required: it needs a quick putback that runs out the
+	// clock after period 4, and the capture at f9f6323 holds none. A record
+	// that does run one is still checked above.
+	for _, key := range []string{"flag3", "push3", "hc_raw", "hc_redraw", "b30_redraw", "period_roll", "live_putback"} {
 		if counts[key] == 0 {
 			t.Fatalf("no record exercises %s, so that path is unpinned", key)
 		}

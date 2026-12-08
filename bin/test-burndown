@@ -1021,6 +1021,17 @@ if grep -qiE 'overwrit|rewrit|replac|in place' <<< "$FOLD1_P"; then
 else
     ok "FOLD1: prompt avoids replace/rewrite/overwrite/in-place wording"
 fi
+want "FOLD1: prompt says to carry every task of the reference plan" "$FOLD1_P" "Carry every phase and task of the reference plan"
+
+# FOLD1b: an unstarted queued plan with no backlog lines is never superseded.
+# The fold prompt could not name its work, so the pick depends on it.
+cp "$T/home/claude-plans/q-alpha.md" "$T/home/claude-plans/q-alpha.md.keep"
+printf -- '---\nimpl_model: sonnet\n---\n\n# Queued alpha\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' \
+    > "$T/home/claude-plans/q-alpha.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD1b: plan with no backlog lines gives depends-on" || fail "FOLD1b: plan with no backlog lines gives depends-on (got: $OUT)"
+! grep -q 'fold-into' <<< "$OUT" && ok "FOLD1b: plan with no backlog lines is not folded" || fail "FOLD1b: plan with no backlog lines is not folded (got: $OUT)"
+mv "$T/home/claude-plans/q-alpha.md.keep" "$T/home/claude-plans/q-alpha.md"
 
 # FOLD2: a started queued plan is never superseded; the new plan depends on it.
 touch "$FOLD_Q/q-alpha.md.attempts"
@@ -1185,7 +1196,7 @@ rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
 # FOLD8: every overlapping queued plan is checked, in either queue order.
 mkdir -p "$FOLD_Q"
 printf '# Queued alpha\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-alpha.md"
-printf '# Queued beta\n\n## Critical Files\n\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n- `bin/f5` (edit)\n- `bin/f6` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-beta.md"
+printf '# Queued beta\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#78\n\n## Critical Files\n\n- `bin/f3` (edit)\n- `bin/f4` (edit)\n- `bin/f5` (edit)\n- `bin/f6` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-beta.md"
 ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
 ln -s "$T/home/claude-plans/q-beta.md" "$FOLD_Q/020-q-beta.md"
 printf '# GRP triage\n\n## P2 (2)\n\n- [#80](u80) Fold one — ref\n- [#81](u81) Fold two — ref\n' > "$GRP_REPORT"
@@ -1268,7 +1279,7 @@ rm -rf "$FOLD_Q" "$T/home/claude-plans/q-plain.md"
 
 # FOLD12: a queued plan whose files touch UI is held, so a non-UI issue does not fold.
 mkdir -p "$FOLD_Q"
-printf '# Queued ui\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `ibl5/design/x.css` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-ui.md"
+printf '# Queued ui\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n- `ibl5/design/x.css` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-ui.md"
 ln -s "$T/home/claude-plans/q-ui.md" "$FOLD_Q/010-q-ui.md"
 printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
 touch -t 202609300000 "$GRP_REPORT"

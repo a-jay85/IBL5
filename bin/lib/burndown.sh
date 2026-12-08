@@ -1553,11 +1553,12 @@ bd_cmd_prompt() {
         printf '\n## Fold into a queued plan\n'
         printf -- '- Reference plan: `~/claude-plans/%s.md`. It is queued and unstarted. Plan this issue and the reference plan'"'"'s issues together, under the branch slug above.\n' "$fold_into"
         printf -- '- Copy every `closes` and `refs` line of the reference plan'"'"'s `## Backlog issues` into this plan'"'"'s `## Backlog issues`.\n'
+        printf -- '- Carry every phase and task of the reference plan into this plan, including work that names no backlog issue. This plan takes its queue slot, so work left out drops from the queue.\n'
         printf -- '- Copy every `depends_on` entry in the reference plan'"'"'s line-1 frontmatter into this plan'"'"'s line-1 frontmatter field depends_on (read by bin/lib/plan-depends-on), so this plan still waits for what the reference plan waited for.\n'
         printf -- '- Put the line `<!-- supersedes-queued: %s -->` in this plan'"'"'s body, alone on its line, so `bin/automouse/queue add` hands this plan the reference plan'"'"'s queue slot.\n' "$fold_into"
     elif [ -n "$depends_on" ]; then
         printf '\n## Wait for a queued plan\n'
-        printf -- '- The queued plan %s cannot take a fold (it has started, has dependents, differs in review hold, or is at the group cap), so it keeps its queue entry. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
+        printf -- '- The queued plan %s cannot take a fold (it has started, has dependents, differs in review hold, lists no backlog issues, or is at the group cap), so it keeps its queue entry. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
     fi
     local member_reads
     member_reads="$(jq -r '(.also_closes // [])[] | "- Read grouped issue #\(.) with `gh issue view \(.) -R a-jay85/IBL5-backlog`."' <<< "$item")"
@@ -1930,8 +1931,8 @@ bd_has_dependents() {
 # issue should fold into or depend on. Checks every queue entry whose Critical
 # Files share PO_MIN_SHARED+ real files with <paths>. A started entry counts as
 # `dep`. An unstarted entry counts as `fold` when its hold key matches and its
-# `## Backlog issues` count plus <members> (default 1, the pick's own issues)
-# stays within PO_GROUP_CAP and it has no dependents (a queue entry's
+# `## Backlog issues` count is above 0, that count plus <members> (default 1,
+# the pick's own issues) stays within PO_GROUP_CAP, and it has no dependents (a queue entry's
 # depends_on, or a live pick's dep in $BD_TMP/dep_claimed.txt), and as `dep`
 # otherwise.
 # Prints `held<TAB><slug>` if any overlapping unstarted entry is listed in
@@ -1971,6 +1972,9 @@ bd_fold_target() {
         [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || can_fold=""
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || can_fold=""
+        # A plan with no backlog lines has work the fold prompt cannot name,
+        # and the swap would drop its queue entry, so it only takes a depends_on.
+        [ "$n" -gt 0 ] || can_fold=""
         count=$((count + 1))
         if [ -z "$slug" ]; then
             slug="$name"

@@ -1013,10 +1013,9 @@ begin_gate() {
         row)
             ROW_HELD=0
             pl_call end --ibl5 "$MAIN_WT" # before the POST
-            begin_log end "$PL_STATUS"
             # The VM was not put back: the model's begin must restore it itself.
             if [ "$PL_STATUS" != ended ]; then BEGIN_LINE=""; fi
-            return 0 ;;
+            begin_log end "$PL_STATUS"; return 0 ;;
         waiting|idle|overlap|day-pr-fired|port-launched)
             reason=$(jq -r '.reason // empty' <<< "$PL_LINE" 2>/dev/null) || reason=""
             wait_note "begin:$PL_STATUS:$reason" "JSB parity: begin returned $PL_STATUS${reason:+ ($reason)}. No model run fired; will retry by itself."

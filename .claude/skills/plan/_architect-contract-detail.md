@@ -65,6 +65,8 @@ replace: <the same line with the mutation applied>
 
 Canonical markers: `(reference)`, `(read-only)`, `(read-only reference)`, `(verify)`, `(verification)`, `(template)`, `(no-edit)`, `(no-change)`, `(unchanged)`, `(context)`, `(conditional)`. All tokens match as **whole words**.
 
+Mark a VR `-snapshots` entry `(conditional — only if VR baselines change)`, CI `update-baselines` regen included. `(vr-baseline-change: <what>)` is for a `git rm` only. Gate `[VR]` rejects the rest.
+
 The `(conditional)` marker exempts an entry from the MISSING-FILE check, but only when `conditional` *opens* the parenthesized group immediately followed by `)` or a separator (`—`/`–`/`-`/`:`/`;`/`,`):
 
 - `(conditional — Phase 4 only)` → EXEMPT

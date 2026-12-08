@@ -56,7 +56,8 @@ class RegularSeasonGameProcessor implements GameTypeProcessorInterface
         $key = $seasonEndingYear . ':' . $franchiseId;
         if (!array_key_exists($key, $this->franchiseNameCache)) {
             $name = $this->repository->findFranchiseTeamName($franchiseId, $seasonEndingYear);
-            // ibl_box_scores_teams.name is VARCHAR(16); a longer name falls back to the parsed .sco name
+            // Franchise names over TEAM_NAME_MAX_LENGTH (16) fall back to the parsed .sco name.
+            // ibl_box_scores_teams.name is VARCHAR(32) since migration 225; the 16 cap keeps import behavior unchanged.
             $this->franchiseNameCache[$key] = $name !== null && mb_strlen($name) > self::TEAM_NAME_MAX_LENGTH ? null : $name;
         }
 

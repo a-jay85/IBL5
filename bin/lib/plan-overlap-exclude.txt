@@ -1,0 +1,5 @@
+# Shared registry files that most plans append to. Sharing them is not overlap.
+.github/workflows/tests.yml
+.github/workflows/harness-legs.txt
+ibl5/docs/schema/current-schema.sql
+bin/lib/README.md

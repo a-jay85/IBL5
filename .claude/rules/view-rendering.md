@@ -49,7 +49,7 @@ Delegate to UI helpers instead of building markup inline:
 - `UI\TableStyles` — team-colored styling (row backgrounds, hover effects, CSS custom properties)
 - `UI\TeamCellHelper` — team name cells with consistent formatting
 
-**CSRF hidden inputs are `name="_csrf_token"` — with the underscore.** `CsrfGuard::getSubmittedToken()` reads `$_POST['_csrf_token']`, so a View that renders `generateRawToken()` under `name="csrf_token"` makes every write silently CSRF-reject with nothing logged (PR #1074). Copy `TradingView.php` or `FreeAgencyOfferView.php`; the E2E `readCsrfToken()` helper must use the same name.
+CSRF hidden inputs are `name="_csrf_token"`, with the underscore. `CsrfGuard::getSubmittedToken()` reads `$_POST['_csrf_token']`, so a View that renders `generateRawToken()` under `name="csrf_token"` makes every write silently CSRF-reject with nothing logged (PR #1074). Copy `TradingView.php` or `FreeAgencyOfferView.php`; E2E specs that read the token must use the same name.
 
 ## CSS reuse
 

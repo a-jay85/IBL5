@@ -19,7 +19,7 @@
 #                                        the first 5 item lines per P section as calibration (JSON)
 #   bin/backlog burndown-refresh <ranks-file>
 #                                        merge re-ranked lines into a new dated triage report
-#   bin/backlog burndown [--pair A,B]... [--after <ledger>]...
+#   bin/backlog burndown [--pair A,B]... [--after <ledger>]...  (manual override; selection groups file-overlapping issues itself)
 #                                        select units up to 5 (less what the earlier ledgers of
 #                                        this run hold) and write the ledger
 #   bin/backlog burndown-record <ledger> <issue> key=value...
@@ -111,7 +111,7 @@ Usage: bin/backlog [--dry-run] <subcommand> [args...]
                         --dry-run prints would-create, would-update or already-attached
   burndown-delta        Issues opened/updated since the last triage report, plus calibration lines (JSON)
   burndown-refresh <f>  Merge re-ranked lines from <f> into a new dated report
-  burndown [--pair A,B] [--after <ledger>]...
+  burndown [--pair A,B] [--after <ledger>]...  (manual override; selection groups file-overlapping issues itself)
                         Pick units up to 5, less what the earlier ledgers of this run hold; prints LEDGER: <path> last
   burndown-record <ledger> <n> key=value...
                         Set route=, slug=, status=, pr_url=, reason=, blocked_by=, why= on ledger item <n>

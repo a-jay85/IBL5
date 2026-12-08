@@ -1,6 +1,6 @@
 ---
 description: Schema notes for Olympics event data.
-last_verified: 2026-10-10
+last_verified: 2026-12-02
 ---
 
 # Olympics Schema Notes
@@ -140,4 +140,4 @@ When adding a new table that should have an Olympics equivalent:
 
 1. Create both tables in a migration file
 2. Add the mapping to `LeagueContext::TABLE_MAP`
-3. Use `$this->resolveTable('ibl_new_table')` in any repository that queries it
+3. Backtick-quote the table name in each query that reads it; `BaseMysqliRepository::rewriteTableNames()` swaps in the Olympics table.

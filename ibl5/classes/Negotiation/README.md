@@ -1,6 +1,6 @@
 ---
 description: Contract negotiation demand calculation, eligibility validation, and offer rendering — refactored from a 382-line procedural function.
-last_verified: 2026-10-12
+last_verified: 2026-12-02
 ---
 
 # Contract Negotiation Refactoring - Summary
@@ -152,10 +152,10 @@ MAX_RAISE_PERCENTAGE = 0.1 // 10% max annual raise
 
 **Key Methods**:
 - `processNegotiation(int $playerID, string $userTeamName, string $prefix): string`
-- `getTeamFactors(string $teamName, string $playerPosition, string $playerName): array`
-- `calculateMoneyCommittedAtPosition(string $teamName, string $position, string $excludePlayerName): int`
-- `calculateCapSpace(string $teamName): int`
-- `getMaxYearOneSalary(int $yearsOfExperience): int`
+- `getTeamFactors(string $teamName, string $playerPosition, int $playerID): array`
+- `NegotiationRepository::getPositionSalaryCommitment(string $teamName, string $position, int $excludePlayerID): int` (called through `$this->repository`)
+- `NegotiationRepository::getTeamCapSpaceNextSeason(string $teamName): int` (called through `$this->repository`)
+- `ContractRules::getMaxContractSalary(int $experience): int`
 
 **Database Optimization**:
 - Consolidates player queries into single Player object load

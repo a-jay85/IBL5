@@ -128,11 +128,13 @@ END {
     while IFS= read -r p; do
         [ -z "$p" ] || [ -e "$p" ] || { echo "coverage: exempt script does not exist: $p" >&2; fails=1; }
     done <<<"$exempt"
+    # shellcheck source=bin/lib/workflow-wiring.sh
+    . "$(cd "$(dirname "$0")" && pwd)/lib/workflow-wiring.sh"
     for t in bin/test-* ibl5/bin/test-*; do
         [ -f "$t" ] || continue
         grep -qxF "$t" <<<"$paths" && continue
         grep -qxF "$t" <<<"$exempt" && continue
-        grep -qE "(^|[^A-Za-z0-9_./-])${t}([^A-Za-z0-9_-]|\$)" .github/workflows/*.yml 2>/dev/null && continue
+        wiring_match "$PWD" "$t" "$PWD/.github/workflows" "*.yml" && continue
         echo "coverage: unlisted harness $t (add it to a leg in $file, or exempt it with a reason)" >&2
         fails=1
     done

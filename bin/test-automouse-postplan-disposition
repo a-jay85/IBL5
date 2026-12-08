@@ -1417,8 +1417,10 @@ u_report w6-claim-disposes-then-claims-next "$D" "$w6_rc"
 # ---------------------------------------------------------------------------
 
 WORKFLOW="$SCRIPT_DIR/../.github/workflows/tests.yml"
+# shellcheck source=bin/lib/workflow-wiring.sh
+. "$SCRIPT_DIR/lib/workflow-wiring.sh"
 # g1: the test is wired into CI
-if grep -qF 'bin/test-automouse-postplan-disposition' "$WORKFLOW"; then
+if wiring_match "$SCRIPT_DIR/.." bin/test-automouse-postplan-disposition "$SCRIPT_DIR/../.github/workflows" tests.yml; then
     echo "ok: g1-wired-in-ci"
 else
     echo "FAIL: g1-wired-in-ci — test not found in $WORKFLOW"

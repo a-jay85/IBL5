@@ -1256,3 +1256,97 @@ def test_extract_plan_checks_returns_none_on_missing_end_marker():
 
 def test_extract_plan_checks_returns_none_when_end_precedes_begin():
     assert extract_plan_checks(f"{PLAN_CHECKS_END}\nrows\n{PLAN_CHECKS_BEGIN}\n") is None
+
+
+def test_strip_truncation_hedge_drops_only_truncated_diff_sentences():
+    from harness.classify import strip_truncation_hedge
+    body = ("## Summary\n"
+            "- Adds the watch loop. The diff was truncated, so this covers only the files shown.\n"
+            "- The summary covers only a truncated diff.\n"
+            "- Keeps the TRUNCATE guard on the down file.\n"
+            "Unrelated diff note stays.\n")
+    out, n = strip_truncation_hedge(body)
+    assert n == 2
+    assert "- Adds the watch loop." in out
+    assert "truncated diff" not in out and "diff was truncated" not in out
+    assert "- Keeps the TRUNCATE guard on the down file." in out
+    assert "Unrelated diff note stays." in out
+    assert "\n- \n" not in out
+
+
+@pytest.mark.parametrize("prefix", ["- ", "  * ", "12. ", "- [ ] ", "  "])
+def test_strip_truncation_hedge_keeps_prefix_when_first_sentence_dropped(prefix):
+    from harness.classify import strip_truncation_hedge
+    body = f"{prefix}The diff was truncated. Adds the watch loop."
+    assert strip_truncation_hedge(body) == (f"{prefix}Adds the watch loop.", 1)
+    assert strip_truncation_hedge(f"{prefix}The diff was truncated. ") == ("", 1)
+
+
+@pytest.mark.parametrize("first", [
+    "Adds **the watch loop.**",
+    "Adds the watch loop (see the runner.)",
+    "Adds the `watch.`",
+    "Adds _the watch loop!_",
+    "Adds the loop (**`watch`?**)",
+    "Adds **the loop (watch.)**",
+])
+def test_strip_truncation_hedge_splits_after_closing_characters(first):
+    from harness.classify import strip_truncation_hedge
+    body = f"- {first} The summary covers only the files shown because the diff was truncated."
+    assert strip_truncation_hedge(body) == (f"- {first}", 1)
+
+
+@pytest.mark.parametrize("sentence", [
+    "The diff was truncated, so this summary names nothing beyond the files shown.",
+    "Because the diff was truncated, this description names the visible portion.",
+])
+def test_strip_truncation_hedge_drops_self_referential_hedges(sentence):
+    from harness.classify import strip_truncation_hedge
+    assert strip_truncation_hedge(sentence) == ("", 1)
+
+
+@pytest.mark.parametrize("sentence", [
+    "This summary covers only the first part of a truncated diff.",
+    "This summary only covers part of the truncated diff.",
+    "Because the diff was truncated, this summary only reflects part of the change.",
+    "This description is based on the truncated diff.",
+])
+def test_strip_truncation_hedge_drops_this_summary_hedges(sentence):
+    from harness.classify import strip_truncation_hedge
+    assert strip_truncation_hedge(sentence) == ("", 1)
+
+
+def test_strip_truncation_hedge_keeps_claim_joined_to_hedge_by_semicolon():
+    from harness.classify import strip_truncation_hedge
+    body = ("- Adds the watch loop; the summary covers only the files shown"
+            " because the diff was truncated.")
+    assert strip_truncation_hedge(body) == ("- Adds the watch loop.", 1)
+    body = "- The diff was truncated; this summary covers only the files shown."
+    assert strip_truncation_hedge(body) == ("", 2)
+
+
+@pytest.mark.parametrize("line", [
+    "- Raises the cap so the reviewer's diff is no longer truncated.",
+    "- Warns the reviewer when the diff is truncated.",
+    "- Handles a truncated diff in the fidelity packet.",
+    "- Adds a note listing the files shown when the diff is truncated.",
+    "- Marks the visible portion of a truncated diff in the packet.",
+    "- The truncation note now covers only diffs over the cap.",
+    "- The diff was truncated before this fix; it now passes in full.",
+    "- The diff is truncated at 60000 characters before the security call.",
+    "- The review packet covers only the first 60000 characters of a truncated diff.",
+    "- Lists the files shown to the reviewer when the diff is truncated.",
+    "- Adds a truncated-diff note to the review packet; this only covers the pr-copy call.",
+    "- Ensures the summary covers only visible changes when the diff is truncated.",
+    "- Checks that the description is based on the full diff when the diff is truncated.",
+])
+def test_strip_truncation_hedge_keeps_real_changes_about_diff_truncation(line):
+    from harness.classify import strip_truncation_hedge
+    body = f"## Summary\n{line}\n"
+    assert strip_truncation_hedge(body) == (body, 0)
+
+
+def test_strip_truncation_hedge_leaves_clean_body_alone():
+    from harness.classify import strip_truncation_hedge
+    body = "## Summary\n- Truncates long log lines.\n"
+    assert strip_truncation_hedge(body) == (body, 0)

@@ -2,8 +2,10 @@
 # Bots read markers such as <!-- score: N --> back out of comment bodies with
 # jq capture(). A pattern with no body-start anchor trusts a copy of the marker
 # quoted anywhere in the body (backlog#1651, PR #3346). This gate scans every
-# file under bin/lib and .github/workflows for capture() string patterns that
-# hold "<!--" and for *_MARKER_RE= definitions. Each top-level branch must
+# file under bin/lib and .github/workflows, plus bin/after-merge-checklist, for
+# capture() string patterns that hold "<!--" and for *_MARKER_RE= definitions.
+# A literal contains("...<!--...") is always a finding: contains() cannot be
+# anchored, so use startswith() or an anchored capture()/test() instead. Each top-level branch must
 # start with ^ or \A (in jq, ^ is body start; inline (?m) makes it line start)
 # and must not follow the anchor with a run that skips anything ([\s\S]*,
 # (.|\n)*, .*). Build each anchor from the marker's writer. Whole-tree, no
@@ -19,6 +21,8 @@ import re
 import sys
 
 SCAN_DIRS = ("bin/lib", ".github/workflows")
+SCAN_FILES = ("bin/after-merge-checklist",)
+CONTAINS_WHY = "contains() trusts a marker quoted anywhere in the body; use startswith() or an anchored regex"
 MARKER_DEF = re.compile(r"""^\s*(?:export\s+|readonly\s+|local\s+)?[A-Z0-9_]*_MARKER_RE=(['"])(.*)\1\s*(?:#.*)?$""")
 MULTILINE_FLAG = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*[:)]")
 LEADING_FLAGS = re.compile(r"\(\?[a-zA-Z]+\)")
@@ -87,14 +91,14 @@ def reason(pattern):
 def candidates(line, nxt):
     m = MARKER_DEF.match(line)
     if m:
-        yield m.group(2)
-    for cm in re.finditer(r"capture\(", line):
+        yield m.group(2), reason(m.group(2))
+    for cm in re.finditer(r"(capture|contains)\(", line):
         tail = line[cm.end():]
         if not tail.strip():
             tail = nxt
         pat = extract(tail)
         if pat is not None and "<!--" in pat:
-            yield pat
+            yield pat, (CONTAINS_WHY if cm.group(1) == "contains" else reason(pat))
 
 
 def main():
@@ -106,24 +110,26 @@ def main():
     args = ap.parse_args()
     root = pathlib.Path(args.root)
     findings, checked = [], 0
+    files = []
     for d in SCAN_DIRS:
         if not (root / d).is_dir():
             print(f"anchor missing: {d} under {root}", file=sys.stderr)
             return 2
-        for f in sorted(p for p in (root / d).rglob("*") if p.is_file()):
-            try:
-                lines = f.read_text(encoding="utf-8").splitlines()
-            except (UnicodeDecodeError, OSError):
+        files += sorted(p for p in (root / d).rglob("*") if p.is_file())
+    files += [root / f for f in SCAN_FILES if (root / f).is_file()]
+    for f in files:
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except (UnicodeDecodeError, OSError):
+            continue
+        for i, line in enumerate(lines):
+            if line.lstrip().startswith("#"):
                 continue
-            for i, line in enumerate(lines):
-                if line.lstrip().startswith("#"):
-                    continue
-                nxt = lines[i + 1] if i + 1 < len(lines) else ""
-                for pat in candidates(line, nxt):
-                    checked += 1
-                    why = reason(pat)
-                    if why:
-                        findings.append(f"{f.relative_to(root)}:{i + 1}: {why}: {pat}")
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            for pat, why in candidates(line, nxt):
+                checked += 1
+                if why:
+                    findings.append(f"{f.relative_to(root)}:{i + 1}: {why}: {pat}")
     if checked == 0:
         print("no marker pattern found: the scan scope is broken", file=sys.stderr)
         return 2

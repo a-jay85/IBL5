@@ -43,6 +43,10 @@ jq -r ".body | capture(\"<!-- e: (?<n>[0-9]+) -->\")"
 x | capture(
     "<!-- ml: (?<n>[0-9]+) -->")
 FOO_MARKER_RE="<!-- foo: (?<n>[0-9]+) -->"
+    jq -e 'any(.comments[]?; (.body // "") | contains("<!-- burndown-out-of-repo -->"))' <<< "$c"
+FX
+cat > "$F/bin/after-merge-checklist" <<'FX'
+        --jq '[.comments[] | select(.body | contains("<!-- after-merge-checklist -->"))] | length'
 FX
 cat > "$F/.github/workflows/fail.yml" <<'FX'
         run: gh api x --jq '.body | capture("<!-- w: (?<n>[0-9]+) -->")'
@@ -51,7 +55,8 @@ FX
 run --root "$F"
 rc_is "fail-root exits 1" 1
 count="$(grep -cE '^(bin/lib/fail\.sh|\.github/workflows/fail\.yml):[0-9]+: ' <<< "$OUT")" || true
-if [ "$count" -eq 14 ]; then ok "fail-root prints exactly 14 findings"; else bad "fail-root prints exactly 14 findings (got $count)"; fi
+if [ "$count" -eq 15 ]; then ok "fail-root prints exactly 15 findings"; else bad "fail-root prints exactly 15 findings (got $count)"; fi
+if grep -qE '^bin/after-merge-checklist:1: contains\(\) trusts' <<< "$OUT"; then ok "bin/after-merge-checklist scanned"; else bad "bin/after-merge-checklist scanned"; fi
 has "pre-fix HS_FP_MARKER_RE from PR #3346" "bin/lib/fail.sh:1: "
 has "pre-fix burndown reader" "bin/lib/fail.sh:2: "
 has "pre-fix review-thread score reader" "bin/lib/fail.sh:3: "
@@ -66,6 +71,7 @@ has "escaped quote form in shell double quotes" "bin/lib/fail.sh:11: "
 has "multi-line capture reported at the capture line" "bin/lib/fail.sh:12: "
 has "double-quoted *_MARKER_RE definition" "bin/lib/fail.sh:14: "
 has "workflow dir scanned" ".github/workflows/fail.yml:1: "
+has "literal contains() marker reader is flagged" "bin/lib/fail.sh:15: contains() trusts"
 
 # --- pass root ---
 P="$T/pass"
@@ -81,6 +87,9 @@ x | capture("(?<n>[0-9]+) items")
 x | test("<!-- label: (nit|pre-existing) -->")
 jq -r ".body | capture(\"\\\\A<!-- e: (?<n>[0-9]+) -->\")"
 x | capture("(?i)^<!-- i: (?<n>[0-9]+) -->")
+FX
+cat > "$P/bin/after-merge-checklist" <<'FX'
+        --jq '[.comments[] | select(.body | startswith("<!-- after-merge-checklist -->"))] | length'
 FX
 cat > "$P/.github/workflows/pass.yml" <<'FX'
         run: gh api x --jq '.body | capture("\\A<!-- w: (?<n>[0-9]+) -->")'

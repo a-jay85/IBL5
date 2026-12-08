@@ -1090,6 +1090,12 @@ bd_blocked_comment_body() {
         "$BD_CODE_REPO" "$1" "$1"
 }
 
+# bd_out_of_repo_comment_body: the out-of-repo skip comment body. The reader in
+# bd_apply_skip_label anchors its regex to this exact shape, so change both together.
+bd_out_of_repo_comment_body() {
+    printf 'Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes.\n\n<!-- burndown-out-of-repo -->'
+}
+
 # bd_last_blocked_marker <comments-json> — print N from the last
 # blocked-skip comment, whose whole body must match bd_blocked_comment_body, or nothing.
 bd_last_blocked_marker() {
@@ -1120,7 +1126,7 @@ bd_apply_skip_label() {
     if [ "$reason" = "$BD_LABEL_BLOCKED" ]; then
         [ "$(bd_last_blocked_marker "$comments")" != "$blocked_by" ] || present=1
     else
-        jq -e 'any(.comments[]?; (.body // "") | contains("<!-- burndown-out-of-repo -->"))' \
+        jq -e 'any(.comments[]?; (.body // "") | test("\\ASkipped by /burndown: the target files live outside the IBL5 repo[^\\n]*\\r?\\n\\r?\\n<!-- burndown-out-of-repo -->\\s*\\z"))' \
             <<< "$comments" >/dev/null 2>&1 && present=1
     fi
     if [ "$present" -eq 0 ]; then
@@ -1128,7 +1134,7 @@ bd_apply_skip_label() {
         if [ "$reason" = "$BD_LABEL_BLOCKED" ]; then
             body="$(bd_blocked_comment_body "$blocked_by")"
         else
-            body="Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes."$'\n\n'"<!-- burndown-out-of-repo -->"
+            body="$(bd_out_of_repo_comment_body)"
         fi
         "$GH" issue comment "$n" --repo "$REPO" --body "$body" >/dev/null 2>&1 \
             || bd_die 3 "gh issue comment #$n failed"

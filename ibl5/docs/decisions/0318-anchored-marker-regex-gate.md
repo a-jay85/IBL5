@@ -1,6 +1,6 @@
 ---
 description: A CI gate rejects bot-comment marker regexes that are not anchored to body start, and each anchor is built from the marker's writer.
-last_verified: 2026-12-03
+last_verified: 2026-12-07
 ---
 
 # ADR-0318: Anchor bot-comment marker regexes and gate them
@@ -14,7 +14,7 @@ Bots read markers such as `<!-- score: N -->` back out of comment bodies. A rege
 
 ## Decision
 
-`bin/check-unanchored-marker-regex` scans every file under `bin/lib/` and `.github/workflows/` for `capture()` string patterns that hold `<!--` and for `*_MARKER_RE=` definitions. Each top-level branch must start with `^` or `\A`. The gate rejects an inline `(?m)` flag and an anchor followed by a run that skips anything. Authors build each anchor from the text the marker's writer emits. Review comments carry label, score and agent on header lines 1 to 3. Readers treat a legacy footer marker as null. CI runs the gate and its harness as a step of the `static-guards` job.
+`bin/check-unanchored-marker-regex` scans every file under `bin/lib/` and `.github/workflows/`, plus `bin/after-merge-checklist`, for `capture()` string patterns that hold `<!--` and for `*_MARKER_RE=` definitions. A literal `contains()` call on a string that holds `<!--` always fails, because `contains()` cannot be anchored. Readers use `startswith()` or an anchored regex instead. Each top-level branch must start with `^` or `\A`. The gate rejects an inline `(?m)` flag and an anchor followed by a run that skips anything. Authors build each anchor from the text the marker's writer emits. Review comments carry label, score and agent on header lines 1 to 3. Readers treat a legacy footer marker as null. CI runs the gate and its harness as a step of the `static-guards` job.
 
 ## Alternatives Considered
 
@@ -27,7 +27,7 @@ Bots read markers such as `<!-- score: N -->` back out of comment bodies. A rege
 - Positive: a marker quoted in the middle of a comment body can no longer set a score, an agent or a blocker number.
 - Negative: legacy footer scores show as `-`. A measurement on 2026-11-30 found 141 such comments.
 - Negative: legacy footer agents read as null. The same measurement found 18 comments. `tools/postplan-harness/harness/fix_round.py` skips security-agent threads by reading that agent, so the skip relies on the header marker. All 11 `security` markers measured on that date were in header form.
-- Negative: the gate scans `bin/lib/` and `.github/workflows/` only. A marker reader added to a top-level `bin/` script goes unchecked.
+- Negative: the gate scans `bin/lib/`, `.github/workflows/` and `bin/after-merge-checklist` only. A marker reader added to another top-level `bin/` script goes unchecked. So does a `contains()` call that takes the marker from a variable such as `$m`.
 - Negative: a new reader of a marker at the end of a body must first move its writer into the header, or anchor on the writer's whole body.
 
 ## References

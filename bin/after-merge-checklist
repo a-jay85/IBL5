@@ -177,7 +177,7 @@ fi
 # the last marker comment ("-" when that comment carries no url), or an empty string when
 # there is no marker comment.
 if ! EXISTING_URL="$(gh pr view "$PR_NUMBER" --json comments \
-        --jq '[.comments[] | select(.body | contains("<!-- after-merge-checklist -->"))] | if length == 0 then "" else (last | .url // "-") end')"; then
+        --jq '[.comments[] | select(.body | startswith("<!-- after-merge-checklist -->"))] | if length == 0 then "" else (last | .url // "-") end')"; then
     printf 'after-merge-checklist: gh pr view failed for #%s\n' "$PR_NUMBER" >&2
     exit 1
 fi

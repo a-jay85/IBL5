@@ -3127,9 +3127,14 @@ l12_case "last marker wins (77)" 0 42 status=skipped reason=blocked blocked_by=7
 want "L12: last marker wins (77): stdout says comment already present" "$L12_OUT" "(comment already present)"
 l12_case "last marker wins (78 re-posts)" 1 42 status=skipped reason=blocked blocked_by=78
 rm -f "$T/lbl/fx/issue-42-comments.json"
-printf '%s' '{"comments":[{"body":"x\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
+printf '%s' '{"comments":[{"body":"Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes.\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
 l12_case "out-of-repo marker posts nothing" 0 43 status=skipped reason=out-of-repo
 want "L12: out-of-repo marker posts nothing: stdout says comment already present" "$L12_OUT" "(comment already present)"
+printf '%s' '{"comments":[{"body":"Quoted: <!-- burndown-out-of-repo --> is the marker"},{"body":"see\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
+l12_case "quoted out-of-repo marker still posts one" 1 43 status=skipped reason=out-of-repo
+rt_json="$(jq -n --arg b "$(bd_lib bd_out_of_repo_comment_body)" '{comments:[{body:$b}]}')"
+printf '%s' "$rt_json" > "$T/lbl/fx/issue-43-comments.json"
+l12_case "out-of-repo writer body round-trips" 0 43 status=skipped reason=out-of-repo
 rm -f "$T/lbl/fx/issue-43-comments.json"
 
 # ── L13: gh failures exit 3 and the ledger keeps its record ───────────────────

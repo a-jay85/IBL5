@@ -479,27 +479,45 @@ bd_load_repo_files() {
 bd_paths_for() {
     [ -n "${BD_REPO_FILES:-}" ] && [ -n "${BD_REPO_BASENAMES:-}" ] \
         || bd_die 3 "bd_paths_for called before bd_load_repo_files"
-    local fl bare base tab
-    tab="$(printf '\t')"
-    # Drop absolute candidates: "~/x.md:5" matches as "/x.md:5", never a repo path.
-    # Drop letter-free ones: clock times (01:44:30) and ratios (3.56:1) name no file.
-    # A slash-free candidate counts only as an exact tracked path (root README.md) or
-    # a unique tracked basename, mapped to its path, so timestamps (2026-11-29T01)
-    # and host:port (localhost:8080) drop out.
-    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1" | sed 's/:[0-9]*$//' | grep -v '^/' | grep '[A-Za-z]' \
-        | LC_ALL=C awk -F'\t' 'FILENAME == ARGV[1] { full[$1] = $2; next }
-            FILENAME == ARGV[2] { tracked[$0] = 1; next }
-            index($0, "/") || $0 in tracked { print; next }
-            $0 in full { print full[$0] }' "$BD_REPO_BASENAMES" "$BD_REPO_FILES" -)" || true
-    bare="$(grep -oE '[A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*' <<< "$1" \
-        | sed -e 's#^\./##' -e 's/[.,;]*$//' | LC_ALL=C sort -u \
-        | LC_ALL=C comm -12 - "$BD_REPO_FILES")" || true
-    base="$(tr -cs 'A-Za-z0-9_./-' '\n' <<< "$1" \
-        | sed -e 's/[.-]*$//' -e 's/^[.-]*//' | grep -v / \
-        | grep -E '^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$|^[A-Z][a-z0-9]+([A-Z][a-z0-9]*)+$' \
-        | sed -E '/\./!s/$/.php/' | LC_ALL=C sort -u \
-        | LC_ALL=C join -t "$tab" -o 2.2 - "$BD_REPO_BASENAMES")" || true
-    _bd_paths="$(printf '%s\n%s\n%s\n' "$fl" "$bare" "$base" | grep -v '^$' | LC_ALL=C sort -u)" || true
+    local fl bare base
+    # Three raw extractions, then one awk pass filters and maps all of them. This
+    # runs once per issue per burndown, so it keeps the process count low.
+    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1")" || true
+    bare="$(grep -oE '[A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*' <<< "$1")" || true
+    base="$(tr -cs 'A-Za-z0-9_./-' '\n' <<< "$1")" || true
+    # fl (path:N refs): drop absolute candidates ("~/x.md:5" matches as "/x.md:5",
+    # never a repo path) and letter-free ones (clock times 01:44:30, ratios 3.56:1).
+    # A slash-free candidate counts only as an exact tracked path (root README.md)
+    # or a unique tracked basename, mapped to its path, so timestamps
+    # (2026-11-29T01) and host:port (localhost:8080) drop out.
+    # bare (slash-bearing words): kept only when tracked.
+    # base (slash-free words): file.ext or CamelCase (mapped to CamelCase.php), kept
+    # only when it names a unique tracked basename.
+    _bd_paths="$(BD_PF_FL="$fl" BD_PF_BARE="$bare" BD_PF_BASE="$base" LC_ALL=C awk -F'\t' '
+        FILENAME == ARGV[1] { full[$1] = $2; next }
+        { tracked[$0] = 1 }
+        END {
+            n = split(ENVIRON["BD_PF_FL"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/:[0-9]*$/, "", s)
+                if (s == "" || s ~ /^\// || s !~ /[A-Za-z]/) continue
+                if (index(s, "/") || s in tracked) print s
+                else if (s in full) print full[s]
+            }
+            n = split(ENVIRON["BD_PF_BARE"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/^\.\//, "", s); sub(/[.,;]*$/, "", s)
+                if (s != "" && s in tracked) print s
+            }
+            n = split(ENVIRON["BD_PF_BASE"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/[.-]*$/, "", s); sub(/^[.-]*/, "", s)
+                if (index(s, "/")) continue
+                if (s !~ /^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/ && s !~ /^[A-Z][a-z0-9]+([A-Z][a-z0-9]*)+$/) continue
+                if (!index(s, ".")) s = s ".php"
+                if (s in full) print full[s]
+            }
+        }' "$BD_REPO_BASENAMES" "$BD_REPO_FILES" | LC_ALL=C sort -u)" || true
 }
 
 # bd_website_first <rank-sorted tsv> <issues_file> — print the tsv with website items moved

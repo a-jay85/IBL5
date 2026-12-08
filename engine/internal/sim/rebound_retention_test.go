@@ -76,3 +76,35 @@ func TestReboundTailKeepsBelowRetentionThreshold(t *testing.T) {
 		}
 	}
 }
+
+// TestReboundTailNewTripOnlyOnFailedRetention pins which boards hand the same
+// offense a new possession. A failed retention roll does, with no clock step.
+// A kept board continues the trip instead. A failed follow roll on an
+// offensive board and every defensive board end the trip with no new trip.
+func TestReboundTailNewTripOnlyOnFailedRetention(t *testing.T) {
+	const follow = 30000 // well above the follow cut
+	cases := []struct {
+		name       string
+		offenseWon bool
+		raws       []int
+		want       boardTail
+	}{
+		{"retention fails", true, []int{follow, 20480, 1, 2, 3}, boardTail{newTrip: true}},
+		{"retention holds", true, []int{follow, 20479, 1, 2, 3, 16384}, boardTail{retained: true, clockStep: 2}},
+		{"offensive follow fails", true, []int{0}, boardTail{}},
+		{"defensive follow passes", false, []int{follow, 1, 2, 3}, boardTail{armed: true}},
+		{"defensive follow fails", false, []int{0}, boardTail{}},
+	}
+	for _, tc := range cases {
+		r, err := rng.NewReplay(tc.raws)
+		if err != nil {
+			t.Fatalf("%s: replay: %v", tc.name, err)
+		}
+		if got := reboundTail(r, tc.offenseWon, 0.625); got != tc.want {
+			t.Fatalf("%s: tail = %+v, want %+v", tc.name, got, tc.want)
+		}
+		if n := len(r.Draws()); n != len(tc.raws) {
+			t.Fatalf("%s: took %d draws, want %d", tc.name, n, len(tc.raws))
+		}
+	}
+}

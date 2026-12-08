@@ -422,12 +422,15 @@ func retentionThreshold(reb onCourt) float64 {
 const retainedBoardClockMax = 3
 
 // boardTail is what the rebound routine decides after the team pick and the
-// rebounder pick. retained means the offense kept the ball, armed means a
-// defensive board armed the fast break, and clockStep is the seconds a kept
+// rebounder pick. retained means the offense kept the ball and the trip goes
+// on, armed means a defensive board armed the fast break, newTrip means the
+// offense won the board but its retention roll failed, so the trip ends and the
+// same offense starts a new possession, and clockStep is the seconds a kept
 // offensive board takes off the clock (0 otherwise).
 type boardTail struct {
 	retained  bool
 	armed     bool
+	newTrip   bool
 	clockStep int
 }
 
@@ -437,8 +440,12 @@ type boardTail struct {
 // the fast break and runs the three defensive play-by-play draws. On an
 // offensive board a roll at or below the cut ends the trip with no more draws.
 // Above the cut the retention roll decides whether the offense keeps the ball
-// (roll below retainP), and the three offensive play-by-play draws follow
-// either way. A kept board then takes a randInt(3) clock step. The routine's
+// in the same trip (roll below retainP), and the three offensive play-by-play
+// draws follow either way. A kept board then takes a randInt(3) clock step. A
+// failed retention roll ends the trip, but the offense keeps the ball and
+// starts a new possession (newTrip). The parity week replay pins this: after
+// every board whose retention roll failed, JSB's next trip belongs to the same
+// offense. The routine's
 // clock helper also redraws on a game-state flag this engine does not port
 // (see possessionTime), so that redraw is left out here too.
 func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
@@ -455,7 +462,7 @@ func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 	kept := !(reboundRetentionRoll(r) >= retainP)
 	offensiveReboundTextDraws(r)
 	if !kept {
-		return boardTail{}
+		return boardTail{newTrip: true}
 	}
 	return boardTail{retained: true, clockStep: randInt(r, retainedBoardClockMax)}
 }

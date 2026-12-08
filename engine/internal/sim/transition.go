@@ -179,12 +179,12 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			}
 			if !made {
 				gs.creditBlock(offense, defense, bh, def)
-				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				cont, next, end := gs.rebound(offense, defense, periodIdx)
 				if cont {
 					bh = next
 					continue
 				}
-				return reboundOutcome(armed) // defensive rebound: re-arms the DRB-push fast break when the roll passes
+				return end // a defensive board re-arms the DRB-push fast break when the roll passes
 			}
 			return possNormal // made shot
 		case outcome3pt:
@@ -201,12 +201,12 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 				gs.threePtDiag.Add(float64(bh.D80), net*netToShotValue/b3, blockMod(b3, gs.leagueBlk48, defBlkSum), made, fatigueFactor(bh.Stamina), sv3)
 			}
 			if !made {
-				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				cont, next, end := gs.rebound(offense, defense, periodIdx)
 				if cont {
 					bh = next
 					continue
 				}
-				return reboundOutcome(armed)
+				return end
 			}
 			return possNormal
 		case outcomeFoul:

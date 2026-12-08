@@ -243,6 +243,17 @@ func classifyEnding(evs []result.Event) (dreb, steal, made bool) {
 	return
 }
 
+// endsOnLostRetention reports whether the possession ended on an offensive
+// board whose retention roll failed: the last event is the offensive rebound
+// and the last draw is that board's play-by-play text. Such a board hands the
+// same offense a new possession (possRetained).
+func endsOnLostRetention(gs *gameState) bool {
+	last := gs.events[len(gs.events)-1]
+	d := gs.rng.Draws()
+	return last.Kind == result.EventRebound && last.OffensiveRebound &&
+		len(d) > 0 && d[len(d)-1].Caller == "sim.offensiveReboundTextDraws"
+}
+
 // --- matrix #15/#16/#17: outcome == possSteal/possDRB/possNormal by ending ----
 //
 // J24 Phase 3: possession() now returns a 3-valued possOutcome instead of a bool,
@@ -260,6 +271,8 @@ func TestPossession_FastBreakFlagMatchesEnding(t *testing.T) {
 		dreb, steal, made := classifyEnding(gs.events)
 		var want possOutcome
 		switch {
+		case endsOnLostRetention(gs):
+			want = possRetained
 		case steal:
 			want = possSteal
 		case dreb:
@@ -314,6 +327,8 @@ func TestPossession_PendingConsumedOnStageTwoFail(t *testing.T) {
 		// The return reflects THIS possession, not the stale input flag.
 		var want possOutcome
 		switch {
+		case endsOnLostRetention(gs):
+			want = possRetained
 		case steal:
 			want = possSteal
 		case dreb:

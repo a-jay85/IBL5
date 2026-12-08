@@ -115,10 +115,13 @@ func TestPl0025RetainedFoulEndsPossession(t *testing.T) {
 		// An offensive foul on a turnover also ends on a foul event, charged to
 		// the offense; only a defensive foul can be retained.
 		endsOnFoul := last.Kind == result.EventFoul && last.TeamID == defense.teamID
-		if endsOnFoul != (outcome == possRetained) {
+		// An offensive board whose retention roll failed is the other way to
+		// hand the same offense a new possession.
+		lostRetention := endsOnLostRetention(gs)
+		if (endsOnFoul || lostRetention) != (outcome == possRetained) {
 			t.Fatalf("seed %d: outcome %v, last event %+v", seed, outcome, last)
 		}
-		if outcome != possRetained {
+		if !endsOnFoul {
 			continue
 		}
 		seen++

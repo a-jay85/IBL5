@@ -316,12 +316,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			}
 			if !made {
 				gs.creditBlock(offense, defense, bh, def)
-				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				cont, next, end := gs.rebound(offense, defense, periodIdx)
 				if cont {
 					bh = next
 					continue
 				}
-				return reboundOutcome(armed) // defensive rebound → DRB-push fast break pending when the roll passes
+				return end // DRB-push fast break pending when a defensive board's roll passed
 			}
 			return possNormal // made shot
 		case outcome3pt:
@@ -344,12 +344,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				gs.threePtDiag.Add(float64(bh.D80), netTerm, blockTerm, made, fatigueFactor(bh.Stamina), sv)
 			}
 			if !made {
-				cont, next, armed := gs.rebound(offense, defense, periodIdx)
+				cont, next, end := gs.rebound(offense, defense, periodIdx)
 				if cont {
 					bh = next
 					continue
 				}
-				return reboundOutcome(armed) // defensive rebound → DRB-push fast break pending when the roll passes
+				return end // DRB-push fast break pending when a defensive board's roll passed
 			}
 			return possNormal // made shot
 		case outcomeFoul:
@@ -436,13 +436,15 @@ func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender o
 }
 
 // rebound resolves a missed-shot rebound. It returns (offensiveRetained,
-// newHandler, armed): when offensiveRetained is true, the offense kept the ball
-// and newHandler continues the trip; when false, the possession ends, and armed
-// reports whether a defensive board armed the fast break. An offensive board
-// can still end the trip (parity row pl-0037). A kept offensive board takes its
+// newHandler, end): when offensiveRetained is true, the offense kept the ball
+// and newHandler continues the trip; when false, the possession ends with
+// outcome end. A defensive board ends it with reboundOutcome (possDRB when the
+// board armed the fast break). An offensive board can still end the trip
+// (parity row pl-0037): when its retention roll fails, the offense keeps the
+// ball in a new possession (possRetained). A kept offensive board takes its
 // clock step here, mid-trip, and drains energy for it the way the game loop
 // drains every step.
-func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt, bool) {
+func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt, possOutcome) {
 	offStr := teamReboundStrength(offense, true)
 	defStr := teamReboundStrength(defense, false)
 	// L1 gate-1 decomposition instrument (ADR-0057/0058): record the linear gate-2, the
@@ -484,7 +486,10 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 		gs.clock -= tail.clockStep
 	}
 	if tail.retained {
-		return true, reb, false
+		return true, reb, possNormal
 	}
-	return false, onCourt{}, tail.armed
+	if tail.newTrip {
+		return false, onCourt{}, possRetained
+	}
+	return false, onCourt{}, reboundOutcome(tail.armed)
 }

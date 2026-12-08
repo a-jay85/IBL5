@@ -129,16 +129,22 @@ const (
 // offensive-turnover 0.907 to 1.022 before and 1.107 to 1.265 after. All four
 // re-center on the fixture block. Shooting-three, late-game and
 // non-shooting-bonus stay inside their bands.
+// Re-captured 2026-12-08: the pl-0014 round kept the ball with the offense
+// after an offensive board whose retention roll failed. Across six 200-game
+// seed blocks, shooting-three spanned 0.228 to 0.268 before and 0.195 to 0.328
+// after, and offensive-turnover 1.093 to 1.275 before and 1.058 to 1.240
+// after. The ranges overlap, so the fixture block's moves are mostly seed
+// noise, and only those two bands re-center on it.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.870, 0.10),
-	result.FoulSiteShootingThree:     foulRateBand(0.207, 0.10),
+	result.FoulSiteShootingThree:     foulRateBand(0.273, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
 	result.FoulSiteNonShooting:       foulRateBand(0.800, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.243, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.265, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.058, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

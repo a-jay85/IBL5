@@ -279,6 +279,14 @@ case_merged_fires() {
     h_absent "ported row: gh never called" "$S/log/gh.argv"
     h_contains "ported row: verdict is a wait" "$(out)" "row pl-0001 jsb-port-pl-0001 WAIT:ported-awaiting-day-pr"
     h_not_contains "ported row: verdict is not a fire" "$(out)" "FIRE:merged"
+    # With no port lock and no day PR the same row fires, through the default
+    # blocked begin.
+    sandbox merged_ready
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    port_lock none
+    run_watch
+    h_eq "ported row, nothing holding it: one webhook" 1 "$(cnt curl)"
+    h_contains "ported row, nothing holding it: begin ran" "$(out)" "begin: blocked rc=0"
 }
 
 case_open_failed_fires_once_per_sha() {

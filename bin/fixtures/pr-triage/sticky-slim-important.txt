@@ -1,0 +1,25 @@
+**NOT READY** — 2026-12-07 16:57:39 PST · auto-merge held
+
+**Important findings (2):**
+- `bin/lib/held-prs.sh:114` hp_sticky_held_reasons reads only the Auto-merge held block; a slim hold prints no reason.
+- `bin/pr-triage:929` a failed comments read prints nothing in --held.
+
+<details><summary>Nits (1)</summary>
+
+- `bin/pr-triage:12` header comment is stale.
+
+</details>
+
+
+---
+
+<details><summary>Audit trail</summary>
+
+**Reviewed tree:** 4ca6ce6aad337ea6a5597d5d40fbbe965b916753
+**Reviewed diff:** f35b1850d15c21a7fc98e92d338d824a1a9554bf
+<!-- slim-review: v1 important=2 degraded=0 -->
+
+</details>
+
+NOT READY
+<!-- pr-ready-verdict -->

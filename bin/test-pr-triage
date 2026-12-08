@@ -499,6 +499,36 @@ assert_match  "H19 empty body" '^no post-plan verdict on this PR$' "$OUT"
 OUT="$(hp_sticky_held_reasons "$H_LIST" failed)"
 assert_status "H20 failed read prints nothing" 0 "${#OUT}"
 
+# H21-H24: a slim review hold. The fixtures are real compose_sticky output
+# (bin/fixtures/pr-triage/README.md); a NOT READY sticky carries no `Auto-merge held:` block.
+SLIM_IMP="$(cat "$SCRIPT_DIR/fixtures/pr-triage/sticky-slim-important.txt")"
+SLIM_DEG="$(cat "$SCRIPT_DIR/fixtures/pr-triage/sticky-slim-degraded.txt")"
+OUT="$(hp_sticky_held_reasons "$SLIM_IMP")"
+assert_match  "H21 important findings named with the first title" \
+    '^post-plan held: slim review found 2 important finding\(s\): `bin/lib/held-prs.sh:114` hp_sticky_held_reasons reads only the Auto-merge held block, a slim hold prints no reason\.$' "$OUT"
+assert_absent "H21 no listed-no-reason fallback" 'listed no reason' "$OUT"
+assert_status "H21 one line exactly" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+OUT="$(hp_sticky_held_reasons "$SLIM_DEG")"
+assert_match  "H22 degraded seat named with its reason" \
+    '^post-plan held: slim review did not complete \(missing or duplicated VERDICT line\)$' "$OUT"
+assert_absent "H22 no listed-no-reason fallback" 'listed no reason' "$OUT"
+# H23: _mark_sticky_slim_held raised the hold line on a sticky whose block says none.
+OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_IMP" | sed -E 's/^\*\*Important findings \(2\):\*\*$/**Important findings:** none/; /^- `bin\/lib|^- `bin\/pr-triage:929/d')")"
+assert_match  "H23 hold line alone is named" '^post-plan held: slim review found 2 important finding\(s\)$' "$OUT"
+OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/**Important findings:** none/')")"
+assert_match  "H23 degraded hold line alone is named" '^post-plan held: slim review did not complete$' "$OUT"
+# H24: a sticky with both an `Auto-merge held:` block and important findings names both.
+OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_IMP" | sed -E '1a\
+Auto-merge held: post-review delta review degraded
+')")"
+assert_match  "H24 block reason kept" '^post-plan held: post-review delta review degraded$' "$OUT"
+assert_match  "H24 findings named beside the block" '^post-plan held: slim review found 2 important finding' "$OUT"
+assert_status "H24 two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+# H25 guards the new fallback only (old code had none): a block already says why,
+# so a bare hold line adds no second line.
+OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/Auto-merge held: post-review delta review degraded/')")"
+assert_status "H25 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+
 # --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"
 assert_match  "S6 failing human-signoff is named"    '^human-signoff check failing$'  "$OUT"
@@ -621,6 +651,30 @@ assert_match  "H-E6 UI floor reads REST pulls/N/files" 'api repos/a-jay85/IBL5-t
 run_triage "$FIX_A"
 assert_match  "H-E9 default mode lists #41"        '^#41 '                           "$OUT"
 assert_absent "H-E9 default mode has no held header" '^PR#  URL  TITLE  REASONS$'     "$OUT"
+
+# H-E10: a real slim-review sticky names its hold on --held and --stuck, and a failed
+# comments read says so on --held too.
+FIX="$(mktemp -d -p "$TMP")"
+for n in 54 55 56; do checks_json success success success > "$FIX/checks-$(printf '%040d' "$n").json"; done
+{
+    held_pr 54 CLEAN fixture-me false false
+    held_pr 55 CLEAN fixture-me false false
+    held_pr 56 CLEAN fixture-me false false
+} | jq -s . > "$FIX/prs.json"
+jq -n --rawfile b "$SCRIPT_DIR/fixtures/pr-triage/sticky-slim-important.txt" \
+    '[{author_association: "OWNER", body: $b}]' > "$FIX/comments-54.json"
+jq -n --rawfile b "$SCRIPT_DIR/fixtures/pr-triage/sticky-slim-degraded.txt" \
+    '[{author_association: "OWNER", body: $b}]' > "$FIX/comments-55.json"
+echo 1 > "$FIX/comments-rc-56"
+for mode in --held --stuck; do
+    run_triage "$FIX" "$mode"
+    assert_match  "H-E10 $mode important finding named" \
+        '^#54  .*post-plan held: slim review found 2 important finding\(s\): `bin/lib/held-prs.sh:114`' "$OUT"
+    assert_match  "H-E10 $mode degraded seat named" \
+        '^#55  .*post-plan held: slim review did not complete \(missing or duplicated VERDICT line\)' "$OUT"
+    assert_match  "H-E10 $mode failed comments read named" '^#56  .*could not read PR comments' "$OUT"
+    assert_absent "H-E10 $mode no unnamed hold" 'no hold reason found|listed no reason' "$OUT"
+done
 
 # --- S-C1..S-C6: the --stuck argument surface ---
 FIX="$(mktemp -d -p "$TMP")"

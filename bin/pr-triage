@@ -61,9 +61,10 @@
 #
 # --held lists only MY open, non-draft PRs with auto-merge NOT enabled, one line
 # each: number, URL, title, and every hold reason from live state (merge conflict,
-# red/pending checks, HOLDS tokens, and the reason post-plan recorded in the sticky's
-# `Auto-merge held:` block), de-duplicated. "no hold reason found" when nothing
-# explains the hold. Read-only; cannot combine with --arm.
+# red/pending checks, HOLDS tokens, and the reason post-plan recorded in the sticky:
+# its `Auto-merge held:` block or the slim review's important findings), de-duplicated.
+# A failed comments read prints "could not read PR comments". "no hold reason found"
+# when nothing explains the hold. Read-only; cannot combine with --arm.
 # --stuck lists the --held rows for every author, plus each armed PR blocked by
 # something waiting cannot clear (failing/cancelled required check, DIRTY, open
 # thread). Pending checks and BEHIND never list it.
@@ -924,9 +925,13 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
 
     if [ "$HELD" = "1" ]; then
-        # A failed comments read loses only the recorded reasons; live ones still print.
+        # A failed comments read loses only the recorded reasons; live ones still print,
+        # and the line says the read failed.
+        held_extra=""
+        if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
         reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
-            hp_sticky_held_reasons "$sticky" "$comments_status")"
+            hp_sticky_held_reasons "$sticky" "$comments_status"; \
+            printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"
         ROWS=$((ROWS + 1))
         continue

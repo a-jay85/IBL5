@@ -17,6 +17,20 @@
 #   captured, no port lock live                       FIRE webhook (ready to port)
 #   no row in flight and no row waiting on a capture  FIRE webhook
 #
+# Before an end-of-main fire the watcher runs the loop's own
+# `parity_loop.py begin --ibl5 <main checkout>` and fires only on a status that
+# needs a model. A waiting, idle, overlap, day-pr-fired or port-launched answer
+# ends the pass, and its note names begin's reason. handoff with no stuck field runs
+# `parity_loop.py port` unless foreign_inflight finds fix work on that row; row runs
+# `parity_loop.py end` first, so the loop lock and VM are free before the POST.
+# Before a POST that follows begin, the watcher writes begin's line to
+# $HOME/.cache/jsb-parity-begin-stash.json. The model's first begin returns it and
+# removes the file, so begin spends its tries and counters once per wake. A failed
+# POST removes the file. A port run writes none.
+# Any other status, a crash or a non-JSON line fires as before. The route and
+# day-PR wakes fire without begin. Each status goes to the log and one row of
+# $HOME/.cache/jsb-parity-begin.tsv; jsb-parity-begin.lock keeps two passes apart.
+#
 # Per-row PR state is not read: the ledger and the port lock in the integration
 # worktree (default $(dirname MAIN_WT)/IBL5-worktrees/jsb-parity-integration, override
 # JSB_PARITY_INTEGRATION_WT) replace it. One gh read remains, as tooling only: while
@@ -56,8 +70,7 @@
 # one line and writes one inbox note. On a retry wake, a plan-now or queued-plan
 # hit is adopted: parity_loop.py route-register points the record at it. Otherwise
 # the loop alone writes and closes the route record. The unscoped
-# no-row-in-flight fire is not checked: the watcher cannot tell which row begin
-# will route.
+# no-row-in-flight fire is checked after begin names the row it hands off.
 #
 # Usage:
 #   bin/jsb-parity-watch             # act
@@ -66,11 +79,13 @@
 # Env seams (all optional; empty means the default): JSB_WATCH_PARITY_DIR,
 # JSB_WATCH_BIN, JSB_WATCH_PLANNOW_DIR, JSB_WATCH_NOW (epoch seconds),
 # JSB_PARITY_INTEGRATION_WT (integration worktree path), JSB_WATCH_AUTOMOUSE_DIR,
-# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_ROUTE_REGISTER (route-register
-# command; default python3 <jsb-native>/tools/parity_loop/parity_loop.py).
+# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_ROUTE_REGISTER (the loop command
+# for route-register, begin, port and end; default python3
+# <jsb-native>/tools/parity_loop/parity_loop.py).
 #
-# The watcher writes only under $HOME/.cache. Under the parity dir it writes only
-# through parity_loop.py route-register, when it adopts a run. It only reads from
+# The watcher's own files live under $HOME/.cache. Through parity_loop.py begin,
+# port and end it also moves the parity ledger, the integration worktree and the VM.
+# It also runs parity_loop.py route-register when it adopts a run. It only reads from
 # GitHub: `gh pr view` (the day PR and a route plan's PR), one `gh pr list` of
 # open IBL5 PRs per run, and one `gh api` commit read on jsb-native.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -103,6 +118,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR/.."
 # shellcheck source=bin/lib/launchd-sched.sh
 . "$SCRIPT_DIR/lib/launchd-sched.sh"
+# shellcheck source=bin/lib/claim-file.sh
+. "$SCRIPT_DIR/lib/claim-file.sh"
 MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT:-$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-parity-integration}"
 
@@ -159,12 +176,82 @@ FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>" per lin
 FOREIGN_PRS_LOADED=0
 FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
+BEGIN_LOCK="$CACHE_DIR/jsb-parity-begin.lock"   # one watcher pass at a time from begin to POST
+BEGIN_TSV="$CACHE_DIR/jsb-parity-begin.tsv"     # every begin, port and end status, one row each
+BEGIN_LOCK_STALE_S=3600   # a live holder older than this is stale
+BEGIN_LOCK_GRACE_S=60     # a lock dir with no pid file yet is stale after this
+BEGIN_LOCK_OWNED=0
+BEGIN_FIRE=1
+ROW_HELD=0
+PL_RC=0
+PL_LINE=""
+PL_STATUS=""
+BEGIN_LINE=""             # begin's JSON line, stashed for the model's own begin
+BEGIN_STASH="${JSB_PARITY_BEGIN_STASH:-$CACHE_DIR/jsb-parity-begin-stash.json}"
 
 quiet_exit() { log "$1"; exit 0; }
 
 # dry_guard <action>: returns 0 when the action may run, 1 (after saying so) in dry-run.
 dry_guard() {
     [ "$DRY_RUN" = 0 ] || { echo "dry-run: would $1"; return 1; }
+}
+
+# pl_call <subcommand> [args...]: run parity_loop.py once. Sets PL_RC, PL_LINE (the
+# last non-blank stdout line) and PL_STATUS, which stays empty unless the run exited 0
+# and PL_LINE is a JSON object whose status is a string.
+pl_call() {
+    local out
+    PL_RC=0
+    out=$(trap - ERR; "${REGISTER_CMD[@]}" "$@") || PL_RC=$?
+    PL_LINE=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
+    PL_STATUS=$(jq -er 'if type == "object" and (.status | type) == "string" then .status else empty end' <<< "$PL_LINE" 2>/dev/null) || PL_STATUS=""
+    if [ "$PL_RC" != 0 ]; then PL_STATUS=""; fi
+}
+
+# begin_log <step> <status>: one line to the watcher log, one row to BEGIN_TSV.
+begin_log() {
+    local detail
+    detail=$(jq -r '[.reason, .id, (.row | if type == "object" then .id else . end)] | map(select(. != null) | tostring) | join(" ")' <<< "$PL_LINE" 2>/dev/null) || detail=""
+    log "$1: ${2:-crash} rc=$PL_RC $detail"
+    mkdir -p "$CACHE_DIR"
+    printf '%s\t%s\t%s\t%s\n' "$NOW" "$1" "${2:-crash}" "$detail" >> "$BEGIN_TSV"
+}
+
+# begin_lock_stale <lockdir>: 0 when the holder is dead, older than BEGIN_LOCK_STALE_S,
+# or never wrote its pid within BEGIN_LOCK_GRACE_S.
+begin_lock_stale() {
+    local pid ref age
+    pid=$(cat "$1/pid" 2>/dev/null) || pid=""
+    ref="$1/pid"
+    [ -f "$ref" ] || ref="$1"
+    age=$(( NOW - $(stat -c %Y "$ref" 2>/dev/null || stat -f %m "$ref" 2>/dev/null || echo 0) ))
+    case "$pid" in ''|*[!0-9]*) [ "$age" -ge "$BEGIN_LOCK_GRACE_S" ]; return ;; esac
+    kill -0 "$pid" 2>/dev/null || return 0
+    [ "$age" -ge "$BEGIN_LOCK_STALE_S" ]
+}
+
+begin_lock_take() {
+    mkdir -p "$CACHE_DIR"
+    if mkdir "$BEGIN_LOCK" 2>/dev/null && claim_file "$BEGIN_LOCK/pid" printf '%s\n' "$$"; then
+        BEGIN_LOCK_OWNED=1; return 0
+    fi
+    if begin_lock_stale "$BEGIN_LOCK" && claim_reclaim "$BEGIN_LOCK" pid begin_lock_stale printf '%s\n' "$$"; then
+        BEGIN_LOCK_OWNED=1; return 0
+    fi
+    return 1
+}
+
+# begin_cleanup: EXIT trap. A begin that returned row holds the loop lock and the VM,
+# so any exit before end ran (the ERR trap's exit 0 included) runs end here.
+begin_cleanup() {
+    if [ "$ROW_HELD" = 1 ]; then
+        ROW_HELD=0
+        pl_call end --ibl5 "$MAIN_WT" # exit path
+        begin_log "end-on-exit" "$PL_STATUS" || true
+    fi
+    # A pass that dies before a good POST leaves no stash behind.
+    if [ "${WEBHOOK_OK:-0}" != 1 ]; then rm -f "$BEGIN_STASH"; fi
+    if [ "$BEGIN_LOCK_OWNED" = 1 ]; then rm -rf "$BEGIN_LOCK"; BEGIN_LOCK_OWNED=0; fi
 }
 
 sha256_of() {
@@ -888,6 +975,74 @@ fire_webhook() {
     log "webhook POST ok (HTTP $code) reasons=$reasons"
 }
 
+# begin_stash_write: hand begin's answer to the model's first begin, so begin spends its
+# state once per wake. parity_loop.py begin reads and removes the file and ignores one
+# older than 30 minutes. No begin answer (dry run, busy, or a port ran) writes nothing.
+begin_stash_write() {
+    [ -n "$BEGIN_LINE" ] || return 0
+    jq -e 'type == "object" and (.status | type == "string")' <<< "$BEGIN_LINE" >/dev/null 2>&1 || return 0
+    mkdir -p "$CACHE_DIR"
+    if jq -cn --argjson at "$NOW" --arg line "$BEGIN_LINE" '{at: $at, line: $line}' > "$BEGIN_STASH.tmp"; then
+        mv "$BEGIN_STASH.tmp" "$BEGIN_STASH"
+    else
+        rm -f "$BEGIN_STASH.tmp"; log "begin stash write failed"
+    fi
+    return 0
+}
+
+# begin_gate: run the loop's begin before an end-of-main fire. Sets BEGIN_FIRE=1 when
+# the pass must POST and BEGIN_FIRE=0 when begin settled it with no model run.
+# Called as a plain command, so set -e and the ERR trap stay live inside it.
+begin_gate() {
+    local id ident kind name reason
+    BEGIN_FIRE=1
+    if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would run parity begin, then fire on a model status"; return 0; fi
+    if ! begin_lock_take; then
+        log "begin: busy (another watcher pass holds $BEGIN_LOCK); no action taken"
+        BEGIN_FIRE=0; return 0
+    fi
+    trap 'begin_cleanup' EXIT
+    # An older pass's stash would answer this begin with stale state.
+    rm -f "$BEGIN_STASH"
+    pl_call begin --ibl5 "$MAIN_WT"
+    if [ "$PL_STATUS" = row ]; then ROW_HELD=1; fi
+    begin_log begin "$PL_STATUS"
+    # A crash or non-zero exit leaves PL_STATUS empty: the model runs begin fresh.
+    if [ -n "$PL_STATUS" ]; then BEGIN_LINE="$PL_LINE"; fi
+    case "$PL_STATUS" in
+        row)
+            ROW_HELD=0
+            pl_call end --ibl5 "$MAIN_WT" # before the POST
+            # The VM was not put back: the model's begin must restore it itself.
+            if [ "$PL_STATUS" != ended ]; then BEGIN_LINE=""; fi
+            begin_log end "$PL_STATUS"; return 0 ;;
+        waiting|idle|overlap|day-pr-fired|port-launched)
+            reason=$(jq -r '.reason // empty' <<< "$PL_LINE" 2>/dev/null) || reason=""
+            wait_note "begin:$PL_STATUS:$reason" "JSB parity: begin returned $PL_STATUS${reason:+ ($reason)}. No model run fired; will retry by itself."
+            BEGIN_FIRE=0; return 0 ;;
+        handoff)
+            if jq -e 'has("stuck")' <<< "$PL_LINE" >/dev/null 2>&1; then return 0; fi
+            id=$(jq -r '.row.id // empty' <<< "$PL_LINE" 2>/dev/null) || id=""
+            if [ -z "$id" ]; then return 0; fi
+            # Fix work on this row that the loop did not register: no port on top of it.
+            if ident=$(foreign_inflight "$id"); then
+                read -r kind name _ <<< "$ident"
+                echo "foreign: $id $ident; port skipped"
+                log "foreign work in flight for $id: $kind $name; begin's port skipped"
+                wait_note "foreign:$id" "JSB parity: fix work is already in flight for $id. No port or model run fired; will retry by itself."
+                PL_STATUS="handoff, foreign work in flight for $id"
+                BEGIN_FIRE=0; return 0
+            fi
+            # A failed check (rc 2) ports as before.
+            BEGIN_LINE=""  # the port spent begin's answer; the model runs begin fresh
+            pl_call port --ibl5 "$MAIN_WT" --row "$id"
+            begin_log port "$PL_STATUS"
+            if [ "$PL_STATUS" = port-launched ]; then BEGIN_FIRE=0; fi
+            return 0 ;;
+    esac
+    return 0  # every other status, a crash or non-JSON: fire
+}
+
 main() {
     local lockdir ledger inflight captures rows recording id slug kind out verdict action reason fact key msg route waits last_fp="" last_at=0 last_extra=""
 
@@ -1027,8 +1182,15 @@ main() {
         wait_note "unchanged:$fp" "JSB parity: nothing changed since the last run. No model run fired; will retry on a change or in 6 h."
         return 0
     fi
+    begin_gate
+    if [ "$BEGIN_FIRE" = 0 ]; then
+        echo "decision: no fire (begin: ${PL_STATUS:-busy})"
+        return 0
+    fi
     echo "decision: fire ($FIRE_REASONS)"
+    begin_stash_write
     fire_webhook "$FIRE_REASONS"
+    if [ "$DRY_RUN" != 1 ] && [ "${WEBHOOK_OK:-0}" != 1 ]; then rm -f "$BEGIN_STASH"; fi
 }
 
 main

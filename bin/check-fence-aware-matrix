@@ -18,12 +18,17 @@ SITE_RE='\$[{]?MATRIX_FILE|hat to verify(\[|\\s)|"what to verify"'
 WRITE_RE='>[[:space:]]*"?\$[{]?MATRIX_FILE'
 # Readers this PR may not edit (follow-up: a-jay85/IBL5-backlog#2194).
 EXCLUDE_RE='^bin/lib/(plan-matrix-rows\.sh|burndown\.sh)$'
+# Text that reads no matrix: fixture data and headless prompt prose. Either may
+# quote "What to verify" as words, and neither can carry a shell comment marker.
+# Matches repo-relative paths only, as the default scan lists them.
+NONCODE_RE='^(bin|tools)/([^/]+/)*fixtures/|^bin/automouse/prompt-[^/]*$'
 
 usage() {
     cat <<'USAGE'
 Usage: bin/check-fence-aware-matrix [--self-test] [FILE...]
 With no FILE, scans bin/check-plan, bin/lib/*, bin/automouse/* and
-tools/postplan-harness/harness/*.py. Exit 0 clean, 1 findings, 2 usage error
+tools/postplan-harness/harness/*.py, skipping fixtures/ files and
+bin/automouse/prompt-* prompts. Exit 0 clean, 1 findings, 2 usage error
 or a FILE that is missing or unreadable.
 USAGE
 }
@@ -66,6 +71,7 @@ run_scan() {
     local rc=0 f p src
     for f in "$@"; do
         if [[ $f =~ $EXCLUDE_RE ]]; then printf 'NOTE: skipped %s (owned by an open PR; see the follow-up issue)\n' "$f"; continue; fi
+        if [[ $f =~ $NONCODE_RE ]]; then continue; fi
         p="$f"; [[ $p == /* ]] || p="$ROOT/$f"
         src=0; scan_file "$p" "$f" || src=$?
         if [ "$src" -eq 2 ]; then return 2; fi
@@ -95,6 +101,10 @@ self_test() {
     if [ "$rc" -ne 2 ] || ! grep -q 'cannot read' <<< "$out"; then
         printf 'SELF-TEST FAIL missing-path: expected exit 2 and a "cannot read" error, got rc=%d\n' "$rc"; fails=$((fails + 1))
     else printf 'ok missing-path\n'; fi
+    rc=0; out="$(run_scan bin/automouse/fixtures/x/plan.txt bin/automouse/prompt-x 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
+        printf 'SELF-TEST FAIL noncode-skip: expected fixture and prompt paths skipped unread, got rc=%d: %s\n' "$rc" "$out"; fails=$((fails + 1))
+    else printf 'ok noncode-skip\n'; fi
     if [ "$npass" -lt 1 ]; then printf 'SELF-TEST FAIL: no pass-* fixture\n'; fails=$((fails + 1)); fi
     [ "$fails" -eq 0 ]
 }

@@ -2228,8 +2228,15 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
     rm -f "$_mu_empty"
     _mu_files="$(git -C "$_mu_root" ls-files 2>/dev/null || true)"
     # Text inside the plan's fenced code blocks (backtick or tilde fences), for the
-    # brace-template exemption.
-    _mu_fenced="$(awk '/^[[:space:]]*(```|~~~)/ { f = !f; next } f' "$PLAN_FILE")"
+    # brace-template exemption. Width-aware, like the row pick below.
+    _mu_fenced="$(awk '
+        match($0, /^[[:space:]]*(`{3,}|~{3,})/) {
+            fl = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", fl)
+            if (fence == "") fence = fl
+            else if (substr(fl, 1, 1) == substr(fence, 1, 1) && length(fl) >= length(fence)) fence = ""
+            next
+        }
+        fence != ""' "$PLAN_FILE")"
     _mu_exts="|$(sed -n 's/.*\.\([A-Za-z][A-Za-z]*\)$/\1/p' <<< "$_mu_files" | sort -u | tr '\n' '|')"
     _mu_is_file_name() {
         [[ "$1" =~ $_mu_ext_re ]] && return 0
@@ -2249,13 +2256,19 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
     done <<< "$_mu_out"
     # Blame the row the helper read. GATEP_MATRIX parses fences differently, so a
     # same-id row in a fenced example could come first there. This awk copies the
-    # helper's row pick: any ``` or ~~~ line toggles a fence, rows count only under a
+    # helper's row pick: a width-aware fence walk (a fence closes only on a run of the
+    # same char at least as long), rows count only under a
     # What-to-verify header, an empty or separator What cell is skipped, and the first
     # row per id wins. Keep it in step with the row extraction in the helper.
     _mu_rows="$(awk -F'|' '
-        /^[[:space:]]*(```|~~~)/ { fence = !fence; inm = 0; next }
-        fence { next }
-        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the fence toggle above skips fenced lines
+        match($0, /^[[:space:]]*(`{3,}|~{3,})/) {
+            fl = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", fl)
+            if (fence == "") fence = fl
+            else if (substr(fl, 1, 1) == substr(fence, 1, 1) && length(fl) >= length(fence)) fence = ""
+            inm = 0; next
+        }
+        fence != "" { next }
+        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the width-aware fence walk above skips fenced lines
         inm && /^[[:space:]]*\|/ {
             line = $0; gsub(/\\\|/, "\001", line)
             n = split(line, f, "|"); if (n < 3) next

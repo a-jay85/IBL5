@@ -240,14 +240,17 @@ fi
 # verify" (the row's location), or "none" (external-repo rows, see header).
 # Rows with zero qualifying tokens and no tag are not printed.
 awk -F'|' '
-BEGIN { fence=0; inm=0; }
-/^[[:space:]]*(```|~~~)/ {
-    fence = !fence;
+BEGIN { fence=""; inm=0; }
+# Width-aware fence walk: only a run of the same char at least as long closes a fence.
+match($0, /^[[:space:]]*(`{3,}|~{3,})/) {
+    fl = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", fl);
+    if (fence == "") { fence = fl; }
+    else if (substr(fl, 1, 1) == substr(fence, 1, 1) && length(fl) >= length(fence)) { fence = ""; }
     inm = 0;
     next;
 }
-fence { next; }
-/\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: the fence toggle above skips fenced lines
+fence != "" { next; }
+/\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: the width-aware fence walk above skips fenced lines
 inm && /^[[:space:]]*\|/ {
     # escape literal \| so it does not split a cell
     line = $0;

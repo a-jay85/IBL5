@@ -4498,7 +4498,7 @@ assert_viol "gateMT-seam-unset-valid-plan-ok" 0 '[MT]' "$FM$YHDR"'
 '
 
 # ---------------------------------------------------------------------------
-# Gate [MT]/[MU] unrealisable-token fixtures (23 cases)
+# Gate [MT]/[MU] unrealisable-token fixtures (24 cases)
 # ---------------------------------------------------------------------------
 # A throwaway repo whose tracked text holds one bare :LINE literal and one scratch
 # path, for the tracked-token cases. Rejected-shape literals in the rows below are
@@ -4569,6 +4569,17 @@ assert_viol "gateMU-tmp-tracked-silent" 0 '[MU]' "$FM$YHDR"'
 '
 # [MU] a brace placeholder (the trade-suggestions-needs-engine shape).
 assert_viol "gateMU-template-fires" 1 '[MU]' "$FM$YHDR"'
+| 1 | the engine reads `salary_yr'"$NT_OB"'nt}` | CLI-executable | post-impl | `cd ibl5 && composer run analyse` |
+'"$YROW"'
+'
+# [MU] a four-backtick example holding a three-backtick line sits above the real
+# matrix. The blame awk must close that fence only on four backticks, as the
+# helper does, or it skips every real row and the gate stays silent.
+assert_viol "gateMU-nested-fence-width-fires" 1 '[MU]' "$FM"'````
+```
+not a row
+````
+'"$YHDR"'
 | 1 | the engine reads `salary_yr'"$NT_OB"'nt}` | CLI-executable | post-impl | `cd ibl5 && composer run analyse` |
 '"$YROW"'
 '

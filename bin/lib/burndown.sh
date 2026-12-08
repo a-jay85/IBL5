@@ -561,12 +561,23 @@ bd_pair_find() {
     return 1
 }
 
+# Gate-work freeze filter (freeze_labels_frozen, BACKLOG_FREEZE_*).
+# shellcheck source=bin/lib/backlog-freeze.sh
+. "$(dirname "${BASH_SOURCE[0]}")/backlog-freeze.sh"
+
 # bd_issue_skip_label <num> <issues_file> — print the first skip label the issue
 # carries (list order, so "blocked" wins over "out-of-repo"), or nothing.
 bd_issue_skip_label() {
-    jq -r --argjson n "$1" --argjson s "$BD_SKIP_LABELS_JSON" \
+    local s x
+    local -a l=()
+    s="$(jq -r --argjson n "$1" --argjson s "$BD_SKIP_LABELS_JSON" \
         'first(.[] | select(.number == $n) | [(.labels // [])[].name] as $l
-               | $s[] | select(. as $x | any($l[]; . == $x))) // empty' "$2"
+               | $s[] | select(. as $x | any($l[]; . == $x))) // empty' "$2")" || return $?
+    if [ -n "$s" ]; then printf '%s' "$s"; return 0; fi
+    while IFS= read -r x; do [ -z "$x" ] || l+=("$x"); done \
+        < <(jq -r --argjson n "$1" '.[] | select(.number == $n) | (.labels // [])[].name' "$2")
+    if s="$(freeze_labels_frozen ${l[@]+"${l[@]}"})"; then printf 'frozen:%s' "$s"; fi
+    return 0
 }
 
 # bd_skip_label_reason <num> <label> — the SKIP-row reason text for a skip label.
@@ -579,6 +590,9 @@ bd_skip_label_reason() {
             pr="$(awk -F'\t' -v n="$n" '$1==n{print $2; exit}' "$BD_TMP/blocked.tsv")"
         if [ -n "$pr" ]; then pr="#$pr"; else pr="unknown"; fi
         printf 'skip-label: blocked (PR %s)' "$pr"
+    elif [ "${label%%:*}" = "frozen" ]; then
+        printf 'frozen until %s: tooling-only work (%s); label %s lets it through' \
+            "$BACKLOG_FREEZE_UNTIL" "${label#frozen:}" "$BACKLOG_FREEZE_OVERRIDE"
     else
         printf 'skip-label: %s' "$label"
     fi

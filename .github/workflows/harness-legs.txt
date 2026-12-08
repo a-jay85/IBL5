@@ -113,6 +113,7 @@
 2 bin/test-pr-review-now
 2 bin/test-finding-class-scan
 2 bin/test-automouse-queue
+2 bin/test-backlog-freeze
 2 bin/test-human-signoff-classifier
 2 bin/test-docfix-run
 2 bin/test-automouse-morning-digest

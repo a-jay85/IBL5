@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-03
+last_verified: 2026-12-08
 ---
 
 # /burndown
@@ -139,9 +139,11 @@ If already fixed: `bin/backlog close <n> "<command + excerpt>"`, then:
 bin/backlog burndown-record <ledger> <n> status=closed-fixed
 ```
 
-**Route.** First read the item's `.fold_into` and `.depends_on`. If either is non-empty, the item
-cannot ship ad-hoc, because it shares files with a queued plan. Send it to the plan route,
-where `burndown-prompt` reads both fields. The skip forms below still apply.
+**Route.** First read the item's `.fold_into`, `.depends_on` and `.also_closes`. If any is non-empty,
+the item cannot ship ad-hoc. `.fold_into` and `.depends_on` mean it shares files with a queued plan.
+`.also_closes` means it is a group or a pair. The sweep closes every member once the PR merges,
+and the ad-hoc helper reads only one issue body. Send the item to the plan route,
+where `burndown-prompt` reads all three fields. The skip forms below still apply.
 
 For every other item, apply `.claude/rules/work-triage.md` (cite it; do not restate its bar). An
 item you cannot do gets one of four skip forms, then report why:
@@ -203,7 +205,7 @@ Never pass `--tier-ok` yourself, and never fire an item a second time.
 A run that prints `burndown-fire: plan-now accepted` and no `burndown-fire: recorded` line fired the plan and then failed the ledger write. Report it, and never record that item as skipped.
 A run that prints neither line stopped before firing. Record `status=skipped why=burndown-fire exit <code>` for it.
 
-**Ad-hoc route.** Never use it for an item with a non-empty `.fold_into` or `.depends_on`.
+**Ad-hoc route.** Never use it for an item with a non-empty `.fold_into`, `.depends_on` or `.also_closes`.
 `bin/wt-new <slug>` (base master). Spawn one
 `Agent(subagent_type: "sonnet-5-5")` per ad-hoc item with `model` omitted. Items with path refs hold
 disjoint paths, so spawn them in one message. The helper prompt carries: the absolute

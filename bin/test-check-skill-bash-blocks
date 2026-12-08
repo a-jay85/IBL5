@@ -1,0 +1,900 @@
+#!/usr/bin/env bash
+# bin/test-check-skill-bash-blocks -- regression harness for bin/check-skill-bash-blocks. Takes an optional CASE-ID prefix.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() {
+  echo "usage: test-check-skill-bash-blocks [CASE-ID-PREFIX]" >&2
+}
+
+if [ "$#" -ge 2 ] || [[ "${1:-}" == -* ]]; then
+  usage
+  exit 2
+fi
+PREFIX="${1:-}"
+
+CASES=(F1 F2 F3 F4 F5 F6
+       L1 L2 L3 L4 L5 L6
+       A1 A2 A3 A4 A5 A6 A7 A8 A9
+       G1 G2 G3 G4
+       R1 R2
+       H1 H2 H3 H4 H5 H6 H7
+       P1
+       M1 M2 M3 M4 M5 M6 M7 M8
+       Z1 Z2
+       U1 U2)
+
+SELECTED=()
+for id in "${CASES[@]}"; do
+  if [[ "$id" == "$PREFIX"* ]]; then
+    SELECTED+=("$id")
+  fi
+done
+if [ "${#SELECTED[@]}" -eq 0 ]; then
+  echo "no case matched prefix '$PREFIX'" >&2
+  exit 1
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GATE="$ROOT/bin/check-skill-bash-blocks"
+SKILL=".claude/skills/t/SKILL.md"
+NL=$'\n'
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+FAILS=''
+CHECKS=0
+RC=0
+
+fail() {
+  FAILS+="${FAILS:+$NL}$1"
+}
+
+# hit RULE KEY COUNT [PATH] -- one expected --print-hits row.
+hit() {
+  printf '%s\t%s\t%s\t%s\n' "${4:-$SKILL}" "$1" "$2" "$3"
+}
+
+# write_fixture ID [PATH] -- stdin becomes $tmp/ID/PATH.
+write_fixture() {
+  local file="$tmp/$1/${2:-$SKILL}"
+  mkdir -p "$(dirname "$file")"
+  cat > "$file"
+}
+
+run_gate() {
+  RC=0
+  "$GATE" "$@" > "$tmp/out" 2> "$tmp/err" || RC=$?
+}
+
+# expect_hits ID EXPECTED [PATH] -- fixture markdown on stdin.
+expect_hits() {
+  local id="$1" expected="$2" path="${3:-$SKILL}" delta
+  write_fixture "$id" "$path"
+  if [ -n "$expected" ]; then
+    printf '%s\n' "$expected" > "$tmp/$id.expected"
+  else
+    : > "$tmp/$id.expected"
+  fi
+  run_gate --root "$tmp/$id" --print-hits
+  CHECKS=$((CHECKS + 1))
+  if [ "$RC" -ne 0 ]; then
+    fail "$id: gate exit $RC, want 0; stderr: $(<"$tmp/err")"
+  fi
+  if ! cmp -s "$tmp/$id.expected" "$tmp/out"; then
+    delta=$(diff "$tmp/$id.expected" "$tmp/out" || true)
+    fail "$id: hits differ (< expected, > observed)$NL$delta"
+  fi
+}
+
+# expect_text ID out|err NEEDLE -- fixed-string match on the last gate run.
+expect_text() {
+  CHECKS=$((CHECKS + 1))
+  if ! grep -qF -- "$3" "$tmp/$2"; then
+    fail "$1: std$2 lacks '$3'; got: $(<"$tmp/$2")"
+  fi
+}
+
+# expect_exit ID CODE NEEDLE -- ARGS... -- an empty NEEDLE skips the stderr match.
+expect_exit() {
+  local id="$1" code="$2" needle="$3"
+  shift 3
+  if [ "${1:-}" = "--" ]; then
+    shift
+  fi
+  run_gate "$@"
+  CHECKS=$((CHECKS + 1))
+  if [ "$RC" -ne "$code" ]; then
+    fail "$id: exit $RC, want $code; stderr: $(<"$tmp/err")"
+  fi
+  if [ -n "$needle" ]; then
+    expect_text "$id" err "$needle"
+  fi
+}
+
+# --- fences ---
+
+case_F1() {
+  expect_hits F1 "$(hit V X 1)" <<'FIXTURE_END'
+```bash
+echo "$X"
+```
+
+```python
+print("$Y")
+```
+FIXTURE_END
+}
+
+case_F2() {
+  expect_hits F2 "$(hit V X 1)" <<'FIXTURE_END'
+~~~bash
+echo "$X"
+~~~
+FIXTURE_END
+}
+
+case_F3() {
+  expect_hits F3 "$(hit V X 3)" <<'FIXTURE_END'
+   ```bash
+   echo "$X"
+   ```
+
+      ```bash
+      echo "$X"
+      ```
+
+	```bash
+	echo "$X"
+	```
+FIXTURE_END
+}
+
+case_F4() {
+  # The trailing clean block keeps the scan from exiting 3 on zero bash blocks.
+  expect_hits F4a "" <<'FIXTURE_END'
+````
+```bash
+echo "$X"
+```
+````
+
+```bash
+true
+```
+FIXTURE_END
+  expect_hits F4b "$(hit V X 1)" <<'FIXTURE_END'
+````bash
+```
+echo "$X"
+````
+FIXTURE_END
+}
+
+case_F5() {
+  expect_hits F5 "$(hit V X 5)" <<'FIXTURE_END'
+```sh
+echo "$X"
+```
+
+```shell
+echo "$X"
+```
+
+```zsh
+echo "$X"
+```
+
+```Bash
+echo "$X"
+```
+
+```bash title="x"
+echo "$X"
+```
+
+```bashx
+echo "$X"
+```
+
+```console
+echo "$X"
+```
+
+```shellsession
+echo "$X"
+```
+
+```
+echo "$X"
+```
+FIXTURE_END
+}
+
+case_F6() {
+  expect_hits F6 "$(hit V X 1)" <<'FIXTURE_END'
+```bash
+echo "$X"
+FIXTURE_END
+}
+
+# --- lexer ---
+
+case_L1() {
+  expect_hits L1 "$(hit V X 1)" <<'FIXTURE_END'
+```bash
+echo a \
+  "$X"
+```
+
+```bash
+read -r \
+  N
+echo "$N"
+```
+FIXTURE_END
+}
+
+case_L2() {
+  expect_hits L2 "$(hit V Y 1; hit V Z 1)" <<'FIXTURE_END'
+```bash
+# uses $X
+echo "#$Y"
+echo a#$Z
+```
+FIXTURE_END
+}
+
+case_L3() {
+  expect_hits L3 "$(hit V Y 1)" <<'FIXTURE_END'
+```bash
+echo '$X'
+echo $'$X'
+echo "'$Y'"
+```
+FIXTURE_END
+}
+
+case_L4() {
+  expect_hits L4 "$(hit S 'git log' 1; hit V Y 1; hit V Z 1)" <<'FIXTURE_END'
+```bash
+cat <<'EOF'
+$X $(git log)
+EOF
+cat <<"PY"
+$X $(git log)
+PY
+cat <<-'EOF'
+	$X $(git log)
+	EOF
+cat <<EOF
+$Y $(git log)
+EOF
+cat <<<"$Z"
+```
+FIXTURE_END
+}
+
+case_L5() {
+  expect_hits L5 "$(hit V M 1)" <<'FIXTURE_END'
+```bash
+echo $((N+1))
+```
+
+```bash
+echo $(($M+1))
+```
+
+```bash
+((i++)); echo $i
+```
+
+```bash
+((k = 2)); echo $k
+```
+FIXTURE_END
+}
+
+case_L6() {
+  expect_hits L6 "$(hit V Y 1; hit V Z 1)" <<'FIXTURE_END'
+```bash
+echo "\$X"
+echo "a \"$Y\""
+echo it\'s $Z
+echo "run \`git log\` first"
+```
+FIXTURE_END
+}
+
+# --- assignments ---
+
+case_A1() {
+  expect_hits A1 "$(hit V Q 1)" <<'FIXTURE_END'
+```bash
+X=1; echo "$X"
+```
+
+```bash
+Y+=a; echo "$Y"
+```
+
+```bash
+A[0]=1; echo "${A[0]}"
+```
+
+```bash
+echo "$Q"
+```
+FIXTURE_END
+}
+
+case_A2() {
+  expect_hits A2 "" <<'FIXTURE_END'
+```bash
+for f in a b; do echo "$f"; done
+```
+
+```bash
+select s in a; do echo "$s"; done
+```
+
+```bash
+for ((j=0;j<2;j++)); do echo $j; done
+```
+FIXTURE_END
+}
+
+case_A3() {
+  expect_hits A3 "" <<'FIXTURE_END'
+```bash
+read -r a b <<<"x y"; echo "$a$b"
+```
+
+```bash
+read -r -a ARR; echo "${ARR[0]}"
+```
+
+```bash
+IFS= read -r line; echo "$line"
+```
+
+```bash
+read -p "p" ans; echo "$ans"
+```
+FIXTURE_END
+}
+
+case_A4() {
+  expect_hits A4 "" <<'FIXTURE_END'
+```bash
+mapfile -t L < f; echo "${L[0]}"
+```
+
+```bash
+readarray -t R < f; echo "${R[0]}"
+```
+FIXTURE_END
+}
+
+case_A5() {
+  expect_hits A5 "" <<'FIXTURE_END'
+```bash
+printf -v OUT '%s' x; echo "$OUT"
+```
+FIXTURE_END
+}
+
+case_A6() {
+  expect_hits A6 "" <<'FIXTURE_END'
+```bash
+export E=1
+echo "$E"
+```
+
+```bash
+local L2=1
+echo "$L2"
+```
+
+```bash
+declare -a D
+echo "${D[0]}"
+```
+
+```bash
+declare -A M=()
+echo "${M[k]}"
+```
+
+```bash
+readonly RO=1
+echo "$RO"
+```
+
+```bash
+typeset T
+echo "$T"
+```
+
+```bash
+getopts "ab:" opt
+echo "$opt"
+```
+FIXTURE_END
+}
+
+case_A7() {
+  # One block per form: an optional read excuses its name for the whole block.
+  expect_hits A7 "$(hit V B 1; hit V C 1; hit V D 1; hit V E 1)" <<'FIXTURE_END'
+```bash
+echo "${X:-d}"
+```
+
+```bash
+echo "${X-d}"
+```
+
+```bash
+echo "${X:=d}"
+```
+
+```bash
+echo "${X:?msg}"
+```
+
+```bash
+echo "${X:+y}"
+```
+
+```bash
+[ -n "${P:-}" ] && echo "$P"
+```
+
+```bash
+echo "${B}"
+echo "${#C}"
+echo "${D%%.*}"
+echo "${!E}"
+```
+FIXTURE_END
+}
+
+case_A8() {
+  expect_hits A8 "$(hit V GH_TOKEN 1)" <<'FIXTURE_END'
+```bash
+echo $HOME $PWD $CLAUDE_PROJECT_DIR $1 $@ $? $$ $#
+```
+
+```bash
+echo "$GH_TOKEN"
+```
+FIXTURE_END
+}
+
+case_A9() {
+  expect_hits A9 "$(hit V W 2)" <<'FIXTURE_END'
+```bash
+W=x
+```
+
+```bash
+echo "$W"
+```
+
+```bash
+echo "$W"
+```
+FIXTURE_END
+}
+
+# --- git in substitutions ---
+
+# The probe's accepted lines (Claude Code 2.1.332, 2026-11-30).
+case_G1() {
+  expect_hits G1 "" <<'FIXTURE_END'
+```bash
+X=$(echo hello); echo "$X"
+```
+
+```bash
+diff <(printf 'a\n') <(printf 'a\n')
+```
+
+```bash
+echo "n=$((1+2))"
+```
+
+```bash
+echo `echo tick`
+```
+
+```bash
+N=HEAD; git log -1 --oneline "$N"
+```
+
+```bash
+echo "$(date +%Y) done" && git log -1
+```
+
+```bash
+X=$(date +%Y); git log -1
+```
+
+```bash
+echo "$(gh --version | head -1)" # pipefail-ok: fixture text, never executed
+```
+
+```bash
+echo "$(bin/wt-list --help 2>&1 | head -1)" # pipefail-ok: fixture text, never executed
+```
+
+```bash
+n=$((1+2)); git log -1
+```
+
+```bash
+P="$HOME/x"; echo "$P" && git status
+```
+
+```bash
+if git diff --quiet; then ..; fi
+```
+
+```bash
+while read -r l; do ..; done < <(printf 'a\n')
+```
+
+```bash
+cd /tmp && git --version
+```
+
+```bash
+bash /tmp/script.sh
+```
+FIXTURE_END
+}
+
+case_G2() {
+  expect_hits G2a "$(hit S 'git rev-parse' 1)" <<'FIXTURE_END'
+```bash
+echo "$(git rev-parse --abbrev-ref HEAD)"
+```
+FIXTURE_END
+  expect_hits G2b "$(hit S 'git rev-parse' 1)" <<'FIXTURE_END'
+```bash
+Z=$(git rev-parse HEAD) && git log "$Z"
+```
+FIXTURE_END
+  expect_hits G2c "$(hit S 'git rev-parse' 1)" <<'FIXTURE_END'
+```bash
+SHA=$(git rev-parse HEAD)
+```
+FIXTURE_END
+  expect_hits G2d "$(hit S git 1)" <<'FIXTURE_END'
+```bash
+echo "$(echo git)"
+```
+FIXTURE_END
+  expect_hits G2e "$(hit S 'git rev-parse' 1)" <<'FIXTURE_END'
+```bash
+echo `git rev-parse HEAD`
+```
+FIXTURE_END
+  expect_hits G2f "$(hit S 'git show' 2)" <<'FIXTURE_END'
+```bash
+diff <(git show a) <(git show b) # exit-ok: fixture text for the gate under test, not a live call
+```
+FIXTURE_END
+  expect_hits G2g "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+while read -r l; do :; done < <(git log -1) # exit-ok: fixture text for the gate under test, not a live call
+```
+FIXTURE_END
+  expect_hits G2h "$(hit S 'git rev-list' 1)" <<'FIXTURE_END'
+```bash
+git rev-list --count <(echo x)
+```
+FIXTURE_END
+  expect_hits G2i "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+git log --grep="$(echo x)"
+```
+FIXTURE_END
+}
+
+# Refused by the probe but outside rule S.
+case_G3() {
+  expect_hits G3a "" <<'FIXTURE_END'
+```bash
+for f in HEAD; do git log -1 "$f"; done
+```
+FIXTURE_END
+  expect_hits G3b "$(hit V UNSET_SHA 1)" <<'FIXTURE_END'
+```bash
+git rev-list --count $UNSET_SHA..HEAD
+```
+FIXTURE_END
+  expect_hits G3c "" <<'FIXTURE_END'
+```bash
+git -C /x log
+```
+FIXTURE_END
+}
+
+case_G4() {
+  expect_hits G4a "" <<'FIXTURE_END'
+```bash
+echo $(ls .git)
+```
+
+```bash
+echo $(gh pr view)
+```
+
+```bash
+echo $(bin/git-helper x)
+```
+
+```bash
+echo $(git-lfs ls)
+```
+
+```bash
+echo $(echo legit)
+```
+
+```bash
+echo $(echo digit)
+```
+
+```bash
+echo $(/usr/bin/git log)
+```
+FIXTURE_END
+  expect_hits G4b "$(hit S 'git status' 1)" <<'FIXTURE_END'
+```bash
+echo $(cd x && git status)
+```
+FIXTURE_END
+  expect_hits G4c "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+echo "$( git log)"
+```
+FIXTURE_END
+}
+
+# --- review-comment occurrences ---
+
+# Review comment 3760324994.
+case_R1() {
+  expect_hits R1 "$(hit S 'git apply' 2)" <<'FIXTURE_END'
+2. **Lost-work proof, two signals.** `git cherry -v origin/<branch> HEAD` is the weak signal: after a squash **every** replayed commit shows `+` by design, so `git cherry` alone cannot carry the proof. The authoritative check is content equivalence of the tree diff captured before and after the rebase (the Phase 2 include wrote `/tmp/pr-ready-diff-pre-<N>.patch`, keyed to the PR number — **never `$$`**, which differs between that call's shell and this one's):
+
+   ```bash
+   git diff origin/master...HEAD > /tmp/pr-ready-diff-post-<N>.patch
+   diff <(git apply --numstat /tmp/pr-ready-diff-pre-<N>.patch | sort) \
+        <(git apply --numstat /tmp/pr-ready-diff-post-<N>.patch | sort)
+   ```
+FIXTURE_END
+}
+
+# Review comment 3760325005.
+case_R2() {
+  local path=".claude/review-shared/_rebase-and-conflicts.md"
+  expect_hits R2 "$(hit V MASTER_SHA 1 "$path")" "$path" <<'FIXTURE_END'
+**2a. Capture the pre-rebase tree diff first.** This is the input to Phase 4's lost-work proof, so it must be written *before* any history is rewritten:
+
+```bash
+git diff origin/master...HEAD > /tmp/pr-ready-diff-pre-<N>.patch
+git rev-list --count "$MASTER_SHA"..HEAD   # commit count drives the squash decision
+```
+FIXTURE_END
+}
+
+# --- command head (review thread: command-head-misparse) ---
+
+case_H1() {
+  expect_hits H1 "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+(git log "$(echo x)")
+```
+FIXTURE_END
+}
+
+case_H2() {
+  expect_hits H2 "$(hit S 'git log' 1)" <<'FIXTURE_END'
+```bash
+{ git log "$(echo x)"; }
+```
+FIXTURE_END
+}
+
+case_H3() {
+  expect_hits H3 "" <<'FIXTURE_END'
+```bash
+{ read -r a; echo "$a"; } < f
+```
+FIXTURE_END
+}
+
+case_H4() {
+  expect_hits H4 "" <<'FIXTURE_END'
+```bash
+f() { local n; echo "${n}"; }
+g(){ read -r m; echo "$m"; }
+```
+FIXTURE_END
+}
+
+case_H5() {
+  expect_hits H5 "$(hit S 'git log' 2)" <<'FIXTURE_END'
+```bash
+case "$1" in
+  a) git log "$(echo x)" ;;
+esac
+case "$1" in b) git log "$(echo y)" ;; esac
+```
+FIXTURE_END
+}
+
+case_H6() {
+  expect_hits H6 "$(hit S 'git log' 2)" <<'FIXTURE_END'
+```bash
+< f git log "$(echo x)"
+2>/dev/null git log "$(echo y)"
+```
+FIXTURE_END
+}
+
+case_H7() {
+  expect_hits H7 "" <<'FIXTURE_END'
+```bash
+< f read -r v
+echo "$v"
+```
+FIXTURE_END
+}
+
+# --- implicit for list (review thread: implicit-for-list-false-positive) ---
+
+case_P1() {
+  expect_hits P1 "$(hit V z 1)" <<'FIXTURE_END'
+```bash
+for arg; do echo "$arg"; done
+for item
+do echo "$item"; done
+for x in a; do echo "$x"; done
+echo "for z"; echo "$z"
+```
+FIXTURE_END
+}
+
+# --- baseline matching ---
+
+# tree_reads ID NAME... -- one skill file with one bash block per NAME.
+tree_reads() {
+  local id="$1" name
+  shift
+  for name in "$@"; do
+    printf '```bash\necho "$%s"\n```\n\n' "$name"
+  done | write_fixture "$id"
+}
+
+case_M1() {
+  tree_reads M1 X
+  hit V X 1 > "$tmp/M1.baseline"
+  expect_exit M1 0 "" -- --root "$tmp/M1" --baseline "$tmp/M1.baseline"
+  expect_text M1 out "OK ("
+}
+
+case_M2() {
+  tree_reads M2 X
+  : > "$tmp/M2.baseline"
+  expect_exit M2 1 "SKILL.md:" -- --root "$tmp/M2" --baseline "$tmp/M2.baseline"
+  expect_text M2 err '[V] $X'
+}
+
+case_M3() {
+  tree_reads M3 X X
+  hit V X 1 > "$tmp/M3.baseline"
+  expect_exit M3 1 "observed 2, baseline 1" -- --root "$tmp/M3" --baseline "$tmp/M3.baseline"
+}
+
+case_M4() {
+  tree_reads M4 X
+  hit V X 2 > "$tmp/M4.baseline"
+  expect_exit M4 1 "stale baseline row" -- --root "$tmp/M4" --baseline "$tmp/M4.baseline"
+}
+
+case_M5() {
+  write_fixture M5 <<'FIXTURE_END'
+```bash
+true
+```
+FIXTURE_END
+  hit V X 1 .claude/skills/missing/SKILL.md > "$tmp/M5.baseline"
+  expect_exit M5 1 "stale baseline row" -- --root "$tmp/M5" --baseline "$tmp/M5.baseline"
+}
+
+case_M6() {
+  tree_reads M6 Y
+  hit V X 1 > "$tmp/M6.baseline"
+  expect_exit M6 1 '[V] $Y' -- --root "$tmp/M6" --baseline "$tmp/M6.baseline"
+  expect_text M6 err "$(hit V X 1)"
+}
+
+case_M7() {
+  tree_reads M7 X
+  printf '%s\tV\tX\n' "$SKILL" > "$tmp/M7.baseline"
+  expect_exit M7 2 "malformed" -- --root "$tmp/M7" --baseline "$tmp/M7.baseline"
+}
+
+# Gate backtest mode: stale rows pass, new hits fail and print on stdout.
+case_M8() {
+  tree_reads M8 X
+  hit V X 2 > "$tmp/M8.baseline"
+  expect_exit M8 0 "" -- --root "$tmp/M8" --baseline "$tmp/M8.baseline" --backtest
+  tree_reads M8b X X X
+  expect_exit M8b 1 "" -- --root "$tmp/M8b" --baseline "$tmp/M8.baseline" --backtest
+  expect_text M8b out "observed 3, baseline 2"
+  expect_text M8b out '[V] $X'
+  CHECKS=$((CHECKS + 1))
+  if grep -qF 'block opens at line' "$tmp/out"; then
+    fail "M8b: backtest output names the block line, so a shifted block misses its parent run"
+  fi
+}
+
+# --- empty scans ---
+
+case_Z1() {
+  write_fixture Z1 README.md <<'FIXTURE_END'
+# nothing to scan
+FIXTURE_END
+  expect_exit Z1 3 "scanned 0 markdown files" -- --root "$tmp/Z1"
+}
+
+case_Z2() {
+  write_fixture Z2 <<'FIXTURE_END'
+```python
+print("hi")
+```
+FIXTURE_END
+  expect_exit Z2 3 "scanned 0 bash blocks" -- --root "$tmp/Z2"
+}
+
+# --- usage ---
+
+case_U1() {
+  expect_exit U1a 2 "unrecognized arguments: --bogus" -- --bogus
+  expect_exit U1b 2 "expected one argument" -- --root
+  expect_exit U1c 2 "--root is not a directory" -- --root /nonexistent-1646
+  expect_exit U1d 2 "--baseline is not a file" -- --baseline /nonexistent-1646
+  expect_exit U1e 2 "unrecognized arguments: --print" -- --print
+}
+
+case_U2() {
+  expect_exit U2 0 "" -- --help
+  expect_text U2 out "usage:"
+}
+
+passed=0
+failed=0
+for id in "${SELECTED[@]}"; do
+  FAILS=''
+  CHECKS=0
+  "case_$id"
+  if [ "$CHECKS" -eq 0 ]; then
+    fail "case ran no check"
+  fi
+  if [ -z "$FAILS" ]; then
+    echo "PASS $id"
+    passed=$((passed + 1))
+  else
+    echo "FAIL $id: $FAILS"
+    failed=$((failed + 1))
+  fi
+done
+
+echo "$passed cases passed"
+[ "$failed" -eq 0 ]

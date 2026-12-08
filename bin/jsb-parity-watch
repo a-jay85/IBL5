@@ -17,6 +17,15 @@
 #   captured, no port lock live                       FIRE webhook (ready to port)
 #   no row in flight and no row waiting on a capture  FIRE webhook
 #
+# Before an end-of-main fire the watcher runs the loop's own
+# `parity_loop.py begin --ibl5 <main checkout>` and fires only on a status that
+# needs a model. A waiting, idle, overlap, day-pr-fired or port-launched answer
+# ends the pass. handoff with no stuck field runs `parity_loop.py port`; row runs
+# `parity_loop.py end` first, so the loop lock and VM are free before the POST.
+# Any other status, a crash or a non-JSON line fires as before. The route and
+# day-PR wakes fire without begin. Each status goes to the log and one row of
+# $HOME/.cache/jsb-parity-begin.tsv; jsb-parity-begin.lock keeps two passes apart.
+#
 # Per-row PR state is not read: the ledger and the port lock in the integration
 # worktree (default $(dirname MAIN_WT)/IBL5-worktrees/jsb-parity-integration, override
 # JSB_PARITY_INTEGRATION_WT) replace it. One gh read remains, as tooling only: while
@@ -66,11 +75,13 @@
 # Env seams (all optional; empty means the default): JSB_WATCH_PARITY_DIR,
 # JSB_WATCH_BIN, JSB_WATCH_PLANNOW_DIR, JSB_WATCH_NOW (epoch seconds),
 # JSB_PARITY_INTEGRATION_WT (integration worktree path), JSB_WATCH_AUTOMOUSE_DIR,
-# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_ROUTE_REGISTER (route-register
-# command; default python3 <jsb-native>/tools/parity_loop/parity_loop.py).
+# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_ROUTE_REGISTER (the loop command
+# for route-register, begin, port and end; default python3
+# <jsb-native>/tools/parity_loop/parity_loop.py).
 #
-# The watcher writes only under $HOME/.cache. Under the parity dir it writes only
-# through parity_loop.py route-register, when it adopts a run. It only reads from
+# The watcher's own files live under $HOME/.cache. Through parity_loop.py begin,
+# port and end it also moves the parity ledger, the integration worktree and the VM.
+# It also runs parity_loop.py route-register when it adopts a run. It only reads from
 # GitHub: `gh pr view` (the day PR and a route plan's PR), one `gh pr list` of
 # open IBL5 PRs per run, and one `gh api` commit read on jsb-native.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }

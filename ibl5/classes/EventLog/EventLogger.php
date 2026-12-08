@@ -76,6 +76,12 @@ final class EventLogger
                 $repo = new EventLogRepository(self::$pendingDb);
             }
 
+            // The repository logs a failed query at error level before it
+            // throws, and error level posts to Discord. The catch below can't
+            // stop that, so mute the repository's logger here. A lost status
+            // code on one analytics row isn't worth an alert (D10).
+            $repo->setLogger(new \Psr\Log\NullLogger());
+
             $repo->updateOutcome(
                 self::$pendingId,
                 self::normalizeStatus(http_response_code()),

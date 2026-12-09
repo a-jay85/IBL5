@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 ---
 
 # IBL5 Architecture Decision Records
@@ -135,6 +135,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0293](0293-human-signoff-automatic-rerun.md) | Automatic re-run of a stale human-signoff gate | Accepted | The cron sweep in `bin/settle-pr-status` re-dispatches master's `human-signoff.yml` for a head whose status is missing, pending past 120 minutes, or failure with a newer gallery, at most twice per head. |
 | [0295](0295-ban-direct-season-construction-in-factory.md) | Module factories do not build Season with `new` | Accepted | `BanDirectSeasonConstructionInFactoryRule` (`ibl.factoryDirectSeasonConstruction`) flags `new Season\Season(...)` under `classes/Module/Factories/`; a factory uses `ModuleServices::season()` for the IBL Season or `SharedSeason::get($db, $leagueContext)` for the league's Season. |
 | [0296](0296-stacked-parent-tip-record.md) | Recorded parent tip for stacked branches | Accepted | A stacked branch records its parent boundary in `branch.<b>.iblBaseTip`; `bin/lib/branch-base.sh` owns it and readers stop without a proven tip. |
+| [0297](0297-gh-list-limit-gate.md) | gh list calls compare the row count to the limit | Accepted | `bin/check-gh-list-limit` fails a `gh pr list` or `gh issue list` call in a `bin/` shell file unless it uses `--head` or `--limit 1`, compares a count to its own limit within 40 lines, or carries a `# gh-list-limit-ok:` reason. |
 | [0300](0300-jsb-parity-local-mode.md) | JSB parity local mode | Accepted | The parity loop commits captures and ports to one local branch, `jsb-parity-integration`, and opens one owner-held PR per fully matched sim day; supersedes the loop-driving parts of ADR-0292 and ADR-0266. |
 | [0301](0301-adr-index-duplicates-gate-1713.md) | CI gate for duplicate ADR numbers in the decisions index | Accepted | `bin/check-adr-index-duplicates` fails when one ADR number is the first-cell id of more than one index row; a fixture harness runs before it in the tests workflow. |
 | [0303](0303-ban-date-format-in-where.md) | Ban `DATE_FORMAT()` around a column in WHERE or HAVING | Accepted | `BanDateFormatInWhereRule` (`ibl.dateFormatInWhere`) flags a `DATE_FORMAT(` call on a bare column when the nearest clause keyword to its left is WHERE or HAVING, or, in a fragment with no keyword, when AND, OR, NOT or XOR precedes it; a wrapped column, a placeholder and a `NOW()` argument stay clean. |
@@ -151,7 +152,6 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0328](0328-slim-pr-reviewer.md) | One slim read-only PR reviewer | Accepted | One read-only Opus seat replaces the Phase 4 review fan-out, the fidelity review, the second reviewer and every in-run fix round. Phase 5.5 and arming condition 12 are removed. An important finding or a degraded seat leaves the PR unarmed with one DM, keyed on the sticky `slim-review: v1` line. |
 | [0330](0330-stacked-merged-parent-heal.md) | Heal a stacked branch whose parent PR merged | Accepted | `branch_base_heal_merged_parent` switches a stacked branch with no recorded tip to master when gh shows its parent PR merged and local history shows no parent commit in the branch; any gh failure keeps the ADR-0296 stop. |
 | [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Accepted | `bin/check-gremlins` fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
-| [0297](0297-gh-list-limit-gate.md) | gh list calls compare the row count to the limit | Accepted | `bin/check-gh-list-limit` fails a `gh pr list` or `gh issue list` call in a `bin/` shell file unless it uses `--head` or `--limit 1`, compares a count to its own limit within 40 lines, or carries a `# gh-list-limit-ok:` reason. |
 
 ## When an ADR is Required
 

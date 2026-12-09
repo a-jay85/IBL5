@@ -652,6 +652,17 @@ def test_digest_envelope_variations(tmp_path):
         assert row.startswith(f"{lbl} unavailable — "), row
     assert "Nothing beyond the required checks." not in "\n".join(rows)
 
+    # An early degraded return from the seat carries no digest key at all. It still
+    # prints five rows, with the seat rows naming the seat's own degraded reason.
+    over = slim_review.run(_SpyLlm(), str(tmp_path),
+                           _diff_of_size(slim_review.DIFF_FILE_CAP + 1), "", 1,
+                           "T", "B", "", None)
+    assert "digest" not in over
+    rows = fidelity.slim_digest_rows(over, {}, {})
+    assert len(rows) == 5
+    for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
+        assert row == f"{lbl} unavailable — {over['degraded']}", row
+
 
 def test_run_degraded_has_no_digest(tmp_path, made):
     llm = _SpyLlm()

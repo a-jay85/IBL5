@@ -449,19 +449,31 @@ func (gs *gameState) creditMadeFieldGoal(offense *teamState, shooter onCourt, st
 // site tags the event with the engine site that charged it (json:"-", so it
 // never reaches serialized output).
 func (gs *gameState) chargeFoul(defense *teamState, defender onCourt, site result.FoulSite) {
-	defense.fouls[defender.PID]++ // live PF tally for foul-out/trouble subs (box PF is event-derived)
+	tallyFoul(defense, defender)
+	gs.emitFoul(defense, defender, site)
+}
+
+// tallyFoul adds one to defender's live PF tally, the count foul-out and the
+// substitution sweep's foul-trouble tests read. Box PF is event-derived.
+func tallyFoul(defense *teamState, defender onCourt) {
+	defense.fouls[defender.PID]++
+}
+
+// emitFoul emits the EventFoul that box PF is built from, without touching
+// the live tally.
+func (gs *gameState) emitFoul(defense *teamState, defender onCourt, site result.FoulSite) {
 	gs.emit(result.Event{
 		Kind: result.EventFoul, Period: gs.period, Clock: gs.clock,
 		TeamID: defense.teamID, PlayerID: defender.PID, FoulSite: site,
 	})
 }
 
-// freeThrows charges the foul to the contesting defender and resolves n
+// freeThrows emits the foul charged to the contesting defender and resolves n
 // free-throw attempts for the shooter, scoring each make. It emits the foul and
 // free-throw events (the latter carrying FTAttempts/FTMade so aggregateBoxes can
 // reconstruct GamePF/GameFTA/GameFTM); only the live score is mutated here.
 func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender onCourt, n, periodIdx int, site result.FoulSite) {
-	gs.chargeFoul(defense, defender, site)
+	gs.emitFoul(defense, defender, site) // resolveFoulAt tallied the foul before the sweep
 	made, lastMissed := shootFreeThrowsLast(shooter, n, gs.rng)
 	gs.ftMissRebound = lastMissed
 	offense.addPeriodPoints(periodIdx, made)

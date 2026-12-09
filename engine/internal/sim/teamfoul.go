@@ -95,8 +95,10 @@ func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defende
 	if p, ok := defense.playerAtSlot(slot); ok {
 		defender = p
 	}
-	// The substitution sweep runs right after the defender pick, before any
-	// free throw.
+	// JSB adds the foul to the defender's count before the substitution
+	// sweep, so the sweep's foul-trouble tests see it. The sweep runs right
+	// after the defender pick, before any free throw.
+	tallyFoul(defense, defender)
 	gs.runSubSweep(gs.period, gs.clock)
 	shooting := isShootingFoul(draw, andOne, threePt, forced)
 	site := tag
@@ -111,6 +113,6 @@ func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defende
 		gs.freeThrows(offense, defense, shooter, defender, n, periodIdx, site)
 		return true
 	}
-	gs.chargeFoul(defense, defender, site) // below the bonus: PF only, no FTs
+	gs.emitFoul(defense, defender, site) // below the bonus: PF only, no FTs
 	return false
 }

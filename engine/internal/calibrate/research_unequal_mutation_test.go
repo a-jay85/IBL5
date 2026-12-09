@@ -27,15 +27,20 @@ func TestResearchWalkUnequalGameCountsTerms(t *testing.T) {
 		"IBL5.sch": synthSchBytesUnequal(),
 		"IBL5.sco": "sco",
 	})
+	// Seed 10 fails, so only the seed-9 run reaches the terms.
+	calls := useFakeResearchSim(t, 10)
 	terms, err := researchWalk(root, Options{Runs: 2, SampleStride: 1, Seed: 9}, func(*Options) {})
 	if err != nil {
 		t.Fatalf("researchWalk: %v", err)
 	}
+	if len(*calls) != 2 {
+		t.Errorf("sim calls = %d, want 2", len(*calls))
+	}
 	want := map[string]float64{
-		"cov_poss_pps":           -0.0004652586729631519,
-		"cov_shots_per_poss_pps": -0.0006462140867732388,
-		"non_steal_to_share":     0.07658833768494343,
-		"steal_share":            0.04409631563678561,
+		"cov_poss_pps":           -0.00034697426460753326,
+		"cov_shots_per_poss_pps": -0.00010098644698202802,
+		"non_steal_to_share":     0.2647058823529412,
+		"steal_share":            0.1323529411764706,
 	}
 	for k, v := range want {
 		if math.Abs(terms[k]-v) > 1e-9 {

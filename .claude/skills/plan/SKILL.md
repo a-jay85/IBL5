@@ -4,7 +4,7 @@ description: "Plan an implementation task: enforces a verification matrix, direc
 disallowed-tools:
   - EnterPlanMode
   - ExitPlanMode
-last_verified: 2026-12-06
+last_verified: 2026-12-08
 ---
 
 # /plan — Implementation Planning with Verification Matrix
@@ -319,10 +319,10 @@ When the work was split into multiple PRs (Step 2.5), queue **every** queue-safe
 
 Report which plans were queued (and which were left unqueued, with the reason) in Step 6.
 
-**Headless runs skip this step.** Under `CLAUDE_HEADLESS=1` (a run started by `bin/plan-now` or `bin/bug-pipeline-tick`), skip it. Never run `bin/automouse/queue` yourself. The calling script runs `bin/check-plan` and `bin/check-plan-staleness` and queues the plan when both pass.
+**Headless runs skip this step.** Under `CLAUDE_HEADLESS=1` (a run started by `bin/plan-now`), skip it. Never run `bin/automouse/queue` yourself. `bin/plan-now` runs `bin/check-plan` and `bin/check-plan-staleness` and queues the plan when both pass.
 
 ## Step 6: Report
 
 Tell the user the plan file path, and every path when the work was split into multiple PRs. Then say whether each plan was queued for automouse, with the resulting `bin/automouse/queue` state, and a one-line matrix summary per plan. Cover each of these as well, and say so in one line when it did not arise: a flagged security surface and how it is defended; an `auto_merge: false` hold and its reason (Step 4 gate 14); a recorded `pre-prod-exception:` with its intrinsic slice and what was built for the reducible slice (Step 4 gate 16); a mechanized post-merge follow-up and what it runs; the PR order for a multi-PR split; and whether each plan is ready for implementation or has open questions.
 
-**Headless final line.** Under `CLAUDE_HEADLESS=1`, the report's last line is `PLAN_FILE: <absolute path>`, on its own with nothing after it. Both callers, `bin/plan-now` and `bin/bug-pipeline-tick`, read that line to find the plan, gate it and queue it. Say the calling script queues it, since this run did not. A report that ends on queue state ("Queued at position 11", "Automouse will pick it up") with no `PLAN_FILE:` line is the known failure. `bin/plan-now` then reports `RESULT degraded (recovered)` or `RESULT unconfirmed`.
+**Headless final line.** Under `CLAUDE_HEADLESS=1`, the report's last line is `PLAN_FILE: <absolute path>`, on its own with nothing after it. `bin/plan-now` reads that line to find the plan, gate it and queue it. Say `bin/plan-now` queues it, since this run did not. A report that ends on queue state ("Queued at position 11", "Automouse will pick it up") with no `PLAN_FILE:` line is the known failure. `bin/plan-now` then reports `RESULT degraded (recovered)` or `RESULT unconfirmed`.

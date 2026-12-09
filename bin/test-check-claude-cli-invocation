@@ -188,7 +188,7 @@ expect "[good_max_turns]" "$T/good_max_turns.sh" 0
 
 cat > "$T/good_quoted_prompt_flag.sh" <<'FIX'
 #!/bin/bash
-timeout 9 claude -p "/plan x"
+timeout 9 claude -p "/plan x --queue"
 FIX
 expect "[good_quoted_prompt_flag]" "$T/good_quoted_prompt_flag.sh" 0
 

@@ -69,6 +69,7 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*"; }
 _only_emit() {   # <wt> <branch> <verdict...>
     local wt="$1" branch="$2"; shift 2
     printf '%s\n' "$*"
+    # dry-run-ok: creates the log or state parent dir; the dry run still logs there
     mkdir -p "$(dirname "$WT_SYNC_LOG")" 2>/dev/null || true
     printf '[%s] on-demand wt=%s branch=%s verdict=%s\n' \
         "$(date '+%Y-%m-%dT%H:%M:%S')" "$(basename "$wt")" "$branch" "$*" \
@@ -103,6 +104,7 @@ _wait_for_fleet_lock() {
 
 _bounded_fetch() {   # <wt> <branch> — 0 = fetched, 1 = failed or timed out
     local wt="$1" branch="$2" pid waited=0
+    # dry-run-ok: ref-only fetch: touches remote-tracking refs, never a branch or worktree; the dry run classifies off them
     git -C "$wt" fetch origin "$branch" --quiet >/dev/null 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
@@ -525,6 +527,7 @@ printf 'Done: %d synced, %d current, %d dirty, %d in-use, %d ahead, %d reset-sta
 # One tick-summary line + one STRAGGLER line per problem worktree + one RESET-STALE line per stale-copy reset (audit trail for every destructive action).
 # STRAGGLER lines are the evidence base for deciding whether a smarter
 # conflict-resolution tool is worth building. Grep with: grep STRAGGLER wt-sync.log
+# dry-run-ok: creates the log or state parent dir; the dry run still logs there
 mkdir -p "$(dirname "$WT_SYNC_LOG")" 2>/dev/null || true
 {
     printf '[%s] synced=%d current=%d dirty=%d in-use=%d ahead=%d reset-stale=%d cannot-ff=%d no-remote=%d\n' \

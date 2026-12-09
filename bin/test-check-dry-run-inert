@@ -1,0 +1,990 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-dry-run-inert. Every case builds a fixture tree under
+# one mktemp dir and runs the gate against it with --root. Nothing is written inside
+# the IBL5 tree.
+#
+# The fixtures for the four reported occurrences (PRs 3449, 3455, 3523) are the
+# pre-fix function bodies, trimmed. The post-fix shapes must pass. One exception:
+# the PR 3449 reviewer thread about the probe fetch was declined, so the probe call
+# stays a hit on master. The pcw_fetch_postfix case pins only the guarded
+# continuation that PR added (record-hold behind a dry-run test).
+#
+# This file never holds the literal variable name. DR is built from two halves and
+# fixtures spell the variable @DR@, which write_fixture swaps for the real name.
+
+PASS=0
+FAIL=0
+GATE="$(cd "$(dirname "$0")" && pwd)/check-dry-run-inert"
+DR="DRY""_RUN"
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+OUT=""
+ERR=""
+RC=0
+
+# write_fixture <path>: stdin is the fixture text, with @DR@ for the variable name.
+write_fixture() {
+    mkdir -p "$(dirname "$1")"
+    sed "s/@DR@/$DR/g" > "$1"
+}
+
+# new_case <name>: makes the case root and prints it.
+new_case() {
+    mkdir -p "$T/$1/bin/lib"
+    printf '%s\n' "$T/$1"
+}
+
+# run_gate <root> [args...]: runs the gate, sets OUT, ERR and RC.
+run_gate() {
+    local root="$1"
+    shift
+    RC=0
+    OUT="$("$GATE" --root "$root" "$@" 2>"$T/stderr")" || RC=$?
+    ERR="$(cat "$T/stderr")"
+}
+
+# line_of <file> <needle>: first line number holding the fixed string, or empty.
+line_of() {
+    local hit
+    hit="$(grep -nF -m1 -- "$2" "$1" || true)"
+    printf '%s\n' "${hit%%:*}"
+}
+
+# expect_hit <case> <root> <relpath> <needle> <kind-prefix>: exit 1 and a
+# <relpath>:<line>: <kind> line, with the line number looked up from the fixture.
+expect_hit() {
+    local name="$1" root="$2" rel="$3" needle="$4" kind="$5" ln
+    ln="$(line_of "$root/$rel" "$needle")"
+    if [ -z "$ln" ]; then
+        fail "$name: fixture has no line holding '$needle'"
+        return
+    fi
+    if [ "$RC" -eq 1 ] && grep -qF -- "$rel:$ln: $kind" <<< "$OUT"; then
+        pass "$name ($rel:$ln $kind)"
+    else
+        fail "$name: wanted exit 1 and '$rel:$ln: $kind', got exit $RC"
+        sed 's/^/    out: /' <<< "$OUT"
+        sed 's/^/    err: /' <<< "$ERR"
+    fi
+}
+
+# expect_clean <case>: exit 0 and empty stdout.
+expect_clean() {
+    if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then
+        pass "$1"
+    else
+        fail "$1: wanted exit 0 with no output, got exit $RC"
+        sed 's/^/    out: /' <<< "$OUT"
+        sed 's/^/    err: /' <<< "$ERR"
+    fi
+}
+
+# --- fixtures shared by several cases -------------------------------------------
+
+# The dry-run arg parse and log helper that open pr-cycle-tick.
+tick_head() {
+    cat <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) @DR@=1; shift ;;
+        *) shift ;;
+    esac
+done
+log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*"; }
+EOF
+}
+
+# --- 1. pcw_fetch_prefix (PR 3449): the probe lives in a lib that never names the variable
+
+c="$(new_case pcw_fetch_prefix)"
+{
+    tick_head
+    cat <<'EOF'
+. "$ROOT/bin/lib/pr-cycle-watch.sh"
+probe_fallback() {
+    log "WARN PR $1: conflict probe unavailable ($3)"
+    if [[ "$@DR@" -eq 1 ]]; then
+        log "would DM: $3"
+    else
+        dm_ping "$3" || true
+    fi
+}
+conflict_refire() {
+    local pr="$1" sha="$2" tip="$3" held pout prc
+    pout="$(pcw_conflict_probe "$ROOT" "$pr" "$tip" "$sha")" && prc=0 || prc=$?
+    case "$prc" in
+        0) log "re-try"; return 0 ;;
+        *) probe_fallback "$pr" "$sha" "$pout"; return 0 ;;
+    esac
+}
+EOF
+} | write_fixture "$c/bin/pr-cycle-tick"
+write_fixture "$c/bin/lib/pr-cycle-watch.sh" <<'EOF'
+# pcw_conflict_probe <root> <pr> <tip> <head>: would <head> merge onto <tip> cleanly?
+pcw_conflict_probe() {
+    local root="$1" pr="$2" tip="$3" head="$4" out="" mrc=0
+    if ! git -C "$root" cat-file -e "$head^{commit}" 2>/dev/null; then
+        [[ "$pr" =~ ^[0-9]+$ ]] && git -C "$root" fetch --quiet --no-write-fetch-head \
+            origin "refs/pull/$pr/head" 2>/dev/null || true
+    fi
+    out="$(git -C "$root" merge-tree --write-tree --name-only "$tip" "$head" 2>/dev/null)" \
+        && mrc=0 || mrc=$?
+    return "$mrc"
+}
+EOF
+run_gate "$c"
+expect_hit pcw_fetch_prefix "$c" bin/pr-cycle-tick 'pout="$(pcw_conflict_probe' 'call-to-writer pcw_conflict_probe'
+
+# --- 2. tips_prefix (PR 3455): mkdir and append outside the _gc_do wrapper
+
+c="$(new_case tips_prefix)"
+write_fixture "$c/bin/lib/wt-gc-reap.sh" <<'EOF'
+# Reaps stale refs. Sourced by bin/wt-gc-tick.
+log() { printf '%s\n' "$*"; }
+_gc_do() {
+    if [ "${@DR@:-0}" = 1 ]; then
+        log "DRY-RUN would: $*"
+        return 0
+    fi
+    "$@"
+}
+_gc_tips_record() {
+    local sha="$1" ref="$2" file
+    file="$WT_GC_TIPS_DIR/tips-$(date +%F).txt"
+    mkdir -p "$WT_GC_TIPS_DIR" 2>/dev/null || return 1
+    printf '%s %s\n' "$sha" "$ref" >> "$file" 2>/dev/null || return 1
+    grep -qxF -- "$sha $ref" "$file" 2>/dev/null || return 1
+    return 0
+}
+reap_stale_refs() {
+    local sha="$1" branch="$2"
+    if ! _gc_tips_record "$sha" "refs/heads/$branch"; then
+        log "tips record failed"
+        return 1
+    fi
+    _gc_do git update-ref -d "refs/heads/$branch" "$sha"
+}
+EOF
+run_gate "$c"
+expect_hit tips_prefix_mkdir "$c" bin/lib/wt-gc-reap.sh 'mkdir -p "$WT_GC_TIPS_DIR"' dry-run-write
+expect_hit tips_prefix_append "$c" bin/lib/wt-gc-reap.sh '>> "$file"' dry-run-write
+
+# --- 3. postplan_prefix (PR 3523): git fetch runs before the dry-run exit
+
+c="$(new_case postplan_prefix)"
+write_fixture "$c/bin/postplan-fix" <<'EOF'
+#!/usr/bin/env bash
+HEADLESS=0; @DR@=0; HOLDREPEAT=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) @DR@=1; shift ;;
+        --holdrepeat) HOLDREPEAT=1; shift ;;
+        *) shift ;;
+    esac
+done
+if [ "$@DR@" = 1 ] && [ "$HEADLESS" != 1 ] && [ "$HOLDREPEAT" != 1 ]; then
+    echo "postplan-fix: --dry-run needs --headless or --holdrepeat" >&2
+    exit 2
+fi
+if [ "$HOLDREPEAT" = 1 ]; then
+    git -C "$WT" fetch -q origin "$branch" master >/dev/null 2>&1 || exit 3
+    HEAD0="$(git -C "$WT" rev-parse HEAD)"
+    if [ "$@DR@" = 1 ]; then
+        echo "postplan-fix: dry-run fingerprint=$HR_FP"
+        exit 0
+    fi
+fi
+EOF
+run_gate "$c"
+expect_hit postplan_prefix "$c" bin/postplan-fix 'git -C "$WT" fetch -q origin' dry-run-write
+
+# --- 4. the post-fix shapes pass
+
+c="$(new_case pcw_fetch_postfix)"
+{
+    tick_head
+    cat <<'EOF'
+. "$ROOT/bin/lib/pr-cycle-watch.sh"
+conflict_refire() {
+    local pr="$1" sha="$2" tip="$3" pout="$4" prc="$5"
+    case "$prc" in
+        1) if [[ "$pout" == "$held" ]]; then
+               [[ "$@DR@" -eq 1 ]] \
+                   || pcw_record_conflict_hold "$STATE" "$pr" "$tip" "$sha" "$pout"
+               return 4
+           fi
+           log "re-try"
+           return 0 ;;
+    esac
+}
+EOF
+} | write_fixture "$c/bin/pr-cycle-tick"
+write_fixture "$c/bin/lib/pr-cycle-watch.sh" <<'EOF'
+pcw_record_conflict_hold() {
+    mkdir -p "$1/conflict-hold"
+    printf '%s\n' "$3" > "$1/conflict-hold/$2"
+}
+EOF
+run_gate "$c"
+expect_clean pcw_fetch_postfix
+
+c="$(new_case tips_postfix)"
+write_fixture "$c/bin/lib/wt-gc-reap.sh" <<'EOF'
+log() { printf '%s\n' "$*"; }
+_gc_do() {
+    if [ "${@DR@:-0}" = 1 ]; then
+        log "DRY-RUN would: $*"
+        return 0
+    fi
+    "$@"
+}
+_gc_tips_record() {
+    local sha="$1" ref="$2" file
+    if [ "${@DR@:-0}" = 1 ]; then return 0; fi
+    file="$WT_GC_TIPS_DIR/tips-$(date +%F).txt"
+    mkdir -p "$WT_GC_TIPS_DIR" 2>/dev/null || return 1
+    printf '%s %s\n' "$sha" "$ref" >> "$file" 2>/dev/null || return 1
+    return 0
+}
+reap_stale_refs() {
+    local sha="$1" branch="$2"
+    if ! _gc_tips_record "$sha" "refs/heads/$branch"; then
+        return 1
+    fi
+    _gc_do git update-ref -d "refs/heads/$branch" "$sha"
+}
+EOF
+run_gate "$c"
+expect_clean tips_postfix
+
+c="$(new_case postplan_postfix)"
+write_fixture "$c/bin/postplan-fix" <<'EOF'
+#!/usr/bin/env bash
+HEADLESS=0; @DR@=0; HOLDREPEAT=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) @DR@=1; shift ;;
+        --holdrepeat) HOLDREPEAT=1; shift ;;
+        *) shift ;;
+    esac
+done
+if [ "$HOLDREPEAT" = 1 ]; then
+    if [ "$@DR@" = 1 ]; then
+        echo "postplan-fix: dry-run fingerprint=$HR_FP"
+        exit 0
+    fi
+    git -C "$WT" fetch -q origin "$branch" master >/dev/null 2>&1 || exit 3
+    HEAD0="$(git -C "$WT" rev-parse HEAD)"
+fi
+EOF
+run_gate "$c"
+expect_clean postplan_postfix
+
+# --- 5. spellings: each guard spelling covers an else-branch append
+
+c="$(new_case spellings)"
+write_fixture "$c/bin/spell-a" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+if [ "${@DR@:-0}" = 1 ]; then log x; else printf y >> "$STATE/s"; fi
+EOF
+write_fixture "$c/bin/spell-b" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+if [ "$@DR@" = 1 ]; then
+    log x
+else
+    printf y >> "$STATE/s"
+fi
+EOF
+write_fixture "$c/bin/spell-c" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+if [[ "$@DR@" -eq 1 ]]; then
+    log x
+else
+    printf y >> "$STATE/s"
+fi
+EOF
+run_gate "$c"
+expect_clean spellings
+
+# --- 6. early_exit: writes after a dry-run return or exit block are guarded
+
+c="$(new_case early_exit)"
+write_fixture "$c/bin/early-a" <<'EOF'
+#!/usr/bin/env bash
+mark() {
+    [ "${@DR@:-0}" = 1 ] && return 0
+    mkdir -p "$STATE/q"
+}
+mark
+EOF
+write_fixture "$c/bin/early-b" <<'EOF'
+#!/usr/bin/env bash
+if [ "$@DR@" = 1 ]; then
+    echo plan
+    exit 0
+fi
+git fetch origin
+EOF
+run_gate "$c"
+expect_clean early_exit
+
+# --- 7. wrapper: a write behind a dry-run wrapper passes
+
+c="$(new_case wrapper)"
+write_fixture "$c/bin/wrap" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+_gc_do() {
+    if [ "${@DR@:-0}" = 1 ]; then
+        log "DRY-RUN would: $*"
+        return 0
+    fi
+    "$@"
+}
+_gc_do mkdir -p "$STATE/w"
+EOF
+run_gate "$c"
+expect_clean wrapper
+
+# --- 8. caller_guarded: a helper whose only call is in a wet branch passes
+
+c="$(new_case caller_guarded)"
+write_fixture "$c/bin/guarded" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+rec() { printf x >> "$STATE/r"; }
+if [ "$@DR@" = 1 ]; then
+    log "would record"
+else
+    rec
+fi
+EOF
+run_gate "$c"
+expect_clean caller_guarded
+
+# --- 9. quoted_and_log: quoted text, a log append and a tmp mkdir are no hits
+
+c="$(new_case quoted_and_log)"
+write_fixture "$c/bin/quiet" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+log() { printf '%s\n' "$*"; }
+log "would git fetch origin"
+printf x >> "$LOG_FILE"
+mkdir -p "$tmpdir"
+EOF
+run_gate "$c"
+expect_clean quoted_and_log
+
+# --- 10. escape_ok: a marker with a reason exempts the line
+
+c="$(new_case escape_ok)"
+write_fixture "$c/bin/esc" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git push origin x # dry-run-ok: fixture reason
+EOF
+run_gate "$c"
+expect_clean escape_ok
+
+# --- 11. out_of_scope: test-prefixed files and files without the variable are skipped
+
+c="$(new_case out_of_scope)"
+write_fixture "$c/bin/test-thing" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git fetch origin
+EOF
+write_fixture "$c/bin/plain" <<'EOF'
+#!/usr/bin/env bash
+printf x >> "$STATE/p"
+EOF
+run_gate "$c"
+expect_clean out_of_scope
+
+# --- 12. near_miss_prefix: a test on a longer variable name is not a guard
+
+c="$(new_case near_miss_prefix)"
+write_fixture "$c/bin/near" <<'EOF'
+#!/usr/bin/env bash
+if [ "$@DR@_REPORT" = 1 ]; then :; else printf y >> "$STATE/s"; fi
+EOF
+run_gate "$c"
+expect_hit near_miss_prefix "$c" bin/near 'printf y >> "$STATE/s"' dry-run-write
+
+# --- 13. caller_unguarded: one more bare call makes the append a hit
+
+c="$(new_case caller_unguarded)"
+write_fixture "$c/bin/unguarded" <<'EOF'
+#!/usr/bin/env bash
+log() { printf '%s\n' "$*"; }
+rec() { printf x >> "$STATE/r"; }
+if [ "$@DR@" = 1 ]; then
+    log "would record"
+else
+    rec
+fi
+rec
+EOF
+run_gate "$c"
+expect_hit caller_unguarded "$c" bin/unguarded 'printf x >> "$STATE/r"' dry-run-write
+
+# --- 14. escape_empty: a marker with no reason fails loudly
+
+c="$(new_case escape_empty)"
+write_fixture "$c/bin/empty" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git push origin x # dry-run-ok:
+EOF
+run_gate "$c"
+expect_hit escape_empty "$c" bin/empty 'git push origin x' escape-empty-reason
+
+# --- 16. terminator_fn: a function that ends in exit counts as an early exit in a dry branch
+
+c="$(new_case terminator_fn)"
+write_fixture "$c/bin/term" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+finish() {
+    echo done
+    exit "$1"
+}
+if [ "$@DR@" = 1 ]; then
+    finish 0
+fi
+git push origin x
+EOF
+run_gate "$c"
+expect_clean terminator_fn
+
+c="$(new_case terminator_fn_near_miss)"
+write_fixture "$c/bin/term" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+finish() {
+    if [ -n "$1" ]; then
+        exit "$1"
+    fi
+    echo done
+}
+if [ "$@DR@" = 1 ]; then
+    finish 0
+fi
+git push origin x
+EOF
+run_gate "$c"
+expect_hit terminator_fn_near_miss "$c" bin/term 'git push origin x' dry-run-write
+
+# --- 17. ci_output: an append to a CI step output file is no hit
+
+c="$(new_case ci_output)"
+write_fixture "$c/bin/ci" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+printf 'k=v\n' >> "$GITHUB_OUTPUT"
+EOF
+run_gate "$c"
+expect_clean ci_output
+
+c="$(new_case ci_output_near_miss)"
+write_fixture "$c/bin/ci" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+printf 'k=v\n' >> "$STATE_FILE"
+EOF
+run_gate "$c"
+expect_hit ci_output_near_miss "$c" bin/ci '>> "$STATE_FILE"' dry-run-write
+
+# --- 18. call_dry_arg: a call that passes the dry-run flag by name is no hit
+
+c="$(new_case call_dry_arg)"
+write_fixture "$c/bin/lib/slot.sh" <<'EOF'
+slot_claim() { mkdir -p "$1"; }
+EOF
+write_fixture "$c/bin/caller" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+slot_claim "$@DR@"
+EOF
+run_gate "$c"
+expect_clean call_dry_arg
+
+c="$(new_case call_dry_arg_near_miss)"
+write_fixture "$c/bin/lib/slot.sh" <<'EOF'
+slot_claim() { mkdir -p "$1"; }
+EOF
+write_fixture "$c/bin/caller" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+slot_claim "$dir"
+EOF
+run_gate "$c"
+expect_hit call_dry_arg_near_miss "$c" bin/caller 'slot_claim "$dir"' 'call-to-writer slot_claim'
+
+# --- 19. dry_command: `$DRY_RUN || cmd` runs the flag as a command and guards cmd
+
+c="$(new_case dry_command)"
+write_fixture "$c/bin/cmd" <<'EOF'
+#!/usr/bin/env bash
+@DR@=false
+$@DR@ || mkdir -p "$out"
+EOF
+run_gate "$c"
+expect_clean dry_command
+
+c="$(new_case dry_command_near_miss)"
+write_fixture "$c/bin/cmd" <<'EOF'
+#!/usr/bin/env bash
+@DR@=false
+$@DR@ && mkdir -p "$out"
+EOF
+run_gate "$c"
+expect_hit dry_command_near_miss "$c" bin/cmd 'mkdir -p "$out"' dry-run-write
+
+# --- 20. true_false: a flag spelled true or false guards like 1 and 0
+
+c="$(new_case true_false)"
+write_fixture "$c/bin/words" <<'EOF'
+#!/usr/bin/env bash
+@DR@=false
+if [ "$@DR@" = false ]; then
+    git fetch origin
+fi
+EOF
+run_gate "$c"
+expect_clean true_false
+
+c="$(new_case true_false_near_miss)"
+write_fixture "$c/bin/words" <<'EOF'
+#!/usr/bin/env bash
+@DR@=false
+if [ "$@DR@" = true ]; then
+    git fetch origin
+fi
+EOF
+run_gate "$c"
+expect_hit true_false_near_miss "$c" bin/words 'git fetch origin' dry-run-write
+
+# --- 21. loop_continue: a dry branch that continues the loop guards the rest of the body
+
+c="$(new_case loop_continue)"
+write_fixture "$c/bin/loop" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+for n in a b; do
+    if [ "$@DR@" -eq 1 ]; then
+        echo "would heal $n"
+        continue
+    fi
+    printf '%s\n' "$n" >> "$names_file"
+done
+EOF
+run_gate "$c"
+expect_clean loop_continue
+
+c="$(new_case loop_continue_near_miss)"
+write_fixture "$c/bin/loop" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+for n in a b; do
+    if [ "$n" = a ]; then
+        continue
+    fi
+    printf '%s\n' "$n" >> "$names_file"
+done
+EOF
+run_gate "$c"
+expect_hit loop_continue_near_miss "$c" bin/loop '>> "$names_file"' dry-run-write
+
+# --- 22. neg_or_return: `[ DRY != 1 ] || return` leaves a dry run before the rest of the function
+
+c="$(new_case neg_or_return)"
+write_fixture "$c/bin/negret" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+write_report() {
+    [[ "${@DR@:-0}" != "1" ]] || return 0
+    mkdir -p "$out"
+}
+write_report
+EOF
+run_gate "$c"
+expect_clean neg_or_return
+
+c="$(new_case neg_or_return_near_miss)"
+write_fixture "$c/bin/negret" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+write_report() {
+    [[ "${@DR@:-0}" != "1" ]] && return 0
+    mkdir -p "$out"
+}
+write_report
+EOF
+run_gate "$c"
+expect_hit neg_or_return_near_miss "$c" bin/negret 'mkdir -p "$out"' dry-run-write
+
+# --- 23. else_resets_exit: an exit guard in the then branch does not cover the else branch
+
+c="$(new_case else_resets_exit)"
+write_fixture "$c/bin/elsex" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+run_it() {
+    if [ -n "$1" ]; then
+        [ "${@DR@:-0}" = "1" ] && return 0
+        echo then
+    else
+        mkdir -p "$out"
+    fi
+}
+run_it x
+EOF
+run_gate "$c"
+expect_hit else_resets_exit "$c" bin/elsex 'mkdir -p "$out"' dry-run-write
+
+# --- 24. benign_token: log, tmp, temp and lock count only as whole name tokens (PR 4591 review)
+
+c="$(new_case benign_token)"
+write_fixture "$c/bin/tokens" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+echo x >> "$CATALOG"
+echo y >> "$ATTEMPTS_STATE"
+mkdir -p "$HOME/templates"
+EOF
+run_gate "$c"
+expect_hit benign_token_catalog "$c" bin/tokens '>> "$CATALOG"' dry-run-write
+expect_hit benign_token_attempts "$c" bin/tokens '>> "$ATTEMPTS_STATE"' dry-run-write
+expect_hit benign_token_templates "$c" bin/tokens 'mkdir -p "$HOME/templates"' dry-run-write
+
+c="$(new_case benign_token_near_miss)"
+write_fixture "$c/bin/tokens" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+echo x >> "$TMPDIR/scratch"
+echo y >> "$logfile"
+mkdir -p "$RUN_LOG_DIR"
+echo z >> "$STATE_DIR/run.lock"
+EOF
+run_gate "$c"
+expect_clean benign_token_near_miss
+
+# --- 25. wrapper_echo_then_run: "$@" must run only where the flag is off (PR 4591 review)
+
+c="$(new_case wrapper_echo_then_run)"
+write_fixture "$c/bin/wrap" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+run() { [ "$@DR@" = 1 ] && echo "[dry] $*"; "$@"; }
+run mkdir -p /s
+EOF
+write_fixture "$c/bin/wrap2" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+run2() {
+    [ "$@DR@" = 1 ] && echo "[dry] $*"
+    "$@"
+}
+run2 mkdir -p /s2
+EOF
+run_gate "$c"
+expect_hit wrapper_echo_then_run "$c" bin/wrap 'run mkdir -p /s' dry-run-write
+expect_hit wrapper_echo_then_run_multiline "$c" bin/wrap2 'run2 mkdir -p /s2' dry-run-write
+
+# --- 26. wrapper_per_file: a guarded run() in one file does not cover another file's run()
+
+c="$(new_case wrapper_per_file)"
+write_fixture "$c/bin/guarded" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+run() {
+    if [ "$@DR@" = 1 ]; then
+        echo "[dry] $*"
+        return 0
+    fi
+    "$@"
+}
+run mkdir -p /ok
+EOF
+write_fixture "$c/bin/unguarded" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+run() { "$@"; }
+run mkdir -p /s
+EOF
+run_gate "$c"
+expect_hit wrapper_per_file "$c" bin/unguarded 'run mkdir -p /s' dry-run-write
+if grep -qF 'bin/guarded' <<< "$OUT"; then
+    fail "wrapper_per_file: the guarded wrapper's call was flagged"
+else
+    pass 'wrapper_per_file: the guarded wrapper still covers its own file'
+fi
+
+# --- 27. negating_prefix: NO_ names the opposite flag; a plain prefix is still the flag
+
+c="$(new_case negating_prefix)"
+write_fixture "$c/bin/negp" <<'EOF'
+#!/usr/bin/env bash
+NO_@DR@=0
+[ "$NO_@DR@" != 1 ] || return 0
+mkdir -p /s
+EOF
+run_gate "$c"
+expect_hit negating_prefix "$c" bin/negp 'mkdir -p /s' dry-run-write
+
+c="$(new_case negating_prefix_forms)"
+write_fixture "$c/bin/negeq" <<'EOF'
+#!/usr/bin/env bash
+NO_@DR@=0
+[ "$NO_@DR@" = 1 ] && exit 0
+mkdir -p /s
+EOF
+write_fixture "$c/bin/negword" <<'EOF'
+#!/usr/bin/env bash
+NO_@DR@=false
+[ "$NO_@DR@" == true ] && exit 0
+mkdir -p /w
+EOF
+write_fixture "$c/bin/negcmd" <<'EOF'
+#!/usr/bin/env bash
+NO_@DR@=false
+$NO_@DR@ || mkdir -p /s2
+EOF
+run_gate "$c"
+expect_hit negating_prefix_eq "$c" bin/negeq 'mkdir -p /s' dry-run-write
+expect_hit negating_prefix_word "$c" bin/negword 'mkdir -p /w' dry-run-write
+expect_hit negating_prefix_cmd "$c" bin/negcmd 'mkdir -p /s2' dry-run-write
+
+c="$(new_case plain_prefix)"
+write_fixture "$c/bin/plainp" <<'EOF'
+#!/usr/bin/env bash
+CI_AUTOFIX_@DR@=1
+[ "$CI_AUTOFIX_@DR@" = 1 ] && exit 0
+mkdir -p /s
+EOF
+run_gate "$c"
+expect_clean plain_prefix
+
+# --- 28. read_only_words: a write word that is not a write command (PR 4591 review)
+
+c="$(new_case read_only_words)"
+write_fixture "$c/bin/reads" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git config --get fetch.prune
+git help push
+echo mkdir done
+x=$((a >> 2))
+EOF
+run_gate "$c"
+expect_clean read_only_words
+
+c="$(new_case read_only_words_near_miss)"
+write_fixture "$c/bin/writes" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$WT" fetch origin
+echo "$(mkdir -p /s)"
+git --git-dir "$D" push origin x
+git --work-tree "$W" fetch origin
+EOF
+run_gate "$c"
+expect_hit read_only_words_git_dir_push "$c" bin/writes 'git --git-dir "$D" push' dry-run-write
+expect_hit read_only_words_work_tree_fetch "$c" bin/writes 'git --work-tree "$W" fetch' dry-run-write
+expect_hit read_only_words_git_c_fetch "$c" bin/writes 'git -C "$WT" fetch origin' dry-run-write
+expect_hit read_only_words_echo_subst "$c" bin/writes 'echo "$(mkdir -p /s)"' dry-run-write
+
+# --- 29. and_neg_guard: the then branch of `[ x ] && [ flag != 1 ]` runs with the flag off
+
+c="$(new_case and_neg_guard)"
+write_fixture "$c/bin/andneg" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+if [ "$x" = 1 ] && [ "$@DR@" != 1 ]; then
+    mkdir -p /ok
+else
+    mkdir -p /else-side
+fi
+if [ "$x" = 1 ] || [ "$@DR@" != 1 ]; then
+    mkdir -p /or-side
+fi
+EOF
+run_gate "$c"
+expect_hit and_neg_guard_else "$c" bin/andneg 'mkdir -p /else-side' dry-run-write
+expect_hit and_neg_guard_or "$c" bin/andneg 'mkdir -p /or-side' dry-run-write
+if grep -qF 'mkdir -p /ok' <<< "$OUT"; then
+    fail "and_neg_guard: the then branch of the && form was flagged"
+else
+    pass 'and_neg_guard: the then branch of the && form passes'
+fi
+
+# --- 30. empty_root: a root with no shell files exits 2 (PR 4591 review)
+
+for r in "$T/does-not-exist" "$(new_case empty_root)"; do
+    run_gate "$r" --stats
+    if [ "$RC" -eq 2 ] && grep -qF 'no shell files found' <<< "$ERR"; then
+        pass "empty_root: $(basename "$r") exits 2"
+    else
+        fail "empty_root: $(basename "$r") wanted exit 2 and 'no shell files found', got exit $RC"
+    fi
+done
+
+# --- 31. mixed_chain: a flip between && and || ends the guard (PR 4591 review)
+# `[ flag != 1 ] && a || cmd` runs cmd on a dry run, and so does `[ flag = 1 ] || a && cmd`.
+# A pipe or a group after the guard keeps it.
+
+c="$(new_case mixed_chain)"
+write_fixture "$c/bin/mixed" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" != 1 ] && echo live || mkdir -p "$STATE_DIR"
+[ "$@DR@" = 1 ] || echo live && git push origin x
+[ "$@DR@" != 1 ] && echo live | mkdir -p /piped
+[ "$@DR@" = 1 ] || ( mkdir -p /grouped )
+[ "$@DR@" = 1 ] || echo live || mkdir -p /same-conn
+EOF
+run_gate "$c"
+expect_hit mixed_chain_and_or "$c" bin/mixed 'mkdir -p "$STATE_DIR"' dry-run-write
+expect_hit mixed_chain_or_and "$c" bin/mixed 'git push origin x' dry-run-
+for n in /piped /grouped /same-conn; do
+    if grep -qF -- "mkdir -p $n" <<< "$OUT"; then
+        fail "mixed_chain: $n was flagged, but the guard still covers it"
+    else
+        pass "mixed_chain: $n stays guarded"
+    fi
+done
+
+# --- 32. brace_exit: `[ flag = 1 ] && { ...; exit 0; }` is an early exit (PR 4591 review)
+
+c="$(new_case brace_exit)"
+write_fixture "$c/bin/brace" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" = 1 ] && { echo plan; exit 0; }
+git push origin x
+EOF
+write_fixture "$c/bin/bracemulti" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" = 1 ] && {
+    echo plan
+    exit 0
+}
+git push origin m
+EOF
+write_fixture "$c/bin/bracenoexit" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" = 1 ] && { echo plan; }
+git push origin n
+EOF
+write_fixture "$c/bin/bracewet" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" != 1 ] && { echo live; exit 0; }
+git push origin w
+EOF
+write_fixture "$c/bin/bracecond" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+[ "$@DR@" = 1 ] && { echo plan; false && exit 0; }
+git push origin c
+EOF
+run_gate "$c"
+expect_hit brace_no_exit "$c" bin/bracenoexit 'git push origin n' dry-run-
+expect_hit brace_wet_opener "$c" bin/bracewet 'git push origin w' dry-run-
+expect_hit brace_conditional_exit "$c" bin/bracecond 'git push origin c' dry-run-
+for f in brace bracemulti; do
+    if grep -qF -- "bin/$f:" <<< "$OUT"; then
+        fail "brace_exit: bin/$f was flagged after a dry-run exit group"
+    else
+        pass "brace_exit: bin/$f passes"
+    fi
+done
+
+# --- 33. escape_own_line: a marker on its own line covers only the next statement (PR 4591 review)
+
+c="$(new_case escape_own_line)"
+write_fixture "$c/bin/ownline" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+# dry-run-ok: fixture reason
+git push origin x
+git push origin y
+EOF
+write_fixture "$c/bin/ownempty" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+# dry-run-ok:
+git push origin z
+EOF
+run_gate "$c"
+expect_hit escape_own_line_next_only "$c" bin/ownline 'git push origin y' dry-run-
+expect_hit escape_own_line_empty "$c" bin/ownempty 'git push origin z' escape-empty-reason
+if grep -qF "bin/ownline:$(line_of "$c/bin/ownline" 'git push origin x'):" <<< "$OUT"; then
+    fail 'escape_own_line: the marked statement was flagged'
+else
+    pass 'escape_own_line: the marked statement passes'
+fi
+
+# --- 34. case_arm_exit: a dry-run exit in one case arm does not cover the next arm
+
+c="$(new_case case_arm_exit)"
+write_fixture "$c/bin/armbare" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+case "$v" in
+    a) [ "$@DR@" = 1 ] && exit 0 ;;
+    b) git push origin b ;;
+esac
+EOF
+write_fixture "$c/bin/armbrace" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+case "$v" in
+    a) [ "$@DR@" = 1 ] && { echo plan; exit 0; } ;;
+    b) git push origin c ;;
+esac
+EOF
+run_gate "$c"
+expect_hit case_arm_exit_bare "$c" bin/armbare 'git push origin b' dry-run-
+expect_hit case_arm_exit_brace "$c" bin/armbrace 'git push origin c' dry-run-
+
+# --- 15. usage: an unknown flag and a bare --root both exit 2 with usage on stderr
+
+c="$(new_case usage)"
+RC=0
+"$GATE" --bogus >/dev/null 2>"$T/stderr" || RC=$?
+ERR="$(cat "$T/stderr")"
+if [ "$RC" -eq 2 ] && grep -qF 'usage:' <<< "$ERR"; then
+    pass 'usage: --bogus exits 2 with usage'
+else
+    fail "usage: --bogus wanted exit 2 and 'usage:', got exit $RC"
+fi
+RC=0
+"$GATE" --root >/dev/null 2>"$T/stderr" || RC=$?
+ERR="$(cat "$T/stderr")"
+if [ "$RC" -eq 2 ] && grep -qF 'usage:' <<< "$ERR"; then
+    pass 'usage: bare --root exits 2 with usage'
+else
+    fail "usage: bare --root wanted exit 2 and 'usage:', got exit $RC"
+fi
+
+echo ""
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

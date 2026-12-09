@@ -72,6 +72,7 @@ trap 'rm -f "$LOCK"' EXIT
 # origin/<branch>; guarding the fetch behind DRY_RUN would classify off stale
 # refs and produce meaningless output. A fetch mutates only remote-tracking
 # refs — never a worktree or local branch — so it is dry-run-safe.
+# dry-run-ok: ref-only fetch: touches remote-tracking refs, never a branch or worktree; the dry run classifies off them
 git -C "$REPO_ROOT" fetch origin --prune --quiet
 
 UPDATED=0

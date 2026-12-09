@@ -272,8 +272,10 @@ fi
 zone="${PR_CYCLE_TICK_USAGE_ZONE:-}"
 if [[ -z "$zone" ]]; then
     if [[ -n "${PR_CYCLE_TICK_USAGE_FETCH_CMD:-}" ]]; then
+        # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
         body="$("$PR_CYCLE_TICK_USAGE_FETCH_CMD" 45)"; urc=$?
     else
+        # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
         body="$(usage_fetch 45)"; urc=$?
     fi
     if [[ "$urc" -eq 1 ]]; then
@@ -283,14 +285,17 @@ if [[ -z "$zone" ]]; then
     else
         stale=0
         if [[ "$urc" -eq 2 ]]; then
+            # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
             age="$(usage_cache_age)"
             if [[ "$age" -lt 0 || "$age" -ge 300 ]]; then
+                # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
                 usage_blind_trust "$body" "$age" "runner=pr-cycle-tick" || stale=1
             fi
         fi
         if [[ "$stale" -eq 1 ]]; then
             zone=normal; log "usage read failed (cache ${age}s old, usage_blind_trust refused it); falling back to zone=normal"
         else
+            # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
             zone="$(usage_zone "$body")"
         fi
     fi
@@ -392,6 +397,7 @@ conflict_refire() {
     if ! held="$(pcw_conflict_hold_paths "$STATE" "$pr")"; then
         probe_fallback "$pr" "$sha" "no path set recorded with the hold"; return 0
     fi
+    # dry-run-ok: fetches the PR head into the object store (no ref is created); the dry run reads it back to classify
     pout="$(pcw_conflict_probe "$ROOT" "$pr" "$tip" "$sha")" && prc=0 || prc=$?
     case "$prc" in
         0) log "PR $pr: conflict re-try (merges clean on master ${tip:0:7})"; return 0 ;;
@@ -486,6 +492,7 @@ settle_row() {
 halt_backoff_settle() {
     local msg
     if [[ ${#HALTED[@]} -gt 0 ]]; then
+        # dry-run-ok: HALTED fills only in reconcile_pending, which returns before any row under --dry-run
         if pcw_halt_backoff_arm "$STATE" "$(date +%s)"; then
             log "halt backoff started: ${PCW_HALT_BACKOFF_S}s, no launch (PRs ${HALTED[*]})"
             # shellcheck disable=SC2059  # the message is a fixed printf template
@@ -694,7 +701,9 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     # Retry key: the PR's patch-id, which a clean rebase keeps, so a rescue's own
     # rebase-and-push does not reset the cap. Captured here, before launch. Falls back to
     # the head SHA (today's keying, which never strands a PR) and says so once per head.
+    # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
     key="$(pcw_patch_id "$ROOT" "$pr")"
+    # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
     pcw_drop_pr_ref "$ROOT" "$pr"
     if [[ -z "$key" ]]; then
         key="$sha"
@@ -774,6 +783,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
     if [[ "$kind" == red ]]; then
         chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
+        # dry-run-ok: pcw_chain_count writes only with its write arg, which chain_w drops under --dry-run
         chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
         if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
             skip "$pr" "red-CI rescue chain cap ($chain_n rescues; head ${sha:0:7})"

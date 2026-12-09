@@ -157,6 +157,7 @@ if [ "${1:-}" = "--resume-paused" ]; then
         exit 2
     fi
     _saved_file=$(mktemp)
+    # dry-run-ok: known gap a-jay85/IBL5-backlog#2278
     if ! usage_resume_paused_args plan-now "$2" > "$_saved_file"; then
         rm -f "$_saved_file"
         exit 2
@@ -234,6 +235,7 @@ ROOT=$(git rev-parse --show-toplevel 2>/dev/null) \
 # Overridable for the smoke test only — ~/claude-plans is the single source of truth
 # (workflow-continuity.md), same shape as bug-pipeline-tick's BUG_PIPELINE_PLANS_DIR.
 PLANS_DIR="$(plans_dir PLAN_NOW_PLANS_DIR)"
+# dry-run-ok: plans dir the runner writes into; the dry run prints the runner it would submit
 mkdir -p "$PLANS_DIR"
 
 # Runner-artifact dir (log, prompt, runner, transcript, session sidecar).
@@ -278,6 +280,7 @@ if [ -n "$RESUME_ID" ]; then
         "plan-now: RESULT paused"*) usage_session_started "$RESUME_SESSION" || RESUME_FRESH=1 ;;
         "plan-now: RESULT parked"*) RESUME_FRESH=1 ;;
     esac
+    # dry-run-ok: known gap a-jay85/IBL5-backlog#2278
     usage_marker_clear "$RESUME_SESSION"
 
     # The runner wrote these with printf %q. Both are plain tokens in practice;
@@ -428,6 +431,7 @@ fi
 write_session_sidecar "$LOG" "$SESSION_ID" \
     || { echo "plan-now: could not write the session sidecar next to $LOG." >&2; exit 1; }
 # Usage gate (ADR-0143): the coordinator replays this argv through --resume-paused.
+# dry-run-ok: known gap a-jay85/IBL5-backlog#2278
 usage_argv_save "$SESSION_ID" --resume "$(basename "$LOG" .log | sed 's/^plan-now-//')" || true
 
 if [ -e "$PROMPT" ]; then
@@ -462,6 +466,7 @@ else
     DISPOSITION_LINE="Disposition: **--implement**. Write the plan and stop — do NOT run \`bin/automouse/queue\`. The plan stays on disk at \`~/claude-plans/<slug>.md\` and a human reviews it before it implements."
 fi
 
+# dry-run-ok: runner prompt artifact; the dry run prints the prompt it would submit
 cat >> "$PROMPT" <<CODA
 
 ---

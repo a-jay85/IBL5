@@ -167,6 +167,9 @@ hs_t_same "trigger-wf: only one job declares concurrency" "$(grep -c '^    concu
 if hs_wf_job_group "$HS_T_WF" mark-pending > /dev/null; then h_fail "trigger-wf: mark-pending has no group"; else h_pass "trigger-wf: mark-pending has no group"; fi
 want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != ''"
 want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
+# The eval step's no-open-PR branch holds. A closed-PR skip never reaches it.
+hs_t_same "eval: one no-open-PR branch" "$(grep -cF 'No open PR into master for' "$HS_T_WF")" 1
+hs_t_same "eval: the no-open-PR branch holds" "$(grep -A1 -F 'No open PR into master for' "$HS_T_WF" | sed -n '2s/^ *//p')" 'echo "verdict=hold" >> "$GITHUB_OUTPUT"'
 
 # mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
 HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''

@@ -22,7 +22,12 @@ final class WowScorer
     public const QUADRUPLE_DOUBLE_MIN_CATEGORIES = 4;
     public const QUADRUPLE_DOUBLE_BONUS = 40;
 
+    /** Floor for a record that still stands (any stat). */
     public const RECORD_GAME_SCORE = 150;
+    /** Flat score for a broken non-points record. */
+    public const RECORD_BROKEN_SCORE = 110;
+    /** Added to a points record's fifty-point-curve score so it outranks the same game's FiftyPointGame. */
+    public const RECORD_POINTS_BONUS = 10;
 
     public const SERIES_CLINCHER_BASE = 70;
     public const FINALS_ROUND = 4;
@@ -43,7 +48,7 @@ final class WowScorer
         return match ($m->kind) {
             MomentKind::FiftyPointGame => $this->scoreFiftyPointGame($m),
             MomentKind::TripleDouble => $this->scoreTripleDouble($m),
-            MomentKind::RecordGame => self::RECORD_GAME_SCORE,
+            MomentKind::RecordGame => $this->scoreRecordGame($m),
             MomentKind::SeriesClincher => $this->scoreSeriesClincher($m),
             MomentKind::Trade => $this->scoreTrade($m),
         };
@@ -120,6 +125,27 @@ final class WowScorer
         }
 
         return self::FIFTY_POINT_BASE + self::FIFTY_POINT_PER_EXTRA_POINT * ($points - self::FIFTY_POINT_THRESHOLD);
+    }
+
+    /**
+     * Points records ride the fifty-point curve plus a bonus, so a later
+     * 73-point game outranks an old, broken 61-point record; a standing one
+     * never falls below RECORD_GAME_SCORE. Other stats: standing 150, broken
+     * 110. A missing 'standing' fact counts as broken.
+     */
+    private function scoreRecordGame(Moment $m): int
+    {
+        $standing = $this->fact($m, 'standing') === 1;
+
+        if ($m->statLabel === 'points') {
+            $raw = self::FIFTY_POINT_BASE
+                + self::FIFTY_POINT_PER_EXTRA_POINT * ($this->fact($m, 'value') - self::FIFTY_POINT_THRESHOLD)
+                + self::RECORD_POINTS_BONUS;
+
+            return $standing ? max(self::RECORD_GAME_SCORE, $raw) : $raw;
+        }
+
+        return $standing ? self::RECORD_GAME_SCORE : self::RECORD_BROKEN_SCORE;
     }
 
     private function scoreTripleDouble(Moment $m): int

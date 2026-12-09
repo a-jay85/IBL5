@@ -361,7 +361,44 @@ class OnThisDayMomentBuilder extends \Database\BaseMysqliRepository implements O
             $result->free();
         }
 
-        return $moments;
+        return $this->markStandingRecords($moments);
+    }
+
+    /**
+     * RecordGameTracker uses strict `>`, so record values per stat label rise
+     * strictly in stream order: the last moment per label is the record that
+     * still stands. Marks it standing=1 and every earlier one standing=0.
+     *
+     * @param list<Moment> $moments
+     * @return list<Moment>
+     */
+    private function markStandingRecords(array $moments): array
+    {
+        $lastIndex = [];
+        foreach ($moments as $i => $m) {
+            $lastIndex[$m->statLabel ?? ''] = $i;
+        }
+
+        $marked = [];
+        foreach ($moments as $i => $m) {
+            $marked[] = new Moment(
+                kind: $m->kind,
+                key: $m->key,
+                date: $m->date,
+                seasonYear: $m->seasonYear,
+                pid: $m->pid,
+                playerName: $m->playerName,
+                teamId: $m->teamId,
+                teamName: $m->teamName,
+                opponentTeamId: $m->opponentTeamId,
+                opponentName: $m->opponentName,
+                facts: [...$m->facts, 'standing' => $lastIndex[$m->statLabel ?? ''] === $i ? 1 : 0],
+                statLabel: $m->statLabel,
+                gameOfThatDay: $m->gameOfThatDay,
+            );
+        }
+
+        return $marked;
     }
 
     /**

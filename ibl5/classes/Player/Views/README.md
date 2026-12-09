@@ -77,7 +77,7 @@ echo $viewFactory->createAwardsAndNewsView()->renderAwardsList($player->name);
 
 ```php
 // Create view instance
-$gameLogView = $viewFactory->createGameLogView();
+$gameLogView = $viewFactory->createSimStatsView();
 
 // Render sim-by-sim statistics
 echo $gameLogView->renderSimStats($playerID);
@@ -212,7 +212,7 @@ When refactoring player pages to use views:
 - `getThreePointContestCount(string $playerName): int`
 - `getDunkContestCount(string $playerName): int`
 - `getRookieSophChallengeCount(string $playerName): int`
-- `getAllSimDates(): array`
+- `getSimDates(int $limit = 20): array`
 - `getBoxScoresBetweenDates(int $playerID, string $startDate, string $endDate): array`
 - `getHistoricalStats(int $playerID): array`
 - `getPlayoffStats(string $playerName): array`

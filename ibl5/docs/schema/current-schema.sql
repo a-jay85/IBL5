@@ -698,7 +698,7 @@ DROP TABLE IF EXISTS `ibl_box_scores_teams`;
 CREATE TABLE `ibl_box_scores_teams` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `game_date` date NOT NULL COMMENT 'Game date',
-  `name` varchar(16) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
+  `name` varchar(32) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
   `game_of_that_day` int(11) DEFAULT NULL COMMENT '1-based index of this game within its date across the whole league (NOT a doubleheader / per-matchup counter)',
   `visitor_teamid` int(11) DEFAULT NULL COMMENT 'Visiting team ID (FK to ibl_team_info)',
   `home_teamid` int(11) DEFAULT NULL COMMENT 'Home team ID (FK to ibl_team_info)',
@@ -1962,7 +1962,7 @@ DROP TABLE IF EXISTS `ibl_olympics_box_scores_teams`;
 CREATE TABLE `ibl_olympics_box_scores_teams` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `game_date` date NOT NULL COMMENT 'Game date',
-  `name` varchar(16) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
+  `name` varchar(32) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
   `game_of_that_day` int(11) DEFAULT NULL COMMENT '1-based index of this game within its date across the whole league (NOT a doubleheader / per-matchup counter)',
   `visitor_teamid` int(11) DEFAULT NULL COMMENT 'Visiting team ID (FK to ibl_olympics_team_info)',
   `home_teamid` int(11) DEFAULT NULL COMMENT 'Home team ID (FK to ibl_olympics_team_info)',
@@ -3995,6 +3995,7 @@ CREATE TABLE `ibl_sim_summaries` (
   `auth_failed_hosts` set('mac','actions') NOT NULL DEFAULT '' COMMENT 'Hosts whose Claude login failed for this sim. Both set = terminal.',
   `notified_state` enum('retrying','waiting','handed_mac','handed_actions','posted','recovered','unavailable','started') DEFAULT NULL COMMENT 'Last #admin-chat status posted for this sim; compare-and-set de-dup key.',
   `created_at` datetime NOT NULL DEFAULT current_timestamp() COMMENT 'Row creation timestamp.',
+  `github_run_id` bigint(20) unsigned DEFAULT NULL COMMENT 'GitHub Actions run id from workflow_dispatch. NULL when unknown',
   PRIMARY KEY (`sim`),
   KEY `idx_claim` (`status`,`blocked_until`,`sim`) COMMENT 'The composite index the oldest-pending-first selection scans.'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -28,8 +28,9 @@ class SimSummariesView
      * @param string|null                $error         'malformed' | 'notfound' | null
      * @param int|null                   $requestedSim  The validated sim behind a 'notfound' notice
      * @param list<array<string, mixed>> $orphanedGames From SimSummaryRepository::findOrphanedGameRecaps()
+     * @param string|null                $githubRepo    'owner/repo' slug; when set, a row's status links to its GitHub Actions run
      */
-    public function render(array $rows, ?array $recap, array $gameRecaps, ?string $error, ?int $requestedSim = null, array $orphanedGames = []): string
+    public function render(array $rows, ?array $recap, array $gameRecaps, ?string $error, ?int $requestedSim = null, array $orphanedGames = [], ?string $githubRepo = null): string
     {
         ob_start();
         ?>
@@ -42,7 +43,7 @@ class SimSummariesView
 
 <?php $this->renderErrorNotice($error, $requestedSim); ?>
 
-<?php $this->renderSimIndex($rows); ?>
+<?php $this->renderSimIndex($rows, $githubRepo); ?>
 <?php if ($recap !== null): ?>
 <?php $this->renderRecapCard($recap, $gameRecaps, $orphanedGames); ?>
 <?php endif; ?>
@@ -68,9 +69,13 @@ class SimSummariesView
 
     /**
      * @param list<array<string, mixed>> $rows
+     * @param string|null                $githubRepo 'owner/repo' slug; copied onto each row as `github_repo` so runUrlFor() reads it from the row
      */
-    private function renderSimIndex(array $rows): void
+    private function renderSimIndex(array $rows, ?string $githubRepo): void
     {
+        foreach ($rows as $i => $r) {
+            $rows[$i]['github_repo'] = $githubRepo;
+        }
         ?>
     <table class="ibl-data-table">
         <thead>
@@ -92,7 +97,8 @@ class SimSummariesView
 <?php foreach ($rows as $row): ?>
             <tr>
                 <td><a href="simSummaries.php?sim=<?= HtmlSanitizer::e($row['sim'] ?? '') ?>"><?= HtmlSanitizer::e($row['sim'] ?? '') ?></a></td>
-                <td><?= HtmlSanitizer::e($row['status'] ?? '') ?></td>
+<?php $runUrl = $this->runUrlFor($row); ?>
+                <td><?php if ($runUrl !== null): ?><a href="<?= HtmlSanitizer::e($runUrl) ?>" target="_blank" rel="noopener"><?= HtmlSanitizer::e($row['status'] ?? '') ?></a><?php else: ?><?= HtmlSanitizer::e($row['status'] ?? '') ?><?php endif; ?></td>
                 <td><?= HtmlSanitizer::e($row['attempts'] ?? '') ?></td>
                 <td><?= HtmlSanitizer::e($row['generated_at'] ?? '—') ?></td>
                 <td><?= HtmlSanitizer::e($row['created_at'] ?? '—') ?></td>
@@ -206,6 +212,28 @@ class SimSummariesView
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "</head>\n";
+    }
+
+    /**
+     * @param array<string, mixed> $row Sim row; `github_repo` ('owner/repo' slug or null) is set by renderSimIndex()
+     */
+    private function runUrlFor(array $row): ?string
+    {
+        $repo = $row['github_repo'] ?? null;
+        if (!is_string($repo)) {
+            return null;
+        }
+
+        $raw = $row['github_run_id'] ?? null;
+        if (is_int($raw)) {
+            $id = $raw;
+        } elseif (is_string($raw) && ctype_digit($raw)) {
+            $id = (int) $raw;
+        } else {
+            return null;
+        }
+
+        return QueuedAnnouncement::runUrl($repo, $id);
     }
 
     /**

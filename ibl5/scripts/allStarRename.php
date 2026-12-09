@@ -31,8 +31,8 @@ if ($renameTeamId <= 0 || $renameTeamName === '') {
     exit;
 }
 
-// Enforce varchar(16) limit
-$renameTeamName = mb_substr($renameTeamName, 0, 16);
+// Enforce varchar(32) limit
+$renameTeamName = mb_substr($renameTeamName, 0, 32);
 
 $affectedRows = $repository->renameAllStarTeam($renameTeamId, $renameTeamName);
 

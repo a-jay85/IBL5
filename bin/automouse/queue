@@ -39,6 +39,7 @@ Usage:
   bin/automouse/queue requeue                   move all skipped plans back to queue
   bin/automouse/queue remove <plan-slug>        remove a plan from the queue
   bin/automouse/queue reorder <slug1> ...       reorder the full queue
+  bin/automouse/queue swap <old> <new>          <new> takes <old>'s slot; refuses an <old> that has started
   bin/automouse/queue dispose <slug> <done|skipped> [--staleness]
                                                 move a queued plan to done/ or skipped/
   bin/automouse/queue renumber                  compact prefixes to 010, 020, 030, …
@@ -86,6 +87,8 @@ mkdir -p "$QUEUE_DIR"
 
 # shellcheck source=../lib/automouse-queue-order.sh
 source "$SCRIPT_DIR/../lib/automouse-queue-order.sh"
+# shellcheck source=../lib/plan-overlap.sh
+source "$SCRIPT_DIR/../lib/plan-overlap.sh"
 # One-shot cutover of a legacy bare-named queue; a no-op once every entry is prefixed.
 normalize_queue "$QUEUE_DIR"
 
@@ -125,13 +128,40 @@ move_sidecars() {
 # from bin/lib/automouse-queue-order.sh). Every ordering change is a rename
 # inside queue/, so editing a queued plan's file never moves it.
 
-# append_entry <source-path> <name> [front] — link <source-path> into the queue
+# slug_dependents <name> — print each queued, iceboxed or skipped plan whose
+# frontmatter depends_on names <name>'s slug (parsed as bin/lib/plan-depends-on
+# does). Returns 1 when there is none.
+slug_dependents() {
+    local slug=${1%.md} dir e rc=1
+    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$SKIPPED_DIR"; do
+        while IFS= read -r e; do
+            [ -r "$dir/$e" ] || continue
+            if awk -v want="$slug" '
+                function check(v) { sub(/[[:space:]]+$/, "", v); if (v == want) found = 1 }
+                NR==1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+                /^---[[:space:]]*$/ { exit }
+                /^depends_on:[[:space:]]*/ { sub(/^depends_on:[[:space:]]*/, ""); check($0); inlist = 1; next }
+                inlist && /^[[:space:]]+-[[:space:]]*/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); check($0); next }
+                /^[^[:space:]]/ { inlist = 0 }
+                END { exit !found }
+            ' "$dir/$e"; then
+                entry_to_name "$e"
+                rc=0
+            fi
+        done < <(queue_entries "$dir")
+    done
+    return "$rc"
+}
+
+# append_entry <source-path> <name> [front] [replaces] — link <source-path> into the queue
 # as the LAST entry. Compacts once if the prefix band is exhausted. Holds the
 # queue lock from the membership check to the link, so a racing enqueue or a
 # renumber parked in the 900-999 band can never hand out the same prefix.
 # With front=1 the entry then moves ahead of every waiting plan (front_entry).
+# On a full queue, an unstarted <replaces> entry with no dependents lends its
+# prefix, because the caller's swap_entry removes that entry next.
 append_entry() {
-    local source=$1 name=$2 front=${3:-0} prefix rc=1
+    local source=$1 name=$2 front=${3:-0} replaces=${4:-} prefix old_entry rc=1
     if ! queue_lock "$QUEUE_DIR"; then
         echo "Error: could not queue $name — another queue rename holds $QUEUE_DIR/.normalize.lock." >&2
         return 1
@@ -142,6 +172,13 @@ append_entry() {
         if ! prefix=$(next_prefix "$QUEUE_DIR"); then
             _renumber_queue_locked "$QUEUE_DIR" || true
             prefix=$(next_prefix "$QUEUE_DIR") || prefix=""
+        fi
+        if [ -z "$prefix" ] && [ -n "$replaces" ] \
+            && old_entry=$(queue_entry_for_slug "$QUEUE_DIR" "$replaces") \
+            && ! queue_entry_started "$QUEUE_DIR" "$replaces" \
+            && ! slug_dependents "$replaces" >/dev/null; then
+            prefix=${old_entry:0:3}
+            front=0
         fi
         if [ -z "$prefix" ]; then
             echo "Error: could not queue $name — the queue is full (89 entries); dispose or remove a plan first." >&2
@@ -185,6 +222,92 @@ front_entry() {
     done < <(queue_entries "$QUEUE_DIR")
     [ -n "$target" ] || return 1
     _renumber_queue_locked "$QUEUE_DIR" "$target" ${waiting[@]+"${waiting[@]}"}
+}
+
+# swap_entry <old-name> <new-name> — the new plan takes the old plan's queue slot.
+# Refuses (exit 1) when either plan has no entry, the old or new entry has
+# started, or a plan depends_on the old slug (it would never reach done/).
+# The old plan file in $PLANS_DIR is never edited or deleted.
+swap_entry() {
+    local old_name=$1 new_name=$2 old_entry new_entry old_prefix new_dest dependents rc=1
+    if [ "$old_name" = "$new_name" ]; then
+        echo "Error: cannot swap $old_name with itself." >&2
+        return 1
+    fi
+    if ! queue_lock "$QUEUE_DIR"; then
+        echo "Error: could not swap — another queue rename holds $QUEUE_DIR/.normalize.lock." >&2
+        return 1
+    fi
+    if ! old_entry=$(queue_entry_for_slug "$QUEUE_DIR" "$old_name"); then
+        echo "Error: $old_name is not in the queue." >&2
+    elif ! new_entry=$(queue_entry_for_slug "$QUEUE_DIR" "$new_name"); then
+        echo "Error: $new_name is not in the queue." >&2
+    elif queue_entry_started "$QUEUE_DIR" "$old_name"; then
+        echo "Error: $old_name has started; its queue entry stays." >&2
+    elif queue_entry_started "$QUEUE_DIR" "$new_name"; then
+        echo "Error: $new_name has started; its queue entry stays." >&2
+    elif dependents=$(slug_dependents "$old_name"); then
+        echo "Error: $old_name has dependents (${dependents//$'\n'/, }); its queue entry stays. Edit their depends_on first." >&2
+    else
+        old_prefix=${old_entry:0:3}
+        new_dest="$QUEUE_DIR/${old_prefix}-${new_name}"
+        # After a full-queue add the new entry already sits on the old prefix.
+        [ "$QUEUE_DIR/$new_entry" = "$new_dest" ] || mv "$QUEUE_DIR/$new_entry" "$new_dest"
+        rm -f "$QUEUE_DIR/$old_entry" "$QUEUE_DIR/${old_name}.force-override" "$QUEUE_DIR/${old_name}.cap-refunds" "$QUEUE_DIR/${old_name}.depends-hold"
+        echo "Swapped: $new_name takes slot $old_prefix from $old_name (original plan in $PLANS_DIR is untouched)"
+        rc=0
+    fi
+    queue_unlock "$QUEUE_DIR"
+    return "$rc"
+}
+
+# add_depends_on <plan-file> <slug> — make the plan wait for <slug> by writing a
+# depends_on line into its line-1 frontmatter (read by bin/lib/plan-depends-on,
+# which collects every depends_on key). Returns 1 when there is no frontmatter
+# or the write fails.
+add_depends_on() {
+    local plan=$1 dep=$2 tmp rc=0
+    [ "$(sed -n 1p "$plan")" = "---" ] || return 1
+    if awk -v want="depends_on: $dep" 'NR>1 && /^---[[:space:]]*$/ {exit} $0==want {f=1} END {exit !f}' "$plan"; then
+        return 0
+    fi
+    tmp=$(mktemp) || return 1
+    # cat back into the plan, so a symlinked plan file stays a symlink.
+    { awk -v line="depends_on: $dep" '{print} NR==1 {print line}' "$plan" > "$tmp" && cat "$tmp" > "$plan"; } || rc=1
+    rm -f "$tmp"
+    return "$rc"
+}
+
+# supersedes_target <plan-file> — print the entry name from the plan's first
+# `<!-- supersedes-queued: <old-slug> -->` line outside a code fence. Prints
+# nothing when there is none.
+supersedes_target() {
+    local t
+    # A fence closes only on its own character, at least as wide, with no text after.
+    t=$(awk '{ s = $0; sub(/^[[:space:]]*/, "", s); c = substr(s, 1, 1); n = 0 }
+             c == "`" || c == "~" { while (substr(s, n + 1, 1) == c) n++ }
+             n >= 3 && !fence { fence = 1; fc = c; fl = n; next }
+             n >= 3 && c == fc && n >= fl && substr(s, n + 1) ~ /^[[:space:]]*$/ { fence = 0; next }
+             !fence' "$1" \
+          | grep -oE '^<!-- supersedes-queued: ([a-z0-9][a-z0-9-]*) -->$' \
+          | sed -nE '1s/^<!-- supersedes-queued: ([a-z0-9-]+) -->$/\1/p') || t=""
+    [ -z "$t" ] || entry_to_name "$t"
+}
+
+# superseders_of <old-name> <self-name> — print each other queued, iceboxed or
+# done plan that supersedes <old-name>. Skips a plan that already depends on
+# <self-name>, so a re-add never builds a cycle.
+superseders_of() {
+    local old=$1 self=$2 dir e name waiting
+    waiting=$(slug_dependents "$self") || waiting=""
+    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$DONE_DIR"; do
+        while IFS= read -r e; do
+            name=$(entry_to_name "$e")
+            if [ "$name" = "$self" ] || [ ! -r "$dir/$e" ]; then continue; fi
+            if grep -qxF -- "$name" <<< "$waiting"; then continue; fi
+            if [ "$(supersedes_target "$dir/$e")" = "$old" ]; then echo "$name"; fi
+        done < <(queue_entries "$dir")
+    done
 }
 
 # show_queue [dir] [header] — list a queue-shaped dir (queue/ by default, or icebox/).
@@ -500,6 +623,18 @@ if [ "$1" = "renumber" ]; then
     exit 0
 fi
 
+# Swap: the second plan takes the first plan's queue slot. Refuses a plan that
+# has started (attempts, failure or a run lock). See swap_entry above.
+if [ "$1" = "swap" ]; then
+    if [ $# -ne 3 ]; then
+        echo "Error: swap takes exactly two plans." >&2
+        echo "Usage: bin/automouse/queue swap <queued-unstarted-slug> <queued-new-slug>" >&2
+        exit 1
+    fi
+    swap_entry "$(entry_to_name "$(basename "$2")")" "$(entry_to_name "$(basename "$3")")"
+    exit $?
+fi
+
 # Reorder the queue by renaming every entry to 010, 020, … in the order given
 # (first arg runs first). The argument list must be an EXACT permutation of the
 # current queue: every arg queued, none repeated, counts equal. Validation is a
@@ -756,9 +891,31 @@ else
     rm -f "$FORCE_SIDECAR"
 fi
 
+# Overlap warning: name each queued plan sharing 2+ real files with this one.
+# Warn only; the exit code never changes.
+_po_new=$(po_plan_files "$SOURCE" 2>/dev/null) || _po_new=""
+if [ -n "$_po_new" ]; then
+    while IFS= read -r _po_entry; do
+        _po_name=$(entry_to_name "$_po_entry")
+        [ "$_po_name" = "$FILENAME" ] && continue
+        _po_old=$(po_plan_files "$QUEUE_DIR/$_po_entry" 2>/dev/null) || continue
+        if po_overlaps "$_po_new" "$_po_old"; then
+            _po_list=$(po_shared "$_po_new" "$_po_old" | paste -sd, -) || _po_list=""
+            _po_n=$(po_shared "$_po_new" "$_po_old" | grep -c .) || true
+            echo "Warning: $FILENAME overlaps queued $_po_name on $_po_n files: $_po_list" >&2
+        fi
+    done < <(queue_entries "$QUEUE_DIR")
+fi
+
+# Supersede marker: a plan that carries `<!-- supersedes-queued: <old-slug> -->`
+# alone on a line takes the named queued plan's slot. Read it before the append,
+# so a full queue can still accept the replacement.
+_sq=$(supersedes_target "$SOURCE")
+[ "$_sq" != "$FILENAME" ] || _sq=""
+
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
-append_entry "$SOURCE" "$FILENAME" "$FRONT" || exit 1
+append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1
 evict_dispositions "$FILENAME"
 if [ "$CHECK_RC" -ne 0 ]; then
     FORCED_AT=$(date +%Y-%m-%dT%H:%M:%S%z)
@@ -779,6 +936,46 @@ if [ "$CHECK_RC" -ne 0 ]; then
     printf '%s\t%s\t%s\texit=%s\t%s\n' "$FORCED_AT" "${USER:-unknown}" "$FILENAME" \
         "$CHECK_RC" "$FIRST_GATE" >> "$NIGHTLY_DIR/force-overrides.log"
     echo "Force override logged: $FORCE_SIDECAR"
+fi
+# Hand over the superseded plan's slot. A refused swap leaves the new plan in
+# its own slot: the old plan started or has dependents, the queue lock was held,
+# or the old plan left the queue. Both plans cover the same issues and files, so
+# while the old plan is in queue/, icebox/ or done/, the new plan waits for it
+# through depends_on. If the old plan is in none of those, the new plan waits for
+# each other plan there that supersedes it. A skipped or removed old plan with no
+# such successor gets no depends_on.
+if [ -n "$_sq" ]; then
+    if swap_entry "$_sq" "$FILENAME"; then
+        # The swap moved the new plan to the old slot, so apply --front again.
+        if [ "$FRONT" = 1 ]; then
+            FRONT_RC=1
+            if queue_lock "$QUEUE_DIR"; then
+                FRONT_RC=0
+                front_entry "$FILENAME" || FRONT_RC=$?
+                queue_unlock "$QUEUE_DIR"
+            fi
+            if [ "$FRONT_RC" -eq 1 ]; then
+                echo "Warning: $FILENAME is queued; could not move it to the front." >&2
+            fi
+        fi
+    else
+        echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
+        if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
+            || queue_entry_for_slug "$ICEBOX_DIR" "$_sq" >/dev/null \
+            || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
+            _wait_for=$_sq
+        else
+            _wait_for=$(superseders_of "$_sq" "$FILENAME")
+        fi
+        while IFS= read -r _dep; do
+            [ -n "$_dep" ] || continue
+            if add_depends_on "$SOURCE" "${_dep%.md}"; then
+                echo "Warning: added depends_on: ${_dep%.md} to $FILENAME so it waits for that plan." >&2
+            else
+                echo "Warning: could not add depends_on: ${_dep%.md} to $FILENAME; add it by hand." >&2
+            fi
+        done <<< "$_wait_for"
+    fi
 fi
 QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME")
 echo "Queued: $QUEUED_ENTRY -> $(readlink "$QUEUE_DIR/$QUEUED_ENTRY")"

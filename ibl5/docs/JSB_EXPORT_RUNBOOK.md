@@ -1,6 +1,6 @@
 ---
-description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, plus the JSB format findings behind it.
-last_verified: 2026-11-30
+description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, the offseason export (.plr and .lge), and the JSB format findings behind it.
+last_verified: 2026-12-09
 ---
 
 # JSB Export Runbook
@@ -26,6 +26,27 @@ Run the export after the site has processed the trades and the GMs have submitte
 ## What changes
 
 The commissioner no longer enters trades in JSB. Game Plan > Import All is not needed when the export is used, because the depth and minutes are already in the files. The export writes `IBL5.plr`, `IBL5.plb`, and `IBL5.trn`. Every other league file stays JSB's own. The .trn export starts from JSB's own `IBL5.trn` and keeps every record in it byte-identical. It appends the site's trades for the season that the file does not hold yet, and raises the header count. Each new record carries the day after the last sim as its date. The export matches trades on season and items, in any order. It skips a site trade only when the file holds at least as many matching records as the site has matching trades. So running it twice adds nothing the second time, and a player traded to the same team twice in one season gets both trades. The 2026-11-16 VM acceptance run passed. A 2026-11-17 VM run settled F7 and F8 below.
+
+## Offseason export
+
+Run this after free agency closes. It is separate from the in-season export above.
+
+1. Log in as an admin, open `/ibl5/scripts/jsbExport.php`, and click Run Offseason Export.
+2. Copy `IBL5_export.plr` and `IBL5_export.lge` over the league's `IBL5.plr` and `IBL5.lge` in JSB. Try the test VM first (A-Jay@192.168.64.3). Never use .2.
+3. In JSB run Progress, then Camp, then Finalize Team Rosters, then Hall of Fame Selections, then End Training Camp. Then Cancel the Auto Scheduler.
+4. Do not run `ibl5/scripts/plrAdvanceYearsOfExperience.php`, `ibl5/scripts/plrAdvanceBirdYears.php`, or `ibl5/scripts/plrDropUnsignedFreeAgentsToWaivers.php`. Camp already adds the experience year, adds the Bird year, and drops unsigned players to tid 0. Running a script as well counts the step twice.
+
+The offseason export writes:
+
+- New rows for rookies, each with a Calculate Stats line.
+- The free agent moves.
+- The 5 `.lge` bytes that gate Camp.
+
+Known approximations:
+
+- The personality digits and the Phase 1 `varying_offsets.txt` bytes are copied from Tony Jackson's template row.
+- PLB is skipped.
+- The offseason checklist step is documented here only. No page or script tracks it.
 
 ## Teams without a site chart
 

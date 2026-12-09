@@ -21,6 +21,7 @@
 #   manual >= 1 AND impl_model absent                        -> VIOLATION (unchanged)
 #   manual >= 1 AND opus-tier                                -> ok (manual_judge optional)
 #   manual == 0 AND manual_judge: opus                       -> VIOLATION (nothing to judge)
+#   (that check also fails when every Truly-manual row sits inside a fence)
 #   manual == 0 AND impl_model absent                        -> VIOLATION (unchanged)
 #   manual == 0 AND impl_model sonnet|opus                   -> ok (unchanged)
 #
@@ -194,7 +195,26 @@ if [ "$MANUAL_COUNT" -ge 1 ] && [ "$TIER" = "sonnet-tier" ] && [ "$JUDGE_RAW" !=
     exit 1
 fi
 
-if [ "$MANUAL_COUNT" -eq 0 ] && [ "$JUDGE_RAW" = "opus" ]; then
+# fence-aware: only this count skips rows inside a ``` or ~~~ fence. A fenced
+# Truly-manual row is an example, so it gives the Opus judge nothing to judge.
+# The forbid checks keep the fence-blind ROW_RECORDS read.
+MANUAL_COUNT_UNFENCED=$(awk '
+    {
+        line = $0; sub(/^[ \t]*/, "", line)
+        c = substr(line, 1, 1); m = 0
+        if (c == "`" || c == "~") { while (substr(line, m + 1, 1) == c) m++ }
+        if (inf) {
+            if (m >= 3 && c == fch && m >= flen && substr(line, m + 1) ~ /^[ \t]*$/) inf = 0
+            next
+        }
+        if (m >= 3) { inf = 1; flen = m; fch = c; inm = 0; next }
+    }
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: fenced lines were skipped above
+    inm && !/^[[:space:]]*\|/ { inm = 0 }
+    inm && tolower($0) ~ /truly[- ]manual/ { n++ }
+    END { print n + 0 }
+' "$PLAN_FILE")
+if { [ "$MANUAL_COUNT" -eq 0 ] || [ "$MANUAL_COUNT_UNFENCED" -eq 0 ]; } && [ "$JUDGE_RAW" = "opus" ]; then
     echo "manual_judge: opus needs at least one Truly-manual row"
     exit 1
 fi

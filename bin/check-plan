@@ -489,8 +489,10 @@ SEEN_FILE="$(mktemp)"
 GATE8_SEEN="$(mktemp)"
 GATEP_SEEN="$(mktemp)"
 GATEP_BODY="$(mktemp)"
+GATEP_BODY_BT="$(mktemp)"
 GATEP_MATRIX="$(mktemp)"
-trap 'rm -f "$VIOL_FILE" "$WARN_FILE" "$MATRIX_FILE" "$SEEN_FILE" "$GATE8_SEEN" "$GATEP_SEEN" "$GATEP_BODY" "$GATEP_MATRIX"' EXIT
+GATEP_MATRIX_TL="$(mktemp)"
+trap 'rm -f "$VIOL_FILE" "$WARN_FILE" "$MATRIX_FILE" "$SEEN_FILE" "$GATE8_SEEN" "$GATEP_SEEN" "$GATEP_BODY" "$GATEP_BODY_BT" "$GATEP_MATRIX" "$GATEP_MATRIX_TL"' EXIT
 
 viol() { printf '%s\n' "$1" >> "$VIOL_FILE"; }
 warn() { printf '%s\n' "$1" >> "$WARN_FILE"; }
@@ -645,33 +647,52 @@ awk '
 # see rows that sit inside a fenced fixture block, because a fence-blind read
 # makes a plan that DOCUMENTS a marker read as CARRYING it, and lets a fixture's
 # matrix row clear a real declared artifact. Built once, here, because gate X
-# (below) runs before gate P. Fence logic is gate T's, verbatim: a closing fence
-# is backticks-only AND at least as long as the opener.
-awk '
-    function fence_ticks(s,   t) {
-        if (match(s, /^[ \t]*`+/)) {
-            t = substr(s, RSTART, RLENGTH); gsub(/[^`]/, "", t); return length(t)
+# (below) runs before gate P. Fence logic is gate T's closer rule plus ~~~ fences:
+# a closing fence is a bare run of the opener's character, at least as long as
+# the opener. _FENCE_STRIP_AWK is the one copy; tilde=0 reproduces gate T's
+# backtick-only walk byte for byte.
+_FENCE_STRIP_AWK='
+    function fence_run(s,   t) {
+        run_char = ""
+        if (match(s, /^[ \t]*`+/) || (tilde && match(s, /^[ \t]*~+/))) {
+            t = substr(s, RSTART, RLENGTH); gsub(/[ \t]/, "", t)
+            run_char = substr(t, 1, 1); return length(t)
         }
         return 0
     }
-    BEGIN { in_fence = 0; fence_len = 0 }
+    BEGIN { in_fence = 0; fence_len = 0; open_char = "" }
     {
-        n = fence_ticks($0)
-        # A closing fence is backticks-only AND at least as long as the opener.
-        if (in_fence) { if (n >= fence_len && $0 ~ /^[ \t]*`+[ \t]*$/) { in_fence = 0; fence_len = 0 }; next }
-        if (n >= 3)   { in_fence = 1; fence_len = n; next }
+        n = fence_run($0)
+        if (in_fence) {
+            if (run_char == open_char && n >= fence_len && $0 ~ /^[ \t]*(`+|~+)[ \t]*$/) { in_fence = 0; fence_len = 0; open_char = "" }
+            next
+        }
+        if (n >= 3) { in_fence = 1; fence_len = n; open_char = run_char; next }
         print
     }
-' "$PLAN_FILE" > "$GATEP_BODY"
+'
+# fence-aware: gate P must not let a row fenced by ``` or ~~~ clear a real artifact.
+awk -v tilde=1 "$_FENCE_STRIP_AWK" "$PLAN_FILE" > "$GATEP_BODY"
+# fence-blind-ok: ~~~ stays visible to forbid reads; hiding a tilde-fenced row there would let a failing plan pass.
+awk -v tilde=0 "$_FENCE_STRIP_AWK" "$PLAN_FILE" > "$GATEP_BODY_BT"
 
 # [P]'s own matrix parse — same shape as :201-205 but over the fence-stripped
 # body. NOT $MATRIX_FILE, which is built from the raw file and would let a
 # fenced fixture row clear a real artifact.
 awk '
-    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: reads $GATEP_BODY, stripped by the gate T fence walk above
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: reads $GATEP_BODY_BT, stripped by the gate T fence walk above
     inm && /^[[:space:]]*\|/ { print; next }
     inm && !/^[[:space:]]*\|/ { inm=0 }
-' "$GATEP_BODY" > "$GATEP_MATRIX"
+' "$GATEP_BODY_BT" > "$GATEP_MATRIX"
+
+# Gate P's clearance read only: the same parse over the ~~~-aware body, so a
+# tilde-fenced example row cannot clear a declared artifact. Every other gate
+# reads $GATEP_MATRIX above, which keeps the backtick-only walk.
+awk '
+    /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm=1; next }  # fence-aware: reads $GATEP_BODY, stripped of ``` and ~~~ fences
+    inm && /^[[:space:]]*\|/ { print; next }
+    inm && !/^[[:space:]]*\|/ { inm=0 }
+' "$GATEP_BODY" > "$GATEP_MATRIX_TL"
 
 # Gate 1 (fence half): the header grep above reads the raw file, so a plan whose
 # every matrix row sits inside a code fence, or below an unclosed fence, passed
@@ -690,13 +711,13 @@ fi
 # found by name (test file / location / command), as gate B does, so a How
 # column before it stays legal, and a trailing PR column never matches. Only a
 # line holding a "What to verify" header cell is a matrix header. Reads the
-# fence-stripped $GATEP_BODY, so a fenced example table never fires.
+# fence-stripped $GATEP_BODY_BT, so a fenced example table never fires.
 while IFS= read -r hcviol; do
     [ -n "$hcviol" ] && viol "$hcviol"
 done < <(awk '
     BEGIN {
         FS = "|"
-        MATRIXRE = "[|][[:space:]]*[Ww]hat to verify[[:space:]]*[|]"  # fence-aware: gate HC reads the fence-stripped $GATEP_BODY
+        MATRIXRE = "[|][[:space:]]*[Ww]hat to verify[[:space:]]*[|]"  # fence-aware: gate HC reads the fence-stripped $GATEP_BODY_BT
         LOCRE = "test file|location|command"
         HOWRE = "^how([^a-z]|$)"
     }
@@ -716,14 +737,20 @@ done < <(awk '
             }
         }
     }
-' "$GATEP_BODY")  # [HC] reads the fence-stripped body
+' "$GATEP_BODY_BT")  # [HC] reads the fence-stripped body
 
 # The isolation awk consumes the header row, but gate V needs its column count to
 # tell an escaped pipe from a raw one. Grab it separately; 0 means "unknown, skip
 # that sub-check". A legal trailing `| PR |` column simply raises the number.
-# fence-aware: reads $GATEP_BODY, the fence-stripped body, so a fenced example header never sets the width
-_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
+# fence-blind-ok: the raw first header is the upper bound; the fenced-body probe below can only lower it
+_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || true)
 _mhdr_t="${_mhdr_line//[!|]/}"; MHDR_PIPES=${#_mhdr_t}
+# fence-aware: prefer the first header outside a ``` or ~~~ fence, but only when
+# it is narrower than the raw first header, so the probe can only tighten.
+# fence-aware: reads $GATEP_BODY, stripped of ``` and ~~~ fences
+_mhdr_body_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
+_mhdr_bt="${_mhdr_body_line//[!|]/}"
+if [ "${#_mhdr_bt}" -gt 0 ] && [ "${#_mhdr_bt}" -lt "$MHDR_PIPES" ]; then MHDR_PIPES=${#_mhdr_bt}; fi
 [ -n "$MHDR_PIPES" ] || MHDR_PIPES=0
 _v_mainhost_esc=0; grep -qF 'documents main.localhost gate' "$PLAN_FILE" && _v_mainhost_esc=1
 
@@ -1055,7 +1082,7 @@ if [ "$FM_HOLD" -eq 1 ]; then # [H] hold_trigger gate
             if [ -n "$ht_other" ]; then
                 viol "[H] hold_trigger trace-pinned must be the only token"
             fi
-            if ! grep -qF -- "harness.trace_pinned check" "$GATEP_BODY"; then
+            if ! grep -qF -- "harness.trace_pinned check" "$GATEP_BODY_BT"; then
                 viol "[H] hold_trigger trace-pinned needs a step running harness.trace_pinned check"
             fi
         fi
@@ -1233,7 +1260,7 @@ elif [ "$XM_RC" -eq 0 ]; then
             viol "[XM] row ${_xm_row}: check references a /tmp/ path; use a repo path so the check exists at gate time: ${_xm_check}"
         fi
     done < "$XM_REC"
-    if grep -qE '^## Executable Mutations[[:space:]]*$' "$GATEP_BODY"; then
+    if grep -qE '^## Executable Mutations[[:space:]]*$' "$GATEP_BODY_BT"; then
         while IFS= read -r row; do
             matrix_split "$row" || continue
             [ "$MC_NUM" != "#" ] || continue
@@ -1603,7 +1630,7 @@ done < <(awk -v cues="$FWD_REF_CUES" '
 # Measured on the 260-plan corpus: fires on exactly 1 plan (1/260 = 0.4%).
 CF_SECTION="$(cf_section "$PLAN_FILE")"
 if cf_fence_unbalanced "$PLAN_FILE"; then
-    viol "[F] unclosed code fence — every heading below it is swallowed, so a ## Critical Files section under it parses to zero entries and post-plan's Phase 5.0 conformance check silently covers nothing. A closing fence must be at least as long as its opener: a 4-backtick block closes on 4 backticks, not 3."
+    viol "[F] unclosed code fence — every heading below it is swallowed, so a ## Critical Files section under it parses to zero entries and post-plan's Phase 5.0 conformance check silently covers nothing. A closing fence must be at least as long as its opener: a 4-backtick block closes on 4 backticks, not 3. The closer must also be bare (no info string after it) and use the opener's character, \`\`\` or ~~~."
 elif [ -n "$(printf '%s' "$CF_SECTION" | tr -d '[:space:]')" ]; then
     if cf_table_detected "$CF_SECTION"; then
         viol "[F] ## Critical Files section uses table format — use list form: - \`path\` (annotation)"
@@ -1829,7 +1856,7 @@ _ro_phase_lines="$(awk '
     /^##[[:space:]]+(Phase|Step)[[:space:]]*[0-9]/ { inp = 1; next }
     /^##[[:space:]]/ { inp = 0 }
     inp { print }
-' "$GATEP_BODY")"
+' "$GATEP_BODY_BT")"
 _ro_cf_lines="$(cf_section_named "$PLAN_FILE" "Critical Files")"
 _ro_edit_verbs='(edit|extend|modify|modif|update|rewrite|change|append|insert|replace|add|create|write|delete|remove|rename)'
 # Check 7a phrase list, lowercase, matched against a lowercased line. A bare
@@ -1839,7 +1866,7 @@ _ro_runonly_re='unedited|un-edited|never (be )?(edited|modified|touched|changed)
 # and, with every code span removed, carries a run-only phrase.
 _ro_says_run_only() {
     local cite
-    cite="$(grep -F -- "\`${1}\`" "$GATEP_BODY" || true)"
+    cite="$(grep -F -- "\`${1}\`" "$GATEP_BODY_BT" || true)"
     [ -n "$cite" ] || return 1
     cite="$(sed 's/`[^`]*`//g' <<< "$cite" | tr '[:upper:]' '[:lower:]')"
     grep -qE -- "$_ro_runonly_re" <<< "$cite"
@@ -2380,7 +2407,7 @@ fi
 # from a `## Phase N:` / `## Step N:` body (planfile.parse_phases) and honors it only
 # with a reason of NO_DIFF_MIN_REASON (15) characters or more; anything else is a silent
 # no-op that holds arming condition (3) after implementation. Reads the fence-stripped
-# $GATEP_BODY, so a fenced example never counts; a code-span mention never starts the
+# $GATEP_BODY_BT, so a fenced example never counts; a code-span mention never starts the
 # line, so it never matches. Case-sensitive, like the harness.
 # ---------------------------------------------------------------------------
 _nd_in_phase=0
@@ -2443,7 +2470,7 @@ while IFS= read -r line; do
         viol "[ND] **No diff:** reason is under 15 characters — say what the phase delivers instead of a diff (issue closed, plan queued, post-merge step): ${line}"
     else _nda_marked=1  # honoured: mirrors NO_DIFF_MIN_REASON
     fi
-done < "$GATEP_BODY"
+done < "$GATEP_BODY_BT"
 _nda_close
 while IFS=$'\t' read -r _k _n _t; do
     [ -n "$_k" ] || continue
@@ -3004,19 +3031,20 @@ fi
 # only; the only clears are an exercising matrix row and a line-anchored
 # pre-prod-exception: marker.
 
-# $GATEP_BODY / $GATEP_MATRIX are built once, next to $MATRIX_FILE above (shared with gate X).
+# $GATEP_BODY_BT / $GATEP_MATRIX are built once, next to $MATRIX_FILE above (shared with gate X).
+# Only the clearance greps below read $GATEP_MATRIX_TL, the ~~~-aware matrix.
 
 # Marker: line-anchored HTML-comment form ONLY (see header) — a bare grep -qF
 # would be cleared by any plan that merely quotes the token in prose.
 GATEP_MARKER=0
-if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY"; then
+if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY_BT"; then
     GATEP_MARKER=1
 fi
 
 # A declared exception must carry its recorded rationale (mirrors gate H:
 # PRESENCE only; whether the slice is genuinely intrinsic is Step 4.5 judgment).
 if [ "$GATEP_MARKER" -eq 1 ] \
-   && ! grep -qiE '^##[[:space:]]+Pre-prod Exception Justification[[:space:]]*$' "$GATEP_BODY"; then
+   && ! grep -qiE '^##[[:space:]]+Pre-prod Exception Justification[[:space:]]*$' "$GATEP_BODY_BT"; then
     viol "[P] plan carries a pre-prod-exception: marker but has no '## Pre-prod Exception Justification' section (/plan Step 4 gate 16 — name the intrinsic slice: scheduling, reachability, or credential)"
 fi
 
@@ -3044,7 +3072,7 @@ gatep_declared_tokens() {
             /^## Critical Files/ { in_cf=1; next }
             /^## /               { in_cf=0 }
             in_cf && /^- `[^`]+`/ { print }
-        ' "$GATEP_BODY" \
+        ' "$GATEP_BODY_BT" \
         | while IFS= read -r gatep_bullet; do
             gatep_path=$(printf '%s\n' "$gatep_bullet" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
             [ -n "$gatep_path" ] || continue
@@ -3053,7 +3081,7 @@ gatep_declared_tokens() {
             printf '%s\n' "$gatep_path"
         done
         # shellcheck disable=SC2016  # backticks are literal markdown-span delimiters
-        grep -E '^[[:space:]]*\|' "$GATEP_BODY" \
+        grep -E '^[[:space:]]*\|' "$GATEP_BODY_BT" \
             | grep -E '([Cc]reate|[Nn]ew file|[Aa]dd(s|ing)? (a )?new|[Ii]ntroduce|[Ss]caffold)' \
             | grep -oE '`[^`]+`' | sed -E 's/^`//; s/`$//'
     } | grep -E '^(bin/[A-Za-z0-9._-]*-(tick|cron-setup)|[A-Za-z0-9._/-]+\.plist)$' \
@@ -3070,13 +3098,13 @@ if [ "$GATEP_MARKER" -eq 0 ] && [ -s "$GATEP_MATRIX" ]; then
         printf '%s\n' "$gatep_token" >> "$GATEP_SEEN"
         gatep_esc=$(printf '%s' "$gatep_token" | sed 's/[.[\*^$]/\\&/g')
         # Clear 1a: a row invokes the artifact directly -- `<path> --flag`.
-        if grep -qE "(^|[^A-Za-z0-9._/-])${gatep_esc}[[:space:]]+--[a-z]" "$GATEP_MATRIX"; then
+        if grep -qE "(^|[^A-Za-z0-9._/-])${gatep_esc}[[:space:]]+--[a-z]" "$GATEP_MATRIX_TL"; then
             continue
         fi
         # Clear 1b: a row names the artifact (word-bounded, FULL path) AND that
         # same row carries a pre-prod environment word. The conjunction is what
         # stops a `shellcheck <path>` lint row from clearing (MUST-HIT #1500).
-        if grep -E "(^|[^A-Za-z0-9._/-])${gatep_esc}([^A-Za-z0-9._-]|$)" "$GATEP_MATRIX" \
+        if grep -E "(^|[^A-Za-z0-9._/-])${gatep_esc}([^A-Za-z0-9._-]|$)" "$GATEP_MATRIX_TL" \
            | grep -qE '(--dry-run|--once|--sim=|workflow_dispatch|(^|[^A-Za-z])(CI|worktree|localhost|deploy-rehearsal)([^A-Za-z]|$))'; then
             continue
         fi

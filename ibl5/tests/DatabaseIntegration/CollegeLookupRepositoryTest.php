@@ -103,7 +103,7 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertTrue($this->repo->storeSuggestion($id, ['college' => 'Duke', 'confidence' => 'high', 'source_url' => null]));
 
         $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Store Prospect'");
-        self::assertSame('', $row['college']);
+        self::assertSame('', $row['college'], 'storeSuggestion must leave ibl_draft_class.college blank until approve');
     }
 
     public function testApproveRejectsInvalidCollegeWithoutWrite(): void

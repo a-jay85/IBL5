@@ -117,7 +117,7 @@ func isASG(gt bundle.GameType) bool {
 //     baseline), anti-home otherwise.
 //
 // Net foul effect: leg B (±delta on the ~3.35 base, ~6%) DOMINATES leg C (±delta on
-// the ~1.09 factor, sub-1%) by ~an order of magnitude (measured ≈9.5×, the defQ cap
+// the coupling factor, sub-1%) by ~an order of magnitude (measured ≈6.5×, the defQ cap
 // keeps leg C bounded), so the foul bucket nets ANTI-home (home draws slightly FEWER
 // fouls, ratio ~0.91) regardless of leg C's sign. This is NOT a bug — the home MARGIN
 // is a SCORING phenomenon carried by legs A/D, not a foul-drawing one; the real .sco

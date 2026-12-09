@@ -10,8 +10,9 @@ import (
 )
 
 // pl0011Locals is the selector's frame as the capture saw it at one
-// FUN_005c6100 call. Tov44 holds an integer slot that the capture tool read as
-// a double: its low 32 bits are the ball handler's code-5 gate rating.
+// FUN_005c6100 call. Tov44 is the ball handler's code-5 gate rating, an
+// integer slot. Newer captures write it as a plain integer. Older captures
+// read the slot as a double, which left the rating in its low 32 bits.
 type pl0011Locals struct {
 	W2pt   float64 `json:"w2pt_ac"`
 	W3pt   float64 `json:"w3pt_8c"`
@@ -26,6 +27,16 @@ type pl0011Call struct {
 	A0     int64        `json:"a0"`
 	A1     int64        `json:"a1"`
 	Locals pl0011Locals `json:"locals"`
+}
+
+// gateRating returns the code-5 gate rating from Tov44 in either capture form.
+// A whole number is the rating itself. Anything else is the old double read of
+// the integer slot, whose low 32 bits hold the rating.
+func (l pl0011Locals) gateRating() int {
+	if l.Tov44 == math.Trunc(l.Tov44) {
+		return int(l.Tov44)
+	}
+	return int(int32(uint32(math.Float64bits(l.Tov44))))
 }
 
 // arg rebuilds the call's double argument from its two stack words.
@@ -156,7 +167,7 @@ func TestTracePinnedPl0011PlayOutcome(t *testing.T) {
 			threePtWeight:  w.W3pt,
 			foulWeight:     w.AndOne,
 			turnoverWeight: w.Foul,
-			overrideRating: int(int32(uint32(math.Float64bits(w.Tov44)))),
+			overrideRating: w.gateRating(),
 			overrideArmed:  in.Eng171D0 > 0,
 		}
 		// The roll frame already holds the shot-clock rescaled code-4 weight, so

@@ -106,8 +106,11 @@ func TestTracePinnedPl0025RetainedFoul(t *testing.T) {
 // that a below-bonus foul returns possRetained with the foul as the last event
 // and the substitution sweep as the last draw. No trip runs after it.
 func TestPl0025RetainedFoulEndsPossession(t *testing.T) {
+	// The fixture's code-3 slice of the roll is narrow, so a retained foul is
+	// rare (one in 10000 seeds at the pl-0011 foul weights). Check every seed
+	// up to 2000, then keep going only until the first retained foul.
 	seen := 0
-	for seed := uint64(1); seed <= 2000; seed++ {
+	for seed := uint64(1); seed <= 20000 && (seen == 0 || seed <= 2000); seed++ {
 		offense, defense := noTransitionTeams()
 		gs := withLiveSweep(&gameState{rng: seededReplay(t, seed), period: 1, clock: 500}, offense, defense)
 		outcome := possession(gs, offense, defense, 0, possNormal)

@@ -127,10 +127,11 @@ const (
 	// foulDivisorTeamDefCoef = 5/6 (_DAT_0066d3a0 = 0.8333, PE 0x66D3A0, J6 line 95),
 	// the coefficient on the league-STL BASELINE subtracted from defQ in the faithful
 	// coupling factor = 1 + (defQ − foulDivisorTeamDefCoef·defQualityCapTeamMult·
-	// leagueSTL48)/offQ (verbatim :97163). Corrected 2026-07-11 (C1): J6 §5's inline
+	// stealCapLeagueSTL48)/offQ (verbatim :97163). It is the full double 5/6:
+	// pl-0011 pins w4 to the last bit. Corrected 2026-07-11 (C1): J6 §5's inline
 	// paraphrase "1 − defQ·(5/6)/offQ" was a mis-transcription — the decompile at
 	// :97163 is INCREASING in defQ and league-baselined, not a decreasing raw ratio.
-	foulDivisorTeamDefCoef = 0.8333333333
+	foulDivisorTeamDefCoef = 0.8333333333333333
 
 	// andOneBucketFloor is the verbatim JSB and-one floor (0.03). Ensures the
 	// and-one path cannot be zeroed by a negative matchup quality. Unchanged from
@@ -410,7 +411,9 @@ func bucket3E88(in bucket3Inputs) (float64, bool) {
 	// _DAT_0066d318 (branchBTeamScale), _DAT_00669e78 (dat669e78)
 	dVar7 := in.lineupSum3 * branchBTeamScale / ((in.league.fta + in.league.fga + in.league.tov) * dat669e78)
 	// _DAT_00669e78 (dat669e78), _DAT_00669ea0 (defQualityCapTeamMult)
-	v := bucket3Clamp(in.defDF0*dat669e78*dVar7, in.league.pf*dat669e78*dVar7*defQualityCapTeamMult)
+	// Each product is rounded on its own: bucket3Clamp adds ±1.0 to the anchor,
+	// and arm64 would fuse that add with the last multiply (pl-0011 pins it).
+	v := bucket3Clamp(float64(in.defDF0*dat669e78*dVar7), float64(in.league.pf*dat669e78*dVar7*defQualityCapTeamMult))
 	return (v / in.lineupD78) * in.bhD78 * bucket3E88Initial(in.energy), true
 }
 
@@ -497,85 +500,47 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 	return max(andOneBucketRaw(mq, bh)+hcaScaled, andOneBucketFloor)
 }
 
-// foulBucketWeight is the faithful JSB 5.60 foul bucket: a symmetric two-arm BASE
-// plus the small ±0.2 half-court HCA legs (jsb560_decompiled.c:97116-97173, J15
-// Phase 5 2026-07-11). It takes the ball handler, the offense AND defense lineups,
-// and the per-team hca delta (±0.2 home/away, 0 for ASG/transition):
-//
-//	base    = (2.0 − bh.fatigue) · tovRate(bh) − s·hca             // :97126/:97160 leg B, DETERMINISTIC, RAW hca
-//	defQ    = Σ_{5 defenders} STL/MIN×44 (capped)                  // defQuality (teamquality.go)
-//	offQ    = Σ_{offense} (TOV/MIN×48 − s·hca)                     // offQualityWithHCA, leg C, RAW hca
-//	factor  = 1 + (defQ − foulDivisorTeamDefCoef·defQualityCapTeamMult·leagueSTL48)/offQ  // :97163
-//	w       = base · factor · (1 − mq/(4·leagueTOV48))             // :97163 coupling, :97164 shrink
-//	if w <= 0 { w = rng.Float64()·foulFloor }                      // :97170 floor redraw ONLY
-//	return w
-//
-// HCA legs B/C use the RAW hca (±0.2) — offQ/base are on the faithful CEngine TOV48
-// basis (do NOT apply hcaSite2BasisScale, which is for the O(10s) 2pt bucket). Net
-// foul is anti-home: leg B (base −hca, ~6% of the ~3.35 base) dominates leg C (offQ
-// −hca, a sub-1% shift on the ~1.09 factor) by ~an order of magnitude (measured ≈9.5×,
-// TestBucketWeights_FoulBucketHCALegs_DecompilePin), so home draws slightly FEWER
-// fouls (ratio ~0.91). leg C's own sign is conditional on sign(defQ − baseline) — it
-// is pro-home only for a strong-steal defense — but the defQ cap bounds it far below
-// leg B, so the net is anti-home either way. The home MARGIN is carried by the SCORING
-// leg (and-one leg D — possession.go), not by fouls. The BASE
-// two-arm structure is side-symmetric (Fable-confirmed,
-// superseding the ADR-0082 home-deterministic/away-stochastic stand-in); only the
-// small ±0.2 delta is home/away-dependent.
-//
-// The base is DETERMINISTIC (no rng) — the old `U[0, foulFloor)` base was WRONG
-// (C2); that draw is now used ONLY by the ≤0 floor-redraw guard below. The coupling
-// factor is INCREASING in defQ (a steal-gambling defense fouls MORE, league-
-// baselined against foulDivisorTeamDefCoef·defQualityCapTeamMult·leagueSTL48 ≈
-// 7.6417) — the old "1 − defQ·(5/6)/offQ" (decreasing, no baseline) was WRONG (C1).
-// The `w <= 0 → redraw` guard stays LIVE and REACHABLE, symmetrically: a weak
-// coupling (defQ far below baseline relative to offQ) can drive w ≤ 0 on EITHER
-// side. offQ > 0 always (floor1 floors TVR at 1, small hca), so the divide is
-// guarded; a defensive guard on offQ ≤ 0 returns base only (no factor applied).
-//
-// The :97164 net-advantage shrink (J18 item 6, ported 2026-07-12) multiplies the
-// coupled weight by 1 − mq/(4·leagueTOV48) before the ≤0 redraw check, on both
-// param_5 (home/away) paths. Its 5.60 operand is param_6 = FUN_004e3860's return
-// (pinned at the :93276-93293 call site: fVar22 → dVar1 → the double arg slot),
-// which is matchupQuality — NOT the ODPT netAdvantage, whose O(10s) scale would
-// blow past the 4·leagueTOV48 = 13.4126 redraw threshold every possession.
-// matchupQuality's Phase 3 sum over the ball handler's lineup is live (pinned to
-// capture pl-0016); its Phase 4 accumulator still adds 0 (matchup.go). The
-// redraw threshold (mq > 13.4126, J16 §4) stays out of reach for realistic
-// rosters, as in 5.60.
+// foulBucketWeight is the faithful JSB 5.60 foul bucket (outcome code 4). It
+// takes the ball handler, the offense AND defense lineups, and the per-team hca
+// delta (±0.2 home/away, 0 for ASG/transition). foulBucketWeightDefQ holds the
+// body; this wrapper supplies the static defQuality sum and leagueTOV48.
 func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64, r *rng.RNG) float64 {
 	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, leagueTOV48, r)
 }
 
 // foulBucketWeightDefQ is foulBucketWeight with defQ supplied by the caller,
 // so it holds the FUN_004e3860 foul-bucket body and its floor redraw. The live
-// outcome step passes liveDefMatchupQuality's value.
+// outcome step passes liveDefMatchupQuality's value. The steps run in
+// JSB's order, pinned bit-for-bit to capture pl-0011
+// (TestTracePinnedPl0011Weights):
+//
+//	w = (2.0 − e88)·tovRate(bh)                  // e88 = bucket3E88Initial(energy), unclamped below
+//	w = w − hca                                  // raw ±0.2
+//	w = (w/offQ)·(defQ − 5·STL48·5/6) + w        // offQ = offQualityWithHCA, STL48 = stealCapLeagueSTL48
+//	w = w − (mq·0.25 / (5·tov48·0.2))·w          // net-advantage shrink
+//	if w <= 0 { w = U[0, foulFloor) }            // floor redraw
+//
+// The coupling grows with defQ: a steal-gambling defense draws more fouls. The
+// base uses the unclamped fatigue, so a handler below zero energy gets a base
+// above 1·tovRate. offQ > 0 always (floor1 floors TVR at 1 and hca is small),
+// so the divide guard only protects a degenerate lineup.
 func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq, tov48 float64, r *rng.RNG) float64 {
-	// leg B (site-2 e80, decompile :97160): the foul BASE is reduced by the RAW s·hca
-	// BEFORE the coupling factor. Home (hca>0) → smaller base → home draws FEWER fouls
-	// (anti-home). RAW, not scaled: the base is on the faithful CEngine TOV48 basis.
-	base := (foulBaseFatigueRef-bh.fatigue)*tovRate(bh) - hca
-	// leg C (site-3 offQ, decompile :97159): each offensive player's offQ term loses
-	// the RAW s·hca. Home → smaller offQ → factor moves off 1 toward sign(defQ−baseline)
-	// (pro-home only for a strong-steal defense). leg B dominates leg C by ~an order of
-	// magnitude, so the net is anti-home (ratio ~0.91) regardless of leg C's sign.
-	offQ := offQualityWithHCA(offense, hca)
-	// :97164 net-advantage shrink (J18 item 6): straight-line in 5.60, so it applies
-	// on the defensive offQ ≤ 0 path too. tov48 is the league TOV/48 the
-	// bucket-3 chain reads (bucket3League.tov).
-	shrink := 1.0 - mq/(4.0*tov48)
-	// offQ ≤ 0 is a divide-by-zero guard (unreachable: floor1 ⇒ offQ > 0): base
-	// only, no factor, no redraw. Otherwise base takes the coupling factor, and
-	// a non-positive weight redraws. Both paths share the one unscaled return.
-	if offQ > 0 {
-		baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
-		base *= 1.0 + (defQ-baseline)/offQ // × factor (:97163)
-		if base*shrink <= 0 {
-			// faithful floor redraw (:97170) — reachable symmetrically.
-			return r.Float64() * foulFloor
-		}
+	// Every product is rounded on its own (float64(...)) so arm64 cannot fuse
+	// it with the add or subtract that follows; pl-0011 pins each bit.
+	w := float64((foulBaseFatigueRef-bucket3E88Initial(float64(bh.energy)))*tovRate(bh)) - hca
+	if offQ := offQualityWithHCA(offense, hca); offQ > 0 {
+		// stl is a float64 variable so the 5·STL48 product rounds at run time, as
+		// in JSB. A constant expression would fold exactly and miss by one ulp.
+		stl := stealCapLeagueSTL48
+		baseline := float64(float64(stl*defQualityCapTeamMult) * foulDivisorTeamDefCoef)
+		w = float64((w/offQ)*(defQ-baseline)) + w
 	}
-	return base * shrink
+	tovScale := float64(tov48*defQualityCapTeamMult) * branchBTeamScale
+	w -= float64((mq * d90MakeShareQuarter / tovScale) * w)
+	if w <= 0 {
+		return r.Float64() * foulFloor
+	}
+	return w
 }
 
 // playerComposites is the per-player composite block that FUN_004cfa50 builds

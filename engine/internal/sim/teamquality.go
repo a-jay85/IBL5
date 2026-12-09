@@ -22,7 +22,7 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 //     direction of sign(defQ − baseline): leg C is pro-home only for a strong-steal
 //     defense (defQ > baseline), anti-home otherwise. This is the SECONDARY foul leg;
 //     the defQ cap bounds |leg C| far below leg B (foul base −hca, bucketweights.go),
-//     which dominates it by ~an order of magnitude (measured ≈9.5× on the default
+//     which dominates it by ~an order of magnitude (measured ≈6.5× on the default
 //     fixture, TestBucketWeights_FoulBucketHCALegs_DecompilePin), so the NET foul
 //     bucket is anti-home (ratio ~0.91) regardless of leg C's sign. offQuality (no-hca)
 //     is the transition/symmetric case; offQualityWithHCA is the half-court live path.
@@ -43,12 +43,9 @@ const (
 
 	// leagueSTL48 is the real 5.60 league per-48 steal mean. J does not pin it (J16
 	// pins only TOV); it is a documented real-basketball anchor: real STL:TOV ≈ 0.547
-	// (steals-per-48 ≈ 1.83 vs turnovers-per-48 ≈ 3.35). The baseline is subtracted in
-	// the faithful coupling factor (foulBucketWeight, :97163): factor = 1 + (defQ −
-	// (5/6)·5·leagueSTL48)/offQ, which at a balanced matchup ≈ 1.091 (AMPLIFIES, not
-	// shrinks). Its ABSOLUTE value is not load-bearing (the cap below rarely binds; the
-	// RATIO drives the factor offset; the level is foulBucketWeight's unscaled return) — the STL:TOV ratio
-	// is the grounded input.
+	// (steals-per-48 ≈ 1.83 vs turnovers-per-48 ≈ 3.35). It feeds stlRate's rating
+	// fallback and the defQuality cap. The foul coupling baseline reads the live
+	// league STL48 instead (stealCapLeagueSTL48, pinned by pl-0011).
 	leagueSTL48 = 1.834
 
 	// ratingRefScale (50 = 0-99 rating mid-scale) anchors the rating→per-48 stand-in

@@ -65,8 +65,10 @@ func pl0007Games(t *testing.T) []map[int]map[string]float64 {
 // each record to the pl-0007 game that built them. pl-0007 holds the first 7
 // games of the run. Records walk forward through those games in capture
 // order: a handler absent from the current game moves the join to the next
-// game that holds it. The records after the seventh game have no builder
-// capture, so the test checks the joined prefix and fails if it shrinks.
+// game that holds it. A record past the seventh game would have no builder
+// capture. The current capture ends inside the third game, so every record is
+// joined. The test pins the record count and the game the join ends in, and
+// fails if either moves.
 func TestTracePinnedPl0011LiveTwoPtWeight(t *testing.T) {
 	games := pl0007Games(t)
 	c := jsbtrace.MustLoad(t, "pl-0011.jsonl")
@@ -101,13 +103,13 @@ func TestTracePinnedPl0011LiveTwoPtWeight(t *testing.T) {
 		}
 		checked++
 	}
-	// The 7 pl-0007 games cover the first 1784 pl-0011 records.
-	const wantChecked = 1784
+	// The first 3 pl-0007 games cover all 777 pl-0011 records.
+	const wantChecked, wantLastGame = 777, 2
 	if checked != wantChecked {
 		t.Fatalf("checked %d records, want %d (the join to pl-0007 changed)", checked, wantChecked)
 	}
-	if g != len(games) {
-		t.Fatalf("join stopped at pl-0007 game %d of %d", g, len(games))
+	if g != wantLastGame {
+		t.Fatalf("join ended at pl-0007 game %d of %d, want game %d", g, len(games), wantLastGame)
 	}
 	t.Logf("checked the live 2pt weight on %d of %d records", checked, len(c.Records))
 }

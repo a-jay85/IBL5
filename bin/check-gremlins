@@ -137,8 +137,10 @@ def check_report(mode, reports, dry_reports, added, entries):
 
 
 def _fail(errors):
+    # Findings go to stdout so a caller can grep them (plan row 20 pipes
+    # report output into grep); usage errors still go to stderr.
     for e in errors:
-        print(e, file=sys.stderr)
+        print(e)
     return 1 if errors else 0
 
 

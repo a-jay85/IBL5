@@ -50,7 +50,7 @@ class LoginView
                     <label class="d-label" for="login-password">Password</label>
                     <div class="auth-input-wrapper">
                         <?= HtmlSanitizer::trusted($this->lockIcon()) ?>
-                        <input type="password" name="user_password" id="login-password" class="d-input w-full auth-input--with-icon" maxlength="20" required placeholder="Enter your password" autocomplete="current-password">
+                        <input type="password" name="user_password" id="login-password" class="d-input w-full auth-input--with-icon" required placeholder="Enter your password" autocomplete="current-password">
                     </div>
                 </div>
 

@@ -234,10 +234,6 @@ def test_corpus_digest_pinned_without_also_accept():
     assert re_.corpus_digest(_corpus()) == "9e2372cc67c5"
 
 
-def test_case_digest_pinned():
-    assert re_.case_digest(_corpus()["cases"][0], "bug") == "6f88e391853a"
-
-
 def test_corpus_digest_also_accept():
     base = re_.corpus_digest(_corpus())
     c = _corpus()
@@ -250,12 +246,6 @@ def test_corpus_digest_also_accept():
     c["cases"].append({**c["cases"][0], "id": "b2", "status": "unconfirmed",
                        "also_accept": [{"path": "a.php", "start": 30, "end": 30}]})
     assert re_.corpus_digest(c) == base
-
-
-def test_case_digest_ignores_also_accept():
-    case = _corpus()["cases"][0]
-    with_key = {**case, "also_accept": [{"path": "a.php", "start": 30, "end": 30}]}
-    assert re_.case_digest(with_key, "bug") == re_.case_digest(case, "bug")
 
 
 def test_accepted_ranges_and_file_only():
@@ -640,10 +630,8 @@ def test_surface_paths_cover_slim_seat(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Phase 5: miner, compare
+# Phase 5: miner
 # ---------------------------------------------------------------------------
-
-import contextlib  # noqa: E402
 
 from harness import reviewer_eval_mine as mine_  # noqa: E402
 
@@ -746,127 +734,6 @@ def test_mine_never_writes_files(tmp_path, capsys):
     assert re_.main(["mine", "clean", "--repo", str(r["root"]), "--window-days", "1"]) == 0
     assert capsys.readouterr().out.strip()
     assert _status(r["root"]) == before
-
-
-class _Runner:
-    def __init__(self, results):
-        self.results = results
-        self.calls = []
-
-    def __call__(self, path, args):
-        self.calls.append((path, list(args)))
-        return self.results[len(self.calls) - 1]
-
-
-class _Trees:
-    def __init__(self, tree):
-        self.tree = tree
-        self.entered = []
-
-    @contextlib.contextmanager
-    def __call__(self, root, sha):
-        self.entered.append(sha)
-        yield self.tree
-
-
-def _compare_repo(tmp_path):
-    r = _mk_repo(tmp_path)
-    r["tool"] = _commit(r["root"], "chore: add tool (#30)", NOW - DAY,
-                        {"bin/reviewer-eval": "#!/bin/sh\n"})
-    r["tree"] = tmp_path / "tree"
-    r["tree"].mkdir()
-    return r
-
-
-def _compare(r, runner, corpus=None, **kw):
-    out, err = io.StringIO(), io.StringIO()
-    trees = _Trees(r["tree"])
-    rc = re_.compare(r["root"], r["tool"], corpus or (r["root"] / "corpus.json"),
-                     runner=runner, make_tree=trees, out=out, err=err, **kw)
-    return rc, out.getvalue(), err.getvalue(), trees
-
-
-def test_compare_prints_block(tmp_path):
-    r = _compare_repo(tmp_path)
-    a, b = re_.format_score_line(_s(5, 1)), re_.format_score_line(_s(6, 1))
-    runner = _Runner([(0, f"noise\n{a}\n"), (0, f"noise\n{b}\n")])
-    rc, out, _err, trees = _compare(r, runner)
-    assert rc == 0
-    assert out == f"Reviewer eval before: {a}\nReviewer eval after: {b}\n"
-    assert runner.calls[0][0] == r["tree"] / "bin/reviewer-eval"
-    assert runner.calls[1][0] == r["root"] / "bin/reviewer-eval"
-    assert trees.entered == [r["tool"]]
-
-
-def test_compare_worse_notes_stderr_and_exits_0(tmp_path):
-    r = _compare_repo(tmp_path)
-    a, b = re_.format_score_line(_s(6, 1)), re_.format_score_line(_s(5, 1))
-    rc, out, err, _t = _compare(r, _Runner([(0, a), (0, b)]))
-    assert rc == 0
-    assert "reviewer-eval-regression-ok" in err
-    assert "reviewer-eval-regression-ok" not in out
-
-
-def test_compare_shared_corpus_and_cache(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    runner = _Runner([(0, line), (0, line)])
-    corpus = tmp_path / "shared" / "corpus.json"
-    cache = tmp_path / "shared" / "cache"
-    rc, _out, _err, _t = _compare(r, runner, corpus, cache_dir=cache)
-    assert rc == 0
-    (_, base_args), (_, head_args) = runner.calls
-    assert base_args == head_args
-    assert base_args == ["run", "--corpus", str(corpus.resolve()),
-                         "--cache-dir", str(cache.resolve())]
-    assert os.path.isabs(base_args[2]) and os.path.isabs(base_args[4])
-
-
-def test_compare_base_predates_tool(tmp_path):
-    r = _compare_repo(tmp_path)
-    runner = _Runner([])
-    out, err = io.StringIO(), io.StringIO()
-    trees = _Trees(r["tree"])
-    rc = re_.compare(r["root"], r["base"], r["root"] / "corpus.json",
-                     runner=runner, make_tree=trees, out=out, err=err)
-    assert rc == 2
-    assert "predates bin/reviewer-eval" in err.getvalue()
-    assert trees.entered == [] and runner.calls == []
-    rc = re_.compare(r["root"], "no-such-ref", r["root"] / "corpus.json",
-                     runner=runner, make_tree=trees, out=out, err=err)
-    assert rc == 2 and trees.entered == []
-
-
-def test_compare_passes_runs_only_when_base_supports_it(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    runner = _Runner([])
-    rc, out, err, trees = _compare(r, runner, runs=3)
-    assert rc == 2 and "predates --runs" in err
-    assert runner.calls == [] and trees.entered == []
-    r["tool"] = _commit(r["root"], "chore: runs flag (#31)", NOW - DAY + 60,
-                        {"tools/postplan-harness/harness/reviewer_eval.py": 'add("--runs")\n'})
-    runner = _Runner([(0, line), (0, line)])
-    rc, _out, _err, _t = _compare(r, runner, runs=3)
-    assert rc == 0
-    (_, base_args), (_, head_args) = runner.calls
-    assert base_args == head_args and base_args[-2:] == ["--runs", "3"]
-    rc, _out, err, _t = _compare(r, _Runner([]), runs=0)
-    assert rc == 2 and "--runs must be at least 1" in err
-
-
-def test_compare_propagates_degraded_and_usage(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    rc, out, _err, _t = _compare(r, _Runner([(0, line), (3, line)]))
-    assert rc == 3
-    assert out.count("Reviewer eval ") == 2
-    rc, out, _err, _t = _compare(r, _Runner([(2, ""), (0, line)]))
-    assert rc == 2 and out == ""
-    rc, out, _err, _t = _compare(r, _Runner([(0, line), (2, "")]))
-    assert rc == 2 and out == ""
-    rc, out, _err, _t = _compare(r, _Runner([(0, "garbage"), (0, line)]))
-    assert rc == 2 and out == ""
 
 
 # ---------------------------------------------------------------------------
@@ -1012,7 +879,9 @@ def test_check_claim_advisory_warns_and_exits_zero(tmp_path, capsys, monkeypatch
     out = capsys.readouterr().out
     assert out.startswith("::warning title=Reviewer eval score owed::")
     assert "corpus changed" in out
-    assert "Run bin/reviewer-eval run on the base and on this branch" in out
+    assert "on a checkout of the base" in out
+    assert "--corpus" in out
+    assert "'Reviewer eval before: <base line>'" in out
     assert "reviewer-eval-skip waiver" in out
     assert "Reviewer eval score owed:" in summary.read_text()
 
@@ -1031,6 +900,25 @@ def test_check_claim_advisory_summary_env_unset_and_empty(tmp_path, capsys, monk
     assert rc == 0
     assert "::warning title=Reviewer eval score owed::" in capsys.readouterr().out
     assert sorted(os.listdir(tmp_path)) == before
+
+
+def test_check_claim_advisory_internal_error_is_not_score_owed(tmp_path, capsys, monkeypatch):
+    # rc 2 (here an unreadable body file) means the check broke; it must not read as a score owed.
+    root, base, _body = _owed_repo(tmp_path)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    missing = tmp_path / "no-such-body.md"
+    assert re_._check_claim_strict(root, base, "HEAD", re_._file_body_loader(str(missing)),
+                                   out=io.StringIO(), err=io.StringIO()) == 2
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(missing)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=Reviewer eval check broke::")
+    assert "cannot read body file" in out
+    assert "exit 2" in out
+    assert "score owed" not in out
+    assert "Reviewer eval check broke:" in summary.read_text()
 
 
 def test_check_claim_advisory_quiet_when_nothing_owed(tmp_path, capsys):

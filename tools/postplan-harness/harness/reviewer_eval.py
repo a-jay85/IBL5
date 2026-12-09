@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -639,7 +638,6 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 # Phase 4: run and smoke
 # ---------------------------------------------------------------------------
 
-DEFAULT_CACHE_REL = "tools/postplan-harness/out/reviewer-eval/cache"
 _TRAILING_PR_RE = re.compile(r"\s*\(#(\d+)\)\s*$")
 SEAT_DEF = ".claude/agents/pr-slim-reviewer.md"
 TMP_PREFIX = "reviewer-eval-"
@@ -822,33 +820,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 3
 
 
-# The cache key covers what review_case reads. Accepted ranges (`also_accept`) only
-# affect scoring after the fact, so editing them must reuse cached findings.
-def case_digest(case: dict, kind: str) -> str:
-    blob = json.dumps({"kind": kind, "commit": case["commit"],
-                       "expected": case.get("expected", [])}, sort_keys=True)
-    return hashlib.sha256(blob.encode()).hexdigest()[:12]
-
-
-class _CountingLlm:
-    """Counts the calls a case actually makes through the wrapped llm."""
-
-    def __init__(self, inner: object):
-        self._inner = inner
-        self._lock = threading.Lock()
-        self.calls = 0
-
-    def call(self, *a, **k):
-        with self._lock:
-            self.calls += 1
-        return self._inner.call(*a, **k)  # type: ignore[attr-defined]
-
-    def call_tooled(self, *a, **k):
-        with self._lock:
-            self.calls += 1
-        return self._inner.call_tooled(*a, **k)  # type: ignore[attr-defined]
-
-
 def _load_cached(path: Path) -> Optional[tuple[list[Finding], list[dict], list[str]]]:
     """An entry without `scored` predates the verifier checkout and kept every finding
     unverified, so it reads as a miss."""
@@ -922,90 +893,8 @@ def _cmd_bar(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Phase 5: compare (the miner lives in reviewer_eval_mine.py)
+# Phase 5: mine (the miner lives in reviewer_eval_mine.py)
 # ---------------------------------------------------------------------------
-
-Runner = Callable[[Path, list], "tuple[int, str]"]
-
-
-def _default_runner(path: Path, args: list) -> tuple[int, str]:
-    r = subprocess.run([str(path), *args], capture_output=True, text=True, check=False)
-    return r.returncode, r.stdout
-
-
-@contextlib.contextmanager
-def _default_make_tree(root: Path, sha: str):
-    from .gate_backtest_replay import ScratchTree
-    with ScratchTree(str(root), sha) as scratch:
-        yield Path(scratch.dir)
-
-
-def _last_line(text: str) -> str:
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return lines[-1].strip() if lines else ""
-
-
-def compare(root: Path, base: str, corpus_path: Path, *, runner: Runner,
-            make_tree: Callable, out: TextIO, cache_dir: Optional[Path] = None,
-            err: Optional[TextIO] = None, runs: int = 1) -> int:
-    err = err if err is not None else sys.stderr
-    if runs < 1:
-        print("error: --runs must be at least 1", file=err)
-        return 2
-    rv = _gitt(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
-    if rv.returncode != 0 or not rv.stdout.strip():
-        print(f"error: cannot resolve base ref {base}", file=err)
-        return 2
-    base_sha = rv.stdout.strip()
-    if _gitt(root, "cat-file", "-e", f"{base_sha}:bin/reviewer-eval").returncode != 0:
-        print(f"error: base {base} predates bin/reviewer-eval; "
-              "record the before score from a checkout that has it", file=err)
-        return 2
-    cache = cache_dir if cache_dir is not None else root / DEFAULT_CACHE_REL
-    args = ["run", "--corpus", str(corpus_path.resolve()), "--cache-dir", str(Path(cache).resolve())]
-    if runs > 1:
-        base_src = _gitt(root, "show", f"{base_sha}:tools/postplan-harness/harness/reviewer_eval.py")
-        if '"--runs"' not in base_src.stdout:
-            print(f"error: base {base} predates --runs; compare with --runs 1", file=err)
-            return 2
-        args += ["--runs", str(runs)]
-    with make_tree(root, base_sha) as tree:
-        base_rc, base_out = runner(Path(tree) / "bin/reviewer-eval", args)
-    head_rc, head_out = runner(root / "bin/reviewer-eval", args)
-    if 2 in (base_rc, head_rc):
-        print("error: reviewer eval run failed with a usage error", file=err)
-        return 2
-    for rc in (base_rc, head_rc):
-        if rc not in (0, 3):
-            print(f"error: reviewer eval run exited {rc}", file=err)
-            return 1
-    before_line, after_line = _last_line(base_out), _last_line(head_out)
-    try:
-        before, after = parse_score_line(before_line), parse_score_line(after_line)
-    except EvalUsageError as e:
-        print(f"error: {e}", file=err)
-        return 2
-    print(f"Reviewer eval before: {before_line}", file=out)
-    print(f"Reviewer eval after: {after_line}", file=out)
-    try:
-        worse = is_worse(before, after)
-    except EvalUsageError as e:
-        print(f"error: {e}", file=err)
-        return 2
-    if worse:
-        print("note: after is worse than before; the PR body needs "
-              "<!-- reviewer-eval-regression-ok: <reason> -->", file=err)
-    return 3 if 3 in (base_rc, head_rc) else 0
-
-
-def _cmd_compare(args: argparse.Namespace) -> int:
-    root = _repo_root(args.repo)
-    corpus_path = Path(args.corpus) if args.corpus else root / DEFAULT_CORPUS
-    cache_dir = Path(args.cache_dir) if args.cache_dir else None
-    return compare(root, args.base, corpus_path, runner=_default_runner,
-                   make_tree=_default_make_tree, out=sys.stdout, cache_dir=cache_dir,
-                   runs=args.runs)
-
 
 def _cmd_mine(args: argparse.Namespace) -> int:
     from . import reviewer_eval_mine as mine
@@ -1029,6 +918,13 @@ REGRESSION_RE = re.compile(r"<!--\s*reviewer-eval-regression-ok:\s*(.*?)\s*-->")
 _BEFORE_RE = re.compile(r"^Reviewer eval before:[ \t]*(.+)$", re.M)
 _AFTER_RE = re.compile(r"^Reviewer eval after:[ \t]*(.+)$", re.M)
 MIN_WAIVER_REASON = 15
+# check-claim compares before.c with the head corpus, so the base run must score this
+# branch's corpus file. `run` prints the score line first and a by-category line after it.
+CLAIM_HOWTO = (f"run `bin/reviewer-eval run --corpus <absolute path to this branch's "
+               f"{DEFAULT_CORPUS}>` on a checkout of the base and `bin/reviewer-eval run` "
+               f"on this branch, then paste each first output line (`reviewer-eval v=...`) "
+               f"into the PR body as 'Reviewer eval before: <base line>' and "
+               f"'Reviewer eval after: <branch line>'")
 
 
 def _corpus_at_ref(root: Path, ref: str) -> dict:
@@ -1133,7 +1029,7 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
               file=err)
         return 1
 
-    hint = "produce both lines with `bin/reviewer-eval compare` and paste them into the PR body"
+    hint = CLAIM_HOWTO
     befores, afters = _BEFORE_RE.findall(body), _AFTER_RE.findall(body)
     if len(befores) != 1 or len(afters) != 1:
         print(f"check-reviewer-eval: review surface or corpus changed (v {v_base} -> {v_head}, "
@@ -1202,8 +1098,8 @@ def _file_body_loader(path: str) -> Callable[[], str]:
     return load
 
 
-ADVISORY_ADVICE = ("Run bin/reviewer-eval run on the base and on this branch and paste both "
-                   "score lines, or add a reviewer-eval-skip waiver.")
+ADVISORY_ADVICE = (CLAIM_HOWTO[0].upper() + CLAIM_HOWTO[1:]
+                   + ", or add a reviewer-eval-skip waiver.")
 
 
 def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable[[], str], *,
@@ -1224,11 +1120,17 @@ def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     reason = lines[-1].removeprefix("check-reviewer-eval: ") if lines else f"check-claim exit {rc}"
     reason = reason.rstrip(".")
-    sentence = f"{reason}. {ADVISORY_ADVICE}"
-    print(f"::warning title=Reviewer eval score owed::{sentence}", file=out)
+    if rc == 1:
+        title, sentence = "Reviewer eval score owed", f"{reason}. {ADVISORY_ADVICE}"
+    else:
+        # rc 2: the check itself failed (bad ref, unreadable corpus or body); no score is owed yet.
+        title = "Reviewer eval check broke"
+        sentence = (f"the reviewer-eval claim check could not run (exit {rc}): {reason}. "
+                    f"Fix the error and re-run the job.")
+    print(f"::warning title={title}::{sentence}", file=out)
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as f:
-            f.write(f"Reviewer eval score owed: {sentence}\n")
+            f.write(f"{title}: {sentence}\n")
     return 0
 
 
@@ -1249,13 +1151,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     v.add_argument("--repo", metavar="DIR", default=None)
     v.add_argument("--ref", metavar="REF", default="HEAD")
     v.set_defaults(func=_cmd_validate)
-    c = sub.add_parser("compare", help="score the base tree and this tree on one corpus and cache")
-    c.add_argument("--base", metavar="REF", default="origin/master")
-    c.add_argument("--corpus", metavar="PATH", default=None)
-    c.add_argument("--repo", metavar="DIR", default=None)
-    c.add_argument("--cache-dir", metavar="DIR", default=None)
-    c.add_argument("--runs", type=int, default=1, metavar="N")
-    c.set_defaults(func=_cmd_compare)
     rn = sub.add_parser("run", help="score the live slim seat over the corpus (paid Opus calls)")
     rn.add_argument("--corpus", metavar="PATH", default=None)
     rn.add_argument("--repo", metavar="DIR", default=None)

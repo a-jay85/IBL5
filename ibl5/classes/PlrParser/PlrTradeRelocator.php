@@ -22,12 +22,21 @@ final class PlrTradeRelocator
     public const MAX_TEAM_ID = 32;
 
     /**
+     * @param bool $includeFreeAgentMoves when true, tid 0 counts as a valid end of a move:
+     *        signings (tid 0 to team) and releases (team to tid 0) relocate too. Off by
+     *        default so the standard export stays byte-identical.
+     */
+    public function __construct(private readonly bool $includeFreeAgentMoves = false)
+    {
+    }
+
+    /**
      * @param array<int, string> $lines .plr lines from PlrFileWriter::splitIntoLines()
      * @param array<int, int> $dbTeamByPid pid => current database teamid
      */
     public function relocate(array $lines, array $dbTeamByPid): PlrRelocationResult
     {
-        $lineByOrdinal = $this->mapOrdinals($lines);
+        $lineByOrdinal = self::mapOrdinals($lines);
         $candidates = $this->findCandidates($lines, $lineByOrdinal, $dbTeamByPid);
 
         $moves = [];
@@ -36,7 +45,7 @@ final class PlrTradeRelocator
         foreach ($candidates as $candidate) {
             ['ordinal' => $sourceOrdinal, 'pid' => $pid, 'oldTid' => $oldTid, 'newTid' => $newTid] = $candidate;
 
-            $targetOrdinal = $this->findEmptySlot($lines, $lineByOrdinal, $newTid);
+            $targetOrdinal = self::findEmptySlot($lines, $lineByOrdinal, $newTid);
             if ($targetOrdinal === null) {
                 $warnings[] = 'WARNING: no empty slot in team ' . $newTid . ' block for pid ' . $pid
                     . '; teamid written in place';
@@ -68,7 +77,7 @@ final class PlrTradeRelocator
      * @param array<int, string> $lines
      * @return array<int, int> ordinal => line index, for ordinals 1..1440
      */
-    private function mapOrdinals(array $lines): array
+    public static function mapOrdinals(array $lines): array
     {
         $map = [];
         foreach ($lines as $index => $line) {
@@ -99,7 +108,7 @@ final class PlrTradeRelocator
 
             $fileTid = PlrFileWriter::readField($line, 'teamid');
             $dbTid = $dbTeamByPid[$pid];
-            if (!self::isRealTeam($fileTid) || !self::isRealTeam($dbTid) || $fileTid === $dbTid) {
+            if ($fileTid === $dbTid || !$this->isMovableTeam($fileTid) || !$this->isMovableTeam($dbTid)) {
                 continue;
             }
 
@@ -115,10 +124,9 @@ final class PlrTradeRelocator
      * @param array<int, string> $lines
      * @param array<int, int> $lineByOrdinal
      */
-    private function findEmptySlot(array $lines, array $lineByOrdinal, int $teamid): ?int
+    public static function findEmptySlot(array $lines, array $lineByOrdinal, int $teamid): ?int
     {
-        $first = ($teamid - 1) * self::SLOTS_PER_TEAM + 1;
-        $last = $teamid * self::SLOTS_PER_TEAM;
+        [$first, $last] = self::slotRange($teamid);
 
         for ($ordinal = $first; $ordinal <= $last; $ordinal++) {
             if (!isset($lineByOrdinal[$ordinal])) {
@@ -130,6 +138,21 @@ final class PlrTradeRelocator
         }
 
         return null;
+    }
+
+    /**
+     * Ordinal range a tid's rows live in: the team block for tid 1-32, and the
+     * 961-1440 tail (released and undrafted rows) for tid 0.
+     *
+     * @return array{0: int, 1: int} [first, last] ordinal
+     */
+    public static function slotRange(int $teamid): array
+    {
+        if ($teamid === 0) {
+            return [self::MAX_TEAM_ID * self::SLOTS_PER_TEAM + 1, PlrFileWriter::MAX_PLAYER_ORDINAL];
+        }
+
+        return [($teamid - 1) * self::SLOTS_PER_TEAM + 1, $teamid * self::SLOTS_PER_TEAM];
     }
 
     private function moveRecord(string $record, int $targetOrdinal, int $newTid): string
@@ -144,7 +167,7 @@ final class PlrTradeRelocator
         return PlrFileWriter::applyChangesToRecord($moved, ['previousTeamIndex' => $previousTeamIndex]);
     }
 
-    private static function writeOrdinal(string $line, int $ordinal): string
+    public static function writeOrdinal(string $line, int $ordinal): string
     {
         return substr_replace(
             $line,
@@ -165,6 +188,11 @@ final class PlrTradeRelocator
     private static function readPid(string $line): int
     {
         return (int) substr($line, PlrFileWriter::OFFSET_PID, PlrFileWriter::WIDTH_PID);
+    }
+
+    private function isMovableTeam(int $teamid): bool
+    {
+        return ($this->includeFreeAgentMoves && $teamid === 0) || self::isRealTeam($teamid);
     }
 
     private static function isRealTeam(int $teamid): bool

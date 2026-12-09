@@ -631,6 +631,28 @@ def test_run_attaches_digest(tmp_path):
     assert rec["touches"] == ["M x.py", "A n.py"]
 
 
+def test_digest_envelope_variations(tmp_path):
+    from harness import fidelity
+    plain = _BLOCK + _VERDICT_BLOCK
+    fenced = "```\n" + plain + "```\n"
+    got = slim_review.run(_RecordingLlm(reply=fenced), str(tmp_path), _DIGEST_DIFF, "", 1,
+                          "T", "B", "", None)
+    want = slim_review.run(_RecordingLlm(reply=plain), str(tmp_path), _DIGEST_DIFF, "", 1,
+                           "T", "B", "", None)
+    assert got["digest"] == {"rows": _ROWS, "degraded": ""}
+    assert _pick(got) == _pick(want)
+
+    envelope = '{"result": "' + plain.replace("\n", "\\n") + '"}'
+    rec = slim_review.run(_RecordingLlm(reply=envelope), str(tmp_path), _DIGEST_DIFF, "", 1,
+                          "T", "B", "", None)
+    assert rec["degraded"] == "JSON envelope"
+    rows = fidelity.slim_digest_rows(rec, {}, {})
+    assert len(rows) == 5
+    for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
+        assert row.startswith(f"{lbl} unavailable — "), row
+    assert "Nothing beyond the required checks." not in "\n".join(rows)
+
+
 def test_run_degraded_has_no_digest(tmp_path, made):
     llm = _SpyLlm()
     diff = _diff_of_size(slim_review.DIFF_FILE_CAP + 1)

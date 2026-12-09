@@ -203,6 +203,110 @@ def test_slim_sticky_records_reviewed_tree_and_holds():
     assert lines[-1] == MARKER
 
 
+_GOOD_DIGEST = {"rows": ["**What changed:** The seat writes a digest.",
+                         "**Why:** One merge message.",
+                         "**Watch:** Nothing beyond the required checks."],
+                "degraded": ""}
+
+
+def _with_digest(slim, digest=_GOOD_DIGEST, touches=("M a.py",)):
+    rec = dict(slim)
+    if digest is not None:
+        rec["digest"] = digest
+    if touches is not None:
+        rec["touches"] = list(touches)
+    return rec
+
+
+def test_slim_digest_rows_touches():
+    lbl = fidelity.LABELS[3]
+    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=["M a", "A b", "D c"]),
+                                     {}, {})
+    assert rows[3] == f"{lbl} `M a`, `A b`, `D c`"
+    ten = [f"M f{i}" for i in range(10)]
+    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=ten), {}, {})
+    assert rows[3] == lbl + " " + ", ".join(f"`M f{i}`" for i in range(8)) + " and 2 more"
+    eight = [f"M f{i}" for i in range(8)]
+    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=eight), {}, {})
+    assert "more" not in rows[3]
+    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=[]), {}, {})
+    assert rows[3] == f"{lbl} no file paths in the reviewed diff"
+    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=None), {}, {})
+    assert rows[3] == f"{lbl} unavailable — the reviewed diff was not recorded"
+
+
+def test_slim_digest_rows_fixes():
+    lbl = fidelity.LABELS[4]
+    rec = _with_digest(_slim())
+    assert fidelity.slim_digest_rows(rec, {}, {})[4] == (
+        f"{lbl} none from the local-gate fixer or the Phase 5.0 conformance fixer")
+    assert fidelity.slim_digest_rows(rec, {}, {"sha": "a" * 40})[4] == (
+        f"{lbl} Phase 5.0 conformance fixer, commit aaaaaaaaaaaa")
+    assert fidelity.slim_digest_rows(rec, {"status": "passed"}, {})[4] == (
+        f"{lbl} local-gate fixer (passed)")
+    assert fidelity.slim_digest_rows(rec, {"status": "passed"}, {"sha": "b" * 40})[4] == (
+        f"{lbl} local-gate fixer (passed); Phase 5.0 conformance fixer, commit bbbbbbbbbbbb")
+
+
+def test_slim_digest_rows_degraded_seat():
+    rows = fidelity.slim_digest_rows(
+        _with_digest(_slim(degraded="seat error: Timeout"), digest=None), {}, {})
+    assert len(rows) == 5
+    assert rows[:3] == [f"{lbl} unavailable — seat error: Timeout"
+                        for lbl in fidelity.LABELS[:3]]
+    rows = fidelity.slim_digest_rows(
+        _with_digest(_slim(), digest={"rows": [], "degraded": "missing **Watch:**"}), {}, {})
+    assert rows[:3] == [f"{lbl} unavailable — missing **Watch:**"
+                        for lbl in fidelity.LABELS[:3]]
+    rows = fidelity.slim_digest_rows(
+        _with_digest(_slim(degraded="post-review delta failed (X)")), {}, {})
+    assert rows[:3] == _GOOD_DIGEST["rows"]
+
+
+def test_slim_digest_rows_no_record():
+    assert fidelity.slim_digest_rows(None, {}, {}) == []
+    assert fidelity.slim_digest_rows({}, {}, {}) == []
+
+
+def _digest_sticky(slim):
+    fid = {"reviewed_tree": "a" * 40, "diff_id": "b" * 40, "own_id": "", "plan_hash": "c" * 64}
+    decision = types.SimpleNamespace(armed=False, holds=[])
+    return fidelity.compose_sticky(
+        "", "", fid, decision, fidelity.slim_digest_rows(slim, {}, {}), "", "NOT READY",
+        diff_id=fid["diff_id"], plan_hash=fid["plan_hash"], own_id=fid["own_id"], slim=slim)
+
+
+def test_sticky_merge_digest_shape():
+    slim = _with_digest(_slim(important=["`a.php:3` FINDING-TEXT-HERE"]))
+    body = _digest_sticky(slim)
+    lines = body.splitlines()
+    assert lines.count("### Merge digest") == 1
+    head = lines.index("### Merge digest")
+    label_at = [next(i for i, ln in enumerate(lines) if ln.startswith(lbl))
+                for lbl in fidelity.LABELS]
+    assert head < label_at[0] and label_at == sorted(label_at)
+    for i in label_at:
+        assert lines[i] == lines[i].lstrip()
+    rule = lines.index("---")
+    audit = lines.index("<details><summary>Audit trail</summary>")
+    assert label_at[4] < rule < audit
+    assert all(not ln.strip() for ln in lines[label_at[4] + 1:rule])
+    finding = next(i for i, ln in enumerate(lines) if "FINDING-TEXT-HERE" in ln)
+    assert finding < head
+    assert [ln for ln in lines if ln.strip()][-1] == MARKER
+    plain = _digest_sticky({k: v for k, v in slim.items() if k not in ("digest", "touches")})
+    assert _banner(body).split(" — ")[0] == _banner(plain).split(" — ")[0]
+    assert slim_review.hold_line(slim) in lines
+
+    garbage = _with_digest(slim, digest={"rows": [], "degraded":
+                                         "unterminated MERGE DIGEST block"})
+    gbody = _digest_sticky(garbage)
+    assert gbody.splitlines()[0] == lines[0]
+    assert slim_review.hold_line(garbage) in gbody.splitlines()
+    assert slim_review.hold_line(garbage) == slim_review.hold_line(slim)
+    assert "unavailable — unterminated MERGE DIGEST block" in gbody
+
+
 def test_patch_id_blank_for_empty_diff():
     assert fidelity.diff_patch_id("") == ""
     assert fidelity.diff_patch_id("\n") == ""

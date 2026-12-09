@@ -55,6 +55,12 @@ def parse_args(argv):
     root = "."
     i = 0
     while i < len(argv):
+        if argv[i] in ("-h", "--help"):
+            sys.stdout.write(
+                "Usage: check-gh-list-limit [--root DIR]\n"
+                "Flags a capped gh list read as complete. Exit 0 pass, 1 findings, 2 usage.\n"
+            )
+            sys.exit(0)
         if argv[i] == "--root" and i + 1 < len(argv):
             root = argv[i + 1]
             i += 2

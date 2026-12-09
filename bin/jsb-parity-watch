@@ -614,6 +614,7 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 foreign_prs_load() {
     [ "$FOREIGN_PRS_LOADED" = 0 ] || return 0
     FOREIGN_PRS_LOADED=1
+    # gh-list-limit-ok: foreign-PR lookup; a PR past the newest 200 counts as none and the run proceeds
     if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,title \
         -q '.[] | "\(.headRefName)\t\(.number)\t\(.title)"' 2>/dev/null); then
         FOREIGN_PRS=""

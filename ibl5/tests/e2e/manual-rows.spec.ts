@@ -26,6 +26,8 @@ import {
  *         <label>.before.png and merges `beforeStatus` (and `beforeError`)
  *         instead, leaving the after pass's fields intact. It skips `setup`:
  *         the after pass already applied it to the shared DB (setupStepsFor).
+ *         A row with hover=<selector> hovers that element after the anchor is
+ *         visible and shoots the viewport instead of the full page.
  *
  * These screenshots are one-shot review aids, never a gate: nothing is compared
  * against a baseline, and the workflow step runs under `continue-on-error`.
@@ -149,9 +151,22 @@ if (rows.length > 0) {
 
           await page.goto(row.url);
           await page.locator(row.anchor).first().waitFor({ state: 'visible' });
+          if (row.hover) {
+            const target = page.locator(row.hover).first();
+            await target.waitFor({ state: 'visible', timeout: 10_000 });
+            await target.scrollIntoViewIfNeeded();
+            await target.hover();
+            const hovered = await target.evaluate((el) => el.matches(':hover'));
+            if (!hovered) {
+              record(row.label, 'failed', `hover=${row.hover} did not take :hover`);
+              return;
+            }
+          }
           await page.screenshot({
             path: resolve(SHOTS_DIR, manualShotFile(row.label, SIDE)),
-            fullPage: true,
+            // A full-page capture resizes the page under a parked mouse and can
+            // drop :hover, so a hover row shoots the viewport the target sits in.
+            fullPage: !row.hover,
           });
           record(row.label, 'ok');
         } catch (err) {

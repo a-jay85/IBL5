@@ -26,6 +26,8 @@ export type ManualVrRow = {
   role: VrRole;
   url: string;
   anchor: string;
+  // CSS selector Playwright hovers after the anchor is visible and before the shot.
+  hover?: string;
   setup: VrSetup[];
 };
 
@@ -51,7 +53,7 @@ export type ManualRowResult = {
 
 const ROLES: readonly string[] = ['anon', 'regular', 'admin'];
 const METHODS: readonly string[] = ['GET', 'POST', 'DELETE'];
-const KNOWN_KEYS: readonly string[] = ['label', 'role', 'url', 'anchor', 'setup'];
+const KNOWN_KEYS: readonly string[] = ['label', 'role', 'url', 'anchor', 'hover', 'setup'];
 const LABEL_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SETUP_PREFIX = 'test-state.php?action=';
 
@@ -76,6 +78,7 @@ export function parseVrCell(raw: string): VrCellResult {
   let role: string | undefined;
   let url: string | undefined;
   let anchor: string | undefined;
+  let hover: string | undefined;
 
   for (const rawPart of body.split(';')) {
     const part = rawPart.trim();
@@ -113,6 +116,9 @@ export function parseVrCell(raw: string): VrCellResult {
       case 'anchor':
         anchor = value;
         break;
+      case 'hover':
+        hover = value;
+        break;
       case 'setup': {
         const sp = value.indexOf(' ');
         if (sp === -1) return { ok: false, error: `setup must be "<METHOD> path": ${value}` };
@@ -132,7 +138,9 @@ export function parseVrCell(raw: string): VrCellResult {
   if (role === undefined) return { ok: false, error: 'missing required key: role' };
   if (url === undefined) return { ok: false, error: 'missing required key: url' };
 
-  return { ok: true, row: { label, role: role as VrRole, url, anchor: anchor ?? 'body', setup } };
+  const row: ParsedVrCell = { label, role: role as VrRole, url, anchor: anchor ?? 'body', setup };
+  if (hover !== undefined) row.hover = hover;
+  return { ok: true, row };
 }
 
 // Scan ONLY the PR body's `## Manual Testing` section — the same window

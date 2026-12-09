@@ -3202,7 +3202,9 @@ LEGS
             printf 'jobs:\n  static-guards:\n    name: Static guards\n    runs-on: ubuntu-26.04\n'
             if [ -n "${LOOP_JOB_EXTRA:-}" ]; then printf '%s\n' "$LOOP_JOB_EXTRA"; fi
             printf '    steps:\n      - name: Checkout code\n'
-            printf '      - name: Run fam two\n        if: ${{ !cancelled() }}\n        run: bin/test-fam-two\n'
+            printf '      - name: Run fam two\n        if: ${{ !cancelled() }}\n'
+            if [ -n "${LOOP_STEP_WD:-}" ]; then printf '        working-directory: ibl5\n'; fi
+            printf '        run: bin/test-fam-two\n'
             printf "      - name: Run fam cond\n        if: \${{ github.event_name == 'push' }}\n        run: bin/test-fam-cond\n"
             printf '  other:\n    runs-on: ubuntu-26.04\n'
         } > .github/workflows/tests.yml
@@ -3284,6 +3286,18 @@ case_harness_loop_conditional_step_runs() {
 case_harness_loop_static_job_needs_runs() {
     new_case
     LOOP_JOB_EXTRA='    needs: [other]' mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "(bin/test-fam-two has no non-exempt line"
+}
+
+# A static-guards step with working-directory: runs ibl5/bin/test-fam-two, so
+# the root bin/test-fam-two is not covered by it.
+case_harness_loop_static_step_workdir_runs() {
+    new_case
+    LOOP_STEP_WD=1 mk_loop_fixture bin/lib/fam.sh fam-one fam-two
     write_plan "$(row 1 "$LOOP_FAM_ESC")"
     run_gate --plan "$PLAN" --stage matrix
     want_rc 0
@@ -3561,6 +3575,7 @@ case_harness_loop_exempt_runs
 case_harness_loop_not_selected_runs
 case_harness_loop_conditional_step_runs
 case_harness_loop_static_job_needs_runs
+case_harness_loop_static_step_workdir_runs
 case_harness_loop_no_match_runs
 case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe

@@ -857,15 +857,19 @@ MATRIX_LOOP_WHY=""
 matrix_static_harnesses() { # prints each bin/test-* a static-guards step runs; nothing on any doubt
     [ -r "$MATRIX_CI_WORKFLOW" ] || return 0
     # The job's own comments name continue-on-error, so comment lines are skipped
-    # before the guard checks.
+    # before the guard checks. A step with working-directory: runs some other
+    # dir's bin/test-*, so its run: line never counts; one that sets it after its
+    # run: line empties the whole set.
     awk '
         /^  static-guards:$/ { b = 1; next }
         b && /^  [A-Za-z]/ { exit }
         !b { next }
         /^[[:space:]]*#/ { next }
         /^    (if|needs):/ || /continue-on-error/ { bad = 1 }
-        /^      - / { stepif = "" }
+        /^      - / { stepif = ""; stepwd = 0; steprun = 0 }
         /^        if:/ { stepif = $0; sub(/^        if:[[:space:]]*/, "", stepif) }
+        /^        working-directory:/ { stepwd = 1; if (steprun) bad = 1 }
+        /^        run:/ { steprun = 1; if (stepwd) next }
         /^        run: bin\/test-[A-Za-z0-9_-]+$/ {
             if (stepif == "" || stepif == "${{ !cancelled() }}") { h = $0; sub(/^        run: /, "", h); out = out h "\n" }
         }

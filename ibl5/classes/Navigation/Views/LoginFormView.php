@@ -76,7 +76,6 @@ class LoginFormView implements LoginFormViewInterface
                             type="password"
                             name="user_password"
                             id="<?= HtmlSanitizer::e($idPrefix) ?>-password"
-                            maxlength="20"
                             autocomplete="current-password"
                             required
                             placeholder="Enter password"

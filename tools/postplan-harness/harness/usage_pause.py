@@ -58,7 +58,9 @@ class UsagePause(BaseException):
     run on a pause. A write-capable tooled call captures the worktree before the
     spawn, so a pause that interrupts an edit is reported `dirty` and carries that
     capture. The runner records it and the resumed run restores it (ADR-0143
-    addendum 2026-10-10).
+    addendum 2026-10-10). A pause under a live rebase is the one cleanup that does
+    run: `LiveGit.rebase_onto` and `autoresolve_stacked_rebase` catch it, abort the
+    rebase and restore the pre-rebase tip, so a resume never meets a detached HEAD.
     """
 
     def __init__(self, purpose: str, dirty: bool = False,

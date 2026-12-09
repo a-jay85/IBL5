@@ -1,6 +1,6 @@
 ---
 description: Conference and division standings display with clinched-indicator badges (W-, Z-, Y-, X-) and dynamic HTML generation.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # Standings Module

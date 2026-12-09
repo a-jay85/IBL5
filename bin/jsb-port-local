@@ -16,8 +16,8 @@
 #   --print-schedule print the launchd argv --launch would run; submit nothing
 #   --engine-checks  run the CI engine checks (engine.yml set) in the worktree
 #
-# Exit codes: 0 ok, 1 failed, 2 usage, 3 another port holds the lock, 4 worktree is not
-# a clean jsb-parity-integration branch.
+# Exit codes: 0 ok, 1 failed, 2 usage, 3 another port or an inline land holds the lock,
+# 4 worktree is not a clean jsb-parity-integration branch.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
@@ -110,6 +110,7 @@ fi
 
 # shellcheck source=bin/lib/claim-file.sh
 . "$ROOT/bin/lib/claim-file.sh"
+# jsb-native's tools/parity_loop/parity_loop.py inline --land takes this same lock (mkdir plus an O_EXCL pid file) while it lands an inline engine fix.
 LOCK="$COMMON/jsb-parity-port.lock"
 
 # True when the lock holder is gone. A lock with no readable pid is stale once it is a

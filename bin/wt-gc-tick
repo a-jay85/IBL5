@@ -170,6 +170,7 @@ log() {
     local line
     line="$(printf '[%s] %s' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*")"
     printf '%s\n' "$line"
+    # dry-run-ok: creates the log or state parent dir; the dry run still logs there
     { mkdir -p "$(dirname "$WT_GC_LOG")" && printf '%s\n' "$line" >> "$WT_GC_LOG"; } 2>/dev/null || true
 }
 

@@ -96,6 +96,7 @@ resolve_state_dir() {
 }
 
 ensure_state_dir() {
+    # dry-run-ok: callers are run_pipeline behind DRY_RUN -eq 0 and the --install-schedule modes, which ignore --dry-run
     mkdir -p "$STATE_DIR"
     chmod 700 "$STATE_DIR"
 }
@@ -441,8 +442,10 @@ fetch_pr_pages() {
         if [ "$n" -eq 1 ]; then
             FETCH_HIGH="$(jq -r '[.data.repository.pullRequests.nodes[].updatedAt] | max // ""' "$f")"
         fi
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c '.data.repository.pullRequests.nodes[]
                | {number, updatedAt, more: (.reviewThreads.pageInfo.hasNextPage // false)}' "$f" >> "$WORK/prs.jsonl"
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c '.data.repository.pullRequests.nodes[] | .number as $n
                | (.reviewThreads.nodes // [])[] | {pr: $n, t: .}' "$f" >> "$WORK/raw-threads.jsonl"
         if [ "$(jq -r '.data.repository.pullRequests.pageInfo.hasNextPage' "$f")" != "true" ]; then break; fi
@@ -471,6 +474,7 @@ fetch_thread_followups() {
                 gh_graphql "$f" '.data.repository.pullRequest.reviewThreads.nodes | type == "array"' \
                     api graphql -f query="$THREAD_QUERY" -F owner="$owner" -F name="$name" -F number="$pr"
             fi
+            # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
             jq -c --argjson n "$pr" '.data.repository.pullRequest.reviewThreads.nodes[] | {pr: $n, t: .}' "$f" >> "$WORK/raw-threads.jsonl"
             if [ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage' "$f")" != "true" ]; then break; fi
             cursor="$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""' "$f")"
@@ -520,6 +524,7 @@ load_known_classes() {
         if [ "$(jq 'length' <<< "$json")" -ge 5000 ]; then
             die "backlog lookup may be truncated; nothing filed"
         fi
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --arg st "$st" '.[] | . as $i
             | [($i.body // "") | match("finding-class-scan:key=([a-z0-9][a-z0-9-]{2,59})"; "g") | .captures[0].string] | last // empty
             | {key: ., number: $i.number, state: (($i.state // $st) | ascii_downcase), title: ($i.title // "")}' \
@@ -682,6 +687,7 @@ classify_unseen() {
         if [ "$n_rejected" -gt 0 ]; then
             say "batch $k: threads left unseen for retry (rejected class): $n_rejected"
         fi
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --slurpfile b <(jq -c '.id' "$f") --slurpfile r "$rejected" '
             (.assignments | map(.thread_id)) as $got
             | .assignments[], ($b | map(select((IN($got[]) or IN($r[0][])) | not)) | .[] | {thread_id: ., class_key: null})' "$valid" >> "$WORK/run-assign-raw.jsonl"
@@ -725,7 +731,9 @@ persist_assignments() {
 count_classes() {
     local rows="$WORK/all-assignments.jsonl" reg="$STATE_DIR/registry.json"
     : > "$rows"
+    # dry-run-ok: $rows is a file in this run's mktemp dir $WORK, which on_exit removes
     if [ -f "$STATE_DIR/assignments.jsonl" ]; then cat "$STATE_DIR/assignments.jsonl" >> "$rows"; fi
+    # dry-run-ok: $rows is a file in this run's mktemp dir $WORK, which on_exit removes
     cat "$WORK/run-assignments.jsonl" >> "$rows"
     if [ ! -f "$reg" ]; then echo '{}' > "$WORK/registry-empty.json"; reg="$WORK/registry-empty.json"; fi
     # Class metadata: known (backlog) < registry < this run's new classes.
@@ -774,6 +782,7 @@ plan_actions() {
                 SKIPPED_NONE=$((SKIPPED_NONE + 1))
                 continue
             fi
+            # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
             jq -c '. + {action: "file"}' <<< "$cand" >> "$WORK/actions.jsonl"
             continue
         fi
@@ -784,6 +793,7 @@ plan_actions() {
         fi
         reported="$(jq -c --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" '[ ([.body // ""] + [(.comments // [])[] | select(.author.login == $owner or (.author.login == $me and $me != "")) | .body // ""])
             | .[] | match("finding-class-scan:threads=([A-Za-z0-9_,-]+)"; "g") | .captures[0].string | split(",")[] ] | unique' <<< "$view")"
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --argjson rep "$reported" --argjson n "$num" --arg st "$state" '
             (.threads | map(select((.thread_id | IN($rep[])) | not))) as $new
             | if ($new | length) > 0

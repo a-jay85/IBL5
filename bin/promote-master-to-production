@@ -106,6 +106,7 @@ git rev-parse --git-dir >/dev/null 2>&1 || die invalid-sha "not a git repository
 [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ] \
     && die shallow "shallow checkout — promote-to-production requires fetch-depth: 0"
 
+# dry-run-ok: ref-only fetch: touches remote-tracking refs, never a branch or worktree; the dry run classifies off them
 git fetch --no-tags --quiet "$REMOTE" master "$PROD_REF" \
     || die invalid-sha "cannot fetch $REMOTE master/production"
 
@@ -147,6 +148,7 @@ IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,rec
 
 if [ "$DRY_RUN" -eq 1 ]; then
     log "--dry-run: asking $REMOTE whether $SHA -> $PROD_REF would fast-forward"
+    # dry-run-ok: git push --dry-run sends nothing; it only asks the remote whether the push would fast-forward
     git push --dry-run "$REMOTE" "$SHA:$PROD_REF" || die push-rejected "dry-run push rejected"
     emit "outcome=would-promote"; exit 0
 fi

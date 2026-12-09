@@ -445,6 +445,7 @@ RESULT=$(printf '%s' "$SNAPSHOT" \
     | jq -c --arg mode "$MODE" --argjson n "$JQ_N" "$SELECT_JQ result(\$mode; \$n)")
 
 if [ -n "$SUMMARY" ]; then
+    # dry-run-ok: writes the step summary file the caller passed with --summary; the dry flag appears in it
     printf '%s' "$RESULT" | jq -r --arg dry "$DRY_RUN" "$SUMMARY_JQ" >> "$SUMMARY"
 fi
 

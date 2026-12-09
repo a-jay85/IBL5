@@ -365,6 +365,7 @@ record_unresolved() {
 
 # Fetch to ensure origin/master is current
 echo "Fetching remote refs..."
+# dry-run-ok: ref-only fetch: touches remote-tracking refs, never a branch or worktree; the dry run classifies off them
 git -C "$REPO_ROOT" fetch --prune origin 2>/dev/null || echo "Warning: git fetch failed, using cached refs"
 
 if [ "$DRY_RUN" = true ]; then

@@ -324,6 +324,7 @@ select_slice() {
 write_state() {
     local modules tmp r mod k
     modules="$(list_modules)"
+    # dry-run-ok: write_state runs only after state_is_writable, which is false in a dry run
     mkdir -p "$STATE_DIR"
     tmp="$(mktemp "$STATE_DIR/.rotation.XXXXXX")"
     {
@@ -898,6 +899,7 @@ run_pipeline() {
     # The lock covers the whole run, including select_slice and the empty-slice
     # rotation_advance, so overlapping runs cannot race on rotation.state.
     if [ "$MODE" != "prompt" ] && state_is_writable; then
+        # dry-run-ok: state_is_writable is false in a dry run
         mkdir -p "$STATE_DIR"
         LOCK_FILE="$STATE_DIR/run.lock"
         tick_lock_acquire "$LOCK_FILE" _csr_lock_event || rc=$?

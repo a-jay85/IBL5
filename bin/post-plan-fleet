@@ -399,6 +399,7 @@ derive_status() {
         printf 'PAUSED (usage gate; auto-resumes)'
         return
     fi
+    # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
     if [[ -n "$wt" ]] && usage_worktree_paused "$wt"; then
         printf 'PAUSED (usage gate; auto-resumes)'
         return
@@ -447,6 +448,7 @@ write_report() {
     fi
     rdate="$(date +%F)"
     rpath="$(plans_dir)/_reports/ibl5/firstpass/pr-firstpass-${rdate}.md"
+    # dry-run-ok: gate misreads: write_report returns at its top when the dry flag is set
     mkdir -p "$(dirname "$rpath")"
 
     {
@@ -619,6 +621,7 @@ while read -r pr; do
     fi
     # A post-plan run paused by the usage gate is resumed by the coordinator. Firing another
     # into the same worktree would race it, so skip; the row takes no slot.
+    # dry-run-ok: usage cache, log and backoff state under the usage state dir; the dry run reads the cache back
     if [[ -n "$w" ]] && usage_worktree_paused "$(wt_path_for_branch "$branch")"; then
         SKIP_LINES+=("$pr|$branch|$pre|post-plan paused by usage gate; coordinator resumes it"); continue
     fi

@@ -1,6 +1,6 @@
 ---
 description: ADR-0189. Every bin/ script resolves the plans directory through plans_dir in bin/lib/plan-resolve.sh, pinned by bin/test-plans-dir.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # ADR-0189: One plans_dir resolver for every plans-directory lookup

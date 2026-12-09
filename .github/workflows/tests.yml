@@ -843,6 +843,15 @@ jobs:
         run: |
           bin/test-check-failure-path-send-dm
           bin/check-failure-path-send-dm --all
+      # dry-run: a --dry-run path that still appends state, makes a dir, or runs
+      # git fetch/push/update-ref breaks the promise that a dry run writes nothing
+      # (backlog#1716; PRs #3449, #3455, #3523). Whole-tree scan of bin/, bin/lib/
+      # and bin/automouse/; the harness runs first so a broken matcher fails loudly.
+      - name: Check dry-run paths stay inert
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-dry-run-inert
+          bin/check-dry-run-inert --stats
       # git-name-only-quoting: git quotes non-ASCII, quote and backslash names in
       # --name-only, --name-status and ls-files output unless -z is passed
       # (backlog#1628). This job checks out at depth 1, so the diff-only gate runs

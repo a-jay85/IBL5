@@ -213,8 +213,11 @@ CI_AUTOFIX_OPUS_MODEL="${BUG_PIPELINE_CI_AUTOFIX_OPUS_MODEL:-claude-opus-5-5}"
 CI_AUTOFIX_LOG_MAX_BYTES="${BUG_PIPELINE_CI_AUTOFIX_LOG_MAX_BYTES:-40000}"  # tail cap on the fetched CI job log
 CI_AUTOFIX_PROMPT_FILE="${BUG_PIPELINE_CI_AUTOFIX_PROMPT:-$SCRIPT_DIR/bug-pipeline-ci-autofix-prompt}"
 CI_AUTOFIX_WT_REPO="${BUG_PIPELINE_CI_AUTOFIX_WT_REPO:-$REPO_ROOT}"
+# dry-run-ok: ledger parent dir; the dry run still writes ci-autofix-scan-state here and logs
 mkdir -p "$(dirname "$CI_AUTOFIX_LEDGER")" 2>/dev/null || true
+# dry-run-ok: creates the log or state parent dir; the dry run still logs there
 mkdir -p "$(dirname "$CI_AUTOFIX_LOG")" 2>/dev/null || true
+# dry-run-ok: creates the log or state parent dir; the dry run still logs there
 mkdir -p "$(dirname "$HUNT_LOG")" 2>/dev/null || true
 
 export GH_BIN BUG_PIPELINE_ISSUE_REPO
@@ -1339,6 +1342,7 @@ ci_lock_acquire() {
         now="$(date +%s)"
         if [ $(( now - lock_mtime )) -gt "$CI_AUTOFIX_TIMEOUT_SECS" ]; then
             ci_log "ci_lock_acquire: stale lock (age $(( now - lock_mtime ))s) — cleaning"
+            # dry-run-ok: a soak run takes the single-flight lock too and releases it before dispatch
             if claim_reclaim "$CI_AUTOFIX_LOCK" pid ci_lock_stale printf '%s\n' "$$"; then return 0; fi
             ci_log "ci_lock_acquire: race — lock acquired by concurrent tick"
             return 1
@@ -1818,6 +1822,7 @@ maybe_rebuild_bot() {
     fi
 
     log "bug-bot dist is older than the newest src/bug-bot commit — rebuilding"
+    # dry-run-ok: creates the log or state parent dir; the dry run still logs there
     mkdir -p "$(dirname "$BOT_BUILD_LOG")" 2>/dev/null || true
     printf '[%s] build for src commit time %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$src_ct" >> "$BOT_BUILD_LOG" 2>/dev/null
     if ! (cd "$BOT_REPO_ROOT/ibl5/IBLbot" && timeout "$BOT_BUILD_TIMEOUT" "$BOT_NPM_BIN" run build -- --noEmitOnError) >> "$BOT_BUILD_LOG" 2>&1; then
@@ -1840,6 +1845,7 @@ main() {
     # and the driver started", which is a strictly different fact from "the tick succeeded"
     # (that one is carried by launchctl's `last exit code`). Both writes are failure-tolerant:
     # the driver runs without `set -e`, and a monitoring line must never be able to fail a tick.
+    # dry-run-ok: tick heartbeat; CI_AUTOFIX_DRY_RUN gates only the CI-autofix stage
     mkdir -p "$(dirname "$TICK_HEARTBEAT")" 2>/dev/null || true
     date '+%s' > "$TICK_HEARTBEAT" 2>/dev/null || true
 

@@ -44,6 +44,7 @@ PHASE_OVERRIDE="${PHASE_OVERRIDE:-}"
 SEASON_OVERRIDE="${SEASON_OVERRIDE:-}"
 
 # Step 1: Defaults + guard
+# dry-run-ok: known gap a-jay85/IBL5-backlog#2278
 mkdir -p "$SNAP_DIR"
 if git -C "$SNAP_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
     echo "ERROR: SNAP_DIR '$SNAP_DIR' is inside a git work tree; snapshots must live outside the repo" >&2

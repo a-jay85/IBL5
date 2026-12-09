@@ -28,7 +28,15 @@ done
 REPO=${GITHUB_REPOSITORY:-a-jay85/IBL5}
 OWNER=${REPO%%/*}
 work=$(mktemp -d "${TMPDIR:-/tmp}/thr.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# The PR fetches below land in refs/pr-cycle/$PR and refs/thr/$PR; drop both on every exit.
+thr_cleanup() {
+    rm -rf "$work"
+    # dry-run-ok: deletes the scratch ref this run fetched, so a dry run leaves none behind
+    pcw_drop_pr_ref "$ROOT" "$PR"
+    # dry-run-ok: deletes the scratch ref this run fetched, so a dry run leaves none behind
+    git -C "$ROOT" update-ref -d "refs/thr/$PR" 2>/dev/null || true
+}
+trap thr_cleanup EXIT
 
 # summary <line>: echo the verdict and append it to the Actions job summary when one exists.
 summary() {
@@ -62,6 +70,7 @@ rearmed=$(jq -r --arg o "$OWNER" --arg m "$THR_STICKY_MARKER" --arg p "Text-hold
     "$work/comments.json" 2>/dev/null) || rearmed=error
 [ "$rearmed" = 0 ] || { summary "NOARM already-rearmed"; exit 0; }
 
+# dry-run-ok: scratch ref fetched to classify the PR; thr_cleanup deletes it on exit; no branch or worktree changes
 cur_diff=$(pcw_patch_id "$ROOT" "$PR" || true)
 sticky_diff=$(sed -n 's/^\*\*Reviewed diff:\*\* \([0-9a-f]\{40\}\)$/\1/p' "$work/sticky.md" | tail -n 1)
 echo "current-diff=${cur_diff:-none} sticky-reviewed-diff=${sticky_diff:-none}" >&2
@@ -72,6 +81,7 @@ if [ -n "${THR_DIFF_CMD:-}" ]; then
 else
     echo "diff-source=default" >&2
     base=$(jq -r .baseRefName "$work/pr.json")
+    # dry-run-ok: scratch ref fetched to classify the PR; thr_cleanup deletes it on exit; no branch or worktree changes
     { git -C "$ROOT" fetch -q origin "$base" "pull/$PR/head:refs/thr/$PR" \
         && git -C "$ROOT" diff "origin/$base...refs/thr/$PR"; } > "$work/pr.diff" || diff_rc=$?
 fi

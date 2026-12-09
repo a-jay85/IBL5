@@ -268,6 +268,42 @@ for mode in unset empty; do
     [ ! -s "$TMP/gh.log" ] || fail "driver_empty_diff_cmd_uses_default[$mode]" "gh log not empty"
 done
 
+# A dry run with the default diff and patch-id paths fetches the PR into refs/thr/N and
+# refs/pr-cycle/N. Both must be gone after the run. The driver takes ROOT from its own
+# path, so a copy inside a scratch repo (origin = a bare repo holding refs/pull/N/head)
+# runs the real fetches offline.
+REFREPO="$TMP/refrepo"
+git init -q --bare "$TMP/origin.git"
+git init -q "$REFREPO"
+mkdir -p "$REFREPO/bin"
+cp "$DRIVER" "$REFREPO/bin/text-hold-recheck"
+cp -R "$ROOT/bin/lib" "$REFREPO/bin/lib"
+(
+    cd "$REFREPO" || exit 1
+    git -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+    git branch -M master
+    git push -q "$TMP/origin.git" master
+    echo added > x.md
+    git add x.md
+    git -c user.email=t@t -c user.name=t commit -q -m pr
+    git push -q "$TMP/origin.git" HEAD:refs/pull/4242/head
+    git reset -q --hard master
+    git remote add origin "$TMP/origin.git"
+    git fetch -q origin master
+) || fail driver_dry_run_drops_scratch_refs "scratch repo setup failed"
+: > "$TMP/gh.log"
+env -u THR_DIFF_CMD -u PR_CYCLE_PATCH_ID_CMD PATH="$STUB:$PATH" GITHUB_REPOSITORY=a-jay85/IBL5 \
+    GITHUB_STEP_SUMMARY='' FAKE_PR_JSON="$TMP/pr.json" FAKE_COMMENTS="$TMP/sticky-comments.json" \
+    FAKE_FILES="$TMP/files.json" FAKE_GH_LOG="$TMP/gh.log" GIT_TERMINAL_PROMPT=0 \
+    "$REFREPO/bin/text-hold-recheck" --pr 4242 --event edited --dry-run \
+    > "$TMP/refrepo.out" 2> "$TMP/refrepo.err" || true
+left=$(git -C "$REFREPO" for-each-ref --format='%(refname)' refs/thr refs/pr-cycle)
+if grep -q 'current-diff=[0-9a-f]\{40\}' "$TMP/refrepo.err" && [ -z "$left" ] && [ ! -s "$TMP/gh.log" ]; then
+    pass driver_dry_run_drops_scratch_refs
+else
+    fail driver_dry_run_drops_scratch_refs "left=[$left] out=[$(cat "$TMP/refrepo.out")] err=[$(cat "$TMP/refrepo.err")]"
+fi
+
 # --- workflow cases (Phase 4) -------------------------------------------------------
 
 # on_events FILE: the event keys under the top-level `on:` block, one per line.

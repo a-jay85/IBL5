@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace FreeAgency\DemandGenerator;
 
 use FreeAgency\DemandGenerator\Contracts\DemandGeneratorRepositoryInterface;
+use Repositories\PlayerTeamJoinQuery;
 
 /**
  * DemandGeneratorRepository - Database access for the FA demands generator.
@@ -17,6 +18,8 @@ use FreeAgency\DemandGenerator\Contracts\DemandGeneratorRepositoryInterface;
  */
 class DemandGeneratorRepository extends \Database\BaseMysqliRepository implements DemandGeneratorRepositoryInterface
 {
+    use PlayerTeamJoinQuery;
+
     /**
      * @see DemandGeneratorRepositoryInterface::getPoolRatings()
      */
@@ -27,7 +30,7 @@ class DemandGeneratorRepository extends \Database\BaseMysqliRepository implement
                     p.r_fga, p.r_fgp, p.r_fta, p.r_ftp, p.r_3ga, p.r_3gp, p.r_orb, p.r_drb, p.r_ast, p.r_stl,
                     p.r_tvr, p.r_blk, p.oo, p.r_drive_off, p.po, p.r_trans_off, p.od, p.dd, p.pd, p.td
              FROM `ibl_plr` p
-             LEFT JOIN `ibl_team_info` t ON p.teamid = t.teamid
+             ' . $this->playerTeamLeftJoin() . '
              WHERE p.retired = 0
              ORDER BY p.ordinal ASC, p.pid ASC'
         );

@@ -85,6 +85,8 @@ def test_run_eval_lineless_important_is_not_a_hit(tmp_path):
     rc, out, _ = _run(r, _vcorpus([_bug(r)]), _Llm(_reply("`ibl5/classes/Foo.php` vague")))
     assert rc == 0
     assert _score(out).hits == 0
+    # A lineless item must carry line 0, which never matches, not a guessed line.
+    assert re_.slim_findings(["`ibl5/classes/Foo.php` vague"])[0].line == 0
 
 
 def test_run_eval_nit_is_ignored(tmp_path):

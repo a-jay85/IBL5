@@ -173,6 +173,11 @@ hs_t_same "eval: the no-open-PR branch holds" "$(grep -A1 -F 'No open PR into ma
 HS_T_MP=$(hs_wf_job "$HS_T_WF" mark-pending)
 want "trigger-wf: pending post skips a closed PR" "$HS_T_MP" "if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')"
 hs_t_same "trigger-wf: checkout, closed read, then pending post" "$(awk '/- name: Checkout master \(trusted classifier lib\)$/{k=NR} /- name: Read whether the head belongs only to a closed PR$/{c=NR} /- name: Post pending so an older verdict/{p=NR} END{print (k && c && p && k < c && c < p) ? "ordered" : "unordered"}' <<< "$HS_T_MP")" ordered
+want "trigger-wf: mark-pending publishes closed" "$HS_T_MP" 'closed: ${{ steps.closed.outputs.closed }}'
+want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}"
+want "trigger-wf: post-status skips a closed PR" "$HS_T_POST" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
+want "trigger-wf: needs-a-human-label needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
+want "trigger-wf: fingerprint needs a finished evaluate" "$(hs_wf_job "$HS_T_WF" human-approved-fingerprint)" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
 
 # mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
 HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''

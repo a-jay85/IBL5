@@ -143,6 +143,7 @@ jobs:
       action: ${{ steps.trigger.outputs.action }}
       event_label: ${{ steps.trigger.outputs.event_label }}
       stale: ${{ steps.trigger.outputs.stale }}
+      closed: ${{ steps.closed.outputs.closed }}
     steps:
       - name: Resolve the head SHA
         id: head
@@ -234,7 +235,7 @@ jobs:
   human-signoff:
     name: human-signoff evaluate
     needs: mark-pending
-    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' }}
+    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     # Each event's evaluate cancels and replaces the per-PR one. Two kinds of run
@@ -470,7 +471,7 @@ jobs:
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read

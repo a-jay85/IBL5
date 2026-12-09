@@ -101,7 +101,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
     /**
      * @see DraftRepositoryInterface::createPlayerFromDraftClass()
      */
-    public function createPlayerFromDraftClass(string $playerName, string $teamName): bool
+    public function createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
     {
         $teamId = $this->commonRepository->getTidFromTeamname($teamName);
         if ($teamId === null) {
@@ -143,17 +143,20 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
                 pid, name, age, teamid, pos,
                 stamina, oo, od, po, r_trans_off, r_drive_off, dd, pd, td,
                 talent, skill, intangibles,
-                dc_can_play_in_game, bird, exp, cy, cyt, retired
+                dc_can_play_in_game, bird, exp, cy, cyt, retired,
+                draftedby, draftedbycurrentname, draftyear, draftround, draftpickno
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?,
-                1, 0, 0, 0, 0, 0
+                1, 0, 0, 0, 0, 0,
+                ?, ?, ?, ?, ?
             )",
-            "isiisiiiiiiiiiiii",
+            "isiisiiiiiiiiiiiissiii",
             $pid, $name, $age, $teamId, $pos,
             $sta, $oo, $od, $po, $to, $do, $dd, $pd, $td,
-            $talent, $skill, $intangibles
+            $talent, $skill, $intangibles,
+            $teamName, $teamName, $draftYear, $draftRound, $draftPick
         );
 
         return $affected > 0;

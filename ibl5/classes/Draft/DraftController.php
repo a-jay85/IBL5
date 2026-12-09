@@ -175,7 +175,7 @@ class DraftController implements DraftControllerInterface
         try {
             $draftTableUpdated = $this->repository->updateDraftTable($playerName, $date, $this->season->endingYear, $draftRound, $draftPick);
             $rookieTableUpdated = $this->repository->updateRookieTable($playerName, $teamName);
-            $playerCreated = $this->repository->createPlayerFromDraftClass($playerName, $teamName);
+            $playerCreated = $this->repository->createPlayerFromDraftClass($playerName, $teamName, $this->season->endingYear, $draftRound, $draftPick);
 
             if (!$draftTableUpdated || !$rookieTableUpdated || !$playerCreated) {
                 $this->db->rollback();

@@ -131,7 +131,7 @@ class DraftRepositoryTest extends DatabaseTestCase
             'age' => 22, 'talent' => 80, 'skill' => 75, 'intangibles' => 70,
         ]);
 
-        $result = $this->repo->createPlayerFromDraftClass('B10 Draft Prospect', 'Metros');
+        $result = $this->repo->createPlayerFromDraftClass('B10 Draft Prospect', 'Metros', 2008, 1, 5);
 
         self::assertTrue($result);
 
@@ -147,6 +147,54 @@ class DraftRepositoryTest extends DatabaseTestCase
         self::assertGreaterThanOrEqual(90000, $row['pid']);
         self::assertSame(1, $row['teamid']);
         self::assertSame('PG', $row['pos']);
+    }
+
+    public function testCreatePlayerFromDraftClassStampsDraftedByAndDraftSlot(): void
+    {
+        $this->insertDraftClassRow('B10 Slot Prospect', 'SF');
+
+        $result = $this->repo->createPlayerFromDraftClass('B10 Slot Prospect', 'Metros', 2008, 1, 5);
+
+        self::assertTrue($result);
+
+        $stmt = $this->db->prepare(
+            "SELECT draftedby, draftedbycurrentname, draftyear, draftround, draftpickno FROM ibl_plr WHERE name = ? AND pid >= 90000"
+        );
+        self::assertNotFalse($stmt);
+        $name = 'B10 Slot Prospect';
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row, 'Drafted player should exist in ibl_plr');
+        self::assertSame('Metros', $row['draftedby']);
+        self::assertSame('Metros', $row['draftedbycurrentname']);
+        self::assertSame(2008, $row['draftyear']);
+        self::assertSame(1, $row['draftround']);
+        self::assertSame(5, $row['draftpickno']);
+    }
+
+    public function testCreatePlayerFromDraftClassUnknownNameInsertsNothing(): void
+    {
+        $before = $this->countPlrRows();
+
+        $result = $this->repo->createPlayerFromDraftClass('B10 Nobody In Class', 'Metros', 2008, 1, 5);
+
+        self::assertFalse($result);
+        self::assertSame($before, $this->countPlrRows());
+    }
+
+    private function countPlrRows(): int
+    {
+        $result = $this->db->query('SELECT COUNT(*) AS c FROM ibl_plr');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        $result->free();
+        self::assertIsArray($row);
+        self::assertIsInt($row['c']);
+
+        return $row['c'];
     }
 
     public function testGetCurrentDraftPickReturnsFirstEmptySlot(): void

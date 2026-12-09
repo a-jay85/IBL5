@@ -500,12 +500,13 @@ timeout 600 claude -p "$p" --disallowedTools "$DENY"
 FIX
 expect "perm_deny_assignment_pass" "$T/perm_deny_assignment_pass.sh" 0
 
-cat > "$T/perm_deny_array_pass.sh" <<'FIX'
+# backlog#2039 thread OQDI: a deny array can carry any flag.
+cat > "$T/perm_deny_array_fail.sh" <<'FIX'
 #!/bin/bash
 DENY=('Bash(gh pr merge:*)' 'Bash(python3:*)')
 timeout 600 claude -p "$p" --disallowed-tools "${DENY[@]}"
 FIX
-expect "perm_deny_array_pass" "$T/perm_deny_array_pass.sh" 0
+expect_class perm_deny_array_fail "$T/perm_deny_array_fail.sh" permission
 
 # Deny values are never read, but a "$@" after the deny flag can still carry any flag.
 cat > "$T/perm_deny_then_argv_fail.sh" <<'FIX'
@@ -524,8 +525,8 @@ timeout 600 claude -p "$p" --disallowedTools Bash "$@"
 FIX
 expect_class perm_deny_bash_then_argv_fail "$T/perm_deny_bash_then_argv_fail.sh" permission
 
-# Non-Bash tool names pass by design (plan Design decision 4); a Bash grant still fires.
-perm_pass perm_write_edit_pass "--allowedTools Write,Edit,NotebookEdit"
+# backlog#2039 thread OQDO: a non-Bash tool off Read, Grep and Glob is a finding.
+perm_hit perm_write_edit_fail '--allowedTools Write,Edit,NotebookEdit' 'permission: tool Write is off the read-only tool list'
 
 cat > "$T/perm_flag_in_prompt_pass.sh" <<'FIX'
 #!/bin/bash
@@ -943,6 +944,122 @@ FIX
 run_gate_noshfmt "$T/w_no_shfmt.sh"
 if [ "$RC" -eq 2 ] && grep -qF 'bin/install-shfmt' <<< "$OUT"; then pass w_no_shfmt
 else fail "w_no_shfmt (rc=$RC, want 2; output: $OUT)"; fi
+# backlog#2039. pass_line CASE LINE: a one-statement script LINE that must exit 0.
+pass_line() { printf '#!/bin/bash\n%s\n' "$2" > "$T/$1.sh"; expect "$1" "$T/$1.sh" 0; }
+# Phase 2: a claude call whose -p is not the next word is a call site.
+perm_hit_line perm_site_flag_before_print_fail 'timeout 60 claude --dangerously-skip-permissions -p "$p"' \
+    'permission: --dangerously-skip-permissions skips every permission check'
+perm_hit_line perm_site_print_long_late_fail 'timeout 60 claude --model m --print --tools default' \
+    'permission: tool value default turns on every built-in tool'
+perm_hit_line perm_site_no_timeout_late_print_fail 'claude --model m -p "$p"' 'no-timeout'
+perm_hit_line perm_site_cluster_fail 'timeout 60 claude -pc "$p"' 'unknown-flag: -pc'
+pass_line perm_site_version_pass 'claude --version'
+pass_line perm_site_mcp_list_pass 'claude mcp list'
+pass_line perm_site_after_dashdash_pass 'claude -- -p'
+printf '#!/bin/bash\ntimeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$p"\n' > "$T/perm_site_timeout_var_once.sh"
+run_gate --stats "$T/perm_site_timeout_var_once.sh"
+case "$OUT" in *" 1 call sites,"*) pass perm_site_timeout_var_once ;; *) fail "perm_site_timeout_var_once ($OUT)" ;; esac
+# Phase 3: words after a redirect are argv; a redirect target is not.
+perm_hit perm_redirect_then_bash_rule_fail '--allowedTools Read 2>/dev/null "Bash(rm:*)"' \
+    'permission: Bash rule binary is off the safe list: rm'
+perm_hit perm_redirect_then_default_fail '--tools Read >out.txt default' 'permission: tool value default'
+perm_hit perm_redirect_merge_then_flag_fail '2>&1 --dangerously-skip-permissions' \
+    'permission: --dangerously-skip-permissions'
+perm_pass perm_redirect_dup_target_pass '--allowedTools Read >& "$log"'
+perm_pass perm_redirect_attached_empty_pass "--allowedTools '' 2>\"\$errf\""
+cat > "$T/perm_redirect_heredoc_pass.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p --allowedTools Read <<'EOF'
+review this
+EOF
+FIX
+expect "perm_redirect_heredoc_pass" "$T/perm_redirect_heredoc_pass.sh" 0
+cat > "$T/perm_redirect_array_site_fail.sh" <<'FIX'
+#!/bin/bash
+CMD=(timeout 600 claude -p "$p" --allowedTools Read)
+"${CMD[@]}" 2>/dev/null "Bash(rm:*)"
+FIX
+expect_class perm_redirect_array_site_fail "$T/perm_redirect_array_site_fail.sh" permission
+# Phase 4: deny arrays, and a $@ glued inside a word. A pass case sits after --model, never
+# after a deny value, where a second word also trips prompt-after-variadic.
+perm_hit perm_deny_bash_array_fail '--disallowedTools Bash "${EXTRA[@]}"' 'permission: argv expansion "${EXTRA[@]}"'
+perm_hit perm_deny_bash_unquoted_array_fail '--disallowedTools Bash ${EXTRA[@]}' 'permission: argv expansion ${EXTRA[@]}'
+perm_hit perm_deny_eq_array_fail '--disallowedTools=Bash "${EXTRA[@]}"' 'permission: argv expansion "${EXTRA[@]}"'
+perm_pass perm_deny_star_quoted_pass '--disallowedTools "${DENY[*]}"'
+perm_hit perm_inner_at_deny_colon_fail '--disallowedTools "${x:-$@}"' 'permission: argv expansion "${x:-$@}"'
+perm_hit perm_inner_at_deny_dash_fail '--disallowedTools Bash "${x-$@}"' 'permission: argv expansion "${x-$@}"'
+perm_hit perm_inner_at_deny_plus_fail '--disallowedTools Bash "${1+$@}"' 'permission: argv expansion "${1+$@}"'
+perm_hit perm_inner_at_argv_fail '--model "${x:-$@}"' 'permission: argv expansion "${x:-$@}"'
+perm_hit perm_inner_at_braced_fail '--model "${x:-${@}}"' 'permission: argv expansion "${x:-${@}}"'
+perm_hit perm_inner_at_single_in_double_fail "--model \"\${x:-'\$@'}\"" "permission: argv expansion \"\${x:-'\$@'}\""
+perm_hit perm_inner_at_glued_fail '--model "x$@"' 'permission: argv expansion "x$@"'
+perm_hit perm_inner_at_flag_eq_fail '--model="${x:-$@}"' 'permission: argv expansion --model="${x:-$@}"'
+perm_hit perm_inner_at_flag_eq_bare_fail '--model="$@"' 'permission: argv expansion --model="$@"'
+perm_pass perm_inner_at_default_pass '--model "${M:-default}"'
+perm_pass perm_inner_at_empty_default_pass '--model "${X:-}"'
+perm_pass perm_inner_at_star_pass '--model "${x:-$*}"'
+perm_pass perm_inner_at_count_pass '--model "n=${#@}"'
+perm_pass perm_inner_at_escaped_pass '--model "${x:-\$@}"'
+perm_pass perm_inner_at_single_quoted_pass "--model '\${x:-\$@}'"
+# Phase 5: tool grants are limited to Read, Grep and Glob.
+perm_hit perm_allowed_eq_write_fail '--allowedTools=Write' 'permission: tool Write is off'
+perm_hit perm_tools_space_write_fail '--tools "Read Write"' 'permission: tool Write is off'
+perm_hit perm_write_scoped_fail '--allowedTools "Write(/tmp/**)"' 'permission: tool Write(/tmp/**) is off'
+perm_hit perm_redirect_then_write_fail '--allowedTools Read 2>/dev/null Write' 'permission: tool Write is off'
+perm_hit perm_webfetch_mcp_task_fail '--allowedTools WebFetch,mcp__x__y,Task' 'permission: tool mcp__x__y is off'
+perm_hit perm_lowercase_read_fail '--tools read' 'permission: tool read is off'
+perm_pass perm_read_scoped_pass '--allowedTools "Read(/tmp/**)"'
+perm_pass perm_allowed_readonly_spaced_pass '--allowedTools "Read Grep Glob"'
+perm_hit perm_rules_open_open_fail "--allowedTools 'Read((x),Bash'" 'permission: bare Bash rule grants every shell command'
+perm_hit perm_rules_nested_name_fail "--allowedTools 'Read(a(b),Bash'" 'permission: bare Bash rule'
+# Phase 5: a quoted bare flag ends the tool list, as bash removes the quotes; the flag
+# itself is still read by pass 2, and a quoted --name=value stays a tool value.
+perm_pass perm_quoted_bare_flag_closes_list_pass '--allowedTools Read "--verbose" Write'
+perm_hit perm_quoted_allowed_reopens_list_fail '--allowedTools Read "--allowedTools" Write' 'permission: tool Write is off'
+perm_hit perm_quoted_eq_flag_stays_value_fail '--allowedTools Read "--model=x" Write' 'permission: tool Write is off'
+# Phase 6: flags off the permission-neutral list are findings.
+perm_hit perm_permission_prompt_tool_fail '--permission-prompt-tool mcp__x__y' 'permission: --permission-prompt-tool can widen'
+perm_hit perm_plugin_dir_fail '--plugin-dir ./p' 'permission: --plugin-dir can widen'
+perm_hit perm_plugin_url_fail '--plugin-url http://x/p' 'permission: --plugin-url can widen'
+perm_hit perm_agents_fail '--agents "$J"' 'permission: --agents can widen'
+perm_hit perm_setting_sources_fail '--setting-sources user' 'permission: --setting-sources can widen'
+perm_pass perm_mixed_neutral_pass '--model m --output-format json --max-turns 3 --verbose'
+perm_pass perm_plugin_dir_marked_pass '--plugin-dir ./p  # claude-perm-ok: fixture plugin dir for the marker case'
+# Phase 6: an empty --setting-sources value loads no settings file.
+perm_pass perm_setting_sources_empty_pass '--setting-sources ""'
+perm_pass perm_setting_sources_empty_single_pass "--setting-sources ''"
+perm_hit perm_setting_sources_var_fail '--setting-sources "$X"' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_named_fail '--setting-sources project' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_eq_empty_fail '--setting-sources=""' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_then_write_fail '--setting-sources "" --allowedTools Write' 'permission: tool Write is off'
+# The neutral and by-name lists must be subsets of ALLOWED_FLAGS, and the partition is checked
+# flag by flag so a typo or a new claude flag cannot slip through.
+GATE_SRC="$(cd "$(dirname "$0")" && pwd)/check-claude-cli-invocation"
+gate_list() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$GATE_SRC"; }
+ALLOWED_LIST=" $(gate_list ALLOWED_FLAGS) "
+NEUTRAL_LIST="$(gate_list PERM_NEUTRAL_FLAGS)"
+BYNAME_LIST="$(gate_list PERM_BYNAME_FLAGS)"
+bad=""
+for fl in $NEUTRAL_LIST $BYNAME_LIST; do case "$ALLOWED_LIST" in *" $fl "*) ;; *) bad="$bad $fl" ;; esac; done
+if [ -n "$NEUTRAL_LIST" ] && [ -n "$BYNAME_LIST" ] && [ -z "$bad" ]; then pass perm_neutral_subset_of_allowed
+else fail "perm_neutral_subset_of_allowed (empty list or not in ALLOWED_FLAGS:$bad)"; fi
+bad=""
+for fl in $NEUTRAL_LIST; do
+    printf '#!/bin/bash\ntimeout 600 claude -p "$p" %s x\n' "$fl" > "$T/perm_neutral_one.sh"
+    run_gate "$T/perm_neutral_one.sh"
+    case "$OUT" in *"permission:"*) bad="$bad $fl" ;; esac
+done
+if [ -z "$bad" ]; then pass perm_neutral_flags_pass; else fail "perm_neutral_flags_pass (fired:$bad)"; fi
+bad=""; n=0
+for fl in $ALLOWED_LIST; do
+    case " $NEUTRAL_LIST $BYNAME_LIST " in *" $fl "*) continue ;; esac
+    n=$((n + 1))
+    printf '#!/bin/bash\ntimeout 600 claude -p "$p" %s x\n' "$fl" > "$T/perm_nonneutral_one.sh"
+    run_gate "$T/perm_nonneutral_one.sh"
+    case "$OUT" in *"permission:"*) ;; *) bad="$bad $fl" ;; esac
+done
+if [ "$n" -gt 0 ] && [ -z "$bad" ]; then pass perm_nonneutral_flags_fire
+else fail "perm_nonneutral_flags_fire (n=$n, silent:$bad)"; fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

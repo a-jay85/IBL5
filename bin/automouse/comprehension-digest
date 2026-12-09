@@ -354,7 +354,7 @@ trap 'rm -rf "$WORK"' EXIT
 CALL_RC=0
 OUT="$(printf '%s' "$PROMPT" | ( cd "$WORK" && perl -e 'alarm shift; exec @ARGV' 300 \
   "$CLAUDE_PATH" -p --model claude-sonnet-5-5 --setting-sources project \
-  --disallowedTools "Bash Edit Write Read Glob Grep WebFetch WebSearch Task NotebookEdit" ))" || CALL_RC=$?
+  --disallowedTools "Bash Edit Write Read Glob Grep WebFetch WebSearch Task NotebookEdit" ))" || CALL_RC=$?  # claude-perm-ok: --setting-sources project narrows settings to the empty cwd, so user hooks stay out
 
 [ "$CALL_RC" -eq 0 ] || degraded "claude exited ${CALL_RC}"
 [ -n "${OUT//[[:space:]]/}" ] || degraded "empty output"

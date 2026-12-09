@@ -97,7 +97,7 @@ $csrfField = $canWrite ? \Security\CsrfGuard::generateToken('fa_demands_generate
             <td><?= HtmlSanitizer::e((string) $row['exp']) ?></td>
             <td><?= HtmlSanitizer::e((string) $row['stamina']) ?></td>
             <td><?= HtmlSanitizer::e((string) $row['raw']) ?></td>
-            <td><?= HtmlSanitizer::e(number_format($row['staminaFactor'], 3)) ?></td>
+            <td><?= HtmlSanitizer::e(\BasketballStats\StatsFormatter::formatWithDecimals($row['staminaFactor'], 3)) ?></td>
     <?php foreach ($row['demands'] as $demand): ?>
             <td><?= HtmlSanitizer::e((string) $demand) ?></td>
     <?php endforeach; ?>

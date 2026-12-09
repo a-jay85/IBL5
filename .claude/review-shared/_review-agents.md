@@ -1,6 +1,6 @@
 ---
 description: Shared code-review agent definitions used by /pr-review and /post-plan.
-last_verified: 2026-11-02
+last_verified: 2026-12-08
 ---
 
 # Code Review Agents (shared definitions)
@@ -71,6 +71,8 @@ Only flag bugs that would cause incorrect behavior in production: wrong results,
 | DNP row miscounting | `COUNT(*)` on `ibl_box_scores` without a `gameMIN > 0` filter |
 | Transaction isolation gap | Multiple `sql_query()` / repository calls that modify related rows without `transactional()` wrapper |
 | Free-agent guard | `tid` compared as string (`=== '0'`) instead of `=== 0` (int) |
+| Missing CSRF check | A new POST or form endpoint that changes state without `CsrfGuard` validation |
+| Missing auth guard | A state-changing route with no auth or authz check before the write |
 
 ### Section 3: Database performance
 

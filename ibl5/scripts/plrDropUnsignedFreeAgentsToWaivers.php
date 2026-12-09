@@ -2,7 +2,7 @@
 
 /**
  * WARNING: JSB training camp already does this step (the drop of unsigned
- * players to tid 0). Running this script before or after camp counts it twice.
+ * players to team 0, the free agent pool). Running this script before or after camp counts it twice.
  * The offseason export never calls this script. See
  * ibl5/docs/JSB_EXPORT_RUNBOOK.md.
  */

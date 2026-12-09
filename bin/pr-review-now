@@ -297,8 +297,7 @@ printf 'arm: %s\n' "$ARM_LINE" >> "$LOG"
 notify() {
     ljob_dm_ready pr-review-now || return 0
     if [ "$rc" -eq 0 ] && [ "$PRIOR_REVIEW" = 1 ]; then
-        case "$ARM_LINE" in
-            HELD*|WAIT*|FAILED*) ;;
+        case "$ARM_LINE" in HELD*|WAIT*|FAILED*) ;;
             *) printf '%s\n' "pr-review-now: PR #${PR} already had a code review — not notifying."; return 0 ;;
         esac
     fi

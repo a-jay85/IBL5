@@ -11,3 +11,4 @@ internal/validate/leaders.go:155:18 CONDITIONALS_BOUNDARY # ScoPoints is never n
 internal/validate/leaders.go:211:57 CONDITIONALS_BOUNDARY # the sort comparator only reorders equal values, and equal values get the same average rank
 internal/validate/leaders.go:288:11 CONDITIONALS_BOUNDARY # an accumulator exists only after gp++ ran, so gp is at least 1 and gp > 0 equals gp >= 0
 internal/validate/leaders.go:291:11 CONDITIONALS_BOUNDARY # when avg equals maxAvg, assigning maxAvg = avg leaves maxAvg unchanged
+internal/calibrate/freeze.go:170:60 ARITHMETIC_BASE # the baseline SimulateWith call passes only Accum, which never fails validation, so this error branch never runs

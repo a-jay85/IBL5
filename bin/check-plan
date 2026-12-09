@@ -742,15 +742,15 @@ done < <(awk '
 # The isolation awk consumes the header row, but gate V needs its column count to
 # tell an escaped pipe from a raw one. Grab it separately; 0 means "unknown, skip
 # that sub-check". A legal trailing `| PR |` column simply raises the number.
-# fence-blind-ok: the raw first header is the upper bound; the fenced-body probe below can only lower it
-_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || true)
-_mhdr_t="${_mhdr_line//[!|]/}"; MHDR_PIPES=${#_mhdr_t}
-# fence-aware: prefer the first header outside a ``` or ~~~ fence, but only when
-# it is narrower than the raw first header, so the probe can only tighten.
+# fence-aware: the first header outside a ``` or ~~~ fence sets the width, so a
+# fenced example header (wider or narrower) never moves it.
 # fence-aware: reads $GATEP_BODY, stripped of ``` and ~~~ fences
-_mhdr_body_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
-_mhdr_bt="${_mhdr_body_line//[!|]/}"
-if [ "${#_mhdr_bt}" -gt 0 ] && [ "${#_mhdr_bt}" -lt "$MHDR_PIPES" ]; then MHDR_PIPES=${#_mhdr_bt}; fi
+_mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$GATEP_BODY" || true)
+if [ -z "$_mhdr_line" ]; then
+    # fence-blind-ok: fallback only when every matrix header sits inside a fence
+    _mhdr_line=$(grep -m1 -iE '\|[[:space:]]*What to verify[[:space:]]*\|' "$PLAN_FILE" || true)
+fi
+_mhdr_t="${_mhdr_line//[!|]/}"; MHDR_PIPES=${#_mhdr_t}
 [ -n "$MHDR_PIPES" ] || MHDR_PIPES=0
 _v_mainhost_esc=0; grep -qF 'documents main.localhost gate' "$PLAN_FILE" && _v_mainhost_esc=1
 

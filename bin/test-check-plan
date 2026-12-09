@@ -1298,6 +1298,26 @@ h_shard_take && {
         h_fail "gate-V-fenced-wider-header-first" "no [V] structural-pipes violation"
     fi
 }
+# A fenced 5-column example header (no PR column) before the real 6-column
+# matrix with a trailing PR column must not lower the header width: the legal
+# 7-pipe CLI row stays clean.
+h_shard_take && {
+    f="$TMP/gate-V-fenced-narrower-header-first.md"
+    printf '%s\n' "$FM" "sonnet-recipe: gate-V fenced-header fixture; anchor not under test." "" \
+        "## Verification Matrix" "" \
+        '```text' \
+        "| # | What to verify | Test type | Timing | Test file / location |" \
+        '```' "" \
+        "| # | What to verify | Test type | Timing | Test file / location | PR |" \
+        "|---|---|---|---|---|---|" \
+        "| 1 | cell under test | CLI-executable | post-impl | grep -c a x.txt | #1 |" > "$f"
+    _vout=$("$GUARD" "$f" 2>&1 || true)
+    if grep -q '^\[V\]' <<< "$_vout"; then
+        h_fail "gate-V-fenced-narrower-header-first" "unexpected [V] line: $(grep '^\[V\]' <<< "$_vout")"
+    else
+        h_pass "gate-V-fenced-narrower-header-first"
+    fi
+}
 fi
 [ "$TCP_ONLY" != gateVsyntax ] || h_done
 

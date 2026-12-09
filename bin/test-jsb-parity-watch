@@ -1619,6 +1619,45 @@ case_route_unrelated_main_commit_holds() {
     holds "report names no commit"
 }
 
+# integ_commit <epoch> <msg>: commit on the sandbox integration branch at that time; prints the SHA.
+integ_commit() {
+    git -C "$S/integ" checkout -q -B jsb-parity-integration 2>/dev/null || true
+    GIT_AUTHOR_DATE="@$1" GIT_COMMITTER_DATE="@$1" git -C "$S/integ" \
+        -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$2"
+    git -C "$S/integ" rev-parse HEAD
+}
+
+# An engine fix lands on the integration branch with no IBL5 PR and no jsb-native push.
+case_route_done_report_integration_commit_lands() {
+    local old new other
+    route_sandbox route_integ
+    std_route "$FIRED" 1
+    old=$(integ_commit $((FIRED - 600)) "older work")
+    new=$(integ_commit $((FIRED + 600)) "engine fix")
+    report_text "done" "$BASE" "Landed on jsb-parity-integration at $new."
+    # No gh-commits fixture: the jsb-native read would fail, so only the local read can land it.
+    run_watch
+    h_eq "report's commit on integration: landed" "landed - done" "$(verdict_line)"
+    h_absent "integration landing: no jsb-native read" "$(grep -l 'jsb-native/commits' "$S/log/gh.argv" 2>/dev/null)"
+
+    route_sandbox route_integ_old
+    std_route "$FIRED" 1
+    old=$(integ_commit $((FIRED - 600)) "older work")
+    report_text "done" "$BASE" "Integration was at $old before this run."
+    : > "$S/fix/gh-commits"
+    run_watch
+    holds "report names only a commit older than fired_at"
+    h_contains "older integration commit: not-on-main" "$(out)" "not-on-main"
+
+    route_sandbox route_integ_unrelated
+    std_route "$FIRED" 1
+    other=$(integ_commit $((FIRED + 600)) "another session's fix")
+    report_text "done" "$BASE" "Pushed jsb-native main a619369..1bc5cb1."
+    : > "$S/fix/gh-commits"
+    run_watch
+    holds "unnamed newer integration commit ($other)"
+}
+
 case_route_gh_error_needs_three_in_a_row() {
     route_sandbox route_gh_err
     std_route $((BASE - 43200)) 1

@@ -485,7 +485,7 @@ route_gh_errors() {
 
 # route_landing <slug> <fired_at> <age>: the verdict for a run with a fresh done report.
 route_landing() {
-    local slug="$1" fired="$2" age="$3" view state num since shas t
+    local slug="$1" fired="$2" age="$3" view state num since shas t integ
     if view=$(gh pr view "$slug" --repo a-jay85/IBL5 --json state,number 2>&1); then
         state=$(jq -r '.state // empty' <<< "$view" 2>/dev/null) || state=""
         case "$state" in
@@ -498,9 +498,20 @@ route_landing() {
             *) echo "wait - in-flight" ;;
         esac
     elif grep -q 'no pull requests found' <<< "$view"; then
-        # A jsb-native-only route opens no IBL5 PR. It lands when a commit its own
-        # done report names is on jsb-native main and newer than fired_at. Any other
-        # commit on main belongs to someone else, so it never counts.
+        # A route with no IBL5 PR lands when a commit its own done report names is
+        # newer than fired_at and sits on the local jsb-parity-integration branch
+        # (an engine fix) or on jsb-native main (a loop-code fix). Any other commit
+        # belongs to someone else, so it never counts. The local read goes first,
+        # so a gh blip cannot hold an engine fix that already landed.
+        if integ=$(git -C "$INTEGRATION_WT" log --since="@$fired" --format=%H \
+            jsb-parity-integration -- 2>/dev/null); then
+            for t in $(route_report_shas "$slug" "$fired"); do
+                if grep -q "^$t" <<< "$integ"; then
+                    echo "landed - done"
+                    return 0
+                fi
+            done
+        fi
         since=$(date -u -d "@$fired" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$fired" +%Y-%m-%dT%H:%M:%SZ)
         if ! shas=$(gh api "repos/a-jay85/jsb-native/commits?sha=main&since=$since&per_page=100" -q '.[].sha' 2>/dev/null); then
             echo "wait - gh-error"

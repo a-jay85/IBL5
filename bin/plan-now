@@ -26,7 +26,7 @@
 #                                           #   does not end in a RESULT failed verdict.
 #                                           #   Every failed run's log and DM print the
 #                                           #   exact command. All queue-path gates stay.
-#   Every plan that passes bin/check-plan --require-must-preserve and
+#   Every plan that passes bin/check-plan (Must preserve required) and
 #   bin/check-plan-staleness queues; there is no opt-out. A failing gate or queue call
 #   leaves the plan unqueued and sends the plain finish DM, which names the exact
 #   command to queue it by hand after a fix: bin/automouse/queue <plan path>.

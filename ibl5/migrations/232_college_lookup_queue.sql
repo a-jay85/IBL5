@@ -1,5 +1,6 @@
 -- Draft class college column and the off-site college lookup queue.
 -- Additive only: a second apply is a no-op.
+-- rollback-incompatible: only production's SchemaInvariantTest FK-gap inventory breaks, since it pins the exact list of pid/teamid columns without an FK and this migration adds ibl_college_lookups.pid; pre-PR PHP never reads or writes ibl_college_lookups
 
 ALTER TABLE `ibl_draft_class`
   ADD COLUMN IF NOT EXISTS `college` varchar(40) DEFAULT '' COMMENT 'Last college or club before the draft. CSV field 28 or an approved lookup writes it.';

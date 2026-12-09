@@ -2265,7 +2265,7 @@ srt_workflow_hygiene() {
     for tok in 'bin/sim-recap-tick $sim_arg >/dev/null' \
                'secrets not configured, skipping' \
                'cancel-in-progress: false' \
-               'timeout-minutes: 40' \
+               'timeout-minutes: 52' \
                'SIM_RECAP_HOST_MODE: actions' \
                'id: secrets' \
                "if: github.event_name != 'pull_request'"; do

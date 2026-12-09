@@ -1,6 +1,6 @@
 ---
 description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
-last_verified: 2026-12-07
+last_verified: 2026-12-08
 ---
 
 # ADR-0328: One slim read-only PR reviewer
@@ -46,3 +46,15 @@ This ADR supersedes [ADR-0206](0206-must-preserve-removed-guards-hold.md) (remov
 ## Addendum 2026-12-07: the plan-fidelity review is removed
 
 The Decision section above says the Phase 5.5 plan-fidelity review still runs after the slim seat, its verdict still gates arming, and `fidelity_delta.py`, `fidelity_filefix.py` and `fidelity_evidence.py` stay. The follow-up it names has landed. Post-plan no longer runs Phase 5.5 or its remediation rounds, and arming condition 12 is gone. `harness/fidelity.py` stays, cut down to the verdict parsing that other code still imports. The other three files are deleted. Post-plan now arms only when the slim seat ran on the head and does not hold the PR. The other hold conditions on the sticky are advisory. The Decision section also says `pr-ready-phase6` stays. That agent is now deleted too.
+
+## Addendum 2026-12-08: an over-cap diff goes to a file the seat reads
+
+The seat used to see only the first 40,000 bytes of a large diff, plus a note telling it to Read the changed files in the worktree. It never saw the removed lines or the hunks past the cut. Now `run()` in `tools/postplan-harness/harness/slim_review.py` writes the full diff to `pr.diff` in a fresh `slim-review-diff-` temp dir outside the worktree. It passes that dir to the seat with `--add-dir`. The prompt keeps the first 40,000 bytes inline and names the file, the line to start from, and a range of 800 lines per Read. The seat stays read-only and still has no Bash.
+
+The file never reaches git. The dir is mode 0700 and the file 0600. Both sit outside the worktree, so `git status` cannot see them. A `finally` removes the dir after the seat returns, after a degraded seat, and after a usage-limit or expired-login error. A SIGKILL during the seat skips the `finally` and leaves the dir in the temp area, where it still cannot be committed or show as a dirty tree.
+
+Two new paths fail closed and hold the PR with one DM. A diff over 250,000 bytes (`DIFF_FILE_CAP`) gets the degraded reason `diff over 250000 bytes` and no seat call. A failed write gets `diff file write failed: <error>`.
+
+The ceiling assumes a 200,000-token context window for the seat model. The prompt takes up to about 35,000 tokens, the system prompt and tools about 15,000, and the reply and worktree Reads about 30,000. Another 30,000 stay free before auto-compaction. That leaves about 90,000 tokens for the file. Diffs run about 3.2 bytes per token and the Read tool's line numbers add about 15%, so 90,000 tokens hold about 250,000 bytes. In the last 150 commits on master, no diff fell between 200 KB and 400 KB, so any ceiling in that band holds the same 3 commits. A 250,000-byte diff takes about 9 Reads of 800 lines, inside the 60-turn and 2,400-second limits, which stay as they were.
+
+The hold rule is unchanged. A PR over the ceiling used to get the cut note and could arm. It is now always held. That is the only new hold, and no PR that was held before can now arm. The seat reads the file because the prompt tells it to. No check proves it read every range.

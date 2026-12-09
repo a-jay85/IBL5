@@ -143,6 +143,7 @@ jobs:
       action: ${{ steps.trigger.outputs.action }}
       event_label: ${{ steps.trigger.outputs.event_label }}
       stale: ${{ steps.trigger.outputs.stale }}
+      closed: ${{ steps.closed.outputs.closed }}
     steps:
       - name: Resolve the head SHA
         id: head
@@ -160,8 +161,38 @@ jobs:
           fi
           case "$SHA" in ''|*[!0-9a-f]*) echo "::error::no usable head SHA"; exit 1 ;; esac
           { echo "head_sha=$SHA"; echo "pr_input=$PR_INPUT"; } >> "$GITHUB_OUTPUT"
+      - name: Checkout master (trusted classifier lib)
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .hs-base
+          fetch-depth: 1
+          persist-credentials: false
+      # A merged PR keeps its last verdict. Only a read that succeeds and shows a closed
+      # master PR with no open one on this head skips. A failed read leaves closed=false.
+      - name: Read whether the head belongs only to a closed PR
+        id: closed
+        if: github.event_name == 'workflow_run'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.head.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          CLOSED=false
+          HS_CLASSIFIER="$GITHUB_WORKSPACE/.hs-base/bin/lib/human-signoff-classifier.sh"
+          if [ -f "$HS_CLASSIFIER" ]; then
+            # shellcheck source=bin/lib/human-signoff-classifier.sh
+            source "$HS_CLASSIFIER"
+            hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
+            if hs_pr_closed "$HEAD_SHA" hs_fetch_commit_pulls; then CLOSED=true; fi
+          fi
+          echo "Head $HEAD_SHA belongs only to a closed PR: $CLOSED"
+          echo "closed=$CLOSED" >> "$GITHUB_OUTPUT"
       - name: Post pending so an older verdict on this head stops counting
-        if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master'
+        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -174,14 +205,6 @@ jobs:
       # The payload's display_title is the PR title at `requested` time, so the
       # trigger event comes from the stub run read by id (ADR-0062 Update for backlog#2028).
       # The evaluate job's concurrency group reads these outputs.
-      - name: Checkout master (trusted classifier lib)
-        if: github.event_name == 'workflow_run'
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .hs-base
-          fetch-depth: 1
-          persist-credentials: false
       - name: Read the trigger event from the stub run
         id: trigger
         if: github.event_name == 'workflow_run'
@@ -212,7 +235,7 @@ jobs:
   human-signoff:
     name: human-signoff evaluate
     needs: mark-pending
-    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' }}
+    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     # Each event's evaluate cancels and replaces the per-PR one. Two kinds of run
@@ -448,7 +471,7 @@ jobs:
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read

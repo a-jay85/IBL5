@@ -99,4 +99,110 @@ final class QueueCliTest extends TestCase
         self::assertSame(0, $code);
         self::assertSame(json_encode($row), $output);
     }
+
+
+    public function testPeekNextPassesHostAndReturnsRowJson(): void
+    {
+        $row = ['id' => 9, 'kind' => 'draft_class', 'name' => 'Peek Player', 'pos' => 'C', 'age' => 21, 'draft_year' => 2008];
+        $this->repository->expects(self::once())
+            ->method('peekNextPending')
+            ->with('actions')
+            ->willReturn($row);
+
+        [$code, $output] = $this->cli->run(['peek-next', '--host=actions'], '');
+        self::assertSame(0, $code);
+        self::assertSame(json_encode($row), $output);
+    }
+
+    public function testParkPassesEveryCapturedArgument(): void
+    {
+        $this->repository->expects(self::once())
+            ->method('parkByCause')
+            ->with(12, 'mac', 'usage_limit', 1700000000)
+            ->willReturn(['parked' => 12]);
+
+        [$code, $output] = $this->cli->run(
+            ['park', '--id=12', '--host=mac', '--cause=usage_limit', '--reset-epoch=1700000000'],
+            ''
+        );
+        self::assertSame(0, $code);
+        self::assertSame('{"parked":12}', $output);
+    }
+
+    public function testParkWithoutEpochPassesNull(): void
+    {
+        $this->repository->expects(self::once())
+            ->method('parkByCause')
+            ->with(3, 'actions', 'flaky', self::identicalTo(null))
+            ->willReturn(['parked' => 3]);
+
+        [$code] = $this->cli->run(['park', '--id=3', '--host=actions', '--cause=flaky'], '');
+        self::assertSame(0, $code);
+    }
+
+    public function testClaimNextWithNoRowPrintsNullId(): void
+    {
+        $this->repository->expects(self::once())->method('claimNextPending')->with('mac')->willReturn(null);
+
+        [$code, $output] = $this->cli->run(['claim-next', '--host=mac'], '');
+        self::assertSame(0, $code);
+        self::assertSame('{"id":null}', $output);
+    }
+
+    public function testOutputKeepsSlashesAndUnicodeUnescaped(): void
+    {
+        $row = ['id' => 5, 'kind' => 'plr', 'name' => 'Zoë A/B', 'pos' => 'PG', 'age' => null, 'draft_year' => 2006];
+        $this->repository->expects(self::once())->method('claimNextPending')->willReturn($row);
+
+        [, $output] = $this->cli->run(['claim-next', '--host=mac'], '');
+        self::assertSame(
+            '{"id":5,"kind":"plr","name":"Zoë A/B","pos":"PG","age":null,"draft_year":2006}',
+            $output
+        );
+    }
+
+    public function testStoreAcceptsPayloadOfExactlyMaxBytes(): void
+    {
+        $json = '{"college":"Duke","confidence":"high","source_url":null}';
+        $payload = str_pad($json, QueueCli::MAX_STDIN_BYTES, ' ');
+        self::assertSame(QueueCli::MAX_STDIN_BYTES, strlen($payload));
+
+        $this->repository->expects(self::once())->method('storeSuggestion')->willReturn(true);
+
+        [$code] = $this->cli->run(['store', '--id=7'], $payload);
+        self::assertSame(0, $code);
+    }
+
+    public function testStoreRejectsValidJsonOneByteOverTheCap(): void
+    {
+        $json = '{"college":"Duke","confidence":"high","source_url":null}';
+        $payload = str_pad($json, QueueCli::MAX_STDIN_BYTES + 1, ' ');
+
+        $this->repository->expects(self::never())->method('storeSuggestion');
+
+        [$code, $output] = $this->cli->run(['store', '--id=7'], $payload);
+        self::assertSame(3, $code);
+        self::assertSame('{"error":"invalid_payload"}', $output);
+    }
+
+    public function testStoreRejectsMalformedJsonWithExitThree(): void
+    {
+        $this->repository->expects(self::never())->method('storeSuggestion');
+
+        [$code, $output] = $this->cli->run(['store', '--id=7'], '{"college":');
+        self::assertSame(3, $code);
+        self::assertSame('{"error":"invalid_payload"}', $output);
+    }
+
+    public function testStoreOnARowNoLongerGeneratingExitsOne(): void
+    {
+        $this->repository->expects(self::once())->method('storeSuggestion')->willReturn(false);
+
+        [$code, $output] = $this->cli->run(
+            ['store', '--id=7'],
+            '{"college":"Duke","confidence":"high","source_url":null}'
+        );
+        self::assertSame(1, $code);
+        self::assertSame('{"error":"not_generating"}', $output);
+    }
 }

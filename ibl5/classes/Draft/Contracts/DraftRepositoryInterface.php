@@ -50,7 +50,8 @@ namespace Draft\Contracts;
  *     sta: int|null,
  *     team_tid: int|null,
  *     color1: string|null,
- *     color2: string|null
+ *     color2: string|null,
+ *     college?: string|null
  * }
  *
  * @phpstan-type DraftPickRow = array{team: string, teamid: int, round: int, pick: int}

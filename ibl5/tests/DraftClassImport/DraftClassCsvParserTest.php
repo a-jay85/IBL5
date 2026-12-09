@@ -831,8 +831,31 @@ class DraftClassCsvParserTest extends TestCase
 
         $result = $this->parser->parse(implode(';', $fields));
 
-        $this->assertCount(1, $result['errors']);
-        $this->assertStringStartsWith("Line 1, field 29 contains 'x'.", $result['errors'][0]);
+        $this->assertSame(
+            ["Line 1, field 29 contains 'x'. This importer reads only the first 28 columns — your export "
+                . 'format may have changed. Send the file to A-Jay before retrying.'],
+            $result['errors']
+        );
+    }
+
+    public function testCollegeIsTrimmed(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"  Duke  "';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame('Duke', $result['rows'][0]['college']);
+    }
+
+    public function testValidateRowsTreatsWhitespaceCollegeAsBlank(): void
+    {
+        $result = $this->parser->parse(implode(';', $this->twentySevenFields()));
+        $rows   = $result['rows'];
+        $rows[0]['college'] = '   ';
+
+        $this->assertSame([], $this->parser->validateRows($rows));
     }
 
     public function testRejectsOverlongCollege(): void

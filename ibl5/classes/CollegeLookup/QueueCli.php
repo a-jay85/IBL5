@@ -17,6 +17,9 @@ final class QueueCli
 {
     public const MAX_STDIN_BYTES = 4096;
 
+    /** A valid payload is one flat object. Deeper input fails the validator anyway. */
+    private const JSON_DEPTH = 4;
+
     private const USAGE = 'usage: collegeLookupQueue.php claim-next --host=H | peek-next --host=H'
         . ' | park --id=N --host=H --cause=C [--reset-epoch=EPOCH] | store --id=N'
         . ' | reclaim-stale | enqueue-backfill (H is mac|actions)';
@@ -24,7 +27,7 @@ final class QueueCli
     private const CLAIM = '/^claim-next --host=(mac|actions)$/';
     private const PEEK = '/^peek-next --host=(mac|actions)$/';
     private const PARK = '/^park --id=([0-9]{1,9}) --host=(mac|actions)'
-        . ' --cause=(flaky|usage_limit|auth|transport|prompt)( --reset-epoch=([0-9]{1,12}))?$/';
+        . ' --cause=(flaky|usage_limit|auth|transport|prompt)(?: --reset-epoch=([0-9]{1,12}))?$/';
     private const STORE = '/^store --id=([0-9]{1,9})$/';
     private const RECLAIM = '/^reclaim-stale$/';
     private const BACKFILL = '/^enqueue-backfill$/';
@@ -49,7 +52,7 @@ final class QueueCli
             return [0, self::claimJson($this->repository->peekNextPending($m[1]))];
         }
         if (preg_match(self::PARK, $line, $m) === 1) {
-            $resetEpoch = isset($m[5]) ? (int) $m[5] : null;
+            $resetEpoch = isset($m[4]) ? (int) $m[4] : null;
             $result = $this->repository->parkByCause((int) $m[1], $m[2], $m[3], $resetEpoch);
 
             return [0, self::json($result)];
@@ -83,7 +86,7 @@ final class QueueCli
         }
 
         try {
-            $payload = json_decode($stdin, true, 4, JSON_THROW_ON_ERROR);
+            $payload = json_decode($stdin, true, self::JSON_DEPTH, JSON_THROW_ON_ERROR);
             if (!is_array($payload)) {
                 return $invalid;
             }

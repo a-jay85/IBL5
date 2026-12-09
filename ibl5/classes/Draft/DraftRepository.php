@@ -136,7 +136,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
         $talent = $draftClassPlayer['talent'];
         $skill = $draftClassPlayer['skill'];
         $intangibles = $draftClassPlayer['intangibles'];
-        $college = (string) ($draftClassPlayer['college'] ?? '');
+        $college = $draftClassPlayer['college'] ?? '';
 
         // Insert new player into `ibl_plr`
         $affected = $this->execute(

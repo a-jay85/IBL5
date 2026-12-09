@@ -33,17 +33,17 @@ class FillDraftedByStep implements PipelineStepInterface
      * avoids error 1093 (target table read in the same UPDATE).
      */
     private const FILL_FROM_DRAFT_SQL = <<<'SQL'
-        UPDATE ibl_plr p
+        UPDATE `ibl_plr` p
         JOIN (
           SELECT `year` AS y, `round` AS r, `pick` AS k, MIN(team) AS team
-          FROM ibl_draft
+          FROM `ibl_draft`
           WHERE team <> '' AND CHAR_LENGTH(team) <= 16
           GROUP BY `year`, `round`, `pick`
           HAVING COUNT(*) = 1
         ) s ON s.y = p.draftyear AND s.r = p.draftround AND s.k = p.draftpickno
         JOIN (
           SELECT draftyear, draftround, draftpickno
-          FROM ibl_plr
+          FROM `ibl_plr`
           WHERE COALESCE(draftedby, '') = '' AND draftround > 0
           GROUP BY draftyear, draftround, draftpickno
           HAVING COUNT(*) = 1
@@ -75,7 +75,7 @@ class FillDraftedByStep implements PipelineStepInterface
         try {
             $filled = $this->dbExec(self::FILL_FROM_DRAFT_SQL);
         } catch (\Exception $e) {
-            $errorMessage = 'Failed to fill draftedby from ibl_draft: ' . $e->getMessage();
+            $errorMessage = 'Failed to fill draftedby from the draft table: ' . $e->getMessage();
             $this->logger->error('FillDraftedByStep database error', ['error' => $errorMessage]);
             throw new \RuntimeException($errorMessage, 1002);
         }

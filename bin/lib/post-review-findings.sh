@@ -19,6 +19,10 @@
 #
 # Test seam: GH_CMD (default `gh`) and REPO_SLUG (default `a-jay85/IBL5`) are
 # overridable env-vars so the shim test can drive both without network calls.
+# PRF_DONE_FAIL_FLAG overrides the flag file a failed pr-review-done marker post
+# touches (default /tmp/pr-review-now-<PR>.done-failed). The bin/pr-review-now
+# runner reads that file after claude exits, because a helper's return code never
+# reaches the `claude -p` exit code.
 #
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
 
@@ -98,6 +102,7 @@ prf_diff_right_lines() {
 #     file for every entry (nothing is dropped, nothing is anchored by guess).
 #   Empty findings array → no-op.
 post_review_findings() {
+    local prf_imp=0 prf_unanch=0 _prf_in_findings=1
     local pr="$1" head_sha="$2" title="$3" findings_file="$4"
     local tmp; tmp="$(mktemp -d)"
     # `trap ... RETURN` is bash-only.  This file is SOURCED, and /pr-review
@@ -116,7 +121,10 @@ post_review_findings() {
 
     local count
     count=$(jq 'length' "$findings_file")
-    [ "$count" -eq 0 ] && return 0
+    if [ "$count" -eq 0 ]; then
+        _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" 0 || return 1
+        return 0
+    fi
 
     # Normalize labels, sort Important > Nit > Pre-existing (score desc within a
     # label), and cap nits. Every later count is post-cap by construction.
@@ -194,6 +202,16 @@ post_review_findings() {
     off_count=$(jq 'length' "$off_file")
     file_count=$(jq 'length' "$file_file")
 
+    # Counts for the pr-review-done marker. An important finding off a diff line
+    # (out-of-diff or whole-file) is unanchored: no review thread carries it.
+    local prf_count_imp="$PRF_JQ_LABEL"'[.[] | select(prf_label == "important")] | length'
+    local prf_on_imp prf_off_imp prf_file_imp prf_rc=0
+    prf_on_imp=$(jq "$prf_count_imp" "$on_file")
+    prf_off_imp=$(jq "$prf_count_imp" "$off_file")
+    prf_file_imp=$(jq "$prf_count_imp" "$file_file")
+    prf_unanch=$(( prf_off_imp + prf_file_imp ))
+    prf_imp=$(( prf_on_imp + prf_unanch ))
+
     # On-diff: batch review POST
     if [ "$on_count" -gt 0 ]; then
         local envelope="### ${title}
@@ -213,9 +231,13 @@ ${PRF_FOOTER}"
             --argjson comments "$(jq "$comments_prog" "$on_file")" \
             '{commit_id: $sha, event: $ev, body: $body, comments: $comments}' \
             > "$payload_file"
-        "$GH_CMD" api --method POST \
+        if ! "$GH_CMD" api --method POST \
             "repos/${REPO_SLUG}/pulls/${pr}/reviews" \
-            --input "$payload_file"
+            --input "$payload_file"; then
+            # The inline review never posted, so no thread anchors these findings.
+            prf_unanch=$(( prf_unanch + prf_on_imp ))
+            prf_rc=1
+        fi
     fi
 
     # Not inline-anchorable: one fallback comment covering file-level findings and
@@ -238,8 +260,10 @@ ${PRF_FOOTER}"
             fi
             printf '%s\n' "$PRF_FOOTER"
         } > "$fallback_file"
-        "$GH_CMD" pr comment "$pr" --body-file "$fallback_file"
+        "$GH_CMD" pr comment "$pr" --body-file "$fallback_file" || prf_rc=1
     fi
+    _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" "$prf_rc" || prf_rc=1
+    return "$prf_rc"
 }
 
 # post_review_summary PR_NUMBER REVIEW_TITLE BODY [HEAD_SHA]
@@ -268,7 +292,62 @@ post_review_summary() {
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
         printf '<!-- reviewed-head: %s -->\n' "$head" >> "$out"
     fi
-    "$GH_CMD" pr comment "$pr" --body-file "$out"
+    "$GH_CMD" pr comment "$pr" --body-file "$out" || return 1
+    # Called from post_review_findings, that function posts the run's one marker.
+    if [ "$title" = "Code review" ] && [ -z "${_prf_in_findings:-}" ]; then
+        prf_post_review_done "$pr" "$head" 0 0 0 || return 1
+    fi
+    return 0
+}
+
+# prf_review_done_line TREE IMPORTANT UNANCHORED DEGRADED
+#   Prints the pr-review-done marker line. The grammar is owned by
+#   tools/postplan-harness/harness/review_done.py MARKER_RE. Returns 1 on bad input.
+prf_review_done_line() {
+    local tree="$1" imp="$2" unanch="$3" deg="$4"
+    [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
+    [[ "$imp" =~ ^[0-9]+$ ]] || return 1
+    [[ "$unanch" =~ ^[0-9]+$ ]] || return 1
+    case "$deg" in 0|1) ;; *) return 1 ;; esac
+    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s -->\n' \
+        "$tree" "$imp" "$unanch" "$deg"
+}
+
+# prf_post_review_done PR HEAD IMPORTANT UNANCHORED DEGRADED
+#   Posts the pr-review-done marker comment for HEAD's tree. A HEAD that is not
+#   40-hex reads the PR's current head and forces DEGRADED=1. Never exits; returns 1
+#   with a WARN on stderr when the marker could not be posted, and touches the
+#   PRF_DONE_FAIL_FLAG file so the bin/pr-review-now runner settles the PR as a
+#   degraded review instead of a clean one (fail closed on a missing record).
+prf_post_review_done() {
+    local pr="$1" head="$2" imp="$3" unanch="$4" deg="$5" tree line visible
+    if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+        head=$("$GH_CMD" pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+        deg=1
+    fi
+    if [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
+        && tree=$("$GH_CMD" api "repos/${REPO_SLUG}/commits/$head" --jq .commit.tree.sha 2>/dev/null) \
+        && line=$(prf_review_done_line "$tree" "$imp" "$unanch" "$deg"); then
+        visible="/pr-review finished on tree \`${tree:0:12}\`: ${imp} important, ${unanch} not on a diff line"
+        [ "$deg" = 1 ] && visible="${visible}, review degraded"
+        if "$GH_CMD" pr comment "$pr" --body "$(printf '%s\n\n%s' "$visible" "$line")" >/dev/null; then
+            return 0
+        fi
+    fi
+    printf 'WARN: pr-review-done marker not posted for PR %s\n' "$pr" >&2
+    : > "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${pr}.done-failed}" 2>/dev/null || true
+    return 1
+}
+
+# _prf_done_maybe PR HEAD TITLE IMPORTANT UNANCHORED RC
+#   Posts the marker only for a "Code review" post. A nonzero RC marks it degraded.
+#   Returns 1 when the marker post failed.
+_prf_done_maybe() {
+    local pr="$1" head="$2" title="$3" imp="$4" unanch="$5" rc="$6"
+    [ "$title" = "Code review" ] || return 0
+    local deg=0
+    [ "$rc" = 0 ] || deg=1
+    prf_post_review_done "$pr" "$head" "$imp" "$unanch" "$deg"
 }
 
 # ── Disposition half: reply in-thread and resolve ─────────────────────────────

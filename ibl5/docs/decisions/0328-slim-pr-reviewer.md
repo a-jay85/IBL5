@@ -58,3 +58,7 @@ Two new paths fail closed and hold the PR with one DM. A diff over 250,000 bytes
 The ceiling assumes a 200,000-token context window for the seat model. The prompt takes up to about 35,000 tokens, the system prompt and tools about 15,000, and the reply and worktree Reads about 30,000. Another 30,000 stay free before auto-compaction. That leaves about 90,000 tokens for the file. Diffs run about 3.2 bytes per token and the Read tool's line numbers add about 15%, so 90,000 tokens hold about 250,000 bytes. In the last 150 commits on master, no diff fell between 200 KB and 400 KB, so any ceiling in that band holds the same 3 commits. A 250,000-byte diff takes about 9 Reads of 800 lines, inside the 60-turn and 2,400-second limits, which stay as they were.
 
 The hold rule is unchanged. A PR over the ceiling used to get the cut note and could arm. It is now always held. That is the only new hold, and no PR that was held before can now arm. The seat reads the file because the prompt tells it to. No check proves it read every range.
+
+## Addendum 2026-12-08: arm waits for /pr-review
+
+A clean slim seat no longer arms the PR on its own. [ADR-0332](0332-arm-waits-for-pr-review.md) makes `_arm_open_pr` wait until /pr-review writes a trusted `pr-review-done` marker for the PR's current tree. The /pr-review runner then arms the PR. A marker with an unanchored important finding or a degraded review holds it, the same way an important slim finding does.

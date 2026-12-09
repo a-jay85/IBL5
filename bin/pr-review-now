@@ -29,6 +29,8 @@
 #                            /pr-review skill's own frontmatter pin win).
 #   PR_REVIEW_NOW_DISCORD_DM Override the discord-dm binary path for the finish DM.
 #   PR_REVIEW_NOW_GH         Override the gh binary the runner uses for the prior-review check.
+#   PR_REVIEW_NOW_SETTLE     Override the review-done settle command (stub for tests).
+#                            Unset = python3 runner.py from tools/postplan-harness.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -236,6 +238,8 @@ fire_pr() {
         printf 'CLAUDE_BIN=%q\n' "$CLAUDE_BIN"
         printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PR_REVIEW_NOW_DISCORD_DM)"
         printf 'GH_BIN=%q\n'   "${PR_REVIEW_NOW_GH:-gh}"
+        printf 'SETTLE_BIN=%q\n' "${PR_REVIEW_NOW_SETTLE:-}"
+        printf 'DONE_FAIL_FLAG=%q\n' "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${PR}.done-failed}"
         printf 'NOTIFY=1\n'
         declare -f ljob_dm_ready ljob_dm_send prior_review_covers_head
         cat <<'RUNNER_EOF'
@@ -249,9 +253,15 @@ cd "$ROOT" || exit 1
 # or a comment carrying the reviewed-head marker. A moved head, an unmarked legacy comment,
 # or any gh failure runs the session.
 # Snapshotted BEFORE claude runs. When it matches, the session would only find the review
-# and quit, so the runner exits 0 here without starting claude and sends no DM. The
-# post-plan harness posts that heading in Phase 4 and then fires this script, so most
-# fires end here (unverified 2026-11-10 estimate: ~248 empty sessions in 14 days, ~$0.28 each).
+# and quit, so the runner skips claude. The post-plan harness no longer posts a Code
+# review of its own (the slim seat replaced it), so the skip now covers only a head that
+# /pr-review already reviewed. The review-done settle call below still runs on that path.
+# START_HEAD is the head the review reads. The settle call keys its fallback marker on
+# that head's tree.
+# A flag left by an earlier session (an interactive /pr-review) must not degrade this run.
+rm -f -- "$DONE_FAIL_FLAG"
+START_HEAD="$("$GH_BIN" pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
+[[ "$START_HEAD" =~ ^[0-9a-f]{40}$ ]] || START_HEAD=""
 PRIOR_REVIEW=0
 if prior_review_covers_head "$PR" "$GH_BIN"; then
     PRIOR_REVIEW=1
@@ -259,15 +269,35 @@ fi
 
 if [ "$PRIOR_REVIEW" = 1 ]; then
     printf '%s\n' "pr-review-now: PR #${PR} already had a code review — skipped without starting claude." > "$LOG"
-    exit 0
+    rc=0
+else
+    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
+        PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" \
+        caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
+        --dangerously-skip-permissions \
+        --model "$MODEL" --effort "$EFFORT" \
+        --name "$LABEL" > "$LOG" 2>&1
+    rc=$?
 fi
 
-CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
-    caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
-    --dangerously-skip-permissions \
-    --model "$MODEL" --effort "$EFFORT" \
-    --name "$LABEL" > "$LOG" 2>&1
-rc=$?
+# Settle the arm on every exit path: write the fallback pr-review-done marker when the
+# review posted none, then arm, keep waiting, or disarm through the harness arm gate.
+# A failed marker post inside the session touches DONE_FAIL_FLAG (post-review-findings.sh).
+# Its return code never reaches claude's exit code, so the flag turns a clean rc into a
+# degraded settle: a missing record holds the PR instead of arming it on a clean marker.
+_settle_rc="$rc"
+if [ -e "$DONE_FAIL_FLAG" ]; then
+    printf '%s\n' "pr-review-now: the review's pr-review-done marker post failed; settling as degraded." >> "$LOG"
+    [ "$_settle_rc" = 0 ] && _settle_rc=1
+    rm -f -- "$DONE_FAIL_FLAG"
+fi
+_prior_flag=(); [ "$PRIOR_REVIEW" = 1 ] && _prior_flag=(--review-prior)
+_settle=(python3 runner.py); [ -n "${SETTLE_BIN:-}" ] && _settle=("$SETTLE_BIN")
+ARM_LINE="$(cd "$ROOT/tools/postplan-harness" && "${_settle[@]}" \
+    --review-done-settle "$PR" --review-rc "$_settle_rc" --review-head "$START_HEAD" \
+    "${_prior_flag[@]}" 2>>"$LOG" | tail -1)" || true
+[ -n "$ARM_LINE" ] || ARM_LINE="FAILED review-done settle printed nothing; PR left unarmed"
+printf 'arm: %s\n' "$ARM_LINE" >> "$LOG"
 
 # The whole reason this job exists in the background: tell the human it finished.
 # `claude -p` does not stream, so $LOG is empty until this point and there is no
@@ -280,8 +310,9 @@ rc=$?
 notify() {
     ljob_dm_ready pr-review-now || return 0
     if [ "$rc" -eq 0 ] && [ "$PRIOR_REVIEW" = 1 ]; then
-        printf '%s\n' "pr-review-now: PR #${PR} already had a code review — not notifying."
-        return 0
+        case "$ARM_LINE" in HELD*|WAIT*|FAILED*|NOT-ARMED*) ;;
+            *) printf '%s\n' "pr-review-now: PR #${PR} already had a code review — not notifying."; return 0 ;;
+        esac
     fi
 
     # Build msg per outcome. rc=0: just the header and log line (no RESULT).
@@ -306,6 +337,8 @@ RESULT failed — claude exited $rc
 Fix: ${_log_hint}
 log: $LOG"
     fi
+    msg="${msg}
+arm: ${ARM_LINE}"
 
     # discord-dm already spooled it and raised a macOS notification. The
     # verdict is in $LOG regardless, so an undeliverable DM is never fatal.

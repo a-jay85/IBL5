@@ -1539,747 +1539,82 @@
           "kind": "possession_start",
           "period": 2,
           "clock_seconds": 720,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 720,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 720,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 720,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 705,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 2,
-          "clock_seconds": 705,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "steal",
-          "period": 2,
-          "clock_seconds": 705,
-          "team_id": 7,
-          "player_id": 103,
-          "defender_id": 202
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3,
-          "player_id": 205,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 697,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 694,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 694,
+          "clock_seconds": 720,
           "team_id": 7,
-          "player_id": 102,
+          "player_id": 101,
           "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 694,
+          "clock_seconds": 720,
           "team_id": 7,
-          "player_id": 102,
+          "player_id": 101,
           "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 694,
+          "clock_seconds": 720,
           "team_id": 3,
-          "player_id": 204
+          "player_id": 203
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 683,
+          "clock_seconds": 705,
           "team_id": 3
         },
         {
           "kind": "turnover",
           "period": 2,
-          "clock_seconds": 683,
+          "clock_seconds": 705,
           "team_id": 3,
           "player_id": 203
         },
         {
           "kind": "steal",
           "period": 2,
-          "clock_seconds": 683,
+          "clock_seconds": 705,
           "team_id": 3,
           "player_id": 203,
-          "defender_id": 101
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 663,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 2,
-          "clock_seconds": 663,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "foul",
-          "period": 2,
-          "clock_seconds": 663,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 643,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 643,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 643,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 632,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 2,
-          "clock_seconds": 632,
-          "team_id": 7,
-          "player_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 620,
-          "team_id": 3
-        },
-        {
-          "kind": "turnover",
-          "period": 2,
-          "clock_seconds": 620,
-          "team_id": 3,
-          "player_id": 205
-        },
-        {
-          "kind": "steal",
-          "period": 2,
-          "clock_seconds": 620,
-          "team_id": 3,
-          "player_id": 205,
-          "defender_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 607,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 607,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 607,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 584,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 584,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 584,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 565,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 565,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 565,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 565,
-          "team_id": 7,
-          "player_id": 102,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "turnover",
-          "period": 2,
-          "clock_seconds": 565,
-          "team_id": 7,
-          "player_id": 102
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3,
-          "player_id": 205,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 553,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 101,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "foul",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 3,
-          "player_id": 204
-        },
-        {
-          "kind": "free_throw",
-          "period": 2,
-          "clock_seconds": 536,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "ft",
-          "ft_attempts": 1
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 523,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 523,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 523,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 512,
-          "team_id": 3,
-          "player_id": 202
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 492,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 492,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 492,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 481,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 481,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 481,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3,
-          "player_id": 204,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 469,
-          "team_id": 7,
-          "player_id": 101
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 448,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 448,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 448,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 448,
-          "team_id": 3,
-          "player_id": 202
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 425,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 425,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 425,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "block",
-          "period": 2,
-          "clock_seconds": 425,
-          "team_id": 3,
-          "player_id": 204,
           "defender_id": 102
         },
         {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 425,
-          "team_id": 7,
-          "player_id": 104
-        },
-        {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "player_id": 105,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
         },
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "player_id": 105,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
         },
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7,
           "player_id": 105,
           "offensive_rebound": true
@@ -2287,434 +1622,1056 @@
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
+          "shot_origin": "transition"
         },
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 422,
+          "clock_seconds": 697,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
+          "shot_origin": "transition"
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 408,
+          "clock_seconds": 694,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 408,
+          "clock_seconds": 694,
           "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
+          "player_id": 202,
+          "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 408,
+          "clock_seconds": 694,
           "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
+          "player_id": 202,
+          "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 408,
+          "clock_seconds": 694,
           "team_id": 7,
-          "player_id": 101
+          "player_id": 104
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 397,
+          "clock_seconds": 683,
           "team_id": 7
         },
         {
-          "kind": "shot_attempt",
+          "kind": "turnover",
           "period": 2,
-          "clock_seconds": 397,
+          "clock_seconds": 683,
           "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "player_id": 103
         },
         {
-          "kind": "shot_miss",
+          "kind": "steal",
           "period": 2,
-          "clock_seconds": 397,
+          "clock_seconds": 683,
           "team_id": 7,
           "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "defender_id": 201
         },
         {
-          "kind": "rebound",
+          "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 397,
+          "clock_seconds": 663,
+          "team_id": 3
+        },
+        {
+          "kind": "turnover",
+          "period": 2,
+          "clock_seconds": 663,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "foul",
+          "period": 2,
+          "clock_seconds": 663,
           "team_id": 3,
           "player_id": 203
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3,
-          "player_id": 205,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 382,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 380,
+          "clock_seconds": 643,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 380,
+          "clock_seconds": 643,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
         {
-          "kind": "shot_miss",
+          "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 380,
+          "clock_seconds": 643,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
         {
-          "kind": "rebound",
+          "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 380,
-          "team_id": 7,
-          "player_id": 102,
-          "offensive_rebound": true
+          "clock_seconds": 632,
+          "team_id": 3
         },
         {
-          "kind": "shot_attempt",
+          "kind": "turnover",
           "period": 2,
-          "clock_seconds": 380,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 380,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 380,
+          "clock_seconds": 632,
           "team_id": 3,
           "player_id": 204
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 358,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 358,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 358,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 340,
+          "clock_seconds": 620,
           "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 340,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 340,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 319,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 319,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 319,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 298,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 298,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 298,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 285,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 285,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 285,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 285,
-          "team_id": 7,
-          "player_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 274,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 274,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 274,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3,
-          "player_id": 203,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 2,
-          "clock_seconds": 260,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 2,
-          "clock_seconds": 249,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 2,
-          "clock_seconds": 249,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 2,
-          "clock_seconds": 249,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 2,
-          "clock_seconds": 249,
-          "team_id": 7,
-          "player_id": 105,
-          "offensive_rebound": true
         },
         {
           "kind": "turnover",
           "period": 2,
-          "clock_seconds": 249,
+          "clock_seconds": 620,
           "team_id": 7,
           "player_id": 105
         },
         {
           "kind": "steal",
           "period": 2,
-          "clock_seconds": 249,
+          "clock_seconds": 620,
+          "team_id": 7,
+          "player_id": 105,
+          "defender_id": 204
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 607,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 607,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 607,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 584,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 584,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 584,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3,
+          "player_id": 202,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "foul",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 7,
+          "player_id": 101
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 565,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 545,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 545,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 545,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 545,
+          "team_id": 3,
+          "player_id": 202
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 527,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 527,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 527,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 527,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7,
+          "player_id": 105,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 517,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 500,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 500,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 500,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 500,
+          "team_id": 7,
+          "player_id": 102
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 487,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 487,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 487,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 487,
+          "team_id": 3,
+          "player_id": 201
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 485,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 485,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 485,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 485,
+          "team_id": 7,
+          "player_id": 105
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 476,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 476,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 476,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 476,
+          "team_id": 3,
+          "player_id": 202
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 458,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 458,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 458,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 456,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 456,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 456,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 456,
+          "team_id": 3,
+          "player_id": 204
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 444,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 444,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 444,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "block",
+          "period": 2,
+          "clock_seconds": 444,
+          "team_id": 3,
+          "player_id": 202,
+          "defender_id": 102
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 444,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7,
+          "player_id": 105,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 421,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 407,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 407,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 407,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 407,
+          "team_id": 7,
+          "player_id": 101
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 396,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 396,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 396,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 396,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3,
+          "player_id": 205,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 381,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7,
+          "player_id": 102,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 379,
+          "team_id": 3,
+          "player_id": 204
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 357,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 357,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 357,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 339,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 339,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 339,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 318,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 318,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 318,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 297,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 297,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 297,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 284,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 284,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 284,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 284,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 273,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 273,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 273,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3,
+          "player_id": 203,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 2,
+          "clock_seconds": 259,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 2,
+          "clock_seconds": 248,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 2,
+          "clock_seconds": 248,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 2,
+          "clock_seconds": 248,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 2,
+          "clock_seconds": 248,
+          "team_id": 7,
+          "player_id": 105,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "turnover",
+          "period": 2,
+          "clock_seconds": 248,
+          "team_id": 7,
+          "player_id": 105
+        },
+        {
+          "kind": "steal",
+          "period": 2,
+          "clock_seconds": 248,
           "team_id": 7,
           "player_id": 105,
           "defender_id": 203
@@ -2722,13 +2679,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 235,
+          "clock_seconds": 234,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 235,
+          "clock_seconds": 234,
           "team_id": 3,
           "player_id": 204,
           "shot_type": "2pt",
@@ -2737,7 +2694,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 235,
+          "clock_seconds": 234,
           "team_id": 3,
           "player_id": 204,
           "shot_type": "2pt",
@@ -2746,13 +2703,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 233,
+          "clock_seconds": 232,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 233,
+          "clock_seconds": 232,
           "team_id": 7,
           "player_id": 102,
           "shot_type": "2pt",
@@ -2761,7 +2718,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 233,
+          "clock_seconds": 232,
           "team_id": 7,
           "player_id": 102,
           "shot_type": "2pt",
@@ -2770,14 +2727,14 @@
         {
           "kind": "foul",
           "period": 2,
-          "clock_seconds": 233,
+          "clock_seconds": 232,
           "team_id": 3,
           "player_id": 202
         },
         {
           "kind": "free_throw",
           "period": 2,
-          "clock_seconds": 233,
+          "clock_seconds": 232,
           "team_id": 7,
           "player_id": 102,
           "shot_type": "ft",
@@ -2787,13 +2744,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 214,
+          "clock_seconds": 213,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 214,
+          "clock_seconds": 213,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -2802,7 +2759,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 214,
+          "clock_seconds": 213,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -2811,20 +2768,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 214,
+          "clock_seconds": 213,
           "team_id": 7,
           "player_id": 101
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "2pt",
@@ -2833,7 +2790,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "2pt",
@@ -2842,7 +2799,7 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7,
           "player_id": 104,
           "offensive_rebound": true
@@ -2850,7 +2807,7 @@
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7,
           "player_id": 104,
           "shot_type": "2pt",
@@ -2859,7 +2816,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 202,
+          "clock_seconds": 201,
           "team_id": 7,
           "player_id": 104,
           "shot_type": "2pt",
@@ -2868,13 +2825,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 182,
+          "clock_seconds": 181,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 182,
+          "clock_seconds": 181,
           "team_id": 3,
           "player_id": 205,
           "shot_type": "2pt",
@@ -2883,7 +2840,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 182,
+          "clock_seconds": 181,
           "team_id": 3,
           "player_id": 205,
           "shot_type": "2pt",
@@ -2892,20 +2849,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 182,
+          "clock_seconds": 181,
           "team_id": 7,
           "player_id": 105
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 158,
+          "clock_seconds": 157,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 158,
+          "clock_seconds": 157,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "3pt",
@@ -2914,7 +2871,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 158,
+          "clock_seconds": 157,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "3pt",
@@ -2923,20 +2880,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 158,
+          "clock_seconds": 157,
           "team_id": 3,
           "player_id": 205
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 141,
+          "clock_seconds": 140,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 141,
+          "clock_seconds": 140,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -2945,7 +2902,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 141,
+          "clock_seconds": 140,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -2954,13 +2911,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 132,
+          "clock_seconds": 131,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 132,
+          "clock_seconds": 131,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "3pt",
@@ -2969,7 +2926,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 132,
+          "clock_seconds": 131,
           "team_id": 7,
           "player_id": 105,
           "shot_type": "3pt",
@@ -2978,20 +2935,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 132,
+          "clock_seconds": 131,
           "team_id": 3,
           "player_id": 204
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 202,
           "shot_type": "3pt",
@@ -3000,7 +2957,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 202,
           "shot_type": "3pt",
@@ -3009,7 +2966,7 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 203,
           "offensive_rebound": true
@@ -3017,14 +2974,14 @@
         {
           "kind": "foul",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 7,
           "player_id": 102
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3033,7 +2990,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3042,7 +2999,7 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 205,
           "offensive_rebound": true
@@ -3050,7 +3007,7 @@
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 205,
           "shot_type": "2pt",
@@ -3059,7 +3016,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 122,
+          "clock_seconds": 121,
           "team_id": 3,
           "player_id": 205,
           "shot_type": "2pt",
@@ -3068,13 +3025,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 103,
+          "clock_seconds": 102,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 103,
+          "clock_seconds": 102,
           "team_id": 7,
           "player_id": 103,
           "shot_type": "2pt",
@@ -3083,7 +3040,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 103,
+          "clock_seconds": 102,
           "team_id": 7,
           "player_id": 103,
           "shot_type": "2pt",
@@ -3092,13 +3049,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 91,
+          "clock_seconds": 90,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 91,
+          "clock_seconds": 90,
           "team_id": 3,
           "player_id": 201,
           "shot_type": "2pt",
@@ -3107,7 +3064,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 91,
+          "clock_seconds": 90,
           "team_id": 3,
           "player_id": 201,
           "shot_type": "2pt",
@@ -3116,26 +3073,26 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 81,
+          "clock_seconds": 80,
           "team_id": 7
         },
         {
           "kind": "turnover",
           "period": 2,
-          "clock_seconds": 81,
+          "clock_seconds": 80,
           "team_id": 7,
           "player_id": 101
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 68,
+          "clock_seconds": 67,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 68,
+          "clock_seconds": 67,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3144,7 +3101,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 68,
+          "clock_seconds": 67,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3153,20 +3110,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 68,
+          "clock_seconds": 67,
           "team_id": 7,
           "player_id": 103
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 51,
+          "clock_seconds": 50,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 51,
+          "clock_seconds": 50,
           "team_id": 7,
           "player_id": 103,
           "shot_type": "2pt",
@@ -3175,7 +3132,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 51,
+          "clock_seconds": 50,
           "team_id": 7,
           "player_id": 103,
           "shot_type": "2pt",
@@ -3184,20 +3141,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 51,
+          "clock_seconds": 50,
           "team_id": 3,
           "player_id": 201
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 49,
+          "clock_seconds": 48,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 49,
+          "clock_seconds": 48,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3206,7 +3163,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 49,
+          "clock_seconds": 48,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3215,20 +3172,20 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 49,
+          "clock_seconds": 48,
           "team_id": 7,
           "player_id": 104
         },
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 28,
+          "clock_seconds": 27,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 28,
+          "clock_seconds": 27,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "2pt",
@@ -3237,7 +3194,7 @@
         {
           "kind": "shot_make",
           "period": 2,
-          "clock_seconds": 28,
+          "clock_seconds": 27,
           "team_id": 7,
           "player_id": 101,
           "shot_type": "2pt",
@@ -3246,13 +3203,13 @@
         {
           "kind": "possession_start",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3261,7 +3218,7 @@
         {
           "kind": "shot_miss",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3,
           "player_id": 203,
           "shot_type": "2pt",
@@ -3270,7 +3227,7 @@
         {
           "kind": "rebound",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3,
           "player_id": 204,
           "offensive_rebound": true
@@ -3278,14 +3235,14 @@
         {
           "kind": "turnover",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3,
           "player_id": 204
         },
         {
           "kind": "steal",
           "period": 2,
-          "clock_seconds": 10,
+          "clock_seconds": 9,
           "team_id": 3,
           "player_id": 204,
           "defender_id": 104
@@ -3299,35 +3256,35 @@
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 720,
-          "team_id": 7
+          "team_id": 3
         },
         {
           "kind": "turnover",
           "period": 3,
           "clock_seconds": 720,
-          "team_id": 7,
-          "player_id": 105
+          "team_id": 3,
+          "player_id": 205
         },
         {
           "kind": "steal",
           "period": 3,
           "clock_seconds": 720,
-          "team_id": 7,
-          "player_id": 105,
-          "defender_id": 203
+          "team_id": 3,
+          "player_id": 205,
+          "defender_id": 103
         },
         {
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 703,
-          "team_id": 3
+          "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
           "clock_seconds": 703,
-          "team_id": 3,
-          "player_id": 204,
+          "team_id": 7,
+          "player_id": 104,
           "shot_type": "3pt",
           "shot_origin": "transition"
         },
@@ -3335,8 +3292,8 @@
           "kind": "shot_miss",
           "period": 3,
           "clock_seconds": 703,
-          "team_id": 3,
-          "player_id": 204,
+          "team_id": 7,
+          "player_id": 104,
           "shot_type": "3pt",
           "shot_origin": "transition"
         },
@@ -3344,53 +3301,53 @@
           "kind": "block",
           "period": 3,
           "clock_seconds": 703,
-          "team_id": 3,
-          "player_id": 204,
-          "defender_id": 103
+          "team_id": 7,
+          "player_id": 104,
+          "defender_id": 203
         },
         {
           "kind": "rebound",
           "period": 3,
           "clock_seconds": 703,
-          "team_id": 7,
-          "player_id": 103
+          "team_id": 3,
+          "player_id": 203
         },
         {
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 700,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 700,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 700,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 676,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 676,
+          "clock_seconds": 700,
           "team_id": 3,
-          "player_id": 203,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 700,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 676,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 676,
+          "team_id": 7,
+          "player_id": 103,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3398,8 +3355,8 @@
           "kind": "shot_make",
           "period": 3,
           "clock_seconds": 676,
-          "team_id": 3,
-          "player_id": 203,
+          "team_id": 7,
+          "player_id": 103,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3407,459 +3364,69 @@
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 656,
-          "team_id": 7
+          "team_id": 3
         },
         {
           "kind": "turnover",
           "period": 3,
           "clock_seconds": 656,
-          "team_id": 7,
-          "player_id": 101
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 635,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 635,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 635,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 635,
-          "team_id": 7,
-          "player_id": 105
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 621,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 621,
-          "team_id": 7,
-          "player_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3,
-          "player_id": 201,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 610,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 601,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 601,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 601,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3,
-          "player_id": 202,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 588,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 570,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 570,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 570,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 570,
           "team_id": 3,
           "player_id": 201
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 556,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 556,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 556,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 556,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 544,
+          "clock_seconds": 635,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 544,
+          "clock_seconds": 635,
           "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
+          "player_id": 102,
+          "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 544,
+          "clock_seconds": 635,
           "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
+          "player_id": 102,
+          "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 544,
-          "team_id": 7,
-          "player_id": 105,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 544,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 544,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
+          "clock_seconds": 635,
+          "team_id": 3,
+          "player_id": 205
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 523,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 523,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 523,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 501,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 501,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 501,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 501,
-          "team_id": 7,
-          "player_id": 105,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 501,
-          "team_id": 7,
-          "player_id": 105
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3,
-          "player_id": 201,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 481,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 468,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 468,
-          "team_id": 7,
-          "player_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 451,
+          "clock_seconds": 621,
           "team_id": 3
         },
         {
           "kind": "turnover",
           "period": 3,
-          "clock_seconds": 451,
+          "clock_seconds": 621,
           "team_id": 3,
           "player_id": 204
         },
         {
-          "kind": "steal",
-          "period": 3,
-          "clock_seconds": 451,
-          "team_id": 3,
-          "player_id": 204,
-          "defender_id": 104
-        },
-        {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 430,
+          "clock_seconds": 610,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 430,
+          "clock_seconds": 610,
           "team_id": 7,
           "player_id": 104,
           "shot_type": "3pt",
@@ -3868,7 +3435,7 @@
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 430,
+          "clock_seconds": 610,
           "team_id": 7,
           "player_id": 104,
           "shot_type": "3pt",
@@ -3877,59 +3444,459 @@
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 430,
+          "clock_seconds": 610,
+          "team_id": 7,
+          "player_id": 101,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 610,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 610,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 610,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 601,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 601,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 601,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 588,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 588,
           "team_id": 7,
           "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 588,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 588,
+          "team_id": 7,
+          "player_id": 102,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 588,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 588,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 570,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 570,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 570,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 570,
+          "team_id": 7,
+          "player_id": 101
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 556,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 556,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 556,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 556,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3,
+          "player_id": 205,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 544,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 523,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 523,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 523,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 3,
+          "player_id": 205,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "foul",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 7,
+          "player_id": 105
+        },
+        {
+          "kind": "free_throw",
+          "period": 3,
+          "clock_seconds": 501,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "ft",
+          "ft_attempts": 2,
+          "ft_made": 1
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7,
+          "player_id": 101,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 481,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 468,
+          "team_id": 3
+        },
+        {
+          "kind": "turnover",
+          "period": 3,
+          "clock_seconds": 468,
+          "team_id": 3,
+          "player_id": 204
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 451,
+          "team_id": 7
+        },
+        {
+          "kind": "turnover",
+          "period": 3,
+          "clock_seconds": 451,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "steal",
+          "period": 3,
+          "clock_seconds": 451,
+          "team_id": 7,
+          "player_id": 104,
+          "defender_id": 204
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 430,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 430,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 430,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 430,
+          "team_id": 3,
+          "player_id": 205,
           "offensive_rebound": true
         },
         {
           "kind": "turnover",
           "period": 3,
           "clock_seconds": 430,
-          "team_id": 7,
-          "player_id": 105
+          "team_id": 3,
+          "player_id": 205
         },
         {
           "kind": "steal",
           "period": 3,
           "clock_seconds": 430,
-          "team_id": 7,
-          "player_id": 105,
-          "defender_id": 203
+          "team_id": 3,
+          "player_id": 205,
+          "defender_id": 103
         },
         {
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 421,
-          "team_id": 3
+          "team_id": 7
         },
         {
           "kind": "turnover",
           "period": 3,
           "clock_seconds": 421,
-          "team_id": 3,
-          "player_id": 202
+          "team_id": 7,
+          "player_id": 102
         },
         {
           "kind": "steal",
           "period": 3,
           "clock_seconds": 421,
-          "team_id": 3,
-          "player_id": 202,
-          "defender_id": 104
+          "team_id": 7,
+          "player_id": 102,
+          "defender_id": 204
         },
         {
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 399,
-          "team_id": 7
+          "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
           "clock_seconds": 399,
-          "team_id": 7,
-          "player_id": 103,
+          "team_id": 3,
+          "player_id": 203,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3937,8 +3904,8 @@
           "kind": "shot_make",
           "period": 3,
           "clock_seconds": 399,
-          "team_id": 7,
-          "player_id": 103,
+          "team_id": 3,
+          "player_id": 203,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3946,15 +3913,15 @@
           "kind": "foul",
           "period": 3,
           "clock_seconds": 399,
-          "team_id": 3,
-          "player_id": 203
+          "team_id": 7,
+          "player_id": 103
         },
         {
           "kind": "free_throw",
           "period": 3,
           "clock_seconds": 399,
-          "team_id": 7,
-          "player_id": 103,
+          "team_id": 3,
+          "player_id": 203,
           "shot_type": "ft",
           "ft_attempts": 1,
           "ft_made": 1
@@ -3963,14 +3930,14 @@
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 377,
-          "team_id": 3
+          "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
           "clock_seconds": 377,
-          "team_id": 3,
-          "player_id": 202,
+          "team_id": 7,
+          "player_id": 102,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3978,8 +3945,8 @@
           "kind": "shot_make",
           "period": 3,
           "clock_seconds": 377,
-          "team_id": 3,
-          "player_id": 202,
+          "team_id": 7,
+          "player_id": 102,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
@@ -3987,1039 +3954,289 @@
           "kind": "possession_start",
           "period": 3,
           "clock_seconds": 355,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 355,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 355,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 355,
-          "team_id": 3,
-          "player_id": 201
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 340,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 340,
+          "clock_seconds": 355,
           "team_id": 3,
           "player_id": 203,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
+          "shot_type": "2pt",
+          "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 340,
+          "clock_seconds": 355,
           "team_id": 3,
           "player_id": 203,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 340,
-          "team_id": 7,
-          "player_id": 102
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 337,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 337,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 337,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 335,
-          "team_id": 3
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 335,
-          "team_id": 3,
-          "player_id": 204
-        },
-        {
-          "kind": "steal",
-          "period": 3,
-          "clock_seconds": 335,
-          "team_id": 3,
-          "player_id": 204,
-          "defender_id": 104
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 317,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 317,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 317,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 317,
-          "team_id": 3,
-          "player_id": 201
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 313,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 313,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 313,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 101,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 102,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 102
-        },
-        {
-          "kind": "steal",
-          "period": 3,
-          "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 102,
-          "defender_id": 205
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 305,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 305,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 305,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 305,
-          "team_id": 7,
-          "player_id": 102
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 302,
-          "team_id": 7
-        },
-        {
-          "kind": "turnover",
-          "period": 3,
-          "clock_seconds": 302,
-          "team_id": 7,
-          "player_id": 105
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 300,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 300,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 300,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 278,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 278,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 278,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 265,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 265,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 265,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 265,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 253,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 253,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 253,
-          "team_id": 7,
-          "player_id": 103,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 253,
-          "team_id": 3,
-          "player_id": 202
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 251,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 251,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 251,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 251,
-          "team_id": 7,
-          "player_id": 105
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7,
-          "player_id": 105,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 237,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 228,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 228,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 228,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 211,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 211,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 211,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 187,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 187,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 187,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 187,
-          "team_id": 7,
-          "player_id": 103
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 178,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 178,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 178,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 178,
-          "team_id": 3,
-          "player_id": 204
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 175,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 175,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 175,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 175,
+          "clock_seconds": 355,
           "team_id": 7,
           "player_id": 101
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 172,
+          "clock_seconds": 340,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 172,
+          "clock_seconds": 340,
           "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 172,
+          "clock_seconds": 340,
           "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 172,
+          "clock_seconds": 340,
           "team_id": 3,
           "player_id": 202
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 164,
+          "clock_seconds": 337,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 164,
+          "clock_seconds": 337,
           "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 164,
-          "team_id": 3,
-          "player_id": 203,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "3pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 102,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 102,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 105,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 101,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 7,
-          "player_id": 101,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 144,
-          "team_id": 3,
-          "player_id": 204
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 135,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 135,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 135,
-          "team_id": 3,
-          "player_id": 205,
-          "shot_type": "3pt",
-          "shot_origin": "transition"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 135,
-          "team_id": 3,
-          "player_id": 205,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 135,
-          "team_id": 3,
-          "player_id": 205,
+          "player_id": 202,
           "shot_type": "2pt",
           "shot_origin": "transition"
         },
         {
           "kind": "shot_make",
           "period": 3,
-          "clock_seconds": 135,
+          "clock_seconds": 337,
           "team_id": 3,
-          "player_id": 205,
+          "player_id": 202,
           "shot_type": "2pt",
           "shot_origin": "transition"
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 133,
+          "clock_seconds": 335,
           "team_id": 7
         },
         {
           "kind": "turnover",
           "period": 3,
-          "clock_seconds": 133,
+          "clock_seconds": 335,
           "team_id": 7,
-          "player_id": 105
+          "player_id": 104
+        },
+        {
+          "kind": "steal",
+          "period": 3,
+          "clock_seconds": 335,
+          "team_id": 7,
+          "player_id": 104,
+          "defender_id": 204
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 116,
+          "clock_seconds": 317,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 116,
+          "clock_seconds": 317,
           "team_id": 3,
-          "player_id": 203,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 317,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 317,
+          "team_id": 7,
+          "player_id": 101
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 313,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 313,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 313,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 310,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 310,
+          "team_id": 3,
+          "player_id": 201,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 116,
+          "clock_seconds": 310,
           "team_id": 3,
-          "player_id": 203,
+          "player_id": 201,
           "shot_type": "2pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 116,
-          "team_id": 3,
-          "player_id": 201,
-          "offensive_rebound": true
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 116,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 116,
-          "team_id": 3,
-          "player_id": 201,
-          "shot_type": "2pt",
-          "shot_origin": "oreb_continuation"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 97,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 97,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 97,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "foul",
-          "period": 3,
-          "clock_seconds": 97,
-          "team_id": 3,
-          "player_id": 204
-        },
-        {
-          "kind": "free_throw",
-          "period": 3,
-          "clock_seconds": 97,
-          "team_id": 7,
-          "player_id": 104,
-          "shot_type": "ft",
-          "ft_attempts": 1
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 87,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 87,
+          "clock_seconds": 310,
           "team_id": 3,
           "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_make",
-          "period": 3,
-          "clock_seconds": 87,
-          "team_id": 3,
-          "player_id": 202,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 75,
-          "team_id": 7
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 75,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 75,
-          "team_id": 7,
-          "player_id": 105,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 75,
-          "team_id": 7,
-          "player_id": 105,
           "offensive_rebound": true
         },
         {
           "kind": "turnover",
           "period": 3,
-          "clock_seconds": 75,
-          "team_id": 7,
-          "player_id": 105
+          "clock_seconds": 310,
+          "team_id": 3,
+          "player_id": 202
+        },
+        {
+          "kind": "steal",
+          "period": 3,
+          "clock_seconds": 310,
+          "team_id": 3,
+          "player_id": 202,
+          "defender_id": 105
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 72,
-          "team_id": 3
-        },
-        {
-          "kind": "shot_attempt",
-          "period": 3,
-          "clock_seconds": 72,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "shot_miss",
-          "period": 3,
-          "clock_seconds": 72,
-          "team_id": 3,
-          "player_id": 204,
-          "shot_type": "2pt",
-          "shot_origin": "initial"
-        },
-        {
-          "kind": "rebound",
-          "period": 3,
-          "clock_seconds": 72,
-          "team_id": 7,
-          "player_id": 105
-        },
-        {
-          "kind": "possession_start",
-          "period": 3,
-          "clock_seconds": 51,
+          "clock_seconds": 305,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 51,
+          "clock_seconds": 305,
           "team_id": 7,
-          "player_id": 101,
+          "player_id": 104,
           "shot_type": "2pt",
-          "shot_origin": "initial"
+          "shot_origin": "transition"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 51,
+          "clock_seconds": 305,
           "team_id": 7,
-          "player_id": 101,
+          "player_id": 104,
           "shot_type": "2pt",
-          "shot_origin": "initial"
+          "shot_origin": "transition"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 51,
+          "clock_seconds": 305,
+          "team_id": 3,
+          "player_id": 202
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 302,
+          "team_id": 3
+        },
+        {
+          "kind": "turnover",
+          "period": 3,
+          "clock_seconds": 302,
           "team_id": 3,
           "player_id": 205
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 38,
+          "clock_seconds": 300,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 300,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 300,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 278,
           "team_id": 3
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 38,
+          "clock_seconds": 278,
           "team_id": 3,
           "player_id": 201,
           "shot_type": "2pt",
@@ -5028,7 +4245,7 @@
         {
           "kind": "shot_make",
           "period": 3,
-          "clock_seconds": 38,
+          "clock_seconds": 278,
           "team_id": 3,
           "player_id": 201,
           "shot_type": "2pt",
@@ -5037,62 +4254,807 @@
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 25,
+          "clock_seconds": 265,
           "team_id": 7
         },
         {
           "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 25,
+          "clock_seconds": 265,
           "team_id": 7,
-          "player_id": 101,
+          "player_id": 104,
           "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "shot_miss",
           "period": 3,
-          "clock_seconds": 25,
+          "clock_seconds": 265,
           "team_id": 7,
-          "player_id": 101,
+          "player_id": 104,
           "shot_type": "3pt",
           "shot_origin": "initial"
         },
         {
           "kind": "rebound",
           "period": 3,
-          "clock_seconds": 25,
+          "clock_seconds": 265,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 253,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 253,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 253,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 253,
+          "team_id": 7,
+          "player_id": 102
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 251,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 251,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 251,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 251,
+          "team_id": 3,
+          "player_id": 205
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3,
+          "player_id": 205,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 237,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 228,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 228,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 228,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 211,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 211,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 211,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 187,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 187,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 187,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 187,
+          "team_id": 3,
+          "player_id": 203
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 178,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 178,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 178,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 178,
+          "team_id": 7,
+          "player_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 175,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 175,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 175,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 175,
+          "team_id": 3,
+          "player_id": 201
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 172,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 172,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 172,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 172,
+          "team_id": 7,
+          "player_id": 102
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 164,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 164,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 164,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 202,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 202,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 205,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 144,
+          "team_id": 3,
+          "player_id": 205,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 133,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 133,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 133,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 113,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 113,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 113,
+          "team_id": 3,
+          "player_id": 204,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 104,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 104,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 104,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3,
+          "player_id": 203,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 3,
+          "player_id": 203,
+          "shot_type": "2pt",
+          "shot_origin": "oreb_continuation"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 92,
+          "team_id": 7,
+          "player_id": 103
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 103,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 86,
           "team_id": 7,
           "player_id": 102,
           "offensive_rebound": true
         },
         {
-          "kind": "turnover",
+          "kind": "shot_attempt",
           "period": 3,
-          "clock_seconds": 25,
-          "team_id": 7,
-          "player_id": 102
-        },
-        {
-          "kind": "steal",
-          "period": 3,
-          "clock_seconds": 25,
+          "clock_seconds": 86,
           "team_id": 7,
           "player_id": 102,
-          "defender_id": 204
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 102,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 101,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "3pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 105,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 86,
+          "team_id": 7,
+          "player_id": 105,
+          "shot_type": "2pt",
+          "shot_origin": "transition"
         },
         {
           "kind": "possession_start",
           "period": 3,
-          "clock_seconds": 6,
+          "clock_seconds": 82,
           "team_id": 3
         },
         {
           "kind": "turnover",
           "period": 3,
-          "clock_seconds": 6,
+          "clock_seconds": 82,
           "team_id": 3,
-          "player_id": 204
+          "player_id": 202
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 79,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 79,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 79,
+          "team_id": 7,
+          "player_id": 104,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 79,
+          "team_id": 3,
+          "player_id": 205
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 58,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 58,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 58,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 58,
+          "team_id": 7,
+          "player_id": 105
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 45,
+          "team_id": 7
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 45,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_make",
+          "period": 3,
+          "clock_seconds": 45,
+          "team_id": 7,
+          "player_id": 101,
+          "shot_type": "2pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3
+        },
+        {
+          "kind": "shot_attempt",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "shot_miss",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3,
+          "player_id": 201,
+          "shot_type": "3pt",
+          "shot_origin": "initial"
+        },
+        {
+          "kind": "rebound",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3,
+          "player_id": 202,
+          "offensive_rebound": true
+        },
+        {
+          "kind": "turnover",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3,
+          "player_id": 202
+        },
+        {
+          "kind": "steal",
+          "period": 3,
+          "clock_seconds": 32,
+          "team_id": 3,
+          "player_id": 202,
+          "defender_id": 104
+        },
+        {
+          "kind": "possession_start",
+          "period": 3,
+          "clock_seconds": 13,
+          "team_id": 7
+        },
+        {
+          "kind": "turnover",
+          "period": 3,
+          "clock_seconds": 13,
+          "team_id": 7,
+          "player_id": 104
         },
         {
           "kind": "period_boundary",
@@ -6818,71 +6780,71 @@
         {
           "pid": 101,
           "pos": "PG",
-          "gameMIN": 49,
-          "game2GM": 8,
-          "game2GA": 23,
+          "gameMIN": 48,
+          "game2GM": 10,
+          "game2GA": 25,
           "gameFTM": 0,
-          "gameFTA": 1,
+          "gameFTA": 0,
           "game3GM": 0,
-          "game3GA": 3,
-          "gameORB": 6,
-          "gameDRB": 6,
+          "game3GA": 4,
+          "gameORB": 7,
+          "gameDRB": 7,
           "gameAST": 0,
-          "gameSTL": 2,
-          "gameTOV": 6,
+          "gameSTL": 1,
+          "gameTOV": 5,
           "gameBLK": 0,
-          "gamePF": 2
+          "gamePF": 3
         },
         {
           "pid": 102,
           "pos": "SG",
-          "gameMIN": 49,
-          "game2GM": 8,
-          "game2GA": 16,
+          "gameMIN": 48,
+          "game2GM": 5,
+          "game2GA": 13,
           "gameFTM": 1,
           "gameFTA": 2,
           "game3GM": 0,
-          "game3GA": 1,
-          "gameORB": 5,
-          "gameDRB": 4,
+          "game3GA": 2,
+          "gameORB": 3,
+          "gameDRB": 5,
           "gameAST": 0,
-          "gameSTL": 0,
-          "gameTOV": 3,
+          "gameSTL": 1,
+          "gameTOV": 1,
           "gameBLK": 1,
           "gamePF": 1
         },
         {
           "pid": 103,
           "pos": "SF",
-          "gameMIN": 49,
-          "game2GM": 9,
-          "game2GA": 20,
-          "gameFTM": 2,
-          "gameFTA": 2,
+          "gameMIN": 48,
+          "game2GM": 11,
+          "game2GA": 19,
+          "gameFTM": 1,
+          "gameFTA": 1,
           "game3GM": 0,
-          "game3GA": 3,
-          "gameORB": 6,
-          "gameDRB": 12,
+          "game3GA": 5,
+          "gameORB": 4,
+          "gameDRB": 7,
           "gameAST": 0,
-          "gameSTL": 0,
-          "gameTOV": 6,
-          "gameBLK": 1,
+          "gameSTL": 2,
+          "gameTOV": 5,
+          "gameBLK": 0,
           "gamePF": 5
         },
         {
           "pid": 104,
           "pos": "PF",
-          "gameMIN": 49,
+          "gameMIN": 48,
           "game2GM": 7,
           "game2GA": 12,
           "gameFTM": 2,
-          "gameFTA": 3,
+          "gameFTA": 2,
           "game3GM": 0,
-          "game3GA": 6,
+          "game3GA": 7,
           "gameORB": 2,
-          "gameDRB": 6,
+          "gameDRB": 10,
           "gameAST": 0,
-          "gameSTL": 5,
+          "gameSTL": 2,
           "gameTOV": 4,
           "gameBLK": 0,
           "gamePF": 3
@@ -6890,20 +6852,20 @@
         {
           "pid": 105,
           "pos": "C",
-          "gameMIN": 49,
-          "game2GM": 7,
+          "gameMIN": 48,
+          "game2GM": 11,
           "game2GA": 17,
           "gameFTM": 0,
           "gameFTA": 0,
           "game3GM": 0,
-          "game3GA": 3,
-          "gameORB": 9,
-          "gameDRB": 8,
+          "game3GA": 4,
+          "gameORB": 6,
+          "gameDRB": 7,
           "gameAST": 0,
-          "gameSTL": 0,
-          "gameTOV": 9,
+          "gameSTL": 1,
+          "gameTOV": 4,
           "gameBLK": 0,
-          "gamePF": 0
+          "gamePF": 1
         },
         {
           "pid": 106,
@@ -6926,90 +6888,90 @@
         {
           "pid": 201,
           "pos": "PG",
-          "gameMIN": 49,
-          "game2GM": 11,
-          "game2GA": 20,
+          "gameMIN": 48,
+          "game2GM": 8,
+          "game2GA": 17,
           "gameFTM": 1,
           "gameFTA": 1,
           "game3GM": 0,
-          "game3GA": 1,
-          "gameORB": 4,
-          "gameDRB": 10,
+          "game3GA": 2,
+          "gameORB": 1,
+          "gameDRB": 9,
           "gameAST": 0,
-          "gameSTL": 1,
-          "gameTOV": 2,
+          "gameSTL": 2,
+          "gameTOV": 3,
           "gameBLK": 0,
           "gamePF": 0
         },
         {
           "pid": 202,
           "pos": "SG",
-          "gameMIN": 49,
-          "game2GM": 8,
-          "game2GA": 16,
+          "gameMIN": 48,
+          "game2GM": 7,
+          "game2GA": 17,
           "gameFTM": 0,
           "gameFTA": 0,
           "game3GM": 0,
-          "game3GA": 6,
-          "gameORB": 5,
+          "game3GA": 7,
+          "gameORB": 8,
           "gameDRB": 9,
           "gameAST": 0,
-          "gameSTL": 1,
-          "gameTOV": 3,
+          "gameSTL": 0,
+          "gameTOV": 5,
           "gameBLK": 0,
           "gamePF": 2
         },
         {
           "pid": 203,
           "pos": "SF",
-          "gameMIN": 49,
-          "game2GM": 13,
-          "game2GA": 23,
-          "gameFTM": 3,
-          "gameFTA": 5,
+          "gameMIN": 48,
+          "game2GM": 11,
+          "game2GA": 22,
+          "gameFTM": 4,
+          "gameFTA": 6,
           "game3GM": 0,
-          "game3GA": 2,
-          "gameORB": 4,
-          "gameDRB": 4,
+          "game3GA": 1,
+          "gameORB": 5,
+          "gameDRB": 10,
           "gameAST": 0,
-          "gameSTL": 3,
-          "gameTOV": 2,
-          "gameBLK": 0,
+          "gameSTL": 1,
+          "gameTOV": 3,
+          "gameBLK": 1,
           "gamePF": 2
         },
         {
           "pid": 204,
           "pos": "PF",
-          "gameMIN": 49,
-          "game2GM": 6,
-          "game2GA": 15,
+          "gameMIN": 48,
+          "game2GM": 8,
+          "game2GA": 17,
           "gameFTM": 1,
           "gameFTA": 2,
           "game3GM": 0,
-          "game3GA": 5,
-          "gameORB": 5,
-          "gameDRB": 9,
+          "game3GA": 3,
+          "gameORB": 4,
+          "gameDRB": 7,
           "gameAST": 0,
-          "gameSTL": 1,
+          "gameSTL": 4,
           "gameTOV": 4,
           "gameBLK": 0,
-          "gamePF": 2
+          "gamePF": 0
         },
         {
           "pid": 205,
           "pos": "C",
-          "gameMIN": 49,
-          "game2GM": 15,
-          "game2GA": 21,
-          "gameFTM": 0,
-          "gameFTA": 0,
+          "gameMIN": 48,
+          "game2GM": 12,
+          "game2GA": 19,
+          "gameFTM": 1,
+          "gameFTA": 2,
           "game3GM": 0,
-          "game3GA": 4,
-          "gameORB": 6,
-          "gameDRB": 5,
+          "game3GA": 3,
+          "gameORB": 8,
+          "gameDRB": 7,
           "gameAST": 0,
-          "gameSTL": 2,
-          "gameTOV": 3,
+          "gameSTL": 1,
+          "gameTOV": 5,
           "gameBLK": 0,
           "gamePF": 3
         }
@@ -7019,45 +6981,45 @@
           "team_id": 7,
           "is_home": false,
           "q1": 27,
-          "q2": 23,
-          "q3": 19,
+          "q2": 25,
+          "q3": 26,
           "q4": 14,
           "ot": [],
-          "game2GM": 39,
-          "game2GA": 88,
-          "gameFTM": 5,
-          "gameFTA": 8,
+          "game2GM": 44,
+          "game2GA": 86,
+          "gameFTM": 4,
+          "gameFTA": 5,
           "game3GM": 0,
-          "game3GA": 16,
-          "gameORB": 28,
+          "game3GA": 22,
+          "gameORB": 22,
           "gameDRB": 36,
           "gameAST": 0,
           "gameSTL": 7,
-          "gameTOV": 28,
-          "gameBLK": 2,
-          "gamePF": 11
+          "gameTOV": 19,
+          "gameBLK": 1,
+          "gamePF": 13
         },
         {
           "team_id": 3,
           "is_home": true,
           "q1": 26,
-          "q2": 28,
-          "q3": 26,
+          "q2": 20,
+          "q3": 22,
           "q4": 31,
           "ot": [],
-          "game2GM": 53,
-          "game2GA": 95,
-          "gameFTM": 5,
-          "gameFTA": 8,
+          "game2GM": 46,
+          "game2GA": 92,
+          "gameFTM": 7,
+          "gameFTA": 11,
           "game3GM": 0,
-          "game3GA": 18,
-          "gameORB": 24,
-          "gameDRB": 37,
+          "game3GA": 16,
+          "gameORB": 26,
+          "gameDRB": 42,
           "gameAST": 0,
           "gameSTL": 8,
-          "gameTOV": 14,
-          "gameBLK": 0,
-          "gamePF": 9
+          "gameTOV": 20,
+          "gameBLK": 1,
+          "gamePF": 7
         }
       ]
     }

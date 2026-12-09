@@ -329,10 +329,24 @@ jobs:
         cat "$RUNNER_TEMP/aggregate.md" >> "$GITHUB_STEP_SUMMARY"
         exit "$rc"
 
+  gremlins-full:
+    name: Gremlins Go (weekly full)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+      - name: Run Gremlins on validate, rng, calibrate
+        working-directory: engine
+        run: make mutation
+
   notify-mutation-failure:
     name: Notify Mutation Failure
     runs-on: ubuntu-26.04
-    needs: [mirror-ready, shards, coverage, mutation, aggregate]
+    needs: [mirror-ready, shards, coverage, mutation, aggregate, gremlins-full]
     # A job that hits timeout-minutes ends 'cancelled', not 'failure'. The scheduled run
     # alerts on cancelled too, so a timeout can't go silent (it did on 2026-11-02 and
     # 2026-11-09). Label and dispatch runs stay failure-only: a newer run cancels those.
@@ -343,11 +357,13 @@ jobs:
           || needs.coverage.result == 'failure'
           || needs.mutation.result == 'failure'
           || needs.aggregate.result == 'failure'
+          || needs.gremlins-full.result == 'failure'
           || (github.event_name == 'schedule' && (needs.mirror-ready.result == 'cancelled'
               || needs.shards.result == 'cancelled'
               || needs.coverage.result == 'cancelled'
               || needs.mutation.result == 'cancelled'
-              || needs.aggregate.result == 'cancelled'))) }}
+              || needs.aggregate.result == 'cancelled'
+              || needs.gremlins-full.result == 'cancelled'))) }}
     timeout-minutes: 5
 
     steps:
@@ -360,6 +376,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.shards.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           AGGREGATE_RESULT: ${{ needs.aggregate.result }}
+          GREMLINS_RESULT: ${{ needs.gremlins-full.result }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           if [ "$MIRROR_RESULT" = "cancelled" ]; then
@@ -376,8 +393,13 @@ jobs:
             MSG=$(printf 'Weekly mutation testing was CANCELLED (%s trigger).\n\nA shard or the aggregate job most likely hit its timeout-minutes cap. Check the run: %s' "${{ github.event_name }}" "$RUN_URL")
           elif [ "$MUTATION_RESULT" = "failure" ]; then
             MSG=$(printf 'Weekly mutation testing FAILED (%s trigger).\n\nA shard failed. Either its Infection run crashed or its kills-are-real check (check-infection-ran --kills) found fake kills. Shards never fail on score, so the shard'"'"'s log names the cause. Check the run: %s' "${{ github.event_name }}" "$RUN_URL")
+          elif [ "$AGGREGATE_RESULT" = "success" ]; then
+            MSG=$(printf 'Weekly Go mutation testing (Gremlins) ended %s (%s trigger).\n\nAn unlisted LIVED or NOT COVERED mutant, or a stale line in engine/gremlins-equivalents.txt. The job log lists each one. Check the run: %s' "$GREMLINS_RESULT" "${{ github.event_name }}" "$RUN_URL")
           else
             MSG=$(printf 'Weekly mutation testing FAILED (%s trigger).\n\nThe aggregate MSI across all shards fell below the %s%% bar, or a shard reported no results. Check the run: %s' "${{ github.event_name }}" "$MUTATION_MIN_MSI" "$RUN_URL")
+          fi
+          if [ "$GREMLINS_RESULT" != "success" ] && [ "$AGGREGATE_RESULT" != "success" ]; then
+            MSG="$MSG"$'\n\n'"The Go Gremlins job also ended $GREMLINS_RESULT."
           fi
           printf '%s' "$MSG" > /tmp/discord-msg.txt
 

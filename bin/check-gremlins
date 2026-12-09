@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Gremlins gate for engine/internal/{validate,rng,calibrate} (engine Gremlins ADR)."""
+import argparse, json, os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ALLOWLIST = os.path.join(ROOT, "engine", "gremlins-equivalents.txt")
+MIN_REASON_CHARS = 12
+FAIL_STATUSES = {"LIVED", "NOT COVERED"}
+ALL_PKGS = ["validate", "rng", "calibrate"]
+SCOPE_RE = re.compile(r"^engine/internal/(validate|rng|calibrate)/.+\.go$")
+CONFIG_RE = re.compile(r"^(engine/gremlins-equivalents\.txt|engine/Makefile|bin/check-gremlins)$")
+ENTRY_RE = re.compile(r"^(internal/\S+\.go):(\d+):(\d+) ([A-Z_]+) # (.*)$")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def norm(path):
+    return path[path.index("internal/"):]
+
+
+# Usage:
+#   bin/check-gremlins excludes [--file PATH]
+#       Lint the equivalents allowlist (default engine/gremlins-equivalents.txt).
+#   bin/check-gremlins scope < pr.diff
+#       Print skip=, mode= and pkgs= for the per-PR job.
+#   bin/check-gremlins report --mode {full,diff} [--diff-file PATH]
+#                             [--dry-run PATH ...] REPORT...
+#       Fail on any LIVED or NOT COVERED mutant the allowlist does not name.
+#   bin/check-gremlins --self-test[=CASE]
+# Exit 0 = clean, 1 = findings, 2 = usage error (argparse).
+
+
+def parse_allowlist(lines):
+    entries, errors = {}, []
+    for n, raw in enumerate(lines, 1):
+        line = raw.rstrip("\n")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = ENTRY_RE.match(line)
+        if not m:
+            errors.append(f"{n}: {line}: not '<internal/pkg/file.go>:<line>:<col> <MUTATOR> # <reason>'")
+            continue
+        reason = re.sub(r"\s", "", m.group(5))
+        if len(reason) < MIN_REASON_CHARS:
+            errors.append(f"{n}: {line}: reason needs {MIN_REASON_CHARS}+ non-whitespace chars")
+            continue
+        key = (m.group(1), int(m.group(2)), int(m.group(3)), m.group(4))
+        if key in entries:
+            errors.append(f"{n}: {line}: duplicate entry (first on line {entries[key]})")
+            continue
+        entries[key] = n
+    return entries, errors
+
+
+def _diff_paths(diff_text):
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            yield line, (target[2:] if target.startswith("b/") else None)
+
+
+def added_lines(diff_text):
+    added, current = {}, None
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            current = target[2:] if target.startswith("b/") else None
+            if current and (not SCOPE_RE.match(current) or current.endswith("_test.go")):
+                current = None
+            continue
+        m = HUNK_RE.match(line)
+        if m and current:
+            start = int(m.group(1))
+            count = 1 if m.group(2) is None else int(m.group(2))
+            added.setdefault(norm(current), set()).update(range(start, start + count))
+    return added
+
+
+def scope(diff_text):
+    full, found = False, set()
+    for _, path in _diff_paths(diff_text):
+        if not path:
+            continue
+        if CONFIG_RE.match(path):
+            full = True
+        m = SCOPE_RE.match(path)
+        if m:
+            found.add(m.group(1))
+    pkgs = list(ALL_PKGS) if full else [p for p in ALL_PKGS if p in found]
+    skip = not (pkgs or full)
+    print(f"skip={'true' if skip else 'false'}")
+    print(f"mode={'full' if full else 'diff'}")
+    print("pkgs=" + " ".join(pkgs))
+
+
+def _mutants(data):
+    out = []
+    for f in data.get("files") or []:
+        for m in f.get("mutations") or []:
+            # file_name holds only the base name; the id carries the module path.
+            path = m["id"].split(":", 1)[0]
+            out.append((norm(path), int(m["line"]), int(m["column"]), m["type"], m["status"]))
+    return out
+
+
+def load_mutants(path):
+    with open(path, encoding="utf-8") as fh:
+        return _mutants(json.load(fh))
+
+
+def check_report(mode, reports, dry_reports, added, entries):
+    errors = []
+    mutants = [m for rep in reports for m in rep]
+    survivors = set()
+    for file, line, col, typ, status in mutants:
+        key = (file, line, col, typ)
+        if status in FAIL_STATUSES:
+            survivors.add(key)
+            if key not in entries:
+                errors.append(f"UNLISTED {status} {file}:{line}:{col} {typ}")
+    if mode == "full" and not mutants:
+        errors.append("report holds zero mutants")
+    ran_pkgs = {m[0].split("/")[1] for m in mutants}
+    stale = [k for k in entries if k not in survivors and k[0].split("/")[1] in ran_pkgs]
+    if mode == "full" and stale:
+        for k in stale:
+            errors.append(f"STALE {k[0]}:{k[1]}:{k[2]} {k[3]}: no longer survives, delete the line")
+    if mode == "diff" and added:
+        seen = {m[:4] for m in mutants}
+        for rep in dry_reports:
+            for file, line, col, typ, _ in rep:
+                key = (file, line, col, typ)
+                if line in added.get(file, ()) and key not in seen:
+                    errors.append(
+                        f"MISSED {file}:{line}:{col} {typ}: the --diff run did not mutate an added line (path join?)"
+                    )
+    return errors
+
+
+def _fail(errors):
+    for e in errors:
+        print(e, file=sys.stderr)
+    return 1 if errors else 0
+
+
+# --- self-tests (in-memory fixtures) ----------------------------------------
+_LEADERS = "internal/validate/leaders.go"
+_OK = f"{_LEADERS}:341:9 CONDITIONALS_BOUNDARY # both branches return the same total here"
+_DIFF = "+++ b/engine/internal/validate/leaders.go\n@@ -340,0 +341,2 @@\n"
+
+
+def _m(status, line=341, col=9, typ="CONDITIONALS_BOUNDARY", path=_LEADERS):
+    return (path, line, col, typ, status)
+
+
+def _has(errors, prefix):
+    return any(e.startswith(prefix) for e in errors)
+
+
+def _scope_out(diff_text):
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        scope(diff_text)
+    return buf.getvalue().splitlines()
+
+
+def _st_excludes(line):
+    return parse_allowlist([line])
+
+
+SELF_TESTS = {
+    "excludes_reason_short_fails": lambda: bool(
+        _st_excludes(f"{_LEADERS}:341:9 CONDITIONALS_BOUNDARY # too short")[1]
+    ),
+    "excludes_no_column_fails": lambda: bool(
+        _st_excludes(f"{_LEADERS}:341 CONDITIONALS_BOUNDARY # both branches return the same total here")[1]
+    ),
+    "excludes_reason_ok_passes": lambda: _st_excludes(_OK) == ({(_LEADERS, 341, 9, "CONDITIONALS_BOUNDARY"): 1}, []),
+    "lived_unlisted_fails": lambda: _has(check_report("full", [[_m("LIVED")]], [], {}, {}), "UNLISTED LIVED "),
+    "not_covered_unlisted_fails": lambda: _has(
+        check_report("full", [[_m("NOT COVERED")]], [], {}, {}), "UNLISTED NOT COVERED "
+    ),
+    "timed_out_passes": lambda: check_report("full", [[_m("TIMED OUT"), _m("NOT VIABLE", line=1)]], [], {}, {}) == [],
+    "allowlisted_lived_passes": lambda: check_report(
+        "full", [[_m("LIVED")]], [], {}, parse_allowlist([_OK])[0]
+    ) == [],
+    "stale_entry_fails": lambda: _has(
+        check_report("full", [[_m("KILLED")]], [], {}, parse_allowlist([_OK])[0]), "STALE "
+    ),
+    "full_zero_mutants_fails": lambda: "report holds zero mutants" in check_report("full", [[]], [], {}, {}),
+    "diff_join_missing_fails": lambda: _has(
+        check_report("diff", [[]], [[_m("RUNNABLE")]], added_lines(_DIFF), {}), "MISSED "
+    ),
+    "diff_test_only_zero_passes": lambda: check_report(
+        "diff",
+        [[]],
+        [[_m("RUNNABLE")]],
+        added_lines("+++ b/engine/internal/validate/leaders_test.go\n@@ -1,0 +2,5 @@\n"),
+        {},
+    ) == [],
+    "scope_sim_only_skips": lambda: "skip=true"
+    in _scope_out("+++ b/engine/internal/sim/golden_test.go\n@@ -10,0 +11,1 @@\n"),
+    "scope_empty_skips": lambda: _scope_out("") == ["skip=true", "mode=diff", "pkgs="],
+    "scope_config_full": lambda: _scope_out("+++ b/engine/gremlins-equivalents.txt\n@@ -1,0 +2,1 @@\n")
+    == ["skip=false", "mode=full", "pkgs=validate rng calibrate"],
+}
+
+
+def self_test(case):
+    names = list(SELF_TESTS) if case == "all" else [case]
+    bad = 0
+    for name in names:
+        fn = SELF_TESTS.get(name)
+        ok = bool(fn and fn())
+        print(f"{'ok' if ok else 'FAIL'} {name}")
+        bad += not ok
+    return 1 if bad else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="check-gremlins", description=__doc__)
+    ap.add_argument("--self-test", nargs="?", const="all", metavar="CASE")
+    sub = ap.add_subparsers(dest="cmd")
+    ex = sub.add_parser("excludes", help="lint the equivalents allowlist")
+    ex.add_argument("--file", default=ALLOWLIST)
+    sub.add_parser("scope", help="read a PR diff on stdin; print skip/mode/pkgs")
+    rp = sub.add_parser("report", help="gate Gremlins JSON reports")
+    rp.add_argument("--mode", choices=["full", "diff"], required=True)
+    rp.add_argument("--diff-file")
+    rp.add_argument("--dry-run", action="append", default=[])
+    rp.add_argument("reports", nargs="+")
+    args = ap.parse_args(argv)
+
+    if args.self_test:
+        return self_test(args.self_test)
+    if args.cmd == "excludes":
+        with open(args.file, encoding="utf-8") as fh:
+            return _fail(parse_allowlist(fh.readlines())[1])
+    if args.cmd == "scope":
+        scope(sys.stdin.read())
+        return 0
+    if args.cmd == "report":
+        with open(ALLOWLIST, encoding="utf-8") as fh:
+            entries, errors = parse_allowlist(fh.readlines())
+        errors = [f"allowlist {e}" for e in errors]
+        added = {}
+        if args.diff_file:
+            with open(args.diff_file, encoding="utf-8") as fh:
+                added = added_lines(fh.read())
+        reports = [load_mutants(p) for p in args.reports]
+        dry = [load_mutants(p) for p in args.dry_run]
+        errors += check_report(args.mode, reports, dry, added, entries)
+        return _fail(errors)
+    ap.print_usage(sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

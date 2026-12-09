@@ -1,0 +1,52 @@
+---
+description: Gremlins mutation testing gates engine/internal/validate, rng and calibrate. bin/check-gremlins fails any unlisted LIVED or NOT COVERED mutant, per PR in mutation-pr.yml and weekly in mutation.yml.
+last_verified: 2026-12-08
+---
+
+# ADR-0331: Gremlins mutation gate for the Go engine measuring packages
+
+**Status:** Accepted
+**Date:** 2026-12-08
+**Deciders:** engine-gremlins-mutation-gate plan
+
+## Context
+
+The Go engine had no mutation testing. Its tests could pass while a flipped `<` or a dropped `+1` went unnoticed. The PHP side already runs Infection, per PR and weekly ([ADR-0145](0145-mutation-pr-required-own-workflow.md), with the green-skip rule from [ADR-0065](0065-mutation-testing-required-gate.md)). The engine's measuring packages decide whether the Go engine matches JSB, so a weak test there hides a parity bug.
+
+## Decision
+
+- **Scope.** Gremlins mutates `engine/internal/validate`, `engine/internal/rng` and `engine/internal/calibrate`. `engine/internal/sim` stays out until the Go engine matches JSB. Sim code and goldens still change on every parity fix, so survivors there would describe engine bugs nobody knows yet.
+- **Tool.** Gremlins is pinned at `v0.8.0` in `engine/Makefile` (`GREMLINS_VERSION`), never `@latest`. The Makefile owns the version, the package list (`GREMLINS_PKGS`), the flags and the output dir. Local runs and both CI jobs call `make mutation` or `make mutation-diff`.
+- **Gate rule.** Zero unlisted LIVED or NOT COVERED mutants. TIMED OUT counts as killed and NOT VIABLE is ignored. Gremlins' own `--threshold-efficacy` and `--threshold-mcover` are `0`, because a listed equivalent would keep its efficacy under 100. `bin/check-gremlins report` is the single gate.
+- **Allowlist.** `engine/gremlins-equivalents.txt` holds one `internal/<pkg>/<file>.go:LINE:COL TYPE # reason` line per equivalent mutant. The reason needs 12+ non-whitespace characters. A full run fails any line whose mutant no longer survives, so the file cannot rot. Whole-file excludes (`--exclude-files`) would hide live mutants next to the equivalent one, so the gate does not use them.
+- **Per-PR job.** `Gremlins Go (per-PR diff)` in `.github/workflows/mutation-pr.yml`. It has no job-level `if`, `needs` or `continue-on-error`, so it always reports and rides the `All checks settled` aggregator. `bin/check-composite-contracts` G1 enforces that. `bin/check-gremlins scope` picks the mode: a PR outside the three packages gets a green run with no Go setup, a package change runs `--diff` on the changed packages, and a change to the Makefile, the allowlist or the checker runs the full gate. In diff mode the checker also compares a `--dry-run` listing against the `--diff` report and fails when an added line was never mutated, so a broken path join cannot pass silently. Read the live required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
+- **Weekly run.** `Gremlins Go (weekly full)` in `.github/workflows/mutation.yml` runs `make mutation`. `mutation-weekly-dispatch.yml` already dispatches that workflow, and `notify-mutation-failure` sends a Discord alert that names the Gremlins job when it fails or is cancelled.
+- **Coverage floor.** `COVER_MIN` moves in `engine/Makefile` and `.github/workflows/engine.yml` together; see Baselines. The old comments claimed a 95.3% total. A 2026-12-08 measurement gave 92.6%.
+- **CI parity.** Every Gremlins run sets `JSB_ARCHIVE_DIR=/nonexistent-gremlins-archive`, so a local run sees the same skipped archive tests that CI sees. Code that only archive tests reach gets synthetic tests. A missing archive never justifies an allowlist line.
+
+## Baselines
+
+First run, 2026-12-08, Gremlins v0.8.0, before any new test:
+
+| Package | Killed | Lived | Not covered | Timed out | Not viable | Wall time |
+|---------|--------|-------|-------------|-----------|------------|-----------|
+| validate | 148 | 56 | 4 | 1 | 0 | 30 s |
+| rng | 24 | 2 | 0 | 0 | 0 | 2 s |
+| calibrate | 193 | 71 | 43 | 341 | 33 | 3 min 56 s |
+
+With no archive, `go test -v ./internal/calibrate/` reports 1 skipped test.
+
+The `--diff` probe appended one function to `internal/validate/leaders.go` in a scratch clone and ran `unleash --diff HEAD ./internal/validate` from `engine/`. Gremlins mutated the added line twice (2 NOT COVERED mutants) and skipped the other 209, so git's repo-relative paths join to module files.
+
+## Alternatives Considered
+
+- Put the job in `engine.yml`. Rejected because its path filter gives a non-engine PR no run at all, and composite R1 forbids copying that filter onto the mutation workflows.
+- Run the full gate on every PR and filter to added lines afterward. Rejected because it costs the full four-minute calibrate run on every engine PR.
+- Use a `.gremlins.yaml` config. Rejected because it would be a second config surface next to the Makefile targets every run already calls.
+
+## Consequences
+
+- Positive: a PR that weakens a measuring-package test fails the per-PR job.
+- Positive: a sim-only or non-engine PR gets a green, non-skipped run in seconds.
+- Negative: adding `sim` later needs a new ADR plus edits to `SCOPE_RE` in `bin/check-gremlins` and `GREMLINS_PKGS` in `engine/Makefile`.
+- Negative: an edit to a non-test file in the three packages can move allowlist line and column keys. The full run then fails those lines as stale until someone updates them.

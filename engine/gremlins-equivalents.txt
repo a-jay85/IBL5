@@ -1,0 +1,6 @@
+# Gremlins equivalent mutants for engine/internal/{validate,rng,calibrate}.
+# One line per mutant: <internal/pkg/file.go>:<line>:<col> <MUTATOR> # <reason>
+# The reason says why no input can tell the mutant from the original code
+# (12+ non-whitespace chars). The checker's excludes mode enforces it; a full
+# run fails any line whose mutant no longer survives.
+# Baseline 2026-12-08, Gremlins v0.8.0: validate 148/56/4/1, rng 24/2/0/0, calibrate 193/71/43/341 (K/L/NC/TO)

@@ -999,6 +999,35 @@ done < "$SCC_FILE"
 chk "strip fixture: 12 pairs ran (got $SCC_N)" eq "$SCC_N" 12
 chk "suite: composer test with comment" suite 'cd ibl5 && composer test # expect green'
 chk "suite: phpunit with no-space comment" suite 'vendor/bin/phpunit #no-space-comment'
+loop_glob() (
+    source "$REPO_ROOT/bin/lib/plan-matrix-rows.sh"
+    harness_loop_glob "$1"
+)
+loop_is() { [ "$(loop_glob "$2")" = "$1" ]; }
+not_loop() { ! loop_glob "$1" >/dev/null; }
+chk "loop: automouse family" loop_is 'bin/test-automouse-*' 'for t in bin/test-automouse-*; do "$t" || exit 1; done'
+chk "loop: trailing comment" loop_is 'bin/test-automouse-*' 'for t in bin/test-automouse-*; do "$t" || exit 1; done # expect green'
+chk "loop: other var name" loop_is 'bin/test-fam-*' 'for h in bin/test-fam-*; do "$h" || exit 1; done'
+chk "loop: tight spacing" loop_is 'bin/test-fam-*' 'for t in bin/test-fam-*;do "$t"||exit 1;done'
+for c in \
+    'for t in bin/test-fam-*; do "$t" || exit 1; done | tail -1' \
+    'FOO=1 for t in bin/test-fam-*; do "$t" || exit 1; done' \
+    'for t in bin/test-fam-*; do "$t" || exit 1; done; echo hi' \
+    'for t in bin/test-fam-*; do "$t" || exit 1; echo ok; done' \
+    'for t in $(ls bin/test-fam-*); do "$t" || exit 1; done' \
+    'for t in "bin/test-fam-*"; do "$t" || exit 1; done' \
+    'for t in tests/test-*; do "$t" || exit 1; done' \
+    'for t in bin/test-*; do "$t" || exit 1; done' \
+    'for t in bin/test-fam-* bin/test-x-*; do "$t" || exit 1; done' \
+    'for t in bin/test-fam-*; do "$u" || exit 1; done' \
+    'for t in bin/test-fam-*; do "$t" || true; done' \
+    'for t in bin/test-fam-*; do $t || exit 1; done' \
+    'for t in bin/test-fam-?; do "$t" || exit 1; done' \
+    'for t in bin/test-fam-*.sh; do "$t" || exit 1; done' \
+    'cd ibl5 && for t in bin/test-fam-*; do "$t" || exit 1; done' \
+    "bash -c 'for t in bin/test-fam-*; do \"\$t\" || exit 1; done'"; do
+    chk "not a loop: $c" not_loop "$c"
+done
 chk "suite: analyse with a long comment" suite 'cd ibl5 && composer run analyse # green; the one-time removed-e() run must print an ibl.unescapedOutput error first'
 chk "parse-only: bash -n with ; in a comment" po 'bash -n bin/x # a; b'
 chk "not parse-only: bash -n chained before a comment" eval '! po "bash -n bin/x; bin/db-test-up # c"'

@@ -45,6 +45,10 @@ describe('index button dispatch', () => {
         expect(spy).toHaveBeenCalledWith('Trade button error for trade_accept_1:', err);
         spy.mockRestore();
     });
+    it('does not route a hyphenated trade- button (the router tests startsWith(\'trade_\'), never startsWith(\'trade-\'))', async () => {
+        await dispatch(button('trade-accept_1'));
+        expect(h.handleTradeButton).not.toHaveBeenCalled();
+    });
     it('ignores a button with an unknown prefix', async () => {
         await dispatch(button('other_x'));
         expect(h.handleTradeButton).not.toHaveBeenCalled();

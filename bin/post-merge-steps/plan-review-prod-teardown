@@ -2,8 +2,9 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 # After-merge step (ADR-0262 Addendum pattern). The merge deploys IBLbot
 # without the plan-review routes. Wait until the live bot answers 404 on them,
-# then delete the bot's plan-decision store and its compaction temp file. It
-# never removes the data directory. Idempotent.
+# then delete the bot's plan-decision store (plan-decisions.jsonl) and its compaction
+# temp file (plan-decisions.jsonl.tmp). It never removes the data directory.
+# Idempotent.
 # --dry-run probes once over ssh and deletes nothing.
 set -uo pipefail
 HOST=iblhoops.net

@@ -271,8 +271,10 @@ cf_section() { cf_section_named "$1" "Critical Files"; }
 # fence-aware: also fails when gate T's reading (bare closer, same character,
 # ``` or ~~~) disagrees with the any-run closer below, so every plan that
 # passes reads the same under cf_section_named, gate T and gate P.
+# A second argument of `legacy` returns master's any-run verdict alone, for the
+# check-plan guards that must keep running when only the new reading fails.
 cf_fence_unbalanced() {
-    awk '
+    awk -v mode="${2:-}" '
         BEGIN { in_fence = 0; fence_len = 0; bq_fence = 0; bq_fence_len = 0 }
         {
             line = $0
@@ -305,6 +307,7 @@ cf_fence_unbalanced() {
                 }
             }
         }
+        END { if (mode == "legacy") { t_fence = 0; ambiguous = 0 } }
         END { exit !(in_fence || t_fence || ambiguous) }
     ' "$1"
 }

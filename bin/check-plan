@@ -1631,7 +1631,10 @@ done < <(awk -v cues="$FWD_REF_CUES" '
 CF_SECTION="$(cf_section "$PLAN_FILE")"
 if cf_fence_unbalanced "$PLAN_FILE"; then
     viol "[F] unclosed code fence — every heading below it is swallowed, so a ## Critical Files section under it parses to zero entries and post-plan's Phase 5.0 conformance check silently covers nothing. A closing fence must be at least as long as its opener: a 4-backtick block closes on 4 backticks, not 3. The closer must also be bare (no info string after it) and use the opener's character, \`\`\` or ~~~."
-elif [ -n "$(printf '%s' "$CF_SECTION" | tr -d '[:space:]')" ]; then
+fi
+# The section checks keep the any-run reading (`legacy`), so a plan that only
+# gate T's stricter closer rule rejects still gets every line master gave it.
+if ! cf_fence_unbalanced "$PLAN_FILE" legacy && [ -n "$(printf '%s' "$CF_SECTION" | tr -d '[:space:]')" ]; then
     if cf_table_detected "$CF_SECTION"; then
         viol "[F] ## Critical Files section uses table format — use list form: - \`path\` (annotation)"
     elif [ -z "$(cf_parse_section "$PLAN_FILE")" ]; then
@@ -1671,7 +1674,7 @@ fi
 # which gate [F] already rejects. Measured 2026-10-01 on the 1050-plan corpus:
 # fires on 3 plans, all shipped. Herestrings, not printf pipes: pipefail +
 # grep (see .claude/rules/shell-pipefail-grep.md).
-if ! cf_fence_unbalanced "$PLAN_FILE"; then
+if ! cf_fence_unbalanced "$PLAN_FILE" legacy; then
     _vr_paths=$(cf_parse_section_raw "$PLAN_FILE" \
         | sed -n 's/^MUST_APPEAR://p' | grep -F -- '-snapshots' || true)
     _vr_entry_lines=$(grep -E "$CF_LINE_PATTERN" <<<"$CF_SECTION" || true)
@@ -1707,7 +1710,7 @@ fi
 # `path`: read only. CF_EXEMPT_PATTERN honors only
 # read-?only, so that entry parses must-appear the same way. Detection lives in
 # cf_spaced_readonly_entries; the lib parser and Phase 5.0 stay as they are.
-if ! cf_fence_unbalanced "$PLAN_FILE"; then
+if ! cf_fence_unbalanced "$PLAN_FILE" legacy; then
     _cr_paths=$(cf_bare_marker_entries "$PLAN_FILE")
     while IFS= read -r _cr_path; do
         [ -n "$_cr_path" ] || continue

@@ -112,6 +112,50 @@
       "expected": [{"path": "ibl5/classes/Trading/TradeRosterPreviewCashRowBuilder.php", "start": 39, "end": 40}],
       "also_accept": [{"path": "ibl5/classes/Trading/TradeRosterPreviewCashRowBuilder.php", "start": 63, "end": 63}],
       "description": "Missing bound: cash start and end years come straight from GET parameters with no upper limit, so a crafted end year drives the row-building loop far past the six contract years."
+    },
+    {
+      "id": "backlog-file-line-matches-hosts-and-times",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 4424,
+      "commit": "db989d936b476e8519309160f3a67fb41ca176a2",
+      "fix_pr": 4558,
+      "fix_commit": "551f28f60b5c251e1563d60d76f2241e7eb2bcfc",
+      "expected": [{"path": "bin/backlog", "start": 72, "end": 73}, {"path": "bin/backlog", "start": 75, "end": 75}],
+      "description": "Wrong match: the file:line pattern still accepts a host:port or a clock time as a location, so the backlog lint reads them as file references."
+    },
+    {
+      "id": "check-plan-read-only-marker-position",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 4403,
+      "commit": "5f5f03ebbe8a4620b960992697a5ec4c42f3371e",
+      "fix_pr": 4543,
+      "fix_commit": "af3ac7f351df900c435505c56c0a67d268d1954d",
+      "expected": [{"path": "bin/check-plan", "start": 1535, "end": 1536}, {"path": "bin/check-plan", "start": 1548, "end": 1548}],
+      "description": "Missing case: the spaced read-only marker check only looks at one position, so the same marker elsewhere in the line slips past the plan gate."
+    },
+    {
+      "id": "migrations-readme-timestamp-names",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 1184,
+      "commit": "239caf68af43a229b75fae050bf91faccf1ac224",
+      "fix_pr": 1916,
+      "fix_commit": "2fcd86b9fd599ca0c4327a3d3286e535261307d8",
+      "expected": [{"path": "ibl5/migrations/README.md", "start": 89, "end": 89}],
+      "description": "False claim: the README says a timestamp-named migration is fine, but the CI runner only selects NNN_ names, so CI databases silently skip such a migration."
+    },
+    {
+      "id": "plan-prompt-prints-block",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 1649,
+      "commit": "82eaafe80c2a751152734a7881f5f4f8fe711ba3",
+      "fix_pr": 1724,
+      "fix_commit": "7ba647b21292aee35cdc09189da36df9b2cc0aa2",
+      "expected": [{"path": ".claude/skills/plan-prompt/SKILL.md", "start": 52, "end": 53}, {"path": ".claude/skills/plan-prompt/SKILL.md", "start": 113, "end": 113}],
+      "description": "Wrong instruction: the skill tells the session to print the whole handoff block, which floods the conversation and makes an unfired run look like it landed."
     }
   ],
   "clean": [
@@ -123,6 +167,11 @@
     {"id": "clean-sim-recap-linebreaks", "pr": 1656, "commit": "b43b9cd77d4c724d08ab89834921a9143e63c2ce", "checked_through": "2026-10-19"},
     {"id": "clean-standings-pythagorean", "pr": 1217, "commit": "4bf058c77bcf72b5e39393dd2ebccc9c98cc541d", "checked_through": "2026-10-19"},
     {"id": "clean-standings-updater-constant", "pr": 1212, "commit": "4f64e9eee81911dec9b13bf784cb998dc53107d2", "checked_through": "2026-10-19"},
-    {"id": "clean-topics-service", "pr": 1030, "commit": "f3309930ff29d254bd8cc9e5b86b162a461182be", "checked_through": "2026-10-19"}
+    {"id": "clean-topics-service", "pr": 1030, "commit": "f3309930ff29d254bd8cc9e5b86b162a461182be", "checked_through": "2026-10-19"},
+    {"id": "clean-snapshot-pull-dry-run-rc", "pr": 2632, "commit": "48ff2d7322b84d5fb75239d4cc702c7636fea9e1", "checked_through": "2026-12-08"},
+    {"id": "clean-merge-line-watch-update-branch", "pr": 2584, "commit": "5e23276978da72b7bcc9d2e2930798b3aadf3f94", "checked_through": "2026-12-08"},
+    {"id": "clean-usage-gate-dm-seen", "pr": 2601, "commit": "ba408c18e36d3dd321c8c80c6ff8fc12cad911ec", "checked_through": "2026-12-08"},
+    {"id": "clean-docs-stack-on-open-prs", "pr": 2569, "commit": "13b79db6f5758b9387f90836f37d95045d749e79", "checked_through": "2026-12-08"},
+    {"id": "clean-docs-shell-harness-coverage", "pr": 2598, "commit": "c3a852c38c39c4d91a89011c43134042b226d96e", "checked_through": "2026-12-08"}
   ]
 }

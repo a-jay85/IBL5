@@ -139,7 +139,7 @@ def test_surface_hash_deterministic(tmp_path):
 def test_surface_hash_one_byte_change(tmp_path):
     root = _surface_tree(tmp_path)
     before = re_.surface_hash_worktree(root)
-    with open(root / ".claude/review-shared/_review-rubric.md", "ab") as fh:
+    with open(root / ".claude/agents/pr-slim-reviewer.md", "ab") as fh:
         fh.write(b"x")
     assert re_.surface_hash_worktree(root) != before
 
@@ -169,7 +169,7 @@ def test_surface_hash_missing_model_map_is_error(tmp_path):
 
 def test_surface_hash_absent_file_marker(tmp_path):
     root = _surface_tree(tmp_path)
-    sec = root / ".claude/review-shared/_security-agents.md"
+    sec = root / "tools/postplan-harness/harness/slim_review.py"
     present = re_.surface_hash_worktree(root)
     sec.unlink()
     absent = re_.surface_hash_worktree(root)
@@ -181,7 +181,7 @@ def test_surface_hash_absent_file_marker(tmp_path):
 
 def test_surface_hash_unreadable_file_is_error(tmp_path):
     root = _surface_tree(tmp_path)
-    agents = root / ".claude/review-shared/_review-agents.md"
+    agents = root / ".claude/agents/pr-slim-reviewer.md"
     agents.unlink()
     agents.mkdir()
     with pytest.raises(re_.SurfaceError):
@@ -234,10 +234,6 @@ def test_corpus_digest_pinned_without_also_accept():
     assert re_.corpus_digest(_corpus()) == "9e2372cc67c5"
 
 
-def test_case_digest_pinned():
-    assert re_.case_digest(_corpus()["cases"][0], "bug") == "6f88e391853a"
-
-
 def test_corpus_digest_also_accept():
     base = re_.corpus_digest(_corpus())
     c = _corpus()
@@ -250,12 +246,6 @@ def test_corpus_digest_also_accept():
     c["cases"].append({**c["cases"][0], "id": "b2", "status": "unconfirmed",
                        "also_accept": [{"path": "a.php", "start": 30, "end": 30}]})
     assert re_.corpus_digest(c) == base
-
-
-def test_case_digest_ignores_also_accept():
-    case = _corpus()["cases"][0]
-    with_key = {**case, "also_accept": [{"path": "a.php", "start": 30, "end": 30}]}
-    assert re_.case_digest(with_key, "bug") == re_.case_digest(case, "bug")
 
 
 def test_accepted_ranges_and_file_only():
@@ -298,12 +288,21 @@ PINNED_EXPECTED = {
     "team-page-missing-pick-team": [
         ("ibl5/classes/Team/TeamPageDataPreparer.php", 370, 371)],
     TRADE_CASE: [(TRADE_PATH, 39, 40)],
+    "backlog-file-line-matches-hosts-and-times": [
+        ("bin/backlog", 72, 73), ("bin/backlog", 75, 75)],
+    "check-plan-read-only-marker-position": [
+        ("bin/check-plan", 1535, 1536), ("bin/check-plan", 1548, 1548)],
+    "migrations-readme-timestamp-names": [
+        ("ibl5/migrations/README.md", 89, 89)],
+    "plan-prompt-prints-block": [
+        (".claude/skills/plan-prompt/SKILL.md", 52, 53),
+        (".claude/skills/plan-prompt/SKILL.md", 113, 113)],
 }
 
 
 def test_real_corpus_expected_ranges_pinned():
     confirmed = [c for c in _real_corpus()["cases"] if c["status"] == "confirmed"]
-    assert len(confirmed) == 9
+    assert len(confirmed) == 13
     got = {c["id"]: [(e["path"], e["start"], e["end"]) for e in c["expected"]]
            for c in confirmed}
     assert got == PINNED_EXPECTED
@@ -521,7 +520,8 @@ def test_validate_clean_too_young(tmp_path):
     assert any("c1" in e and "too young" in e for e in errs), errs
 
 
-def test_validate_cli_exit_codes(tmp_path, capsys):
+def test_validate_cli_exit_codes(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(re_, "CATEGORY_FLOOR", {})   # this corpus is PHP-only
     r = _mk_repo(tmp_path)
 
     def write(name, corpus):
@@ -543,8 +543,72 @@ def test_validate_cli_exit_codes(tmp_path, capsys):
     assert exc.value.code == 2
 
 
+def _docs_repo(tmp_path):
+    repo = tmp_path / "docs-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    path = "ibl5/docs/guide.md"
+    lines = [f"para {n}" for n in range(1, 21)]
+    text = lambda ls: "\n".join(ls) + "\n"  # noqa: E731
+    base = _commit(repo, "chore: base (#1)", NOW - 100 * DAY, {path: text(lines)})
+    lines[7] = "The tool retries three times."           # line 8: a false claim
+    intro = _commit(repo, "docs: describe retries (#30)", NOW - 60 * DAY, {path: text(lines)})
+    other = _commit(repo, "chore: unrelated (#32)", NOW - 58 * DAY, {"notes.txt": "x\n"})
+    lines[7] = "The tool never retries."
+    fix = _commit(repo, "fix: correct the retry claim (#31)", NOW - 50 * DAY,
+                  {path: text(lines)})
+    return {"root": repo, "base": base, "intro": intro, "other": other, "fix": fix}
+
+
+def _docs_case(r, **kw):
+    c = {"id": "d1", "kind": "bug", "status": "confirmed", "pr": 30, "commit": r["intro"],
+         "fix_pr": 31, "fix_commit": r["fix"],
+         "expected": [{"path": "ibl5/docs/guide.md", "start": 8, "end": 8}],
+         "description": "doc claims retries the code never does"}
+    c.update(kw)
+    return c
+
+
+def test_validate_confirms_docs_case(tmp_path):
+    r = _docs_repo(tmp_path)
+    corpus = _vcorpus([_docs_case(r)])
+    assert re_.validate_schema(corpus) == []
+    assert _vg(r, corpus) == []
+    assert re_.case_category(_docs_case(r)) == "docs"
+
+
+def test_validate_rejects_doctored_docs_blame(tmp_path):
+    r = _docs_repo(tmp_path)
+    errs = _vg(r, _vcorpus([_docs_case(r, commit=r["other"], pr=32)]))
+    assert errs
+    assert any("d1" in e for e in errs)
+
+
+def test_validate_floor_rejects_short_shell_count(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(re_, "validate_git", lambda *a, **kw: [])
+    shell = {"id": "s1", "kind": "bug", "status": "confirmed", "pr": 40, "commit": "a" * 40,
+             "fix_pr": 41, "fix_commit": "b" * 40,
+             "expected": [{"path": "bin/pr-triage", "start": 3, "end": 4}],
+             "description": "skips a guard"}
+    p = tmp_path / "corpus.json"
+    p.write_text(json.dumps(_vcorpus([shell])))
+    repo = str(_mk_repo(tmp_path)["root"])
+    assert re_.main(["validate", "--corpus", str(p), "--repo", repo]) == 1
+    assert "corpus floor: shell has 1 bug case(s), needs 2" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path,cat", [
+    ("docs/x.mdx", "other"), ("binary/x", "other"), ("bin/lib/x.php", "php"),
+    (".github/workflows/pr-meta-checks.yml", "shell"), ("README.md", "docs"),
+    ("bin/pr-triage", "shell"), ("tools/x/y.sh", "shell"), ("ibl5/classes/Foo.php", "php"),
+])
+def test_case_category_near_miss_paths(path, cat):
+    assert re_.path_category(path) == cat
+    assert re_.case_category({"expected": [{"path": path, "start": 1, "end": 1}]}) == cat
+
+
 # ---------------------------------------------------------------------------
-# Phase 4: NullGh (run and smoke were removed with the review fan-out)
+# Phase 4: run helpers (the run tests live in test_reviewer_eval_run.py)
 # ---------------------------------------------------------------------------
 
 import io  # noqa: E402
@@ -556,19 +620,18 @@ from harness.state import HarnessError  # noqa: E402
 FOO = "ibl5/classes/Foo.php"
 
 
-def test_null_gh_rejects_unknown_call():
-    gh = re_.NullGh()
-    assert gh.post_review_findings(1, "sha", "t", []) is None
-    assert gh.post_review_summary(1, "t", "b") is None
-    with pytest.raises(AttributeError):
-        gh.get_pr
+def test_surface_paths_cover_slim_seat(tmp_path):
+    assert re_.REVIEW_SURFACE_PATHS == (".claude/agents/pr-slim-reviewer.md",
+                                        "tools/postplan-harness/harness/slim_review.py")
+    root = _surface_tree(tmp_path)
+    before = re_.surface_hash_worktree(root)
+    (root / ".claude/agents/pr-slim-reviewer.md").write_text("edited def\n")
+    assert re_.surface_hash_worktree(root) != before
 
 
 # ---------------------------------------------------------------------------
-# Phase 5: miner, compare
+# Phase 5: miner
 # ---------------------------------------------------------------------------
-
-import contextlib  # noqa: E402
 
 from harness import reviewer_eval_mine as mine_  # noqa: E402
 
@@ -673,127 +736,6 @@ def test_mine_never_writes_files(tmp_path, capsys):
     assert _status(r["root"]) == before
 
 
-class _Runner:
-    def __init__(self, results):
-        self.results = results
-        self.calls = []
-
-    def __call__(self, path, args):
-        self.calls.append((path, list(args)))
-        return self.results[len(self.calls) - 1]
-
-
-class _Trees:
-    def __init__(self, tree):
-        self.tree = tree
-        self.entered = []
-
-    @contextlib.contextmanager
-    def __call__(self, root, sha):
-        self.entered.append(sha)
-        yield self.tree
-
-
-def _compare_repo(tmp_path):
-    r = _mk_repo(tmp_path)
-    r["tool"] = _commit(r["root"], "chore: add tool (#30)", NOW - DAY,
-                        {"bin/reviewer-eval": "#!/bin/sh\n"})
-    r["tree"] = tmp_path / "tree"
-    r["tree"].mkdir()
-    return r
-
-
-def _compare(r, runner, corpus=None, **kw):
-    out, err = io.StringIO(), io.StringIO()
-    trees = _Trees(r["tree"])
-    rc = re_.compare(r["root"], r["tool"], corpus or (r["root"] / "corpus.json"),
-                     runner=runner, make_tree=trees, out=out, err=err, **kw)
-    return rc, out.getvalue(), err.getvalue(), trees
-
-
-def test_compare_prints_block(tmp_path):
-    r = _compare_repo(tmp_path)
-    a, b = re_.format_score_line(_s(5, 1)), re_.format_score_line(_s(6, 1))
-    runner = _Runner([(0, f"noise\n{a}\n"), (0, f"noise\n{b}\n")])
-    rc, out, _err, trees = _compare(r, runner)
-    assert rc == 0
-    assert out == f"Reviewer eval before: {a}\nReviewer eval after: {b}\n"
-    assert runner.calls[0][0] == r["tree"] / "bin/reviewer-eval"
-    assert runner.calls[1][0] == r["root"] / "bin/reviewer-eval"
-    assert trees.entered == [r["tool"]]
-
-
-def test_compare_worse_notes_stderr_and_exits_0(tmp_path):
-    r = _compare_repo(tmp_path)
-    a, b = re_.format_score_line(_s(6, 1)), re_.format_score_line(_s(5, 1))
-    rc, out, err, _t = _compare(r, _Runner([(0, a), (0, b)]))
-    assert rc == 0
-    assert "reviewer-eval-regression-ok" in err
-    assert "reviewer-eval-regression-ok" not in out
-
-
-def test_compare_shared_corpus_and_cache(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    runner = _Runner([(0, line), (0, line)])
-    corpus = tmp_path / "shared" / "corpus.json"
-    cache = tmp_path / "shared" / "cache"
-    rc, _out, _err, _t = _compare(r, runner, corpus, cache_dir=cache)
-    assert rc == 0
-    (_, base_args), (_, head_args) = runner.calls
-    assert base_args == head_args
-    assert base_args == ["run", "--corpus", str(corpus.resolve()),
-                         "--cache-dir", str(cache.resolve())]
-    assert os.path.isabs(base_args[2]) and os.path.isabs(base_args[4])
-
-
-def test_compare_base_predates_tool(tmp_path):
-    r = _compare_repo(tmp_path)
-    runner = _Runner([])
-    out, err = io.StringIO(), io.StringIO()
-    trees = _Trees(r["tree"])
-    rc = re_.compare(r["root"], r["base"], r["root"] / "corpus.json",
-                     runner=runner, make_tree=trees, out=out, err=err)
-    assert rc == 2
-    assert "predates bin/reviewer-eval" in err.getvalue()
-    assert trees.entered == [] and runner.calls == []
-    rc = re_.compare(r["root"], "no-such-ref", r["root"] / "corpus.json",
-                     runner=runner, make_tree=trees, out=out, err=err)
-    assert rc == 2 and trees.entered == []
-
-
-def test_compare_passes_runs_only_when_base_supports_it(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    runner = _Runner([])
-    rc, out, err, trees = _compare(r, runner, runs=3)
-    assert rc == 2 and "predates --runs" in err
-    assert runner.calls == [] and trees.entered == []
-    r["tool"] = _commit(r["root"], "chore: runs flag (#31)", NOW - DAY + 60,
-                        {"tools/postplan-harness/harness/reviewer_eval.py": 'add("--runs")\n'})
-    runner = _Runner([(0, line), (0, line)])
-    rc, _out, _err, _t = _compare(r, runner, runs=3)
-    assert rc == 0
-    (_, base_args), (_, head_args) = runner.calls
-    assert base_args == head_args and base_args[-2:] == ["--runs", "3"]
-    rc, _out, err, _t = _compare(r, _Runner([]), runs=0)
-    assert rc == 2 and "--runs must be at least 1" in err
-
-
-def test_compare_propagates_degraded_and_usage(tmp_path):
-    r = _compare_repo(tmp_path)
-    line = re_.format_score_line(_s(5, 1))
-    rc, out, _err, _t = _compare(r, _Runner([(0, line), (3, line)]))
-    assert rc == 3
-    assert out.count("Reviewer eval ") == 2
-    rc, out, _err, _t = _compare(r, _Runner([(2, ""), (0, line)]))
-    assert rc == 2 and out == ""
-    rc, out, _err, _t = _compare(r, _Runner([(0, line), (2, "")]))
-    assert rc == 2 and out == ""
-    rc, out, _err, _t = _compare(r, _Runner([(0, "garbage"), (0, line)]))
-    assert rc == 2 and out == ""
-
-
 # ---------------------------------------------------------------------------
 # Phase 6: check_claim
 # ---------------------------------------------------------------------------
@@ -812,7 +754,7 @@ def _write_baseline(root, hits):
 
 def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("two\n")
     _commit_all(root, "change rubric")
     err = io.StringIO()
     assert re_.check_claim(root, base, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 1
@@ -834,7 +776,7 @@ def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     # Only the base ref's baseline counts. A head that raises it still warns from a zero base,
     # and a head that lowers it to zero still blocks from a positive base.
     _write_baseline(root, 1)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("three\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("three\n")
     _commit_all(root, "positive baseline, rubric edit")
     err = io.StringIO()
     assert re_.check_claim(root, zero, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 0
@@ -891,10 +833,99 @@ def test_check_claim_unchanged_skips_body_loader(tmp_path):
 def test_check_claim_regex_never_evals_body(tmp_path, monkeypatch):
     # The body is matched by regex only; passing it through str.format would expand {0}.
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("two\n")
     _commit_all(root, "change rubric")
     monkeypatch.chdir(tmp_path)
     body = "$(touch PWNED) `touch PWNED` {0} {} %s {body.__class__}\n"
     rc = re_.check_claim(root, base, "HEAD", lambda: body, out=io.StringIO(), err=io.StringIO())
     assert rc == 1
     assert not (tmp_path / "PWNED").exists()
+
+
+def test_check_claim_owed_on_corpus_only_change(tmp_path):
+    root, base = _claim_repo(tmp_path)
+    corpus = root / re_.DEFAULT_CORPUS
+    data = json.loads(corpus.read_text())
+    data["clean"].append({"id": "clean-two", "commit": "c" * 40})
+    corpus.write_text(json.dumps(data))
+    _commit_all(root, "corpus only")
+    assert re_.surface_hash_ref(root, base) == re_.surface_hash_ref(root, "HEAD")
+    err = io.StringIO()
+    rc = re_._check_claim_strict(root, base, "HEAD", lambda: "no claim\n",
+                                 out=io.StringIO(), err=err)
+    assert rc == 1
+    assert "corpus changed" in err.getvalue()
+
+
+def _owed_repo(tmp_path):
+    root, base = _claim_repo(tmp_path)
+    corpus = root / re_.DEFAULT_CORPUS
+    data = json.loads(corpus.read_text())
+    data["clean"].append({"id": "clean-two", "commit": "c" * 40})
+    corpus.write_text(json.dumps(data))
+    _commit_all(root, "corpus only")
+    body = tmp_path / "body.md"
+    body.write_text("no claim\n")
+    return root, base, body
+
+
+def test_check_claim_advisory_warns_and_exits_zero(tmp_path, capsys, monkeypatch):
+    root, base, body = _owed_repo(tmp_path)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    argv = ["check-claim", "--repo", str(root), "--base", base, "--head", "HEAD",
+            "--body-file", str(body)]
+    assert re_.main(argv + ["--advisory"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=Reviewer eval score owed::")
+    assert "corpus changed" in out
+    assert "on a checkout of the base" in out
+    assert "--corpus" in out
+    assert "'Reviewer eval before: <base line>'" in out
+    assert "reviewer-eval-skip waiver" in out
+    assert "Reviewer eval score owed:" in summary.read_text()
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_check_claim_advisory_summary_env_unset_and_empty(tmp_path, capsys, monkeypatch, value):
+    root, base, body = _owed_repo(tmp_path)
+    if value is None:
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", value)
+    monkeypatch.chdir(tmp_path)
+    before = sorted(os.listdir(tmp_path))
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(body)])
+    assert rc == 0
+    assert "::warning title=Reviewer eval score owed::" in capsys.readouterr().out
+    assert sorted(os.listdir(tmp_path)) == before
+
+
+def test_check_claim_advisory_internal_error_is_not_score_owed(tmp_path, capsys, monkeypatch):
+    # rc 2 (here an unreadable body file) means the check broke; it must not read as a score owed.
+    root, base, _body = _owed_repo(tmp_path)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    missing = tmp_path / "no-such-body.md"
+    assert re_._check_claim_strict(root, base, "HEAD", re_._file_body_loader(str(missing)),
+                                   out=io.StringIO(), err=io.StringIO()) == 2
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(missing)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=Reviewer eval check broke::")
+    assert "cannot read body file" in out
+    assert "exit 2" in out
+    assert "score owed" not in out
+    assert "Reviewer eval check broke:" in summary.read_text()
+
+
+def test_check_claim_advisory_quiet_when_nothing_owed(tmp_path, capsys):
+    root, base = _claim_repo(tmp_path)
+    body = tmp_path / "body.md"
+    body.write_text("no claim\n")
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(body)])
+    assert rc == 0
+    assert "::warning" not in capsys.readouterr().out

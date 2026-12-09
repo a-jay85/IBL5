@@ -114,6 +114,16 @@ jobs:
               - 'bin/check-e2e-mutator-isolation'
               - '.e2e-hygiene-skip-allowlist'
               - '.github/workflows/pr-meta-checks.yml'
+            reviewer_eval:
+              - 'tools/postplan-harness/fixtures/reviewer-eval/**'
+              - 'tools/postplan-harness/harness/reviewer_eval.py'
+              - 'tools/postplan-harness/harness/reviewer_eval_mine.py'
+              - 'bin/reviewer-eval'
+            review_surface:
+              - '.claude/agents/pr-slim-reviewer.md'
+              - 'tools/postplan-harness/harness/slim_review.py'
+              - 'tools/postplan-harness/harness/adapters/llm.py'
+              - 'tools/postplan-harness/fixtures/reviewer-eval/corpus.json'
 
       # --- doc-freshness: UNCONDITIONAL (dead-reference safety). Runs on every
       # PR and push, never path-gated. A code-only change (e.g. deleting bin/foo)
@@ -219,6 +229,25 @@ jobs:
       - name: Run bin/check-registry-trigger-rows
         if: ${{ !cancelled() }}
         run: bin/check-registry-trigger-rows
+
+      # --- reviewer-eval: blame-check the corpus when it or its scorer changes,
+      # and warn (never fail) when the review surface moved without a score. ---
+      - name: Run bin/reviewer-eval validate (corpus blame)
+        if: ${{ !cancelled() && steps.filter.outputs.reviewer_eval == 'true' }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --no-tags --unshallow origin
+          fi
+          bin/reviewer-eval validate
+      - name: Reviewer eval score owed (advisory)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.review_surface == 'true' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          bin/reviewer-eval check-claim --advisory --base "$BASE_SHA" --head HEAD --body-file "$RUNNER_TEMP/pr-body.md"
 
       - name: Run bin/check-model-pins
         if: ${{ !cancelled() }}

@@ -656,6 +656,17 @@ if [ "$STAGE" = "pre-push" ]; then
     run_filtered_step "check-hot-files"  advisory "hotfiles" "$BIN/check-hot-files" --pr
     run_filtered_step "check-orphan-css" advisory "orphancss" "$BIN/check-orphan-css"
 
+    # Reviewer eval: corpus blame check (hard) and the score-owed note
+    # (advisory, needs a PR body), mirroring the two workflow steps. Each
+    # prints a line only when its paths changed, so runs off this surface
+    # keep their output unchanged.
+    if [ "$(_fmap "reviewer_eval")" = "true" ]; then
+        run_filtered_step "reviewer-eval-validate" hard "reviewer_eval" "$BIN/reviewer-eval" validate
+    fi
+    if [ -n "$BODY_FILE" ] && [ "$(_fmap "review_surface")" = "true" ]; then
+        run_filtered_step "reviewer-eval-check-claim" advisory "review_surface" "$BIN/reviewer-eval" check-claim --advisory --base "$BASE" --head HEAD --body-file "$BODY_FILE"
+    fi
+
     # Rows 14-15: advisory pre-push (hard post-pr); deferred when no PR number.
     run_pr_bypass_gate "adr-check"     adr      advisory 1 "$BIN/adr-check" --pr "--base=$BASE"
     run_pr_bypass_gate "refactor-flag" refactor advisory 1 "$BIN/refactor-flag" --pr

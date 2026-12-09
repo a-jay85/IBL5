@@ -24,6 +24,7 @@ BUILD_HINT = (
     "-o themes/IBL/style/style.css)"
 )
 MIN_SELECTORS = 50
+SKIP_ENDINGS = ("-", "_")
 
 CLASS_ATTR_RE = re.compile(r"""(?<![\w-])class=\\?(["'])(.*?)\\?\1""")
 SKIP_CHARS = set("${}'\"\\()=<>")
@@ -53,7 +54,7 @@ def extract_names(line):
         for token in match.group(2).split():
             if any(ch in SKIP_CHARS for ch in token):
                 continue
-            if token.endswith("-") or token.endswith("_"):
+            if token.endswith(SKIP_ENDINGS):
                 continue
             names.append(token)
     return names

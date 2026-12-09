@@ -206,7 +206,7 @@ case_dynamic_class_skipped() {
 case_composed_prefix_skipped() {
     new_repo composed
     commit_base
-    add_view_lines '<div class="ibl-alert ibl-alert--<?= $k ?>">x</div>'
+    add_view_lines 'echo "<div class=\"ibl-alert ibl-alert--" . $kind . "\">";'
     commit_all head
     write_css '.ibl-alert{}'
     run_check --base="$BASE" --css="$CSS"

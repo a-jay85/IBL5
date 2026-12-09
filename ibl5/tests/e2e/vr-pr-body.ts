@@ -88,6 +88,7 @@ export function extractAgentShots(body: string): string {
   return block.slice(begin, end + AGENT_SHOTS_END.length);
 }
 
+const MANUAL_TESTING_HEADING = '## Manual Testing';
 const AGENT_SHOT_ENTRY_END = '<!-- /vr-agent-shot -->';
 const AGENT_SHOT_ENTRY_RE = /<!-- vr-agent-shot:([a-z0-9-]+) -->/g;
 
@@ -462,7 +463,7 @@ export function upsertManualShots(body: string, block: string): string {
   const base = stripManualShots(body);
   if (block === '') return base;
   const lines = base.split('\n');
-  const at = lines.findIndex((l) => l.startsWith('## Manual Testing'));
+  const at = lines.findIndex((l) => l.startsWith(MANUAL_TESTING_HEADING));
   if (at !== -1) {
     const next = lines.findIndex((l, i) => i > at && l.startsWith('## '));
     if (next !== -1) {

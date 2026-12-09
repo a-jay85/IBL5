@@ -20,7 +20,27 @@
 -- A missing table or column fails the id-set statement, so nothing is deleted.
 -- Idempotent: a second run builds an empty id set and deletes nothing.
 --
+-- Locks. ibl_events takes a row on every page view and has no username index. The first
+--   deploy (2026-12-08) checked ibl_events once per candidate under REPEATABLE READ, so the
+--   INSERT ... SELECT held shared locks on ibl_events for minutes. Every page view's event
+--   insert then hit the 10 s statement cap, and the query was killed before any delete.
+--   This version reads ibl_events once, into a temporary table of usernames, and runs the
+--   reads under READ COMMITTED, where InnoDB reads without locking. The session's isolation
+--   level is put back at the end, because later migrations share the connection.
+--
 -- destructive-migration[rewrite-no-backup,down-file-missing]: the rows are spam signups with no league data; bin/predeploy-db-snapshot dumps the whole database before this deploys, and a backup table would keep the addresses and password hashes of non-members
+
+SET @auth_users_spam_purge_prev_isolation = @@SESSION.tx_isolation;
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+CREATE OR REPLACE TEMPORARY TABLE `auth_users_spam_event_names` (
+  `username` VARCHAR(60) NOT NULL PRIMARY KEY
+) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO `auth_users_spam_event_names` (`username`)
+SELECT DISTINCT e.`username`
+FROM `ibl_events` e
+WHERE e.`username` IS NOT NULL;
 
 CREATE OR REPLACE TEMPORARY TABLE `auth_users_spam_purge_ids` (
   `id` INT UNSIGNED NOT NULL PRIMARY KEY
@@ -36,7 +56,7 @@ WHERE u.`id` <> 1175
   AND NOT EXISTS (SELECT 1 FROM `ibl_team_info` t WHERE t.`gm_username` = u.`username`)
   AND NOT EXISTS (SELECT 1 FROM `ibl_api_keys` k WHERE k.`user_id` = u.`id`)
   AND NOT EXISTS (SELECT 1 FROM `ibl_google_sheet_connections` g WHERE g.`user_id` = u.`id`)
-  AND NOT EXISTS (SELECT 1 FROM `ibl_events` e WHERE e.`username` = u.`username`)
+  AND NOT EXISTS (SELECT 1 FROM `auth_users_spam_event_names` e WHERE e.`username` = u.`username`)
   AND NOT EXISTS (SELECT 1 FROM `auth_users_audit_log` a WHERE a.`admin_id` = u.`id` AND (a.`user_id` IS NULL OR a.`user_id` <> a.`admin_id`))
 UNION
 SELECT n.`id`
@@ -67,3 +87,5 @@ DELETE FROM `auth_users_audit_log` WHERE `user_id` IN (SELECT `id` FROM `auth_us
 DELETE FROM `auth_users_remembered` WHERE `user` IN (SELECT `id` FROM `auth_users_spam_purge_ids`);
 DELETE FROM `auth_users_resets` WHERE `user` IN (SELECT `id` FROM `auth_users_spam_purge_ids`);
 DELETE FROM `auth_users` WHERE `id` IN (SELECT `id` FROM `auth_users_spam_purge_ids`);
+
+SET SESSION tx_isolation = @auth_users_spam_purge_prev_isolation;

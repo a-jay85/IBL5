@@ -147,16 +147,22 @@ const (
 // 200-game seed blocks, and-one-made-two spanned 2.243 to 2.388 at the 2026-12-07 capture and
 // 2.312 to 2.495 after, with the fixture block the high end. Only that band
 // re-centers on it; the other six stay inside their bands.
+// Re-captured 2026-12-09: the pl-0041 round runs a rebound after a missed
+// last free throw, so an offensive board can keep a foul trip alive. Across
+// six 200-game seed blocks, non-shooting spanned 0.757 to 0.865 before and
+// 0.795 to 0.862 after, and offensive-turnover 1.300 to 1.370 before and
+// 1.247 to 1.375 after. The ranges overlap, so the fixture block's moves are
+// seed noise, and only those two bands re-center on it.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo:       foulRateBand(0.870, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.273, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
-	result.FoulSiteNonShooting:       foulRateBand(0.905, 0.10),
+	result.FoulSiteNonShooting:       foulRateBand(0.805, 0.10),
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.190, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.353, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

@@ -1,7 +1,7 @@
 ---
 description: Playwright E2E gotchas: CSRF/session isolation, hx-boost waits, PRG races, hidden-element fill, axe a11y, URL-flip blast radius, global-table ownership, seed/test-state traps, CI shard load.
 paths: ibl5/tests/e2e/**/*.ts
-last_verified: 2026-12-02
+last_verified: 2026-12-08
 ---
 
 # Playwright E2E Gotchas

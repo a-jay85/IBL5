@@ -73,7 +73,7 @@ func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2]
 // (acc + phase4 − normalized) × 0.2.
 //
 //   - Phase 1: the ball handler's composite (FGP, 50 when zero) × 0.2 − 9.9.
-//   - Phase 2: fatigue = (energy / 30 + 100) × 0.01, capped at 1.0. Energy below
+//   - Phase 2: fatigue = (energy × 1/30 + 100) × 0.01, capped at 1.0. Energy below
 //     0 is not clamped, unlike fatigueFactor.
 //   - Phase 3: walk lineup in order. Skip the ball handler himself (by PID). The
 //     pass-target slot adds (AST48 − leagueAST48[slot]) × 0.8 × fatigue. Every
@@ -90,7 +90,7 @@ func matchupQualityParts(bh onCourt, passSlot int, lineup []onCourt, leagueAST48
 	}
 	normalized = float64(float64(composite)*0.2) - 9.9
 
-	fatigue := (float64(bh.energy)/30.0 + 100.0) * 0.01
+	fatigue := (float64(float64(bh.energy)*dat66d3a8) + dat669f40) * dat669e80
 	if fatigue > 1.0 {
 		fatigue = 1.0
 	}

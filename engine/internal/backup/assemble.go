@@ -50,19 +50,35 @@ func floor1AST(r int) float64 {
 // pin-20260712.md, exact-reproduction pin 19.78050919336985, n=376).
 const leagueShotBaselineMaxRecordIndex = 959
 
-// teamDF0 is the team +0xDF0 defensive-foul aggregate (asm 4d4c19-4d4c32):
-// ΣPF / D × 48, where D is the integer ΣMIN/5 (the 0x66666667 truncating
-// divide at 4d490b-4d4942) over the team's full roster with no MIN filter. The
-// per-player f projection is 1.00 at the default fields, so (2-f) and the
-// __ftol(PF·f) step are identities and drop out. D == 0 (no real-life minutes)
-// is undefined in JSB, so the team gets nil and the sim keeps its rating path.
-func teamDF0(sumPF, sumMIN int) *float64 {
-	d := sumMIN / 5
-	if d > 0 {
-		df0 := float64(sumPF) / float64(d) * 48
-		return &df0
+// teamDF0 is the team +0xDF0 defensive-foul aggregate: the DF0 of the team
+// block teamCompositesFor builds over the game roster (gameRosterLines). That
+// is the projected ΣPF over the integer (ΣMIN + empty slots)/5, × 48. Capture
+// pl-0011 (other_player.df0) pins it bit for bit on all six teams it covers.
+// A roster with no real-life minutes gets nil, and the sim keeps its rating
+// path. DF0 reads no league rate, so the zero compositeLeague is safe here.
+func teamDF0(lines []seasonLine) *float64 {
+	mins := 0
+	for _, l := range lines {
+		mins += l.MIN
 	}
-	return nil
+	if mins <= 0 {
+		return nil
+	}
+	df0 := teamCompositesFor(lines, compositeLeague{}).DF0
+	return &df0
+}
+
+// gameRosterLines groups the season lines of each team's game roster: the
+// .plr players whose CanPlayInGame flag is set, the same filter sim lineup
+// uses. Keyed by TeamID.
+func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
+	rosters := make(map[int][]seasonLine, 32)
+	for _, p := range players {
+		if p.CanPlayInGame != 0 {
+			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
+		}
+	}
+	return rosters
 }
 
 // j18Eligible is the J18 league-table population filter shared by every
@@ -464,7 +480,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	bundlePlayers := make([]bundle.Player, 0, len(players))
 	// Accumulate each team's Σ season GP/DRB/AST over its player rows — the faithful
 	// JSB team-rate inputs (see teamDRBRateBase). Keyed by TeamID.
-	type rateAcc struct{ gp, drb, ast, pf, min int }
+	type rateAcc struct{ gp, drb, ast int }
 	rates := make(map[int]*rateAcc, 32)
 	leagueRate48 := computeLeagueRate48(players)
 	for _, p := range players {
@@ -482,9 +498,8 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		ra.gp += p.SeasonGP
 		ra.drb += p.SeasonDRB
 		ra.ast += p.SeasonAST
-		ra.pf += p.RealLifePF
-		ra.min += p.RealLifeMIN
 	}
+	rosters := gameRosterLines(players)
 	for i, de0 := range usageDE0(players, leagueRate48) {
 		bundlePlayers[i].DE0 = de0
 	}
@@ -525,9 +540,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 			t.DRBRate = float64(ra.drb) / float64(ra.gp) * teamDRBRateBase
 			t.ASTRate = float64(ra.ast) / float64(ra.gp) * teamASTRateBase
 		}
-		if ra := rates[id]; ra != nil {
-			t.DF0 = teamDF0(ra.pf, ra.min)
-		}
+		t.DF0 = teamDF0(rosters[id])
 		teams = append(teams, t)
 	}
 
@@ -609,12 +622,7 @@ func usageDE0(players []PlrPlayer, lr *bundle.LeagueRate48) []float64 {
 		return out
 	}
 	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
-	rosters := make(map[int][]seasonLine, 32)
-	for _, p := range players {
-		if p.CanPlayInGame != 0 {
-			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
-		}
-	}
+	rosters := gameRosterLines(players)
 	teams := make(map[int]teamComposites, len(rosters))
 	for id, lines := range rosters {
 		teams[id] = teamCompositesFor(lines, lg)

@@ -900,6 +900,7 @@ func df0Roster(tid int, pf, min []int) []PlrPlayer {
 			Ordinal: tid*100 + i + 1, PID: tid*100 + i + 1, TeamID: tid,
 			Name: fmt.Sprintf("P%d-%d", tid, i), RealLifeGP: 70,
 			RealLifePF: pf[i], RealLifeMIN: min[i],
+			CanPlayInGame: 1, Confidence: 5, Conditioning: 100,
 		}
 	}
 	return out
@@ -916,8 +917,10 @@ func teamByID(t *testing.T, b bundle.Bundle, id int) bundle.Team {
 	return bundle.Team{}
 }
 
-// TestToBundle_TeamDF0: five players carrying team 18's real roster totals
-// (ΣPF 2094, ΣMIN 26154, ΣMIN % 5 == 4) give DF0 = ΣPF / (ΣMIN/5 truncated) × 48.
+// TestToBundle_TeamDF0: five game-roster players carrying team 18's real
+// roster totals (ΣPF 2094, ΣMIN 26154). Confidence 5 with conditioning 100
+// leaves PF unprojected, and the 25 empty roster slots add one minute each, so
+// DF0 = ΣPF / ((26154 + 25)/5 truncated) × 48.
 func TestToBundle_TeamDF0(t *testing.T) {
 	home := df0Roster(18, []int{500, 450, 400, 400, 344}, []int{6000, 5500, 5200, 5000, 4454})
 	away := df0Roster(2, []int{100}, []int{2000})
@@ -926,9 +929,9 @@ func TestToBundle_TeamDF0(t *testing.T) {
 	if tm.DF0 == nil {
 		t.Fatal("team 18 DF0 = nil, want ΣPF/D×48")
 	}
-	const want = 19.21835564053537 // 2094 / (26154 // 5) * 48
+	want := 2094.0 / float64((26154+25)/5) * 48
 	if *tm.DF0 != want {
-		t.Errorf("team 18 DF0 = %.17g, want %.17g (integer D = ΣMIN/5)", *tm.DF0, want)
+		t.Errorf("team 18 DF0 = %.17g, want %.17g (integer D = (ΣMIN+25)/5)", *tm.DF0, want)
 	}
 }
 

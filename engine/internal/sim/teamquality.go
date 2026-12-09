@@ -151,10 +151,13 @@ func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatch
 // other draw it makes, so its randInt(5) lands just ahead of the bucket
 // redraws and the outcome roll. The cap reads stealCapLeagueSTL48, the runtime
 // league STL/48 that the steal cap also reads from the same engine field.
+// Each defender's rate is +0xDD0, the Confidence-projected STL/MIN×44 that
+// stealRollSTL reads (capture pl-0029 logs it as dd0). The raw stlRate form
+// differs whenever the projection factor is not 1.
 func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
 	var stl [5]float64
 	for i := 0; i < len(stl) && i < len(defenders); i++ {
-		stl[i] = stlRate(defenders[i])
+		stl[i] = stealRollSTL(defenders[i])
 	}
 	return defMatchupQuality(stl, stealCapLeagueSTL48, r).value
 }

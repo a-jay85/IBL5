@@ -145,7 +145,7 @@ func TestTracePinnedPl0011LiveMatchupDefAST48(t *testing.T) {
 		checked++
 	}
 
-	const wantSlots, wantChecked = 3885, 313
+	const wantSlots, wantChecked = 3885, 326
 	if slots != wantSlots || checked != wantChecked {
 		t.Fatalf("checked %d pl-0016 slots and %d pl-0011 records, want %d and %d", slots, checked, wantSlots, wantChecked)
 	}

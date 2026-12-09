@@ -54,8 +54,8 @@ final class DraftClassCsvParser
     /** Fields 28-35 are the optional offseason columns; a blank cell parses as null. */
     private const FIRST_OPTIONAL_FIELD = 28;
 
-    /** Total column count of a file that carries the optional columns. */
-    private const FULL_COLUMN_COUNT = 36;
+    /** Last optional field; a file that carries the optional columns has 35 columns. */
+    private const LAST_OPTIONAL_FIELD = 35;
 
     /**
      * Allowed range per optional column.
@@ -279,29 +279,29 @@ final class DraftClassCsvParser
             return ['row' => null, 'errors' => $errors];
         }
 
-        // Optional columns (fields 28-35): a row either carries all 8 (36 columns) or
-        // leaves them blank. A filled optional cell in a row of any other width is a
-        // damaged row, not a legacy one.
+        // Optional columns (fields 28-35): a row either carries all 8 (35 columns, plus
+        // any trailing blank ones) or leaves them blank. A filled optional cell in a row
+        // narrower than 35 columns is a damaged row, not a legacy one.
         $hasOptionalValue = false;
-        for ($i = self::FIRST_OPTIONAL_FIELD; $i < self::FULL_COLUMN_COUNT && $i <= $count; $i++) {
+        for ($i = self::FIRST_OPTIONAL_FIELD; $i <= self::LAST_OPTIONAL_FIELD && $i <= $count; $i++) {
             if (trim($record[$i - 1] ?? '') !== '') {
                 $hasOptionalValue = true;
                 break;
             }
         }
-        if ($hasOptionalValue && $count !== self::FULL_COLUMN_COUNT) {
+        if ($hasOptionalValue && $count < self::LAST_OPTIONAL_FIELD) {
             $errors[] = "Line {$lineNumber}: this row has {$count} columns. "
-                . 'The optional offseason columns need all of them (' . self::FULL_COLUMN_COUNT
+                . 'The optional offseason columns need all of them (' . self::LAST_OPTIONAL_FIELD
                 . ' columns in total) or none (27 columns). Send the file to A-Jay before retrying.';
             return ['row' => null, 'errors' => $errors];
         }
 
         // Extra-column check: any field past the optional columns must be blank.
-        for ($i = self::FULL_COLUMN_COUNT + 1; $i <= $count; $i++) {
+        for ($i = self::LAST_OPTIONAL_FIELD + 1; $i <= $count; $i++) {
             $value = trim($record[$i - 1] ?? '');
             if ($value !== '') {
                 $errors[] = "Line {$lineNumber}, field {$i} contains '{$value}'. "
-                    . 'This importer reads only the first ' . self::FULL_COLUMN_COUNT
+                    . 'This importer reads only the first ' . self::LAST_OPTIONAL_FIELD
                     . ' columns — your export format may have changed. '
                     . 'Send the file to A-Jay before retrying.';
                 // Report only the first non-blank extra column.
@@ -339,7 +339,7 @@ final class DraftClassCsvParser
             $column       = self::COLUMNS[$fieldIndex];
             $row[$column] = (int) trim($rawRow[$column]);
         }
-        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex < self::FULL_COLUMN_COUNT; $fieldIndex++) {
+        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex <= self::LAST_OPTIONAL_FIELD; $fieldIndex++) {
             $column       = self::COLUMNS[$fieldIndex];
             $cell         = trim($rawRow[$column]);
             $row[$column] = $cell === '' ? null : (int) $cell;
@@ -439,7 +439,7 @@ final class DraftClassCsvParser
         }
 
         // Fields 28-35: optional. A blank or null cell means "use the export-time default".
-        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex < self::FULL_COLUMN_COUNT; $fieldIndex++) {
+        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex <= self::LAST_OPTIONAL_FIELD; $fieldIndex++) {
             $column = self::COLUMNS[$fieldIndex];
             $raw    = trim((string) ($row[$column] ?? ''));
             if ($raw === '') {

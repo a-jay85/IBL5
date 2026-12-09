@@ -346,7 +346,7 @@ if ($csrfField === '') {
     </form>
 
 <?php else: ?>
-    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class. A file with 36 columns can also carry the optional offseason columns (height, weight, peak age, clutch, consistency, games, avg min, PF). Leave a cell blank to use the default.</p>
+    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class. A file with 35 columns can also carry the optional offseason columns (height, weight, peak age, clutch, consistency, games, avg min, PF). Leave a cell blank to use the default.</p>
     <p>Every existing row in <code>ibl_draft_class</code> is deleted and replaced. You will see a preview and a row count before anything is written.</p>
 
     <?php /* The file input wears .sr-only: its native control reads as a text box, not a

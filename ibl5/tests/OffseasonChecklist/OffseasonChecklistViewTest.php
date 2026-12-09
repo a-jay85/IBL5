@@ -130,7 +130,20 @@ final class OffseasonChecklistViewTest extends TestCase
 
     public function testRendersFullHead(): void
     {
-        $output = $this->view->render([], null, true);
+        // Pin the script mtime to a fixed value. On a fresh CI checkout the
+        // jslib/ directory and ui-actions.js share one mtime, so reading the
+        // live value cannot tell the file apart from its directory.
+        $script = dirname(__DIR__, 2) . '/jslib/ui-actions.js';
+        clearstatcache(true, $script);
+        $originalMtime = (int) filemtime($script);
+        touch($script, 1234567890);
+        clearstatcache(true, $script);
+        try {
+            $output = $this->view->render([], null, true);
+        } finally {
+            touch($script, $originalMtime);
+            clearstatcache(true, $script);
+        }
 
         $expected = "<head>\n"
             . "    <meta charset=\"UTF-8\">\n"
@@ -138,9 +151,7 @@ final class OffseasonChecklistViewTest extends TestCase
             . "    <title>IBLv5 Offseason Checklist</title>\n"
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
-            . '    <script src="/ibl5/jslib/ui-actions.js?v='
-            . (string) filemtime(dirname(__DIR__, 2) . '/jslib/ui-actions.js')
-            . "\" defer></script>\n"
+            . "    <script src=\"/ibl5/jslib/ui-actions.js?v=1234567890\" defer></script>\n"
             . "</head>\n";
 
         $this->assertStringContainsString($expected, $output);

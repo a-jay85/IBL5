@@ -1,6 +1,6 @@
 ---
 description: Drops the user-approval step before a Fable sub-agent spawn. Claude now uses Fable when Opus is likely wrong and a wrong answer is expensive, states the reason in one line, and asm-level static RE defaults to Fable. The rule moves to agent-tiering-fable.md.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.

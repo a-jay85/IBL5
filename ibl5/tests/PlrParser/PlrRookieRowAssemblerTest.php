@@ -30,7 +30,7 @@ final class PlrRookieRowAssemblerTest extends TestCase
         $row = [
             'pid' => 3001, 'teamid' => 2, 'name' => 'Rookie One', 'age' => 21, 'pos' => 'PG',
             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
-            'talent' => 3, 'skill' => 5, 'intangibles' => 5,
+            'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 2, 'draftpickno' => 7,
             'dc_name' => 'Rookie One',
             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
@@ -69,6 +69,14 @@ final class PlrRookieRowAssemblerTest extends TestCase
             ['oo' => 5, 'od' => 9, 'do' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'to' => 1, 'td' => 9],
             $assembled['inputs'][0]['digits'],
         );
+    }
+
+    public function testAssemblerPassesDraftRoundAndPick(): void
+    {
+        $result = PlrRookieRowAssembler::assemble([self::candidate(['draftround' => 1, 'draftpickno' => 20])], self::BODY_AVERAGES, []);
+
+        self::assertSame(1, $result['inputs'][0]['draftRound']);
+        self::assertSame(20, $result['inputs'][0]['draftPick']);
     }
 
     public function testBlankOptionalColumnsUseDefaults(): void

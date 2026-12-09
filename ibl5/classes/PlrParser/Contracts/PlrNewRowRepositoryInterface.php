@@ -10,7 +10,7 @@ namespace PlrParser\Contracts;
  * @phpstan-type RookieCandidate array{
  *     pid: int, teamid: int, name: string, age: int, pos: string,
  *     oo: int, od: int, r_drive_off: int, dd: int, po: int, pd: int, r_trans_off: int, td: int,
- *     talent: int, skill: int, intangibles: int,
+ *     talent: int, skill: int, intangibles: int, draftround: int, draftpickno: int,
  *     dc_name: string|null,
  *     fga: int|null, fgp: int|null, fta: int|null, ftp: int|null, r_3ga: int|null, r_3gp: int|null,
  *     orb: int|null, drb: int|null, ast: int|null, stl: int|null, tvr: int|null, blk: int|null,

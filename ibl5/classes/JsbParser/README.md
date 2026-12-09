@@ -1,6 +1,6 @@
 ---
 description: Parse and write JSB simulation engine file formats for import/export between the DB and the engine.
-last_verified: 2026-11-17
+last_verified: 2026-12-09
 ---
 
 # JsbParser
@@ -15,3 +15,5 @@ Handles all file I/O between IBL5's database and the JSB simulation engine. On i
 | `Importers/` | Persist parsed data to the database |
 | `PlayerIdResolver` | Maps JSB player IDs to database PIDs |
 | `ScoFileWriter` / `TrnFileWriter` | Serialize DB state to engine file formats |
+
+The offseason export uses three classes outside this directory. `PlrParser\PlrNewRowWriter` builds new rookie rows in `.plr`, `PlrParser\PlrStatLineConverter` ports JSB's Calculate Stats button for those rows, and `LeagueConfig\LgeFileWriter` writes the 5 `.lge` bytes that gate training camp. See [the export runbook](../../docs/JSB_EXPORT_RUNBOOK.md) (`ibl5/docs/JSB_EXPORT_RUNBOOK.md`).

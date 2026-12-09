@@ -17,24 +17,34 @@
 #                         as one more tool name. Put the prompt first or on stdin.
 #   unknown-flag          a flag outside the committed allowlist; an unknown option
 #                         makes claude exit before it runs anything.
-#   permission            the call can widen shell or permission access: a Bash(...) rule whose
-#                         first word is off the safe list (gh, or a script directly under
-#                         bin/ or bin/lib/), a bare Bash rule, a tool value the checker
-#                         cannot read statically, an argv expansion such as "$@",
-#                         --dangerously-skip-permissions, --allow-dangerously-skip-permissions,
-#                         --permission-mode other than default/plan/dontAsk, --settings,
-#                         --mcp-config or --add-dir. An argv expansion is "$@", "$*", NAME[@]
-#                         or an unquoted $NAME, ${NAME} or $(...) anywhere in the word
-#                         (""$F, x$F, --model=$F). The tool value default
-#                         turns on Bash, so it is a finding. Only Bash rules are read: other
-#                         tool names (Read, Write, Edit, WebFetch, mcp__*) pass. Deny-list
-#                         values are never read, but "$@", "$*" or an unquoted expansion
-#                         after a deny flag is a finding.
+#   permission            the call can run with more than read-only access. Findings:
+#                         - a tool grant (--allowedTools, --allowed-tools, --tools) naming any
+#                           tool but Read, Grep or Glob (Name(...) matches by Name), a bare
+#                           Bash rule, a Bash(...) rule whose first word is off the safe list
+#                           (gh, or a script directly under bin/ or bin/lib/), the tool value
+#                           default, or a value the checker cannot read statically. A quoted
+#                           bare flag such as "--model" ends the tool list, as it does in bash.
+#                         - --permission-mode other than default, plan or dontAsk, or a mode
+#                           that is not static
+#                         - any ALLOWED_FLAGS name on neither PERM_NEUTRAL_FLAGS nor
+#                           PERM_BYNAME_FLAGS, such as --dangerously-skip-permissions,
+#                           --allow-dangerously-skip-permissions, --settings, --mcp-config,
+#                           --add-dir, --agents, --plugin-dir, --plugin-url,
+#                           --permission-prompt-tool and --setting-sources (an empty value
+#                           written "" or '' passes)
+#                         - an argv expansion: "$@", "$*", NAME[@] (deny arrays included), an
+#                           unquoted $NAME, ${NAME} or $(...) anywhere in the word
+#                           (""$F, x$F, --model=$F), or a $@ inside a larger word even in
+#                           double quotes (x"$@", --model="$@", "${1+$@}")
+#                         Deny-list values are never read, but a word after a deny flag that
+#                         matches the argv expansion item is a finding.
 #   printf-unparsed       a printf format that names claude before a flag decodes to text
 #                         shfmt cannot parse, so its runner cannot be checked. Write
 #                         the runner as a file.
 #
-# A call site is `claude -p` (or --print) at a real command position: the start of a
+# Redirects and their targets are not argv; the words after a redirect still are.
+# A call site is `claude` whose argv holds -p, --print or a short-flag cluster with p
+# (such as -pc) before any "--", at a real command position: the start of a
 # simple command, after timeout/caffeinate/env/exec/nohup/command/nice/perl wrappers,
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
 # printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
@@ -51,10 +61,27 @@
 # permission class; the other four checks still run on that site.
 #
 # Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
-# subdirectories, no test-* scripts, no Python). Not traced: commands built as
-# strings and run later (CMD="... claude -p ..."), flags appended to an array after
-# its literal, flags reached through "$@", and the body of a function that execs an
-# array.
+# subdirectories, no test-* scripts, no Python).
+# Not traced (each can still widen a call; reviewers must catch these by hand):
+#   - a string built here and run later (eval, bash -c, CMD="... claude -p ...")
+#   - flags appended to an array after its literal, such as CMD+=(--agents "$J")
+#   - flags reaching a function through "$@" (bin/burndown-loop passes --disallowedTools
+#     to bl_run_session), and the body of a function that execs an array
+#   - one double-quoted expansion ("$X", "${X[*]}", "$(cmd)", "${!prefix@}") that
+#     carries a single flag word or splits into several
+#   - backtick substitutions, and unquoted globs (* ? [) that match a file named like a flag
+#   - an empty expansion glued to the front of a flag, such as "$EMPTY"--add-dir
+#   - a call behind a wrapper or prefix the checker does not list: time, sudo, stdbuf,
+#     setsid, xargs, coproc, env -C or -S, exec -a, timeout -s, a decimal duration,
+#     a redirect before the claude word, a NAME+=value or NAME[0]=value assignment, or
+#     a function such as with_timeout
+#   - claude or -p spelled indirectly: "${CLAUDE_BIN:-claude}", "${CLAUDE_BIN:?}",
+#     {claude,-p}, {-p,--x}, -p"$X", --print=1, "$PRINT_FLAG", an array that holds -p,
+#     a glob such as claud?, a variable not named like CLAUDE, npx
+#   - a "--" used as a flag value ahead of -p, which ends the search for -p
+#   - a call inside backticks, or inside a heredoc body that another program runs
+#   - environment that moves config (HOME=, CLAUDE_CONFIG_DIR=, exported variables), a cd
+#     into a directory with other project settings, and settings files claude loads itself
 # Flags are checked against a committed list because CI runners have no claude binary.
 # bin/lib/shell-words.py parses every file through the pinned shfmt and hands the awk
 # program one token record per line. A file shfmt cannot parse, or a missing shfmt, stops
@@ -92,6 +119,10 @@ PERM_SAFE_BINS="gh"
 PERM_OK_MODES="default plan dontAsk"
 # --allowedTools / --tools names that grant read access only; a Name(...) form matches by Name
 PERM_READONLY_TOOLS="Read Grep Glob"
+# perm_check reads the PERM_BYNAME flags by name. Every other ALLOWED flag must be on
+# PERM_NEUTRAL_FLAGS or it is a permission finding, so a new claude flag fails closed.
+PERM_BYNAME_FLAGS="--allowedTools --allowed-tools --tools --disallowedTools --disallowed-tools --permission-mode"
+PERM_NEUTRAL_FLAGS="-p --print --model --fallback-model --effort --output-format --input-format --json-schema --include-partial-messages --include-hook-events --replay-user-messages --verbose --debug -d --debug-file --max-turns --max-budget-usd --system-prompt --append-system-prompt --system-prompt-snapshot --exclude-dynamic-system-prompt-sections --no-session-persistence --session-id --name -n --betas --brief --strict-mcp-config --bare --safe-mode --restricted --disable-slash-commands --no-chrome --autocompact --prompt-suggestions --forward-subagent-text --ax-screen-reader --continue -c --resume -r --fork-session --version -v --help -h"
 
 usage() {
     cat <<'EOF'
@@ -102,7 +133,7 @@ Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
-  permission             a grant beyond read-only tools; see the header for the list
+  permission             a grant beyond Read, Grep and Glob, a widening flag, or a splitting argv word; see the header
   printf-unparsed        a printf runner payload that is not parseable shell
 
 Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
@@ -452,7 +483,7 @@ function perm_value(f, ln, fl, v, dv, sfx) {
     if (!perm_static(v)) { report(f, ln, "permission", fl " value is not a static literal: " v sfx); return }
     perm_rules(f, ln, dv, sfx)
 }
-function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
+function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
     if (perm_marker) {
         if (perm_rl > 0) return
         sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
@@ -463,6 +494,9 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
             if (perm_splits(v) || perm_inner_at(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
             continue
         }
+        nf = v; sub(/=.*$/, "", nf)
+        if (v == "--setting-sources" && a < nav && (avx[a + 1] == "\"\"" || avx[a + 1] == sprintf("%c%c", 39, 39))) { a++; continue }
+        if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) report(f, ln, "permission", nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
         if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
@@ -495,6 +529,9 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode) {
         if (fl == "--allowedTools" || fl == "--allowed-tools" || fl == "--tools") {
             if (hasv) perm_value(f, ln, fl, val, dval, sfx)
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
+                # Bash removes the quotes, so a quoted bare flag such as "--model" ends the list.
+                # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
+                if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
                 a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue
@@ -751,6 +788,8 @@ BEGIN {
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1
     _n = split(PERM_OK_MODES, _pm, " "); for (_i = 1; _i <= _n; _i++) okmode[_pm[_i]] = 1
     _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
+    _n = split(PERM_NEUTRAL, _pn, " "); for (_i = 1; _i <= _n; _i++) neutral[_pn[_i]] = 1
+    _n = split(PERM_BYNAME, _pb, " "); for (_i = 1; _i <= _n; _i++) byname[_pb[_i]] = 1
     n = split("timeout gtimeout caffeinate env exec nohup command nice perl", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
     PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
@@ -836,7 +875,7 @@ main() {
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \
-        -v PERM_READONLY_TOOLS="$PERM_READONLY_TOOLS" \
+        -v PERM_READONLY_TOOLS="$PERM_READONLY_TOOLS" -v PERM_NEUTRAL="$PERM_NEUTRAL_FLAGS" -v PERM_BYNAME="$PERM_BYNAME_FLAGS" \
         "$AWK_PROG" "$tok" || rc=$?
     case "$rc" in
         0) exit 0 ;;

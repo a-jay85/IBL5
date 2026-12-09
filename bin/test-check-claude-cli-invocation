@@ -1012,6 +1012,54 @@ perm_pass perm_read_scoped_pass '--allowedTools "Read(/tmp/**)"'
 perm_pass perm_allowed_readonly_spaced_pass '--allowedTools "Read Grep Glob"'
 perm_hit perm_rules_open_open_fail "--allowedTools 'Read((x),Bash'" 'permission: bare Bash rule grants every shell command'
 perm_hit perm_rules_nested_name_fail "--allowedTools 'Read(a(b),Bash'" 'permission: bare Bash rule'
+# Phase 5: a quoted bare flag ends the tool list, as bash removes the quotes; the flag
+# itself is still read by pass 2, and a quoted --name=value stays a tool value.
+perm_pass perm_quoted_bare_flag_closes_list_pass '--allowedTools Read "--verbose" Write'
+perm_hit perm_quoted_allowed_reopens_list_fail '--allowedTools Read "--allowedTools" Write' 'permission: tool Write is off'
+perm_hit perm_quoted_eq_flag_stays_value_fail '--allowedTools Read "--model=x" Write' 'permission: tool Write is off'
+# Phase 6: flags off the permission-neutral list are findings.
+perm_hit perm_permission_prompt_tool_fail '--permission-prompt-tool mcp__x__y' 'permission: --permission-prompt-tool can widen'
+perm_hit perm_plugin_dir_fail '--plugin-dir ./p' 'permission: --plugin-dir can widen'
+perm_hit perm_plugin_url_fail '--plugin-url http://x/p' 'permission: --plugin-url can widen'
+perm_hit perm_agents_fail '--agents "$J"' 'permission: --agents can widen'
+perm_hit perm_setting_sources_fail '--setting-sources user' 'permission: --setting-sources can widen'
+perm_pass perm_mixed_neutral_pass '--model m --output-format json --max-turns 3 --verbose'
+perm_pass perm_plugin_dir_marked_pass '--plugin-dir ./p  # claude-perm-ok: fixture plugin dir for the marker case'
+# Phase 6: an empty --setting-sources value loads no settings file.
+perm_pass perm_setting_sources_empty_pass '--setting-sources ""'
+perm_pass perm_setting_sources_empty_single_pass "--setting-sources ''"
+perm_hit perm_setting_sources_var_fail '--setting-sources "$X"' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_named_fail '--setting-sources project' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_eq_empty_fail '--setting-sources=""' 'permission: --setting-sources can widen'
+perm_hit perm_setting_sources_then_write_fail '--setting-sources "" --allowedTools Write' 'permission: tool Write is off'
+# The neutral and by-name lists must be subsets of ALLOWED_FLAGS, and the partition is checked
+# flag by flag so a typo or a new claude flag cannot slip through.
+GATE_SRC="$(cd "$(dirname "$0")" && pwd)/check-claude-cli-invocation"
+gate_list() { sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$GATE_SRC"; }
+ALLOWED_LIST=" $(gate_list ALLOWED_FLAGS) "
+NEUTRAL_LIST="$(gate_list PERM_NEUTRAL_FLAGS)"
+BYNAME_LIST="$(gate_list PERM_BYNAME_FLAGS)"
+bad=""
+for fl in $NEUTRAL_LIST $BYNAME_LIST; do case "$ALLOWED_LIST" in *" $fl "*) ;; *) bad="$bad $fl" ;; esac; done
+if [ -n "$NEUTRAL_LIST" ] && [ -n "$BYNAME_LIST" ] && [ -z "$bad" ]; then pass perm_neutral_subset_of_allowed
+else fail "perm_neutral_subset_of_allowed (empty list or not in ALLOWED_FLAGS:$bad)"; fi
+bad=""
+for fl in $NEUTRAL_LIST; do
+    printf '#!/bin/bash\ntimeout 600 claude -p "$p" %s x\n' "$fl" > "$T/perm_neutral_one.sh"
+    run_gate "$T/perm_neutral_one.sh"
+    case "$OUT" in *"permission:"*) bad="$bad $fl" ;; esac
+done
+if [ -z "$bad" ]; then pass perm_neutral_flags_pass; else fail "perm_neutral_flags_pass (fired:$bad)"; fi
+bad=""; n=0
+for fl in $ALLOWED_LIST; do
+    case " $NEUTRAL_LIST $BYNAME_LIST " in *" $fl "*) continue ;; esac
+    n=$((n + 1))
+    printf '#!/bin/bash\ntimeout 600 claude -p "$p" %s x\n' "$fl" > "$T/perm_nonneutral_one.sh"
+    run_gate "$T/perm_nonneutral_one.sh"
+    case "$OUT" in *"permission:"*) ;; *) bad="$bad $fl" ;; esac
+done
+if [ "$n" -gt 0 ] && [ -z "$bad" ]; then pass perm_nonneutral_flags_fire
+else fail "perm_nonneutral_flags_fire (n=$n, silent:$bad)"; fi
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

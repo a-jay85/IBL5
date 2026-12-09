@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DraftClassImport;
 
+use PlrParser\PlrRookieDefaults;
+
 final class DraftClassCsvParser
 {
     /**
@@ -39,6 +41,37 @@ final class DraftClassCsvParser
         25 => 'talent',
         26 => 'skill',
         27 => 'intangibles',
+        28 => 'height_in',
+        29 => 'weight_lb',
+        30 => 'peak_age',
+        31 => 'clutch',
+        32 => 'consistency',
+        33 => 'games',
+        34 => 'avg_min',
+        35 => 'pf',
+    ];
+
+    /** Fields 28-35 are the optional offseason columns; a blank cell parses as null. */
+    private const FIRST_OPTIONAL_FIELD = 28;
+
+    /** Total column count of a file that carries the optional columns. */
+    private const FULL_COLUMN_COUNT = 36;
+
+    /**
+     * Allowed range per optional column.
+     *
+     * avg_min is not listed: its range comes from PlrRookieDefaults.
+     *
+     * @var array<string, array{0: int, 1: int}>
+     */
+    private const OPTIONAL_RANGES = [
+        'height_in' => [60, 96],
+        'weight_lb' => [120, 350],
+        'peak_age' => [18, 45],
+        'clutch' => [0, 9],
+        'consistency' => [0, 9],
+        'games' => [1, 82],
+        'pf' => [0, 500],
     ];
 
     /**
@@ -83,6 +116,14 @@ final class DraftClassCsvParser
         'talent' => 'Tal',
         'skill' => 'Skl',
         'intangibles' => 'Int',
+        'height_in' => 'Height',
+        'weight_lb' => 'Weight',
+        'peak_age' => 'Peak Age',
+        'clutch' => 'Clutch',
+        'consistency' => 'Consistency',
+        'games' => 'Games',
+        'avg_min' => 'Avg Min',
+        'pf' => 'PF',
     ];
 
     /** @var list<string> */
@@ -103,7 +144,7 @@ final class DraftClassCsvParser
     private const UNBOUNDED_INT_FIELDS = [3, 25, 26, 27];
 
     /**
-     * @return array{rows: list<array<string, int|string>>, errors: list<string>}
+     * @return array{rows: list<array<string, int|string|null>>, errors: list<string>}
      */
     public function parse(string $raw): array
     {
@@ -115,7 +156,7 @@ final class DraftClassCsvParser
         $delimiter = $input['delimiter'];
 
         $errors = [];
-        /** @var list<array<string, int|string>> $rows */
+        /** @var list<array<string, int|string|null>> $rows */
         $rows = [];
         $lineNumber = 0;
         /** @var list<int> $rowLineNumbers */
@@ -150,7 +191,7 @@ final class DraftClassCsvParser
     }
 
     /**
-     * @param list<array<string, int|string>> $rows
+     * @param list<array<string, int|string|null>> $rows
      * @return list<string>
      */
     public function validateRows(array $rows): array
@@ -224,7 +265,7 @@ final class DraftClassCsvParser
      * order the original loop produced them (extra-column first, then fields).
      *
      * @param array<int, string|null> $record
-     * @return array{row: array<string, int|string>|null, errors: list<string>}
+     * @return array{row: array<string, int|string|null>|null, errors: list<string>}
      */
     private function decodeRecord(array $record, int $lineNumber): array
     {
@@ -238,19 +279,37 @@ final class DraftClassCsvParser
             return ['row' => null, 'errors' => $errors];
         }
 
-        // Extra-column check: any field at 1-based index >= 28 must be blank.
-        for ($i = 28; $i <= $count; $i++) {
+        // Optional columns (fields 28-35): a row either carries all 8 (36 columns) or
+        // leaves them blank. A filled optional cell in a row of any other width is a
+        // damaged row, not a legacy one.
+        $hasOptionalValue = false;
+        for ($i = self::FIRST_OPTIONAL_FIELD; $i < self::FULL_COLUMN_COUNT && $i <= $count; $i++) {
+            if (trim($record[$i - 1] ?? '') !== '') {
+                $hasOptionalValue = true;
+                break;
+            }
+        }
+        if ($hasOptionalValue && $count !== self::FULL_COLUMN_COUNT) {
+            $errors[] = "Line {$lineNumber}: this row has {$count} columns. "
+                . 'The optional offseason columns need all of them (' . self::FULL_COLUMN_COUNT
+                . ' columns in total) or none (27 columns). Send the file to A-Jay before retrying.';
+            return ['row' => null, 'errors' => $errors];
+        }
+
+        // Extra-column check: any field past the optional columns must be blank.
+        for ($i = self::FULL_COLUMN_COUNT + 1; $i <= $count; $i++) {
             $value = trim($record[$i - 1] ?? '');
             if ($value !== '') {
                 $errors[] = "Line {$lineNumber}, field {$i} contains '{$value}'. "
-                    . 'This importer reads only the first 27 columns — your export '
-                    . 'format may have changed. Send the file to A-Jay before retrying.';
+                    . 'This importer reads only the first ' . self::FULL_COLUMN_COUNT
+                    . ' columns — your export format may have changed. '
+                    . 'Send the file to A-Jay before retrying.';
                 // Report only the first non-blank extra column.
                 break;
             }
         }
 
-        // Build a raw string map for the first 27 columns (cast null to '').
+        // Build a raw string map for the known columns (cast null to '').
         /** @var array<string, string> $rawRow */
         $rawRow = [];
         foreach (self::COLUMNS as $index => $column) {
@@ -261,7 +320,7 @@ final class DraftClassCsvParser
         $errors = array_merge($errors, $this->validateFields($rawRow, $lineNumber));
 
         // Build the typed row from the raw string map.
-        /** @var array<string, int|string> $row */
+        /** @var array<string, int|string|null> $row */
         $row = [
             'name' => trim($rawRow['name']),
             'pos'  => trim($rawRow['pos']),
@@ -280,6 +339,11 @@ final class DraftClassCsvParser
             $column       = self::COLUMNS[$fieldIndex];
             $row[$column] = (int) trim($rawRow[$column]);
         }
+        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex < self::FULL_COLUMN_COUNT; $fieldIndex++) {
+            $column       = self::COLUMNS[$fieldIndex];
+            $cell         = trim($rawRow[$column]);
+            $row[$column] = $cell === '' ? null : (int) $cell;
+        }
 
         return ['row' => $row, 'errors' => $errors];
     }
@@ -290,7 +354,7 @@ final class DraftClassCsvParser
      * when at least one row was collected, its errors appended last.
      *
      * @param list<string>                    $errors         Per-row errors in file order.
-     * @param list<array<string, int|string>> $rows
+     * @param list<array<string, int|string|null>> $rows
      * @param list<int>                       $rowLineNumbers 1-based line number for each row (parallel array).
      * @return list<string>
      */
@@ -312,7 +376,7 @@ final class DraftClassCsvParser
      * Accepts int|string values (casts to string internally) so it works on both
      * raw parse-time string maps and stored typed row arrays from validateRows().
      *
-     * @param array<string, int|string> $row
+     * @param array<string, int|string|null> $row
      * @param int $lineNumber 1-based line number for error messages
      * @return list<string>
      */
@@ -374,7 +438,52 @@ final class DraftClassCsvParser
             ));
         }
 
+        // Fields 28-35: optional. A blank or null cell means "use the export-time default".
+        for ($fieldIndex = self::FIRST_OPTIONAL_FIELD; $fieldIndex < self::FULL_COLUMN_COUNT; $fieldIndex++) {
+            $column = self::COLUMNS[$fieldIndex];
+            $raw    = trim((string) ($row[$column] ?? ''));
+            if ($raw === '') {
+                continue;
+            }
+
+            if ($column === 'avg_min') {
+                $errors = array_merge($errors, $this->validateAvgMin($raw, $lineNumber));
+                continue;
+            }
+
+            [$min, $max] = self::OPTIONAL_RANGES[$column];
+            $errors = array_merge($errors, $this->validateInteger(
+                $raw,
+                self::COLUMN_LABELS[$column],
+                $lineNumber,
+                $min,
+                $max
+            ));
+        }
+
         return $errors;
+    }
+
+    /**
+     * JSB's Calculate Ratings scales ratings down below 24 minutes per game, so a lower
+     * value gives back ratings under the ones typed.
+     *
+     * @return list<string>
+     */
+    private function validateAvgMin(string $raw, int $lineNumber): array
+    {
+        $label = self::COLUMN_LABELS['avg_min'];
+        $min   = PlrRookieDefaults::MIN_AVG_MIN;
+        $max   = PlrRookieDefaults::MAX_AVG_MIN;
+
+        if (preg_match('/^-?\d+$/', $raw) === 1 && (int) $raw < $min) {
+            return [
+                'Line ' . $lineNumber . ': avg min is ' . $raw . '. JSB needs at least ' . $min
+                . ' minutes per game, or Calculate Ratings gives back lower ratings than the ones typed.',
+            ];
+        }
+
+        return $this->validateInteger($raw, $label, $lineNumber, $min, $max);
     }
 
     /**
@@ -418,7 +527,7 @@ final class DraftClassCsvParser
     /**
      * Check for duplicate player names across collected rows.
      *
-     * @param list<array<string, int|string>> $rows
+     * @param list<array<string, int|string|null>> $rows
      * @param list<int>                       $rowLineNumbers 1-based line number for each row (parallel array).
      * @return list<string>
      */

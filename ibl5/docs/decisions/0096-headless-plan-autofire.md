@@ -55,3 +55,7 @@ The Decision above names a headless Sonnet 4.6 run (`claude-sonnet-4-6`). `bin/p
 ## Addendum 2026-12-06: feature-request path removed
 
 The owner retired the Discord feature-request path. The classifier still labels a report `feature`, and the tick replies that feature requests are not taken and drops the row. `drive_feature_row`, `drive_ready_for_plan`, the gather prompt, the ✅ approval reaction and `POST bug-pipeline/reaction` are deleted. The ENUM values `gathering`, `awaiting_ajay` and `planned`, and the class `feature`, remain in the schema with no writer.
+
+## Amendment 2026-12-06: every passing plan queues
+
+The owner no longer reads plans before they implement. `bin/plan-now --implement`, the Discord Queue/Discard review DM and `bin/plan-review-drain` (example) are removed. `--implement` now exits 2 and `--queue` is an accepted no-op. Every plan that passes `bin/check-plan --require-must-preserve` and `bin/check-plan-staleness` queues. A failed run, a missing `PLAN_FILE:` line, a failed gate or a failed queue call still leaves the plan unqueued, and the plain finish DM prints `bin/automouse/queue <path>`.

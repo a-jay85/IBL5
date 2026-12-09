@@ -3184,6 +3184,178 @@ test_sc_opts_single_source() {
 }
 
 # ---------------------------------------------------------------------------
+# Harness-loop rows: CI-covered loops are skipped, everything else runs locally.
+# ---------------------------------------------------------------------------
+# mk_loop_fixture <change-path> <harness>...: master commit with CI fixtures, then branch feat with a one-line change.
+mk_loop_fixture() {
+    local change="$1"; shift
+    (
+        cd "$R" || exit 1
+        mkdir -p bin/lib .github/workflows
+        cat > .github/workflows/harness-legs.txt <<'LEGS'
+0 bin/test-fam-one
+0 bin/test-fam-three
+0 bin/test-docker-a
+exempt bin/test-fam-ex fixture: not run in CI
+LEGS
+        {
+            printf 'jobs:\n  static-guards:\n    name: Static guards\n    runs-on: ubuntu-26.04\n'
+            if [ -n "${LOOP_JOB_EXTRA:-}" ]; then printf '%s\n' "$LOOP_JOB_EXTRA"; fi
+            printf '    steps:\n      - name: Checkout code\n'
+            printf '      - name: Run fam two\n        if: ${{ !cancelled() }}\n'
+            if [ -n "${LOOP_STEP_WD:-}" ]; then printf '        working-directory: ibl5\n'; fi
+            printf '        run: bin/test-fam-two\n'
+            printf "      - name: Run fam cond\n        if: \${{ github.event_name == 'push' }}\n        run: bin/test-fam-cond\n"
+            printf '  other:\n    runs-on: ubuntu-26.04\n'
+        } > .github/workflows/tests.yml
+        : > bin/lib/harness-covers.txt
+        printf ':\n' > bin/lib/fam.sh
+        printf '#!/usr/bin/env bash\nexit 0\n' > bin/fam-tool
+        chmod +x bin/fam-tool
+        local h
+        for h in "$@"; do
+            printf '#!/usr/bin/env bash\nprintf '"'"'x\\n'"'"' >> "$FAM_CNT"\n' > "bin/test-$h"
+            if [ "$h" = fam-one ]; then printf 'bin/fam-tool\n' >> "bin/test-$h"; fi
+            chmod +x "bin/test-$h"
+        done
+        git add -A && git commit -q -m loop
+        git checkout -q -b feat
+        printf '# change\n' >> "$change"
+        git add -A && git commit -q -m change
+    ) || { echo "HARNESS-SETUP: loop fixture failed" >&2; exit 2; }
+    export FAM_CNT="$CNT/famRun"
+}
+
+LOOP_FAM='for t in bin/test-fam-*; do "$t" || exit 1; done'
+LOOP_FAM_ESC='for t in bin/test-fam-*; do "$t" \|\| exit 1; done'
+
+case_harness_loop_covered_skips() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 0
+    want_out "matrix row 1: skipped, CI covers bin/test-fam-one bin/test-fam-two: $LOOP_FAM"
+    want_out "matrix passed"
+    grep -qF -- "### row 1: skipped, CI covers bin/test-fam-one bin/test-fam-two" "$(state_dir)"/*.matrix.log \
+        || note "matrix log lacks the skipped-row line"
+}
+
+case_harness_loop_one_uncovered_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two fam-zed
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 3
+    want_out "harness loop runs locally (bin/test-fam-zed has no non-exempt line in"
+    refute_out "skipped, CI covers"
+}
+
+case_harness_loop_exempt_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-ex
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "(bin/test-fam-ex has no non-exempt line"
+}
+
+case_harness_loop_not_selected_runs() {
+    new_case
+    mk_loop_fixture bin/fam-tool fam-one fam-three
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "harness-select skips bin/test-fam-three for this diff"
+}
+
+case_harness_loop_conditional_step_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-cond
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "(bin/test-fam-cond has no non-exempt line"
+}
+
+case_harness_loop_static_job_needs_runs() {
+    new_case
+    LOOP_JOB_EXTRA='    needs: [other]' mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "(bin/test-fam-two has no non-exempt line"
+}
+
+# A static-guards step with working-directory: runs ibl5/bin/test-fam-two, so
+# the root bin/test-fam-two is not covered by it.
+case_harness_loop_static_step_workdir_runs() {
+    new_case
+    LOOP_STEP_WD=1 mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    want_out "(bin/test-fam-two has no non-exempt line"
+}
+
+case_harness_loop_no_match_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one
+    write_plan "$(row 1 'for t in bin/test-nomatch-*; do "$t" \|\| exit 1; done')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 1
+    want_out "harness loop runs locally (bin/test-nomatch-* matches no file)"
+    want_out "FAIL matrix row 1 exited"
+}
+
+case_harness_loop_extra_body_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 'for t in bin/test-fam-*; do "$t" \|\| exit 1; echo ok; done')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_cnt famRun 2
+    refute_out "skipped, CI covers"
+    refute_out "harness loop runs locally"
+}
+
+case_harness_loop_db_glob_skips_probe() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh docker-a
+    write_plan "$(row 1 'for t in bin/test-docker-*; do "$t" \|\| exit 1; done')"
+    export STUB_PROBE_RC=3
+    run_gate --plan "$PLAN" --stage matrix
+    unset STUB_PROBE_RC
+    want_rc 0
+    refute_out "DB unreachable"
+    want_out "matrix row 1: skipped, CI covers bin/test-docker-a: "
+}
+
+case_harness_loop_stacked_base_runs() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+    (
+        cd "$R" || exit 1
+        git branch -q par
+        printf '# change\n' >> bin/fam-tool
+        git add -A && git commit -q -m stacked
+        git config branch.feat.iblBase par
+    ) || { echo "HARNESS-SETUP: stacked fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+    want_rc 0
+    want_out "harness-select skips bin/test-fam-three for this diff"
+    want_cnt famRun 2
+}
+
+# ---------------------------------------------------------------------------
 ALL_CASES="
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
@@ -3397,6 +3569,17 @@ case_review_rejects_fire_point
 case_review_dispositions_forms
 case_review_harness_env_unset_and_empty
 case_review_not_in_all
+case_harness_loop_covered_skips
+case_harness_loop_one_uncovered_runs
+case_harness_loop_exempt_runs
+case_harness_loop_not_selected_runs
+case_harness_loop_conditional_step_runs
+case_harness_loop_static_job_needs_runs
+case_harness_loop_static_step_workdir_runs
+case_harness_loop_no_match_runs
+case_harness_loop_extra_body_runs
+case_harness_loop_db_glob_skips_probe
+case_harness_loop_stacked_base_runs
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# gate-backtest-argv: excludes
 """Gremlins gate for engine/internal/{validate,rng,calibrate} (engine Gremlins ADR)."""
 import argparse, json, os, re, sys
 

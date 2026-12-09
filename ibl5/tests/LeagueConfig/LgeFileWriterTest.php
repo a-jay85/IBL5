@@ -54,7 +54,7 @@ final class LgeFileWriterTest extends TestCase
         $bytes[12002] = '5';
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('12002');
+        $this->expectExceptionMessageMatches('/12002/');
         LgeFileWriter::markPreCamp($bytes);
     }
 

@@ -28,7 +28,10 @@ interface PlrExportRepositoryInterface
      *     salary_yr4: int,
      *     salary_yr5: int,
      *     salary_yr6: int,
-     *     fa_signing_flag: int
+     *     fa_signing_flag: int,
+     *     exp: int,
+     *     draftround: int,
+     *     draftpickno: int
      * }> Keyed by pid
      */
     public function getAllPlayerChangeableFields(): array;

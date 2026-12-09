@@ -77,16 +77,19 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     {
         $rows = $this->fetchAll(
             'SELECT pid, name, teamid,
-                    COALESCE(bird, 0) AS bird,
-                    COALESCE(cy, 0) AS cy,
-                    COALESCE(cyt, 0) AS cyt,
-                    COALESCE(salary_yr1, 0) AS salary_yr1,
-                    COALESCE(salary_yr2, 0) AS salary_yr2,
-                    COALESCE(salary_yr3, 0) AS salary_yr3,
-                    COALESCE(salary_yr4, 0) AS salary_yr4,
-                    COALESCE(salary_yr5, 0) AS salary_yr5,
-                    COALESCE(salary_yr6, 0) AS salary_yr6,
-                    COALESCE(fa_signing_flag, 0) AS fa_signing_flag
+                    CAST(COALESCE(bird, 0) AS SIGNED) AS bird,
+                    CAST(COALESCE(cy, 0) AS SIGNED) AS cy,
+                    CAST(COALESCE(cyt, 0) AS SIGNED) AS cyt,
+                    CAST(COALESCE(salary_yr1, 0) AS SIGNED) AS salary_yr1,
+                    CAST(COALESCE(salary_yr2, 0) AS SIGNED) AS salary_yr2,
+                    CAST(COALESCE(salary_yr3, 0) AS SIGNED) AS salary_yr3,
+                    CAST(COALESCE(salary_yr4, 0) AS SIGNED) AS salary_yr4,
+                    CAST(COALESCE(salary_yr5, 0) AS SIGNED) AS salary_yr5,
+                    CAST(COALESCE(salary_yr6, 0) AS SIGNED) AS salary_yr6,
+                    CAST(COALESCE(fa_signing_flag, 0) AS SIGNED) AS fa_signing_flag,
+                    CAST(COALESCE(exp, 0) AS SIGNED) AS exp,
+                    CAST(COALESCE(draftround, 0) AS SIGNED) AS draftround,
+                    CAST(COALESCE(draftpickno, 0) AS SIGNED) AS draftpickno
              FROM `ibl_plr`
              WHERE ordinal <= 1440 AND pid <> 0
              ORDER BY pid',
@@ -109,6 +112,9 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
                 'salary_yr5' => is_int($row['salary_yr5']) ? $row['salary_yr5'] : 0,
                 'salary_yr6' => is_int($row['salary_yr6']) ? $row['salary_yr6'] : 0,
                 'fa_signing_flag' => is_int($row['fa_signing_flag']) ? $row['fa_signing_flag'] : 0,
+                'exp' => is_int($row['exp']) ? $row['exp'] : 0,
+                'draftround' => is_int($row['draftround']) ? $row['draftround'] : 0,
+                'draftpickno' => is_int($row['draftpickno']) ? $row['draftpickno'] : 0,
             ];
         }
 

@@ -9,8 +9,8 @@ namespace PlrParser;
  *
  * The row starts from TEMPLATE_RECORD, a real JSB-written pre-camp rookie row
  * (Tony Jackson, pid 1999). Every field the site knows is overwritten. Bytes with
- * no site source, such as the personality digits at 274-285 and the draft round
- * and pick at 326-329, keep the template value. Depth and active bytes 132-137
+ * no site source, such as the personality digits at 274-285, keep the template
+ * value. Depth and active bytes 132-137
  * belong to the export's depth pass.
  */
 final class PlrNewRowWriter
@@ -44,6 +44,9 @@ final class PlrNewRowWriter
     private const WIDTH_HEIGHT = 2;
     private const OFFSET_WEIGHT = 552;
     private const WIDTH_WEIGHT = 3;
+    private const OFFSET_DRAFT_ROUND = 326;
+    private const OFFSET_DRAFT_PICK = 328;
+    private const WIDTH_DRAFT = 2;
 
     private const CONTRACT_KEYS = [
         'bird', 'cy', 'cyt', 'salary_yr1', 'salary_yr2', 'salary_yr3', 'salary_yr4', 'salary_yr5', 'salary_yr6',
@@ -55,7 +58,7 @@ final class PlrNewRowWriter
      *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
      *     stats: array<string, int>, digits: array<string, int>,
      *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
-     *     height: int, weight: int,
+     *     height: int, weight: int, draftRound: int, draftPick: int,
      *     bird?: int, cy?: int, cyt?: int,
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int
@@ -87,6 +90,8 @@ final class PlrNewRowWriter
         $record = self::put($record, self::OFFSET_INTANGIBLES, 2, (string) $input['intangibles'], 'intangibles');
         $record = self::put($record, self::OFFSET_HEIGHT, self::WIDTH_HEIGHT, (string) $input['height'], 'height');
         $record = self::put($record, self::OFFSET_WEIGHT, self::WIDTH_WEIGHT, (string) $input['weight'], 'weight');
+        $record = self::put($record, self::OFFSET_DRAFT_ROUND, self::WIDTH_DRAFT, (string) $input['draftRound'], 'draft round');
+        $record = self::put($record, self::OFFSET_DRAFT_PICK, self::WIDTH_DRAFT, (string) $input['draftPick'], 'draft pick');
 
         $changes = ['teamid' => $input['teamid']];
         foreach (self::CONTRACT_KEYS as $key) {
@@ -115,7 +120,7 @@ final class PlrNewRowWriter
      *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
      *     stats: array<string, int>, digits: array<string, int>,
      *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
-     *     height: int, weight: int,
+     *     height: int, weight: int, draftRound: int, draftPick: int,
      *     bird?: int, cy?: int, cyt?: int,
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int

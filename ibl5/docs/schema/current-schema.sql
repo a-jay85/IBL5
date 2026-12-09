@@ -1284,6 +1284,30 @@ CREATE TABLE `ibl_draft_picks` (
   CONSTRAINT `fk_draftpick_teampick_teamid` FOREIGN KEY (`teampick_teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_draft_picks_history`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_draft_picks_history` (
+  `pickid` int(11) NOT NULL COMMENT 'Original ibl_draft_picks.pickid; ibl_trade_info.itemid joins on it',
+  `ownerofpick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Team currently owning pick (FK to ibl_team_info)',
+  `owner_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team that currently owns the pick',
+  `teampick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Original team the pick belongs to (FK to ibl_team_info)',
+  `teampick_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team whose original pick this is',
+  `year` smallint(5) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft year',
+  `round` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft round',
+  `notes` varchar(280) DEFAULT NULL COMMENT 'Trade/transaction notes',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `archived_at` timestamp NOT NULL DEFAULT current_timestamp() COMMENT 'When the offseason rollover moved the row',
+  PRIMARY KEY (`pickid`),
+  KEY `idx_ownerofpick` (`ownerofpick`),
+  KEY `idx_year` (`year`),
+  KEY `idx_year_round` (`year`,`round`),
+  KEY `fk_draftpick_team` (`teampick`),
+  KEY `fk_draftpick_teampick_tid` (`teampick_teamid`),
+  KEY `idx_owner_tid_year` (`owner_teamid`,`year`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_events`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1885,6 +1909,20 @@ CREATE TABLE `ibl_league_config` (
   KEY `idx_season_year` (`season_ending_year`),
   KEY `idx_teamid` (`teamid`),
   CONSTRAINT `fk_league_config_teamid` FOREIGN KEY (`teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_offseason_step_log`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_offseason_step_log` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `step_key` varchar(64) NOT NULL COMMENT 'OffseasonStepRegistry key',
+  `season_year` smallint(5) unsigned NOT NULL COMMENT 'Current Season Ending Year when the step ran',
+  `ran_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `actor` varchar(64) DEFAULT NULL COMMENT 'Admin username from AuthService::getUsername()',
+  `summary` varchar(255) NOT NULL DEFAULT '' COMMENT 'What the run changed',
+  PRIMARY KEY (`id`),
+  KEY `idx_step_key_id` (`step_key`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_olympics_box_scores`;

@@ -123,6 +123,28 @@ final class DemandFormulaCalculatorTest extends TestCase
         $this->assertSame(93, $this->calculator->calculateRaw($this->smallVector()));
     }
 
+    public function testRawDividesByExactly40000(): void
+    {
+        // ast 24, oo 80: 37 * 184320 / 40000 = 170.496. Mutation guard: a divisor of 39999 gives 170.50…, which rounds to 171.
+        $vector = $this->smallVector();
+        $vector['r_ast'] = 24;
+        $vector['oo'] = 80;
+        $this->assertSame(170, $this->calculator->calculateRaw($vector));
+    }
+
+    public function testScaleYearsRoundsUpFromPointFiveAndAbove(): void
+    {
+        // Mutation guard: floor() on dem3 gives 4 (4.8) and floor() on dem4 gives 6 (6.5).
+        $this->assertSame(5, $this->calculator->scaleYears(4)['dem3']);
+        $this->assertSame(7, $this->calculator->scaleYears(5)['dem4']);
+    }
+
+    public function testScaleYearsRoundsNegativeHalfAwayFromZero(): void
+    {
+        // Mutation guard: ceil() on dem6 turns -1.5 into -1.
+        $this->assertSame(-2, $this->calculator->scaleYears(-1)['dem6']);
+    }
+
     public function testScaleYearsRoundsHalfAwayFromZero(): void
     {
         // Mutation guard: switching the dem6 round() to PHP_ROUND_HALF_EVEN makes the last value 10, so this test fails.

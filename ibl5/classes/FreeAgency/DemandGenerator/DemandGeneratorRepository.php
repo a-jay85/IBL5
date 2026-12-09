@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace FreeAgency\DemandGenerator;
 
+use BasketballStats\StatsSanitizer;
 use FreeAgency\DemandGenerator\Contracts\DemandGeneratorRepositoryInterface;
 use Repositories\PlayerTeamJoinQuery;
 
@@ -39,32 +40,32 @@ class DemandGeneratorRepository extends \Database\BaseMysqliRepository implement
         foreach ($rows as $row) {
             $teamname = $row['teamname'] ?? null;
             $pool[] = [
-                'pid' => self::toInt($row['pid'] ?? null),
+                'pid' => StatsSanitizer::toInt($row['pid'] ?? null),
                 'name' => is_string($row['name'] ?? null) ? $row['name'] : '',
                 'teamname' => is_string($teamname) ? $teamname : 'Free Agent',
-                'exp' => self::toInt($row['exp'] ?? null),
-                'stamina' => self::toInt($row['stamina'] ?? null),
+                'exp' => StatsSanitizer::toInt($row['exp'] ?? null),
+                'stamina' => StatsSanitizer::toInt($row['stamina'] ?? null),
                 'ratings' => [
-                    'r_fga' => self::toInt($row['r_fga'] ?? null),
-                    'r_fgp' => self::toInt($row['r_fgp'] ?? null),
-                    'r_fta' => self::toInt($row['r_fta'] ?? null),
-                    'r_ftp' => self::toInt($row['r_ftp'] ?? null),
-                    'r_3ga' => self::toInt($row['r_3ga'] ?? null),
-                    'r_3gp' => self::toInt($row['r_3gp'] ?? null),
-                    'r_orb' => self::toInt($row['r_orb'] ?? null),
-                    'r_drb' => self::toInt($row['r_drb'] ?? null),
-                    'r_ast' => self::toInt($row['r_ast'] ?? null),
-                    'r_stl' => self::toInt($row['r_stl'] ?? null),
-                    'r_tvr' => self::toInt($row['r_tvr'] ?? null),
-                    'r_blk' => self::toInt($row['r_blk'] ?? null),
-                    'oo' => self::toInt($row['oo'] ?? null),
-                    'r_drive_off' => self::toInt($row['r_drive_off'] ?? null),
-                    'po' => self::toInt($row['po'] ?? null),
-                    'r_trans_off' => self::toInt($row['r_trans_off'] ?? null),
-                    'od' => self::toInt($row['od'] ?? null),
-                    'dd' => self::toInt($row['dd'] ?? null),
-                    'pd' => self::toInt($row['pd'] ?? null),
-                    'td' => self::toInt($row['td'] ?? null),
+                    'r_fga' => StatsSanitizer::toInt($row['r_fga'] ?? null),
+                    'r_fgp' => StatsSanitizer::toInt($row['r_fgp'] ?? null),
+                    'r_fta' => StatsSanitizer::toInt($row['r_fta'] ?? null),
+                    'r_ftp' => StatsSanitizer::toInt($row['r_ftp'] ?? null),
+                    'r_3ga' => StatsSanitizer::toInt($row['r_3ga'] ?? null),
+                    'r_3gp' => StatsSanitizer::toInt($row['r_3gp'] ?? null),
+                    'r_orb' => StatsSanitizer::toInt($row['r_orb'] ?? null),
+                    'r_drb' => StatsSanitizer::toInt($row['r_drb'] ?? null),
+                    'r_ast' => StatsSanitizer::toInt($row['r_ast'] ?? null),
+                    'r_stl' => StatsSanitizer::toInt($row['r_stl'] ?? null),
+                    'r_tvr' => StatsSanitizer::toInt($row['r_tvr'] ?? null),
+                    'r_blk' => StatsSanitizer::toInt($row['r_blk'] ?? null),
+                    'oo' => StatsSanitizer::toInt($row['oo'] ?? null),
+                    'r_drive_off' => StatsSanitizer::toInt($row['r_drive_off'] ?? null),
+                    'po' => StatsSanitizer::toInt($row['po'] ?? null),
+                    'r_trans_off' => StatsSanitizer::toInt($row['r_trans_off'] ?? null),
+                    'od' => StatsSanitizer::toInt($row['od'] ?? null),
+                    'dd' => StatsSanitizer::toInt($row['dd'] ?? null),
+                    'pd' => StatsSanitizer::toInt($row['pd'] ?? null),
+                    'td' => StatsSanitizer::toInt($row['td'] ?? null),
                 ],
             ];
         }
@@ -81,13 +82,13 @@ class DemandGeneratorRepository extends \Database\BaseMysqliRepository implement
 
         $demands = [];
         foreach ($rows as $row) {
-            $demands[self::toInt($row['pid'] ?? null)] = [
-                'dem1' => self::toInt($row['dem1'] ?? null),
-                'dem2' => self::toInt($row['dem2'] ?? null),
-                'dem3' => self::toInt($row['dem3'] ?? null),
-                'dem4' => self::toInt($row['dem4'] ?? null),
-                'dem5' => self::toInt($row['dem5'] ?? null),
-                'dem6' => self::toInt($row['dem6'] ?? null),
+            $demands[StatsSanitizer::toInt($row['pid'] ?? null)] = [
+                'dem1' => StatsSanitizer::toInt($row['dem1'] ?? null),
+                'dem2' => StatsSanitizer::toInt($row['dem2'] ?? null),
+                'dem3' => StatsSanitizer::toInt($row['dem3'] ?? null),
+                'dem4' => StatsSanitizer::toInt($row['dem4'] ?? null),
+                'dem5' => StatsSanitizer::toInt($row['dem5'] ?? null),
+                'dem6' => StatsSanitizer::toInt($row['dem6'] ?? null),
             ];
         }
 
@@ -118,13 +119,5 @@ class DemandGeneratorRepository extends \Database\BaseMysqliRepository implement
 
             return count($rows);
         });
-    }
-
-    /**
-     * Cast a nullable numeric column to int; NULL (or any non-numeric value) becomes 0.
-     */
-    private static function toInt(mixed $value): int
-    {
-        return is_int($value) ? $value : (is_numeric($value) ? (int) $value : 0);
     }
 }

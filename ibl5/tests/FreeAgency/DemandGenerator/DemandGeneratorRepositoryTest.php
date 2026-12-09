@@ -42,6 +42,21 @@ final class DemandGeneratorRepositoryTest extends \Tests\DatabaseIntegration\Dat
         self::assertSame(206, $row['dem6']);
     }
 
+    public function testReplaceAllDemandsDeletesRowsMissingFromTheNewSet(): void
+    {
+        $this->insertTestPlayer(200000001, 'DG Test One');
+        $this->insertTestPlayer(200000002, 'DG Stale');
+        $this->insertDemandRow('DG Stale', 200000002, ['dem1' => 222]);
+
+        $this->repo->replaceAllDemands([
+            ['pid' => 200000001, 'name' => 'DG Test One', 'dem1' => 101, 'dem2' => 102, 'dem3' => 103, 'dem4' => 104, 'dem5' => 105, 'dem6' => 106],
+        ]);
+
+        // Mutation guard: dropping the DELETE leaves the stale row in place.
+        self::assertNull($this->fetchDemandRow(200000002));
+        self::assertSame(1, $this->countDemands());
+    }
+
     public function testReplaceAllDemandsRollsBackOnFailure(): void
     {
         $this->insertTestPlayer(200000001, 'DG Test One');
@@ -71,7 +86,7 @@ final class DemandGeneratorRepositoryTest extends \Tests\DatabaseIntegration\Dat
 
     public function testGetPoolRatingsExcludesRetiredPlayers(): void
     {
-        $this->insertTestPlayer(200000001, 'DG Active', ['r_trans_off' => 7]);
+        $this->insertTestPlayer(200000001, 'DG Active', ['r_trans_off' => 7, 'r_fga' => 61]);
         $this->insertTestPlayer(200000003, 'DG Retired', ['retired' => 1]);
 
         $pool = $this->repo->getPoolRatings();
@@ -83,7 +98,28 @@ final class DemandGeneratorRepositoryTest extends \Tests\DatabaseIntegration\Dat
 
         self::assertArrayHasKey(200000001, $byPid);
         self::assertSame(7, $byPid[200000001]['ratings']['r_trans_off']);
+        self::assertSame(61, $byPid[200000001]['ratings']['r_fga']);
+        self::assertSame('DG Active', $byPid[200000001]['name']);
+        self::assertSame($this->teamName(1), $byPid[200000001]['teamname']);
         self::assertArrayNotHasKey(200000003, $byPid);
+    }
+
+    private function teamName(int $teamid): string
+    {
+        $stmt = $this->db->prepare('SELECT team_name FROM ibl_team_info WHERE teamid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $teamid);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+        $name = $row['team_name'] ?? null;
+        self::assertIsString($name);
+        self::assertNotSame('Free Agent', $name);
+
+        return $name;
     }
 
     private function countDemands(): int

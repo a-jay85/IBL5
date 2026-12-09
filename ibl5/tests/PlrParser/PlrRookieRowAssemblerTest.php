@@ -215,11 +215,12 @@ final class PlrRookieRowAssemblerTest extends TestCase
             'games' => 82, 'avg_min' => 48, 'pf' => 100,
             $column => null,
         ]);
+        $r = static fn (string $key): int => $key === $ratingKey ? 0 : 50;
         $ratings = [
-            'r2ga' => 50, 'r2gp' => 50, 'rfta' => 50, 'rftp' => 50, 'r3ga' => 50, 'r3gp' => 50,
-            'rorb' => 50, 'rdrb' => 50, 'rast' => 50, 'rstl' => 50, 'rtvr' => 50, 'rblk' => 50,
+            'r2ga' => $r('r2ga'), 'r2gp' => $r('r2gp'), 'rfta' => $r('rfta'), 'rftp' => $r('rftp'),
+            'r3ga' => $r('r3ga'), 'r3gp' => $r('r3gp'), 'rorb' => $r('rorb'), 'rdrb' => $r('rdrb'),
+            'rast' => $r('rast'), 'rstl' => $r('rstl'), 'rtvr' => $r('rtvr'), 'rblk' => $r('rblk'),
         ];
-        $ratings[$ratingKey] = 0;
 
         $assembled = PlrRookieRowAssembler::assemble([$candidate], self::BODY_AVERAGES, []);
 

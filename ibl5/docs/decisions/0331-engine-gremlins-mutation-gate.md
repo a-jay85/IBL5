@@ -38,6 +38,18 @@ With no archive, `go test -v ./internal/calibrate/` reports 1 skipped test.
 
 `COVER_MIN` moves from `90.0` to `92.6`. That is the module total from engine.yml's own `go test -coverprofile` command with no archive, floored to one decimal.
 
+Final run, 2026-12-08, after the new tests, one package at a time:
+
+| Package | Killed | Lived | Not covered | Timed out | Not viable | Wall time |
+|---------|--------|-------|-------------|-----------|------------|-----------|
+| validate | 200 | 7 | 0 | 2 | 0 | 1 min 23 s |
+| rng | 26 | 0 | 0 | 0 | 0 | 3 s |
+| calibrate | 154 | 0 | 1 | 488 | 38 | 5 min 28 s |
+
+`engine/gremlins-equivalents.txt` lists 8 lines: the 7 validate survivors, which no input can tell from the original code, and the one calibrate error branch that no input reaches. The checker passes on all three reports. Module coverage rose to 94.6%.
+
+Calibrate has a timeout risk. Most of its mutants time out, and Gremlins counts a timeout as killed. A helper agent judged 18 calibrate mutants equivalent, and all 18 timed out in the final run. On a faster runner they could live instead and fail the gate as unlisted. If that happens, list them with the reasons the helper gave.
+
 The `--diff` probe appended one function to `internal/validate/leaders.go` in a scratch clone and ran `unleash --diff HEAD ./internal/validate` from `engine/`. Gremlins mutated the added line twice (2 NOT COVERED mutants) and skipped the other 209, so git's repo-relative paths join to module files.
 
 ## Alternatives Considered

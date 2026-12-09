@@ -6,6 +6,7 @@ namespace PlrParser;
 
 use PlrParser\Contracts\PlrExportRepositoryInterface;
 use PlrParser\Contracts\PlrExportServiceInterface;
+use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 
 /**
  * Writes current database player state into an existing .plr file.
@@ -53,8 +54,15 @@ class PlrExportService implements PlrExportServiceInterface
         'dc_can_play_in_game' => 'canPlayInGame',
     ];
 
-    public function __construct(PlrExportRepositoryInterface $repository)
-    {
+    /**
+     * @param PlrNewRowRepositoryInterface|null $newRowRepository Set for the offseason export: it
+     *        writes new rookie rows and moves free-agency signings and releases. Null is the
+     *        standard export.
+     */
+    public function __construct(
+        PlrExportRepositoryInterface $repository,
+        private readonly ?PlrNewRowRepositoryInterface $newRowRepository = null,
+    ) {
         $this->repository = $repository;
     }
 
@@ -80,8 +88,13 @@ class PlrExportService implements PlrExportServiceInterface
         foreach ($dbPlayers as $pid => $dbPlayer) {
             $teamByPid[$pid] = $dbPlayer['teamid'];
         }
-        $relocation = (new PlrTradeRelocator())->relocate($lines, $teamByPid);
+        $relocation = (new PlrTradeRelocator($this->newRowRepository !== null))->relocate($lines, $teamByPid);
         $lines = $relocation->lines;
+
+        // Step 3c: Offseason only: write new rookie rows into empty slots
+        if ($this->newRowRepository !== null) {
+            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $result);
+        }
 
         // Step 2: Index player records (line index → pid), after relocation moved lines
         $playerIndex = PlrFileWriter::indexPlayerRecords($lines);
@@ -149,6 +162,40 @@ class PlrExportService implements PlrExportServiceInterface
         $result->addMessage('Wrote ' . strlen($output) . ' bytes to ' . $outputPath);
 
         return $result;
+    }
+
+    /**
+     * Offseason export: write a new row for each drafted rookie the file does not hold yet.
+     *
+     * The rows start with contract fields at zero. The change-set pass that follows fills
+     * contract, bird years and the signing flag from the database, like any other row.
+     *
+     * @param array<int, string> $lines
+     * @return array<int, string>
+     */
+    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, PlrWriteResult $result): array
+    {
+        $assembled = PlrRookieRowAssembler::assemble(
+            $newRowRepository->getRookieCandidates(),
+            $newRowRepository->getPositionBodyAverages(),
+            array_values(PlrFileWriter::indexPlayerRecords($lines)),
+        );
+        foreach ($assembled['warnings'] as $warning) {
+            $result->addMessage($warning);
+        }
+
+        $placement = PlrNewRowWriter::placeNewRows($lines, $assembled['inputs']);
+        foreach ($placement->warnings as $warning) {
+            $result->addMessage($warning);
+        }
+        foreach ($placement->moves as $move) {
+            $result->addPlayerChanges($move['pid'], $move['name'], [
+                ['field' => 'ordinal', 'old' => 0, 'new' => $move['newOrdinal']],
+            ]);
+        }
+        $result->addMessage('New rookie rows written: ' . count($placement->moves));
+
+        return $placement->lines;
     }
 
     /**

@@ -155,6 +155,7 @@ func selectOutcome(in outcomeInputs, oreb, shotClock, noThree, suppressW4Rescale
 
 	var code outcomeCode
 	for {
+		r.MarkBands([]float64{w1, w2, w3, w4})
 		roll := float64(r.Raw()) / float64(rng.RawMax+1) * (w1 + w2 + w3 + w4)
 		code = outcomeCode(randInt(r, outcomeFallbackBound))
 		edge2 := w1 + w2

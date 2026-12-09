@@ -95,6 +95,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// JSB builds the substitution ladder once, before the tip. Every sweep
 	// reads it. The visitor is the sweep's team 1.
 	gs.sweepTeams = [2]*teamState{visitor, home}
+	r.SetStateSource(func() map[string]any { return fingerprint(gs, visitor, home) })
 	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
 
 	// base_time is a per-game constant: baseTimeMid, the 13.0 clamp floor that

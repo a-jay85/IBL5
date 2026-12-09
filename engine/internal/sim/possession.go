@@ -167,6 +167,7 @@ func (gs *gameState) lateGameForcing(scoreDiff int, bh onCourt) (forcedMake, sho
 // also lets the caller (gameloop.go) route the NEXT possession's step-class draw
 // off how THIS one ended.
 func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev possOutcome) (outcome possOutcome) {
+	gs.offense = offense
 	fbPending := prev != possNormal
 	// Reset on EVERY call (not just the DRB-armed branch below) so a stale
 	// true from a prior possession never leaks into this one, including the

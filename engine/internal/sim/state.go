@@ -136,6 +136,9 @@ type gameState struct {
 	// and 2. garbage is the blowout flag, which carries from sweep to sweep.
 	sweepTeams [2]*teamState
 	garbage    bool
+	// offense is the team on offense in the current possession. Only the
+	// replay state fingerprint reads it.
+	offense *teamState
 
 	// drbPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==

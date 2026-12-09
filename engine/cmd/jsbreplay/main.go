@@ -92,13 +92,15 @@ type gameBox struct {
 }
 
 type drawLine struct {
-	Game   int    `json:"game"`
-	I      int    `json:"i"`
-	API    string `json:"api"`
-	N      int    `json:"n"`
-	V      int    `json:"v"`
-	Caller string `json:"caller"`
-	Fn     string `json:"fn"`
+	Game   int            `json:"game"`
+	I      int            `json:"i"`
+	API    string         `json:"api"`
+	N      int            `json:"n"`
+	V      int            `json:"v"`
+	Caller string         `json:"caller"`
+	Fn     string         `json:"fn"`
+	Chain  []string       `json:"chain,omitempty"`
+	St     map[string]any `json:"st,omitempty"`
 }
 
 type exhaustedLine struct {
@@ -344,7 +346,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int) (out gameOut, err 
 func writeDrawLines(w io.Writer, k int, values []int, out gameOut) error {
 	enc := json.NewEncoder(w)
 	for i, d := range out.Draws {
-		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: sim.DrawSites[d.Caller]}
+		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: sim.DrawSites[d.Caller], Chain: d.Chain, St: d.State}
 		if err := enc.Encode(line); err != nil {
 			return err
 		}

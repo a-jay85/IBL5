@@ -84,24 +84,43 @@ func writeSynthSeasonZip(t *testing.T, root, season string, fgp0, fgp1 int) {
 	})
 }
 
-// researchWalk over a synthetic archive: stride selection, per-run seeding, and
-// the possession-coupling / ending-mix term arithmetic are pinned to the values
-// of the unmutated code on this fixed input.
+// researchWalk over a synthetic archive with the fake sim: stride selection,
+// per-run seeding, the stand-in override, and the possession-coupling /
+// ending-mix term arithmetic are pinned to the values of the unmutated code on
+// these fixed games.
 func TestResearchWalkSyntheticArchiveTerms(t *testing.T) {
 	root := t.TempDir()
 	writeSynthSeasonZip(t, root, "s1", 50, 44)
 	writeSynthSeasonZip(t, root, "s2", 40, 52)
 	writeSynthSeasonZip(t, root, "s3", 55, 38)
 
-	terms, err := researchWalk(root, Options{Runs: 2, SampleStride: 2, Seed: 5}, func(*Options) {})
+	calls := useFakeResearchSim(t, 0)
+	steal, nonSteal, baseMid := 1.25, 0.75, 9.5
+	terms, err := researchWalk(root, Options{Runs: 2, SampleStride: 2, Seed: 5}, func(o *Options) {
+		o.StealTurnoverScale = &steal
+		o.NonStealTurnoverScale = &nonSteal
+		o.BaseTimeMid = &baseMid
+	})
 	if err != nil {
 		t.Fatalf("researchWalk: %v", err)
 	}
+	// Stride 2 over three zips walks s1 and s3; each plays seeds 5 and 6.
+	var seeds []uint64
+	for _, c := range *calls {
+		seeds = append(seeds, c.seed)
+		if c.opts.StealTurnoverScale != &steal || c.opts.NonStealTurnoverScale != &nonSteal ||
+			c.opts.BaseTimeMid != &baseMid {
+			t.Errorf("seed %d: sim options lost the stand-in override: %+v", c.seed, c.opts)
+		}
+	}
+	if fmt.Sprint(seeds) != "[5 6 5 6]" {
+		t.Errorf("sim seeds = %v, want [5 6 5 6]", seeds)
+	}
 	want := map[string]float64{
-		"cov_poss_pps":           9.503434190382476e-05,
-		"cov_shots_per_poss_pps": -0.0016551639102856278,
-		"non_steal_to_share":     0.07020221289584128,
-		"steal_share":            0.05303319343761923,
+		"cov_poss_pps":           5.9775843466449743e-05,
+		"cov_shots_per_poss_pps": 1.5793457069202823e-06,
+		"non_steal_to_share":     0.2403846153846154,
+		"steal_share":            0.14423076923076922,
 	}
 	for k, v := range want {
 		if math.Abs(terms[k]-v) > 1e-9 {

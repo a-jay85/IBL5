@@ -277,8 +277,10 @@ write_record() { # <stage> <key>
 # checks run the same suite on this PR. The match is exact after a trailing
 # comment is stripped: any filter, path, --group, pipe or `&&` chain to
 # another command still runs.
+# A loop row over one bin/test-* family is skipped when CI runs every harness
+# it matches (matrix_loop_covered); otherwise it runs here and says why.
 stage_matrix() {
-    local plan_sha rows rc num cmd log rows_rc
+    local plan_sha rows rc num cmd log rows_rc glob
     if [ -z "$PLAN" ]; then
         say "SKIP matrix: no plan (ad-hoc path); PHPUnit still runs"
         return 0
@@ -305,6 +307,8 @@ stage_matrix() {
         is_parse_only_cmd "$cmd" && continue
         # A whole-suite row is skipped below, so it never needs the local DB.
         is_whole_suite_cmd "$cmd" && continue
+        # A harness-loop row CI fully covers is skipped below, so it never needs the local DB.
+        if glob=$(harness_loop_glob "$cmd") && matrix_loop_covered "$glob"; then continue; fi
         # A DB row the Plan checks job runs never needs the local DB.
         row_runs_in_ci "$cmd" && continue
         grep -Eq -- "$db_re" <<< "$cmd" || continue
@@ -333,6 +337,14 @@ stage_matrix() {
             say "matrix row $num: skipped, CI covers full-suite runs: $cmd"
             printf '### row %s: skipped, CI covers full-suite runs\n' "$num" >> "$log"
             continue
+        fi
+        if glob=$(harness_loop_glob "$cmd"); then
+            if matrix_loop_covered "$glob"; then
+                say "matrix row $num: skipped, CI covers $MATRIX_LOOP_NAMES: $cmd"
+                printf '### row %s: skipped, CI covers %s\n' "$num" "$MATRIX_LOOP_NAMES" >> "$log"
+                continue
+            fi
+            say "matrix row $num: harness loop runs locally ($MATRIX_LOOP_WHY)"
         fi
         if row_runs_in_ci "$cmd"; then
             say "matrix row $num: runs in CI (Plan checks), skipped locally: $cmd"
@@ -824,6 +836,96 @@ shell_lookup() { # <harness> <changed path> <list-file>; appends the harness's l
         n=$((n + 1))
     done < "$SHELL_LEGS"
     [ "$n" -gt 0 ] || shell_note "deferred to CI: no $SHELL_LEGS line for $1 (changed: $2); CI runs it outside the legs matrix"
+}
+
+# --- matrix harness-loop skip -----------------------------------------------
+# stage_matrix skips a row looping over a bin/test-* family (harness_loop_glob)
+# only when CI will run every harness the glob matches on this PR. A harness is
+# covered when a step of the static-guards job in $MATRIX_CI_WORKFLOW runs it (the
+# job has no if: and no needs:), or when it has a non-exempt $SHELL_LEGS line and
+# harness-select picks it, or every harness, for the branch diff. CI's harness-select
+# job runs the same selection on the PR merge commit. Any error, an empty glob or
+# any doubt keeps the row local.
+MATRIX_CI_WORKFLOW=".github/workflows/tests.yml"
+MATRIX_HS_DONE=0
+MATRIX_HS_SEL=""
+MATRIX_HS_ERR=""
+MATRIX_STATIC=""
+MATRIX_LOOP_NAMES=""
+MATRIX_LOOP_WHY=""
+
+matrix_static_harnesses() { # prints each bin/test-* a static-guards step runs; nothing on any doubt
+    [ -r "$MATRIX_CI_WORKFLOW" ] || return 0
+    # The job's own comments name continue-on-error, so comment lines are skipped
+    # before the guard checks.
+    awk '
+        /^  static-guards:$/ { b = 1; next }
+        b && /^  [A-Za-z]/ { exit }
+        !b { next }
+        /^[[:space:]]*#/ { next }
+        /^    (if|needs):/ || /continue-on-error/ { bad = 1 }
+        /^      - / { stepif = "" }
+        /^        if:/ { stepif = $0; sub(/^        if:[[:space:]]*/, "", stepif) }
+        /^        run: bin\/test-[A-Za-z0-9_-]+$/ {
+            if (stepif == "" || stepif == "${{ !cancelled() }}") { h = $0; sub(/^        run: /, "", h); out = out h "\n" }
+        }
+        END { if (b && !bad) printf "%s", out }
+    ' "$MATRIX_CI_WORKFLOW"
+}
+
+matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names; empty on any error
+    local base mb changed selout
+    [ "$MATRIX_HS_DONE" -eq 0 ] || return 0
+    MATRIX_HS_DONE=1
+    base=$(prefire_phpunit_base) # matrix loop skip: same base as the shell stage
+    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
+        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
+        else MATRIX_HS_ERR="cannot resolve base '$base'"; return 0; fi
+    fi
+    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
+    changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
+    selout="$changed.sel"
+    if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
+        && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
+        && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
+        && [ -s "$selout" ]; then
+        MATRIX_HS_SEL=$(head -n 1 "$selout")
+    else
+        MATRIX_HS_ERR="cannot run harness-select on the diff against $base"
+    fi
+    rm -f "$changed" "$selout"
+}
+
+matrix_loop_covered() { # <glob>; 0 = CI runs every match (MATRIX_LOOP_NAMES), 1 = run it here (MATRIX_LOOP_WHY)
+    local glob="$1" h legtmp names="" sv_notes sv_n
+    local -a hs=()
+    MATRIX_LOOP_NAMES=""; MATRIX_LOOP_WHY=""
+    while IFS= read -r h; do hs[${#hs[@]}]="$h"; done < <(set +f; shopt -s nullglob; for h in $glob; do printf '%s\n' "$h"; done)
+    [ "${#hs[@]}" -gt 0 ] || { MATRIX_LOOP_WHY="$glob matches no file"; return 1; }
+    [ -n "$MATRIX_STATIC" ] || MATRIX_STATIC=" $(matrix_static_harnesses | tr '\n' ' ') "
+    for h in "${hs[@]}"; do
+        if [ ! -f "$h" ] || [ ! -x "$h" ]; then MATRIX_LOOP_WHY="$h is not an executable file"; return 1; fi
+        case "$MATRIX_STATIC" in *" $h "*) names="$names $h"; continue ;; esac
+        [ -r "$SHELL_LEGS" ] || { MATRIX_LOOP_WHY="cannot read $SHELL_LEGS"; return 1; }
+        legtmp=$(mktemp "${TMPDIR:-/tmp}/prefire-looplegs.XXXXXX") || { MATRIX_LOOP_WHY="cannot create a temp file"; return 1; }
+        sv_notes="$SHELL_NOTES"; sv_n="$SHELL_NOTES_N"
+        shell_lookup "$h" "matrix row" "$legtmp"
+        SHELL_NOTES="$sv_notes"; SHELL_NOTES_N="$sv_n"
+        if [ ! -s "$legtmp" ]; then
+            rm -f "$legtmp"
+            MATRIX_LOOP_WHY="$h has no non-exempt line in $SHELL_LEGS and no static-guards step in $MATRIX_CI_WORKFLOW"; return 1
+        fi
+        rm -f "$legtmp"
+        matrix_hs_select
+        case "$MATRIX_HS_SEL" in
+            ALL) : ;;
+            '') MATRIX_LOOP_WHY="${MATRIX_HS_ERR:-harness-select gave no answer}"; return 1 ;;
+            *) case " $MATRIX_HS_SEL " in *" $h "*) : ;; *) MATRIX_LOOP_WHY="harness-select skips $h for this diff"; return 1 ;; esac ;;
+        esac
+        names="$names $h"
+    done
+    MATRIX_LOOP_NAMES="${names# }"
+    return 0
 }
 
 # shell_new_bin_help <base> <merge-base> <list-file>: for each script the branch ADDS directly under

@@ -989,3 +989,56 @@ def test_check_claim_owed_on_corpus_only_change(tmp_path):
                                  out=io.StringIO(), err=err)
     assert rc == 1
     assert "corpus changed" in err.getvalue()
+
+
+def _owed_repo(tmp_path):
+    root, base = _claim_repo(tmp_path)
+    corpus = root / re_.DEFAULT_CORPUS
+    data = json.loads(corpus.read_text())
+    data["clean"].append({"id": "clean-two", "commit": "c" * 40})
+    corpus.write_text(json.dumps(data))
+    _commit_all(root, "corpus only")
+    body = tmp_path / "body.md"
+    body.write_text("no claim\n")
+    return root, base, body
+
+
+def test_check_claim_advisory_warns_and_exits_zero(tmp_path, capsys, monkeypatch):
+    root, base, body = _owed_repo(tmp_path)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    argv = ["check-claim", "--repo", str(root), "--base", base, "--head", "HEAD",
+            "--body-file", str(body)]
+    assert re_.main(argv + ["--advisory"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("::warning title=Reviewer eval score owed::")
+    assert "corpus changed" in out
+    assert "Run bin/reviewer-eval run on the base and on this branch" in out
+    assert "reviewer-eval-skip waiver" in out
+    assert "Reviewer eval score owed:" in summary.read_text()
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_check_claim_advisory_summary_env_unset_and_empty(tmp_path, capsys, monkeypatch, value):
+    root, base, body = _owed_repo(tmp_path)
+    if value is None:
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", value)
+    monkeypatch.chdir(tmp_path)
+    before = sorted(os.listdir(tmp_path))
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(body)])
+    assert rc == 0
+    assert "::warning title=Reviewer eval score owed::" in capsys.readouterr().out
+    assert sorted(os.listdir(tmp_path)) == before
+
+
+def test_check_claim_advisory_quiet_when_nothing_owed(tmp_path, capsys):
+    root, base = _claim_repo(tmp_path)
+    body = tmp_path / "body.md"
+    body.write_text("no claim\n")
+    rc = re_.main(["check-claim", "--advisory", "--repo", str(root), "--base", base,
+                   "--head", "HEAD", "--body-file", str(body)])
+    assert rc == 0
+    assert "::warning" not in capsys.readouterr().out

@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -1201,9 +1202,42 @@ def _file_body_loader(path: str) -> Callable[[], str]:
     return load
 
 
+ADVISORY_ADVICE = ("Run bin/reviewer-eval run on the base and on this branch and paste both "
+                   "score lines, or add a reviewer-eval-skip waiver.")
+
+
+def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable[[], str], *,
+                         out: Optional[TextIO] = None, err: Optional[TextIO] = None,
+                         summary_path: Optional[str] = None) -> int:
+    """The strict check as a CI warning that never fails the job.
+
+    It skips check_claim's zero-baseline softening: that softening only exists so the gate
+    never blocks, and this mode never blocks anyway."""
+    out = out if out is not None else sys.stdout
+    err = err if err is not None else sys.stderr
+    buf = io.StringIO()
+    rc = _check_claim_strict(root, base, head, body_loader, out=out, err=buf)
+    text = buf.getvalue()
+    err.write(text)
+    if rc == 0:
+        return 0
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    reason = lines[-1].removeprefix("check-reviewer-eval: ") if lines else f"check-claim exit {rc}"
+    reason = reason.rstrip(".")
+    sentence = f"{reason}. {ADVISORY_ADVICE}"
+    print(f"::warning title=Reviewer eval score owed::{sentence}", file=out)
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as f:
+            f.write(f"Reviewer eval score owed: {sentence}\n")
+    return 0
+
+
 def _cmd_check_claim(args: argparse.Namespace) -> int:
     root = _repo_root(args.repo)
     loader = _gh_body_loader(args.gh, args.pr) if args.pr else _file_body_loader(args.body_file)
+    if args.advisory:
+        return check_claim_advisory(root, args.base, args.head, loader,
+                                    summary_path=os.environ.get("GITHUB_STEP_SUMMARY") or None)
     return check_claim(root, args.base, args.head, loader)
 
 
@@ -1252,6 +1286,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     grp.add_argument("--pr", metavar="N", default=None)
     grp.add_argument("--body-file", metavar="PATH", default=None)
     cc.add_argument("--gh", metavar="CMD", default="gh")
+    cc.add_argument("--advisory", action="store_true",
+                    help="print a CI warning instead of failing; always exits 0")
     cc.set_defaults(func=_cmd_check_claim)
     b = sub.add_parser("bar", help="pass/fail on the owner's reviewer bar for the current v and c")
     b.add_argument("--record-path", default=None)

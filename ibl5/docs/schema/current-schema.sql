@@ -3995,6 +3995,7 @@ CREATE TABLE `ibl_sim_summaries` (
   `auth_failed_hosts` set('mac','actions') NOT NULL DEFAULT '' COMMENT 'Hosts whose Claude login failed for this sim. Both set = terminal.',
   `notified_state` enum('retrying','waiting','handed_mac','handed_actions','posted','recovered','unavailable','started') DEFAULT NULL COMMENT 'Last #admin-chat status posted for this sim; compare-and-set de-dup key.',
   `created_at` datetime NOT NULL DEFAULT current_timestamp() COMMENT 'Row creation timestamp.',
+  `github_run_id` bigint(20) unsigned DEFAULT NULL COMMENT 'GitHub Actions run id from workflow_dispatch. NULL when unknown',
   PRIMARY KEY (`sim`),
   KEY `idx_claim` (`status`,`blocked_until`,`sim`) COMMENT 'The composite index the oldest-pending-first selection scans.'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

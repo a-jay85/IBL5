@@ -149,4 +149,83 @@ final class PlrRookieRowAssemblerTest extends TestCase
         self::assertStringStartsWith('WARNING: pid 3001 (Rookie One): ', $assembled['warnings'][0]);
         self::assertStringEndsWith('; no .plr row written', $assembled['warnings'][0]);
     }
+
+    public function testAvgMinWarningCarriesTheConverterMessage(): void
+    {
+        $assembled = PlrRookieRowAssembler::assemble([self::candidate(['avg_min' => 200])], self::BODY_AVERAGES, []);
+
+        self::assertSame(
+            ['WARNING: pid 3001 (Rookie One): AvgMin 200 is outside 24..48; no .plr row written'],
+            $assembled['warnings'],
+        );
+    }
+
+    public function testSkippedCandidatesDoNotStopLaterOnes(): void
+    {
+        $assembled = PlrRookieRowAssembler::assemble(
+            [
+                self::candidate(['pid' => 3001]),
+                self::candidate(['pid' => 3002, 'dc_name' => null]),
+                self::candidate(['pid' => 3003, 'avg_min' => 200]),
+                self::candidate(['pid' => 3004]),
+            ],
+            self::BODY_AVERAGES,
+            [3001],
+        );
+
+        self::assertSame([3004], array_column($assembled['inputs'], 'pid'));
+        self::assertCount(2, $assembled['warnings']);
+    }
+
+    public function testBlankPfRoundsGamesTimesMinutesToNearest(): void
+    {
+        // 74 * 10 * 48 / 1000 = 35.52, which rounds to 36.
+        $candidate = self::candidate(['games' => 10, 'avg_min' => 48, 'pf' => null]);
+
+        $assembled = PlrRookieRowAssembler::assemble([$candidate], self::BODY_AVERAGES, []);
+
+        self::assertSame(36, $assembled['inputs'][0]['stats']['pf']);
+    }
+
+    public function testPeakAgeColumnWinsOverTheAgeDefault(): void
+    {
+        $assembled = PlrRookieRowAssembler::assemble([self::candidate(['peak_age' => 30])], self::BODY_AVERAGES, []);
+
+        self::assertSame(30, $assembled['inputs'][0]['peak']);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function ratingColumns(): array
+    {
+        return [
+            'fga' => ['fga', 'r2ga'], 'fgp' => ['fgp', 'r2gp'], 'fta' => ['fta', 'rfta'], 'ftp' => ['ftp', 'rftp'],
+            'r_3ga' => ['r_3ga', 'r3ga'], 'r_3gp' => ['r_3gp', 'r3gp'], 'orb' => ['orb', 'rorb'], 'drb' => ['drb', 'rdrb'],
+            'ast' => ['ast', 'rast'], 'stl' => ['stl', 'rstl'], 'tvr' => ['tvr', 'rtvr'], 'blk' => ['blk', 'rblk'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('ratingColumns')]
+    public function testBlankRatingColumnReadsAsZero(string $column, string $ratingKey): void
+    {
+        $candidate = self::candidate([
+            'fga' => 50, 'fgp' => 50, 'fta' => 50, 'ftp' => 50, 'r_3ga' => 50, 'r_3gp' => 50,
+            'orb' => 50, 'drb' => 50, 'ast' => 50, 'stl' => 50, 'tvr' => 50, 'blk' => 50,
+            'games' => 82, 'avg_min' => 48, 'pf' => 100,
+            $column => null,
+        ]);
+        $ratings = [
+            'r2ga' => 50, 'r2gp' => 50, 'rfta' => 50, 'rftp' => 50, 'r3ga' => 50, 'r3gp' => 50,
+            'rorb' => 50, 'rdrb' => 50, 'rast' => 50, 'rstl' => 50, 'rtvr' => 50, 'rblk' => 50,
+        ];
+        $ratings[$ratingKey] = 0;
+
+        $assembled = PlrRookieRowAssembler::assemble([$candidate], self::BODY_AVERAGES, []);
+
+        self::assertSame(
+            (new PlrStatLineConverter())->calculateStats($ratings, 82, 48, 100),
+            $assembled['inputs'][0]['stats'],
+        );
+    }
 }

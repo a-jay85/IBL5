@@ -282,18 +282,15 @@ final class DraftClassCsvParser
         // Optional columns (fields 28-35): a row either carries all 8 (35 columns, plus
         // any trailing blank ones) or leaves them blank. A filled optional cell in a row
         // narrower than 35 columns is a damaged row, not a legacy one.
-        $hasOptionalValue = false;
-        for ($i = self::FIRST_OPTIONAL_FIELD; $i <= self::LAST_OPTIONAL_FIELD && $i <= $count; $i++) {
-            if (trim($record[$i - 1] ?? '') !== '') {
-                $hasOptionalValue = true;
-                break;
+        if ($count < self::LAST_OPTIONAL_FIELD) {
+            for ($i = self::FIRST_OPTIONAL_FIELD; $i <= $count; $i++) {
+                if (trim($record[$i - 1] ?? '') !== '') {
+                    $errors[] = "Line {$lineNumber}: this row has {$count} columns. "
+                        . 'The optional offseason columns need all of them (' . self::LAST_OPTIONAL_FIELD
+                        . ' columns in total) or none (27 columns). Send the file to A-Jay before retrying.';
+                    return ['row' => null, 'errors' => $errors];
+                }
             }
-        }
-        if ($hasOptionalValue && $count < self::LAST_OPTIONAL_FIELD) {
-            $errors[] = "Line {$lineNumber}: this row has {$count} columns. "
-                . 'The optional offseason columns need all of them (' . self::LAST_OPTIONAL_FIELD
-                . ' columns in total) or none (27 columns). Send the file to A-Jay before retrying.';
-            return ['row' => null, 'errors' => $errors];
         }
 
         // Extra-column check: any field past the optional columns must be blank.
@@ -476,7 +473,14 @@ final class DraftClassCsvParser
         $min   = PlrRookieDefaults::MIN_AVG_MIN;
         $max   = PlrRookieDefaults::MAX_AVG_MIN;
 
-        if (preg_match('/^-?\d+$/', $raw) === 1 && (int) $raw < $min) {
+        $notWhole = $this->validateInteger($raw, $label, $lineNumber, null, null);
+        if ($notWhole !== []) {
+            return $notWhole;
+        }
+
+        /** @infection-ignore-all Equivalent: validateInteger just accepted $raw as /^-?\d+$/, and PHP compares a numeric string with an int as a number, so dropping the cast gives the same test below. */
+        $value = (int) $raw;
+        if ($value < $min) {
             return [
                 'Line ' . $lineNumber . ': avg min is ' . $raw . '. JSB needs at least ' . $min
                 . ' minutes per game, or Calculate Ratings gives back lower ratings than the ones typed.',

@@ -45,7 +45,7 @@ final class LgeFileWriter
         }
 
         $year = substr($bytes, self::YEAR_OFFSET, self::YEAR_WIDTH);
-        if (preg_match('/^\d{4}$/', $year) !== 1) {
+        if (!ctype_digit($year)) {
             throw new \RuntimeException('LGE year field at offset ' . self::YEAR_OFFSET . ' is not 4 digits.');
         }
 
@@ -70,6 +70,7 @@ final class LgeFileWriter
             throw new \RuntimeException('LGE phase bytes at offsets 12002 and 12004 disagree.');
         }
 
+        /** @infection-ignore-all Equivalent: ctype_digit above proved $year is 4 digits, and PHP adds a numeric string to an int as a number, so dropping the cast gives the same sum. */
         $nextYear = str_pad((string) ((int) $year + 1), self::YEAR_WIDTH, '0', STR_PAD_LEFT);
         $bytes = substr_replace($bytes, $nextYear, self::YEAR_OFFSET, self::YEAR_WIDTH);
         $bytes[self::DRAFT_DONE_FLAG_OFFSET] = '1';

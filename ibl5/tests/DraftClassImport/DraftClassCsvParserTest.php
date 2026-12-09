@@ -936,6 +936,105 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertNull($result['rows'][0]['pf']);
     }
 
+    public function testRejectsRowWithTwentyEightColumnsThatFillsFieldTwentyEight(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75'], 28));
+
+        $this->assertSame(
+            'Line 1: this row has 28 columns. The optional offseason columns need all of them '
+                . '(35 columns in total) or none (27 columns). Send the file to A-Jay before retrying.',
+            $result['errors'][0]
+        );
+        $this->assertSame([], $result['rows']);
+    }
+
+    public function testWhitespaceOnlyOptionalCellsInAShortRowCountAsBlank(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([' ', ' ', ' '], 30));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+    }
+
+    public function testWhitespaceOnlyOptionalCellsParseAsNull(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ']));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['pf']);
+    }
+
+    public function testExtraColumnErrorMessageIsExact(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+
+        $this->assertSame(
+            "Line 1, field 36 contains '9'. This importer reads only the first 35 columns — "
+                . 'your export format may have changed. Send the file to A-Jay before retrying.',
+            $result['errors'][0]
+        );
+    }
+
+    public function testRejectsPfOutsideItsRange(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', '', '501']));
+
+        $this->assertSame(
+            ['Line 1: column PF is 501, which is outside the allowed range 0-500.'],
+            $result['errors']
+        );
+    }
+
+    public function testOptionalColumnErrorsAccumulateAroundAvgMin(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['59', '', '', '', '', '', '23', '501']));
+
+        $this->assertSame(
+            [
+                'Line 1: column Height is 59, which is outside the allowed range 60-96.',
+                'Line 1: avg min is 23. JSB needs at least 24 minutes per game, '
+                    . 'or Calculate Ratings gives back lower ratings than the ones typed.',
+                'Line 1: column PF is 501, which is outside the allowed range 0-500.',
+            ],
+            $result['errors']
+        );
+    }
+
+    public function testOptionalColumnErrorFollowsARequiredColumnError(): void
+    {
+        $fields = explode(';', $this->buildOptionalRow(['59', '', '', '', '', '', '', '']));
+        $fields[1] = '"QB"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertCount(2, $result['errors']);
+        $this->assertStringContainsString("'QB' is not a valid position", $result['errors'][0]);
+        $this->assertSame('Line 1: column Height is 59, which is outside the allowed range 60-96.', $result['errors'][1]);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function nonWholeAvgMin(): array
+    {
+        return [
+            'letter prefix' => ['x23'],
+            'letter suffix' => ['23x'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nonWholeAvgMin')]
+    public function testRejectsNonWholeAvgMinAsNotAWholeNumber(string $avgMin): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', $avgMin, '']));
+
+        $this->assertSame(
+            ["Line 1: column Avg Min should be a whole number but contains '{$avgMin}'."],
+            $result['errors']
+        );
+    }
+
     public function testRejectsRowWithThirtyColumns(): void
     {
         $row = $this->buildOptionalRow(['', '', '29'], 30);

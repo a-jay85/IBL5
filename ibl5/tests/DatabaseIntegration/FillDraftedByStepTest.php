@@ -37,6 +37,19 @@ class FillDraftedByStepTest extends DatabaseTestCase
         self::assertSame(['Heat', 'Heat'], $this->readDraftedBy(89901));
     }
 
+    public function testLogsFilledRowCountToInjectedLogger(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, 'Fill Prospect A', ['team' => 'Heat']);
+        $this->insertPlrAtSlot(89901, 'Fill Prospect A', 1, 7);
+
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->once())
+            ->method('info')
+            ->with('FillDraftedByStep filled rows', ['rows' => 1]);
+
+        (new FillDraftedByStep($this->db, $logger))->execute();
+    }
+
     public function testNeverOverwritesExistingDraftedBy(): void
     {
         $this->insertDraftRow(self::YEAR, 1, 7, 1, 'Fill Prospect A', ['team' => 'Heat']);

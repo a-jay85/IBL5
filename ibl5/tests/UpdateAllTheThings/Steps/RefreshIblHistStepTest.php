@@ -158,6 +158,59 @@ class RefreshIblHistStepTest extends TestCase
     }
 
     /**
+     * Pins the HEAT demotion key ahead of stats_gm DESC. Mutation: move the key
+     * line below stats_gm DESC and the position assertion fails.
+     */
+    public function testHeatDemotionKeyPrecedesStatsGmInRefreshQuery(): void
+    {
+        $mockDb = new MockDatabase();
+        (new RefreshIblHistStep($mockDb))->execute();
+
+        $queries = implode("\n", $mockDb->getExecutedQueries());
+
+        $key = "(s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC";
+        $keyPos = strpos($queries, $key);
+        $statsGmPos = strpos($queries, 's.stats_gm DESC');
+
+        $this->assertNotFalse($keyPos, 'HEAT demotion key must be in the refresh query');
+        $this->assertNotFalse($statsGmPos, 's.stats_gm DESC must be in the refresh query');
+        $this->assertLessThan(
+            $statsGmPos,
+            $keyPos,
+            'HEAT demotion key must come before s.stats_gm DESC in the ORDER BY',
+        );
+    }
+
+    /**
+     * The refresh deletes every ibl_hist row before the INSERT, so one pipeline run
+     * replaces every wrong row without a backfill. Mutation: drop the DELETE and
+     * the order assertion fails.
+     */
+    public function testExecuteDeletesAllRowsBeforeInsert(): void
+    {
+        $mockDb = new MockDatabase();
+        (new RefreshIblHistStep($mockDb))->execute();
+
+        $queries = $mockDb->getExecutedQueries();
+
+        $deleteIdx = null;
+        $insertIdx = null;
+        foreach ($queries as $i => $query) {
+            // getExecutedQueries() strips backticks from the logged SQL
+            if ($deleteIdx === null && str_contains($query, 'DELETE FROM ibl_hist')) {
+                $deleteIdx = $i;
+            }
+            if ($insertIdx === null && str_contains($query, 'INSERT INTO ibl_hist')) {
+                $insertIdx = $i;
+            }
+        }
+
+        $this->assertNotNull($deleteIdx, 'DELETE FROM ibl_hist must run');
+        $this->assertNotNull($insertIdx, 'INSERT INTO ibl_hist must run');
+        $this->assertLessThan($insertIdx, $deleteIdx, 'DELETE must precede INSERT');
+    }
+
+    /**
      * Pins the playoff-round arm order: later rounds first, matching the Training
      * Camp baseline list. Mutation: restore the pre-#782 order (conf-finals after
      * rd1) and the conf-finals < rd2 assertion fails.

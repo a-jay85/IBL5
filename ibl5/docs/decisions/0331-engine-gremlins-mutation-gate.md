@@ -36,6 +36,8 @@ First run, 2026-12-08, Gremlins v0.8.0, before any new test:
 
 With no archive, `go test -v ./internal/calibrate/` reports 1 skipped test.
 
+`COVER_MIN` moves from `90.0` to `92.6`. That is the module total from engine.yml's own `go test -coverprofile` command with no archive, floored to one decimal.
+
 The `--diff` probe appended one function to `internal/validate/leaders.go` in a scratch clone and ran `unleash --diff HEAD ./internal/validate` from `engine/`. Gremlins mutated the added line twice (2 NOT COVERED mutants) and skipped the other 209, so git's repo-relative paths join to module files.
 
 ## Alternatives Considered

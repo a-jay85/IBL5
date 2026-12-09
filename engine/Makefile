@@ -5,10 +5,10 @@
 # These targets mirror the gates in .github/workflows/engine.yml so that
 # `make fmt-check lint cover` locally reproduces what CI enforces.
 
-# Coverage floor — a ratchet, not an aspiration. Current total is 95.3%; this
-# floor sits below that with headroom so routine refactors don't trip it.
+# Coverage floor — a ratchet, not an aspiration. The total was 92.6% on
+# 2026-12-08 (engine Gremlins ADR), and the floor now sits at that total.
 # Raise it as coverage improves; never lower it. Kept in sync with engine.yml.
-COVER_MIN := 90.0
+COVER_MIN := 92.6
 
 .PHONY: build vet test golden-update lint fmt-check cover research
 

@@ -235,16 +235,28 @@ func TestSimulate_SubstitutionsFire(t *testing.T) {
 // split: exact equality for everyone who finishes, and strictly-not-more for
 // anyone who fouls out (its exact short-minutes value is locked by
 // TestSimulate_FoulOutStopsMinutes).
+//
+// An injured player (any EventInjury for its PID) also leaves the court early,
+// so it gets the same split: excluded from the shared value, and held to
+// not-more-than it. Since backlog#2143 (each period opens with the team JSB
+// picks) seed 1988 injures player 109 in period 2.
 func TestSimulate_MinutesConservation(t *testing.T) {
 	b := richBundle()
 
 	res := Simulate(b, 1988)
 	g := res.Games[0]
 
+	injured := map[int]bool{}
+	for _, e := range g.Events {
+		if e.Kind == result.EventInjury {
+			injured[e.PlayerID] = true
+		}
+	}
+
 	sharedMin := -1
 	for _, pb := range g.PlayerBoxes {
-		if pb.GamePF >= 6 {
-			continue // fouled out — checked separately below
+		if pb.GamePF >= 6 || injured[pb.PID] {
+			continue // fouled out or injured — checked separately below
 		}
 		if sharedMin == -1 {
 			sharedMin = pb.GameMIN
@@ -268,6 +280,10 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 			if pb.GameMIN > sharedMin {
 				t.Errorf("fouled-out player %d GameMIN = %d, want <= full-game %d", pb.PID, pb.GameMIN, sharedMin)
 			}
+		}
+		if injured[pb.PID] && pb.GameMIN > sharedMin {
+			// Injured → left the court early → cannot have accrued the full game.
+			t.Errorf("injured player %d GameMIN = %d, want <= full-game %d", pb.PID, pb.GameMIN, sharedMin)
 		}
 	}
 }

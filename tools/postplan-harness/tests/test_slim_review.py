@@ -1,10 +1,15 @@
 """The slim reviewer seat: parser, prompt, and read-only tool lists."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import re
+import stat
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -212,3 +217,43 @@ def test_build_prompt_short_body_unchanged_without_cut_note():
     prompt = slim_review.build_prompt("diff", "", "", "t", "short body here", "/wt")
     assert "short body here" in prompt
     assert "PR body cut at" not in prompt
+
+
+_FIXED = dict(plan_text="# Plan\n\nDo X.\n", intent_section="", pr_title="T",
+              pr_body="B", worktree="/wt")
+
+
+def _small_diff():
+    return "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+y\n"
+
+
+def _big_diff(line_bytes=100, lines=600, tail="+tail\n", hunk="@@ -0,0 +1 @@"):
+    # line_bytes counts the trailing newline.
+    body = ("+" + "z" * (line_bytes - 2) + "\n") * lines
+    return ("diff --git a/a.py b/a.py\nnew file mode 100644\n--- /dev/null\n+++ b/a.py\n"
+            + hunk + "\n" + body
+            + "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n" + tail)
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_under_cap_prompt_is_pinned():
+    got = _sha(slim_review.build_prompt(_small_diff(), **_FIXED))
+    assert got == "46d30c971aa46c6214804427457a7d9710278ab3a676db9d0f7ee87c395b41ab", got
+
+
+def test_over_cap_prompt_without_diff_file_is_pinned():
+    big = _big_diff()
+    assert len(big.encode()) > slim_review.DIFF_INLINE_CAP
+    got = _sha(slim_review.build_prompt(big, **_FIXED))
+    assert got == "bb321a142a5f19ba068ea8450be233970a7cfb1c0dfbd2e54e90532869038aa3", got
+
+
+def test_under_cap_run_passes_no_add_dirs(tmp_path):
+    llm = _RecordingLlm()
+    slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None)
+    kw = llm.calls[0][3]
+    assert "add_dirs" not in kw
+    assert sorted(kw) == ['advisor', 'agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)

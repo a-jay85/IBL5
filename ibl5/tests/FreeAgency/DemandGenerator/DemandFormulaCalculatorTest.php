@@ -125,6 +125,7 @@ final class DemandFormulaCalculatorTest extends TestCase
 
     public function testScaleYearsRoundsHalfAwayFromZero(): void
     {
+        // Mutation guard: switching the dem6 round() to PHP_ROUND_HALF_EVEN makes the last value 10, so this test fails.
         $this->assertSame(
             ['dem1' => 7, 'dem2' => 8, 'dem3' => 8, 'dem4' => 9, 'dem5' => 10, 'dem6' => 11],
             $this->calculator->scaleYears(7)

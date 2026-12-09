@@ -61,6 +61,7 @@ final class DemandGeneratorRepositoryTest extends \Tests\DatabaseIntegration\Dat
         }
 
         self::assertTrue($thrown);
+        // Mutation guard: calling the closure directly in place of $this->transactional(…) skips the rollback, so the surviving row count check fails.
         self::assertSame($countBefore, $this->countDemands());
 
         $row = $this->fetchDemandRow(200000001);

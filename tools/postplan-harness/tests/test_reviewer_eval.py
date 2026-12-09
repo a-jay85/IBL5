@@ -298,12 +298,21 @@ PINNED_EXPECTED = {
     "team-page-missing-pick-team": [
         ("ibl5/classes/Team/TeamPageDataPreparer.php", 370, 371)],
     TRADE_CASE: [(TRADE_PATH, 39, 40)],
+    "backlog-file-line-matches-hosts-and-times": [
+        ("bin/backlog", 72, 73), ("bin/backlog", 75, 75)],
+    "check-plan-read-only-marker-position": [
+        ("bin/check-plan", 1535, 1536), ("bin/check-plan", 1548, 1548)],
+    "migrations-readme-timestamp-names": [
+        ("ibl5/migrations/README.md", 89, 89)],
+    "plan-prompt-prints-block": [
+        (".claude/skills/plan-prompt/SKILL.md", 52, 53),
+        (".claude/skills/plan-prompt/SKILL.md", 113, 113)],
 }
 
 
 def test_real_corpus_expected_ranges_pinned():
     confirmed = [c for c in _real_corpus()["cases"] if c["status"] == "confirmed"]
-    assert len(confirmed) == 9
+    assert len(confirmed) == 13
     got = {c["id"]: [(e["path"], e["start"], e["end"]) for e in c["expected"]]
            for c in confirmed}
     assert got == PINNED_EXPECTED

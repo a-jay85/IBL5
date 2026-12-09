@@ -87,7 +87,6 @@ func (gs *gameState) resolveFoulShot(offense, defense *teamState, shooter, defen
 // defender charged with the foul; the defender argument stands only when the
 // picked slot is empty.
 func (gs *gameState) resolveFoulAt(offense, defense *teamState, shooter, defender onCourt, n int, andOne, threePt, forced bool, periodIdx int, tag result.FoulSite) bool {
-	gs.ftMissRebound = false
 	draw := shootingFoulDraw(gs.rng) // consumed on every foul, forced or not
 	// The defender pick runs right after the foul-type draw on every foul and
 	// names the defender charged with it.

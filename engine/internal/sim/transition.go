@@ -176,12 +176,6 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 				madeShotTextDraw(gs.rng, true, true) // play-by-play line for the and-one make
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
 				observePathEnd(tpath, pathEndAndOne)
-				cont, next, end := gs.ftRebound(offense, defense, periodIdx) // missed and-one FT: rebound
-				if cont {
-					bh = next
-					continue
-				}
-				return end
 			}
 			if !made {
 				gs.creditBlock(offense, defense, bh, def)
@@ -199,14 +193,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			sv3 := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv3, result.OriginTransition, periodIdx)
 			if res == threePtFouled {
-				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed
-				// last FT goes to the rebound.
-				cont, next, end := gs.ftRebound(offense, defense, periodIdx)
-				if cont {
-					bh = next
-					continue
-				}
-				return end
+				return possNormal // JSB 94102-94150: fouled missed 3, FTs already shot
 			}
 			made := res == threePtMade
 			if gs.threePtDiag != nil {
@@ -221,26 +208,14 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 				}
 				return end
 			}
-			// Made three. On a four-point play a missed FT goes to the
-			// rebound; otherwise ftRebound draws nothing and returns possNormal.
-			cont, next, end := gs.ftRebound(offense, defense, periodIdx)
-			if cont {
-				bh = next
-				continue
-			}
-			return end
+			return possNormal
 		case outcomeFoul:
 			// Live code 3: every return goes to the foul handler (0x4d9ea2).
 			observePathEnd(tpath, pathEndFoul)
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, false, periodIdx) {
 				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
-			cont, next, end := gs.ftRebound(offense, defense, periodIdx) // missed last FT: rebound
-			if cont {
-				bh = next
-				continue
-			}
-			return end
+			return possNormal
 		case outcomeTurnover:
 			// Live code 4: offensive foul, steal, or plain turnover (steal.go).
 			if gs.resolveTurnoverPath(offense, defense, bh, tpath) {

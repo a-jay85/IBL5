@@ -277,21 +277,6 @@ func reboundRating(p onCourt, offensive bool) float64 {
 	return floor1(p.DRB)
 }
 
-// ftRebound runs the rebound JSB plays when the last free throw of the foul
-// just resolved missed. JSB hands the ball back to the shooting team for the
-// free throws, so the shooting team is the offense on this board, the same as
-// on a missed shot. It returns rebound's (offensiveRetained, newHandler, end).
-// When the last free throw was made, or the foul shot none, it draws nothing
-// and returns (false, onCourt{}, possNormal). It clears the miss flag, so a
-// second call for the same foul draws nothing.
-func (gs *gameState) ftRebound(offense, defense *teamState, periodIdx int) (bool, onCourt, possOutcome) {
-	if !gs.ftMissRebound {
-		return false, onCourt{}, possNormal
-	}
-	gs.ftMissRebound = false
-	return gs.rebound(offense, defense, periodIdx)
-}
-
 // reboundWeights returns the running rebounder-pick weight after each slot,
 // with cum[0] = 0 and cum[5] the total. A slot adds rating × the
 // bucket3E88Initial energy clamp, the same clamp the defender pick uses, so

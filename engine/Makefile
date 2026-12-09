@@ -93,8 +93,12 @@ GREMLINS_ENV := JSB_ARCHIVE_DIR=/nonexistent-gremlins-archive
 GREMLINS_FLAGS := --threshold-efficacy 0 --threshold-mcover 0
 
 .PHONY: gremlins-install mutation mutation-diff
+# Gremlins v0.8.0 needs Go >= 1.27 to build, but go.mod pins toolchain go1.26.3
+# and CI sets GOTOOLCHAIN=local. Build only the tool with a newer toolchain. The
+# gremlins binary still runs `go test` with the pinned go1.26.3 from PATH.
+GREMLINS_BUILD_TOOLCHAIN := go1.27.1
 gremlins-install:
-	go install github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
+	GOTOOLCHAIN=$(GREMLINS_BUILD_TOOLCHAIN) go install github.com/go-gremlins/gremlins/cmd/gremlins@$(GREMLINS_VERSION)
 
 mutation: gremlins-install
 	@mkdir -p $(GREMLINS_OUT)

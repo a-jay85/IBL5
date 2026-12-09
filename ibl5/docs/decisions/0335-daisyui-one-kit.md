@@ -29,7 +29,7 @@ daisyUI `d-` parts are the one kit for new markup. `bin/check-design-kit` is a h
 - Negative: an invented family whose root matches a `TAILWIND_ROOTS` word passes.
 - Negative: a made-up `d-` name passes here and is left to the missing-style check.
 - Negative: a `class=` attribute split over two lines is not read.
-- Negative: no `.js` file was found using `ibl-tabs` behaviour, so a page that moves to `d-tabs` needs its own check.
+- Negative: `ibl5/jslib/trading-roster-tabs.js`, `ibl5/jslib/trade-review-preview.js` and `ibl5/jslib/trade-roster-preview.js` select `.ibl-tab` and toggle `ibl-tab--active`. A PR that rewrites a trade tab line must change those scripts too, or keep the class and add `design-ok: <reason>`.
 
 ## References
 

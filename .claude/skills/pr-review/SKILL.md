@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-11-22
+last_verified: 2026-12-08
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -116,13 +116,17 @@ source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 
 Then call:
 ```bash
+HEAD_SHA="<headRefOid from Step 2a>"
 post_review_findings "$PR_NUMBER" "$HEAD_SHA" "Code review" "$findings_file"
 ```
+
+Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand.
 
 The helper routes on-diff findings to a batch resolvable review POST (inline threads) and out-of-diff findings to a fallback `gh pr comment`. Nothing is dropped.
 
 **If no issues survived Step 5,** call:
 ```bash
+HEAD_SHA="<headRefOid from Step 2a>"
 post_review_summary "$PR_NUMBER" "Code review" \
     "No issues found. <1-2 sentence evidence summary>" "$HEAD_SHA"
 ```

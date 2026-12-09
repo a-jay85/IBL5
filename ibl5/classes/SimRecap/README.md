@@ -1,6 +1,6 @@
 ---
 description: Ingests externally-generated sim recap documents and queues them for the sim recap pipeline; RecapPhasePolicy gates generation to HEAT and Regular Season; SimRecapContextRepository precomputes roster context for generation; MentionMapBuilder builds the Discord mention map for the queue script; the Discord publisher classes build and track the drip that IBLbot posts, gated to Regular Season by PublishPhasePolicy.
-last_verified: 2026-11-16
+last_verified: 2026-12-02
 ---
 
 # SimRecap
@@ -20,7 +20,13 @@ Handles the ingest of externally-generated simulation recap documents into the a
 
 ## Dispatch and hosts
 
-`QueueSimSummaryStep` calls `GitHubDispatchClient::dispatch()` only when it queues a new sim. The client reads `ibl5/config/github-dispatch.config.php` (template: `ibl5/config/github-dispatch.config.example.php`). A null client means dispatch is off, and the step message stays as it was. A failed dispatch changes the message only. The hourly schedule in `.github/workflows/sim-recap.yml` picks up the queued sim.
+`QueueSimSummaryStep` calls `GitHubDispatchClient::dispatch()` only when it queues a new sim. The client reads `ibl5/config/github-dispatch.config.php` (template: `ibl5/config/github-dispatch.config.example.php`). The client calls `workflow_dispatch` on `sim-recap.yml` first. A 200 whose body holds a `workflow_run_id` returns that id, and the step saves it in `ibl_sim_summaries.github_run_id`. Any other 2xx counts as accepted with no run id. After any 2xx the client never sends a second request, so one queued sim cannot start two runs. A transport error or a non-2xx reply falls back to `repository_dispatch` with the `sim-recap` event type, which returns no run id.
+
+A null client means dispatch is off, and the step message stays as it was. A failed dispatch changes the message only. The 10-minute schedule in `.github/workflows/sim-recap.yml` picks up the queued sim.
+
+After dispatch the step posts one line to #admin-chat through `QueuedAnnouncement::line()`. There are three templates: queued on GitHub Actions with a `Watch it:` run link, the same line without a link when no run id came back, and a line saying the next scheduled check will pick the sim up when dispatch failed. A failure to save the run id or to post the line never changes the step result.
+
+The simSummaries page links each status cell to the GitHub Actions run when the row has a run id and the config file names the repo. Rows without a run id, and hosts without the config file, show the plain status. The token needs Actions read and write for `workflow_dispatch`. Without it the client falls back and no run link appears.
 
 `bin/sim-recap-tick` runs on either host. `SIM_RECAP_HOST_MODE=actions` makes the local db-sync a log-only no-op. The default is `launchd`. Setup and rotation steps are in `ibl5/docs/OPERATIONS_RUNBOOK.md` section 8. The design is in ADR-0154.
 

@@ -309,8 +309,86 @@ is_owner_gate_ctx() {
     esac
 }
 
+# Caps for the `failing-tests:` card line.
+CARD_FAIL_JOBS_MAX=3      # non-report failing jobs whose log --card fetches
+CARD_FAIL_LINES_MAX=5     # filtered log lines kept per job
+CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
+CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
+
 CARD_FAIL=0
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
+
+# card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
+# (card_main) `real`, `red_jobs` and `comments` through bash dynamic scope. A missing
+# report or a failed log fetch is an entry on the line, never card_unknown: the merge
+# refusal reads the required `ci:` line, so a flaky fetch cannot weaken it.
+card_failing_tests() {
+    if [ -z "$real" ]; then echo "failing-tests: none"; return 0; fi
+    local -a entries=()
+    local reports="" fetched=0 shown="" st job link rt rn run job_id log line kept total
+    # shellcheck disable=SC2016  # awk program, not shell
+    reports="$(jq -r -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
+            | select(.user.login == $author)
+            | select((.body // "") | contains("<!-- e2e-report")) ] | reverse
+            | .[].body' <<< "$comments" 2>/dev/null \
+        | awk -v max="$CARD_REPORT_NAMES_MAX" '
+/^### / { t = $0; sub(/^### /, "", t); sub(/ — .*/, "", t); seen_t = (t in done); done[t] = 1; n = 0; inside = 0; next }
+/^#### Failed Tests/ { inside = 1; next }
+/^##/ { inside = 0; next }
+inside && !seen_t && /^\*\*/ { n++; if (n <= max) { s = $0; sub(/^\*\*/, "", s); sub(/\*\*.*/, "", s); print t "\t" s } cnt[t] = n }
+END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')" || reports=""
+    for job in "${red_jobs[@]}"; do
+        link="${job#*$'\t'}"
+        job="${job%%$'\t'*}"
+        if [[ "$job" =~ ^(E2E|Visual\ Regression) ]]; then
+            # The report titles its sections "Visual Regression" and "Functional E2E",
+            # while the checks are named "Visual Regression" and "E2E Tests (i/n)".
+            # Shards share one report section, so its names print once.
+            case "$job" in "Visual Regression"*) st="Visual Regression" ;; *) st="Functional E2E" ;; esac
+            case "$shown" in *"|$st|"*) continue ;; esac
+            kept=0
+            while IFS=$'\t' read -r rt rn; do
+                [ "$rt" = "$st" ] || continue
+                entries+=("$job: $rn"); kept=1
+            done <<< "$reports"
+            if [ "$kept" = 0 ]; then entries+=("$job: no report"); else shown="$shown|$st|"; fi
+            continue
+        fi
+        if [ "$fetched" -ge "$CARD_FAIL_JOBS_MAX" ]; then
+            entries+=("$job: not fetched (job cap $CARD_FAIL_JOBS_MAX)")
+            continue
+        fi
+        fetched=$((fetched + 1))
+        if [[ "$link" =~ /actions/runs/([0-9]+)/job/([0-9]+) ]]; then
+            run="${BASH_REMATCH[1]}"
+            job_id="${BASH_REMATCH[2]}"
+            log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>/dev/null \
+                | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
+        else
+            log=""
+        fi
+        if [ -z "$log" ]; then
+            entries+=("$job: log unavailable (fetch failed)")
+            continue
+        fi
+        kept=0
+        total="$(grep -c '[^[:space:]]' <<< "$log" || true)"
+        while IFS= read -r line; do
+            [[ "$line" =~ [^[:space:]] ]] || continue
+            if [ "$kept" -ge "$CARD_FAIL_LINES_MAX" ]; then break; fi
+            kept=$((kept + 1))
+            # Drop the `job<TAB>step<TAB>timestamp` prefix --log-failed puts on each line.
+            if [[ "$line" =~ ^[^$'\t']*$'\t'[^$'\t']*$'\t'([0-9T:.Z-]+\ )?(.*)$ ]]; then line="${BASH_REMATCH[2]}"; fi
+            line="${line//$'\t'/ }"
+            entries+=("$job: ${line:0:200}")
+        done <<< "$log"
+        if [ "$total" -gt "$kept" ]; then entries+=("$job: (+$((total - kept)) more)"); fi
+    done
+    if [ "${#entries[@]}" -eq 0 ]; then echo "failing-tests: none"; return 0; fi
+    local out="" e
+    for e in "${entries[@]}"; do out="${out:+$out ;; }$e"; done
+    echo "failing-tests: $out"
+}
 
 card_main() {
     local n="$1"
@@ -333,7 +411,8 @@ card_main() {
     fi
 
     # --- ci: latest check-run per name + combined statuses, worst state wins per name ---
-    local ci_ok=1 ci=""
+    local ci_ok=1 ci="" real="" ci_printed=0
+    local -a red_jobs=()
     if [ "$view_ok" = 1 ]; then
         cr="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || ci_ok=0
         st="$($GH_API_CMD "repos/$SLUG/commits/$sha/status?per_page=100" 2>/dev/null)" || ci_ok=0
@@ -350,28 +429,30 @@ card_main() {
             then error("bad ci payload") else . end
             | ($cr.check_runs | group_by(.name)
                | map(sort_by(.completed_at // .started_at // "") | last
-                     | {name, st: (if .status != "completed" then "pending"
+                     | {name, link: (.details_url // ""), st: (if .status != "completed" then "pending"
                                    elif .conclusion == "cancelled" then "cancelled"
                                    elif (.conclusion | IN("success","skipped","neutral")) then "pass"
                                    else "fail" end)})) as $a
-            | ($st.statuses | map({name: .context,
+            | ($st.statuses | map({name: .context, link: "",
                 st: (if .state == "success" then "pass" elif .state == "pending" then "pending" else "fail" end)})) as $b
             | ($a + $b) | group_by(.name) | map(sort_by(rank) | last)' 2>/dev/null)" || ci_ok=0
     fi
     if [ "$ci_ok" = 1 ] && [ -n "$ci" ]; then
-        local np nf npend real="" gates="" cname cst
+        local np nf npend gates="" cname cst clink
         np="$(jq '[.[] | select(.st == "pass")] | length' <<< "$ci")"
         nf="$(jq '[.[] | select(.st == "fail" or .st == "cancelled")] | length' <<< "$ci")"
         npend="$(jq '[.[] | select(.st == "pending")] | length' <<< "$ci")"
-        while IFS=$'\t' read -r cst cname; do
+        while IFS=$'\t' read -r cst cname clink; do
             [ -n "$cname" ] || continue
             if is_owner_gate_ctx "$cname"; then
                 gates="${gates:+$gates, }$cname ($cst)"
             elif [ "$cst" = "fail" ] || [ "$cst" = "cancelled" ]; then
                 real="${real:+$real, }$cname"
+                red_jobs+=("$cname"$'\t'"$clink")
                 if [ "$cst" = "cancelled" ]; then real="$real (cancelled)"; fi
             fi
-        done < <(jq -r '.[] | select(.st != "pass") | [.st, .name] | @tsv' <<< "$ci")
+        done < <(jq -r '.[] | select(.st != "pass") | [.st, .name, (.link // "")] | @tsv' <<< "$ci")
+        ci_printed=1
         echo "ci: pass=$np fail=$nf pending=$npend real-failures: ${real:-none} | owner-gates: ${gates:-none}"
     else
         card_unknown ci
@@ -450,6 +531,7 @@ card_main() {
             | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"]*' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
         echo "visual: ${urls:-none}"
+        if [ "$ci_printed" = 1 ]; then card_failing_tests; fi
     else
         card_unknown verdict
         card_unknown visual
@@ -916,13 +998,25 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
-            hp_format_line "$num" "${url:--}" "$title" "$reasons"
         else
             reasons="$(hp_armed_blockers "$mss" "${open_threads:+${thread_note:-open thread}}" "$ctx_states"; \
                 printf '%s\n' "$stuck_extra")"
-            if [ -n "${reasons//[$'\n']/}" ]; then
-                hp_format_line "$num" "${url:--}" "$title" "$reasons"
-            fi
+        fi
+        # A real red check next to a sign-off wait: fix the check first, wait second.
+        # Armed or not, the sign-off wait means nothing until the check is green.
+        red="" rn="" rc=""
+        while IFS='=' read -r rn rc; do
+            [ -n "$rn" ] || continue
+            case "$rc" in failing|cancelled) ;; *) continue ;; esac
+            is_owner_gate_ctx "$rn" && continue
+            red="${red:+$red, }$rn"
+        done <<< "$ctx_states"
+        if [ -n "$red" ] && [[ "$reasons" == *human-signoff* ]]; then
+            reasons="fix-first ($red)${reasons:+, $reasons}"
+        fi
+        # Unarmed rows always list; an armed row lists only with a blocker.
+        if [ -z "$am_armed" ] || [ -n "${reasons//[$'\n']/}" ]; then
+            hp_format_line "$num" "${url:--}" "$title" "$reasons"
         fi
         ROWS=$((ROWS + 1))
         continue

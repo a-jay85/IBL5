@@ -70,7 +70,7 @@ write_card() {
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none'
+    local visual='visual: none' door='two-way' live='none' failing=''
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -82,6 +82,7 @@ $visual
 merge-danger: Door: $door · Blast radius: dev tooling · Why: fixture row.
 live-run: $live
 worktree: none
+$failing
 CARD
 }
 
@@ -108,13 +109,27 @@ write_card "$FIX" 4253
 write_card "$FIX" 4254 mss=DIRTY
 write_card "$FIX" 4255 \
     ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none'
+# PR 4642 replay (2026-12-09): three real failures plus a sign-off wait, two visual links.
+# 4643 is the same card with only the owner gate failing.
+VIS_GALLERY='https://a-jay85.github.io/IBL5/pr-4642/index.html#smoke/league-control-panel.png'
+VIS_PNG='https://a-jay85.github.io/IBL5/pr-4642/league-control-panel.png'
+SHOTS="\"screenshots\": {\"$VIS_GALLERY\": \"Gallery view of the league control panel\", \"$VIS_PNG\": \"League control panel with the new Pick button\"}"
+write_card "$FIX" 4642 \
+    ci='pass=30 fail=4 pending=0 real-failures: All checks settled, E2E Tests, Visual Regression | owner-gates: human-signoff (fail)' \
+    verdict='none' visual="visual: $VIS_GALLERY $VIS_PNG" \
+    failing='failing-tests: E2E Tests: login redirect works ;; Visual Regression: no report'
+write_card "$FIX" 4643 \
+    ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+    visual="visual: $VIS_GALLERY $VIS_PNG"
 # Held but left out of the judgment, so its GitHub title is the one rendered.
 write_card "$FIX" 4260 mss=BLOCKED title='chore(held): keep 3f9e2b1 for review'
+write_card "$FIX" 4261 title='fix(held): red check and a sign-off wait'
 
 cat > "$FIX/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
 #4243  https://github.com/a-jay85/IBL5/pull/4243  feat(db): drop a column  (2) Code review found likely bugs;unresolved-finding:100;(18) This change is hard to undo: see notes;body-hold;golden-changed;unresolved-findings-cap
 #4260  https://github.com/a-jay85/IBL5/pull/4260  chore(held): keep 3f9e2b1 for review  (7) The plan says a person must review and merge this PR.
+#4261  https://github.com/a-jay85/IBL5/pull/4261  fix(held): red check and a sign-off wait  fix-first (PHPUnit), human-signoff
 HELD
 
 # call_entry <pr> <title> <call> [extra-members]: a full owner_call=true entry.
@@ -122,7 +137,7 @@ call_entry() {
     cat <<JSON
 {"number": $1, "owner_call": true, "title": "$2", "call": "$3",
  "does": ["Changes one script"], "undo": "A revert restores the old script",
- "options": [{"label": "Merge", "does": "The bot merges it"}],
+ "options": [{"label": "Merge", "does": "The bot merges it", "merges": false}],
  "recommend": {"option": 1, "why": "Checks pass"}${4:+, $4}}
 JSON
 }
@@ -277,7 +292,7 @@ case_bot_handled_row_hidden() {
 case_hidden_count_line() {
     need_main || return 1
     has '<p class="hidden-count">The bot is handling 1 more PR.</p>' "$MAIN_HTML" output || return 1
-    has 'shown=12 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
+    has 'shown=13 hidden=1 fetch_failed=3' "$MAIN_LOG" stdout
 }
 
 case_one_way_door_risky_note() {
@@ -491,6 +506,20 @@ case_held_pr_missing_from_judgment_shown() {
     has 'chore(held): keep for review' "$row" "4260 row"
 }
 
+# A held PR missing from the judgment has no screenshot descriptions. Its shots stay
+# plain links marked "(not described)", never an inline image with a blank caption.
+case_held_missing_shot_not_described() {
+    local dir="$TMP/fix-heldshot" out="$TMP/out/heldshot.html" log doc
+    need_main || return 1
+    cp -R "$FIX" "$dir" || return 1
+    write_card "$dir" 4260 mss=BLOCKED title='chore(held): keep 3f9e2b1 for review' \
+        visual="visual: $VIS_PNG"
+    log="$(run_gadget "$dir" "$JUDGMENT" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    has "<a href=\"$VIS_PNG\">Screenshot 1</a>: (not described)" "$doc" output || return 1
+    lacks "<img src=\"$VIS_PNG\"" "$doc" output
+}
+
 case_held_fetch_failed_warns() {
     local dir="$TMP/fix-heldfail" out="$TMP/out/heldfail.html" log doc
     need_main || return 1
@@ -548,6 +577,116 @@ case_judgment_rejects_hold_code() {
 case_judgment_requires_options() {
     rejects_judgment nooptions 'options: required' \
         '{"number": 4241, "owner_call": true, "title": "Green fix", "call": "Merge it", "does": ["Changes one script"], "undo": "A revert restores it"}'
+}
+
+# pick_entry <pr> <option-1-merges> <recommended-option> [extra-members]: two options, the
+# first with the given merges value, the second never merging.
+pick_entry() {
+    cat <<JSON
+{"number": $1, "owner_call": true, "title": "Replay", "call": "Pick one",
+ "does": ["Changes one script"], "undo": "A revert restores the old script",
+ "options": [{"label": "Merge", "does": "The bot merges it", "merges": $2},
+             {"label": "Fix first", "does": "Send it to the fix pile", "merges": false}],
+ "recommend": {"option": $3, "why": "Checks decide it"}${4:+, $4}}
+JSON
+}
+
+# renders_judgment <tag> <entry-json>: the gadget exits 0 and writes the page.
+renders_judgment() {
+    local out="$TMP/out/$1.html" log
+    write_judgment "$TMP/$1.json" "$2"
+    log="$(run_gadget "$FIX" "$TMP/$1.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    [ -s "$out" ] || { echo "no out file: $log"; return 1; }
+}
+
+case_replay_4642_merge_refused() {
+    rejects_judgment replay4642 'recommend.option: option 1 merges the PR while real-failures is' \
+        "$(pick_entry 4642 true 1 "$SHOTS")"
+}
+
+case_merge_pick_passes_signoff_only() {
+    renders_judgment signoffonly "$(pick_entry 4643 true 1 "$SHOTS")"
+}
+
+case_non_merge_pick_passes_on_red() {
+    renders_judgment nonmerge "$(pick_entry 4642 true 2 "$SHOTS")"
+}
+
+case_options_require_merges() {
+    rejects_judgment nomerges 'options[0].merges: required' \
+        '{"number": 4641, "owner_call": true, "title": "Replay", "call": "Pick one", "does": ["Changes one script"], "undo": "A revert restores it", "options": [{"label": "Merge", "does": "The bot merges it"}], "recommend": {"option": 1, "why": "Checks pass"}}'
+}
+
+case_merges_must_be_bool() {
+    rejects_judgment mergesstr 'options[0].merges: must be true or false' \
+        '{"number": 4641, "owner_call": true, "title": "Replay", "call": "Pick one", "does": ["Changes one script"], "undo": "A revert restores it", "options": [{"label": "Merge", "does": "The bot merges it", "merges": "yes"}], "recommend": {"option": 1, "why": "Checks pass"}}'
+}
+
+case_screenshot_description_missing() {
+    rejects_judgment shotmissing "screenshots: missing a description for $VIS_GALLERY" \
+        "$(pick_entry 4643 true 1 "\"screenshots\": {\"$VIS_PNG\": \"Control panel with the new button\"}")"
+}
+
+case_screenshot_description_stale_key() {
+    rejects_judgment shotstale 'no such visual link on the card: https://a-jay85.github.io/IBL5/pr-4642/gone.png' \
+        "$(pick_entry 4643 true 1 "${SHOTS%\}}, \"https://a-jay85.github.io/IBL5/pr-4642/gone.png\": \"A page that is not on the card\"}")"
+}
+
+case_png_renders_inline_image() {
+    local doc
+    renders_judgment shotpng "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/shotpng.html")"
+    has "<img src=\"$VIS_PNG\" alt=\"League control panel with the new Pick button\"" "$doc" "png image" || return 1
+    has 'loading="lazy"' "$doc" "lazy image"
+}
+
+case_gallery_anchor_png_stays_link() {
+    local doc
+    renders_judgment shotgallery "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/shotgallery.html")"
+    has "<a href=\"$VIS_GALLERY\">Screenshot 1</a>: Gallery view of the league control panel" "$doc" "gallery link" || return 1
+    lacks "<img src=\"$VIS_GALLERY" "$doc" "gallery anchor"
+}
+
+case_ui_ready_not_bare_check() {
+    local doc bot
+    renders_judgment uiready "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/uiready.html")"
+    bot="$(cell c-bot "$(line_of pr 4643 "$doc")")" || return 1
+    has 'READY on code only' "$bot" "4643 bot cell" || return 1
+    lacks '✅' "$bot" "4643 bot cell"
+}
+
+case_non_ui_ready_stays_fine() {
+    local bot
+    need_main || return 1
+    bot="$(cell c-bot "$(line_of pr 4241)")" || return 1
+    has '✅' "$bot" "4241 bot cell" || return 1
+    lacks 'READY on code only' "$bot" "4241 bot cell"
+}
+
+case_failing_tests_under_blockers() {
+    local doc card
+    renders_judgment failtests "$(pick_entry 4642 true 2 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/failtests.html")"
+    card="$(line_of card 4642 "$doc")" || return 1
+    has '❌ E2E Tests: login redirect works' "$card" "4642 card" || return 1
+    has '❌ Visual Regression: no report' "$card" "4642 card"
+}
+
+case_card_without_failing_tests_renders() {
+    local card
+    need_main || return 1
+    card="$(line_of card 4255)" || return 1
+    has 'Failing checks: Meta checks, ShellCheck' "$card" "4255 card" || return 1
+    lacks '❌ ' "$card" "4255 card"
+}
+
+case_held_row_fix_first_renders() {
+    local card
+    need_main || return 1
+    card="$(line_of card 4261)" || return 1
+    has 'fix-first (PHPUnit)' "$card" "4261 card"
 }
 
 case_judgment_rejects_unknown_key() {
@@ -688,8 +827,14 @@ CASES=(
     pr_number_and_title_split card_summary_says_more card_body_click_closes
     merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
-    held_pr_missing_from_judgment_shown held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
+    held_pr_missing_from_judgment_shown held_missing_shot_not_described held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
     judgment_rejects_hold_code
+    replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
+    options_require_merges merges_must_be_bool
+    screenshot_description_missing screenshot_description_stale_key
+    png_renders_inline_image gallery_anchor_png_stays_link
+    ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
+    card_without_failing_tests_renders held_row_fix_first_renders
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept

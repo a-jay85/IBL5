@@ -41,7 +41,7 @@ EngineShadow -> EngineBundle EngineRunner League
 Extension -> BasketballStats Discord FreeAgency Player Repositories Security Team
 FranchiseHistory -> League Security UI
 FranchiseRecordBook -> BasketballStats League Player Security UI
-FreeAgency -> Auth Database Discord EventLog Http League Player Repositories Season Security Team Trading UI
+FreeAgency -> Auth BasketballStats Database Discord EventLog Http League Player Repositories Season Security Team Trading UI
 FreeAgencyPreview -> Player Repositories Security UI
 GMContactList -> League Security UI
 GameBoxscore -> League Player Security UI

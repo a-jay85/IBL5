@@ -30,6 +30,9 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderFlashMessage($resultMessage, $resultSuccess)) ?>
     <?= HtmlSanitizer::trusted($this->renderLeagueSwitcher($leagueConfig, $currentLeague)) ?>
 
+<?php if ($currentLeague === 'ibl'): ?>
+    <div class="lcp-control-row"><a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a></div>
+<?php endif; ?>
     <form action="modules.php?name=LeagueControlPanel" method="POST">
         <input type="hidden" name="current_phase" value="<?= HtmlSanitizer::e($panelData['phase']) ?>">
         <?= \Security\CsrfGuard::generateToken('lcp_update_all') ?>

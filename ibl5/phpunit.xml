@@ -271,6 +271,9 @@
         <testsuite name="LeagueControlPanel Module Tests">
             <directory>tests/LeagueControlPanel</directory>
         </testsuite>
+        <testsuite name="OffseasonChecklist Module Tests">
+            <directory>tests/OffseasonChecklist</directory>
+        </testsuite>
         <testsuite name="Updater Module Tests">
             <directory>tests/Updater</directory>
         </testsuite>

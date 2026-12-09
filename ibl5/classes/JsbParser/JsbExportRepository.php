@@ -123,12 +123,16 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
         $rows = $this->fetchAll(
             'SELECT t.tradeofferid, t.itemid, t.itemtype,
                     t.trade_from, t.trade_to, t.created_at,
-                    dp.year AS pick_year, dp.round AS pick_round, dp.teampick_teamid AS pick_teamid
+                    COALESCE(dp.year, dph.year) AS pick_year,
+                    COALESCE(dp.round, dph.round) AS pick_round,
+                    COALESCE(dp.teampick_teamid, dph.teampick_teamid) AS pick_teamid
              FROM `ibl_trade_info` t
              LEFT JOIN `ibl_draft_picks` dp ON t.itemtype = ? AND dp.pickid = t.itemid
+             LEFT JOIN `ibl_draft_picks_history` dph ON t.itemtype = ? AND dp.pickid IS NULL AND dph.pickid = t.itemid
              WHERE t.approval = ? AND t.created_at >= ?
              ORDER BY t.tradeofferid, t.id',
-            'sss',
+            'ssss',
+            \Trading\TradeItemType::DraftPick->value,
             \Trading\TradeItemType::DraftPick->value,
             'completed',
             $seasonStartDate,

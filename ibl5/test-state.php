@@ -151,6 +151,7 @@ $knownActions = [
     'set-draft-pick-notes',
     'set-eoy-votes',
     'set-leaders-htm',
+    'set-offseason-step-log',
     'set-player-name',
     'shadow-log',
 ];
@@ -546,7 +547,7 @@ if ($method === 'DELETE' && $action === 'set-award') {
     $year = (int)($_GET['year'] ?? 0);
     $award = (string)($_GET['award'] ?? '');
     $present = (int)($_GET['present'] ?? -1);
-    $allowedAwards = ['Most Valuable Player (1st)', 'IBL Finals MVP'];
+    $allowedAwards = ['Most Valuable Player (1st)', 'IBL Finals MVP', 'IBL Champion'];
     if ($year < 1900 || $year > 2200 || !in_array($award, $allowedAwards, true) || ($present !== 0 && $present !== 1)) {
         http_response_code(400);
         echo json_encode(['error' => 'set-award requires valid year, allowed award name, and present=0|1']);
@@ -565,6 +566,34 @@ if ($method === 'DELETE' && $action === 'set-award') {
         $stmt->close();
     }
     echo json_encode(['award' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-offseason-step-log&year=N&present=1|0 — insert or remove a
+// champion_award row in ibl_offseason_step_log for E2E testing of the Offseason
+// Checklist "last run" cell. The row carries the '__e2e_test' summary sentinel
+// so present=0 removes only rows this harness inserted.
+if ($method === 'DELETE' && $action === 'set-offseason-step-log') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = (int)($_GET['present'] ?? -1);
+    if ($year < 1900 || $year > 2200 || ($present !== 0 && $present !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-offseason-step-log requires valid year and present=0|1']);
+        $db->close();
+        exit;
+    }
+    if ($present === 1) {
+        $stmt = $db->prepare("INSERT INTO ibl_offseason_step_log (step_key, season_year, actor, summary) VALUES ('champion_award', ?, NULL, '__e2e_test')");
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $stmt->close();
+    } else {
+        $stmt = $db->prepare("DELETE FROM ibl_offseason_step_log WHERE summary = '__e2e_test'");
+        $stmt->execute();
+        $stmt->close();
+    }
+    echo json_encode(['step_log' => $present === 1 ? 'inserted' : 'removed']);
     $db->close();
     exit;
 }

@@ -213,6 +213,49 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         self::assertNull($rows[1]['pick_teamid']);
     }
 
+    public function testGetCompletedTradeItemsFallsBackToPickHistoryRow(): void
+    {
+        $historyPickId = 990000001;
+        $this->insertRow('ibl_draft_picks_history', [
+            'pickid' => $historyPickId,
+            'ownerofpick' => 'Team K',
+            'owner_teamid' => 2,
+            'teampick' => 'Team M',
+            'teampick_teamid' => 5,
+            'year' => 2009,
+            'round' => 2,
+        ]);
+        $offerId = $this->insertTradeOfferRow();
+        $this->insertTradeInfoRow($offerId, $historyPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed');
+
+        $rows = array_values(array_filter(
+            $this->repo->getCompletedTradeItems('2020-01-01'),
+            static fn (array $row): bool => $row['tradeofferid'] === $offerId,
+        ));
+
+        self::assertCount(1, $rows);
+        self::assertSame(2009, $rows[0]['pick_year']);
+        self::assertSame(2, $rows[0]['pick_round']);
+        self::assertSame(5, $rows[0]['pick_teamid']);
+    }
+
+    public function testGetCompletedTradeItemsReturnsNullPickFieldsWhenPickInNeitherTable(): void
+    {
+        $missingPickId = 990000002;
+        $offerId = $this->insertTradeOfferRow();
+        $this->insertTradeInfoRow($offerId, $missingPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed');
+
+        $rows = array_values(array_filter(
+            $this->repo->getCompletedTradeItems('2020-01-01'),
+            static fn (array $row): bool => $row['tradeofferid'] === $offerId,
+        ));
+
+        self::assertCount(1, $rows);
+        self::assertNull($rows[0]['pick_year']);
+        self::assertNull($rows[0]['pick_round']);
+        self::assertNull($rows[0]['pick_teamid']);
+    }
+
     // ── getAllPlayerDepthCharts ──────────────────────────────────
 
     public function testGetAllPlayerDepthChartsReturnsDcColumnsKeyedByPid(): void

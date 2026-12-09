@@ -595,7 +595,6 @@ def test_validate_rejects_doctored_docs_blame(tmp_path):
 
 
 def test_validate_floor_rejects_short_shell_count(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(re_, "CATEGORY_FLOOR", {"shell": 2})
     monkeypatch.setattr(re_, "validate_git", lambda *a, **kw: [])
     shell = {"id": "s1", "kind": "bug", "status": "confirmed", "pr": 40, "commit": "a" * 40,
              "fix_pr": 41, "fix_commit": "b" * 40,

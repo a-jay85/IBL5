@@ -177,7 +177,7 @@ class DraftRepositoryTest extends TestCase
         $this->mockDb->setMockData([$draftClassData]);
         $this->mockDb->setReturnTrue(true);
         
-        $result = $this->repository->createPlayerFromDraftClass('John Doe', 'Chicago Bulls');
+        $result = $this->repository->createPlayerFromDraftClass('John Doe', 'Chicago Bulls', 2008, 1, 5);
         
         $this->assertTrue($result);
         $queries = $this->mockDb->getExecutedQueries();
@@ -204,7 +204,7 @@ class DraftRepositoryTest extends TestCase
         $stubNoTeam->method('getTidFromTeamname')->willReturn(null);
         $repository = new DraftRepository($this->mockDb, $stubNoTeam);
 
-        $result = $repository->createPlayerFromDraftClass('John Doe', 'Nonexistent Team');
+        $result = $repository->createPlayerFromDraftClass('John Doe', 'Nonexistent Team', 2008, 1, 5);
 
         $this->assertFalse($result);
     }
@@ -232,7 +232,7 @@ class DraftRepositoryTest extends TestCase
         $this->mockDb->setMockData([$draftClassData]);
         $this->mockDb->setReturnTrue(true);
 
-        $result = $this->repository->createPlayerFromDraftClass("D'Angelo Russell", 'LA Lakers');
+        $result = $this->repository->createPlayerFromDraftClass("D'Angelo Russell", 'LA Lakers', 2008, 1, 5);
 
         $this->assertTrue($result);
         $queries = $this->mockDb->getExecutedQueries();
@@ -274,7 +274,7 @@ class DraftRepositoryTest extends TestCase
         $this->mockDb->setMockData([$draftClassData]);
         $this->mockDb->setReturnTrue(true);
         
-        $result = $this->repository->createPlayerFromDraftClass($longName, 'Chicago Bulls');
+        $result = $this->repository->createPlayerFromDraftClass($longName, 'Chicago Bulls', 2008, 1, 5);
 
         $this->assertTrue($result);
         
@@ -302,7 +302,7 @@ class DraftRepositoryTest extends TestCase
         $this->mockDb->setMockData([]);
         $this->mockDb->setNumRows(0);
 
-        $result = $this->repository->createPlayerFromDraftClass('Unknown Player', 'Chicago Bulls');
+        $result = $this->repository->createPlayerFromDraftClass('Unknown Player', 'Chicago Bulls', 2008, 1, 5);
 
         // Should return false when player not found in draft class
         $this->assertFalse($result);

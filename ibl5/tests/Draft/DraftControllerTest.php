@@ -10,6 +10,7 @@ use Draft\DraftProcessor;
 use Draft\DraftRepository;
 use Draft\DraftValidator;
 use Draft\DraftView;
+use Draft\Contracts\DraftRepositoryInterface;
 use Draft\Contracts\DraftServiceInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Security\CsrfGuard;
@@ -187,6 +188,38 @@ class DraftControllerTest extends TestCase
             null,
             $this->authedNukeCompat()
         );
+    }
+
+    // ============================================
+    // DRAFT SLOT PASSED TO PLAYER CREATION
+    // ============================================
+
+    /** The placeholder row gets the season's endingYear (2025), not beginningYear (2024), plus round and pick. */
+    public function testProcessDraftSelectionPassesDraftSlotToPlayerCreation(): void
+    {
+        $mockRepository = $this->createMock(DraftRepositoryInterface::class);
+        $mockRepository->method('getCurrentDraftSelection')->willReturn(null);
+        $mockRepository->method('isPlayerAlreadyDrafted')->willReturn(false);
+        $mockRepository->method('updateDraftTable')->willReturn(true);
+        $mockRepository->method('updateRookieTable')->willReturn(true);
+        $mockRepository->method('getCurrentDraftPick')->willReturn(null);
+        $mockRepository->expects($this->once())
+            ->method('createPlayerFromDraftClass')
+            ->with('Some Prospect', 'Metros', 2025, 2, 7)
+            ->willReturn(true);
+
+        $controller = new DraftController(
+            $this->mockDb,
+            $this->mockCommonRepository,
+            $this->mockSeason,
+            $this->validator,
+            $mockRepository,
+            $this->processor,
+            $this->view,
+            $this->stubService
+        );
+
+        $controller->handleDraftSelection('Metros', 'Some Prospect', 2, 7);
     }
 
     // ============================================

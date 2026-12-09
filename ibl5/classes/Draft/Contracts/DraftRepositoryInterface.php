@@ -146,8 +146,13 @@ interface DraftRepositoryInterface
      *  - od/dd/pd/td -> od/dd/pd/td (defensive ratings)
      *  - age, sta, talent, skill, intangibles -> age, sta, talent, skill, intangibles
      *
+     * Also sets draftedby and draftedbycurrentname to the drafting team's name.
+     *
      * @param string $playerName The name of the drafted player (from `ibl_draft_class`)
      * @param string $teamName The name of the team that drafted the player
+     * @param int $draftYear Season ending year of the draft (written to ibl_plr.draftyear)
+     * @param int $draftRound Draft round (ibl_plr.draftround)
+     * @param int $draftPick Pick number within the round (ibl_plr.draftpickno)
      * @return bool True if player created successfully, false otherwise
      *
      * IMPORTANT BEHAVIORS:
@@ -168,11 +173,11 @@ interface DraftRepositoryInterface
      *  - Requires player to exist in ibl_draft_class (retrieves ratings)
      *
      * Examples:
-     *  $success = $repo->createPlayerFromDraftClass('John Smith', 'New York');
+     *  $success = $repo->createPlayerFromDraftClass('John Smith', 'New York', 2008, 1, 5);
      *  // Creates row in ibl_plr with PID 90001 (or next available)
      *  // Returns true on success, false if team/player not found
      */
-    public function createPlayerFromDraftClass(string $playerName, string $teamName): bool;
+    public function createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool;
 
     /**
      * Check if a player has already been drafted

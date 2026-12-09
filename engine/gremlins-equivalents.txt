@@ -4,3 +4,10 @@
 # (12+ non-whitespace chars). The checker's excludes mode enforces it; a full
 # run fails any line whose mutant no longer survives.
 # Baseline 2026-12-08, Gremlins v0.8.0: validate 148/56/4/1, rng 24/2/0/0, calibrate 193/71/43/341 (K/L/NC/TO)
+internal/validate/aggregate.go:187:21 CONDITIONALS_BOUNDARY # when both sample slices have equal length, n already equals len(visSamples), so reassigning it changes nothing
+internal/validate/compare.go:149:49 CONDITIONALS_BOUNDARY # when rel equals tol, assigning tol = rel leaves tol unchanged
+internal/validate/compare.go:166:49 CONDITIONALS_BOUNDARY # same as compare.go:149:49 in toleranceFor; rel equal to tol leaves tol unchanged
+internal/validate/leaders.go:155:18 CONDITIONALS_BOUNDARY # ScoPoints is never negative, so a zero team total gives share 0/0 = NaN and NaN > 0.60 is false
+internal/validate/leaders.go:211:57 CONDITIONALS_BOUNDARY # the sort comparator only reorders equal values, and equal values get the same average rank
+internal/validate/leaders.go:288:11 CONDITIONALS_BOUNDARY # an accumulator exists only after gp++ ran, so gp is at least 1 and gp > 0 equals gp >= 0
+internal/validate/leaders.go:291:11 CONDITIONALS_BOUNDARY # when avg equals maxAvg, assigning maxAvg = avg leaves maxAvg unchanged

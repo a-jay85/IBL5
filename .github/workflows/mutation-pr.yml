@@ -256,7 +256,9 @@ jobs:
   gremlins-pr:
     name: Gremlins Go (per-PR diff)
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Full mode (a PR that edits the allowlist, engine/Makefile or bin/check-gremlins)
+    # runs all of calibrate, which took past 17 min on a 4-core runner (PR #4643).
+    timeout-minutes: 45
 
     steps:
     - name: Checkout code
@@ -273,7 +275,7 @@ jobs:
       env:
         BASE_REF: ${{ github.base_ref }}
       run: |
-        git diff -U0 "origin/${BASE_REF}...HEAD" -- engine bin/check-gremlins \
+        git diff -U0 --no-renames "origin/${BASE_REF}...HEAD" -- engine bin/check-gremlins \
           | bin/check-gremlins scope | tee -a "$GITHUB_OUTPUT"
 
     - name: Setup Go

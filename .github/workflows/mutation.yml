@@ -332,7 +332,11 @@ jobs:
   gremlins-full:
     name: Gremlins Go (weekly full)
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # Weekly or by hand only. Without this, every PR label event starts a full run.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # calibrate alone ran past 17 min on a 4-core runner (PR #4643), most of it
+    # in TIMED OUT mutants, so 30 min was too tight.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Go

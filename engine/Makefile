@@ -1,6 +1,8 @@
 # JSB native simulation engine — build/test targets.
 # Lives here (not in repo-root bin/) so the engine toolchain is self-contained
 # and does not add a bin/* script that would trip the ADR decision-trigger gate.
+# Exception: the mutation targets call ../bin/check-gremlins, the shared Gremlins
+# gate that CI also runs (engine Gremlins ADR).
 #
 # These targets mirror the gates in .github/workflows/engine.yml so that
 # `make fmt-check lint cover` locally reproduces what CI enforces.
@@ -111,7 +113,7 @@ mutation-diff:
 	$(if $(strip $(GREMLINS_BASE)),,$(error GREMLINS_BASE is required (e.g. GREMLINS_BASE=origin/master)))
 	@$(MAKE) --no-print-directory gremlins-install
 	@mkdir -p $(GREMLINS_OUT)
-	git diff -U0 $(GREMLINS_BASE)...HEAD -- . ../bin/check-gremlins > $(GREMLINS_OUT)/pr.diff
+	git diff -U0 --no-renames $(GREMLINS_BASE)...HEAD -- . ../bin/check-gremlins > $(GREMLINS_OUT)/pr.diff
 	set -e; for p in $(GREMLINS_PKGS); do \
 	  $(GREMLINS_ENV) $(GREMLINS) unleash --dry-run -o $(GREMLINS_OUT)/dry-$$p.json ./internal/$$p; \
 	  $(GREMLINS_ENV) $(GREMLINS) unleash $(GREMLINS_FLAGS) --diff $(GREMLINS_BASE) -o $(GREMLINS_OUT)/diff-$$p.json ./internal/$$p; \

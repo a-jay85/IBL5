@@ -963,6 +963,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bin/check-composite-contracts
       - name: Check Gremlins exclusions
+        if: ${{ !cancelled() }}
         run: bin/check-gremlins excludes && bin/check-gremlins --self-test
       # ambient-env-fallback: a default chain that reads REPO after REPO_DIR lets an
       # undocumented exported var pick the target (backlog#1610, PR #3350).

@@ -132,7 +132,9 @@ def check_report(mode, reports, dry_reports, added, entries):
         for k in stale:
             errors.append(f"STALE {k[0]}:{k[1]}:{k[2]} {k[3]}: no longer survives, delete the line")
     if mode == "diff" and added:
-        seen = {m[:4] for m in mutants}
+        # Gremlins --diff lists every mutant and marks the ones outside the diff
+        # SKIPPED, so only a mutant it actually ran counts as seen.
+        seen = {m[:4] for m in mutants if m[4] not in ("SKIPPED", "RUNNABLE")}
         for rep in dry_reports:
             for file, line, col, typ, _ in rep:
                 key = (file, line, col, typ)
@@ -203,6 +205,12 @@ SELF_TESTS = {
     "diff_join_missing_fails": lambda: _has(
         check_report("diff", [[]], [[_m("RUNNABLE")]], added_lines(_DIFF), {}), "MISSED "
     ),
+    "diff_skipped_on_added_line_fails": lambda: _has(
+        check_report("diff", [[_m("SKIPPED")]], [[_m("RUNNABLE")]], added_lines(_DIFF), {}), "MISSED "
+    ),
+    "diff_killed_on_added_line_passes": lambda: check_report(
+        "diff", [[_m("KILLED"), _m("SKIPPED", line=1)]], [[_m("RUNNABLE"), _m("RUNNABLE", line=1)]], added_lines(_DIFF), {}
+    ) == [],
     "diff_test_only_zero_passes": lambda: check_report(
         "diff",
         [[]],

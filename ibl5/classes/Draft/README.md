@@ -1,6 +1,6 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-10-21
+last_verified: 2026-12-08
 ---
 
 # Draft Module Architecture
@@ -57,7 +57,7 @@ Draft Module (Interface-Driven Architecture)
 getCurrentDraftSelection(int $draftYear, int $draftRound, int $draftPick): ?string
 updateDraftTable(string $playerName, string $date, int $draftYear, int $draftRound, int $draftPick): bool  // writes only when the slot's player is ''
 updateRookieTable(string $playerName, string $teamName): bool
-createPlayerFromDraftClass(string $playerName, string $teamName): bool
+createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
 isPlayerAlreadyDrafted(string $playerName): bool
 getAllDraftClassPlayers(): array
 getCurrentDraftPick(): ?array

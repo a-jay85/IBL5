@@ -15,7 +15,7 @@ Scope: how to build, test, and cite sources when working in `engine/`. This is *
   `.github/workflows/engine.yml` pins **two independent things**: the GitHub Action
   (`golangci/golangci-lint-action@ba0d7d2… # v9.3.0`) and, separately, the linter binary it
   runs (`with: version: v2.12.2`). The one to install locally is the **binary** pin, `v2.12.2`.
-- `make cover` enforces `COVER_MIN` (92.6% floor — a ratchet; raise as coverage improves, never lower).
+- `make cover` enforces `COVER_MIN` at a 92.6% floor. The floor is a ratchet: raise it as coverage improves, never lower it.
 - `make mutation` runs Gremlins on validate, rng and calibrate and gates it with `bin/check-gremlins` (ADR-0331).
 - `make golden-update` (`go test ./internal/sim -run Golden -update`) regenerates the golden-master snapshot **only after an intentional output change**.
 

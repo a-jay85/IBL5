@@ -27,7 +27,8 @@ def norm(path):
 #                             [--dry-run PATH ...] REPORT...
 #       Fail on any LIVED or NOT COVERED mutant the allowlist does not name.
 #   bin/check-gremlins --self-test[=CASE]
-# Exit 0 = clean, 1 = findings, 2 = usage error (argparse).
+# Exit 0 = clean, 1 = findings, 2 = usage error (argparse), 3 = internal error
+# (a crash must never pass for the findings a caller tests with `test $? -eq 1`).
 
 
 def parse_allowlist(lines):
@@ -86,7 +87,7 @@ def scope(diff_text):
         m = SCOPE_RE.match(path)
         if m:
             found.add(m.group(1))
-    pkgs = list(ALL_PKGS) if full else [p for p in ALL_PKGS if p in found]
+    pkgs = list(ALL_PKGS) if full else sorted(found, key=ALL_PKGS.index)
     skip = not (pkgs or full)
     print(f"skip={'true' if skip else 'false'}")
     print(f"mode={'full' if full else 'diff'}")
@@ -259,4 +260,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        rc = main()
+    except Exception:  # noqa: BLE001 - any crash is an internal error, not a finding
+        import traceback
+        traceback.print_exc()
+        rc = 3
+    sys.exit(rc)

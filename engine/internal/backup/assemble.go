@@ -314,29 +314,30 @@ func computeNonMatchedTerm(p PlrPlayer, lp nonMatchedLeagueParams) float64 {
 	return (a48 - lp.Prod48) - b + c
 }
 
-// computeLeagueAST48ByPos assembles the league AST-per-48-min mean per lineup
+// computeLeagueAST48ByPos assembles the league AST-per-48-min rate per lineup
 // position (index 1-5 = PG/SG/SF/PF/C; index 0 unused/self-slot), the Phase 3
-// MATCHED-term baseline leagueAST48[pos] (matchup.go, RE §5 +0xDC8). Same
-// qualifying population as computeLeagueBlk48: RecordIndex ≤ leagueShotBaseline
-// MaxRecordIndex, non-empty Name, RealLifeMIN > 2×RealLifeGP. A bucket with no
-// qualifying players stays 0 (graceful degrade — matched term reduces to
-// DefAST48·0.8·fatigue).
+// MATCHED-term baseline leagueAST48[pos] (matchup.go, RE §5 +0xDC8). It buckets
+// the J18 population (j18Eligible, RealLifeMIN > 0) by the .plr position
+// string, the same buckets computeLeaguePosTwoPtPct uses, and takes the pooled
+// ratio ΣAST / ΣMIN × 48 per bucket. The pl-0016 capture's league_ast48 table
+// matches these string buckets bit for bit; the depth-chart buckets and the
+// per-player mean do not. A bucket with no qualifying players stays 0
+// (graceful degrade — matched term reduces to DefAST48·0.8·fatigue).
 func computeLeagueAST48ByPos(players []PlrPlayer) [6]float64 {
-	var sum [6]float64
-	var n [6]int
+	var ast, min [6]float64
 	for _, p := range players {
-		if j18Eligible(p) && p.RealLifeMIN > 0 {
-			pos := primaryDepthPos(p) // 1..5 from PGDepth==1 → 1, …, CDepth==1 → 5
-			if pos >= 1 && pos <= 5 {
-				sum[pos] += float64(p.RealLifeAST) / float64(p.RealLifeMIN) * 48.0
-				n[pos]++
-			}
+		if !j18Eligible(p) || p.RealLifeMIN <= 0 {
+			continue
+		}
+		if pos := leaguePosIndex[strings.TrimSpace(p.Pos)]; pos >= 1 {
+			ast[pos] += float64(p.RealLifeAST)
+			min[pos] += float64(p.RealLifeMIN)
 		}
 	}
 	var out [6]float64
 	for i := 1; i <= 5; i++ {
-		if n[i] > 0 {
-			out[i] = sum[i] / float64(n[i])
+		if min[i] > 0 {
+			out[i] = ast[i] / min[i] * 48.0
 		}
 	}
 	return out
@@ -374,33 +375,6 @@ func computeLeaguePosTwoPtPct(players []PlrPlayer) [6]float64 {
 		}
 	}
 	return out
-}
-
-// primaryDepthPos returns the position slot whose depth-chart rank is the
-// starter (PGDepth==1→1, SGDepth==1→2, SFDepth==1→3, PFDepth==1→4, CDepth==1→5);
-// when none is exactly 1 (bench player), it picks the slot with the lowest
-// depth value (best rank), ties broken by position order PG→C. This buckets
-// each real player into exactly one primary position, matching how the
-// matched term indexes leagueAST48[pos] by the ball-handler's covered slot.
-func primaryDepthPos(p PlrPlayer) int {
-	depths := [6]int{0, p.PGDepth, p.SGDepth, p.SFDepth, p.PFDepth, p.CDepth}
-	for i := 1; i <= 5; i++ {
-		if depths[i] == 1 {
-			return i
-		}
-	}
-	best := 0
-	bestDepth := 0
-	for i := 1; i <= 5; i++ {
-		if depths[i] <= 0 {
-			continue
-		}
-		if best == 0 || depths[i] < bestDepth {
-			best = i
-			bestDepth = depths[i]
-		}
-	}
-	return best
 }
 
 // AssembleOptions carries the bundle-level metadata the backup files do not
@@ -497,9 +471,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		rosterTeams[p.TeamID] = true
 		bp := toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams)
 		if c, ok := firstPass(p, leagueRate48); ok {
-			bp.D64 = int(c.D64)
-			bp.Composites = true
-			bp.D70, bp.DB8, bp.D78, bp.D90 = c.D70, c.DB8, c.D78, c.D90
+			applyFirstPass(&bp, c)
 		}
 		bundlePlayers = append(bundlePlayers, bp)
 		ra := rates[p.TeamID]
@@ -612,6 +584,17 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 	}
 	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
 	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
+}
+
+// applyFirstPass copies the first-pass block fields the sim reads onto the
+// bundle player. DefAST48 is the block's +0xDC8, the projected AST/MIN×48 that
+// the matched matchupQuality term reads (pl-0016's fdc8 matches it bit for
+// bit); it replaces the raw AST/MIN×48 toBundlePlayer set.
+func applyFirstPass(bp *bundle.Player, c seasonComposites) {
+	bp.D64 = int(c.D64)
+	bp.Composites = true
+	bp.D70, bp.DB8, bp.D78, bp.D90 = c.D70, c.DB8, c.D78, c.D90
+	bp.DefAST48 = c.DC8
 }
 
 // usageDE0 returns each player's +0xDE0 turnover rate after the usage shrink

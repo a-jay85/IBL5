@@ -791,34 +791,37 @@ func TestDefAST48_StandIn_NoRealLife(t *testing.T) {
 	}
 }
 
-// TestComputeLeagueAST48ByPos (P3c): per-bucket mean AST48 over the qualifying
-// population, and an all-zero result for buckets/populations with no
-// qualifying players.
+// TestComputeLeagueAST48ByPos (P3c): each bucket is the pooled ΣAST/ΣMIN×48 of
+// the qualifying players whose .plr position string names it, and a bucket with
+// no qualifying players is 0.
 func TestComputeLeagueAST48ByPos(t *testing.T) {
 	players := []PlrPlayer{
-		// PG bucket (index 1): two qualifying players -> mean (9.6+24.0)/2 = 16.8.
-		{RecordIndex: 1, Name: "A", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 100},
-		{RecordIndex: 2, Name: "B", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 1000, RealLifeAST: 500},
-		// SG bucket (index 2): one qualifying player -> mean 12.0.
-		{RecordIndex: 3, Name: "C", SGDepth: 1, RealLifeGP: 5, RealLifeMIN: 200, RealLifeAST: 50},
+		// PG bucket (index 1): two qualifying players -> (100+500)/(500+1000)×48 = 19.2.
+		{RecordIndex: 1, Name: "A", Pos: "PG", SGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 100},
+		{RecordIndex: 2, Name: "B", Pos: " PG ", RealLifeGP: 10, RealLifeMIN: 1000, RealLifeAST: 500},
+		// SG bucket (index 2): one qualifying player -> 12.0. Its depth chart says PG.
+		{RecordIndex: 3, Name: "C", Pos: "SG", PGDepth: 1, RealLifeGP: 5, RealLifeMIN: 200, RealLifeAST: 50},
 		// Non-qualifying: MIN not > 2×GP (boundary, strict >) — excluded.
-		{RecordIndex: 4, Name: "D", PGDepth: 1, RealLifeGP: 100, RealLifeMIN: 200, RealLifeAST: 999},
+		{RecordIndex: 4, Name: "D", Pos: "PG", RealLifeGP: 100, RealLifeMIN: 200, RealLifeAST: 999},
 		// Empty name: excluded despite otherwise-qualifying stats.
-		{RecordIndex: 5, Name: "", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		{RecordIndex: 5, Name: "", Pos: "PG", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
 		// RecordIndex beyond the scan boundary: excluded.
-		{RecordIndex: 960, Name: "F", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		{RecordIndex: 960, Name: "F", Pos: "PG", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		// Unknown position string: no bucket.
+		{RecordIndex: 6, Name: "G", Pos: "G", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
 	}
 	got := computeLeagueAST48ByPos(players)
-	wantPG := (100.0/500.0*48.0 + 500.0/1000.0*48.0) / 2.0
+	astPG, minPG := 600.0, 1500.0 // runtime float64 math, the same rounding as the builder
+	wantPG := astPG / minPG * 48.0
 	wantSG := 50.0 / 200.0 * 48.0
-	if math.Abs(got[1]-wantPG) > 1e-9 {
+	if got[1] != wantPG {
 		t.Errorf("PG bucket = %v, want %v", got[1], wantPG)
 	}
-	if math.Abs(got[2]-wantSG) > 1e-9 {
+	if got[2] != wantSG {
 		t.Errorf("SG bucket = %v, want %v", got[2], wantSG)
 	}
-	// SF/PF/C buckets have no qualifying players -> 0.
-	if got[3] != 0 || got[4] != 0 || got[5] != 0 {
+	// Index 0 and the SF/PF/C buckets have no qualifying players -> 0.
+	if got[0] != 0 || got[3] != 0 || got[4] != 0 || got[5] != 0 {
 		t.Errorf("empty buckets = %+v, want all zero", got)
 	}
 

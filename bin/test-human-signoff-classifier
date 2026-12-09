@@ -167,6 +167,17 @@ hs_t_same "trigger-wf: only one job declares concurrency" "$(grep -c '^    concu
 if hs_wf_job_group "$HS_T_WF" mark-pending > /dev/null; then h_fail "trigger-wf: mark-pending has no group"; else h_pass "trigger-wf: mark-pending has no group"; fi
 want "trigger-wf: post-status skips a cancelled evaluate" "$HS_T_POST" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != ''"
 want "trigger-wf: needs-a-human-label skips a cancelled evaluate" "$HS_T_LABEL" "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != ''"
+# The eval step's no-open-PR branch holds. A closed-PR skip never reaches it.
+hs_t_same "eval: one no-open-PR branch" "$(grep -cF 'No open PR into master for' "$HS_T_WF")" 1
+hs_t_same "eval: the no-open-PR branch holds" "$(grep -A1 -F 'No open PR into master for' "$HS_T_WF" | sed -n '2s/^ *//p')" 'echo "verdict=hold" >> "$GITHUB_OUTPUT"'
+HS_T_MP=$(hs_wf_job "$HS_T_WF" mark-pending)
+want "trigger-wf: pending post skips a closed PR" "$HS_T_MP" "if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')"
+hs_t_same "trigger-wf: checkout, closed read, then pending post" "$(awk '/- name: Checkout master \(trusted classifier lib\)$/{k=NR} /- name: Read whether the head belongs only to a closed PR$/{c=NR} /- name: Post pending so an older verdict/{p=NR} END{print (k && c && p && k < c && c < p) ? "ordered" : "unordered"}' <<< "$HS_T_MP")" ordered
+want "trigger-wf: mark-pending publishes closed" "$HS_T_MP" 'closed: ${{ steps.closed.outputs.closed }}'
+want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}"
+want "trigger-wf: post-status skips a closed PR" "$HS_T_POST" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
+want "trigger-wf: needs-a-human-label needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
+want "trigger-wf: fingerprint needs a finished evaluate" "$(hs_wf_job "$HS_T_WF" human-approved-fingerprint)" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
 
 # mark-pending's read step: the run: script taken from the yml, run with a fake gh and sleep.
 HS_T_BODY=$(sed -n '/^      - name: Read the trigger event from the stub run$/,/^  human-signoff:$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_T_BODY=''
@@ -191,15 +202,53 @@ hs_t_step() {
         PAYLOAD_TITLE="$HS_T_PRT" bash -e -c "$HS_T_BODY" > /dev/null 2>&1 || echo "step-failed"
     tr '\n' ' ' < "$HS_T_FAKE/out"
 }
+# mark-pending's closed read: the run: script taken from the yml, same fake gh and fixtures.
+HS_C_BODY=$(sed -n '/^      - name: Read whether the head belongs only to a closed PR$/,/^      - name: Post pending so an older verdict on this head stops counting$/p' "$HS_T_WF" | sed -n '/^        run: |$/,$s/^          //p') || HS_C_BODY=''
+hs_t_same "closed-step: run body found" "$([ -n "$HS_C_BODY" ] && echo found)" found
+# hs_c_step: run the closed read once; prints its GITHUB_OUTPUT lines joined by spaces.
+hs_c_step() {
+    : > "$HS_T_FAKE/out"
+    env PATH="$HS_T_FAKE/bin:$PATH" HS_T_FAKE="$HS_T_FAKE" GITHUB_WORKSPACE="$HS_T_FAKE/ws" \
+        GITHUB_OUTPUT="$HS_T_FAKE/out" GH_REPO=o/r HEAD_SHA="$HS_T_SHA" \
+        bash -e -c "$HS_C_BODY" > /dev/null 2>&1 || echo "step-failed"
+    tr '\n' ' ' < "$HS_T_FAKE/out"
+}
 hs_t_run "$HS_T_FAKE/run" "$T_RN"
 jq -n --arg h "$HS_T_SHA" '[{number: 4261, state: "open", head: {sha: $h}, base: {ref: "master"}}]' > "$HS_T_FAKE/pulls"
 hs_t_same "trigger-step: approving run on the current head" "$(hs_t_step)" 'action=labeled event_label=human-approved stale=false '
 printf '[]\n' > "$HS_T_FAKE/pulls"
 hs_t_same "trigger-step: no open PR on the head is stale" "$(hs_t_step)" 'action=labeled event_label=human-approved stale=true '
+jq -n --arg h "$HS_T_SHA" '[{number: 4261, state: "closed", merged_at: "2026-12-09T05:19:28Z", head: {sha: $h}, base: {ref: "master"}}]' > "$HS_T_FAKE/pulls"
+hs_t_same "closed-step: a merged PR on the head skips" "$(hs_c_step)" 'closed=true '
+jq -n --arg h "$HS_T_SHA" '[{number: 4261, state: "open", head: {sha: $h}, base: {ref: "master"}}]' > "$HS_T_FAKE/pulls"
+hs_t_same "closed-step: an open PR on the head does not skip" "$(hs_c_step)" 'closed=false '
+jq -n --arg h "$HS_T_SHA" '[{number: 4261, state: "closed", head: {sha: $h}, base: {ref: "master"}}, {number: 4262, state: "open", head: {sha: $h}, base: {ref: "master"}}]' > "$HS_T_FAKE/pulls"
+hs_t_same "closed-step: a closed PR beside an open master PR does not skip" "$(hs_c_step)" 'closed=false '
+rm -f "$HS_T_FAKE/pulls"
+hs_t_same "closed-step: a failed PR read does not skip" "$(hs_c_step)" 'closed=false '
 rm -f "$HS_T_FAKE/run" "$HS_T_FAKE/pulls"
 hs_t_same "trigger-step: every API call failing is unknown and stale" "$(hs_t_step)" 'action=unknown event_label= stale=true '
 rm -f "$HS_T_FAKE/ws/.hs-base/bin/lib"
 hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=unknown event_label= stale=false '
+hs_t_same "closed-step: a missing master lib does not skip" "$(hs_c_step)" 'closed=false '
+
+# hs_pr_closed: pc_case <name> <expected_rc> <body|FAIL>; the fetcher prints the body or fails.
+PC_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9
+pc_case() {
+    local rc=0
+    LAST_OUT=$(PC_J="$3" bash -c 'set -euo pipefail; source "$1"; pc_fetch() { if [ "$PC_J" = FAIL ]; then return 1; fi; printf "%s" "$PC_J"; }; hs_pr_closed "$2" pc_fetch' _ "$LIB" "$PC_SHA" 2>&1) || rc=$?
+    expect "$1" "$2" "$rc"
+}
+# pc_pr <state> <base> [head]: one commits/<sha>/pulls row.
+pc_pr() { jq -cn --arg s "$1" --arg b "$2" --arg h "${3:-$PC_SHA}" '{number: 4261, state: $s, head: {sha: $h}, base: {ref: $b}}'; }
+pc_case "pr-closed: a merged master PR on the head is closed" 0 "[$(pc_pr closed master)]"
+pc_case "pr-closed: a closed PR beside an open master PR is not closed" 1 "[$(pc_pr closed master),$(pc_pr open master)]"
+pc_case "pr-closed: an open master PR alone is not closed" 1 "[$(pc_pr open master)]"
+pc_case "pr-closed: no PR on the head is not closed" 1 '[]'
+pc_case "pr-closed: a failed read is not closed" 1 FAIL
+pc_case "pr-closed: an error body is not closed" 1 '{"message":"Not Found"}'
+pc_case "pr-closed: a closed PR into another base is not closed" 1 "[$(pc_pr closed develop)]"
+pc_case "pr-closed: a closed PR on another head is not closed" 1 "[$(pc_pr closed master 0000000000000000000000000000000000000000)]"
 
 rm -rf "$HS_T_DIR"
 if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
@@ -1997,8 +2046,8 @@ expect "dangling expression exits 2" 2 "$EV_RC"
 hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
-        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != ''" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
@@ -3697,8 +3746,8 @@ tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'
 tb_mut stub-gets-scope T8 stub 'permissions: {}' 'permissions: write-all'
-tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.mark-pending.outputs.head_sha != '' }}"
-tb_mut pending-any-ref T9 gate "        if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master'${NL}" ''
+tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.mark-pending.outputs.closed != 'true' }}"
+tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')${NL}" "        if: steps.closed.outputs.closed != 'true'${NL}"
 tb_mut gate-skips-pending T10 gate 'needs: mark-pending' 'needs: []'
 tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'
 }

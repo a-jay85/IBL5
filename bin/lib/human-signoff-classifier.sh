@@ -535,6 +535,16 @@ hs_resolve_pr() {
   printf '%s\n' "$n"
 }
 
+# hs_pr_closed <head_sha> <fetch_fn>: fetch_fn <sha> prints GET repos/<repo>/commits/<sha>/pulls.
+# Returns 0 only when the read succeeds, no open master PR has this head, and a closed
+# (merged or not) master PR does. A failed fetch or a body that is not a JSON array returns 1.
+hs_pr_closed() {
+  local sha="$1" fetch="$2" pulls verdict
+  pulls=$("$fetch" "$sha") || return 1
+  verdict=$(printf '%s' "$pulls" | jq -r --arg s "$sha" 'if type != "array" then error("not a PR list") else [.[] | select(.head.sha == $s and .base.ref == "master")] | if any(.[]; .state == "open") then "open" elif length > 0 then "closed" else "none" end end') || return 1
+  [ "$verdict" = closed ]
+}
+
 # hs_status_state <verdict> <gate_red>: the commit-status state for a gate verdict.
 hs_status_state() {
   case "${1:-}" in

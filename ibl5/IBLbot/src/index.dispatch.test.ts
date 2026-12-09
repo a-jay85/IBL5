@@ -20,9 +20,6 @@ vi.mock('./server/express.js', () => ({ startExpressServer: vi.fn() }));
 vi.mock('./interactions/trade-buttons.js', () => ({ handleTradeButton: h.handleTradeButton }));
 vi.mock('./sim-recap/settings.js', () => ({ loadSimRecapSettings: vi.fn() }));
 vi.mock('./sim-recap/discord-adapter.js', () => ({ createDiscordSweeper: vi.fn() }));
-// Phase 4 deletes the next two mocks together with the modules they stand in for.
-vi.mock('./interactions/plan-review-buttons.js', () => ({ handlePlanReviewButton: vi.fn() }));
-vi.mock('./server/stale-decision-sweeper.js', () => ({ startStaleSweeper: vi.fn() }));
 
 function button(customId: string) {
     return { customId, isChatInputCommand: () => false, isButton: () => true, isAutocomplete: () => false };

@@ -169,6 +169,11 @@ jobs:
         npm ci
         echo IBL_CI_NODE_READY=1 >> "$GITHUB_ENV"
 
+    # A plan row can call any shell gate, and the gates parse shell through
+    # the pinned shfmt. bin/lib/shell-words.py finds it in ~/.cache/ibl5.
+    - name: Install pinned shfmt
+      run: bin/install-shfmt
+
     - name: Run plan checks
       env:
         COMPOSE_FILE: ${{ github.workspace }}/docker-compose.ci.yml

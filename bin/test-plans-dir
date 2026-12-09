@@ -191,7 +191,7 @@ plan_now_dry() {   # HOME_DIR [extra env assignments...] -> prints runner path
         IBL5_USAGE_GATE_STATE_DIR="$TMP/gate" PLAN_NOW_LOG_DIR="$TMP/runlog" \
         PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$TMP/stub" \
         PLAN_NOW_DISCORD_DM="$TMP/stub" PLAN_NOW_AUTOMOUSE_QUEUE="$TMP/stub" "$@" \
-        bin/plan-now --implement --no-dm "$TMP/plan-prompt.md" 2>&1 )
+        bin/plan-now --no-dm "$TMP/plan-prompt.md" 2>&1 )
 }
 cleanup_runner() { local r="$1"; [ -n "$r" ] && rm -f "${r%.sh}".*; }
 dry="$(plan_now_dry "$TMP/home18a" PLAN_NOW_PLANS_DIR="$TMP/pn" PLANS_DIR="$TMP/leak")"; rc=$?

@@ -128,7 +128,6 @@
 2 bin/test-post-plan-now-worktree-lock
 2 bin/test-wt-rebase
 2 bin/test-shell-scripts-lib
-2 bin/test-plan-review-seam
 2 bin/test-backlog
 2 bin/test-automouse-measure-delegate-cost
 2 bin/test-automouse-canary

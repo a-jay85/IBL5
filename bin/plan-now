@@ -9,8 +9,7 @@
 #                                           #   run exits clean AND check-plan passes
 #                                           #   (a queued jsb-port-pl-<n> plan also starts
 #                                           #   bin/automouse/run plan <slug> right away)
-#   bin/plan-now --implement <prompt-file>  # ... but leave the plan on disk, unqueued
-#   bin/plan-now --queue <prompt-file>      # explicit form of the default
+#   bin/plan-now --queue <prompt-file>      # accepted, no effect: every passing plan queues
 #   bin/plan-now --kick <prompt-file>       # queue at the front, then start bin/automouse/run plan <slug> at once
 #   bin/plan-now --model opus <prompt-file> # orchestrator model (default claude-sonnet-5-5)
 #   bin/plan-now --no-dm <prompt-file>      # ... and skip the finish DM
@@ -19,25 +18,27 @@
 #                                           #   instead of starting over. <run-id> is the
 #                                           #   <TS> of /tmp/plan-now-<TS>.log (the full
 #                                           #   com.ibl5.plan-now-<TS> label works too).
-#                                           #   Inherits that run's --model and disposition
-#                                           #   unless given again; skips the dup and tier
+#                                           #   Inherits that run's --model unless given
+#                                           #   again; skips the dup and tier
 #                                           #   gates (the prompt already passed them);
 #                                           #   refuses when the run's .sh or .session is
 #                                           #   gone, its label is still loaded, or its log
 #                                           #   does not end in a RESULT failed verdict.
 #                                           #   Every failed run's log and DM print the
 #                                           #   exact command. All queue-path gates stay.
-#   Pre-flight duplicate gate (--queue only): if the prompt's branch slug already has a
+#   Every plan that passes bin/check-plan (Must preserve required) and
+#   bin/check-plan-staleness queues; there is no opt-out. A failing gate or queue call
+#   leaves the plan unqueued and sends the plain finish DM, which names the exact
+#   command to queue it by hand after a fix: bin/automouse/queue <plan path>.
+#   Pre-flight duplicate gate: if the prompt's branch slug already has a
 #   planning artifact on disk (queue, plans dir, done, or skipped), plan-now declines
-#   before spending a model run and exits 3. --implement skips the artifact checks but
-#   still runs the overwrite-intent check: a prompt line that names an existing plan
-#   file with rewrite/overwrite/replace/in-place wording declines with exit 3.
-#   Pre-flight tier gate (all dispositions): compares the declared tier in the prompt
+#   before spending a model run and exits 3. A prompt line that names an existing plan
+#   file with rewrite/overwrite/replace/in-place wording also declines with exit 3.
+#   Pre-flight tier gate: compares the declared tier in the prompt
 #   against bin/plan-tier-hint. Exits 4 when the declared and hinted tiers differ AND
 #   at least one is xhigh. Gate is advisory — always overridable with --tier-ok "reason".
 #   The hint is one Opus 5.5 judge call (bin/plan-tier-hint) fed the /plan task line
-#   as --desc and the whole prompt file as --brief, plus --signals implement under
-#   --implement. The hint drops every MUST route to / plan-architect line from both
+#   as --desc and the whole prompt file as --brief. The hint drops every MUST route to / plan-architect line from both
 #   before the judge reads them, so the declared tier never reaches the judge.
 #   The hint prints default on any judge failure, so a broken judge still runs the
 #   gate: a declared xhigh then exits 4 and needs --tier-ok to buy the Fable run.
@@ -129,14 +130,12 @@ set -euo pipefail
 RUN_TIMEOUT=10800
 
 MODEL="claude-sonnet-5-5"
-DISPOSITION="queue"
 NOTIFY=1
 PROMPT_SRC=""
 TIER_OK_REASON=""
 RESUME_ID=""        # old run's TS under --resume; empty on a normal fire
 RESUME_FRESH=0      # 1 when the resumed run paused before its first turn: no transcript, start fresh
 MODEL_SET=0         # 1 when --model was given explicitly (resume keeps the old value otherwise)
-DISPOSITION_SET=0   # 1 when --queue/--implement was given explicitly
 KICK_REQUESTED=0    # 1 when --kick was given, or a resumed --kick run carried it
 KICK_SET=0          # 1 when --kick was given explicitly
 
@@ -171,8 +170,10 @@ fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --resume-paused) echo "plan-now: --resume-paused must be the only argument" >&2; exit 2 ;;
-        --queue)     DISPOSITION="queue"; DISPOSITION_SET=1; shift ;;
-        --implement) DISPOSITION="implement"; DISPOSITION_SET=1; shift ;;
+        --queue)     shift ;; # accepted no-op alias: every passing plan queues
+        --implement)
+            echo "plan-now: --implement is gone. Plans always queue once they pass bin/check-plan and bin/check-plan-staleness." >&2
+            exit 2 ;;
         --kick)      KICK_REQUESTED=1; KICK_SET=1; shift ;;
         --model)     MODEL="${2:?--model needs a value}"; MODEL_SET=1; shift 2 ;;
         --no-dm)     NOTIFY=0; shift ;;
@@ -195,8 +196,6 @@ while [ $# -gt 0 ]; do
             PROMPT_SRC="$1"; shift ;;
     esac
 done
-KICK_IMPLEMENT_ERR="plan-now: --kick starts an automouse run on a queued plan, and --implement never queues; drop one of them."
-if [ "$KICK_SET" = 1 ] && [ "$DISPOSITION" = implement ]; then echo "$KICK_IMPLEMENT_ERR" >&2; exit 2; fi
 
 if [ -n "$RESUME_ID" ]; then
     [ -z "$PROMPT_SRC" ] || { echo "plan-now: --resume takes no prompt file; the resumed session already holds its prompt." >&2; exit 2; }
@@ -210,7 +209,7 @@ if [ -n "$RESUME_ID" ]; then
         *[!0-9]*) echo "plan-now: --resume id '$RESUME_ID' is not a plan-now run id (expected YYYYMMDD-HHMMSS-PID)." >&2; exit 2 ;;
     esac
 else
-    [ -n "$PROMPT_SRC" ] || { echo "plan-now: usage: bin/plan-now [--queue|--implement] [--kick] [--model M] [--no-dm] <prompt-file> | bin/plan-now --resume <run-id>" >&2; exit 2; }
+    [ -n "$PROMPT_SRC" ] || { echo "plan-now: usage: bin/plan-now [--queue (accepted, no effect)] [--kick] [--model M] [--no-dm] <prompt-file> | bin/plan-now --resume <run-id>" >&2; exit 2; }
     [ -s "$PROMPT_SRC" ] || { echo "plan-now: prompt file '$PROMPT_SRC' is missing or empty." >&2; exit 2; }
 
     grep -q '^/plan' "$PROMPT_SRC" \
@@ -246,8 +245,8 @@ RUNLOG_DIR="${PLAN_NOW_LOG_DIR:-/tmp}"
 
 # --- resume resolution (--resume only) ---
 # Everything the old run left in /tmp is read here, before any gate or mint:
-# refuse loudly on the four unrecoverable states, then inherit MODEL and
-# DISPOSITION unless the resume call overrode them. NOTIFY and --tier-ok are
+# refuse loudly on the four unrecoverable states, then inherit MODEL and the
+# kick request unless the resume call overrode them. NOTIFY and --tier-ok are
 # NOT inherited: the DM default is 1 as on any fire, and the tier gate is
 # skipped below, so the old override has nothing to override.
 if [ -n "$RESUME_ID" ]; then
@@ -293,7 +292,9 @@ if [ -n "$RESUME_ID" ]; then
         '' | *[!A-Za-z0-9._-]*) resume_refuse "runner $OLD_RUNNER has no parseable MODEL= line." ;;
     esac
     case "$OLD_DISPOSITION" in
-        queue | implement) ;;
+        queue) ;;
+        implement)
+            echo "plan-now: resume: sidecar disposition=implement now queues (--implement was removed)." ;;
         *) resume_refuse "runner $OLD_RUNNER has no parseable DISPOSITION= line." ;;
     esac
     case "$OLD_KICK" in
@@ -302,23 +303,19 @@ if [ -n "$RESUME_ID" ]; then
         *) resume_refuse "runner $OLD_RUNNER has no parseable KICK_REQUESTED= line." ;;
     esac
     [ "$MODEL_SET" = 1 ]       || MODEL="$OLD_MODEL"
-    [ "$DISPOSITION_SET" = 1 ] || DISPOSITION="$OLD_DISPOSITION"
     [ "$KICK_SET" = 1 ]        || KICK_REQUESTED="$OLD_KICK"
-    if [ "$KICK_SET" = 1 ] && [ "$DISPOSITION" = "implement" ]; then echo "$KICK_IMPLEMENT_ERR" >&2; exit 2; fi
-    if [ "$DISPOSITION" = implement ]; then KICK_REQUESTED=0; fi
-    echo "plan-now: resuming run $RESUME_ID (session $RESUME_SESSION, model $MODEL, disposition $DISPOSITION)."
+    echo "plan-now: resuming run $RESUME_ID (session $RESUME_SESSION, model $MODEL, disposition queue)."
 fi
 
 # --- pre-flight duplicate gate (--resume always proceeds) ---
-# --queue runs the full check. --implement runs only the overwrite-intent check
-# (PLAN_DUP_OVERWRITE_ONLY=1): a prompt that asks to replace an existing plan
-# file in place hits plans-write-guard whatever the disposition.
+# Every run gets the full check: the artifact checks and the overwrite-intent
+# check (a prompt that asks to replace an existing plan file in place hits
+# plans-write-guard).
 if [ -z "$RESUME_ID" ] && [ -n "$PROMPT_SRC" ] && [ -f "$PROMPT_SRC" ]; then
     DUP_CHECK="${PLAN_NOW_DUP_CHECK:-$ROOT/bin/plan-dup-check}"
-    DUP_ONLY=0; [ "$DISPOSITION" = "queue" ] || DUP_ONLY=1
     if [ -x "$DUP_CHECK" ]; then
         DUP_RC=0
-        DUP_OUT=$(PLAN_DUP_OVERWRITE_ONLY="$DUP_ONLY" PLANS_DIR="$PLANS_DIR" \
+        DUP_OUT=$(PLAN_DUP_OVERWRITE_ONLY=0 PLANS_DIR="$PLANS_DIR" \
             "$DUP_CHECK" "$PROMPT_SRC" 2>&1) || DUP_RC=$?
         if [ "$DUP_RC" = 3 ]; then
             echo "$DUP_OUT"
@@ -359,7 +356,6 @@ if [ -z "$RESUME_ID" ] && [ -x "$TIER_HINT" ]; then
                     # tier-routing lines and lifts its paths into Files. The headless coda
                     # is appended to a copy later, so only the drafted brief reaches here.
                     HINT_ARGS=(--explain --desc "$TASK_LINE" --brief "$PROMPT_SRC")
-                    [ "$DISPOSITION" != implement ] || HINT_ARGS+=(--signals implement)
                     HINT_OUT=$("$TIER_HINT" "${HINT_ARGS[@]}" 2>/dev/null) || TIER_HINT_RC=$?
                     if [ "$TIER_HINT_RC" -eq 0 ]; then
                         HINTED_TIER=$(cut -f1 <<< "$HINT_OUT" || true)
@@ -456,15 +452,10 @@ cp "$PROMPT_SRC" "$PROMPT"
 # The headless coda. It lives HERE, not in the skill's drafted block, so every
 # fired run carries it even when the drafting session forgets — and so the block
 # on the clipboard stays a clean paste for a human-run session.
-# Never run \`bin/automouse/queue\` yourself — under BOTH dispositions. This job
-# queues (or doesn't) after its own check-plan verdict; a second queue call from
-# inside the run would bypass that gate. The two lines differ only in what the plan
-# author needs to know about where the plan lands.
-if [ "$DISPOSITION" = "queue" ]; then
-    DISPOSITION_LINE="Disposition: **--queue** (the default). Write the plan and stop — do NOT run \`bin/automouse/queue\` yourself. This job queues it for automouse automatically, but ONLY if you exit cleanly AND both \`bin/check-plan\` and \`bin/check-plan-staleness\` pass on your plan. So a plan that does not pass simply never runs: fix everything they report before you finish — a \`STALE:\` token means the plan cites a path that does not exist on master. Automouse will implement this plan unattended and open its PR — write it to be executed, not to be skimmed."
-else
-    DISPOSITION_LINE="Disposition: **--implement**. Write the plan and stop — do NOT run \`bin/automouse/queue\`. The plan stays on disk at \`~/claude-plans/<slug>.md\` and a human reviews it before it implements."
-fi
+# Never run \`bin/automouse/queue\` yourself. This job queues (or doesn't) after
+# its own check-plan verdict; a second queue call from inside the run would bypass
+# that gate.
+DISPOSITION_LINE="Disposition: every passing plan queues. Write the plan and stop — do NOT run \`bin/automouse/queue\` yourself. This job queues it for automouse automatically, but ONLY if you exit cleanly AND both \`bin/check-plan\` and \`bin/check-plan-staleness\` pass on your plan. So a plan that does not pass simply never runs: fix everything they report before you finish — a \`STALE:\` token means the plan cites a path that does not exist on master. Automouse will implement this plan unattended and open its PR — write it to be executed, not to be skimmed."
 
 # dry-run-ok: runner prompt artifact; the dry run prints the prompt it would submit
 cat >> "$PROMPT" <<CODA
@@ -535,14 +526,6 @@ CONTINUE_MSG="Your previous turn ended before the plan was finished (a usage lim
 # check-plan verdict are multi-line bash, and escaping them through XML twice is
 # how quoting bugs get in.
 # ---------------------------------------------------------------------------
-# Derived at generation time from the serving sources; injected into the runner
-# via printf so the runner resolves them at runtime without a hard-coded literal.
-# Source of truth: ibl5/IBLbot/src/server/plan-review-dm.ts (PLAN_SLUG_RE, line 17)
-PLAN_SLUG_RE=$(sed -n 's|.*PLAN_SLUG_RE = /\(.*\)/;|\1|p' \
-    "$ROOT/ibl5/IBLbot/src/server/plan-review-dm.ts" | head -1)
-# Source of truth: ibl5/IBLbot/src/server/express.ts (discordPlanReviewDM route)
-REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
-    "$ROOT/ibl5/IBLbot/src/server/express.ts" | tr -d "'" | head -1)
 {
     printf '#!/usr/bin/env bash\n'
     printf '# Generated by bin/plan-now at %s. Left on disk next to the log for debugging.\n' "$TS"
@@ -558,7 +541,7 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
     printf 'TS=%q\n'           "$TS"
     printf 'RESUME_FROM=%q\n'  "$RESUME_ID"
     printf 'CONTINUE_MSG=%q\n' "$CONTINUE_MSG"
-    printf 'DISPOSITION=%q\n' "$DISPOSITION"
+    printf 'DISPOSITION=%q\n' queue
     printf 'KICK_REQUESTED=%q\n' "$KICK_REQUESTED"
     printf 'LOG=%q\n'         "$LOG"
     printf 'NOTIFY=%q\n'         "$NOTIFY"
@@ -608,7 +591,6 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
     printf 'KICK_LAUNCHD_LIB=%q\n' "$PLAN_NOW_LIB_DIR/launchd-job.sh"
     printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PLAN_NOW_DISCORD_DM)"
     printf 'CLAUDE_BIN=%q\n' "${PLAN_NOW_CLAUDE:-claude}"
-    printf 'PLAN_SLUG_RE=%q\n' "$PLAN_SLUG_RE"
     printf 'USAGE_GATE_LIB=%q\n' "$PLAN_NOW_LIB_DIR/usage-gate.sh"
     printf 'LOGIN_PREFLIGHT_LIB=%q\n' "$PLAN_NOW_LIB_DIR/login-preflight.sh"
     printf 'LOGIN_NIGHTLY_DIR=%q\n' "${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
@@ -620,7 +602,6 @@ REVIEW_ROUTE_DEFAULT=$(grep -oE "'/discordPlanReviewDM'" \
     done
     printf 'RESUME_BIN=%q\n' "$ROOT/bin/plan-now"
     printf 'RESUME_FRESH=%q\n' "$RESUME_FRESH"
-    printf 'REVIEW_ROUTE=%q\n' "${PLAN_NOW_REVIEW_ROUTE:-$REVIEW_ROUTE_DEFAULT}"
     declare -f ljob_dm_ready ljob_dm_send
     cat <<'RUNNER_EOF'
 # --- automouse kick: --kick runs and JSB parity port plans -------------------
@@ -725,8 +706,7 @@ DM_ICON=""      # ✅ ok · ⚠️ degraded · ❌ failed · ⏹️ no-plan · �
 DM_VERDICT=""   # the RESULT line, trimmed to what fits a phone notification
 DM_NEXT=""      # what happens next: queued, or waiting on you
 DM_PLAN=""      # the plan this run produced, when it is known
-DM_REVIEW_BUTTONS=""  # "queue discard", "discard", or "" — set per outcome, never inherited
-DM_REVIEW_PLAN=""     # plan path for the review DM; never aliased from DM_PLAN
+DM_QUEUE_HINT=""  # "bin/automouse/queue <path>" on an unqueued outcome; set per outcome, never inherited
 DM_RESUME=""          # "bin/plan-now --resume <TS>" on a failed exit, else empty
 
 # Draft recovery. A run whose plan-architect was backgrounded and cut off leaves
@@ -1012,6 +992,13 @@ elif [ "$rc" -ne 0 ]; then
         echo "plan-now: it had claimed $plan — treat that file as PARTIAL; a human must read it."
     fi
     echo "plan-now: check-plan deliberately NOT run — it can pass on a truncated plan. NOT queued."
+    if [ -n "${plan:-}" ]; then
+        echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $plan"
+        DM_QUEUE_HINT="bin/automouse/queue $plan"
+    else
+        echo "plan-now: after a fix, queue it by hand: bin/automouse/queue <plan path>"
+        DM_QUEUE_HINT="bin/automouse/queue <plan path>"
+    fi
     # Every failed exit gets the resume line, not only a usage-limit kill: the
     # runner cannot tell the two apart from rc, and the pre-flight in bin/plan-now
     # refuses anything that is not actually resumable.
@@ -1025,44 +1012,39 @@ elif [ -n "$plan" ]; then
         # The ONLY path to the queue. Everything above this line — a nonzero exit,
         # an unidentifiable plan, a FAILED check-plan — falls through to a human
         # instead, which is what makes queue-by-default tolerable (ADR-0096).
-        if [ "$DISPOSITION" = "queue" ]; then
-            # check-plan does not check path liveness. A plan citing a path that does
-            # not exist on master poison-pills the automouse run: all three nightly
-            # attempts are spent before a human sees it. The guard's STALE: lines go
-            # to this log deliberately. Exit 2 (usage/path error) is treated as a
-            # failure too — fail safe, leave it for a human.
-            if ! "$CHECK_PLAN_STALENESS" "$plan"; then
-                echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the plan cites a path that does not exist on master. On disk, NOT queued."
-                DM_ICON="⚠️"; DM_VERDICT="ok — check-plan PASSED, but check-plan-staleness FAILED"
-                DM_NEXT="NOT queued, needs you"
-            elif "$AUTOMOUSE_QUEUE" "$plan" $KICK_QUEUE_ARG; then
-                echo "plan-now: queued for automouse — it will implement this plan and open its PR."
-                echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${plan%.md}")"
-                DM_NEXT="queued for automouse"
-                if ! plan_now_kick_port "$plan"; then
-                    echo "plan-now: WARNING — kick failed; the plan stays queued for the nightly automouse run."
-                elif [ -n "$KICK_LAUNCHED" ]; then
-                    DM_NEXT="queued for automouse; kicked run plan $KICK_LAUNCHED"
-                fi
-            else
-                echo "plan-now: WARNING — check-plan passed but automouse-queue failed; the plan is on disk, unqueued."
-                DM_ICON="⚠️"; DM_VERDICT="ok — check-plan PASSED, but automouse-queue FAILED"
-                DM_NEXT="NOT queued, needs you"
-                DM_REVIEW_BUTTONS="queue discard"
-                DM_REVIEW_PLAN="$plan"
+        # check-plan does not check path liveness. A plan citing a path that does
+        # not exist on master poison-pills the automouse run: all three nightly
+        # attempts are spent before a human sees it. The guard's STALE: lines go
+        # to this log deliberately. Exit 2 (usage/path error) is treated as a
+        # failure too — fail safe, leave it for a human.
+        if ! "$CHECK_PLAN_STALENESS" "$plan"; then
+            echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the plan cites a path that does not exist on master. On disk, NOT queued."
+            DM_ICON="⚠️"; DM_VERDICT="ok — check-plan PASSED, but check-plan-staleness FAILED"
+            DM_NEXT="NOT queued, needs you"
+            echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $plan"
+            DM_QUEUE_HINT="bin/automouse/queue $plan"
+        elif "$AUTOMOUSE_QUEUE" "$plan" $KICK_QUEUE_ARG; then
+            echo "plan-now: queued for automouse — it will implement this plan and open its PR."
+            echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${plan%.md}")"
+            DM_NEXT="queued for automouse"
+            if ! plan_now_kick_port "$plan"; then
+                echo "plan-now: WARNING — kick failed; the plan stays queued for the nightly automouse run."
+            elif [ -n "$KICK_LAUNCHED" ]; then
+                DM_NEXT="queued for automouse; kicked run plan $KICK_LAUNCHED"
             fi
         else
-            echo "plan-now: --implement — left on disk, NOT queued. A human reviews it first."
-            DM_NEXT="--implement — NOT queued, needs you"
-            DM_REVIEW_BUTTONS="queue discard"
-            DM_REVIEW_PLAN="$plan"
+            echo "plan-now: WARNING — check-plan passed but automouse-queue failed; the plan is on disk, unqueued."
+            DM_ICON="⚠️"; DM_VERDICT="ok — check-plan PASSED, but automouse-queue FAILED"
+            DM_NEXT="NOT queued, needs you"
+            echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $plan"
+            DM_QUEUE_HINT="bin/automouse/queue $plan"
         fi
     else
         echo "plan-now: RESULT degraded — plan written but check-plan FAILED (see above)."
         DM_ICON="⚠️"; DM_VERDICT="degraded — check-plan FAILED"
         DM_NEXT="NOT queued, needs you"; DM_PLAN="$plan"
-        DM_REVIEW_BUTTONS="discard"
-        DM_REVIEW_PLAN="$plan"
+        echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $plan"
+        DM_QUEUE_HINT="bin/automouse/queue $plan"
         echo "plan-now: NOT queued. A human must fix $plan before it is queued or implemented."
     fi
 elif [ -n "$no_plan" ]; then
@@ -1072,7 +1054,7 @@ elif [ -n "$no_plan" ]; then
     echo "plan-now: the run halted by design and wrote no plan. check-plan was NOT run and nothing was queued."
     DM_ICON="⏹️"; DM_VERDICT="no-plan — $no_plan"
     DM_NEXT="nothing queued — act on the reason above"
-    DM_REVIEW_BUTTONS=""; DM_REVIEW_PLAN=""
+    DM_QUEUE_HINT=""
 else
     # Recovery. Reached only when rc == 0 (the chain's first arm owns nonzero),
     # so "clean exit" — leg 1 of the queue gate — is already structural here.
@@ -1188,39 +1170,34 @@ else
             if [ -n "$recovery_source" ]; then
                 rm -f "$recovery_source"
             fi
-            if [ "$DISPOSITION" = "queue" ]; then
-                if ! "$CHECK_PLAN_STALENESS" "$recovered"; then
-                    echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the recovered plan cites a path that does not exist on master. On disk, NOT queued."
-                    DM_VERDICT="degraded (recovered) — check-plan PASSED, but check-plan-staleness FAILED"
-                    DM_NEXT="NOT queued, needs you"
-                elif "$AUTOMOUSE_QUEUE" "$recovered" $KICK_QUEUE_ARG; then
-                    echo "plan-now: queued for automouse (recovered plan) — it will implement this plan and open its PR."
-                    echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${recovered%.md}")"
-                    DM_NEXT="queued for automouse"
-                    if ! plan_now_kick_port "$recovered"; then
-                        echo "plan-now: WARNING — kick failed; the plan stays queued for the nightly automouse run."
-                    elif [ -n "$KICK_LAUNCHED" ]; then
-                        DM_NEXT="queued for automouse; kicked run plan $KICK_LAUNCHED"
-                    fi
-                else
-                    echo "plan-now: WARNING — check-plan passed but automouse-queue failed; the recovered plan is on disk, unqueued."
-                    DM_VERDICT="degraded (recovered) — check-plan PASSED, but automouse-queue FAILED"
-                    DM_NEXT="NOT queued, needs you"
-                    DM_REVIEW_BUTTONS="queue discard"
-                    DM_REVIEW_PLAN="$recovered"
+            if ! "$CHECK_PLAN_STALENESS" "$recovered"; then
+                echo "plan-now: WARNING — check-plan passed but check-plan-staleness FAILED; the recovered plan cites a path that does not exist on master. On disk, NOT queued."
+                DM_VERDICT="degraded (recovered) — check-plan PASSED, but check-plan-staleness FAILED"
+                DM_NEXT="NOT queued, needs you"
+                echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $recovered"
+                DM_QUEUE_HINT="bin/automouse/queue $recovered"
+            elif "$AUTOMOUSE_QUEUE" "$recovered" $KICK_QUEUE_ARG; then
+                echo "plan-now: queued for automouse (recovered plan) — it will implement this plan and open its PR."
+                echo "plan-now: to pull it back out: bin/automouse/queue remove $(basename "${recovered%.md}")"
+                DM_NEXT="queued for automouse"
+                if ! plan_now_kick_port "$recovered"; then
+                    echo "plan-now: WARNING — kick failed; the plan stays queued for the nightly automouse run."
+                elif [ -n "$KICK_LAUNCHED" ]; then
+                    DM_NEXT="queued for automouse; kicked run plan $KICK_LAUNCHED"
                 fi
             else
-                echo "plan-now: --implement — recovered plan left on disk, NOT queued. A human reviews it first."
-                DM_NEXT="--implement — NOT queued, needs you"
-                DM_REVIEW_BUTTONS="queue discard"
-                DM_REVIEW_PLAN="$recovered"
+                echo "plan-now: WARNING — check-plan passed but automouse-queue failed; the recovered plan is on disk, unqueued."
+                DM_VERDICT="degraded (recovered) — check-plan PASSED, but automouse-queue FAILED"
+                DM_NEXT="NOT queued, needs you"
+                echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $recovered"
+                DM_QUEUE_HINT="bin/automouse/queue $recovered"
             fi
         else
             echo "plan-now: RESULT degraded (recovery attempted) — identified $recovered but check-plan FAILED (see above)."
             DM_ICON="⚠️"; DM_VERDICT="degraded (recovery attempted) — check-plan FAILED"
             DM_NEXT="NOT queued, needs you"; DM_PLAN="$recovered"
-            DM_REVIEW_BUTTONS="discard"
-            DM_REVIEW_PLAN="$recovered"
+            echo "plan-now: after a fix, queue it by hand: bin/automouse/queue $recovered"
+            DM_QUEUE_HINT="bin/automouse/queue $recovered"
             if [ -n "$recovery_source" ]; then
                 echo "plan-now: NOT queued. The draft is kept at $recovery_source. A human must fix $recovered."
             else
@@ -1232,6 +1209,8 @@ else
         DM_ICON="❓"; DM_VERDICT="unconfirmed — no PLAN_FILE: line, plan not identified"
         DM_NEXT="NOT queued, needs you"
         echo "plan-now: so its plan cannot be identified, check-plan was NOT run, and nothing was queued."
+        echo "plan-now: after a fix, queue it by hand: bin/automouse/queue <plan path>"
+        DM_QUEUE_HINT="bin/automouse/queue <plan path>"
         if [ -n "$newfiles" ]; then
             guess=$(printf '%s\n' "$newfiles" | tr '\n' '\0' | xargs -0 ls -t 2>/dev/null | head -1)
             echo "plan-now: best-effort guess (newest new file, NOT verified as this run's): $guess"
@@ -1284,7 +1263,7 @@ notify() {
     [ "${PAUSED:-0}" != 1 ] || return 0
     # Keep the PAUSED return above this call: a paused run with no binary stays silent.
     ljob_dm_ready plan-now || return 0
-    local title msg slug review_body
+    local title msg
     if [ -n "$DM_PLAN" ]; then
         title=$(basename "${DM_PLAN%.md}")
     else
@@ -1313,38 +1292,12 @@ tier-ok: $TIER_OVERRIDE"
         msg="$msg
 resume: $DM_RESUME"
     fi
+    if [ -n "${DM_QUEUE_HINT:-}" ]; then
+        msg="$msg
+queue after a fix: $DM_QUEUE_HINT"
+    fi
     msg="$msg
 log: $LOG"
-
-    # Review-DM path: when a plan is actionable (buttons set, slug valid, jq
-    # present), send with Queue/Discard buttons via the review route. Buttons and
-    # plan are set per outcome — never inherited. The `buttons` array in the
-    # payload picks which buttons the bot renders: check-plan-FAILED outcomes
-    # send discard-only, and the bot (parsePlanButtons in
-    # ibl5/IBLbot/src/server/plan-review-dm.ts) rejects with 400 any entry other
-    # than plan_queue_<slug> or plan_discard_<slug>. The ADR-0096 gate holds
-    # independently of the DM: bin/plan-review-drain runs check-plan before
-    # any queue call. Any failure falls through to the plain send so an
-    # undeliverable review DM is non-fatal, matching :731-735.
-    # A generation-time extraction that found nothing would leave PLAN_SLUG_RE
-    # empty, and `grep -qE ""` matches every string — so an empty pattern must
-    # disable the review path, never wave a slug through unvalidated.
-    if [ -n "${DM_REVIEW_BUTTONS:-}" ] \
-        && [ -n "${PLAN_SLUG_RE:-}" ] \
-        && [ -n "${REVIEW_ROUTE:-}" ] \
-        && slug=$(basename "${DM_REVIEW_PLAN%.md}") \
-        && grep -qE "$PLAN_SLUG_RE" <<< "$slug" \
-        && command -v jq >/dev/null; then
-        review_body=$(jq -n \
-            --arg slug "$slug" \
-            --arg digest "$msg" \
-            --arg buttons "$DM_REVIEW_BUTTONS" \
-            '{slug: $slug, digest: $digest, buttons: ($buttons | split(" ") | map("plan_" + . + "_" + $slug))}')
-        if printf '%s' "$review_body" | "$DISCORD_DM" --route "$REVIEW_ROUTE" --raw -; then
-            return 0
-        fi
-        echo "plan-now: review DM failed — falling back to plain DM."
-    fi
 
     # discord-dm spools an undeliverable DM and raises a macOS notification. The
     # verdict is in $LOG regardless, so ljob_dm_send only reports the failure.
@@ -1384,11 +1337,6 @@ echo "plan-now: fired a detached headless /plan run."
 echo "  model:       $MODEL   (orchestrator; the Step-3 architect tier is set by the prompt)"
 if [ -n "$RESUME_ID" ]; then
     echo "  resume:      run $RESUME_ID, session $SESSION_ID (no prompt re-sent; dup and tier gates skipped)"
-fi
-if [ "$DISPOSITION" = "queue" ]; then
-    echo "  disposition: queue   (this job queues the plan for automouse if it exits clean AND check-plan passes)"
-else
-    echo "  disposition: implement   (plan left on disk for a human to read; NOT queued)"
 fi
 echo "  supervised by launchd — survives closing Claude Code / the terminal"
 if [ "$NOTIFY" = 1 ]; then

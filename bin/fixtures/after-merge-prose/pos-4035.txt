@@ -7,7 +7,7 @@
 
 **Watch:** `bin/lib/launchd-expected-jobs.sh` now expects `com.ibl5.sample-click-tick`, so the launchd health check reports it missing until the owner runs `bin/sample-click-cron-setup --install`. When a button DM fails to send, `mintToken` has already retired that PR's older button, so the owner falls back to the CLI.
 
-**Touches:** bin/sample-click-tick, bin/sample-click-cron-setup, bin/post-plan-fleet, bin/test-plan-review-seam, bin/lib/, bin/fixtures/, ibl5/IBLbot/src/, ibl5/IBLbot/README.approve-buttons.md, ibl5/docs/decisions/0262-discord-approve-buttons.md, .gitleaks.toml
+**Touches:** bin/sample-click-tick, bin/sample-click-cron-setup, bin/post-plan-fleet, bin/test-plan-now, bin/lib/, bin/fixtures/, ibl5/IBLbot/src/, ibl5/IBLbot/README.approve-buttons.md, ibl5/docs/decisions/0262-discord-approve-buttons.md, .gitleaks.toml
 
 **Machine-authored fixes:** Earlier review-thread commits built the button path from `$ROOT` and widened `CONTROL_RE` to C1 control characters. This run's Phase 6.5 has not run.
 <!-- merge-digest:end -->
@@ -18,7 +18,7 @@
 - Adds `bin/sample-click-tick`, a Mac-side poller. It lists pending presses over the existing ssh route and claims each one at most once, using marker files in a local ledger. It re-checks the actor, the press age, the PR state and the live head SHA, and fails closed when `gh` fails. It then starts a detached `bin/sample-approve` run, passing the condition as one argv element so shell metacharacters stay literal. It DMs the outcome, and DMs about a press that was claimed but never ran. It exits 3 under `CLAUDE_HEADLESS`, except `--send-button`.
 - Adds `bin/sample-click-cron-setup`, which prints, installs or removes a launchd agent that runs the poller every 180 seconds. The agent points at the main checkout.
 - `bin/post-plan-fleet` now sends the button DM after the held text DM. A failed button send never suppresses the text DM.
-- `bin/test-plan-review-seam` gains drift checks for the three approve routes in `express.ts` and for the owner id pinned in both `bin/sample-click-tick` and `bin/discord-dm`. It also gains stubbed ssh, gh, sample-approve and discord-dm cases for the poller. They cover a valid press, a moved head, duplicate ticks, metacharacters in the condition, the headless guard, a crash mid-run, the condition cap, control characters, a wrong or numeric actor, a 409 claim, closed PRs, the plist and the post-plan-fleet ordering.
+- `bin/test-plan-now` gains drift checks for the three approve routes in `express.ts` and for the owner id pinned in both `bin/sample-click-tick` and `bin/discord-dm`. It also gains stubbed ssh, gh, sample-approve and discord-dm cases for the poller. They cover a valid press, a moved head, duplicate ticks, metacharacters in the condition, the headless guard, a crash mid-run, the condition cap, control characters, a wrong or numeric actor, a 409 claim, closed PRs, the plist and the post-plan-fleet ordering.
 - Adds vitest tests for the button and modal handlers and for the click store, plus `ibl5/IBLbot/README.approve-buttons.md`, a prod and Mac runbook.
 - The diff shown was truncated, so this summary covers only the visible part. Nothing here changes what a league GM sees. It is owner and dev tooling.
 - The launchd agent is not installed by merging. The owner runs `bin/sample-click-cron-setup --install` once on the Mac after merge.

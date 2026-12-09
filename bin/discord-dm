@@ -167,7 +167,7 @@ fi
 
 # Route decision. The owner's own notices go to a channel webhook: --error picks
 # the #errors webhook, everything else the #dev webhook. Every other recipient and
-# every --raw body (plan-review buttons need the bot) stays on the IBLbot DM path.
+# every --raw body (a raw payload needs the bot) stays on the IBLbot DM path.
 # A missing or malformed errors file falls back to #dev; a missing or malformed
 # #dev file falls back to the DM.
 

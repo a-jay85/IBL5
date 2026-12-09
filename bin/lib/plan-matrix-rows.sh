@@ -116,6 +116,23 @@ is_whole_suite_cmd() {
     return 1
 }
 
+# A loop over one family of shell harnesses, in exactly one shape:
+#   for <var> in bin/test-<prefix>*; do "$<var>" || exit 1; done
+# <prefix> is letters, digits and dashes, and the glob ends in one `*`. A trailing
+# comment is stripped first. On a match it prints the glob and exits 0. Anything
+# else exits 1: a pipe, env var, `;` chain, extra body command, `$(...)` list,
+# quoted glob, second glob, `cd` prefix, or a glob outside bin/test-*.
+PLAN_ROW_HARNESS_LOOP_RE='^for[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+in[[:space:]]+(bin/test-[A-Za-z0-9][A-Za-z0-9-]*\*)[[:space:]]*;[[:space:]]*do[[:space:]]+"\$([A-Za-z_][A-Za-z0-9_]*)"[[:space:]]*\|\|[[:space:]]*exit[[:space:]]+1[[:space:]]*;[[:space:]]*done$'
+harness_loop_glob() {
+    local c
+    c=$(strip_shell_comment "$1")
+    c="${c#"${c%%[![:space:]]*}"}"
+    c="${c%"${c##*[![:space:]]}"}"
+    [[ "$c" =~ $PLAN_ROW_HARNESS_LOOP_RE ]] || return 1
+    [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ] || return 1
+    printf '%s\n' "${BASH_REMATCH[2]}"
+}
+
 # Exit 0 when the row, minus a trailing comment, only parses or lints files: one `bash -n`, `sh -n` or
 # `shellcheck` call with no `&`, `;`, `|`, `$(`, backtick, `<(` or `>(`. Such a row
 # can name bin/db-test-up without running it, so prefire-verify skips the DB

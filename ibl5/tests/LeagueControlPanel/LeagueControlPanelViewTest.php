@@ -424,6 +424,20 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertStringNotContainsString('value="deactivate_trivia"', $html);
     }
 
+    public function testIblShowsOffseasonChecklistLink(): void
+    {
+        $html = $this->renderWithDefaults(['currentLeague' => 'ibl']);
+
+        $this->assertStringContainsString('<a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a>', $html);
+    }
+
+    public function testOlympicsHidesOffseasonChecklistLink(): void
+    {
+        $html = $this->renderWithDefaults(['currentLeague' => 'olympics']);
+
+        $this->assertStringNotContainsString('view=offseason', $html);
+    }
+
     public function testOlympicsHidesQuickLinks(): void
     {
         $html = $this->renderWithDefaults([

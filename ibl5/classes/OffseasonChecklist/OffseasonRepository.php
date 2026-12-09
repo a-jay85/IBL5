@@ -26,9 +26,7 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
             return 0;
         }
 
-        $count = $row['n'];
-
-        return is_numeric($count) ? (int) $count : 0;
+        return self::scalarToInt($row['n']);
     }
 
     /**
@@ -120,8 +118,8 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
                 continue;
             }
             $runs[$stepKey] = [
-                'ran_at' => is_string($ranAt) ? $ranAt : '',
-                'season_year' => is_numeric($seasonYear) ? (int) $seasonYear : 0,
+                'ran_at' => self::scalarToString($ranAt),
+                'season_year' => self::scalarToInt($seasonYear),
                 'actor' => is_string($actor) ? $actor : null,
                 'summary' => is_string($summary) ? $summary : '',
             ];
@@ -137,9 +135,7 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
             return 0;
         }
 
-        $count = $row['n'];
-
-        return is_numeric($count) ? (int) $count : 0;
+        return self::scalarToInt($row['n']);
     }
 
     /**
@@ -154,8 +150,8 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
             $teamId = $row['teamid'];
             $name = $row['team_name'];
             $teams[] = [
-                'teamid' => is_numeric($teamId) ? (int) $teamId : 0,
-                'name' => is_string($name) ? $name : '',
+                'teamid' => self::scalarToInt($teamId),
+                'name' => self::scalarToString($name),
             ];
         }
 
@@ -237,7 +233,7 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
 
         $tid = $row['winner_tid'];
 
-        return is_numeric($tid) ? (int) $tid : null;
+        return $tid === null ? null : self::scalarToInt($tid);
     }
 
     /**
@@ -256,9 +252,7 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
             return 0;
         }
 
-        $count = $row['n'];
-
-        return is_numeric($count) ? (int) $count : 0;
+        return self::scalarToInt($row['n']);
     }
 
     /**

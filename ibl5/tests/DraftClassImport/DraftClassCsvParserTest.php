@@ -921,4 +921,30 @@ class DraftClassCsvParserTest extends TestCase
 
         $this->assertSame([], $this->parser->validateRows([$row]));
     }
+
+    public function testLegacyTwentyEightColumnFileStillParses(): void
+    {
+        $row = $this->buildOptionalRow([], 28);
+        $this->assertSame(28, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertSame([], $result['errors']);
+        $this->assertCount(1, $result['rows']);
+        $this->assertSame('Test Player', $result['rows'][0]['name']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['pf']);
+    }
+
+    public function testRejectsRowWithThirtyColumns(): void
+    {
+        $row = $this->buildOptionalRow(['', '', '29'], 30);
+        $this->assertSame(30, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertNotSame([], $result['errors']);
+        $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
+        $this->assertSame([], $result['rows']);
+    }
 }

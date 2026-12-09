@@ -1,0 +1,172 @@
+"""bin/reviewer-eval run: score the live slim seat offline over the corpus."""
+import io
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from harness import reviewer_eval as re_
+from tests.test_reviewer_eval import DAY, NOW, _bug, _clean, _commit, _mk_repo, _vcorpus
+
+DEF_TEXT = "---\nname: pr-slim-reviewer\n---\nseat def under test\n"
+
+
+def _repo(tmp_path):
+    r = _mk_repo(tmp_path)
+    r["def"] = _commit(r["root"], "chore: seat def (#20)", NOW - 40 * DAY,
+                       {re_.SEAT_DEF: DEF_TEXT})
+    return r
+
+
+class _Llm:
+    """Answers every call with one canned reply and records each call's cwd."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.calls = []
+
+    def call_tooled(self, purpose, model, prompt, *, cwd, **kw):
+        def_bytes = (Path(cwd) / re_.SEAT_DEF).read_bytes()
+        self.calls.append({"purpose": purpose, "cwd": cwd, "def": def_bytes,
+                           "agent": kw.get("agent"),
+                           "case_file": (Path(cwd) / "ibl5/classes/Foo.php").is_file()})
+        return self.reply(cwd) if callable(self.reply) else self.reply
+
+
+def _reply(*important, nits="none"):
+    if not important:
+        return f"VERDICT: READY\nIMPORTANT: none\nNITS: {nits}\n"
+    body = "".join(f"- {i}\n" for i in important)
+    return f"VERDICT: NOT READY\nIMPORTANT:\n{body}NITS: {nits}\n"
+
+
+def _run(r, corpus, llm):
+    out, err = io.StringIO(), io.StringIO()
+    rc = re_.run_eval(r["root"], corpus, llm, out, None, err=err)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _score(out):
+    return re_.parse_score_line(out.splitlines()[0])
+
+
+def test_run_eval_hit_inside_range(tmp_path):
+    r = _repo(tmp_path)
+    llm = _Llm(_reply("`ibl5/classes/Foo.php:12` off by one"))
+    rc, out, err = _run(r, _vcorpus([_bug(r)]), llm)
+    assert rc == 0, err
+    s = _score(out)
+    assert (s.hits, s.scored) == (1, 1)
+    assert "by-category php=1/1 shell=0/0 docs=0/0 clean-false-alarms=0/0" in out
+    assert llm.calls[0]["purpose"] == "slim-review"
+    assert llm.calls[0]["agent"] == "pr-slim-reviewer"
+
+
+def test_run_eval_hit_outside_range_misses(tmp_path):
+    r = _repo(tmp_path)
+    rc, out, _ = _run(r, _vcorpus([_bug(r)]), _Llm(_reply("`ibl5/classes/Foo.php:28` other")))
+    assert rc == 0
+    assert _score(out).hits == 0
+
+
+def test_run_eval_clean_case_finding_is_false_alarm(tmp_path):
+    r = _repo(tmp_path)
+    corpus = _vcorpus([_bug(r)], [_clean("c1", 12, r["shift"])])
+    rc, out, _ = _run(r, corpus, _Llm(_reply("`ibl5/classes/Foo.php:3` looks wrong")))
+    assert rc == 0
+    s = _score(out)
+    assert (s.clean_flagged, s.clean_total) == (1, 1)
+
+
+def test_run_eval_lineless_important_is_not_a_hit(tmp_path):
+    r = _repo(tmp_path)
+    rc, out, _ = _run(r, _vcorpus([_bug(r)]), _Llm(_reply("`ibl5/classes/Foo.php` vague")))
+    assert rc == 0
+    assert _score(out).hits == 0
+
+
+def test_run_eval_nit_is_ignored(tmp_path):
+    r = _repo(tmp_path)
+    llm = _Llm(_reply(nits="\n- `ibl5/classes/Foo.php:12` style"))
+    rc, out, _ = _run(r, _vcorpus([_bug(r)]), llm)
+    assert rc == 0
+    assert _score(out).hits == 0
+
+
+def test_run_eval_absolute_path_finding_is_a_hit(tmp_path):
+    r = _repo(tmp_path)
+    llm = _Llm(lambda cwd: _reply(f"`{cwd}/ibl5/classes/Foo.php:11` off by one"))
+    rc, out, _ = _run(r, _vcorpus([_bug(r)]), llm)
+    assert rc == 0
+    assert _score(out).hits == 1
+
+
+def test_run_eval_realpath_finding_is_a_hit(tmp_path):
+    r = _repo(tmp_path)
+    llm = _Llm(lambda cwd: _reply(
+        f"`{os.path.realpath(cwd)}/ibl5/classes/Foo.php:11` off by one"))
+    rc, out, _ = _run(r, _vcorpus([_bug(r)]), llm)
+    assert rc == 0
+    assert _score(out).hits == 1
+
+
+def test_run_eval_degraded_seat_is_an_errored_miss(tmp_path):
+    r = _repo(tmp_path)
+    rc, out, err = _run(r, _vcorpus([_bug(r)]), _Llm("not a verdict"))
+    assert rc == 1
+    assert _score(out).hits == 0
+    assert "errored b1:" in err
+
+
+def test_run_eval_overlays_current_agent_def(tmp_path):
+    r = _repo(tmp_path)
+    (r["root"] / re_.SEAT_DEF).write_text("live def edit\n")
+    llm = _Llm(_reply())
+    _run(r, _vcorpus([_bug(r)]), llm)
+    # The case commit predates the def, so only the overlay can put it there.
+    assert llm.calls[0]["def"] == b"live def edit\n"
+    assert llm.calls[0]["case_file"]
+
+
+def _git_out(root, *argv):
+    return subprocess.run(["git", "-C", str(root), *argv], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def _eval_dirs():
+    return {p for p in os.listdir(tempfile.gettempdir()) if p.startswith(re_.TMP_PREFIX)}
+
+
+def test_run_eval_leaves_git_state_untouched(tmp_path):
+    r = _repo(tmp_path)
+    before = (_git_out(r["root"], "status", "--porcelain"),
+              _git_out(r["root"], "worktree", "list"),
+              _git_out(r["root"], "rev-parse", "HEAD"))
+    dirs_before = _eval_dirs()
+    corpus = _vcorpus([_bug(r)], [_clean("c1", 12, r["shift"])])
+    _run(r, corpus, _Llm(_reply("`ibl5/classes/Foo.php:12` x")))
+    after = (_git_out(r["root"], "status", "--porcelain"),
+             _git_out(r["root"], "worktree", "list"),
+             _git_out(r["root"], "rev-parse", "HEAD"))
+    assert after == before
+    assert _eval_dirs() <= dirs_before
+
+
+@pytest.mark.parametrize("bad", [None, "text", {"verdict": "READY"}, {"important": "x"},
+                                 {"important": [1]}, [None]])
+def test_slim_findings_rejects_unknown_envelope(bad):
+    with pytest.raises(re_.EvalUsageError, match="unparseable seat output"):
+        re_.slim_findings(bad)
+
+
+def test_slim_findings_reads_items():
+    got = re_.slim_findings({"important": ["`a.php:12` x", "`b.sh` y", "c.md:3-5 z"]})
+    assert [(f.path, f.line) for f in got] == [("a.php", 12), ("b.sh", 0), ("c.md", 3)]
+
+
+def test_run_never_wired_into_ci():
+    wf = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+    hits = [p.name for p in sorted(wf.glob("*.yml")) if "reviewer-eval run" in p.read_text()]
+    assert hits == []

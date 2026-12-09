@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -22,8 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, TextIO
 
+from . import slim_review
 from .adapters.llm import ClaudeCli
-from .state import Finding, UsageLedger
+from .state import Finding, HarnessError, UsageLedger
 
 # ---------------------------------------------------------------------------
 # Phase 1: pure scoring core
@@ -60,6 +62,38 @@ def finding_matches(path: str, line: int, rng: ExpectedRange) -> bool:
 
 def case_hit(findings: Sequence[Finding], expected: Sequence[ExpectedRange]) -> bool:
     return any(finding_matches(f.path, f.line, r) for f in findings for r in expected)
+
+
+# Category of a case, read from its first expected path. `bin/` keeps its slash so
+# `binary/x` stays `other`; `.php` wins over the `bin/` prefix.
+CATEGORY_FLOOR = {"shell": 2, "docs": 1}
+CATEGORIES = ("php", "shell", "docs")
+
+
+def path_category(path: str) -> str:
+    p = normalize_path(path)
+    if p.endswith(".md"):
+        return "docs"
+    if p.endswith(".php"):
+        return "php"
+    if p.startswith("bin/") or p.endswith(".sh") or p.startswith(".github/workflows/"):
+        return "shell"
+    return "other"
+
+
+def case_category(case: dict) -> str:
+    return path_category(case["expected"][0]["path"])
+
+
+def floor_errors(corpus: dict) -> list[str]:
+    """One message per category whose confirmed bug-case count is under CATEGORY_FLOOR."""
+    counts: dict[str, int] = {}
+    for c in corpus["cases"]:
+        if c["status"] == "confirmed":
+            cat = case_category(c)
+            counts[cat] = counts.get(cat, 0) + 1
+    return [f"corpus floor: {cat} has {counts.get(cat, 0)} bug case(s), needs {need}"
+            for cat, need in sorted(CATEGORY_FLOOR.items()) if counts.get(cat, 0) < need]
 
 
 def file_only_count(findings: Sequence[Finding], expected: Sequence[ExpectedRange]) -> int:
@@ -588,6 +622,11 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         for e in errors:
             print(f"FAIL {e}")
         return 1
+    floor = floor_errors(corpus)
+    if floor:
+        for e in floor:
+            print(f"error: {e}", file=sys.stderr)
+        return 1
     n_conf = sum(1 for c in corpus["cases"] if c["status"] == "confirmed")
     n_unconf = len(corpus["cases"]) - n_conf
     print(f"validate ok: {n_conf} confirmed, {n_unconf} unconfirmed, "
@@ -601,6 +640,10 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 DEFAULT_CACHE_REL = "tools/postplan-harness/out/reviewer-eval/cache"
 _TRAILING_PR_RE = re.compile(r"\s*\(#(\d+)\)\s*$")
+SEAT_DEF = ".claude/agents/pr-slim-reviewer.md"
+TMP_PREFIX = "reviewer-eval-"
+# One important item: "`path:line` text", "`path:12-15` text", "`path` text" or bare "path:line".
+_ITEM_RE = re.compile(r"^`?(?P<path>[^`\s:]+)(?::(?P<line>\d+)(?:[-\u2013]\d+)?)?`?")
 
 
 def case_input(root: Path, commit: str) -> tuple[dict, str]:
@@ -616,6 +659,166 @@ def case_input(root: Path, commit: str) -> tuple[dict, str]:
             "title": _TRAILING_PR_RE.sub("", subj),
             "headRefOid": commit}
     return meta, diff
+
+
+def extract_tree(root: Path, commit: str, dest: Path) -> None:
+    """Write `commit`'s tree into `dest` with `git archive`; it reads the object store only."""
+    p = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(dest, filter="data")
+            else:  # pragma: no cover - Python without PEP 706 filters
+                tar.extractall(dest)
+    except tarfile.TarError as e:
+        p.kill()
+        p.wait()
+        raise EvalUsageError(f"git archive failed for {commit}: {e}") from e
+    finally:
+        if p.stdout is not None:
+            p.stdout.close()
+    stderr = p.stderr.read().decode(errors="replace") if p.stderr is not None else ""
+    if p.stderr is not None:
+        p.stderr.close()
+    if p.wait() != 0:
+        raise EvalUsageError(f"git archive failed for {commit}: {stderr.strip()}")
+
+
+def overlay_seat(root: Path, dest: Path) -> None:
+    """Copy the current agent def into `dest`, so the def that runs is the def `v=` hashes."""
+    try:
+        data = (Path(root) / SEAT_DEF).read_bytes()
+    except OSError as e:
+        raise EvalUsageError(f"cannot read the seat def {SEAT_DEF}: {e}") from e
+    target = Path(dest) / SEAT_DEF
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+def _item_finding(item: str, prefixes: Sequence[str]) -> Finding:
+    m = _ITEM_RE.match(item.strip())
+    path = m.group("path") if m else ""
+    line = int(m.group("line")) if m and m.group("line") else 0   # 0: no line, never a hit
+    for pre in prefixes:
+        pre = pre.rstrip("/")
+        if pre and path.startswith(pre + "/"):
+            path = path[len(pre) + 1:]
+            break
+    return Finding(source="slim-review", agent=slim_review.AGENT, path=normalize_path(path),
+                   line=line, body=item, severity_hint="important")
+
+
+def slim_findings(result: object, prefixes: Sequence[str] = ()) -> list[Finding]:
+    """Important items only, as Findings. Nits never count. Any other shape raises."""
+    if isinstance(result, dict) and isinstance(result.get("important"), list):
+        items = result["important"]
+    elif isinstance(result, list):
+        items = result
+    else:
+        raise EvalUsageError("unparseable seat output")
+    if not all(isinstance(i, str) for i in items):
+        raise EvalUsageError("unparseable seat output")
+    return [_item_finding(i, prefixes) for i in items]
+
+
+def _tree_mb(dest: Path) -> float:
+    total = 0
+    for dirpath, _dirs, files in os.walk(dest):
+        for f in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(dirpath, f)).st_size
+    return total / 1_000_000
+
+
+def run_case(root: Path, case: dict, llm: object, log: Optional[Callable[[str], None]], *,
+             err: Optional[TextIO] = None) -> tuple[list[Finding], str]:
+    """Review one case commit with the live seat. Returns (important findings, degraded reason)."""
+    err = err if err is not None else sys.stderr
+    meta, diff = case_input(root, case["commit"])
+    body_r = _gitt(root, "log", "-1", "--format=%b", case["commit"])
+    body = body_r.stdout if body_r.returncode == 0 else ""
+    with tempfile.TemporaryDirectory(prefix=TMP_PREFIX) as tmp:
+        t0 = time.monotonic()
+        extract_tree(root, case["commit"], Path(tmp))
+        t1 = time.monotonic()
+        overlay_seat(root, Path(tmp))
+        mb = _tree_mb(Path(tmp))
+        rec = slim_review.run(llm, tmp, diff, "", meta["number"], meta["title"], body, None, log)
+        t2 = time.monotonic()
+        prefixes = (tmp, os.path.realpath(tmp))
+    print(f"case {case['id']}: archive {mb:.1f} MB in {t1 - t0:.1f}s, review {t2 - t1:.1f}s",
+          file=err)
+    if not isinstance(rec, dict):
+        raise EvalUsageError("unparseable seat output")
+    degraded = str(rec.get("degraded") or "")
+    return slim_findings(rec, prefixes), degraded
+
+
+def format_category_line(bug: Sequence[tuple[str, CaseOutcome]], score: Score) -> str:
+    parts = []
+    for cat in CATEGORIES:
+        outs = [o for c, o in bug if c == cat]
+        parts.append(f"{cat}={sum(1 for o in outs if o.hit)}/{len(outs)}")
+    return (f"by-category {' '.join(parts)} "
+            f"clean-false-alarms={score.clean_flagged}/{score.clean_total}")
+
+
+def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
+             log: Optional[Callable[[str], None]], *, err: Optional[TextIO] = None) -> int:
+    """Score the live slim seat over the corpus. Writes nothing in the repo tree.
+
+    An errored or degraded case is a miss on a bug case and a degraded run on a clean case.
+    It is listed on stderr and makes the exit code 1 after the score line prints."""
+    err = err if err is not None else sys.stderr
+    errored: list[tuple[str, str]] = []
+
+    def review(case: dict) -> tuple[list[Finding], str]:
+        try:
+            findings, degraded = run_case(root, case, llm, log, err=err)
+        except EvalUsageError as e:
+            findings, degraded = [], f"error: {e}"
+        if degraded:
+            errored.append((case["id"], degraded))
+        return findings, degraded
+
+    bug: list[tuple[str, CaseOutcome]] = []
+    for case in [x for x in corpus["cases"] if x["status"] == "confirmed"]:
+        findings, degraded = review(case)
+        hit = not degraded and case_hit(findings, accepted_ranges(case))
+        bug.append((case_category(case), CaseOutcome(case["id"], "bug", tuple(findings),
+                                                     (degraded,) if degraded else (), hit)))
+    clean: list[CaseOutcome] = []
+    for case in corpus["clean"]:
+        findings, degraded = review(case)
+        clean.append(CaseOutcome(case["id"], "clean", tuple(findings),
+                                 (degraded,) if degraded else (), None))
+    score = compute_score([o for _, o in bug], clean,
+                          v=surface_hash_worktree(root), c=corpus_digest(corpus))
+    print(format_score_line(score), file=out)
+    print(format_category_line(bug, score), file=out)
+    for cid, why in errored:
+        print(f"errored {cid}: {why}", file=err)
+    return 1 if errored else 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    root = _repo_root(args.repo)
+    corpus_path = Path(args.corpus) if args.corpus else root / DEFAULT_CORPUS
+    corpus = load_corpus(corpus_path)
+    errors = validate_schema(corpus)
+    if errors:
+        raise EvalUsageError(f"corpus schema: {errors[0]}")
+    llm = ClaudeCli(UsageLedger())
+
+    def log(msg: str) -> None:
+        print(msg, file=sys.stderr)
+
+    try:
+        return run_eval(root, corpus, llm, sys.stdout, log)
+    except HarnessError as e:
+        print(f"error: {e.kind}: stopped; re-run once it clears", file=sys.stderr)
+        return 3
 
 
 # The cache key covers what review_case reads. Accepted ranges (`also_accept`) only
@@ -1019,6 +1222,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     c.add_argument("--cache-dir", metavar="DIR", default=None)
     c.add_argument("--runs", type=int, default=1, metavar="N")
     c.set_defaults(func=_cmd_compare)
+    rn = sub.add_parser("run", help="score the live slim seat over the corpus (paid Opus calls)")
+    rn.add_argument("--corpus", metavar="PATH", default=None)
+    rn.add_argument("--repo", metavar="DIR", default=None)
+    rn.set_defaults(func=_cmd_run)
     mn = sub.add_parser("mine", help="print corpus candidates from history (writes nothing)")
     msub = mn.add_subparsers(dest="mine_cmd", required=True)
     mb = msub.add_parser("bugs", help="fixes that blame back to an introducing PR")

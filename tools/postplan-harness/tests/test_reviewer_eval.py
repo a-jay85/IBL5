@@ -521,7 +521,8 @@ def test_validate_clean_too_young(tmp_path):
     assert any("c1" in e and "too young" in e for e in errs), errs
 
 
-def test_validate_cli_exit_codes(tmp_path, capsys):
+def test_validate_cli_exit_codes(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(re_, "CATEGORY_FLOOR", {})   # this corpus is PHP-only
     r = _mk_repo(tmp_path)
 
     def write(name, corpus):
@@ -541,6 +542,71 @@ def test_validate_cli_exit_codes(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         re_.main(["validate", "--bogus"])
     assert exc.value.code == 2
+
+
+def _docs_repo(tmp_path):
+    repo = tmp_path / "docs-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    path = "ibl5/docs/guide.md"
+    lines = [f"para {n}" for n in range(1, 21)]
+    text = lambda ls: "\n".join(ls) + "\n"  # noqa: E731
+    base = _commit(repo, "chore: base (#1)", NOW - 100 * DAY, {path: text(lines)})
+    lines[7] = "The tool retries three times."           # line 8: a false claim
+    intro = _commit(repo, "docs: describe retries (#30)", NOW - 60 * DAY, {path: text(lines)})
+    other = _commit(repo, "chore: unrelated (#32)", NOW - 58 * DAY, {"notes.txt": "x\n"})
+    lines[7] = "The tool never retries."
+    fix = _commit(repo, "fix: correct the retry claim (#31)", NOW - 50 * DAY,
+                  {path: text(lines)})
+    return {"root": repo, "base": base, "intro": intro, "other": other, "fix": fix}
+
+
+def _docs_case(r, **kw):
+    c = {"id": "d1", "kind": "bug", "status": "confirmed", "pr": 30, "commit": r["intro"],
+         "fix_pr": 31, "fix_commit": r["fix"],
+         "expected": [{"path": "ibl5/docs/guide.md", "start": 8, "end": 8}],
+         "description": "doc claims retries the code never does"}
+    c.update(kw)
+    return c
+
+
+def test_validate_confirms_docs_case(tmp_path):
+    r = _docs_repo(tmp_path)
+    corpus = _vcorpus([_docs_case(r)])
+    assert re_.validate_schema(corpus) == []
+    assert _vg(r, corpus) == []
+    assert re_.case_category(_docs_case(r)) == "docs"
+
+
+def test_validate_rejects_doctored_docs_blame(tmp_path):
+    r = _docs_repo(tmp_path)
+    errs = _vg(r, _vcorpus([_docs_case(r, commit=r["other"], pr=32)]))
+    assert errs
+    assert any("d1" in e for e in errs)
+
+
+def test_validate_floor_rejects_short_shell_count(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(re_, "CATEGORY_FLOOR", {"shell": 2})
+    monkeypatch.setattr(re_, "validate_git", lambda *a, **kw: [])
+    shell = {"id": "s1", "kind": "bug", "status": "confirmed", "pr": 40, "commit": "a" * 40,
+             "fix_pr": 41, "fix_commit": "b" * 40,
+             "expected": [{"path": "bin/pr-triage", "start": 3, "end": 4}],
+             "description": "skips a guard"}
+    p = tmp_path / "corpus.json"
+    p.write_text(json.dumps(_vcorpus([shell])))
+    repo = str(_mk_repo(tmp_path)["root"])
+    assert re_.main(["validate", "--corpus", str(p), "--repo", repo]) == 1
+    assert "corpus floor: shell has 1 bug case(s), needs 2" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path,cat", [
+    ("docs/x.mdx", "other"), ("binary/x", "other"), ("bin/lib/x.php", "php"),
+    (".github/workflows/pr-meta-checks.yml", "shell"), ("README.md", "docs"),
+    ("bin/pr-triage", "shell"), ("tools/x/y.sh", "shell"), ("ibl5/classes/Foo.php", "php"),
+])
+def test_case_category_near_miss_paths(path, cat):
+    assert re_.path_category(path) == cat
+    assert re_.case_category({"expected": [{"path": path, "start": 1, "end": 1}]}) == cat
 
 
 # ---------------------------------------------------------------------------

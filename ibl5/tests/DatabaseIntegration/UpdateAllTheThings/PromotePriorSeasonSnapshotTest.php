@@ -300,6 +300,7 @@ class PromotePriorSeasonSnapshotTest extends DatabaseTestCase
                     ROW_NUMBER() OVER (
                         PARTITION BY s.pid, s.season_year
                         ORDER BY
+                            (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
                             s.stats_gm DESC,
                             CASE s.snapshot_phase
                                 WHEN 'playoffs'            THEN  0

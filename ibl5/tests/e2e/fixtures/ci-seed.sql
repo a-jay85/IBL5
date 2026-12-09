@@ -2188,7 +2188,8 @@ SELECT
 FROM (
   SELECT s.*, ROW_NUMBER() OVER (
     PARTITION BY s.pid, s.season_year
-    ORDER BY s.stats_gm DESC,
+    ORDER BY (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
+      s.stats_gm DESC,
       CASE s.snapshot_phase
         WHEN 'playoffs' THEN 0 WHEN 'end-of-season' THEN 1 WHEN 'finals' THEN 2
         WHEN 'post-heat' THEN 3 WHEN 'heat-finals' THEN 4 WHEN 'heat-end' THEN 5

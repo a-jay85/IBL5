@@ -21,6 +21,11 @@ use Updater\StepResult;
  * carry the prior season's stat line, so an offseason-only player gets no row for that
  * season, and an offseason row never outranks the season's own in-season rows.
  *
+ * HEAT snapshots (snapshot_phase 'heat', 'pre-heat', 'post-heat' or 'heat-*') rank below
+ * every other phase. HEAT is a tournament played before the regular season and the stat
+ * counters reset when the season starts, so a HEAT row can carry more games than the
+ * season's real line. A HEAT row feeds ibl_hist only when the player-season has no other row.
+ *
  * IBL-only — Olympics league does not use this step.
  */
 final class RefreshIblHistStep implements PipelineStepInterface
@@ -87,6 +92,9 @@ final class RefreshIblHistStep implements PipelineStepInterface
      * PhaseRankOrderConsistencyTest pins the playoff-round order against
      * TrainingCampRatingsDiffRepository::getBaselinePhase() and the CASE copies in
      * ci-seed.sql and PromotePriorSeasonSnapshotTest.
+     *
+     * The leading HEAT key is copied verbatim into the same two files, and
+     * PhaseRankOrderConsistencyTest::testHeatDemotionKeyMatchesAcrossCopies pins it.
      */
     private const string SELECT_SQL = <<<'SQL'
 SELECT
@@ -157,6 +165,7 @@ FROM (
     ROW_NUMBER() OVER (
       PARTITION BY s.pid, s.season_year
       ORDER BY
+        (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
         s.stats_gm DESC,
         CASE s.snapshot_phase
           WHEN 'playoffs'            THEN  0

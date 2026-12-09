@@ -32,7 +32,8 @@ const DRAFT_CLASS_MAX_UPLOAD_BYTES = 1048576;
 const DRAFT_CLASS_PAGE_URL = '/ibl5/uploadDraftClass.php';
 
 /**
- * The 27 columns this importer writes, in CSV field order (shared-context decision #1).
+ * The 35 columns this importer writes, in CSV field order (shared-context decision #1).
+ * The last 8 are optional offseason columns; a blank cell is stored as SQL NULL.
  * `drafted` and `stamina` are deliberately absent — they take their DB defaults.
  */
 const DRAFT_CLASS_COLUMNS = [
@@ -40,6 +41,7 @@ const DRAFT_CLASS_COLUMNS = [
     'fga', 'fgp', 'fta', 'ftp', 'r_3ga', 'r_3gp', 'orb', 'drb', 'ast', 'stl',
     'tvr', 'blk', 'oo', 'r_drive_off', 'po', 'r_trans_off', 'od', 'dd', 'pd', 'td',
     'talent', 'skill', 'intangibles',
+    'height_in', 'weight_lb', 'peak_age', 'clutch', 'consistency', 'games', 'avg_min', 'pf',
 ];
 
 /**
@@ -61,13 +63,16 @@ const DRAFT_CLASS_COLUMN_SEPARATORS = [
 /** Columns bound as strings; every other column is bound as an integer. */
 const DRAFT_CLASS_STRING_COLUMNS = ['name', 'pos', 'team'];
 
+/** Index in DRAFT_CLASS_COLUMNS of the first optional offseason column (height_in); cells from here on may be NULL. */
+const DRAFT_CLASS_FIRST_OPTIONAL_SLOT = 27;
+
 /** @var 'form'|'preview'|'imported' $view */
 $view = 'form';
 /** @var list<string> $errors Aggregated per-row parse/validation errors. */
 $errors = [];
 /** @var string $errorMessage Single page-level error (upload guards, DB failure). */
 $errorMessage = '';
-/** @var list<array<string, int|string>> $rows */
+/** @var list<array<string, int|string|null>> $rows */
 $rows = [];
 /** @var int $deleteCount */
 $deleteCount = 0;
@@ -139,7 +144,7 @@ if ($method === 'POST' && $action === 'upload') {
         exit;
     }
 
-    /** @var list<array<string, int|string>> $rows */
+    /** @var list<array<string, int|string|null>> $rows */
     $rows = array_values($pending);
     $errors = (new DraftClassCsvParser())->validateRows($rows);
 
@@ -172,9 +177,14 @@ if ($method === 'POST' && $action === 'upload') {
             foreach ($rows as $row) {
                 foreach (DRAFT_CLASS_COLUMNS as $slot => $column) {
                     $value = $row[$column] ?? '';
-                    $bound[$slot] = in_array($column, DRAFT_CLASS_STRING_COLUMNS, true)
-                        ? (string) $value
-                        : (int) $value;
+                    if (in_array($column, DRAFT_CLASS_STRING_COLUMNS, true)) {
+                        $bound[$slot] = (string) $value;
+                    } elseif ($value === '' && $slot >= DRAFT_CLASS_FIRST_OPTIONAL_SLOT) {
+                        // A blank optional cell is SQL NULL (mysqli binds a null reference as NULL).
+                        $bound[$slot] = null;
+                    } else {
+                        $bound[$slot] = (int) $value;
+                    }
                 }
                 if (!$stmt->execute()) {
                     throw new RuntimeException('insert failed');
@@ -212,7 +222,7 @@ if ($method === 'POST' && $action === 'upload') {
 
     $pending = $_SESSION[DRAFT_CLASS_SESSION_KEY] ?? [];
     if (is_array($pending) && $pending !== []) {
-        /** @var list<array<string, int|string>> $rows */
+        /** @var list<array<string, int|string|null>> $rows */
         $rows = array_values($pending);
         $view = 'preview';
 
@@ -336,7 +346,7 @@ if ($csrfField === '') {
     </form>
 
 <?php else: ?>
-    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class.</p>
+    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class. A file with 36 columns can also carry the optional offseason columns (height, weight, peak age, clutch, consistency, games, avg min, PF). Leave a cell blank to use the default.</p>
     <p>Every existing row in <code>ibl_draft_class</code> is deleted and replaced. You will see a preview and a row count before anything is written.</p>
 
     <?php /* The file input wears .sr-only: its native control reads as a text box, not a

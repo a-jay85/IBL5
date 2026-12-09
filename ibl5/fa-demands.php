@@ -8,7 +8,7 @@ declare(strict_types=1);
  * replaces every ibl_demands row in one transaction. Writes only in the Draft or Free Agency phase.
  * import-demands.php stays as the manual CSV override.
  * Tests: tests/FreeAgency/DemandGenerator/, tests/WideUnit/Scripts/FaDemandsPageGuardTest.php,
- * tests/e2e/smoke/fa-demands-admin.spec.ts. Runbook: ibl5/docs/OPERATIONS_RUNBOOK.md, section 9.
+ * tests/e2e/smoke/fa-demands-admin.spec.ts. Runbook: ibl5/docs/OPERATIONS_RUNBOOK.md, section 10.
  */
 
 require __DIR__ . '/mainfile.php';

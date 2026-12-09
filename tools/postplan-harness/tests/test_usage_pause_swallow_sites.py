@@ -336,4 +336,7 @@ def test_usage_pause_handlers_are_only_the_known_sites():
         if n:
             counts[str(path.relative_to(ROOT))] = n
     # runner.py: the outer run() handler. A second site needs the same review.
-    assert counts == {"runner.py": 1, os.path.join("harness", "adr_draft.py"): 1}
+    # gitad.py: rebase_onto and autoresolve_stacked_rebase undo a rebase a pause stopped
+    # mid-way, then re-raise the pause (or RESTORE-FAILED); see test_gitad_rebase.py.
+    assert counts == {"runner.py": 1, os.path.join("harness", "adr_draft.py"): 1,
+                      os.path.join("harness", "adapters", "gitad.py"): 2}

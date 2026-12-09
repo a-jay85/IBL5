@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Optional
 
-from .. import netretry
+from .. import netretry, usage_pause
 from ..mutations import JOURNAL_DIRNAME
 from ..state import MUTATION_JOURNAL_PENDING, PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError
 from ..conflict import classify, parse_unmerged
@@ -1426,15 +1426,77 @@ class LiveGit:
         # also undoes a squash this run made, so a retry never starts from the squashed head.
         ok = False
         self._replay_target_sha = None
+        branch, untracked0 = self.branch(), self._untracked()
         try:
             self._rebase_onto(base)
             ok = True
+        except usage_pause.UsagePause as p:
+            raise self._undo_paused_rebase(p, branch, untracked0) from None
         finally:
             if not ok:
                 self._restore_pre_squash()
             self._squashed_from = None
             self._pre_rebase_sha = None
         self._record_onto(self._replay_target_sha or base)
+
+    def _rebase_live(self) -> bool:
+        """True while git has a stopped rebase or merge in this worktree."""
+        for sub in ("rebase-merge", "rebase-apply"):
+            p = self._run("rev-parse", "--git-path", sub, check=False).strip()
+            if p and os.path.exists(os.path.join(self.worktree, p)):
+                return True
+        return bool(self._run("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip())
+
+    def _untracked(self) -> frozenset:
+        out = self._run("ls-files", "--others", "--exclude-standard", "-z", check=False)
+        return frozenset(p for p in out.split("\0") if p)
+
+    def _undo_paused_rebase(self, p: "usage_pause.UsagePause", branch: str,
+                            untracked0: frozenset) -> BaseException:
+        """Undo a rebase a usage pause stopped mid-way. Returns the exception to raise.
+
+        UsagePause is a BaseException, so no `except` in the rebase path runs
+        abort_and_restore on a pause. Left alone, the worktree stays mid-rebase on a
+        detached HEAD and `bin/post-plan-now --resume-paused` refuses it on every retry
+        (2026-12-07, plan-now-always-queue). The resumed run starts the rebase over, so
+        the half-done one is dropped here: abort, reset to the pre-rebase tip, verify.
+        A verified restore returns a clean pause (exit 75). A failed one returns
+        RESTORE-FAILED (exit 3). No rebase live: the pause goes up unchanged.
+        """
+        pre = self._pre_rebase_sha
+        if pre is None or not self._rebase_live():
+            return p
+        self._run("merge", "--abort", check=False)
+        self._run("rebase", "--abort", check=False)
+        rc, out = self._run_out("reset", "--hard", pre)
+        problems = []
+        if rc != 0:
+            problems.append(f"reset --hard {pre[:12]} failed: {out[:200]}")
+        if self._rebase_live():
+            problems.append("rebase or merge still live")
+        head = self._run("rev-parse", "HEAD", check=False).strip()
+        if head != pre:
+            problems.append(f"HEAD={head[:12]} not {pre[:12]}")
+        cur_branch = self._run("rev-parse", "--abbrev-ref", "HEAD", check=False).strip()
+        if cur_branch != branch:
+            problems.append(f"on {cur_branch!r}, not {branch!r}")
+        tracked = self._run("status", "--porcelain", "--untracked-files=no", check=False).strip()
+        if tracked:
+            problems.append(f"tracked changes: {tracked[:200]}")
+        # A resumed run stages with `git add -A`, so a file the resolver created would ship.
+        new_files = sorted(self._untracked() - untracked0)
+        if new_files:
+            problems.append(f"new untracked files: {', '.join(new_files[:5])}")
+        if problems:
+            return HarnessError(
+                "rebase-conflict",
+                f"RESTORE-FAILED after usage pause ({p.purpose}): {'; '.join(problems)}")
+        sys.stderr.write(f"post-plan harness: usage pause mid-rebase; aborted it and "
+                         f"restored {branch} to {pre[:12]}\n")
+        # A dirty edit in another cwd (not this worktree) still needs its own record.
+        if p.dirty and p.cwd and os.path.realpath(p.cwd) != os.path.realpath(self.worktree):
+            return p
+        return usage_pause.UsagePause(p.purpose)
 
     def _rebase_onto(self, base: str) -> None:
         """Repo pre-push policy (bin/pre-push-adr-hook) requires origin/master to be an
@@ -1840,12 +1902,15 @@ class LiveGit:
     def autoresolve_stacked_rebase(self) -> "StackedRebaseResult":
         resolved = False
         self._replay_target_sha = None
+        branch, untracked0 = self.branch(), self._untracked()
         try:
             result = self._autoresolve_stacked_rebase()
             resolved = result.resolved
             if resolved:
                 self._record_onto(self._replay_target_sha)
             return _dc_replace(result, squash_note=self._last_squash_note)
+        except usage_pause.UsagePause as p:
+            raise self._undo_paused_rebase(p, branch, untracked0) from None
         finally:
             if not resolved:
                 self._restore_pre_squash()

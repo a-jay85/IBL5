@@ -600,3 +600,78 @@ def test_plain_rebase_moving_head_reads_absent():
         assert conflict_verdict_for(branch) is None
     finally:
         _purge_keep_cleanup(d, branch, key)
+
+
+# ── A usage pause mid-rebase leaves no rebase behind ──────────────────────────
+# UsagePause is a BaseException, so no `except` in the rebase path restores on a pause.
+# On 2026-12-07 one left plan-now-always-queue mid-rebase on a detached HEAD, and every
+# `bin/post-plan-now --resume-paused` refused it ("refusing to run on 'HEAD'").
+
+def _pausing_resolve_all(d, *, new_file=False):
+    from harness.usage_pause import UsagePause
+
+    def resolve_all(llm, run, **kwargs):
+        open(os.path.join(d, "feature.txt"), "w").write("half merged\n")
+        if new_file:
+            open(os.path.join(d, "resolver-scratch.txt"), "w").write("x\n")
+        raise UsagePause("conflict-resolve:feature.txt", dirty=True, cwd=d)
+    return resolve_all
+
+
+def _rebase_dirs(d):
+    return [s for s in ("rebase-merge", "rebase-apply")
+            if os.path.exists(os.path.join(
+                d, _sh(d, "rev-parse", "--git-path", s).stdout.strip()))]
+
+
+def _assert_restored(d, branch, pre):
+    assert _rebase_dirs(d) == []
+    assert _merge_head(d) == ""
+    assert _sh(d, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == branch
+    assert _rev(d, "HEAD") == pre
+    assert _sh(d, "status", "--porcelain").stdout.strip() == ""
+
+
+@pytest.mark.parametrize("stacked", [False, True])
+def test_usage_pause_mid_rebase_restores_branch_and_pauses_clean(monkeypatch, stacked):
+    import harness.conflict as conflict
+    import runner
+    from harness.state import RunResult, TerminalState
+    from harness.usage_pause import UsagePause
+
+    make = _make_modify_conflict_repo if stacked else _make_simple_conflict_repo
+    d, _tip, _master, key, branch = make(lostwork_script=_LOSTWORK_EQUIV)
+    monkeypatch.setattr(conflict, "resolve_all", _pausing_resolve_all(d))
+    pre = _rev(d, "HEAD")
+    try:
+        g = LiveGit(d, llm=_WritingLlm(d, "feature.txt"))
+        with pytest.raises(UsagePause) as exc:
+            (g.autoresolve_stacked_rebase if stacked else g.rebase_onto)()
+        _assert_restored(d, branch, pre)
+        # The re-raised pause is clean, so the runner exits 75 (resumable), not 3.
+        assert exc.value.dirty is False
+        assert exc.value.purpose == "conflict-resolve:feature.txt"
+        assert runner._classify_pause(exc.value, None, RunResult(TerminalState.FAILED), lambda _m: None) == "usage-pause"
+    finally:
+        _cleanup_full(key, branch, d)
+
+
+def test_usage_pause_mid_rebase_new_file_fails_closed(monkeypatch):
+    """A file the resolver created survives `reset --hard`, and a resumed run's
+    `git add -A` would ship it, so the restore refuses instead of pausing."""
+    import harness.conflict as conflict
+
+    d, _base, _master, key, branch = _make_simple_conflict_repo(
+        lostwork_script=_LOSTWORK_EQUIV)
+    monkeypatch.setattr(conflict, "resolve_all", _pausing_resolve_all(d, new_file=True))
+    pre = _rev(d, "HEAD")
+    try:
+        with pytest.raises(HarnessError) as exc:
+            LiveGit(d, llm=_WritingLlm(d, "feature.txt")).rebase_onto()
+        assert exc.value.kind == "rebase-conflict"
+        assert "RESTORE-FAILED after usage pause" in exc.value.detail
+        assert "resolver-scratch.txt" in exc.value.detail
+        assert _rebase_dirs(d) == []
+        assert _rev(d, "HEAD") == pre
+    finally:
+        _cleanup_full(key, branch, d)

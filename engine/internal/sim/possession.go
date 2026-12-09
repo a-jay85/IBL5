@@ -174,6 +174,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	// empty-roster early return.
 	gs.drbPushFired = false
 	gs.stealPushFired = false
+	gs.ftMissRebound = false
 	if len(offense.players) == 0 || len(defense.players) == 0 {
 		return possNormal
 	}
@@ -305,7 +306,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, true, periodIdx) {
 				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
-			return possNormal
+			cont, next, end := gs.ftRebound(offense, defense, periodIdx) // missed last FT: rebound
+			if cont {
+				bh = next
+				continue
+			}
+			return end
 		}
 		switch path {
 		case outcome2pt:
@@ -318,6 +324,12 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				madeShotTextDraw(gs.rng, true, true) // play-by-play line for the and-one make
 				gs.resolveFoulAt(offense, defense, bh, def, 1, true, false, false, periodIdx, result.FoulSiteAndOneMadeTwo)
 				observePathEnd(path, pathEndAndOne)
+				cont, next, end := gs.ftRebound(offense, defense, periodIdx) // missed and-one FT: rebound
+				if cont {
+					bh = next
+					continue
+				}
+				return end
 			}
 			if !made {
 				gs.creditBlock(offense, defense, bh, def)
@@ -339,7 +351,14 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			sv := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)
 			if res == threePtFouled {
-				return possNormal // JSB 94102-94150: fouled missed 3, FTs already shot
+				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed
+				// last FT goes to the rebound.
+				cont, next, end := gs.ftRebound(offense, defense, periodIdx)
+				if cont {
+					bh = next
+					continue
+				}
+				return end
 			}
 			made := res == threePtMade
 			if gs.threePtDiag != nil {
@@ -356,14 +375,26 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				}
 				return end // DRB-push fast break pending when a defensive board's roll passed
 			}
-			return possNormal // made shot
+			// Made three. On a four-point play a missed FT goes to the
+			// rebound; otherwise ftRebound draws nothing and returns possNormal.
+			cont, next, end := gs.ftRebound(offense, defense, periodIdx)
+			if cont {
+				bh = next
+				continue
+			}
+			return end
 		case outcomeFoul:
 			// Live code 3: every return goes to the foul handler (0x4d9ea2).
 			observePathEnd(path, pathEndFoul)
 			if !gs.resolveFoul(offense, defense, bh, def, 2, false, fm, periodIdx) {
 				return possRetained // below the bonus: offense keeps the ball in a new possession
 			}
-			return possNormal
+			cont, next, end := gs.ftRebound(offense, defense, periodIdx) // missed last FT: rebound
+			if cont {
+				bh = next
+				continue
+			}
+			return end
 		case outcomeTurnover:
 			// Live code 4: offensive foul, steal, or plain turnover (steal.go).
 			if gs.resolveTurnoverPath(offense, defense, bh, path) {
@@ -431,7 +462,8 @@ func (gs *gameState) chargeFoul(defense *teamState, defender onCourt, site resul
 // reconstruct GamePF/GameFTA/GameFTM); only the live score is mutated here.
 func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender onCourt, n, periodIdx int, site result.FoulSite) {
 	gs.chargeFoul(defense, defender, site)
-	made := shootFreeThrows(shooter, n, gs.rng)
+	made, lastMissed := shootFreeThrowsLast(shooter, n, gs.rng)
+	gs.ftMissRebound = lastMissed
 	offense.addPeriodPoints(periodIdx, made)
 	gs.emit(result.Event{
 		Kind: result.EventFreeThrow, Period: gs.period, Clock: gs.clock,

@@ -10,15 +10,24 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // Returns the number made (always ≤ n). After each make/miss roll,
 // freeThrowTextDraws makes JSB's two play-by-play draws for that attempt.
 func shootFreeThrows(shooter onCourt, n int, r *rng.RNG) int {
+	made, _ := shootFreeThrowsLast(shooter, n, r)
+	return made
+}
+
+// shootFreeThrowsLast is shootFreeThrows that also reports whether the last
+// attempt missed. JSB rebounds only off a missed last attempt, so a miss then
+// a make on two shots reports false. With n = 0 it reports false.
+func shootFreeThrowsLast(shooter onCourt, n int, r *rng.RNG) (made int, lastMissed bool) {
 	value := shotValueFT(shooter.FTP)
-	made := 0
 	for i := 0; i < n; i++ {
-		if freeThrowMade(value, shooter.energy, r) {
+		ok := freeThrowMade(value, shooter.energy, r)
+		if ok {
 			made++
 		}
+		lastMissed = !ok
 		freeThrowTextDraws(r)
 	}
-	return made
+	return made, lastMissed
 }
 
 // freeThrowMade resolves one free-throw attempt (parity row pl-0040). It takes

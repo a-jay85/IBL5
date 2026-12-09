@@ -123,6 +123,12 @@ type gameState struct {
 	clock    int             // seconds remaining in the current period
 	events   []result.Event
 
+	// ftMissRebound is true when the last free throw of the most recent foul
+	// missed. resolveFoulAt clears it on every foul and freeThrows sets it, so
+	// it never carries over from one foul to the next. A caller reads it once,
+	// through ftRebound, to run the rebound JSB plays after that miss.
+	ftMissRebound bool
+
 	// shotVariety holds each shooter's shot-variety row for this game, keyed
 	// by PID. A row starts at zero when the game starts, and 2-point and
 	// 3-point attempts share it. fieldGoalMade reads and updates it.

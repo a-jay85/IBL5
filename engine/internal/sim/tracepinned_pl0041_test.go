@@ -148,3 +148,91 @@ func TestTracePinnedPl0041RebounderPick(t *testing.T) {
 	t.Logf("%d records: %d offensive, %d defensive, %d with a negative energy, %d took the randInt default",
 		len(c.Records), offensive, defensive, clamped, defaults)
 }
+
+// pl0041Args is the part of a capture input the board-side test reads: the
+// routine's four arguments, the rebounding team and the team on offense.
+type pl0041Args struct {
+	Args      []int `json:"args"`
+	Team      *int  `json:"team"`
+	Side      *int  `json:"side"`
+	Offensive *int  `json:"offensive"`
+}
+
+// TestTracePinnedPl0041BoardSide pins how the routine knows a board is
+// offensive. Its second argument is the rebounding team and its fourth is the
+// team on offense; the board is offensive exactly when the two are the same
+// team. That is the rule rebound follows when it passes offenseWon to
+// selectRebounder, and the rule ftRebound relies on when it hands the shooting
+// team the offense on a missed last free throw.
+//
+// On every record the test checks that in.team and in.side are those two
+// arguments, that in.offensive equals team == side, and that the rates the
+// derived flag picks (oreb on an offensive board, dreb otherwise) rebuild the
+// captured running weights, roll and slot with exact equality.
+func TestTracePinnedPl0041BoardSide(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0041.jsonl")
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
+	}
+	same, other := 0, 0
+	for i, rec := range c.Records {
+		var a pl0041Args
+		var in pl0041In
+		var out pl0041Out
+		if err := json.Unmarshal(rec.In, &a); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if err := json.Unmarshal(rec.In, &in); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if err := json.Unmarshal(rec.Out, &out); err != nil {
+			t.Fatalf("record %d: decode out: %v", i, err)
+		}
+		if len(a.Args) != 4 || a.Team == nil || a.Side == nil || a.Offensive == nil {
+			t.Fatalf("record %d: in lacks four args, team, side or offensive: %s", i, rec.In)
+		}
+		if len(in.Energy) != 5 || len(in.Rand) != 2 || len(out.PerPlayer) != 5 ||
+			len(out.Cumulative) != 5 || out.Roll == nil || out.Ret == nil {
+			t.Fatalf("record %d: record lacks a field the test asserts", i)
+		}
+		if *a.Team != a.Args[1] || *a.Side != a.Args[3] {
+			t.Fatalf("record %d: team %d, side %d; args %v", i, *a.Team, *a.Side, a.Args)
+		}
+		off := *a.Team == *a.Side
+		if off != (*a.Offensive != 0) {
+			t.Fatalf("record %d: team %d == side %d is %v, capture offensive %d", i, *a.Team, *a.Side, off, *a.Offensive)
+		}
+		if off {
+			same++
+		} else {
+			other++
+		}
+
+		var rates, energies [5]float64
+		for s := 0; s < 5; s++ {
+			rates[s] = out.PerPlayer[s].Dreb
+			if off {
+				rates[s] = out.PerPlayer[s].Oreb
+			}
+			energies[s] = float64(in.Energy[s])
+		}
+		cum := rebounderCum(rates, energies)
+		for s := 1; s <= 5; s++ {
+			if cum[s] != out.Cumulative[s-1] {
+				t.Fatalf("record %d: cum[%d] = %v, capture %v", i, s, cum[s], out.Cumulative[s-1])
+			}
+		}
+		r, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: replay: %v", i, err)
+		}
+		p := rebounderSlot(cum, r)
+		if p.roll != *out.Roll || p.slot != *out.Ret {
+			t.Fatalf("record %d: roll %v slot %d, capture roll %v slot %d", i, p.roll, p.slot, *out.Roll, *out.Ret)
+		}
+	}
+	if same == 0 || other == 0 {
+		t.Fatalf("coverage: %d same-team boards, %d other-team boards; want each above 0", same, other)
+	}
+	t.Logf("%d records: %d offensive boards, %d defensive boards", len(c.Records), same, other)
+}

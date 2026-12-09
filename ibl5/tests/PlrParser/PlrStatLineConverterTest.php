@@ -124,6 +124,48 @@ final class PlrStatLineConverterTest extends TestCase
         $this->assertSame(50, $result['r2gp']);
     }
 
+    public function testCalculateRatingsScalesShortMinutesAndClampsAtBothEnds(): void
+    {
+        // 20 minutes per game: factor (20 + 72) / 96. rblk lands above 99 and rstl at 0.
+        $result = $this->converter->calculateRatings([
+            'g' => 10, 'min' => 200, 'fgm' => 21, 'fga' => 40, 'ftm' => 20, 'fta' => 30,
+            'tgm' => 1, 'tga' => 4, 'orb' => 10, 'reb' => 40, 'ast' => 37, 'stl' => 0, 'to' => 10, 'blk' => 300,
+        ]);
+
+        $this->assertSame(
+            ['r2ga' => 27, 'r2gp' => 56, 'rfta' => 48, 'rftp' => 67, 'r3ga' => 7, 'r3gp' => 25,
+                'rorb' => 16, 'rdrb' => 43, 'rast' => 50, 'rstl' => 0, 'rtvr' => 81, 'rblk' => 99],
+            $result,
+        );
+    }
+
+    public function testCalculateRatingsWithNoGamesSkipsTheMpgFactor(): void
+    {
+        // g = 0 leaves the factor at 1.0. Turnovers far past the scale clamp rtvr to 0,
+        // and a perfect 2-point line caps r2gp at 99.
+        $result = $this->converter->calculateRatings([
+            'g' => 0, 'min' => 1000, 'fgm' => 10, 'fga' => 10, 'ftm' => 1, 'fta' => 3,
+            'tgm' => 0, 'tga' => 0, 'orb' => 50, 'reb' => 150, 'ast' => 100, 'stl' => 20, 'to' => 2000, 'blk' => 30,
+        ]);
+
+        $this->assertSame(
+            ['r2ga' => 1, 'r2gp' => 99, 'rfta' => 1, 'rftp' => 33, 'r3ga' => 0, 'r3gp' => 0,
+                'rorb' => 17, 'rdrb' => 30, 'rast' => 28, 'rstl' => 16, 'rtvr' => 0, 'rblk' => 15],
+            $result,
+        );
+    }
+
+    public function testCalculateRatingsRejectsZeroMinutes(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessageIs('Stat line has no minutes');
+
+        $this->converter->calculateRatings([
+            'g' => 10, 'min' => 0, 'fgm' => 1, 'fga' => 2, 'ftm' => 1, 'fta' => 2,
+            'tgm' => 0, 'tga' => 0, 'orb' => 1, 'reb' => 2, 'ast' => 1, 'stl' => 1, 'to' => 1, 'blk' => 1,
+        ]);
+    }
+
     #[DataProvider('outOfRangeAvgMin')]
     public function testCalculateStatsRejectsAvgMinOutsideRange(int $avgMin): void
     {

@@ -16,6 +16,11 @@ type Draw struct {
 	N      int    `json:"n,omitempty"`
 	Value  int    `json:"v"`
 	Caller string `json:"caller"`
+	// Chain holds up to 3 normalized frames outside this package. Chain[0] == Caller.
+	Chain []string `json:"chain,omitempty"`
+	// State is the game-state fingerprint from the registered StateSource, plus
+	// "bands" on the draw right after MarkBands.
+	State map[string]any `json:"st,omitempty"`
 }
 
 // ExhaustedError is the panic value when a replay source runs out of draws.
@@ -33,6 +38,8 @@ type replay struct {
 	values []int
 	pos    int
 	log    []Draw
+	state  StateSource
+	bands  []float64
 }
 
 // NewReplay returns an RNG that hands back values in order. It returns an error
@@ -56,14 +63,43 @@ func (r *RNG) Draws() []Draw {
 	return r.rep.log
 }
 
+// StateSource returns the game-state fingerprint logged with each replay draw.
+type StateSource func() map[string]any
+
+// SetStateSource registers f. A PCG RNG ignores it.
+func (r *RNG) SetStateSource(f StateSource) {
+	if r.rep != nil {
+		r.rep.state = f
+	}
+}
+
+// MarkBands attaches the outcome band weights (JSB slot order) to the next draw only.
+func (r *RNG) MarkBands(w []float64) {
+	if r.rep != nil {
+		r.rep.bands = append([]float64(nil), w...)
+	}
+}
+
 func (p *replay) next(api string, n int) int {
-	caller := callerName()
+	chain := callerChain(3)
+	caller := chain[0]
 	if p.pos == len(p.values) {
 		panic(&ExhaustedError{Index: p.pos, API: api, Caller: caller})
 	}
 	v := p.values[p.pos]
 	p.pos++
-	p.log = append(p.log, Draw{API: api, N: n, Value: v, Caller: caller})
+	var st map[string]any
+	if p.state != nil {
+		st = p.state()
+	}
+	if p.bands != nil {
+		if st == nil {
+			st = map[string]any{}
+		}
+		st["bands"] = p.bands
+		p.bands = nil
+	}
+	p.log = append(p.log, Draw{API: api, N: n, Value: v, Caller: caller, Chain: chain, State: st})
 	return v
 }
 
@@ -94,20 +130,25 @@ func NormalizeCaller(fn string) string {
 	return fn
 }
 
-// callerName returns the normalized name of the first frame outside this
-// package. Only the replay path calls it.
-func callerName() string {
-	var pcs [16]uintptr
+// callerChain returns the normalized names of up to depth frames outside this
+// package, innermost first. It returns []string{"unknown"} when none is found.
+// Only the replay path calls it.
+func callerChain(depth int) []string {
+	var pcs [32]uintptr
 	n := runtime.Callers(1, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
-	for {
+	var out []string
+	for len(out) < depth {
 		f, more := frames.Next()
 		if f.Function != "" && !strings.Contains(f.Function, "/internal/rng.") {
-			return NormalizeCaller(f.Function)
+			out = append(out, NormalizeCaller(f.Function))
 		}
 		if !more {
 			break
 		}
 	}
-	return "unknown"
+	if len(out) == 0 {
+		return []string{"unknown"}
+	}
+	return out
 }

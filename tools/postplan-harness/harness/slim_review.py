@@ -56,6 +56,13 @@ HOLD_LINE_RE = re.compile(r"^<!-- slim-review: v1 important=(\d+) degraded=([01]
 _VERDICT_RE = re.compile(r"^VERDICT:\s*(READY|NOT READY)\s*$")
 _HEADER_RE = re.compile(r"^(IMPORTANT|NITS):\s*(.*)$")
 
+# The three digest rows the seat writes. fidelity.LABELS[:3] owns these strings, and
+# test_seat_labels_match_fidelity pins the match (slim_review must not import fidelity).
+SEAT_LABELS = ("**What changed:**", "**Why:**", "**Watch:**")
+DIGEST_START = "MERGE DIGEST:"
+DIGEST_END = "END MERGE DIGEST"
+DIGEST_ROW_MAX = 1500
+
 
 def hold_line(rec: dict) -> str:
     """The machine-readable audit-trail line the hold predicate reads back."""
@@ -166,6 +173,66 @@ def _degraded(reason: str) -> dict:
     return {"verdict": "NOT READY", "important": [], "nits": [], "degraded": reason}
 
 
+def _no_digest(reason: str) -> dict:
+    return {"rows": [], "degraded": reason}
+
+
+def split_digest(text: str) -> tuple[str, dict]:
+    """Lift the MERGE DIGEST block out of the seat's reply.
+
+    Returns `(rest, digest)`. `rest` is the reply without the block, for the unchanged
+    `parse()`. `digest` is always `{"rows": [...], "degraded": reason}`; `rows` holds the
+    three `SEAT_LABELS` rows only when `degraded` is empty. A block holding a verdict or
+    list header line is never stripped, so the verdict parse cannot lose a line.
+    """
+    lines = text.split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln.strip() == DIGEST_START]
+    if not starts:
+        return text, _no_digest("no MERGE DIGEST block")
+    if len(starts) > 1:
+        return text, _no_digest("duplicate MERGE DIGEST block")
+    start = starts[0]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == DIGEST_END),
+               None)
+    if end is None:
+        return text, _no_digest("unterminated MERGE DIGEST block")
+    region = lines[start + 1:end]
+    for raw in region:
+        line = raw.strip()
+        if _VERDICT_RE.match(line) or _HEADER_RE.match(line):
+            return text, _no_digest("MERGE DIGEST block holds verdict lines")
+    rest = "\n".join(lines[:start] + lines[end + 1:])
+    values: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw in region:
+        line = raw.strip()
+        if not line or line.startswith("```"):
+            continue
+        label = next((lbl for lbl in SEAT_LABELS if line.startswith(lbl)), None)
+        if label is not None:
+            if label in values:
+                return rest, _no_digest(f"duplicate {label}")
+            values[label] = [line[len(label):]]
+            current = label
+        elif current is None:
+            return rest, _no_digest("digest prose before the first label")
+        else:
+            values[current].append(line)
+    rows: list[str] = []
+    for label in SEAT_LABELS:
+        if label not in values:
+            return rest, _no_digest(f"missing {label}")
+        value = " ".join(" ".join(values[label]).split())
+        if not value:
+            return rest, _no_digest(f"empty {label}")
+        if len(value) > DIGEST_ROW_MAX:
+            return rest, _no_digest(f"{label} over {DIGEST_ROW_MAX} characters")
+        if "<!--" in value:
+            return rest, _no_digest(f"{label} holds an HTML comment")
+        rows.append(f"{label} {value}")
+    return rest, {"rows": rows, "degraded": ""}
+
+
 def parse(stdout: str) -> dict:
     """Split the seat's reply into verdict, important and nits; degraded on any doubt."""
     text = (stdout or "").strip()
@@ -217,7 +284,19 @@ def parse(stdout: str) -> dict:
 
 def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
         master_context: str = "") -> dict:
-    """Run the seat once. Never touches git; returns a degraded record on any failure."""
+    """Run the seat once. Never touches git; returns a degraded record on any failure.
+
+    Every record carries `touches` (the changed-files list). A record parsed from a reply
+    also carries `digest`; an early degraded return has no `digest` key.
+    """
+    rec = _seat(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
+                master_context=master_context)
+    rec["touches"] = changed_files(diff or "")
+    return rec
+
+
+def _seat(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
+          master_context: str = "") -> dict:
     spill_dir = ""
     try:
         intent = owner_intent.seat_section(branch) if branch else ""
@@ -259,7 +338,10 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
     finally:
         if spill_dir:
             shutil.rmtree(spill_dir, ignore_errors=True)
-    return parse(reply if isinstance(reply, str) else "")
+    rest, digest = split_digest(reply if isinstance(reply, str) else "")
+    rec = parse(rest)
+    rec["digest"] = digest
+    return rec
 
 
 def dm_text(rec: dict, pr: int) -> str:

@@ -112,9 +112,11 @@ def load_mutants(path):
 def check_report(mode, reports, dry_reports, added, entries):
     errors = []
     mutants = [m for rep in reports for m in rep]
-    survivors = set()
+    survivors, timed_out = set(), set()
     for file, line, col, typ, status in mutants:
         key = (file, line, col, typ)
+        if status == "TIMED OUT":
+            timed_out.add(key)
         if status in FAIL_STATUSES:
             survivors.add(key)
             if key not in entries:
@@ -123,6 +125,9 @@ def check_report(mode, reports, dry_reports, added, entries):
         errors.append("report holds zero mutants")
     ran_pkgs = {m[0].split("/")[1] for m in mutants}
     stale = [k for k in entries if k not in survivors and k[0].split("/")[1] in ran_pkgs]
+    # A TIMED OUT mutant says nothing about equivalence: machine load decides
+    # whether a slow mutant times out or lives, so its entry is not stale.
+    stale = [k for k in stale if k not in timed_out]
     if mode == "full" and stale:
         for k in stale:
             errors.append(f"STALE {k[0]}:{k[1]}:{k[2]} {k[3]}: no longer survives, delete the line")
@@ -191,6 +196,9 @@ SELF_TESTS = {
     "stale_entry_fails": lambda: _has(
         check_report("full", [[_m("KILLED")]], [], {}, parse_allowlist([_OK])[0]), "STALE "
     ),
+    "timed_out_entry_not_stale": lambda: check_report(
+        "full", [[_m("TIMED OUT")]], [], {}, parse_allowlist([_OK])[0]
+    ) == [],
     "full_zero_mutants_fails": lambda: "report holds zero mutants" in check_report("full", [[]], [], {}, {}),
     "diff_join_missing_fails": lambda: _has(
         check_report("diff", [[]], [[_m("RUNNABLE")]], added_lines(_DIFF), {}), "MISSED "

@@ -12,3 +12,55 @@ internal/validate/leaders.go:211:57 CONDITIONALS_BOUNDARY # the sort comparator 
 internal/validate/leaders.go:288:11 CONDITIONALS_BOUNDARY # an accumulator exists only after gp++ ran, so gp is at least 1 and gp > 0 equals gp >= 0
 internal/validate/leaders.go:291:11 CONDITIONALS_BOUNDARY # when avg equals maxAvg, assigning maxAvg = avg leaves maxAvg unchanged
 internal/calibrate/freeze.go:170:60 ARITHMETIC_BASE # the baseline SimulateWith call passes only Accum, which never fails validation, so this error branch never runs
+internal/calibrate/standings.go:1121:19 ARITHMETIC_BASE # shifts rSPP by a per-season constant; its partner rPPS sums to zero within each season, so the covariance is unchanged
+internal/calibrate/standings.go:1121:37 ARITHMETIC_BASE # shifts rSPP by a per-season constant; its partner rPPS sums to zero within each season, so the covariance is unchanged
+internal/calibrate/standings.go:1122:19 ARITHMETIC_BASE # shifts rPPS by a per-season constant; both partners rPoss and rSPP sum to zero within each season
+internal/calibrate/standings.go:1122:37 ARITHMETIC_BASE # shifts rPPS by a per-season constant; both partners rPoss and rSPP sum to zero within each season
+internal/calibrate/standings.go:1207:19 ARITHMETIC_BASE # shifts rPPS by a per-season constant; its partner rInt sums to zero within each season
+internal/calibrate/standings.go:1207:37 ARITHMETIC_BASE # shifts rPPS by a per-season constant; its partner rInt sums to zero within each season
+internal/calibrate/standings.go:1295:12 CONDITIONALS_BOUNDARY # meanG2 averages only rows with g2 > 0, so it is never exactly 0
+internal/calibrate/standings.go:1316:19 ARITHMETIC_BASE # shifts rPPS by a per-season constant; the g2 and prod residuals it multiplies sum to zero within each season
+internal/calibrate/standings.go:1316:35 ARITHMETIC_BASE # shifts rPPS by a per-season constant; the g2 and prod residuals it multiplies sum to zero within each season
+internal/calibrate/standings.go:1318:21 ARITHMETIC_BASE # shifts the g2 residual by a per-season constant; its partner rPPS sums to zero within each season
+internal/calibrate/standings.go:1318:36 ARITHMETIC_BASE # shifts the g2 residual by a per-season constant; its partner rPPS sums to zero within each season
+internal/calibrate/standings.go:1319:25 ARITHMETIC_BASE # shifts the prod residual by a per-season constant; its partner rPPS sums to zero within each season
+internal/calibrate/standings.go:1319:42 ARITHMETIC_BASE # shifts the prod residual by a per-season constant; its partner rPPS sums to zero within each season
+internal/calibrate/standings.go:1370:22 ARITHMETIC_BASE # shifts ri by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1370:30 ARITHMETIC_BASE # shifts ri by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1371:19 ARITHMETIC_BASE # shifts ro by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1371:27 ARITHMETIC_BASE # shifts ro by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1372:17 ARITHMETIC_BASE # shifts rtr by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1372:26 ARITHMETIC_BASE # shifts rtr by a per-season constant; its partner rt sums to zero within each season
+internal/calibrate/standings.go:1417:54 CONDITIONALS_BOUNDARY # map keys are distinct, so < and <= give the same sort order
+internal/calibrate/walk.go:150:12 CONDITIONALS_BOUNDARY # at stride == 1 both branches leave stride equal to 1
+internal/calibrate/walk.go:172:13 INCREMENT_DECREMENT # idx is only tested with idx%stride == 0, and Go's -k%s is zero exactly when k%s is zero
+internal/calibrate/homemargin.go:92:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/season.go:105:8 CONDITIONALS_BOUNDARY # when p equals finalsZip the assignment writes the same string back, so the result is identical
+internal/calibrate/season.go:157:12 CONDITIONALS_BOUNDARY # at stride == 1 both branches leave stride equal to 1
+internal/calibrate/season.go:172:11 INCREMENT_DECREMENT # selected only feeds idx%stride != 0, and Go's -k%s is zero exactly when k%s is zero
+internal/calibrate/walktable.go:55:11 CONDITIONALS_BOUNDARY # start is either -1 or i+1 with i >= 0, so it is never 0 and < 0 equals <= 0
+internal/calibrate/standings.go:648:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/standings.go:703:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/standings.go:893:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/aggregate.go:120:14 CONDITIONALS_BOUNDARY # absFloor equal to 1 is assigned 1, so the value is unchanged
+internal/calibrate/aggregate.go:206:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/aggregate.go:246:54 CONDITIONALS_BOUNDARY # sort keys are distinct map keys, so < and <= give the same sort order
+internal/calibrate/aggregate.go:253:43 CONDITIONALS_BOUNDARY # when rel equals tol, assigning tol=rel leaves the same value
+internal/calibrate/aggregate.go:267:7 CONDITIONALS_BOUNDARY # p==0 falls through to rank=ceil(0)=0, clamped to 1, giving sorted[0] as before
+internal/calibrate/aggregate.go:270:7 CONDITIONALS_BOUNDARY # p==1 gives rank=n and sorted[n-1], the same as the early return
+internal/calibrate/aggregate.go:274:10 CONDITIONALS_BOUNDARY # rank==1 is reassigned to 1, so nothing changes
+internal/calibrate/aggregate.go:277:10 CONDITIONALS_BOUNDARY # rank==n is reassigned to n, so nothing changes
+internal/calibrate/freeze.go:127:12 CONDITIONALS_BOUNDARY # at stride == 1 both branches leave stride equal to 1
+internal/calibrate/freeze.go:141:11 INCREMENT_DECREMENT # idx is only tested with idx%stride != 0, and Go's -k%s is zero exactly when k%s is zero
+internal/calibrate/freeze.go:572:19 ARITHMETIC_BASE # shifts rR by a per-season constant; its partners are demeaned and sum to zero within each season
+internal/calibrate/freeze.go:572:28 ARITHMETIC_BASE # shifts rR by a per-season constant; its partners are demeaned and sum to zero within each season
+internal/calibrate/freeze.go:573:22 ARITHMETIC_BASE # shifts the aOf residual by a per-season constant; its partner rR sums to zero within each season
+internal/calibrate/freeze.go:573:31 ARITHMETIC_BASE # shifts the aOf residual by a per-season constant; its partner rR sums to zero within each season
+internal/calibrate/freeze.go:574:22 ARITHMETIC_BASE # shifts the bOf residual by a per-season constant; its partner rR sums to zero within each season
+internal/calibrate/freeze.go:574:31 ARITHMETIC_BASE # shifts the bOf residual by a per-season constant; its partner rR sums to zero within each season
+internal/calibrate/ftadecomp.go:108:15 CONDITIONALS_BOUNDARY # absMargin==0 negates to 0, so both branches give the same int
+internal/calibrate/research.go:87:10 CONDITIONALS_BOUNDARY # runs==1 is reassigned to 1, so nothing changes
+internal/calibrate/research.go:91:12 CONDITIONALS_BOUNDARY # at stride == 1 both branches leave stride equal to 1
+internal/calibrate/research.go:195:17 INCREMENT_DECREMENT # counts.Games is never read; only Possessions, EndSteal and EndTOInd reach the terms
+internal/calibrate/research.go:262:15 CONDITIONALS_BOUNDARY # Runs==1 is reassigned to 1, so nothing changes
+internal/calibrate/research.go:265:23 CONDITIONALS_BOUNDARY # SampleStride==1 is reassigned to 1, so nothing changes

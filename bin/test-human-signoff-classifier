@@ -2046,8 +2046,8 @@ expect "dangling expression exits 2" 2 "$EV_RC"
 hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
-        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != ''" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
@@ -3746,8 +3746,8 @@ tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'
 tb_mut stub-gets-scope T8 stub 'permissions: {}' 'permissions: write-all'
-tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.head_sha != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.mark-pending.outputs.head_sha != '' }}"
-tb_mut pending-any-ref T9 gate "        if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master'${NL}" ''
+tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.mark-pending.outputs.closed != 'true' }}"
+tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')${NL}" "        if: steps.closed.outputs.closed != 'true'${NL}"
 tb_mut gate-skips-pending T10 gate 'needs: mark-pending' 'needs: []'
 tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'
 }

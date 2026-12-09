@@ -223,7 +223,7 @@ class DraftClassCsvParserTest extends TestCase
 
     // -------------------------------------------------------------------------
     // Matrix row 5: field 40 = '1' rejected, error names field 40 and value '1'
-    // (fields 28-35 are the optional offseason columns, 36 is the last one read)
+    // (fields 28-35 are the optional offseason columns, 35 is the last one read)
     // -------------------------------------------------------------------------
 
     public function testNonBlankFieldFortyIsRejectedNamingFieldAndValue(): void
@@ -802,7 +802,7 @@ class DraftClassCsvParserTest extends TestCase
      *
      * @param list<string> $optional values for fields 28.. in order
      */
-    private function buildOptionalRow(array $optional, int $width = 36): string
+    private function buildOptionalRow(array $optional, int $width = 35): string
     {
         $fields = array_slice(explode(';', $this->buildSemiRow()), 0, 27);
         foreach ($optional as $cell) {
@@ -867,6 +867,33 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertSame(24, $result['rows'][0]['avg_min']);
     }
 
+    public function testParsesExactlyThirtyFiveColumnRowWithAllOptionalValues(): void
+    {
+        $row = $this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120'], 35);
+        $this->assertSame(35, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(120, $result['rows'][0]['pf']);
+    }
+
+    public function testAcceptsTrailingBlankColumnsAfterTheOptionalOnes(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120'], 38));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(75, $result['rows'][0]['height_in']);
+    }
+
+    public function testRejectsValueInFieldThirtySix(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+
+        $this->assertNotSame([], $result['errors']);
+        $this->assertStringContainsString("field 36 contains '9'", $result['errors'][0]);
+    }
+
     public function testRejectsRowWithThirtyColumnsThatFillsAnOptionalCell(): void
     {
         $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29'], 30));
@@ -874,7 +901,7 @@ class DraftClassCsvParserTest extends TestCase
         // The damaged row is dropped, so the zero-data-rows error follows it.
         $this->assertCount(2, $result['errors']);
         $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
-        $this->assertStringContainsString('36 columns in total', $result['errors'][0]);
+        $this->assertStringContainsString('35 columns in total', $result['errors'][0]);
         $this->assertSame([], $result['rows']);
     }
 

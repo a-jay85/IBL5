@@ -2257,3 +2257,27 @@ INSERT INTO ibl_box_scores (
    1, 36, 7, 15, 5, 6, 3, 7,
    2, 5, 9, 3, 3, 0, 2,
    'b0000000-0000-0000-0000-000000000602');
+
+-- College lookup review page (college-lookup-review.spec.ts, draft-class-upload.spec.ts).
+-- plr rows reuse ibl_plr pid 2 'Test Player Two' and pid 3 'Retired Legend' seeded
+-- above; the spec never approves a valid value on them, so their college stays put.
+-- draft_class rows use names no ibl_plr or ibl_draft_class row carries, so an
+-- approve writes no player row. Exactly one row is 'pending': the upload spec
+-- expects Queued = fixture rows + 1. The <img> suggestion is seeded past the
+-- validator on purpose to prove the page escapes model output.
+INSERT INTO ibl_college_lookups
+  (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence, source_url)
+VALUES
+  ('draft_class', 0, 'E2E College Duke', 'PG', 20, 2026, 'suggested', 'Duke', 'high', 'https://example.com/e2e-duke'),
+  ('plr', 2, 'Test Player Two', 'PF', NULL, 2023, 'unresolved', NULL, 'low', NULL),
+  ('plr', 3, 'Retired Legend', 'C', NULL, 2011, 'suggested', '<img src=x onerror=alert(1)>', 'medium', 'javascript:alert(1)'),
+  ('draft_class', 0, 'E2E College Reject', 'SF', 21, 2026, 'suggested', 'Kentucky', 'high', NULL),
+  ('draft_class', 0, 'E2E College NoCsrf', 'C', 22, 2026, 'suggested', 'Kansas', 'medium', NULL),
+  ('draft_class', 0, 'E2E College Pending', 'SG', 19, 2026, 'pending', NULL, NULL, NULL)
+ON DUPLICATE KEY UPDATE
+  status = VALUES(status),
+  suggested_college = VALUES(suggested_college),
+  confidence = VALUES(confidence),
+  source_url = VALUES(source_url),
+  approved_college = NULL,
+  reviewed_at = NULL;

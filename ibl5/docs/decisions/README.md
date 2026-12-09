@@ -1,5 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
+last_verified: 2026-12-08
 last_verified: 2026-12-09
 ---
 
@@ -153,6 +154,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0330](0330-stacked-merged-parent-heal.md) | Heal a stacked branch whose parent PR merged | Accepted | `branch_base_heal_merged_parent` switches a stacked branch with no recorded tip to master when gh shows its parent PR merged and local history shows no parent commit in the branch; any gh failure keeps the ADR-0296 stop. |
 | [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Accepted | `bin/check-gremlins` fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
 | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
+| [0333](0333-college-lookup-offsite-queue.md) | College lookup runs as an off-site queue with admin approval | Accepted | `bin/college-lookup-tick` runs `claude` with only web tools and no DB credential, and writes back only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH gate. A college reaches a player table only when an admin approves it on `ibl5/collegeLookupReview.php`. |
 
 ## When an ADR is Required
 

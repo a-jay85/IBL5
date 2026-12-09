@@ -52,7 +52,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
              SELECT 'draft_class', 0, `name`, `pos`, `age`, ?
              FROM `ibl_draft_class`
              WHERE COALESCE(`college`, '') = ''
-             ON DUPLICATE KEY UPDATE `id` = `id`",
+             ON DUPLICATE KEY UPDATE `ibl_college_lookups`.`id` = `ibl_college_lookups`.`id`",
             'i',
             $draftYear
         );
@@ -68,7 +68,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
              SELECT 'plr', `pid`, `name`, `pos`, NULL, `draftyear`
              FROM `ibl_plr`
              WHERE `draftyear` BETWEEN ? AND ? AND COALESCE(`college`, '') = ''
-             ON DUPLICATE KEY UPDATE `id` = `id`",
+             ON DUPLICATE KEY UPDATE `ibl_college_lookups`.`id` = `ibl_college_lookups`.`id`",
             'ii',
             $fromYear,
             $toYear

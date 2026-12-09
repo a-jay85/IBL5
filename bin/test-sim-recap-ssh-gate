@@ -91,6 +91,14 @@ simRecapQueue|notify --sim=12 --host=mac --event=done
 simRecapQueue|find --sim=12
 simRecapContext|--sim=12
 storeSimRecap|--sim=12
+collegeLookupQueue|claim-next --host=mac
+collegeLookupQueue|claim-next --host=actions
+collegeLookupQueue|peek-next --host=actions
+collegeLookupQueue|park --id=7 --host=actions --cause=flaky
+collegeLookupQueue|park --id=7 --host=mac --cause=prompt
+collegeLookupQueue|park --id=7 --host=actions --cause=usage_limit --reset-epoch=1760000000
+collegeLookupQueue|store --id=7
+collegeLookupQueue|reclaim-stale
 VERBS
 if [ -z "$verbs_bad" ]; then srt_ok "admits every tick verb"
 else srt_fail "admits every tick verb —$verbs_bad"; fi
@@ -138,6 +146,19 @@ gate_expect_denied "php /srv/ibl/ibl5/scripts/updateAllTheThings.php"
 gate_expect_denied "bash"
 gate_expect_denied "mysql"
 gate_denied_report "denies other scripts"
+
+# ── 7b. college lookup queue: denies verbs outside the tick's grammar ────────
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php enqueue-backfill"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php approve --id=1"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=1; id"
+gate_expect_denied 'php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=1 $(id)'
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php claim-next --host=linux"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php claim-next --host=mac --extra"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php park --id=1 --host=mac --cause=other"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=abc"
+gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php peek-next"
+gate_expect_denied "php /tmp/evil/ibl5/scripts/collegeLookupQueue.php claim-next --host=mac"
+gate_denied_report "denies college lookup verbs outside the grammar"
 
 # ── 8. empty env denied without spawning php ──────────────────────────────────
 rm -f "$STUB/php.argv" "$STUB/err"

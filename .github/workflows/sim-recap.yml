@@ -18,7 +18,7 @@ concurrency:
 jobs:
   recap:
     runs-on: ubuntu-26.04
-    timeout-minutes: 40          # SIM_RECAP_CLAUDE_TIMEOUT 1800s + setup
+    timeout-minutes: 52          # SIM_RECAP_CLAUDE_TIMEOUT 1800s + setup + 10 min college lookup step
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check secrets
@@ -101,6 +101,16 @@ jobs:
           fi
           # shellcheck disable=SC2086  # sim_arg is empty or one validated --sim=digits word
           bin/sim-recap-tick $sim_arg >/dev/null
+      - name: College lookup tick
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.secrets.outputs.configured == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          SIM_RECAP_HOST_MODE: actions
+          SIM_RECAP_SSH_HOST: ibl-prod
+          SIM_RECAP_REMOTE_ROOT: ${{ secrets.SIM_RECAP_REMOTE_ROOT }}
+        run: bin/college-lookup-tick
       - name: Re-dispatch for an immediate retry
         if: ${{ !cancelled() && steps.secrets.outputs.configured == 'true' && steps.tick.outputs.redispatch == 'true' }}
         env:

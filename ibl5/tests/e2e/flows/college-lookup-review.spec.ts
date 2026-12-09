@@ -1,0 +1,122 @@
+import type { Page, Locator } from '@playwright/test';
+import { test, expect } from '../fixtures/auth';
+import { assertNoPhpErrors } from '../helpers/php-errors';
+import { getState, setState } from '../helpers/test-state';
+
+/**
+ * collegeLookupReview.php: admin review of college suggestions.
+ *
+ * Seed: the `ibl_college_lookups` block at the end of tests/e2e/fixtures/ci-seed.sql.
+ *   - 'E2E College Duke'    draft_class, suggested 'Duke' (approved here)
+ *   - 'Test Player Two'     plr pid 2 (ibl_plr seed row 2), unresolved. It only ever
+ *                           gets an invalid value, so ibl_plr.college never changes.
+ *   - 'Retired Legend'      plr pid 3 (ibl_plr seed row 3). Its suggestion is
+ *                           `<img src=x onerror=alert(1)>` and it is never approved.
+ *   - 'E2E College Reject'  draft_class, reserved for the reject case
+ *   - 'E2E College NoCsrf'  draft_class, target of the tokenless POST
+ *   - 'E2E College Pending' the one pending row (counted, never listed)
+ *
+ * The draft_class names match no ibl_plr or ibl_draft_class row, so approving
+ * them writes no player row that another spec reads.
+ *
+ * Role gating (403 for a non-admin) lives in flows/role-gating-non-admin.spec.ts.
+ */
+
+const PAGE = 'collegeLookupReview.php';
+
+function rowFor(page: Page, name: string): Locator {
+  return page.locator('#collegeLookupTable tbody tr', { hasText: name });
+}
+
+/** Submit a row form and wait for the PRG redirect target to load. */
+async function submitAndLoad(page: Page, button: Locator): Promise<void> {
+  await Promise.all([page.waitForEvent('load'), button.click()]);
+}
+
+test.describe('collegeLookupReview.php', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test('lists suggested and unresolved rows and escapes model output', async ({ page }) => {
+    await page.goto(PAGE);
+    await assertNoPhpErrors(page, 'college lookup review');
+
+    await expect(page.getByRole('heading', { name: 'Review College Lookups' })).toBeVisible();
+    await expect(page.getByTestId('college-lookup-counts')).toContainText('Queued:');
+    await expect(rowFor(page, 'E2E College Duke')).toBeVisible();
+    await expect(rowFor(page, 'Test Player Two')).toBeVisible();
+    await expect(rowFor(page, 'Test Player Two').locator('input[name="college"]')).toHaveValue('');
+    await expect(rowFor(page, 'E2E College Pending')).toHaveCount(0);
+
+    // The seeded <img> suggestion must render as literal text, never as an element.
+    const xssRow = rowFor(page, 'Retired Legend');
+    await expect(xssRow).toContainText('<img src=x onerror=alert(1)>');
+    await expect(page.locator('img[src="x"]')).toHaveCount(0);
+    // A javascript: source_url renders as text, never as a link.
+    await expect(xssRow.locator('a')).toHaveCount(0);
+  });
+
+  test('approving the Duke suggestion shows Approved and removes the row', async ({ page }) => {
+    await page.goto(PAGE);
+    const row = rowFor(page, 'E2E College Duke');
+    await expect(row.locator('input[name="college"]')).toHaveValue('Duke');
+    await submitAndLoad(page, row.getByRole('button', { name: 'Approve' }));
+
+    await expect(page).toHaveURL(/result=approved/);
+    await expect(page.getByRole('status')).toContainText('Approved');
+    await expect(rowFor(page, 'E2E College Duke')).toHaveCount(0);
+  });
+
+  test('edit-and-approve with markup shows invalid and keeps the row', async ({ page }) => {
+    await page.goto(PAGE);
+    const row = rowFor(page, 'Test Player Two');
+    await row.locator('input[name="college"]').fill('Duke<script>');
+    await submitAndLoad(page, row.getByRole('button', { name: 'Approve' }));
+
+    await expect(page).toHaveURL(/result=invalid/);
+    await expect(page.getByRole('alert')).toContainText('invalid');
+    await expect(rowFor(page, 'Test Player Two')).toBeVisible();
+  });
+
+  test('rejecting the reserved row shows Rejected and removes it', async ({ page }) => {
+    await page.goto(PAGE);
+    await submitAndLoad(page, rowFor(page, 'E2E College Reject').getByRole('button', { name: 'Reject' }));
+
+    await expect(page).toHaveURL(/result=rejected/);
+    await expect(page.getByRole('status')).toContainText('Rejected');
+    await expect(rowFor(page, 'E2E College Reject')).toHaveCount(0);
+  });
+
+  test('a POST with no CSRF token changes nothing and shows invalid', async ({ page, request }) => {
+    await page.goto(PAGE);
+    const id = await rowFor(page, 'E2E College NoCsrf').getAttribute('data-lookup-id');
+    expect(id).toMatch(/^[0-9]+$/);
+
+    const response = await request.post(PAGE, {
+      form: { action: 'approve', id: id ?? '', college: 'Kansas' },
+    });
+    expect(response.url()).toContain('result=invalid');
+    expect(await response.text()).toContain('That was invalid');
+
+    await page.goto(PAGE);
+    await expect(rowFor(page, 'E2E College NoCsrf')).toBeVisible();
+  });
+
+  test('the League Control Panel links to the review page', async ({ page, request }) => {
+    // The link sits beside the draft class uploader, which renders in the Playoffs
+    // and Draft phases. The LCP reads the phase from ibl_settings through a
+    // repository, so the appState cookie never reaches it: set the DB, then restore.
+    const before = await getState(request);
+    await setState(request, { 'Current Season Phase': 'Draft' });
+    try {
+      await page.goto('modules.php?name=LeagueControlPanel');
+      const link = page.getByRole('link', { name: 'Review College Lookups' });
+      await expect(link).toHaveAttribute('href', '/ibl5/collegeLookupReview.php');
+      const href = await link.getAttribute('href');
+      await page.goto(href ?? '');
+      await expect(page).toHaveURL(/collegeLookupReview\.php/);
+      await expect(page.getByRole('heading', { name: 'Review College Lookups' })).toBeVisible();
+    } finally {
+      await setState(request, { 'Current Season Phase': before['Current Season Phase'] ?? '' });
+    }
+  });
+});

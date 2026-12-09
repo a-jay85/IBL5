@@ -204,6 +204,24 @@ hs_t_same "trigger-step: every API call failing is unknown and stale" "$(hs_t_st
 rm -f "$HS_T_FAKE/ws/.hs-base/bin/lib"
 hs_t_same "trigger-step: missing master lib is unknown" "$(hs_t_step)" 'action=unknown event_label= stale=false '
 
+# hs_pr_closed: pc_case <name> <expected_rc> <body|FAIL>; the fetcher prints the body or fails.
+PC_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9
+pc_case() {
+    local rc=0
+    LAST_OUT=$(PC_J="$3" bash -c 'set -euo pipefail; source "$1"; pc_fetch() { if [ "$PC_J" = FAIL ]; then return 1; fi; printf "%s" "$PC_J"; }; hs_pr_closed "$2" pc_fetch' _ "$LIB" "$PC_SHA" 2>&1) || rc=$?
+    expect "$1" "$2" "$rc"
+}
+# pc_pr <state> <base> [head]: one commits/<sha>/pulls row.
+pc_pr() { jq -cn --arg s "$1" --arg b "$2" --arg h "${3:-$PC_SHA}" '{number: 4261, state: $s, head: {sha: $h}, base: {ref: $b}}'; }
+pc_case "pr-closed: a merged master PR on the head is closed" 0 "[$(pc_pr closed master)]"
+pc_case "pr-closed: a closed PR beside an open master PR is not closed" 1 "[$(pc_pr closed master),$(pc_pr open master)]"
+pc_case "pr-closed: an open master PR alone is not closed" 1 "[$(pc_pr open master)]"
+pc_case "pr-closed: no PR on the head is not closed" 1 '[]'
+pc_case "pr-closed: a failed read is not closed" 1 FAIL
+pc_case "pr-closed: an error body is not closed" 1 '{"message":"Not Found"}'
+pc_case "pr-closed: a closed PR into another base is not closed" 1 "[$(pc_pr closed develop)]"
+pc_case "pr-closed: a closed PR on another head is not closed" 1 "[$(pc_pr closed master 0000000000000000000000000000000000000000)]"
+
 rm -rf "$HS_T_DIR"
 if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
 

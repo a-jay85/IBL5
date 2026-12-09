@@ -78,9 +78,10 @@ func TestReboundTailKeepsBelowRetentionThreshold(t *testing.T) {
 }
 
 // TestReboundTailNewTripOnlyOnFailedRetention pins which boards hand the same
-// offense a new possession. A failed retention roll does, with no clock step.
-// A kept board continues the trip instead. A failed follow roll on an
-// offensive board and every defensive board end the trip with no new trip.
+// offense a new possession. A failed retention roll does, with no clock step,
+// and so does a failed follow roll on an offensive board. A kept board
+// continues the trip instead. Every defensive board ends the trip with no new
+// trip.
 func TestReboundTailNewTripOnlyOnFailedRetention(t *testing.T) {
 	const follow = 30000 // well above the follow cut
 	cases := []struct {
@@ -91,7 +92,7 @@ func TestReboundTailNewTripOnlyOnFailedRetention(t *testing.T) {
 	}{
 		{"retention fails", true, []int{follow, 20480, 1, 2, 3}, boardTail{newTrip: true}},
 		{"retention holds", true, []int{follow, 20479, 1, 2, 3, 16384}, boardTail{retained: true, clockStep: 2}},
-		{"offensive follow fails", true, []int{0}, boardTail{}},
+		{"offensive follow fails", true, []int{0}, boardTail{newTrip: true}},
 		{"defensive follow passes", false, []int{follow, 1, 2, 3}, boardTail{armed: true}},
 		{"defensive follow fails", false, []int{0}, boardTail{}},
 	}

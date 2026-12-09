@@ -244,14 +244,18 @@ func classifyEnding(evs []result.Event) (dreb, steal, made bool) {
 }
 
 // endsOnLostRetention reports whether the possession ended on an offensive
-// board whose retention roll failed: the last event is the offensive rebound
-// and the last draw is that board's play-by-play text. Such a board hands the
+// board that did not keep the trip going: the last event is the offensive
+// rebound and the last draw is either that board's play-by-play text (its
+// retention roll failed) or its failed follow roll. Such a board hands the
 // same offense a new possession (possRetained).
 func endsOnLostRetention(gs *gameState) bool {
 	last := gs.events[len(gs.events)-1]
 	d := gs.rng.Draws()
-	return last.Kind == result.EventRebound && last.OffensiveRebound &&
-		len(d) > 0 && d[len(d)-1].Caller == "sim.offensiveReboundTextDraws"
+	if last.Kind != result.EventRebound || !last.OffensiveRebound || len(d) == 0 {
+		return false
+	}
+	c := d[len(d)-1].Caller
+	return c == "sim.offensiveReboundTextDraws" || c == "sim.reboundFollowRoll"
 }
 
 // --- matrix #15/#16/#17: outcome == possSteal/possDRB/possNormal by ending ----

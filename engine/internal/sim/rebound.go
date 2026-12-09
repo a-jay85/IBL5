@@ -456,14 +456,15 @@ type boardTail struct {
 // pick (parity rows pl-0025, pl-0036 and pl-0037). The rebound-follow roll
 // comes first on every board. On a defensive board a roll above the cut arms
 // the fast break and runs the three defensive play-by-play draws. On an
-// offensive board a roll at or below the cut ends the trip with no more draws.
+// offensive board a roll at or below the cut ends the trip with no more draws,
+// and the offense keeps the ball.
 // Above the cut the retention roll decides whether the offense keeps the ball
 // in the same trip (roll below retainP), and the three offensive play-by-play
 // draws follow either way. A kept board then takes a randInt(3) clock step. A
-// failed retention roll ends the trip, but the offense keeps the ball and
-// starts a new possession (newTrip). The parity week replay pins this: after
-// every board whose retention roll failed, JSB's next trip belongs to the same
-// offense. The routine's
+// failed retention roll or a failed follow roll on an offensive board ends the
+// trip, but the offense keeps the ball and starts a new possession (newTrip).
+// The parity week replay pins this: after each such board, JSB's next trip
+// belongs to the same offense. The routine's
 // clock helper also redraws on a game-state flag this engine does not port
 // (see possessionTime), so that redraw is left out here too.
 func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
@@ -475,7 +476,10 @@ func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 		return boardTail{armed: pass}
 	}
 	if !pass {
-		return boardTail{}
+		// JSB's failed-cut branch (0x4d7341) writes the board's line and
+		// leaves the ball with the offense, so its next trip belongs to the
+		// same team, as after a failed retention roll.
+		return boardTail{newTrip: true}
 	}
 	kept := !(reboundRetentionRoll(r) >= retainP)
 	offensiveReboundTextDraws(r)

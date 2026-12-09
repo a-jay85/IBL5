@@ -477,8 +477,8 @@ func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender o
 // and newHandler continues the trip; when false, the possession ends with
 // outcome end. A defensive board ends it with reboundOutcome (possDRB when the
 // board armed the fast break). An offensive board can still end the trip
-// (parity row pl-0037): when its retention roll fails, the offense keeps the
-// ball in a new possession (possRetained). A kept offensive board takes its
+// (parity row pl-0037): when its follow roll or its retention roll fails, the
+// offense keeps the ball in a new possession (possRetained). A kept offensive board takes its
 // clock step here, mid-trip, and drains energy for it the way the game loop
 // drains every step.
 func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, onCourt, possOutcome) {

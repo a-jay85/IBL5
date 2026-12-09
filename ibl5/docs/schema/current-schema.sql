@@ -698,7 +698,7 @@ DROP TABLE IF EXISTS `ibl_box_scores_teams`;
 CREATE TABLE `ibl_box_scores_teams` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `game_date` date NOT NULL COMMENT 'Game date',
-  `name` varchar(16) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
+  `name` varchar(32) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
   `game_of_that_day` int(11) DEFAULT NULL COMMENT '1-based index of this game within its date across the whole league (NOT a doubleheader / per-matchup counter)',
   `visitor_teamid` int(11) DEFAULT NULL COMMENT 'Visiting team ID (FK to ibl_team_info)',
   `home_teamid` int(11) DEFAULT NULL COMMENT 'Home team ID (FK to ibl_team_info)',
@@ -1962,7 +1962,7 @@ DROP TABLE IF EXISTS `ibl_olympics_box_scores_teams`;
 CREATE TABLE `ibl_olympics_box_scores_teams` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `game_date` date NOT NULL COMMENT 'Game date',
-  `name` varchar(16) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
+  `name` varchar(32) NOT NULL DEFAULT '' COMMENT 'Denormalized team label snapshot (e.g. Team Home/Team Away); no FK by design',
   `game_of_that_day` int(11) DEFAULT NULL COMMENT '1-based index of this game within its date across the whole league (NOT a doubleheader / per-matchup counter)',
   `visitor_teamid` int(11) DEFAULT NULL COMMENT 'Visiting team ID (FK to ibl_olympics_team_info)',
   `home_teamid` int(11) DEFAULT NULL COMMENT 'Home team ID (FK to ibl_olympics_team_info)',

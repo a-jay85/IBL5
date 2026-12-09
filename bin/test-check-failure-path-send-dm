@@ -1,0 +1,526 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# Test harness for bin/check-failure-path-send-dm.
+#
+# Every fixture lives under a mktemp dir, outside the repo tree. Quoted heredoc
+# fixtures are safe here because the gate's --all mode skips every bin/test-* file.
+
+GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-failure-path-send-dm"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+PASS=0
+FAIL=0
+ok() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+out=""
+rc=0
+
+prelude() {
+    cat <<'FX'
+#!/usr/bin/env bash
+send_dm() {
+  printf '%s\n' "$1"
+}
+FX
+}
+
+run_gate() {
+    rc=0
+    out=$("$GATE" "$@" 2>&1) || rc=$?
+}
+
+# fx <id>: prelude plus the case body on stdin.
+fx() {
+    { prelude; cat; } >"$tmp/$1.sh"
+    run_gate --files "$tmp/$1.sh"
+}
+
+# fx_bare <id>: the case body on stdin, with no prelude.
+fx_bare() {
+    { printf '%s\n' '#!/usr/bin/env bash'; cat; } >"$tmp/$1.sh"
+    run_gate --files "$tmp/$1.sh"
+}
+
+assert_rc() {
+    if [ "$rc" -eq "$2" ]; then
+        ok "$1: exit $2"
+    else
+        fail "$1: exit $rc, wanted $2"
+        sed 's/^/    /' <<<"$out"
+    fi
+}
+
+assert_needle() {
+    if grep -qF -- "$2" <<<"$out"; then
+        ok "$1: output holds '$2'"
+    else
+        fail "$1: output lacks '$2'"
+        sed 's/^/    /' <<<"$out"
+    fi
+}
+
+# expect <id> <rc> <hits> [<needle>...]
+expect() {
+    local id="$1" want_rc="$2" want_hits="$3" got needle
+    shift 3
+    assert_rc "$id" "$want_rc"
+    got=$(grep ': failure-path-send-dm: ' <<<"$out" | grep -vc 'cannot parse:')
+    if [ "$got" -eq "$want_hits" ]; then
+        ok "$id: $want_hits hit(s)"
+    else
+        fail "$id: $got hit(s), wanted $want_hits"
+        sed 's/^/    /' <<<"$out"
+    fi
+    for needle in "$@"; do
+        assert_needle "$id" "$needle"
+    done
+}
+
+# at <id> <assignment text>: the needle naming the line that holds the assignment.
+at() {
+    local want
+    want=$(grep -n -m1 -F -- "$2" "$tmp/$1.sh" | cut -d: -f1)
+    printf '%s:%s: failure-path-send-dm: ' "$tmp/$1.sh" "$want"
+}
+
+# Body B is the fa251cf6 shape. body_b <after-done> [<after-assign>] [<exit-line>]
+body_b() {
+    local after_done="${1:-}" after_assign="${2:-}" exit_line="${3:-exit \"\$STATUS\"}"
+    cat <<'FX'
+STATUS=0
+corrupt=()
+for f in a b; do
+  if ! gzip -t "$f" 2>/dev/null; then
+    corrupt+=("$(basename "$f")")
+    STATUS=1
+FX
+    [ -z "$after_assign" ] || printf '%s\n' "$after_assign"
+    cat <<'FX'
+  fi
+done
+FX
+    [ -z "$after_done" ] || printf '%s\n' "$after_done"
+    cat <<'FX'
+if [ -z "$newest" ]; then
+  send_dm "stale: none"
+  exit 1
+fi
+if [ "$age" -gt 30 ]; then
+  send_dm "stale: old"
+  exit 1
+fi
+FX
+    printf '%s\n' "$exit_line"
+}
+
+# ── fixture cases ───────────────────────────────────────────────────────────
+
+fx buggy_shape < <(body_b)
+expect buggy_shape 1 1 "$(at buggy_shape 'STATUS=1')"
+
+fx nested_dm <<'FX'
+STATUS=1
+if [ -n "$x" ]; then send_dm "x"; fi
+exit "$STATUS"
+FX
+expect nested_dm 1 1 "$(at nested_dm 'STATUS=1')"
+
+fx fixed_shape < <(body_b 'if [ "$STATUS" -ne 0 ]; then send_dm "corrupt"; fi')
+expect fixed_shape 0 0
+
+fx same_block <<'FX'
+if c; then
+  STATUS=1
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect same_block 0 0
+
+fx oneliner_guard < <(body_b '[ "$STATUS" -ne 0 ] && send_dm "corrupt"')
+expect oneliner_guard 0 0
+
+fx group_guard < <(body_b '[[ $STATUS -ne 0 ]] && { log x; send_dm "corrupt"; }')
+expect group_guard 0 0
+
+fx continued_guard < <(body_b $'[ "$STATUS" -ne 0 ] \\\n  && send_dm "corrupt"')
+expect continued_guard 0 0
+
+fx braced_guard < <(body_b 'if [ "${STATUS}" != 0 ]; then send_dm x; fi' '' 'exit "${STATUS:-0}"')
+expect braced_guard 0 0
+
+fx arith_guard < <(body_b 'if (( STATUS != 0 )); then send_dm "corrupt"; fi')
+expect arith_guard 0 0
+
+fx other_var_guard < <(body_b 'if [ "$OTHER" -ne 0 ]; then send_dm "corrupt"; fi')
+expect other_var_guard 1 1 "$(at other_var_guard 'STATUS=1')"
+
+# A guard that names STATUS only as bare text and expands another variable
+# does not test STATUS. This case fails if refs() accepts any $ followed by a
+# letter, since the quoted text then reads as a failure test on STATUS.
+fx bare_name_guard < <(body_b 'if [ "$OTHER" = "STATUS -ne 0" ]; then send_dm "corrupt"; fi')
+expect bare_name_guard 1 1 "$(at bare_name_guard 'STATUS=1')"
+
+fx commented_dm < <(body_b '# if [ "$STATUS" -ne 0 ]; then send_dm "x"; fi' '    # send_dm "x"')
+expect commented_dm 1 1 "$(at commented_dm 'STATUS=1')"
+
+fx_bare def_after_assign <<'FX'
+STATUS=1
+send_dm() { :; }
+exit "$STATUS"
+FX
+expect def_after_assign 1 1 "$(at def_after_assign 'STATUS=1')"
+
+# A command whose name only starts like send_dm sends nothing. This case fails if
+# the call test matches by prefix or compares against "send_dmX".
+fx lookalike_call <<'FX'
+if c; then
+  STATUS=1
+  send_dmX "x"
+fi
+exit "$STATUS"
+FX
+expect lookalike_call 1 1 "$(at lookalike_call 'STATUS=1')"
+
+# The word after send_dm tells a call from a definition. Any real argument makes
+# it a call, including one shaped like a marker. This case fails if the
+# definition test compares against "__NONE__".
+fx marker_arg <<'FX'
+if c; then
+  STATUS=1
+  send_dm __NONE__
+fi
+exit "$STATUS"
+FX
+expect marker_arg 0 0
+
+fx string_dm <<'FX'
+if c; then
+  STATUS=1
+  log "x; send_dm y"
+  echo 'send_dm'
+fi
+exit "$STATUS"
+FX
+expect string_dm 1 1 "$(at string_dm 'STATUS=1')"
+
+fx heredoc_dm < <(body_b $'cat <<\'EOF\'\nif [ "$STATUS" -ne 0 ]; then\n  send_dm "x"\nfi\nEOF')
+expect heredoc_dm 1 1 "$(at heredoc_dm 'STATUS=1')"
+
+# A heredoc body inside $( ) is data. An apostrophe in it must not open a quote
+# that hides the code up to the next apostrophe.
+fx subst_heredoc_hides <<'FX'
+a=$(cat <<EOF
+it's data
+EOF
+)
+if bad; then
+  STATUS=1
+fi
+b=$(cat <<-'EOF'
+	it's data
+	EOF
+)
+exit "$STATUS"
+FX
+expect subst_heredoc_hides 1 1 "$(at subst_heredoc_hides 'STATUS=1')"
+
+fx subst_heredoc_one_apos <<'FX'
+msg="$(cat <<\EOF
+it's data )
+EOF
+)"
+if bad; then
+  STATUS=1
+  send_dm "$msg"
+fi
+exit "$STATUS"
+FX
+expect subst_heredoc_one_apos 0 0
+
+# Shifts and here-strings inside $( ) open no heredoc.
+fx subst_not_heredoc <<'FX'
+n=$(( 1 << width ))
+m=$(echo $((n<<width)))
+o=$(cat <<<word)
+if bad; then
+  STATUS=1
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect subst_not_heredoc 0 0
+
+fx else_branch_dm <<'FX'
+if c; then
+  STATUS=1
+else
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect else_branch_dm 1 1 "$(at else_branch_dm 'STATUS=1')"
+
+fx guard_before <<'FX'
+if [ "$STATUS" -ne 0 ]; then send_dm x; fi
+if c; then STATUS=1; fi
+exit "$STATUS"
+FX
+expect guard_before 1 1 "$(at guard_before 'STATUS=1')"
+
+fx or_guard < <(body_b '[ "$STATUS" -eq 0 ] || send_dm "corrupt"')
+expect or_guard 1 1 "$(at or_guard 'STATUS=1')"
+
+# An or-list runs its DM only when the failure test is false, so a failure
+# test before || guards nothing. This case fails if any operator except ;
+# carries the test forward as a guard.
+fx or_fail_guard < <(body_b '[ "$STATUS" -ne 0 ] || send_dm "corrupt"')
+expect or_fail_guard 1 1 "$(at or_fail_guard 'STATUS=1')"
+
+# A send_dm reached through || or &&, or one that runs before the assignment,
+# does not clear the segment (PR 4540 review). The top level is one segment.
+fx segment_dm_conditional <<'FX'
+rsync -a src dst || send_dm "rsync failed"
+STATUS=0
+gzip -t "$f" || STATUS=1
+exit "$STATUS"
+FX
+expect segment_dm_conditional 1 1 "$(at segment_dm_conditional 'STATUS=1')"
+
+fx segment_dm_before <<'FX'
+if c; then
+  send_dm "x"
+  STATUS=1
+fi
+exit "$STATUS"
+FX
+expect segment_dm_before 1 1 "$(at segment_dm_before 'STATUS=1')"
+
+fx segment_dm_and <<'FX'
+if c; then
+  STATUS=1
+  check && send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect segment_dm_and 1 1 "$(at segment_dm_and 'STATUS=1')"
+
+fx segment_dm_same_line <<'FX'
+if c; then STATUS=1; send_dm "x"; fi
+exit "$STATUS"
+FX
+expect segment_dm_same_line 0 0
+
+# A guard that runs on success never sends the failure DM (PR 4540 review).
+fx success_guard < <(body_b 'if [ "$STATUS" -eq 0 ]; then send_dm "backup ok"; fi')
+expect success_guard 1 1 "$(at success_guard 'STATUS=1')"
+
+fx success_inline < <(body_b '[ "$STATUS" -eq 0 ] && send_dm ok')
+expect success_inline 1 1 "$(at success_inline 'STATUS=1')"
+
+fx success_mixed < <(body_b 'if [ "$STATUS" -eq 0 ] && [ "$age" -gt 30 ]; then send_dm stale; fi')
+expect success_mixed 1 1 "$(at success_mixed 'STATUS=1')"
+
+fx success_arith < <(body_b 'if (( STATUS == 0 )); then send_dm ok; fi')
+expect success_arith 1 1 "$(at success_arith 'STATUS=1')"
+
+fx success_arith_not < <(body_b 'if (( !STATUS )); then send_dm ok; fi')
+expect success_arith_not 1 1 "$(at success_arith_not 'STATUS=1')"
+
+fx success_negated < <(body_b 'if ! [ "$STATUS" -ne 0 ]; then send_dm ok; fi')
+expect success_negated 1 1 "$(at success_negated 'STATUS=1')"
+
+fx success_negated_inline < <(body_b '! [ "$STATUS" -ne 0 ] && send_dm ok')
+expect success_negated_inline 1 1 "$(at success_negated_inline 'STATUS=1')"
+
+fx success_reversed < <(body_b 'if [ 0 -eq "$STATUS" ]; then send_dm ok; fi')
+expect success_reversed 1 1 "$(at success_reversed 'STATUS=1')"
+
+fx failure_arith_bare < <(body_b 'if (( STATUS )); then send_dm "corrupt"; fi')
+expect failure_arith_bare 0 0
+
+fx failure_gt < <(body_b '[ "$STATUS" -gt 0 ] && send_dm "corrupt"')
+expect failure_gt 0 0
+
+fx failure_eq_one < <(body_b 'if [[ $STATUS == 1 ]]; then send_dm "corrupt"; fi')
+expect failure_eq_one 0 0
+
+fx dollar_hash <<'FX'
+if c; then n=$# ; STATUS=1; fi
+exit "$STATUS"
+FX
+expect dollar_hash 1 1 "$(at dollar_hash 'STATUS=1')"
+
+fx zero_literal <<'FX'
+if c; then STATUS=0; fi
+if d; then STATUS=2; send_dm "x"; fi
+exit "$STATUS"
+FX
+expect zero_literal 0 0
+
+fx quoted_literal <<'FX'
+if c; then STATUS="1"; fi
+exit "$STATUS"
+FX
+expect quoted_literal 1 1 "$(at quoted_literal 'STATUS="1"')"
+
+fx env_prefix <<'FX'
+if c; then STATUS=1 some_cmd; fi
+exit "$STATUS"
+FX
+expect env_prefix 0 0
+
+fx no_exit <<'FX'
+if c; then STATUS=1; fi
+exit 0
+FX
+expect no_exit 0 0
+
+fx commented_exit <<'FX'
+if c; then STATUS=1; fi
+# exit "$STATUS"
+exit 0
+FX
+expect commented_exit 0 0
+
+fx_bare no_def < <(body_b)
+expect no_def 0 0
+
+fx escape_ok <<'FX'
+if c; then
+  STATUS=1  # dm-ok: the EXIT trap sends this DM
+fi
+exit "$STATUS"
+FX
+expect escape_ok 0 0
+
+fx escape_short <<'FX'
+if c; then
+  STATUS=1  # dm-ok: trap DM
+fi
+exit "$STATUS"
+FX
+expect escape_short 1 1 "$(at escape_short 'STATUS=1')" 'dm-ok reason under 15 chars'
+
+fx case_arms <<'FX'
+case "$x" in
+  (a)
+    STATUS=1
+    send_dm "a"
+    ;;
+  b|c)
+    arr=( 1 2 )
+    STATUS=2
+    ;;
+  *)
+    y="$(f)"
+    ;;
+esac
+exit "$STATUS"
+FX
+expect case_arms 1 1 "$(at case_arms 'STATUS=2')"
+
+# Array elements are data, even when they spell a keyword or send_dm. This case
+# fails if the gate reads an array assignment as a subshell.
+fx array_words <<'FX'
+if c; then
+  STATUS=1
+  arr=(
+    fi
+    send_dm
+    done
+  )
+fi
+exit "$STATUS"
+FX
+expect array_words 1 1 "$(at array_words 'STATUS=1')"
+
+fx parse_heredoc < <(body_b 'cat <<EOF')
+expect parse_heredoc 1 0 'cannot parse: unterminated heredoc'
+
+fx parse_unbalanced < <(body_b 'fi')
+expect parse_unbalanced 1 0 'cannot parse'
+
+fx parse_quote < <(body_b 'echo "open')
+expect parse_quote 1 0 'cannot parse: unterminated quote'
+
+fx_bare parse_out_of_scope <<'FX'
+fi
+STATUS=1
+exit "$STATUS"
+FX
+expect parse_out_of_scope 0 0
+
+# Shapes the live bin/ scripts use: multi-line quotes and substitutions, a
+# C-style for loop, process substitution and ANSI-C quoting.
+fx live_shapes <<'FX'
+msg="first
+second; fi"
+val=$(printf '%s' "a)" |
+  tr -d ')')
+IFS=$'\t' read -r a b < <(printf '%s\n' "$val")
+for ((i=0; i<3; i++)); do echo "${#a}" >&2; done
+if c; then
+  STATUS=1
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect live_shapes 0 0
+
+fx regex_operand <<'FX'
+if [[ "$v" =~ ^[0-9]{1,6}(\.[0-9]{1,2})?$ ]] && [[ $v =~ (a| b)$ ]]; then
+  STATUS=1
+  send_dm "x"
+fi
+exit "$STATUS"
+FX
+expect regex_operand 0 0
+
+# ── CLI cases ───────────────────────────────────────────────────────────────
+
+# cli <id> <rc> <needle> [<gate args>...]
+cli() {
+    local id="$1" want_rc="$2" needle="$3"
+    shift 3
+    run_gate "$@"
+    assert_rc "$id" "$want_rc"
+    assert_needle "$id" "$needle"
+}
+
+cli cli_no_args 2 'usage:'
+cli cli_unknown_flag 2 'unknown option: --bogus' --bogus
+cli cli_all_eq 2 'unknown option: --all=yes' --all=yes
+cli cli_files_empty 2 '--files needs at least one path' --files
+cli cli_files_missing 2 "no such file: $tmp/missing.sh" --files "$tmp/missing.sh"
+cli cli_both_modes 2 'use --all or --files, not both' --all --files "$tmp/buggy_shape.sh"
+cli cli_help 0 'usage:' --help
+
+# ── --all case ──────────────────────────────────────────────────────────────
+
+repo="$tmp/repo"
+git init -q "$repo"
+mkdir -p "$repo/bin/fixtures" "$repo/bin/lib"
+{ prelude; body_b; } >"$repo/bin/a"
+cp "$repo/bin/a" "$repo/bin/test-a"
+cp "$repo/bin/a" "$repo/bin/fixtures/c"
+{ prelude; body_b 'if [ "$STATUS" -ne 0 ]; then send_dm "corrupt"; fi'; } >"$repo/bin/lib/b.sh"
+git -C "$repo" add -A
+
+rc=0
+out=$(cd "$repo" && "$GATE" --all 2>&1) || rc=$?
+expect all_repo 1 1 'bin/a:'
+got=$(grep -c '^bin/a:' <<<"$out")
+if [ "$got" -eq 1 ]; then ok 'all_repo: hit line starts with bin/a:'; else fail "all_repo: $got lines start with bin/a:"; fi
+for skipped in 'bin/test-a:' 'bin/fixtures/c:'; do
+    got=$(grep -c -F -- "$skipped" <<<"$out")
+    if [ "$got" -eq 0 ]; then ok "all_repo: skips $skipped"; else fail "all_repo: scanned $skipped"; fi
+done
+
+echo ""
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

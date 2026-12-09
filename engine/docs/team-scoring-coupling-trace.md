@@ -73,7 +73,7 @@ variance is empty*. Tracing the volume-determining path shows the answer is an
 
 **(a) Half-court FGA ≈ the possession count, and the possession count is
 defense-paced and nearly flat.** `gameloop.go:29-32` computes ONE shared
-`step = possessionTime(avg(teamBaseTime(visitor), teamBaseTime(home)))` per game;
+`step = possessionTime(avg(teamBaseTime(visitor), teamBaseTime(home)))` per game; <!-- symref-ok: dated trace names a removed engine function -->
 possessions strictly alternate and the clock decrements by that shared `step`
 (`gameloop.go:45-60`), so **both teams get the same possession count**.
 `teamBaseTime` (`tempo.go:21-39`) maps only the **defensive** composite

@@ -143,7 +143,7 @@ final class PlrOffseasonExportTest extends TestCase
             }
         }
 
-        self::assertSame(count($input), count($output));
+        self::assertCount(count($input), $output);
         self::assertSame(0, $run['result']->errors);
         // The line index equals the ordinal (the header sits at index 0).
         // The fixture lines hold ordinals 31, 91 and 970, so exactly these three lines change:

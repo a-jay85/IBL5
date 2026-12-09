@@ -12,6 +12,16 @@ use PlrParser\PlrNewRowWriter;
  * Tony Jackson (pid 1999) and Tyrone Hill (pid 2016) are the JSB-written pre-camp rookie
  * rows from the 93-94 archive (set A). Tony is also the writer's template.
  *
+ * @phpstan-type NewRowInput array{
+     *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
+     *     stats: array<string, int>, digits: array<string, int>,
+     *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
+     *     height: int, weight: int,
+     *     bird?: int, cy?: int, cyt?: int,
+     *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
+     *     freeAgentSigningFlag?: int
+     * }
+ *
  * @covers \PlrParser\PlrNewRowWriter
  */
 final class PlrNewRowWriterTest extends TestCase
@@ -25,7 +35,7 @@ final class PlrNewRowWriterTest extends TestCase
      */
     private const TYRONE_UNFED_DIFF_OFFSETS = [275, 277, 281, 283, 285, 328, 329];
 
-    /** @return array<string, mixed> */
+    /** @return NewRowInput */
     private static function tonyInput(): array
     {
         return [
@@ -39,7 +49,7 @@ final class PlrNewRowWriterTest extends TestCase
         ];
     }
 
-    /** @return array<string, mixed> */
+    /** @return NewRowInput */
     private static function tyroneInput(): array
     {
         return [
@@ -72,11 +82,10 @@ final class PlrNewRowWriterTest extends TestCase
     }
 
     /**
-     * @param array<string, mixed> $input
+     * @param NewRowInput $input
      */
     private static function build(array $input, int $ordinal): string
     {
-        /** @phpstan-ignore argument.type */
         return PlrNewRowWriter::buildRecord($input, $ordinal);
     }
 

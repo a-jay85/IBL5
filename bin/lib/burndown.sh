@@ -12,6 +12,10 @@
 BD_BUDGET=5
 # shellcheck source=bin/lib/gh-retry.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-retry.sh"
+# shellcheck source=bin/lib/plan-overlap.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/plan-overlap.sh"
+# shellcheck source=bin/lib/automouse-queue-order.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse-queue-order.sh"
 BD_CODE_REPO="a-jay85/IBL5"
 BD_LABEL_BLOCKED="blocked"
 BD_LABEL_OUT_OF_REPO="out-of-repo"
@@ -475,27 +479,45 @@ bd_load_repo_files() {
 bd_paths_for() {
     [ -n "${BD_REPO_FILES:-}" ] && [ -n "${BD_REPO_BASENAMES:-}" ] \
         || bd_die 3 "bd_paths_for called before bd_load_repo_files"
-    local fl bare base tab
-    tab="$(printf '\t')"
-    # Drop absolute candidates: "~/x.md:5" matches as "/x.md:5", never a repo path.
-    # Drop letter-free ones: clock times (01:44:30) and ratios (3.56:1) name no file.
-    # A slash-free candidate counts only as an exact tracked path (root README.md) or
-    # a unique tracked basename, mapped to its path, so timestamps (2026-11-29T01)
-    # and host:port (localhost:8080) drop out.
-    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1" | sed 's/:[0-9]*$//' | grep -v '^/' | grep '[A-Za-z]' \
-        | LC_ALL=C awk -F'\t' 'FILENAME == ARGV[1] { full[$1] = $2; next }
-            FILENAME == ARGV[2] { tracked[$0] = 1; next }
-            index($0, "/") || $0 in tracked { print; next }
-            $0 in full { print full[$0] }' "$BD_REPO_BASENAMES" "$BD_REPO_FILES" -)" || true
-    bare="$(grep -oE '[A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*' <<< "$1" \
-        | sed -e 's#^\./##' -e 's/[.,;]*$//' | LC_ALL=C sort -u \
-        | LC_ALL=C comm -12 - "$BD_REPO_FILES")" || true
-    base="$(tr -cs 'A-Za-z0-9_./-' '\n' <<< "$1" \
-        | sed -e 's/[.-]*$//' -e 's/^[.-]*//' | grep -v / \
-        | grep -E '^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$|^[A-Z][a-z0-9]+([A-Z][a-z0-9]*)+$' \
-        | sed -E '/\./!s/$/.php/' | LC_ALL=C sort -u \
-        | LC_ALL=C join -t "$tab" -o 2.2 - "$BD_REPO_BASENAMES")" || true
-    _bd_paths="$(printf '%s\n%s\n%s\n' "$fl" "$bare" "$base" | grep -v '^$' | LC_ALL=C sort -u)" || true
+    local fl bare base
+    # Three raw extractions, then one awk pass filters and maps all of them. This
+    # runs once per issue per burndown, so it keeps the process count low.
+    fl="$(grep -oE "$FILE_LINE_RE" <<< "$1")" || true
+    bare="$(grep -oE '[A-Za-z0-9_./-]*/[A-Za-z0-9_./-]*' <<< "$1")" || true
+    base="$(tr -cs 'A-Za-z0-9_./-' '\n' <<< "$1")" || true
+    # fl (path:N refs): drop absolute candidates ("~/x.md:5" matches as "/x.md:5",
+    # never a repo path) and letter-free ones (clock times 01:44:30, ratios 3.56:1).
+    # A slash-free candidate counts only as an exact tracked path (root README.md)
+    # or a unique tracked basename, mapped to its path, so timestamps
+    # (2026-11-29T01) and host:port (localhost:8080) drop out.
+    # bare (slash-bearing words): kept only when tracked.
+    # base (slash-free words): file.ext or CamelCase (mapped to CamelCase.php), kept
+    # only when it names a unique tracked basename.
+    _bd_paths="$(BD_PF_FL="$fl" BD_PF_BARE="$bare" BD_PF_BASE="$base" LC_ALL=C awk -F'\t' '
+        FILENAME == ARGV[1] { full[$1] = $2; next }
+        { tracked[$0] = 1 }
+        END {
+            n = split(ENVIRON["BD_PF_FL"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/:[0-9]*$/, "", s)
+                if (s == "" || s ~ /^\// || s !~ /[A-Za-z]/) continue
+                if (index(s, "/") || s in tracked) print s
+                else if (s in full) print full[s]
+            }
+            n = split(ENVIRON["BD_PF_BARE"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/^\.\//, "", s); sub(/[.,;]*$/, "", s)
+                if (s != "" && s in tracked) print s
+            }
+            n = split(ENVIRON["BD_PF_BASE"], a, "\n")
+            for (i = 1; i <= n; i++) {
+                s = a[i]; sub(/[.-]*$/, "", s); sub(/^[.-]*/, "", s)
+                if (index(s, "/")) continue
+                if (s !~ /^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/ && s !~ /^[A-Z][a-z0-9]+([A-Z][a-z0-9]*)+$/) continue
+                if (!index(s, ".")) s = s ".php"
+                if (s in full) print full[s]
+            }
+        }' "$BD_REPO_BASENAMES" "$BD_REPO_FILES" | LC_ALL=C sort -u)" || true
 }
 
 # bd_website_first <rank-sorted tsv> <issues_file> — print the tsv with website items moved
@@ -659,6 +681,87 @@ bd_autoclear_blocked() {
     done <<< "$nums"
 }
 
+# bd_group_can_join <paths> <holder> — the free join checks, run before the paid
+# tier judge. Returns 1 unless: the holder sits in a picked row of THIS round
+# (column 1, or inside the column 2 also_closes list); the group is below
+# PO_GROUP_CAP; the new paths overlap the group's paths by PO_MIN_SHARED real
+# files; and both carry the same review hold. Changes nothing but the g_* names,
+# which bd_group_try declares local and reads back.
+bd_group_can_join() {
+    local paths="$1" holder="$2"
+    g_row="$(printf '%s' "$picked_rows" | awk -F'\t' -v h="$holder" '
+        $1 == h { print; exit }
+        { n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == h) { print; exit } }')"
+    [ -n "$g_row" ] || return 1
+    g_num="$(awk -F'\t' '{print $1}' <<< "$g_row")"
+    g_also="$(awk -F'\t' '{print $2}' <<< "$g_row")"
+    g_raw="$(awk -F'\t' '{print $7}' <<< "$g_row")"
+    if [ "$g_also" = "0" ]; then g_size=1; else g_size=$((2 + $(tr -cd ',' <<< "$g_also" | wc -c))); fi
+    [ "$g_size" -lt "$PO_GROUP_CAP" ] || return 1
+    # Every new path must be free or held by this group row or one of its
+    # members (a pair partner holds paths under its own number). A path held by
+    # another row would leave two live items editing one file.
+    local _cp _ch _hn
+    while IFS= read -r _cp; do
+        [ -n "$_cp" ] || continue
+        _ch="$(bd_has_overlap "$_cp" "$held_file")" || _ch=""
+        _hn="${_ch##*$'\t'}"
+        [ -z "$_ch" ] || [ "$_hn" = "$g_num" ] || [[ ",$g_also," == *",$_hn,"* ]] || return 1
+    done <<< "$paths"
+    g_paths="${g_raw//|/$'\n'}"
+    po_overlaps "$paths" "$g_paths" || return 1
+    [ "$(po_paths_hold "$paths")" = "$(po_paths_hold "$g_paths")" ] || return 1
+}
+
+# bd_group_try <num> <paths> <holder> <cost> <tier> — fold issue <num> into the picked
+# row that holds <holder>. Reads the caller's picked_rows, held_file and rank
+# through bash dynamic scope (bd_cmd_burndown's locals) and rewrites picked_rows
+# in place. Returns 1, changing nothing, unless bd_group_can_join passes and the
+# merged paths keep the row's fold answer. The row keeps the higher of the two
+# tiers (xhigh over default/error over sonnet).
+bd_group_try() {
+    local num="$1" paths="$2" holder="$3" cost="$4" tier="$5"
+    local g_row g_num g_also g_raw g_paths g_size new_also shared merged _hp
+    bd_group_can_join "$paths" "$holder" || return 1
+    shared="$(po_shared "$paths" "$g_paths" | paste -sd, -)"
+    if [ "$g_also" = "0" ]; then new_also="$num"; else new_also="$g_also,$num"; fi
+    merged="$(printf '%s\n%s\n' "$g_paths" "$paths" | grep -v '^$' | LC_ALL=C sort -u | paste -sd'|' -)"
+    # The merged paths may now overlap a queued plan the head's paths did not.
+    # Recompute the fold column against the merged paths.
+    local g_fold g_own="" _mk _ms
+    g_fold="$(awk -F'\t' '{print $8}' <<< "$g_row")"
+    [ "${g_fold#fold:}" = "$g_fold" ] || g_own="${g_fold#fold:}"
+    # The combined plan closes the queued plan's issues plus every member, so
+    # the target check counts the row's members after this join. A row already
+    # folding into or depending on a plan refuses a join that changes that
+    # answer, such as one passing PO_GROUP_CAP or reaching a second plan.
+    # A dep row adds nothing to the target plan, so its cap check stays at 1.
+    local _mm=$((g_size + 1)) _g_dep_only=""
+    [ "${g_fold#dep:}" = "$g_fold" ] || _mm=1
+    # A --pair row never folds, so a join keeps it dep-only.
+    [ -z "$(bd_pair_find "$g_num" "$pairs")" ] || _g_dep_only=1
+    IFS=$'\t' read -r _mk _ms <<< "$(bd_fold_target "${merged//|/$'\n'}" "$_mm" "$g_own" "$_g_dep_only")" || true
+    [ "$_mk" != "held" ] && [ "$_mk" != "wait" ] || return 1
+    if [ "$g_fold" != "-" ]; then
+        [ "$_mk:$_ms" = "$g_fold" ] || return 1
+    else
+        case "$_mk" in
+            fold) g_fold="fold:$_ms"; printf '%s\n' "$_ms" >> "$BD_TMP/fold_claimed.txt" ;;
+            dep)  g_fold="dep:$_ms"; printf '%s\n' "$_ms" >> "$BD_TMP/dep_claimed.txt" ;;
+        esac
+    fi
+    picked_rows="$(printf '%s' "$picked_rows" | BD_G="$g_num" BD_ALSO="$new_also" BD_COST="$cost" BD_PATHS="$merged" BD_FOLD="$g_fold" BD_TIER="$tier" \
+        awk -F'\t' -v OFS='\t' '
+            $1 == ENVIRON["BD_G"] { $2 = ENVIRON["BD_ALSO"]; $4 = $4 + ENVIRON["BD_COST"]; $7 = ENVIRON["BD_PATHS"]; $8 = ENVIRON["BD_FOLD"]
+                if (ENVIRON["BD_TIER"] == "xhigh" || ($5 == "sonnet" && ENVIRON["BD_TIER"] != "sonnet")) $5 = ENVIRON["BD_TIER"] }
+            { print }')"$'\n'
+    while IFS= read -r _hp; do
+        [ -n "$_hp" ] || continue
+        printf '%s\t%s\n' "$_hp" "$g_num" >> "$held_file"
+    done <<< "$paths"
+    printf '%-5s #%-5s %-3s %-4s %s\n' "GROUP" "$num" "$rank" "$cost" "with #$g_num; shared: $shared"
+}
+
 bd_cmd_burndown() {
     # 1. Argument parsing — --pair A,B and --after <ledger> (both repeatable)
     local pairs=""   # newline-sep "A,B" strings
@@ -721,6 +824,22 @@ bd_cmd_burndown() {
     touch "$held_file"
     local processed_file="$BD_TMP/processed.txt"
     touch "$processed_file"
+    # Queued plans already taken as a fold target; only one pick may replace each
+    : > "$BD_TMP/fold_claimed.txt"
+    # Queued plans a pick waits on (depends_on). A fold would remove the plan
+    # and leave that pick waiting forever, so these plans only take dep.
+    : > "$BD_TMP/dep_claimed.txt"
+    # A live fold or dep in any ledger on disk keeps its claim, with or without --after
+    local claim_files=() _cf
+    for _cf in "$BD_REPORTS_DIR"/burndown-batch-*.json; do
+        [ -e "$_cf" ] && claim_files+=("$_cf")
+    done
+    if [ "${#claim_files[@]}" -gt 0 ]; then
+        jq -s -r "$BD_LIVE_DEF"' | .[] | .fold_into // empty | select(. != "")' "${claim_files[@]}" \
+            >> "$BD_TMP/fold_claimed.txt" || bd_die 3 "cannot read ledgers for fold claims"
+        jq -s -r "$BD_LIVE_DEF"' | .[] | .depends_on // empty | select(. != "")' "${claim_files[@]}" \
+            >> "$BD_TMP/dep_claimed.txt" || bd_die 3 "cannot read ledgers for dep claims"
+    fi
 
     # Earlier ledgers of this run (--after). A live item holds its unit and
     # paths. Closed-fixed and merged items free their unit, and so does a skip
@@ -747,6 +866,10 @@ bd_cmd_burndown() {
         while IFS=$'\t' read -r _hp _hn; do
             [ -z "$_hp" ] || printf '%s\t%s\n' "$_hp" "$_hn" >> "$held_file"
         done < <(jq -s -r "$live_def"' | .[] | .issue_num as $n | (.paths // [])[] | "\(.)\t\($n)"' "${after_files[@]}")
+        jq -s -r "$live_def"' | .[] | .fold_into // empty | select(. != "")' "${after_files[@]}" \
+            >> "$BD_TMP/fold_claimed.txt" || bd_die 3 "cannot read --after ledgers"
+        jq -s -r "$live_def"' | .[] | .depends_on // empty | select(. != "")' "${after_files[@]}" \
+            >> "$BD_TMP/dep_claimed.txt" || bd_die 3 "cannot read --after ledgers"
         # Drop any --pair with an excluded member
         if [ -n "$pairs" ]; then
             local kept_pairs="" _pp
@@ -797,6 +920,7 @@ bd_cmd_burndown() {
 
         # --- Verdicts for primary candidate (and partner if pair) ---
         local skip_reason=""
+        local grouped=0
         local p_skip_reason=""  # partner's skip reason
 
         # Check primary: skip label, then stale?
@@ -840,8 +964,28 @@ bd_cmd_burndown() {
             if [ -n "$conflict" ]; then
                 local c_path c_holder
                 c_path="${conflict%%	*}"; c_holder="${conflict##*	}"
-                skip_reason="overlap with #$c_holder on $c_path"
+                # Price only an issue that can join: bd_cost_for is a paid call.
+                local cost=1 can_join=0
+                if [ "$is_pair" -eq 0 ] && [ "$((used + 1))" -le "$budget" ] &&
+                   bd_group_can_join "$paths" "$c_holder"; then
+                    can_join=1
+                    bd_cost_for "$title" "$body"
+                    cost="$_bd_cost"
+                fi
+                if [ "$can_join" -eq 1 ] && [ "$((used + cost))" -le "$budget" ] &&
+                   bd_group_try "$num" "$paths" "$c_holder" "$cost" "$_bd_tier"; then
+                    grouped=1
+                    used=$((used + cost))
+                else
+                    skip_reason="overlap with #$c_holder on $c_path"
+                fi
             fi
+        fi
+
+        # A grouped issue rides the group row; it never gets its own pick.
+        if [ "$grouped" -eq 1 ]; then
+            [ "$used" -lt "$budget" ] || done_flag=1
+            continue
         fi
 
         # Pair partner checks (if applicable)
@@ -926,9 +1070,38 @@ bd_cmd_burndown() {
             continue
         fi
 
+        # Fold target: a queued plan this issue overlaps. fold:<slug> when the
+        # plan has not started, dep:<slug> when it has, `-` for none. A pair
+        # never folds but still takes dep: against a started plan.
+        local fold_col="-" fold_note="" _ft_kind="" _ft_slug="" _ft_paths="$paths" _ft_dep_only=""
+        if [ "$is_pair" -eq 1 ]; then
+            _ft_paths="$(printf '%s\n%s\n' "$paths" "${p_paths:-}" | grep -v '^$' | LC_ALL=C sort -u)" || _ft_paths=""
+            _ft_dep_only=1
+        fi
+        IFS=$'\t' read -r _ft_kind _ft_slug <<< "$(bd_fold_target "$_ft_paths" 1 "" "$_ft_dep_only")" || true
+        if [ "$_ft_kind" = "held" ] || [ "$_ft_kind" = "wait" ]; then
+            local held_reason="overlap with queued plan $_ft_slug (claimed by a live fold)"
+            [ "$_ft_kind" = "held" ] || held_reason="overlap with several queued plans, first $_ft_slug (one fold or dep slot)"
+            printf '%-5s #%-5s %-3s %-4s %s\n' "SKIP" "$num" "$rank" "" "$held_reason"
+            skipped_rows="${skipped_rows}${num}	${held_reason}"$'\n'
+            if [ "$is_pair" -eq 1 ]; then
+                local p_rank_held
+                p_rank_held="$(awk -F'\t' -v n="$partner" '$1==n{print $2;exit}' <<< "$BD_REPORT_TSV")"
+                printf '%-5s #%-5s %-3s %-4s %s\n' "SKIP" "$partner" "${p_rank_held:-?}" "" "pair: with #$num"
+                skipped_rows="${skipped_rows}${partner}	pair: with #${num}"$'\n'
+            fi
+            continue
+        fi
+        case "$_ft_kind" in
+            fold) fold_col="fold:$_ft_slug"; fold_note=" fold-into $_ft_slug"
+                  printf '%s\n' "$_ft_slug" >> "$BD_TMP/fold_claimed.txt" ;;
+            dep)  fold_col="dep:$_ft_slug";  fold_note=" depends-on $_ft_slug"
+                  printf '%s\n' "$_ft_slug" >> "$BD_TMP/dep_claimed.txt" ;;
+        esac
+
         # PICK
         printf '%-5s #%-5s %-3s %-4s %s\n' "PICK" "$num" "$rank" "$cost" \
-            "tier=${tier}${partner:+ +#$partner}"
+            "tier=${tier}${partner:+ +#$partner}${fold_note}"
         if [ "$is_pair" -eq 1 ]; then
             local p_rank
             p_rank="$(awk -F'\t' -v n="$partner" '$1==n{print $2;exit}' <<< "$BD_REPORT_TSV")"
@@ -955,7 +1128,11 @@ bd_cmd_burndown() {
         if [ "$is_pair" -eq 1 ] && [ -n "${p_paths:-}" ]; then
             all_paths="$(printf '%s\n%s' "$paths" "${p_paths}" | sort -u)"
         fi
-        picked_rows="${picked_rows}${num}	${also_c}	${rank}	${cost}	${tier}	${title}	${all_paths//$'\n'/|}"$'\n'
+        # `-` stands in for an empty paths column: tab is IFS whitespace, so an
+        # empty field would collapse and shift fold_col left.
+        local paths_col="${all_paths//$'\n'/|}"
+        [ -n "$paths_col" ] || paths_col="-"
+        picked_rows="${picked_rows}${num}	${also_c}	${rank}	${cost}	${tier}	${title}	${paths_col}	${fold_col}"$'\n'
 
         [ "$used" -lt "$budget" ] || done_flag=1
     done <<< "$sorted_tsv"
@@ -999,8 +1176,14 @@ bd_cmd_burndown() {
 
     # Build items JSON array
     local items_json=""
-    while IFS=$'\t' read -r _n _ac _rk _co _ti _tl _ps; do
+    while IFS=$'\t' read -r _n _ac _rk _co _ti _tl _ps _fd; do
         [ -n "$_n" ] || continue
+        [ "$_ps" != "-" ] || _ps=""
+        local _fi="" _dp=""
+        case "${_fd:--}" in
+            fold:*) _fi="${_fd#fold:}" ;;
+            dep:*)  _dp="${_fd#dep:}" ;;
+        esac
         local _ac_arr="[]"
         [ "$_ac" = "0" ] || _ac_arr="[$_ac]"
         local _ps_arr
@@ -1009,7 +1192,8 @@ bd_cmd_burndown() {
         items_json="${items_json}$(jq -n \
             --argjson n "$_n" --argjson ac "$_ac_arr" --arg tl "$_tl" \
             --arg rk "$_rk" --arg ti "$_ti" --argjson co "$_co" --argjson ps "$_ps_arr" \
-            '{issue_num:$n,also_closes:$ac,issue_title:$tl,rank:$rk,tier:$ti,cost:$co,paths:$ps,route:"",slug:"",pr_url:"",status:"picked"}')"$'\n'
+            --arg 'fi' "$_fi" --arg dp "$_dp" \
+            '{issue_num:$n,also_closes:$ac,issue_title:$tl,rank:$rk,tier:$ti,cost:$co,paths:$ps,route:"",slug:"",pr_url:"",status:"picked",fold_into:$fi,depends_on:$dp}')"$'\n'
     done <<< "$picked_rows"
     local items_arr
     items_arr="$(printf '%s' "$items_json" | jq -sc '.')"
@@ -1362,6 +1546,27 @@ bd_cmd_prompt() {
     if [ -n "$evidence" ] && grep -q '[^[:space:]]' "$evidence"; then
         printf '\n## Liveness evidence\n'; cat "$evidence"; printf '\n'
     fi
+    local fold_into depends_on
+    fold_into="$(jq -r '.fold_into // ""' <<< "$item")"
+    depends_on="$(jq -r '.depends_on // ""' <<< "$item")"
+    if [ -n "$fold_into" ]; then
+        printf '\n## Fold into a queued plan\n'
+        printf -- '- Reference plan: `~/claude-plans/%s.md`. It is queued and unstarted. Plan this issue and the reference plan'"'"'s issues together, under the branch slug above.\n' "$fold_into"
+        printf -- '- Copy every `closes` and `refs` line of the reference plan'"'"'s `## Backlog issues` into this plan'"'"'s `## Backlog issues`.\n'
+        printf -- '- Carry every phase and task of the reference plan into this plan, including work that names no backlog issue. This plan takes its queue slot, so work left out drops from the queue.\n'
+        printf -- '- Copy every `depends_on` entry in the reference plan'"'"'s line-1 frontmatter into this plan'"'"'s line-1 frontmatter field depends_on (read by bin/lib/plan-depends-on), so this plan still waits for what the reference plan waited for.\n'
+        printf -- '- Put the line `<!-- supersedes-queued: %s -->` in this plan'"'"'s body, alone on its line, so `bin/automouse/queue add` hands this plan the reference plan'"'"'s queue slot.\n' "$fold_into"
+    elif [ -n "$depends_on" ]; then
+        printf '\n## Wait for a queued plan\n'
+        printf -- '- The queued plan %s cannot take a fold (it has started, has dependents, differs in review hold, lists no backlog issues, or is at the group cap), so it keeps its queue entry. Give this plan the line-1 frontmatter field depends_on: %s, read by bin/lib/plan-depends-on.\n' "$depends_on" "$depends_on"
+    fi
+    local member_reads
+    member_reads="$(jq -r '(.also_closes // [])[] | "- Read grouped issue #\(.) with `gh issue view \(.) -R a-jay85/IBL5-backlog`."' <<< "$item")"
+    if [ -n "$member_reads" ]; then
+        printf '\n## Grouped issues\n%s\n' "$member_reads"
+        printf -- '- A group can share only files, so one fix may not resolve every member. Verify each member'"'"'s premise on its own and plan its fix.\n'
+        printf -- '- List a member this plan does not resolve as `refs a-jay85/IBL5-backlog#<n>` in `## Backlog issues`, in place of its closing line.\n'
+    fi
     printf '\n## Hard constraints\n'
     printf -- "- Verify the issue's premise with a real scan or run before designing.\n"
     printf -- '- Resolve migration numbers at implement time.\n- Base on master.\n'
@@ -1696,6 +1901,94 @@ bd_slug_queued() {
         if [ -L "$f" ] || [ -e "$f" ]; then return 0; fi
     done
     return 1
+}
+
+# bd_has_dependents <slug> — true when a queued, iceboxed or skipped plan's
+# frontmatter depends_on names <slug>. Same scan as slug_dependents in
+# bin/automouse/queue, whose swap_entry refuses to replace such a plan.
+bd_has_dependents() {
+    local dir e
+    for dir in "$BD_QUEUE_DIR" "${BD_QUEUE_DIR%/*}/icebox" "${BD_QUEUE_DIR%/*}/skipped"; do
+        while IFS= read -r e; do
+            [ -r "$dir/$e" ] || continue
+            if awk -v want="$1" '
+                function check(v) { sub(/[[:space:]]+$/, "", v); if (v == want) found = 1 }
+                NR==1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+                /^---[[:space:]]*$/ { exit }
+                /^depends_on:[[:space:]]*/ { sub(/^depends_on:[[:space:]]*/, ""); check($0); inlist = 1; next }
+                inlist && /^[[:space:]]+-[[:space:]]*/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); check($0); next }
+                /^[^[:space:]]/ { inlist = 0 }
+                END { exit !found }
+            ' "$dir/$e"; then
+                return 0
+            fi
+        done < <(queue_entries "$dir")
+    done
+    return 1
+}
+
+# bd_fold_target <paths> [members] [own] [dep-only] — find the queued plan this
+# issue should fold into or depend on. Checks every queue entry whose Critical
+# Files share PO_MIN_SHARED+ real files with <paths>. A started entry counts as
+# `dep`. An unstarted entry counts as `fold` when its hold key matches and its
+# `## Backlog issues` count is above 0, that count plus <members> (default 1,
+# the pick's own issues) stays within PO_GROUP_CAP, and it has no dependents (a queue entry's
+# depends_on, or a live pick's dep in $BD_TMP/dep_claimed.txt), and as `dep`
+# otherwise.
+# Prints `held<TAB><slug>` if any overlapping unstarted entry is listed in
+# $BD_TMP/fold_claimed.txt and is not <own>, the slug the calling row already
+# claimed. Otherwise prints `<kind><TAB><slug>` when exactly one entry counts,
+# `wait<TAB><first slug>` when several do (the ledger records only one), and
+# nothing when none does. A non-empty 4th argument skips every other unstarted
+# entry (pairs never fold).
+bd_fold_target() {
+    local paths="$1" members="${2:-1}" own="${3:-}" dep_only="${4:-}" entry name plan files n
+    local kind="" slug="" count=0 can_fold
+    [ -d "$BD_QUEUE_DIR" ] || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        plan="$BD_QUEUE_DIR/$entry"
+        [ -r "$plan" ] || continue
+        files="$(po_plan_files "$plan" 2>/dev/null)" || continue
+        po_overlaps "$paths" "$files" || continue
+        name="$(entry_to_name "$entry")"
+        name="${name%.md}"
+        # Hold key and group cap only limit folding, so a started entry is
+        # decided before them.
+        if queue_entry_started "$BD_QUEUE_DIR" "$name.md"; then
+            count=$((count + 1))
+            [ -n "$slug" ] || { kind="dep"; slug="$name"; }
+            continue
+        fi
+        # Another row is already re-planning this entry, so this issue must wait.
+        # Pairs, hold keys and the cap do not change that.
+        if [ "$name" != "$own" ] && grep -qxF -- "$name" "$BD_TMP/fold_claimed.txt" 2>/dev/null; then
+            printf 'held\t%s\n' "$name"
+            return 0
+        fi
+        [ -z "$dep_only" ] || continue
+        # A hold mismatch or a full group blocks the fold. The ordering stays.
+        can_fold=1
+        [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || can_fold=""
+        n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
+        [ "$((n + members))" -le "$PO_GROUP_CAP" ] || can_fold=""
+        # A plan with no backlog lines has work the fold prompt cannot name,
+        # and the swap would drop its queue entry, so it only takes a depends_on.
+        [ "$n" -gt 0 ] || can_fold=""
+        count=$((count + 1))
+        if [ -z "$slug" ]; then
+            slug="$name"
+            if [ -z "$can_fold" ] || bd_has_dependents "$name" \
+                || grep -qxF -- "$name" "$BD_TMP/dep_claimed.txt" 2>/dev/null; then
+                kind="dep"
+            else
+                kind="fold"
+            fi
+        fi
+    done < <(queue_entries "$BD_QUEUE_DIR")
+    [ "$count" -le 1 ] || kind="wait"
+    [ -z "$slug" ] || printf '%s\t%s\n' "$kind" "$slug"
+    return 0
 }
 
 # bd_sweep_queued <ledger> <item> <issue_num> — flip a zombie queued plan item to skipped,

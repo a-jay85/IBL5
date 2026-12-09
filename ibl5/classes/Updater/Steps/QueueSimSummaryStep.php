@@ -17,10 +17,14 @@ use Updater\StepResult;
  */
 class QueueSimSummaryStep implements PipelineStepInterface
 {
+    /**
+     * @param (\Closure(string): void)|null $poster Sends one line to #admin-chat; may throw.
+     */
     public function __construct(
         private readonly \SimRecap\SimSummaryRepository $summaries,
         private readonly \Season\Contracts\SeasonQueryRepositoryInterface $seasonQuery,
         private readonly ?\SimRecap\GitHubDispatchClient $dispatcher = null,
+        private readonly ?\Closure $poster = null,
     ) {
     }
 
@@ -46,10 +50,17 @@ class QueueSimSummaryStep implements PipelineStepInterface
         }
 
         if ($this->summaries->queuePendingIfAbsent($sim)) {
-            $dispatched = $this->dispatchRecapRun($sim);
+            $result = null;
+            if ($this->dispatcher !== null) {
+                $result = $this->dispatchRecapRun($this->dispatcher, $sim);
+                if ($result->runId !== null) {
+                    $this->recordRunId($sim, $result->runId);
+                }
+                $this->postQueuedLine(\SimRecap\QueuedAnnouncement::line($sim, $result, $this->dispatcher->repo()));
+            }
             return StepResult::success(
                 $this->getLabel(),
-                "Queued sim {$sim} for recap generation." . ($dispatched === null ? '' : ($dispatched ? ' GitHub Actions run dispatched.' : ' Dispatch failed; the hourly fallback will pick it up.')),
+                "Queued sim {$sim} for recap generation." . ($result === null ? '' : ($result->ok ? ' GitHub Actions run dispatched.' : ' Dispatch failed; the next scheduled check will pick it up.')),
                 inlineHtml: $this->queuedHtml($sim),
             );
         }
@@ -61,16 +72,35 @@ class QueueSimSummaryStep implements PipelineStepInterface
         );
     }
 
-    /** Null = no dispatcher configured; otherwise the client's verdict. Never throws. */
-    private function dispatchRecapRun(int $sim): ?bool
+    /** The client's verdict. Never throws. */
+    private function dispatchRecapRun(\SimRecap\GitHubDispatchClient $dispatcher, int $sim): \SimRecap\DispatchResult
     {
-        if ($this->dispatcher === null) {
-            return null;
-        }
         try {
-            return $this->dispatcher->dispatch($sim);
+            return $dispatcher->dispatch($sim);
         } catch (\Throwable) {
-            return false;
+            return \SimRecap\DispatchResult::failed();
+        }
+    }
+
+    /** A missing column or a DB error never fails the step. */
+    private function recordRunId(int $sim, int $runId): void
+    {
+        try {
+            $this->summaries->recordGithubRunId($sim, $runId);
+        } catch (\Throwable) {
+            // The link is a convenience; the queue row and the dispatch already succeeded.
+        }
+    }
+
+    /** A failed post never changes the step result, the queue row, or the dispatch. */
+    private function postQueuedLine(string $line): void
+    {
+        if ($this->poster !== null) {
+            try {
+                ($this->poster)($line);
+            } catch (\Throwable) {
+                // #admin-chat is best-effort.
+            }
         }
     }
 

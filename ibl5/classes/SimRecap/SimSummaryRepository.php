@@ -39,6 +39,20 @@ class SimSummaryRepository extends \Database\BaseMysqliRepository
     }
 
     /**
+     * Save the GitHub Actions run id that workflow_dispatch returned for $sim.
+     * Returns true when exactly one row changed, false otherwise.
+     */
+    public function recordGithubRunId(int $sim, int $runId): bool
+    {
+        return $this->execute(
+            "UPDATE `ibl_sim_summaries` SET `github_run_id` = ? WHERE `sim` = ?",
+            'ii',
+            $runId,
+            $sim
+        ) === 1;
+    }
+
+    /**
      * Host-scoped eligibility for claim-next. Picked by `match` on a host that
      * ParkPolicy::assertHost() already validated; no input is ever concatenated.
      * Actions takes a Mac-routed row back after 15 minutes; the Mac backs up a
@@ -493,7 +507,7 @@ class SimSummaryRepository extends \Database\BaseMysqliRepository
      */
     public function listAll(): array
     {
-        $sql = "SELECT `sim`, `status`, `attempts`, `generated_at`, `created_at`,"
+        $sql = "SELECT `sim`, `status`, `attempts`, `generated_at`, `created_at`, `github_run_id`,"
             . " CHAR_LENGTH(`recap_text`) AS `recap_length`"
             . " FROM `ibl_sim_summaries`"
             . " ORDER BY `sim` DESC"; // @phpstan-ignore ibl.orderByMissingTiebreaker (sim is the PK of ibl_sim_summaries — inherently unique)

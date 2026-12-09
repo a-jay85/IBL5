@@ -3,7 +3,7 @@
 # After-merge step (ADR-0262 Addendum, 2026-12-03). The merge deploys IBLbot
 # without the approve-button routes. Once prod has deployed the merge and the live bot
 # answers 404 on those routes, delete the bot's approve click store. It deletes that one
-# file and never the data directory, which the plan-review decisions share. Idempotent.
+# file and never the data directory itself. Idempotent.
 # Readiness: the newest successful main.yml run on `production` must contain the PR's
 # merge commit (GitHub compare API, so nothing is fetched). Until then, or while the bot
 # gives no answer, the step exits 75 and bin/post-merge-run retries it on a later tick

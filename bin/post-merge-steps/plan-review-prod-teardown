@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step (ADR-0262 Addendum pattern). The merge deploys IBLbot
+# without the plan-review routes. Wait until the live bot answers 404 on them,
+# then delete the bot's plan-decision store and its compaction temp file. It
+# never removes the data directory. Idempotent.
+# --dry-run probes once over ssh and deletes nothing.
+set -uo pipefail
+HOST=iblhoops.net
+PORT=50000
+STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/plan-decisions.jsonl
+TRIES=16
+PAUSE=35
+DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
+    --pr)
+      [ "$#" -ge 2 ] || { echo 'plan-review-prod-teardown: --pr needs a number' >&2; exit 2; }
+      shift 2 ;;
+    *) printf 'plan-review-prod-teardown: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+remote() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$1"; }
+# Prints the HTTP status the bot returns for <method> <route> on its loopback port.
+http_status() {
+  remote "curl -s -m 10 -o /dev/null -w '%{http_code}' -X $1 http://127.0.0.1:$PORT$2"
+}
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'GET /planDecisions -> %s\n' "$(http_status GET /planDecisions)"
+  if remote "test -e $STORE || test -e $STORE.tmp"; then echo 'store: present'; else echo 'store: absent'; fi
+  exit 0
+fi
+code=""
+for ((i = 1; i <= TRIES; i++)); do
+  code="$(http_status GET /planDecisions)"
+  [ "$code" = 404 ] && break
+  sleep "$PAUSE"
+done
+[ "$code" = 404 ] || { printf 'plan-review-prod-teardown: GET /planDecisions still returns %s after %s tries; the deploy is not live\n' "${code:-none}" "$TRIES" >&2; exit 1; }
+for route in /discordPlanReviewDM /planDecisions/ack; do
+  post="$(http_status POST "$route")"
+  [ "$post" = 404 ] || { printf 'plan-review-prod-teardown: POST %s returned %s, expected 404\n' "$route" "${post:-none}" >&2; exit 1; }
+done
+remote "rm -f -- $STORE $STORE.tmp" && remote "test ! -e $STORE && test ! -e $STORE.tmp" \
+  || { printf 'plan-review-prod-teardown: could not delete %s or %s.tmp\n' "$STORE" "$STORE" >&2; exit 1; }
+printf 'plan-review-prod-teardown: routes return 404 and %s and %s.tmp are gone\n' "$STORE" "$STORE"

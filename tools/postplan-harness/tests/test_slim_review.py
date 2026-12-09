@@ -428,3 +428,43 @@ def test_diff_file_write_failure_is_degraded(tmp_path, monkeypatch):
     rec = slim_review.run(llm, str(tmp_path), _big_diff(), "", 1, "T", "B", "", None)
     assert rec["degraded"] == "diff file write failed: OSError"
     assert llm.calls == 0
+
+
+@pytest.mark.skipif(os.environ.get("SLIM_REVIEW_LIVE") != "1",
+                    reason="live Opus seat run; set SLIM_REVIEW_LIVE=1")
+def test_live_seat_finds_bug_past_the_inline_cut(tmp_path):
+    from harness.adapters.llm import ClaudeCli
+    from harness.state import UsageLedger
+
+    wt = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=Path(__file__).parent,
+                        capture_output=True, text=True, check=True).stdout.strip()
+    probe = "ibl5/classes/LiveProbeSlimReview.php"
+    assert not (Path(wt) / probe).exists()
+    filler = "".join(f"+Filler line {i} of a long changelog entry for the probe.\n"
+                     for i in range(900))
+    diff = ("diff --git a/docs/probe-filler.md b/docs/probe-filler.md\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/docs/probe-filler.md\n@@ -0,0 +1,900 @@\n" + filler
+            + f"diff --git a/{probe} b/{probe}\nnew file mode 100644\n--- /dev/null\n"
+            f"+++ b/{probe}\n@@ -0,0 +1,5 @@\n+<?php\n+function probeLookup($db)\n+{{\n"
+            "+    return $db->query(\"SELECT * FROM ibl_plr WHERE pid = \" . $_GET['pid']);\n+}\n")
+    assert 40_000 < len(diff.encode()) < slim_review.DIFF_FILE_CAP
+
+    def status():
+        return subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                              cwd=wt, capture_output=True, text=True, check=True).stdout
+
+    def spill_dirs():
+        return {p.name for p in Path(tempfile.gettempdir()).glob("slim-review-diff-*")}
+
+    status_before, dirs_before = status(), spill_dirs()
+    llm = ClaudeCli(UsageLedger(), out_dir=str(tmp_path))
+    try:
+        rec = slim_review.run(llm, wt, diff, "", 0, "Add a player lookup probe", "", "", None)
+    finally:
+        llm.close()
+    assert rec["degraded"] == "", rec
+    assert rec["verdict"] == "NOT READY", rec
+    assert any(k in item for item in rec["important"]
+               for k in ("probeLookup", "LiveProbeSlimReview", "pid")), rec
+    assert status() == status_before
+    assert spill_dirs() == dirs_before

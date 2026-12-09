@@ -47,6 +47,16 @@ Admin control panel for managing league settings, season phases, and system-wide
 | `generate_awards` | Generate season awards from end-of-year votes and `Leaders.htm` (Playoffs or Draft phase only) |
 | `set_finals_mvp` | Set the IBL Finals MVP for the current season |
 
+## Offseason checklist
+
+`modules.php?name=LeagueControlPanel&view=offseason` lists the offseason steps in order. It sits behind the module's admin guards, and its POST form uses the CSRF form name `lcp_offseason`. The page works only in the IBL.
+
+- `OffseasonStepRegistry::steps()` is the one list of steps. A new step is one entry there, and an action step also needs a case in `OffseasonChecklistService::runAction()`.
+- Each step shows a status. Where a cheap DB query exists the status reads Done or Not done. Otherwise it reads Not tracked.
+- `ibl_offseason_step_log` stores the last run of each action step. Only successful runs write a row. A refusal goes to the `admin` log channel.
+- **Pick rollover.** It moves every year Y row of `ibl_draft_picks` into `ibl_draft_picks_history` with its pickid, then adds year Y+6 picks for all 28 teams in rounds 1 and 2. It runs in one transaction. It refuses until the draft is complete. The JSB trade export falls back to the history table for a pick that moved.
+- **Champion award.** It writes one `IBL Champion` award row for each `ibl_hist` player on the round-4 winner. It refuses until the Finals result and the `ibl_hist` refresh exist. A repeat run adds nothing.
+
 ## Tests
 
 158 unit tests in `ibl5/tests/LeagueControlPanel/`.

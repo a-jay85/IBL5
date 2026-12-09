@@ -71,6 +71,32 @@ final class LeagueControlPanelFactory implements ModuleFactoryInterface
         return new \LeagueControlPanel\ActivePlayersCsvExporter($this->repository());
     }
 
+    public function offseasonRepository(): \OffseasonChecklist\OffseasonRepository
+    {
+        return new \OffseasonChecklist\OffseasonRepository(
+            $this->services->db(),
+            $this->services->leagueContext()
+        );
+    }
+
+    public function offseasonChecklistService(): \OffseasonChecklist\OffseasonChecklistService
+    {
+        $db = $this->services->db();
+        $offseasonRepository = $this->offseasonRepository();
+        $draftRepository = new \Draft\DraftRepository($db, $this->services->teamIdentity());
+
+        return new \OffseasonChecklist\OffseasonChecklistService(
+            $offseasonRepository,
+            new \OffseasonChecklist\DraftPickRolloverService($offseasonRepository, $draftRepository),
+            new \OffseasonChecklist\ChampionAwardService($offseasonRepository)
+        );
+    }
+
+    public function offseasonChecklistView(): \OffseasonChecklist\OffseasonChecklistView
+    {
+        return new \OffseasonChecklist\OffseasonChecklistView();
+    }
+
     /**
      * The export timestamp, taken at the moment the export runs.
      */

@@ -27,12 +27,12 @@ type pl0009Out struct {
 // pl0009PickCount, pl0009Foul3Count and pl0009Foul3BlockedCount are the
 // numbers of pick records, foul3_roll records, and foul3_roll records with a
 // nonzero block flag low byte in pl-0009.jsonl, counted on the committed
-// capture (re-recorded at 1ec74cead). Update them when the capture is
+// capture (re-recorded at 6f3ef316d). Update them when the capture is
 // re-recorded.
 const (
-	pl0009PickCount         = 1806
-	pl0009Foul3Count        = 164
-	pl0009Foul3BlockedCount = 3
+	pl0009PickCount         = 1841
+	pl0009Foul3Count        = 179
+	pl0009Foul3BlockedCount = 6
 )
 
 func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {

@@ -57,7 +57,7 @@ case "$verb" in
     store)
         cat > "$CLT_FIX/store.payload"
         rc="$(cat "$CLT_FIX/store_rc" 2>/dev/null || echo 0)"
-        printf '{"ok":true}\n'
+        if [ -f "$CLT_FIX/store_reply" ]; then cat "$CLT_FIX/store_reply"; else printf '{"ok":true}\n'; fi
         exit "$rc"
         ;;
     *) exit 255 ;;
@@ -292,6 +292,52 @@ workflow_step_has_no_db_secret() {
     h_not_contains "workflow_step_has_no_db_secret: no DB secret" "$block" "SIM_RECAP_DB_"
 }
 
+success_text_with_limit_words_is_stored() {
+    # A successful run (exit 0, is_error false) whose text names a usage limit
+    # must store, never park: model output cannot drive the error detectors.
+    local r='{"college":"usage limit reached U","confidence":"low","source_url":"https://example.org/p"}'
+    new_fix 1
+    jq -cn --arg r "$r" '{type:"result",is_error:false,result:$r}' > "$FIX/claude_out"
+    run_tick mac
+    h_eq "success_text_with_limit_words_is_stored: exit 0" 0 "$RC"
+    h_eq "success_text_with_limit_words_is_stored: verbs" \
+        "reclaim-stale claim-next store claim-next" "$(verbs)"
+    h_not_contains "success_text_with_limit_words_is_stored: no park" "$(ssh_log)" " park "
+    h_contains "success_text_with_limit_words_is_stored: stored" \
+        "$(cat "$FIX/store.payload" 2>/dev/null)" "usage limit reached U"
+}
+
+success_text_with_auth_words_is_stored() {
+    local r='{"college":"Failed to authenticate","confidence":"low","source_url":"https://example.org/p"}'
+    new_fix 1
+    jq -cn --arg r "$r" '{type:"result",is_error:false,result:$r}' > "$FIX/claude_out"
+    run_tick mac
+    h_eq "success_text_with_auth_words_is_stored: exit 0" 0 "$RC"
+    h_not_contains "success_text_with_auth_words_is_stored: no park" "$(ssh_log)" " park "
+}
+
+store_not_generating_moves_on() {
+    new_fix 2
+    printf '1' > "$FIX/store_rc"
+    printf '{"error":"not_generating"}\n' > "$FIX/store_reply"
+    run_tick mac
+    h_eq "store_not_generating_moves_on: exit 0" 0 "$RC"
+    h_eq "store_not_generating_moves_on: verbs" \
+        "reclaim-stale claim-next store claim-next store claim-next" "$(verbs)"
+    h_not_contains "store_not_generating_moves_on: no park" "$(ssh_log)" " park "
+    h_contains "store_not_generating_moves_on: logged" "$ERR" "no longer generating"
+}
+
+store_exit_1_other_reply_exits_1() {
+    new_fix 2
+    printf '1' > "$FIX/store_rc"
+    printf '{"error":"usage"}\n' > "$FIX/store_reply"
+    run_tick mac
+    h_eq "store_exit_1_other_reply_exits_1: exit 1" 1 "$RC"
+    h_eq "store_exit_1_other_reply_exits_1: verbs" \
+        "reclaim-stale claim-next store" "$(verbs)"
+}
+
 empty_queue_spawns_nothing
 stores_fixed_payload_only_via_store_verb
 claude_has_no_bash_tool
@@ -308,5 +354,9 @@ unknown_flag_exits_2
 host_mode_unset_defaults_mac
 host_mode_empty_exits_2_before_ssh
 workflow_step_has_no_db_secret
+success_text_with_limit_words_is_stored
+success_text_with_auth_words_is_stored
+store_not_generating_moves_on
+store_exit_1_other_reply_exits_1
 
 h_done

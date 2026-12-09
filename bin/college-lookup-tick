@@ -197,7 +197,7 @@ park() {
 
 # lookup_one <id> <claim_json>: one claude run, then store or park.
 lookup_one() {
-    local id="$1" claim="$2" prompt rc=0 out result payload epoch
+    local id="$1" claim="$2" prompt rc=0 out result payload epoch is_error reply
     local src="$WORKDIR/claude.json" err="$WORKDIR/claude.err"
     prompt="$(build_prompt "$claim")"
     timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
@@ -212,14 +212,19 @@ lookup_one() {
         park "$id" flaky
         return 0
     fi
-    if claude_auth_error "$out"; then
-        park "$id" auth
-        return 0
-    fi
-    if claude_env_error "$out"; then
-        epoch="$(claude_reset_epoch "$out")"
-        park "$id" usage_limit "$epoch"
-        return 0
+    # Run the error detectors only on a failed run. A successful run's text is
+    # model output shaped by web pages, so it must never park a row.
+    is_error="$(jq -r '.is_error // false' "$src" 2>/dev/null)" || is_error=''
+    if [ "$rc" -ne 0 ] || [ "$is_error" = true ]; then
+        if claude_auth_error "$out"; then
+            park "$id" auth
+            return 0
+        fi
+        if claude_env_error "$out"; then
+            epoch="$(claude_reset_epoch "$out")"
+            park "$id" usage_limit "$epoch"
+            return 0
+        fi
     fi
 
     result="$(jq -r '.result // empty' "$src" 2>/dev/null)" || result=''
@@ -232,10 +237,20 @@ lookup_one() {
     fi
 
     rc=0
-    printf '%s' "$payload" | q store "--id=$id" >/dev/null || rc=$?
+    reply="$(printf '%s' "$payload" | q store "--id=$id")" || rc=$?
     case "$rc" in
         0) log "row $id stored a suggestion" ;;
         3) park "$id" prompt ;;
+        1)
+            # not_generating: the row left 'generating' (reclaimed or parked)
+            # while claude ran. Nothing to store; move to the next row. Any
+            # other exit-1 reply (a usage error) still stops the tick.
+            if grep -qF '"error":"not_generating"' <<< "$reply"; then
+                log "row $id is no longer generating; skipped the store"
+                return 0
+            fi
+            exit 1
+            ;;
         *) exit 1 ;;
     esac
 }

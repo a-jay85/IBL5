@@ -737,6 +737,21 @@ jobs:
             --spots=ibl5/vr-gallery/changed/spots.json \
             --head-sha="$VRCTX_HEAD_SHA"
 
+      # Manual-row pictures beside the Manual Testing rows (ADR-0126, ADR-0181).
+      # Runs after the per-SHA deploy, so the images it links are already published.
+      # The rows file exists only when the extract step ran, so a label run skips it.
+      - name: Splice manual-row screenshots into PR body
+        if: always() && env.VRCTX_PUBLISH == 'true' && hashFiles('ibl5/vr-manual-rows.json') != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bin/vr-review-comment \
+            --manual-gallery=ibl5/vr-manual-rows.json \
+            --pages-url="https://a-jay85.github.io/IBL5/$VRCTX_KEY/visual-review/" \
+            --update-pr-body-manual="$VRCTX_PR" \
+            --head-sha="$VRCTX_HEAD_SHA"
+
       # --- Auto-update baselines when label is present ---
       - name: Regenerate visual regression baselines
         id: regen-baselines

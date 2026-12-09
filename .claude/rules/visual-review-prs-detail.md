@@ -120,6 +120,7 @@ runs in its own config so a bad `vr:` cell can never turn the baseline-diff step
 | Capture one PNG per row | `ibl5/playwright.manual-rows.config.ts` + `ibl5/tests/e2e/manual-rows.spec.ts` → `ibl5/vr-manual-shots/<label>.png` |
 | Publish | copied into the gallery deploy tree, served at `<pages-url>manual-rows/<label>.png` |
 | Post | `bin/vr-review-comment --manual-gallery=…` under sticky header `manual-row-screenshots` |
+| Body | `bin/vr-review-comment --update-pr-body-manual=N` splices a `vr-manual-shots` block right after `## Manual Testing` |
 
 Capture runs **after** the baseline diff has shot its actuals, so a `setup=` mutation cannot
 invalidate a baseline; the pure grammar/markup helpers live in `ibl5/tests/e2e/vr-manual-rows.ts`

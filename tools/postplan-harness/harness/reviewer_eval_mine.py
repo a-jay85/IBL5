@@ -20,14 +20,15 @@ from .reviewer_eval import (
     case_input,
     commit_time,
     diff_line_sets,
+    path_category,
     subject,
 )
 
 MAX_FIX_LINES = 80
 MAX_BUG_DIFF_BYTES = 60_000
 MAX_CLEAN_DIFF_BYTES = 40_000
-SKIP_TYPES = {"chore", "docs", "test", "ci", "style"}
-PHP_SCOPE_RE = re.compile(r"^ibl5/(classes|modules)/.*\.php$")
+# `docs` is a scored category, so a docs-typed commit can introduce a docs bug.
+SKIP_TYPES = {"chore", "test", "ci", "style"}
 
 _FIX_SUBJECT_RE = re.compile(r"^fix(\(|:|!)")
 _PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)$")
@@ -35,9 +36,10 @@ _TYPE_RE = re.compile(r"^[^(:!]*")
 
 
 def in_scope(path: str) -> bool:
-    if not PHP_SCOPE_RE.match(path):
+    """Any tracked path in a scored category (php, shell, docs), minus test files."""
+    if path_category(path) == "other":
         return False
-    return "/tests/" not in path and not path.endswith("Test.php")
+    return "/tests/" not in "/" + path and not path.endswith("Test.php")
 
 
 def conventional_type(subj: str) -> str:
@@ -106,7 +108,7 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
             if intro_pr is None or conventional_type(intro_subj) in SKIP_TYPES:
                 continue
             try:
-                diff_bytes = len(case_input(root, sha)[1].filtered_diff.encode())
+                diff_bytes = len(case_input(root, sha)[1].encode())
             except EvalUsageError:
                 continue
             if diff_bytes > MAX_BUG_DIFF_BYTES:
@@ -156,7 +158,7 @@ def mine_clean(root: Path, *, ref: str, window_days: int, limit: int, now: float
         if not _changed_in_scope(root, sha):
             continue
         try:
-            diff_bytes = len(case_input(root, sha)[1].filtered_diff.encode())
+            diff_bytes = len(case_input(root, sha)[1].encode())
         except EvalUsageError:
             continue
         if diff_bytes > MAX_CLEAN_DIFF_BYTES:

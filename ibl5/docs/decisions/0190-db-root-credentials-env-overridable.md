@@ -1,6 +1,6 @@
 ---
 description: ADR-0190. Local Docker DB user, password and default database name live in bin/lib/db-helpers.sh as env-overridable constants, pinned by bin/test-db-sync-prod-argv.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # ADR-0190: Env-overridable DB root credentials and default database name

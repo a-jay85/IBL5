@@ -1,6 +1,6 @@
 ---
 description: A PR whose diff touches production module code must justify that scope expansion in the PR body — lazy-loaded on rule-doc edits; governs PR authorship.
-last_verified: 2026-10-09
+last_verified: 2026-12-08
 paths: ".claude/rules/*.md"
 ---
 

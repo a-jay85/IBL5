@@ -1,6 +1,6 @@
 ---
 description: On pull requests the ci-memo is the only skip gate for every test and analysis job in Tests and Analysis; path filters gate only audit-php, audit-js and iblbot.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # ADR-0186: Memo-only skip gating for Tests and Analysis on pull requests

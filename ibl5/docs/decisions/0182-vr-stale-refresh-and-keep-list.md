@@ -1,6 +1,6 @@
 ---
 description: A daily and on-demand workflow republishes stale visual-review galleries through a workflow_call entry into e2e-tests.yml, and gh-pages retention keeps every dir an open PR links to.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # ADR-0182: VR stale-gallery refresh and open-PR keep-list

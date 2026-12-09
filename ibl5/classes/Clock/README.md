@@ -1,6 +1,6 @@
 ---
 description: Abstracts the current timestamp for testable time-dependent logic.
-last_verified: 2026-10-09
+last_verified: 2026-12-08
 ---
 
 # Clock

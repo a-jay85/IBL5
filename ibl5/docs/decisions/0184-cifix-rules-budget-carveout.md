@@ -1,6 +1,6 @@
 ---
 description: Lets the Phase 7 ci-fix fixer shrink a rules file the PR already changed, under git-enforced size and companion checks, when only the rules byte budget fails.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 ---
 
 # ADR-0184: Phase 7 ci-fix may shrink an in-diff rules file when only the byte budget fails
@@ -41,5 +41,5 @@ The harness computes each condition with git (`diff --name-status --no-renames`,
 - `tools/postplan-harness/harness/rules_budget_carveout.py`
 - `tools/postplan-harness/harness/fidelity.py`
 - `tools/postplan-harness/runner.py`
-- `tools/postplan-harness/tests/test_rules_budget_carveout.py`
+- `tools/postplan-harness/tests/test_gatefix.py`
 - `bin/check-rules-byte-budget`

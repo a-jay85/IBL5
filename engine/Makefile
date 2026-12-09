@@ -117,4 +117,5 @@ mutation-diff:
 	  $(GREMLINS_ENV) $(GREMLINS) unleash $(GREMLINS_FLAGS) --diff $(GREMLINS_BASE) -o $(GREMLINS_OUT)/diff-$$p.json ./internal/$$p; \
 	done
 	../bin/check-gremlins report --mode diff --diff-file $(GREMLINS_OUT)/pr.diff \
-	  $(foreach p,$(GREMLINS_PKGS),--dry-run $(GREMLINS_OUT)/dry-$(p).json $(GREMLINS_OUT)/diff-$(p).json)
+	  $(foreach p,$(GREMLINS_PKGS),--dry-run $(GREMLINS_OUT)/dry-$(p).json) \
+	  $(foreach p,$(GREMLINS_PKGS),$(GREMLINS_OUT)/diff-$(p).json)

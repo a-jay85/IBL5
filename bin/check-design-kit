@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+# gate-backtest-argv: --since={base}
+# gate-backtest-reads: ibl5/classes/*.php ibl5/modules/*.php ibl5/blocks/*.php ibl5/themes/*.php ibl5/design/*.css ibl5/themes/*.css ibl5/*.js
+"""Check that the PHP view lines a diff adds use the one design kit (daisyUI).
+
+Rules: .claude/rules/css-architecture.md § One kit
+
+Only added or rewritten lines in PHP files under ibl5/{classes,modules,blocks,themes}
+are read. A line fails when it holds an old ibl- part that has a d- twin, a new
+ibl- part, or a class family the merge base does not know. A line moved unchanged
+passes.
+
+Escape: a comment on the same added line, `design-ok: <reason>`. A marker with no
+reason does not count.
+
+Dynamic names (any token with a character outside a plain class name, such as a
+PHP variable) are skipped.
+
+Exit codes: 0 pass, 1 violation, 2 usage error or unreadable diff.
+"""
+import argparse
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+TWINS = {
+    "btn": "d-btn",
+    "card": "d-card",
+    "alert": "d-alert",
+    "badge": "d-badge",
+    "input": "d-input",
+    "select": "d-select",
+    "label": "d-label",
+    "switch": "d-toggle",
+    "tabs": "d-tabs",
+    "tab": "d-tab",
+    "form-group": "d-fieldset",
+    "field-group": "d-fieldset",
+}
+TAILWIND_ROOTS = frozenset("""accent align animate antialiased appearance aspect auto
+backdrop basis bg block blur border bottom box break brightness capitalize caret clear col
+collapse columns container content contents contrast cursor decoration delay diagonal divide
+drop duration ease end field fill fixed flex float font forced from gap grayscale grid group
+grow h hidden hue hyphens indent inline inset invert invisible isolate isolation italic items
+justify leading left line lining list lowercase m max mb me min mix ml mr ms mt mx my no
+normal not object oldstyle opacity order ordinal origin outline overflow overline overscroll p
+pb pe peer pl place pointer pr proportional ps pt px py relative resize right ring rotate
+rounded row saturate scale scroll select self sepia shadow shrink size skew slashed snap space
+sr stacked start static sticky stroke subpixel table tabular text to top touch tracking
+transform transition translate truncate underline uppercase via visible w whitespace will
+wrap z""".split())
+SCOPE_RE = re.compile(r"^ibl5/(classes|modules|blocks|themes)/.*\.php$")
+CLASS_ATTR_RE = re.compile(r"""(?<![\w$-])class\s*=\s*(\\?["'])(.*?)\1""")
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+ESCAPE_RE = re.compile(r"design-ok:(.*?)(?:-->|\*/|\?>|$)")
+SELECTOR_RE = re.compile(r"\.([A-Za-z][A-Za-z0-9_-]*)")
+JS_STRING_RE = re.compile(r"""(["'`])((?:(?!\1).)*)\1""")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
+PHP_BLOCK_RE = re.compile(r"<\?(?:php|=).*?\?>")
+
+
+def mask_php(m):
+    # Keep a PHP block that prints its own class attribute. Mask the rest.
+    return m.group(0) if CLASS_ATTR_RE.search(m.group(0)) else "$"
+
+LIB = Path(__file__).resolve().parent / "lib" / "branch-base.sh"
+
+def fail_closed(msg):
+    print(f"check-design-kit: {msg}. Failing closed.", file=sys.stderr)
+    sys.exit(2)
+
+def family(tok):
+    return re.split(r"-|__", tok, maxsplit=1)[0]
+
+def ibl_block(tok):
+    return re.split(r"--|__", tok[4:], maxsplit=1)[0]
+
+def check(added, removed, known):          # the per-line rules, in this order
+    known_families, known_ibl_blocks = known
+    problems, reported = [], set()
+    for path, lineno, line in added:
+        n = " ".join(line.split())
+        if removed[n] > 0:
+            removed[n] -= 1
+            continue
+        esc = ESCAPE_RE.search(line)
+        if esc and re.search(r"\w", esc.group(1)):
+            continue
+        for m in CLASS_ATTR_RE.finditer(PHP_BLOCK_RE.sub(mask_php, line)):
+            for tok in m.group(2).split():
+                if not NAME_RE.match(tok):
+                    continue
+                if tok.startswith("d-"):
+                    continue
+                if tok.startswith("ibl-"):
+                    block = ibl_block(tok)
+                    if block in TWINS:
+                        label, why = "ibl-" + block, f"old part; use {TWINS[block]}"
+                    elif block not in known_ibl_blocks:
+                        label, why = tok, f"new ibl- part 'ibl-{block}'"
+                    else:
+                        continue
+                else:
+                    fam = family(tok)
+                    if fam not in known_families and fam not in TAILWIND_ROOTS:
+                        label, why = tok, f"new class family '{fam}'"
+                    else:
+                        continue
+                key = (path, label)
+                if key in reported:
+                    continue
+                reported.add(key)
+                problems.append(f"{path}:{lineno}: {label}: {why}")
+    return problems
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-C", root, *args],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+
+
+def resolve_base_ref(root):
+    """Return the base ref when --since is absent: the stacked base, else origin/master."""
+    branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return "origin/master"
+    found = git(root, "config", "--get", f"branch.{branch}.iblBase")
+    if found.returncode == 1:
+        return "origin/master"
+    if found.returncode != 0:
+        fail_closed(f"cannot read branch.{branch}.iblBase")
+    key = found.stdout.strip()
+    resolved = subprocess.run(
+        ["bash", "-c", '. "$0" && branch_base_from_config "$1" "$2"', str(LIB), root, branch],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+    if resolved.returncode != 0 or not resolved.stdout.strip():
+        fail_closed(f"stacked base '{key}' from branch.{branch}.iblBase does not resolve")
+    return resolved.stdout.strip()
+
+
+def parse_diff(text):
+    """Return (added, removed): added (path, lineno, text) rows and a Counter of removed lines."""
+    added, removed = [], Counter()
+    path, lineno, in_header = None, 0, False
+    for row in text.split("\n"):
+        if row.startswith("diff --git"):
+            path, in_header = None, True
+        elif row.startswith("@@"):
+            hunk = HUNK_RE.match(row)
+            if hunk:
+                lineno, in_header = int(hunk.group(1)), False
+        elif in_header:
+            if row.startswith("+++ "):
+                name = row[4:].rstrip("\t")
+                path = name[2:] if name.startswith("b/") else None
+        elif row.startswith("-"):
+            removed[" ".join(row[1:].split())] += 1
+        elif row.startswith("+"):
+            if path is not None:
+                added.append((path, lineno, row[1:]))
+            lineno += 1
+    return added, removed
+
+
+def untracked_lines(root):
+    listed = git(root, "ls-files", "-z",
+                 "--others",
+                 "--exclude-standard", "--", "ibl5/")
+    if listed.returncode != 0:
+        fail_closed(f"cannot read the diff: {listed.stderr.strip() or 'git ls-files failed'}")
+    rows = []
+    for path in filter(None, listed.stdout.split("\0")):
+        if not SCOPE_RE.match(path):
+            continue
+        try:
+            text = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+        except OSError as err:
+            fail_closed(f"cannot read the diff: untracked file {path} ({err.strerror})")
+        rows.extend((path, i, line) for i, line in enumerate(text.split("\n"), 1))
+    return rows
+
+
+def grep_base(root, mb, pattern, pathspecs):
+    found = git(root, "grep", "-h", "-I", "-E", "-e", pattern, mb, "--", *pathspecs)
+    if found.returncode == 1:
+        return []
+    if found.returncode != 0:
+        fail_closed(f"cannot read the diff: git grep on the merge base failed ({found.stderr.strip()})")
+    return found.stdout.split("\n")
+
+
+def load_known(root, mb):
+    """Return (families, ibl_blocks) that the merge base already holds."""
+    tokens = set()
+    php = [f":(glob)ibl5/{d}/**/*.php" for d in ("classes", "modules", "blocks", "themes")]
+    for line in grep_base(root, mb, "class[[:space:]]*=", php):
+        for m in CLASS_ATTR_RE.finditer(line):
+            tokens.update(t for t in m.group(2).split() if NAME_RE.match(t))
+    css = [":(glob)ibl5/design/**/*.css", ":(glob)ibl5/themes/**/*.css"]
+    for line in grep_base(root, mb, r"\.[A-Za-z]", css):
+        tokens.update(SELECTOR_RE.findall(line))
+    js = [
+        ":(glob)ibl5/**/*.js",
+        ":(exclude)ibl5/vendor",
+        ":(exclude,glob)ibl5/**/node_modules/**",
+        ":(exclude,glob)ibl5/**/*.min.js",
+    ]
+    for line in grep_base(root, mb, "[\"'`]", js):
+        names_classes = "classList" in line or "className" in line
+        for m in JS_STRING_RE.finditer(line):
+            tokens.update(SELECTOR_RE.findall(m.group(2)))
+            if names_classes:
+                tokens.update(t for t in m.group(2).split() if NAME_RE.match(t))
+    return (
+        {family(t) for t in tokens if not t.startswith("ibl-")},
+        {ibl_block(t) for t in tokens if t.startswith("ibl-")},
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="check-design-kit",
+        description="Fail on added PHP view lines that skip the daisyUI one kit.",
+    )
+    parser.add_argument("--since", default=None, help="base ref (default: stacked base, else origin/master)")
+    parser.add_argument("--root", default=".", help="git work tree to check")
+    args = parser.parse_args()
+    if args.since == "":
+        parser.error("--since needs a ref")
+
+    top = git(args.root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        fail_closed(f"cannot read the diff: {args.root} is not a git work tree")
+    root = top.stdout.strip()
+
+    ref = args.since if args.since is not None else resolve_base_ref(root)
+    merge_base = git(root, "merge-base", ref, "HEAD")
+    if merge_base.returncode != 0:
+        fail_closed(f"cannot read the diff against '{ref}' ({merge_base.stderr.strip() or 'no merge base'})")
+    mb = merge_base.stdout.strip()
+
+    diff = git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+               "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "-M", mb, "--", "ibl5/")
+    if diff.returncode != 0:
+        fail_closed(f"cannot read the diff against '{ref}' ({diff.stderr.strip() or 'git diff failed'})")
+    added, removed = parse_diff(diff.stdout)
+    added.extend(untracked_lines(root))
+
+    added = [row for row in added if SCOPE_RE.match(row[0])]
+    if not added:
+        print("check-design-kit: no added markup lines")
+        sys.exit(0)
+
+    known = load_known(root, mb)
+    problems = check(added, removed, known)
+    if problems:
+        for problem in problems:
+            print(problem)
+        print(f"check-design-kit: {len(problems)} problem(s). Use the d- part named above, "
+              "or add design-ok: <reason> on the line. Rules: .claude/rules/css-architecture.md § One kit")
+        sys.exit(1)
+    print(f"check-design-kit: {len(added)} added markup line(s) pass")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

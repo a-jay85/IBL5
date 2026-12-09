@@ -363,6 +363,17 @@ jobs:
           bin/test-check-design-system
           bin/check-design-system
 
+      # --- One-kit check: added PHP markup uses daisyUI d- parts, with no old
+      # ibl- twin and no new class family (.claude/rules/css-architecture.md
+      # § One kit). Reads the diff from the base sha and fails closed. Hard gate. ---
+      - name: Run bin/check-design-kit (harness + added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bin/test-check-design-kit
+          bin/check-design-kit --since="$BASE_SHA"
+
       # --- Hard gates (path-gated): a non-zero exit fails the job, same as the
       # former standalone workflows. `!cancelled()` makes each report
       # independently of an earlier step's failure (no sequential masking). ---

@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-06
+last_verified: 2026-12-08
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -38,3 +38,19 @@ A committed corpus (`tools/postplan-harness/fixtures/reviewer-eval/corpus.json`)
 - `bin/check-reviewer-eval` (example)
 - `.github/workflows/pr-meta-checks.yml`
 - `ibl5/docs/reviewer-eval.md` (example)
+
+## Addendum 2026-12-08: scoring the slim seat
+
+ADR-0328 deleted `review.py`, so the eval lost its reviewer. `bin/reviewer-eval run` now scores the `pr-slim-reviewer` seat. For each corpus case it writes the case commit's tree into a temp directory with `git archive`. It copies the current `.claude/agents/pr-slim-reviewer.md` over the old one, then calls `slim_review.run` once on that tree. Only the seat's important items count. A nit never counts, and an item with no line number is never a hit. A degraded seat counts as an errored case. An errored bug case is a miss, and any errored case makes the run exit 1. `run` writes nothing in the repo and is never wired into CI.
+
+The `v=` surface hash now covers the agent def, `slim_review.py` and `MODEL_MAP`. The old `.claude/review-shared` prompt files left the hash. `check-claim` now owes a score when the corpus digest `c=` changes too, so a new case cannot slip in without a fresh score.
+
+The scorer takes each case's category from its first expected path. A `.md` path is docs. A `.php` path is php. A `bin/` path, a `.sh` path or a `.github/workflows/` path is shell. Anything else is other. A docs case confirms by the same blame rule as code. Its fix commit must remove or rewrite the false prose lines, and blame on those lines at the fix's parent must name the case commit. A fix that only adds lines leaves nothing to blame, so that case stays out. `validate` fails when the corpus holds fewer than 2 shell or 1 docs bug case (`CATEGORY_FLOOR`). On 2026-12-08 the corpus held 13 confirmed bug cases: 9 php, 2 shell and 2 docs. It also held 14 clean cases. Blame rejected one shell candidate, which was dropped. `run` prints a `by-category` line after the score line.
+
+CI runs only `validate`, and only when the corpus or the eval code changes. When the review surface changes, `check-claim --advisory` prints a warning annotation and a step-summary line naming the owed score. It always exits 0, so it holds nothing and arms nothing. The advisory mode reads the strict verdict. The zero-baseline softening in plain `check-claim` exists only to keep it from blocking, and the advisory mode never blocks.
+
+No score ledger is committed. A score lives only in the PR body that changed the surface.
+
+The `/pr-review` A and E seats are not scored. They run only inside the interactive skill, and scoring them needs a headless runner that loads the live prompt files. That work is [IBL5-backlog#2303](https://github.com/a-jay85/IBL5-backlog/issues/2303).
+
+This addendum reverses ADR-0328's deletion of the `bin/reviewer-eval` wrapper. The old `check-reviewer-eval` gate script stays deleted.

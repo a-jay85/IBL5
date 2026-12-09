@@ -83,12 +83,23 @@ class PlrExportService implements PlrExportServiceInterface
 
         $sourceTeamByPid = PlrDepthChartSelector::sourceTeamByPid($lines);
 
+        // Step 3a: Offseason only: translate site contracts into JSB's pre-camp contract year
+        $releasePids = [];
+        if ($this->newRowRepository !== null) {
+            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers);
+            $dbPlayers = $offseason['players'];
+            $releasePids = $offseason['releasePids'];
+            foreach ($offseason['warnings'] as $warning) {
+                $result->addMessage($warning);
+            }
+        }
+
         // Step 3b: Move traded players into their new team's slot block
         $teamByPid = [];
         foreach ($dbPlayers as $pid => $dbPlayer) {
             $teamByPid[$pid] = $dbPlayer['teamid'];
         }
-        $relocation = (new PlrTradeRelocator($this->newRowRepository !== null))->relocate($lines, $teamByPid);
+        $relocation = (new PlrTradeRelocator($this->newRowRepository !== null))->relocate($lines, $teamByPid, $releasePids);
         $lines = $relocation->lines;
 
         // Step 3c: Offseason only: write new rookie rows into empty slots
@@ -202,7 +213,7 @@ class PlrExportService implements PlrExportServiceInterface
      * Compare database values to file values and build change set.
      *
      * @param string $line The current player record from the .plr file
-     * @param array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int} $dbPlayer
+     * @param array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int} $dbPlayer
      * @return array<string, int> Map of PlrFileWriter field name → new value (only fields that differ)
      */
     private function buildChangeSet(string $line, array $dbPlayer): array

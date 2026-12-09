@@ -33,14 +33,55 @@ final class PlrTradeRelocator
     /**
      * @param array<int, string> $lines .plr lines from PlrFileWriter::splitIntoLines()
      * @param array<int, int> $dbTeamByPid pid => current database teamid
+     * @param array<int, true> $releasePids pids whose contract ran out; in offseason mode each one
+     *        in a team block moves to the first empty free-agent slot (961-1440) before any trade
+     * @throws \RuntimeException when a released player finds no empty free-agent slot
      */
-    public function relocate(array $lines, array $dbTeamByPid): PlrRelocationResult
+    public function relocate(array $lines, array $dbTeamByPid, array $releasePids = []): PlrRelocationResult
     {
         $lineByOrdinal = self::mapOrdinals($lines);
-        $candidates = $this->findCandidates($lines, $lineByOrdinal, $dbTeamByPid);
 
         $moves = [];
         $warnings = [];
+
+        if ($this->includeFreeAgentMoves) {
+            foreach ($lineByOrdinal as $sourceOrdinal => $sourceIndex) {
+                if ($sourceOrdinal > self::MAX_TEAM_ID * self::SLOTS_PER_TEAM) {
+                    break;
+                }
+                $record = $lines[$sourceIndex];
+                $pid = self::readPid($record);
+                if ($pid === 0 || !isset($releasePids[$pid])) {
+                    continue;
+                }
+
+                $targetOrdinal = self::findEmptySlot($lines, $lineByOrdinal, 0);
+                if ($targetOrdinal === null) {
+                    throw new \RuntimeException('No empty free-agent slot (961-1440) for pid ' . $pid . '; export stopped');
+                }
+
+                $fileTid = PlrFileWriter::readField($record, 'teamid');
+                $tid = $dbTeamByPid[$pid] ?? $fileTid;
+                $lines = self::swapIntoSlot(
+                    $lines,
+                    $lineByOrdinal,
+                    $sourceOrdinal,
+                    $targetOrdinal,
+                    self::releaseRecord($record, $targetOrdinal, $fileTid, $tid),
+                );
+
+                $moves[] = [
+                    'pid' => $pid,
+                    'name' => PlrFileWriter::readPlayerName($record),
+                    'oldOrdinal' => $sourceOrdinal,
+                    'newOrdinal' => $targetOrdinal,
+                    'oldTid' => $tid,
+                    'newTid' => $tid,
+                ];
+            }
+        }
+
+        $candidates = $this->findCandidates($lines, $lineByOrdinal, $dbTeamByPid, $releasePids);
 
         foreach ($candidates as $candidate) {
             ['ordinal' => $sourceOrdinal, 'pid' => $pid, 'oldTid' => $oldTid, 'newTid' => $newTid] = $candidate;
@@ -52,13 +93,14 @@ final class PlrTradeRelocator
                 continue;
             }
 
-            $sourceIndex = $lineByOrdinal[$sourceOrdinal];
-            $targetIndex = $lineByOrdinal[$targetOrdinal];
-            $record = $lines[$sourceIndex];
-            $emptyLine = $lines[$targetIndex];
-
-            $lines[$targetIndex] = $this->moveRecord($record, $targetOrdinal, $newTid);
-            $lines[$sourceIndex] = self::writeOrdinal($emptyLine, $sourceOrdinal);
+            $record = $lines[$lineByOrdinal[$sourceOrdinal]];
+            $lines = self::swapIntoSlot(
+                $lines,
+                $lineByOrdinal,
+                $sourceOrdinal,
+                $targetOrdinal,
+                $this->moveRecord($record, $targetOrdinal, $newTid),
+            );
 
             $moves[] = [
                 'pid' => $pid,
@@ -94,15 +136,16 @@ final class PlrTradeRelocator
      * @param array<int, string> $lines
      * @param array<int, int> $lineByOrdinal
      * @param array<int, int> $dbTeamByPid
+     * @param array<int, true> $releasePids
      * @return list<array{ordinal: int, pid: int, oldTid: int, newTid: int}>
      */
-    private function findCandidates(array $lines, array $lineByOrdinal, array $dbTeamByPid): array
+    private function findCandidates(array $lines, array $lineByOrdinal, array $dbTeamByPid, array $releasePids): array
     {
         $candidates = [];
         foreach ($lineByOrdinal as $ordinal => $index) {
             $line = $lines[$index];
             $pid = self::readPid($line);
-            if ($pid === 0 || !isset($dbTeamByPid[$pid])) {
+            if ($pid === 0 || !isset($dbTeamByPid[$pid]) || isset($releasePids[$pid])) {
                 continue;
             }
 
@@ -165,6 +208,44 @@ final class PlrTradeRelocator
         // applyChangesToRecord sets previousTeamIndex to oldTid-1. JSB kept the old value
         // on the sim08 to sim09 trade sample (F3), so restore it.
         return PlrFileWriter::applyChangesToRecord($moved, ['previousTeamIndex' => $previousTeamIndex]);
+    }
+
+    /**
+     * Put $movedRecord in the target slot and give the empty line found there the source ordinal.
+     *
+     * @param array<int, string> $lines
+     * @param array<int, int> $lineByOrdinal
+     * @return array<int, string>
+     */
+    private static function swapIntoSlot(array $lines, array $lineByOrdinal, int $sourceOrdinal, int $targetOrdinal, string $movedRecord): array
+    {
+        $sourceIndex = $lineByOrdinal[$sourceOrdinal];
+        $targetIndex = $lineByOrdinal[$targetOrdinal];
+        $emptyLine = $lines[$targetIndex];
+
+        $lines[$targetIndex] = $movedRecord;
+        $lines[$sourceIndex] = self::writeOrdinal($emptyLine, $sourceOrdinal);
+
+        return $lines;
+    }
+
+    /**
+     * A released player keeps his teamid (JSB does), owns his rights, and has no current
+     * or previous team index.
+     */
+    private static function releaseRecord(string $record, int $targetOrdinal, int $fileTid, int $tid): string
+    {
+        $released = self::writeOrdinal($record, $targetOrdinal);
+        if ($tid !== $fileTid) {
+            $released = PlrFileWriter::applyChangesToRecord($released, ['teamid' => $tid]);
+        }
+
+        // After the teamid change, which rewrites previousTeamIndex.
+        return PlrFileWriter::applyChangesToRecord($released, [
+            'contractOwnedBy' => $tid,
+            'currentTeamIndex' => -1,
+            'previousTeamIndex' => -1,
+        ]);
     }
 
     private static function writeOrdinal(string $line, int $ordinal): string

@@ -71,12 +71,12 @@ jobs:
           working-directory: engine
 
       # Run tests with coverage and enforce a floor. The floor is a ratchet:
-      # current total is 95.3%; raise this as coverage improves, never lower it.
+      # total was 92.6% on 2026-12-08; raise this as coverage improves, never lower it.
       # Kept in sync with COVER_MIN in engine/Makefile.
       - name: Test with coverage floor
         working-directory: engine
         env:
-          COVER_MIN: "90.0"
+          COVER_MIN: "92.6"
         run: |
           go test -coverprofile=cover.out ./...
           total="$(go tool cover -func=cover.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')"

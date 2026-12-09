@@ -679,6 +679,27 @@ else
     echo "composite-contracts: mutation-pr keeps --min-msi=100 with no continue-on-error on that step (M4)"
   fi
 
+  # G1: the Gremlins per-PR job always reports (engine Gremlins ADR). A
+  # job-level if/needs/continue-on-error could skip it or fail it green, and an
+  # entry on the All checks settled --ignore= list would stop it gating.
+  g1_blk="$(awk '
+    { sub(/\r$/, "") }
+    /^  gremlins-pr:[[:space:]]*$/ { inblk=1; next }
+    inblk && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit }
+    inblk { print }
+  ' "$mp_file")"
+  if [ -z "$g1_blk" ]; then
+    echo "composite-contracts: gremlins-pr (G1) - job gremlins-pr is missing ($mp_file)" >&2
+    fail=1
+  elif grep -qE '^    (if|needs|continue-on-error):' <<< "$g1_blk"; then
+    echo "composite-contracts: gremlins-pr (G1) - job-level if/needs/continue-on-error present; the job could skip or fail green ($mp_file)" >&2
+    fail=1
+  elif grep -- '--ignore=' "$WORKFLOWS/all-checks-settled.yml" | grep -qF 'Gremlins Go'; then
+    echo "composite-contracts: gremlins-pr (G1) - 'Gremlins Go' sits on the All checks settled --ignore= list" >&2
+    fail=1
+  else
+    echo "composite-contracts: gremlins-pr always reports and stays gating (G1)"
+  fi
   # M5: Infection resolves the diff. `git config diff.relative true` makes
   # Infection join classes/X.php to the repo root, match no source file, and
   # exit 0 with zero mutants, so the required check passed without mutating

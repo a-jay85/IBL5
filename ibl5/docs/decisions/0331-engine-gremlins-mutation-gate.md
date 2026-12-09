@@ -1,6 +1,6 @@
 ---
 description: Gremlins mutation testing gates engine/internal/validate, rng and calibrate. bin/check-gremlins fails any unlisted LIVED or NOT COVERED mutant, per PR in mutation-pr.yml and weekly in mutation.yml.
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 ---
 
 # ADR-0331: Gremlins mutation gate for the Go engine measuring packages
@@ -64,3 +64,21 @@ The `--diff` probe appended one function to `internal/validate/leaders.go` in a 
 - Positive: a sim-only or non-engine PR gets a green, non-skipped run in seconds.
 - Negative: adding `sim` later needs a new ADR plus edits to `SCOPE_RE` in `bin/check-gremlins` and `GREMLINS_PKGS` in `engine/Makefile`.
 - Negative: an edit to a non-test file in the three packages can move allowlist line and column keys. The full run then fails those lines as stale until someone updates them.
+
+## Addendum: second calibrate pass (2026-12-09)
+
+The timeout risk above came true. A run on a less loaded machine timed out 3 calibrate mutants, not 488, and 99 lived. Machine load decides whether a slow calibrate mutant times out or lives.
+
+I killed 43 of them with new synthetic tests in `engine/internal/calibrate/*_gremlins_*_test.go`. The other 52 are equivalent, so `engine/gremlins-equivalents.txt` now lists 60 lines. Most of the 52 fall into three groups:
+
+- A mutation shifts one factor of a covariance by a per-season constant, but its partner factor is demeaned and sums to zero within each season.
+- A sort comparator orders distinct map keys, so `<` and `<=` give the same order.
+- A boundary where equality assigns the value the variable already holds.
+
+The checker changed in three ways:
+
+- A TIMED OUT mutant no longer makes its allowlist line stale. A timeout says nothing about whether the mutant is equivalent, so the line stays valid when load hides the survivor.
+- An uncaught exception now exits 3. Exit 1 stays reserved for findings.
+- `scope` keeps the package order from `ALL_PKGS`, so an unknown package name stays visible in its output.
+
+Calibrate run, 2026-12-09, after the new tests: 553 killed, 47 lived, 1 not covered, 42 timed out, 38 not viable, 3 min 59 s. `bin/check-gremlins report --mode full` passes on it. Every calibrate mutant has now lived or been killed in at least one run, except 3 that turn a loop counter into an endless loop (`freeze.go:270:28`, `freeze.go:316:25`, `research.go:172:32`). Those 3 time out on every machine. A CI runner could still surface a survivor that no local run showed, and the fix then is a kill test or an allowlist line.

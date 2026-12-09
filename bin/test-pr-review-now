@@ -390,7 +390,7 @@ if [[ "\$1 \$2" == "api user" ]]; then
     exit 0
 fi
 [[ -e "$SCRATCH/gh-fail-view" ]] && exit 1
-cat "$SCRATCH/gh-view.json" | jq "\${@: -1}"
+cat "$SCRATCH/gh-view.json" | jq -r "\${@: -1}"
 GHR_EOF
 chmod +x "$SCRATCH/gh-review"
 H1=1111111111111111111111111111111111111111
@@ -403,12 +403,21 @@ printf '#!/usr/bin/env bash\necho called >> "%s"\nexit 0\n' "$SCRATCH/claude-cal
     > "$SCRATCH/.local/bin/claude-recorder"
 chmod +x "$SCRATCH/.local/bin/claude-recorder"
 CLAUDE_STUB="$SCRATCH/.local/bin/claude-recorder"
+# The review-done settle stub records its argv and prints the line in settle-line.
+cat > "$SCRATCH/settle-stub" <<SETTLE_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/settle-calls.txt"
+if [[ -e "$SCRATCH/settle-line" ]]; then cat "$SCRATCH/settle-line"; else echo ARMED; fi
+SETTLE_EOF
+chmod +x "$SCRATCH/settle-stub"
 RUNNER_HAS_FN=0
 _run_runner() {  # $1 = gh pr view JSON fixture (@H1@/@H0@ expand to head hashes)
     _fx "$1" > "$SCRATCH/gh-view.json"
     : > "$SCRATCH/dm-sent.txt"
     : > "$SCRATCH/claude-calls.txt"
+    : > "$SCRATCH/settle-calls.txt"
     PR_REVIEW_NOW_DRY_RUN=1 PR_REVIEW_NOW_GH="$SCRATCH/gh-review" \
+        PR_REVIEW_NOW_SETTLE="$SCRATCH/settle-stub" \
         PR_REVIEW_NOW_DISCORD_DM="$SCRATCH/dm-stub" run_driver 1903 >/dev/null 2>&1
     grep -qF 'prior_review_covers_head ()' /tmp/pr-review-now-runner-1903.sh && RUNNER_HAS_FN=1
     env HOME="$SCRATCH" PATH="$SCRATCH/.local/bin:$PATH" \
@@ -507,6 +516,34 @@ _expect_run "gh api user fails"
 printf '%s' 'x" or "a"=="a' > "$SCRATCH/gh-login"
 _run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"other"},"body":"## Code review\n\n<!-- reviewed-head: @H1@ -->"}],"reviews":[]}'
 _expect_run "hostile login"
+# The settle call runs on both paths, after claude, with the review rc and the head.
+_run_runner "$F1"
+grep -qF -- "--review-done-settle 1903 --review-rc 0 --review-head $H1 --review-prior" \
+    "$SCRATCH/settle-calls.txt" \
+    || fail "prior-review-no-dm: settle argv on the skip path (got: $(cat "$SCRATCH/settle-calls.txt"))"
+grep -qF 'arm: ARMED' /tmp/pr-review-now-1903.log \
+    || fail "prior-review-no-dm: arm line not logged on the skip path"
+_run_runner '{"headRefOid":"@H1@","comments":[],"reviews":[]}'
+grep -qF -- "--review-done-settle 1903 --review-rc 0 --review-head $H1" "$SCRATCH/settle-calls.txt" \
+    || fail "prior-review-no-dm: settle argv on the run path (got: $(cat "$SCRATCH/settle-calls.txt"))"
+! grep -qF -- "--review-prior" "$SCRATCH/settle-calls.txt" \
+    || fail "prior-review-no-dm: run path passed --review-prior"
+grep -qF 'arm: ARMED' "$SCRATCH/dm-sent.txt" \
+    || fail "prior-review-no-dm: run-path DM lacks the arm line (got: $(cat "$SCRATCH/dm-sent.txt"))"
+# A skipped review that the settle call holds still sends one DM naming the hold.
+printf '%s\n' 'HELD review-done marker reports 1 important finding not on a diff line' \
+    > "$SCRATCH/settle-line"
+_run_runner "$F1"
+grep -qF 'arm: HELD' "$SCRATCH/dm-sent.txt" \
+    || fail "prior-review-no-dm: held skip sent no DM naming the hold (got: $(cat "$SCRATCH/dm-sent.txt"))"
+[[ -s "$SCRATCH/claude-calls.txt" ]] \
+    && fail "prior-review-no-dm: held skip started claude"
+# A settle call that prints nothing reads FAILED and still DMs.
+: > "$SCRATCH/settle-line"
+_run_runner "$F1"
+grep -qF 'arm: FAILED review-done settle printed nothing' "$SCRATCH/dm-sent.txt" \
+    || fail "prior-review-no-dm: empty settle output not reported (got: $(cat "$SCRATCH/dm-sent.txt"))"
+rm -f "$SCRATCH/settle-line"
 CLAUDE_STUB="$_SAVED_CLAUDE_STUB"
 rm -f /tmp/pr-review-now-runner-1903.sh /tmp/pr-review-now-prompt-1903.md /tmp/pr-review-now-1903.log
 end_case pr-review-now-prior-review-no-dm

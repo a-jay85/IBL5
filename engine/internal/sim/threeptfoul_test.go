@@ -148,9 +148,12 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 }
 
 // blockedThreeReplay shoots one missed three (shot value 0) on
-// blockedThreeTestState, with a replay RNG fed 256 raw draws of PCG seed s. It
-// returns the result, the events, the draw log, and whether the block text
-// draws ran (the shot was blocked).
+// blockedThreeTestState, with a replay RNG fed 256 raw draws of PCG seed s and
+// the block roll forced to zero, which always blocks against the rated
+// defenders. A first pass finds the block roll's draw position; the second pass
+// forces that draw. It returns the result, the events, the draw log, and
+// whether the shot was blocked (a zero roll picks a blocker; a blocked three
+// that rolls a foul credits no EventBlock, so the event cannot say).
 func blockedThreeReplay(t *testing.T, s uint64) (threePtResult, []result.Event, []rng.Draw, bool) {
 	t.Helper()
 	src := rng.New(s)
@@ -158,44 +161,56 @@ func blockedThreeReplay(t *testing.T, s uint64) (threePtResult, []result.Event, 
 	for i := range vals {
 		vals[i] = src.Raw()
 	}
-	r, err := rng.NewReplay(vals)
+	shoot := func(v []int) (*gameState, *teamState, threePtResult, []rng.Draw) {
+		r, err := rng.NewReplay(v)
+		if err != nil {
+			t.Fatalf("seed %d: replay: %v", s, err)
+		}
+		gs, offense, defense := blockedThreeTestState(s)
+		gs.rng = r
+		res := gs.threePtShot(offense, defense, offense.players[0], defense.players[0], 0, result.OriginInitial, 0)
+		return gs, defense, res, r.Draws()
+	}
+	_, _, _, probe := shoot(vals)
+	at := blockRollIndex(probe)
+	if at < 0 {
+		t.Fatalf("seed %d: no block roll draw in %v", s, probe)
+	}
+	vals[at] = 0
+	gs, defense, res, draws := shoot(vals)
+	zero, err := rng.NewReplay([]int{0, 0})
 	if err != nil {
 		t.Fatalf("seed %d: replay: %v", s, err)
 	}
-	gs, offense, defense := blockedThreeTestState(s)
-	gs.rng = r
-	res := gs.threePtShot(offense, defense, offense.players[0], defense.players[0], 0, result.OriginInitial, 0)
-	draws := r.Draws()
-	blocked := false
-	for _, d := range draws {
-		if d.Caller == "sim.blockTextDraws" {
-			blocked = true
-		}
-	}
+	blocked := blockPick(blockSlotInputs(defense.players), true, blockCapBase(gs.leagueBlk48), zero).slot != 0
 	return res, gs.events, draws, blocked
 }
 
-// foulDrawAfterBlock reports whether the draw log holds a raw
-// threePtFoulRoll draw after the last block text draw.
-func foulDrawAfterBlock(draws []rng.Draw) bool {
-	last := -1
+// blockRollIndex returns the index of the block roll's draw, or -1.
+func blockRollIndex(draws []rng.Draw) int {
 	for i, d := range draws {
-		if d.Caller == "sim.blockTextDraws" {
-			last = i
+		if d.Caller == "sim.blockRollDraw" {
+			return i
 		}
 	}
-	for _, d := range draws[last+1:] {
-		if d.Caller == "sim.threePtFoulRoll" && d.API == "raw" {
-			return true
-		}
+	return -1
+}
+
+// foulDrawAfterBlock reports whether the draw right after the block roll is a
+// raw threePtFoulRoll draw. A blocked three takes no block-text draws between
+// the two (pl-0009; FUN_004efcd0 draws nothing).
+func foulDrawAfterBlock(draws []rng.Draw) bool {
+	at := blockRollIndex(draws)
+	if at < 0 || at+1 >= len(draws) {
+		return false
 	}
-	return false
+	return draws[at+1].Caller == "sim.threePtFoulRoll" && draws[at+1].API == "raw"
 }
 
 // TestThreePtBlockedMissRollsFoul pins the pl-0009 foul3_roll fact: JSB draws
 // the missed-3 foul roll on a blocked miss too. A blocked miss whose roll does
-// not fire still spends the roll's one raw draw after the block text draws,
-// stays a miss, and credits the block.
+// not fire spends the roll's one raw draw right after the block roll, with no
+// block-text draws between them, stays a miss, and credits the block.
 func TestThreePtBlockedMissRollsFoul(t *testing.T) {
 	for s := uint64(1); s <= 20000; s++ {
 		res, events, draws, blocked := blockedThreeReplay(t, s)

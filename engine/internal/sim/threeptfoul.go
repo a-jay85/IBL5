@@ -51,14 +51,10 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 		}
 		return threePtMade
 	}
-	// The same block check as a missed two (missBlockCheck, pl-0008): a blocked
-	// three also takes the three block-text draws.
-	var blocker onCourt
-	blocked := gs.missBlockCheck(func() bool {
-		var ok bool
-		blocker, ok = gs.blockRoll(defense.players, defender, true)
-		return ok
-	})
+	// A blocked three takes no block-text draws. The three-point caller pushes flag 1
+	// (0x4d9c14) into FUN_004d7e10, which tests it at 0x4d7f08 and calls FUN_004efcd0
+	// (string helpers only, no RNG draw); the caller then jumps to the foul roll at 0x4d9c9d.
+	blocker, blocked := gs.blockRoll(defense.players, defender, true)
 	// The missed-3 roll runs on every missed three, blocked or not (pl-0009
 	// foul3_roll records draw on both block results). When it fires, the miss
 	// becomes a fouled three on both paths and no block is credited. The

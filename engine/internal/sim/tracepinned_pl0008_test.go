@@ -109,13 +109,16 @@ func TestTracePinnedPl0008MissBlockCheck(t *testing.T) {
 	t.Logf("pinned %d capture records (%d blocks)", len(c.Records), blocks)
 }
 
-// TestThreePtBlockedMissTakesTextDraws pins the 3pt path's use of
-// missBlockCheck. With a zero uniform roll against a rated defender the block
-// fires, so after the make roll's draws come the slot, the roll, and the three
-// block-text draws. The 1% foul roll still takes its one draw after the block
-// (pl-0009 foul3_roll); the pad value does not fire it, so the shot ends as a
-// miss with one block event.
-func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
+// TestThreePtBlockedMissTakesNoTextDraws pins that a blocked three takes the
+// block roll and then the foul roll, with no block-text draws between them.
+// FUN_004d7e10 gets flag 1 from the three-point caller (0x4d9c14 push 1,
+// 0x4d9c21 call), tests it at 0x4d7f08 and goes to 0x4d7f8a -> FUN_004efcd0,
+// which draws nothing. The caller then jumps 0x4d9c31 -> 0x4d9c90 to the foul
+// roll at 0x4d9c9d (rec-20261209-0837 day 1 draw 449, caller 0x4d9ca2). With a
+// zero uniform roll against a rated defender the block fires, so after the make
+// roll's draws come the slot, the roll and the foul roll. The pad value does not
+// fire the foul roll, so the shot ends as a miss with one block event.
+func TestThreePtBlockedMissTakesNoTextDraws(t *testing.T) {
 	// Count the make roll's draws with a pad stream that never blocks.
 	probe := make([]int, 64)
 	for i := range probe {
@@ -136,6 +139,9 @@ func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
 	for i := range values {
 		values[i] = pl0032BlockPad
 	}
+	if kind := r.Draws()[makeDraws+1].Caller; kind != "sim.blockRollDraw" {
+		t.Fatalf("forced draw %d is %q, want sim.blockRollDraw", makeDraws+1, kind)
+	}
 	values[makeDraws+1] = 0 // uniform block roll: a zero roll always blocks
 	r, err = rng.NewReplay(values)
 	if err != nil {
@@ -148,7 +154,7 @@ func TestThreePtBlockedMissTakesTextDraws(t *testing.T) {
 		t.Fatalf("threePtShot = %v, want threePtMissed", res)
 	}
 	d := r.Draws()
-	want := []string{"sim.randInt", "sim.blockRollDraw", "sim.blockTextDraws", "sim.blockTextDraws", "sim.blockTextDraws", "sim.threePtFoulRoll"}
+	want := []string{"sim.randInt", "sim.blockRollDraw", "sim.threePtFoulRoll"}
 	if len(d) != makeDraws+len(want) {
 		t.Fatalf("took %d draws, want %d", len(d), makeDraws+len(want))
 	}

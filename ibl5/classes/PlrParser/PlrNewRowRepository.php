@@ -95,12 +95,14 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
             ];
         }
 
-        $overall = $this->fetchOne(
+        // HAVING drops the all-NULL row AVG returns when no player qualifies.
+        $overallRows = $this->fetchAll(
             'SELECT ROUND(AVG(htft * 12 + htin)) AS height_in, ROUND(AVG(wt)) AS weight_lb
              FROM `ibl_plr`
-             WHERE retired = 0 AND (htft * 12 + htin) > 0',
+             WHERE retired = 0 AND (htft * 12 + htin) > 0
+             HAVING height_in IS NOT NULL AND weight_lb IS NOT NULL',
         );
-        if ($overall !== null && $overall['height_in'] !== null && $overall['weight_lb'] !== null) {
+        foreach ($overallRows as $overall) {
             $averages['ALL'] = [
                 'height_in' => self::scalarToInt($overall['height_in']),
                 'weight_lb' => self::scalarToInt($overall['weight_lb']),

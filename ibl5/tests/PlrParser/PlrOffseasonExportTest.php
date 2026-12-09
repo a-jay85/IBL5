@@ -66,11 +66,23 @@ final class PlrOffseasonExportTest extends TestCase
     }
 
     /**
+     * @param list<RookieCandidate> $extraCandidates
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
-        return new class () implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        return new
+        /**
+         * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
+         */
+        class ($extraCandidates) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+            /**
+             * @param list<RookieCandidate> $extraCandidates
+             */
+            public function __construct(private readonly array $extraCandidates)
+            {
+            }
+
             public function getAllPlayerChangeableFields(): array
             {
                 $salaries = ['salary_yr1' => 0, 'salary_yr2' => 0, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0];
@@ -92,6 +104,7 @@ final class PlrOffseasonExportTest extends TestCase
                 return [
                     PlrOffseasonExportTest::candidate(3001, 2, 'Drafted Rookie'),
                     PlrOffseasonExportTest::candidate(3002, 0, 'Undrafted Rookie'),
+                    ...$this->extraCandidates,
                 ];
             }
 
@@ -103,9 +116,10 @@ final class PlrOffseasonExportTest extends TestCase
     }
 
     /**
+     * @param list<RookieCandidate> $extraCandidates
      * @return array{lines: array<int, string>, result: PlrWriteResult}
      */
-    private function runExport(bool $offseason): array
+    private function runExport(bool $offseason, array $extraCandidates = []): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
@@ -113,7 +127,7 @@ final class PlrOffseasonExportTest extends TestCase
         file_put_contents($inputFile, implode("\r\n", self::inputLines()));
 
         try {
-            $repository = self::stubRepository();
+            $repository = self::stubRepository($extraCandidates);
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
 
@@ -153,6 +167,28 @@ final class PlrOffseasonExportTest extends TestCase
         self::assertSame(3001, (int) substr($output[self::TEAM_2_FIRST_SLOT], 38, 6));
         self::assertSame(3002, (int) substr($output[self::FA_ORDINAL], 38, 6));
         self::assertContains('New rookie rows written: 2', $run['result']->messages);
+    }
+
+    public function testOffseasonExportLogsNewRowOrdinals(): void
+    {
+        $result = $this->runExport(true)['result'];
+
+        self::assertContains(
+            ['pid' => 3001, 'name' => 'Drafted Rookie', 'changes' => [['field' => 'ordinal', 'old' => 0, 'new' => self::TEAM_2_FIRST_SLOT]]],
+            $result->changeLog,
+        );
+    }
+
+    public function testOffseasonExportReportsSkippedRookies(): void
+    {
+        $result = $this->runExport(true, [
+            self::candidate(3003, 2, 'Classless Rookie', ['dc_name' => null]),
+            self::candidate(3004, 34, 'Blockless Rookie'),
+        ])['result'];
+
+        self::assertContains('WARNING: pid 3003 (Classless Rookie) has no ibl_draft_class row; no .plr row written', $result->messages);
+        self::assertContains('WARNING: no empty slot in team 34 block for new pid 3004; row not written', $result->messages);
+        self::assertContains('New rookie rows written: 2', $result->messages);
     }
 
     public function testOffseasonExportWritesSigningContractFields(): void

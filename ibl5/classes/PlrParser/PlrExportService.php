@@ -178,7 +178,7 @@ class PlrExportService implements PlrExportServiceInterface
         $assembled = PlrRookieRowAssembler::assemble(
             $newRowRepository->getRookieCandidates(),
             $newRowRepository->getPositionBodyAverages(),
-            array_values(PlrFileWriter::indexPlayerRecords($lines)),
+            PlrFileWriter::indexPlayerRecords($lines),
         );
         foreach ($assembled['warnings'] as $warning) {
             $result->addMessage($warning);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\PlrParser;
 
 use PHPUnit\Framework\TestCase;
+use PlrParser\PlrFileWriter;
 use PlrParser\PlrLineParser;
 use PlrParser\PlrNewRowWriter;
 
@@ -172,8 +173,73 @@ final class PlrNewRowWriterTest extends TestCase
         self::assertSame(1999, (int) substr($result->lines[33], 38, 6));
         self::assertSame(33, (int) substr($result->lines[33], 0, 4));
         self::assertSame(0, (int) substr($result->lines[34], 38, 6));
-        self::assertSame([33], array_column($result->moves, 'newOrdinal'));
+        self::assertSame(
+            [['pid' => 1999, 'name' => 'Tony Jackson', 'oldOrdinal' => 0, 'newOrdinal' => 33, 'oldTid' => 0, 'newTid' => 2]],
+            $result->moves,
+        );
         self::assertSame([], $result->warnings);
+    }
+
+    public function testPlaceNewRowsKeepsGoingAfterFullTeamBlock(): void
+    {
+        $players = [];
+        for ($ordinal = 31; $ordinal <= 60; $ordinal++) {
+            $players[$ordinal] = ['pid' => 1000 + $ordinal, 'teamid' => 2];
+        }
+        $lines = JsbExportFixtures::lines(3, $players);
+        $blocked = self::tonyInput();
+        $blocked['teamid'] = 2;
+        $blocked['pid'] = 7;
+        $placed = self::tyroneInput();
+        $placed['teamid'] = 3;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$blocked, $placed]);
+
+        self::assertSame([2016], array_column($result->moves, 'pid'));
+        self::assertSame([61], array_column($result->moves, 'newOrdinal'));
+        self::assertSame(2016, (int) substr($result->lines[61], 38, 6));
+        self::assertSame(['WARNING: no empty slot in team 2 block for new pid 7; row not written'], $result->warnings);
+    }
+
+    public function testPlaceNewRowsPutsUndraftedAtOrdinal961WhenEmpty(): void
+    {
+        $lines = JsbExportFixtures::lines(33, []);
+        $input = self::tonyInput();
+        $input['teamid'] = 0;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input]);
+
+        self::assertSame([961], array_column($result->moves, 'newOrdinal'));
+    }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public static function previousTeamIndexCases(): array
+    {
+        return ['free agent' => [0, -1], 'team 5' => [5, 4]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('previousTeamIndexCases')]
+    public function testBuildRecordSetsPreviousTeamIndexToCurrentTeam(int $teamid, int $expected): void
+    {
+        $input = self::tonyInput();
+        $input['teamid'] = $teamid;
+
+        self::assertSame($expected, PlrFileWriter::readField(self::build($input, 1), 'previousTeamIndex'));
+    }
+
+    public function testBuildRecordNamesTheDigitInWidthError(): void
+    {
+        $input = self::tonyInput();
+        $input['digits']['oo'] = 100;
+
+        try {
+            self::build($input, 1);
+            self::fail('Expected InvalidArgumentException');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('Value "100" for digit oo is 3 characters but field width is 2', $e->getMessage());
+        }
     }
 
     public function testPlaceNewRowsPutsUndraftedAboveOrdinal960(): void

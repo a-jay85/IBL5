@@ -100,8 +100,8 @@ final class PlrNewRowWriter
         }
 
         // JSB writes a rookie's previous-team index equal to his current one. The derived-field
-        // pass computes it from the template's team, so set it here.
-        $currentIndex = $input['teamid'] === 0 ? -1 : $input['teamid'] - 1;
+        // pass computes it from the template's team, so set it here. A free agent (tid 0) gets -1.
+        $currentIndex = $input['teamid'] - 1;
 
         return PlrFileWriter::applyChangesToRecord($record, ['previousTeamIndex' => $currentIndex]);
     }

@@ -257,3 +257,174 @@ def test_under_cap_run_passes_no_add_dirs(tmp_path):
     kw = llm.calls[0][3]
     assert "add_dirs" not in kw
     assert sorted(kw) == ['advisor', 'agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)
+
+
+def test_over_cap_prompt_names_diff_file_and_ranges():
+    prompt = slim_review.build_prompt(_big_diff(), **_FIXED, diff_file="/d/pr.diff")
+    assert "`/d/pr.diff`" in prompt
+    assert "from line 405 to line " in prompt
+    assert "offset and limit" in prompt
+    assert "800 lines at a time" in prompt
+    assert "Read each file the diff does not reach" not in prompt
+
+
+def _expected_start(diff):
+    return diff.encode()[:slim_review.DIFF_INLINE_CAP].decode(errors="ignore").count("\n") + 1
+
+
+def test_diff_file_start_line_is_the_cut_line():
+    mid = _big_diff(line_bytes=99)
+    mid_prompt = slim_review.build_prompt(mid, **_FIXED, diff_file="/d/pr.diff")
+    assert f"from line {_expected_start(mid)} " in mid_prompt
+
+    skew = _big_diff(line_bytes=100)
+    assert _expected_start(skew) != _expected_start(mid)
+    assert f"from line {_expected_start(skew)} " in slim_review.build_prompt(
+        skew, **_FIXED, diff_file="/d/pr.diff")
+
+    # Pad the `@@` line so the header is 100 bytes: the cut falls right after a newline.
+    # The 5 header lines take 100 bytes, so 399 body lines follow and start is line 405.
+    flush = _big_diff(line_bytes=100, hunk="@@ -0,0 +1 @@" + " " * 15)
+    assert flush.encode()[:slim_review.DIFF_INLINE_CAP].endswith(b"\n")
+    assert _expected_start(flush) == 405
+    assert "from line 405 " in slim_review.build_prompt(flush, **_FIXED, diff_file="/d/pr.diff")
+
+
+def test_diff_file_ignored_at_inline_cap():
+    base = _small_diff()
+    pad = slim_review.DIFF_INLINE_CAP - len(base.encode())
+    d = base + "+" + "a" * (pad - 1)
+    assert len(d.encode()) == slim_review.DIFF_INLINE_CAP
+    assert (slim_review.build_prompt(d, **_FIXED, diff_file="/d/pr.diff")
+            == slim_review.build_prompt(d, **_FIXED))
+
+
+def test_over_cap_prompt_with_every_part_full_stays_under_adapter_cap():
+    files = "".join(
+        f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n@@ -1 +1 @@\n"
+        + ("+" + "q" * 98 + "\n") * 40
+        for i in range(50))
+    assert len(files.encode()) > 150_000
+    files += "+" + "q" * (200_000 - len(files.encode()) - 2) + "\n"
+    prompt = slim_review.build_prompt(
+        files, plan_text="P" * 60_000, intent_section="", pr_title="T",
+        pr_body="B" * 20_000, worktree="/wt", master_context="M" * 30_000,
+        diff_file="/d/pr.diff")
+    assert len(prompt.encode()) < slim_review.MAX_PROMPT_BYTES
+
+
+class _SpyLlm:
+    """Reads the diff dir during the call, the way the seat would."""
+
+    def __init__(self, exc=None):
+        self.exc = exc
+        self.kw = None
+        self.prompt = ""
+        self.content = None
+        self.dir_mode = self.file_mode = None
+        self.calls = 0
+
+    def call_tooled(self, purpose, model, prompt, **kw):
+        self.calls += 1
+        self.kw, self.prompt = kw, prompt
+        if "add_dirs" in kw:
+            d = Path(kw["add_dirs"][0])
+            self.content = (d / "pr.diff").read_text(encoding="utf-8")
+            self.dir_mode = stat.S_IMODE(d.stat().st_mode)
+            self.file_mode = stat.S_IMODE((d / "pr.diff").stat().st_mode)
+        if self.exc:
+            raise self.exc
+        return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+
+
+@pytest.fixture
+def made(monkeypatch):
+    dirs = []
+    real = tempfile.mkdtemp
+
+    def spy(**kw):
+        d = real(**kw)
+        dirs.append(d)
+        return d
+    monkeypatch.setattr(slim_review.tempfile, "mkdtemp", spy)
+    return dirs
+
+
+def test_over_cap_run_hands_seat_the_full_diff_file(tmp_path, made):
+    llm, diff = _SpyLlm(), _big_diff()
+    rec = slim_review.run(llm, str(tmp_path), diff, "", 1, "T", "B", "", None)
+    assert rec["verdict"] == "READY"
+    assert llm.content == diff
+    assert llm.kw["add_dirs"] == (os.path.realpath(made[0]),)
+    assert os.path.join(os.path.realpath(made[0]), "pr.diff") in llm.prompt
+
+
+def test_over_cap_run_writes_private_diff_file_outside_worktree(tmp_path, made):
+    llm = _SpyLlm()
+    slim_review.run(llm, str(tmp_path), _big_diff(), "", 1, "T", "B", "", None)
+    assert llm.dir_mode == 0o700 and llm.file_mode == 0o600
+    d = Path(llm.kw["add_dirs"][0])
+    assert d.name.startswith("slim-review-diff-")
+    assert not str(d / "pr.diff").startswith(str(tmp_path))
+
+
+def test_over_cap_run_removes_diff_dir_and_leaves_worktree_clean(tmp_path, made):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    git = lambda *a: subprocess.run(["git", *a], cwd=wt, check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    (wt / "f.txt").write_text("x\n")
+    git("add", "f.txt")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    slim_review.run(_SpyLlm(), str(wt), _big_diff(), "", 1, "T", "B", "", None)
+    assert not os.path.exists(made[0])
+    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                         cwd=wt, capture_output=True, text=True).stdout
+    assert out == ""
+
+
+def test_over_cap_run_removes_diff_dir_on_seat_error(tmp_path, made):
+    rec = slim_review.run(_SpyLlm(exc=RuntimeError("boom")), str(tmp_path), _big_diff(),
+                          "", 1, "T", "B", "", None)
+    assert rec["degraded"] == "seat error: RuntimeError"
+    assert not os.path.exists(made[0])
+
+
+def test_over_cap_run_removes_diff_dir_on_terminal_reraise(tmp_path, made):
+    from harness.state import HarnessError
+    with pytest.raises(HarnessError):
+        slim_review.run(_SpyLlm(exc=HarnessError("llm-usage-limit", "x")), str(tmp_path),
+                        _big_diff(), "", 1, "T", "B", "", None)
+    assert not os.path.exists(made[0])
+
+
+def _diff_of_size(n):
+    base = _small_diff()
+    d = base + "+" + "a" * (n - len(base.encode()) - 1)
+    assert len(d.encode()) == n
+    return d
+
+
+def test_diff_over_file_cap_is_degraded_before_any_write(tmp_path, made):
+    llm = _SpyLlm()
+    rec = slim_review.run(llm, str(tmp_path), _diff_of_size(slim_review.DIFF_FILE_CAP + 1),
+                          "", 1, "T", "B", "", None)
+    assert rec["degraded"] == "diff over 250000 bytes"
+    assert llm.calls == 0 and made == []
+
+
+def test_diff_at_file_cap_is_attempted(tmp_path, made):
+    llm = _SpyLlm()
+    slim_review.run(llm, str(tmp_path), _diff_of_size(slim_review.DIFF_FILE_CAP),
+                    "", 1, "T", "B", "", None)
+    assert llm.calls == 1 and "add_dirs" in llm.kw
+
+
+def test_diff_file_write_failure_is_degraded(tmp_path, monkeypatch):
+    def boom(**kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(slim_review.tempfile, "mkdtemp", boom)
+    llm = _SpyLlm()
+    rec = slim_review.run(llm, str(tmp_path), _big_diff(), "", 1, "T", "B", "", None)
+    assert rec["degraded"] == "diff file write failed: OSError"
+    assert llm.calls == 0

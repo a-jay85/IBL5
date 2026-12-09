@@ -121,7 +121,7 @@ is_whole_suite_cmd() {
 # <prefix> is letters, digits and dashes, and the glob ends in one `*`. A trailing
 # comment is stripped first. On a match it prints the glob and exits 0. Anything
 # else exits 1: a pipe, env var, `;` chain, extra body command, `$(...)` list,
-# quoted glob, second glob, `cd` prefix, or a glob outside bin/test-.
+# quoted glob, second glob, `cd` prefix, or a glob outside bin/test-*.
 PLAN_ROW_HARNESS_LOOP_RE='^for[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+in[[:space:]]+(bin/test-[A-Za-z0-9][A-Za-z0-9-]*\*)[[:space:]]*;[[:space:]]*do[[:space:]]+"\$([A-Za-z_][A-Za-z0-9_]*)"[[:space:]]*\|\|[[:space:]]*exit[[:space:]]+1[[:space:]]*;[[:space:]]*done$'
 harness_loop_glob() {
     local c

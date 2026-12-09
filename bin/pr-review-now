@@ -239,6 +239,7 @@ fire_pr() {
         printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PR_REVIEW_NOW_DISCORD_DM)"
         printf 'GH_BIN=%q\n'   "${PR_REVIEW_NOW_GH:-gh}"
         printf 'SETTLE_BIN=%q\n' "${PR_REVIEW_NOW_SETTLE:-}"
+        printf 'DONE_FAIL_FLAG=%q\n' "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${PR}.done-failed}"
         printf 'NOTIFY=1\n'
         declare -f ljob_dm_ready ljob_dm_send prior_review_covers_head
         cat <<'RUNNER_EOF'
@@ -257,6 +258,8 @@ cd "$ROOT" || exit 1
 # /pr-review already reviewed. The review-done settle call below still runs on that path.
 # START_HEAD is the head the review reads. The settle call keys its fallback marker on
 # that head's tree.
+# A flag left by an earlier session (an interactive /pr-review) must not degrade this run.
+rm -f -- "$DONE_FAIL_FLAG"
 START_HEAD="$("$GH_BIN" pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
 [[ "$START_HEAD" =~ ^[0-9a-f]{40}$ ]] || START_HEAD=""
 PRIOR_REVIEW=0
@@ -269,6 +272,7 @@ if [ "$PRIOR_REVIEW" = 1 ]; then
     rc=0
 else
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
+        PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" \
         caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
         --dangerously-skip-permissions \
         --model "$MODEL" --effort "$EFFORT" \
@@ -278,10 +282,19 @@ fi
 
 # Settle the arm on every exit path: write the fallback pr-review-done marker when the
 # review posted none, then arm, keep waiting, or disarm through the harness arm gate.
+# A failed marker post inside the session touches DONE_FAIL_FLAG (post-review-findings.sh).
+# Its return code never reaches claude's exit code, so the flag turns a clean rc into a
+# degraded settle: a missing record holds the PR instead of arming it on a clean marker.
+_settle_rc="$rc"
+if [ -e "$DONE_FAIL_FLAG" ]; then
+    printf '%s\n' "pr-review-now: the review's pr-review-done marker post failed; settling as degraded." >> "$LOG"
+    [ "$_settle_rc" = 0 ] && _settle_rc=1
+    rm -f -- "$DONE_FAIL_FLAG"
+fi
 _prior_flag=(); [ "$PRIOR_REVIEW" = 1 ] && _prior_flag=(--review-prior)
 _settle=(python3 runner.py); [ -n "${SETTLE_BIN:-}" ] && _settle=("$SETTLE_BIN")
 ARM_LINE="$(cd "$ROOT/tools/postplan-harness" && "${_settle[@]}" \
-    --review-done-settle "$PR" --review-rc "$rc" --review-head "$START_HEAD" \
+    --review-done-settle "$PR" --review-rc "$_settle_rc" --review-head "$START_HEAD" \
     "${_prior_flag[@]}" 2>>"$LOG" | tail -1)" || true
 [ -n "$ARM_LINE" ] || ARM_LINE="FAILED review-done settle printed nothing; PR left unarmed"
 printf 'arm: %s\n' "$ARM_LINE" >> "$LOG"
@@ -297,7 +310,7 @@ printf 'arm: %s\n' "$ARM_LINE" >> "$LOG"
 notify() {
     ljob_dm_ready pr-review-now || return 0
     if [ "$rc" -eq 0 ] && [ "$PRIOR_REVIEW" = 1 ]; then
-        case "$ARM_LINE" in HELD*|WAIT*|FAILED*) ;;
+        case "$ARM_LINE" in HELD*|WAIT*|FAILED*|NOT-ARMED*) ;;
             *) printf '%s\n' "pr-review-now: PR #${PR} already had a code review — not notifying."; return 0 ;;
         esac
     fi

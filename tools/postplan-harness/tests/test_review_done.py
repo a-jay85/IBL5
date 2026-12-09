@@ -131,7 +131,8 @@ def prf(tmp_path):
     (tmp_path / "pr.diff").write_text(DIFF)
     env = dict(os.environ, GH_CMD=str(stub), REPO_SLUG="o/r", GH_LOG=str(tmp_path / "log"),
                GH_DIFF=str(tmp_path / "pr.diff"), GH_HEAD=H1, GH_TREE=T1,
-               GH_MARKERS=str(tmp_path / "markers"), GH_COMMENTS=str(tmp_path / "comments"))
+               GH_MARKERS=str(tmp_path / "markers"), GH_COMMENTS=str(tmp_path / "comments"),
+               PRF_DONE_FAIL_FLAG=str(tmp_path / "done-failed"))
 
     def run(script: str, **extra):
         e = dict(env, **extra)
@@ -477,6 +478,8 @@ def test_notify_sends_exactly_one_dm_per_outcome(tmp_path):
     assert n == 0
     n, msg = _run_notify(tmp_path, 0, "1", "HELD /pr-review degraded")
     assert n == 1 and "arm: HELD" in msg
+    n, msg = _run_notify(tmp_path, 0, "1", "NOT-ARMED arm: gh pr merge --auto failed")
+    assert n == 1 and "arm: NOT-ARMED" in msg
 
 
 # -- review-owed.sh marker check ---------------------------------------------------
@@ -488,13 +491,13 @@ def _review_owed(tmp_path, *args):
                           env=env, timeout=20, stdin=subprocess.DEVNULL)
 
 
-def _owed_inputs(tmp_path, prf, marker_tree, assoc="OWNER"):
+def _owed_inputs(tmp_path, prf, marker_tree, assoc="OWNER", degraded=0):
     sticky = tmp_path / "sticky.md"
     # The sticky alone owes a review (its recorded tree is stale), so only a marker
     # for the current tree can read REVIEW-CURRENT.
     sticky.write_text(f"**Reviewed tree:** {'b' * 40}\n<!-- pr-ready-verdict -->\n"
                       "REVIEW-COVERAGE: CURRENT\nREADY\n")
-    line = _shell_line(prf, marker_tree, 0, 0, 0)
+    line = _shell_line(prf, marker_tree, 0, 0, degraded)
     import json
     markers = tmp_path / "markers.json"
     markers.write_text(json.dumps([{"author_association": assoc,
@@ -513,6 +516,16 @@ def test_review_owed_marker_for_current_tree_is_current(tmp_path, prf):
 
 def test_review_owed_marker_for_old_tree_fires(tmp_path, prf):
     r = _review_owed(tmp_path, *_owed_inputs(tmp_path, prf, T2))
+    assert r.returncode == 0, r.stderr
+    assert "DRY-RUN:" in r.stdout
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED")
+    assert "REVIEW-DONE-TREE: none" in r.stdout
+
+
+def test_review_owed_degraded_marker_for_current_tree_fires(tmp_path, prf):
+    # A degraded review (timeout, usage limit, failed post) is transient: the next
+    # run owes it again instead of reading the tree as reviewed.
+    r = _review_owed(tmp_path, *_owed_inputs(tmp_path, prf, T1, degraded=1))
     assert r.returncode == 0, r.stderr
     assert "DRY-RUN:" in r.stdout
     assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED")

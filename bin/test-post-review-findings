@@ -50,6 +50,10 @@ if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ] && [[ "$4" == 
     { printf '%s\n' "$4"; cat; printf '\n'; } >> "$DISPATCH_OUT"
     exit "${GH_DISPATCH_RC:-0}"
 fi
+if [ "$1" = "api" ] && [[ "$2" == repos/*/commits/* ]] && [ -n "${GH_TREE:-}" ]; then
+    printf '%s\n' "$GH_TREE"
+    exit 0
+fi
 if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
     [ -n "${GH_DIFF_FAIL:-}" ] && exit 1
     cat "$GH_DIFF_FIXTURE"
@@ -185,6 +189,8 @@ export REPLY_OUT
 export RESOLVE_OUT
 export DISPATCH_OUT
 export GH_PRVIEW_FIXTURE
+# A failed pr-review-done marker post touches this flag; keep it out of /tmp.
+export PRF_DONE_FAIL_FLAG="$BASE_TMP/done-failed"
 
 # Source the lib once (GH_CMD and REPO_SLUG already exported above; lib's
 # `:-` defaults are no-ops because the vars are already set)
@@ -1670,5 +1676,36 @@ assert_not_contains "case27: 3-arg call" "$COMMENT_OUT" "reviewed-head"
 reset_outputs
 post_review_summary 42 "Code review" "No issues found." abc1234
 assert_not_contains "case27: short head" "$COMMENT_OUT" "reviewed-head"
+
+# ── case4637: a failed pr-review-done marker post fails closed ───────────────
+# The tree lookup fails (no GH_TREE), so the marker never posts. Both exits of
+# post_review_findings and post_review_summary must return nonzero and touch the
+# flag the bin/pr-review-now runner reads; a clean rc would let settle write a
+# clean fallback marker and arm the PR.
+H4637=2222222222222222222222222222222222222222
+f4637e="$BASE_TMP/f4637-empty.json"; printf '[]' > "$f4637e"
+f4637="$BASE_TMP/f4637.json"
+printf '[{"path":"classes/Foo.php","line":999,"body":"off-diff","score":90,"label":"important"}]' > "$f4637"
+for _c in "post_review_findings 42 $H4637 Code\ review $f4637e" \
+          "post_review_findings 42 $H4637 Code\ review $f4637" \
+          "post_review_summary 42 Code\ review No\ issues. $H4637"; do
+    reset_outputs; rm -f "$PRF_DONE_FAIL_FLAG"
+    rc4637=0; eval "$_c" 2>/dev/null || rc4637=$?
+    if [ "$rc4637" -ne 0 ]; then ok "case4637: failed marker post returns nonzero ($_c)"
+    else fail "case4637: failed marker post returned 0 ($_c)"; fi
+    if [ -e "$PRF_DONE_FAIL_FLAG" ]; then ok "case4637: failed marker post touches the flag ($_c)"
+    else fail "case4637: no flag after a failed marker post ($_c)"; fi
+done
+# Positive control: the tree lookup works, the marker posts, rc 0, no flag.
+for _c in "post_review_findings 42 $H4637 Code\ review $f4637e" \
+          "post_review_findings 42 $H4637 Code\ review $f4637"; do
+    reset_outputs; rm -f "$PRF_DONE_FAIL_FLAG"
+    rc4637=0; GH_TREE=3333333333333333333333333333333333333333 eval "$_c" 2>/dev/null || rc4637=$?
+    if [ "$rc4637" -eq 0 ] && [ ! -e "$PRF_DONE_FAIL_FLAG" ]; then
+        ok "case4637: posted marker returns 0 and leaves no flag ($_c)"
+    else
+        fail "case4637: posted marker gave rc $rc4637 or a flag ($_c)"
+    fi
+done
 
 h_done

@@ -98,6 +98,8 @@ fi
 
 # pr-review-done marker for the current tree (trusted authors only). The regex mirrors
 # review_done.MARKER_RE in tools/postplan-harness. Any failure leaves DONE_TREE=none.
+# Only a degraded=0 marker counts. A degraded=1 marker comes from a timeout, a usage
+# limit or a failed post, so the review is still owed and the next run retries it.
 MJSON=""
 if [ -n "$MARKERS_FILE" ]; then
   MJSON="$(cat "$MARKERS_FILE" 2>/dev/null)" || MJSON=""
@@ -109,8 +111,8 @@ if [ "$CUR" != "unavailable" ] && [ -n "$MJSON" ] \
   && jq -e --arg t "$CUR" '[.[]? | select(.author_association == "OWNER" or
     .author_association == "MEMBER" or .author_association == "COLLABORATOR")
     | (.body // "") | gsub("\r"; "") | split("\n")[]
-    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=[01] -->$")?
-    | .t] | any(.[]; . == $t)' <<< "$MJSON" >/dev/null 2>&1; then
+    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=(?<d>[01]) -->$")?
+    | select(.d == "0") | .t] | any(.[]; . == $t)' <<< "$MJSON" >/dev/null 2>&1; then
   DONE_TREE="$CUR"
 fi
 if [ "$DONE_TREE" != "none" ]; then

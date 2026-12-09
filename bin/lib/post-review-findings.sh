@@ -19,6 +19,10 @@
 #
 # Test seam: GH_CMD (default `gh`) and REPO_SLUG (default `a-jay85/IBL5`) are
 # overridable env-vars so the shim test can drive both without network calls.
+# PRF_DONE_FAIL_FLAG overrides the flag file a failed pr-review-done marker post
+# touches (default /tmp/pr-review-now-<PR>.done-failed). The bin/pr-review-now
+# runner reads that file after claude exits, because a helper's return code never
+# reaches the `claude -p` exit code.
 #
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
 
@@ -118,7 +122,8 @@ post_review_findings() {
     local count
     count=$(jq 'length' "$findings_file")
     if [ "$count" -eq 0 ]; then
-        _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" 0; return 0
+        _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" 0 || return 1
+        return 0
     fi
 
     # Normalize labels, sort Important > Nit > Pre-existing (score desc within a
@@ -257,7 +262,8 @@ ${PRF_FOOTER}"
         } > "$fallback_file"
         "$GH_CMD" pr comment "$pr" --body-file "$fallback_file" || prf_rc=1
     fi
-    _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" "$prf_rc"; return "$prf_rc"
+    _prf_done_maybe "$pr" "$head_sha" "$title" "$prf_imp" "$prf_unanch" "$prf_rc" || prf_rc=1
+    return "$prf_rc"
 }
 
 # post_review_summary PR_NUMBER REVIEW_TITLE BODY [HEAD_SHA]
@@ -289,7 +295,7 @@ post_review_summary() {
     "$GH_CMD" pr comment "$pr" --body-file "$out" || return 1
     # Called from post_review_findings, that function posts the run's one marker.
     if [ "$title" = "Code review" ] && [ -z "${_prf_in_findings:-}" ]; then
-        prf_post_review_done "$pr" "$head" 0 0 0
+        prf_post_review_done "$pr" "$head" 0 0 0 || return 1
     fi
     return 0
 }
@@ -310,7 +316,9 @@ prf_review_done_line() {
 # prf_post_review_done PR HEAD IMPORTANT UNANCHORED DEGRADED
 #   Posts the pr-review-done marker comment for HEAD's tree. A HEAD that is not
 #   40-hex reads the PR's current head and forces DEGRADED=1. Never exits; returns 1
-#   with a WARN on stderr when the marker could not be posted.
+#   with a WARN on stderr when the marker could not be posted, and touches the
+#   PRF_DONE_FAIL_FLAG file so the bin/pr-review-now runner settles the PR as a
+#   degraded review instead of a clean one (fail closed on a missing record).
 prf_post_review_done() {
     local pr="$1" head="$2" imp="$3" unanch="$4" deg="$5" tree line visible
     if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
@@ -327,17 +335,19 @@ prf_post_review_done() {
         fi
     fi
     printf 'WARN: pr-review-done marker not posted for PR %s\n' "$pr" >&2
+    : > "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${pr}.done-failed}" 2>/dev/null || true
     return 1
 }
 
 # _prf_done_maybe PR HEAD TITLE IMPORTANT UNANCHORED RC
 #   Posts the marker only for a "Code review" post. A nonzero RC marks it degraded.
+#   Returns 1 when the marker post failed.
 _prf_done_maybe() {
     local pr="$1" head="$2" title="$3" imp="$4" unanch="$5" rc="$6"
     [ "$title" = "Code review" ] || return 0
     local deg=0
     [ "$rc" = 0 ] || deg=1
-    prf_post_review_done "$pr" "$head" "$imp" "$unanch" "$deg" || true
+    prf_post_review_done "$pr" "$head" "$imp" "$unanch" "$deg"
 }
 
 # ── Disposition half: reply in-thread and resolve ─────────────────────────────

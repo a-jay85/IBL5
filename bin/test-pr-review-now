@@ -543,7 +543,33 @@ grep -qF 'arm: HELD' "$SCRATCH/dm-sent.txt" \
 _run_runner "$F1"
 grep -qF 'arm: FAILED review-done settle printed nothing' "$SCRATCH/dm-sent.txt" \
     || fail "prior-review-no-dm: empty settle output not reported (got: $(cat "$SCRATCH/dm-sent.txt"))"
+# A skipped review that the settle call leaves unarmed still DMs (NOT-ARMED, PR 4637).
+printf '%s\n' 'NOT-ARMED arm: gh pr merge --auto failed' > "$SCRATCH/settle-line"
+_run_runner "$F1"
+grep -qF 'arm: NOT-ARMED' "$SCRATCH/dm-sent.txt" \
+    || fail "prior-review-no-dm: NOT-ARMED skip sent no DM (got: $(cat "$SCRATCH/dm-sent.txt"))"
 rm -f "$SCRATCH/settle-line"
+# A failed pr-review-done marker post inside the session touches PRF_DONE_FAIL_FLAG.
+# The runner must pass the flag path to claude, settle with --review-rc 1 on a clean
+# exit, and remove the flag (PR 4637: a missing record fails closed).
+export PRF_DONE_FAIL_FLAG="$SCRATCH/done-failed"
+printf '#!/usr/bin/env bash\necho called >> "%s"\n: > "$PRF_DONE_FAIL_FLAG"\nexit 0\n' \
+    "$SCRATCH/claude-calls.txt" > "$SCRATCH/.local/bin/claude-flagger"
+chmod +x "$SCRATCH/.local/bin/claude-flagger"
+CLAUDE_STUB="$SCRATCH/.local/bin/claude-flagger"
+_run_runner '{"headRefOid":"@H1@","comments":[],"reviews":[]}'
+grep -qF -- "--review-done-settle 1903 --review-rc 1 --review-head $H1" "$SCRATCH/settle-calls.txt" \
+    || fail "done-fail-flag: flagged run did not settle as degraded (got: $(cat "$SCRATCH/settle-calls.txt"))"
+[[ -e "$PRF_DONE_FAIL_FLAG" ]] && fail "done-fail-flag: runner left the flag behind"
+grep -qF 'marker post failed; settling as degraded' /tmp/pr-review-now-1903.log \
+    || fail "done-fail-flag: log does not record the degraded settle"
+# A stale flag from an earlier session must not degrade a clean run.
+CLAUDE_STUB="$SCRATCH/.local/bin/claude-recorder"
+: > "$PRF_DONE_FAIL_FLAG"
+_run_runner '{"headRefOid":"@H1@","comments":[],"reviews":[]}'
+grep -qF -- "--review-done-settle 1903 --review-rc 0 --review-head $H1" "$SCRATCH/settle-calls.txt" \
+    || fail "done-fail-flag: stale flag degraded a clean run (got: $(cat "$SCRATCH/settle-calls.txt"))"
+unset PRF_DONE_FAIL_FLAG
 CLAUDE_STUB="$_SAVED_CLAUDE_STUB"
 rm -f /tmp/pr-review-now-runner-1903.sh /tmp/pr-review-now-prompt-1903.md /tmp/pr-review-now-1903.log
 end_case pr-review-now-prior-review-no-dm

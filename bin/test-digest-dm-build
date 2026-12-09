@@ -334,6 +334,71 @@ eq "exit 0" "$RC" "0"
 want "degrade reason reaches the DM" "$OUT" 'unavailable —'
 
 # ---------------------------------------------------------------------------
+# harness_sticky_round_trip — the REAL harness sticky (fidelity.compose_sticky with
+# fidelity.slim_digest_rows) feeds the DM. The `---` line after the digest is what keeps
+# the audit trail out of the last label's value. TDDB_HARNESS_DIR points the case at a
+# scratch copy of the harness for the negative check.
+# ---------------------------------------------------------------------------
+begin_case "harness_sticky_round_trip"
+cat > "$SCRATCH/sticky.py" <<'PY'
+import os
+import sys
+import tempfile
+import types
+
+sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "tests")]
+import sticky_shapes
+from harness import fidelity
+
+slim = {"verdict": "READY", "important": [], "nits": [], "degraded": "",
+        "digest": {"rows": [
+            "**What changed:** The trade page now lists cap room per team.",
+            "**Why:** GMs asked to see cap room before they offer a trade.",
+            "**Watch:** Check the trade page renders for a team over the cap."],
+            "degraded": ""},
+        "touches": ["ibl5/classes/Trade/TradeService.php"]}
+rows = fidelity.slim_digest_rows(slim, {}, {})
+tmp = tempfile.mkdtemp()
+inputs = sticky_shapes.pr3267_inputs(tmp, v1="READY", v2=None)
+fid = inputs["fid"]
+fid["reviewed_tree"] = sticky_shapes.TREE
+fid["selected"] = "READY"
+decision = types.SimpleNamespace(armed=True, holds=[])
+print(fidelity.compose_sticky(
+    inputs["rebase_line"], inputs["ci_line"], fid, decision, rows,
+    fidelity.findings_excerpt(fid["verdict_path"], True), fidelity.sticky_terminal(fid),
+    diff_id=fid["diff_id"], plan_hash=fid["plan_hash"],
+    posted_at=inputs["posted_at"], slim=slim), end="")
+PY
+HDIR="${TDDB_HARNESS_DIR:-$ROOT/tools/postplan-harness}"
+(cd "$HDIR" && python3 "$SCRATCH/sticky.py") > "$SCRATCH/fsticky"
+eq "harness composed the sticky" "$?" "0"
+want "sticky carries the digest heading" "$(cat "$SCRATCH/fsticky")" '### Merge digest'
+run "$SCRATCH/fsticky"
+eq "exit 0" "$RC" "0"
+want "DM carries What changed" "$OUT" 'The trade page now lists cap room per team.'
+want "DM carries Watch" "$OUT" 'Check the trade page renders for a team over the cap.'
+wantnot "no missing row" "$OUT" '(missing)'
+wantnot "no fallback line" "$OUT" 'No merge digest for this PR'
+wantnot "no sticky marker in the DM" "$OUT" 'pr-ready-verdict'
+wantnot "no audit trail in the DM" "$OUT" 'Reviewed tree'
+if [ "${#OUT}" -le 2000 ]; then
+    ok
+else
+    fail "DM is at most 2000 characters (got ${#OUT})"
+fi
+# The DM prints only What changed and Watch, so a missing `---` would fold the audit trail
+# into the Machine-authored fixes value without touching the DM. Read all five records.
+eval "$(sed -n '/^_digest_labels() {/,/^}/p' "$DRIVER")"
+HS_LABELS="$(_digest_labels < "$SCRATCH/fsticky")"
+eq "five label/value records" "$(cut -f1 <<< "$HS_LABELS" | tr '\n' '|')" \
+    'What changed|Why|Watch|Touches|Machine-authored fixes|'
+want "Touches holds the reviewed file" "$HS_LABELS" 'ibl5/classes/Trade/TradeService.php'
+wantnot "no audit trail in any record" "$HS_LABELS" 'Audit trail'
+wantnot "no reviewed tree in any record" "$HS_LABELS" 'Reviewed tree'
+wantnot "no coverage line in any record" "$HS_LABELS" 'REVIEW-COVERAGE'
+
+# ---------------------------------------------------------------------------
 # 14 — the guards above are not vacuous.
 # ---------------------------------------------------------------------------
 begin_case "14 guards are not vacuous"

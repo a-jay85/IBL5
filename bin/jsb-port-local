@@ -161,7 +161,7 @@ fail_run() {
     exit 1
 }
 
-SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
+SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Every test whose name starts with the pinned test name above must pass, including older ones the new capture broke. You may update a stale hardcoded record count from the new capture. Never delete, skip or loosen a pinned test; fix a real value mismatch in the engine. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
 PROMPT="$(cat "$BRIEF")
 
 $SUFFIX"

@@ -2,7 +2,12 @@
 # review-owed.sh — decides whether a PR still owes a structured /pr-review after the
 # sticky verdict is posted, and fires bin/pr-review-now <N> when it does.
 #
-# Reads two facts from the pr-ready sticky comment (<!-- pr-ready-verdict -->):
+# First fact read: a trusted pr-review-done marker comment for the current tree
+#   (<!-- pr-review-done: v1 tree=<40-hex> ... -->, written when /pr-review finishes).
+#   A marker for the current tree means the review is done: REVIEW-CURRENT, no fire.
+#   A marker that holds still counts as done; the post-plan arm gate owns the hold.
+#   Any read or parse failure skips this check and the sticky ladder below runs.
+# Then reads two facts from the pr-ready sticky comment (<!-- pr-ready-verdict -->):
 #   line 1    **Reviewed tree:** <40-hex>              (the tree the fidelity reviewer judged)
 #             (line 1 ONLY, by design: this script fails toward firing; the post-plan
 #             audit-trail layout is deliberately NOT read here, so a post-plan sticky yields
@@ -13,14 +18,18 @@
 # including every parse failure, is REVIEW-OWED: a false "already covered" is the worse
 # failure, so ambiguity resolves toward firing.
 #
-# Usage: bash review-owed.sh <PR-number> [--sticky-file <path>] [--current-tree <40-hex>] [--dry-run]
+# Usage: bash review-owed.sh <PR-number> [--sticky-file <path>] [--current-tree <40-hex>]
+#                             [--markers-file <path>] [--dry-run]
 #   --sticky-file    read the sticky body from a file instead of `gh pr view`.
 #   --current-tree   use this SHA instead of `git rev-parse HEAD^{tree}` in cwd.
+#   --markers-file   read the PR's issue comments (REST JSON array) from a file instead of
+#                    `gh api`. A dry run without it reads no markers.
 #   --dry-run        print the decision and the command; do not execute it.
 # Env: REVIEW_OWED_PR_REVIEW_NOW  path to the pr-review-now binary
 #      (default: <git toplevel of cwd>/bin/pr-review-now).
 #
 # stdout (verdict last):
+#   REVIEW-DONE-TREE: <40-hex | none>
 #   REVIEWED-TREE: <40-hex | unavailable>
 #   CURRENT-TREE: <40-hex | unavailable>
 #   COVERAGE: NONE|STALE|CURRENT|UNKNOWN
@@ -31,11 +40,13 @@
 
 set -o pipefail
 
-PR=""; STICKY_FILE=""; CUR_OVERRIDE=""; DRY_RUN=false
+PR=""; STICKY_FILE=""; CUR_OVERRIDE=""; DRY_RUN=false; MARKERS_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --sticky-file)  STICKY_FILE="${2:-}"; shift 2 ;;
     --current-tree) CUR_OVERRIDE="${2:-}"; shift 2 ;;
+    --markers-file) [ -n "${2:-}" ] || { echo "review-owed.sh: --markers-file requires a path" >&2; exit 2; }
+                    MARKERS_FILE="$2"; shift 2 ;;
     --dry-run)      DRY_RUN=true; shift ;;
     -*)             echo "review-owed.sh: unknown flag $1" >&2; exit 2 ;;
     *)              PR="$1"; shift ;;
@@ -43,9 +54,10 @@ while [ "$#" -gt 0 ]; do
 done
 [[ "$PR" =~ ^[0-9]+$ ]] || { echo "review-owed.sh: PR number required (digits only)" >&2; exit 2; }
 
-RECORDED="unavailable"; CUR="unavailable"; COVERAGE="UNKNOWN"
+RECORDED="unavailable"; CUR="unavailable"; COVERAGE="UNKNOWN"; DONE_TREE="none"
 
 emit_facts() {
+  printf 'REVIEW-DONE-TREE: %s\n' "$DONE_TREE"
   printf 'REVIEWED-TREE: %s\n' "$RECORDED"
   printf 'CURRENT-TREE: %s\n' "$CUR"
   printf 'COVERAGE: %s\n' "$COVERAGE"
@@ -83,6 +95,29 @@ else
   CUR="$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" || CUR="unavailable"
 fi
 [[ "$CUR" =~ ^[0-9a-f]{40}$ ]] || CUR="unavailable"
+
+# pr-review-done marker for the current tree (trusted authors only). The regex mirrors
+# review_done.MARKER_RE in tools/postplan-harness. Any failure leaves DONE_TREE=none.
+MJSON=""
+if [ -n "$MARKERS_FILE" ]; then
+  MJSON="$(cat "$MARKERS_FILE" 2>/dev/null)" || MJSON=""
+elif [ "$DRY_RUN" = false ]; then
+  MJSON="$(gh api --paginate --slurp "repos/{owner}/{repo}/issues/$PR/comments" 2>/dev/null \
+    | jq -c 'add // []' 2>/dev/null)" || MJSON=""
+fi
+if [ "$CUR" != "unavailable" ] && [ -n "$MJSON" ] \
+  && jq -e --arg t "$CUR" '[.[]? | select(.author_association == "OWNER" or
+    .author_association == "MEMBER" or .author_association == "COLLABORATOR")
+    | (.body // "") | gsub("\r"; "") | split("\n")[]
+    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=[01] -->$")?
+    | .t] | any(.[]; . == $t)' <<< "$MJSON" >/dev/null 2>&1; then
+  DONE_TREE="$CUR"
+fi
+if [ "$DONE_TREE" != "none" ]; then
+  emit_facts
+  printf 'REVIEW-CURRENT %s\n' "$CUR"
+  exit 0
+fi
 
 # Sticky body: file seam, else one gh call (same selectors as skip-review.sh Steps 4-7).
 BODY=""

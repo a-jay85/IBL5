@@ -103,6 +103,26 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertNull($this->candidateByPid(self::VETERAN_PID));
     }
 
+    public function testGetRookieCandidatesReturnsEveryRookie(): void
+    {
+        $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Rookie Eta', ['exp' => 0]);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Rookie Theta', ['exp' => 0]);
+
+        self::assertNotNull($this->candidateByPid(self::ROOKIE_PID));
+        self::assertNotNull($this->candidateByPid(self::VETERAN_PID));
+    }
+
+    public function testGetPositionBodyAveragesHasPerPositionRows(): void
+    {
+        $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Body Iota', ['pos' => 'PG', 'htft' => 6, 'htin' => 2, 'wt' => 185]);
+
+        $averages = $this->repo->getPositionBodyAverages();
+
+        self::assertArrayHasKey('PG', $averages);
+        self::assertGreaterThan(0, $averages['PG']['height_in']);
+        self::assertGreaterThan(0, $averages['PG']['weight_lb']);
+    }
+
     public function testGetPositionBodyAveragesIncludesOverallRow(): void
     {
         $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Body Zeta', ['htft' => 6, 'htin' => 8, 'wt' => 220]);

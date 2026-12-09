@@ -25,7 +25,7 @@ final class PlrRookieRowAssembler
     /**
      * @param list<RookieCandidate> $candidates
      * @param array<string, array{height_in: int, weight_lb: int}> $bodyAverages by position, plus 'ALL'
-     * @param list<int> $pidsInFile pids that already have a row in the .plr file
+     * @param array<int, int> $pidsInFile pids that already have a row in the .plr file (keys ignored)
      * @return array{inputs: list<NewRowInput>, warnings: list<string>}
      */
     public static function assemble(array $candidates, array $bodyAverages, array $pidsInFile): array

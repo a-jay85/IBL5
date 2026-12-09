@@ -475,6 +475,7 @@ final class DraftClassCsvParser
 
         $notWhole = $this->validateInteger($raw, $label, $lineNumber, null, null);
         if ($notWhole !== []) {
+            /** @infection-ignore-all Equivalent: validateInteger returns at most one message, so keeping only the first item returns the same list. */
             return $notWhole;
         }
 

@@ -146,7 +146,7 @@ final class PlrTradeRelocator
      *
      * @return array{0: int, 1: int} [first, last] ordinal
      */
-    public static function slotRange(int $teamid): array
+    private static function slotRange(int $teamid): array
     {
         if ($teamid === 0) {
             return [self::MAX_TEAM_ID * self::SLOTS_PER_TEAM + 1, PlrFileWriter::MAX_PLAYER_ORDINAL];
@@ -167,7 +167,7 @@ final class PlrTradeRelocator
         return PlrFileWriter::applyChangesToRecord($moved, ['previousTeamIndex' => $previousTeamIndex]);
     }
 
-    public static function writeOrdinal(string $line, int $ordinal): string
+    private static function writeOrdinal(string $line, int $ordinal): string
     {
         return substr_replace(
             $line,

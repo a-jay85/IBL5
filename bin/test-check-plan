@@ -771,6 +771,32 @@ assert_msg "q_novr_class_unasserted_quiet" 0 "" "[Q-advisory]" "$FM_OPUS"'
 |---|---------------|-----------|--------|---------------------|
 | 1 | does the .ibl-zz-not-a-class banner look right | Truly-manual | post-impl | `no-vr: the banner only shows after a live signing` |
 '
+
+# Hover clause: a non-empty hover= passes, an empty one fails, and a no-vr: reason
+# citing hover fails because CI can shoot hover.
+assert_viol "q_vr_hover_clause_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=roster-grid; role=admin; url=modules.php?name=Roster; anchor=.ibl-data-table; hover=.ibl-data-table tr` |
+'
+
+assert_viol "q_vr_empty_hover_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=roster-grid; role=admin; url=modules.php?name=Roster; anchor=.ibl-data-table; hover=` |
+'
+
+assert_viol "q_no_vr_hover_reason_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `no-vr: a static screenshot cannot capture the hover state` |
+'
+
+assert_viol "q_no_vr_hoverboard_near_miss_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `no-vr: print stylesheet for the hoverboard promo page` |
+'
 fi
 [ "$TCP_ONLY" != gateQ ] || h_done
 

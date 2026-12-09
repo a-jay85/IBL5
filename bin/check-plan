@@ -757,6 +757,10 @@ while IFS= read -r row; do
                     if [ "${#_novr_reason}" -lt 15 ]; then
                         viol "[Q] no-vr: needs a reason of at least 15 characters: ${row}"
                     fi
+                    # Hover is shootable (vr: ...; hover=<selector>), so it is no reason to skip.
+                    if [ "${#_novr_reason}" -ge 15 ] && grep -qiE '(^|[^a-z])hover(s|ed|ing)?([^a-z]|$)' <<< "$_novr_reason"; then
+                        viol "[Q] no-vr: reason cites hover, which CI can shoot: use vr: …; hover=<selector> instead: ${row}"
+                    fi
                     # Advisory (backlog#1818): a no-vr: reason can be false. When the
                     # What cell names an .ibl-* class an E2E spec asserts visible, the
                     # row is probably shootable. Heuristic, so warn() and never viol().
@@ -779,6 +783,9 @@ while IFS= read -r row; do
                     if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*setup=' <<< "$_vr"; then
                         grep -qE '(^|;)[[:space:]]*setup=(GET|POST|DELETE)[[:space:]]' <<< "$_vr" \
                             || _vrbad="setup= method must be GET, POST or DELETE"
+                    fi
+                    if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*hover=[[:space:]`]*(;|$)' <<< "$_vr"; then
+                        _vrbad="empty hover= (give a CSS selector)"
                     fi
                     [ -z "$_vrbad" ] || viol "[Q] malformed vr: cell — ${_vrbad}: ${row}"
                     # Seed-state check (backlog#1818): no setup= clause can set an

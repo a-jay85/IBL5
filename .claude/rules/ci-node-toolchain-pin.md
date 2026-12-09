@@ -1,6 +1,6 @@
 ---
 description: Any CI step that compiles or bundles TypeScript/JS must be preceded by an explicit actions/setup-node pin; relying on the runner image's default Node is an unpinned dependency that no lockfile covers.
-last_verified: 2026-10-08
+last_verified: 2026-12-08
 paths: ".github/workflows/*.yml"
 ---
 
@@ -24,7 +24,7 @@ changing behavior:
 
 ```yaml
     - name: Set up Node.js
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: '22'
         cache: 'npm'
@@ -44,8 +44,8 @@ or `node-version: latest` — these are unpinned aliases that follow external re
 
 ## Version source of truth
 
-The canonical pin is `node-version: '22'`, used in `.github/workflows/tests.yml` and
-`.github/workflows/main.yml`. `.github/workflows/npm-audit-fix.yml` pins `'24'` on purpose
+The canonical pin is `node-version: '22'`, used in `.github/workflows/tests.yml`,
+`.github/workflows/main.yml`, and `.github/workflows/plan-checks.yml`. `.github/workflows/npm-audit-fix.yml` pins `'24'` on purpose
 ([#2870](https://github.com/a-jay85/IBL5/pull/2870)). A future `.nvmrc` in the IBLbot
 source tree could become the single source of truth (via
 `node-version-file: ibl5/IBLbot/.nvmrc`). Until then, use the literal `'22'`.

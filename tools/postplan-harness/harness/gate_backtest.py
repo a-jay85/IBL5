@@ -167,6 +167,7 @@ REPLAY_SPECS: dict[str, ReplaySpec | str] = {
     "bin/check-e2e-fixture-drift": "needs a snapshot outfile and a live database",
     "bin/check-old-code-compat": "needs --old-tree and a live database",
     "bin/check-orphan-css": "crawls a running app",
+    "bin/check-missing-style": "needs a PR base ref and a built stylesheet",
     # Exit 0 means "ran"; flags come from stdout lines. Exit 2 lands in the error bucket.
     "bin/lib/plan-matrix-assertions": ReplaySpec(
         argv=("{plan_file}", "{diff_file}"),

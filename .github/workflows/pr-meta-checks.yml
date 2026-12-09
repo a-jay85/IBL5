@@ -94,6 +94,12 @@ jobs:
               - 'ibl5/**.html'
               - 'bin/check-orphan-css'
               - '.github/workflows/pr-meta-checks.yml'
+            missingstyle:
+              - 'ibl5/classes/**'
+              - 'ibl5/design/**.css'
+              - 'bin/check-missing-style'
+              - 'bin/test-check-missing-style'
+              - '.github/workflows/pr-meta-checks.yml'
             prcollisions:
               - 'ibl5/tests/e2e/smoke/accessibility.spec.ts'
               - 'ibl5/phpstan-baseline.neon'
@@ -454,6 +460,11 @@ jobs:
         with:
           header: orphan-css
           path: orphan-css.txt
+
+      - name: Run bin/test-check-missing-style
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.missingstyle == 'true' }}
+        continue-on-error: true
+        run: bin/test-check-missing-style
 
       - name: Run bin/check-pr-collisions
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.prcollisions == 'true' }}

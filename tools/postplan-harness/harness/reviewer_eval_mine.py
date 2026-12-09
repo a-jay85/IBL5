@@ -106,7 +106,7 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
             if intro_pr is None or conventional_type(intro_subj) in SKIP_TYPES:
                 continue
             try:
-                diff_bytes = len(case_input(root, sha)[1].filtered_diff.encode())
+                diff_bytes = len(case_input(root, sha)[1].encode())
             except EvalUsageError:
                 continue
             if diff_bytes > MAX_BUG_DIFF_BYTES:
@@ -156,7 +156,7 @@ def mine_clean(root: Path, *, ref: str, window_days: int, limit: int, now: float
         if not _changed_in_scope(root, sha):
             continue
         try:
-            diff_bytes = len(case_input(root, sha)[1].filtered_diff.encode())
+            diff_bytes = len(case_input(root, sha)[1].encode())
         except EvalUsageError:
             continue
         if diff_bytes > MAX_CLEAN_DIFF_BYTES:

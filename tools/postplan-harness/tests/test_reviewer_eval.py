@@ -139,7 +139,7 @@ def test_surface_hash_deterministic(tmp_path):
 def test_surface_hash_one_byte_change(tmp_path):
     root = _surface_tree(tmp_path)
     before = re_.surface_hash_worktree(root)
-    with open(root / ".claude/review-shared/_review-rubric.md", "ab") as fh:
+    with open(root / ".claude/agents/pr-slim-reviewer.md", "ab") as fh:
         fh.write(b"x")
     assert re_.surface_hash_worktree(root) != before
 
@@ -169,7 +169,7 @@ def test_surface_hash_missing_model_map_is_error(tmp_path):
 
 def test_surface_hash_absent_file_marker(tmp_path):
     root = _surface_tree(tmp_path)
-    sec = root / ".claude/review-shared/_security-agents.md"
+    sec = root / "tools/postplan-harness/harness/slim_review.py"
     present = re_.surface_hash_worktree(root)
     sec.unlink()
     absent = re_.surface_hash_worktree(root)
@@ -181,7 +181,7 @@ def test_surface_hash_absent_file_marker(tmp_path):
 
 def test_surface_hash_unreadable_file_is_error(tmp_path):
     root = _surface_tree(tmp_path)
-    agents = root / ".claude/review-shared/_review-agents.md"
+    agents = root / ".claude/agents/pr-slim-reviewer.md"
     agents.unlink()
     agents.mkdir()
     with pytest.raises(re_.SurfaceError):
@@ -544,7 +544,7 @@ def test_validate_cli_exit_codes(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Phase 4: NullGh (run and smoke were removed with the review fan-out)
+# Phase 4: run helpers (the run tests live in test_reviewer_eval_run.py)
 # ---------------------------------------------------------------------------
 
 import io  # noqa: E402
@@ -556,12 +556,13 @@ from harness.state import HarnessError  # noqa: E402
 FOO = "ibl5/classes/Foo.php"
 
 
-def test_null_gh_rejects_unknown_call():
-    gh = re_.NullGh()
-    assert gh.post_review_findings(1, "sha", "t", []) is None
-    assert gh.post_review_summary(1, "t", "b") is None
-    with pytest.raises(AttributeError):
-        gh.get_pr
+def test_surface_paths_cover_slim_seat(tmp_path):
+    assert re_.REVIEW_SURFACE_PATHS == (".claude/agents/pr-slim-reviewer.md",
+                                        "tools/postplan-harness/harness/slim_review.py")
+    root = _surface_tree(tmp_path)
+    before = re_.surface_hash_worktree(root)
+    (root / ".claude/agents/pr-slim-reviewer.md").write_text("edited def\n")
+    assert re_.surface_hash_worktree(root) != before
 
 
 # ---------------------------------------------------------------------------
@@ -812,7 +813,7 @@ def _write_baseline(root, hits):
 
 def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("two\n")
     _commit_all(root, "change rubric")
     err = io.StringIO()
     assert re_.check_claim(root, base, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 1
@@ -834,7 +835,7 @@ def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
     # Only the base ref's baseline counts. A head that raises it still warns from a zero base,
     # and a head that lowers it to zero still blocks from a positive base.
     _write_baseline(root, 1)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("three\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("three\n")
     _commit_all(root, "positive baseline, rubric edit")
     err = io.StringIO()
     assert re_.check_claim(root, zero, "HEAD", lambda: "no lines\n", out=io.StringIO(), err=err) == 0
@@ -891,10 +892,25 @@ def test_check_claim_unchanged_skips_body_loader(tmp_path):
 def test_check_claim_regex_never_evals_body(tmp_path, monkeypatch):
     # The body is matched by regex only; passing it through str.format would expand {0}.
     root, base = _claim_repo(tmp_path)
-    (root / re_.REVIEW_SURFACE_PATHS[2]).write_text("two\n")
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("two\n")
     _commit_all(root, "change rubric")
     monkeypatch.chdir(tmp_path)
     body = "$(touch PWNED) `touch PWNED` {0} {} %s {body.__class__}\n"
     rc = re_.check_claim(root, base, "HEAD", lambda: body, out=io.StringIO(), err=io.StringIO())
     assert rc == 1
     assert not (tmp_path / "PWNED").exists()
+
+
+def test_check_claim_owed_on_corpus_only_change(tmp_path):
+    root, base = _claim_repo(tmp_path)
+    corpus = root / re_.DEFAULT_CORPUS
+    data = json.loads(corpus.read_text())
+    data["clean"].append({"id": "clean-two", "commit": "c" * 40})
+    corpus.write_text(json.dumps(data))
+    _commit_all(root, "corpus only")
+    assert re_.surface_hash_ref(root, base) == re_.surface_hash_ref(root, "HEAD")
+    err = io.StringIO()
+    rc = re_._check_claim_strict(root, base, "HEAD", lambda: "no claim\n",
+                                 out=io.StringIO(), err=err)
+    assert rc == 1
+    assert "corpus changed" in err.getvalue()

@@ -22,10 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, TextIO
 
-from . import schemas
-from .adapters.llm import ClaudeCli, FixtureLlm
-from .classify import classify, files_from_diff, modified_files_from_diff
-from .state import Classification, Finding, HarnessError, PlanInfo, UsageLedger
+from .adapters.llm import ClaudeCli
+from .state import Finding, UsageLedger
 
 # ---------------------------------------------------------------------------
 # Phase 1: pure scoring core
@@ -146,9 +144,8 @@ def is_worse(before: Score, after: Score) -> bool:
 
 # Paths are relative to the repo root.
 REVIEW_SURFACE_PATHS = (
-    ".claude/review-shared/_review-agents.md",
-    ".claude/review-shared/_security-agents.md",
-    ".claude/review-shared/_review-rubric.md",
+    ".claude/agents/pr-slim-reviewer.md",
+    "tools/postplan-harness/harness/slim_review.py",
 )
 MODEL_MAP_SOURCE = "tools/postplan-harness/harness/adapters/llm.py"
 MODEL_MAP_RE = re.compile(r"^MODEL_MAP = \{\n.*?^\}", re.M | re.S)
@@ -604,33 +601,21 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 DEFAULT_CACHE_REL = "tools/postplan-harness/out/reviewer-eval/cache"
 _TRAILING_PR_RE = re.compile(r"\s*\(#(\d+)\)\s*$")
-_AGENT_GATES = ("A", "D", "security")
 
 
-class NullGh:
-    """Swallows the two posting calls the reviewer makes; any other gh call raises."""
-
-    def post_review_findings(self, *a, **k):
-        return None
-
-    def post_review_summary(self, *a, **k):
-        return None
-
-
-def case_input(root: Path, commit: str) -> tuple[dict, Classification]:
+def case_input(root: Path, commit: str) -> tuple[dict, str]:
     r = _gitt(root, "diff", "--no-color", "--no-ext-diff", f"{commit}^", commit)
     if r.returncode != 0:
         raise EvalUsageError(f"git diff failed for {commit}: {r.stderr.strip()}")
     diff = r.stdout
     if not diff.strip():
         raise EvalUsageError(f"empty diff for {commit}")
-    cls = classify(files_from_diff(diff), diff, modified_files_from_diff(diff))
     subj = subject(root, commit)
     m = _TRAILING_PR_RE.search(subj)
     meta = {"number": int(m.group(1)) if m else 0,
             "title": _TRAILING_PR_RE.sub("", subj),
             "headRefOid": commit}
-    return meta, cls
+    return meta, diff
 
 
 # The cache key covers what review_case reads. Accepted ranges (`also_accept`) only
@@ -915,11 +900,19 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
     except SurfaceError as e:
         print(f"check-reviewer-eval: {e}", file=err)
         return 2
-    if v_base == v_head:
-        print(f"reviewer-eval: review surface unchanged (v={v_base})", file=out)
-        return 0
     try:
         c_head = corpus_digest(_corpus_at_ref(root, head))
+    except (EvalUsageError, SurfaceError) as e:
+        print(f"check-reviewer-eval: {e}", file=err)
+        return 2
+    try:
+        c_base: Optional[str] = corpus_digest(_corpus_at_ref(root, base))
+    except EvalUsageError:
+        c_base = None   # a base with no readable corpus counts as a corpus change
+    if v_base == v_head and c_base == c_head:
+        print(f"reviewer-eval: review surface unchanged (v={v_base} c={c_head})", file=out)
+        return 0
+    try:
         body = body_loader()
     except (EvalUsageError, SurfaceError) as e:
         print(f"check-reviewer-eval: {e}", file=err)
@@ -939,7 +932,8 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
     hint = "produce both lines with `bin/reviewer-eval compare` and paste them into the PR body"
     befores, afters = _BEFORE_RE.findall(body), _AFTER_RE.findall(body)
     if len(befores) != 1 or len(afters) != 1:
-        print(f"check-reviewer-eval: review surface changed (v {v_base} -> {v_head}); the PR body "
+        print(f"check-reviewer-eval: review surface or corpus changed (v {v_base} -> {v_head}, "
+              f"c {c_base} -> {c_head}); the PR body "
               f"needs exactly one 'Reviewer eval before:' and one 'Reviewer eval after:' line "
               f"(found {len(befores)} and {len(afters)}); {hint}", file=err)
         return 1

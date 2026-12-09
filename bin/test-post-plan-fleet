@@ -3125,6 +3125,7 @@ printf '%s\n' "$*" >> "${PRN_LOG:?}"
 exit "${PRN_RC:-0}"
 PRN_EOF
 chmod +x "$ROD/bin/prn"
+printf '[]\n' > "$ROD/no-markers.json"  # no pr-review-done markers, and no gh api call
 ro_sticky() {  # $1 = tree token, $2 = marker line (may be empty); prints a sticky body
   printf '**Reviewed tree:** %s\n<!-- pr-ready-verdict -->\n### Plan-fidelity verdict\nprose\n%s\nREADY\n' "$1" "$2"
 }
@@ -3132,7 +3133,8 @@ ro_run() {  # $1 = sticky body, rest = argv; sets RO_OUT, RO_RC, RO_LAST; assert
   printf '%s\n' "$1" > "$ROD/sticky.md"
   : > "$ROD/fired.log"
   RO_OUT="$(PRN_LOG="$ROD/fired.log" PRN_RC="${PRN_RC:-0}" REVIEW_OWED_PR_REVIEW_NOW="$ROD/bin/prn" \
-      bash "$RO" "${@:2}" --sticky-file "$ROD/sticky.md" 2>/dev/null)"; RO_RC=$?
+      bash "$RO" "${@:2}" --sticky-file "$ROD/sticky.md" --markers-file "$ROD/no-markers.json" \
+      2>/dev/null)"; RO_RC=$?
   RO_LAST="$(tail -1 <<<"$RO_OUT")"
   [ "$(grep -cE '^(REVIEW-OWED [a-z-]+|REVIEW-CURRENT [0-9a-f]{40})$' <<<"$RO_OUT")" -eq 1 ] \
     || fail "review-owed: expected exactly one verdict line, got: $RO_OUT"

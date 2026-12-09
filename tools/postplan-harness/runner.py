@@ -33,6 +33,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 
@@ -79,6 +80,7 @@ from harness import merge_danger
 from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
+from harness import review_done
 from harness import slim_review
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import locate_plan
@@ -977,9 +979,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 return sticky_
             sticky = _post_sticky(decision, ci_line, "phase6.5")
             # Review-owed decision: AFTER the sticky post (the script reads the body this
-            # run composed and the tree it ends on) and BEFORE arming (a launched
-            # /pr-review races an `--auto` merge no worse than the skill path does).
-            # Fire-and-log: arming never reads the result, the sticky-post-failed contract.
+            # run composed and the tree it ends on) and BEFORE arming. Arming now waits
+            # for the /pr-review done marker on the current tree (harness/review_done.py),
+            # so a fired /pr-review runner arms the PR from its tail
+            # (`--review-done-settle`). Arming reads the result only to DM a PR left
+            # waiting on a review that never started.
             canned_ro = (fixture or {}).get("review_owed") if not live else None
             if isinstance(canned_ro, dict) and canned_ro.get("verdict"):
                 # replay-only seam, the checks_outcome pattern: live mode never reads it
@@ -998,8 +1002,13 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             # Arm only when the slim reviewer passes the current head. `decision` stays an
             # advisory record: required CI checks (and human-signoff for a UI diff) decide
             # the merge. `slim_` was settled above.
+            rd_out: dict = {}
             _arm_open_pr(gh, pr, log, verdict=_slim_terminal(res), source="slim-review",
-                         slim=slim_)
+                         slim=slim_, out=rd_out)
+            msg = _review_wait_dm(pr, getattr(res, "review_owed", None),
+                                  rd_out.get("review_done") or {}, live)
+            if msg:
+                _dm(msg)
             if slim_["held"] and res.slim_review:
                 _dm(slim_review.dm_text(res.slim_review, pr))
         state.checkpoint("arm", res)
@@ -2832,17 +2841,22 @@ def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
 
 
-def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
-                 degraded: bool = False) -> bool:
-    """Leave the PR unarmed: log why, disarm a PR an earlier run armed, mark the sticky
-    held. A slim hold also raises the sticky's slim hold line. Never raises."""
-    log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
+def _disarm_quietly(gh, pr, log) -> None:
+    """Turn off auto-merge on a PR an earlier run armed. Never raises."""
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
         if callable(armed) and armed(pr):
             gh.pr_disable_auto_merge(pr)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: disarm FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
+
+
+def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
+                 degraded: bool = False) -> bool:
+    """Leave the PR unarmed: log why, disarm a PR an earlier run armed, mark the sticky
+    held. A slim hold also raises the sticky's slim hold line. Never raises."""
+    log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
+    _disarm_quietly(gh, pr, log)
     body = _mark_sticky_slim_held(gh, pr, log, important, degraded) \
         if (important or degraded) else None
     _mark_sticky_held(gh, pr, log, reason, body)
@@ -2850,14 +2864,18 @@ def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
 
 
 def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
-                 slim: dict | None = None) -> bool:
-    """Arm the PR only when the slim reviewer does not hold it and the review verdict
-    word passes (READY or READY WITH NOTES).
+                 slim: dict | None = None, out: dict | None = None) -> bool:
+    """Arm the PR only when the slim reviewer does not hold it, the review verdict
+    word passes (READY or READY WITH NOTES), and /pr-review has finished on the
+    current tree (harness/review_done.py).
 
     `slim` is `_slim_state`'s result; None reads the sticky's slim hold line. Either hold
-    declines through `_decline_arm`, which disarms an earlier arm. No-op without a PR.
-    Returns True when armed or already armed; False when held or the arm call failed.
-    Never raises.
+    declines through `_decline_arm`, which disarms an earlier arm. A missing /pr-review
+    done marker waits: it disarms quietly, marks nothing held and sends no DM, and the
+    /pr-review runner's tail arms the PR later. `out`, when given, receives the
+    review-done gate state under "review_done". No-op without a PR.
+    Returns True when armed or already armed; False when held, waiting, or the arm call
+    failed. Never raises.
     """
     if not pr:
         return True
@@ -2871,6 +2889,15 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     if not fidelity.verdict_allows_arm(verdict):
         return _decline_arm(gh, pr, log, f"review verdict {verdict or 'none'} "
                                          f"({source}) does not allow arming")
+    rd = review_done.gate_state(gh, pr, log)
+    if out is not None:
+        out["review_done"] = rd
+    if rd["state"] == "hold":
+        return _decline_arm(gh, pr, log, rd["why"])
+    if rd["state"] == "wait":
+        log(f"arm: WAITING PR #{pr}: {rd['why']}; the /pr-review runner arms it")
+        _disarm_quietly(gh, pr, log)
+        return False
     armed = getattr(gh, "pr_auto_merge_armed", None)
     try:
         if callable(armed) and armed(pr):
@@ -2881,6 +2908,75 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
         return False
     log(f"arm: ARMED PR #{pr} on review verdict {verdict} ({source})")
     return True
+
+
+def _review_wait_dm(pr, ro, rd, live) -> str | None:
+    """The one DM for a live run whose PR waits on a /pr-review that never started.
+    None when the review fired (its runner DMs), the gate did not wait, or replay."""
+    if live and (rd or {}).get("state") == "wait" and not (ro or {}).get("fired"):
+        reason = (ro or {}).get("reason") or "no review-owed decision"
+        return (f"PR #{pr} is unarmed: /pr-review was not started ({reason}). "
+                f"Run bin/pr-review-now {pr}.")
+    return None
+
+
+def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
+    """The /pr-review runner tail: write the fallback done marker, then arm, keep
+    waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
+
+    A PR with no post-plan sticky (Dependabot, hand PRs, the ADR-0223 hotfix lane)
+    returns SKIP and is left alone. With no trusted marker for the head the review
+    started on, the fallback marker reads `0 0 0` on rc 0 (the skip-trivial paths) and
+    `degraded=1` on any nonzero rc or a head-keyed prior-review skip.
+    """
+    try:
+        if gh.pr_arm_sticky_body(pr) is None:
+            return "SKIP no post-plan sticky; merge path unchanged"
+    except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
+        _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
+        return "HELD sticky unreadable"
+    try:
+        inputs = gh.pr_review_done_inputs(pr, head or None)
+        markers = review_done.trusted_markers(inputs["comments"])
+        current_tree = inputs["current_tree"]
+        head_tree = inputs.get("head_tree")
+    except Exception as exc:  # noqa: BLE001 - fail-closed
+        log(f"review-done settle: inputs unreadable ({type(exc).__name__})")
+        _decline_arm(gh, pr, log, "review-done inputs unreadable")
+        return "HELD review-done inputs unreadable"
+    degraded = rc != 0 or prior
+    target = head_tree
+    if not target and rc != 0:
+        target = current_tree
+    if target and not any(m["tree"] == target for m in markers):
+        try:
+            gh.post_review_done_marker(pr, review_done.marker_body(target, 0, 0, degraded))
+            markers.append({"tree": target, "important": 0, "unanchored": 0,
+                            "degraded": bool(degraded)})
+            log(f"review-done settle: fallback marker written for tree {target[:12]} "
+                f"(degraded={1 if degraded else 0})")
+        except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
+            log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
+    rd = review_done.marker_verdict(current_tree, markers)
+    if rd["state"] == "wait":
+        _disarm_quietly(gh, pr, log)
+        return f"WAIT tree moved during the review; run bin/pr-review-now {pr}"
+    if rd["state"] == "hold":
+        _decline_arm(gh, pr, log, rd["why"])
+        return f"HELD {rd['why']}"
+    lines: list[str] = []
+
+    def tee(msg: str) -> None:
+        lines.append(msg)
+        log(msg)
+
+    armed = _arm_open_pr(gh, pr, tee, verdict=_sticky_gate_verdict(gh, pr, tee),
+                         source="review-done")
+    if armed:
+        return "ARMED"
+    why = next((ln for ln in reversed(lines) if ln.startswith("arm: ")), "") or \
+        (lines[-1] if lines else "arm declined")
+    return f"NOT-ARMED {why}"
 
 
 def _compute_terminal(res: RunResult, armed: bool) -> TerminalState:
@@ -5167,7 +5263,33 @@ def main() -> int:
                          "human-only and its fingerprint matches, rebase and push, wait for "
                          "CI to settle, and run ci-fix alone on a red check other than "
                          "human-signoff; never review, never arm; otherwise run normally")
+    ap.add_argument("--review-done-settle", type=int, metavar="PR",
+                    help="the /pr-review runner tail: write the fallback review-done "
+                         "marker, then arm, keep waiting, or disarm PR; prints one line")
+    ap.add_argument("--review-rc", type=int,
+                    help="--review-done-settle only: the /pr-review run's exit code")
+    ap.add_argument("--review-head", default="",
+                    help="--review-done-settle only: the 40-hex head the review started on")
+    ap.add_argument("--review-prior", action="store_true",
+                    help="--review-done-settle only: the runner skipped the review on a "
+                         "head-keyed prior review")
     args = ap.parse_args()
+    if args.review_done_settle is None:
+        if args.review_rc is not None or args.review_head or args.review_prior:
+            ap.error("--review-rc, --review-head and --review-prior need --review-done-settle")
+    else:
+        if args.review_done_settle < 1:
+            ap.error("--review-done-settle needs a PR number >= 1")
+        if args.review_rc is None:
+            ap.error("--review-done-settle needs --review-rc")
+        if args.review_head and not re.fullmatch(r"[0-9a-f]{40}", args.review_head):
+            ap.error("--review-head must be empty or 40 lowercase hex")
+        settle_out = tempfile.mkdtemp(prefix="review-done-settle-")
+        gh = LiveGh(settle_out, os.getcwd(), "")
+        print(_review_done_settle(gh, args.review_done_settle, rc=args.review_rc,
+                                  head=args.review_head, prior=args.review_prior,
+                                  log=lambda m: print(m, file=sys.stderr)))
+        return 0
     if args.mode == "prefire-review":
         print("prefire-review: review fan-out removed; no record", file=sys.stderr)
         return 3

@@ -78,9 +78,15 @@ def _run(fx):
 EXPECTED_ORDER = [
     ("pr_status_label", None),
     ("pr_sticky_verdict", None),
-    ("pr_merge_auto", None),
-    ("pr_merge_auto", None),  # replay gh never reports armed, so the end-of-run arm repeats
 ]
+
+# A reader with no marker: arming waits for the /pr-review done marker (review_done.py).
+NO_MARKER = {"current_tree": "a" * 40, "head_tree": None, "comments": []}
+
+
+def _no_marker_reader(monkeypatch):
+    monkeypatch.setattr(runner.RecordingGh, "pr_review_done_inputs",
+                        lambda self, pr, head=None: dict(NO_MARKER), raising=False)
 
 
 def _ordered_actions(actions):
@@ -107,6 +113,7 @@ def test_replay_runs_the_real_script_in_dry_run_and_launches_nothing(tmp_path, m
 
 def test_decision_runs_after_the_sticky_post_and_before_arming(tmp_path, monkeypatch):
     _stub_prn(tmp_path, monkeypatch)
+    _no_marker_reader(monkeypatch)
     order, seen = [], {}
     real_sticky = runner.RecordingGh.pr_sticky_verdict
     real_arm = runner.RecordingGh.pr_merge_auto
@@ -131,6 +138,8 @@ def test_decision_runs_after_the_sticky_post_and_before_arming(tmp_path, monkeyp
     assert order[:2] == ["sticky", "review-owed"]
     assert seen["fire_body"] == seen["body"]
     assert seen["tree"] == TREE
+    # No /pr-review done marker for the tree: the run arms nothing.
+    assert "arm" not in order
 
 
 def test_fixture_seam_replaces_the_script_in_replay(monkeypatch):
@@ -154,8 +163,9 @@ def test_seam_is_gated_on_not_live():
     CANNED_UNAVAILABLE,
     {"verdict": "REVIEW-CURRENT", "reason": TREE, "fired": False, "command": ""},
 ])
-def test_arming_is_unchanged_by_every_review_owed_outcome(tmp_path, monkeypatch, canned):
+def test_arming_waits_for_review_done_on_every_review_owed_outcome(tmp_path, monkeypatch, canned):
     _stub_prn(tmp_path, monkeypatch)
+    _no_marker_reader(monkeypatch)
     # bin/post-plan-now exports this; without it the runner records no label action.
     monkeypatch.setenv("POSTPLAN_STATUS_LABEL", "post-plan-running")
     base, base_out = _run(_fixture())
@@ -175,9 +185,11 @@ def test_arming_is_unchanged_by_every_review_owed_outcome(tmp_path, monkeypatch,
     # reorders both runs the same way.
     assert _ordered_actions(acts) == EXPECTED_ORDER
     names = [a["action"] for a in acts]
-    # The synthetic plan holds, but holds are advisory: the arm follows the sticky post.
+    # No done marker: every arm site waits. The replay PR was never armed, so the wait
+    # disarms nothing.
     assert names[0] == "pr_status_label" and "pr_disable_auto_merge" not in names
-    assert names[-1] == "pr_merge_auto" and "pr_sticky_verdict" in names[:-1]
+    assert names[-1] != "pr_merge_auto" and "pr_merge_auto" not in names
+    assert "pr_sticky_verdict" in names
     assert res.terminal == base.terminal
 
 

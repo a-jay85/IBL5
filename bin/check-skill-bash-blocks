@@ -102,7 +102,6 @@ BASELINE = """\
 .claude/skills/post-plan/_pr-body-claims.md	S	git rev-parse	2
 .claude/skills/pr-burndown/SKILL.md	V	D	2
 .claude/skills/pr-review/SKILL.md	S	git rev-parse	1
-.claude/skills/pr-review/SKILL.md	V	HEAD_SHA	2
 .claude/skills/pr-review/SKILL.md	V	PR_NUMBER	2
 .claude/skills/pr-review/SKILL.md	V	findings_file	1
 .claude/skills/security-audit/SKILL.md	S	git rev-parse	1

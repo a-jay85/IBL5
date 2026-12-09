@@ -1,6 +1,6 @@
 ---
 description: Runbook for capturing per-call (input, output) pairs from the original JSB binary into a jsb-trace/1 JSONL file.
-last_verified: 2026-12-03
+last_verified: 2026-12-08
 ---
 
 # JSB per-call trace capture
@@ -73,6 +73,28 @@ The jsb-native loop reads this tool only through the flags above, and it waits o
 - `run_day` in `diverge.py` replays one recorded day through this tool and raises when the tool exits nonzero.
 
 On the recorder side, `record_hook.js` flushes every second, well inside the 16 s idle window that ends a Sim Day in `simdays.py`. `tracehost.py` keeps only payloads that carry an `in`, `d` or `mark` key and drops the rest.
+
+## State fingerprint
+
+Each replay draw can carry the game state at the moment of the draw. `rng.Draw` holds `chain`, the up to 3 normalized callers outside the rng package with `chain[0]` equal to `caller`. It also holds `st`, the map a registered `rng.StateSource` returns. `jsbreplay` writes both keys on each `engine_draws.jsonl` line and leaves them out when they are empty, so older readers see the same keys as before.
+
+| Field | JSB source | Engine source | Compared by the diff |
+|-------|------------|---------------|----------------------|
+| `clock` | `state_offsets.json` in jsb-native | sim state source | yes |
+| `period` | `state_offsets.json` | sim state source | yes |
+| `score_v`, `score_h` | `state_offsets.json` | sim state source | yes |
+| `off` | `state_offsets.json` | sim state source | yes |
+| `oncourt_v`, `oncourt_h` | `state_offsets.json` | sim state source | yes |
+| `energy_v`, `energy_h` | `state_offsets.json` | sim state source | listed only; the diff skips it when naming the first difference |
+| `bands` | the four outcome weights in JSB roll order | `rng.MarkBands` before the outcome roll | yes, by relative tolerance |
+
+`state_offsets.json` lists each field it proved and puts each field it could not prove under `dropped`. A dropped field appears on neither side. `bands` sits on the one draw after `MarkBands` and on no other draw. Its order is `[2pt, 3pt, foul, turnover]`.
+
+The JSB hook sends a field only when it changes. The recorder rebuilds a full state per draw and writes it beside the replay as `day<N>/jsb_state.json.gz`, format `jsb-state/1`. A recording without that file still builds and replays, and the diff then notes that the state is absent. The recorder rejects any other format, such as `jsb-state/2`. The loop fills the hook's `__STATE__` and `__FORCE__` slots, and leaves both `null` when `state_offsets.json` says the fingerprint is off.
+
+The diff adds `state_diff`, the first field that differs and the first draw where each field differs, plus `outcome_pick`, both sides' band weights at the miss. A band names itself by weight, so a miss in the fourth weight reads `bands.turnover`. The quiet VM runner in `fingerprint_run.py` returns the loop status id and never calls `blockers.notify`. It leaves `kind` unchanged, so the loop routes a miss the same way it did before the fingerprint existed.
+
+The engine-side sim state source lives on the jsb-parity integration branch until the next day PR brings it to master. Until then, master's `jsbreplay` writes `chain` on every line and `st` only when a source is registered.
 
 ## JSB parity lane
 

@@ -106,3 +106,98 @@ func TestNormalizeCaller(t *testing.T) {
 		}
 	}
 }
+
+func chainInner(r *rng.RNG) int { return r.Raw() }
+
+func chainMiddle(r *rng.RNG) int { return chainInner(r) }
+
+func TestReplayLogsCallerChain(t *testing.T) {
+	r, _ := rng.NewReplay([]int{7})
+	chainMiddle(r)
+	d := r.Draws()
+	if len(d) != 1 {
+		t.Fatalf("draws = %d, want 1", len(d))
+	}
+	want := []string{"rng_test.chainInner", "rng_test.chainMiddle", "rng_test.TestReplayLogsCallerChain"}
+	got := d[0].Chain
+	if len(got) != 3 {
+		t.Fatalf("chain = %v, want 3 frames %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("chain = %v, want %v", got, want)
+		}
+	}
+	if got[0] != d[0].Caller {
+		t.Fatalf("chain[0] = %q, caller = %q", got[0], d[0].Caller)
+	}
+}
+
+func TestReplayAttachesStateAndBands(t *testing.T) {
+	r, _ := rng.NewReplay([]int{1, 2, 3})
+	clock := 720
+	r.SetStateSource(func() map[string]any {
+		clock--
+		return map[string]any{"clock": clock}
+	})
+	r.MarkBands([]float64{0.4, 0.2, 0.1, 0.3})
+	r.Raw()
+	r.Raw()
+	r.MarkBands([]float64{0.5, 0.25, 0.125, 0.125})
+	r.Raw()
+	d := r.Draws()
+	if len(d) != 3 {
+		t.Fatalf("draws = %d, want 3", len(d))
+	}
+	for i, x := range d {
+		if x.State == nil || x.State["clock"] != 719-i {
+			t.Fatalf("draw %d state = %v, want clock %d", i, x.State, 719-i)
+		}
+	}
+	b, ok := d[0].State["bands"].([]float64)
+	if !ok || len(b) != 4 || b[3] != 0.3 {
+		t.Fatalf("draw 0 bands = %v, want the first mark", d[0].State["bands"])
+	}
+	if _, ok := d[1].State["bands"]; ok {
+		t.Fatalf("draw 1 carries bands %v; bands belong to the next draw only", d[1].State["bands"])
+	}
+	b, ok = d[2].State["bands"].([]float64)
+	if !ok || b[0] != 0.5 {
+		t.Fatalf("draw 2 bands = %v, want the second mark", d[2].State["bands"])
+	}
+}
+
+func TestReplayBandsWithoutStateSource(t *testing.T) {
+	r, _ := rng.NewReplay([]int{1, 2})
+	w := []float64{1, 2, 3, 4}
+	r.MarkBands(w)
+	w[0] = 99
+	r.Raw()
+	r.Raw()
+	d := r.Draws()
+	b, ok := d[0].State["bands"].([]float64)
+	if !ok || b[0] != 1 {
+		t.Fatalf("draw 0 bands = %v, want a copy of the mark", d[0].State["bands"])
+	}
+	if d[1].State != nil {
+		t.Fatalf("draw 1 state = %v, want nil with no source", d[1].State)
+	}
+}
+
+func TestPCGIgnoresStateSource(t *testing.T) {
+	r := rng.New(1)
+	called := false
+	r.SetStateSource(func() map[string]any {
+		called = true
+		return map[string]any{"clock": 1}
+	})
+	r.MarkBands([]float64{1, 2, 3, 4})
+	r.Raw()
+	r.IntN(5)
+	if called {
+		t.Fatal("PCG RNG called the state source")
+	}
+	if r.Draws() != nil {
+		t.Fatalf("PCG Draws() = %v, want nil", r.Draws())
+	}
+}

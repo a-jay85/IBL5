@@ -156,6 +156,56 @@ SQL;
         );
     }
 
+    /**
+     * Pins the HEAT demotion key (the first ORDER BY key inside ROW_NUMBER()) across the
+     * three copies: live SELECT_SQL, ci-seed.sql, and the test-local SQL in
+     * PromotePriorSeasonSnapshotTest. Mutation: delete the key from ci-seed.sql and this fails.
+     */
+    public function testHeatDemotionKeyMatchesAcrossCopies(): void
+    {
+        $live = self::extractHeatDemotionKey(self::liveSelectSql(), 'live SELECT_SQL');
+
+        self::assertSame('heat-%', $live['like'], 'The live HEAT demotion key must LIKE-match heat-%.');
+
+        $seed = file_get_contents(dirname(__DIR__, 2) . '/e2e/fixtures/ci-seed.sql');
+        self::assertNotFalse($seed, 'ci-seed.sql must be readable');
+        $promote = file_get_contents(
+            dirname(__DIR__, 2) . '/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php',
+        );
+        self::assertNotFalse($promote, 'PromotePriorSeasonSnapshotTest.php must be readable');
+
+        $copies = [
+            'ci-seed.sql' => $seed,
+            'PromotePriorSeasonSnapshotTest.php' => $promote,
+        ];
+        foreach ($copies as $name => $source) {
+            $copy = self::extractHeatDemotionKey($source, $name);
+            self::assertSame($live['in'], $copy['in'], "{$name} HEAT demotion IN-list drifted from SELECT_SQL.");
+            self::assertSame($live['like'], $copy['like'], "{$name} HEAT demotion LIKE pattern drifted from SELECT_SQL.");
+        }
+    }
+
+    /**
+     * @return array{in: string, like: string} whitespace-collapsed IN-list and LIKE pattern
+     */
+    private static function extractHeatDemotionKey(string $source, string $name): array
+    {
+        self::assertSame(
+            1,
+            preg_match(
+                "/\(s\.snapshot_phase IN \(([^)]*)\) OR s\.snapshot_phase LIKE '([^']*)'\) ASC,\s*s\.stats_gm DESC/s",
+                $source,
+                $m,
+            ),
+            "HEAT demotion key not found in {$name}",
+        );
+
+        return [
+            'in' => preg_replace('/\s+/', ' ', $m[1]) ?? '',
+            'like' => preg_replace('/\s+/', ' ', $m[2]) ?? '',
+        ];
+    }
+
     private static function liveSelectSql(): string
     {
         $value = (new \ReflectionClassConstant(RefreshIblHistStep::class, 'SELECT_SQL'))->getValue();

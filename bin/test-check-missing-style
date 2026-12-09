@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-missing-style: regression test for bin/check-missing-style.
+#
+# Each case builds a throwaway git repo with ibl5/classes/Foo/View.php, commits a base,
+# applies the case's change, commits a head, and runs the check from inside that repo.
+#
+# Run: bin/test-check-missing-style                 (every case)
+#      bin/test-check-missing-style class_with_rule_passes   (named cases only)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-missing-style"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSED=0
+FAILED=0
+REPO=""
+CSS=""
+BASE=""
+OUT=""
+RC=0
+
+# new_repo <name>: fresh repo at $WORK/<name> with a base View.php; sets REPO, CSS, BASE.
+new_repo() {
+    REPO="$WORK/$1"
+    CSS="$WORK/$1.css"
+    mkdir -p "$REPO/ibl5/classes/Foo" "$REPO/ibl5/jslib" "$REPO/ibl5/tests/e2e"
+    git -C "$REPO" init -q
+    printf '%s\n' '<?php' 'echo 1;' '<div class="base-class">x</div>' \
+        > "$REPO/ibl5/classes/Foo/View.php"
+}
+
+# commit_all <message>: stage everything and commit.
+commit_all() {
+    git -C "$REPO" add -A
+    git -C "$REPO" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+        commit -q -m "$1"
+}
+
+# commit_base: commit the base state and record BASE.
+commit_base() {
+    commit_all base
+    BASE="$(git -C "$REPO" rev-parse HEAD)"
+}
+
+# add_view_lines <line>...: append lines to View.php.
+add_view_lines() {
+    printf '%s\n' "$@" >> "$REPO/ibl5/classes/Foo/View.php"
+}
+
+# write_css [rule]...: 60 filler selectors plus the given rules.
+write_css() {
+    local i
+    : > "$CSS"
+    for ((i = 1; i <= 60; i++)); do
+        printf '.filler-%d{}\n' "$i" >> "$CSS"
+    done
+    [ "$#" -gt 0 ] && printf '%s\n' "$@" >> "$CSS"
+    return 0
+}
+
+# run_check <arg>...: run the check from inside the repo; sets OUT and RC.
+run_check() {
+    OUT="$(cd "$REPO" && "$CHECK" "$@" 2>&1)"
+    RC=$?
+}
+
+# expect <name> <want-rc> [substring]...: assert exit code and output substrings.
+expect() {
+    local name="$1" want="$2" sub
+    shift 2
+    if [ "$RC" -ne "$want" ]; then
+        FAILED=$((FAILED + 1))
+        printf 'FAIL: %s (expected exit %s, got %s)\n%s\n' "$name" "$want" "$RC" "$OUT"
+        return 0
+    fi
+    for sub in "$@"; do
+        if ! grep -qF -- "$sub" <<< "$OUT"; then
+            FAILED=$((FAILED + 1))
+            printf 'FAIL: %s (output lacks: %s)\n%s\n' "$name" "$sub" "$OUT"
+            return 0
+        fi
+    done
+    PASSED=$((PASSED + 1))
+    printf 'PASS: %s (exit %s)\n' "$name" "$RC"
+}
+
+case_replay_4642_fails_naming_all_four() {
+    new_repo replay
+    commit_base
+    add_view_lines \
+        '<span class="offseason-step-label">a</span>' \
+        '<span class="offseason-step-status">b</span>' \
+        '<span class="offseason-step-last-run">c</span>' \
+        '<span class="offseason-step-note">d</span>'
+    commit_all head
+    write_css
+    run_check --base="$BASE" --head=HEAD --css="$CSS"
+    expect replay_4642_fails_naming_all_four 1 \
+        'MISSING STYLE: offseason-step-label' \
+        'MISSING STYLE: offseason-step-status' \
+        'MISSING STYLE: offseason-step-last-run' \
+        'MISSING STYLE: offseason-step-note' \
+        '4 class name(s) added'
+}
+
+case_class_with_rule_passes() {
+    new_repo rule
+    commit_base
+    add_view_lines '<div class="added-thing">x</div>'
+    commit_all head
+    write_css '.added-thing{}'
+    run_check --base="$BASE" --css="$CSS"
+    expect class_with_rule_passes 0 'OK: 1 added class name(s) checked'
+}
+
+case_escaped_tailwind_selector_matches() {
+    new_repo escaped
+    commit_base
+    add_view_lines '<div class="md:flex">x</div>'
+    commit_all head
+    write_css '.md\:flex{}'
+    run_check --base="$BASE" --css="$CSS"
+    expect escaped_tailwind_selector_matches 0 'OK: 1 added'
+}
+
+case_js_hook_class_passes() {
+    new_repo jshook
+    commit_base
+    add_view_lines '<div class="js-hook-x">x</div>'
+    printf '%s\n' "document.querySelector('.js-hook-x');" > "$REPO/ibl5/jslib/hook.js"
+    commit_all head
+    write_css
+    run_check --base="$BASE" --css="$CSS"
+    expect js_hook_class_passes 0 'OK: 1 added'
+}
+
+case_test_only_reference_still_fails() {
+    new_repo testonly
+    commit_base
+    add_view_lines '<div class="unstyled-t">x</div>'
+    printf '%s\n' "await page.locator('.unstyled-t').click();" > "$REPO/ibl5/tests/e2e/x.spec.ts"
+    commit_all head
+    write_css
+    run_check --base="$BASE" --css="$CSS"
+    expect test_only_reference_still_fails 1 'MISSING STYLE: unstyled-t'
+}
+
+case_unreadable_css_fails_closed() {
+    new_repo nocss
+    commit_base
+    add_view_lines '<div class="added-thing">x</div>'
+    commit_all head
+    run_check --base="$BASE" --css="$WORK/does-not-exist.css"
+    expect unreadable_css_fails_closed 3 'FAIL-CLOSED: cannot read the built stylesheet'
+}
+
+case_css_below_floor_fails_closed() {
+    new_repo floor
+    commit_base
+    add_view_lines '<div class="added-thing">x</div>'
+    commit_all head
+    printf '%s\n' '.a{}' '.b{}' '.added-thing{}' > "$CSS"
+    run_check --base="$BASE" --css="$CSS"
+    expect css_below_floor_fails_closed 3 'not a built stylesheet'
+}
+
+case_empty_range_passes() {
+    new_repo empty
+    commit_base
+    write_css
+    run_check --base="$BASE" --head="$BASE" --css="$CSS"
+    expect empty_range_passes 0 'OK: 0 added'
+}
+
+case_preexisting_class_passes() {
+    new_repo legacy
+    add_view_lines '<div class="legacy-x">old</div>'
+    commit_base
+    add_view_lines '<p class="legacy-x">new line reusing it</p>'
+    commit_all head
+    write_css
+    run_check --base="$BASE" --css="$CSS"
+    expect preexisting_class_passes 0 'OK:'
+}
+
+case_dynamic_class_skipped() {
+    new_repo dynamic
+    commit_base
+    add_view_lines \
+        '<span class="badge-<?= $t ?>">x</span>' \
+        '$h = "<span class=\"txn-{$type}\">x</span>";'
+    commit_all head
+    write_css
+    run_check --base="$BASE" --css="$CSS"
+    expect dynamic_class_skipped 0 'OK: 0 added class name(s) checked'
+}
+
+case_composed_prefix_skipped() {
+    new_repo composed
+    commit_base
+    add_view_lines '<div class="ibl-alert ibl-alert--<?= $k ?>">x</div>'
+    commit_all head
+    write_css '.ibl-alert{}'
+    run_check --base="$BASE" --css="$CSS"
+    expect composed_prefix_skipped 0 'OK: 1 added'
+}
+
+case_data_class_near_miss_ignored() {
+    new_repo dataclass
+    commit_base
+    add_view_lines '<div data-class="unstyled-y">x</div>'
+    commit_all head
+    write_css
+    run_check --base="$BASE" --css="$CSS"
+    expect data_class_near_miss_ignored 0 'OK: 0 added'
+}
+
+case_unknown_flag_exits_2() {
+    new_repo flag
+    commit_base
+    write_css
+    run_check --base="$BASE" --css="$CSS" --bogus
+    expect unknown_flag_exits_2 2
+}
+
+case_missing_base_exits_2() {
+    new_repo nobase
+    commit_base
+    write_css
+    run_check --css="$CSS"
+    expect missing_base_exits_2 2
+}
+
+ALL_CASES=(
+    replay_4642_fails_naming_all_four
+    class_with_rule_passes
+    escaped_tailwind_selector_matches
+    js_hook_class_passes
+    test_only_reference_still_fails
+    unreadable_css_fails_closed
+    css_below_floor_fails_closed
+    empty_range_passes
+    preexisting_class_passes
+    dynamic_class_skipped
+    composed_prefix_skipped
+    data_class_near_miss_ignored
+    unknown_flag_exits_2
+    missing_base_exits_2
+)
+
+if [ "$#" -gt 0 ]; then
+    SELECTED=("$@")
+else
+    SELECTED=("${ALL_CASES[@]}")
+fi
+
+for name in "${SELECTED[@]}"; do
+    if declare -F "case_$name" > /dev/null; then
+        "case_$name"
+    else
+        FAILED=$((FAILED + 1))
+        printf 'FAIL: %s (no such case)\n' "$name"
+    fi
+done
+
+printf '%d passed, %d failed\n' "$PASSED" "$FAILED"
+[ "$FAILED" -eq 0 ]

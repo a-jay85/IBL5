@@ -737,7 +737,7 @@ jobs:
             --spots=ibl5/vr-gallery/changed/spots.json \
             --head-sha="$VRCTX_HEAD_SHA"
 
-      # Manual-row pictures beside the Manual Testing rows (ADR-0126, ADR-0181).
+      # Manual-row pictures beside the Manual Testing rows (ADR-0126, ADR-0181, ADR-0334).
       # Runs after the per-SHA deploy, so the images it links are already published.
       # The rows file exists only when the extract step ran, so a label run skips it.
       - name: Splice manual-row screenshots into PR body

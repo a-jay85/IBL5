@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""bin/check-missing-style: fail when a PR adds a CSS class name in PHP that has no style.
+
+Reads the class="..." names a diff adds under ibl5/classes/**/*.php and asks whether
+the built Tailwind stylesheet holds a selector for each one. A name that a runtime JS
+file references counts as a JS hook and passes. A name already present in a base
+class="..." attribute is a legacy class and passes.
+
+Usage: bin/check-missing-style --base=<ref> [--head=<ref>] [--css=<path>]
+
+Exit codes: 0 pass, 1 missing styles, 2 usage, 3 fail-closed.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+PATHSPEC = ":(glob)ibl5/classes/**/*.php"
+DEFAULT_CSS_REL = os.path.join("ibl5", "themes", "IBL", "style", "style.css")
+BUILD_HINT = (
+    "(cd ibl5 && bunx @tailwindcss/cli -i design/input.css "
+    "-o themes/IBL/style/style.css)"
+)
+MIN_SELECTORS = 50
+
+CLASS_ATTR_RE = re.compile(r"""(?<![\w-])class=\\?(["'])(.*?)\\?\1""")
+SKIP_CHARS = set("${}'\"\\()=<>")
+SELECTOR_RE = re.compile(r"\.((?:\\.|[A-Za-z0-9_-])+)")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+JS_EXTS = (".js", ".mjs", ".ts")
+
+
+def fail_closed(message):
+    print("FAIL-CLOSED: " + message, file=sys.stderr)
+    sys.exit(3)
+
+
+def git(toplevel, *args):
+    return subprocess.run(
+        ["git", "-C", toplevel, "-c", "core.quotepath=off", *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+
+
+def extract_names(line):
+    """Return the static class names in the class="..." attributes on one line."""
+    names = []
+    for match in CLASS_ATTR_RE.finditer(line):
+        for token in match.group(2).split():
+            if any(ch in SKIP_CHARS for ch in token):
+                continue
+            if token.endswith("-") or token.endswith("_"):
+                continue
+            names.append(token)
+    return names
+
+
+def added_names(diff_text):
+    """Yield (name, path, line_number) for each name on a + line of the diff."""
+    found = []
+    path = None
+    in_hunk = False
+    new_line = 0
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            in_hunk = False
+            path = None
+            continue
+        if not in_hunk:
+            if raw.startswith("+++ "):
+                target = raw[4:]
+                path = target[2:] if target.startswith("b/") else None
+                continue
+        hunk = HUNK_RE.match(raw)
+        if hunk:
+            in_hunk = True
+            new_line = int(hunk.group(1))
+            continue
+        if not in_hunk or path is None:
+            continue
+        if raw.startswith("+"):
+            seen = set()
+            for name in extract_names(raw[1:]):
+                if name not in seen:
+                    seen.add(name)
+                    found.append((name, path, new_line))
+            new_line += 1
+    return found
+
+
+def read_selectors(css_path):
+    try:
+        with open(css_path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        fail_closed(
+            "cannot read the built stylesheet %s. Build it with: %s"
+            % (css_path, BUILD_HINT)
+        )
+    selectors = {
+        re.sub(r"\\(.)", r"\1", tok) for tok in SELECTOR_RE.findall(text)
+    }
+    if len(selectors) < MIN_SELECTORS:
+        fail_closed(
+            "%s holds only %d class selectors, so it is not a built stylesheet"
+            % (css_path, len(selectors))
+        )
+    return selectors
+
+
+def js_corpus(toplevel):
+    root = os.path.join(toplevel, "ibl5")
+    chunks = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", "vendor")]
+        if os.path.abspath(dirpath) == os.path.abspath(root):
+            dirnames[:] = [d for d in dirnames if d not in ("tests", "themes")]
+        for filename in filenames:
+            if not filename.endswith(JS_EXTS):
+                continue
+            try:
+                with open(
+                    os.path.join(dirpath, filename), encoding="utf-8", errors="replace"
+                ) as handle:
+                    chunks.append(handle.read())
+            except OSError:
+                continue
+    return "\n".join(chunks)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="check-missing-style",
+        description="Fail when a PR adds PHP class names that have no selector.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--base", required=True, help="base ref of the PR")
+    parser.add_argument("--head", default="HEAD", help="head ref (default HEAD)")
+    parser.add_argument("--css", default=None, help="built stylesheet path")
+    args = parser.parse_args()
+
+    top = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    if top.returncode != 0:
+        fail_closed("not inside a git repository")
+    toplevel = top.stdout.strip()
+    css_path = args.css or os.path.join(toplevel, DEFAULT_CSS_REL)
+
+    selectors = read_selectors(css_path)
+
+    merge_base = git(toplevel, "merge-base", args.base, args.head)
+    from_ref = merge_base.stdout.strip() if merge_base.returncode == 0 else ""
+    if not from_ref:
+        from_ref = args.base
+
+    diff = git(
+        toplevel,
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        from_ref,
+        args.head,
+        "--",
+        PATHSPEC,
+    )
+    if diff.returncode != 0:
+        fail_closed("cannot compute the diff from %s" % args.base)
+
+    added = added_names(diff.stdout)
+    if not added:
+        print("OK: 0 added class name(s) checked")
+        return 0
+
+    base_grep = git(toplevel, "grep", "-h", "-I", "-e", "class=", from_ref, "--", PATHSPEC)
+    if base_grep.returncode not in (0, 1):
+        fail_closed("cannot read the base classes from %s" % args.base)
+    base_names = set()
+    for line in base_grep.stdout.splitlines():
+        base_names.update(extract_names(line))
+
+    candidates = [item for item in added if item[0] not in base_names]
+    distinct = {name for name, _, _ in candidates}
+    unstyled = {name for name in distinct if name not in selectors}
+
+    missing = []
+    if unstyled:
+        corpus = js_corpus(toplevel)
+        for name in sorted(unstyled):
+            pattern = r"(?<![\w-])" + re.escape(name) + r"(?![\w-])"
+            if not re.search(pattern, corpus):
+                missing.append(name)
+
+    if not missing:
+        print("OK: %d added class name(s) checked" % len(distinct))
+        return 0
+
+    missing_set = set(missing)
+    rows = sorted(
+        {(path, line, name) for name, path, line in candidates if name in missing_set}
+    )
+    for path, line, name in rows:
+        print("MISSING STYLE: %s  %s:%d" % (name, path, line))
+    print(
+        "%d class name(s) added under ibl5/classes have no selector in %s. "
+        "Add a rule under ibl5/design/, or reference the class from runtime JS "
+        "(ibl5/jslib) if it is a JS hook. Use a data- attribute for a test-only hook."
+        % (len(missing_set), css_path)
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -47,6 +47,17 @@ class OffseasonChecklistServiceTest extends TestCase
         self::assertTrue($done['success']);
     }
 
+    public function testRunActionRoutesDraftPickRolloverToRolloverService(): void
+    {
+        $repository = $this->createMock(OffseasonRepository::class);
+        $repository->expects($this->never())->method('recordStepRun');
+
+        $result = $this->buildService($repository)->runAction('draft_pick_rollover', 2026, 'Playoffs', 'admin');
+
+        self::assertFalse($result['success']);
+        self::assertSame('Pick rollover runs only in the Draft or Free Agency phase.', $result['message']);
+    }
+
     public function testRunActionLogsEveryCallToAdminChannel(): void
     {
         $repository = self::createStub(OffseasonRepository::class);

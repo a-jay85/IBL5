@@ -294,6 +294,7 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(2091, $runs['test_step_a']['season_year']);
         self::assertSame('second_admin', $runs['test_step_a']['actor']);
         self::assertSame('newer run', $runs['test_step_a']['summary']);
+        self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $runs['test_step_a']['ran_at']);
         self::assertArrayHasKey('test_step_b', $runs);
         self::assertNull($runs['test_step_b']['actor']);
         self::assertSame('only run', $runs['test_step_b']['summary']);

@@ -7,6 +7,8 @@ namespace Tests\OffseasonChecklist;
 use OffseasonChecklist\OffseasonChecklistView;
 use OffseasonChecklist\OffseasonStep;
 use OffseasonChecklist\OffseasonStepRegistry;
+use PageLayout\PageLayout;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class OffseasonChecklistViewTest extends TestCase
@@ -72,5 +74,90 @@ final class OffseasonChecklistViewTest extends TestCase
         $output = $this->view->render([['step' => $step, 'status' => false, 'lastRun' => null]], null, true);
 
         $this->assertStringContainsString('<span class="offseason-step-last-run">Never</span>', $output);
+    }
+
+    /**
+     * @return array<string, array{?bool, string, string}>
+     */
+    public static function statusProvider(): array
+    {
+        return [
+            'done' => [true, 'done', 'Done'],
+            'pending' => [false, 'pending', 'Not done'],
+            'untracked' => [null, 'untracked', 'Not tracked'],
+        ];
+    }
+
+    #[DataProvider('statusProvider')]
+    public function testRendersStatusKeyAndText(?bool $status, string $key, string $text): void
+    {
+        $step = new OffseasonStep('champion_award', 'Award IBL Champion', 'action', null, null);
+
+        $output = $this->view->render([['step' => $step, 'status' => $status, 'lastRun' => null]], null, true);
+
+        $this->assertStringContainsString('<span class="offseason-step-status" data-status="' . $key . '">' . $text . '</span>', $output);
+    }
+
+    public function testLinkStepWithTargetRendersOpenLink(): void
+    {
+        $step = new OffseasonStep('draft', 'Run the draft', 'link', 'modules.php?name=Draft', null);
+
+        $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
+
+        $this->assertStringContainsString('<a href="modules.php?name=Draft">Open</a>', $output);
+        $this->assertStringNotContainsString('offseason-step-note', $output);
+    }
+
+    public function testLinkStepWithoutTargetRendersNote(): void
+    {
+        $step = new OffseasonStep('draft', 'Run the draft', 'link', null, null);
+
+        $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
+
+        $this->assertStringContainsString('<span class="offseason-step-note">Runs in the sim updater</span>', $output);
+        $this->assertStringNotContainsString('>Open</a>', $output);
+    }
+
+    public function testAutomaticStepWithTargetRendersNote(): void
+    {
+        $step = new OffseasonStep('division_champions', 'Division champions set', 'automatic', 'modules.php?name=Standings', null);
+
+        $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
+
+        $this->assertStringContainsString('<span class="offseason-step-note">Runs in the sim updater</span>', $output);
+        $this->assertStringNotContainsString('>Open</a>', $output);
+    }
+
+    public function testRendersFullHead(): void
+    {
+        $output = $this->view->render([], null, true);
+
+        $expected = "<head>\n"
+            . "    <meta charset=\"UTF-8\">\n"
+            . "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+            . "    <title>IBLv5 Offseason Checklist</title>\n"
+            . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
+            . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
+            . '    <script src="/ibl5/jslib/ui-actions.js?v='
+            . (string) filemtime(dirname(__DIR__, 2) . '/jslib/ui-actions.js')
+            . "\" defer></script>\n"
+            . "</head>\n";
+
+        $this->assertStringContainsString($expected, $output);
+    }
+
+    public function testNoFlashRendersNoAlert(): void
+    {
+        $output = $this->view->render([], null, true);
+
+        $this->assertStringNotContainsString('ibl-alert', $output);
+    }
+
+    public function testFlashMessageRendersAlert(): void
+    {
+        $output = $this->view->render([], 'Champion awarded', false);
+
+        $this->assertStringContainsString('<div class="ibl-alert ibl-alert--error">', $output);
+        $this->assertStringContainsString('<strong>Champion awarded</strong>', $output);
     }
 }

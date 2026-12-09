@@ -32,14 +32,14 @@ const DRAFT_CLASS_MAX_UPLOAD_BYTES = 1048576;
 const DRAFT_CLASS_PAGE_URL = '/ibl5/uploadDraftClass.php';
 
 /**
- * The 27 columns this importer writes, in CSV field order (shared-context decision #1).
+ * The 28 columns this importer writes, in CSV field order (shared-context decision #1).
  * `drafted` and `stamina` are deliberately absent — they take their DB defaults.
  */
 const DRAFT_CLASS_COLUMNS = [
     'name', 'pos', 'age', 'team',
     'fga', 'fgp', 'fta', 'ftp', 'r_3ga', 'r_3gp', 'orb', 'drb', 'ast', 'stl',
     'tvr', 'blk', 'oo', 'r_drive_off', 'po', 'r_trans_off', 'od', 'dd', 'pd', 'td',
-    'talent', 'skill', 'intangibles',
+    'talent', 'skill', 'intangibles', 'college',
 ];
 
 /**
@@ -59,7 +59,7 @@ const DRAFT_CLASS_COLUMN_SEPARATORS = [
 ];
 
 /** Columns bound as strings; every other column is bound as an integer. */
-const DRAFT_CLASS_STRING_COLUMNS = ['name', 'pos', 'team'];
+const DRAFT_CLASS_STRING_COLUMNS = ['name', 'pos', 'team', 'college'];
 
 /** @var 'form'|'preview'|'imported' $view */
 $view = 'form';
@@ -166,8 +166,9 @@ if ($method === 'POST' && $action === 'upload') {
             foreach (array_keys($bound) as $slot) {
                 $refs[] = &$bound[$slot];
             }
-            // 's' name, 's' pos, 'i' age, 's' team, then 'i' for fga…intangibles.
-            $stmt->bind_param('ssis' . str_repeat('i', count(DRAFT_CLASS_COLUMNS) - 4), ...$refs);
+            // Type per column comes from DRAFT_CLASS_STRING_COLUMNS.
+            $types = implode('', array_map(static fn (string $c): string => in_array($c, DRAFT_CLASS_STRING_COLUMNS, true) ? 's' : 'i', DRAFT_CLASS_COLUMNS));
+            $stmt->bind_param($types, ...$refs);
 
             foreach ($rows as $row) {
                 foreach (DRAFT_CLASS_COLUMNS as $slot => $column) {
@@ -183,6 +184,15 @@ if ($method === 'POST' && $action === 'upload') {
             $stmt->close();
 
             $mysqli_db->commit();
+            // Queue blank-college prospects for the off-site lookup. A queue
+            // failure must never report the committed import as failed.
+            try {
+                $season = new \Season\Season($mysqli_db);
+                (new \CollegeLookup\CollegeLookupRepository($mysqli_db))
+                    ->enqueueDraftClassMissingCollege($season->endingYear);
+            } catch (\Throwable $e) {
+                error_log('college lookup enqueue failed: ' . $e->getMessage());
+            }
             $importedCount = count($rows);
         } catch (Throwable $e) {
             $mysqli_db->rollback();

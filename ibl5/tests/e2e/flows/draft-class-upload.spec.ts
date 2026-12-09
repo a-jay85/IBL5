@@ -158,7 +158,7 @@ test.describe('uploadDraftClass.php', () => {
       '2ga', '2g%', 'fta', 'ft%', '3ga', '3g%',
       'orb', 'drb', 'ast', 'stl', 'tvr', 'blk',
       'oo', 'do', 'po', 'to', 'od', 'dd', 'pd', 'td',
-      'Tal', 'Skl', 'Int',
+      'Tal', 'Skl', 'Int', 'College',
     ]);
 
     // Column-group separators (csv-import.css) mirror the ratings table's
@@ -183,6 +183,24 @@ test.describe('uploadDraftClass.php', () => {
     await expect(weakBorder).toHaveCSS('border-right-color', 'rgb(229, 231, 235)'); // --gray-200
 
     await assertNoPhpErrors(page, 'on the draft class preview');
+  });
+
+  test('uploads a 28-field CSV and previews the College column', async ({
+    page,
+  }) => {
+    await page.goto(PAGE);
+    await page.locator('#draftClassFile').setInputFiles({
+      name: 'with-college.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(`${csvRow('College Prospect')},Duke\n`),
+    });
+
+    await expect(page.locator('.ibl-data-table thead th').last()).toHaveText('College');
+    await expect(
+      page.locator('.ibl-data-table tbody tr').first().locator('td').last(),
+    ).toHaveText('Duke');
+
+    await assertNoPhpErrors(page, 'on the 28-field preview');
   });
 
   test('choosing a non-.csv file is refused in the browser and never uploaded', async ({

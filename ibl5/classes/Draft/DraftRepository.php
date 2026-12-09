@@ -136,26 +136,27 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
         $talent = $draftClassPlayer['talent'];
         $skill = $draftClassPlayer['skill'];
         $intangibles = $draftClassPlayer['intangibles'];
+        $college = (string) ($draftClassPlayer['college'] ?? '');
 
         // Insert new player into `ibl_plr`
         $affected = $this->execute(
             "INSERT INTO `ibl_plr` (
                 pid, name, age, teamid, pos,
                 stamina, oo, od, po, r_trans_off, r_drive_off, dd, pd, td,
-                talent, skill, intangibles,
+                talent, skill, intangibles, college,
                 dc_can_play_in_game, bird, exp, cy, cyt, retired,
                 draftedby, draftedbycurrentname, draftyear, draftround, draftpickno
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?,
+                ?, ?, ?, ?,
                 1, 0, 0, 0, 0, 0,
                 ?, ?, ?, ?, ?
             )",
-            "isiisiiiiiiiiiiiissiii",
+            "isiisiiiiiiiiiiiisssiii",
             $pid, $name, $age, $teamId, $pos,
             $sta, $oo, $od, $po, $to, $do, $dd, $pd, $td,
-            $talent, $skill, $intangibles,
+            $talent, $skill, $intangibles, $college,
             $teamName, $teamName, $draftYear, $draftRound, $draftPick
         );
 

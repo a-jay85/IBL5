@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace DraftClassImport;
 
+use CollegeLookup\SuggestionValidator;
+
 final class DraftClassCsvParser
 {
     /**
@@ -39,6 +41,7 @@ final class DraftClassCsvParser
         25 => 'talent',
         26 => 'skill',
         27 => 'intangibles',
+        28 => 'college',
     ];
 
     /**
@@ -83,6 +86,7 @@ final class DraftClassCsvParser
         'talent' => 'Tal',
         'skill' => 'Skl',
         'intangibles' => 'Int',
+        'college' => 'College',
     ];
 
     /** @var list<string> */
@@ -238,19 +242,21 @@ final class DraftClassCsvParser
             return ['row' => null, 'errors' => $errors];
         }
 
-        // Extra-column check: any field at 1-based index >= 28 must be blank.
-        for ($i = 28; $i <= $count; $i++) {
+        // Extra-column check: field 28 is the optional college; any field at
+        // 1-based index >= 29 must be blank.
+        for ($i = 29; $i <= $count; $i++) {
             $value = trim($record[$i - 1] ?? '');
             if ($value !== '') {
                 $errors[] = "Line {$lineNumber}, field {$i} contains '{$value}'. "
-                    . 'This importer reads only the first 27 columns — your export '
+                    . 'This importer reads only the first 28 columns — your export '
                     . 'format may have changed. Send the file to A-Jay before retrying.';
                 // Report only the first non-blank extra column.
                 break;
             }
         }
 
-        // Build a raw string map for the first 27 columns (cast null to '').
+        // Build a raw string map for the first 28 columns (cast null to ''); a
+        // 27-field row has no field 28, so its college is ''.
         /** @var array<string, string> $rawRow */
         $rawRow = [];
         foreach (self::COLUMNS as $index => $column) {
@@ -280,6 +286,7 @@ final class DraftClassCsvParser
             $column       = self::COLUMNS[$fieldIndex];
             $row[$column] = (int) trim($rawRow[$column]);
         }
+        $row['college'] = trim($rawRow['college']);
 
         return ['row' => $row, 'errors' => $errors];
     }
@@ -372,6 +379,13 @@ final class DraftClassCsvParser
                 null,
                 null
             ));
+        }
+
+        // Field 28: college is optional; a non-empty value must pass the shared rule.
+        $college = trim((string) ($row['college'] ?? ''));
+        if ($college !== '' && !SuggestionValidator::isValidCollege($college)) {
+            $errors[] = "Row {$lineNumber}: college must be 40 characters or fewer "
+                . "using letters, digits, spaces and . , ' & ( ) -";
         }
 
         return $errors;

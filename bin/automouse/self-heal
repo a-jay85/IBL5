@@ -18,6 +18,9 @@
 # (PPID 1, argv bin/automouse/run, direct `sleep 60` child, no live heartbeat
 # file names it).
 #
+# Also removes .heartbeat-<pid>-* and .cmdpid-<pid>-* files whose run pid is
+# dead (left behind when a run is SIGKILLed).
+#
 # Merged sweep: a skipped/ plan whose branch has a MERGED PR shipped by hand
 # after automouse gave up on it. It moves to done/ whatever the skip reason.
 # A gh error or no merged PR leaves it in skipped/.
@@ -34,6 +37,7 @@ Also reaps orphan skipped-dir entries whose plan file has left ~/claude-plans/.
 Also reaps heartbeat-watcher subshells orphaned by a killed bin/automouse/run
 (PPID 1, argv bin/automouse/run, direct `sleep 60` child, no live heartbeat file
 names it).
+Also removes .heartbeat-* and .cmdpid-* files whose run pid is dead.
 Also moves a skipped plan to done/ when its branch has a merged PR.
 
 Options:
@@ -225,8 +229,38 @@ merged_pr_url() {
     return 1
 }
 
+# Remove .heartbeat-<pid>-<label> and .cmdpid-<pid>-<label> files whose run pid
+# is gone. bin/automouse/run deletes its own on exit, but a SIGKILL skips that,
+# and bin/fleet-status then counts each leftover .heartbeat-* file (never a
+# .cmdpid-* file) in its "stale heartbeat file(s)" note. Only a pid
+# that kill -0 reports dead counts. A live pid keeps its files even when the
+# number was reused, because deleting a live run's heartbeat confuses its
+# stall watcher. Runs after sweep_orphan_watchers, which reads these files.
+sweep_dead_run_files() {
+    local f n removed=0
+    for f in "$NIGHTLY_DIR"/.heartbeat-* "$NIGHTLY_DIR"/.cmdpid-*; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"; n="${n#.heartbeat-}"; n="${n#.cmdpid-}"; n="${n%%-*}"
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        kill -0 "$n" 2>/dev/null && continue
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "would remove dead-run file: ${f##*/} (pid $n gone)"
+        else
+            rm -f -- "$f"
+            echo "removed dead-run file: ${f##*/} (pid $n gone)"
+        fi
+        removed=$((removed + 1))
+    done
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo "self-heal: $removed dead-run heartbeat/cmdpid file(s) would be removed."
+    else
+        echo "self-heal: $removed dead-run heartbeat/cmdpid file(s) removed."
+    fi
+}
+
 scan_depends_holds
 sweep_orphan_watchers
+sweep_dead_run_files
 
 if ! ls "$SKIPPED_DIR"/*.md >/dev/null 2>&1; then
     echo "self-heal: skipped/ is empty — nothing else to recover."

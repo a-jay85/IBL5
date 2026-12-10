@@ -93,6 +93,12 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $stmt->execute();
         $stmt->close();
 
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET bird = 3 WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $stmt->close();
+
         // Drop to waivers first
         $this->repo->dropPlayerToWaivers($pid, 1, $this->seasonStub(), 1700000000);
 
@@ -121,7 +127,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
         self::assertSame(2, $row['teamid']);
         self::assertSame(800, $row['ordinal']);
         self::assertSame(0, $row['droptime']);
-        self::assertSame(0, $row['bird']);
+        // Bird years kept with the contract
+        self::assertSame(3, $row['bird']);
         // Contract fields preserved
         self::assertSame(1, $row['cy']);
         self::assertSame(3, $row['cyt']);

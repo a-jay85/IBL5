@@ -80,7 +80,7 @@ class WaiversProcessorIntegrationTest extends DatabaseTestCase
             'salary_yr1' => 0,
             'salary_yr2' => 0,
             'exp' => 5,
-            'bird' => 0,
+            'bird' => 3,
             'ordinal' => 1000,
             'droptime' => 1000000,
         ]);
@@ -171,7 +171,7 @@ class WaiversProcessorIntegrationTest extends DatabaseTestCase
         $this->assertSame(1, $player['teamid']);
         $this->assertSame(800, $player['ordinal']);
         $this->assertSame(0, $player['droptime']);
-        $this->assertSame(0, $player['bird']);
+        $this->assertSame(2, $player['bird']);
         $this->assertSame(1, $player['cy']);
         $this->assertSame(3, $player['cyt']);
         $this->assertSame(500, $player['salary_yr1']);

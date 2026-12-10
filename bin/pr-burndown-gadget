@@ -52,6 +52,7 @@ UNKNOWN = object()  # a field whose fetch failed
 
 SHA_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 READY_RE = re.compile(r"^READY\b")
+NOT_READY_RE = re.compile(r"^NOT READY\b")
 VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
@@ -67,8 +68,8 @@ MD_LINK_TARGET_RE = re.compile(r"\]\(https://(?:github\.com/a-jay85/IBL5/pull/\d
                                r"|a-jay85\.github\.io/IBL5/[^\s()]*)\)")
 PR_URL = "https://github.com/a-jay85/IBL5/pull/{}"
 
-ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you", "title", "why_next", "call", "notes",
-              "does", "undo", "risks", "options", "recommend", "screenshots"}
+ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you", "not_ready_needs_you",
+              "title", "why_next", "call", "notes", "does", "undo", "risks", "options", "recommend", "screenshots"}
 NOTE_KEYS = {"tests", "comments", "bot_review", "easy_undo"}
 REQUIRED_WHEN_CALL = ("title", "call", "does", "undo", "options", "recommend")
 FLAGS = ("--judgment", "--out", "--format")
@@ -136,6 +137,7 @@ class Row:
     any_unknown: bool
     hidden: bool = False
     ui_diff: bool = False  # the owner still has to look at the page
+    left_to_bot: bool = False  # the bot review said NOT READY, so the bot fixes it first
 
 
 def die(message: str) -> None:
@@ -239,8 +241,11 @@ def check_entry_fields(entry: dict, where: str) -> None:
             check_text(entry[key], f"{where}.{key}")
     if "why_next" in entry:
         check_text(entry["why_next"], f"{where}.why_next", allow_empty=True)
-    if "conflict_needs_you" in entry and type(entry["conflict_needs_you"]) is not bool:
-        bad(f"{where}.conflict_needs_you", "must be true or false")
+    for key in ("conflict_needs_you", "not_ready_needs_you"):
+        if key in entry and type(entry[key]) is not bool:
+            bad(f"{where}.{key}", "must be true or false")
+    if entry.get("not_ready_needs_you") and not entry.get("owner_call"):
+        bad(f"{where}.not_ready_needs_you", "needs owner_call: true, or the card stays hidden")
     if "does" in entry:
         check_list(entry["does"], f"{where}.does")
         for i, item in enumerate(entry["does"]):
@@ -481,9 +486,19 @@ def is_hidden(row) -> bool:
     # in the footer instead, so the owner never decides on a guess.
     if row.any_unknown:
         return True
+    if row.left_to_bot:
+        return True
     if row.held_only:
         return False
     return not row.owner_call
+
+
+def needs_bot_fix(values: dict, entry: dict) -> bool:
+    """True when the bot review said NOT READY. The bot fixes that PR first, so the
+    owner gets no card unless the judgment says only the owner can unblock it."""
+    verdict = values.get("verdict")
+    not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
+    return not_ready and not entry.get("not_ready_needs_you", False)
 
 
 def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
@@ -530,7 +545,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         or (isinstance(head_value, str) and head is None)
         or any(cell.unknown for cell in cells.values())
     )
-    if not any_unknown:  # a card with an unread field is dropped, so nothing to refuse
+    # A card that is unread or left to the bot never shows, so there is nothing to refuse.
+    if not any_unknown and not needs_bot_fix(values, entry):
         check_entry_against_card(entry, values, f"prs[number={number}]")
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(
@@ -541,6 +557,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         conflict_needs_you=entry.get("conflict_needs_you", False),
         live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
     )
+    row.left_to_bot = needs_bot_fix(row.values, row.entry)
     row.hidden = is_hidden(row)
     return row
 
@@ -693,6 +710,10 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
     if hidden_count:
         noun = "PR" if hidden_count == 1 else "PRs"
         lines.append(("hidden-count", f"The bot is handling {hidden_count} more {noun}."))
+    not_ready = [f"#{r.number}" for r in rows if r.left_to_bot and not r.any_unknown]
+    if not_ready:
+        lines.append(("note", f"The bot review said NOT READY on {', '.join(not_ready)}, "
+                              "so the bot fixes it first."))
     if unread:
         lines.append(("note", f"Could not read the live state of {', '.join(unread)}, "
                               "so no card was made. The next run tries again."))

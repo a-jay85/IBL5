@@ -369,6 +369,8 @@ def test_origin_entrypoint(tmp_path):
 
 
 def test_t3_origin_from_db(tmp_path):
+    """Labels name createdBy/creationSource: user/web and user/server count as the owner;
+    agent/server, agent/mcp and user/web rows with a machine key do not."""
     home, cwd = _dirs(tmp_path)
     long_owner = "please make the outcome bot judge plan-blind work too"
     db = _t3_db(tmp_path / "t3.sqlite", [
@@ -522,6 +524,7 @@ def test_auto_saved_session(tmp_path):
 
 
 def test_auto_two_sessions_owner_only(tmp_path):
+    """Both sessions are read: `(firing,)` alone would lose the saved session's turns."""
     home, _ = _dirs(tmp_path)
     _, wt = _repo(tmp_path)
     _mark(wt, SID2)
@@ -544,6 +547,7 @@ def test_auto_two_sessions_owner_only(tmp_path):
 
 
 def test_auto_no_saved_session_uses_firing(tmp_path):
+    """The firing session is read too: `(saved,)` alone would find no session here."""
     home, _ = _dirs(tmp_path)
     _, wt = _repo(tmp_path)
     _write_session(home, [_user("please fix it")])

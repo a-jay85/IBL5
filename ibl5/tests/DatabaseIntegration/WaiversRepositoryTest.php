@@ -44,6 +44,27 @@ class WaiversRepositoryTest extends DatabaseTestCase
         self::assertSame($timestamp, $row['droptime']);
     }
 
+    public function testDropPlayerToWaiversClearsFaSigningFlag(): void
+    {
+        $this->db->query("UPDATE ibl_plr SET fa_signing_flag = 1 WHERE pid = 1");
+
+        $result = $this->repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), 1700000000);
+
+        self::assertTrue($result);
+
+        $stmt = $this->db->prepare("SELECT ordinal, fa_signing_flag FROM ibl_plr WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $pid = 1;
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertSame(1000, $row['ordinal']);
+        self::assertSame(0, $row['fa_signing_flag']);
+    }
+
     public function testDropPlayerToWaiversReturnsFalseForUnknownPlayer(): void
     {
         $result = $this->repo->dropPlayerToWaivers(99999, 1, $this->seasonStub(), time());
@@ -93,6 +114,12 @@ class WaiversRepositoryTest extends DatabaseTestCase
         $stmt->execute();
         $stmt->close();
 
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET bird = 3 WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $stmt->close();
+
         // Drop to waivers first
         $this->repo->dropPlayerToWaivers($pid, 1, $this->seasonStub(), 1700000000);
 
@@ -121,7 +148,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
         self::assertSame(2, $row['teamid']);
         self::assertSame(800, $row['ordinal']);
         self::assertSame(0, $row['droptime']);
-        self::assertSame(0, $row['bird']);
+        // Bird years kept with the contract
+        self::assertSame(3, $row['bird']);
         // Contract fields preserved
         self::assertSame(1, $row['cy']);
         self::assertSame(3, $row['cyt']);

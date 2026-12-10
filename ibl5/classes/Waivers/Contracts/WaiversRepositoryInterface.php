@@ -62,6 +62,7 @@ interface WaiversRepositoryInterface
      * - Sets `ordinal` = 1000 (waiver pool status)
      * - Sets `droptime` = provided timestamp
      * - Sets `dc_teamid` = NULL (the dropping team's depth chart no longer applies)
+     * - Sets `fa_signing_flag` = 0 (a waived player is no longer a fresh FA signing)
      * - Updates ibl_plr table
      * 
      * **Behaviors:**
@@ -90,11 +91,11 @@ interface WaiversRepositoryInterface
      * 
      * **Database Changes:**
      * - Sets `ordinal` = 800 (bench player status)
-     * - Sets `bird` = 0 (resets Bird rights on waiver claim)
      * - Sets `teamid` to new team
      * - Sets `droptime` = 0 (clears waiver status)
      * - Sets `dc_teamid` = NULL (the claiming team has not submitted a chart for this player)
-     * - If no existing contract: sets cy=0, cyt=1, salary_yr1=salary, salary_yr2-6=0
+     * - If no existing contract: sets `bird` = 0, cy=0, cyt=1, salary_yr1=salary, salary_yr2-6=0
+     * - If existing contract: leaves `bird` and the contract fields unchanged
      * 
      * **Behaviors:**
      * - Escapes team name for SQL safety

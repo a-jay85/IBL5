@@ -91,7 +91,8 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
         $query = "UPDATE `ibl_plr`
                   SET `ordinal` = '1000',
                       `droptime` = ?,
-                      `dc_teamid` = NULL
+                      `dc_teamid` = NULL,
+                      `fa_signing_flag` = 0
                   WHERE `pid` = ? AND " . $this->dropEligibilityPredicate($season) . "
                   LIMIT 1";
         
@@ -124,9 +125,9 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
                           WHERE `pid` = ? AND " . $this->signEligibilityPredicate($season) . " LIMIT 1";
                 $affectedRows = $this->execute($query, 'iii', $salary, $teamid, $playerID);
             } else {
-                // Keep existing contract
+                // Keep existing contract and Bird years (like a trade)
                 $query = "UPDATE `ibl_plr`
-                          SET `ordinal` = '800', `bird` = 0, `teamid` = ?,
+                          SET `ordinal` = '800', `teamid` = ?,
                               `droptime` = 0, `dc_teamid` = NULL
                           WHERE `pid` = ? AND " . $this->signEligibilityPredicate($season) . " LIMIT 1";
                 $affectedRows = $this->execute($query, 'ii', $teamid, $playerID);

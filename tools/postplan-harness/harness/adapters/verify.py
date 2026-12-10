@@ -105,7 +105,7 @@ class LiveVerify:
 
         def _go() -> TrackResult:
             rc1, o1 = self._run("make -C engine fmt-check 2>&1", self.worktree)
-            rc2, o2 = self._run("make -C engine cover 2>&1", self.worktree)
+            rc2, o2 = self._run("make -C engine test 2>&1", self.worktree)
             return TrackResult("go", "pass" if rc1 == 0 and rc2 == 0 else "fail", o1 + o2)
 
         jobs: dict[str, Callable[[], TrackResult]] = {}

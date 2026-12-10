@@ -70,7 +70,7 @@ engine_checks() {
     (
         cd "$WT"
         (cd engine && go build ./... && test -z "$(gofmt -l .)" && go vet ./...) \
-            && make -C engine lint cover
+            && make -C engine lint test
     )
 }
 

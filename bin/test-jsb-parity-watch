@@ -1249,7 +1249,7 @@ case_port_local_engine_checks_exit_codes() {
     port_sandbox port_engine
     run_port --engine-checks "--wt=$S/wt"
     rc_is "checks pass: exit 0" 0
-    h_contains "make ran lint cover" "$(slurp "$S/calls.log")" "make -C engine lint cover"
+    h_contains "make ran lint test" "$(slurp "$S/calls.log")" "make -C engine lint test"
     : > "$S/fix/make-fail"
     run_port --engine-checks "--wt=$S/wt"
     rc_is "make fails: exit 1" 1

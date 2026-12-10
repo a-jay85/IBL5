@@ -16,7 +16,7 @@ from harness.state import Classification
 PHPUNIT = "vendor/bin/phpunit --no-progress"
 PHPSTAN = "composer run analyse -- --no-progress"
 GO_FMT = "make -C engine fmt-check"
-GO_COVER = "make -C engine cover"
+GO_TEST = "make -C engine test"
 SHELLCHECK = "bin/lib/shell-scripts.sh --full"
 
 NAMES = ["phpunit", "phpstan", "go", "shellcheck", "e2e"]
@@ -63,14 +63,14 @@ def test_live_all_tracks_pass_in_fixed_order():
     assert [t.status for t in tracks] == ["ci", "pass", "pass", "ci", "unavailable"]
     cwd_by_prefix = {}
     for cmd, cwd in fake.calls:
-        for prefix in (PHPUNIT, PHPSTAN, GO_FMT, GO_COVER, SHELLCHECK):
+        for prefix in (PHPUNIT, PHPSTAN, GO_FMT, GO_TEST, SHELLCHECK):
             if cmd.startswith(prefix):
                 cwd_by_prefix[prefix] = cwd
     assert PHPUNIT not in cwd_by_prefix
     assert SHELLCHECK not in cwd_by_prefix
     assert cwd_by_prefix[PHPSTAN] == "/wt/ibl5"
     assert cwd_by_prefix[GO_FMT] == "/wt"
-    assert cwd_by_prefix[GO_COVER] == "/wt"
+    assert cwd_by_prefix[GO_TEST] == "/wt"
 
 
 def test_live_nonzero_rc_fails_only_that_track():
@@ -80,7 +80,7 @@ def test_live_nonzero_rc_fails_only_that_track():
                                "shellcheck": "ci", "e2e": "unavailable"}
 
 
-@pytest.mark.parametrize("failing", [GO_FMT, GO_COVER])
+@pytest.mark.parametrize("failing", [GO_FMT, GO_TEST])
 def test_live_go_fails_when_either_make_step_fails(failing):
     fake = FakeRunner({failing: (1, "bad")})
     tracks = LiveVerify("/wt", run_cmd=fake).run(_all_flags())
@@ -230,7 +230,7 @@ def test_live_tracks_overlap_in_time():
 
 
 def test_live_concurrent_preserves_submission_order():
-    delays = {PHPUNIT: 0.3, PHPSTAN: 0.2, GO_FMT: 0.1, GO_COVER: 0.0, SHELLCHECK: 0.0}
+    delays = {PHPUNIT: 0.3, PHPSTAN: 0.2, GO_FMT: 0.1, GO_TEST: 0.0, SHELLCHECK: 0.0}
 
     def runner(cmd, cwd):
         for prefix, delay in delays.items():

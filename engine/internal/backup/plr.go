@@ -118,6 +118,7 @@ const (
 	// Σ player-GP) is the WRONG divisor and yields a degenerate over-shrink, which is
 	// why the per-player accumulation — not the team-summary row — is the faithful source.
 	offSeasonGP  = 148 // width 4 — season games played (Σ over a team = the rate divisor)
+	offSeasonMIN = 152 // width 4 — season minutes
 	offSeasonDRB = 184 // width 4 — season defensive rebounds
 	offSeasonAST = 188 // width 4 — season assists
 
@@ -139,6 +140,11 @@ const (
 	offTalent      = 268 // width 2
 	offSkill       = 270 // width 2
 	offIntangibles = 272 // width 2
+	// Record +0x5E0, +0x5E8 and +0x5E4. The post-game confidence step reads
+	// all three.
+	offLoyalty     = 276 // width 2
+	offPlayingTime = 278 // width 2
+	offWinner      = 280 // width 2
 
 	// Confidence and conditioning, record +0x14 and +0x18. FUN_004cfa50's
 	// season projection reads both (seasoncomposites.go projectSeasonLine).
@@ -258,6 +264,7 @@ type PlrPlayer struct {
 	// Distinct from the static RealLife* block: these are the cumulative season
 	// tallies (the 144-207 region), the divisor being season GP, not minutes.
 	SeasonGP  int
+	SeasonMIN int
 	SeasonDRB int
 	SeasonAST int
 
@@ -265,6 +272,12 @@ type PlrPlayer struct {
 	// (projectSeasonLine). toBundlePlayer uses them for DE8.
 	Confidence   int
 	Conditioning int
+
+	// What the player wants from a team, 1 to 5. The post-game confidence step
+	// reads them.
+	Loyalty     int
+	PlayingTime int
+	Winner      int
 
 	// Main ratings (0-99).
 	RatingFGA int
@@ -355,8 +368,9 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 			{&p.RealLifeTVR, offRealLifeTVR, 4},
 			{&p.RealLifeBLK, offRealLifeBLK, 4},
 			{&p.RealLifePF, offRealLifePF, 4},
-			{&p.SeasonGP, offSeasonGP, 4}, {&p.SeasonDRB, offSeasonDRB, 4},
+			{&p.SeasonGP, offSeasonGP, 4}, {&p.SeasonMIN, offSeasonMIN, 4}, {&p.SeasonDRB, offSeasonDRB, 4},
 			{&p.SeasonAST, offSeasonAST, 4},
+			{&p.Loyalty, offLoyalty, 2}, {&p.PlayingTime, offPlayingTime, 2}, {&p.Winner, offWinner, 2},
 			{&p.Confidence, offConfidence, 2}, {&p.Conditioning, offConditioning, 3},
 			{&p.RatingFGA, offRating2GA, 3}, {&p.RatingFGP, offRating2GP, 3},
 			{&p.RatingFTA, offRatingFTA, 3}, {&p.RatingFTP, offRatingFTP, 3},

@@ -145,15 +145,34 @@ func confidencePass(rows [confidenceSlots]confidencePlayer, g confidenceGame, r 
 	return out
 }
 
-// ConfidencePassDraws is the number of draws ConfidencePass takes: two for each
-// row.
+// ConfidencePassDraws is the number of draws ConfidencePass takes on empty rows:
+// two for each row.
 const ConfidencePassDraws = 2 * confidenceSlots
 
+// confidenceSeasonGames is the season length JSB's step reads. Every pl-0044
+// record holds it.
+const confidenceSeasonGames = 82
+
+// ConfidenceRow is one player's row in ConfidencePass.
+type ConfidenceRow = confidencePlayer
+
 // ConfidencePass runs confidencePass once on r at the end of a replayed game,
-// right after HomeGatePass. The engine keeps no season line and does not carry
-// confidence between games, so it passes empty rows and discards the results.
-// An empty row takes two draws, as every row of the recorded week does. Only
-// cmd/jsbreplay calls it; the live game sim does not.
-func ConfidencePass(r *rng.RNG) {
-	confidencePass([confidenceSlots]confidencePlayer{}, confidenceGame{}, r)
+// right after HomeGatePass, and returns both teams' new confidence in row order.
+// The first team is JSB's slots 1 to 30. A slot past a team's last player, and
+// each of the four spare rows, is empty. Only cmd/jsbreplay calls it; the live
+// game sim does not.
+func ConfidencePass(first, second []ConfidenceRow, firstScore, secondScore int, r *rng.RNG) (firstAfter, secondAfter []int) {
+	var rows [confidenceSlots]confidencePlayer
+	first = first[:min(len(first), confidenceTeamSlots)]
+	second = second[:min(len(second), confidenceTeamSlots)]
+	copy(rows[:], first)
+	copy(rows[confidenceTeamSlots:], second)
+	out := confidencePass(rows, confidenceGame{FirstScore: firstScore, SecondScore: secondScore, SeasonGames: confidenceSeasonGames}, r)
+	for i := range first {
+		firstAfter = append(firstAfter, out[i].After)
+	}
+	for i := range second {
+		secondAfter = append(secondAfter, out[confidenceTeamSlots+i].After)
+	}
+	return firstAfter, secondAfter
 }

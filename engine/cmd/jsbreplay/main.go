@@ -224,8 +224,10 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return err
 	}
 	practice := newPractice(saved.Players, backup.PracticeRatings(players))
+	practice.confidence = newConfidence(players)
 	practice.restore(left)
 	left.sitOut(players)
+	practice.confidence.apply(players)
 	b, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
@@ -353,6 +355,8 @@ type practiceState struct {
 	Healed  int         `json:"healed"`
 	Games   map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
 	Ratings map[int]int `json:"ratings"` // injury rating by PID
+
+	Confidence map[int]confidenceLine `json:"confidence,omitempty"` // by PID
 }
 
 // sitOut gives each player the games he still has to miss, so a player hurt on
@@ -476,6 +480,8 @@ type practice struct {
 	players []bundle.Player
 	ratings map[int]int // injury rating by PID
 	healed  int         // games healed by the last run
+
+	confidence confidence // JSB's post-game confidence rows
 }
 
 func newPractice(players []bundle.Player, ratings map[int]int) *practice {
@@ -486,7 +492,7 @@ func newPractice(players []bundle.Player, ratings map[int]int) *practice {
 
 // state is what the next day needs from pr.
 func (pr *practice) state() practiceState {
-	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings}
+	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state()}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 {
 			st.Games[p.PID] = p.InjuryGames
@@ -499,6 +505,7 @@ func (pr *practice) state() practiceState {
 func (pr *practice) restore(st practiceState) {
 	pr.healed = st.Healed
 	maps.Copy(pr.ratings, st.Ratings)
+	pr.confidence.restore(st.Confidence)
 	for i := range pr.players {
 		if games, ok := st.Games[pr.players[i].PID]; ok {
 			pr.players[i].InjuryGames = games
@@ -542,6 +549,99 @@ func (pr *practice) run(heal int, r *rng.RNG) {
 	}
 }
 
+// confidenceLine is one player's confidence and season line.
+type confidenceLine struct {
+	Confidence int `json:"confidence"`
+	Games      int `json:"games"`
+	Minutes    int `json:"minutes"`
+}
+
+type confidencePlayer struct {
+	pid int
+	row sim.ConfidenceRow
+}
+
+// confidence holds what JSB's post-game confidence step reads, by team and in
+// JSB's roster order. JSB moves a player's confidence after each of his team's
+// games, and the next game's rates use the new one. Nil means no players.
+type confidence map[int][]confidencePlayer
+
+func newConfidence(players []backup.PlrPlayer) confidence {
+	sorted := slices.Clone(players)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Ordinal < sorted[j].Ordinal })
+	c := confidence{}
+	for _, p := range sorted {
+		if p.TeamID == 0 {
+			continue
+		}
+		c[p.TeamID] = append(c[p.TeamID], confidencePlayer{pid: p.PID, row: sim.ConfidenceRow{
+			Confidence: p.Confidence, Games: p.SeasonGP, Minutes: p.SeasonMIN,
+			BaseGames: p.RealLifeGP, BaseMinutes: p.RealLifeMIN,
+			ResultRating: p.Winner, Rating1: p.Intangibles, Rating2: p.Loyalty, Rating3: p.PlayingTime,
+		}})
+	}
+	return c
+}
+
+func (c confidence) state() map[int]confidenceLine {
+	st := map[int]confidenceLine{}
+	for _, team := range c {
+		for _, p := range team {
+			st[p.pid] = confidenceLine{p.row.Confidence, p.row.Games, p.row.Minutes}
+		}
+	}
+	return st
+}
+
+func (c confidence) restore(st map[int]confidenceLine) {
+	for _, team := range c {
+		for i := range team {
+			if l, ok := st[team[i].pid]; ok {
+				team[i].row.Confidence, team[i].row.Games, team[i].row.Minutes = l.Confidence, l.Games, l.Minutes
+			}
+		}
+	}
+}
+
+// apply gives each player the confidence the games before left him with.
+func (c confidence) apply(players []backup.PlrPlayer) {
+	st := c.state()
+	for i := range players {
+		if l, ok := st[players[i].PID]; ok {
+			players[i].Confidence = l.Confidence
+		}
+	}
+}
+
+// addGame adds one game to both teams' season lines and then runs JSB's
+// confidence step on them.
+func (c confidence) addGame(gr result.GameResult, r *rng.RNG) {
+	box := fromResult(gr, nil)
+	minutes := make(map[int]int, len(box.Players))
+	for _, l := range box.Players {
+		minutes[l.PID] = l.Min
+	}
+	rows := func(team []confidencePlayer) []sim.ConfidenceRow {
+		out := make([]sim.ConfidenceRow, len(team))
+		for i := range team {
+			if m := minutes[team[i].pid]; m > 0 {
+				team[i].row.Games++
+				team[i].row.Minutes += m
+			}
+			out[i] = team[i].row
+		}
+		return out
+	}
+	visitors, home := c[gr.VisitorTeamID], c[gr.HomeTeamID]
+	first, second := sim.ConfidencePass(rows(visitors), rows(home), box.VisitorScore, box.HomeScore, r)
+	for i, v := range first {
+		visitors[i].row.Confidence = v
+	}
+	for i, v := range second {
+		home[i].row.Confidence = v
+	}
+}
+
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
 // propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
@@ -579,8 +679,8 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	// The home team's ticket, box, club and parking sales come next.
 	sim.HomeGatePass(rep)
 	// Then JSB rolls every player's confidence.
-	sim.ConfidencePass(rep)
 	gr := res.Games[0]
+	pr.confidence.addGame(gr, rep)
 	pr.addGame(gr)
 	// The date's last game is followed by JSB's computer trades, and then by
 	// an injury roll for every healthy player.

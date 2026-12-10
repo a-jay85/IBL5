@@ -239,7 +239,7 @@ func TestTracePinnedPl0044ConfidencePass(t *testing.T) {
 		if err != nil {
 			t.Fatalf("game at record %d: replay: %v", g, err)
 		}
-		ConfidencePass(r)
+		ConfidencePass(nil, nil, 0, 0, r)
 		if err := checkPl0044Draws(r, draws); err != nil {
 			t.Fatalf("game at record %d: ConfidencePass: %v", g, err)
 		}

@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-07
+last_verified: 2026-12-09
 paths: "bin/automouse/**"
 ---
 
@@ -98,8 +98,9 @@ scans `skipped/`:
   handoff removed, whatever the skip reason. This catches a plan shipped by hand after automouse
   skipped it. The branch is the handoff's `branch`, else the slug. A `gh` error leaves it in `skipped/`.
 - **Orphan watchers.** Reap rules: `.claude/rules/automouse-workflow-detail.md` § Orphan watcher reaping.
+- **Dead-run files.** A `.heartbeat-<pid>-*` or `.cmdpid-<pid>-*` file whose pid is dead is deleted. A SIGKILLed run leaves these behind, and `bin/fleet-status` counts them as stale heartbeats. A live pid keeps its files.
 
-`--dry-run` previews all four without acting; the summary counts healed / still-stale / reaped / merged, and orphan watchers reaped / spared.
+`--dry-run` previews all five without acting; the summary counts healed / still-stale / reaped / merged, orphan watchers reaped / spared, and dead-run files removed.
 
 ## How It Works
 

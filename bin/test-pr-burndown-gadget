@@ -162,7 +162,7 @@ JUDGMENT="$TMP/judgment.json"
 write_judgment "$JUDGMENT" \
     "$(call_entry 4241 'Green fix' 'Merge it')" \
     "$(bot_entry 4242)" \
-    "$(call_entry 4243 'Column drop' 'Merge or hold' '"notes": {"easy_undo": "Drops a column"}')" \
+    "$(call_entry 4243 'Column drop' 'Merge or hold' '"not_ready_needs_you": true, "notes": {"easy_undo": "Drops a column"}')" \
     "$(bot_entry 4244)" \
     "$(bot_entry 4245)" \
     "$(bot_entry 4246)" \
@@ -310,6 +310,38 @@ case_not_ready_current_broken() {
     row="$(line_of pr 4243)" || return 1
     bot="$(cell c-bot "$row")" || return 1
     has '❌' "$bot" c-bot
+}
+
+# A NOT READY PR gets no card: the bot fixes it first, and the footer names it. It
+# holds for an owner_call entry (83) and for a held PR with no entry (84). The
+# not_ready_needs_you flag (85) shows the card, and a "none" verdict (86) still shows.
+case_not_ready_left_to_bot() {
+    local dir="$TMP/fix-notready" out="$TMP/out/notready.html" log doc n
+    mkdir -p "$dir"
+    for n in 83 84 85; do
+        write_card "$dir" "$n" title="Not ready $n" verdict='NOT READY — 1 finding (reviewed tree abc1234)'
+    done
+    write_card "$dir" 86 title='No verdict' verdict='none'
+    cat > "$dir/held.txt" <<'HELD'
+PR#  URL  TITLE  REASONS
+#84  https://github.com/a-jay85/IBL5/pull/84  Not ready 84  post-plan held: bad
+HELD
+    write_judgment "$TMP/notready.json" \
+        "$(call_entry 83 'Not ready' 'Merge it')" \
+        "$(call_entry 85 'Not ready' 'Redesign it' '"not_ready_needs_you": true')" \
+        "$(call_entry 86 'No verdict' 'Merge it')"
+    log="$(run_gadget "$dir" "$TMP/notready.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    for n in 83 84; do
+        lacks "id=\"pr-$n\"" "$doc" output || return 1
+    done
+    for n in 85 86; do
+        has "id=\"pr-$n\"" "$doc" output || return 1
+    done
+    has 'The bot review said NOT READY on #83, #84, so the bot fixes it first.' "$doc" output || return 1
+    has 'shown=2 hidden=2 fetch_failed=0' "$log" stdout || return 1
+    rejects_judgment notreadybool 'not_ready_needs_you: must be true or false' \
+        "$(call_entry 83 'Not ready' 'Merge it' '"not_ready_needs_you": 1')"
 }
 
 # No card without live state: an unread PR (a failed fetch, or a card with a
@@ -843,6 +875,7 @@ case_skill_doc_matches_gadget() {
 # --- run ------------------------------------------------------------------------
 
 CASES=(
+    not_ready_left_to_bot
     green_row_all_fine bot_handled_row_hidden hidden_count_line one_way_door_risky_note
     not_ready_current_broken fetch_failed_no_card fetch_failed_named_in_footer
     dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint

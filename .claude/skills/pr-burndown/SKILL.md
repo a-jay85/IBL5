@@ -7,7 +7,7 @@ last_verified: 2026-12-09
 # /pr-burndown
 
 Get stuck PRs moving with as few owner round-trips as possible. Background sessions fix
-every PR that is red, conflicted or has open review threads. The owner sees only the
+every PR that is red, conflicted, NOT READY or has open review threads. The owner sees only the
 decisions that are theirs, as a batch of cards.
 
 <user_request>
@@ -25,7 +25,8 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   checks gate it (`.claude/rules/auto-commit.md` § Merging). The `human-signoff` check
   holds a UI diff until the owner adds the `human-approved` label.
 - Fix without asking. Rebasing, fixing review findings and CI failures, regenerating
-  snapshots and golden fixtures, and writing tests the plan promised need no owner call.
+  snapshots and golden fixtures, writing tests the plan promised, and re-firing post-plan on a
+  NOT READY PR need no owner call.
   Step 4 runs them.
 - Ask the owner for everything else: a UI sign-off, a manual-test box, a design fork (the
   fix could go two ways), and a hold or a close. Never guess one of these.
@@ -101,11 +102,14 @@ the list or moves it down. Rank it as if it were clean.
 
 Then put each PR in one pile:
 
-- **Fix pile.** The PR is red, conflicted or has unresolved review threads. No chore needs
+- **Fix pile.** The PR is red, conflicted, has unresolved review threads, or its last
+  verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
   out only if the PR then still needs the owner. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
+  A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
+  new verdict (Step 4 § Re-fire post-plan on a NOT READY PR).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
   round cap in Step 4 becomes a design-fork card.
@@ -144,8 +148,9 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   diff its own changes against the head's. Otherwise route the why like the matching
   reason above.
 - `post-plan held: slim review found N important finding(s): <title>`. Read the finding in
-  the verdict comment. When the fix is clear, the fix pile covers it. When it needs a call,
-  give it a design-fork card.
+  the verdict comment. The fix pile covers it. When the finding asks for the owner's pick,
+  look for that pick first in the PR body's Owner request block, the PR comments and the
+  session that block names. Only a pick you can't find makes a design-fork card.
 - `post-plan held: slim review did not complete (<why>)`. The review never ran on this head.
   Confirm no post-plan run is live, then fire a fresh post-plan run in the PR's worktree
   (`bin/post-plan-now --auto`) for a new verdict. Make no card until it lands.
@@ -263,6 +268,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
+- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. Set `"not_ready_needs_you": true` to show its card anyway. Use it only when the PR hit the Step 4 round cap, or when its fix landed and Step 4 says to ask before the re-fire.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
 - Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
@@ -319,6 +325,23 @@ order:
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.
 
+### Re-fire post-plan on a NOT READY PR
+
+The fix changes the code, but the old NOT READY comment stays until post-plan runs again.
+Nothing else re-runs it: `bin/pr-cycle-tick` skips a PR whose checks are green. So when the
+`.result` of a NOT READY PR lands with no blocker, this session fires it, after the Step 6
+live-run check:
+
+```bash
+(cd <abs worktree path> && bin/post-plan-now --auto)
+```
+
+A finding the latest commits already fixed needs no job. Fire post-plan for it right away.
+
+A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
+door as advisory notes, so neither stops the arm. When the PR has either one, ask the owner
+before you fire. Set `not_ready_needs_you` on that card.
+
 ### Rebase only what the merge line can't fix
 
 Master takes a PR only when it is up to date with master. So when several PRs get rebased
@@ -336,8 +359,8 @@ check, and updates only that one (ADR-0081).
 - **Arm order.** The merge line goes by the time each PR was armed, oldest first, with
   `hotfix` PRs ahead. Arm in the Step 2 rank order, so they merge in that order.
 
-Count rounds per PR in this run. A round is one fix job. Stop after 2 rounds that still
-leave a red check or a new review finding. Don't start a third. Move the PR to a
+Count rounds per PR in this run. A round is one fix job with its re-fire. Stop after 2 rounds that still
+leave a red check, a new review finding or a NOT READY verdict. Don't start a third. Move the PR to a
 design-fork card that offers: close it, redesign the approach, or arm it with the open
 findings filed to the backlog. Count rounds by job. The reviewer gives each new edge case
 its own class name, so a count of bug classes never repeats.
@@ -447,13 +470,14 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
    write that in the .result and stop.
 5. Commit and push (force-with-lease after a rebase).
-6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict.
+6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The parent session re-fires post-plan on a NOT READY PR.
 7. <One of:>
    - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
      finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M",
      and resolve the thread. Master refuses any merge while a review thread is open
      (ci-gotchas.md § Conversation resolution). Then run `gh pr merge N --squash --auto`.
      Name any thread still open in the .result.
+   - NOT READY verdict: resolve each thread you fixed and do NOT arm.
    - Come back: save before/after screenshots at 1280 and 390 to $D/jobs/pN-*.png,
      and do NOT arm.
    If anything blocks, do not arm. Comment on the PR saying what blocks.
@@ -464,8 +488,8 @@ Then stop.
 Launch it from the PR's worktree with `run_in_background: true`:
 
 ```bash
-cd <abs worktree path> && claude -p "$(cat $D/jobs/pN.txt)" \
-  > $D/jobs/pN.log 2>&1; echo $? > $D/jobs/pN.rc
+(cd <abs worktree path> && claude -p "$(cat $D/jobs/pN.txt)" \
+  > $D/jobs/pN.log 2>&1; echo $? > $D/jobs/pN.rc)
 ```
 
 The job logs to `$D/jobs/pN.log` and writes its exit code to `$D/jobs/pN.rc`. T3 Code kills
@@ -497,6 +521,8 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
+- **A NOT READY PR.** Re-fire post-plan once its `.result` lands (Step 4). It detaches, so
+  nothing waits on it here.
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
   itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet still needs
   this session open.

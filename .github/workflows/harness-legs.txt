@@ -99,6 +99,7 @@
 1 bin/test-deleted-guards
 1 bin/test-sim-recap-ssh-gate
 1 bin/test-post-plan-now-untracked-only
+1 bin/test-post-plan-now-intent-capture
 1 bin/test-post-plan-now-conflict-refire-skip
 1 bin/test-automouse-escalation
 1 bin/test-merge-line-watch

@@ -1,4 +1,5 @@
 """The outcome run sits in the runner's re-callable Phase 6.7..6.5 unit (ADR-0336)."""
+import ast
 import json
 import os
 import sys
@@ -94,3 +95,25 @@ def test_second_head_overwrites_the_outcome_state(tmp_path, monkeypatch):
     assert heads == ["a" * 40, "b" * 40]
     state = json.loads((tmp_path / "state" / "wt.outcome.json").read_text())
     assert state["head"] == "b" * 40
+
+
+def test_runner_passes_plan_blind_to_outcome(tmp_path, monkeypatch):
+    _, src = _unit_source()
+    (call,) = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
+               and ast.unparse(n.func) == "outcome_run.runner_step"]
+    passed = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    assert passed["plan_found"] == "plan.found"
+    assert passed["branch"] == "res.slug"
+
+    _patch(monkeypatch, [])
+    seen = []
+
+    def fake_run(**kw):
+        seen.append((kw["plan_found"], kw["branch"]))
+        return outcome_run.OutcomeResult("Could not check", "r")
+    monkeypatch.setattr(outcome_run, "run", fake_run)
+    for kw in ({"plan_found": False, "branch": "t3/some-branch"}, {}):
+        outcome_run.runner_step(llm=None, gh=None, pr=7, head="a" * 40, body="b", files=BEHAVIOR,
+                                worktree=str(tmp_path), show_blob=lambda r: "", master_sha="m",
+                                state_dir=None, log=lambda m: None, **kw)
+    assert seen == [(False, "t3/some-branch"), (True, None)]

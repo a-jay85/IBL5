@@ -8,20 +8,35 @@ the file this script writes. The file sits outside the repo at
 Usage:
     bin/capture-intent [--session ID] [--branch NAME] --list
     bin/capture-intent [--session ID] [--branch NAME] I [I ...]
+    bin/capture-intent --auto --worktree PATH [--branch NAME]
 
---list prints one line per real user turn: <index>\t<timestamp>\t<first 100 chars>.
-Indices are 1-based over real user turns in file order.
+--list prints one line per turn the owner typed: <index>\t<timestamp>\t<first 100 chars>.
+Indices are 1-based over those turns in file order. Machine text, headless sessions and T3
+turns the T3 database does not mark as the owner's are left out.
+
+Picking turns from a second session adds them to the first session's picks.
+
+--auto copies every owner turn of the session that made the worktree and of the session
+firing now, including a message the owner typed while the agent was working. It keeps an
+existing valid intent file until the owner types a later message or the branch name is
+reused, and it writes nothing when neither session holds an owner turn.
 
 Exit codes: 0 ok; 2 usage or bad input; 3 transcript missing, ambiguous or unreadable;
-4 selection empty after stripping, or over the byte cap. Every non-zero exit prints one
-`capture-intent: <reason>` line to stderr and writes no file.
+4 selection empty after stripping, over the byte cap, or (--auto) no turn small enough to
+pick; 5 auto-capture refused: a source session worked on another branch or shows no work on
+this one, the owner turns are over the byte cap, or the owner wrote again after a hand pick;
+the message prints the pick commands. Every non-zero exit prints `capture-intent: <reason>` to stderr and writes
+no file.
 """
 import argparse
+import datetime
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -38,6 +53,9 @@ TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{
 # `/` or `.`, and the `..` check below keeps the path inside `_intent/`.
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
 CAP = 4000
+AUTO_REFUSE = 5
+WT_SESSION_FILE = "wt-new-session"  # in the worktree's git dir; bin/wt-new writes it
+THREAD_RE = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 
 
 class Fail(Exception):
@@ -57,9 +75,13 @@ def _parse(argv):
     p.add_argument("--session")
     p.add_argument("--branch")
     p.add_argument("--list", action="store_true")
+    p.add_argument("--auto", action="store_true")
+    p.add_argument("--worktree")
     p.add_argument("indices", nargs="*", type=int)
     args = p.parse_args(argv)
-    if not args.list and not args.indices:
+    if args.auto and (args.list or args.indices or not args.worktree):
+        raise Fail(2, "--auto takes --worktree and no --list or indices")
+    if not args.auto and not args.list and not args.indices:
         raise Fail(2, "give --list or one or more turn indices")
     return args
 
@@ -85,29 +107,150 @@ def _transcript(sid):
     return matches[0]
 
 
-def _is_real_turn(row):
-    if row.get("type") != "user":
-        return False
+MACHINE_TEXT_RE = re.compile(
+    r'^\s*(?:<task-notification>|<command-|<local-command|'
+    r'\[T3 Code: (?:scheduled task|the agent in T3 thread) "[^"]+" sent this)')
+_LIST_KINDS = ("text", "image")
+
+
+def _turn_text(row):
+    """(raw text, image count) for a user turn, or None when the content is not owner-shaped."""
     content = (row.get("message") or {}).get("content")
-    return isinstance(content, str) and not row.get("isMeta") and not row.get("isSidechain")
+    if isinstance(content, str):
+        return content, 0
+    if isinstance(content, list) and content and all(
+            isinstance(b, dict) and b.get("type") in _LIST_KINDS for b in content):
+        text = "\n\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text")
+        return text, sum(1 for b in content if b.get("type") == "image")
+    return None
 
 
-def _clean(raw):
-    """Strip complete wrapper blocks, then redact. Returns (text, stripped, redactions)."""
-    stripped = []
+def _is_real_turn(row):
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
+        return False
+    if row.get("isCompactSummary"):
+        return False
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "task-notification" or row.get("promptSource") == "system":
+        return False
+    got = _turn_text(row)
+    return got is not None and not MACHINE_TEXT_RE.search(WRAPPER_RE.sub("", got[0]))
+
+
+def _as_turn(row):
+    """`row`, or a user-shaped copy of it when it holds a message sent mid-run.
+
+    A message typed while the agent works can be stored only as a `queued_command`
+    attachment. Claude Code puts `isMeta` or a non-human `origin` on one a machine sent. The
+    copy still goes through every other owner check, the T3 database among them.
+    """
+    att = row.get("attachment")
+    if row.get("type") != "attachment" or not isinstance(att, dict):
+        return row
+    if att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+        return row
+    origin = att.get("origin") or {"kind": "human"}
+    if att.get("isMeta") or not isinstance(origin, dict) or origin.get("kind") != "human":
+        return row
+    return {**row, "type": "user", "promptSource": "typed",
+            "message": {"content": att.get("prompt")}}
+
+
+T3_DB_DEFAULT = "~/.t3/userdata/statev2.sqlite"
+_MACHINE_KEYS = ("scheduledTaskId", "senderThreadId", "notification", "delegatedCompletion")
+_NO_OWNER = (None, ())
+# T3 Code stores a reference as a link and an attachment beside the text. The transcript holds
+# the same reference as `[Kind: label; ref=<id>]` and each attachment as a trailing line.
+T3_LINK_RE = re.compile(r"\]\(t3-context://v1/[a-z-]+/([A-Za-z0-9_-]+)\)")
+T3_KIND_RE = re.compile(r"!?\[(?:[A-Z][A-Za-z ]{0,30}: )*")
+ATTACHED_RE = re.compile(
+    r'(?:\n+\[Attached (?:image|file) "[^\n]*" is saved at: [^\n]*\])+\s*\Z')
+MIN_HELD = 20  # shortest DB message that may claim a longer transcript turn
+
+
+def _t3_form(text):
+    """One spelling of `text` for matching a transcript turn to its database message."""
+    text = ATTACHED_RE.sub("", WRAPPER_RE.sub("", text).rstrip())
+    return T3_KIND_RE.sub("[", T3_LINK_RE.sub(r"; ref=\1]", text)).strip()
+
+
+def _t3_messages(sid):
+    """(app thread id, ((text, is_owner), ...)) for a T3 session; _NO_OWNER on any failure."""
+    path = os.environ.get("IBL5_T3_STATE_DB") or os.path.expanduser(T3_DB_DEFAULT)
+    try:
+        con = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True, timeout=1)
+        try:
+            hits = con.execute(
+                "SELECT json_extract(payload_json, '$.appThreadId') FROM "
+                "orchestration_v2_projection_provider_threads WHERE "
+                "json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?", (sid,)).fetchall()
+            if len(hits) != 1 or not hits[0][0]:
+                return _NO_OWNER
+            msgs = con.execute(
+                "SELECT payload_json FROM orchestration_v2_projection_messages "
+                "WHERE thread_id = ? AND role = 'user'", (hits[0][0],)).fetchall()
+        finally:
+            con.close()
+        out = []
+        for (pj,) in msgs:
+            p = json.loads(pj)
+            text = _t3_form(str(p.get("text") or ""))
+            if text:
+                out.append((text, p.get("createdBy") == "user"
+                            and not any(p.get(k) for k in _MACHINE_KEYS)))
+        return str(hits[0][0]), tuple(out)
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+        return _NO_OWNER
+
+
+def _owner_typed(row, raw, t3):
+    ep = row.get("entrypoint")
+    if ep == "cli":
+        return row.get("promptSource") == "typed"
+    if ep == "t3-code":
+        text = _t3_form(raw)
+        exact = [own for msg, own in t3[1] if msg == text]
+        if exact:
+            return all(exact)
+        # A short reply such as "go" must not claim a machine turn that merely contains it.
+        held = sorted((m for m in t3[1]
+                       if len(m[0]) >= MIN_HELD and m[0] in text
+                       and len(m[0]) * 10 >= len(text) * 9),
+                      key=lambda m: -len(m[0]))
+        return bool(held) and held[0][1]
+    return False  # sdk-cli, missing or unknown entrypoint: not owner-typed
+
+
+def _clean(turn):
+    """Strip complete wrapper blocks, then redact. Returns (text, stripped, redactions).
+
+    Image blocks never reach the text, so a turn that had some reports `image` as stripped.
+    """
+    raw, stripped = turn["raw"], []
     for m in WRAPPER_RE.finditer(raw):
         if m.group(1) not in stripped:
             stripped.append(m.group(1))
     text = WRAPPER_RE.sub("", raw)
+    if turn["row"].get("entrypoint") == "t3-code" and ATTACHED_RE.search(text):
+        text = ATTACHED_RE.sub("", text)  # its path names a file only this Mac has
+        stripped.append("attachment")
     if stripped:
         text = text.rstrip()
+    if turn["images"] > 0:
+        stripped.append("image")
     text, n_email = EMAIL_RE.subn("[REDACTED]", text)
     text, n_token = TOKEN_RE.subn("[REDACTED]", text)
     return text, stripped, n_email + n_token
 
 
 def _turns(path, sid):
+    """(owner-typed turns, T3 thread id or None) for one transcript, in file order.
+
+    A turn is {"row", "raw", "images"}. Every path that lists or picks turns reads this,
+    so turn index N names the same row everywhere.
+    """
     turns = []
+    t3 = None  # read once, on the first t3-code row; a cli session never opens the database
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -122,12 +265,18 @@ def _turns(path, sid):
                     continue
                 if row.get("sessionId") not in (None, sid):
                     continue
+                row = _as_turn(row)
                 if not _is_real_turn(row):
                     continue
-                turns.append(row)
+                raw, images = _turn_text(row)
+                if t3 is None and row.get("entrypoint") == "t3-code":
+                    t3 = _t3_messages(sid)
+                if not _owner_typed(row, raw, t3 or _NO_OWNER):
+                    continue
+                turns.append({"row": row, "raw": raw, "images": images})
     except (OSError, UnicodeDecodeError) as exc:
         raise Fail(3, f"cannot read transcript: {exc}")
-    return turns
+    return turns, (t3 or _NO_OWNER)[0]
 
 
 def _branch(args):
@@ -137,6 +286,7 @@ def _branch(args):
             branch = subprocess.run(
                 ["git", "rev-parse", "--abbrev-ref", "HEAD"],
                 capture_output=True, text=True, check=True,
+                cwd=args.worktree if args.auto else None,
             ).stdout.strip()
         except (OSError, subprocess.CalledProcessError):
             raise Fail(2, "cannot read the current branch (pass --branch)")
@@ -160,16 +310,316 @@ def _write_atomic(out, text):
         raise
 
 
+def _thread_id(sid, thread):
+    """The T3 thread behind `sid`: the database's answer, else this shell's own thread."""
+    if not thread and sid == os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        thread = os.environ.get("T3CODE_THREAD_ID")
+    return thread if thread and THREAD_RE.match(thread) else None
+
+
+def _turn_entry(sid, index, turn, text, stripped, redactions):
+    return {
+        "index": index,
+        "timestamp": str(turn["row"].get("timestamp", "")),
+        "text": text,
+        "redactions": redactions,
+        "stripped": stripped,
+        "session": sid,
+    }
+
+
+# A hand pick the owner wrote past. Until a new pick lands, every --auto run refuses.
+REPICK = ".repick"
+
+
+def _intent_path(branch):
+    return os.path.join(os.path.expanduser("~"), "claude-plans", "_intent", branch + ".md")
+
+
+def _epoch(stamp):
+    """Seconds for an ISO timestamp, or None."""
+    try:
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _kept_file(owner_intent, branch, wt, suffix=""):
+    """(valid intent data or None, capture time or None) for this use of the branch name.
+
+    A file older than the branch belongs to an earlier PR with the same name. A branch made
+    again from its own origin copy is still the same PR.
+    """
+    path = _intent_path(branch) + suffix
+    data = owner_intent.load(branch, path)
+    if data is None:
+        return None, None
+    try:
+        captured = os.path.getmtime(path)
+    except OSError:
+        return None, None
+    log = _git(wt, "reflog", "show", "--date=unix", "--format=%gd%x09%gs",
+               f"refs/heads/{branch}") or ""
+    for line in log.splitlines():  # newest first
+        ref, _, what = line.partition("\t")
+        made = re.match(r"(?i)branch: (?:created from|renamed) ", what)
+        if not made or what.endswith(f"origin/{branch}"):
+            continue
+        when = re.search(r"@\{(\d+)\}$", ref)
+        if when and int(when.group(1)) > captured:
+            return None, None
+        break
+    return data, captured
+
+
+def _set_aside(branch, suffix):
+    out = _intent_path(branch)
+    try:
+        os.replace(out, out + suffix)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise Fail(3, f"cannot set aside {out}: {exc}")
+
+
+def _write_intent(branch, sessions, turns):
+    data = {"version": 2, "branch": branch, "sessions": sessions, "turns": turns}
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    header = f"<!-- capture-intent v2 sha256={hashlib.sha256(payload.encode()).hexdigest()} -->"
+    out = _intent_path(branch)
+    try:
+        _write_atomic(out, header + "\n" + payload + "\n")
+        if os.path.exists(out + REPICK):
+            os.unlink(out + REPICK)
+    except OSError as exc:
+        raise Fail(3, f"cannot write {out}: {exc}")
+    print(out)
+    return 0
+
+
+def _owner_intent():
+    """The intent-file reader, loaded by path so the harness package is not imported."""
+    repo = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    path = os.path.join(repo, "tools", "postplan-harness", "harness", "owner_intent.py")
+    try:
+        spec = importlib.util.spec_from_file_location("owner_intent", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (OSError, ImportError, SyntaxError) as exc:
+        raise Fail(3, f"cannot load {path}: {exc}")
+    return module
+
+
+def _git(wt, *args):
+    """stdout of one git command in `wt`, or None on any failure."""
+    try:
+        return subprocess.run(["git", "-C", wt, *args], capture_output=True, text=True,
+                              check=True).stdout
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+
+
+def _saved_session(wt):
+    """The session that made worktree `wt` (bin/wt-new saves it), or None."""
+    git_dir = (_git(wt, "rev-parse", "--absolute-git-dir") or "").strip()
+    if not git_dir:
+        return None
+    try:
+        with open(os.path.join(git_dir, WT_SESSION_FILE), encoding="utf-8") as fh:
+            sid = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return sid if SESSION_RE.match(sid) else None
+
+
+def _other_prs(sid, branch, wt, owner_intent):
+    """Other branches session `sid` also worked on, from live worktrees and intent files."""
+    found = set()
+    listing = _git(wt, "worktree", "list", "--porcelain") or ""
+    for block in listing.split("\n\n"):
+        path = wt_branch = None
+        for line in block.splitlines():
+            if line.startswith("worktree "):
+                path = line[len("worktree "):]
+            elif line.startswith("branch refs/heads/"):
+                wt_branch = line[len("branch refs/heads/"):]
+        # A detached pool slot keeps the marker of whoever used it last, so it proves nothing.
+        if not wt_branch or wt_branch in (branch, "master", "main"):
+            continue
+        if path and _saved_session(path) == sid:
+            found.add(wt_branch)
+    root = os.path.join(os.path.expanduser("~"), "claude-plans", "_intent")
+    for path in glob.glob(os.path.join(root, "**", "*.md"), recursive=True):
+        other = os.path.relpath(path, root)[:-len(".md")]
+        if other == branch:
+            continue
+        data = owner_intent.load(other)
+        if data and any(src["session"] == sid for src in data["sessions"]):
+            found.add(other)
+    return sorted(found)
+
+
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+WORKTREE_RE = re.compile(r"-worktrees/([^/]+)/")
+
+
+def _footprint(path, branch, wt):
+    """(worked on `branch`, names of other branches or worktrees worked on) for a transcript.
+
+    The rows' own `gitBranch` and edited paths still name a worktree that is gone.
+    """
+    root = os.path.realpath(wt)
+    here, others = False, set()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or row.get("isSidechain"):
+                    continue
+                on = row.get("gitBranch")
+                if on == branch:
+                    here = True
+                elif (isinstance(on, str) and on not in ("", "HEAD", "master", "main")
+                        and not on.startswith("wt-pool/")):
+                    others.add(on)
+                message = row.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for block in content if isinstance(content, list) else ():
+                    if not isinstance(block, dict) or block.get("name") not in EDIT_TOOLS:
+                        continue
+                    got = block.get("input")
+                    if not isinstance(got, dict):
+                        continue
+                    edited = str(got.get("file_path") or got.get("notebook_path") or "")
+                    if os.path.realpath(edited).startswith(root + os.sep):
+                        here = True
+                        continue
+                    m = WORKTREE_RE.search(edited)
+                    if m and not m.group(1).startswith("_pool-"):
+                        others.add(m.group(1))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Fail(3, f"cannot read transcript: {exc}")
+    # A worktree directory spells a branch's `/` as `-`.
+    return here, {o for o in others if o not in (branch, branch.replace("/", "-"))}
+
+
+def _pick_commands(sids, branch):
+    lines = []
+    for sid in sids:
+        base = f"bin/capture-intent --session {sid} --branch {branch}"
+        lines += [f"{base} --list", f"{base} <index> [<index> ...]"]
+    return "\n".join(lines)
+
+
+def _read_session(sid):
+    """(non-empty turn entries, T3 thread, transcript path), or None when it cannot be read."""
+    try:
+        path = _transcript(sid)
+        turns, thread = _turns(path, sid)
+    except Fail as exc:
+        if exc.code != 3:
+            raise
+        print(f"capture-intent: skipped session {sid}: {exc.reason}", file=sys.stderr)
+        return None
+    entries = []
+    for i, t in enumerate(turns, 1):
+        text, stripped, redactions = _clean(t)
+        if text.strip():
+            entries.append(_turn_entry(sid, i, t, text, stripped, redactions))
+    return entries, thread, path
+
+
+def _size(turns):
+    return sum(len(t["text"].encode()) for t in turns)
+
+
+def _auto(args):
+    """Copy every owner turn of the sessions behind this worktree (rules in ADR-0339)."""
+    owner_intent = _owner_intent()
+    branch = _branch(args)
+    old, captured = _kept_file(owner_intent, branch, args.worktree)
+    retired = False
+    if old is None:
+        old, captured = _kept_file(owner_intent, branch, args.worktree, REPICK)
+        retired = old is not None
+    old_sources = {src["session"]: src for src in old["sessions"]} if old else {}
+    saved = _saved_session(args.worktree)
+    env = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    firing = env if SESSION_RE.match(env) else None
+    sids = list(dict.fromkeys(s for s in (saved, *old_sources, firing)
+                              if s and SESSION_RE.match(s)))
+
+    picked = any(src["source"] == "pick" for src in old_sources.values())
+    sessions, kept, others, newer = [], [], set(), retired
+    tied = False  # some source made the worktree, was captured before, or worked on this branch
+    for sid in sids:
+        got = _read_session(sid)
+        if got is None:
+            # Its transcript is gone, so the turns already captured are the only copy.
+            if sid in old_sources:
+                tied = True
+                sessions.append(old_sources[sid])
+                kept += [t for t in old["turns"] if t["session"] == sid]
+            continue
+        entries, thread, path = got
+        if not entries:
+            continue
+        here, elsewhere = _footprint(path, branch, args.worktree)
+        if not here and sid != saved and sid not in old_sources:
+            pass  # a source by ADR-0339 rule 2, but only beside a tied one
+        else:
+            tied = True
+            newer = newer or any((_epoch(t["timestamp"]) or 0) > (captured or 0)
+                                 for t in entries)
+        others |= elsewhere
+        others.update(_other_prs(sid, branch, args.worktree, owner_intent))
+        kept += entries
+        sessions.append({"session": sid, "thread": _thread_id(sid, thread),
+                         "source": "worktree" if sid == saved else "firing"})
+    if old is not None and not newer:
+        print(f"capture-intent: kept the existing intent file for {branch}", file=sys.stderr)
+        return 0
+    _set_aside(branch, REPICK if picked and not retired else ".stale")
+    if not kept:
+        print("capture-intent: no owner-typed turns; wrote nothing", file=sys.stderr)
+        return 0
+    kept.sort(key=lambda t: t["timestamp"])
+
+    # A refusal asks for a pick, so at least one turn must be small enough to pick.
+    if all(_size([t]) > CAP for t in kept):
+        raise Fail(4, f"every owner turn is over the {CAP}-byte cap, so none can be picked")
+    total = _size(kept)
+    if picked:
+        why = f"the owner wrote again after the turns for {branch} were picked"
+    elif others:
+        why = (f"a source session also worked on {', '.join(sorted(others))}, so its turns may "
+               "belong to another PR")
+    elif not tied:
+        why = f"session {firing} shows no work on {branch}, so its turns may belong elsewhere"
+    elif total > CAP:
+        why = f"owner turns are {total} bytes, over the {CAP}-byte cap"
+    else:
+        return _write_intent(branch, sessions, kept)
+    raise Fail(AUTO_REFUSE, f"{why}; pick the turns for {branch} by hand (picks from several "
+                            "sessions add up):\n"
+                            + _pick_commands([src["session"] for src in sessions], branch))
+
+
 def run(argv):
     args = _parse(argv)
+    if args.auto:
+        return _auto(args)
     sid = _session_id(args)
     path = _transcript(sid)
-    turns = _turns(path, sid)
+    turns, thread = _turns(path, sid)
 
     if args.list:
-        for i, row in enumerate(turns, 1):
-            preview = row["message"]["content"].replace("\r", " ").replace("\n", " ")[:100]
-            print(f"{i}\t{row.get('timestamp', '')}\t{preview}")
+        for i, t in enumerate(turns, 1):
+            preview = t["raw"].replace("\r", " ").replace("\n", " ")[:100] or "(image only)"
+            print(f"{i}\t{t['row'].get('timestamp', '')}\t{preview}")
         return 0
 
     branch = _branch(args)
@@ -178,33 +628,28 @@ def run(argv):
         raise Fail(2, f"turn index out of range 1..{len(turns)}: {picks}")
 
     chosen = []
-    total = 0
     for i in picks:
-        row = turns[i - 1]
-        text, stripped, redactions = _clean(row["message"]["content"])
+        t = turns[i - 1]
+        text, stripped, redactions = _clean(t)
         if not text.strip():
             raise Fail(4, f"turn {i} is empty after stripping")
-        total += len(text.encode())
-        chosen.append({
-            "index": i,
-            "timestamp": str(row.get("timestamp", "")),
-            "text": text,
-            "redactions": redactions,
-            "stripped": stripped,
-        })
-    if total > CAP:
-        raise Fail(4, f"selection is {total} bytes, over the {CAP}-byte cap")
+        chosen.append(_turn_entry(sid, i, t, text, stripped, redactions))
+    sessions = [{"session": sid, "thread": _thread_id(sid, thread), "source": "pick"}]
 
-    data = {"version": 1, "session": sid, "branch": branch, "turns": chosen}
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    header = f"<!-- capture-intent v1 sha256={hashlib.sha256(payload.encode()).hexdigest()} -->"
-    out = os.path.join(os.path.expanduser("~"), "claude-plans", "_intent", branch + ".md")
-    try:
-        _write_atomic(out, header + "\n" + payload + "\n")
-    except OSError as exc:
-        raise Fail(3, f"cannot write {out}: {exc}")
-    print(out)
-    return 0
+    # A pick from another session stays. An auto-written file is replaced whole.
+    old, _ = _kept_file(_owner_intent(), branch, ".")
+    hint = ""
+    if old and all(src["source"] == "pick" for src in old["sessions"]):
+        others = [src for src in old["sessions"] if src["session"] != sid]
+        if others:
+            sessions = others + sessions
+            chosen += [t for t in old["turns"] if t["session"] != sid]
+            chosen.sort(key=lambda t: t["timestamp"])
+            hint = f"; that counts earlier picks, so delete {_intent_path(branch)} to drop them"
+    total = _size(chosen)
+    if total > CAP:
+        raise Fail(4, f"selection is {total} bytes, over the {CAP}-byte cap{hint}")
+    return _write_intent(branch, sessions, chosen)
 
 
 def main(argv=None):

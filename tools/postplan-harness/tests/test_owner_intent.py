@@ -37,14 +37,14 @@ def _capture(home, texts, *picks, branch=BRANCH):
     return owner_intent.intent_path(branch)
 
 
-def _forge(home, data, branch=BRANCH):
+def _forge(home, data, branch=BRANCH, header=1):
     """Write an intent file with a valid hash over an arbitrary payload."""
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     path = owner_intent.intent_path(branch)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     digest = hashlib.sha256(payload.encode()).hexdigest()
     with open(path, "w") as fh:
-        fh.write(f"<!-- capture-intent v1 sha256={digest} -->\n{payload}\n")
+        fh.write(f"<!-- capture-intent v{header} sha256={digest} -->\n{payload}\n")
     return path
 
 
@@ -72,8 +72,46 @@ def test_tampered_hash(home):
     assert owner_intent.load(BRANCH) is None
     assert owner_intent.seat_section(BRANCH) == ""
     with open(path, "w") as fh:
-        fh.write(original.replace("capture-intent v1", "capture-intent v2", 1))
+        fh.write(original.replace("capture-intent v2", "capture-intent v1", 1))
     assert owner_intent.load(BRANCH) is None
+
+
+def _v2(**kw):
+    data = {"version": 2, "branch": BRANCH,
+            "sessions": [{"session": SID, "thread": None, "source": "worktree"}],
+            "turns": [_turn("do it", session=SID)]}
+    data.update(kw)
+    return data
+
+
+def test_load_v1_and_v2(home):
+    v1 = {"version": 1, "session": SID, "branch": BRANCH, "turns": [_turn("do it")]}
+    _forge(home, v1)
+    data = owner_intent.load(BRANCH)
+    assert data["sessions"] == [{"session": SID, "thread": None, "source": "pick"}]
+    assert [t["session"] for t in data["turns"]] == [SID]
+    _forge(home, _v2(), header=2)
+    assert owner_intent.load(BRANCH) == _v2()
+    v3 = _v2(version=3)
+    good = {"session": SID, "thread": "thr-1", "source": "pick"}
+    for header, bad in [
+            (3, v3), (2, v3), (3, _v2()), (1, _v2()), (2, v1),
+            (2, _v2(sessions=[])), (2, _v2(sessions=None)), (2, _v2(sessions=[SID])),
+            (2, _v2(sessions=[dict(good, source="guess")])),
+            (2, _v2(sessions=[dict(good, thread=7)])),
+            (2, _v2(sessions=[dict(good, session=None)])),
+            (1, {"version": 1, "branch": BRANCH, "turns": [_turn("do it")]})]:
+        _forge(home, bad, header=header)
+        assert owner_intent.load(BRANCH) is None, (header, bad)
+    _forge(home, _v2(sessions=[good]), header=2)
+    assert owner_intent.load(BRANCH) is not None
+
+
+def test_v2_turn_session_must_be_listed(home):
+    other = "89abcdef-4567-89ab-cdef-0123456789ab"
+    for turn in (_turn("do it", session=other), _turn("do it")):
+        _forge(home, _v2(turns=[_turn("first", session=SID), turn]), header=2)
+        assert owner_intent.load(BRANCH) is None
 
 
 def test_branch_mismatch(home):
@@ -135,6 +173,40 @@ def test_pr_section_provenance(home):
     assert "byte for byte, except for these changes." in section
     assert "It removed `system-reminder` blocks." in section
     assert "It replaced 1 spans with [REDACTED]" in section
+
+
+def test_pr_section_v1_unchanged(home):
+    """The v1 section, pinned from the code before payload v2 existed."""
+    _forge(home, {"version": 1, "session": SID, "branch": BRANCH,
+                  "turns": [_turn("line one\n\nline three", redactions=1,
+                                  stripped=["system-reminder"])]})
+    assert owner_intent.pr_section(BRANCH) == (
+        "## Owner request\n\n<!-- owner-request: harness-written -->\n\n"
+        "The harness copied these messages from session `0123abcd-4567-89ab-cdef-0123456789ab` "
+        "with `bin/capture-intent`. The text below is the owner's typed text, byte for byte, "
+        "except for these changes. It removed `system-reminder` blocks. It replaced 1 spans with "
+        "[REDACTED] (an email address or a token).\n\n"
+        "> **Message at 2026-11-11T10:00:00Z**\n>\n> line one\n>\n> line three\n")
+
+
+def test_pr_section_trace_back(home):
+    other = "89abcdef-4567-89ab-cdef-0123456789ab"
+    _forge(home, _v2(
+        sessions=[{"session": SID, "thread": "thread:project:a:b", "source": "worktree"},
+                  {"session": other, "thread": None, "source": "firing"}],
+        turns=[_turn("build it", session=SID), _turn("ship it", session=other)]), header=2)
+    section = owner_intent.pr_section(BRANCH)
+    assert ("The harness copied these messages with `bin/capture-intent` from "
+            f"session `{SID}` (made the worktree) in T3 thread `thread:project:a:b` and "
+            f"session `{other}` (fired post-plan). The text below is the owner's typed text, "
+            "byte for byte.") in section
+    assert "> **Message at 2026-11-11T10:00:00Z** (session `0123abcd`)\n>\n> build it" in section
+    assert "> **Message at 2026-11-11T10:00:00Z** (session `89abcdef`)\n>\n> ship it" in section
+    _forge(home, _v2(sessions=[{"session": SID, "thread": None, "source": "pick"}]), header=2)
+    section = owner_intent.pr_section(BRANCH)
+    assert f"session `{SID}` (picked by hand)." in section
+    assert "T3 thread" not in section
+    assert "session `" not in owner_intent.seat_section(BRANCH)
 
 
 def test_upsert_after_summary(home):

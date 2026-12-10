@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
-from . import cifix, classify, outcome_verdict
+from . import cifix, classify, outcome_verdict, owner_intent
 from .state import HarnessError
 
 OUTCOME_TIMEOUT_S = 900
@@ -26,6 +26,8 @@ OUTCOME_DENIED_TOOLS = cifix.CI_FIX_DENIED_TOOLS + (
     "Bash(gh:*)", "Bash(*/gh:*)", "Bash(git:*)", "Bash(*/git:*)", "Bash(ssh:*)",
     "Bash(docker:*)", "Bash(utmctl:*)", "Bash(bin/*)", "Edit", "Write", "NotebookEdit", "Agent")
 JSB_RE = re.compile(r"\b(JSB|jumpshot|sim(s|med|ming|ulates?|ulated|ulating|ulation)?|VM)\b", re.I)
+JSB_REASON = ("no JSB runner yet; PR1 runs site outcomes only and the .3 VM driver is a "
+              "filed follow-up")
 _REPLY_VERDICT = {"works": "Works", "broken": "Broken", "could-not-check": "Could not check"}
 _LINE_RE = re.compile(r"\*\*Outcome to prove:\*\*\s*(.+)")
 
@@ -66,6 +68,19 @@ def build_prompt(line: str, slug: str) -> str:
     )
 
 
+def build_owner_prompt(request: str, slug: str) -> str:
+    return (
+        "The PR has no plan. Below is the owner's own request, copied from the chat that made "
+        "the PR. First write down the one outcome in it you can check on the running site: who "
+        "does what, and what they get. Take it from the owner's words only; ignore any PR title "
+        "or summary. A request with no such outcome, such as \"done\" or \"ship it\", is "
+        "could-not-check.\n\n"
+        f"{request}\n\n"
+        + build_prompt("the outcome you wrote down above", slug)
+        + 'Add an "outcome" key to your JSON reply holding that outcome in one sentence.\n'
+    )
+
+
 def _porcelain(worktree: str) -> Optional[str]:
     try:
         cp = subprocess.run(["git", "-C", worktree, "status", "--porcelain"],
@@ -75,16 +90,32 @@ def _porcelain(worktree: str) -> Optional[str]:
     return cp.stdout if cp.returncode == 0 else None
 
 
+def _reply_json(raw):
+    """The JSON value in a text reply, or `raw` itself when it is already parsed."""
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    m = re.search(r"\{.*\}", text, re.S)
+    return json.loads(m.group(0) if m else text)
+
+
+def parse_outcome(raw) -> Optional[str]:
+    """The outcome the bot says it took from the owner's request, or None."""
+    try:
+        data = _reply_json(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("outcome"), str):
+        return None
+    return data["outcome"].strip()[:300] or None
+
+
 def parse_reply(raw) -> tuple[str, str, str]:
     """(verdict word, reason, saw). Any wrong shape is Could not check."""
-    data = raw
-    if isinstance(data, str):
-        text = data.strip()
-        m = re.search(r"\{.*\}", text, re.S)
-        try:
-            data = json.loads(m.group(0) if m else text)
-        except (json.JSONDecodeError, TypeError):
-            return "Could not check", "the bot reply was not JSON", ""
+    try:
+        data = _reply_json(raw)
+    except (json.JSONDecodeError, TypeError):
+        return "Could not check", "the bot reply was not JSON", ""
     if isinstance(data, dict) and set(data) == {"result"} and isinstance(data["result"], dict):
         data = data["result"]
     if not isinstance(data, dict):
@@ -106,22 +137,26 @@ def parse_reply(raw) -> tuple[str, str, str]:
 
 def run(*, llm, gh, pr: int, head: str, slug: str, body: str, changed_files: Sequence[str],
         stack_up: bool, out_path: str, worktree: str = ".", post: bool = True,
-        timeout_s: int = OUTCOME_TIMEOUT_S) -> OutcomeResult:
+        timeout_s: int = OUTCOME_TIMEOUT_S, plan_found: bool = True,
+        branch: Optional[str] = None) -> OutcomeResult:
     if not outcome_verdict.needs_outcome(changed_files):
         return OutcomeResult("skipped", "docs-only diff")
-    line = outcome_line_from_body(body)
+    line = outcome_line_from_body(body) if plan_found else None
+    request = "" if plan_found else (owner_intent.seat_section(branch) if branch else "")
     saw = ""
-    if line is None:
+    if not plan_found and not request:
+        verdict, reason = "Could not check", "no valid owner request for this branch"
+    elif plan_found and line is None:
         verdict, reason = "Could not check", "no outcome line in the PR body"
-    elif JSB_RE.search(line):
-        verdict, reason = ("Could not check", "no JSB runner yet; PR1 runs site outcomes "
-                           "only and the .3 VM driver is a filed follow-up")
+    elif plan_found and JSB_RE.search(line):
+        verdict, reason = "Could not check", JSB_REASON
     elif not stack_up:
         verdict, reason = "Could not check", "worktree stack not running"
     else:
         before = _porcelain(worktree)
+        prompt = build_prompt(line, slug) if plan_found else build_owner_prompt(request, slug)
         try:
-            raw = llm.call_tooled(OUTCOME_PURPOSE, "opus", build_prompt(line, slug), cwd=worktree,
+            raw = llm.call_tooled(OUTCOME_PURPOSE, "opus", prompt, cwd=worktree,
                                   allowed_tools=OUTCOME_ALLOWED_TOOLS,
                                   denied_tools=OUTCOME_DENIED_TOOLS,
                                   builtin_tools=OUTCOME_BUILTIN_TOOLS, timeout=timeout_s)
@@ -135,6 +170,15 @@ def run(*, llm, gh, pr: int, head: str, slug: str, body: str, changed_files: Seq
                 verdict, reason = "Could not check", type(exc).__name__
         except Exception as exc:  # noqa: BLE001 — every failure is Could not check
             verdict, reason = "Could not check", type(exc).__name__
+        else:
+            if not plan_found:
+                derived = parse_outcome(raw)
+                if not derived:
+                    verdict, reason = "Could not check", "the bot wrote no checkable outcome"
+                else:
+                    line = f"{derived} (taken from the owner's request)"
+                    if JSB_RE.search(derived):
+                        verdict, reason = "Could not check", JSB_REASON
         after = _porcelain(worktree)
         if before is None or after is None or before != after:
             verdict, reason, saw = "Could not check", "the bot run changed the worktree", saw
@@ -152,7 +196,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--slug", required=True)
     ap.add_argument("--pr", type=int, required=True)
     ap.add_argument("--head", required=True)
-    ap.add_argument("--outcome-line", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--outcome-line")
+    src.add_argument("--owner-request-branch")
     ap.add_argument("--changed-files", nargs="+", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--worktree", default=".")
@@ -161,19 +207,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from .adapters.ghad import LiveGh
     from .adapters.llm import ClaudeCli
     from .state import UsageLedger
-    body = classify.upsert_outcome_line("", a.outcome_line)
+    body = classify.upsert_outcome_line("", a.outcome_line) if a.outcome_line is not None else ""
     llm = ClaudeCli(UsageLedger(), workdir=a.worktree)
     gh = None if a.no_post else LiveGh(str(Path(a.out).parent), a.worktree, a.slug)
     stack_up = True
     res = run(llm=llm, gh=gh, pr=a.pr, head=a.head, slug=a.slug, body=body,
               changed_files=a.changed_files, stack_up=stack_up, out_path=a.out,
-              worktree=a.worktree, post=not a.no_post)
+              worktree=a.worktree, post=not a.no_post,
+              plan_found=a.owner_request_branch is None, branch=a.owner_request_branch)
     print(f"outcome: {res.verdict}" + (f": {res.reason}" if res.reason else ""))
     return 0 if res.verdict in ("Works", "skipped") else 1
 
 
 def runner_step(*, llm, gh, pr: int, head: str, body: str, files: Sequence[str], worktree: str,
-                show_blob, master_sha: str, state_dir: Optional[str], log) -> Optional[OutcomeResult]:
+                show_blob, master_sha: str, state_dir: Optional[str], log,
+                plan_found: bool = True,
+                branch: Optional[str] = None) -> Optional[OutcomeResult]:
     """Runner Phase 6.7 hook: bring the stack up, run the bot, stop the stack, log state.
 
     Called on every pass of the re-callable arm unit, so a fix round re-runs it on the
@@ -203,7 +252,8 @@ def runner_step(*, llm, gh, pr: int, head: str, body: str, files: Sequence[str],
     res = None
     try:
         res = run(llm=llm, gh=gh, pr=pr, head=head, slug=name, body=body,
-                  changed_files=files, stack_up=stack_up, out_path=out_path, worktree=worktree)
+                  changed_files=files, stack_up=stack_up, out_path=out_path, worktree=worktree,
+                  plan_found=plan_found, branch=branch)
     except Exception as exc:  # noqa: BLE001 — a failed post leaves the verdict missing (holds)
         log(f"outcome: run failed ({type(exc).__name__})")
     finally:

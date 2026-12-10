@@ -69,7 +69,8 @@
 # Exit codes this script returns: 0 shipped, 3 fail-closed stop (rebase conflict or local
 # gate denial, DM sent), 6 another post-plan run holds the worktree lock, 7 main-checkout
 # refusal (cd into the right worktree), 9 pre-fire verification
-# refused (bin/lib/prefire-verify failed or is missing), 75 usage-gate pause, 76
+# refused (bin/lib/prefire-verify failed or is missing), 11 owner-request capture needs a
+# hand pick (bin/capture-intent --auto exit 5), 75 usage-gate pause, 76
 # GitHub unreachable (git or gh failed), 143 SIGTERM. Any other value is the harness's crash
 # rc: the run posts the failure comment, sends the crash DM and stops.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -396,7 +397,8 @@ Options:
                    worktree via bin/wt-new --existing when absent. Refuses fork PRs.
 
 Exit codes: 0 success, 1 failure, 3 fail-closed wall (no fallback), 5 guard denied,
-            7 refused (run from the main checkout, not a worktree).
+            7 refused (run from the main checkout, not a worktree),
+            11 refused (the owner-request capture needs a hand pick).
 EOF
     exit 0
 fi
@@ -576,7 +578,13 @@ fi
 # branch name for the master guard, the plan lookup, and human-facing prose.
 SAFE_SLUG=$(printf '%s' "$SLUG" | tr -cs 'A-Za-z0-9._-' '-')
 
+# Resolve the plan the way the harness does, so a <slug>-2.md or <prefix>-<slug>.md plan is
+# not mistaken for plan-blind here. The subshell keeps PLAN_SLUG and PLAN_DIR as they are.
 PLAN_FILE="${PLAN_OVERRIDE:-$(plans_dir)/$SLUG.md}"
+if [ -z "$PLAN_OVERRIDE" ]; then
+    RESOLVED_PLAN=$(PLAN_FILE=""; PLAN_DIR=$(plans_dir); PLAN_SLUG="$SLUG"; resolve_plan_file; printf '%s' "$PLAN_FILE")
+    PLAN_FILE="${RESOLVED_PLAN:-$PLAN_FILE}"
+fi
 
 # --auto is the impl agent's automatic closing action. One gate applies only here;
 # a bare (human) invocation always fires, because running it by hand IS the
@@ -753,6 +761,24 @@ if [ "${FORCE:-0}" -eq 0 ]; then
                 exit 5
             fi
         fi
+    fi
+fi
+
+# Owner-request auto-capture (ADR-0339). A plan-blind fire copies the owner's typed turns to
+# ~/claude-plans/_intent/<branch>.md now, because the detached harness never sees this
+# shell's environment. With no session id the worktree's saved session still counts.
+# capture-intent's code 5 (hand pick needed) refuses only a shell that has a session: a
+# launchd resume, --resume-paused or dependabot fire is never refused for it.
+if [ ! -f "$PLAN_FILE" ]; then   # owner-request capture
+    CAPTURE_BIN="${POST_PLAN_SELF_BIN:-$PPN_SELF_DIR}"
+    CAPTURE_BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    capture_rc=0
+    "$CAPTURE_BIN/capture-intent" --auto --worktree "$ROOT" --branch "$CAPTURE_BRANCH" >&2 || capture_rc=$?
+    if [ "$capture_rc" -eq 5 ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+        echo "post-plan-now: refused: run the capture-intent commands above, then fire again from $ROOT" >&2
+        exit 11
+    elif [ "$capture_rc" -ne 0 ]; then
+        echo "post-plan-now: owner-request capture did not write a file (rc=$capture_rc); firing without it, so the outcome bot holds this PR" >&2
     fi
 fi
 

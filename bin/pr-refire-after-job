@@ -31,23 +31,25 @@
 #              check passes, so a moved head means it passed.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).
 #   --log      log file (default: <dir of --result>/wN.out).
-#   --then-finish  after post-plan-now exits 0, run bin/owner-approve N --finish --detach.
 #
 # Without --launch it submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
-#   1. waits until FILE is non-empty or the pid is gone, then 30s more;
-#   2. skips and DMs the owner if FILE starts with "blocked" or the head did not move. When FILE is
+#   1. waits until <FILE minus .result>.rc is non-empty or the pid is gone, then 30s more. A --launch job
+#      writes .rc once, after its last attempt, so a Sonnet result moved aside for the Opus retry never wakes it;
+#   2. skips and DMs the owner if FILE starts with "blocked" or "fail:", or the head did not move. When FILE is
 #      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
 #      <FILE minus .result>.rc ("exit code unknown" when absent);
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
-#   4. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto);
-#   5. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
+#   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
+#      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
+#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes;
+#   5. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto);
+#   6. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
 #      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
-#      step 4 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
-#   6. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
-#   7. with --then-finish and the last post-plan-now exit 0, runs bin/owner-approve N --finish --detach (DM on non-zero).
+#      step 5 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
+#   7. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
 #
 # Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
-# job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
+# job that wrote no pid in 30 tries, 7 a waiter for N is already
 # live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
 # (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
@@ -55,6 +57,7 @@
 # and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
 # PRRA_COOLDOWN (default 300; unset or empty means 300; 0 disables; anything but whole seconds exits 2)
 # sets --launch's cooldown. Set PRRA_COOLDOWN=0 to relaunch on purpose inside the window.
+# PLAN_OVERRIDE (unset or empty means <plans dir>/<branch>.md) names the plan the waiter reads.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -64,7 +67,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 fi
 
 N="${1:-}"; shift || true
-PID=""; RESULT=""; PRE=""; WT=""; LOG=""; THEN_FINISH=0; PROMPT=""
+PID=""; RESULT=""; PRE=""; WT=""; LOG=""; PROMPT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pid) PID="${2:-}"; shift 2 || exit 2 ;;
@@ -73,7 +76,6 @@ while [ $# -gt 0 ]; do
     --pre-sha) PRE="${2:-}"; shift 2 || exit 2 ;;
     --wt) WT="${2:-}"; shift 2 || exit 2 ;;
     --log) LOG="${2:-}"; shift 2 || exit 2 ;;
-    --then-finish) THEN_FINISH=1; shift ;;
     *) echo "pr-refire-after-job: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -129,7 +131,7 @@ launch_job() {
   echo "pr-refire-after-job: prep job for #$N started (launchd job $jlabel, pid $jpid). Log: $STEM.log"
 }
 if [ -n "$PROMPT" ]; then
-  [ -z "$PID$PRE$WT$LOG" ] && [ "$THEN_FINISH" -eq 0 ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
+  [ -z "$PID$PRE$WT$LOG" ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
   [ -s "$PROMPT" ] || { echo "pr-refire-after-job: --launch prompt file is missing or empty: $PROMPT" >&2; exit 2; }
   jtimeout="${PRRA_JOB_TIMEOUT:-14400}"  # seconds before perl alarm stops the prep job's claude call
   case "$jtimeout" in ''|*[!0-9]*|0*) echo "pr-refire-after-job: PRRA_JOB_TIMEOUT must be a whole number of seconds above 0 with no leading zero: '$jtimeout'" >&2; exit 2 ;; esac
@@ -159,12 +161,6 @@ SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
 
 if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
   # T3 Code SIGKILLs every process a session started when it releases the idle session; a launchctl submit job has launchd as parent and is never tracked.
-  # launchd drops CLAUDE_HEADLESS, so a detached --then-finish would get past owner-approve's headless guard.
-  if [ "$THEN_FINISH" -eq 1 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
-    echo "pr-refire-after-job: CLAUDE_HEADLESS is set. --then-finish needs an interactive session. Nothing started." >&2
-    printf 'RESULT: headless\n'
-    exit 3
-  fi
   # shellcheck source=bin/lib/launchd-job.sh
   . "$(dirname "$SELF")/lib/launchd-job.sh"
   label="com.ibl5.pr-refire-$N"
@@ -177,9 +173,8 @@ if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
   fi
   mkdir -p "$dir" || exit 2
   rm -rf "$script.once"
-  extra=""; [ "$THEN_FINISH" -eq 1 ] && extra=" --then-finish"
-  printf '#!/usr/bin/env bash\nPRRA_CHILD=1 %s %s --pid %s --result %s --pre-sha %s --wt %s --log %s%s\nrc=$?\nrm -f "$0"\nexit "$rc"\n' \
-    "$(shq "$SELF")" "$N" "$PID" "$(shq "$RESULT")" "$PRE" "$(shq "$WT")" "$(shq "$LOG")" "$extra" > "$script" && chmod +x "$script" || exit 2
+  printf '#!/usr/bin/env bash\nPRRA_CHILD=1 %s %s --pid %s --result %s --pre-sha %s --wt %s --log %s\nrc=$?\nrm -f "$0"\nexit "$rc"\n' \
+    "$(shq "$SELF")" "$N" "$PID" "$(shq "$RESULT")" "$PRE" "$(shq "$WT")" "$(shq "$LOG")" > "$script" && chmod +x "$script" || exit 2
   ljob_submit "$label" "$LOG" "$script" || { echo "pr-refire-after-job: launchctl submit failed for $label" >&2; exit 2; }
   echo "pr-refire-after-job: waiting on #$N (launchd job $label). Log: $LOG"
   exit 0
@@ -216,7 +211,7 @@ read_pr_head() {
 }
 
 log "waiting for job pid $PID / $RESULT"
-while [ ! -s "$RESULT" ] && kill -0 "$PID" 2>/dev/null; do sleep "${PRRA_POLL:-60}"; done
+while [ ! -s "$STEM.rc" ] && kill -0 "$PID" 2>/dev/null; do sleep "${PRRA_POLL:-60}"; done
 sleep "${PRRA_SETTLE:-30}"
 NORESULT=0; [ -s "$RESULT" ] || NORESULT=1
 JOBRC=$(head -n 1 "$STEM.rc" 2>/dev/null)
@@ -224,9 +219,14 @@ case "$JOBRC" in ''|*[!0-9]*) JOBRC="" ;; esac
 JOBRC_TXT="exit code ${JOBRC:-unknown}"
 JOBLOG_TXT=""; [ -f "$STEM.log" ] && JOBLOG_TXT=" Job log: $STEM.log."
 
-if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
-  log "skip: job reported blocked"
-  dm "PR #$N: prep job ended, post-plan not fired (job blocked). See $LOG and $RESULT"
+SKIPWHY=""
+case "$(head -n 1 "$RESULT" 2>/dev/null)" in
+  blocked*) SKIPWHY=blocked ;;
+  fail:*) SKIPWHY=fail ;;
+esac
+if [ -n "$SKIPWHY" ]; then
+  log "skip: job reported $SKIPWHY"
+  dm "PR #$N: prep job ended, post-plan not fired (job $SKIPWHY). See $LOG and $RESULT"
   exit 0
 fi
 read_pr_head
@@ -261,8 +261,57 @@ if launchctl list 2>/dev/null | grep -qE "com\.ibl5\.(postplan-now-${BRANCH}-|po
   log "skip: post-plan run live"
   exit 0
 fi
+# Owner-decision skip. A READY verdict could arm a PR the owner has to decide, so the waiter
+# fires nothing and DMs instead. The auto_merge awk is po_plan_hold's frontmatter test
+# (bin/lib/plan-overlap.sh) without its UI-file hold. The Merge danger grammar belongs to
+# tools/postplan-harness/harness/merge_danger.py.
+# shellcheck source=bin/lib/plan-resolve.sh
+. "$(dirname "$SELF")/lib/plan-resolve.sh"
+HARNESS_DIR="$(dirname "$SELF")/../tools/postplan-harness"
+MD_PY='import sys
+sys.path.insert(0, sys.argv[1])
+from harness.merge_danger import FIELD_RE, _LINE_RE
+lines = [l for l in sys.stdin.read().splitlines() if _LINE_RE.match(l)]
+m = FIELD_RE.match(lines[0]) if len(lines) == 1 else None
+if m is None:
+    print("unreadable")
+elif m.group("door") == "one-way":
+    print("one-way")
+elif m.group("sg") == "yes":
+    print("self-governing")
+else:
+    print("ok")'
+owner_call() { # prints why the owner must decide, or nothing when post-plan may fire
+  local plan branch fm body v
+  plan="${PLAN_OVERRIDE:-}"
+  branch=$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)
+  if [ -z "$plan" ] && [ -n "$branch" ]; then
+    plan="$(plans_dir)/$branch.md"
+  fi
+  fm=$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^auto_merge:[[:space:]]*false/{f=1} END{print (f?"held":"auto")}' "${plan:-/nonexistent}" 2>/dev/null) || fm=""
+  case "$fm" in
+    held) echo "plan has auto_merge: false"; return ;;
+    auto) ;;
+    *) echo "could not read the plan at ${plan:-<no branch>}"; return ;;
+  esac
+  # -R is required: under launchd the working directory is not a repo.
+  body=$(gh pr view "$N" -R a-jay85/IBL5 --json body --jq .body 2>/dev/null) || { echo "could not read the PR body"; return; }
+  v=$(printf '%s\n' "$body" | python3 -I -c "$MD_PY" "$HARNESS_DIR" 2>/dev/null) || v=""
+  case "$v" in
+    ok) ;;
+    one-way) echo "Merge danger says Door: one-way" ;;
+    self-governing) echo "Merge danger says Self-governing: yes" ;;
+    *) echo "could not read one Merge danger line in the PR body" ;;
+  esac
+}
+OWNER_WHY=$(owner_call)
+if [ -n "$OWNER_WHY" ]; then
+  log "skip: owner decides ($OWNER_WHY)"
+  dm "PR #$N: prep job ended, post-plan not fired (owner decides: $OWNER_WHY). To fire it anyway: cd $WT && bin/post-plan-now --auto. See $LOG"
+  exit 0
+fi
 # prefire-verify's line for an unreachable worktree DB. Its "main DB" form needs the main stack, which
-# a worktree start cannot supply. bin/test-owner-approve checks this against bin/lib/prefire-verify.
+# a worktree start cannot supply. bin/test-pr-refire-after-job checks this against bin/lib/prefire-verify.
 DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
 
 fire() { # sets rc to post-plan-now's exit code
@@ -299,10 +348,4 @@ if [ "$rc" -eq 10 ] && db_down_after "$offset"; then
   log "wt-stack stop rc=$prc"
 fi
 [ "$rc" -ne 0 ] && dm "PR #$N: post-plan-now exited $rc$why. See $LOG"
-if [ "$rc" -eq 0 ] && [ "$THEN_FINISH" -eq 1 ]; then
-  "$(dirname "$SELF")/owner-approve" "$N" --finish --detach >> "$LOG" 2>&1
-  orc=$?
-  log "owner-approve --finish --detach rc=$orc"
-  [ "$orc" -ne 0 ] && dm "PR #$N: post-plan re-fired, but owner-approve --finish --detach exited $orc. See $LOG"
-fi
 exit 0

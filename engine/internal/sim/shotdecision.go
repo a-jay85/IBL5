@@ -201,8 +201,16 @@ func shotValue3pt(net float64, d80, homeShift int, baseline, leagueBlk48, defBlk
 	return float64(int((block + float64(v)*0.001) * 1000))
 }
 
-// shotValueFT is the per-attempt free-throw value: the FTP rating, per-mille.
-func shotValueFT(ftp int) float64 { return float64(ftp) * ftpToPermille }
+// shotValueFT is the per-attempt free-throw value, per-mille. A player with the
+// FUN_004cfa50 block shoots at its +0xD68, the projected FTM/FTA, as JSB does at
+// 0x4da06d and 0x4da24f. That holds at 0 too. Any other player (DB-built
+// bundle, no real-life minutes) shoots at the FTP rating.
+func shotValueFT(p onCourt) float64 {
+	if p.Composites {
+		return float64(p.D68)
+	}
+	return float64(p.FTP) * ftpToPermille
+}
 
 func absInt(n int) int {
 	if n < 0 {

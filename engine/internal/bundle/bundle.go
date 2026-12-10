@@ -151,10 +151,13 @@ type Player struct {
 	// D64 is JSB's +0xD64 2pt base, built by assemble.go twoPtBase from the
 	// Confidence-projected season line and the league PF/TOV/FTA per-48 table.
 	// When it is 0, sim computeD64Base builds a shot-time stand-in instead.
+	// D68 = round(FTM/FTA×1000) over the same projected line, 0 if FTA≤0  [FT make %‰].
+	// The free-throw roll reads it when Composites is set.
 	// DE8 = int(f×BLK)/MIN×48, 0 if MIN≤0      [blocks per 48 min; f = Confidence projection]
 	D80 int     `json:"d80"`
 	D60 int     `json:"d60"`
 	D64 int     `json:"d64"`
+	D68 int     `json:"d68"`
 	DE8 float64 `json:"de8"`
 	// DD0 and DD8 are JSB's +0xDD0 and +0xDD8: the Confidence-projected
 	// STL/MIN×44 and TOV/MIN×48, built in backup/seasoncomposites.go. The steal

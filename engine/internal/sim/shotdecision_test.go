@@ -39,9 +39,19 @@ func TestShotValue_Assembly(t *testing.T) {
 	if got := shotValue3pt(2.0, 375, -5, leagueBaselineFallback, 0, 0); got != want3 {
 		t.Errorf("3pt = %v, want %v", got, want3)
 	}
-	// FT: FTP × 10
-	if got := shotValueFT(75); math.Abs(got-750) > 1e-9 {
+	// FT without the season block: FTP × 10
+	p := onCourt{Player: bundle.Player{FTP: 75}}
+	if got := shotValueFT(p); math.Abs(got-750) > 1e-9 {
 		t.Errorf("FT = %v, want 750", got)
+	}
+	// FT with the block: +0xD68, and a 0 there stays 0.
+	p.Composites, p.D68 = true, 878
+	if got := shotValueFT(p); got != 878 {
+		t.Errorf("FT with block = %v, want 878", got)
+	}
+	p.D68 = 0
+	if got := shotValueFT(p); got != 0 {
+		t.Errorf("FT with block and D68 0 = %v, want 0", got)
 	}
 	// Clutch multiplier: rating 5 → 1.03.
 	if got := clutchMultiplier(5); math.Abs(got-1.03) > 1e-9 {

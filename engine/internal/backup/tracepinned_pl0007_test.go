@@ -561,8 +561,8 @@ func pl0007PlrRecords(t *testing.T, ri int, in pl0007In) map[int]PlrPlayer {
 // TestTracePinnedPl0007BundleShotBases pins the make rates the shot values
 // read off the bundle player. toBundlePlayer sets raw D60 and D80 from the
 // season line; applyFirstPass must replace them with the block's projected
-// +0xD60 and +0xD80, and set +0xD64. The test runs that bundle path for every
-// captured player and checks all three against the capture.
+// +0xD60 and +0xD80, and set +0xD64 and +0xD68. The test runs that bundle path for every
+// captured player and checks all four against the capture.
 func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
 	n := 0
@@ -589,6 +589,10 @@ func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 			}
 			applyFirstPass(&bp, cp)
 			d60 := math.Float64bits(op.C["dd60"])
+			d68, ok := op.C["dd68"]
+			if !ok {
+				t.Fatalf("record %d pid %d: capture holds no dd68", ri, op.PID)
+			}
 			d80 := math.Float64bits(op.C["dd80"])
 			for _, f := range []struct {
 				name      string
@@ -596,6 +600,7 @@ func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 			}{
 				{"D60", bp.D60, int(int32(uint32(d60)))},
 				{"D64", bp.D64, int(int32(d60 >> 32))},
+				{"D68", bp.D68, int(int32(uint32(math.Float64bits(d68))))},
 				{"D80", bp.D80, int(int32(uint32(d80)))},
 			} {
 				if f.got != f.want {
@@ -608,5 +613,5 @@ func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 	if n == 0 {
 		t.Fatal("capture holds no players")
 	}
-	t.Logf("checked D60, D64 and D80 for %d players", n)
+	t.Logf("checked D60, D64, D68 and D80 for %d players", n)
 }

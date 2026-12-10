@@ -18,7 +18,7 @@ func shootFreeThrows(shooter onCourt, n int, r *rng.RNG) int {
 // attempt missed. JSB rebounds only off a missed last attempt, so a miss then
 // a make on two shots reports false. With n = 0 it reports false.
 func shootFreeThrowsLast(shooter onCourt, n int, r *rng.RNG) (made int, lastMissed bool) {
-	value := shotValueFT(shooter.FTP)
+	value := shotValueFT(shooter)
 	for i := 0; i < n; i++ {
 		ok := freeThrowMade(value, shooter.energy, r)
 		if ok {

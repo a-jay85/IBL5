@@ -167,7 +167,9 @@ PROMPT="$(cat "$BRIEF")
 $SUFFIX"
 
 claude_rc=0
-CLAUDE_HEADLESS=1 timeout 21600 \
+# 5-minute prompt cache: a port's calls come quickly, and a 1-hour cache write costs more. Of 143 past
+# ports, 139 never waited over 5 minutes between calls (2026-12-10).
+FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 timeout 21600 \
     claude -p "$PROMPT" \
         --dangerously-skip-permissions \
         --model opus \

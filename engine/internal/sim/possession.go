@@ -351,7 +351,13 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// so post-roll ordering keeps the GameResult byte-identical).
 			// JSB runs the block sum between the outcome roll and the make roll.
 			defBlkSum = gs.liveBlockLineupSum(defense.players)
-			sv := shotValue3pt(net, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
+			// A late-clock three takes 4 off the net (0x4d93c6). JSB clears the
+			// flag on a putback.
+			net3 := net
+			if sc && !putback {
+				net3 = netAdvantage(pt, shifted, def, penalty, true, gs.gameType)
+			}
+			sv := shotValue3pt(net3, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)
 			if res == threePtFouled {
 				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed

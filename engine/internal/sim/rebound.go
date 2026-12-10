@@ -74,10 +74,10 @@ func foulDefenderRate(p bundle.Player) float64 {
 
 // foulDefenderInputsFor reads the defender-pick inputs for the on-court five by
 // slot. A defender is in foul trouble when the live foul count reaches
-// foulThreshold for the period and clock. A slot with no player keeps zero inputs.
+// foulPickThreshold for the period and clock. A slot with no player keeps zero inputs.
 func foulDefenderInputsFor(d *teamState, period, clock int) [5]foulDefenderInput {
 	var in [5]foulDefenderInput
-	threshold := foulThreshold(period, clock)
+	threshold := foulPickThreshold(period, clock)
 	for _, p := range d.players {
 		if p.slot < slotPG || p.slot > slotC {
 			continue

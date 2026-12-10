@@ -1,14 +1,17 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/rng"
+import (
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
 
 // tempoFactor is the JSB "Gameplay Adjustment Factor" (CEngine+0x63b8). IBL runs
 // it at 1.0 (confirmed from IBL5.lge), so possession_time == base_time — neutral
 // NBA pace. See 00_MASTER_REFERENCE.md "Gameplay Adjustment Factor / Tempo".
 const tempoFactor = 1.0
 
-// The stored possession time is 13 seconds, the floor of the base-time
-// routine's [13, 16] clamp.
+// Most games store a possession time of 13 seconds, the floor of the base-time
+// routine's [13, 16] clamp. A game between two slow teams stores more.
 //
 // An older binary reading (J24 Phase 0, jsb-native/re-artifacts/
 // jsb-J24-pace-dispersion-RE-20260716.md) held that the routine's scale u is
@@ -16,13 +19,15 @@ const tempoFactor = 1.0
 // captures say otherwise. In capture pl-0018 u sits near 1.0 in all 7 records,
 // every ratio lands between 8 and 12.5, and every record stores 13.0. In
 // capture pl-0019 the possession-clock update reads a stored time of 13 in all
-// 514 records across two games. So the live engine runs the 13.0 floor.
+// 514 records across two games. The pl-0045 recording's fourth day opens with a
+// game whose ratio is above the floor: its clock steps fit only a stored time
+// near 13.11, which is what the ratio gives.
 //
-// computeBaseTime ports the full routine, but the live engine has no source for
-// its u, argA and argB, so it runs the constant. Each possession still draws
-// its own jittered step from it (possessionTime). Cross-matchup pace dispersion
-// comes from the possession-type mix (steal transitions, DRB pushes, half-court
-// jitter). ADR-0085.
+// gameBaseTime runs computeBaseTime when the bundle carries its inputs, as a
+// cmd/jsbreplay bundle does. Any other bundle runs the 13.0 floor. Each
+// possession still draws its own jittered step (possessionTime). Cross-matchup
+// pace dispersion comes mostly from the possession-type mix (steal
+// transitions, DRB pushes, half-court jitter). ADR-0085.
 //
 // At 13.0 the engine runs about 120 possessions per team-game on the pace
 // fixture, against about 102 at 16.0. Capture pl-0019 logs about 257 clock
@@ -31,8 +36,8 @@ const tempoFactor = 1.0
 const (
 	baseTimeLow  = 13.0
 	baseTimeHigh = 16.0
-	// baseTimeMid is the live stored possession time: the clamp floor every
-	// captured call stores.
+	// baseTimeMid is the stored possession time of a bundle without the
+	// base-time inputs: the clamp floor every pl-0018 record stores.
 	baseTimeMid = baseTimeLow
 )
 
@@ -68,9 +73,7 @@ const (
 // before team 1's in every sum, matching the routine's addition order. Each
 // product is wrapped in float64() so Go cannot fuse it into an FMA.
 //
-// The live engine does not call this. It has no source for u, argA and argB,
-// so it runs the constant baseTimeMid, the 13.0 floor every pl-0018 record
-// returns.
+// gameBaseTime is the live caller.
 func computeBaseTime(u, argA, argB, factor float64, t1, t2 tempoRates) (pt, uAfter float64) {
 	if u > 1.0 {
 		u = 1.0
@@ -96,6 +99,37 @@ func computeBaseTime(u, argA, argB, factor float64, t1, t2 tempoRates) (pt, uAft
 		pt = 24.0
 	}
 	return pt, u
+}
+
+// gameBaseTime is the base time of one game. FUN_004d8510 computes it before
+// the tip, with the visitor as team 1.
+//
+// u is the mean of the two teams' league-to-team ratio of real-life minutes per
+// game, which FUN_004cfa50 leaves in each team's record. argA and argB come from
+// the league per-48 rates. A bundle missing any of these keeps the constant,
+// and opts.BaseTimeMid overrides both.
+//
+// It asks for a factor of 1.0, because possessionTime applies tempoFactor.
+func gameBaseTime(b bundle.Bundle, visitor, home *bundle.Team, opts Options) float64 {
+	lr := b.LeagueRate48
+	if opts.BaseTimeMid != nil || b.LeagueGameMinutes <= 0 || lr == nil ||
+		visitor == nil || visitor.Pace == nil || home == nil || home.Pace == nil {
+		return resolveBaseTimeMid(opts)
+	}
+	v, h := visitor.Pace, home.Pace
+	u := (b.LeagueGameMinutes/h.GameMinutes + b.LeagueGameMinutes/v.GameMinutes) * 0.5
+	argA := float64(lr.TOV*4.5) + float64((lr.PF+lr.FGA)*5.0)
+	argB := lr.ORB * 5.0
+	pt, _ := computeBaseTime(u, argA, argB, 1.0, paceRates(v), paceRates(h))
+	return pt
+}
+
+// paceRates names a team block's rates the way the base-time ratio reads them.
+func paceRates(p *bundle.TeamPace) tempoRates {
+	return tempoRates{
+		FTComposite: p.D70, TwoPA: p.D88, ThreePA: p.DA8,
+		ORB: p.DB8, DRB: p.DC0, STL44: p.DD0, TVR: p.DD8,
+	}
 }
 
 // possessionTime is the integer seconds ONE POSSESSION removes from the game

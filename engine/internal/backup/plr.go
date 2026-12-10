@@ -381,6 +381,54 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 	return players, nil
 }
 
+// The league minutes-per-game sum reads the first leagueMinutesSlots of each
+// franchise's rosterSlots records, over records 1 to leagueMinutesLast.
+const (
+	leagueMinutesSlots = 12
+	leagueMinutesLast  = 960
+)
+
+// ReadLeagueGameMinutes returns the league's real-life minutes per game,
+// ΣMIN/ΣGP, from a .plr. It is the scale FUN_004cfa50 divides by each team's
+// own minutes per game.
+//
+// JSB sums raw records, so an empty slot counts whatever it holds, 1 minute
+// and 0 or 1 games in an IBL file. ReadPlr drops those rows, so this reads the
+// lines itself. It returns 0 when the records hold no games.
+func ReadLeagueGameMinutes(r io.Reader) (float64, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, fmt.Errorf("backup: read .plr: %w", err)
+	}
+	mins, games := 0, 0
+	for i, line := range strings.Split(string(data), "\r\n") {
+		if len(line) < plrMinRecordLen {
+			continue
+		}
+		ordinal, err := plrInt(line, offOrdinal, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		if ordinal < 1 || ordinal > leagueMinutesLast || (ordinal-1)%rosterSlots >= leagueMinutesSlots {
+			continue
+		}
+		gp, err := plrInt(line, offRealLifeGP, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		m, err := plrInt(line, offRealLifeMIN, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		mins += m
+		games += gp
+	}
+	if games == 0 {
+		return 0, nil
+	}
+	return float64(mins) / float64(games), nil
+}
+
 // plrSlice returns line[off:off+width], clamped to the line length so a short
 // (but >= 200) record yields "" for an out-of-range field rather than panicking
 // — mirroring PHP substr, which returns "" past the end.

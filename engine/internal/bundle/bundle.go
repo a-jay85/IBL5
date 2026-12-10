@@ -72,6 +72,26 @@ type Team struct {
 	// coach record (1..5, 3 neutral; see backup.ReadStaffAdj). 0 means absent
 	// and maps to no adjust, so bundles without the key behave as before.
 	StrategyAdj int `json:"strategy_adj,omitempty"`
+	// Pace is what JSB's base-time routine reads from the team. nil when the
+	// builder had no league minutes per game (Bundle.LeagueGameMinutes), and
+	// the sim then runs its constant base time.
+	Pace *TeamPace `json:"pace,omitempty"`
+}
+
+// TeamPace is the part of a team's block that sets the game's base possession
+// time (sim/tempo.go): seven rates, named by their record offsets, and the
+// game roster's real-life minutes per game.
+type TeamPace struct {
+	D70 float64 `json:"d70"` // free-throw composite
+	D88 float64 `json:"d88"` // 2PA/48
+	DA8 float64 `json:"da8"` // 3PA/48
+	DB8 float64 `json:"db8"` // ORB/48
+	DC0 float64 `json:"dc0"` // DRB/48
+	DD0 float64 `json:"dd0"` // STL/44
+	DD8 float64 `json:"dd8"` // TOV/48
+	// GameMinutes is the roster's real-life MIN, plus one for each empty
+	// roster slot, over its real-life GP.
+	GameMinutes float64 `json:"game_minutes"`
 }
 
 // Player carries the source-of-truth ratings from ibl_plr plus depth-chart
@@ -314,6 +334,10 @@ type Bundle struct {
 	// static pins (sim/bucketweights.go); this field lets a committed real-life
 	// fixture re-prove those pins in CI. nil (and omitted) on rating-only bundles.
 	LeagueRate48 *LeagueRate48 `json:"league_rate48,omitempty"`
+	// LeagueGameMinutes is the league's real-life minutes per game
+	// (backup.ReadLeagueGameMinutes), the scale in JSB's base possession time.
+	// 0, and omitted, when the builder did not read it.
+	LeagueGameMinutes float64 `json:"league_game_minutes,omitempty"`
 }
 
 // LeagueRate48 is the league per-48-player-minute rate row set: PF/48, TOV/48,

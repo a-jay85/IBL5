@@ -54,8 +54,9 @@ func ladderComposite(dcMinutes, rlMIN, rlGP int) float64 {
 // eligible rosters, in roster order.
 //
 // Rating is a stand-in of 0. JSB reads its full player valuation there, and
-// the engine does not port it. The rating only moves the slot starter among
-// players tied at the lowest depth, plus that starter's score, which nothing
+// the engine does not port it. The rating moves the slot starter among players
+// tied at the lowest depth, so a tie can seat the wrong player at the tip-off
+// (seatLadderStarters). It also moves that starter's score, which nothing
 // reads. Every pl-0007 record builds the same candidates, minutes and flags
 // with a rating of 0.
 func ladderInputFor(teams [2]*teamState) *ladderInput {
@@ -72,6 +73,37 @@ func ladderInputFor(teams [2]*teamState) *ladderInput {
 		}
 	}
 	return in
+}
+
+// seatLadderStarters puts each team's five ladder starters on the floor for the
+// tip-off, as JSB does. newTeamState seats selectStarters' picks first, and
+// those break a tie in depth by the coach's minutes, which JSB does not.
+//
+// A team the ladder can't fill at all five slots keeps the picks it has. A
+// short roster or a bundle with no player names gets there.
+func (gs *gameState) seatLadderStarters() {
+	for t, ts := range gs.sweepTeams {
+		next := make([]onCourt, 0, 5)
+		for s := 1; s <= 5; s++ {
+			p, ok := ts.playerByPID[gs.subLadder.at(t+1, s)[ladderEntryStarter].Cand]
+			if !ok {
+				break
+			}
+			oc := onCourt{Player: p, slot: s}
+			ts.refreshOnCourt(&oc)
+			next = append(next, oc)
+		}
+		if len(next) < 5 {
+			continue
+		}
+		for _, old := range ts.players {
+			ts.byPID[old.PID].Pos = bestDepthPos(old.Player)
+		}
+		for _, oc := range next {
+			ts.byPID[oc.PID].Pos = slotName(oc.slot)
+		}
+		ts.players = next
+	}
 }
 
 // sweepCandFor reads one ladder candidate's live state. The sweep only tests

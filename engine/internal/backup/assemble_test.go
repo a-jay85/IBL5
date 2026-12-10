@@ -964,6 +964,62 @@ func TestToBundle_TeamDF0_NilWhenNoMinutes(t *testing.T) {
 	}
 }
 
+// TestToBundle_TeamPace: with the league's minutes per game, each team carries
+// its base-time inputs, and its own minutes per game count one minute for each
+// of the 30 roster slots left empty.
+func TestToBundle_TeamPace(t *testing.T) {
+	home := df0Roster(18, []int{500, 450}, []int{2000, 1500})
+	for i := range home {
+		home[i].RealLifeFGA, home[i].RealLife3GA = 900, 200
+		home[i].RealLifeFTA, home[i].RealLifeTVR = 250, 150
+		home[i].RealLifeORB, home[i].RealLifeSTL = 90, 80
+	}
+	away := df0Roster(2, []int{0}, []int{0}) // no minutes: no rates to read
+	players := append(append([]PlrPlayer{}, home...), away...)
+	sched := []SchGame{{Month: 11, Day: 1, VisitorTeamID: 2, HomeTeamID: 18}}
+	for i := range players {
+		players[i].RecordIndex = i + 1
+	}
+	players[2].RealLifeGP = 0
+
+	b, err := ToBundle(players, sched, AssembleOptions{LeagueGameMinutes: 24.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.LeagueGameMinutes != 24.5 {
+		t.Errorf("bundle minutes per game = %v, want 24.5", b.LeagueGameMinutes)
+	}
+	p := teamByID(t, b, 18).Pace
+	if p == nil {
+		t.Fatal("team 18 has no Pace")
+	}
+	if want := (3500.0 + 28) / 140; p.GameMinutes != want {
+		t.Errorf("GameMinutes = %v, want %v", p.GameMinutes, want)
+	}
+	rosters := gameRosterLines(players)
+	lr := b.LeagueRate48
+	c := teamCompositesFor(rosters[18], compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}})
+	got := [7]float64{p.D70, p.D88, p.DA8, p.DB8, p.DC0, p.DD0, p.DD8}
+	if want := [7]float64{c.D70, c.D88, c.DA8, c.DB8, c.DC0, c.DD0, c.DD8}; got != want {
+		t.Errorf("rates = %v, want %v", got, want)
+	}
+	if got[0] == 0 || got[1] == 0 {
+		t.Errorf("rates = %v, want the free-throw and 2PA rates above 0", got)
+	}
+	if p := teamByID(t, b, 2).Pace; p != nil {
+		t.Errorf("team 2 has no games, but Pace = %+v", *p)
+	}
+
+	// Without the league figure no team carries one.
+	b, err = ToBundle(players, sched, AssembleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := teamByID(t, b, 18).Pace; p != nil {
+		t.Errorf("no league minutes, but Pace = %+v", *p)
+	}
+}
+
 // TestComputeLeaguePosTwoPtPct: per-position two-point FG% (x100) over the J18
 // population, bucketed by the .plr position string (not the depth chart), with
 // index 0 over every eligible player with a known position. Ineligible players,

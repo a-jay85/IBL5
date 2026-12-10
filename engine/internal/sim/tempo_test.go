@@ -2,16 +2,18 @@ package sim
 
 import (
 	"math"
+	"reflect"
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
+	"github.com/a-jay85/IBL5/engine/internal/result"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // The roster-dependent teamBaseTime tests retired with the additive stand-in
-// (J24 Phase 0/1: 5.60's base_time is constant — the composite ratio is dead
-// code, u = 0; see the tempo.go const block). What remains to lock here is the
-// possession-step mapping itself; the constant-center resolution is covered by
-// options_test.go (resolveBaseTimeMid).
+// (J24 Phase 0/1). These tests lock the possession-step mapping and, below it,
+// each game's base time (gameBaseTime). options_test.go covers the constant a
+// bundle without base-time inputs gets (resolveBaseTimeMid).
 //
 // J24 Phase 2 retired the DETERMINISTIC round-half-up(pt) mapping in favor of a
 // per-possession jittered draw (FUN_004e42e0 half-court step class — see
@@ -181,5 +183,73 @@ func TestPossessionTime_RawDrawShape(t *testing.T) {
 	}
 	if d := r.Draws(); len(d) != 1 || d[0].API != "raw" {
 		t.Fatalf("draws %+v, want one raw draw", d)
+	}
+}
+
+// slowBundle is rotationBundle with the base-time inputs of two slow teams.
+func slowBundle() bundle.Bundle {
+	b := rotationBundle()
+	b.LeagueGameMinutes = 24
+	b.LeagueRate48 = &bundle.LeagueRate48{PF: 4, TOV: 3, FTA: 5, FGA: 17, ORB: 2, DRB: 6}
+	b.Teams[0].Pace = &bundle.TeamPace{D70: 12, D88: 82, DA8: 15, DB8: 14, DC0: 30, DD0: 8, DD8: 15, GameMinutes: 24}
+	b.Teams[1].Pace = &bundle.TeamPace{D70: 13, D88: 70, DA8: 18, DB8: 12, DC0: 31, DD0: 7, DD8: 14, GameMinutes: 30}
+	return b
+}
+
+// TestGameBaseTime works one game out by hand and hands computeBaseTime the
+// same numbers, the visitor as team 1.
+func TestGameBaseTime(t *testing.T) {
+	b := slowBundle()
+	home, visitor := &b.Teams[0], &b.Teams[1]
+	// u = (24/24 + 24/30)/2, p2 = 3*4.5 + (4+17)*5, p3 = 2*5.
+	want, _ := computeBaseTime((1+0.8)/2, 118.5, 10, 1,
+		tempoRates{FTComposite: 13, TwoPA: 70, ThreePA: 18, ORB: 12, DRB: 31, STL44: 7, TVR: 14},
+		tempoRates{FTComposite: 12, TwoPA: 82, ThreePA: 15, ORB: 14, DRB: 30, STL44: 8, TVR: 15})
+	if want <= baseTimeLow || want >= baseTimeHigh {
+		t.Fatalf("fixture's base time %v sits on a clamp", want)
+	}
+	if got := gameBaseTime(b, visitor, home, Options{}); math.Abs(got-want) > 1e-9 {
+		t.Errorf("gameBaseTime = %v, want %v", got, want)
+	}
+	if got := gameBaseTime(b, visitor, home, Options{BaseTimeMid: ptrF(14.5)}); got != 14.5 {
+		t.Errorf("with an override = %v, want 14.5", got)
+	}
+}
+
+// TestGameBaseTimeMissingInput: without any one input the game runs the constant.
+func TestGameBaseTimeMissingInput(t *testing.T) {
+	for name, drop := range map[string]func(*bundle.Bundle) (visitor, home *bundle.Team){
+		"league minutes": func(b *bundle.Bundle) (_, _ *bundle.Team) { b.LeagueGameMinutes = 0; return &b.Teams[1], &b.Teams[0] },
+		"league rates":   func(b *bundle.Bundle) (_, _ *bundle.Team) { b.LeagueRate48 = nil; return &b.Teams[1], &b.Teams[0] },
+		"visitor pace":   func(b *bundle.Bundle) (_, _ *bundle.Team) { b.Teams[1].Pace = nil; return &b.Teams[1], &b.Teams[0] },
+		"home pace":      func(b *bundle.Bundle) (_, _ *bundle.Team) { b.Teams[0].Pace = nil; return &b.Teams[1], &b.Teams[0] },
+		"visitor":        func(b *bundle.Bundle) (_, _ *bundle.Team) { return nil, &b.Teams[0] },
+		"home":           func(b *bundle.Bundle) (_, _ *bundle.Team) { return &b.Teams[1], nil },
+	} {
+		b := slowBundle()
+		visitor, home := drop(&b)
+		if got := gameBaseTime(b, visitor, home, Options{}); got != baseTimeMid {
+			t.Errorf("without %s: %v, want %v", name, got, baseTimeMid)
+		}
+	}
+}
+
+// TestGameBaseTimeLive: a live game runs the base time gameBaseTime gives it.
+func TestGameBaseTimeLive(t *testing.T) {
+	b := slowBundle()
+	run := func(opts Options) result.Result {
+		res, err := SimulateWith(b, 7, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	live := run(Options{})
+	pt := gameBaseTime(b, &b.Teams[1], &b.Teams[0], Options{})
+	if !reflect.DeepEqual(live, run(Options{BaseTimeMid: &pt})) {
+		t.Errorf("the game does not run at base time %v", pt)
+	}
+	if reflect.DeepEqual(live, run(Options{BaseTimeMid: ptrF(baseTimeMid)})) {
+		t.Error("the game runs at the constant")
 	}
 }

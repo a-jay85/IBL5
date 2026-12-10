@@ -34,9 +34,10 @@ func simGame(b bundle.Bundle, g bundle.Game, r *rng.RNG) (result.GameResult, int
 	return simGameWith(b, g, r, Options{})
 }
 
-// resolveBaseTimeMid returns the constant base-time for this run: the package
-// const baseTimeMid (tempo.go) when opts.BaseTimeMid is nil — byte-identical to the
-// live engine — else the overridden value (the J23 mean-pace re-center sweep seam).
+// resolveBaseTimeMid returns the base time of a game whose bundle lacks the
+// base-time inputs (gameBaseTime): the package const baseTimeMid (tempo.go) when
+// opts.BaseTimeMid is nil, else the overridden value (the J23 mean-pace re-center
+// sweep seam).
 // A pure function so "resolves the const when nil" is a direct unit test, not
 // through-the-sim.
 func resolveBaseTimeMid(opts Options) float64 {
@@ -112,9 +113,10 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	gs.sweepTeams = [2]*teamState{visitor, home}
 	r.SetStateSource(func() map[string]any { return fingerprint(gs, visitor, home) })
 	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
+	gs.seatLadderStarters()
 
-	// base_time is a per-game constant: baseTimeMid, the 13.0 clamp floor that
-	// captures pl-0018 and pl-0019 store on every call (tempo.go const block).
+	// base_time is one value for the whole game: JSB's base-time ratio when the
+	// bundle carries its inputs, else the 13.0 clamp floor (tempo.go).
 	// This retired the ADR-0042 roster-dependent teamBaseTime stand-in.
 	// But base_time being
 	// a per-game constant does NOT mean the possession step is: each possession
@@ -122,7 +124,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// J24 Phase 2 — see possessionTime's docblock); the steal (Phase 3) and
 	// DRB-push (Phase 4) fast classes widen the mix further, drawn off the
 	// PRIOR possession's outcome below.
-	baseTime := resolveBaseTimeMid(opts)
+	baseTime := gameBaseTime(b, visitor.team, home.team, opts)
 
 	// The tip-off winner opens period 1. Possessions alternate within a period,
 	// and periodOpeningOffense resets the opener at every period start. The tip

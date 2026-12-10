@@ -209,6 +209,9 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return err
 	}
 	var opts backup.AssembleOptions
+	if opts.LeagueGameMinutes, err = readLeagueGameMinutes(plrPath); err != nil {
+		return err
+	}
 	if plbPath != "" {
 		if opts.Minutes, err = readPlb(plbPath); err != nil {
 			return err
@@ -680,6 +683,20 @@ func readPlb(path string) (map[int]int, error) {
 		return nil, fmt.Errorf("parse %q: %w", path, err)
 	}
 	return m, nil
+}
+
+// readLeagueGameMinutes reads the league's real-life minutes per game from the
+// .plr, which sets each game's base possession time.
+func readLeagueGameMinutes(path string) (float64, error) {
+	one := func(r io.Reader) ([]float64, error) {
+		m, err := backup.ReadLeagueGameMinutes(r)
+		return []float64{m}, err
+	}
+	out, err := readFile(path, one)
+	if err != nil {
+		return 0, err
+	}
+	return out[0], nil
 }
 
 func readFile[T any](path string, read func(io.Reader) ([]T, error)) ([]T, error) {

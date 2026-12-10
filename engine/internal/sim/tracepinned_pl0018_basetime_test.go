@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
 )
 
@@ -122,4 +123,32 @@ func TestTracePinnedPl0018BaseTime(t *testing.T) {
 		t.Fatal("no record has u above 1.0, so the u clamp is unpinned")
 	}
 	t.Logf("pinned %d capture records (%d with u clamped to 1.0)", len(c.Records), clamped)
+}
+
+// TestTracePinnedPl0018GameBaseTime runs every capture record through
+// gameBaseTime, the live caller, with the record's inputs laid out in a bundle.
+// Every game stores the capture's possession time.
+func TestTracePinnedPl0018GameBaseTime(t *testing.T) {
+	for i, rec := range jsbtrace.MustLoad(t, "pl-0018.jsonl").Records {
+		in, out, err := decodePl0018Record(rec.In, rec.Out)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		t1, t2, err := in.Team.rates()
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		pace := func(r tempoRates) *bundle.TeamPace {
+			return &bundle.TeamPace{D70: r.FTComposite, D88: r.TwoPA, DA8: r.ThreePA, DB8: r.ORB,
+				DC0: r.DRB, DD0: r.STL44, DD8: r.TVR, GameMinutes: 1}
+		}
+		b := bundle.Bundle{
+			LeagueGameMinutes: *in.U,
+			LeagueRate48:      &bundle.LeagueRate48{FGA: *in.ArgA / 5, ORB: *in.ArgB / 5},
+		}
+		got := gameBaseTime(b, &bundle.Team{Pace: pace(t1)}, &bundle.Team{Pace: pace(t2)}, Options{})
+		if got != *out.PossessionTime {
+			t.Errorf("record %d: base time %v, capture %v", i, got, *out.PossessionTime)
+		}
+	}
 }

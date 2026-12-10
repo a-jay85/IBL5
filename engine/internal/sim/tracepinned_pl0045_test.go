@@ -11,10 +11,9 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0045Games is how many games the capture spans. The second one that a
-// franchise 2 team plays, and every game after it, reads energies that team
-// left behind.
-const pl0045Games = 7
+// pl0045Games is how many games the capture spans. Games after the one a
+// franchise 2 team plays read energies that team left behind.
+const pl0045Games = 5
 
 // Store sites in the capture, one for each way the routine writes an energy.
 const (
@@ -467,5 +466,64 @@ func TestTracePinnedPl0045ListPlace(t *testing.T) {
 	none.set(1, 100)
 	if none.capHit(1, 1) {
 		t.Error("a team with no records caps a player")
+	}
+}
+
+// TestTracePinnedPl0045TipOffFive checks who starts each captured game. Until
+// the first substitution the floor holds the five players the pre-game ladder
+// lists first at each slot. Capture pl-0007 logs that ladder for the same
+// games in the same order, so seating its starters must give the five players
+// pl-0045's first settle finds on each side's floor.
+func TestTracePinnedPl0045TipOffFive(t *testing.T) {
+	ladders := jsbtrace.MustLoad(t, "pl-0007.jsonl").Records
+	game := 0
+	for i, rec := range loadPl0045(t) {
+		if !rec.gameStart {
+			continue
+		}
+		if game == len(ladders) {
+			t.Fatalf("record %d opens game %d, and pl-0007 holds %d", i, game+1, len(ladders))
+		}
+		var out pl0007LadderOut
+		if err := json.Unmarshal(ladders[game].Out, &out); err != nil {
+			t.Fatalf("game %d: decode ladder: %v", game, err)
+		}
+		game++
+
+		// pl-0007 names players by league record, so these teams do too.
+		gs := &gameState{subLadder: &subLadder{}}
+		floor := [2]map[int]bool{{}, {}}
+		for side := 1; side <= 2; side++ {
+			team := rec.team(t, i, side)
+			players := make([]bundle.Player, len(team.roster))
+			for k, p := range team.roster {
+				players[k] = p
+				players[k].PID = p.Ordinal
+			}
+			gs.sweepTeams[side-1] = newTeamState(players, players[0].TeamID, side == 2)
+		}
+		for _, w := range rec.writes {
+			if w.site == pl0045FloorStore {
+				floor[w.side-1][w.record] = true
+			}
+		}
+		for _, l := range out.Ladder {
+			gs.subLadder.at(l.Team, l.Slot)[ladderEntryStarter].Cand = int(l.Entries[0][0])
+		}
+
+		gs.seatLadderStarters()
+
+		for side, tm := range gs.sweepTeams {
+			got := map[int]bool{}
+			for _, oc := range tm.players {
+				got[oc.PID] = true
+			}
+			if len(got) != 5 || !reflect.DeepEqual(got, floor[side]) {
+				t.Errorf("record %d: side %d tips off with records %v, capture %v", i, side+1, got, floor[side])
+			}
+		}
+	}
+	if game != pl0045Games {
+		t.Errorf("%d tip-offs checked, want %d", game, pl0045Games)
 	}
 }

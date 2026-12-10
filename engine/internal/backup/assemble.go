@@ -69,6 +69,26 @@ func teamDF0(lines []seasonLine) *float64 {
 	return &df0
 }
 
+// teamPace is the part of the team block the base-time routine reads, over the
+// same game roster teamDF0 uses. It is nil when the roster has no real-life
+// games or too few minutes for a rate, or the league table is missing.
+func teamPace(lines []seasonLine, lr *bundle.LeagueRate48) *bundle.TeamPace {
+	mins, games := max(rosterSlots-len(lines), 0)*emptySlotMIN, 0
+	for _, l := range lines {
+		mins += l.MIN
+		games += l.GP
+	}
+	if mins < 5 || games <= 0 || lr == nil || lr.FTA <= 0 {
+		return nil
+	}
+	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	c := teamCompositesFor(lines, lg)
+	return &bundle.TeamPace{
+		D70: c.D70, D88: c.D88, DA8: c.DA8, DB8: c.DB8, DC0: c.DC0, DD0: c.DD0, DD8: c.DD8,
+		GameMinutes: float64(mins) / float64(games),
+	}
+}
+
 // gameRosterLines groups the season lines of each team's game roster: the
 // .plr players whose CanPlayInGame flag is set and who are not hurt, the same
 // filter sim lineup uses. Keyed by TeamID.
@@ -438,6 +458,10 @@ type AssembleOptions struct {
 	// map is neutral for every team: no .lge was present, or the league uses
 	// "do not use team scouting and coaching".
 	StrategyAdj map[int]int
+	// LeagueGameMinutes is the league's real-life minutes per game, from
+	// ReadLeagueGameMinutes. 0 leaves the teams without a Pace block, and the
+	// sim then runs its constant base time.
+	LeagueGameMinutes float64
 }
 
 // ToBundle assembles a parsed .plr roster and .sch schedule into a
@@ -570,6 +594,9 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 			t.ASTRate = float64(ra.ast) / float64(ra.gp) * teamASTRateBase
 		}
 		t.DF0 = teamDF0(rosters[id])
+		if opts.LeagueGameMinutes > 0 {
+			t.Pace = teamPace(rosters[id], leagueRate48)
+		}
 		teams = append(teams, t)
 	}
 
@@ -584,6 +611,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		LeagueAST48ByPos:   leagueAST48ByPos,
 		LeaguePosTwoPtPct:  computeLeaguePosTwoPtPct(players),
 		LeagueRate48:       leagueRate48,
+		LeagueGameMinutes:  opts.LeagueGameMinutes,
 	}, nil
 }
 

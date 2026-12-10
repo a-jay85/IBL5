@@ -535,9 +535,8 @@ type Options struct {
 	// zero Options byte-identical to Simulate.
 	RNG *rng.RNG
 
-	// BaseTimeMid overrides the package const baseTimeMid (tempo.go) — the constant
-	// per-game base_time (J24 Phase 0: 5.60's composite ratio is dead code) — for
-	// the J23 mean-pace re-center sweep. nil → use the const (a zero Options stays
+	// BaseTimeMid overrides every game's base time (gameBaseTime, tempo.go) for
+	// the J23 mean-pace re-center sweep. nil → no override (a zero Options stays
 	// byte-identical to Simulate); non-nil → use *BaseTimeMid. Always a valid float
 	// when set, so validate() needs no zero-mean guard (unlike the freeze arms).
 	//

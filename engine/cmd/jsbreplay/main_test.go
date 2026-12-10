@@ -797,3 +797,30 @@ func TestPracticeRunSitsItsInjuriesOut(t *testing.T) {
 		t.Errorf("healed %d, games left from the save %d: want 3, and more than 3", pr.healed, pr.players[0].InjuryGames)
 	}
 }
+
+// TestReadLeagueGameMinutes reads the .plr's minutes per game, and names the
+// file when a record is bad or the file is missing.
+func TestReadLeagueGameMinutes(t *testing.T) {
+	dir := t.TempDir()
+	rec := []byte(strings.Repeat(" ", 607))
+	copy(rec, "   1")
+	copy(rec[52:], "  40")
+	copy(rec[56:], "1000")
+	good := filepath.Join(dir, "good.plr")
+	if err := os.WriteFile(good, append(rec, "\r\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readLeagueGameMinutes(good); err != nil || got != 25 {
+		t.Errorf("minutes per game = %v, %v, want 25", got, err)
+	}
+	copy(rec[56:], "XXXX")
+	bad := filepath.Join(dir, "bad.plr")
+	if err := os.WriteFile(bad, rec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bad, filepath.Join(dir, "nope.plr")} {
+		if _, err := readLeagueGameMinutes(path); err == nil {
+			t.Errorf("%s: no error", path)
+		}
+	}
+}

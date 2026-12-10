@@ -312,6 +312,17 @@ is_owner_gate_ctx() {
 # Caps for the `failing-tests:` card line.
 CARD_FAIL_JOBS_MAX=3      # non-report failing jobs whose log --card fetches
 CARD_FAIL_LINES_MAX=5     # filtered log lines kept per job
+# Drops the lines between a `##[group]Run ` line and its `##[endgroup]` (the step
+# preamble GitHub echoes), keeping both marker lines. pr-ci-key --filter removes
+# `##[endgroup]`, so this runs on the raw log. An unclosed group prints at END.
+# shellcheck disable=SC2016  # awk program, not shell
+CARD_PREAMBLE_AWK='
+{ t = $0; if (NF >= 3) { sub(/^[^\t]*\t[^\t]*\t/, "", t); sub(/^[^ ]* /, "", t) } }
+in_g && t ~ /^##\[endgroup\]/ { in_g = 0; n = 0; print; next }
+in_g { buf[++n] = $0; next }
+t ~ /^##\[group\]Run / { in_g = 1; n = 0; print; next }
+{ print }
+END { for (i = 1; i <= n; i++) print buf[i] }'
 CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
 CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
 
@@ -326,8 +337,8 @@ card_failing_tests() {
     if [ -z "$real" ]; then echo "failing-tests: none"; return 0; fi
     local -a entries=()
     local reports="" have_report=0 fetched=0 shown="" st job link rt rn run job_id log line kept total
-    local -a lines=() hits=() pick=()
-    local in_env exit_at start bot_reports
+    local -a lines=() hits=() strong=() pick=()
+    local exit_at start bot_reports errf
     # The bot's e2e-report comments, oldest first. Only the bot's login counts.
     bot_reports="$(jq -c -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
             | select(.user.login == $author)
@@ -381,38 +392,50 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
             continue
         fi
         fetched=$((fetched + 1))
-        log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>/dev/null \
+        errf="$(mktemp)"
+        log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>"$errf" \
+            | awk -F'\t' "$CARD_PREAMBLE_AWK" \
             | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
         if [ -z "$log" ]; then
-            entries+=("$job: log unavailable (fetch failed)")
+            if grep -qF "still in progress" "$errf"; then
+                entries+=("$job: log not ready (run still in progress)")
+            else
+                entries+=("$job: log unavailable (fetch failed)")
+            fi
+            rm -f "$errf"
             continue
         fi
+        rm -f "$errf"
         # Drop the step preamble GitHub echoes before each run step: the script in
-        # ANSI cyan, then `shell:`, `env:` and the indented env lines. Prefer lines
+        # ANSI cyan, then `shell:` (the awk above already dropped the group's env block). Prefer lines
         # that name a failure. The runner's own `Process completed with exit code`
         # line names none. With no failure line, show the lines that lead up to
         # that exit line, which is where a step prints its error. With no exit
         # line either, show the first remaining lines.
-        lines=(); hits=(); in_env=0; exit_at=-1
+        lines=(); hits=(); strong=(); exit_at=-1
         while IFS= read -r line; do
             # Drop the `job<TAB>step<TAB>timestamp` prefix --log-failed puts on each line.
             if [[ "$line" =~ ^[^$'\t']*$'\t'[^$'\t']*$'\t'([0-9T:.Z-]+\ )?(.*)$ ]]; then line="${BASH_REMATCH[2]}"; fi
             line="${line//$'\t'/ }"
             [[ "$line" =~ [^[:space:]] ]] || continue
-            if [ "$in_env" = 1 ] && [[ "$line" =~ ^\ \ [A-Za-z_][A-Za-z0-9_]*: ]]; then continue; fi
-            in_env=0
             # gh prints the cyan code as the escape byte or as the text `^[[36;1m`.
             if [[ "$line" == $'\e[36;1m'* ]] || [[ "$line" == '^[[36;1m'* ]] \
                 || [[ "$line" == "shell: "* ]]; then continue; fi
-            if [ "$line" = "env:" ]; then in_env=1; continue; fi
             # Strip the other color codes, in either form, so `\e[31mFAIL` reads as FAIL.
             while [[ "$line" =~ (\^\[|$'\e')\[[0-9\;]*m ]]; do
                 line="${line/"${BASH_REMATCH[0]}"/}"
             done
             [[ "$line" =~ [^[:space:]] ]] || continue
+            # PHPUnit pass lines name tests that may contain "error".
+            if [[ "$line" =~ ^[[:space:]]*(✔|✓) ]]; then continue; fi
             lines+=("$line")
             if [[ "$line" == "##[error]Process completed with exit code"* ]]; then
                 [ "$exit_at" -ge 0 ] || exit_at=$(( ${#lines[@]} - 1 ))
+                continue
+            fi
+            if [[ "$line" =~ ^[[:space:]]*✘ ]] \
+                || [[ "$line" =~ ^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED)\ row\  ]]; then
+                strong+=("$line")
                 continue
             fi
             if [[ "$line" =~ (^|[^[:alpha:]])(FAIL|FAILED|ERROR|Error|error)([^[:alpha:]]|$) ]] || [[ "$line" == "E: "* ]]; then
@@ -420,7 +443,9 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
             fi
         done <<< "$log"
         start=0
-        if [ "${#hits[@]}" -gt 0 ]; then
+        if [ "${#strong[@]}" -gt 0 ]; then
+            pick=("${strong[@]}")
+        elif [ "${#hits[@]}" -gt 0 ]; then
             pick=("${hits[@]}")
         elif [ "$exit_at" -ge 0 ]; then
             start=$(( exit_at + 1 - CARD_FAIL_LINES_MAX ))
@@ -582,7 +607,7 @@ card_main() {
                 echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
             fi
         fi
-        urls="$(jq -r -s '.[][]? | .body // ""' <<< "$comments" \
+        urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
             | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"]*' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
         echo "visual: ${urls:-none}"

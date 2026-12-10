@@ -412,10 +412,10 @@ def card_real_failures(card: dict) -> str:
 
 
 def card_is_ui_diff(card: dict) -> bool:
-    """True when the owner-gates half of the ci line names human-signoff."""
+    """True when human-signoff failed. A pending sign-off is still evaluating, not a UI diff."""
     value = card.get("ci")
     match = CI_RE.match(value) if isinstance(value, str) else None
-    return bool(match) and "human-signoff" in match.group("gates")
+    return bool(match) and "human-signoff (fail)" in match.group("gates")
 
 
 UI_LOOK_TEXT = "Nobody has looked at the page yet"

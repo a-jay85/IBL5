@@ -67,6 +67,7 @@ case "$1 $2" in
                  if [ -f "$FIX/view-$3.json" ]; then cat "$FIX/view-$3.json"; else echo '{"state":"MERGED"}'; fi ;;
   "run view")    # gh run view RUN --log-failed --job ID: serves $FIX/runlog-ID.txt; runlog-rc-ID makes it fail
                  jid="$(printf '%s\n' "$*" | sed -E 's#.*--job ([0-9]+).*#\1#')"
+                 if [ -f "$FIX/runlog-err-$jid" ]; then cat "$FIX/runlog-err-$jid" >&2; fi
                  if [ -f "$FIX/runlog-rc-$jid" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/runlog-rc-$jid")"; fi
                  if [ -f "$FIX/runlog-$jid.txt" ]; then cat "$FIX/runlog-$jid.txt"; fi
                  exit 0 ;;
@@ -1535,11 +1536,13 @@ k_fixture 358
 kf_checks 358 "Shell harness=failure=7031"
 {
     p=$'Shell harness\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run sudo apt-get install -y zsh\n' "$p"
     printf '%s^[[36;1msudo apt-get install -y zsh^[[0m\n' "$p"   # the text form real gh logs carry
     printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
     printf '%senv:\n' "$p"
     printf '%s  IBL5_TEST_MARIADB_IMAGE: ghcr.io/a-jay85/mirror/mariadb:10.11\n' "$p"
     printf '%s  HARNESS_SELECTED:  ALL \n' "$p"
+    printf '%s##[endgroup]\n' "$p"
     for i in 1 2 3 4 5 6; do printf '%sGet:%d https://packages.example/x InRelease\n' "$p" "$i"; done
     printf "%sE: Package 'zsh' has no installation candidate\n" "$p"
     printf '%s##[error]Process completed with exit code 100.\n' "$p"
@@ -1556,10 +1559,12 @@ kf_checks 359 "Job P=failure=7032"
 for cyan in '^[[36;1m' $'\e[36;1m'; do
     {
         p=$'Job P\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+        printf '%s##[group]Run exit 1\n' "$p"
         printf '%s%sexit 1\n' "$p" "$cyan"
         printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
         printf '%senv:\n' "$p"
         printf '%s  MEMO_WRITE: false\n' "$p"
+        printf '%s##[endgroup]\n' "$p"
         printf '%sstep said no\n' "$p"
     } > "$FIX/runlog-7032.txt"
     run_triage "$FIX" --card 359
@@ -1572,10 +1577,12 @@ k_fixture 364
 kf_checks 364 "Meta checks=failure=7061"
 {
     p=$'Meta checks\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run bin/check-x\n' "$p"
     printf '%s^[[36;1mbin/check-x^[[0m\n' "$p"
     printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
     printf '%senv:\n' "$p"
     printf '%s  BASE_SHA: abc\n' "$p"
+    printf '%s##[endgroup]\n' "$p"
     for i in 1 2 3 4 5 6; do printf '%sline%d\n' "$p" "$i"; done
     printf '%s##[error]Process completed with exit code 1.\n' "$p"
     printf '%sPost job cleanup.\n' "$p"
@@ -1656,5 +1663,63 @@ kf_checks 363 "E2E Memo Check=failure=7051"
 printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: memo stale\n' > "$FIX/runlog-7051.txt"
 run_triage "$FIX" --card 363
 assert_match  "card_failing_tests_e2e_memo_check_fetched" '^failing-tests: E2E Memo Check: FAIL: memo stale$' "$OUT"
+
+# card_failing_tests_indented_after_env: an indented line right after the env block
+# is a real log line, not an env line.
+k_fixture 369
+kf_checks 369 "Job E=failure=7091"
+{
+    p=$'Job E\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run bin/run-x\n' "$p"
+    printf '%s^[[36;1mbin/run-x^[[0m\n' "$p"
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  BASE_SHA: abc\n' "$p"
+    printf '%s##[endgroup]\n' "$p"
+    printf '%s  FAIL: second\n' "$p"
+} > "$FIX/runlog-7091.txt"
+run_triage "$FIX" --card 369
+assert_match  "card_failing_tests_indented_after_env shown" '^failing-tests: Job E: +FAIL: second$' "$OUT"
+assert_absent "card_failing_tests_indented_after_env no env" 'BASE_SHA' "$OUT"
+
+# card_failing_tests_phpunit_pass_lines: caret-colored pass lines are not hits.
+k_fixture 370
+kf_checks 370 "PHPUnit=failure=7092"
+{
+    p=$'PHPUnit\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s^[[32m✔ Handles error case^[[0m\n' "$p"
+    printf '%s^[[31m✘ Breaks thing^[[0m\n' "$p"
+} > "$FIX/runlog-7092.txt"
+run_triage "$FIX" --card 370
+assert_match  "card_failing_tests_phpunit_pass_lines only the failure" '^failing-tests: PHPUnit: ✘ Breaks thing$' "$OUT"
+assert_absent "card_failing_tests_phpunit_pass_lines no pass line" 'Handles error case' "$OUT"
+
+# card_failing_tests_strong_hits: HELD/UNDECIDED row lines beat other error lines.
+k_fixture 371
+kf_checks 371 "Matrix=failure=7093"
+{
+    p=$'Matrix\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%serror: something noisy\n' "$p"
+    printf '%sHELD row 23 needs a decision\n' "$p"
+    printf '%sERROR in setup\n' "$p"
+    printf '%sUNDECIDED row 7 has no verdict\n' "$p"
+} > "$FIX/runlog-7093.txt"
+run_triage "$FIX" --card 371
+assert_match  "card_failing_tests_strong_hits strong shown" '^failing-tests: Matrix: HELD row 23 needs a decision ;; Matrix: UNDECIDED row 7 has no verdict$' "$OUT"
+assert_absent "card_failing_tests_strong_hits no noise" 'noisy|ERROR in setup' "$OUT"
+
+# card_failing_tests_run_in_progress: gh says the run is still going and prints no log.
+k_fixture 372
+kf_checks 372 "Job R=failure=7094"
+echo 'run 123 is still in progress; logs will be available when it is complete' > "$FIX/runlog-err-7094"
+echo 1 > "$FIX/runlog-rc-7094"
+run_triage "$FIX" --card 372
+assert_match  "card_failing_tests_run_in_progress" 'Job R: log not ready \(run still in progress\)' "$OUT"
+assert_absent "card_failing_tests_run_in_progress not fetch failed" 'fetch failed\)' "$(grep '^failing-tests' <<< "$OUT")"
+
+# card_visual_body_url: a visual URL only in the PR body shows on the visual: line.
+k_fixture 373 "$(printf 'Screens: https://a-jay85.github.io/IBL5/visual-review/changed/league-control-panel.side/stack.png\n')"
+run_triage "$FIX" --card 373
+assert_match  "card_visual_body_url" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/changed/league-control-panel\.side/stack\.png$' "$OUT"
 
 h_done

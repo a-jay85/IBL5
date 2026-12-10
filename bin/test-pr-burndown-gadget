@@ -786,6 +786,24 @@ case_owner_gates_only_ci_fine() {
     has '<td class="c-tests">✅</td>' "$row" "4251 row"
 }
 
+case_pending_signoff_not_ui_diff() {
+    local res
+    res="$(python3 -I - "$ROOT/$GADGET" <<'PY'
+import sys
+import importlib.util
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gadget", sys.argv[1])
+spec = importlib.util.spec_from_loader("gadget", loader)
+g = importlib.util.module_from_spec(spec)
+loader.exec_module(g)
+base = "pass=40 fail=0 pending=1 real-failures: none | owner-gates: "
+print(g.card_is_ui_diff({"ci": base + "human-signoff (pending)"}),
+      g.card_is_ui_diff({"ci": base + "human-signoff (fail)"}))
+PY
+)" || { echo "python failed: $res"; return 1; }
+    [ "$res" = "False True" ] || { echo "got [$res], want [False True]"; return 1; }
+}
+
 case_empty_env_runs() {
     local out="$TMP/out/emptyenv.html" log doc row src
     # A read on a branch this render skips would pass the run below, so check the source too.
@@ -839,7 +857,7 @@ CASES=(
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept
-    near_miss_hold_code_accepted owner_gates_only_ci_fine empty_env_runs
+    near_miss_hold_code_accepted owner_gates_only_ci_fine pending_signoff_not_ui_diff empty_env_runs
     skill_doc_matches_gadget
 )
 

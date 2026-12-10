@@ -251,7 +251,9 @@ type shotVarietyRow [shotVarietyRowLen]byte
 //   - fatigue = (dfc × (1/30) + 100) × 0.01, set to 1.0 when above 1.0. dfc is
 //     the shooter's base stamina. There is no clamp on a negative dfc.
 //   - The window top is ((5 − consistency) / 2) × span − 1 in integer math,
-//     raised to 3 when below 3. The window is buckets 0..top.
+//     raised to 3 when below 3. The window is buckets 0..top. JSB has no upper
+//     limit and reads past the row, into the next shooter's. The port stops at
+//     the last bucket of the row. No recorded JSB roll gets that far.
 //   - When every bucket in the window is non-zero, the window resets to zero.
 //     Bytes above the window keep their values.
 //   - The roll loop draws roll = randInt(1000) and maps it to the bucket
@@ -269,6 +271,9 @@ func shotDecision(shotValue, span, consistency, dfc int, row *shotVarietyRow, r 
 	top := (5-consistency)/2*span - 1
 	if top < 3 {
 		top = 3
+	}
+	if top >= shotVarietyRowLen {
+		top = shotVarietyRowLen - 1
 	}
 	full := true
 	for i := 0; i <= top; i++ {

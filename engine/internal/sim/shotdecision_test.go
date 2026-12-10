@@ -187,3 +187,20 @@ func TestComputeD64BasePrefersBundleValue(t *testing.T) {
 		t.Fatalf("bundle D64 -3: base = %v, want -3", got)
 	}
 }
+
+// TestShotDecision_WindowPastRow: a huge shot rate asks for a window wider than
+// the 100-bucket row. The window stops at the row's end.
+func TestShotDecision_WindowPastRow(t *testing.T) {
+	var row shotVarietyRow
+	r := rng.New(1)
+	for range 250 {
+		shotDecision(500, 80, 1, 0, &row, r)
+	}
+	used := 0
+	for _, b := range row {
+		used += int(b)
+	}
+	if used != 50 {
+		t.Errorf("after 250 rolls %d buckets are used, want 50 (two full rows, then half of one)", used)
+	}
+}

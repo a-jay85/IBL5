@@ -195,15 +195,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 	}
 
-	// defBlkSum is the defending lineup's block sum (parity row pl-0031): the
-	// running sum of DE8 (BLK/MIN×48), rescaled when it passes
-	// 1.5×(5×leagueBlk48). The defending lineup is constant within a
-	// possession, so the value is read once here. The routine's draw comes
-	// later, from liveBlockLineupSum on each 2pt and 3pt attempt. When
-	// gs.leagueBlk48==0 (unwired bundle), the cap forces defBlkSum to 0 so
-	// blockMod returns 0, a graceful no-op.
-	defBlkSum := gs.defBlockSum(defense.players)
-
 	bh := gs.pickBallHandler(offense, ballHandlerPlayPossession)
 	// JSB rolls the late-game forcing once, right after it picks the ball
 	// handler (0x4d8794), and keeps the flags for the whole trip.
@@ -240,6 +231,14 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		phase4, shifted := gs.usageAdjustFor(bh, offense, defense)
 		net := netAdvantage(pt, shifted, def, penalty, false, gs.gameType)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
+
+		// defBlkSum is the defending lineup's block sum (parity row pl-0031):
+		// the running sum of DE8 (BLK/MIN×48), rescaled when it passes
+		// 1.5×(5×leagueBlk48). A foul, steal or injury sweep can change the
+		// lineup in the middle of a possession, so every trip reads it again.
+		// The routine's draw comes later, from liveBlockLineupSum on each 2pt
+		// and 3pt attempt.
+		defBlkSum := gs.defBlockSum(defense.players)
 
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go): live values in the normal/baseline path, league-mean

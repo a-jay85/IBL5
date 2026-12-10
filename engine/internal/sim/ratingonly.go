@@ -33,8 +33,8 @@ func isRatingOnly(b bundle.Bundle) bool {
 	return b.LeagueBlk48 == 0 && b.LeagueRate48 == nil
 }
 
-// withRatingStandIns returns b with the block rate, injury rating and tip-off
-// energy filled in from the ratings of a rating-only bundle. Any other bundle
+// withRatingStandIns returns b with the block rate, injury rating, minutes
+// target and tip-off energy filled in from the ratings of a rating-only bundle. Any other bundle
 // comes back as it is. The caller's players are not changed, so running the
 // same bundle twice gives the same result.
 func withRatingStandIns(b bundle.Bundle) bundle.Bundle {
@@ -49,6 +49,11 @@ func withRatingStandIns(b bundle.Bundle) bundle.Bundle {
 		}
 		if p.DF8 == 0 {
 			p.DF8 = int(energyParam(p))
+		}
+		// JSB plays a man with no minutes target at his real minutes per game.
+		// Set after DF8, which reads the coach's own target.
+		if p.DCMinutes == 0 {
+			p.DCMinutes = p.Stamina
 		}
 		p.Stamina = int(math.Max(tipOffEnergyFloor, float64(p.Stamina)*energyPerStamina))
 		players[i] = p

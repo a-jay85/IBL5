@@ -72,6 +72,9 @@ func TestWithRatingStandIns(t *testing.T) {
 	if got := out.Players[1]; got.DE8 != 0 || got.Stamina != 480 {
 		t.Errorf("player 2 DE8 %v Stamina %d, want 0 and the 480 floor", got.DE8, got.Stamina)
 	}
+	if a, b := out.Players[0].DCMinutes, out.Players[1].DCMinutes; a != 30 || b != 2 {
+		t.Errorf("DCMinutes = %d and %d, want the target 30 and the stamina 2", a, b)
+	}
 	for _, p := range out.Players {
 		if p.DF8 < 2 || p.DF8 > 5 {
 			t.Errorf("pid %d DF8 = %d, want 2 to 5", p.PID, p.DF8)

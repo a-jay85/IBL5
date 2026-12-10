@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -13,9 +14,42 @@ BRANCH = "some-branch"
 
 def _user(text, **kw):
     row = {"type": "user", "sessionId": SID, "timestamp": "2026-11-11T10:00:00Z",
+           "entrypoint": "cli", "promptSource": "typed",
            "message": {"role": "user", "content": text}}
     row.update(kw)
-    return row
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def _t3_db(path, messages, sid=SID, thread="thr-1"):
+    """A T3 state DB holding one thread; `messages` are payload dicts, or raw payload strings."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE orchestration_v2_projection_provider_threads (payload_json TEXT)")
+    con.execute("CREATE TABLE orchestration_v2_projection_messages "
+                "(thread_id TEXT, role TEXT, payload_json TEXT)")
+    con.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?)",
+                (json.dumps({"appThreadId": thread, "nativeThreadRef": {"nativeId": sid}}),))
+    for m in messages:
+        con.execute("INSERT INTO orchestration_v2_projection_messages VALUES (?, 'user', ?)",
+                    (thread, m if isinstance(m, str) else json.dumps(m)))
+    con.commit()
+    con.close()
+    return path
+
+
+def _msg(text, by="user", **kw):
+    return {"text": text, "createdBy": by, **kw}
+
+
+def _t3(text, **kw):
+    return _user(text, entrypoint="t3-code", promptSource="sdk", **kw)
+
+
+def _listed(home, cwd, **env):
+    """The preview column of --list, in order."""
+    r = _run(home, cwd, "--list", env_extra=env or None)
+    assert r.returncode == 0, r.stderr
+    return [ln.split("\t", 2)[2] for ln in r.stdout.splitlines()]
 
 
 def _write_session(home, rows, sid=SID, project="-Users-x-repo"):
@@ -258,3 +292,141 @@ def test_bad_branch_names_refused(tmp_path):
         assert "bad branch name" in r.stderr, bad
     assert not (home / "claude-plans" / "_intent").exists() or \
         not any((home / "claude-plans" / "_intent").rglob("*.md"))
+
+
+def test_list_drops_machine_rows(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [
+        _user("owner one"),
+        _user("This session is being continued from a previous conversation", isCompactSummary=True),
+        _user("a task ended", origin={"kind": "task-notification"}),
+        _user("system text", promptSource="system"),
+        _user("owner two"),
+    ])
+    assert _listed(home, cwd) == ["owner one", "owner two"]
+    r = _run(home, cwd, "--branch", BRANCH, "2")
+    assert r.returncode == 0, r.stderr
+    assert _payload(home)[1]["turns"][0]["text"] == "owner two"
+
+
+def test_machine_prefix_near_miss_kept(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    near = ["[T3 Code: the agent is slow]", "see <task-notification> above"]
+    _write_session(home, [
+        _user(near[0]),
+        _user('[T3 Code: scheduled task "x:1" sent this message automatically] do it'),
+        _user('[T3 Code: the agent in T3 thread "thread:1" sent this message] hello'),
+        _user("<command-name>/clear</command-name>"),
+        _user("<local-command-stdout>ok</local-command-stdout>"),
+        _user("<task-notification>\n<task-id>1</task-id>"),
+        _user("<system-reminder>\nx\n</system-reminder>\n<task-notification>late</task-notification>"),
+        _user(near[1]),
+    ])
+    assert _listed(home, cwd) == near
+
+
+def test_image_turn_kept_tool_result_dropped(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    image = {"type": "image", "source": {"type": "base64", "data": "AAAA"}}
+    _write_session(home, [
+        _user([{"type": "tool_result", "tool_use_id": "t", "content": "tool output"}]),
+        _user([image, {"type": "text", "text": "look at this"}]),
+        _user([image]),
+        _user([{"type": "text", "text": "words"},
+               {"type": "tool_result", "tool_use_id": "t", "content": "mixed"}]),
+    ])
+    assert _listed(home, cwd) == ["look at this", "(image only)"]
+    r = _run(home, cwd, "--branch", BRANCH, "1")
+    assert r.returncode == 0, r.stderr
+    turn = _payload(home)[1]["turns"][0]
+    assert turn["text"] == "look at this"
+    assert turn["stripped"] == ["image"]
+    r = _run(home, cwd, "--branch", BRANCH, "2")
+    assert r.returncode == 4
+    assert "empty after stripping" in r.stderr
+
+
+def test_origin_entrypoint(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [
+        _user("typed by the owner"),
+        _user("cli but not typed", promptSource="sdk"),
+        _user("headless prompt", entrypoint="sdk-cli", promptSource="sdk"),
+        _user("typed-looking headless prompt", entrypoint="sdk-cli"),
+        _user("no entrypoint", entrypoint=None),
+        _user("unknown entrypoint", entrypoint="sdk-py"),
+    ])
+    assert _listed(home, cwd) == ["typed by the owner"]
+    _write_session(home, [_user("headless prompt", entrypoint="sdk-cli")])
+    assert _listed(home, cwd) == []
+    r = _run(home, cwd, "--branch", BRANCH, "1")
+    assert r.returncode == 2
+    assert not _out(home).exists()
+
+
+def test_t3_origin_from_db(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    long_owner = "please make the outcome bot judge plan-blind work too"
+    db = _t3_db(tmp_path / "t3.sqlite", [
+        _msg("from the web client", creationSource="web"),
+        _msg("from the server client", creationSource="server"),
+        _msg("agent on the server", by="agent", creationSource="server"),
+        _msg("agent over mcp", by="agent", creationSource="mcp"),
+        _msg("scheduled prompt", scheduledTaskId="scheduled-task:1"),
+        _msg("pushed notice", notification={"kind": "pr"}),
+        _msg("said by both"),
+        _msg("said by both", by="agent"),
+        _msg(long_owner),
+    ])
+    _write_session(home, [
+        _t3("from the web client"),
+        _t3("<system-reminder>\nnoise\n</system-reminder>\nfrom the server client"),
+        _t3("agent on the server"),
+        _t3("agent over mcp"),
+        _t3("scheduled prompt"),
+        _t3("pushed notice"),
+        _t3("said by both"),
+        _t3("never sent through T3 Code at all"),
+        _t3(long_owner + " ok"),
+    ])
+    listed = _listed(home, cwd, IBL5_T3_STATE_DB=str(db))
+    assert [ln.split("noise")[-1].replace(" </system-reminder> ", "") for ln in listed] == [
+        "from the web client", "from the server client", long_owner + " ok"]
+
+
+def test_t3_quoted_owner_text_does_not_claim_machine_turn(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    owner = "ship the outcome bot fix today"
+    assert len(owner) == 30
+    machine = f"Update on your run. The owner said: {owner}. " + "z" * 220
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg(owner)])
+    _write_session(home, [_t3(owner), _t3(machine)])
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == [owner]
+
+
+def test_t3_short_reply_does_not_claim_machine_turn(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg("continue now")])
+    _write_session(home, [_t3("continue now"), _t3("continue now!")])
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == ["continue now"]
+
+
+def test_t3_db_failures_fail_closed(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [_t3("owner text")])
+    no_tables = tmp_path / "empty.sqlite"
+    sqlite3.connect(no_tables).close()
+    not_json = _t3_db(tmp_path / "bad.sqlite", [_msg("owner text"), "{not json"])
+    for db in (tmp_path / "missing.sqlite", no_tables, not_json):
+        assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == [], db
+        assert not (tmp_path / "missing.sqlite").exists()
+
+
+def test_t3_db_env_unset_and_empty(tmp_path):
+    """Unset and empty both read $HOME/.t3/userdata/statev2.sqlite."""
+    home, cwd = _dirs(tmp_path)
+    _t3_db(home / ".t3" / "userdata" / "statev2.sqlite", [_msg("owner text")])
+    _write_session(home, [_t3("owner text")])
+    assert _listed(home, cwd) == ["owner text"]
+    assert _listed(home, cwd, IBL5_T3_STATE_DB="") == ["owner text"]
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(tmp_path / "other.sqlite")) == []

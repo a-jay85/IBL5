@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -85,15 +86,93 @@ def _transcript(sid):
     return matches[0]
 
 
-def _is_real_turn(row):
-    if row.get("type") != "user":
-        return False
+MACHINE_TEXT_RE = re.compile(
+    r'^\s*(?:<task-notification>|<command-|<local-command|'
+    r'\[T3 Code: (?:scheduled task|the agent in T3 thread) "[^"]+" sent this)')
+_LIST_KINDS = ("text", "image")
+
+
+def _turn_text(row):
+    """(raw text, image count) for a user turn, or None when the content is not owner-shaped."""
     content = (row.get("message") or {}).get("content")
-    return isinstance(content, str) and not row.get("isMeta") and not row.get("isSidechain")
+    if isinstance(content, str):
+        return content, 0
+    if isinstance(content, list) and content and all(
+            isinstance(b, dict) and b.get("type") in _LIST_KINDS for b in content):
+        text = "\n\n".join(str(b.get("text", "")) for b in content if b.get("type") == "text")
+        return text, sum(1 for b in content if b.get("type") == "image")
+    return None
 
 
-def _clean(raw):
-    """Strip complete wrapper blocks, then redact. Returns (text, stripped, redactions)."""
+def _is_real_turn(row):
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
+        return False
+    if row.get("isCompactSummary"):
+        return False
+    if (row.get("origin") or {}).get("kind") == "task-notification" or row.get("promptSource") == "system":
+        return False
+    got = _turn_text(row)
+    return got is not None and not MACHINE_TEXT_RE.search(WRAPPER_RE.sub("", got[0]))
+
+
+T3_DB_DEFAULT = "~/.t3/userdata/statev2.sqlite"
+_MACHINE_KEYS = ("scheduledTaskId", "senderThreadId", "notification", "delegatedCompletion")
+_NO_OWNER = (None, ())
+MIN_HELD = 20  # shortest DB message that may claim a longer transcript turn
+
+
+def _t3_messages(sid):
+    """(app thread id, ((text, is_owner), ...)) for a T3 session; _NO_OWNER on any failure."""
+    path = os.environ.get("IBL5_T3_STATE_DB") or os.path.expanduser(T3_DB_DEFAULT)
+    try:
+        con = sqlite3.connect(f"file:{os.path.abspath(path)}?mode=ro", uri=True, timeout=1)
+        try:
+            hits = con.execute(
+                "SELECT json_extract(payload_json, '$.appThreadId') FROM "
+                "orchestration_v2_projection_provider_threads WHERE "
+                "json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?", (sid,)).fetchall()
+            if len(hits) != 1 or not hits[0][0]:
+                return _NO_OWNER
+            msgs = con.execute(
+                "SELECT payload_json FROM orchestration_v2_projection_messages "
+                "WHERE thread_id = ? AND role = 'user'", (hits[0][0],)).fetchall()
+        finally:
+            con.close()
+        out = []
+        for (pj,) in msgs:
+            p = json.loads(pj)
+            text = WRAPPER_RE.sub("", str(p.get("text") or "")).strip()
+            if text:
+                out.append((text, p.get("createdBy") == "user"
+                            and not any(p.get(k) for k in _MACHINE_KEYS)))
+        return str(hits[0][0]), tuple(out)
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+        return _NO_OWNER
+
+
+def _owner_typed(row, raw, t3):
+    ep = row.get("entrypoint")
+    if ep == "cli":
+        return row.get("promptSource") == "typed"
+    if ep == "t3-code":
+        text = WRAPPER_RE.sub("", raw).strip()
+        exact = [own for msg, own in t3[1] if msg == text]
+        if exact:
+            return all(exact)
+        # A short reply such as "go" must not claim a machine turn that merely contains it.
+        held = sorted((m for m in t3[1]
+                       if len(m[0]) >= MIN_HELD and m[0] in text
+                       and len(m[0]) * 10 >= len(text) * 9),
+                      key=lambda m: -len(m[0]))
+        return bool(held) and held[0][1]
+    return False  # sdk-cli, missing or unknown entrypoint: not owner-typed
+
+
+def _clean(raw, images=0):
+    """Strip complete wrapper blocks, then redact. Returns (text, stripped, redactions).
+
+    Image blocks never reach the text, so a turn that had some reports `image` as stripped.
+    """
     stripped = []
     for m in WRAPPER_RE.finditer(raw):
         if m.group(1) not in stripped:
@@ -101,13 +180,21 @@ def _clean(raw):
     text = WRAPPER_RE.sub("", raw)
     if stripped:
         text = text.rstrip()
+    if images > 0:
+        stripped.append("image")
     text, n_email = EMAIL_RE.subn("[REDACTED]", text)
     text, n_token = TOKEN_RE.subn("[REDACTED]", text)
     return text, stripped, n_email + n_token
 
 
 def _turns(path, sid):
+    """(owner-typed turns, T3 thread id or None) for one transcript, in file order.
+
+    A turn is {"row", "raw", "images"}. Every path that lists or picks turns reads this,
+    so turn index N names the same row everywhere.
+    """
     turns = []
+    t3 = None  # read once, on the first t3-code row; a cli session never opens the database
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -124,10 +211,15 @@ def _turns(path, sid):
                     continue
                 if not _is_real_turn(row):
                     continue
-                turns.append(row)
+                raw, images = _turn_text(row)
+                if t3 is None and row.get("entrypoint") == "t3-code":
+                    t3 = _t3_messages(sid)
+                if not _owner_typed(row, raw, t3 or _NO_OWNER):
+                    continue
+                turns.append({"row": row, "raw": raw, "images": images})
     except (OSError, UnicodeDecodeError) as exc:
         raise Fail(3, f"cannot read transcript: {exc}")
-    return turns
+    return turns, (t3 or _NO_OWNER)[0]
 
 
 def _branch(args):
@@ -164,12 +256,12 @@ def run(argv):
     args = _parse(argv)
     sid = _session_id(args)
     path = _transcript(sid)
-    turns = _turns(path, sid)
+    turns, thread = _turns(path, sid)
 
     if args.list:
-        for i, row in enumerate(turns, 1):
-            preview = row["message"]["content"].replace("\r", " ").replace("\n", " ")[:100]
-            print(f"{i}\t{row.get('timestamp', '')}\t{preview}")
+        for i, t in enumerate(turns, 1):
+            preview = t["raw"].replace("\r", " ").replace("\n", " ")[:100] or "(image only)"
+            print(f"{i}\t{t['row'].get('timestamp', '')}\t{preview}")
         return 0
 
     branch = _branch(args)
@@ -180,14 +272,14 @@ def run(argv):
     chosen = []
     total = 0
     for i in picks:
-        row = turns[i - 1]
-        text, stripped, redactions = _clean(row["message"]["content"])
+        t = turns[i - 1]
+        text, stripped, redactions = _clean(t["raw"], t["images"])
         if not text.strip():
             raise Fail(4, f"turn {i} is empty after stripping")
         total += len(text.encode())
         chosen.append({
             "index": i,
-            "timestamp": str(row.get("timestamp", "")),
+            "timestamp": str(t["row"].get("timestamp", "")),
             "text": text,
             "redactions": redactions,
             "stripped": stripped,

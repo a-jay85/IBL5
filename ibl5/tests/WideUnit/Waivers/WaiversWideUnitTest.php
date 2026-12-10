@@ -84,6 +84,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $this->assertQueryExecuted('UPDATE ibl_plr');
         $this->assertQueryExecuted("ordinal = '1000'");
         $this->assertQueryExecuted('droptime');
+        $this->assertQueryExecuted('fa_signing_flag = 0');
     }
 
     /**

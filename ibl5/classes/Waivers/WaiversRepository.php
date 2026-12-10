@@ -91,7 +91,8 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
         $query = "UPDATE `ibl_plr`
                   SET `ordinal` = '1000',
                       `droptime` = ?,
-                      `dc_teamid` = NULL
+                      `dc_teamid` = NULL,
+                      `fa_signing_flag` = 0
                   WHERE `pid` = ? AND " . $this->dropEligibilityPredicate($season) . "
                   LIMIT 1";
         

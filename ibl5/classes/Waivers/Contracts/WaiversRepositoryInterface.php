@@ -62,6 +62,7 @@ interface WaiversRepositoryInterface
      * - Sets `ordinal` = 1000 (waiver pool status)
      * - Sets `droptime` = provided timestamp
      * - Sets `dc_teamid` = NULL (the dropping team's depth chart no longer applies)
+     * - Sets `fa_signing_flag` = 0 (a waived player is no longer a fresh FA signing)
      * - Updates ibl_plr table
      * 
      * **Behaviors:**

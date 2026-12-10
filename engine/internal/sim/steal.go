@@ -230,8 +230,9 @@ func turnoverPool(offense *teamState) float64 {
 // the steal roll. On a steal the stealer pick reuses the steal roll and draws
 // nothing, and then stealTextDraws makes JSB's three play-by-play draws; a
 // steal runs no sweep. An offensive foul charges bh a turnover and a personal foul
-// tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul), counts
-// toward the offense's team fouls, and shoots no free throws. JSB picks the
+// tagged FoulSiteOffensiveTurnover (feeding foul-out like any other foul) and
+// shoots no free throws. It leaves the offense's team fouls alone: JSB counts
+// those only on a defensive foul. JSB picks the
 // stealer from the same steal roll, and so does this port (stealSlot).
 // Both draws come from FUN_005c6100 and read r.Raw(), so a replay logs api
 // "raw", the form the JSB draw log matches. Each scales the raw value the way
@@ -244,7 +245,6 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 		TeamID: offense.teamID, PlayerID: bh.PID,
 	})
 	if float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)) < offensiveFoulOnTurnover {
-		offense.teamFouls++
 		gs.chargeFoul(offense, bh, result.FoulSiteOffensiveTurnover)
 		// JSB runs the substitution sweep twice on an offensive foul: once
 		// after the foul is charged and again after its play-by-play lines.

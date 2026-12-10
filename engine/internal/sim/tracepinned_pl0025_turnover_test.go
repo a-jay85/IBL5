@@ -106,7 +106,8 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		gs := withLiveSweep(&gameState{rng: r, period: 1, clock: 500}, off, def)
-		stole := gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover)
+		bh := off.players[0]
+		stole := gs.resolveTurnoverPath(off, def, bh, outcomeTurnover)
 		want, tail, sweeps := pathDraws, "sim.subSweepRoll", 0
 		switch {
 		case stole:
@@ -136,8 +137,8 @@ func TestTracePinnedPl0025TurnoverDraws(t *testing.T) {
 				t.Fatalf("record %d: draw %d = %+v, want a raw draw from %s", i, k, dr, tail)
 			}
 		}
-		if fires != (off.teamFouls == 1) {
-			t.Fatalf("record %d: offensive foul fires=%v, offense team fouls %d", i, fires, off.teamFouls)
+		if fires != (off.fouls[bh.PID] == 1) || off.teamFouls != 0 {
+			t.Fatalf("record %d: offensive foul fires=%v, handler fouls %d, offense team fouls %d", i, fires, off.fouls[bh.PID], off.teamFouls)
 		}
 	}
 	if fouls == 0 || steals == 0 {

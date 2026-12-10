@@ -46,10 +46,11 @@ func turnoverPathTally(offenseTVR, defenderSTL int, seeds uint64) (steals, offFo
 	for s := uint64(1); s <= seeds; s++ {
 		off, def := stealLineups(offenseTVR, defenderSTL)
 		gs := &gameState{rng: rng.New(s), period: 1, clock: 500}
-		if gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover) {
+		bh := off.players[0]
+		if gs.resolveTurnoverPath(off, def, bh, outcomeTurnover) {
 			steals++
 		}
-		if off.teamFouls > 0 {
+		if off.fouls[bh.PID] > 0 {
 			offFouls++
 		}
 	}
@@ -175,22 +176,22 @@ func TestStealTurnover_CreditsDefenderVictimKeepsTOV(t *testing.T) {
 
 // An offensive foul (10% of code-4 turnovers, 0x4da7a0) charges the ball handler
 // a turnover and a personal foul tagged FoulSiteOffensiveTurnover, adds one to the
-// offense's team fouls and the handler's foul tally, shoots no free throws, and
-// never credits a steal.
+// handler's foul tally and none to the offense's team fouls, shoots no free
+// throws, and never credits a steal.
 func TestResolveTurnoverPath_OffensiveFoul(t *testing.T) {
 	for seed := uint64(1); seed < 400; seed++ {
 		offense, defense := stealLineups(40, 30)
 		bh := offense.players[0]
 		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
 		steal := gs.resolveTurnoverPath(offense, defense, bh, outcomeTurnover)
-		if offense.teamFouls == 0 {
+		if offense.fouls[bh.PID] == 0 {
 			continue
 		}
 		if steal {
 			t.Fatal("an offensive foul must not end in a steal")
 		}
-		if offense.teamFouls != 1 || offense.fouls[bh.PID] != 1 || defense.teamFouls != 0 {
-			t.Errorf("team fouls off/def = %d/%d, handler fouls = %d; want 1/0/1",
+		if offense.teamFouls != 0 || offense.fouls[bh.PID] != 1 || defense.teamFouls != 0 {
+			t.Errorf("team fouls off/def = %d/%d, handler fouls = %d; want 0/0/1",
 				offense.teamFouls, defense.teamFouls, offense.fouls[bh.PID])
 		}
 		var tos, fouls, fts, steals int

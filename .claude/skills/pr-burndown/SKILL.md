@@ -493,19 +493,37 @@ Write a 5-line outcome to $D/jobs/pN.result: head SHA and CI, what changed, what
 Then stop.
 ```
 
-Launch it from the PR's worktree with `run_in_background: true`:
+Launch it detached from the PR's worktree. Read the head SHA, start the job, then start
+its waiter with the pid the job wrote to `pN.pid`:
 
 ```bash
-(cd <abs worktree path> && claude -p "$(cat $D/jobs/pN.txt)" \
-  > $D/jobs/pN.log 2>&1; echo $? > $D/jobs/pN.rc)
+cd <abs worktree path> && gh pr view N --json headRefOid --jq .headRefOid
 ```
 
-The job logs to `$D/jobs/pN.log` and writes its exit code to `$D/jobs/pN.rc`. T3 Code kills
-every process this session started when it releases the idle session, 120 seconds after the
-turn ends. That kill takes any fix job still running, even in the middle of a rebase, a
-push or the arm step. No repo `bin/` helper launches a fix job detached. So the session must
-stay open and active until every job's `.result` file lands. Tell the owner that when you
-launch a job.
+```bash
+cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt
+```
+
+```bash
+cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
+  --result <D>/jobs/pN.result --pre-sha <head SHA from the first call> \
+  --wt <abs worktree path>
+```
+
+`<main checkout>` is the first path `git worktree list` prints. Call its copy of the
+script: a PR branch cut before the launcher returned has no copy of its own.
+
+Both run as launchd jobs, so closing this session or leaving it idle does not stop them.
+The job logs to `pN.log` and writes its exit code to `pN.rc`. The waiter prints its own
+log path. When the job ends, the waiter runs `bin/post-plan-now --auto` on the PR for a
+fresh verdict. It DMs the owner and fires nothing when the result starts with `blocked`
+or `fail:`, the head did not move, or the owner decides the
+merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
+`Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
+skip. It fires nothing and sends no DM when a post-plan run is already live, because
+that run DMs at its end. The waiter never arms or labels a PR. Its re-fire replaces a re-fire by hand after
+a fix job. Exit 7 means a job or waiter for the PR is still live. Exit 8 means one
+started or ended in the last five minutes. Retry neither at once.
 
 Then:
 
@@ -532,8 +550,8 @@ can do it, and stop any watcher this session started (`TaskStop`).
 - **A NOT READY PR.** Re-fire post-plan once its `.result` lands (Step 4). It detaches, so
   nothing waits on it here.
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
-  itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet still needs
-  this session open.
+  itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
+  this session, because its waiter re-fires post-plan when the job ends.
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a
   Monitor or background Bash wait on a `$D/jobs/` file. The Bash guard hook
@@ -582,7 +600,8 @@ When the owner stops or the list ends, list:
   the `stalled.txt` line from Step 1 and list every PR it prints, including ones
   this run never touched.
 - PRs fixed and armed with no owner call
-- PRs still running, with their `.result` paths. Say that closing this session, or leaving
-  it idle, kills those jobs. A killed job may leave its PR unpushed or unarmed.
+- PRs still running, with their `.result` and waiter log paths. They run under launchd,
+  so closing this session does not stop them. The owner gets a DM for each one that
+  ends without a re-fire.
 - PRs waiting on the owner, and the decision each needs
 - PRs held, and why

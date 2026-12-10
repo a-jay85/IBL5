@@ -97,9 +97,7 @@ const REFERENCE_ALLOWLIST = [
     'ibl5/vr-gallery',                  // gitignored — per-run generated gallery scratch dir (written at CI runtime, never committed)
     'bin/owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/test-owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
-    'bin/pr-refire-after-job',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/reviewer-eval',  // deleted by ADR-0328 (2026-12-06); frozen ADR bodies cite it with subcommand args
-    'bin/test-pr-refire-after-job',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/lib/armed-push-recheck.sh',  // retired 2026-12-03; frozen ADR bodies still cite them
     '.github/workflows/armed-push-recheck.yml',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/test-armed-push-recheck',  // retired 2026-12-03; frozen ADR bodies still cite them

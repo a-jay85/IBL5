@@ -5,6 +5,7 @@ import (
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // injuryProbability is the per-turnover injury chance. JSB fires an injury on
@@ -100,8 +101,8 @@ func gamesMissedFromU(severity int, u2 float64) int {
 
 // maybeInjure runs an injury check for the ball-handler. No live path calls it:
 // the JSB draw log shows no injury draw on the code-4 turnover path, so
-// resolveTurnoverPath dropped its call, and the in-game injury stays unsimulated
-// until JSB's own injury site is ported. It does its RNG draws in FIXED ORDER:
+// resolveTurnoverPath dropped its call, and live injuries come from the
+// selector's code 5 (resolveInjury). It does its RNG draws in FIXED ORDER:
 // exactly 1 draw when no injury, exactly 3 when one fires. The next
 // substitution sweep passes over the marked-injured player.
 func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
@@ -116,4 +117,59 @@ func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
 		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
 		TeamID: team.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,
 	})
+}
+
+// resolveInjury runs JSB's in-game injury event for ball handler bh, the code-5
+// pick of the play-outcome selector. Draw order: the severity draw, the
+// games-missed draw, the stat-loss draws, then the injury-text draws. The last
+// two run only above severity 1, and an All-Star game skips the text. The
+// handler then leaves through a substitution sweep one second later, and the
+// offense keeps the ball. The event credits no turnover.
+// The first two draws come from FUN_005c6100 and read r.Raw().
+func (gs *gameState) resolveInjury(offense *teamState, bh onCourt) possOutcome {
+	sev := severityFromU(float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)), float64(bh.DF8))
+	gm := gamesMissedFromU(sev, float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)))
+	if sev > 1 {
+		injuryStatLossDraws(gs.rng, sev)
+		if gs.gameType != bundle.GameTypeAllStarA && gs.gameType != bundle.GameTypeAllStarB {
+			injuryText(gs.rng, injuryTextTable, sev)
+		}
+	}
+	offense.injured[bh.PID] = true
+	gs.emit(result.Event{
+		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
+		TeamID: offense.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,
+	})
+	gs.clock--
+	gs.runSubSweep(gs.period, gs.clock)
+	observePathEnd(outcomeOverride, pathEndInjury)
+	return possRetained
+}
+
+// The stat-loss routine ignores an injury below statLossMinSeverity, and a
+// player whose gate passes takes statLossDraws more draws: one for how much the
+// season line shrinks and one for each of the eight play ratings.
+const (
+	statLossMinSeverity = 6
+	statLossMaxSeverity = 99
+	statLossDraws       = 9
+)
+
+// injuryStatLossDraws ports the RNG use of FUN_0057e1f0, which may cut an
+// injured player's stats for good. An injury below severity 6 draws nothing. A
+// longer one draws a gate, which passes at most (severity/100)² of the time
+// (severity capped at 99), and nine more draws follow a pass. The port takes the
+// draws and leaves the stats alone. It returns how many draws it took.
+func injuryStatLossDraws(r *rng.RNG, severity int) int {
+	if severity < statLossMinSeverity {
+		return 0
+	}
+	share := float64(min(severity, statLossMaxSeverity)) * 0.01
+	if float64(r.Raw())*(1.0/(rng.RawMax+1)) > share*share {
+		return 1
+	}
+	for range statLossDraws {
+		r.Raw()
+	}
+	return 1 + statLossDraws
 }

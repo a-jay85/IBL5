@@ -205,6 +205,12 @@ type Player struct {
 	DC0        float64 `json:"dc0,omitempty"`
 	D78        float64 `json:"d78,omitempty"`
 	D90        float64 `json:"d90,omitempty"`
+	// DF8 is JSB's +0xDF8 injury rating, built in backup/seasoncomposites.go
+	// (df8Code) from the games missed in the real-life season and the workload
+	// in the games played. It runs from 2 to 5, and a higher value hurts the
+	// player more often and for longer. Zero means no rating, and the player is
+	// never hurt.
+	DF8 int `json:"df8,omitempty"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
 	// (RealLifeAST/RealLifeMIN×48), feeding the matchupQuality Phase 3 MATCHED
 	// term (matchup.go): (DefAST48 − LeagueAST48ByPos[pos]) · 0.8 · fatigue

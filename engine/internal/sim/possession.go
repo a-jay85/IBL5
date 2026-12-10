@@ -273,6 +273,8 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			threePtWeight:  threePtW,
 			foulWeight:     foulW, // JSB index 3: FUN_004e1ba0 e88 -> e90, rating path when DF0 or lineup D78 is undefined
 			turnoverWeight: tovW,
+			overrideRating: bh.DF8,
+			overrideArmed:  true,
 		}
 		if gs.outcomeDiag != nil {
 			// eligible3pt is false exactly when the selector rejects a putback 3pt —
@@ -291,9 +293,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// with both flags set the selector would reject every code. The forced-make
 		// flag never reaches the selector; the fm branch below overrides the path.
 		path := selectOutcome(in, putback, sc && !putback, false, gs.freeze.SuppressW4Rescale, gs.rng)
-		if path == outcomeOverride {
-			path = outcome2pt // code 5 (JSB's injury event) is not ported; play a 2pt attempt
-		}
 		if pathObserver != nil {
 			pathObserver(path, false)
 		}
@@ -320,8 +319,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		switch path {
 		case outcome2pt:
 			// JSB runs the block sum between the outcome roll and the make roll.
-			// sv2 already holds its value; this call adds its one draw. A code-5
-			// override plays as a 2pt attempt here, so it draws too.
+			// sv2 already holds its value; this call adds its one draw.
 			gs.liveBlockLineupSum(defense.players)
 			made, _ := gs.shotAttempt(offense, defense, bh, sv2, result.ShotTwoPoint, origin, periodIdx)
 			if made && andOneMadeTwoRoll(gs.rng) { // JSB made-2pt roll: and-one
@@ -405,6 +403,8 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 				return possSteal // steal → steal fast-break pending for the defense
 			}
 			return possNormal
+		case outcomeOverride:
+			return gs.resolveInjury(offense, bh) // code 5: the handler is hurt and the offense keeps the ball
 		}
 	}
 	return possNormal

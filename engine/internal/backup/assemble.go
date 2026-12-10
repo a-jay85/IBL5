@@ -613,6 +613,10 @@ func twoPtBase(p PlrPlayer, lr *bundle.LeagueRate48) int {
 	return int(c.D64)
 }
 
+// jsbSeasonGames is the season length the live engine holds. All 14 pl-0007
+// capture records read 80, with the mode that clamps +0xDF8 to [2, 5].
+const jsbSeasonGames = 80
+
 // firstPass is the player's FUN_004cfa50 first-pass block, built from the
 // Confidence-projected season line and this league's PF/48, TOV/48 and
 // FTA/48 table. ok is false, and the block zero, when the player has no
@@ -624,7 +628,10 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 	if p.RealLifeMIN <= 0 || lr == nil || lr.FTA <= 0 {
 		return seasonComposites{}, false
 	}
-	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	lg := compositeLeague{
+		Foul:        leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA},
+		SeasonGames: jsbSeasonGames, DF8ClampTwoToFive: true,
+	}
 	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
 }
 
@@ -636,13 +643,15 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 // 3P‰ the block holds, built from the Confidence-projected makes; they replace
 // the raw make rates toBundlePlayer set, because the shot values, the block
 // picks and the bucket weights all read the projected ones. D68 is the FT‰ the
-// free-throw roll reads.
+// free-throw roll reads. DF8 is the injury rating the code-5 gate and the injury
+// severity read.
 func applyFirstPass(bp *bundle.Player, c seasonComposites) {
 	bp.D60, bp.D80 = int(c.D60), int(c.D80)
 	bp.D64, bp.D68 = int(c.D64), int(c.D68)
 	bp.Composites = true
 	bp.D70, bp.DB8, bp.DC0, bp.D78, bp.D90 = c.D70, c.DB8, c.DC0, c.D78, c.D90
 	bp.DefAST48 = c.DC8
+	bp.DF8 = int(c.DF8)
 }
 
 // usageDE0 returns each player's +0xDE0 turnover rate after the usage shrink

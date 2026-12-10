@@ -15,8 +15,7 @@ type outcomeCode int
 // live trace ~/claude-plans/_reports/2026-11-16-jsb-tov-trace.md): 1 = 2pt
 // attempt, 2 = 3pt attempt, 3 = foul (every return goes to the foul handler at
 // 0x4d9ea2), 4 = turnover (10% offensive fouls, the rest split by the steal roll).
-// Code 5 (outcomeOverride) is JSB's injury event. The selector draws its gate
-// roll, but production never arms it, and the callers fold code 5 into a 2pt attempt.
+// Code 5 (outcomeOverride) is JSB's injury event (resolveInjury).
 // And-ones come only from a fouled made shot: the code-1 made-2 roll
 // (FoulSiteAndOneMadeTwo) or the code-2 made-3 1% roll (FoulSiteAndOne).
 const (
@@ -44,10 +43,9 @@ type outcomeInputs struct {
 	foulWeight     float64
 	turnoverWeight float64
 	// overrideRating and overrideArmed feed the selector's code-5 gate: the
-	// ball handler's small integer rating (2 to 5 in the native capture) and
-	// the game-level switch that arms the gate. Production leaves both zero,
-	// so the gate roll is drawn but never fires: the Go engine has no ported
-	// source for either value yet.
+	// ball handler's injury rating (bundle.Player.DF8, 2 to 5 in the native
+	// capture) and the game-level switch that arms the gate. The switch is on
+	// in every captured game, so both callers set it. A zero rating never fires.
 	overrideRating int
 	overrideArmed  bool
 }
@@ -71,9 +69,8 @@ func (in outcomeInputs) weight(c outcomeCode) float64 {
 }
 
 // outcomeOverride is the selector's code 5. A late gate roll sets it, and so
-// does the per-pass fallback roll when the path roll lands in no bucket. In JSB
-// the caller sends code 5 to its injury event, which the Go engine does not
-// port: the Go callers fold it into a 2pt attempt.
+// does the per-pass fallback roll when the path roll lands in no bucket. The
+// callers send code 5 to the injury event (resolveInjury).
 const outcomeOverride outcomeCode = 5
 
 // outcomeFallbackBound is the randInt bound of the fallback code each pass
@@ -115,6 +112,7 @@ const (
 	pathEndTurnover                         // code 4 became a plain turnover
 	pathEndAndOne                           // an and-one foul was charged under this pick
 	pathEndForcedFoul                       // a forced-make trip sent a non-foul pick to the foul handler
+	pathEndInjury                           // code 5 ran the injury event
 )
 
 // pathEndObserver, when non-nil, receives the current pick's code and how it

@@ -67,7 +67,7 @@ type teamState struct {
 	// live per-player personal-foul tally the substitution sweep and the
 	// defender pick read. It is decision state kept live (like the score), NOT
 	// the output: the box GamePF is derived from EventFoul by aggregateBoxes.
-	// injured marks players hurt mid-game (set by maybeInjure); the sweep
+	// injured marks players hurt mid-game (set by resolveInjury); the sweep
 	// passes over them. No games-missed is stored — EventInjury carries it and
 	// the Injuries slice derives from the event stream.
 	energy map[int]float64

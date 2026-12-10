@@ -163,6 +163,8 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			threePtWeight:  threePtW,
 			foulWeight:     foulW,
 			turnoverWeight: tovW,
+			overrideRating: bh.DF8,
+			overrideArmed:  true,
 		}
 		// After an offensive rebound JSB sets the selector's putback flag on a
 		// fast break too, so a 3pt or turnover pick rolls again (the pl-0011
@@ -173,9 +175,6 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 
 		tpath := selectOutcome(in, putback, false, false, false, gs.rng)
-		if tpath == outcomeOverride {
-			tpath = outcome2pt // code 5 (JSB's injury event) is not ported; play a 2pt attempt
-		}
 		if pathObserver != nil {
 			pathObserver(tpath, true)
 		}
@@ -265,6 +264,8 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 				return possSteal // steal → steal fast-break pending for the defense
 			}
 			return possNormal
+		case outcomeOverride:
+			return gs.resolveInjury(offense, bh) // code 5: the handler is hurt and the offense keeps the ball
 		}
 	}
 	return possNormal

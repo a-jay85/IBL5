@@ -711,8 +711,9 @@ func findBox(boxes []result.PlayerBox, pid int) *result.PlayerBox {
 //
 // JSB makes no injury draw on the code-4 turnover path (pl-0025 capture: the
 // steal roll follows the offensive-foul draw with nothing between), so the
-// path no longer calls maybeInjure. A season-sized run must still turn the
-// ball over and must emit no injury until JSB's own injury site is ported.
+// path no longer calls maybeInjure. Injuries come only from the selector's code
+// 5, and richBundle gives no player the rating (DF8) its gate needs, so a
+// season-sized run must turn the ball over and emit no injury.
 func TestSimulate_TurnoversNeverInjure(t *testing.T) {
 	const n = 200
 	base := richBundle()

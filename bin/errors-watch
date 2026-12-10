@@ -1,0 +1,883 @@
+#!/usr/bin/env bash
+# bin/errors-watch: read new #errors posts and hand each problem to a headless Claude session.
+#
+# Usage:
+#   bin/errors-watch                      one tick (launchd runs this every 180 s)
+#   bin/errors-watch --dry-run            print `id key shape owner_direct` per new post; writes nothing
+#   bin/errors-watch --handle <key>       run the handler session for a pending key (submitted job)
+#   bin/errors-watch --reap <key> <sid>   report a handler run that never finished (submitted job)
+#   bin/errors-watch -h                   this help
+# ---
+# State lives in ${EW_STATE_DIR:-~/.claude/errors-watch}. Rule: .claude/rules/errors-watch.md.
+# Test seams: CLAUDE_BIN, DISCORD_DM, EW_STATE_DIR, EW_ENV_FILE, EW_DISCORD_API, EW_NOW,
+# EW_TIMEOUT, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -Eeuo pipefail
+
+: "${HOME:?errors-watch: HOME is unset}"
+export PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+CLAUDE_BIN="${CLAUDE_BIN:-claude}"
+DISCORD_DM="${DISCORD_DM:-$SELF_DIR/discord-dm}"
+EW_STATE="${EW_STATE_DIR:-$HOME/.claude/errors-watch}"
+INTAKE="$SELF_DIR/lib/errors_intake.py"
+EW_PROMPT_FILE="${EW_PROMPT_FILE:-$SELF_DIR/lib/errors-handler-prompt.txt}"
+EW_NOW_PINNED="${EW_NOW:-}"
+EW_NOW="${EW_NOW:-$(date +%s)}"
+EW_TIMEOUT="${EW_TIMEOUT:-5400}"
+EW_TOKEN=""
+EW_SEND_FAILED=0
+EW_COVERS=""
+EW_SENT_SID=""
+
+# EW_RUN_LIMITED: perl -e "$EW_RUN_LIMITED" <seconds> <cmd>...
+# Runs cmd and waits. At the limit it stops cmd and every process under it, then exits 142.
+# Claude Code runs each tool shell in its own process group, so a group kill misses them.
+# The script walks the ppid tree before cmd dies, because orphans move to pid 1 after.
+# It freezes the tree with SIGSTOP first, so a process cannot fork past the walk.
+# It returns only once every process it found is gone, so the next run never overlaps.
+# shellcheck disable=SC2016
+readonly EW_RUN_LIMITED='
+use strict; use warnings; use POSIX ();
+my $limit = shift;
+my $pid = fork();
+die "errors-watch: fork: $!\n" unless defined $pid;
+if ($pid == 0) { exec { $ARGV[0] } @ARGV or POSIX::_exit(127); }
+# perl restarts waitpid after a signal handler returns, so the handler dies to end the wait.
+my $timed_out = !eval {
+    local $SIG{ALRM} = sub { die "timeout\n" };
+    alarm $limit;
+    waitpid($pid, 0);
+    alarm 0;
+    1;
+};
+if (!$timed_out) { exit($? & 127 ? 128 + ($? & 127) : $? >> 8); }
+sub tree {
+    my %kids;
+    for (`ps -A -o pid= -o ppid=`) { my ($p, $pp) = split; push @{$kids{$pp}}, $p if defined $pp; }
+    my (%seen, @all);
+    my @queue = @_;
+    while (@queue) {
+        my $p = shift @queue;
+        next if $seen{$p}++;
+        push @all, $p;
+        push @queue, @{$kids{$p} || []};
+    }
+    return @all;
+}
+my @procs = ($pid);
+for (1 .. 3) { @procs = tree(@procs); kill "STOP", @procs; }
+kill "TERM", @procs;
+kill "CONT", @procs;
+sleep 2;
+kill "KILL", @procs;
+waitpid($pid, 0);
+for (1 .. 50) {
+    my $list = join(",", @procs);
+    my @live = grep { $_ !~ /Z/ } map { (split)[1] // "" } `ps -o pid= -o stat= -p $list 2>/dev/null`;
+    last unless @live;
+    select(undef, undef, undef, 0.1);
+}
+exit 142;
+'
+readonly EW_MAX_SESSIONS=1
+readonly EW_DAILY_CAP=8
+readonly EW_SETTLE_S=60
+readonly EW_SETTLE_MAX_S=300
+readonly EW_REAP_GRACE_S=600
+# A send gives up within a minute or two, so a .sending file this old has no sender.
+readonly EW_SENDING_STALE_MIN=15
+VERDICT_RE='^ERRORS_VERDICT: (FIXED|ALREADY_HANDLED|NOT_FIXED|NEEDS_OWNER)$'
+
+# shellcheck source=bin/lib/claim-file.sh
+. "$SELF_DIR/lib/claim-file.sh"
+# shellcheck source=bin/lib/launchd-job.sh
+. "$SELF_DIR/lib/launchd-job.sh"
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$SELF_DIR/lib/worktree-lock.sh"
+
+# ---- small helpers ----------------------------------------------------------
+ew_write() { # <file> <content>
+    printf '%s\n' "$2" > "$1.tmp.$$"
+    mv "$1.tmp.$$" "$1"
+}
+
+ew_state_init() {
+    mkdir -p "$EW_STATE/spool" "$EW_STATE/done" "$EW_STATE/keys" "$EW_STATE/runs" \
+        "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs"
+    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" -type f -mtime +7 -delete 2>/dev/null || true
+}
+
+ew_main_dir() {
+    if [[ -n "${EW_MAIN_DIR:-}" ]]; then printf '%s' "$EW_MAIN_DIR"; return 0; fi
+    local common
+    common=$(git -C "$SELF_DIR" rev-parse --path-format=absolute --git-common-dir)
+    dirname "$common"
+}
+
+ew_day() { date -d "@$EW_NOW" +%F 2>/dev/null || date -r "$EW_NOW" +%F; }
+
+# ew_record <id>: the path of a post's record, spooled or done.
+ew_record() {
+    if [[ -e "$EW_STATE/spool/$1.json" ]]; then printf '%s' "$EW_STATE/spool/$1.json"
+    else printf '%s' "$EW_STATE/done/$1.json"; fi
+}
+
+# ew_retire <id>...: move handled posts out of the spool.
+ew_retire() {
+    local id
+    for id in "$@"; do
+        [[ -e "$EW_STATE/spool/$id.json" ]] && mv "$EW_STATE/spool/$id.json" "$EW_STATE/done/$id.json"
+    done
+    return 0
+}
+
+# ew_text <intake subcommand> <extra args...> -- <id>...: render the records of those ids.
+ew_text() {
+    local sub="$1" extra=() tmp id f rc=0
+    shift
+    while [[ $# -gt 0 && "$1" != -- ]]; do extra+=("$1"); shift; done
+    shift
+    tmp=$(mktemp "$EW_STATE/records.XXXXXX")
+    for id in "$@"; do
+        f=$(ew_record "$id")
+        [[ -e "$f" ]] && cat "$f" >> "$tmp"
+    done
+    python3 -I "$INTAKE" "$sub" --records "$tmp" ${extra[@]+"${extra[@]}"} || rc=$?
+    rm -f "$tmp"
+    return "$rc"
+}
+
+# ---- owner path -------------------------------------------------------------
+ew_outbox_put() {
+    local n=0 f
+    EW_SEND_FAILED=1
+    mkdir -p "$EW_STATE/outbox"
+    while [[ -e "$EW_STATE/outbox/$EW_NOW-$n.msg" || -e "$EW_STATE/outbox/$EW_NOW-$n.sending" ]]; do n=$((n + 1)); done
+    f="$EW_STATE/outbox/$EW_NOW-$n"
+    printf '%s\n' "$EW_COVERS" > "$f.ids"
+    printf '%s\0' "$@" > "$f.msg"
+}
+
+# ew_dm [--notice] <message>: no flag reaches #dev, --notice reaches #notices.
+ew_dm() {
+    [[ "$1" == --attempts ]] || set -- --attempts 2 --chunk "$@"
+    "$DISCORD_DM" "$@" || ew_outbox_put "$@"
+}
+
+# ew_send <covered ids> [--notice] <message>: EW_SEND_FAILED says whether it was spooled.
+ew_send() {
+    EW_COVERS="$1"; shift
+    EW_SEND_FAILED=0
+    ew_dm "$@"
+}
+
+ew_in_outbox() { # <id>
+    local f
+    for f in "$EW_STATE"/outbox/*.ids "$EW_STATE"/outbox/*.sending-ids; do
+        # A list left with no message covers nothing.
+        [[ -e "${f%.*}.msg" || -e "${f%.*}.sending" ]] || continue
+        [[ -e "$f" ]] || continue
+        grep -qw -- "$1" "$f" && return 0
+    done
+    return 1
+}
+
+# ew_recover_outbox: put back messages whose sender died mid-send. The message may have
+# arrived, so the owner can see it twice; that beats losing it.
+ew_recover_outbox() {
+    local f base
+    while IFS= read -r f; do
+        base="${f%.sending}"
+        [[ ! -e "$base.sending-ids" ]] || mv "$base.sending-ids" "$base.ids"
+        mv "$f" "$base.msg"
+    done < <(find "$EW_STATE/outbox" -type f -name '*.sending' -mmin "+$EW_SENDING_STALE_MIN")
+}
+
+ew_flush_outbox() {
+    local f base ids args
+    ew_recover_outbox
+    for f in "$EW_STATE"/outbox/*.msg; do
+        [[ -e "$f" ]] || continue
+        base="${f%.msg}"
+        ids=$(cat "$base.ids" 2>/dev/null) || ids=""
+        mapfile -d '' args < "$f"
+        touch "$f" # mv keeps the mtime; ew_recover_outbox ages the file from the send
+        mv "$f" "$base.sending"
+        mv "$base.ids" "$base.sending-ids" 2>/dev/null || true
+        EW_COVERS="$ids"
+        EW_SEND_FAILED=0
+        ew_dm "${args[@]}"
+        # Retire before dropping the message, so a crash between the two resends the post
+        # instead of dispatching it again.
+        # shellcheck disable=SC2086
+        [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire $ids
+        rm -f "$base.sending" "$base.sending-ids"
+    done
+    return 0
+}
+
+ew_fail() { # <message>
+    local last
+    trap - ERR
+    printf 'errors-watch: %s\n' "$1" >&2
+    mkdir -p "$EW_STATE"
+    last=$(cat "$EW_STATE/fail.last" 2>/dev/null) || last=0
+    if (( EW_NOW - last >= 3600 )); then
+        printf '%s\n' "$EW_NOW" > "$EW_STATE/fail.last"
+        ew_send "" "errors-watch: $1" >&2
+    fi
+}
+
+ew_trap_err() {
+    trap 'ew_fail "failed at line $LINENO"' ERR
+}
+
+# ---- locking ----------------------------------------------------------------
+ew_lock_dead() { # <lockdir>
+    local p
+    p=$(cat "$1/pid" 2>/dev/null) || return 0
+    ! kill -0 "$p" 2>/dev/null
+}
+
+ew_try_lock() {
+    local d="$EW_STATE/tick.lock"
+    if mkdir "$d" 2>/dev/null && claim_file "$d/pid" printf '%s\n' "$$"; then
+        :
+    elif claim_reclaim "$d" pid ew_lock_dead printf '%s\n' "$$"; then
+        :
+    else
+        return 1
+    fi
+    trap 'rm -rf "$EW_STATE/tick.lock"' EXIT
+}
+
+ew_lock_wait() {
+    local waited=0
+    while ! ew_try_lock; do
+        if (( waited >= 600 )); then
+            echo "errors-watch: lock still held after ${waited}s" >&2
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+ew_unlock() {
+    rm -rf "$EW_STATE/tick.lock"
+    trap - EXIT
+}
+
+# ---- fetch and spool --------------------------------------------------------
+ew_token() {
+    local f="${EW_ENV_FILE:-}"
+    [[ -n "$f" ]] || f="$(ew_main_dir)/ibl5/IBLbot/.env"
+    EW_TOKEN=$(grep -m1 '^DISCORD_TOKEN=' "$f" 2>/dev/null | cut -d= -f2-) || EW_TOKEN=""
+    EW_TOKEN="${EW_TOKEN//[$'\r\"\'']/}"
+    [[ -n "$EW_TOKEN" ]]
+}
+
+# ew_fetch <query>: the token goes to curl on stdin, never in argv.
+ew_fetch() {
+    local url="${EW_DISCORD_API:-https://discord.com/api/v10}/channels/1557165432967012393/messages?$1"
+    printf 'Authorization: Bot %s\n' "$EW_TOKEN" | curl -sS --max-time 30 -H @- "$url"
+}
+
+ew_page_count() { jq 'if type == "array" then length else error("not an array") end' <<< "$1"; }
+ew_page_max() { jq -r '[.[].id] | sort_by([length, .]) | last // empty' <<< "$1"; }
+
+# ew_seed_cursor: with no cursor, remember the newest post and dispatch nothing.
+ew_seed_cursor() {
+    [[ -s "$EW_STATE/cursor" ]] && return 1
+    local page newest
+    if ! page=$(ew_fetch "limit=1") || ! ew_page_count "$page" >/dev/null; then
+        ew_fail "could not seed the cursor from Discord"
+        exit 1
+    fi
+    newest=$(ew_page_max "$page")
+    ew_write "$EW_STATE/cursor" "${newest:-0}"
+}
+
+ew_spool_page() { # <page json>
+    local recs line id
+    recs=$(python3 -I "$INTAKE" parse <<< "$1")
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        id=$(jq -r .id <<< "$line")
+        [[ -e "$EW_STATE/spool/$id.json" || -e "$EW_STATE/done/$id.json" ]] && continue
+        ew_write "$EW_STATE/spool/$id.json" "$line"
+    done <<< "$recs"
+}
+
+# The records reach disk before the cursor moves, so a crash only refetches.
+ew_fetch_pages() {
+    local i page n max cursor
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        cursor=$(cat "$EW_STATE/cursor" 2>/dev/null) || cursor=0
+        page=$(ew_fetch "after=$cursor&limit=100")
+        n=$(ew_page_count "$page")
+        [[ "$n" -eq 0 ]] && break
+        ew_spool_page "$page"
+        if [[ "${EW_TEST_CRASH_AT:-}" == after-spool ]]; then exit 70; fi
+        max=$(ew_page_max "$page")
+        ew_write "$EW_STATE/cursor" "$max"
+        [[ "$n" -lt 100 ]] && break
+    done
+    return 0
+}
+
+ew_have_work() {
+    local f
+    for f in "$EW_STATE"/spool/*.json "$EW_STATE"/outbox/*.msg; do
+        [[ -e "$f" ]] && return 0
+    done
+    for f in "$EW_STATE"/keys/*/after; do
+        [[ -s "$f" ]] && return 0
+    done
+    return 1
+}
+
+# ---- dispatch guards --------------------------------------------------------
+ew_key_busy() { # <key>
+    local kd="$EW_STATE/keys/$1"
+    [[ -e "$kd/pending.json" ]] && return 0
+    [[ "$(cat "$kd/cooldown_until" 2>/dev/null || echo 0)" -gt "$EW_NOW" ]] && return 0
+    return 1
+}
+
+# Copy of af_claude_blocked (bin/alert-fix): prints the reason and returns 0 when Claude
+# cannot run. Reads the usage cache only.
+ew_claude_blocked() {
+    local f zone
+    if ! command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
+        printf 'Claude CLI missing; next step: reinstall the claude CLI on the Mac'; return 0
+    fi
+    # shellcheck source=bin/lib/usage-fetch.sh
+    # shellcheck source=bin/lib/usage-gate.sh
+    if ! { . "$SELF_DIR/lib/usage-fetch.sh" && . "$SELF_DIR/lib/usage-gate.sh"; } >/dev/null 2>&1; then
+        printf 'usage probe unavailable'; return 0
+    fi
+    if usage_auth_dead >/dev/null 2>&1; then
+        printf 'Claude login dead; next step: run claude /login on the Mac'; return 0
+    fi
+    f=$(usage_cache_path 2>/dev/null) || f=""
+    if [[ -n "$f" && -s "$f" ]]; then
+        zone=$(usage_zone "$(jq 'del(.fetched_at, .cred_fp)' "$f" 2>/dev/null)" 2>/dev/null) || zone=""
+        if [[ "$zone" == stop ]]; then
+            printf 'Claude usage at the stop zone'; return 0
+        fi
+    fi
+    return 1
+}
+
+ew_pid_file_live() { # <file>
+    local pid
+    pid=$(cat "$1" 2>/dev/null) || return 1
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+# ew_other_automation <key>: 0 while another automation is working on the same problem.
+ew_other_automation() {
+    local key="$1" snap slug wt lk main _pid _status label common fixer parity
+    case "$key" in
+        pr-*)
+            snap=$(ljob_snapshot)
+            while IFS=$'\t' read -r _pid _status label; do
+                [[ "$label" == "com.ibl5.post-plan-fleet-${key#pr-}" ]] && return 0
+            done <<< "$snap"
+            ;;
+        slug-*)
+            slug="${key#slug-}"
+            snap=$(ljob_snapshot)
+            ljob_postplan_now_live "$(ljob_safe_slug "$slug")" "$snap" >/dev/null && return 0
+            fixer="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/skip-fixer/run.lock/owner"
+            ew_pid_file_live "$fixer" && return 0
+            main=$(ew_main_dir)
+            if wt=$(wtlock_wt_for_branch "$slug" "$main") && [[ -d "$wt" ]]; then
+                lk=$(wtlock_path "$wt") || return 1
+                wtlock_live "$lk" >/dev/null && return 0
+            fi
+            ;;
+        pl-*)
+            common=$(git -C "$SELF_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+            parity="$common/jsb-parity-port.lock/pid"
+            ew_pid_file_live "$parity" && return 0
+            ;;
+    esac
+    return 1
+}
+
+ew_norm() {
+    local s
+    s=$(printf '%s' "$1" | LC_ALL=C tr -cd '\40-\176') || s=""
+    printf '%s' "${s%"${s##*[! ]}"}"
+}
+
+# ew_handler_sent <first60> <ts>: the post matches a message a handler run sent.
+ew_handler_sent() {
+    local f="$EW_STATE/handler-sends.tsv" when sid preview a b d
+    [[ -s "$f" ]] || return 1
+    a=$(ew_norm "$1")
+    [[ -n "$a" ]] || return 1
+    while IFS=$'\t' read -r when sid preview; do
+        [[ "$when" =~ ^[0-9]+$ ]] || continue
+        d=$(( $2 - when ))
+        d=${d#-}
+        (( d <= 300 )) || continue
+        b=$(ew_norm "$preview")
+        [[ -n "$b" ]] || continue
+        if [[ "$a" == "$b"* || "$b" == "$a"* ]]; then EW_SENT_SID="$sid"; return 0; fi
+    done < "$f"
+    return 1
+}
+
+# ew_key_owned <key>...: a run touched one of these keys in the last 24 h.
+ew_key_owned() {
+    local key sid expiry
+    for key in "$@"; do
+        [[ -s "$EW_STATE/owned/$key" ]] || continue
+        read -r sid expiry < "$EW_STATE/owned/$key" || continue
+        (( expiry > EW_NOW )) || continue
+        EW_SENT_SID="$sid"
+        return 0
+    done
+    return 1
+}
+
+ew_sid_live() { # <sid>
+    local f
+    for f in "$EW_STATE"/keys/*/pending.json; do
+        [[ -e "$f" ]] || continue
+        [[ "$(jq -r .sid "$f")" == "$1" ]] && return 0
+    done
+    return 1
+}
+
+ew_live_sessions() {
+    local f n=0
+    for f in "$EW_STATE"/keys/*/pending.json; do
+        [[ -e "$f" ]] && n=$((n + 1))
+    done
+    printf '%s' "$n"
+}
+
+ew_spool_ids() {
+    local f
+    for f in "$EW_STATE"/spool/*.json; do
+        [[ -e "$f" ]] || continue
+        f="${f##*/}"
+        printf '%s %s\n' "${#f}" "${f%.json}"
+    done | sort -k1,1n -k2,2 | cut -d' ' -f2
+}
+
+# ew_key_ids <key>: every spooled post of that key.
+ew_key_ids() {
+    local f
+    for f in "$EW_STATE"/spool/*.json; do
+        [[ -e "$f" ]] || continue
+        jq -r --arg k "$1" 'select(.key == $k) | .id' "$f"
+    done
+}
+
+ew_newest_ts() { # <key>
+    local f
+    for f in "$EW_STATE"/spool/*.json; do
+        [[ -e "$f" ]] || continue
+        jq -r --arg k "$1" 'select(.key == $k) | .ts' "$f"
+    done | sort -n | tail -n 1
+}
+
+# ---- start a session --------------------------------------------------------
+# ew_submit <label> <body>: write the job script, then hand it to launchd.
+ew_submit() {
+    local label="$1" body="$2" script dir="${EW_TEST_SUBMIT_DIR:-$EW_STATE/jobs}"
+    script="$dir/$label.sh"
+    {
+        printf '#!%s\n' '/usr/bin/env bash'
+        printf 'export PATH=%s\n' "$(shq "$PATH")"
+        printf '%s\n' "$body"
+    } > "$script" || return 1
+    chmod 700 "$script" || return 1
+    if [[ -n "${EW_TEST_SUBMIT_DIR:-}" ]]; then return 0; fi
+    ljob_submit "$label" "$EW_STATE/logs/$label.log" "$script" >/dev/null
+}
+
+ew_start_session() { # <key> <id>
+    local key="$1" id="$2" kd="$EW_STATE/keys/$1" sid main pending text
+    sid=$( { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z') || sid=""
+    [[ -n "$sid" ]] || { ew_fail "no session id available"; exit 1; }
+    main=$(ew_main_dir)
+    mkdir -p "$kd" "$EW_STATE/runs/$sid"
+    printf '%s\n' "$id" > "$kd/posts"
+    pending=$(jq -nc --arg sid "$sid" --arg key "$key" --argjson d "$((EW_NOW + EW_TIMEOUT))" \
+        '{sid: $sid, key: $key, started_at: null, deadline: $d}')
+    ew_write "$kd/pending.json" "$pending"
+    printf '%s\n' "$key" >> "$EW_STATE/daily/$(ew_day)"
+    if ew_submit "com.ibl5.errors-reap-$key-$EW_NOW" \
+            "sleep $((EW_TIMEOUT + EW_REAP_GRACE_S)); cd $(shq "$main") && exec bin/errors-watch --reap $key $sid" \
+        && ew_submit "com.ibl5.errors-handle-$key-$EW_NOW" \
+            "cd $(shq "$main") && exec bin/errors-watch --handle $key"; then
+        return 0
+    fi
+    rm -f "$kd/pending.json"
+    text=$(ew_text owner-text -- "$id")
+    ew_send "$id" "errors-watch: $key: could not start the handler job"$'\n'"$text"
+    [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire "$id"
+    return 0
+}
+
+# ew_owner_posts <headline> <id>...: send those posts to the owner, then retire them.
+ew_owner_posts() {
+    local head="$1" text
+    shift
+    text=$(ew_text owner-text -- "$@")
+    ew_send "$*" "errors-watch: $head"$'\n'"$text"
+    [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire "$@"
+    return 0
+}
+
+ew_dispatch() {
+    local id rec ts key owner_direct handler_prefix first60 kd reason
+    local checked=0 blocked="" newest n last waiting
+    local -a ids=() aliases=()
+    local -A caused=()
+    for id in $(ew_spool_ids); do
+        rec="$EW_STATE/spool/$id.json"
+        [[ -e "$rec" ]] || continue
+        IFS=$'\t' read -r ts key owner_direct handler_prefix <<< \
+            "$(jq -r '[.ts, .key, .owner_direct, .handler_prefix] | @tsv' "$rec")"
+        first60=$(jq -r .first60 "$rec")
+        kd="$EW_STATE/keys/$key"
+        ew_in_outbox "$id" && continue
+        # Already in a pending run: the handler retires it when it finishes.
+        if [[ -e "$kd/pending.json" ]] && grep -qxF -- "$id" "$kd/posts" 2>/dev/null; then continue; fi
+        if [[ "$handler_prefix" == true ]]; then ew_retire "$id"; continue; fi
+        if [[ "$owner_direct" == true ]]; then ew_owner_posts "owner-only post" "$id"; continue; fi
+        # A split-post part that joined no first part is a fragment. A session on it would waste a run.
+        if [[ "$(jq -r '.stray_part // false' "$rec")" == true ]]; then
+            ew_owner_posts "part of a split post with no first part" "$id"; continue
+        fi
+        if ew_handler_sent "$first60" "$ts"; then
+            if ew_sid_live "$EW_SENT_SID"; then
+                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_retire "$id"
+            else
+                caused[$key]+=" $id"
+            fi
+            continue
+        fi
+        # A post about slug foo can also name its PR, and a run may own either one.
+        mapfile -t aliases < <(jq -r '.aliases // [] | .[]' "$rec")
+        if ew_key_owned "$key" ${aliases[@]+"${aliases[@]}"}; then
+            if ew_sid_live "$EW_SENT_SID"; then
+                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_retire "$id"
+            else
+                caused[$key]+=" $id"
+            fi
+            continue
+        fi
+        if ew_key_busy "$key"; then
+            mkdir -p "$kd"
+            if [[ -e "$kd/pending.json" && "$(jq -r .started_at "$kd/pending.json")" == null ]]; then
+                printf '%s\n' "$id" >> "$kd/posts"
+            else
+                printf '%s\n' "$id" >> "$kd/after"
+            fi
+            ew_retire "$id"
+            continue
+        fi
+        newest=$(ew_newest_ts "$key") || newest="$ts"
+        # A problem that keeps posting stops settling once its oldest post is old enough.
+        if (( EW_NOW - newest < EW_SETTLE_S && EW_NOW - ts < EW_SETTLE_MAX_S )); then continue; fi
+        if (( ts < EW_NOW - 86400 )); then ew_owner_posts "$key: waited more than 24 h" "$id"; continue; fi
+        if [[ "$checked" == 0 ]]; then
+            checked=1
+            if reason=$(ew_claude_blocked); then
+                blocked="$reason"
+            fi
+        fi
+        if [[ -n "$blocked" ]]; then
+            if [[ "$blocked" != *"stop zone"* ]]; then
+                last=$(cat "$EW_STATE/blocked.last" 2>/dev/null) || last=0
+                if (( EW_NOW - last >= 21600 )); then
+                    printf '%s\n' "$EW_NOW" > "$EW_STATE/blocked.last"
+                    waiting=$(ew_spool_ids | grep -c .) || waiting=0
+                    ew_send "" "errors-watch: cannot start a session: $blocked. $waiting post(s) waiting."
+                fi
+            fi
+            continue
+        fi
+        if ew_other_automation "$key"; then
+            continue
+        fi
+        n=$(grep -c . "$EW_STATE/daily/$(ew_day)" 2>/dev/null) || n=0
+        if (( n >= EW_DAILY_CAP )); then
+            mapfile -t ids < <(ew_key_ids "$key")
+            ew_owner_posts "$key: daily cap of $EW_DAILY_CAP sessions reached" "${ids[@]}"
+            continue
+        fi
+        # At the cap the post stays spooled; later posts of the running key still fold.
+        if (( $(ew_live_sessions) >= EW_MAX_SESSIONS )); then continue; fi
+        ew_start_session "$key" "$id"
+    done
+    for key in "${!caused[@]}"; do
+        # shellcheck disable=SC2086
+        ew_owner_posts "$key: posted by an earlier handler run, no new session" ${caused[$key]}
+    done
+    ew_expire_after
+}
+
+# ew_after_summary <key>: send the owner the posts no run read. They are already in done/, so
+# this message is the only place the owner sees them.
+ew_after_summary() {
+    local key="$1" kd="$EW_STATE/keys/$1" sid="unknown" verdict="unknown" text
+    local -a ids=()
+    [[ -s "$kd/after" ]] || return 0
+    [[ -s "$kd/last_run" ]] && read -r sid verdict < "$kd/last_run"
+    mapfile -t ids < "$kd/after"
+    text=$(ew_text owner-text -- "${ids[@]}")
+    ew_send "" "errors-watch: ${#ids[@]} more posts for $key after run $sid ($verdict)"$'\n'"$text"
+    rm -f "$kd/after"
+}
+
+# Posts that arrived during a cooldown: one owner summary when it ends.
+ew_expire_after() {
+    local f kd
+    for f in "$EW_STATE"/keys/*/after; do
+        [[ -s "$f" ]] || continue
+        kd="${f%/after}"
+        [[ -e "$kd/pending.json" ]] && continue
+        (( $(cat "$kd/cooldown_until" 2>/dev/null || echo 0) > EW_NOW )) && continue
+        ew_after_summary "${kd##*/}"
+    done
+    return 0
+}
+
+# ---- finish a session -------------------------------------------------------
+ew_cooldown() { # <key>
+    local kd="$EW_STATE/keys/$1" w=21600 at n=0
+    if [[ -s "$kd/runs" ]]; then
+        while read -r at; do
+            (( at > EW_NOW - 86400 )) && n=$((n + 1))
+        done < "$kd/runs"
+    fi
+    while (( n > 0 && w < 86400 )); do w=$((w * 2)); n=$((n - 1)); done
+    (( w > 86400 )) && w=86400
+    printf '%s\n' "$EW_NOW" >> "$kd/runs"
+    printf '%s\n' "$((EW_NOW + w))" > "$kd/cooldown_until"
+}
+
+# ew_finalize <key> <sid> <verdict> <id>...: record what the run touched, cool the key
+# down and close the pending record.
+ew_finalize() {
+    local key="$1" sid="$2" verdict="$3" kd="$EW_STATE/keys/$1"
+    shift 3
+    ew_record_owned "$key" "$sid"
+    ew_cooldown "$key"
+    printf '%s %s\n' "$sid" "$verdict" > "$kd/last_run"
+    # A failed owner send keeps the posts spooled until the outbox delivers.
+    [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire "$@"
+    rm -f "$kd/pending.json" "$kd/posts"
+}
+
+# ew_plain <file>: the file without the list, bold or code marks a model may add to a marker line.
+ew_plain() { sed -E 's/^[[:space:]]*([-*][[:space:]]+)?//; s/[*`]//g; s/[[:space:]]+$//' "$1"; }
+
+# ew_caused_note <sid>: the posts a run caused, as a block that starts with a newline. Empty when none.
+# They are already in done/, so the message that ends the run is the only place the owner sees them.
+ew_caused_note() {
+    local -a caused=()
+    [[ -s "$EW_STATE/runs/$1/caused" ]] || return 0
+    mapfile -t caused < "$EW_STATE/runs/$1/caused"
+    printf '\n%s\n' "Posts this run caused:"
+    ew_text owner-text -- "${caused[@]}"
+}
+
+# ew_report <key> <sid> <verdict> <summary> <next> <folded> <id>...
+ew_report() {
+    local key="$1" sid="$2" verdict="$3" summary="$4" next="$5" folded="$6" note msg text
+    shift 6
+    note="errors-watch: $key $verdict: $summary; folded $folded; session $sid$(ew_caused_note "$sid")"
+    text=$(ew_text owner-text -- "$@")
+    msg="$note"$'\n'"Next: $next"$'\n'"Resume: claude --resume $sid"$'\n\n'"$text"
+    EW_COVERS="$*"
+    EW_SEND_FAILED=0
+    case "$verdict" in
+        FIXED|ALREADY_HANDLED) ew_dm --notice "$note" ;;
+        *) ew_dm "$msg" ;;
+    esac
+}
+
+# ew_record_owned <key> <sid>: remember what the run touched, so its posts reach the owner.
+ew_record_owned() {
+    local sid="$2" run="$EW_STATE/runs/$2" line item label rest _pid _status snap
+    local -a keys=() touched=()
+    line=$(ew_field ERRORS_TOUCHED "$run/out.txt")
+    IFS=', ' read -r -a touched <<< "$line" || true
+    for item in ${touched[@]+"${touched[@]}"}; do keys+=("$item"); done
+    # With no snapshot from before the run, nothing shows which jobs are the run's own.
+    snap=""
+    [[ ! -e "$run/labels.before" ]] || snap=$(ljob_snapshot)
+    while IFS=$'\t' read -r _pid _status label; do
+        [[ -n "$label" ]] || continue
+        grep -qxF -- "$label" "$run/labels.before" && continue
+        case "$label" in
+            com.ibl5.post-plan-fleet-*) keys+=("pr-${label#com.ibl5.post-plan-fleet-}") ;;
+            com.ibl5.postplan-now-*)
+                rest="${label#com.ibl5.postplan-now-}"
+                [[ "$rest" =~ ^(.+)-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && keys+=("slug-${BASH_REMATCH[1]}")
+                ;;
+        esac
+    done <<< "$snap"
+    for item in ${keys[@]+"${keys[@]}"}; do
+        # Same shape as slugify in errors_intake.py, so the key matches the post's key.
+        item=$(printf '%s' "$item" | tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9-' '-')
+        item="${item:0:60}"
+        [[ "$item" =~ ^(pr-[0-9]+|slug-[a-z0-9-]+)$ ]] || continue
+        printf '%s %s\n' "$sid" "$((EW_NOW + 86400))" > "$EW_STATE/owned/$item"
+    done
+    return 0
+}
+
+ew_field() { # <name> <file>
+    local line
+    line=$(ew_plain "$2" 2>/dev/null | grep "^$1: " | tail -n 1) || line=""
+    printf '%s' "${line#"$1: "}"
+}
+
+ew_handle() { # <key>
+    local key="$1" kd="$EW_STATE/keys/$1" sid run nonce block prompt started last verdict
+    local ew_rc folded pending
+    local -a ids=()
+    exec </dev/null
+    ew_lock_wait || exit 1
+    if [[ ! -f "$kd/pending.json" ]]; then exit 0; fi
+    sid=$(jq -r .sid "$kd/pending.json")
+    run="$EW_STATE/runs/$sid"
+    mkdir -p "$run"
+    # The lock wait can be long, and the run's time limit starts now, not when it was queued.
+    [[ -n "$EW_NOW_PINNED" ]] || EW_NOW=$(date +%s)
+    started="$EW_NOW"
+    pending=$(jq -c --argjson s "$started" --argjson d "$((started + EW_TIMEOUT))" --argjson p "$$" \
+        '.started_at = $s | .deadline = $d | .handler_pid = $p' "$kd/pending.json")
+    ew_write "$kd/pending.json" "$pending"
+    mapfile -t ids < "$kd/posts"
+    nonce=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n') || nonce="$sid"
+    block=$(ew_text prompt --nonce "$nonce" -- "${ids[@]}")
+    ew_unlock
+    ljob_snapshot | cut -f3 > "$run/labels.before"
+    prompt="$(cat "$EW_PROMPT_FILE")"$'\n\n'"Problem key: $key"$'\n\n'"$block"
+    export IBL5_ERRORS_HANDLER_RUN="$sid"
+    cd "$(ew_main_dir)"
+    ew_rc=0
+    perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
+      --session-id "$sid" --name "errors-watch: $key" --dangerously-skip-permissions \
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, ADR in Phase 8
+    unset IBL5_ERRORS_HANDLER_RUN
+    last=$(ew_plain "$run/out.txt" | awk 'NF {l = $0} END {print l}') || last=""
+    verdict="NO_VERDICT"
+    if [[ "$ew_rc" == 0 && "$last" =~ $VERDICT_RE ]]; then verdict="${BASH_REMATCH[1]}"; fi
+
+    ew_lock_wait || exit 1
+    # The run can take 90 minutes. Cooldown and owned/ expiry count from its end.
+    [[ -n "$EW_NOW_PINNED" ]] || EW_NOW=$(date +%s)
+    # The reaper may have closed this run while it waited.
+    if [[ ! -f "$kd/pending.json" || "$(jq -r .sid "$kd/pending.json")" != "$sid" ]]; then exit 0; fi
+    # ids holds only the posts in the prompt. Posts that arrived later are in the after file.
+    folded=$(( ${#ids[@]} - 1 ))
+    ew_report "$key" "$sid" "$verdict" "$(ew_field ERRORS_SUMMARY "$run/out.txt")" \
+        "$(ew_field ERRORS_NEXT "$run/out.txt")" "$folded" "${ids[@]}"
+    ew_finalize "$key" "$sid" "$verdict" "${ids[@]}"
+    ew_after_summary "$key"
+    ew_unlock
+}
+
+# ew_handler_live <key>: the handler that started this key's run is still running. A pid can
+# be reused after a reboot, so the process must also be a handler for this key.
+ew_handler_live() {
+    local pid
+    pid=$(jq -r '.handler_pid // empty' "$EW_STATE/keys/$1/pending.json")
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+    [[ "$(ps -ww -o command= -p "$pid" 2>/dev/null)" == *"errors-watch --handle $1" ]]
+}
+
+ew_reap_one() { # <key> <sid>
+    local key="$1" sid="$2" kd="$EW_STATE/keys/$1" deadline text note
+    local -a ids=()
+    [[ -e "$kd/pending.json" ]] || exit 0
+    [[ "$(jq -r .sid "$kd/pending.json")" == "$sid" ]] || exit 0
+    deadline=$(jq -r .deadline "$kd/pending.json")
+    (( EW_NOW >= deadline + EW_REAP_GRACE_S )) || exit 0
+    # The wall clock can pass the deadline early, for example when the Mac sleeps mid-run.
+    # A tick's sweep looks again every 180 s.
+    if ew_handler_live "$key"; then exit 0; fi
+    mapfile -t ids < "$kd/posts"
+    text=$(ew_text owner-text -- "${ids[@]}")
+    note=$(ew_caused_note "$sid")
+    ew_send "${ids[*]}" "errors-watch: $key: handler run $sid did not finish$note"$'\n'"Resume: claude --resume $sid"$'\n\n'"$text"
+    ew_finalize "$key" "$sid" NO_VERDICT "${ids[@]}"
+    ew_after_summary "$key"
+}
+
+ew_sweep() {
+    local f key sid
+    for f in "$EW_STATE"/keys/*/pending.json; do
+        [[ -e "$f" ]] || continue
+        key="${f%/pending.json}"
+        key="${key##*/}"
+        sid=$(jq -r .sid "$f")
+        ( ew_reap_one "$key" "$sid" )
+    done
+    return 0
+}
+
+# ---- modes ------------------------------------------------------------------
+ew_tick() {
+    ew_state_init
+    ew_try_lock || exit 0
+    ew_trap_err
+    if ! ew_token; then ew_fail "no DISCORD_TOKEN in the env file"; exit 1; fi
+    ew_sweep
+    ew_flush_outbox
+    ew_seed_cursor && exit 0
+    ew_fetch_pages
+    ew_have_work || exit 0
+    ew_dispatch
+}
+
+ew_dry_run() {
+    local page cursor query="limit=20"
+    ew_token || { echo "errors-watch: no DISCORD_TOKEN in the env file" >&2; exit 1; }
+    cursor=$(cat "$EW_STATE/cursor" 2>/dev/null) || cursor=""
+    [[ -z "$cursor" ]] || query="after=$cursor&limit=100"
+    page=$(ew_fetch "$query")
+    python3 -I "$INTAKE" parse <<< "$page" | jq -r '"\(.id) \(.key) \(.shape) \(.owner_direct)"'
+}
+
+ew_help() { sed -n '/^# Usage:/,/^$/p' "$SELF_DIR/errors-watch" | sed 's/^# \{0,1\}//'; }
+
+MODE=tick KEY="" SID=""
+ew_usage() { echo "errors-watch: $1" >&2; exit 2; }
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) MODE=dry; shift ;;
+        --handle) MODE=handle; KEY="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+        --reap) MODE=reap; KEY="${2:-}"; SID="${3:-}"; shift $(( $# > 2 ? 3 : $# )) ;;
+        -h|--help) ew_help; exit 0 ;;
+        *) echo "errors-watch: unknown flag: $1" >&2; exit 2 ;;
+    esac
+done
+if [[ "$MODE" == handle || "$MODE" == reap ]]; then
+    [[ "$KEY" =~ ^[a-z0-9-]{1,60}$ ]] || ew_usage "--$MODE needs a key"
+fi
+if [[ "$MODE" == reap ]]; then
+    [[ "$SID" =~ ^[a-z0-9-]{1,64}$ ]] || ew_usage "--reap needs a session id"
+fi
+
+case "$MODE" in
+    tick) ew_tick ;;
+    dry) ew_dry_run ;;
+    handle) ew_state_init; ew_trap_err; ew_handle "$KEY" ;;
+    reap) ew_state_init; ew_trap_err; ew_lock_wait || exit 1; ew_reap_one "$KEY" "$SID" ;;
+esac

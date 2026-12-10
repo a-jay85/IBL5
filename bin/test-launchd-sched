@@ -359,6 +359,7 @@ bin/burndown-loop|/bin/bash -lc
 bin/code-slice-review|/usr/bin/caffeinate lead
 bin/events-review|/usr/bin/caffeinate lead
 bin/jsb-parity-watch-setup|/bin/sh -c lead
+bin/errors-watch-setup|/bin/sh -c lead
 bin/fleet-status|reader"
 # writer_coverage <root> — prints the unclassified writer paths, space separated.
 writer_coverage() {

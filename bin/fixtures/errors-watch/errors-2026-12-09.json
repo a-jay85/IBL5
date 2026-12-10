@@ -1,0 +1,497 @@
+[
+  {
+    "id": "1580364981118046340",
+    "timestamp": "2026-12-09T23:26:13.260000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "pr-cycle-watch: PR #4650 on head 1f3d4f3: the rescue never reached post-plan 2 times (last: fired failed prefire-env:DB). Skipping it until its diff changes.",
+    "embeds": []
+  },
+  {
+    "id": "1580359120626647304",
+    "timestamp": "2026-12-09T23:02:56.010000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer jsb-offseason-export-camp-fixes: needs you (unknown). Cause: Plan: /Users/ajaynicolas/claude-plans/jsb-offseason-export-camp-fixes.md Owner step: fix by hand, then bin/automouse/queue jsb-offseason-export-camp-fixes",
+    "embeds": []
+  },
+  {
+    "id": "1580356885389779057",
+    "timestamp": "2026-12-09T22:54:03.088000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer pr-outcome-proof: needs you (unknown). Cause: Worktree: /Users/ajaynicolas/GitHub/IBL5-worktrees/pr-outcome-proof (branch pr-outcome-proof, pushed, rebased on origin/master). Owner step: fix by hand, then bin/automouse/queue pr-outcome-proof",
+    "embeds": []
+  },
+  {
+    "id": "1580351663569375275",
+    "timestamp": "2026-12-09T22:33:18.109000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Automouse run 35728 skipped plans:\n- The agent chose to skip pr-outcome-proof and moved it to skipped/. Look in /Users/ajaynicolas/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/reports/ for today's report on it.\nRequeue one with: bin/automouse/queue <slug>",
+    "embeds": []
+  },
+  {
+    "id": "1580350267717582849",
+    "timestamp": "2026-12-09T22:27:45.312000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "💥 post-plan-fleet: [PR #4650](<https://github.com/a-jay85/IBL5/pull/4650>)\n[feat(free-agency): let the commissioner generate FA demands from ratings](<https://github.com/a-jay85/IBL5/pull/4650>)\nRESULT runner exited rc=10\nFix:\nprefire-verify: FAIL DB unreachable; matrix row 25 needs it (worktree DB: bash -c 'a=$(bin/db-query \"CHECKSUM TABLE ibl_demands\"); curl -s -o /dev/null -b _auto_login=1 http://fa-demands-generator.loc\npost-plan-now: pre-fire verification could not run (environment); fix it and re-run.\nlog: /tmp/post-plan-fleet-4650.log\nOr paste this to have Claude fix it:\n/Users/ajaynicolas/GitHub/IBL5/bin/postplan-fix 4650",
+    "embeds": []
+  },
+  {
+    "id": "1580342514945237023",
+    "timestamp": "2026-12-09T21:56:56.907000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "💥 post-plan-fleet: [PR #4650](<https://github.com/a-jay85/IBL5/pull/4650>)\n[feat(free-agency): let the commissioner generate FA demands from ratings](<https://github.com/a-jay85/IBL5/pull/4650>)\nRESULT runner exited rc=10\nFix:\nprefire-verify: FAIL DB unreachable; matrix row 25 needs it (worktree DB: bash -c 'a=$(bin/db-query \"CHECKSUM TABLE ibl_demands\"); curl -s -o /dev/null -b _auto_login=1 http://fa-demands-generator.loc\npost-plan-now: pre-fire verification could not run (environment); fix it and re-run.\nlog: /tmp/post-plan-fleet-4650.log\nOr paste this to have Claude fix it:\n/Users/ajaynicolas/GitHub/IBL5/bin/postplan-fix 4650",
+    "embeds": []
+  },
+  {
+    "id": "1580334713095061645",
+    "timestamp": "2026-12-09T21:25:56.801000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Automouse run 11441 skipped plans:\n- Plan plr-stale-snapshot-guard-and-skip-2172-2183 failed 3 times, so it was moved to skipped/. Read /Users/ajaynicolas/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/reports/2026-12-09-skipped-plr-stale-snapshot-guard-and-skip-2172-2183.md\nRequeue one with: bin/automouse/queue <slug>",
+    "embeds": []
+  },
+  {
+    "id": "1580330501502140417",
+    "timestamp": "2026-12-09T21:09:12.679000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer plr-stale-snapshot-guard-and-skip-2172-2183: needs you (unknown). Cause: post-plan-now: a human may bypass with --skip-verify=<reason> (logged). Owner step: fix by hand, then bin/automouse/queue plr-stale-snapshot-guard-and-skip-2172-2183",
+    "embeds": []
+  },
+  {
+    "id": "1580312791443701892",
+    "timestamp": "2026-12-09T19:58:50.272000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer slim-review-merge-digest: needs you (unknown). Cause: Attempt 2 hit the same block as attempt 1 and changed no code. The plan has one bad check command. The impl run may not edit a matrix cell or a mutation `check:` line, so the owner has to fix it. Atte Owner step: fix by hand, then bin/automouse/queue slim-review-merge-digest",
+    "embeds": []
+  },
+  {
+    "id": "1580299642208518147",
+    "timestamp": "2026-12-09T19:06:35.250000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer fa-demands-generator: needs you (unknown). Cause: Plan \"fa-demands-generator\" skipped: worktree needs manual resolution (DIVERGED-CONFLICT). Owner step: fix by hand, then bin/automouse/queue fa-demands-generator",
+    "embeds": []
+  },
+  {
+    "id": "1580248993861214352",
+    "timestamp": "2026-12-09T15:45:19.743000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "pr-cycle-watch: PR #4643 on head a1dbda2: the rescue never reached post-plan 2 times (last: not-fired - not-selected). Skipping it until its diff changes.",
+    "embeds": []
+  },
+  {
+    "id": "1580240280261759027",
+    "timestamp": "2026-12-09T15:10:42.259000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer near-cap-rules-trim-1957: needs you (missing-outside). Cause: Master grew `playwright-tests.md` to 15995 B (plan assumed 15801). The planned moves alone left it at 14433 B, over row 3's 14300 B limit. I moved the auth-throttling bullet from \"Worktree & Environme Owner step: fix by hand, then bin/automouse/queue near-cap-rules-trim-1957",
+    "embeds": []
+  },
+  {
+    "id": "1580185292948639927",
+    "timestamp": "2026-12-09T11:32:12.262000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Weekly mutation testing never ran (pull_request trigger).\n\nThe coverage job ended skipped, so no shard ran. Check the run: https://github.com/a-jay85/IBL5/actions/runs/48292288354\n\nThe Go Gremlins job also ended failure.",
+    "embeds": []
+  },
+  {
+    "id": "1580184094221008936",
+    "timestamp": "2026-12-09T11:27:26.463000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Weekly mutation testing never ran (pull_request trigger).\n\nThe coverage job ended skipped, so no shard ran. Check the run: https://github.com/a-jay85/IBL5/actions/runs/48291485238\n\nThe Go Gremlins job also ended failure.",
+    "embeds": []
+  },
+  {
+    "id": "1580154275160391733",
+    "timestamp": "2026-12-09T09:28:57.045000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer jsb-offseason-writeback: needs you (judge-hold). Cause: JUDGE_VERDICT: fail Owner step: fix by hand, then bin/automouse/queue jsb-offseason-writeback",
+    "embeds": []
+  },
+  {
+    "id": "1580136233441566743",
+    "timestamp": "2026-12-09T08:17:15.564000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "skip-fixer fa-demands-generator: needs you (judge-hold). Cause: JUDGE_VERDICT: fail Owner step: fix by hand, then bin/automouse/queue fa-demands-generator",
+    "embeds": []
+  },
+  {
+    "id": "1580103839674273833",
+    "timestamp": "2026-12-09T06:08:32.288000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "jsb-port-local: jsb-port-pl-0011-r6 failed at step: pinned test TestTracePinnedPl0011 did not pass. Work kept under refs/jsb-parity/backup/.",
+    "embeds": []
+  },
+  {
+    "id": "1580082038361301054",
+    "timestamp": "2026-12-09T04:41:54.450000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "plan-now-always-queue did not ship. No PR opened.\n\nWhy: This branch and master both changed the same lines, so the rebase stopped.\n\nFix:\n  1. cd /Users/ajaynicolas/GitHub/IBL5-worktrees/plan-now-always-queue\n  2. git fetch origin master\n  3. git rebase origin/master\n  4. Fix each conflicted file, then run: git add <file> && git rebase --continue\n  5. bin/post-plan-now\n\nLog: /tmp/post-plan-now-plan-now-always-queue-20261208-203451-13590.log\nOr paste this to have Claude fix it:\n/Users/ajaynicolas/GitHub/IBL5/bin/postplan-fix plan-now-always-queue",
+    "embeds": []
+  },
+  {
+    "id": "1580047152812662865",
+    "timestamp": "2026-12-09T02:23:17.087000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "IBL5 smoke INCONCLUSIVE — could not reach the production box over SSH; deploy verdict unknown. NO rollback; production untouched — please check the host. Run: https://github.com/a-jay85/IBL5/actions/runs/48211717687",
+    "embeds": []
+  },
+  {
+    "id": "1580039350413041694",
+    "timestamp": "2026-12-09T01:52:16.850000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Production deploy FAILED at step: Run database migrations\n\nCommit: 3c92c01\nLast applied migration: 226_sim_recap_github_run_id.sql\nDeployed SHA on box: 3c92c01db2\n\nRun: https://github.com/a-jay85/IBL5/actions/runs/48207291571",
+    "embeds": []
+  },
+  {
+    "id": "1580039143617208514",
+    "timestamp": "2026-12-09T01:51:27.546000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580036467583885353",
+    "timestamp": "2026-12-09T01:40:49.530000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "Production deploy FAILED at step: Run database migrations\n\nCommit: a3d1c67\nLast applied migration: 226_sim_recap_github_run_id.sql\nDeployed SHA on box: a3d1c67570\n\nRun: https://github.com/a-jay85/IBL5/actions/runs/48204883055",
+    "embeds": []
+  },
+  {
+    "id": "1580036171373748358",
+    "timestamp": "2026-12-09T01:39:38.908000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580036093934440710",
+    "timestamp": "2026-12-09T01:39:20.445000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035960157249607",
+    "timestamp": "2026-12-09T01:38:48.550000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035835934417018",
+    "timestamp": "2026-12-09T01:38:18.933000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035799964065993",
+    "timestamp": "2026-12-09T01:38:10.357000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035775884435568",
+    "timestamp": "2026-12-09T01:38:04.616000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035695886737579",
+    "timestamp": "2026-12-09T01:37:45.543000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035443636961461",
+    "timestamp": "2026-12-09T01:36:45.402000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035435911061638",
+    "timestamp": "2026-12-09T01:36:43.560000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580035316117676104",
+    "timestamp": "2026-12-09T01:36:14.999000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "",
+    "embeds": [
+      {
+        "title": "Error: db",
+        "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+        "fields": [
+          {
+            "name": "Context",
+            "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+            "inline": false
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "1580021506149187586",
+    "timestamp": "2026-12-09T00:41:22.446000+00:00",
+    "webhook_id": "1557926111722348617",
+    "author": {
+      "username": "Error",
+      "bot": true
+    },
+    "content": "IBL5 smoke INCONCLUSIVE — could not reach the production box over SSH; deploy verdict unknown. NO rollback; production untouched — please check the host. Run: https://github.com/a-jay85/IBL5/actions/runs/48197207532",
+    "embeds": []
+  }
+]

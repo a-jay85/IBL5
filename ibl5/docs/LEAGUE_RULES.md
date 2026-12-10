@@ -114,4 +114,7 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 
 ## Known bugs
 
-None open. The owner's 2026-10-20 rulings are all fixed in code.
+The owner's 2026-10-20 rulings are all fixed in code. These gaps are open:
+
+- In Free Agency, the site refuses to let a team claim a waived player who has salary next season. The add list and the signing check only allow players with no salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
+- A free agency signing sets the player's team and leaves his roster ordinal unchanged. A signed player who had an ordinal above 960 keeps it. (`FreeAgency\Admin\FreeAgencyAdminRepository`)

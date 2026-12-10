@@ -2995,8 +2995,19 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
         _disarm_quietly(gh, pr, log)
         return False
     armed = getattr(gh, "pr_auto_merge_armed", None)
+    # pr_merge_auto runs the outcome guard (ADR-0336); an already-armed PR skips that
+    # call, so run the guard here and turn auto-merge off when the verdict is not Works.
+    guard = getattr(gh, "_outcome_guard", None)
     try:
         if callable(armed) and armed(pr):
+            if callable(guard):
+                try:
+                    guard(pr)
+                except Exception as exc:  # fail closed: a failed read holds too
+                    log(f"arm: OUTCOME HOLD on armed PR #{pr} ({type(exc).__name__}: {exc}); "
+                        f"disarming")
+                    _disarm_quietly(gh, pr, log)
+                    return False
             return True
         gh.pr_merge_auto(pr)
     except Exception as exc:  # arming must never crash a finished run

@@ -1136,6 +1136,9 @@ while IFS= read -r _oc_line; do
     if grep -qiE "$OC_REF_PATTERN" <<<"$_oc_rest"; then
         continue
     fi
+    # The exempt list anchors on repo-relative paths: drop a ./, $REPO_ROOT/ or ~/ lead
+    # first, so `./bin/foo` reads as tooling (~/.claude/... is never a site file).
+    _oc_path=$(sed -E 's#^(\./|\$\{?REPO_ROOT\}?/|~/)+##' <<<"$_oc_path")
     oc_paths+=("$(cf_normalise_path "$_oc_path")")
 done < <(cf_section "$PLAN_FILE" | grep -E "$CF_LINE_PATTERN" || true)
 if [ "${#oc_paths[@]}" -gt 0 ]; then

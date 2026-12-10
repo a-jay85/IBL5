@@ -107,6 +107,21 @@ def test_every_mutation_is_allowlisted(shim, tmp_path):
         "pr_merge_auto", "label_add", "pr_sticky_verdict"}
 
 
+def test_outcome_verdict_post_records_through_the_live_adapter(shim, tmp_path, monkeypatch):
+    """The live post reaches record(): an unregistered mutation name raised AssertionError
+    after the comment landed, on every real run (ADR-0336)."""
+    from harness import outcome_verdict
+    posted = []
+    monkeypatch.setattr(outcome_verdict, "upsert_comment",
+                        lambda pr, body: posted.append((pr, body)) or 987)
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    assert gh.pr_outcome_verdict(123, "verdict body") == "987"
+    assert posted == [(123, "verdict body")]
+    acts = gh.actions()
+    assert [a["action"] for a in acts] == ["pr_outcome_verdict"]
+    assert acts[0]["executed"] is True and acts[0]["pr"] == 123
+
+
 def test_review_findings_degrade_to_comment_on_api_422(shim, tmp_path, monkeypatch):
     monkeypatch.setenv("GH_SHIM_API_FAIL", "1")
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")

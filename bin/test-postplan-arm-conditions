@@ -1155,6 +1155,19 @@ expect_out "outcome_hold_unreadable_files: empty file list holds" \
 OUTCOME_VERDICT_BIN=""
 expect_out "outcome_bin_empty_uses_default: empty OUTCOME_VERDICT_BIN falls back to bin/outcome-verdict" \
     "" pr_outcome_hold 42 "$OC_HEAD" "$OC_DOCS"
+# A rename into an exempt path still changes behavior: the stub's `needs` runs the real
+# classifier, so dropping .previous_filename from the jq read prints nothing here.
+OV_REAL_NEEDS="$BASE_TMP/outcome-verdict-real-needs"
+printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$1" in' \
+    "  needs) exec \"$REPO_ROOT/bin/outcome-verdict\" \"\$@\" ;;" \
+    '  state) echo missing; exit 1 ;;' \
+    'esac' > "$OV_REAL_NEEDS"
+chmod +x "$OV_REAL_NEEDS"
+OUTCOME_VERDICT_BIN="$OV_REAL_NEEDS"
+OC_RENAME='[{"filename":"ibl5/tests/Foo.php","previous_filename":"ibl5/classes/Trading/TradeProcessor.php"}]'
+expect_out "outcome_hold_rename_into_exempt_holds: a rename's old behavior path still needs a verdict" \
+    "missing" pr_outcome_hold 42 "$OC_HEAD" "$OC_RENAME"
 unset OUTCOME_VERDICT_BIN STUB_NEEDS_RC STUB_STATE
 # --- end condition (22) ---
 

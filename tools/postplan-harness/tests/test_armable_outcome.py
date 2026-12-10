@@ -120,3 +120,36 @@ def test_pr_merge_auto_raises_on_file_read_failure(tmp_path, monkeypatch):
     with pytest.raises(HarnessError):
         gh.pr_merge_auto(7)
     assert not any(a[:2] == ("pr", "merge") for a in calls)
+
+
+def _armed_live(tmp_path, monkeypatch, files, state):
+    """A LiveGh whose PR is already armed: `_arm_open_pr` never calls pr_merge_auto."""
+    import runner
+    gh, calls = _live(tmp_path, monkeypatch, files, state)
+    disarms = []
+    monkeypatch.setattr(gh, "pr_auto_merge_armed", lambda pr: not disarms)
+    monkeypatch.setattr(gh, "pr_disable_auto_merge", lambda pr: disarms.append(pr))
+    monkeypatch.setattr(runner.review_done, "gate_state",
+                        lambda gh, pr, log: {"state": "pass", "why": "test"})
+    lines = []
+    ok = runner._arm_open_pr(gh, 7, lines.append, verdict="READY", source="test",
+                             slim={"held": False, "important": 0, "degraded": False, "why": ""})
+    return ok, disarms, calls, "\n".join(lines)
+
+
+@pytest.mark.parametrize("state", ["broken", "could-not-check", "stale", "missing"])
+def test_already_armed_pr_is_disarmed_without_works(tmp_path, monkeypatch, state):
+    ok, disarms, calls, log = _armed_live(tmp_path, monkeypatch, BEHAVIOR, state)
+    assert ok is False and disarms == [7]
+    assert "OUTCOME HOLD on armed PR #7" in log
+    assert not any(a[:2] == ("pr", "merge") for a in calls)
+
+
+def test_already_armed_pr_stays_armed_on_works(tmp_path, monkeypatch):
+    ok, disarms, _, _ = _armed_live(tmp_path, monkeypatch, BEHAVIOR, "works")
+    assert ok is True and disarms == []
+
+
+def test_already_armed_docs_only_pr_stays_armed(tmp_path, monkeypatch):
+    ok, disarms, _, _ = _armed_live(tmp_path, monkeypatch, ["ibl5/docs/a.md"], "missing")
+    assert ok is True and disarms == []

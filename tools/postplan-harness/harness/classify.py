@@ -739,7 +739,20 @@ def upsert_outcome_line(body: str, line: str | None) -> str:
         return body[:span[0]] + block + body[span[1]:]
     if not body.strip():
         return block
-    start = body.find("\n") + 1 if body.startswith("#") else 0
+    start = 0
+    # The merge digest sits at the top of the body and is replaced whole on every
+    # upsert_merge_digest; a span placed inside it would be erased. Start after it.
+    lead = len(body) - len(body.lstrip("\n"))
+    if body.startswith(MERGE_DIGEST_BEGIN, lead):
+        d_end = body.find(MERGE_DIGEST_END, lead)
+        if d_end != -1:
+            start = d_end + len(MERGE_DIGEST_END)
+            while body.startswith("\n", start):
+                start += 1
+            if start >= len(body):
+                return body.rstrip("\n") + "\n\n" + block + "\n"
+    if body.startswith("#", start):
+        start = body.find("\n", start) + 1 or len(body)
     while body.startswith("\n", start):
         start += 1
     cut = body.find("\n\n", start)

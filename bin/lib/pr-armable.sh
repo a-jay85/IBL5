@@ -681,7 +681,10 @@ pr_outcome_hold() {
     local pr="$1" head="$2" files_json="$3"
     local bin paths rc=0 state
     bin="${OUTCOME_VERDICT_BIN:-$(dirname "${BASH_SOURCE[0]}")/../outcome-verdict}"
-    if ! paths="$(jq -r '.[].filename' <<< "$files_json" 2>/dev/null)" || [ -z "$paths" ]; then
+    # A rename lists its old path too: moving a behavior file into an exempt path
+    # still changes behavior (the Python changed_files reads both names).
+    if ! paths="$(jq -r '.[] | .filename, (.previous_filename // empty)' <<< "$files_json" 2>/dev/null)" \
+        || [ -z "$paths" ]; then
         echo "files-unreadable"
         return 0
     fi

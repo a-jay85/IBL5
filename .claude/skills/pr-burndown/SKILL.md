@@ -157,9 +157,22 @@ Some open PRs are unarmed on purpose, because the owner or a plan holds them. Ev
 open unarmed PR gets one hold or close card with three choices: arm it, keep it held, or
 close it. Say on the card why the PR looks unarmed (the PR body, the plan's
 `auto_merge: false`, or a comment). Run `gh pr merge N --squash --auto` only on the
-owner's "arm it" answer, and only after `bin/outcome-verdict state --pr <N> --head <head sha>`
-exits 0. Any other exit means the outcome bot has no Works verdict on that head, so put the
-state on the card and leave the PR unarmed.
+owner's "arm it" answer, and only after the outcome check below exits 0. A docs or tooling
+diff needs no verdict: `needs` exits 3 and the block arms without one. Any other exit means
+the outcome bot has no Works verdict on that head, so put the state on the card and leave
+the PR unarmed.
+
+```bash
+paths=$(gh api --paginate "repos/a-jay85/IBL5/pulls/<N>/files?per_page=100" \
+    --jq '.[] | .filename, (.previous_filename // empty)') || exit 1
+rc=0
+# shellcheck disable=SC2086
+bin/outcome-verdict needs $paths >/dev/null || rc=$?
+if [ "$rc" -ne 3 ]; then
+    bin/outcome-verdict state --pr <N> --head <head sha> || exit 1
+fi
+gh pr merge <N> --squash --auto --match-head-commit <head sha>
+```
 
 Tell the owner the count in each pile and name the PRs that need a card.
 
@@ -288,7 +301,9 @@ order:
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
-6. Run `bin/outcome-verdict state --pr <N> --head <head sha>`. Arm the PR with `gh pr merge <N> --squash --auto` only when it exits 0.
+6. Arm the PR with the outcome check block under "Unarmed PRs" above. It arms a docs or
+   tooling diff (`needs` exits 3) at once, and any other diff only when
+   `bin/outcome-verdict state --pr <N> --head <head sha>` exits 0.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.

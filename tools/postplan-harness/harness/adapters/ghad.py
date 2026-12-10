@@ -150,7 +150,7 @@ class RecordingGh:
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit",
-                 "review_done_marker")
+                 "review_done_marker", "pr_outcome_verdict")
 
     def __init__(self, out_dir: str, fixture: dict | None = None):
         self.out_dir = out_dir

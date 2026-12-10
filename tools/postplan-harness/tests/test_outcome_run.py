@@ -76,6 +76,22 @@ def test_jsb_outcome_could_not_check(tmp_path):
     assert llm.tooled_argvs == []
 
 
+@pytest.mark.parametrize("line", [
+    "the commissioner runs two sims and the player returns",
+    "the league simulates a day and the injury clears",
+    "after the day is simulated the box score lists him",
+    "once the day is simmed the standings move",
+    "simulate a day and the box score shows X",
+])
+def test_jsb_regex_catches_sim_inflections(line):
+    assert outcome_run.JSB_RE.search(line)
+
+
+@pytest.mark.parametrize("line", ["a GM opens the similar-players page", "the simple view loads"])
+def test_jsb_regex_ignores_sim_prefix_words(line):
+    assert not outcome_run.JSB_RE.search(line)
+
+
 def test_stack_down_could_not_check(tmp_path):
     res, gh, llm = _run(tmp_path, {}, stack_up=False)
     assert res.verdict == "Could not check" and "stack not running" in res.reason

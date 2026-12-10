@@ -52,3 +52,47 @@ def test_outcome_span_protected():
     assert spans is not None
     line_at = body.index("**Outcome to prove:**")
     assert any(s <= line_at < e for s, e in spans)
+
+
+DIGEST = classify.render_merge_digest(["**Does:** a thing", "**Risk:** low"])
+SUMMARY = "## Summary\n\nDoes a thing.\n\n## Manual Testing\n\nNo manual testing needed.\n"
+
+
+def _both_survive(body):
+    assert body.count(classify.OUTCOME_LINE_BEGIN) == 1
+    assert "**Outcome to prove:** A GM sees X." in body
+    assert body.count(classify.MERGE_DIGEST_BEGIN) == 1 and "**Risk:** low" in body
+    d0, d1 = body.index(classify.MERGE_DIGEST_BEGIN), body.index(classify.MERGE_DIGEST_END)
+    assert not d0 < body.index(classify.OUTCOME_LINE_BEGIN) < d1
+
+
+def test_outcome_line_then_digest_both_survive():
+    body = classify.upsert_outcome_line(SUMMARY, "A GM sees X.")
+    body = classify.upsert_merge_digest(body, DIGEST)
+    _both_survive(body)
+    _both_survive(classify.upsert_merge_digest(
+        classify.upsert_outcome_line(body, "A GM sees X."), DIGEST))
+
+
+def test_digest_then_outcome_line_both_survive():
+    # A PR that got its digest before its first outcome run: the span must land after
+    # the digest block, or the next digest upsert erases it.
+    body = classify.upsert_merge_digest(SUMMARY, DIGEST)
+    body = classify.upsert_outcome_line(body, "A GM sees X.")
+    _both_survive(body)
+    _both_survive(classify.upsert_merge_digest(body, DIGEST))
+    only_digest = classify.upsert_outcome_line(DIGEST + "\n", "A GM sees X.")
+    _both_survive(classify.upsert_merge_digest(only_digest, DIGEST))
+
+
+def test_ci_fix_body_proposal_cannot_touch_the_outcome_line():
+    from harness import cifix_ship
+    cur = classify.upsert_outcome_line(SUMMARY, "A GM sees X.")
+    weaker = cur.replace("A GM sees X.", "The page loads.")
+    dropped = classify.upsert_outcome_line(SUMMARY, None)
+    added = classify.upsert_outcome_line(SUMMARY, "A GM sees X.")
+    assert cifix_ship.judge_proposal(cur, weaker).reason == "outcome line change"
+    assert cifix_ship.judge_proposal(cur, dropped).action == "refuse"
+    assert cifix_ship.judge_proposal(SUMMARY, added).action == "refuse"
+    benign = cur.replace("Does a thing.", "Does a clearer thing.")
+    assert cifix_ship.judge_proposal(cur, benign).action == "apply"

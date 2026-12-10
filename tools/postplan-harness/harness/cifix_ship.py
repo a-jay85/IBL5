@@ -90,6 +90,11 @@ def _waiver_lines(body: str) -> list[str]:
     return [ln.strip() for ln in body.splitlines() if _WAIVER_LINE.search(ln)]
 
 
+def _outcome_span_text(body: str) -> str | None:
+    span = classify.outcome_line_span(body)
+    return None if span is None else body[span[0]:span[1]]
+
+
 def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
@@ -103,6 +108,10 @@ def judge_proposal(current: str, proposed: str | None, *,
         return BodyVerdict("noop", "proposal matches the live body")
     if _waiver_lines(proposed) != _waiver_lines(current):
         return BodyVerdict("refuse", "waiver change (no-adr / post-merge-recipe-ok)")
+    if _outcome_span_text(proposed) != _outcome_span_text(current):
+        # The outcome bot reads this span from the live body (ADR-0336); a model
+        # never rewrites, adds or drops the line it is judged against.
+        return BodyVerdict("refuse", "outcome line change")
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)

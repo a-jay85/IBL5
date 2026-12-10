@@ -474,6 +474,17 @@ assert_viol "oc_docs_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 - `ibl5/docs/decisions/0001-x.md` (edit)
 - `bin/check-plan` (edit)
 '
+assert_viol "oc_prefixed_tooling_paths_pass" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `./bin/check-plan` (edit)
+- `$REPO_ROOT/tools/postplan-harness/runner.py` (edit)
+- `${REPO_ROOT}/bin/lib/outcome-exempt.txt` (edit)
+- `~/.claude/hooks/plan-gate-edit.sh` (edit)
+'
+assert_viol "oc_prefixed_behavior_path_still_fails" 1 "[OC] behavior plan (ibl5/classes/Trade/TradeService.php)" "$FM$CF_MATRIX"'
+## Critical Files
+- `./ibl5/classes/Trade/TradeService.php` (edit)
+'
 assert_viol "oc_pr4642_replay_fails" 1 "[OC] outcome line asks only about looks" "$FM$CF_MATRIX"'
 ## Critical Files
 - `ibl5/classes/Offseason/OffseasonChecklistController.php` (edit)

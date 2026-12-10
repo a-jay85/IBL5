@@ -185,11 +185,11 @@ run_driver() {
 write_pr_json null
 run_driver "$TMP/ok.diff" --pr 4242 --event edited
 log=$(cat "$TMP/gh.log")
-nmerge=$(grep -c '^pr merge 4242 --auto --squash$' "$TMP/gh.log" || true)
+nmerge=$(grep -c '^pr merge 4242 --auto --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567$' "$TMP/gh.log" || true)
 ncomment=$(grep -c '^pr comment 4242 ' "$TMP/gh.log" || true)
 first=$(sed -n '1p' "$TMP/gh.log")
 if [ "$D_RC" = 0 ] && [ "$nmerge" = 1 ] && [ "$ncomment" = 1 ] \
-    && [ "$first" = "pr merge 4242 --auto --squash" ] && [ "$(wc -l < "$TMP/gh.log" | tr -d ' ')" = 2 ] \
+    && [ "$first" = "pr merge 4242 --auto --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567" ] && [ "$(wc -l < "$TMP/gh.log" | tr -d ' ')" = 2 ] \
     && [ "$D_OUT" = "ARM cleared=18:MISSING" ]; then
     pass driver_arms_and_comments
 else

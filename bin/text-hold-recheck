@@ -112,7 +112,9 @@ case "$verdict" in
         exit 0
     fi
     [ "$DRY_RUN" = 1 ] && { echo "DRY-RUN $verdict"; exit 0; }
-    gh pr merge "$PR" --auto --squash || { echo "text-hold-recheck: arm failed" >&2; exit 1; }
+    # Pin the head the verdict was read on, so a push after the check cannot arm a new head.
+    gh pr merge "$PR" --auto --squash ${oc_head:+--match-head-commit "$oc_head"} \
+        || { echo "text-hold-recheck: arm failed" >&2; exit 1; }
     gh pr comment "$PR" --body "$(thr_cleared_comment "${verdict#ARM cleared=}")"
     summary "$verdict"
     ;;

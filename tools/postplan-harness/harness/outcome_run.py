@@ -25,7 +25,7 @@ OUTCOME_BUILTIN_TOOLS = ("Read", "Bash")
 OUTCOME_DENIED_TOOLS = cifix.CI_FIX_DENIED_TOOLS + (
     "Bash(gh:*)", "Bash(*/gh:*)", "Bash(git:*)", "Bash(*/git:*)", "Bash(ssh:*)",
     "Bash(docker:*)", "Bash(utmctl:*)", "Bash(bin/*)", "Edit", "Write", "NotebookEdit", "Agent")
-JSB_RE = re.compile(r"\b(JSB|jumpshot|sim(ulate|ulation)?|VM)\b", re.I)
+JSB_RE = re.compile(r"\b(JSB|jumpshot|sim(s|med|ming|ulates?|ulated|ulating|ulation)?|VM)\b", re.I)
 _REPLY_VERDICT = {"works": "Works", "broken": "Broken", "could-not-check": "Could not check"}
 _LINE_RE = re.compile(r"\*\*Outcome to prove:\*\*\s*(.+)")
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
@@ -37,15 +38,16 @@ const (
 	subSweepFoulOut = 6
 )
 
-// errSubSweepBenchScan and errSubSweepSwap mark the two sweep tails the port
-// lacks: the bench scan for a slot no candidate could fill, and the position
-// swap that runs after it or under the blowout flag. Neither draws, so subSweep
-// finishes every slot's draws before it returns either error. The swap reads
-// per-player ratings and the bench scan reads player positions, and capture
-// pl-0035 logs neither.
+// errSubSweepBenchScan and errSubSweepSwap mark the two tails that follow a
+// team's five slots. Neither draws, so subSweep finishes every slot's draws
+// before it returns either error. The bench scan, for a slot no candidate could
+// fill, is not ported: it reads player positions. The position swap, which runs
+// after the bench scan or under the blowout flag, is sweepPositionSwap. It
+// reads per-player ratings that capture pl-0035 does not log, so subSweep
+// leaves it to the caller.
 var (
 	errSubSweepBenchScan = errors.New("sim: sweep left a slot empty; the bench scan is not ported")
-	errSubSweepSwap      = errors.New("sim: blowout flag set; the position swap is not ported")
+	errSubSweepSwap      = errors.New("sim: blowout flag set; the caller must run the position swap")
 )
 
 // sweepCand is one candidate in a slot's ladder.
@@ -116,8 +118,8 @@ func sweepFoulTroubleAlt(fouls, period, el int) bool {
 		(fouls > 4 && el > 2579)
 }
 
-// subSweep runs the sweep. It returns an error when it reaches a tail the
-// port lacks.
+// subSweep runs the sweep's draws. It returns an error when a tail must follow:
+// see errSubSweepBenchScan and errSubSweepSwap.
 func subSweep(r *rng.RNG, in subSweepInput) (subSweepResult, error) {
 	res := subSweepResult{Garbage: blowoutFlag(in.Period, in.Clock, in.Score1, in.Score2, in.Garbage)}
 	el := gameElapsedSeconds(in.Period, in.Clock)
@@ -329,4 +331,23 @@ func (s *slotSweep) run(sl sweepSlot, garbage bool, onCourt map[int]bool) (sweep
 		}
 	}
 	return pick, picked
+}
+
+// sweepPositionSwap ports the sweep's position swap (0x4e0152 to 0x4e0283). It
+// compares three adjacent slot pairs in order and swaps a pair in place:
+//
+//   - 1 and 2, when slot 1's assists per turnover (+0xDC8 / +0xDD8) are lower.
+//     JSB branches on the unordered compare too, so a 0/0 ratio swaps.
+//   - 3 and 4, when slot 4's block rate (+0xDE8) is lower.
+//   - 4 and 5, when slot 5's defensive rebound rate (+0xDC0) is lower.
+func sweepPositionSwap(p *[5]bundle.Player) {
+	if !(p[0].DefAST48/p[0].DD8 >= p[1].DefAST48/p[1].DD8) {
+		p[0], p[1] = p[1], p[0]
+	}
+	if p[3].DE8 < p[2].DE8 {
+		p[2], p[3] = p[3], p[2]
+	}
+	if p[4].DC0 < p[3].DC0 {
+		p[3], p[4] = p[4], p[3]
+	}
 }

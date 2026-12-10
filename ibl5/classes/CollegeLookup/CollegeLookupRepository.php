@@ -22,13 +22,14 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     /** Last draft year the backfill covers. */
     public const BACKFILL_TO_YEAR = 2008;
 
-    private const ELIGIBLE_FOR_ACTIONS = "(`route` IN ('any','actions')"
+    /** True of every claimable row, whichever host asks. */
+    private const CLAIMABLE = "`status` = 'pending' AND (`blocked_until` IS NULL OR `blocked_until` <= NOW())";
+
+    private const CLAIMABLE_BY_ACTIONS = self::CLAIMABLE . " AND (`route` IN ('any','actions')"
         . " OR (`route` = 'mac' AND COALESCE(`routed_at`, `created_at`) <= NOW() - INTERVAL 15 MINUTE))";
 
-    private const ELIGIBLE_FOR_MAC = "(`route` = 'mac'"
+    private const CLAIMABLE_BY_MAC = self::CLAIMABLE . " AND (`route` = 'mac'"
         . " OR (`route` IN ('any','actions') AND COALESCE(`routed_at`, `created_at`) <= NOW() - INTERVAL 45 MINUTE))";
-
-    private const CLAIM_COLUMNS = "`id`, `target_kind`, `player_name`, `pos`, `age`, `draft_year`";
 
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
@@ -83,23 +84,17 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      */
     public function claimNextPending(string $host): ?array
     {
-        ParkPolicy::assertHost($host);
-        $eligible = match ($host) {
-            'actions' => self::ELIGIBLE_FOR_ACTIONS,
-            default => self::ELIGIBLE_FOR_MAC,
-        };
-        $row = $this->selectEligible($host);
+        $row = $this->peekNextPending($host);
         if ($row === null) {
             return null;
         }
 
+        $claimable = self::claimableSql($host);
         $claimed = $this->execute(
-            "UPDATE `ibl_college_lookups`"
-            . " SET `status` = 'generating', `claimed_at` = NOW(),"
-            . " `attempts` = `attempts` + 1, `blocked_until` = NULL"
-            . " WHERE `id` = ? AND `status` = 'pending'"
-            . " AND (`blocked_until` IS NULL OR `blocked_until` <= NOW())"
-            . " AND " . $eligible,
+            "UPDATE `ibl_college_lookups`
+             SET `status` = 'generating', `claimed_at` = NOW(),
+                 `attempts` = `attempts` + 1, `blocked_until` = NULL
+             WHERE `id` = ? AND " . $claimable,
             'i',
             $row['id']
         ) === 1;
@@ -114,7 +109,24 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      */
     public function peekNextPending(string $host): ?array
     {
-        return $this->selectEligible($host);
+        $claimable = self::claimableSql($host);
+        $row = $this->fetchOne(
+            "SELECT `id`, `target_kind`, `player_name`, `pos`, `age`, `draft_year`
+             FROM `ibl_college_lookups`
+             WHERE " . $claimable . " ORDER BY `id` ASC LIMIT 1"
+        );
+        if ($row === null) {
+            return null;
+        }
+
+        return [
+            'id' => self::scalarToInt($row['id']),
+            'kind' => self::scalarToString($row['target_kind']),
+            'name' => self::scalarToString($row['player_name']),
+            'pos' => self::scalarToString($row['pos']),
+            'age' => $row['age'] === null ? null : self::scalarToInt($row['age']),
+            'draft_year' => self::scalarToInt($row['draft_year']),
+        ];
     }
 
     /**
@@ -170,22 +182,22 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
             'i',
             $id
         );
-        if ($row === null || !is_numeric($row['created_epoch']) || !is_numeric($row['now_epoch'])) {
+        if ($row === null) {
             return $none;
         }
 
         $decision = ParkPolicy::decide($cause, $host, [
-            'route' => is_string($row['route']) ? $row['route'] : 'any',
-            'attempts' => is_int($row['attempts']) ? $row['attempts'] : 0,
-            'flaky_failures' => is_int($row['flaky_failures']) ? $row['flaky_failures'] : 0,
-            'transport_failures' => is_int($row['transport_failures']) ? $row['transport_failures'] : 0,
-            'usage_waits' => is_int($row['usage_waits']) ? $row['usage_waits'] : 0,
-            'auth_failed_hosts' => is_string($row['auth_failed_hosts']) ? $row['auth_failed_hosts'] : '',
-            'created_epoch' => (int) $row['created_epoch'],
-        ], $resetEpoch, (int) $row['now_epoch']);
+            'route' => self::scalarToString($row['route']),
+            'attempts' => self::scalarToInt($row['attempts']),
+            'flaky_failures' => self::scalarToInt($row['flaky_failures']),
+            'transport_failures' => self::scalarToInt($row['transport_failures']),
+            'usage_waits' => self::scalarToInt($row['usage_waits']),
+            'auth_failed_hosts' => self::scalarToString($row['auth_failed_hosts']),
+            'created_epoch' => self::scalarToInt($row['created_epoch']),
+        ], $resetEpoch, self::scalarToInt($row['now_epoch']));
 
         $status = $decision['outcome'] === 'failed' ? 'unresolved' : 'pending';
-        $blockedEpoch = $decision['blockedUntilEpoch'] ?? 0;
+        $blockedEpoch = self::scalarToInt($decision['blockedUntilEpoch']);
         $counters = $decision['counters'];
 
         $updated = $this->execute(
@@ -369,34 +381,18 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * @return array{id: int, kind: string, name: string, pos: string, age: ?int, draft_year: int}|null
+     * The predicates a row must meet before $host may claim it. The SELECT hint
+     * and the claiming UPDATE share it, so the two cannot drift apart.
+     *
+     * @return self::CLAIMABLE_BY_ACTIONS|self::CLAIMABLE_BY_MAC
      */
-    private function selectEligible(string $host): ?array
+    private static function claimableSql(string $host): string
     {
         ParkPolicy::assertHost($host);
-        $eligible = match ($host) {
-            'actions' => self::ELIGIBLE_FOR_ACTIONS,
-            default => self::ELIGIBLE_FOR_MAC,
+
+        return match ($host) {
+            'actions' => self::CLAIMABLE_BY_ACTIONS,
+            default => self::CLAIMABLE_BY_MAC,
         };
-
-        $row = $this->fetchOne(
-            "SELECT " . self::CLAIM_COLUMNS . " FROM `ibl_college_lookups`"
-            . " WHERE `status` = 'pending'"
-            . " AND (`blocked_until` IS NULL OR `blocked_until` <= NOW())"
-            . " AND " . $eligible
-            . " ORDER BY `id` ASC LIMIT 1"
-        );
-        if ($row === null) {
-            return null;
-        }
-
-        return [
-            'id' => self::scalarToInt($row['id']),
-            'kind' => self::scalarToString($row['target_kind']),
-            'name' => self::scalarToString($row['player_name']),
-            'pos' => self::scalarToString($row['pos']),
-            'age' => $row['age'] === null ? null : self::scalarToInt($row['age']),
-            'draft_year' => self::scalarToInt($row['draft_year']),
-        ];
     }
 }

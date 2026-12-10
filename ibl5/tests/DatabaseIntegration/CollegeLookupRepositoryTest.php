@@ -134,8 +134,12 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertTrue($this->repo->storeSuggestion($low, ['college' => '', 'confidence' => 'low', 'source_url' => null]));
         self::assertTrue($this->repo->storeSuggestion($high, ['college' => 'Duke', 'confidence' => 'high', 'source_url' => null]));
 
-        self::assertSame('unresolved', $this->lookup($low)['status']);
-        self::assertSame('suggested', $this->lookup($high)['status']);
+        $lowRow = $this->lookup($low);
+        $highRow = $this->lookup($high);
+        self::assertSame('unresolved', $lowRow['status']);
+        self::assertNull($lowRow['suggested_college']);
+        self::assertSame('suggested', $highRow['status']);
+        self::assertSame('Duke', $highRow['suggested_college']);
     }
 
     public function testApproveDraftClassSkipsAmbiguousPlrName(): void
@@ -156,6 +160,18 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
 
         self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
         self::assertSame('Gonzaga', $this->plrCollege(self::PID));
+    }
+
+    public function testApproveWritesTrimmedCollegeToDraftClass(): void
+    {
+        $this->insertDraftClassRow('Zz Approve Prospect', 'PG', ['college' => '']);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Approve Prospect', 8888, 'suggested');
+
+        self::assertSame('approved', $this->repo->approve($id, '  Gonzaga '));
+
+        $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Approve Prospect'");
+        self::assertSame('Gonzaga', $row['college']);
+        self::assertSame('Gonzaga', $this->lookup($id)['approved_college']);
     }
 
     // ── enqueue ────────────────────────────────────────────────────────────────
@@ -253,5 +269,138 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertNotNull($claimed);
         self::assertSame($id, $claimed['id']);
         self::assertSame('generating', $this->lookup($id)['status']);
+    }
+
+    /** Drop the seeded queue inside the rolled-back transaction, so ours are the only rows. */
+    private function emptyQueue(): void
+    {
+        $this->db->query('DELETE FROM `ibl_college_lookups`');
+    }
+
+    public function testClaimReturnsTheOldestRowWithItsFields(): void
+    {
+        $this->emptyQueue();
+        // The past blocked_until sorts the older row after the newer one in idx_claim.
+        $older = $this->insertLookup('draft_class', 0, 'Zz Older', 8888, 'pending', [
+            'pos' => 'PG',
+            'age' => 22,
+            'blocked_until' => '2001-01-01 00:00:00',
+        ]);
+        $newer = $this->insertLookup('plr', self::PID, 'Zz Newer', 2006, 'pending', ['pos' => 'C']);
+
+        $expected = ['id' => $older, 'kind' => 'draft_class', 'name' => 'Zz Older', 'pos' => 'PG', 'age' => 22, 'draft_year' => 8888];
+        self::assertSame($expected, $this->repo->peekNextPending('actions'));
+        self::assertSame($expected, $this->repo->claimNextPending('actions'));
+        $claimed = $this->lookup($older);
+        self::assertSame('generating', $claimed['status']);
+        self::assertSame(1, $claimed['attempts']);
+        self::assertNull($claimed['blocked_until']);
+
+        self::assertSame(
+            ['id' => $newer, 'kind' => 'plr', 'name' => 'Zz Newer', 'pos' => 'C', 'age' => null, 'draft_year' => 2006],
+            $this->repo->claimNextPending('actions')
+        );
+        self::assertNull($this->repo->claimNextPending('actions'));
+    }
+
+    public function testFreshActionsRowIsClaimedByActionsOnly(): void
+    {
+        $this->emptyQueue();
+        $id = $this->insertLookup('plr', self::PID, 'Zz Route Actions', 2006, 'pending', ['route' => 'actions']);
+
+        self::assertNull($this->repo->claimNextPending('mac'));
+        self::assertSame($id, $this->repo->claimNextPending('actions')['id'] ?? null);
+    }
+
+    public function testBlockedRowIsNotClaimable(): void
+    {
+        $this->emptyQueue();
+        $id = $this->insertLookup('plr', self::PID, 'Zz Blocked', 2006, 'pending', ['blocked_until' => '2099-01-01 00:00:00']);
+
+        self::assertNull($this->repo->peekNextPending('actions'));
+        self::assertNull($this->repo->claimNextPending('actions'));
+        self::assertSame('pending', $this->lookup($id)['status']);
+    }
+
+    public function testPeekRefusesUnknownHost(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->peekNextPending('bogus');
+    }
+
+    public function testClaimRefusesUnknownHost(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->claimNextPending('bogus');
+    }
+
+    public function testParkRefusesUnknownHostBeforeReadingTheRow(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->parkByCause(0, 'bogus', 'flaky', null);
+    }
+
+    public function testParkRefusesUnknownCauseBeforeReadingTheRow(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->repo->parkByCause(0, 'mac', 'bogus', null);
+    }
+
+    public function testParkIgnoresARowThatIsNotGenerating(): void
+    {
+        $id = $this->insertLookup('plr', self::PID, 'Zz Park Pending', 2006, 'pending');
+
+        self::assertSame(
+            ['outcome' => 'none', 'route' => null, 'blocked_until' => null],
+            $this->repo->parkByCause($id, 'actions', 'flaky', null)
+        );
+        self::assertNull($this->lookup($id)['last_cause']);
+    }
+
+    public function testParkKeepsStoredCountersAndRoute(): void
+    {
+        $id = $this->insertLookup('plr', self::PID, 'Zz Park Counters', 2006, 'generating', [
+            'route' => 'mac',
+            'attempts' => 4,
+            'flaky_failures' => 2,
+            'transport_failures' => 3,
+            'usage_waits' => 5,
+            'auth_failed_hosts' => 'mac',
+        ]);
+
+        self::assertSame(
+            ['outcome' => 'failed', 'route' => 'mac', 'blocked_until' => null],
+            $this->repo->parkByCause($id, 'mac', 'prompt', null)
+        );
+
+        $row = $this->lookup($id);
+        self::assertSame('mac', $row['route']);
+        self::assertSame('prompt', $row['last_cause']);
+        self::assertSame(4, $row['attempts']);
+        self::assertSame(2, $row['flaky_failures']);
+        self::assertSame(3, $row['transport_failures']);
+        self::assertSame(5, $row['usage_waits']);
+        self::assertSame('mac', $row['auth_failed_hosts']);
+    }
+
+    public function testParkFailsARowAtTheAttemptBackstop(): void
+    {
+        $id = $this->insertLookup('plr', self::PID, 'Zz Park Backstop', 2006, 'generating', ['attempts' => 20]);
+
+        self::assertSame('failed', $this->repo->parkByCause($id, 'actions', 'flaky', null)['outcome']);
+    }
+
+    public function testParkRetryNowLeavesTheRowUnblocked(): void
+    {
+        $id = $this->insertLookup('plr', self::PID, 'Zz Park Retry', 2006, 'generating', ['attempts' => 1]);
+
+        self::assertSame(
+            ['outcome' => 'retry_now', 'route' => 'actions', 'blocked_until' => null],
+            $this->repo->parkByCause($id, 'actions', 'flaky', null)
+        );
+        $row = $this->lookup($id);
+        self::assertSame('pending', $row['status']);
+        self::assertSame(1, $row['flaky_failures']);
+        self::assertNull($row['blocked_until']);
     }
 }

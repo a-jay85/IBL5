@@ -468,6 +468,17 @@ def test_pr_body_digest_skips_degraded():
         assert any("PR body digest left as is" in ln for ln in logs), logs
 
 
+def test_pr_body_digest_skips_when_the_body_read_comes_back_empty():
+    # LiveGh._fetch_meta turns a failed read into {}, so pr_body_fresh returns "".
+    # Writing then would replace the Summary and After merge rows with the digest alone.
+    for blank in ("", "  \n"):
+        gh, logs, rec = _BodyGh(body=blank), [], _good_rec()
+        assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) \
+            == "skipped"
+        assert gh.edits == []
+        assert any("read came back empty" in ln for ln in logs), logs
+
+
 def test_pr_body_digest_failure_is_logged():
     gh, logs, rec = _BodyGh(raises=OSError("boom")), [], _good_rec()
     assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "failed"

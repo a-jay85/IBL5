@@ -2703,6 +2703,10 @@ def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
         return "skipped"
     try:
         cur = gh.pr_body_fresh() or ""
+        if not cur.strip():
+            # A failed read comes back blank; writing would replace the whole body.
+            log("phase6.5: PR body read came back empty; PR body digest left as is")
+            return "skipped"
         new = upsert_merge_digest(
             cur, render_merge_digest(fidelity.digest_rows_for_display(rows, fid)))
         if new == cur:

@@ -1442,8 +1442,9 @@ def slim_digest_rows(slim, gate_fix, conformance_fix) -> list:
         more = len(files) - TOUCHES_SHOWN
         touches = f"{LABELS[3]} {shown}" + (f" and {more} more" if more > 0 else "")
     parts = []
-    if gate_fix:
-        parts.append(f"local-gate fixer ({gate_fix.get('status') or 'recorded'})")
+    if gate_fix and gate_fix.get("status") == "fixed" and gate_fix.get("retry") == "passed":
+        # Same bar as classify.render_gate_fix: only a fix that shipped counts.
+        parts.append("local-gate fixer (fixed, retry passed)")
     sha = (conformance_fix or {}).get("sha")
     if sha:
         parts.append(f"Phase 5.0 conformance fixer, commit {str(sha)[:12]}")

@@ -242,10 +242,16 @@ def test_slim_digest_rows_fixes():
         f"{lbl} none from the local-gate fixer or the Phase 5.0 conformance fixer")
     assert fidelity.slim_digest_rows(rec, {}, {"sha": "a" * 40})[4] == (
         f"{lbl} Phase 5.0 conformance fixer, commit aaaaaaaaaaaa")
-    assert fidelity.slim_digest_rows(rec, {"status": "passed"}, {})[4] == (
-        f"{lbl} local-gate fixer (passed)")
-    assert fidelity.slim_digest_rows(rec, {"status": "passed"}, {"sha": "b" * 40})[4] == (
-        f"{lbl} local-gate fixer (passed); Phase 5.0 conformance fixer, commit bbbbbbbbbbbb")
+    shipped = {"status": "fixed", "retry": "passed"}
+    assert fidelity.slim_digest_rows(rec, shipped, {})[4] == (
+        f"{lbl} local-gate fixer (fixed, retry passed)")
+    assert fidelity.slim_digest_rows(rec, shipped, {"sha": "b" * 40})[4] == (
+        f"{lbl} local-gate fixer (fixed, retry passed); "
+        "Phase 5.0 conformance fixer, commit bbbbbbbbbbbb")
+    none = f"{lbl} none from the local-gate fixer or the Phase 5.0 conformance fixer"
+    for unshipped in ({"status": "no-change"}, {"status": "fixer-error"},
+                      {"status": "guard-rejected"}, {"status": "fixed", "retry": "denied"}):
+        assert fidelity.slim_digest_rows(rec, unshipped, {})[4] == none, unshipped
 
 
 def test_slim_digest_rows_degraded_seat():

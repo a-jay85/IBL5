@@ -97,14 +97,14 @@ func TestTeamFoulBonusEventStream(t *testing.T) {
 			if e.Kind != result.EventFoul {
 				continue
 			}
+			if e.FoulSite == result.FoulSiteOffensiveTurnover {
+				continue // an offensive foul is not a team foul and never shoots FTs
+			}
 			key := periodTeam{e.Period, e.TeamID}
 			perPeriod[key]++
 			perGame[e.TeamID]++
 			if perPeriod[key] >= 5 {
 				sawFivePlus = true
-			}
-			if e.FoulSite == result.FoulSiteOffensiveTurnover {
-				continue // an offensive foul counts as a team foul but never shoots FTs
 			}
 			shotFTs := i+1 < len(g.Events) && g.Events[i+1].Kind == result.EventFreeThrow
 			if shotFTs {

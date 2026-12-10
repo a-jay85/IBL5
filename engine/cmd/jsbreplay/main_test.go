@@ -85,7 +85,7 @@ func TestDayGamesReturnsAppendedRecords(t *testing.T) {
 func TestReplayGameWritesDrawLog(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestReplayGameWritesDrawLog(t *testing.T) {
 func TestReplayGameExhaustionIsExtraDraw(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 10))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	lead := startPassValues()
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	values := startPassValues()[:sim.GameStartPassDraws-1]
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 func replayFixtureGame(t *testing.T, values []int) gameOut {
 	t.Helper()
 	b := loadBundle(t)
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}

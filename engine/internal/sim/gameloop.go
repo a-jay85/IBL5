@@ -71,6 +71,13 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	visitor.reboundRates = hasLeagueReboundRates(b)
 	home.reboundRates = visitor.reboundRates
 
+	records := opts.EnergyRecords
+	if records == nil {
+		records = &EnergyRecords{}
+	}
+	visitor.startGame(records)
+	home.startGame(records)
+
 	fv, fh := teammateTermFactors(visitor.roster, home.roster, g.GameType)
 	visitor.scaleTeammateTerms(fv)
 	home.scaleTeammateTerms(fh)
@@ -252,6 +259,11 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	for ot := 1; ot <= maxOvertime && visitor.score == home.score; ot++ {
 		playPeriod(regulationPeriods+ot, otSeconds)
 	}
+
+	// JSB settles energy once more when the game ends. The last sweep already
+	// settled to this time, so nothing drains, but that sweep may have benched
+	// players, and the bench-recovery cap now runs on them.
+	gs.updateEnergy(gs.period+1, periodStartSeconds(gs.period+1))
 
 	visitor.finalizeMinutes()
 	home.finalizeMinutes()

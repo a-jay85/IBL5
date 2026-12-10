@@ -711,6 +711,8 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		Name:   p.Name,
 		TeamID: p.TeamID,
 
+		Ordinal: p.Ordinal,
+
 		OO:       p.RatingOO,
 		OD:       p.RatingOD,
 		DriveOff: p.RatingDO,
@@ -775,7 +777,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the
 		// per-game formula from real-life MIN and GP (tipoff.go). Box seeding and
-		// the halftime reset read it. Bench recovery has no ceiling.
+		// the halftime reset read it, and so does the bench-recovery cap.
 		Stamina: tipoffEnergy(p.RealLifeGP, p.RealLifeMIN),
 
 		Pos:             p.Pos,

@@ -70,7 +70,10 @@ type teamState struct {
 	// injured marks players hurt mid-game (set by maybeInjure); the sweep
 	// passes over them. No games-missed is stored — EventInjury carries it and
 	// the Injuries slice derives from the event stream.
-	energy  map[int]float64
+	energy map[int]float64
+	// records is the run's league energy records (energy.go), which setEnergy
+	// keeps in step with energy. nil leaves bench recovery without a cap.
+	records *EnergyRecords
 	minutes map[int]float64
 	injured map[int]bool
 	fouls   map[int]int

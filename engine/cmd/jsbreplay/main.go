@@ -215,8 +215,10 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, outDir strin
 	var draws bytes.Buffer
 	jsbBoxes := make([]gameBox, 0, len(day))
 	engBoxes := make([]*gameBox, 0, len(day))
+	// JSB keeps its league energy records across the day's games.
+	records := &sim.EnergyRecords{}
 	for k, sg := range day {
-		out, err := replayGame(b, b.Schedule[idx[k]], games[k])
+		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records)
 		if err != nil {
 			return fmt.Errorf("game %d: %w", k, err)
 		}
@@ -313,7 +315,7 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 // propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
 // then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
 // the final play.
-func replayGame(b bundle.Bundle, g bundle.Game, values []int) (out gameOut, err error) {
+func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords) (out gameOut, err error) {
 	rep, err := rng.NewReplay(values)
 	if err != nil {
 		return gameOut{}, err
@@ -335,7 +337,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int) (out gameOut, err 
 	if err = sim.GameStartPass(rep); err != nil {
 		return gameOut{}, err
 	}
-	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep})
+	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records})
 	if err != nil {
 		return gameOut{}, err
 	}

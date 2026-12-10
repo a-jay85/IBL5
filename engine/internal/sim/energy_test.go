@@ -63,7 +63,7 @@ func TestDrainAndRecover_GoesNegativeNoPanic(t *testing.T) {
 	}
 }
 
-// --- matrix #5: bench recovers by step*recoveryMultiple, uncapped (JSB has no bench ceiling) ---
+// --- matrix #5: bench recovers by step*recoveryMultiple, uncapped (no energy records, so no cap check) ---
 
 func TestDrainAndRecover_BenchRecoversUncapped(t *testing.T) {
 	tm := energyTeam()

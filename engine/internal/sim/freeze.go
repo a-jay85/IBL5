@@ -587,6 +587,11 @@ type Options struct {
 	// (both assembly sites) for the J24 3PA-gap localization instrument. Nil in
 	// every shipped path; a zero-value run is byte-identical to Simulate.
 	OutcomeDiag *OutcomeDiagAccum
+	// EnergyRecords carries league energy records from game to game (energy.go).
+	// nil starts a run with cleared records, which its games then share. A
+	// caller that plays one game per call, like cmd/jsbreplay, passes the same
+	// value each time. NOT concurrency-safe.
+	EnergyRecords *EnergyRecords
 	// ballHandlerTrace, when non-nil, receives every input and output of each
 	// ball-handler pick (gameState.pickBallHandler). Only package tests set it.
 	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)

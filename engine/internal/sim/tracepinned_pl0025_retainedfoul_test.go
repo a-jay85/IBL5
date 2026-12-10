@@ -172,6 +172,9 @@ func TestPl0025RetainedFoulGameLoop(t *testing.T) {
 				if nx.Kind == result.EventFreeThrow {
 					break
 				}
+				if nx.Kind == result.EventPeriodBoundary {
+					break // JSB picks each period's opener by tip parity, not by the last foul
+				}
 				if nx.Kind == result.EventPossessionStart {
 					if nx.TeamID == ev.TeamID {
 						t.Fatalf("seed %d: event %d: team %d fouled below the bonus and then got the ball", seed, i, ev.TeamID)

@@ -104,8 +104,8 @@ not an error. Post-plan arms the PR at Phase 6.5 unless the slim review seat hol
 
 A plan-blind `bin/post-plan-now` fire runs `bin/capture-intent --auto` itself, before it
 detaches. It refuses with exit 11 only from a shell that has a session id. In any other shell
-a failed capture prints a warning and the fire goes on. The capture keeps an intent file that
-already exists, so delete the file to capture again (ADR-0339).
+a failed capture prints a warning and the fire goes on. The capture keeps an existing intent
+file until the owner types a later message or the branch name is reused (ADR-0339).
 
 The per-branch arming marker is `$(git rev-parse --absolute-git-dir)/postplan-ready`. Only
 `~/.claude/hooks/auto-commit-reminder.sh` reads it, using it to decide which nudge to show

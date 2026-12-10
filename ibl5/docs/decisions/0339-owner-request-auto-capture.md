@@ -18,11 +18,11 @@ The outcome bot (ADR-0336) reads its outcome from a plan. An ad-hoc PR has no pl
 
 1. The sources are the session that made the worktree and the session firing now. Each one counts only if it holds owner turns.
 2. With both, every owner turn of both is copied in time order. An automouse creator session has none, so it drops out.
-3. With no saved session, the firing session alone is the source.
-4. A source session that also worked on another live branch is refused, and the message prints the hand-pick commands. The same goes for turns over the 4000-byte cap.
-5. An intent file that already exists and passes its hash check is kept, whether a hand pick or an earlier fire wrote it. Delete the file to capture again.
+3. With no saved session, the firing session alone is the source. When its transcript shows no work on this branch, the fire is refused and the message prints the hand-pick commands.
+4. A source session that also worked on another branch is refused the same way. Live worktrees, intent files and the transcript's own rows all count as proof, so a removed worktree still counts. Turns over the 4000-byte cap are refused too. When no single turn fits under the cap, a pick cannot help, so the fire goes on with no file and the outcome bot holds the PR. Picks from several sessions add up in one file.
+5. An intent file that already exists and passes its hash check is kept until the owner types a later message in a source session. The fire then captures again. When the file holds a hand pick, the fire is refused so a person picks again. A file older than the branch itself belongs to an earlier PR with the same name, so the fire replaces it. The old file moves to `<branch>.md.stale`.
 
-A turn is the owner's when its transcript row says so. A `cli` row must carry `promptSource` `typed`. A `t3-code` row must match a message in the T3 state database that a user created and that carries no scheduled-task, sender-thread, notification or delegation key. Both `user/web` and `user/server` messages count. A row with any other `entrypoint`, or none, is dropped, and so is a turn the database cannot vouch for.
+A turn is the owner's when its transcript row says so. A `cli` row must carry `promptSource` `typed`. A `t3-code` row must match a message in the T3 state database that a user created and that carries no scheduled-task, sender-thread, notification or delegation key. Both `user/web` and `user/server` messages count. A row with any other `entrypoint`, or none, is dropped, and so is a turn the database cannot vouch for. A message the owner typed while the agent was working counts too. The transcript can hold it only as a `queued_command` attachment.
 
 The intent file is now version 2: a `sessions` list with each session's T3 thread and source, plus a `session` on every turn. `harness/owner_intent.py` still reads version 1. The PR body names each source session and its thread.
 

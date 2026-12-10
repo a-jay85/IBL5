@@ -15,7 +15,7 @@ h_tmp TMP
 mkdir -p "$TMP/runlog"
 export POSTPLAN_LOG_DIR="$TMP/runlog" PLAN_NOW_LOG_DIR="$TMP/runlog"
 # Pre-fire verify gate stub: this harness asserts the capture step, not the gate.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/prefire-pass"; chmod +x "$TMP/prefire-pass"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/prefire.log"\nexit 0\n' "$TMP" > "$TMP/prefire-pass"; chmod +x "$TMP/prefire-pass"
 export PREFIRE_VERIFY_SCRIPT="$TMP/prefire-pass"
 # Stub post-plan harness: records that a --foreground fire got that far.
 mkdir -p "$TMP/harness"
@@ -28,6 +28,9 @@ MAIN="$TMP/IBL5"
 WT="$TMP/IBL5-worktrees/feat-capture"
 PR_WT="$TMP/IBL5-worktrees/feat-pr"
 PLANNED_WT="$TMP/IBL5-worktrees/feat-planned"
+NUM_WT="$TMP/IBL5-worktrees/feat-num"
+DRIFT_WT="$TMP/IBL5-worktrees/feat-drift"
+NEAR_WT="$TMP/IBL5-worktrees/feat-near"
 SHIMS="$TMP/shims"; mkdir -p "$SHIMS" "$TMP/Library/LaunchAgents" "$TMP/claude-plans"
 export PATH="$SHIMS:$PATH"
 export STUB_LOG="$TMP/capture.log" LAUNCHCTL_LOG="$TMP/launchctl.log"
@@ -74,12 +77,16 @@ git -C "$MAIN" add .
 git -C "$MAIN" commit --quiet -m "init"
 git -C "$MAIN" push --quiet origin master
 git -C "$MAIN" fetch --quiet origin
-for wt in "$WT" "$PR_WT" "$PLANNED_WT"; do
+for wt in "$WT" "$PR_WT" "$PLANNED_WT" "$NUM_WT" "$DRIFT_WT" "$NEAR_WT"; do
     git -C "$MAIN" worktree add --quiet -b "${wt##*/}" "$wt" master
     printf 'new\n' > "$wt/New.php"
 done
 git -C "$PR_WT" push --quiet origin feat-pr
 printf '# A plan\n' > "$TMP/claude-plans/feat-planned.md"
+# Names resolve_plan_file accepts, then one it does not.
+for plan in feat-num-2 1234-feat-drift feat-near-shared-context; do
+    printf '# A plan\n' > "$TMP/claude-plans/$plan.md"
+done
 
 # The stub bin/ dir post-plan-now finds through POST_PLAN_SELF_BIN.
 mkdir -p "$TMP/stubbin"
@@ -152,6 +159,24 @@ if [ ! -s "$STUB_LOG" ] && [ "$RC" -ne 11 ] && launched; then
     h_pass "plan file present: capture is not called"
 else
     h_fail "plan file present: want no capture call; got rc=$RC calls='$(cat "$STUB_LOG")': $ERR"
+fi
+
+# Case 4b: a numbered or prefixed plan name counts as a plan here, as it does in the harness.
+for pair in "$NUM_WT:feat-num-2" "$DRIFT_WT:1234-feat-drift"; do
+    plan="$TMP/claude-plans/${pair#*:}.md"
+    fire "${pair%%:*}" 5
+    prefire="$(cat "$TMP/prefire.log")"
+    if [ ! -s "$STUB_LOG" ] && [ "$RC" -ne 11 ] && launched && [ "$prefire" = "--fire-point --plan $plan" ]; then
+        h_pass "plan ${pair#*:}.md: no capture, and prefire gets the plan"
+    else
+        h_fail "plan ${pair#*:}.md: got rc=$RC prefire='$prefire' calls='$(cat "$STUB_LOG")': $ERR"
+    fi
+done
+fire "$NEAR_WT" 5
+if [ -s "$STUB_LOG" ] && [ "$RC" -eq 11 ] && [ "$(cat "$TMP/prefire.log")" = "--fire-point" ]; then
+    h_pass "a -shared-context file is no plan: the capture still runs"
+else
+    h_fail "shared-context near miss: got rc=$RC: $ERR"
 fi
 
 # Case 5: with no session id the capture still runs, and code 5 never refuses.

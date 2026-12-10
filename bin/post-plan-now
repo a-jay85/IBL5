@@ -578,7 +578,13 @@ fi
 # branch name for the master guard, the plan lookup, and human-facing prose.
 SAFE_SLUG=$(printf '%s' "$SLUG" | tr -cs 'A-Za-z0-9._-' '-')
 
+# Resolve the plan the way the harness does, so a <slug>-2.md or <prefix>-<slug>.md plan is
+# not mistaken for plan-blind here. The subshell keeps PLAN_SLUG and PLAN_DIR as they are.
 PLAN_FILE="${PLAN_OVERRIDE:-$(plans_dir)/$SLUG.md}"
+if [ -z "$PLAN_OVERRIDE" ]; then
+    RESOLVED_PLAN=$(PLAN_FILE=""; PLAN_DIR=$(plans_dir); PLAN_SLUG="$SLUG"; resolve_plan_file; printf '%s' "$PLAN_FILE")
+    PLAN_FILE="${RESOLVED_PLAN:-$PLAN_FILE}"
+fi
 
 # --auto is the impl agent's automatic closing action. One gate applies only here;
 # a bare (human) invocation always fires, because running it by hand IS the

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -16,7 +17,7 @@ BRANCH = "some-branch"
 
 def _user(text, **kw):
     row = {"type": "user", "sessionId": SID, "timestamp": "2026-11-11T10:00:00Z",
-           "entrypoint": "cli", "promptSource": "typed",
+           "entrypoint": "cli", "promptSource": "typed", "gitBranch": BRANCH,
            "message": {"role": "user", "content": text}}
     row.update(kw)
     return {k: v for k, v in row.items() if v is not None}
@@ -465,7 +466,7 @@ def test_thread_id_comes_from_the_db_or_the_firing_shell_only(tmp_path):
     r = _run(home, cwd, "--branch", BRANCH, "--session", SID2, "1",
              env_extra={"T3CODE_THREAD_ID": "thr-1"})
     assert r.returncode == 0, r.stderr
-    assert _payload(home)[1]["sessions"][0]["thread"] is None
+    assert [x["thread"] for x in _payload(home)[1]["sessions"]] == ["thread:project:a:b", None]
 
 
 SID2 = "89abcdef-4567-89ab-cdef-0123456789ab"
@@ -660,3 +661,255 @@ def test_auto_missing_transcript_skips_that_session(tmp_path):
     assert r.returncode == 0, r.stderr
     assert f"skipped session {SID2}" in r.stderr
     assert _texts(home) == [("please fix it", SID)]
+
+
+def _queued(text, entrypoint="cli", row=None, **kw):
+    """A message typed while the agent was working, stored only as an attachment row."""
+    att = {"type": "queued_command", "commandMode": "prompt", "prompt": text, **kw}
+    return {"type": "attachment", "sessionId": SID, "timestamp": "2026-11-11T10:30:00Z",
+            "entrypoint": entrypoint, "gitBranch": BRANCH, "attachment": att, **(row or {})}
+
+
+def test_queued_owner_messages_are_turns(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [
+        _user("please fix it"),
+        _queued("also make it blue"),
+        _queued([{"type": "text", "text": "like this"}, {"type": "image", "source": {}}]),
+        _queued("a peer wrote this", origin={"kind": "peer"}),
+        _queued("a job wrote this", commandMode="task-notification"),
+        _queued("a timer wrote this", isMeta=True),
+        _queued("a side agent got this", row={"isSidechain": True}),
+        _queued("headless", entrypoint="sdk-cli"),
+        _queued("<task-notification>x</task-notification>"),
+        {"type": "attachment", "sessionId": SID, "entrypoint": "cli", "attachment": "odd"},
+    ])
+    want = ["please fix it", "also make it blue", "like this"]
+    assert _listed(home, wt) == want
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert [t for t, _ in _texts(home)] == want
+
+
+def test_queued_t3_message_needs_the_db(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg("the owner's extra ask"), _msg("a robot ask", by="agent")])
+    _write_session(home, [_queued(t, entrypoint="t3-code")
+                          for t in ("the owner's extra ask", "a robot ask", "nobody vouches")])
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == ["the owner's extra ask"]
+
+
+@pytest.mark.parametrize("row", [
+    {"gitBranch": "master"}, {"gitBranch": None}, {"gitBranch": ""},
+    {"gitBranch": "some-branch-2"}], ids=["master", "unset", "empty", "near-miss"])
+def test_auto_refuses_firing_session_with_no_tie_to_the_branch(tmp_path, row):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("do some other thing", **row)])
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    assert not _out(home).exists()
+    # The session that made the worktree needs no other proof.
+    if row["gitBranch"] != "some-branch-2":
+        _mark(wt, SID)
+        r = _auto(home, wt)
+        assert r.returncode == 0, r.stderr
+
+
+def test_auto_editing_the_worktree_ties_the_firing_session(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    def edit(path):
+        return {"type": "assistant", "sessionId": SID, "gitBranch": "master", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": str(path)}}]}}
+    ask = _user("please fix it", gitBranch="master")
+    _write_session(home, [ask, edit(f"{wt}-2/a.php")])
+    assert _auto(home, wt).returncode == 5
+    _write_session(home, [ask, edit(wt / "a.php")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("made_it", [True, False])
+def test_auto_refuses_session_whose_other_worktree_is_gone(tmp_path, made_it):
+    """The other branch has no live worktree and no intent file, only transcript rows."""
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    if made_it:
+        _mark(wt, SID)
+    _write_session(home, [_user("an old ask", gitBranch="gone-branch"), _user("please fix it")])
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    assert "gone-branch" in r.stderr.splitlines()[0]
+    assert not _out(home).exists()
+    # A side agent's own branch and a warm pool slot are not the owner's other work.
+    _write_session(home, [_user("please fix it"),
+                          _user("x", gitBranch="agent-1", isSidechain=True),
+                          _user("and ship", gitBranch="wt-pool/3")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+
+
+def test_picks_from_two_sessions_add_up(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [_user("build it", sessionId=SID2, timestamp="2026-11-11T09:00:00Z")], sid=SID2)
+    _write_session(home, [_user("x" * 3000), _user("then ship it"), _user("y" * 3995)])
+    def pick(sid, *idx):
+        return _run(home, cwd, "--session", sid, "--branch", BRANCH, *idx)
+    assert pick(SID, "2").returncode == 0
+    assert pick(SID2, "1").returncode == 0
+    assert _texts(home) == [("build it", SID2), ("then ship it", SID)]
+    assert sorted(x["session"] for x in _payload(home)[1]["sessions"]) == [SID, SID2]
+    # A second pick from one session replaces that session's turns and no others.
+    assert pick(SID, "1").returncode == 0
+    assert _texts(home) == [("build it", SID2), ("x" * 3000, SID)]
+    # The cap covers the merged file, and a refused pick leaves it alone.
+    before = _out(home).read_bytes()
+    r = pick(SID, "3")
+    assert r.returncode == 4, r.stderr
+    assert "4003 bytes" in r.stderr
+    assert _out(home).read_bytes() == before
+
+
+def test_pick_replaces_an_auto_written_file(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    _write_session(home, [_user("build it", sessionId=SID2)], sid=SID2)
+    _write_session(home, [_user("ship it")])
+    assert _auto(home, wt).returncode == 0
+    assert len(_texts(home)) == 2
+    assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
+    assert _texts(home) == [("ship it", SID)]
+
+
+def test_refusal_prints_commands_for_every_source(tmp_path):
+    """Only one session has other work, but a pick needs the other one's turns too."""
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    _write_session(home, [_user("build it", sessionId=SID2)], sid=SID2)
+    _write_session(home, [_user("ship it"), _user("else", gitBranch="other-branch")])
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    for sid in (SID, SID2):
+        assert f"bin/capture-intent --session {sid} --branch {BRANCH} --list" in r.stderr.splitlines()
+
+
+@pytest.mark.parametrize("other", [None, "other-branch"], ids=["cap", "other-pr"])
+def test_auto_never_refuses_when_no_pick_could_fit(tmp_path, other):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    rows = [_user("x" * 5000)]
+    if other:
+        rows.append(_user("y" * 4001, gitBranch=other))
+    _write_session(home, rows)
+    r = _auto(home, wt)
+    assert r.returncode == 4, r.stderr
+    assert not _out(home).exists()
+    # One turn at the cap can be picked, so the refusal comes back, and the pick clears it.
+    _write_session(home, rows + [_user("z" * 4000)])
+    assert _auto(home, wt).returncode == 5
+    assert _run(home, wt, "--branch", BRANCH, str(len(rows) + 1)).returncode == 0
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+
+
+def _later(seconds=3600):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + seconds))
+
+
+def test_auto_recaptures_after_a_later_ask(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID)
+    _write_session(home, [_user("please fix it")])
+    assert _auto(home, wt).returncode == 0
+    _write_session(home, [_user("please fix it"), _user("make it red", timestamp=_later())])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert [t for t, _ in _texts(home)] == ["please fix it", "make it red"]
+
+
+def test_auto_later_ask_from_a_new_session(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("please fix it")])
+    assert _auto(home, wt).returncode == 0
+    # A session with no tie to the branch only re-fires it, so its chat changes nothing.
+    chat = dict(sessionId=SID2, timestamp=_later())
+    _write_session(home, [_user("ship all the things", gitBranch="master", **chat)], sid=SID2)
+    r = _auto(home, wt, sid=SID2)
+    assert r.returncode == 0, r.stderr
+    assert "kept the existing intent file" in r.stderr
+    _write_session(home, [_user("make it red", **chat)], sid=SID2)
+    r = _auto(home, wt, sid=SID2)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("please fix it", SID), ("make it red", SID2)]
+
+
+@pytest.mark.parametrize("firing", [SID, None], ids=["session", "unattended"])
+def test_auto_later_ask_retires_a_hand_pick(tmp_path, firing):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("please fix it"), _user("chatter")])
+    assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
+    _write_session(home, [_user("please fix it"), _user("chatter"),
+                          _user("make it red", timestamp=_later(60))])
+    r = _auto(home, wt, sid=firing)
+    assert r.returncode == 5, r.stderr
+    assert f"bin/capture-intent --session {SID} --branch {BRANCH} --list" in r.stderr.splitlines()
+    assert not _out(home).exists()  # an unattended fire goes on, so the gate must find no file
+    # A pick made after that ask has seen it.
+    assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
+    os.utime(_out(home), (time.time() + 120, time.time() + 120))
+    r = _auto(home, wt, sid=firing)
+    assert r.returncode == 0, r.stderr
+    assert "kept the existing intent file" in r.stderr
+
+
+def test_reused_branch_name_drops_the_old_request(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("the old PR's ask", sessionId=SID2)], sid=SID2)
+    def old_file():
+        assert _run(home, wt, "--session", SID2, "--branch", BRANCH, "1").returncode == 0
+        os.utime(_out(home), (time.time() - 9000, time.time() - 9000))
+    old_file()
+    _write_session(home, [_user("the new ask")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("the new ask", SID)]
+    # A hand pick does not merge with the old PR's turns either.
+    _out(home).unlink()
+    old_file()
+    assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
+    assert _texts(home) == [("the new ask", SID)]
+
+
+def test_worktree_remade_from_the_remote_branch_keeps_the_file(tmp_path):
+    home, _ = _dirs(tmp_path)
+    main, wt = _repo(tmp_path)
+    _git(main, "update-ref", f"refs/remotes/origin/{BRANCH}", BRANCH)
+    _git(main, "worktree", "remove", "--force", str(wt))
+    _git(main, "branch", "-D", BRANCH)
+    _git(main, "worktree", "add", "-q", "-b", BRANCH, str(wt), f"origin/{BRANCH}")
+    _write_session(home, [_user("the ask")])
+    assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
+    os.utime(_out(home), (time.time() - 9000, time.time() - 9000))
+    r = _auto(home, wt, sid=None)
+    assert r.returncode == 0, r.stderr
+    assert "kept the existing intent file" in r.stderr
+
+
+def test_auto_shipping_session_outside_the_worktree_counts_beside_the_creator(tmp_path):
+    """Owner rule: when another session ships, both count, even one that sits on master."""
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    _write_session(home, [_user("build it", sessionId=SID2)], sid=SID2)
+    _write_session(home, [_user("ship it", gitBranch="master")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert sorted(t for t, _ in _texts(home)) == ["build it", "ship it"]

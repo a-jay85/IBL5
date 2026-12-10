@@ -1,0 +1,35 @@
+package sim
+
+import (
+	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
+
+func TestConditioningRoll(t *testing.T) {
+	cases := []struct {
+		name         string
+		games, most  int
+		values       []int
+		want, nDraws int
+	}{
+		{"under the share of games", 20, 40, []int{16383, 0}, 100, 1},
+		{"at the share of games", 20, 40, []int{16384, 0}, 91, 2},
+		{"top second draw", 20, 40, []int{16384, 32767}, 100, 2},
+		{"no games in the league yet", 0, 0, []int{0, 16384}, 96, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := rng.NewReplay(tc.values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ConditioningRoll(tc.games, tc.most, r); got != tc.want {
+				t.Errorf("condition = %d, want %d", got, tc.want)
+			}
+			if n := len(r.Draws()); n != tc.nDraws {
+				t.Errorf("%d draws, want %d", n, tc.nDraws)
+			}
+		})
+	}
+}

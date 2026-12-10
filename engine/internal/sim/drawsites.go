@@ -10,6 +10,7 @@ var DrawSites = map[string]string{
 	"sim.(*gameState).maybeInjure":         "",
 	"sim.(*gameState).resolveInjury":       "FUN_005c6100",
 	"sim.(*gameState).resolveTurnoverPath": "FUN_005c6100",
+	"sim.ConditioningRoll":                 "FUN_00443d20",
 	"sim.andOneMadeTwoRoll":                "FUN_005c6100",
 	"sim.blockRollDraw":                    "FUN_005c6100",
 	"sim.blockTextDraws":                   "FUN_005c6100",

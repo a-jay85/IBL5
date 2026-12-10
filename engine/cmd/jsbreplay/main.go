@@ -534,6 +534,17 @@ func (pr *practice) addGame(gr result.GameResult) {
 	}
 }
 
+// condition rolls the conditioning of each player whose injury heals on this
+// date. Only the draws matter here: the replay does not model the condition.
+func (pr *practice) condition(heal int, r *rng.RNG) {
+	games, most := pr.confidence.games()
+	for _, p := range pr.players {
+		if p.InjuryGames > 0 && p.InjuryGames == heal {
+			sim.ConditioningRoll(games[p.PID], most, r)
+		}
+	}
+}
+
 // run rolls the practice injuries after a league date's last game. heal is
 // tradeHeals' answer for that game.
 func (pr *practice) run(heal int, r *rng.RNG) {
@@ -591,6 +602,18 @@ func (c confidence) state() map[int]confidenceLine {
 		}
 	}
 	return st
+}
+
+// games gives each player's season games and the most any player has.
+func (c confidence) games() (byPID map[int]int, most int) {
+	byPID = map[int]int{}
+	for _, team := range c {
+		for _, p := range team {
+			byPID[p.pid] = p.row.Games
+			most = max(most, p.row.Games)
+		}
+	}
+	return byPID, most
 }
 
 func (c confidence) restore(st map[int]confidenceLine) {
@@ -682,9 +705,11 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	gr := res.Games[0]
 	pr.confidence.addGame(gr, rep)
 	pr.addGame(gr)
-	// The date's last game is followed by JSB's computer trades, and then by
+	// The date's last game is followed by a conditioning roll for each player
+	// whose injury just healed, then JSB's computer trades, and then
 	// an injury roll for every healthy player.
 	if heal > 0 {
+		pr.condition(heal, rep)
 		sim.TradePass(pr.players, heal, rep)
 		pr.run(heal, rep)
 	}

@@ -158,9 +158,13 @@ func pl0035Cand2Sweep(t *testing.T, rec int, c pl0035Cand, required bool) sweepC
 
 // pl0035SwapRecords and pl0035BenchRecords list the capture records whose sweep
 // reaches a tail the port lacks: the position swap alone, or the bench scan
-// and then the swap. The test fails if the set moves.
+// and then the swap. The test fails if the set moves. The swap records are
+// the capture's records whose exit blowout flag is set.
 var (
-	pl0035SwapRecords  = []int{34, 35, 36, 37, 38}
+	pl0035SwapRecords = []int{
+		46, 47, 48, 137, 138, 139, 224, 225, 226, 227, 228, 229, 230,
+		267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278,
+	}
 	pl0035BenchRecords []int // no record in this capture reaches the bench scan
 )
 
@@ -171,17 +175,17 @@ var (
 //
 // On a record with no tail it asserts the exit stage and lineup arrays
 // exactly. The swap and the bench scan take no draws, so the draw checks
-// still hold on the five tail records, but their exit order cannot be
-// pinned. The swap compares three adjacent slot pairs by per-player ratings
-// the capture does not log, and the bench scan matches each roster player's
-// position against the slot's, which the capture does not log either. On those
-// records pl0035CheckTail pins what the logged fields allow.
+// still hold on the tail records, but their exit order cannot be pinned.
+// The swap compares three adjacent slot pairs by per-player ratings the
+// capture does not log, and the bench scan matches each roster player's
+// position against the slot's, which the capture does not log either. On
+// those records pl0035CheckTail pins what the logged fields allow.
 func TestTracePinnedPl0035Sweep(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	var swapRecs, benchRecs []int
+	var swapRecs, benchRecs, blowoutRecs []int
 	for i, rec := range c.Records {
 		var in pl0035SweepIn
 		var out pl0035SweepOut
@@ -265,6 +269,9 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if want := out.Garbage == 1; res.Garbage != want {
 			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
 		}
+		if out.Garbage == 1 {
+			blowoutRecs = append(blowoutRecs, i)
+		}
 
 		if sweepErr != nil {
 			pl0035CheckTail(t, i, in, out, res, errors.Is(sweepErr, errSubSweepBenchScan))
@@ -285,6 +292,9 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if !reflect.DeepEqual(wantLineup, out.Lineup) {
 			t.Fatalf("record %d: lineup %v, capture %v", i, wantLineup, out.Lineup)
 		}
+	}
+	if !reflect.DeepEqual(blowoutRecs, pl0035SwapRecords) {
+		t.Fatalf("records with the capture's exit blowout flag set %v, want the swap records %v", blowoutRecs, pl0035SwapRecords)
 	}
 	if !reflect.DeepEqual(swapRecs, pl0035SwapRecords) || !reflect.DeepEqual(benchRecs, pl0035BenchRecords) {
 		t.Fatalf("swap-only records %v (want %v), bench-scan records %v (want %v)",

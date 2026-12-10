@@ -516,7 +516,8 @@ its waiter with the pid the job wrote to `pN.pid`:
   --wt <abs worktree path>)
 ```
 
-Skip the third call when Step 4 says to ask the owner before a re-fire.
+Skip the third call when Step 4 says to ask the owner before a re-fire, and on a "Come back"
+job: the waiter's re-fire could arm a PR the owner asked to see again first.
 
 `<main checkout>` is the first path `git worktree list` prints. Call its copy of the
 script: a PR branch cut before the launcher returned has no copy of its own.
@@ -558,7 +559,9 @@ can do it, and stop any watcher this session started (`TaskStop`).
 - **A NOT READY PR.** Its waiter re-fires post-plan when the job passes (Step 4).
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
   itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
-  this session, because its waiter re-fires post-plan when the job ends.
+  this session when its waiter runs and `~/claude-plans/<branch>.md` exists: the waiter re-fires
+  post-plan when the job passes. With no plan file the waiter only DMs the owner, so this
+  session owns that re-fire (Step 4).
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a
   Monitor or background Bash wait on a `$D/jobs/` file. The Bash guard hook

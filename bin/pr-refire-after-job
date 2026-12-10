@@ -288,7 +288,12 @@ owner_call() { # prints why the owner must decide, or nothing when post-plan may
   plan="${PLAN_OVERRIDE:-}"
   branch=$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)
   if [ -z "$plan" ] && [ -n "$branch" ]; then
-    plan="$(plans_dir)/$branch.md"
+    # post-plan's own lookup, so a -N variant or a drifted name is read too.
+    # shellcheck disable=SC2034 # resolve_plan_file reads both
+    PLAN_FILE="" PLAN_SLUG="$branch"
+    resolve_plan_file 2>/dev/null
+    [ -z "$PLAN_SLUG_DRIFT" ] || { echo "only a plan with another name matches: $PLAN_SLUG_DRIFT"; return; }
+    plan="${PLAN_FILE:-$(plans_dir PLAN_DIR)/$branch.md}"
   fi
   fm=$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^auto_merge:[[:space:]]*false/{f=1} END{print (f?"held":"auto")}' "${plan:-/nonexistent}" 2>/dev/null) || fm=""
   case "$fm" in

@@ -336,6 +336,30 @@ for how in unset empty; do
   check "$how PLAN_OVERRIDE names the branch plan" has_text 'prra-case.md' "$FX/dm.log"
 done
 
+# plan_lookup_matches_post_plan: the highest -N variant wins, and a drifted name is the owner's call.
+run_branch_plan() { # <PLAN_DIR>
+  env -u PLAN_OVERRIDE PLAN_DIR="$1" PRRA_FOREGROUND=1 PRRA_SETTLE=0 PRRA_POLL=1 "$REPO/bin/pr-refire-after-job" 101 \
+    --pid 999999 --result "$FX/p.result" --pre-sha aaaaaaa --wt "$FX/wt" --log "$FX/w.out"
+}
+setup_case plan_variant_holds
+passed_job
+git init -q -b prra-case "$FX/wt"
+mkdir -p "$FX/plans"
+printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plans/prra-case.md"
+printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plans/prra-case-2.md"
+run_branch_plan "$FX/plans"
+check "does not fire on the older plan" test ! -e "$FX/fired.log"
+check "DMs the newer plan's hold" has_text 'plan has auto_merge: false' "$FX/dm.log"
+
+setup_case plan_drift_holds
+passed_job
+git init -q -b prra-case "$FX/wt"
+mkdir -p "$FX/plans"
+printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plans/other-prra-case.md"
+run_branch_plan "$FX/plans"
+check "does not fire on a drifted plan" test ! -e "$FX/fired.log"
+check "DMs the drifted plan" has_text 'other-prra-case.md' "$FX/dm.log"
+
 # then_finish_is_unknown_arg
 setup_case then_finish_is_unknown_arg
 "$REPO/bin/pr-refire-after-job" 101 --then-finish >"$FX/out" 2>"$FX/err"

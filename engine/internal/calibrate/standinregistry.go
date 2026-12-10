@@ -54,21 +54,14 @@ func StandInRegistry() []StandIn {
 		{
 			ID:   "base_time_mid",
 			Term: "pace",
-			Justification: "baseTimeMid (tempo.go) is the per-game constant possession-clock center " +
-				"(ADR-0085). The live engine runs the FAITHFUL value 16.0: with u = CEngine+0x38 = 0.0 " +
-				"the FUN_004e4150 composite base_time ratio is dead code, so base_time collapses to the " +
-				"constant ceiling of the faithful [13,16] band — 16.0 coincides with baseTimeHigh by " +
-				"construction. The J25 walkback from the provisional 17.7 happened on that faithfulness " +
-				"proof alone, WITH THE FAST-CLASS ARMING-SHARE GAP STILL OPEN — this constant is not a " +
-				"lever on that gap (measured; see the 'Do NOT re-open' list in " +
-				"a-jay85/IBL5-backlog (label: jsb-native)). The sweep baseline is therefore the shipped 16.0, " +
-				"bracketed symmetrically inside the faithful band by 13.65 (the retired J23 center) and " +
-				"above it by 17.7 (the retired provisional), so the bracket still spans a pace range " +
-				"wide enough to clear noise. Perturbable as a research lever — the harness reproduces " +
-				"the direction and rough magnitude of the archive sweep (PR #1495) as a self-validation " +
-				"arm (ADR-0087 §4 base_time arm); that arm only requires some pace sweep point above " +
-				"noise, which this 13.65/17.7 bracketing of 16.0 satisfies.",
-			Sweep: []float64{16.0, 13.65, 17.7},
+			Justification: "baseTimeMid (tempo.go) is the stored possession time of a bundle " +
+				"without the base-time inputs. It ships at 13.0, the floor of the routine's " +
+				"[13, 16] clamp, which every pl-0018 and pl-0019 capture record stores (ADR-0085). " +
+				"The sweep starts at that baseline and tests 16.0, the clamp ceiling and the old " +
+				"center, and 17.7, a retired center above the clamp, so it spans a pace range wide " +
+				"enough to clear noise. Perturbable as a research lever: the harness checks that some " +
+				"pace point lands above noise as a self-validation arm (ADR-0087 §4 base_time arm).",
+			Sweep: []float64{13.0, 16.0, 17.7},
 			Apply: func(o *Options, v float64) { o.BaseTimeMid = ptr(v) },
 		},
 	}

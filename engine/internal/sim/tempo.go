@@ -156,15 +156,9 @@ func paceRates(p *bundle.TeamPace) tempoRates {
 // api "raw" under the wrapper label the JSB draw log uses. The redraw goes
 // through randInt, which carries rand_int's own label.
 //
-// OPEN RE SUB-STEP: the binary also forces this redraw on a CEngine+0x30 flag.
-// The WRITER is now identified (J17b, objdump 2026-07-20, jsb-native/re-artifacts/
-// jsb-J17-forcing-gate-RE-20260720.md): three direct movb $imm8,0x30(esi) sites
-// at VA 0x4d88a0/0x4d88cf (=1 when the possessing team is leading and forcedMake
-// is off) and 0x4d88d5 (=0 default). The READER (this quick-redraw path) is still
-// unported and this port defaults the flag false — porting it changes the late-
-// game pace model, so it is DEFERRED to J24 (same surface as J24 residual (2)) to
-// be designed + re-validated against the pace gates alongside the fast-class
-// share gap. See the NO-GO block above.
+// JSB also forces this redraw when the CEngine+0x30 flag is set. lateLead
+// and lateLeadStep below port that flag's reader, so possessionTime leaves it
+// out.
 func possessionTime(baseTime float64, r *rng.RNG) int {
 	// Ports the half-court step of the possession-clock update FUN_004e42e0
 	// (jsb560_decompiled.c:98386-98438); the 0.5 threshold is _DAT_00669ef0,

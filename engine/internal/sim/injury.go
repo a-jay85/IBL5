@@ -8,13 +8,9 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// injuryProbability is the per-turnover injury chance. JSB fires an injury on
-// every type-5 turnover (a rare turnover subtype); the native engine collapses
-// that to a single calibrated probability gate per turnover. 0.007 reproduces
-// the historical .trn corpus rate of ~0.2 injuries/game across both teams
-// (~213–247 injuries over a ~1150-game season). Disasm-recovered and corpus-
-// validated ground truth (memory reference_jsb_injury_formula); PR9's offline
-// harness may retune this single constant.
+// injuryProbability is the chance maybeInjure fires. No live path calls
+// maybeInjure, so changing this value changes no game: live injuries come from
+// the selector's code 5 (resolveInjury), gated on the player's DF8.
 const injuryProbability = 0.007
 
 // injurySeverityCap is the faithful-but-dead upper severity clamp. The formula's

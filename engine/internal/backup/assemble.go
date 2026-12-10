@@ -631,23 +631,13 @@ func plrSeasonLine(p PlrPlayer) seasonLine {
 	}
 }
 
-// twoPtBase is the player's +0xD64 2pt base as FUN_004cfa50 writes it: the
-// Confidence-projected 2pt percentage, adjusted by the D90 composite that the
-// league PF/48, TOV/48 and FTA/48 feed (seasonCompositesFor). It returns 0
-// when the player has no real-life minutes or the league table is missing,
-// and the sim then builds its stand-in (sim.computeD64Base).
-func twoPtBase(p PlrPlayer, lr *bundle.LeagueRate48) int {
-	c, _ := firstPass(p, lr)
-	return int(c.D64)
-}
-
 // jsbSeasonGames is the season length the live engine holds. All 14 pl-0007
 // capture records read 80, with the mode that clamps +0xDF8 to [2, 5].
 const jsbSeasonGames = 80
 
 // firstPass is the player's FUN_004cfa50 first-pass block, built from the
 // Confidence-projected season line and this league's PF/48, TOV/48 and
-// FTA/48 table. ok is false, and the block zero, when the player has no
+// FTA/48 table. Its D64 is the +0xD64 2pt base. ok is false, and the block zero, when the player has no
 // real-life minutes or the league table is missing; the sim then keeps its
 // stand-ins. The block's D90 and D78 are what the play-outcome selector and
 // its code-3 chain read: the second pass leaves both at these values
@@ -717,7 +707,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 	// Per-player derived make-rate composites (D-fields), named for the JSB
 	// +0xD80/+0xD60/+0xDE8 per-player offsets. Zero when real-life data is
 	// absent — shotdecision.go falls back to fgpToPermille for D60==0. D64 needs
-	// the league foul table, so the bundle builder sets it (twoPtBase).
+	// the league foul table, so applyFirstPass sets it.
 	var d80, d60 int
 	var de8, dd0, dd8, df0 float64
 	if p.RealLifeMIN > 0 {

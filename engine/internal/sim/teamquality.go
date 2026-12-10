@@ -8,7 +8,7 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // asymmetric two-arm stand-in it supersedes:
 //
 //	factor = 1 + (defQ − baseline)/offQ                       // :97163
-//	defQ = Σ_{5 defenders}  STL/MIN×44   (player +0xDD0, LIVE, capped 1.5·5·leagueSTL48)
+//	defQ = Σ_{5 defenders}  STL/MIN×44   (player +0xDD0, LIVE, capped 1.5·5·stealCapLeagueSTL48)
 //	offQ = Σ_{5 offense}     TOV/MIN×48   (player +0xDE0, LIVE)
 //
 // BASE-STRUCTURE SYMMETRY vs. the SMALL HCA LEG — these coexist:
@@ -137,8 +137,8 @@ type defMatchupResult struct {
 // order. The cap is defQualityCapMultiplier·(leagueSTL48·defQualityCapTeamMult).
 // When the total passes the cap, every running-sum slot is scaled by
 // cap/total, so the returned last slot is (cap/total)·total. That product can
-// differ from the cap in the last bit. leagueSTL48 is the live league
-// value the caller reads; the leagueSTL48 const stays the foul-bucket baseline.
+// differ from the cap in the last bit. The leagueSTL48 parameter is the live
+// league value the caller reads, which hides the package const of that name.
 // The live outcome step calls it through liveDefMatchupQuality.
 func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatchupResult {
 	randInt(r, 5)

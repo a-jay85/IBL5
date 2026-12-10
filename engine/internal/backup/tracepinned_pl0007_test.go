@@ -480,7 +480,7 @@ func TestTracePinnedPl0007SeasonComposites(t *testing.T) {
 	t.Logf("pinned %d field values over %d capture records", pinned, len(c.Records))
 }
 
-// TestTracePinnedPl0007BundleTwoPtBase pins the live bundle path: twoPtBase
+// TestTracePinnedPl0007BundleTwoPtBase pins the live bundle path: firstPass
 // builds each player's D64 from a .plr record and the league per-48 table the
 // bundle carries. The test fills both from the capture input and checks every
 // player's D64 against the captured +0xD64, so the value the sim reads at
@@ -506,15 +506,15 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 				t.Fatalf("record %d: out pid %d has no input record", ri, op.PID)
 			}
 			want := int(int32(math.Float64bits(op.C["dd60"]) >> 32))
-			if got := twoPtBase(p, lr); got != want {
-				t.Fatalf("record %d pid %d: twoPtBase %d, capture D64 %d", ri, op.PID, got, want)
-			}
-			// The composites ToBundle copies onto the bundle player (bundle.Player
-			// D70/DB8/D78/D90) must be JSB's bit for bit too.
 			cp, ok := firstPass(p, lr)
 			if !ok {
 				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)
 			}
+			if got := int(cp.D64); got != want {
+				t.Fatalf("record %d pid %d: D64 %d, capture D64 %d", ri, op.PID, got, want)
+			}
+			// The composites ToBundle copies onto the bundle player (bundle.Player
+			// D70/DB8/D78/D90) must be JSB's bit for bit too.
 			for _, f := range []struct {
 				key string
 				got float64
@@ -529,8 +529,8 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 	if n == 0 {
 		t.Fatal("capture holds no players")
 	}
-	if got := twoPtBase(PlrPlayer{RealLifeMIN: 100, RealLifeFGA: 50, RealLifeFGM: 25}, nil); got != 0 {
-		t.Fatalf("twoPtBase with no league table = %d, want 0", got)
+	if c, ok := firstPass(PlrPlayer{RealLifeMIN: 100, RealLifeFGA: 50, RealLifeFGM: 25}, nil); ok || c.D64 != 0 {
+		t.Fatalf("firstPass with no league table: ok %v, D64 %v, want false and 0", ok, c.D64)
 	}
 	t.Logf("checked D64 for %d players", n)
 }

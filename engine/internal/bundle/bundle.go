@@ -172,7 +172,7 @@ type Player struct {
 	//
 	// D80 = round(3GM/3GA×1000), 0 if 3GA≤0       [3pt make %‰]
 	// D60 = round((FGM-3GM)/(FGA-3GA)×1000), 0 if (FGA-3GA)≤0  [2pt make %‰]
-	// D64 is JSB's +0xD64 2pt base, built by assemble.go twoPtBase from the
+	// D64 is JSB's +0xD64 2pt base, built by assemble.go firstPass from the
 	// Confidence-projected season line and the league PF/TOV/FTA per-48 table.
 	// When it is 0, sim computeD64Base builds a shot-time stand-in instead.
 	// D68 = round(FTM/FTA×1000) over the same projected line, 0 if FTA≤0  [FT make %‰].

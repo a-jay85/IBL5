@@ -540,14 +540,9 @@ type Options struct {
 	// byte-identical to Simulate); non-nil → use *BaseTimeMid. Always a valid float
 	// when set, so validate() needs no zero-mean guard (unlike the freeze arms).
 	//
-	// NOT retired at J24 Phase 5 — Phase 5 was a NO-GO (tempo.go const block):
-	// the fast-class arming-share gap (engine ~29% vs real ~11.5%) caused 16.0
-	// to overshoot mean pace. That gap is still open; the J25 walkback installs
-	// 16.0 on faithfulness grounds alone (u=0 ⇒ the [13,16] ceiling per the RE
-	// proof), not because the pace overshoot resolved. Pace is measured higher
-	// at 16.0 than at the provisional 17.7 center, as expected. This seam is
-	// RETAINED as the sweep instrument's re-center knob for future J-series
-	// work. See tempo.go and ADR-0085.
+	// The shipped baseTimeMid is 13.0, the clamp floor the pl-0018 and pl-0019
+	// captures store (tempo.go). An override also replaces the base time that
+	// gameBaseTime computes for a file-built bundle.
 	BaseTimeMid *float64
 
 	// StealTurnoverScale / NonStealTurnoverScale are inert since the

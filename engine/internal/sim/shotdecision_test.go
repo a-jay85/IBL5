@@ -170,7 +170,7 @@ func TestApplyClutch_Gate(t *testing.T) {
 }
 
 // TestComputeD64BasePrefersBundleValue pins that a bundle's D64 (JSB's
-// +0xD64, built by backup twoPtBase) is the 2pt base, and that a zero D64
+// +0xD64, built by backup firstPass) is the 2pt base, and that a zero D64
 // falls back to the shot-time stand-in.
 func TestComputeD64BasePrefersBundleValue(t *testing.T) {
 	p := bundle.Player{FGP: 50, D60: 620, RealLifeMIN: 1998, RealLifeFGA: 1637, RealLife3GA: 372, RealLifeFTA: 596, RealLifeORB: 233}

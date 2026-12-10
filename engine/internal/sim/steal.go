@@ -19,9 +19,9 @@ const offensiveFoulOnTurnover = 0.1 // const 0.1 at 0x4da7a0, live trace 2026-11
 // full precision. The live trace of the steal roll rounded it to 2.043 (row
 // league STL/48, see engine/docs/j27-live-outcome-map-port.md Residuals); the
 // pl-0014 capture carries the exact double, and the cap operand on every
-// record equals it × 5 bit for bit. JSB keeps one league STL/48 value; the
-// foul-bucket baseline still reads leagueSTL48 (1.834) until that file's owner
-// moves it, so the two stay separate here.
+// record equals it × 5 bit for bit. The foul-bucket baseline reads it too
+// (foulBucketWeight). leagueSTL48 (1.834) only scales stlRate's rating fallback
+// and caps defQuality.
 const stealCapLeagueSTL48 = 2.043037974683544
 
 // stealCapParam is the steal routine's cap operand: league STL/48 × 5. The

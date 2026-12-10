@@ -76,7 +76,7 @@ func blockMod(b, leagueBlk48, defBlkSum float64) float64 {
 
 // computeD64Base returns the putback-adjusted 2P‰ base (JSB player[+0xD64]). A
 // bundle built from a .plr carries JSB's integer value in bh.D64 (backup
-// twoPtBase, the FUN_004cfa50 port pinned by row pl-0007), and that value wins.
+// firstPass, the FUN_004cfa50 port pinned by row pl-0007), and that value wins.
 // A bundle without it (DB-built, rookie, or no league table) gets the stand-in
 // below, built at shot-time from the ball-handler's real-life shot
 // distribution. JSB can also store a D64 of 0, which this cannot tell apart

@@ -1,6 +1,6 @@
 ---
-description: Go/RE development context for the JSB native engine under engine/ — Makefile targets, the pinned-toolchain rationale, module layout, and where engine STATE vs runtime-behavior facts vs RE artifacts live. Fires on any engine/ file interaction.
-last_verified: 2026-12-08
+description: Go/RE development context for the JSB native engine under engine/ — Makefile targets, the testing stance until JSB parity, the pinned-toolchain rationale, module layout, and where engine STATE vs runtime-behavior facts vs RE artifacts live. Fires on any engine/ file interaction.
+last_verified: 2026-12-09
 ---
 
 # Engine Development Context (Go / RE)
@@ -15,9 +15,11 @@ Scope: how to build, test, and cite sources when working in `engine/`. This is *
   `.github/workflows/engine.yml` pins **two independent things**: the GitHub Action
   (`golangci/golangci-lint-action@ba0d7d2… # v9.3.0`) and, separately, the linter binary it
   runs (`with: version: v2.12.2`). The one to install locally is the **binary** pin, `v2.12.2`.
-- `make cover` enforces `COVER_MIN` at a 92.6% floor. The floor is a ratchet: raise it as coverage improves, never lower it.
-- `make mutation` runs Gremlins on validate, rng and calibrate and gates it with `bin/check-gremlins` (ADR-0331).
 - `make golden-update` (`go test ./internal/sim -run Golden -update`) regenerates the golden-master snapshot **only after an intentional output change**.
+
+## Testing until JSB parity
+
+Until the Go engine matches JSB, the JSB replay is the only test that can stop a game-logic fix. The engine has no coverage floor and no mutation gate until then. Every existing test stays, and the measuring-tool tests (rng, backup, cmd/jsbreplay) can grow. At parity, add JSB-derived goldens first, then restore the floor and mutation testing per ADR-0338. Full stance: `.claude/rules/engine-go.md` § Testing until JSB parity.
 
 ## Pinned toolchain (go.mod)
 

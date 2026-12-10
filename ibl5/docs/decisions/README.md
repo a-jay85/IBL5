@@ -153,6 +153,8 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0330](0330-stacked-merged-parent-heal.md) | Heal a stacked branch whose parent PR merged | Accepted | `branch_base_heal_merged_parent` switches a stacked branch with no recorded tip to master when gh shows its parent PR merged and local history shows no parent commit in the branch; any gh failure keeps the ADR-0296 stop. |
 | [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Accepted | `bin/check-gremlins` fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
 | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
+| [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Superseded by [0338](0338-engine-tests-replay-first.md) | `bin/check-gremlins` (example) fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
+| [0338](0338-engine-tests-replay-first.md) | Engine tests until JSB parity: replay first | Accepted | Until the Go engine matches JSB, the JSB replay is the only engine game-logic gate; the Gremlins jobs, composite contract G1 and the engine coverage floor are removed, and the ADR lists the restore steps from commit e3cbb468d. |
 
 ## When an ADR is Required
 

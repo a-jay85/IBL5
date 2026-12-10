@@ -1,7 +1,7 @@
 ---
-description: Go engine workflow. Run the CI-pinned golangci-lint locally before pushing (a red Engine check holds auto-merge through All checks settled, and master pushes are ungated), the two lint rules it enforces, and the real measured runtime of an archive A/B walk. Also the two-engine model and the decompile-token allowlist gate.
+description: Go engine workflow. Run the CI-pinned golangci-lint locally before pushing (a red Engine check holds auto-merge through All checks settled, and master pushes are ungated), the two lint rules it enforces, and the real measured runtime of an archive A/B walk. Also the two-engine model and the decompile-token allowlist gate. Also the testing stance until JSB parity: replay first, with no coverage floor or mutation gate.
 paths: "engine/**"
-last_verified: 2026-11-26
+last_verified: 2026-12-09
 ---
 
 # Engine (Go) Workflow
@@ -23,6 +23,14 @@ carries only what that one does not.
 Decompile tokens (symbol citations) and port work stay in this repo. Never copy a decompile token or port code into `a-jay85/ibl-engine`.
 
 The port is public on purpose and non-commercial (ADR-0236, 2026-11-24 addendum). Keep citing JSB symbols next to the code that ports them. The binary and pasted decompiled C stay in the private `a-jay85/jsb-native` repo. Raw trace captures live in IBL5 under `engine/testdata/jsb-captures/` and are public ([ADR-0286](../../ibl5/docs/decisions/0286-in-repo-jsb-trace-captures.md)). The clean-room engine in `a-jay85/ibl-engine` will differ widely from JSB.
+
+## Testing until JSB parity
+
+Until the Go engine matches JSB, the JSB replay is the only test that can stop a game-logic fix. The first-miss ratchet in the parity loop runs that replay.
+
+- **Off until parity.** The engine module has no coverage floor and no mutation testing. The `Engine` check runs gofmt, `go vet`, golangci-lint and `go test ./...`.
+- **Kept.** Every existing engine test stays, including the golden master and the trace-pinned tests. Tests of the measuring tools (`engine/internal/rng`, `engine/internal/backup`, `engine/cmd/jsbreplay`) stay and can grow.
+- **At parity.** First add goldens derived from JSB output. Then restore the coverage floor and mutation testing by the steps in ADR-0338.
 
 ## Lint locally before pushing
 

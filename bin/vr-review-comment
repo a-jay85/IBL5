@@ -488,6 +488,12 @@ if (updatePrManual !== null) {
     process.stderr.write(`vr-review-comment: cannot read ${manualGallery}; leaving the PR body untouched\n`);
     process.exit(0);
   }
+  // The extract step writes rows with no `status`; only the capture spec adds one.
+  // When capture died before recording any, keep the block an earlier run published.
+  if (manualRows.length > 0 && manualRows.every((r) => r.status === undefined)) {
+    process.stdout.write('vr-review-comment: no manual row has a capture status; leaving the PR body untouched\n');
+    process.exit(0);
+  }
   const readManualBody = (): string =>
     normalizeBody(
       dryRun

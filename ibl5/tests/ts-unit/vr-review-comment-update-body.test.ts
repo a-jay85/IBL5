@@ -191,4 +191,19 @@ describe('vr-review-comment --update-pr-body-manual', () => {
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('leaving the PR body untouched');
   });
+
+  it('update-pr-body-manual with rows that carry no capture status leaves the body alone', () => {
+    const rows = join(dir, 'rows.json');
+    writeFileSync(rows, JSON.stringify({ rows: [{ label: 'team-header', row: 'vr: label=team-header' }] }));
+    const res = runManual([
+      `--manual-gallery=${rows}`,
+      `--pages-url=${PAGES_URL}`,
+      '--head-sha=0000000000000000000000000000000000000000',
+      '--update-pr-body-manual=1',
+      '--dry-run',
+    ]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('no manual row has a capture status');
+    expect(res.stdout).not.toContain('undefined');
+  });
 });

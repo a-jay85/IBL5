@@ -491,12 +491,12 @@ def is_hidden(row) -> bool:
     return not row.owner_call
 
 
-def needs_bot_fix(row) -> bool:
+def needs_bot_fix(values: dict, entry: dict) -> bool:
     """True when the bot review said NOT READY. The bot fixes that PR first, so the
     owner gets no card unless the judgment says only the owner can unblock it."""
-    verdict = row.values.get("verdict")
+    verdict = values.get("verdict")
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
-    return not_ready and not row.entry.get("not_ready_needs_you", False)
+    return not_ready and not entry.get("not_ready_needs_you", False)
 
 
 def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
@@ -509,7 +509,8 @@ def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
             bad(f"{where}.recommend.option",
                 f"option {entry['recommend']['option']} merges the PR while real-failures is "
                 f"{real}; send it to the fix pile")
-    if entry.get("owner_call"):  # a hidden row shows no card, so it needs no descriptions
+    # A hidden row shows no card, so it needs no descriptions.
+    if entry.get("owner_call") and not needs_bot_fix(card, entry):
         visual = card.get("visual", "none")
         urls = visual.split() if isinstance(visual, str) and visual != "none" else []
         shots = entry.get("screenshots", {})
@@ -554,7 +555,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         conflict_needs_you=entry.get("conflict_needs_you", False),
         live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
     )
-    row.left_to_bot = needs_bot_fix(row)
+    row.left_to_bot = needs_bot_fix(row.values, row.entry)
     row.hidden = is_hidden(row)
     return row
 

@@ -321,6 +321,10 @@ case_not_ready_left_to_bot() {
     for n in 83 84 85; do
         write_card "$dir" "$n" title="Not ready $n" verdict='NOT READY — 1 finding (reviewed tree abc1234)'
     done
+    # 83 also has a screenshot link. Its entry describes no screenshot, and a hidden row
+    # needs none.
+    write_card "$dir" 83 title='Not ready 83' visual="visual: $VIS_PNG" \
+        verdict='NOT READY — 1 finding (reviewed tree abc1234)'
     write_card "$dir" 86 title='No verdict' verdict='none'
     cat > "$dir/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS

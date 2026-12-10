@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-09
+last_verified: 2026-12-10
 ---
 
 # /pr-burndown
@@ -108,8 +108,9 @@ Then put each PR in one pile:
   out only if the PR then still needs the owner. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
-  A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
-  new verdict (Step 4 § Re-fire post-plan on a NOT READY PR).
+  A NOT READY PR gets no card unless only the owner can unblock it (Step 3 lists the
+  cases under `not_ready_needs_you`). Fix what the verdict names, then re-fire post-plan
+  for a new verdict (Step 4 § Re-fire post-plan on a NOT READY PR).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
   round cap in Step 4 becomes a design-fork card.
@@ -268,7 +269,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
-- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. Set `"not_ready_needs_you": true` to show its card anyway. Use it only when the PR hit the Step 4 round cap, or when its fix landed and Step 4 says to ask before the re-fire.
+- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. Set `"not_ready_needs_you": true` to show its card anyway. Use it when only the owner can move the PR: it hit the Step 4 round cap, Step 4 says to ask before the re-fire, a finding asks for the owner's pick, a conflict needs the owner's call, or the fix job reported `blocked:` on something the owner must decide.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
 - Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
@@ -289,7 +290,7 @@ bin/pr-burndown-gadget \
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
 Each row has a "more" link that opens its full card. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing checks with their failing test names, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green PR's card has no blocks list. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
@@ -320,7 +321,8 @@ order:
 5. Resolve the threads it fixed.
 6. Arm the PR with the outcome check block under "Unarmed PRs" above. It arms a docs or
    tooling diff (`needs` exits 3) at once, and any other diff only when
-   `bin/outcome-verdict state --pr <N> --head <head sha>` exits 0.
+   `bin/outcome-verdict state --pr <N> --head <head sha>` exits 0. A NOT READY PR is the
+   exception: the job leaves it unarmed, and the re-fire below decides.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.
@@ -333,14 +335,20 @@ Nothing else re-runs it: `bin/pr-cycle-tick` skips a PR whose checks are green. 
 live-run check:
 
 ```bash
-(cd <abs worktree path> && bin/post-plan-now --auto)
+(cd <abs worktree path> && bin/post-plan-now --auto --allow-test-only)
 ```
+
+`--allow-test-only` keeps the command from refusing a PR that only touches tests.
 
 A finding the latest commits already fixed needs no job. Fire post-plan for it right away.
 
-A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
-door as advisory notes, so neither stops the arm. When the PR has either one, ask the owner
-before you fire. Set `not_ready_needs_you` on that card.
+A READY verdict can arm the PR, and post-plan reads no hold the owner wrote. Ask the owner
+before you fire when any of these holds. Set `not_ready_needs_you` on that card.
+
+- The plan says `auto_merge: false`, or the change is a one-way door. Post-plan treats both
+  as advisory notes.
+- A PR comment or the PR body asks to hold the merge. Step 6 records an owner's hold as a
+  PR comment, so read the comments first.
 
 ### Rebase only what the merge line can't fix
 

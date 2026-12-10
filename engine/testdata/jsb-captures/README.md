@@ -32,6 +32,8 @@ One more older copy ends in an IBL5 commit id: `pl-0032-c36b6a1.jsonl`, the four
 
 `pl-0014-3f0e600.jsonl` is the 59-record pl-0014 capture from IBL5 commit 3f0e600. It holds the only steal roll with a negative roll, which the re-captured `pl-0014.jsonl` lacks. `TestTracePinnedPl0014StealRoll` and `TestTracePinnedPl0014LiveCapOperand` load both files, and the steal-roll test needs a negative roll across them.
 
+`pl-0001-part2.jsonl` is the second half of the pl-0001 capture, which is over the 8 MiB cap as one file. `TestTracePinnedPl0001CompositeCopy` loads both halves.
+
 The seven evidence files that moved to in-repo paths under ADR-0286 are records of merged port branches. Each one names a `test_blob` from an earlier version of its test file, so `trace_pinned` holds every one of them at the test-blob step.
 
 ## Review

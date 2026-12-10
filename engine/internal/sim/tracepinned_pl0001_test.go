@@ -68,15 +68,20 @@ func pl0001CheckKeys(t *testing.T, i int, side string, c pl0001Comp) {
 // with junk. A port that copied the +0xD84 word too would fail on every record
 // where the source and dest words differ, and the test requires such records.
 func TestTracePinnedPl0001CompositeCopy(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0001.jsonl")
-	if c.Header.Function != "FUN_00405970" {
-		t.Fatalf("capture function = %q, want FUN_00405970", c.Header.Function)
-	}
-	if len(c.Records) == 0 {
-		t.Fatal("capture holds no records")
+	// One capture run, split over two files to stay under the 8 MiB file cap.
+	var records []jsbtrace.Record
+	for _, name := range []string{"pl-0001.jsonl", "pl-0001-part2.jsonl"} {
+		c := jsbtrace.MustLoad(t, name)
+		if c.Header.Function != "FUN_00405970" {
+			t.Fatalf("%s: capture function = %q, want FUN_00405970", name, c.Header.Function)
+		}
+		if len(c.Records) == 0 {
+			t.Fatalf("%s holds no records", name)
+		}
+		records = append(records, c.Records...)
 	}
 	w84Kept, nonZero := 0, 0
-	for i, rec := range c.Records {
+	for i, rec := range records {
 		var in pl0001In
 		var out pl0001Out
 		if err := json.Unmarshal(rec.In, &in); err != nil {
@@ -157,5 +162,5 @@ func TestTracePinnedPl0001CompositeCopy(t *testing.T) {
 	if nonZero == 0 {
 		t.Error("capture never copies a non-zero double")
 	}
-	t.Logf("pinned %d capture records; %d kept a differing +0xD84 word", len(c.Records), w84Kept)
+	t.Logf("pinned %d capture records; %d kept a differing +0xD84 word", len(records), w84Kept)
 }

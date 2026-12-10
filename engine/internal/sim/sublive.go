@@ -250,10 +250,43 @@ func (t *teamState) swapPicks(picks [5]int) [5]int {
 	return picks
 }
 
+// fillMovedSlots gives each slot that has no pick, and whose player moved to
+// another slot, a player now on the floor whom no slot holds. Without it the
+// moved player would stand in two slots.
+func (t *teamState) fillMovedSlots(picks [5]int) [5]int {
+	picked := make(map[int]bool, 5)
+	for _, pid := range picks {
+		picked[pid] = true
+	}
+	var moved []int
+	held := make(map[int]bool, 5)
+	for _, p := range t.players {
+		switch pick := picks[p.slot-1]; {
+		case pick != 0:
+			held[pick] = true
+		case picked[p.PID]:
+			moved = append(moved, p.slot)
+		default:
+			held[p.PID] = true
+		}
+	}
+	for _, slot := range moved {
+		for _, p := range t.players {
+			if !held[p.PID] && !picked[p.PID] {
+				held[p.PID] = true
+				picks[slot-1] = p.PID
+				break
+			}
+		}
+	}
+	return picks
+}
+
 // applySweepPicks puts each slot's pick on the floor. A pick of 0 keeps the
 // slot's current player. A substitution emits the player leaving, then the
 // player coming in.
 func (t *teamState) applySweepPicks(picks [5]int, period, clock int, emit func(result.Event)) {
+	picks = t.fillMovedSlots(picks)
 	cur := make(map[int]onCourt, len(t.players))
 	for _, p := range t.players {
 		cur[p.slot] = p

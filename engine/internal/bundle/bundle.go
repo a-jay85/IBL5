@@ -229,7 +229,8 @@ type Player struct {
 	// (df8Code) from the games missed in the real-life season and the workload
 	// in the games played. It runs from 2 to 5, and a higher value hurts the
 	// player more often and for longer. Zero means no rating, and the player is
-	// never hurt.
+	// never hurt, except that the sim fills it in for a rating-only bundle
+	// (sim withRatingStandIns).
 	DF8 int `json:"df8,omitempty"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
 	// (RealLifeAST/RealLifeMIN×48), feeding the matchupQuality Phase 3 MATCHED
@@ -247,6 +248,7 @@ type Player struct {
 	// Attributes.
 	Age int `json:"age"`
 	// Stamina is JSB's tip-off energy (+0xDFC) from backup.tipoffEnergy; box seeding and restoreFull read it.
+	// A rating-only bundle sends the 0-40 database rating, which the sim scales (withRatingStandIns).
 	Stamina int `json:"stamina"`
 	Clutch  int `json:"clutch"`
 	// MatchupRating is the ball handler's rating in the matchup quality
@@ -310,9 +312,9 @@ type Bundle struct {
 	// LeagueBlk48 is the league BLK-per-48-player-minutes rate (analogous to
 	// LeagueShotBaseline), assembled once per snapshot by backup.ToBundle's
 	// computeLeagueBlk48 over raw .plr records ≤959 with MIN>2×GP and non-empty
-	// Name. Expected ~1.7484 on the game-install IBL5.plr. A zero value (unwired
-	// bundle) leaves blockMod returning 0 — a graceful no-op, since the cap
-	// defBlkSum ≤ 1.5×5×leagueBlk48 forces defBlkSum to 0 when leagueBlk48=0.
+	// Name. Expected ~1.7484 on the game-install IBL5.plr. When this and
+	// LeagueRate48 are both unset, the bundle is rating-only and the sim fills in
+	// the league rate and each player's block rate (sim withRatingStandIns).
 	LeagueBlk48 float64 `json:"league_blk48"`
 	// LeagueAST48ByPos is the league AST-per-48-player-minutes rate per lineup
 	// position (index 1-5 = PG/SG/SF/PF/C; index 0 unused/self-slot), the

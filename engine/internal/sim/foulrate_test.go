@@ -165,6 +165,11 @@ const (
 // to 0.907 (mean 0.861) before and 0.760 to 0.910 (mean 0.863) after. The
 // ranges overlap, so the fixture block's 0.838 is seed noise, and only
 // shooting-two re-centers, on the eight-block mean.
+// Re-captured 2026-12-10: the fixture carries ratings only, so its players now
+// tip off with the energy of withRatingStandIns rather than a stamina of 50.
+// Fresher defenders steal more, and a steal comes before the offensive foul
+// on a turnover. Without the energy change the fixture block reads 1.258; with
+// it the eight-block mean is 1.069. Only offensive-turnover re-centers.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:     foulRateBand(0, 0.10),
 	result.FoulSiteShootingTwo: foulRateBand(0.863, 0.10),
@@ -175,7 +180,7 @@ var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteLateGame:          foulRateBand(0.060, 0.10),
 	result.FoulSiteAndOneMadeTwo:     foulRateBand(2.495, 0.10),
 	result.FoulSiteNonShootingBonus:  foulRateBand(0.018, 0.10),
-	result.FoulSiteOffensiveTurnover: foulRateBand(1.353, 0.10),
+	result.FoulSiteOffensiveTurnover: foulRateBand(1.069, 0.10),
 }
 
 // foulRateBand widens a captured rate by frac of itself, with a floor of ±0.05.

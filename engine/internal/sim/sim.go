@@ -38,6 +38,7 @@ func SimulateWith(b bundle.Bundle, seed uint64, opts Options) (result.Result, er
 	if err := opts.validate(); err != nil {
 		return result.Result{}, err
 	}
+	b = withRatingStandIns(b)
 	r := rng.New(seed)
 	if opts.RNG != nil {
 		r = opts.RNG

@@ -133,7 +133,6 @@ func (gs *gameState) lateGameForcing(scoreDiff int, bh onCourt) (forcedMake, sho
 	// Mechanism 1: clock expiry (fires regardless of period/margin)
 	if gs.clock < 4 {
 		shotClock = true
-		return
 	}
 	// Mechanisms 2A/2B: late-game crunch block (Q4 or OT, < 25 seconds)
 	if gs.period >= forcedFoulMinPeriod && gs.clock < forcedFoulClockLimit {
@@ -206,6 +205,9 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	defBlkSum := gs.defBlockSum(defense.players)
 
 	bh := gs.pickBallHandler(offense, ballHandlerPlayPossession)
+	// JSB rolls the late-game forcing once, right after it picks the ball
+	// handler (0x4d8794), and keeps the flags for the whole trip.
+	fm, sc := gs.lateGameForcing(offense.score-defense.score, bh)
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		// trip 0 is the initial attempt; trip > 0 is reached via a `continue`
 		// after an offensive rebound, so the attempt is a putback continuation.
@@ -289,7 +291,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			gs.outcomeDiag.Add(twoPtW, diag3pt, tovW, in.foulWeight, !putback, false /*transition*/, bh.RealLifeMIN == 0)
 		}
 
-		fm, sc := gs.lateGameForcing(scoreDiff, bh)
 		// JSB clears the shot-clock flag on a putback before the selector call:
 		// with both flags set the selector would reject every code. The forced-make
 		// flag never reaches the selector; the fm branch below overrides the path.

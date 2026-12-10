@@ -798,6 +798,21 @@ func TestPracticeRunSitsItsInjuriesOut(t *testing.T) {
 	}
 }
 
+func TestPracticeStateSitsHurtPlayersOut(t *testing.T) {
+	players := []backup.PlrPlayer{
+		{PID: 1},                 // hurt since the save, one game healed
+		{PID: 2},                 // hurt since the save, healed up
+		{PID: 3, InjuryGames: 5}, // hurt in the save
+		{PID: 4},
+	}
+	practiceState{Healed: 1, Games: map[int]int{1: 4, 2: 1}}.sitOut(players)
+	for i, want := range []int{3, 0, 4, 0} {
+		if got := players[i].InjuryGames; got != want {
+			t.Errorf("player %d has %d games to miss, want %d", players[i].PID, got, want)
+		}
+	}
+}
+
 // TestReadLeagueGameMinutes reads the .plr's minutes per game, and names the
 // file when a record is bad or the file is missing.
 func TestReadLeagueGameMinutes(t *testing.T) {

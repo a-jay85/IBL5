@@ -217,12 +217,19 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 			return err
 		}
 	}
+	// The trade and practice passes count injuries from the save, so practice
+	// takes the .plr's counts before sitOut lowers them for this day's games.
+	saved, err := backup.ToBundle(players, sched, opts)
+	if err != nil {
+		return err
+	}
+	practice := newPractice(saved.Players, backup.PracticeRatings(players))
+	practice.restore(left)
+	left.sitOut(players)
 	b, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
 	}
-	practice := newPractice(b.Players, backup.PracticeRatings(players))
-	practice.restore(left)
 	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), practice, outDir)
 }
 
@@ -346,6 +353,19 @@ type practiceState struct {
 	Healed  int         `json:"healed"`
 	Games   map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
 	Ratings map[int]int `json:"ratings"` // injury rating by PID
+}
+
+// sitOut gives each player the games he still has to miss, so a player hurt on
+// an earlier day stays off his team's game roster until he heals. A zero st
+// changes nothing.
+func (st practiceState) sitOut(players []backup.PlrPlayer) {
+	for i := range players {
+		games, ok := st.Games[players[i].PID]
+		if !ok {
+			games = players[i].InjuryGames
+		}
+		players[i].InjuryGames = max(games-st.Healed, 0)
+	}
 }
 
 // carriedPractice reads the practice state out of an energy records file. The
@@ -565,7 +585,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	// The date's last game is followed by JSB's computer trades, and then by
 	// an injury roll for every healthy player.
 	if heal > 0 {
-		sim.TradePass(b.Players, heal, rep)
+		sim.TradePass(pr.players, heal, rep)
 		pr.run(heal, rep)
 	}
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil

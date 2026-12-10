@@ -52,10 +52,8 @@ func StandInRegistry() []StandIn {
 			Apply: func(o *Options, v float64) { o.NonStealTurnoverScale = ptr(v) },
 		},
 		{
-			ID:   "base_time_mid",
-			Term: "pace",
-			// One literal: Gremlins would mutate each + of a joined string, and none of
-			// those mutants compile.
+			ID:            "base_time_mid",
+			Term:          "pace",
 			Justification: "baseTimeMid (tempo.go) is the stored possession time of a bundle without the base-time inputs. It ships at 13.0, the floor of the routine's [13, 16] clamp, which every pl-0018 and pl-0019 capture record stores (ADR-0085). The sweep starts at that baseline and tests 16.0, the clamp ceiling and the old center, and 17.7, a retired center above the clamp, so it spans a pace range wide enough to clear noise. Perturbable as a research lever: the harness checks that some pace point lands above noise as a self-validation arm (ADR-0087 §4 base_time arm).",
 			Sweep:         []float64{13.0, 16.0, 17.7},
 			Apply:         func(o *Options, v float64) { o.BaseTimeMid = ptr(v) },

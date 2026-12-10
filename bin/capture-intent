@@ -158,7 +158,19 @@ def _as_turn(row):
 T3_DB_DEFAULT = "~/.t3/userdata/statev2.sqlite"
 _MACHINE_KEYS = ("scheduledTaskId", "senderThreadId", "notification", "delegatedCompletion")
 _NO_OWNER = (None, ())
+# T3 Code stores a reference as a link and an attachment beside the text. The transcript holds
+# the same reference as `[Kind: label; ref=<id>]` and each attachment as a trailing line.
+T3_LINK_RE = re.compile(r"\]\(t3-context://v1/[a-z-]+/([A-Za-z0-9_-]+)\)")
+T3_KIND_RE = re.compile(r"!?\[(?:[A-Z][A-Za-z ]{0,30}: )*")
+ATTACHED_RE = re.compile(
+    r'(?:\n+\[Attached (?:image|file) "[^\n]*" is saved at: [^\n]*\])+\s*\Z')
 MIN_HELD = 20  # shortest DB message that may claim a longer transcript turn
+
+
+def _t3_form(text):
+    """One spelling of `text` for matching a transcript turn to its database message."""
+    text = ATTACHED_RE.sub("", WRAPPER_RE.sub("", text).rstrip())
+    return T3_KIND_RE.sub("[", T3_LINK_RE.sub(r"; ref=\1]", text)).strip()
 
 
 def _t3_messages(sid):
@@ -181,7 +193,7 @@ def _t3_messages(sid):
         out = []
         for (pj,) in msgs:
             p = json.loads(pj)
-            text = WRAPPER_RE.sub("", str(p.get("text") or "")).strip()
+            text = _t3_form(str(p.get("text") or ""))
             if text:
                 out.append((text, p.get("createdBy") == "user"
                             and not any(p.get(k) for k in _MACHINE_KEYS)))
@@ -195,7 +207,7 @@ def _owner_typed(row, raw, t3):
     if ep == "cli":
         return row.get("promptSource") == "typed"
     if ep == "t3-code":
-        text = WRAPPER_RE.sub("", raw).strip()
+        text = _t3_form(raw)
         exact = [own for msg, own in t3[1] if msg == text]
         if exact:
             return all(exact)
@@ -208,19 +220,22 @@ def _owner_typed(row, raw, t3):
     return False  # sdk-cli, missing or unknown entrypoint: not owner-typed
 
 
-def _clean(raw, images=0):
+def _clean(turn):
     """Strip complete wrapper blocks, then redact. Returns (text, stripped, redactions).
 
     Image blocks never reach the text, so a turn that had some reports `image` as stripped.
     """
-    stripped = []
+    raw, stripped = turn["raw"], []
     for m in WRAPPER_RE.finditer(raw):
         if m.group(1) not in stripped:
             stripped.append(m.group(1))
     text = WRAPPER_RE.sub("", raw)
+    if turn["row"].get("entrypoint") == "t3-code" and ATTACHED_RE.search(text):
+        text = ATTACHED_RE.sub("", text)  # its path names a file only this Mac has
+        stripped.append("attachment")
     if stripped:
         text = text.rstrip()
-    if images > 0:
+    if turn["images"] > 0:
         stripped.append("image")
     text, n_email = EMAIL_RE.subn("[REDACTED]", text)
     text, n_token = TOKEN_RE.subn("[REDACTED]", text)
@@ -503,7 +518,7 @@ def _read_session(sid):
         return None
     entries = []
     for i, t in enumerate(turns, 1):
-        text, stripped, redactions = _clean(t["raw"], t["images"])
+        text, stripped, redactions = _clean(t)
         if text.strip():
             entries.append(_turn_entry(sid, i, t, text, stripped, redactions))
     return entries, thread, path
@@ -526,12 +541,13 @@ def _auto(args):
                               if s and SESSION_RE.match(s)))
 
     sessions, kept, others, newer = [], [], set(), False
-    untied = False  # the firing session holds owner turns and shows no work on this branch
+    tied = False  # some source made the worktree, was captured before, or worked on this branch
     for sid in sids:
         got = _read_session(sid)
         if got is None:
             # Its transcript is gone, so the turns already captured are the only copy.
             if sid in old_sources:
+                tied = True
                 sessions.append(old_sources[sid])
                 kept += [t for t in old["turns"] if t["session"] == sid]
             continue
@@ -540,9 +556,9 @@ def _auto(args):
             continue
         here, elsewhere = _footprint(path, branch, args.worktree)
         if not here and sid != saved and sid not in old_sources:
-            # With a saved session, a different session that ships is a source by ADR-0339 rule 2.
-            untied = saved is None
+            pass  # a source by ADR-0339 rule 2, but only beside a tied one
         else:
+            tied = True
             newer = newer or any((_epoch(t["timestamp"]) or 0) > (captured or 0)
                                  for t in entries)
         others |= elsewhere
@@ -568,7 +584,7 @@ def _auto(args):
     elif others:
         why = (f"a source session also worked on {', '.join(sorted(others))}, so its turns may "
                "belong to another PR")
-    elif untied:
+    elif not tied:
         why = f"session {firing} shows no work on {branch}, so its turns may belong elsewhere"
     elif total > CAP:
         why = f"owner turns are {total} bytes, over the {CAP}-byte cap"
@@ -601,7 +617,7 @@ def run(argv):
     chosen = []
     for i in picks:
         t = turns[i - 1]
-        text, stripped, redactions = _clean(t["raw"], t["images"])
+        text, stripped, redactions = _clean(t)
         if not text.strip():
             raise Fail(4, f"turn {i} is empty after stripping")
         chosen.append(_turn_entry(sid, i, t, text, stripped, redactions))

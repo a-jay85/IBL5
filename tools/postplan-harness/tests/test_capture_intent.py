@@ -418,6 +418,45 @@ def test_t3_short_reply_does_not_claim_machine_turn(tmp_path):
     assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == ["continue now"]
 
 
+THREAD_LINK = "[Old thread](t3-context://v1/thread/thread_ab-1)"
+ATTACHED = '\n\n[Attached image "a.png" is saved at: /Users/x/.t3/userdata/attachments/a.png]'
+
+
+@pytest.mark.parametrize("sent, seen", [
+    (f"as in {THREAD_LINK} do it", "as in [Thread: Old thread; ref=thread_ab-1] do it"),
+    ("is [#12](t3-context://v1/review-comment/review-comment_pr-1) ok?",
+     "is [Review comment: #12; ref=review-comment_pr-1] ok?"),
+    ("see ![a [1].png](t3-context://v1/image/image_9)",
+     "see [Image: a [1].png; ref=image_9]\n" + ATTACHED),
+    ("why [Note: this] is [Old](t3-context://v1/thread/t-1)",
+     "why [Note: this] is [Thread: Old; ref=t-1]"),
+    ("see [Parity: loop](t3-context://v1/thread/t-1) now",
+     "see [Thread: Parity: loop; ref=t-1] now"),
+    ("that's red", "that's red" + ATTACHED + ATTACHED),
+], ids=["thread", "pr", "image", "owner-bracket", "colon-title", "attachments"])
+def test_t3_references_and_attachments_stay_owner_turns(tmp_path, sent, seen):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [_t3(seen)])
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg(sent)])
+    assert len(_listed(home, cwd, IBL5_T3_STATE_DB=str(db))) == 1
+    r = _run(home, cwd, "--branch", BRANCH, "1", env_extra={"IBL5_T3_STATE_DB": str(db)})
+    assert r.returncode == 0, r.stderr
+    assert "saved at" not in _payload(home)[1]["turns"][0]["text"]
+    db = _t3_db(tmp_path / "agent.sqlite", [_msg(sent, by="agent")])
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == []
+
+
+def test_t3_reference_near_misses_stay_out(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg(f"do {THREAD_LINK}"), _msg("that's red")])
+    _write_session(home, [
+        _t3("do [Thread: Old thread; ref=thread_other]"),
+        _t3("report on [Thread: Old thread; ref=thread_ab-1]"),
+        _t3("that's red" + ATTACHED + "\nand more machine text"),
+    ])
+    assert _listed(home, cwd, IBL5_T3_STATE_DB=str(db)) == []
+
+
 def test_t3_db_failures_fail_closed(tmp_path):
     home, cwd = _dirs(tmp_path)
     _write_session(home, [_t3("owner text")])
@@ -715,6 +754,20 @@ def test_auto_refuses_firing_session_with_no_tie_to_the_branch(tmp_path, row):
         _mark(wt, SID)
         r = _auto(home, wt)
         assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("creator", ["headless", "lost"])
+def test_auto_refuses_untied_firing_session_when_the_creator_has_no_turns(tmp_path, creator):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    if creator == "headless":
+        _write_session(home, [_user("run the plan", entrypoint="sdk-cli", sessionId=SID2)], sid=SID2)
+    _write_session(home, [_user("some unrelated question", gitBranch="master")])
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    assert "shows no work on" in r.stderr
+    assert not _out(home).exists()
 
 
 def test_auto_editing_the_worktree_ties_the_firing_session(tmp_path):

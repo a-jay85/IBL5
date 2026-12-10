@@ -56,6 +56,7 @@
 #       .github/workflows/log-review.yml             (SSH prod log digest)
 #       .github/workflows/db-backup.yml              (prod dump + restore self-test)
 #       .github/workflows/mutation.yml               (Infection/PHPUnit; renders nothing)
+#       .github/workflows/mutation-pr.yml            (per-PR Infection + Gremlins; renders nothing)
 #       .github/workflows/migration-safety.yml       (migrate/validate vs CI DB; SQL itself is website-side)
 #       .github/workflows/engine.yml                 (Go engine CI; E2E runs the prebaked jsbsim)
 #       .github/workflows/main.yml                   (push:production deploy pipeline)
@@ -138,6 +139,7 @@ is_ci_meta_exempt() {
         .github/workflows/log-review.yml)            return 0 ;;  # SSH prod log fetch + Discord DM (schedule) — no app run, no E2E/Lighthouse
         .github/workflows/db-backup.yml)             return 0 ;;  # prod DB dump + restore self-test (schedule) — no app boot, no E2E/Lighthouse
         .github/workflows/mutation.yml)              return 0 ;;  # Infection/PHPUnit mutation suite (own DB) — renders nothing, absent from e2e-tests.yml push-paths
+        .github/workflows/mutation-pr.yml)           return 0 ;;  # per-PR Infection PHP + Gremlins Go mutation jobs — renders nothing, absent from e2e-tests.yml push-paths
         .github/workflows/migration-safety.yml)      return 0 ;;  # migrate/validate vs CI DB; the SQL (ibl5/migrations/**) is website-side, this workflow file is not
         .github/workflows/engine.yml)                return 0 ;;  # Go engine build/test; emits no jsbsim binary — E2E runs the prebaked one (same basis as ^engine/)
         .github/workflows/main.yml)                  return 0 ;;  # push:production deploy pipeline — never runs on a master PR; can't touch PR E2E/Lighthouse
@@ -189,6 +191,7 @@ affect a VR/E2E/Lighthouse/preview render; staleness over-runs, never silent-ski
   .github/workflows/log-review.yml
   .github/workflows/db-backup.yml
   .github/workflows/mutation.yml
+  .github/workflows/mutation-pr.yml
   .github/workflows/migration-safety.yml
   .github/workflows/engine.yml
   .github/workflows/main.yml

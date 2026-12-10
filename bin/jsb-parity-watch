@@ -79,7 +79,8 @@
 # Env seams (all optional; empty means the default): JSB_WATCH_PARITY_DIR,
 # JSB_WATCH_BIN, JSB_WATCH_PLANNOW_DIR, JSB_WATCH_NOW (epoch seconds),
 # JSB_PARITY_INTEGRATION_WT (integration worktree path), JSB_WATCH_AUTOMOUSE_DIR,
-# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_ROUTE_REGISTER (the loop command
+# JSB_WATCH_ROUTE_VERDICT (verdict file path), JSB_WATCH_JSB_NATIVE (the jsb-native
+# checkout whose stale T3 branches each POST deletes; see t3_branch_prune), JSB_WATCH_ROUTE_REGISTER (the loop command
 # for route-register, begin, port and end; default python3
 # <jsb-native>/tools/parity_loop/parity_loop.py).
 #
@@ -138,6 +139,9 @@ FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTU
 # Day PR on the integration branch: set and not yet merged.
 DAY_PR_FILTER='(.day_pr // null) as $d | if $d != null and (($d.merged_at // null) == null) then "open" else "none" end'
 PARITY_DIR="${JSB_WATCH_PARITY_DIR:-$MAIN_WT/jsb-native/parity}"
+JSB_NATIVE="${JSB_WATCH_JSB_NATIVE:-$MAIN_WT/jsb-native}"
+# Branch name T3 gives each scheduled loop run's jsb-native worktree, plus -N.
+T3_BRANCH_PREFIX="t3/jsb-vm-parity-orchestrator"
 JSB_BIN="${JSB_WATCH_BIN:-$SCRIPT_DIR}"
 PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR:-/tmp}"
 NOW="${JSB_WATCH_NOW:-$(date +%s)}"
@@ -963,11 +967,32 @@ port_foreign_filter() {
     return 0
 }
 
+# t3_branch_prune: each loop run gets a T3 worktree in jsb-native on a
+# T3_BRANCH_PREFIX[-N] branch. T3 deletes the folder when the thread ends but leaves
+# git's worktree record and the branch. Once about 50 names are taken, T3 cannot
+# rename the next run's branch. Before each POST, drop worktree records whose folder
+# is gone, then delete each such branch that no worktree holds and that has no commit
+# main lacks. A failure here skips the cleanup and never stops the POST.
+t3_branch_prune() {
+    local b wt n gone=0
+    git -C "$JSB_NATIVE" rev-parse --verify -q main >/dev/null 2>&1 || return 0
+    git -C "$JSB_NATIVE" worktree prune >/dev/null 2>&1 || true
+    while read -r b wt; do
+        [ -z "$wt" ] || continue
+        n=$(git -C "$JSB_NATIVE" rev-list --count "main..$b" 2>/dev/null) || continue
+        [ "$n" = 0 ] || continue
+        if git -C "$JSB_NATIVE" branch -D -q "$b" >/dev/null 2>&1; then gone=$((gone + 1)); fi
+    done < <(git -C "$JSB_NATIVE" for-each-ref --format='%(refname:short) %(worktreepath)' "refs/heads/$T3_BRANCH_PREFIX*" 2>/dev/null)
+    [ "$gone" = 0 ] || log "deleted $gone stale $T3_BRANCH_PREFIX branches in jsb-native"
+    return 0
+}
+
 # fire_webhook <reasons>: POST once. The URL goes to curl only through its stdin config.
 fire_webhook() {
     local reasons="$1" nolast="${2:-}" url body code
     WEBHOOK_OK=0
     dry_guard "fire webhook ($reasons)" || return 0
+    t3_branch_prune
     url=$(head -n 1 "$WEBHOOK_FILE" 2>/dev/null || true)
     case "$url" in
         https://*) ;;

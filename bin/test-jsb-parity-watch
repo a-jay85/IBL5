@@ -161,6 +161,7 @@ run_watch() {
         JSB_WATCH_ROUTE_VERDICT="${JSB_WATCH_ROUTE_VERDICT-$S/cache/route-verdict.json}" \
         JSB_WATCH_NOW="${JSB_WATCH_NOW-${NOW:-$BASE}}" \
         JSB_PARITY_INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT-$S/integ}" \
+        JSB_WATCH_JSB_NATIVE="${JSB_WATCH_JSB_NATIVE-$S/jsbnative}" \
         "$REPO/bin/jsb-parity-watch" "$@" > "$S/out" 2> "$S/err"
     rc=$?
     printf '%s\n' "$rc" > "$S/rc"
@@ -2551,6 +2552,59 @@ case_begin_handoff_foreign_decision_line() {
     printf '# pl-0007 hand fix\n' > "$S/automouse/queue/010-hand-fix-pl-0007.md"
     run_watch
     h_contains "foreign handoff: decision names the foreign work" "$(out)" "decision: no fire (begin: handoff, foreign work in flight for pl-0007)"
+}
+
+# --- Stale T3 branch cleanup in jsb-native ----------------------------------------
+
+# t3_repo: a jsb-native stand-in with one stale branch of each kind.
+t3_repo() {
+    local r="$S/jsbnative" p=t3/jsb-vm-parity-loop
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q -b main "$r"
+    git -C "$r" commit -q --allow-empty -m base
+    git -C "$r" branch "$p"                     # merged, free: deleted
+    git -C "$r" branch "$p-4"                   # merged, worktree folder gone: deleted
+    git -C "$r" worktree add -q "$S/wt-gone" "$p-4"
+    rm -rf "$S/wt-gone"
+    git -C "$r" worktree add -q "$S/wt-live" -b "$p-3"   # held by a live worktree: kept
+    git -C "$S/wt-live" commit -q --allow-empty -m live
+    git -C "$r" branch "$p-2" "$p-3"            # has its own commit: kept
+    git -C "$S/wt-live" reset -q --hard main
+    git -C "$r" branch t3/jsb-parity-orchestrator-7   # merged, other words: deleted
+    git -C "$r" branch t3/0640ebd0               # merged, never renamed: deleted
+    git -C "$r" branch t3/weekly-review          # merged, another T3 task: deleted
+    git -C "$r" branch feature-x                 # merged, not under t3/: kept
+    git -C "$r" branch t3-notes                  # merged, not under t3/: kept
+    git -C "$r" branch notes/t3/old              # merged, t3/ is not first: kept
+    git -C "$r" branch t3/own-work "$p-2"        # has its own commit: kept
+}
+
+t3_branches() { git -C "$S/jsbnative" for-each-ref --format='%(refname:short)' refs/heads/ | tr '\n' ' '; }
+
+case_t3_branch_prune_on_fire() {
+    sandbox t3_prune
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    port_lock none
+    t3_repo
+    run_watch
+    h_eq "t3 prune: one webhook" 1 "$(cnt curl)"
+    h_eq "t3 prune: kept live, unique and non-t3 branches" \
+        "feature-x main notes/t3/old t3-notes t3/jsb-vm-parity-loop-2 t3/jsb-vm-parity-loop-3 t3/own-work " "$(t3_branches)"
+    h_not_contains "t3 prune: gone worktree record dropped" "$(git -C "$S/jsbnative" worktree list)" "wt-gone"
+    h_contains "t3 prune: logs the count" "$(out)" "deleted 5 stale t3/ branches"
+    # A dry run deletes nothing.
+    sandbox t3_prune_dry
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    port_lock none
+    t3_repo
+    run_watch --dry-run
+    h_eq "t3 prune dry run: all branches stay" 12 "$(t3_branches | wc -w | tr -d ' ')"
+    # No jsb-native checkout: the POST still goes out.
+    sandbox t3_prune_missing
+    ledger "pl-0001:ported:jsb-port-pl-0001"
+    port_lock none
+    run_watch
+    h_eq "t3 prune, no checkout: one webhook" 1 "$(cnt curl)"
 }
 
 # --- Dispatch ------------------------------------------------------------------------

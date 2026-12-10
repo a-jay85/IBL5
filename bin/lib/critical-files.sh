@@ -268,8 +268,13 @@ cf_section() { cf_section_named "$1" "Critical Files"; }
 # and so never touched in_fence.  A quoted fence left unclosed at EOF is still
 # reported as balanced (exit non-zero), deliberately — only a document-level
 # unclosed fence is the unbalanced condition this gate detects.
+# fence-aware: also fails when gate T's reading (bare closer, same character,
+# ``` or ~~~) disagrees with the any-run closer below, so every plan that
+# passes reads the same under cf_section_named, gate T and gate P.
+# A second argument of `legacy` returns master's any-run verdict alone, for the
+# check-plan guards that must keep running when only the new reading fails.
 cf_fence_unbalanced() {
-    awk '
+    awk -v mode="${2:-}" '
         BEGIN { in_fence = 0; fence_len = 0; bq_fence = 0; bq_fence_len = 0 }
         {
             line = $0
@@ -291,9 +296,19 @@ cf_fence_unbalanced() {
                     if (!in_fence) { in_fence = 1; fence_len = n }
                     else if (n >= fence_len) { in_fence = 0 }
                 }
+                c = substr(line, 1, 1); m = 0
+                if (c == "`" || c == "~") { while (substr(line, m + 1, 1) == c) m++ }
+                if (m >= 3) {
+                    if (!t_fence) { t_fence = 1; t_len = m; t_char = c }
+                    else if (c == t_char && m >= t_len) {
+                        if (substr(line, m + 1) ~ /^[[:space:]]*$/) { t_fence = 0; t_len = 0; t_char = "" }
+                        else ambiguous = 1
+                    }
+                }
             }
         }
-        END { exit !in_fence }
+        END { if (mode == "legacy") { t_fence = 0; ambiguous = 0 } }
+        END { exit !(in_fence || t_fence || ambiguous) }
     ' "$1"
 }
 

@@ -349,6 +349,41 @@ h_eq "row14 gh asked only for the live plan" "plan-open" "$(cat "$TMP/gh.log")"
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
+# Dead-run file sweep (sweep_dead_run_files)
+# ---------------------------------------------------------------------------
+setup
+# A pid that is certainly dead: a finished, reaped child of this shell.
+bash -c 'exit 0' & DEAD=$!
+wait "$DEAD" 2>/dev/null
+if kill -0 "$DEAD" 2>/dev/null; then
+    echo "SKIP: dead-run sweep needs a dead pid ($DEAD was reused)"
+else
+    touch "$NDIR/.heartbeat-$DEAD-impl" "$NDIR/.cmdpid-$DEAD-impl" \
+          "$NDIR/.heartbeat-$$-impl" "$NDIR/.cmdpid-$$-postplan" \
+          "$NDIR/.heartbeat-abc-impl"
+    out=$(run_heal --dry-run 2>&1)
+    h_contains "dead-run dry run names the heartbeat" "$out" \
+        "would remove dead-run file: .heartbeat-$DEAD-impl (pid $DEAD gone)"
+    h_contains "dead-run dry run counts both files" "$out" \
+        "2 dead-run heartbeat/cmdpid file(s) would be removed"
+    assert_present "dead-run dry run keeps the heartbeat" "$NDIR/.heartbeat-$DEAD-impl"
+    assert_present "dead-run dry run keeps the cmdpid" "$NDIR/.cmdpid-$DEAD-impl"
+
+    out=$(run_heal 2>&1)
+    h_contains "dead-run real run reports the removal" "$out" \
+        "removed dead-run file: .cmdpid-$DEAD-impl (pid $DEAD gone)"
+    h_contains "dead-run real run counts both files" "$out" \
+        "2 dead-run heartbeat/cmdpid file(s) removed"
+    assert_gone "dead-run heartbeat removed" "$NDIR/.heartbeat-$DEAD-impl"
+    assert_gone "dead-run cmdpid removed" "$NDIR/.cmdpid-$DEAD-impl"
+    assert_present "live-run heartbeat kept" "$NDIR/.heartbeat-$$-impl"
+    assert_present "live-run cmdpid kept" "$NDIR/.cmdpid-$$-postplan"
+    assert_present "non-numeric pid name kept" "$NDIR/.heartbeat-abc-impl"
+    rm -f "$NDIR"/.heartbeat-* "$NDIR"/.cmdpid-*
+fi
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
 # Orphan-watcher sweep (sweep_orphan_watchers)
 # ---------------------------------------------------------------------------
 

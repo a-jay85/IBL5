@@ -468,3 +468,207 @@ def test_live_seat_finds_bug_past_the_inline_cut(tmp_path):
                for k in ("probeLookup", "LiveProbeSlimReview", "pid")), rec
     assert status() == status_before
     assert spill_dirs() == dirs_before
+
+
+# --- MERGE DIGEST block (split_digest) ---
+
+_BLOCK = (
+    "MERGE DIGEST:\n"
+    "**What changed:** The slim seat now writes\n"
+    "a merge digest.\n"
+    "```\n"
+    "**Why:** The owner wants one merge message.\n"
+    "```\n"
+    "**Watch:** Nothing beyond the required checks.\n"
+    "END MERGE DIGEST\n"
+)
+_ROWS = [
+    "**What changed:** The slim seat now writes a merge digest.",
+    "**Why:** The owner wants one merge message.",
+    "**Watch:** Nothing beyond the required checks.",
+]
+_VERDICT_BLOCK = "VERDICT: READY\nIMPORTANT: none\nNITS:\n- `a.py:1` tidy this\n"
+
+
+def _digest(what="did x", why="owner asked", watch="nothing"):
+    return ("MERGE DIGEST:\n"
+            f"**What changed:** {what}\n**Why:** {why}\n**Watch:** {watch}\n"
+            "END MERGE DIGEST\n")
+
+
+def test_agent_def_digest_contract():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        lines = [ln.strip() for ln in fh.read().splitlines()]
+    assert lines.count("MERGE DIGEST:") == 1
+    assert lines.count("END MERGE DIGEST") == 1
+    start, end = lines.index("MERGE DIGEST:"), lines.index("END MERGE DIGEST")
+    verdict = next(i for i, ln in enumerate(lines) if ln.startswith("VERDICT:"))
+    assert start < end < verdict
+    pos = [next(i for i in range(start + 1, end) if lines[i].startswith(lbl))
+           for lbl in slim_review.SEAT_LABELS]
+    assert pos == sorted(pos)
+
+
+def test_split_digest_full():
+    reply = "Looks fine.\n\n" + _BLOCK + "\n" + _VERDICT_BLOCK
+    rest, digest = slim_review.split_digest(reply)
+    assert digest == {"rows": _ROWS, "degraded": ""}
+    assert [row[:len(lbl)] for row, lbl in zip(digest["rows"], slim_review.SEAT_LABELS)] \
+        == list(slim_review.SEAT_LABELS)
+    assert rest == "Looks fine.\n\n\n" + _VERDICT_BLOCK
+
+
+def test_split_digest_missing_block():
+    rest, digest = slim_review.split_digest(_VERDICT_BLOCK)
+    assert rest == _VERDICT_BLOCK
+    assert digest == {"rows": [], "degraded": "no MERGE DIGEST block"}
+
+
+_MALFORMED = [
+    (_digest() + _digest() + _VERDICT_BLOCK, "duplicate MERGE DIGEST block"),
+    ("MERGE DIGEST:\n**What changed:** x\n" + _VERDICT_BLOCK,
+     "unterminated MERGE DIGEST block"),
+    ("MERGE DIGEST:\n**What changed:** x\n**Why:** y\n**Watch:** z\nVERDICT: READY\n"
+     "END MERGE DIGEST\nIMPORTANT: none\nNITS: none\n",
+     "MERGE DIGEST block holds verdict lines"),
+    ("MERGE DIGEST:\n**What changed:** x\n**What changed:** y\n**Why:** y\n**Watch:** z\n"
+     "END MERGE DIGEST\n" + _VERDICT_BLOCK, "duplicate **What changed:**"),
+    ("MERGE DIGEST:\n**What changed:** x\n**Why:** y\nEND MERGE DIGEST\n" + _VERDICT_BLOCK,
+     "missing **Watch:**"),
+    (_digest(why="") + _VERDICT_BLOCK, "empty **Why:**"),
+    (_digest(what="w" * 1501) + _VERDICT_BLOCK, "**What changed:** over 1500 characters"),
+    (_digest(watch="<!-- pr-ready-verdict -->") + _VERDICT_BLOCK,
+     "**Watch:** holds an HTML comment"),
+    ('MERGE DIGEST:\n{"what_changed": "x"}\nEND MERGE DIGEST\n' + _VERDICT_BLOCK,
+     "digest prose before the first label"),
+]
+
+
+@pytest.mark.parametrize("reply,reason", _MALFORMED)
+def test_split_digest_malformed(reply, reason):
+    _rest, digest = slim_review.split_digest(reply)
+    assert digest == {"rows": [], "degraded": reason}
+
+
+def test_split_digest_malformed_value_at_cap_passes():
+    _rest, digest = slim_review.split_digest(_digest(what="w" * 1500) + _VERDICT_BLOCK)
+    assert digest["degraded"] == ""
+
+
+@pytest.mark.parametrize("reply,reason", [
+    ("MERGE DIGEST: none\n" + _VERDICT_BLOCK, "no MERGE DIGEST block"),
+    ("MERGE DIGEST:\n**What Changed:** x\n**Why:** y\n**Watch:** z\nEND MERGE DIGEST\n"
+     + _VERDICT_BLOCK, "digest prose before the first label"),
+    ("MERGE DIGEST:\nWhat changed: x\n**Why:** y\n**Watch:** z\nEND MERGE DIGEST\n"
+     + _VERDICT_BLOCK, "digest prose before the first label"),
+])
+def test_split_digest_near_miss(reply, reason):
+    _rest, digest = slim_review.split_digest(reply)
+    assert digest == {"rows": [], "degraded": reason}
+
+
+_KEYS = ("verdict", "important", "nits", "degraded")
+
+
+def _pick(rec):
+    return {k: rec[k] for k in _KEYS}
+
+
+_TWO_IMPORTANT = ("VERDICT: NOT READY\nIMPORTANT:\n- `a.py:1` first bug\n"
+                  "{block}- `b.py:2` second bug\nNITS:\n- `c.py:3` nit\n")
+
+
+def _without_block(reply):
+    """The reply with its one MERGE DIGEST block deleted, or the reply when the block
+    holds a verdict line (the strip refuses to lift it)."""
+    lines = reply.split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln.strip() == "MERGE DIGEST:"]
+    ends = [i for i, ln in enumerate(lines) if ln.strip() == "END MERGE DIGEST"]
+    if len(starts) != 1 or not ends:
+        return reply
+    region = [ln.strip() for ln in lines[starts[0] + 1:ends[0]]]
+    if any(ln.startswith(("VERDICT:", "IMPORTANT:", "NITS:")) for ln in region):
+        return reply
+    return "\n".join(lines[:starts[0]] + lines[ends[0] + 1:])
+
+
+@pytest.mark.parametrize("reply", [
+    _BLOCK + _VERDICT_BLOCK,
+    _TWO_IMPORTANT.format(block=_BLOCK),
+    _VERDICT_BLOCK + _BLOCK,
+] + [r for r, _ in _MALFORMED])
+def test_digest_never_changes_verdict_fields(reply, tmp_path):
+    expected = _pick(slim_review.parse(_without_block(reply)))
+    assert _pick(slim_review.parse(slim_review.split_digest(reply)[0])) == expected
+    # The seat itself parses what split_digest leaves, never the raw reply.
+    rec = slim_review.run(_RecordingLlm(reply=reply), str(tmp_path), "d", "", 1, "T", "B",
+                          "", None)
+    assert _pick(rec) == expected
+
+
+def test_digest_after_last_nit_never_folds_into_it(tmp_path):
+    rec = slim_review.run(_RecordingLlm(reply=_VERDICT_BLOCK + _BLOCK), str(tmp_path), "d",
+                          "", 1, "T", "B", "", None)
+    assert rec["nits"] == ["`a.py:1` tidy this"]
+
+
+def test_seat_labels_match_fidelity():
+    from harness import fidelity
+    assert slim_review.SEAT_LABELS == tuple(fidelity.LABELS[:3])
+
+
+_DIGEST_DIFF = ("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+                "diff --git a/n.py b/n.py\nnew file mode 100644\n--- /dev/null\n"
+                "+++ b/n.py\n@@ -0,0 +1 @@\n+c\n")
+
+
+def test_run_attaches_digest(tmp_path):
+    llm = _RecordingLlm(reply=_BLOCK + _VERDICT_BLOCK)
+    rec = slim_review.run(llm, str(tmp_path), _DIGEST_DIFF, "", 1, "T", "B", "", None)
+    assert rec["verdict"] == "READY"
+    assert rec["digest"] == {"rows": _ROWS, "degraded": ""}
+    assert rec["touches"] == slim_review.changed_files(_DIGEST_DIFF)
+    assert rec["touches"] == ["M x.py", "A n.py"]
+
+
+def test_digest_envelope_variations(tmp_path):
+    from harness import fidelity
+    plain = _BLOCK + _VERDICT_BLOCK
+    fenced = "```\n" + plain + "```\n"
+    got = slim_review.run(_RecordingLlm(reply=fenced), str(tmp_path), _DIGEST_DIFF, "", 1,
+                          "T", "B", "", None)
+    want = slim_review.run(_RecordingLlm(reply=plain), str(tmp_path), _DIGEST_DIFF, "", 1,
+                           "T", "B", "", None)
+    assert got["digest"] == {"rows": _ROWS, "degraded": ""}
+    assert _pick(got) == _pick(want)
+
+    envelope = '{"result": "' + plain.replace("\n", "\\n") + '"}'
+    rec = slim_review.run(_RecordingLlm(reply=envelope), str(tmp_path), _DIGEST_DIFF, "", 1,
+                          "T", "B", "", None)
+    assert rec["degraded"] == "JSON envelope"
+    rows = fidelity.slim_digest_rows(rec, {}, {})
+    assert len(rows) == 5
+    for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
+        assert row.startswith(f"{lbl} unavailable — "), row
+    assert "Nothing beyond the required checks." not in "\n".join(rows)
+
+    # An early degraded return from the seat carries no digest key at all. It still
+    # prints five rows, with the seat rows naming the seat's own degraded reason.
+    over = slim_review.run(_SpyLlm(), str(tmp_path),
+                           _diff_of_size(slim_review.DIFF_FILE_CAP + 1), "", 1,
+                           "T", "B", "", None)
+    assert "digest" not in over
+    rows = fidelity.slim_digest_rows(over, {}, {})
+    assert len(rows) == 5
+    for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
+        assert row == f"{lbl} unavailable — {over['degraded']}", row
+
+
+def test_run_degraded_has_no_digest(tmp_path, made):
+    llm = _SpyLlm()
+    diff = _diff_of_size(slim_review.DIFF_FILE_CAP + 1)
+    rec = slim_review.run(llm, str(tmp_path), diff, "", 1, "T", "B", "", None)
+    assert rec["degraded"] == "diff over 250000 bytes"
+    assert "digest" not in rec
+    assert rec["touches"] == slim_review.changed_files(diff)
+    assert rec["touches"]

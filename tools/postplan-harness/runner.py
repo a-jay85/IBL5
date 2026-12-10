@@ -23,6 +23,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -66,14 +67,15 @@ from harness.classify import (BACKLOG_REPO,
                               modified_files_from_diff,
                               name_status_text, normalize_backlog_closes, numstat_text,
                               qualify_backlog_refs,
-                              render_gate_fix,
+                              render_gate_fix, render_merge_digest,
                               render_residual_phases,
                               extract_scope_reasons, numstat_counts,
                               render_scope_notes,
                               strip_change_blocks,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_residual_phases,
+                              upsert_hold_notice, upsert_merge_digest,
+                              upsert_residual_phases,
                               upsert_scope_notes)
 from harness.gate_backtest import upsert_gate_backtest
 from harness import merge_danger
@@ -957,7 +959,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                         prior_body_ = None
                 sticky_ = fidelity.compose_sticky(
                     rebase_line, ci_line_, fid, decision_,
-                    [], "",
+                    fidelity.slim_digest_rows(res.slim_review or None, res.gate_fix,
+                                              res.conformance_fix), "",
                     _slim_terminal(res) or "NOT READY — the slim review did not run",
                     diff_id=fid.get("diff_id", ""), plan_hash=fid.get("plan_hash", ""),
                     own_id=fid.get("own_id", ""),
@@ -978,6 +981,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     log(f"{phase_label}: sticky verdict comment not confirmed")
                 return sticky_
             sticky = _post_sticky(decision, ci_line, "phase6.5")
+            _upsert_pr_body_digest(
+                gh, pr, res.slim_review or None,
+                fidelity.slim_digest_rows(res.slim_review or None, res.gate_fix,
+                                          res.conformance_fix), fid, log)
             # Review-owed decision: AFTER the sticky post (the script reads the body this
             # run composed and the tree it ends on) and BEFORE arming. Arming now waits
             # for the /pr-review done marker on the current tree (harness/review_done.py),
@@ -2653,6 +2660,67 @@ def _slim_hold(gh, pr, res, log) -> bool:
         return False
     important, degraded = matches[-1]
     return int(important) > 0 or degraded == "1"
+
+
+_PMR_LIB = os.path.join(HARNESS_ROOT, "..", "..", "bin", "lib", "post-merge-rows.sh")
+# The after-merge prose branch of bin/check-post-merge-recipe, run on a candidate body.
+_PROSE_GATE_SH = ('source "$1" || exit 2; w=0; pmr_waiver "$2" || w=$?; '
+                  '[ "$w" -eq 0 ] && exit 0; [ "$w" -eq 2 ] && exit 1; '
+                  '[ -n "$(pmr_rows "$2")" ] && exit 0; '
+                  'pmr_prose_hits "$2" > /dev/null && exit 1; exit 0')
+
+
+def _trips_after_merge_prose_gate(body: str) -> bool:
+    """True when `body` would fail bin/check-post-merge-recipe's after-merge prose check.
+
+    The required Meta checks job runs that gate on every body edit, and the seat's Watch
+    row is free text. Uses the gate's own bash lib so the regex has one home. Fails closed:
+    a check that cannot run counts as a hit.
+    """
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+            fh.write(body.replace("\r", ""))
+            path = fh.name
+        try:
+            rc = subprocess.run(["bash", "-c", _PROSE_GATE_SH, "prose-gate", _PMR_LIB, path],
+                                capture_output=True, timeout=30).returncode
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return rc != 0
+
+
+def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
+    """Write the merge digest into the PR body. Returns skipped|unchanged|updated|failed.
+
+    Advisory: never raises and never touches the verdict, the hold or arming.
+    """
+    dg = (rec or {}).get("digest")
+    if not rows or not isinstance(dg, dict) or dg.get("degraded"):
+        log("phase6.5: merge digest unavailable; PR body digest left as is")
+        return "skipped"
+    try:
+        cur = gh.pr_body_fresh() or ""
+        if not cur.strip():
+            # A failed read comes back blank; writing would replace the whole body.
+            log("phase6.5: PR body read came back empty; PR body digest left as is")
+            return "skipped"
+        new = upsert_merge_digest(
+            cur, render_merge_digest(fidelity.digest_rows_for_display(rows, fid)))
+        if new == cur:
+            return "unchanged"
+        if _trips_after_merge_prose_gate(new) and not _trips_after_merge_prose_gate(cur):
+            log("phase6.5: merge digest would fail the after-merge prose gate "
+                "(bin/check-post-merge-recipe); PR body digest left as is")
+            return "skipped"
+        gh.pr_edit_body(pr, new)
+        log("phase6.5: PR body merge digest updated")
+        return "updated"
+    except Exception as exc:  # noqa: BLE001 - the PR-body digest is advisory
+        log(f"phase6.5: PR body digest write FAILED ({type(exc).__name__}); continuing")
+        return "failed"
 
 
 def _slim_state(git, gh, llm, worktree, plan, res, pr, log) -> dict:

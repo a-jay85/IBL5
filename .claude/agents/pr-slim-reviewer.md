@@ -3,7 +3,7 @@ name: pr-slim-reviewer
 description: Opus 5.5 read-only reviewer that post-plan runs once per PR. It says whether the PR does what the owner asked and whether anything in it would break production. It never edits.
 model: claude-opus-5-5
 effort: high
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 disallowedTools: Agent, Bash, Edit, Write, NotebookEdit, Skill, EnterWorktree, ExitWorktree, EnterPlanMode, ExitPlanMode
 ---
 
@@ -28,7 +28,17 @@ Walk this list for every changed PHP, SQL, form or template file. A hit on any l
 
 ## Output
 
-End your reply with exactly this block. The harness parses it.
+End your reply with two blocks, in this order. The harness parses both.
+
+First, the merge digest. The harness copies it into the PR body, the sticky comment and the Discord merge message. Write each value as one paragraph on its label's line. Follow `.claude/review-shared/_prose-voice-contract.md`: at most 25 words per sentence, active voice, and name the component. The digest never changes your verdict. Leave out Touches and Machine-authored fixes; the harness writes those two rows. In Watch, name the risk to watch. Never ask anyone to run or install something after merge or by hand. The PR body gate `bin/check-post-merge-recipe` fails that wording, and the harness then drops the whole digest from the PR body.
+
+    MERGE DIGEST:
+    **What changed:** <what this PR changes, as a GM or maintainer would notice it; at most 600 characters>
+    **Why:** <the owner's reason, taken from the owner-intent section or the plan; at most 300 characters>
+    **Watch:** <the one thing to watch after merge, or "Nothing beyond the required checks."; at most 400 characters>
+    END MERGE DIGEST
+
+Then the verdict block:
 
 ```
 VERDICT: READY | NOT READY

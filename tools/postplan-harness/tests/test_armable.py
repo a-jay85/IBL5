@@ -24,7 +24,8 @@ def inputs(**kw):
                 classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
-                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
+                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY",
+                outcome_state="works")
     base.update(kw)
     return ArmInputs(**base)
 
@@ -217,9 +218,10 @@ def test_condition_set_is_skill_numbered():
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
+    (22) holds a behavior diff without a Works outcome verdict (ADR-0336).
     Conditions 2, 9, 12, 20 and 21 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
-    assert nums == [n for n in range(1, 22) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
+    assert nums == [n for n in range(1, 23) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
 
 
 @pytest.mark.parametrize("status,expected", [

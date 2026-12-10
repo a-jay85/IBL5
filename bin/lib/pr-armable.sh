@@ -14,6 +14,7 @@
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
 #   (15) already-red CI checks     -> pr_red_check_hold <pr_number>
+#   (22) outcome verdict          -> pr_outcome_hold <pr_number> <head_sha> <rest_files_json>
 #   (7, docs-only-ready) docs-refresh  -> pr_docs_refresh_hold <head_ref> <files_json> <md_state> <verdict>
 #        demoted to a warning when  -> pr_aggregator_required  (reads master protection)
 #
@@ -665,6 +666,39 @@ pr_red_check_hold() {
     fi
     printf '%s' "$raw" | jq -r '.[] | select(.bucket == "fail") | select(.name != "human-signoff") | .name' \
         2>/dev/null || true
+    return 0
+}
+
+# pr_outcome_hold <pr_number> <head_sha> <rest_files_json>
+#   Phase 6.5 condition (22), outcome verdict (ADR-0336). Echoes the verdict state
+#   (missing, stale, broken, could-not-check, garbled) when a behavior diff lacks a
+#   Works verdict on <head_sha>. Echoes nothing when the diff is docs-only or the
+#   verdict is Works. FAIL-CLOSED: an unreadable file list, a failed `needs` call or
+#   an empty state echoes a hold token. OUTCOME_VERDICT_BIN overrides the wrapper
+#   path; an empty value falls back to bin/outcome-verdict through `:-`.
+#   Returns 0 on every path, like pr_red_check_hold.
+pr_outcome_hold() {
+    local pr="$1" head="$2" files_json="$3"
+    local bin paths rc=0 state
+    bin="${OUTCOME_VERDICT_BIN:-$(dirname "${BASH_SOURCE[0]}")/../outcome-verdict}"
+    if ! paths="$(jq -r '.[].filename' <<< "$files_json" 2>/dev/null)" || [ -z "$paths" ]; then
+        echo "files-unreadable"
+        return 0
+    fi
+    # shellcheck disable=SC2086
+    "$bin" needs $paths >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 3 ]; then
+        return 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+        echo "needs-failed"
+        return 0
+    fi
+    state="$("$bin" state --pr "$pr" --head "$head" 2>/dev/null)" || true
+    state="$(printf '%s' "$state" | tr -d '[:space:]')"
+    if [ "$state" != "works" ]; then
+        echo "${state:-missing}"
+    fi
     return 0
 }
 

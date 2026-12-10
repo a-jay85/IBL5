@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-07
+last_verified: 2026-12-09
 ---
 
 # /pr-burndown
@@ -157,7 +157,9 @@ Some open PRs are unarmed on purpose, because the owner or a plan holds them. Ev
 open unarmed PR gets one hold or close card with three choices: arm it, keep it held, or
 close it. Say on the card why the PR looks unarmed (the PR body, the plan's
 `auto_merge: false`, or a comment). Run `gh pr merge N --squash --auto` only on the
-owner's "arm it" answer.
+owner's "arm it" answer, and only after `bin/outcome-verdict state --pr <N> --head <head sha>`
+exits 0. Any other exit means the outcome bot has no Works verdict on that head, so put the
+state on the card and leave the PR unarmed.
 
 Tell the owner the count in each pile and name the PRs that need a card.
 
@@ -286,7 +288,7 @@ order:
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
-6. Arm the PR with `gh pr merge <N> --squash --auto`.
+6. Run `bin/outcome-verdict state --pr <N> --head <head sha>`. Arm the PR with `gh pr merge <N> --squash --auto` only when it exits 0.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.

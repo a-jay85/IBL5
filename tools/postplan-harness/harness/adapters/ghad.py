@@ -697,8 +697,37 @@ class LiveGh(RecordingGh):
         self.record("pr_edit_body", pr=pr, body=sent[:8000])
 
     def pr_merge_auto(self, pr: int) -> None:
+        self._outcome_guard(pr)
         self._gh("pr", "merge", str(pr), "--squash", "--auto")
         self.record("pr_merge_auto", pr=pr, args="--squash --auto")
+
+    def _outcome_guard(self, pr: int) -> None:
+        """Refuse the arm unless a behavior diff has a Works verdict on its head (ADR-0336).
+
+        Every harness arm path ends here, so this guard holds even when a caller skipped
+        condition (22). A failed read of the head or the file list raises too."""
+        from ..outcome_verdict import OutcomeFetchError, changed_files, needs_outcome, state_for_pr
+        try:
+            head = self._gh("pr", "view", str(pr), "--json", "headRefOid",
+                            "--jq", ".headRefOid").strip()
+            files = changed_files(pr)
+        except OutcomeFetchError as exc:
+            raise HarnessError("outcome-hold", f"read failed: {exc}") from exc
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            raise HarnessError("outcome-hold", f"no head sha for PR {pr}")
+        state = state_for_pr(pr, head) if needs_outcome(files) else "works"
+        if needs_outcome(files) and state != "works":
+            raise HarnessError("outcome-hold", f"{state} on {head[:12]}")
+
+    def pr_outcome_verdict(self, pr: int, body: str) -> str:
+        """Upsert the outcome verdict sticky comment (ADR-0336); returns the comment id."""
+        from ..outcome_verdict import OutcomeFetchError, upsert_comment
+        try:
+            cid = upsert_comment(pr, body)
+        except OutcomeFetchError as exc:
+            raise HarnessError("gh", f"outcome verdict post: {exc}") from exc
+        self.record("pr_outcome_verdict", pr=pr, body=body[:8000])
+        return str(cid)
 
     def pr_sticky_verdict(self, pr: int, body: str) -> str:
         """Upsert the Phase 5.5 sticky verdict comment, then read its id back.

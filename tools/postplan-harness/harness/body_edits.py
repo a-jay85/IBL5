@@ -52,6 +52,9 @@ def protected_spans(body: str) -> list[tuple[int, int]] | None:
         if heading is None:
             return None
         spans.append((heading.start(), end_at + len(classify.AFTER_MERGE_END)))
+    outcome = classify.outcome_line_span(body)
+    if outcome is not None:
+        spans.append(outcome)
     for m in _MANUAL_RE.finditer(body):
         following = _NEXT_H2_RE.search(body, m.end())
         spans.append((m.start(), following.start() if following else len(body)))

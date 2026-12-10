@@ -45,6 +45,7 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
                      manual_rows, manual_testing, metafix, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
                      same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import labels
+from harness import outcome_run, outcome_verdict
 from harness import conflict_report
 from harness import armable as _armable_mod
 from harness import sql_equivalence
@@ -75,7 +76,7 @@ from harness.classify import (BACKLOG_REPO,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
                               upsert_hold_notice, upsert_merge_digest,
-                              upsert_residual_phases,
+                              upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes)
 from harness.gate_backtest import upsert_gate_backtest
 from harness import merge_danger
@@ -727,6 +728,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # that follows (strip_change_blocks, gate_backtest) and the
         # single pr_edit_body call are unchanged.
         body = upsert_hold_notice(body, plan.hold_justification)
+        body = upsert_outcome_line(body, plan.outcome_line if plan.found else None)
         # Every pass (idempotent), so a fixer rewrite or an older body is repaired;
         # outside the clearance == "UNKNOWN" branch on purpose.
         body = upsert_after_merge(
@@ -797,9 +799,25 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             os.path.join(_state_dir(out_dir, live, state_dir), outcome_log.LOG_BASENAME),
             pr, cycle_since, log, pipeline="harness")
 
+        outcome_heads: list[str] = []
+
+        def _run_outcome():
+            # A verdict only counts on the head it ran on, so every later push calls this
+            # again before the next arm. An unmoved head skips the repeat bot run.
+            if not (live and pr and worktree and os.path.isdir(worktree)):
+                return
+            head_ = git.head()
+            if outcome_heads[-1:] == [head_]:
+                return
+            outcome_run.runner_step(
+                llm=llm, gh=gh, pr=pr, head=head_, body=gh.pr_body() or body,
+                files=git.conformance_files(), worktree=worktree,
+                show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
+                state_dir=_state_dir(out_dir, live, state_dir), log=log)
+            outcome_heads.append(head_)
+
         def _evaluate_arm(log_suffix=""):
-            # Phases 6.7..6.5 as one re-callable unit: the fix round re-runs it on the new head,
-            # so every arming input is re-read exactly as the first evaluation read it.
+            # Phases 6.7..6.5 as one unit.
             nonlocal sha, bg_ci
             # ---- Phase 6.7: manual-testing execution ----------------------
             # Runs after remediation so the probed tree is the tree that will merge,
@@ -818,6 +836,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log(f"phase6.7: bringup={mt.bringup} rows={len(mt.rows)} "
                     f"ticked={len(mt.ticked)} all_ticked={mt.all_ticked}"
                     + (f" errors={';'.join(mt.errors)}" if mt.errors else ""))
+
+            # ---- Phase 6.7b: outcome bot run (ADR-0336) -------------------
+            # After manual testing, on this pass's head. Arming reads the posted
+            # verdict back from the PR, so a failed run holds.
+            _run_outcome()
 
             # ---- Phase 6.5: arming ----------------------------------------
             # Condition (15): snapshot any checks already in the fail bucket before
@@ -904,6 +927,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 aggregator_required=(gh.aggregator_required(AGGREGATOR_CONTEXT) if live
                                      else bool((fixture or {}).get("aggregator_required", False))),
                 meta_checks_status=_mc_status,
+                # Condition (22): read live from the PR, the same comment PR2's card reads.
+                outcome_state=(outcome_verdict.state_for_pr(pr, git.head()) if live and pr
+                               else (fixture or {}).get("outcome_state", "works")),
                 gate_backtest_status=_gb.status,
                 gate_backtest_reason=_gb.reason,
                 merge_danger_state=_arm_merge_danger_state(_arm_body, worktree,
@@ -1090,6 +1116,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             log(f"phase7 ci(after fix loop): exit={outcome.exit_code} "
                 f"failed={outcome.failed}")
             fix_loop_ran = True
+            _run_outcome()   # before the re-arm: a fix push made the verdict stale
 
         if fix_loop_ran and outcome.exit_code == 0 and pr:
             decision = _rearm_after_ci_fix(
@@ -1106,6 +1133,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
+            _run_outcome()   # a BEHIND rebase is a new head too
 
         # Final arm: only when the slim reviewer passes the current head. A held PR ends
         # SHIPPED_HELD.

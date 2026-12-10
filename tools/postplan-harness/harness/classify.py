@@ -31,6 +31,9 @@ GATE_FIX_BEGIN = "<!-- gate-fix:begin -->"
 GATE_FIX_END = "<!-- gate-fix:end -->"
 PLAN_CHECKS_BEGIN = "<!-- plan-checks:begin -->"
 PLAN_CHECKS_END = "<!-- plan-checks:end -->"
+OUTCOME_LINE_BEGIN = "<!-- outcome-line -->"
+OUTCOME_LINE_END = "<!-- /outcome-line -->"
+OUTCOME_LINE_MARKERS = (OUTCOME_LINE_BEGIN, OUTCOME_LINE_END)
 
 _RUNNER_BLOCKS = (
     (FILES_CHANGED_BEGIN, FILES_CHANGED_END),  # runner-owned
@@ -709,6 +712,40 @@ def manual_confirmation_text(justification: str) -> str:
     """
     decision = decision_paragraphs(justification)
     return decision if decision.strip() else (justification or "")
+
+
+def outcome_line_span(body: str) -> tuple[int, int] | None:
+    """(start, end) of the outcome-line span, markers included, or None."""
+    b = (body or "").find(OUTCOME_LINE_BEGIN)
+    if b == -1:
+        return None
+    e = body.find(OUTCOME_LINE_END, b)
+    if e == -1:
+        return None
+    return b, e + len(OUTCOME_LINE_END)
+
+
+def upsert_outcome_line(body: str, line: str | None) -> str:
+    """Carry the plan's outcome line into the PR body (ADR-0336). Idempotent.
+
+    A present span is replaced; else the span goes in after the first paragraph of the
+    body. A None line adds nothing and removes nothing."""
+    if line is None:
+        return body
+    block = f"{OUTCOME_LINE_BEGIN}\n**Outcome to prove:** {line.strip()}\n{OUTCOME_LINE_END}"
+    body = body or ""
+    span = outcome_line_span(body)
+    if span is not None:
+        return body[:span[0]] + block + body[span[1]:]
+    if not body.strip():
+        return block
+    start = body.find("\n") + 1 if body.startswith("#") else 0
+    while body.startswith("\n", start):
+        start += 1
+    cut = body.find("\n\n", start)
+    if cut == -1:
+        return body.rstrip("\n") + "\n\n" + block + "\n"
+    return body[:cut] + "\n\n" + block + body[cut:]
 
 
 def upsert_hold_notice(body: str, justification: str) -> str:

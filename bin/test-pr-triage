@@ -99,6 +99,15 @@ esac
 STUB
 chmod +x "$TMP/stubs/gh"
 
+# Stub outcome-verdict (condition 22, ADR-0336): `needs` exits OV_NEEDS_RC (default 0),
+# `state` prints OV_STATE (default works) and exits 0 only on works.
+printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$1" in' \
+    '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
+    '  state) echo "${OV_STATE:-works}"; [ "${OV_STATE:-works}" = works ] ;;' \
+    'esac' > "$TMP/stubs/outcome-verdict"
+chmod +x "$TMP/stubs/outcome-verdict"
+
 # Stub merge-line pass: logs "merge-line <args>"; exit code from $FIX/merge-line-rc.
 cat > "$TMP/stubs/merge-line" <<'STUB'
 #!/usr/bin/env bash
@@ -156,7 +165,8 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="$TMP/stubs/outcome-verdict" \
+        OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
 
 # row_bucket <output> <pr-number>  — BUCKET column
@@ -233,11 +243,21 @@ pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --arm
 assert_match  "C4 bucket=ARMABLE"         "^ARMABLE$"                        "$(row_bucket "$OUT" 4)"
 assert_match  "C4 action=arm auto-merge"  "^arm auto-merge$"                 "$(row_action "$OUT" 4)"
-assert_match  "C4 merge call logged"      "^pr merge 4 --squash --auto$"     "$(cat "$FIX/calls.log")"
+assert_match  "C4 merge call logged"      "^pr merge 4 --squash --auto --match-head-commit $(printf '%040d' 4)$"     "$(cat "$FIX/calls.log")"
 assert_match  "C4 armed stdout"           "armed auto-merge on #4"           "$OUT"
 assert_absent "C4 no update-branch"       "update-branch"                    "$(cat "$FIX/calls.log")"
 assert_absent "C4 no merge-line pass"     "^merge-line"                      "$(cat "$FIX/calls.log")"
 assert_status "C4 exit 0"                 0                                  "$ST"
+
+# --- C4b: the same armable PR with no Works outcome verdict is OUTCOME-HELD (ADR-0336) ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+OV_STATE=missing run_triage "$FIX" --arm
+assert_match  "C4b bucket=OUTCOME-HELD"   "^OUTCOME-HELD$"                   "$(row_bucket "$OUT" 4)"
+assert_match  "C4b action names the state" "outcome verdict missing"          "$(row_action "$OUT" 4)"
+assert_absent "C4b never arms"            "pr merge"                         "$(cat "$FIX/calls.log" 2>/dev/null)"
+assert_status "C4b exit 0"                0                                  "$ST"
 
 # --- C5: non-BEHIND report-only (no --arm) ---
 FIX="$(mktemp -d -p "$TMP")"
@@ -256,8 +276,8 @@ checks_json success success success > "$FIX/checks-$(printf '%040d' 7).json"
 run_triage "$FIX" --arm
 assert_match  "C6 bucket=ARMABLE"                 "^ARMABLE$"                                         "$(row_bucket "$OUT" 6)"
 assert_match  "C6 action=arm auto-merge update"   "^arm auto-merge \\(update branch first\\)$"        "$(row_action "$OUT" 6)"
-assert_match  "C6 merge call logged #6"           "^pr merge 6 --squash --auto$"                      "$(cat "$FIX/calls.log")"
-assert_match  "C6 merge call logged #7"           "^pr merge 7 --squash --auto$"                      "$(cat "$FIX/calls.log")"
+assert_match  "C6 merge call logged #6"           "^pr merge 6 --squash --auto --match-head-commit $(printf '%040d' 6)$"                      "$(cat "$FIX/calls.log")"
+assert_match  "C6 merge call logged #7"           "^pr merge 7 --squash --auto --match-head-commit $(printf '%040d' 7)$"                      "$(cat "$FIX/calls.log")"
 assert_absent "C6 no per-PR update-branch"        "update-branch"                                     "$(cat "$FIX/calls.log")"
 assert_match  "C6 merge-line pass logged"         "^merge-line --once --repo a-jay85/IBL5-test$"      "$(cat "$FIX/calls.log")"
 assert_status "C6 exactly one merge-line pass"    1                                                   "$(grep -c '^merge-line' "$FIX/calls.log")"
@@ -343,7 +363,7 @@ echo 1 > "$FIX/merge-line-rc"
 checks_json success success success > "$FIX/checks-$(printf '%040d' 11).json"
 pr_json 11 BEHIND "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --arm
-assert_match  "C11 merge call logged"      "^pr merge 11 --squash --auto$"   "$(cat "$FIX/calls.log")"
+assert_match  "C11 merge call logged"      "^pr merge 11 --squash --auto --match-head-commit $(printf '%040d' 11)$"   "$(cat "$FIX/calls.log")"
 assert_match  "C11 merge-line pass logged" "^merge-line --once"              "$(cat "$FIX/calls.log")"
 assert_match  "C11 MERGE-LINE PASS FAILED" "MERGE-LINE PASS FAILED"          "$OUT"
 assert_status "C11 exit 1"                 1                                 "$ST"
@@ -413,7 +433,7 @@ assert_match  "C16 paused worktree -> PAUSED"       "^PAUSED$"                  
 assert_match  "C16 action names the usage gate"     "none — post-plan paused by usage gate"     "$(row_action "$OUT" 16)"
 assert_absent "C16 --arm never merges the paused PR" "^pr merge 16 "                            "$(cat "$FIX/calls.log")"
 assert_match  "C17 other worktree stays ARMABLE"    "^ARMABLE$"                                 "$(row_bucket "$OUT" 17)"
-assert_match  "C17 the unpaused PR is armed"        "^pr merge 17 --squash --auto$"             "$(cat "$FIX/calls.log")"
+assert_match  "C17 the unpaused PR is armed"        "^pr merge 17 --squash --auto --match-head-commit $(printf '%040d' 17)$"             "$(cat "$FIX/calls.log")"
 assert_status "C16 exit 0"                          0                                           "$ST"
 
 # No marker at all: the PR is ARMABLE again.
@@ -1184,7 +1204,7 @@ held_sticky "$FIX/comments-108.json" "READY" armed
 held_sticky "$FIX/comments-109.json" "READY WITH NOTES" held "(7) plan-auto-merge-hold — plan sets auto_merge: false"
 run_triage "$FIX" --arm
 assert_status "V9 exactly one pr merge call"  1  "$(grep -c '^pr merge' "$FIX/calls.log" || true)"
-assert_match  "V9 the call names A"           '^pr merge 108 --squash --auto$'  "$(cat "$FIX/calls.log")"
+assert_match  "V9 the call names A"           "^pr merge 108 --squash --auto --match-head-commit $(printf '%040d' 108)$"  "$(cat "$FIX/calls.log")"
 assert_match  "V9 B is VERDICT-HELD"          '^VERDICT-HELD$'  "$(row_bucket "$OUT" 109)"
 
 # V10: a held banner with no recorded reason

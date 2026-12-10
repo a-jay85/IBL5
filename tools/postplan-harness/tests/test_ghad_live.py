@@ -28,6 +28,7 @@ case "$1 $2" in
     if [ "$3" = "--json" ] || [ "$4" = "--json" ]; then
       case "$*" in
         *"-q .state"*) echo "MERGED" ;;
+        *"--jq .headRefOid"*) echo "0123456789abcdef0123456789abcdef01234567" ;;
         *"--json comments"*) echo '{"comments":[{"body":"<!-- pr-ready-verdict -->"}]}' ;;
         *) echo '{"number":123,"title":"chore: t","body":"b","headRefOid":"abc","labels":[{"name":"x"}],"state":"OPEN"}' ;;
       esac
@@ -97,7 +98,8 @@ def test_every_mutation_is_allowlisted(shim, tmp_path):
     allowed = ("pr create", "pr edit", "pr comment", "pr merge", "pr view",
                "pr list", "pr diff", "repo view", "api repos/o/r/pulls/123/reviews",
                "api repos/{owner}/{repo}/issues/123/comments",
-               "api --method PATCH repos/{owner}/{repo}/issues/comments/")
+               "api --method PATCH repos/{owner}/{repo}/issues/comments/",
+               "api repos/{owner}/{repo}/pulls/123/files")
     for c in calls(shim):
         assert c.startswith(allowed), f"non-allowlisted gh call: {c}"
     assert {a["action"] for a in gh.actions()} == {

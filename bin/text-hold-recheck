@@ -100,6 +100,17 @@ verdict=$(thr_decide "$EVENT" "$record" "$cur_diff" "$(cat "$work/body.md")" "$f
 
 case "$verdict" in
     ARM*)
+    # Condition (22): never arm a behavior diff without a Works outcome verdict (ADR-0336).
+    oc_json=$(gh pr view "$PR" --json headRefOid) || oc_json='{}'
+    oc_head=$(jq -r '.headRefOid // ""' <<< "$oc_json") || oc_head=""
+    # Paginated REST list (`gh pr view --json files` stops at 100), read after the head.
+    oc_files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" | jq -cs 'add // []') \
+        || oc_files="not-json"
+    oc_state=$(pr_outcome_hold "$PR" "$oc_head" "$oc_files")
+    if [ -n "$oc_state" ]; then
+        summary "NOARM outcome-verdict-${oc_state}"
+        exit 0
+    fi
     [ "$DRY_RUN" = 1 ] && { echo "DRY-RUN $verdict"; exit 0; }
     gh pr merge "$PR" --auto --squash || { echo "text-hold-recheck: arm failed" >&2; exit 1; }
     gh pr comment "$PR" --body "$(thr_cleared_comment "${verdict#ARM cleared=}")"

@@ -150,6 +150,10 @@ EOF
 printf '#!/bin/sh\necho %s\n' "$D" > "$STUB/patch-id"
 printf '#!/bin/sh\ncat "$FAKE_DIFF"\n' > "$STUB/diff"
 chmod +x "$STUB/gh" "$STUB/patch-id" "$STUB/diff"
+# Stub outcome-verdict (ADR-0336): `state` prints OV_STATE (default works).
+printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in' '  needs) shift; [ -z "${OV_NEEDS_LOG:-}" ] || printf "%s\n" "$@" > "$OV_NEEDS_LOG"; exit 0 ;;' \
+    '  state) echo "${OV_STATE:-works}"; [ "${OV_STATE:-works}" = works ] ;;' 'esac' > "$STUB/outcome-verdict"
+chmod +x "$STUB/outcome-verdict"
 
 printf 'diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1,2 @@\n line\n+added\n' > "$TMP/ok.diff"
 printf 'not a diff at all\n' > "$TMP/bad.diff"
@@ -159,7 +163,8 @@ jq -n --arg b "$STICKY_BODY" '[{user:{login:"a-jay85"}, body:$b}]' > "$TMP/stick
 # write_pr_json <autoMergeRequest-json>
 write_pr_json() {
     jq -n --arg b "$BODY_FIXED" --argjson amr "$1" \
-        '{state:"OPEN", isDraft:false, autoMergeRequest:$amr, body:$b, baseRefName:"master", labels:[]}' \
+        '{state:"OPEN", isDraft:false, autoMergeRequest:$amr, body:$b, baseRefName:"master", labels:[],
+          headRefOid:"0123456789abcdef0123456789abcdef01234567", files:[{path:"ibl5/classes/Foo.php"}]}' \
         > "$TMP/pr.json"
 }
 
@@ -172,6 +177,7 @@ run_driver() {
         FAKE_PR_JSON="$TMP/pr.json" FAKE_COMMENTS="$TMP/sticky-comments.json" \
         FAKE_FILES="$TMP/files.json" FAKE_GH_LOG="$TMP/gh.log" FAKE_DIFF="$diff" \
         PR_CYCLE_PATCH_ID_CMD="$STUB/patch-id" THR_DIFF_CMD="${THR_DIFF_CMD_OVERRIDE-$STUB/diff}" \
+        OUTCOME_VERDICT_BIN="$STUB/outcome-verdict" OV_STATE="${OV_STATE:-works}" \
         "$DRIVER" "$@" 2>"$TMP/driver.err") || D_RC=$?
     D_ERR=$(cat "$TMP/driver.err")
 }
@@ -194,11 +200,38 @@ case "$D_ERR" in
     *) fail driver_logs_diff_ids "stderr=[$D_ERR]" ;;
 esac
 
+# Condition (22): a missing outcome verdict blocks the arm (ADR-0336).
+OV_STATE=missing run_driver "$TMP/ok.diff" --pr 4242 --event edited
+if [ "$D_RC" = 0 ] && [ ! -s "$TMP/gh.log" ] \
+    && [ "$D_OUT" = "NOARM outcome-verdict-missing" ]; then
+    pass driver_outcome_missing_never_arms
+else
+    fail driver_outcome_missing_never_arms "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
+fi
+
+cp "$TMP/files.json" "$TMP/files.one-page.json"
+printf '%s' '[{"filename":"ibl5/classes/Late.php","status":"modified"}]' >> "$TMP/files.json"
+OV_NEEDS_LOG="$TMP/needs.log" run_driver "$TMP/ok.diff" --pr 4242 --event edited
+if grep -qx 'bin/foo' "$TMP/needs.log" && grep -qx 'ibl5/classes/Late.php' "$TMP/needs.log"; then
+    pass driver_outcome_reads_every_files_page
+else
+    fail driver_outcome_reads_every_files_page "needs=[$(cat "$TMP/needs.log" 2>/dev/null)] err=[$D_ERR]"
+fi
+cp "$TMP/files.one-page.json" "$TMP/files.json"
+
 run_driver "$TMP/ok.diff" --pr 4242 --event edited --dry-run
 if [ "$D_RC" = 0 ] && [ "$D_OUT" = "DRY-RUN ARM cleared=18:MISSING" ] && [ ! -s "$TMP/gh.log" ]; then
     pass driver_dry_run_never_arms
 else
     fail driver_dry_run_never_arms "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
+fi
+
+# A dry run reports the same outcome refusal as a real run.
+OV_STATE=missing run_driver "$TMP/ok.diff" --pr 4242 --event edited --dry-run
+if [ "$D_RC" = 0 ] && [ "$D_OUT" = "NOARM outcome-verdict-missing" ] && [ ! -s "$TMP/gh.log" ]; then
+    pass driver_dry_run_reports_outcome_hold
+else
+    fail driver_dry_run_reports_outcome_hold "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
 fi
 
 run_driver "$TMP/ok.diff" --pr 4242 --event synchronize

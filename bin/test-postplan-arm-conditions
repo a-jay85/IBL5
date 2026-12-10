@@ -1123,6 +1123,41 @@ if [ -z "$_dangling" ]; then echo "ok: no_dangling_retired_phase_refs"
 else echo "FAIL: no_dangling_retired_phase_refs:"; printf '%s\n' "$_dangling"; FAILED=1; fi
 # --- end skill carries no arming logic ---
 
+# --- condition (22): pr_outcome_hold (ADR-0336) ---
+# A stub outcome-verdict: `needs` exits STUB_NEEDS_RC, `state` prints STUB_STATE and
+# exits 0 only on works. The bin_empty case runs the real bin/outcome-verdict on a
+# docs-only path, so a lost `:-` (empty OUTCOME_VERDICT_BIN runs "") fails it.
+OV_STUB="$BASE_TMP/outcome-verdict-stub"
+printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$1" in' \
+    '  needs) exit "${STUB_NEEDS_RC:-0}" ;;' \
+    '  state) echo "${STUB_STATE:-missing}"; [ "${STUB_STATE:-missing}" = works ] ;;' \
+    'esac' > "$OV_STUB"
+chmod +x "$OV_STUB"
+OC_BEHAVIOR='[{"filename":"ibl5/classes/Foo.php"}]'
+OC_DOCS='[{"filename":"ibl5/docs/foo.md"}]'
+OC_HEAD="0123456789abcdef0123456789abcdef01234567"
+export OUTCOME_VERDICT_BIN="$OV_STUB" STUB_NEEDS_RC=0 STUB_STATE=missing
+expect_out "outcome_hold_missing: behavior diff with no verdict holds as missing" \
+    "missing" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
+STUB_STATE=could-not-check
+expect_out "outcome_hold_could_not_check: Could not check holds" \
+    "could-not-check" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
+STUB_STATE=works
+expect_out "outcome_hold_works_passes: Works on the head prints nothing" \
+    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
+STUB_NEEDS_RC=3 STUB_STATE=missing
+expect_out "outcome_hold_docs_only_passes: needs exit 3 skips the verdict" \
+    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_DOCS"
+STUB_NEEDS_RC=0
+expect_out "outcome_hold_unreadable_files: empty file list holds" \
+    "files-unreadable" pr_outcome_hold 42 "$OC_HEAD" ""
+OUTCOME_VERDICT_BIN=""
+expect_out "outcome_bin_empty_uses_default: empty OUTCOME_VERDICT_BIN falls back to bin/outcome-verdict" \
+    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_DOCS"
+unset OUTCOME_VERDICT_BIN STUB_NEEDS_RC STUB_STATE
+# --- end condition (22) ---
+
 if [ "$FAILED" -eq 0 ]; then
     echo "All post-plan block checks passed."
 else

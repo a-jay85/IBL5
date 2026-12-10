@@ -1183,6 +1183,28 @@ def parse_required_test_methods(content: str) -> list[str]:
     return methods
 
 
+_OUTCOME_HEAD_RE = re.compile(r"^##[ \t]+Outcome[ \t]*$")
+_OUTCOME_LINE_PREFIX = "**Outcome:** "
+
+
+def parse_outcome_line(plan_text: str) -> Optional[str]:
+    """Text after the first `**Outcome:** ` line under `## Outcome`, or None (ADR-0336).
+
+    Fenced blocks are stripped first, so a plan that shows the format inside a fence
+    yields no phantom outcome line."""
+    in_section = False
+    for line in _strip_fenced(plan_text or ""):
+        if _OUTCOME_HEAD_RE.match(line):
+            in_section = True
+            continue
+        if in_section and re.match(r"^#{1,2}[ \t]", line):
+            break
+        if in_section and line.startswith(_OUTCOME_LINE_PREFIX):
+            text = line[len(_OUTCOME_LINE_PREFIX):].strip()
+            return text or None
+    return None
+
+
 def parse_hold_justification(content: str) -> str:
     """Prose body of `## Automouse Hold Justification`, or "" when absent.
 
@@ -1408,5 +1430,6 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
     if info.has_reuse:
         info.reuse_section = _section(content, r"Reuse[^#\n]*")[:2000]
     info.hold_justification = parse_hold_justification(content)
+    info.outcome_line = parse_outcome_line(content)
     info.no_adr_markers = parse_no_adr_markers(content)
     return info

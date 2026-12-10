@@ -55,6 +55,15 @@ final class PrTriageCliTest extends TestCase
 
         $this->writeGhShim(0);
 
+        // Outcome-verdict stub (condition 22, ADR-0336): every behavior diff needs a
+        // verdict, and every head carries a Works verdict, so these tests keep
+        // exercising the other arming conditions. Mirrors bin/test-pr-triage.
+        file_put_contents(
+            $this->shimDir . '/outcome-verdict',
+            "#!/bin/bash\ncase \"\$1\" in\n  needs) exit 0 ;;\n  state) echo works; exit 0 ;;\nesac\nexit 1\n"
+        );
+        chmod($this->shimDir . '/outcome-verdict', 0755);
+
         // Standard check-run fixtures shared across tests.
         $this->writeCheckRuns('shaGREEN', [
             $this->checkRun('Tests and Analysis', 'completed', 'success'),
@@ -342,7 +351,8 @@ final class PrTriageCliTest extends TestCase
             . ' PRS=' . escapeshellarg($this->tmpDir . '/prs.json')
             . ' CRDIR=' . escapeshellarg($this->crDir)
             . ' CONTEXTS=' . escapeshellarg($this->contextsFixture)
-            . ' MERGELOG=' . escapeshellarg($this->mergeLog);
+            . ' MERGELOG=' . escapeshellarg($this->mergeLog)
+            . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict');
 
         $argStr = '';
         foreach ($args as $arg) {

@@ -1,0 +1,147 @@
+"""Outcome bot run: every failure is Could not check, and only a clean Works reply posts Works."""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness import classify, outcome_run, outcome_verdict
+from harness.adapters.llm import FixtureLlm
+from harness.state import UsageLedger
+
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+BEHAVIOR = ["ibl5/classes/Trade/TradeService.php"]
+LINE = "A GM opens the trade page and sees the cap figure for their team."
+
+
+class FakeGh:
+    def __init__(self):
+        self.posts = []
+
+    def pr_outcome_verdict(self, pr, body):
+        self.posts.append((pr, body))
+        return "1"
+
+
+def _body(line=LINE):
+    return classify.upsert_outcome_line("## Summary\n\nDoes a thing.\n", line)
+
+
+def _git_wt(tmp_path):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    subprocess.run(["git", "init", "-q", str(wt)], check=True)
+    return str(wt)
+
+
+def _run(tmp_path, canned=None, *, files=BEHAVIOR, body=None, stack_up=True, llm=None):
+    gh = FakeGh()
+    llm = llm or FixtureLlm(UsageLedger(), canned or {})
+    res = outcome_run.run(llm=llm, gh=gh, pr=7, head=HEAD, slug="wt", body=_body() if body is None else body,
+                          changed_files=files, stack_up=stack_up,
+                          out_path=str(tmp_path / "out" / "verdict.md"), worktree=_git_wt(tmp_path))
+    return res, gh, llm
+
+
+def _reply(**kw):
+    base = {"verdict": "works", "reason": "", "saw": "cap figure 12.3M", "partial": False}
+    base.update(kw)
+    return json.dumps(base)
+
+
+def _state(gh):
+    (pr, body), = gh.posts
+    return outcome_verdict.state_from_comments(
+        [{"body": body, "author_association": "OWNER"}], HEAD)
+
+
+def test_docs_only_diff_posts_nothing(tmp_path):
+    res, gh, llm = _run(tmp_path, {}, files=["ibl5/docs/a.md"])
+    assert res.verdict == "skipped"
+    assert gh.posts == [] and llm.tooled_argvs == []
+
+
+def test_missing_line_could_not_check(tmp_path):
+    res, gh, _ = _run(tmp_path, {}, body="## Summary\n\nno line\n")
+    assert res.verdict == "Could not check" and "no outcome line" in res.reason
+    assert _state(gh) == "could-not-check"
+
+
+def test_jsb_outcome_could_not_check(tmp_path):
+    res, gh, llm = _run(tmp_path, {}, body=_body("Sim a day in JSB and the box score shows X."))
+    assert res.verdict == "Could not check" and "no JSB runner yet" in res.reason
+    assert llm.tooled_argvs == []
+
+
+def test_stack_down_could_not_check(tmp_path):
+    res, gh, llm = _run(tmp_path, {}, stack_up=False)
+    assert res.verdict == "Could not check" and "stack not running" in res.reason
+    assert llm.tooled_argvs == []
+
+
+def test_works_reply_posts_works(tmp_path):
+    res, gh, _ = _run(tmp_path, {"outcome-run": _reply()})
+    assert res.verdict == "Works"
+    assert _state(gh) == "works"
+
+
+def test_envelope_reply_unwrapped(tmp_path):
+    raw = json.dumps({"result": json.loads(_reply(verdict="broken", reason="cap shows 0"))})
+    res, gh, _ = _run(tmp_path, {"outcome-run": raw})
+    assert res.verdict == "Broken" and res.reason == "cap shows 0"
+    assert _state(gh) == "broken"
+
+
+@pytest.mark.parametrize("raw", ["not json at all", json.dumps(["works"]),
+                                 json.dumps({"verdict": "works"}),
+                                 _reply(verdict="maybe")])
+def test_garbage_reply_could_not_check(tmp_path, raw):
+    res, gh, _ = _run(tmp_path, {"outcome-run": raw})
+    assert res.verdict == "Could not check"
+    assert _state(gh) == "could-not-check"
+
+
+def test_partial_reply_never_works(tmp_path):
+    res, gh, _ = _run(tmp_path, {"outcome-run": _reply(partial=True, reason="page 1 only")})
+    assert res.verdict == "Could not check"
+    assert _state(gh) != "works"
+
+
+def test_timeout_could_not_check(tmp_path):
+    canned = {"outcome-run": {"raise": {"kind": "llm-tooled",
+                                        "detail": "tooled call exceeded 900s wall clock"}}}
+    res, gh, _ = _run(tmp_path, canned)
+    assert res.verdict == "Could not check" and "timed out after 15 min" in res.reason
+
+
+def test_bot_tools_allow_only_read_and_curl(tmp_path):
+    _, _, llm = _run(tmp_path, {"outcome-run": _reply()})
+    (purpose, argv), = llm.tooled_argvs
+    assert purpose == "outcome-run"
+    assert argv[argv.index("--tools") + 1] == "Read,Bash"
+    assert argv[argv.index("--allowedTools") + 1] == "Read,Bash(curl:*)"
+    denied = argv[argv.index("--disallowedTools") + 1].split(",")
+    assert "Bash(gh:*)" in denied and "Bash(git:*)" in denied
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+
+
+def test_comment_carries_run_head(tmp_path):
+    res, gh, _ = _run(tmp_path, {"outcome-run": _reply()})
+    parsed = outcome_verdict.parse_comment(gh.posts[0][1])
+    assert parsed is not None and parsed.head == HEAD
+    other = "f" * 40
+    assert outcome_verdict.state_from_comments(
+        [{"body": gh.posts[0][1], "author_association": "OWNER"}], other) == "stale"
+    assert (tmp_path / "out" / "verdict.md").read_text() == gh.posts[0][1]
+
+
+def test_worktree_change_could_not_check(tmp_path):
+    class DirtyLlm(FixtureLlm):
+        def call_tooled(self, purpose, model, prompt, *, cwd, **kw):
+            open(os.path.join(cwd, "new.txt"), "w").write("x")
+            return _reply()
+    res, gh, _ = _run(tmp_path, llm=DirtyLlm(UsageLedger(), {}))
+    assert res.verdict == "Could not check" and "changed the worktree" in res.reason

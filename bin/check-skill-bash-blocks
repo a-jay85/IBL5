@@ -100,7 +100,7 @@ BASELINE = """\
 .claude/skills/plan-prompt/SKILL.md	V	f3	1
 .claude/skills/plan/_architect-contract.md	V	DRAFT	1
 .claude/skills/post-plan/_pr-body-claims.md	S	git rev-parse	2
-.claude/skills/pr-burndown/SKILL.md	V	D	2
+.claude/skills/pr-burndown/SKILL.md	V	D	1
 .claude/skills/pr-review/SKILL.md	S	git rev-parse	1
 .claude/skills/pr-review/SKILL.md	V	PR_NUMBER	2
 .claude/skills/pr-review/SKILL.md	V	findings_file	1

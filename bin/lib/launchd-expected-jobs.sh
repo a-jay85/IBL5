@@ -37,7 +37,8 @@ com.ibl5.wt-sync standard'
 
 # One-shot runner label prefixes (bin/plan-now, bin/pr-review-now,
 # bin/docfix-run, bin/post-plan-now, bin/pr-cycle, bin/post-plan-fail-dm,
-# bin/post-plan-fleet, bin/finding-class-scan --verify-schedule).
+# bin/post-plan-fleet, bin/finding-class-scan --verify-schedule,
+# bin/pr-refire-after-job and its --launch).
 # Never alerted on; a leftover plist is reported as stale only. All of them but
 # finding-class-scan launch through ljob_submit and write no plist, so a hit
 # under their prefixes is a leak.
@@ -49,7 +50,8 @@ com.ibl5.postplan-faildm-
 com.ibl5.postplan-now-
 com.ibl5.finding-class-scan-verify-
 com.ibl5.post-plan-fleet-
-com.ibl5.prburndown-job-'
+com.ibl5.prburndown-job-
+com.ibl5.pr-refire-'
 
 # Prefixes launched through ljob_submit (no plist). A loaded label under one of
 # these whose PID column is "-" is reported as idle-oneshot. Units that convert
@@ -61,7 +63,8 @@ com.ibl5.pr-cycle-
 com.ibl5.postplan-faildm-
 com.ibl5.pr-review-now-
 com.ibl5.post-plan-fleet-
-com.ibl5.prburndown-job-'
+com.ibl5.prburndown-job-
+com.ibl5.pr-refire-'
 
 # Labels a setup script installs that the health check deliberately does NOT
 # expect. One record per line: "<label> <reason>". bin/test-launchd-sched

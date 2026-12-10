@@ -525,6 +525,20 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# refire-idle-oneshot: idle pr-refire waiter label → INFO idle-oneshot, exit 0
+# ---------------------------------------------------------------------------
+healthy_fixture refire-idle-oneshot
+printf -- '-\t0\tcom.ibl5.pr-refire-1901-1700000000\n' >> "$CASE/launchctl.out"
+run_checker
+if [ "$RC" -eq 0 ] \
+    && grep -q 'INFO.*idle-oneshot:com.ibl5.pr-refire-1901-1700000000' <<< "$OUT" \
+    && ! grep -q '^FAIL: ' <<< "$OUT"; then
+    ok refire-idle-oneshot
+else
+    fail refire-idle-oneshot "rc=$RC out=$(printf '%s' "$OUT")"
+fi
+
+# ---------------------------------------------------------------------------
 # fleet-stale-oneshot: leftover post-plan-fleet plist, label absent → INFO stale-oneshot, exit 0
 # ---------------------------------------------------------------------------
 healthy_fixture fleet-stale-oneshot

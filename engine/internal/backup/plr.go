@@ -130,6 +130,9 @@ const (
 	offPFDepth       = 135 // width 1
 	offCDepth        = 136 // width 1
 	offCanPlayInGame = 137 // width 1
+	// offMatchupRating is record +0x210, the ball handler's rating in the
+	// matchup quality calculator (FUN_004e3860). JSB reads 0 as 50.
+	offMatchupRating = 138 // width 2
 
 	// Attributes.
 	offTalent      = 268 // width 2
@@ -141,6 +144,9 @@ const (
 	// Confidence matched the pl-0007 capture's +0x14 on all 167 players. Every
 	// local .plr row reads "1000" at 546-549 and every capture record reads 100
 	// at +0x18, so width 3 fits; no row yet shows where the field ends.
+	// offExp is record +0x700, years of experience. FUN_004cfa50 multiplies it
+	// by intangibles in the per-game teammate-term factor.
+	offExp          = 286 // width 2
 	offConfidence   = 544 // width 2
 	offConditioning = 546 // width 3
 
@@ -207,10 +213,12 @@ type PlrPlayer struct {
 	RecordIndex int
 
 	Clutch        int
+	MatchupRating int // +0x210, matchup quality rating
 	Consistency   int
 	Talent        int
 	Skill         int
 	Intangibles   int
+	Exp           int // +0x700, years of experience
 	CanPlayInGame int
 
 	PGDepth int
@@ -329,6 +337,8 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 			{&p.Clutch, offClutch, 2}, {&p.Consistency, offConsistency, 2},
 			{&p.Talent, offTalent, 2}, {&p.Skill, offSkill, 2}, {&p.Intangibles, offIntangibles, 2},
 			{&p.CanPlayInGame, offCanPlayInGame, 1},
+			{&p.MatchupRating, offMatchupRating, 2},
+			{&p.Exp, offExp, 2},
 			{&p.PGDepth, offPGDepth, 1}, {&p.SGDepth, offSGDepth, 1}, {&p.SFDepth, offSFDepth, 1},
 			{&p.PFDepth, offPFDepth, 1}, {&p.CDepth, offCDepth, 1},
 			{&p.RealLifeGP, offRealLifeGP, 4},

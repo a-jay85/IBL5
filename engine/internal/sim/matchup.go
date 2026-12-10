@@ -102,7 +102,8 @@ func (gs *gameState) usageAdjustFor(bh onCourt, offense, defense *teamState) (ph
 // (acc), the Phase 1 rating term (normalized), and the result
 // (acc + phase4 − normalized) × 0.2.
 //
-//   - Phase 1: the ball handler's composite (FGP, 50 when zero) × 0.2 − 9.9.
+//   - Phase 1: the ball handler's matchup rating (+0x210) × 0.2 − 9.9. A bundle
+//     without that rating falls back to FGP, then to JSB's default of 50.
 //   - Phase 2: fatigue = (energy × 1/30 + 100) × 0.01, capped at 1.0. Energy below
 //     0 is not clamped, unlike fatigueFactor.
 //   - Phase 3: walk lineup in order. Skip the ball handler himself (by PID). The
@@ -114,7 +115,10 @@ func (gs *gameState) usageAdjustFor(bh onCourt, offense, defense *teamState) (ph
 // Each product is rounded on its own so no platform fuses it with the add that
 // follows; capture pl-0016 pins the unfused result bit for bit.
 func matchupQualityParts(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, phase4 float64) (acc, normalized, result float64) {
-	composite := bh.FGP
+	composite := bh.MatchupRating
+	if composite <= 0 {
+		composite = bh.FGP
+	}
 	if composite <= 0 {
 		composite = 50
 	}

@@ -91,6 +91,47 @@ func newEngineInit() engineInit {
 	}
 }
 
+// The teammate-term factor's per-point scale (FUN_004cfa50 at 0x4d1862 and
+// 0x4d1873): 1/6000, or 0.00025 in the playoffs.
+const (
+	teammateTermScale        = 0.00016666666666666666
+	teammateTermScalePlayoff = 0.00025
+)
+
+// teammateTermFactors ports FUN_004cfa50's per-game factor on every player's
+// NonMatchedTerm. Each team sums Exp × Intangibles over its game roster. The
+// gap times the scale, halved, is added to 1 for team a and taken from 1 for
+// team b, so the more seasoned team's good terms grow and bad ones too.
+func teammateTermFactors(a, b []bundle.Player, gt bundle.GameType) (fa, fb float64) {
+	sum := func(ps []bundle.Player) (s float64) {
+		for _, p := range ps {
+			s += float64(p.Exp * p.Intangibles)
+		}
+		return s
+	}
+	scale := teammateTermScale
+	if isPlayoff(gt) {
+		scale = teammateTermScalePlayoff
+	}
+	x := float64((sum(a)-sum(b))*scale) * 0.5
+	return x + 1.0, 1.0 - x
+}
+
+// scaleTeammateTerms multiplies the team's NonMatchedTerm values by f in every
+// copy of its players the game loop reads.
+func (t *teamState) scaleTeammateTerms(f float64) {
+	for i := range t.players {
+		t.players[i].NonMatchedTerm *= f
+	}
+	for i := range t.roster {
+		t.roster[i].NonMatchedTerm *= f
+	}
+	for pid, p := range t.playerByPID {
+		p.NonMatchedTerm *= f
+		t.playerByPID[pid] = p
+	}
+}
+
 // isPlayoff reports whether the game type is a playoff game (the only type that
 // triggers the net×1.25 amplifier and the fast-break special_sub).
 func isPlayoff(gt bundle.GameType) bool { return gt == bundle.GameTypePlayoff }

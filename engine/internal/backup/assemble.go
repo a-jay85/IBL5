@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -200,7 +201,7 @@ type nonMatchedLeagueParams struct {
 	TwoPA48 float64 // p2:  league 2PA/48 (Σ(FGA−3PA)/ΣMIN×48)
 	FTA48   float64 // p3:  league FTA/48
 	TPA48   float64 // p4:  league 3PA/48
-	Prod48  float64 // p5:  league production-composite/48 (FUN_0043bef0 mode 2)
+	Prod48  float64 // p5:  production-composite/48 of every team's first eight roster slots
 	ORB48   float64 // p6:  league ORB/48
 	DRB48   float64 // p7:  league DRB/48 (Σ(REB−ORB))
 	AST48   float64 // p8:  league AST/48
@@ -229,27 +230,38 @@ func productionComposite(p PlrPlayer) float64 {
 	return shoot*1.5 + floor*0.75
 }
 
+// prodBankSlots is how many roster slots per team feed p5 (cmp ecx, 8 at
+// 0x4396a7). teamSlots is a team's share of the .plr, and lastRosterSlot the
+// last slot the loop visits.
+const (
+	prodBankSlots  = 8
+	teamSlots      = 30
+	lastRosterSlot = 960
+)
+
 // computeLeagueNonMatchedParams accumulates the ten-param bank over the raw
-// .plr records. Population: RecordIndex ≤ leagueShotBaselineMaxRecordIndex
-// ONLY — deliberately NO name gate and NO MIN>2×GP gate, because the bank's
-// accumulation loop (0x4397d5, outer stride 0xE28 over records 1-960) is
-// ungated; empty records contribute zero to every sum, so the ratio is
-// unchanged by including them. This population differs from
-// computeLeagueShotBaseline's gated one — both are faithful to their own
-// binary loops. Returns the zero value when ΣMIN ≤ 0 (per-player terms then
-// stay 0 via the RealLifeMIN gate in computeNonMatchedTerm).
+// .plr records. Nine params use the j18Eligible population (the name and
+// MIN > 2×GP gate at 0x439773-0x4397cb). p5 is a different cell, bank +0x5d0:
+// it sums before that gate, and only the first eight roster slots of each
+// team. An empty slot's record carries one minute and no name, and the parser
+// drops it, so each missing slot adds a minute back. Returns the zero value when ΣMIN ≤ 0.
 func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
-	var sumMIN, sum2PA, sumFTA, sum3PA, sumProd float64
+	var sumMIN, sum2PA, sumFTA, sum3PA, sumProd, prodMIN float64
 	var sumORB, sumDRB, sumAST, sumSTL, sumTOV, sumBLK float64
+	emptySlots := lastRosterSlot / teamSlots * prodBankSlots
 	for _, p := range players {
-		if p.RecordIndex > leagueShotBaselineMaxRecordIndex {
+		if s := p.Ordinal - 1; s >= 0 && s < lastRosterSlot && s%teamSlots < prodBankSlots {
+			sumProd += productionComposite(p)
+			prodMIN += float64(p.RealLifeMIN)
+			emptySlots--
+		}
+		if !j18Eligible(p) {
 			continue
 		}
 		sumMIN += float64(p.RealLifeMIN)
 		sum2PA += float64(p.RealLifeFGA - p.RealLife3GA)
 		sumFTA += float64(p.RealLifeFTA)
 		sum3PA += float64(p.RealLife3GA)
-		sumProd += productionComposite(p)
 		sumORB += float64(p.RealLifeORB)
 		sumDRB += float64(p.RealLifeREB - p.RealLifeORB)
 		sumAST += float64(p.RealLifeAST)
@@ -261,11 +273,12 @@ func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
 		return nonMatchedLeagueParams{}
 	}
 	per48 := func(sum float64) float64 { return sum / sumMIN * 48.0 }
+	prod48 := sumProd / (prodMIN + float64(max(emptySlots, 0))) * 48.0
 	return nonMatchedLeagueParams{
 		TwoPA48: per48(sum2PA),
 		FTA48:   per48(sumFTA),
 		TPA48:   per48(sum3PA),
-		Prod48:  per48(sumProd),
+		Prod48:  prod48,
 		ORB48:   per48(sumORB),
 		DRB48:   per48(sumDRB),
 		AST48:   per48(sumAST),
@@ -275,9 +288,12 @@ func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
 	}
 }
 
-// computeNonMatchedTerm is the faithful FUN_00561c00 port: the static
-// per-depth-chart +0x350 NON-MATCHED matchupQuality term (store: fstpl
-// 0x350(%ecx) at 0x561e5f). Shape: (A48 − p5) − B + C where A48 is the
+// computeNonMatchedTerm ports the +0x350 NON-MATCHED matchupQuality term as
+// FUN_004cfa50 bakes it before each game (0x4d3559-0x4d3eab): FUN_00561c00's
+// formula, then the Confidence projection factor (see projectionFactor) when
+// the term is above 0, or 2 − f otherwise. The per-game home/away factor that
+// JSB multiplies in last is applied by the sim (teammateTermFactors). All 67
+// players of capture pl-0016 match. Shape: (A48 − p5) − B + C where A48 is the
 // player's own production composite per 48, p5 the league's, B the same
 // composite rebuilt from the player's per-48 rates with shooting replaced by
 // pct × league-volume products, and C the league counting-stat composite that
@@ -335,7 +351,12 @@ func computeNonMatchedTerm(p PlrPlayer, lp nonMatchedLeagueParams) float64 {
 	c := 0.8*lp.AST48 + (2.0/3.0)*lp.ORB48 + (1.0/3.0)*lp.DRB48 +
 		lp.STL48 - lp.TOV48 + lp.BLK48
 
-	return (a48 - lp.Prod48) - b + c
+	v := (a48 - lp.Prod48) - b + c
+	f := projectionFactor(p.Confidence, p.Conditioning)
+	if v > 0 {
+		return v * f
+	}
+	return v * (2.0 - f)
 }
 
 // computeLeagueAST48ByPos assembles the league AST-per-48-min rate per lineup
@@ -737,20 +758,21 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		DD8:         dd8,
 		DF0:         df0,
 		DefAST48:    defAST48,
-		// The +0x350 NON-MATCHED matchupQuality term, live as of J25: the full
-		// FUN_00561c00 port (computeNonMatchedTerm) fed by the ten-param league
-		// bank (computeLeagueNonMatchedParams) — provenance in
-		// re-artifacts/jsb-J25-nonmatched-0x350-20260718.md. Zero for players
-		// with no real-life minutes, matching the binary's MIN gate.
+		// The +0x350 NON-MATCHED matchupQuality term (computeNonMatchedTerm), fed
+		// by the ten-param league bank. Zero for players with no real-life
+		// minutes, matching the binary's MIN gate.
 		NonMatchedTerm: computeNonMatchedTerm(p, nmParams),
 
-		Age:         p.Age,
-		Clutch:      p.Clutch,
-		Consistency: p.Consistency,
-		Talent:      p.Talent,
-		Skill:       p.Skill,
-		Intangibles: p.Intangibles,
-		Peak:        p.Peak,
+		Age:    p.Age,
+		Clutch: p.Clutch,
+		// JSB sets a zero rating to 50 before it reads it (FUN_004e3860).
+		MatchupRating: cmp.Or(p.MatchupRating, 50),
+		Consistency:   p.Consistency,
+		Talent:        p.Talent,
+		Skill:         p.Skill,
+		Intangibles:   p.Intangibles,
+		Exp:           p.Exp,
+		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the
 		// per-game formula from real-life MIN and GP (tipoff.go). Box seeding and
 		// the halftime reset read it. Bench recovery has no ceiling.

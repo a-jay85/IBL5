@@ -697,12 +697,14 @@ func TestNonMatchedTerm_MinGate_Zero(t *testing.T) {
 // league (the player IS the league, so the ten params come from its own
 // totals). Worked by hand from the J25 formula — NOT by re-running the code:
 // M=1000 → p2=31.2 p3=9.6 p4=7.2 p6=4.8 p7=9.6 p8=12 p9=3.84 p10=5.76
-// p11=1.92; Prod=612.5 → p5=29.4; A_num=575 → A48=27.6; B=14.8; C=16.0;
-// term = (27.6−29.4) − 14.8 + 16.0 = −0.6. Locks the +C sign (a −C
-// misread yields −32.6) and the full A/B/C shape.
+// p11=1.92; Prod=612.5 over 1000 MIN + 255 empty first-eight slots →
+// p5=23.426294820717132; A_num=575 → A48=27.6; B=14.8; C=16.0;
+// term = (27.6−p5) − 14.8 + 16.0 = 5.373705179282868. Locks the +C sign (a −C
+// misread flips it negative) and the full A/B/C shape.
 func TestNonMatchedTerm_Computed(t *testing.T) {
 	pl := PlrPlayer{
-		RecordIndex: 1, Name: "NM Fixture",
+		Ordinal: 1, RecordIndex: 1, Name: "NM Fixture",
+		Confidence: 5, Conditioning: 100, // projection factor 1.0
 		RealLifeGP: 50, RealLifeMIN: 1000,
 		RealLifeFGM: 400, RealLifeFGA: 800,
 		RealLifeFTM: 150, RealLifeFTA: 200,
@@ -712,11 +714,19 @@ func TestNonMatchedTerm_Computed(t *testing.T) {
 		RealLifeTVR: 120, RealLifeBLK: 40,
 	}
 	lp := computeLeagueNonMatchedParams([]PlrPlayer{pl})
-	if math.Abs(lp.Prod48-29.4) > 1e-9 || math.Abs(lp.TwoPA48-31.2) > 1e-9 {
-		t.Fatalf("league params: Prod48 = %v (want 29.4), TwoPA48 = %v (want 31.2)", lp.Prod48, lp.TwoPA48)
+	if math.Abs(lp.Prod48-29400.0/1255) > 1e-9 || math.Abs(lp.TwoPA48-31.2) > 1e-9 {
+		t.Fatalf("league params: Prod48 = %v (want 23.4263), TwoPA48 = %v (want 31.2)", lp.Prod48, lp.TwoPA48)
 	}
-	if got, want := computeNonMatchedTerm(pl, lp), -0.6; math.Abs(got-want) > 1e-9 {
+	if got, want := computeNonMatchedTerm(pl, lp), 28.8-29400.0/1255; math.Abs(got-want) > 1e-9 {
 		t.Errorf("NonMatchedTerm = %v, want %v", got, want)
+	}
+
+	// p5 reads only each team's first eight slots; the other nine ignore the slot.
+	bench := pl
+	bench.Ordinal = 9
+	bench.RealLifeFGM = 700
+	if got := computeLeagueNonMatchedParams([]PlrPlayer{pl, bench}).Prod48; math.Abs(got-29400.0/1255) > 1e-9 {
+		t.Errorf("slot 9 leaked into Prod48: %v", got)
 	}
 
 	// Records beyond the 1-960 scan never feed the param bank.
@@ -979,5 +989,26 @@ func TestComputeLeaguePosTwoPtPct(t *testing.T) {
 	}
 	if empty := computeLeaguePosTwoPtPct(nil); empty != ([6]float64{}) {
 		t.Errorf("empty population = %v, want all zero", empty)
+	}
+}
+
+// TestNonMatchedTerm_ConfidenceScale: the projection factor f grows a positive
+// term and shrinks a negative one when the player is confident, and the reverse
+// when he is not.
+func TestNonMatchedTerm_ConfidenceScale(t *testing.T) {
+	pl := PlrPlayer{RealLifeMIN: 1000, RealLifeAST: 250}
+	even, hot := pl, pl
+	even.Confidence, even.Conditioning = 5, 100 // f = 1.0
+	hot.Confidence, hot.Conditioning = 9, 100   // f = 1.02
+	for _, prod := range []float64{-5, 50} {
+		lp := nonMatchedLeagueParams{Prod48: prod}
+		base, got := computeNonMatchedTerm(even, lp), computeNonMatchedTerm(hot, lp)
+		f := 1.02
+		if base < 0 {
+			f = 0.98
+		}
+		if math.Abs(got-base*f) > 1e-9 {
+			t.Errorf("Prod48 %v: term = %v, want %v × %v", prod, got, base, f)
+		}
 	}
 }

@@ -37,13 +37,19 @@ type projectedLine struct {
 	TOV, PF       int
 }
 
+// projectionFactor is FUN_004cfa50's Confidence scale,
+// ((Confidence + 95)·0.01 + conditioning·0.01)·0.5.
+func projectionFactor(confidence, conditioning int) float64 {
+	f := float64(float64(float64(confidence)+95.0)*0.01) + float64(float64(conditioning)*0.01)
+	return f * 0.5
+}
+
 // projectSeasonLine scales the made shots and box counts by
 // f = ((Confidence + 95)·0.01 + conditioning·0.01)·0.5 and the two negative
 // counts (TOV, PF) by 2 − f, truncating each product (__ftol). A Confidence of 5
 // with conditioning 100 gives f = 1.0, which keeps the line as is.
 func projectSeasonLine(l seasonLine) projectedLine {
-	f := float64(float64(float64(l.Confidence)+95.0)*0.01) + float64(float64(l.Conditioning)*0.01)
-	f *= 0.5
+	f := projectionFactor(l.Confidence, l.Conditioning)
 	g := 2.0 - f
 	return projectedLine{
 		FGM: int(float64(l.FGM) * f),

@@ -71,6 +71,10 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	visitor.reboundRates = hasLeagueReboundRates(b)
 	home.reboundRates = visitor.reboundRates
 
+	fv, fh := teammateTermFactors(visitor.roster, home.roster, g.GameType)
+	visitor.scaleTeammateTerms(fv)
+	home.scaleTeammateTerms(fh)
+
 	gs := &gameState{rng: r, gameType: g.GameType, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
 	// The L1 gate-1 baseline is league-constant, so resolve it ONCE per game. The live
 	// faithful ORB roll (gs.orebProb) reads gs.gateBaseline on EVERY run (ADR-0058), so

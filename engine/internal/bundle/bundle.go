@@ -208,23 +208,29 @@ type Player struct {
 	// defQ/offQ (teamquality.go). Zero MINUTES → AST-rating stand-in fallback
 	// (RealLifeMIN==0 guard), identical to the RealLifeSTL/RealLifeTVR pattern.
 	DefAST48 float64 `json:"def_ast48"`
-	// NonMatchedTerm is the static per-depth-chart Phase 3 NON-MATCHED term
-	// (RE artifact §5, +0x350), computed once per player at bundle-build time
-	// from record doubles params 2-11 (assemble.go). Written by the port of
-	// FUN_00561c00; consumed by matchupQuality's non-matched accumulation.
+	// NonMatchedTerm is the Phase 3 NON-MATCHED term (+0x350) as FUN_004cfa50
+	// bakes it for each game, before that game's home/away factor (assemble.go).
+	// The sim scales it by the factor (teammateTermFactors).
 	// Precedent: DE8 is likewise a build-time derived float, not a raw column.
 	NonMatchedTerm float64 `json:"non_matched_term"`
 
 	// Attributes.
 	Age int `json:"age"`
 	// Stamina is JSB's tip-off energy (+0xDFC) from backup.tipoffEnergy; box seeding and restoreFull read it.
-	Stamina     int `json:"stamina"`
-	Clutch      int `json:"clutch"`
-	Consistency int `json:"consistency"`
-	Talent      int `json:"talent"`
-	Skill       int `json:"skill"`
-	Intangibles int `json:"intangibles"`
-	Peak        int `json:"peak"`
+	Stamina int `json:"stamina"`
+	Clutch  int `json:"clutch"`
+	// MatchupRating is the ball handler's rating in the matchup quality
+	// calculator (JSB record +0x210, .plr offset 138). Zero means the bundle
+	// carries none, and the engine falls back to FGP.
+	MatchupRating int `json:"matchup_rating,omitempty"`
+	Consistency   int `json:"consistency"`
+	Talent        int `json:"talent"`
+	Skill         int `json:"skill"`
+	Intangibles   int `json:"intangibles"`
+	// Exp is years of experience (JSB record +0x700). The sim's per-game
+	// teammate-term factor weighs it by Intangibles.
+	Exp  int `json:"exp,omitempty"`
+	Peak int `json:"peak"`
 
 	// Depth-chart settings.
 	DCMinutes       int `json:"dc_minutes"`

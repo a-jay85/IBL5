@@ -214,6 +214,56 @@ func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	}
 }
 
+// replayFixtureGame replays the fixture's first game on values and returns the
+// outcome, failing when the game runs out of values.
+func replayFixtureGame(t *testing.T, values []int) gameOut {
+	t.Helper()
+	b := loadBundle(t)
+	out, err := replayGame(b, b.Schedule[0], values)
+	if err != nil {
+		t.Fatalf("replayGame: %v", err)
+	}
+	return out
+}
+
+func TestReplayGameEndsWithPostGamePass(t *testing.T) {
+	values := withStartPass(rawValues(11, 200000))
+	out := replayFixtureGame(t, values)
+	if out.Exhausted != nil {
+		t.Fatalf("game exhausted with %d values", len(values))
+	}
+	first := len(out.Draws) - sim.PostGamePassDraws
+	for i, d := range out.Draws {
+		if i < first {
+			if d.Caller == "sim.postGameTeamAmount" {
+				t.Fatalf("draw %d is a post-game draw, want only the last %d", i, sim.PostGamePassDraws)
+			}
+			continue
+		}
+		if d.Caller != "sim.postGameTeamAmount" || d.API != "raw" || d.Value != values[i] {
+			t.Fatalf("draw %d = %+v, want a raw post-game draw with value %d", i, d, values[i])
+		}
+	}
+}
+
+func TestReplayGameExhaustsInsidePostGamePass(t *testing.T) {
+	values := withStartPass(rawValues(11, 200000))
+	full := replayFixtureGame(t, values)
+
+	exact := replayFixtureGame(t, values[:len(full.Draws)])
+	if exact.Exhausted != nil || exact.Result == nil {
+		t.Fatalf("a list of exactly the game's %d draws exhausted the game", len(full.Draws))
+	}
+
+	short := replayFixtureGame(t, values[:len(full.Draws)-1])
+	if short.Exhausted == nil || short.Result != nil {
+		t.Fatalf("want an exhausted game one value short, got %+v", short.Exhausted)
+	}
+	if short.Exhausted.Caller != "sim.postGameTeamAmount" {
+		t.Errorf("exhaustion caller = %q, want sim.postGameTeamAmount", short.Exhausted.Caller)
+	}
+}
+
 func TestBoxLineMapping(t *testing.T) {
 	sg := backup.ScoGame{
 		VisitorTeamID: 1, HomeTeamID: 2, VisitorScore: 50, HomeScore: 60,

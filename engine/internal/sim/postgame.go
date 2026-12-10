@@ -36,12 +36,33 @@ func postGameTeamAmount(base int, mult float64, r *rng.RNG) int {
 }
 
 // rollPostGameTeamAmounts runs the three routines for one team in JSB's order:
-// large, small, middle. Each takes one draw. This engine keeps no record that
-// holds these amounts, so nothing calls it yet.
+// large, small, middle. Each takes one draw.
 func rollPostGameTeamAmounts(b postGameTeamBases, r *rng.RNG) postGameTeamAmounts {
 	var a postGameTeamAmounts
 	a.Large = postGameTeamAmount(b.Large, postGameLargeMult, r)
 	a.Small = postGameTeamAmount(b.Small, postGameSmallMult, r)
 	a.Middle = postGameTeamAmount(b.Middle, postGameMiddleMult, r)
 	return a
+}
+
+// PostGamePassDraws is the number of draws the post-game pass takes: three
+// amounts for each of the two teams.
+const PostGamePassDraws = 2 * 3
+
+// postGamePass runs the team step for both teams of one game, one after the
+// other. Nothing else draws between the two.
+func postGamePass(b [2]postGameTeamBases, r *rng.RNG) [2]postGameTeamAmounts {
+	var a [2]postGameTeamAmounts
+	for i := range b {
+		a[i] = rollPostGameTeamAmounts(b[i], r)
+	}
+	return a
+}
+
+// PostGamePass runs postGamePass once on r at the end of a replayed game. The
+// engine keeps no record that holds these amounts, so it passes zero bases and
+// discards the results. The bases do not change any draw value. Only
+// cmd/jsbreplay calls it; the live game sim does not.
+func PostGamePass(r *rng.RNG) {
+	postGamePass([2]postGameTeamBases{}, r)
 }

@@ -11,7 +11,8 @@ import (
 
 // pl0042In is one capture input: which of the three routines ran, the team
 // record it ran on, the base it read, all three bases on that record, the
-// three stored amounts before the call, and the one raw draw.
+// three stored amounts before the call, the one raw draw, and the count of draws
+// JSB took before it.
 type pl0042In struct {
 	Fn     string `json:"fn"`
 	Rand   []int  `json:"rand"`
@@ -23,6 +24,8 @@ type pl0042In struct {
 	F18Pre *int   `json:"f18_pre"`
 	F1cPre *int   `json:"f1c_pre"`
 	F20Pre *int   `json:"f20_pre"`
+	// DrawsBefore counts the draws JSB took before this one.
+	DrawsBefore *int `json:"draws_before"`
 }
 
 // pl0042Out is one capture output: the return value and the stored amount.
@@ -54,7 +57,7 @@ func loadPl0042(t *testing.T) []pl0042Record {
 			t.Fatalf("record %d: decode out: %v", i, err)
 		}
 		if len(in.Rand) != 1 || in.Team == nil || in.Base == nil || in.F24 == nil || in.F28 == nil ||
-			in.F2c == nil || in.F18Pre == nil || in.F1cPre == nil || in.F20Pre == nil {
+			in.F2c == nil || in.F18Pre == nil || in.F1cPre == nil || in.F20Pre == nil || in.DrawsBefore == nil {
 			t.Fatalf("record %d: in lacks one draw or a field the test reads: %s", i, rec.In)
 		}
 		if out.Ret == nil || out.Written == nil {
@@ -166,6 +169,61 @@ func TestTracePinnedPl0042TeamOrder(t *testing.T) {
 		}
 		if err := checkPl0042Draws(r, draws); err != nil {
 			t.Fatalf("records %d-%d: %v", g, g+2, err)
+		}
+	}
+}
+
+// TestTracePinnedPl0042PostGamePass pins the whole post-game step of a game:
+// the two teams' routines run back to back, with no draw between them. Each six
+// records are one game. The test asserts that the captured draw counts run
+// without a gap, replays the six draws as one stream, and asserts every stored
+// amount of both teams. It then asserts that the exported pass the replay tool
+// runs takes the same six draws.
+func TestTracePinnedPl0042PostGamePass(t *testing.T) {
+	recs := loadPl0042(t)
+	if len(recs)%PostGamePassDraws != 0 {
+		t.Fatalf("%d records, want a multiple of %d", len(recs), PostGamePassDraws)
+	}
+	for g := 0; g < len(recs); g += PostGamePassDraws {
+		game := recs[g : g+PostGamePassDraws]
+		var draws []int
+		for k, rec := range game {
+			if got, want := *rec.in.DrawsBefore, *game[0].in.DrawsBefore+k; got != want {
+				t.Fatalf("record %d: JSB took %d draws before it, want %d", g+k, got, want)
+			}
+			draws = append(draws, rec.in.Rand...)
+		}
+		if *game[0].in.Team == *game[3].in.Team {
+			t.Fatalf("records %d-%d: both halves ran on one team", g, g+5)
+		}
+
+		var bases [2]postGameTeamBases
+		var want [2]postGameTeamAmounts
+		for s := range bases {
+			large, small, middle := game[3*s], game[3*s+1], game[3*s+2]
+			bases[s] = postGameTeamBases{Large: *large.in.F2c, Small: *large.in.F24, Middle: *large.in.F28}
+			want[s] = postGameTeamAmounts{
+				Large: *large.out.Written, Small: *small.out.Written, Middle: *middle.out.Written,
+			}
+		}
+		r, err := rng.NewReplay(draws)
+		if err != nil {
+			t.Fatalf("records %d-%d: replay: %v", g, g+5, err)
+		}
+		if got := postGamePass(bases, r); got != want {
+			t.Fatalf("records %d-%d: amounts %+v, capture %+v", g, g+5, got, want)
+		}
+		if err := checkPl0042Draws(r, draws); err != nil {
+			t.Fatalf("records %d-%d: %v", g, g+5, err)
+		}
+
+		r, err = rng.NewReplay(draws)
+		if err != nil {
+			t.Fatalf("records %d-%d: replay: %v", g, g+5, err)
+		}
+		PostGamePass(r)
+		if err := checkPl0042Draws(r, draws); err != nil {
+			t.Fatalf("records %d-%d: PostGamePass: %v", g, g+5, err)
 		}
 	}
 }

@@ -1,8 +1,6 @@
 package sim
 
 import (
-	"math"
-
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
 )
@@ -99,10 +97,16 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 }
 
 // finalizeMinutes converts each eligible player's accumulated on-court seconds
-// into GameMIN (rounded minutes). DNP players never accrued, so they stay at 0.
+// into GameMIN: whole minutes, with the leftover seconds dropped as JSB drops
+// them (a rounded value ran one minute over on 40 of 85 rows of the recorded
+// day). DNP players never accrued, so they stay at 0.
 func (t *teamState) finalizeMinutes() {
 	for _, box := range t.boxes {
-		box.GameMIN = int(math.Round(t.minutes[box.PID] / 60.0))
+		secs := int(t.minutes[box.PID])
+		box.GameMIN = secs / 60
+		if secs > 0 && box.GameMIN == 0 {
+			box.GameMIN = 1 // JSB gives anyone who got on the floor at least 1
+		}
 	}
 }
 

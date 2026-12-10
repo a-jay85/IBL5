@@ -169,7 +169,11 @@ type gameState struct {
 	// decision. gameloop.go reads this flag to route the DRB-push clock step
 	// ({2,3,4}s). Reset to false at the top of EVERY possession() call so a stale
 	// true never leaks into a later iteration or an unarmed possession.
+
 	drbPushFired bool
+
+	// assistPID is who gets the assist if the current trip scores, 0 for none.
+	assistPID int
 
 	// stealPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a STEAL-armed possession (prev ==

@@ -92,9 +92,9 @@ func TestReboundTailNewTripOnlyOnFailedRetention(t *testing.T) {
 	}{
 		{"retention fails", true, []int{follow, 20480, 1, 2, 3}, boardTail{newTrip: true}},
 		{"retention holds", true, []int{follow, 20479, 1, 2, 3, 16384}, boardTail{retained: true, clockStep: 2}},
-		{"offensive follow fails", true, []int{0}, boardTail{newTrip: true}},
+		{"offensive follow fails", true, []int{0}, boardTail{newTrip: true, teamBoard: true}},
 		{"defensive follow passes", false, []int{follow, 1, 2, 3}, boardTail{armed: true}},
-		{"defensive follow fails", false, []int{0}, boardTail{}},
+		{"defensive follow fails", false, []int{0}, boardTail{teamBoard: true}},
 	}
 	for _, tc := range cases {
 		r, err := rng.NewReplay(tc.raws)

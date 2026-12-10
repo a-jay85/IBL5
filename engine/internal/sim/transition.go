@@ -114,6 +114,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// type once the defender roll is gone.
 		selectShotType(bh, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
+		gs.setAssister(offense, pass, trip)
 		// No defender roll before the outcome roll, as on the half-court path
 		// (possession.go): the slot-matched defender stands in.
 		def := matched

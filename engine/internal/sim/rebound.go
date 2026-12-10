@@ -463,11 +463,14 @@ const retainedBoardClockMax = 3
 // on, armed means a defensive board armed the fast break, newTrip means the
 // offense won the board but its retention roll failed, so the trip ends and the
 // same offense starts a new possession, and clockStep is the seconds a kept
-// offensive board takes off the clock (0 otherwise).
+// offensive board takes off the clock (0 otherwise). teamBoard means the follow
+// roll failed: the board goes to the team and no player's rebound count moves
+// (JSB adds to the count only past the cut, 0x4d6f00).
 type boardTail struct {
 	retained  bool
 	armed     bool
 	newTrip   bool
+	teamBoard bool
 	clockStep int
 }
 
@@ -492,13 +495,13 @@ func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 		if pass {
 			defensiveReboundTextDraws(r)
 		}
-		return boardTail{armed: pass}
+		return boardTail{armed: pass, teamBoard: !pass}
 	}
 	if !pass {
 		// JSB's failed-cut branch (0x4d7341) writes the board's line and
 		// leaves the ball with the offense, so its next trip belongs to the
 		// same team, as after a failed retention roll.
-		return boardTail{newTrip: true}
+		return boardTail{newTrip: true, teamBoard: true}
 	}
 	kept := !(reboundRetentionRoll(r) >= retainP)
 	offensiveReboundTextDraws(r)

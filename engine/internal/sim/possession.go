@@ -217,6 +217,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		matched := defenderAtSlot(defense, bh.slot)
 		pt := selectShotType(bh, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
+		gs.setAssister(offense, pass, trip)
 		// The JSB draw stream holds no defender roll between the pass pick and
 		// the outcome roll: the play-outcome selector's first draw is the
 		// defensive lineup sum's randInt (parity row pl-0029). The slot-matched
@@ -445,7 +446,24 @@ func (gs *gameState) creditMadeFieldGoal(offense *teamState, shooter onCourt, st
 	gs.emit(result.Event{
 		Kind: result.EventShotMake, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: shooter.PID, ShotType: st, Origin: origin,
+		AssistID: gs.assistPID,
 	})
+}
+
+// setAssister records who gets the assist if this trip's shot goes in: the
+// player in the passTarget slot. JSB gives none when the pick is 0 (no pass) or
+// on a putback (FUN_004d7750's callers at 0x4d96a1 and 0x4d99a4).
+func (gs *gameState) setAssister(offense *teamState, passTarget, trip int) {
+	gs.assistPID = 0
+	if passTarget == 0 || trip > 0 {
+		return
+	}
+	for _, p := range offense.players {
+		if p.slot == passTarget {
+			gs.assistPID = p.PID
+			return
+		}
+	}
 }
 
 // chargeFoul charges a personal foul to defender (feeding foul-out and
@@ -526,16 +544,20 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 	// play-by-play draws, or the offensive retention roll (against the
 	// rebounder's retentionThreshold) with its play-by-play draws and, on a kept board, a
 	// clock step. An offensive board whose follow roll fails the cut, or whose
-	// retention roll fails, ends the trip. The engine still credits the board
-	// to the team that won the team pick on every path.
+	// retention roll fails, ends the trip. A failed follow roll leaves the board
+	// as a team rebound; every other board counts for the rebounder.
 	tail := reboundTail(gs.rng, offenseWon, retentionThreshold(reb))
 	if tail.retained && gs.lateLeadRedraw {
 		tail.clockStep = lateLeadStep(gs.rng)
 		gs.lateLeadRedraw = false
 	}
+	credited := reb.PID
+	if tail.teamBoard {
+		credited = 0 // a team rebound, in no player's line
+	}
 	gs.emit(result.Event{
 		Kind: result.EventRebound, Period: gs.period, Clock: gs.clock,
-		TeamID: board.teamID, PlayerID: reb.PID, OffensiveRebound: offenseWon,
+		TeamID: board.teamID, PlayerID: credited, OffensiveRebound: offenseWon,
 	})
 	if tail.clockStep > 0 {
 		gs.clock -= tail.clockStep // energy settles at the next sweep

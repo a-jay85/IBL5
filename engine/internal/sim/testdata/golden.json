@@ -982,8 +982,7 @@
           "kind": "rebound",
           "period": 1,
           "clock_seconds": 310,
-          "team_id": 7,
-          "player_id": 102
+          "team_id": 7
         },
         {
           "kind": "possession_start",
@@ -2839,8 +2838,7 @@
           "kind": "rebound",
           "period": 2,
           "clock_seconds": 293,
-          "team_id": 7,
-          "player_id": 101
+          "team_id": 7
         },
         {
           "kind": "possession_start",
@@ -3475,8 +3473,7 @@
           "kind": "rebound",
           "period": 2,
           "clock_seconds": 79,
-          "team_id": 3,
-          "player_id": 201
+          "team_id": 3
         },
         {
           "kind": "possession_start",
@@ -4206,8 +4203,7 @@
           "kind": "rebound",
           "period": 3,
           "clock_seconds": 476,
-          "team_id": 7,
-          "player_id": 101
+          "team_id": 7
         },
         {
           "kind": "possession_start",
@@ -4551,7 +4547,6 @@
           "period": 3,
           "clock_seconds": 354,
           "team_id": 7,
-          "player_id": 102,
           "offensive_rebound": true
         },
         {
@@ -6507,7 +6502,6 @@
           "period": 4,
           "clock_seconds": 317,
           "team_id": 7,
-          "player_id": 102,
           "offensive_rebound": true
         },
         {
@@ -7332,7 +7326,7 @@
           "game3GM": 0,
           "game3GA": 3,
           "gameORB": 5,
-          "gameDRB": 11,
+          "gameDRB": 9,
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 3,
@@ -7349,8 +7343,8 @@
           "gameFTA": 4,
           "game3GM": 0,
           "game3GA": 3,
-          "gameORB": 9,
-          "gameDRB": 9,
+          "gameORB": 7,
+          "gameDRB": 8,
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 4,
@@ -7440,7 +7434,7 @@
           "game3GM": 0,
           "game3GA": 3,
           "gameORB": 4,
-          "gameDRB": 10,
+          "gameDRB": 9,
           "gameAST": 0,
           "gameSTL": 1,
           "gameTOV": 3,
@@ -7535,8 +7529,8 @@
           "gameFTA": 10,
           "game3GM": 0,
           "game3GA": 19,
-          "gameORB": 21,
-          "gameDRB": 43,
+          "gameORB": 19,
+          "gameDRB": 40,
           "gameAST": 0,
           "gameSTL": 2,
           "gameTOV": 16,
@@ -7558,7 +7552,7 @@
           "game3GM": 0,
           "game3GA": 17,
           "gameORB": 23,
-          "gameDRB": 50,
+          "gameDRB": 49,
           "gameAST": 0,
           "gameSTL": 2,
           "gameTOV": 13,

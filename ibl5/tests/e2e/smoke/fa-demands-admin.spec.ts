@@ -7,17 +7,19 @@ import { publicStorageState } from '../helpers/public-storage-state';
 // No test here posts a valid CSRF token: a successful write would replace the
 // seeded ibl_demands rows that the Free Agency specs read in parallel workers.
 
-test('fa-demands.php renders the preview for admin', async ({ page }) => {
+test('fa-demands.php renders the preview for admin', async ({ appState, page }) => {
+  await appState({ 'Current Season Phase': 'Free Agency' });
   const response = await page.goto('fa-demands.php');
   expect(response?.status()).toBe(200);
   // Grounded in ci-seed.sql: ibl_plr pid=1 'Test Player', retired=0 → in the preview.
   await expect(page.locator('table.fa-demands-preview')).toContainText('Test Player');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  // Grounded in ci-seed.sql: phase 'Free Agency' → the confirm form renders.
+  // Phase pinned to 'Free Agency' above → the confirm form renders.
   await expect(page.locator('#fa-demands-confirm button[name="confirm"]')).toBeVisible();
 });
 
-test('rejects a confirm POST with an invalid CSRF token', async ({ page }) => {
+test('rejects a confirm POST with an invalid CSRF token', async ({ appState, page }) => {
+  await appState({ 'Current Season Phase': 'Free Agency' });
   await page.goto('fa-demands.php');
   await page
     .locator('#fa-demands-confirm input[name="_csrf_token"]')

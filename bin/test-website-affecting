@@ -52,6 +52,7 @@ assert_exit "exempt-pr-collisions"   1 ".github/workflows/pr-collisions-cron.yml
 assert_exit "exempt-log-review"      1 ".github/workflows/log-review.yml"
 assert_exit "exempt-db-backup"       1 ".github/workflows/db-backup.yml"
 assert_exit "exempt-mutation"        1 ".github/workflows/mutation.yml"
+assert_exit "exempt-mutation-pr"     1 ".github/workflows/mutation-pr.yml"
 assert_exit "exempt-migration-safety" 1 ".github/workflows/migration-safety.yml"
 assert_exit "exempt-engine-yml"      1 ".github/workflows/engine.yml"
 assert_exit "exempt-main-yml"        1 ".github/workflows/main.yml"
@@ -60,6 +61,7 @@ assert_exit "exempt-cache-deps"      1 ".github/workflows/cache-dependencies.yml
 assert_exit "exempt-deploy-rehearsal" 1 ".github/workflows/deploy-rehearsal.yml"
 assert_exit "exempt-harness-legs"    1 ".github/workflows/harness-legs.txt"
 assert_exit "harness-legs-plus-web"  0 $'.github/workflows/harness-legs.txt\nibl5/classes/Foo.php'
+assert_exit "mutation-pr-plus-web"   0 $'.github/workflows/mutation-pr.yml\nibl5/index.php'
 
 # --- tools/ deny: host-side dev tooling never reaches a render ---
 assert_exit "deny-tools-harness"      1 "tools/postplan-harness/runner.py"
@@ -87,6 +89,7 @@ assert_exit "guard-lighthouse-audit"    0 ".github/workflows/lighthouse-audit.ym
 # exempted) so the fail-safe-default intent stays unambiguous.
 assert_exit "non-exempt-workflow"  0 ".github/workflows/arbitrary-nonexempt.yml"
 assert_exit "exempt-lookalike"     0 ".github/workflows/pages-deploy-staging.yml"
+assert_exit "exempt-mutation-pr-lookalike" 0 ".github/workflows/mutation-pr-x.yml"
 
 # --- (c) Mixed diff: exempt workflow + real app file → exit 0 (any website wins) ---
 assert_exit "mixed-exempt-plus-app" 0 \

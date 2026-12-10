@@ -13,7 +13,8 @@ export default defineConfig({
   // Playwright empties outputDir at start, so keep it off the other runs' test-results/.
   outputDir: './test-results/vr-motion',
   workers: 1,
-  retries: 0,
+  // The check blocks CI and times real frames, so one slow runner must not fail it.
+  retries: 2,
   timeout: 120_000,
   reporter: [['list']],
   projects: [

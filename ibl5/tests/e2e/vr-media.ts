@@ -262,6 +262,8 @@ export async function recordMotion(
           route.request().method() === 'GET' ? route.continue() : route.abort(),
         );
       }
+      // Before recording, or the scroll a hover or click does on its own lands in the clip.
+      await page.locator(target).first().scrollIntoViewIfNeeded();
     }
 
     mkdirSync(o.framesDir, { recursive: true });

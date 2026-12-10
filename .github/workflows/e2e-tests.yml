@@ -401,8 +401,10 @@ jobs:
       # read-only for www-data, so the base app's first log write (login_success)
       # threw and every login POST answered 500. A failed run prints an ::error::
       # and the base container's log so an after-only result is never silent.
+      # A refresh run (VR Refresh) does this too: its gallery is a new dir, so skipping
+      # the before pass there would replace every side-by-side and video with "no comparison".
       - name: Capture manual-row before screenshots on the base SHA
-        if: always() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
         continue-on-error: true
         env:
           IBL_TEST_USER: ${{ secrets.IBL_TEST_USER || 'ci-e2e-user' }}
@@ -419,7 +421,7 @@ jobs:
             git worktree remove --force "$BASE" || true
           }
           trap cleanup EXIT
-          git worktree add --detach "$BASE" "${{ github.event.pull_request.base.sha }}"
+          git worktree add --detach "$BASE" "$VRCTX_BASE_SHA"
           git ls-files -z --others --ignored --exclude-standard --directory -- ibl5 \
             | grep -zvE '^ibl5/((node_modules|vr-[^/]*|test-results|playwright-report)/?$|logs/|themes/IBL/style/style\.css$)' \
             | rsync -a -r --from0 --files-from=- ./ "$BASE/"

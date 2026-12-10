@@ -170,7 +170,7 @@ func researchWalk(root string, opts Options, apply func(*Options)) (map[string]f
 		}
 
 		for run := 0; run < runs; run++ {
-			res, simErr := researchSimulate(b, seed+uint64(run), simOpts)
+			res, simErr := sim.SimulateWith(b, seed+uint64(run), simOpts)
 			if simErr != nil {
 				continue
 			}
@@ -347,9 +347,3 @@ func WriteResearchReport(w io.Writer, r ResearchReport) {
 			p.StandInID, p.Value, p.Term, p.Delta, p.NoiseFloor, tag)
 	}
 }
-
-// researchSimulate is the engine call researchWalk makes. Tests swap in a fake
-// so the term math is checked against fixed games, not against whatever the
-// sim plays today. Declared last so the gremlins-equivalents.txt line numbers
-// above stay put.
-var researchSimulate = sim.SimulateWith

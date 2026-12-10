@@ -14,6 +14,11 @@
 // order JSB played them. IBL5 commits none of these inputs; the jsb-native
 // recorder produces them at run time.
 //
+// JSB's energy records (sim.EnergyRecords) outlive a day, and one jsbreplay run
+// plays one day. So each run writes energy_records.json to -out, and reads one
+// from the directory of its -replay file when it is there. Without one the day
+// starts from cleared records, as day 1 of a run does.
+//
 // Exit codes: 0 ok, 2 usage, 3 input error.
 package main
 
@@ -24,6 +29,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,6 +49,8 @@ const (
 	exitInput = 3
 
 	replayFormat = "jsb-replay/1"
+
+	energyRecordsFile = "energy_records.json"
 )
 
 func main() {
@@ -176,6 +184,11 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return fmt.Errorf("replay has %d games, sco day has %d", len(rf.Games), len(day))
 	}
 
+	records, err := readEnergyRecords(filepath.Join(filepath.Dir(replayPath), energyRecordsFile))
+	if err != nil {
+		return err
+	}
+
 	if schPath == "" {
 		schPath = strings.TrimSuffix(plrPath, filepath.Ext(plrPath)) + ".sch"
 	}
@@ -197,12 +210,14 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
-	return writeDay(b, day, rf.Games, outDir)
+	return writeDay(b, day, rf.Games, records, outDir)
 }
 
 // writeDay replays each day game from its recorded values and writes the draw
-// log and both box-score files to outDir.
-func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, outDir string) error {
+// log, both box-score files and the energy records after the last game to
+// outDir. JSB keeps its league energy records across every game of a run, so
+// records starts as the day before left them.
+func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, outDir string) error {
 	idx, err := matchSchedule(b, day)
 	if err != nil {
 		return err
@@ -215,8 +230,6 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, outDir strin
 	var draws bytes.Buffer
 	jsbBoxes := make([]gameBox, 0, len(day))
 	engBoxes := make([]*gameBox, 0, len(day))
-	// JSB keeps its league energy records across the day's games.
-	records := &sim.EnergyRecords{}
 	for k, sg := range day {
 		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records)
 		if err != nil {
@@ -243,7 +256,10 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, outDir strin
 	if err := writeJSON(filepath.Join(outDir, "jsb_box.json"), jsbBoxes); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(outDir, "engine_box.json"), engBoxes)
+	if err := writeJSON(filepath.Join(outDir, "engine_box.json"), engBoxes); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(outDir, energyRecordsFile), records)
 }
 
 // readDay reads both .sco files and returns the day's appended games.
@@ -286,6 +302,24 @@ func readReplay(path string) (replayFile, error) {
 		return replayFile{}, fmt.Errorf("replay format %q, want %q", rf.Format, replayFormat)
 	}
 	return rf, nil
+}
+
+// readEnergyRecords reads the records the day before left. No file means
+// cleared records. A file it cannot read is an error, because cleared records
+// would replay a wrong day.
+func readEnergyRecords(path string) (*sim.EnergyRecords, error) {
+	records := &sim.EnergyRecords{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return records, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open %q: %w", path, err)
+	}
+	if err := json.Unmarshal(data, records); err != nil {
+		return nil, fmt.Errorf("parse %q: %w", path, err)
+	}
+	return records, nil
 }
 
 // matchSchedule maps each day game to the earliest unused schedule entry with

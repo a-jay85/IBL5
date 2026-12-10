@@ -1,6 +1,11 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/bundle"
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
+)
 
 // recoveryMultiple is how fast a benched player recovers energy relative to the
 // rate an on-court player drains it: 3 energy per second on the bench against
@@ -34,6 +39,39 @@ func (r *EnergyRecords) set(record int, energy float64) {
 	if r != nil && record >= 1 && record <= energyRecordLast {
 		r.energy[record] = energy
 	}
+}
+
+// energyRecordsFormat tags the JSON form of EnergyRecords.
+const energyRecordsFormat = "jsb-energy-records/1"
+
+// energyRecordsJSON is the JSON form of EnergyRecords: one energy for each of
+// records 1 to 60, in order.
+type energyRecordsJSON struct {
+	Format string    `json:"format"`
+	Energy []float64 `json:"energy"`
+}
+
+// MarshalJSON writes the energies so a run that plays one day per process can
+// hand them to the next day. Every energy reads back exactly.
+func (r *EnergyRecords) MarshalJSON() ([]byte, error) {
+	return json.Marshal(energyRecordsJSON{Format: energyRecordsFormat, Energy: r.energy[1:]})
+}
+
+// UnmarshalJSON replaces the energies with the ones MarshalJSON wrote. On an
+// error it leaves them as they were.
+func (r *EnergyRecords) UnmarshalJSON(data []byte) error {
+	var in energyRecordsJSON
+	if err := json.Unmarshal(data, &in); err != nil {
+		return err
+	}
+	if in.Format != energyRecordsFormat {
+		return fmt.Errorf("energy records format %q, want %q", in.Format, energyRecordsFormat)
+	}
+	if len(in.Energy) != energyRecordLast {
+		return fmt.Errorf("%d energy records, want %d", len(in.Energy), energyRecordLast)
+	}
+	copy(r.energy[1:], in.Energy)
+	return nil
 }
 
 // capHit reports whether the energy in a league record exceeds ceiling. With

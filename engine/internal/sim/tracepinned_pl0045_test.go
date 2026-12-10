@@ -150,6 +150,31 @@ func (rec pl0045Record) team(t *testing.T, i, side int) *teamState {
 // next, so every energy before and after a settle, and every value a cap check
 // reads, comes out of the engine and must equal the capture's exactly.
 func TestTracePinnedPl0045Settle(t *testing.T) {
+	pl0045Replay(t, func(r *EnergyRecords) *EnergyRecords { return r })
+}
+
+// TestTracePinnedPl0045RecordsJSON replays the capture as if each game ran in
+// its own process: before every tip-off it writes the league records out as
+// JSON and reads them back into a fresh value. cmd/jsbreplay hands one day's
+// records to the next this way. The cap checks must still read JSB's energies.
+func TestTracePinnedPl0045RecordsJSON(t *testing.T) {
+	pl0045Replay(t, func(r *EnergyRecords) *EnergyRecords {
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := &EnergyRecords{capTrace: r.capTrace}
+		if err := json.Unmarshal(data, fresh); err != nil {
+			t.Fatal(err)
+		}
+		return fresh
+	})
+}
+
+// pl0045Replay is the replay both tests above run. handOff returns the records
+// each game starts from, given the ones the game before left.
+func pl0045Replay(t *testing.T, handOff func(*EnergyRecords) *EnergyRecords) {
+	t.Helper()
 	recs := loadPl0045(t)
 	var cmps []pl0045Cmp
 	records := &EnergyRecords{capTrace: func(record int, read, ceiling float64) {
@@ -160,6 +185,7 @@ func TestTracePinnedPl0045Settle(t *testing.T) {
 	for i, rec := range recs {
 		if rec.gameStart {
 			games++
+			records = handOff(records)
 			gs = &gameState{sweepTeams: [2]*teamState{rec.team(t, i, 1), rec.team(t, i, 2)}}
 			for _, tm := range gs.sweepTeams {
 				tm.startGame(records)

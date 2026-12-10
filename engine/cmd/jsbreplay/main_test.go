@@ -400,7 +400,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 	// entry; matchSchedule must not hand game 0's entry out twice.
 	b.Schedule = append(b.Schedule[:1:1], g0)
 	out := filepath.Join(t.TempDir(), "out")
-	if err := writeDay(b, day, games, out); err != nil {
+	if err := writeDay(b, day, games, &sim.EnergyRecords{}, out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 
@@ -447,7 +447,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 func TestWriteDayRejectsUnscheduledGame(t *testing.T) {
 	b := loadBundle(t)
 	day := []backup.ScoGame{{VisitorTeamID: -1, HomeTeamID: -2}}
-	err := writeDay(b, day, [][]int{{1}}, t.TempDir())
+	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "game 0 not in schedule") {
 		t.Errorf("err = %v, want game 0 not in schedule", err)
 	}
@@ -461,7 +461,7 @@ func TestWriteDayFailsOnUnwritableOutDir(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, filepath.Join(file, "out")); err == nil {
+	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, filepath.Join(file, "out")); err == nil {
 		t.Error("writeDay into a path under a file succeeded")
 	}
 }
@@ -500,9 +500,16 @@ func TestReplayDayInputErrors(t *testing.T) {
 	empty := write("empty.json", `{"format":"jsb-replay/1","games":[]}`)
 	one := write("one.json", `{"format":"jsb-replay/1","games":[[1]]}`)
 	bad := write("bad.json", `{`)
+	badRecords := filepath.Join(dir, "bad-records")
+	if err := os.Mkdir(badRecords, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join("bad-records", energyRecordsFile), `{"format":"jsb-energy-records/1","energy":[1]}`)
+	withBadRecords := write(filepath.Join("bad-records", "replay.json"), `{"format":"jsb-replay/1","games":[]}`)
 	cases := []struct {
 		name, replay, scoPost, want string
 	}{
+		{"bad energy records", withBadRecords, sco, "1 energy records, want 60"},
 		{"missing replay", filepath.Join(dir, "nope.json"), sco, "open"},
 		{"unparsable replay", bad, sco, "parse"},
 		{"missing sco", empty, filepath.Join(dir, "nope.sco"), "open"},
@@ -516,5 +523,111 @@ func TestReplayDayInputErrors(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// energyRecordsJSON is an energy records file whose record n holds start+n.
+func energyRecordsJSON(t *testing.T, start float64) []byte {
+	t.Helper()
+	energy := make([]float64, 60)
+	for i := range energy {
+		energy[i] = start + float64(i+1)
+	}
+	data, err := json.Marshal(map[string]any{"format": "jsb-energy-records/1", "energy": energy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestWriteDayCarriesEnergyRecords plays one day from records the day before
+// left. Team 2 plays and team 1 sits out. So the file the day writes keeps
+// records 1 to 30 exactly and holds team 2's new energies in records 31 to 60.
+func TestWriteDayCarriesEnergyRecords(t *testing.T) {
+	const start = 1e6 + 0.1
+	b := loadBundle(t)
+	g0 := b.Schedule[0]
+	old := g0.HomeTeamID
+	g0.HomeTeamID = 2
+	b.Schedule = []bundle.Game{g0}
+	record := 30
+	for i := range b.Players {
+		if p := &b.Players[i]; p.TeamID == old {
+			record++
+			p.TeamID, p.Ordinal = 2, record
+		}
+	}
+	for i := range b.Teams {
+		if b.Teams[i].TeamID == old {
+			b.Teams[i].TeamID = 2
+		}
+	}
+	day := []backup.ScoGame{{VisitorTeamID: g0.VisitorTeamID, HomeTeamID: g0.HomeTeamID}}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, energyRecordsFile)
+	if err := os.WriteFile(path, energyRecordsJSON(t, start), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	records, err := readEnergyRecords(path)
+	if err != nil {
+		t.Fatalf("readEnergyRecords: %v", err)
+	}
+	out := filepath.Join(dir, "out")
+	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, out); err != nil {
+		t.Fatalf("writeDay: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, energyRecordsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left struct {
+		Format string    `json:"format"`
+		Energy []float64 `json:"energy"`
+	}
+	if err := json.Unmarshal(data, &left); err != nil {
+		t.Fatal(err)
+	}
+	if left.Format != "jsb-energy-records/1" || len(left.Energy) != 60 {
+		t.Fatalf("energy records file = %s", data)
+	}
+	played := false
+	for i, got := range left.Energy {
+		n := i + 1
+		if want := start + float64(n); n <= 30 && got != want {
+			t.Errorf("record %d = %v, want %v: team 1 sat out", n, got, want)
+		}
+		if n > 30 && got >= start {
+			t.Errorf("record %d = %v: team 2 played, so it must not keep yesterday's energy", n, got)
+		}
+		played = played || (n > 30 && got != 0)
+	}
+	if !played {
+		t.Error("team 2 played but left every record at 0")
+	}
+}
+
+func TestReadEnergyRecords(t *testing.T) {
+	dir := t.TempDir()
+	got, err := readEnergyRecords(filepath.Join(dir, "none.json"))
+	if err != nil || !reflect.DeepEqual(got, &sim.EnergyRecords{}) {
+		t.Errorf("no file: %+v, %v; want cleared records", got, err)
+	}
+	if _, err := readEnergyRecords(dir); err == nil || !strings.Contains(err.Error(), "open") {
+		t.Errorf("a directory: err = %v, want an open error", err)
+	}
+	for body, want := range map[string]string{
+		`{`: "parse",
+		`{"format":"jsb-energy-records/2","energy":[]}`: "energy records format",
+		`{"format":"jsb-energy-records/1"}`:             "0 energy records, want 60",
+		`{"format":"jsb-energy-records/1","energy":4}`:  "parse",
+	} {
+		path := filepath.Join(dir, energyRecordsFile)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readEnergyRecords(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", body, err, want)
+		}
 	}
 }

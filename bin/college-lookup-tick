@@ -203,7 +203,7 @@ lookup_one() {
     timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
         --model "$CLAUDE_MODEL" --output-format json \
         --allowedTools "WebSearch,WebFetch" \
-        > "$src" 2> "$err" || rc=$?
+        > "$src" 2> "$err" || rc=$? # claude-perm-ok: the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
     # The classifiers read stdout and stderr together; the JSON parse reads
     # stdout only, so a stderr warning cannot break it.
     out="$(cat "$src" "$err")"

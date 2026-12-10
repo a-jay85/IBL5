@@ -55,12 +55,20 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	// (0x4d9c14) into FUN_004d7e10, which tests it at 0x4d7f08 and calls FUN_004efcd0
 	// (string helpers only, no RNG draw); the caller then jumps to the foul roll at 0x4d9c9d.
 	blocker, blocked := gs.blockRoll(defense.players, defender, true)
+	block := result.Event{
+		Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
+		TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: blocker.PID,
+	}
 	// The missed-3 roll runs on every missed three, blocked or not (pl-0009
 	// foul3_roll records draw on both block results). When it fires, the miss
-	// becomes a fouled three on both paths and no block is credited. The
-	// capture holds no blocked record whose roll fires, so that last choice is
-	// not pinned by data.
+	// becomes a fouled three on both paths. JSB has already credited the block
+	// by then: FUN_004d7e10 books it at the call at 0x4d9c21, before the roll at
+	// 0x4d9c9d, and nothing takes it back. Recording rec-20261210-2324, day 1,
+	// game 2 holds one such trip, and its box score keeps the block.
 	if threePtFoulRoll(gs.rng) { // 94102-94150: fouled missed 3
+		if blocked {
+			gs.emit(block)
+		}
 		gs.resolveFoulShot(offense, defense, shooter, defender, 3, false, true, false, periodIdx)
 		return threePtFouled
 	}
@@ -69,10 +77,7 @@ func (gs *gameState) threePtShot(offense, defense *teamState, shooter, defender 
 	miss.Kind = result.EventShotMiss
 	gs.emit(miss)
 	if blocked {
-		gs.emit(result.Event{
-			Kind: result.EventBlock, Period: gs.period, Clock: gs.clock,
-			TeamID: offense.teamID, PlayerID: shooter.PID, DefenderID: blocker.PID,
-		})
+		gs.emit(block)
 	}
 	return threePtMissed
 }

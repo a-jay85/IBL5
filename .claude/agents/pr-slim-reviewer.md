@@ -30,7 +30,7 @@ Walk this list for every changed PHP, SQL, form or template file. A hit on any l
 
 End your reply with two blocks, in this order. The harness parses both.
 
-First, the merge digest. The harness copies it into the PR body, the sticky comment and the Discord merge message. Write each value as one paragraph on its label's line. Follow `.claude/review-shared/_prose-voice-contract.md`: at most 25 words per sentence, active voice, and name the component. The digest never changes your verdict. Leave out Touches and Machine-authored fixes; the harness writes those two rows.
+First, the merge digest. The harness copies it into the PR body, the sticky comment and the Discord merge message. Write each value as one paragraph on its label's line. Follow `.claude/review-shared/_prose-voice-contract.md`: at most 25 words per sentence, active voice, and name the component. The digest never changes your verdict. Leave out Touches and Machine-authored fixes; the harness writes those two rows. In Watch, name the risk to watch. Never ask anyone to run or install something after merge or by hand. The PR body gate `bin/check-post-merge-recipe` fails that wording, and the harness then drops the whole digest from the PR body.
 
     MERGE DIGEST:
     **What changed:** <what this PR changes, as a GM or maintainer would notice it; at most 600 characters>

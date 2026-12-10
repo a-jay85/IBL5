@@ -472,3 +472,43 @@ def test_pr_body_digest_failure_is_logged():
     gh, logs, rec = _BodyGh(raises=OSError("boom")), [], _good_rec()
     assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "failed"
     assert any("PR body digest write FAILED (OSError)" in ln for ln in logs), logs
+
+
+_TASK_WATCH = "**Watch:** The new launchd job is not installed by merging."
+
+
+def test_pr_body_digest_skips_rows_that_trip_the_after_merge_prose_gate():
+    # The required Meta checks job runs bin/check-post-merge-recipe on the PR body. A Watch
+    # row that reads as an owner task after merge turns it red when no After merge row exists.
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh, logs = _BodyGh(), []
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
+    assert gh.edits == []
+    assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def test_pr_body_digest_prose_gate_passes_with_an_after_merge_row():
+    body = ("Summary text.\n\n## After merge\n\n"
+            "- **Row 1** [manual] — install the launchd job\n")
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh = _BodyGh(body=body)
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "updated"
+
+
+def test_pr_body_digest_written_when_the_body_already_fails_the_prose_gate():
+    # The digest adds no new failure, so it still lands; skipping would only hide it.
+    gh, rec = _BodyGh(body="The owner runs bin/foo by hand.\n"), _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "updated"
+
+
+def test_seat_digest_rows_linkify_backlog_refs():
+    rec = _good_rec()
+    rec["digest"] = {"rows": ["**What changed:** fixes backlog#45", "**Why:** y",
+                              "**Watch:** z"], "degraded": ""}
+    assert "/IBL5-backlog/issues/45>)" in _rows(rec)[0]

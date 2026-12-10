@@ -23,6 +23,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import hashlib
@@ -2661,6 +2662,36 @@ def _slim_hold(gh, pr, res, log) -> bool:
     return int(important) > 0 or degraded == "1"
 
 
+_PMR_LIB = os.path.join(HARNESS_ROOT, "..", "..", "bin", "lib", "post-merge-rows.sh")
+# The after-merge prose branch of bin/check-post-merge-recipe, run on a candidate body.
+_PROSE_GATE_SH = ('source "$1" || exit 2; w=0; pmr_waiver "$2" || w=$?; '
+                  '[ "$w" -eq 0 ] && exit 0; [ "$w" -eq 2 ] && exit 1; '
+                  '[ -n "$(pmr_rows "$2")" ] && exit 0; '
+                  'pmr_prose_hits "$2" > /dev/null && exit 1; exit 0')
+
+
+def _trips_after_merge_prose_gate(body: str) -> bool:
+    """True when `body` would fail bin/check-post-merge-recipe's after-merge prose check.
+
+    The required Meta checks job runs that gate on every body edit, and the seat's Watch
+    row is free text. Uses the gate's own bash lib so the regex has one home. Fails closed:
+    a check that cannot run counts as a hit.
+    """
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
+            fh.write(body.replace("\r", ""))
+            path = fh.name
+        try:
+            rc = subprocess.run(["bash", "-c", _PROSE_GATE_SH, "prose-gate", _PMR_LIB, path],
+                                capture_output=True, timeout=30).returncode
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return rc != 0
+
+
 def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
     """Write the merge digest into the PR body. Returns skipped|unchanged|updated|failed.
 
@@ -2676,6 +2707,10 @@ def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
             cur, render_merge_digest(fidelity.digest_rows_for_display(rows, fid)))
         if new == cur:
             return "unchanged"
+        if _trips_after_merge_prose_gate(new) and not _trips_after_merge_prose_gate(cur):
+            log("phase6.5: merge digest would fail the after-merge prose gate "
+                "(bin/check-post-merge-recipe); PR body digest left as is")
+            return "skipped"
         gh.pr_edit_body(pr, new)
         log("phase6.5: PR body merge digest updated")
         return "updated"

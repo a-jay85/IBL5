@@ -1431,7 +1431,7 @@ def slim_digest_rows(slim, gate_fix, conformance_fix) -> list:
         why = dg.get("degraded") or "the digest had the wrong row count"
         seat = [f"{lbl} unavailable — {why}" for lbl in LABELS[:3]]
     else:
-        seat = list(dg["rows"])
+        seat = [linkify_refs(r) for r in dg["rows"]]
     files = slim.get("touches")
     if not isinstance(files, list):
         touches = f"{LABELS[3]} unavailable — the reviewed diff was not recorded"

@@ -206,6 +206,60 @@ $FF_CF"
 $FF_CLEAR
 ~~~
 $FF_CF"
+    # The same clear reads for the pre-prod-exception marker and its heading.
+    FF_P_TAG="[P] bin/bug-pipeline-tick is declared as a deliverable"
+    FF_MARKER='<!-- pre-prod-exception: launchd registration on the prod box -->'
+    FF_JUST='## Pre-prod Exception Justification
+
+Scheduling only: launchd firing on the prod box.'
+    ff_count "ff-gatep-unfenced-marker-clears" "[P]" 0 "$FF_FM$FF_REAL
+$FF_MARKER
+
+$FF_JUST
+$FF_CF"
+    ff_count "ff-gatep-tilde-fenced-marker-cannot-clear" "$FF_P_TAG" 1 "$FF_FM$FF_REAL
+~~~
+$FF_MARKER
+~~~
+
+$FF_JUST
+$FF_CF"
+    FF_PJ_TAG="[P] plan carries a pre-prod-exception: marker but has no"
+    ff_count "ff-gatep-tilde-fenced-justification-cannot-clear" "$FF_PJ_TAG" 1 "$FF_FM$FF_REAL
+$FF_MARKER
+
+~~~
+$FF_JUST
+~~~
+$FF_CF"
+    ff_count "ff-gatep-tilde-fenced-marker-still-needs-justification" "$FF_PJ_TAG" 1 "$FF_FM$FF_REAL
+~~~
+$FF_MARKER
+~~~
+$FF_CF"
+    # Gate H: a ~~~-fenced trace-pinned check line is an example, so it clears nothing.
+    FF_TP_TAG="needs a step running harness.trace_pinned check"
+    FF_TP_FM='---
+impl_model: opus
+auto_merge: false
+hold_trigger: trace-pinned
+---
+'
+    FF_TP_LINE='python3 -m harness.trace_pinned check --branch toy'
+    ff_count "ff-gateh-unfenced-trace-check-clears" "$FF_TP_TAG" 0 "$FF_TP_FM$FF_REAL
+$FF_TP_LINE"
+    ff_count "ff-gateh-tilde-fenced-trace-check-cannot-clear" "$FF_TP_TAG" 1 "$FF_TP_FM$FF_REAL
+~~~
+$FF_TP_LINE
+~~~"
+    # Gate ND keeps the backtick-only body: the harness honors a ~~~-fenced
+    # marker, so hiding it would lose this violation.
+    ff_count "ff-gatend-tilde-fenced-marker-still-fires" "[ND] **No diff:** marker outside" 1 "$FF_FM$FF_REAL
+## Context
+
+~~~
+**No diff:** queues the parked plan after merge
+~~~"
     # Gate X (Phase 2): master does not read ~~~ as a fence, so the misplaced
     # (no-change) marker below fires once there; gate X must keep firing.
     ff_count "ff-gatex-tilde-fenced-marker-still-fires" "[X]" 1 "$FF_FM

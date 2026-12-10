@@ -1082,7 +1082,8 @@ if [ "$FM_HOLD" -eq 1 ]; then # [H] hold_trigger gate
             if [ -n "$ht_other" ]; then
                 viol "[H] hold_trigger trace-pinned must be the only token"
             fi
-            if ! grep -qF -- "harness.trace_pinned check" "$GATEP_BODY_BT"; then
+            # fence-aware: $GATEP_BODY drops ``` and ~~~ examples; this read only clears the gate.
+            if ! grep -qF -- "harness.trace_pinned check" "$GATEP_BODY"; then
                 viol "[H] hold_trigger trace-pinned needs a step running harness.trace_pinned check"
             fi
         fi
@@ -2412,6 +2413,8 @@ fi
 # no-op that holds arming condition (3) after implementation. Reads the fence-stripped
 # $GATEP_BODY_BT, so a fenced example never counts; a code-span mention never starts the
 # line, so it never matches. Case-sensitive, like the harness.
+# fence-blind-ok: a ~~~ fence stays visible here. planfile.parse_phases strips only ``` fences,
+# so the harness honors a ~~~-fenced marker, and hiding it would drop the [ND] violations below.
 # ---------------------------------------------------------------------------
 _nd_in_phase=0
 _nd_marker_re='^[[:space:]]*([-*][[:space:]]+)?\*\*No diff:\*\*'
@@ -3035,19 +3038,21 @@ fi
 # pre-prod-exception: marker.
 
 # $GATEP_BODY_BT / $GATEP_MATRIX are built once, next to $MATRIX_FILE above (shared with gate X).
-# Only the clearance greps below read $GATEP_MATRIX_TL, the ~~~-aware matrix.
+# Only reads that clear the gate use the ~~~-aware $GATEP_BODY / $GATEP_MATRIX_TL.
 
 # Marker: line-anchored HTML-comment form ONLY (see header) — a bare grep -qF
 # would be cleared by any plan that merely quotes the token in prose.
+# fence-aware: a marker shown as an example in a ``` or ~~~ fence clears nothing.
 GATEP_MARKER=0
-if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY_BT"; then
+if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY"; then
     GATEP_MARKER=1
 fi
 
 # A declared exception must carry its recorded rationale (mirrors gate H:
 # PRESENCE only; whether the slice is genuinely intrinsic is Step 4.5 judgment).
-if [ "$GATEP_MARKER" -eq 1 ] \
-   && ! grep -qiE '^##[[:space:]]+Pre-prod Exception Justification[[:space:]]*$' "$GATEP_BODY_BT"; then
+# fence-blind-ok: the marker read here raises a finding, so it keeps ~~~ lines visible.
+if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY_BT" \
+   && ! grep -qiE '^##[[:space:]]+Pre-prod Exception Justification[[:space:]]*$' "$GATEP_BODY"; then
     viol "[P] plan carries a pre-prod-exception: marker but has no '## Pre-prod Exception Justification' section (/plan Step 4 gate 16 — name the intrinsic slice: scheduling, reachability, or credential)"
 fi
 

@@ -160,7 +160,7 @@ class League extends BaseMysqliRepository
             "SELECT *
             FROM `ibl_plr`
             WHERE retired = 0
-              AND CASE COALESCE(cy, 0) + 1
+              AND ((CASE COALESCE(cy, 0) + 1
                   WHEN 1 THEN salary_yr1
                   WHEN 2 THEN salary_yr2
                   WHEN 3 THEN salary_yr3
@@ -168,7 +168,7 @@ class League extends BaseMysqliRepository
                   WHEN 5 THEN salary_yr5
                   WHEN 6 THEN salary_yr6
                   ELSE 0
-              END = 0
+              END = 0) OR (ordinal > " . JsbConstants::WAIVERS_ORDINAL . " AND name != '(no starter)'))
             ORDER BY name ASC, pid ASC"
         );
     }

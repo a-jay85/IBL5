@@ -58,6 +58,42 @@ class WaiversListParityTest extends DatabaseTestCase
         }
     }
 
+    public function testOffseasonSignRuleRefusesRosteredContractedPlayers(): void
+    {
+        $season = $this->seasonStub(true);
+
+        self::assertFalse($this->repo->isPlayerSignable(200000101, $season));
+        self::assertFalse($this->repo->isPlayerSignable(200000102, $season));
+
+        [$team, $contract] = $this->claimArgs(4, 500);
+        self::assertFalse($this->repo->signPlayerFromWaivers(200000101, $team, $contract, $season));
+
+        $row = $this->fetchPlayerRow(200000101);
+        self::assertSame(1, $row['teamid']);
+        self::assertSame(100, $row['ordinal']);
+    }
+
+    public function testOffseasonAddListAndSignRuleIncludeWaivedContractedPlayer(): void
+    {
+        $season = $this->seasonStub(true);
+
+        self::assertContains(200000108, array_column($this->league->getFreeAgentsResult($season), 'pid'));
+        self::assertTrue($this->repo->isPlayerSignable(200000108, $season));
+    }
+
+    public function testOffseasonClaimOfWaivedContractedPlayerKeepsContract(): void
+    {
+        $season = $this->seasonStub(true);
+
+        [$team, $contract] = $this->claimArgs(4, 450);
+        self::assertTrue($this->repo->signPlayerFromWaivers(200000108, $team, $contract, $season));
+
+        self::assertSame(
+            ['teamid' => 4, 'ordinal' => 800, 'cy' => 1, 'salary_yr1' => 400, 'salary_yr2' => 450],
+            $this->fetchPlayerRow(200000108)
+        );
+    }
+
     private function assertParity(bool $offseason): void
     {
         $season = $this->seasonStub($offseason);
@@ -126,6 +162,10 @@ class WaiversListParityTest extends DatabaseTestCase
         $this->insertTestPlayer(200000106, 'Parity Retired', ['retired' => 1, 'ordinal' => 1000]);
         // roster placeholder
         $this->insertTestPlayer(200000107, '(no starter)', ['ordinal' => 1000] + $zeroSalary);
+        // waived with next-season salary: offseason-claimable, keeps his contract
+        $this->insertTestPlayer(200000108, 'Parity Waived Contracted', [
+            'teamid' => 3, 'ordinal' => 1000, 'cy' => 1, 'salary_yr1' => 400, 'salary_yr2' => 450,
+        ]);
     }
 
     /**
@@ -144,6 +184,39 @@ class WaiversListParityTest extends DatabaseTestCase
         }
 
         return $players;
+    }
+
+    /**
+     * @return array{teamid: int, ordinal: int, cy: int, salary_yr1: int, salary_yr2: int}
+     */
+    private function fetchPlayerRow(int $pid): array
+    {
+        $stmt = $this->db->prepare('SELECT teamid, ordinal, cy, salary_yr1, salary_yr2 FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        self::assertNotNull($row);
+
+        return [
+            'teamid' => (int) $row['teamid'],
+            'ordinal' => (int) $row['ordinal'],
+            'cy' => (int) $row['cy'],
+            'salary_yr1' => (int) $row['salary_yr1'],
+            'salary_yr2' => (int) $row['salary_yr2'],
+        ];
+    }
+
+    /**
+     * @return array{array{team_name: string, teamid: int}, array{hasExistingContract: bool, salary: int}}
+     */
+    private function claimArgs(int $teamId, int $salary): array
+    {
+        return [
+            ['team_name' => '', 'teamid' => $teamId],
+            ['hasExistingContract' => true, 'salary' => $salary],
+        ];
     }
 
     private function seasonStub(bool $offseason): Season

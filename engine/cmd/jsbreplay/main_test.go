@@ -85,7 +85,7 @@ func TestDayGamesReturnsAppendedRecords(t *testing.T) {
 func TestReplayGameWritesDrawLog(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values, nil)
+	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestReplayGameWritesDrawLog(t *testing.T) {
 func TestReplayGameExhaustionIsExtraDraw(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 10))
-	out, err := replayGame(b, b.Schedule[0], values, nil)
+	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	lead := startPassValues()
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values, nil)
+	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	values := startPassValues()[:sim.GameStartPassDraws-1]
-	out, err := replayGame(b, b.Schedule[0], values, nil)
+	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 func replayFixtureGame(t *testing.T, values []int) gameOut {
 	t.Helper()
 	b := loadBundle(t)
-	out, err := replayGame(b, b.Schedule[0], values, nil)
+	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 	// entry; matchSchedule must not hand game 0's entry out twice.
 	b.Schedule = append(b.Schedule[:1:1], g0)
 	out := filepath.Join(t.TempDir(), "out")
-	if err := writeDay(b, day, games, &sim.EnergyRecords{}, out); err != nil {
+	if err := writeDay(b, day, games, &sim.EnergyRecords{}, nil, out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 
@@ -447,7 +447,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 func TestWriteDayRejectsUnscheduledGame(t *testing.T) {
 	b := loadBundle(t)
 	day := []backup.ScoGame{{VisitorTeamID: -1, HomeTeamID: -2}}
-	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, t.TempDir())
+	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, nil, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "game 0 not in schedule") {
 		t.Errorf("err = %v, want game 0 not in schedule", err)
 	}
@@ -461,7 +461,7 @@ func TestWriteDayFailsOnUnwritableOutDir(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, filepath.Join(file, "out")); err == nil {
+	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, nil, filepath.Join(file, "out")); err == nil {
 		t.Error("writeDay into a path under a file succeeded")
 	}
 }
@@ -574,7 +574,7 @@ func TestWriteDayCarriesEnergyRecords(t *testing.T) {
 		t.Fatalf("readEnergyRecords: %v", err)
 	}
 	out := filepath.Join(dir, "out")
-	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, out); err != nil {
+	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, nil, out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(out, energyRecordsFile))
@@ -629,5 +629,26 @@ func TestReadEnergyRecords(t *testing.T) {
 		if _, err := readEnergyRecords(path); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", body, err, want)
 		}
+	}
+}
+
+func TestTradeHealsMarksEachDatesLastGame(t *testing.T) {
+	sched := []backup.SchGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 1, Played: true},
+		{VisitorTeamID: 3, HomeTeamID: 4, Month: 11, Day: 2},
+		{VisitorTeamID: 5, HomeTeamID: 6, Month: 11, Day: 2},
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 3},
+		{VisitorTeamID: 7, HomeTeamID: 8, Month: 11, Day: 4},
+		{VisitorTeamID: 5, HomeTeamID: 6, Month: 11, Day: 4},
+	}
+	game := func(visitor, home int) backup.ScoGame {
+		return backup.ScoGame{VisitorTeamID: visitor, HomeTeamID: home}
+	}
+	day := []backup.ScoGame{
+		game(3, 4), game(5, 6), game(1, 2), game(7, 8), game(5, 6), game(9, 10), game(1, 2),
+	}
+	want := []int{0, 1, 2, 0, 3, 0, 0}
+	if got := tradeHeals(sched, day); !reflect.DeepEqual(got, want) {
+		t.Errorf("heals = %v, want %v", got, want)
 	}
 }

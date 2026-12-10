@@ -210,14 +210,15 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
-	return writeDay(b, day, rf.Games, records, outDir)
+	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), outDir)
 }
 
 // writeDay replays each day game from its recorded values and writes the draw
 // log, both box-score files and the energy records after the last game to
 // outDir. JSB keeps its league energy records across every game of a run, so
-// records starts as the day before left them.
-func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, outDir string) error {
+// records starts as the day before left them. heals is tradeHeals' answer; nil
+// means no game of the day ends a league date.
+func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, outDir string) error {
 	idx, err := matchSchedule(b, day)
 	if err != nil {
 		return err
@@ -231,7 +232,11 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 	jsbBoxes := make([]gameBox, 0, len(day))
 	engBoxes := make([]*gameBox, 0, len(day))
 	for k, sg := range day {
-		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records)
+		heal := 0
+		if k < len(heals) {
+			heal = heals[k]
+		}
+		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records, heal)
 		if err != nil {
 			return fmt.Errorf("game %d: %w", k, err)
 		}
@@ -344,12 +349,50 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 	return idx, nil
 }
 
+// tradeHeals gives, for each day game, how many games JSB has healed its hurt
+// players by when it makes trades after that game. JSB heals them by one and
+// then makes trades once a league date, after the date's last game. Any other
+// game gets 0, and so does a game that sched lists as played or not at all.
+//
+// sched and the .plr come from the same save, so every date from the first
+// unplayed one up to the game's own has healed one game since that save.
+func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
+	left := make([]backup.SchGame, 0, len(sched))
+	for _, g := range sched {
+		if !g.Played {
+			left = append(left, g)
+		}
+	}
+	sameDate := func(i, j int) bool { return left[i].Month == left[j].Month && left[i].Day == left[j].Day }
+
+	heals := make([]int, len(day))
+	used := make([]bool, len(left))
+	for k, sg := range day {
+		dates := 0
+		for i, g := range left {
+			if i == 0 || !sameDate(i-1, i) {
+				dates++
+			}
+			if used[i] || g.VisitorTeamID != sg.VisitorTeamID || g.HomeTeamID != sg.HomeTeamID {
+				continue
+			}
+			used[i] = true
+			if i == len(left)-1 || !sameDate(i, i+1) {
+				heals[k] = dates
+			}
+			break
+		}
+	}
+	return heals
+}
+
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
 // propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
 // then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
-// the final play.
-func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords) (out gameOut, err error) {
+// the final play. After a league date's last game JSB makes trades too, so heal
+// above 0 runs sim.TradePass (see tradeHeals).
+func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords, heal int) (out gameOut, err error) {
 	rep, err := rng.NewReplay(values)
 	if err != nil {
 		return gameOut{}, err
@@ -381,6 +424,10 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	sim.HomeGatePass(rep)
 	// Then JSB rolls every player's confidence.
 	sim.ConfidencePass(rep)
+	// The date's last game is followed by JSB's computer trades.
+	if heal > 0 {
+		sim.TradePass(b.Players, heal, rep)
+	}
 	gr := res.Games[0]
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
 }

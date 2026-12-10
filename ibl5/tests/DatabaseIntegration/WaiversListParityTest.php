@@ -73,6 +73,27 @@ class WaiversListParityTest extends DatabaseTestCase
         self::assertSame(100, $row['ordinal']);
     }
 
+    public function testOffseasonAddListAndSignRuleIncludeWaivedContractedPlayer(): void
+    {
+        $season = $this->seasonStub(true);
+
+        self::assertContains(200000108, array_column($this->league->getFreeAgentsResult($season), 'pid'));
+        self::assertTrue($this->repo->isPlayerSignable(200000108, $season));
+    }
+
+    public function testOffseasonClaimOfWaivedContractedPlayerKeepsContract(): void
+    {
+        $season = $this->seasonStub(true);
+
+        [$team, $contract] = $this->claimArgs(4, 450);
+        self::assertTrue($this->repo->signPlayerFromWaivers(200000108, $team, $contract, $season));
+
+        self::assertSame(
+            ['teamid' => 4, 'ordinal' => 800, 'cy' => 1, 'salary_yr1' => 400, 'salary_yr2' => 450],
+            $this->fetchPlayerRow(200000108)
+        );
+    }
+
     private function assertParity(bool $offseason): void
     {
         $season = $this->seasonStub($offseason);

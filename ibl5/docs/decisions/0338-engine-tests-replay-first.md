@@ -27,8 +27,13 @@ last_verified: 2026-12-09
 1. Add goldens derived from JSB output for the sim.
 2. Re-add Gremlins from commit e3cbb468d. Take the gate script and the equivalents list with `git checkout e3cbb468d -- <path>`. Then re-apply that commit's Makefile, workflow, composite-contract and test-harness hunks by hand from `git show e3cbb468d -- <path>`. Never check out those whole files, because they will have moved on. Bring back only the deleted mutation tests that still pass against the parity engine. The `research.go` seam and its fake are in commit 7099a59b4.
 3. Run the full Gremlins pass on each package and refresh the allowlist, because line numbers will have moved.
-4. Measure the total with `go test -coverprofile=cover.out ./...` and set the floor in `engine.yml` and `engine/Makefile` to that total.
-5. Write an ADR that supersedes this one.
+4. Restore the coverage gate. Commit 3d72aae53 added it, and commit e3cbb468d holds its last version.
+   - From `git show e3cbb468d:engine/Makefile`, copy back `COVER_MIN`, the `cover` target and its `.PHONY` entry.
+   - From `git show e3cbb468d:.github/workflows/engine.yml`, copy the "Test with coverage floor" step over the plain "Test" step.
+   - Measure the total with `go test -coverprofile=cover.out ./...` from `engine/`, and set `COVER_MIN` in both files to that total.
+5. Point the callers back at the gate. Change `test` to `cover` in the `make -C engine` calls in `bin/jsb-port-local` and `tools/postplan-harness/harness/adapters/verify.py`. Make the same change in their tests, `bin/test-jsb-parity-watch` and `tools/postplan-harness/tests/test_verify_live.py`.
+6. Remove the "no coverage floor or mutation testing" text from `.claude/rules/engine-go.md`, `engine/.claude/rules/engine-context.md`, `engine/Makefile` and `.github/workflows/engine.yml`. Put the `make cover` and `make mutation` lines back in `engine-context.md`.
+7. Write an ADR that supersedes this one.
 
 ## Alternatives Considered
 

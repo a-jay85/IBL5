@@ -311,7 +311,7 @@ case_workflow_aggregate() {
 }
 
 case_workflow_notify() {
-    wf_has 'needs: [mirror-ready, shards, coverage, mutation, aggregate, gremlins-full]'
+    wf_has 'needs: [mirror-ready, shards, coverage, mutation, aggregate]'
     wf_has "|| needs.shards.result == 'cancelled'"
     wf_has '[ "$SHARDS_RESULT" = "cancelled" ]'
     wf_has 'kills-are-real check'

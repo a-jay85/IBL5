@@ -286,12 +286,6 @@ jobs:
     - name: Post sticky mutation comment
       uses: marocchino/sticky-pull-request-comment@abc
       continue-on-error: true
-  gremlins-pr:
-    name: Gremlins Go (per-PR diff)
-    runs-on: ubuntu-26.04
-    steps:
-    - name: Run Gremlins
-      run: make mutation
 MPEOF
   case "${2:-good}" in
     good) ;;

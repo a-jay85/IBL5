@@ -8,6 +8,9 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 unset CLAUDE_HEADLESS T3CODE_THREAD_ID CLAUDE_CODE_SESSION_ID OA_DETACHED_CHILD LJOB_LOCK_DIR LAUNCHCTL_CMD PRRA_CHILD PRRA_FOREGROUND PRRA_POLL PRRA_SETTLE PRRA_COOLDOWN PRRA_JOB_TIMEOUT CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PLAN_OVERRIDE GIT_DIR GIT_WORK_TREE
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$TMP/usage" || exit 2
 mkdir -p "$TMP/shims"
 export PATH="$TMP/shims:$PATH"
 

@@ -2,6 +2,7 @@
  * Delayed-font fixture check for vr-media.ts. Run only through
  * playwright.vr-motion.config.ts inside $PW_IMAGE (needs /usr/bin/ffmpeg).
  */
+// eslint-disable-next-line no-restricted-imports -- serves its own page; there is no app console for the base fixture to watch
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import { readFileSync, statSync } from 'fs';
@@ -35,6 +36,8 @@ const PAGE = `<!doctype html>
 <button id="pop" type="button" onclick="fetch('/mutate',{method:'POST'});document.getElementById('tip').hidden=false">Open</button>
 <div id="tip" hidden>Popup</div>
 <a id="away" href="/elsewhere">away</a>
+<a href="/elsewhere" hidden><i id="icon">icon</i></a>
+<form action="/elsewhere" hidden><button id="bare">Save</button></form>
 </body></html>`;
 
 let server: Server;
@@ -123,6 +126,7 @@ test('F1 load video', async ({ context }, testInfo) => {
 
 test('F2 closeup', async ({ page }, testInfo) => {
   await page.goto(url);
+  // eslint-disable-next-line playwright/no-wait-for-timeout -- outlasts the delayed font; no page state marks its fallback
   await page.waitForTimeout(2000);
   const out = join(testInfo.outputPath(), 'hello.closeup.png');
   await closeupShot(page, '#hello', 'after', out);
@@ -145,13 +149,10 @@ test('F3 click safety', async ({ context }, testInfo) => {
   console.log(`F3 posts after click: ${posts}`);
   expect(posts).toBe(0);
 
-  await expect(
-    recordMotion(context, {
-      kind: 'click',
-      url,
-      anchor: '#hello',
-      target: '#away',
-      framesDir: join(outDir, 'away'),
-    }),
-  ).rejects.toThrow('click target would submit or navigate');
+  // A link, an icon inside a link, and a form button with no type all leave the page.
+  for (const target of ['#away', '#icon', '#bare']) {
+    await expect(
+      recordMotion(context, { kind: 'click', url, anchor: '#hello', target, framesDir: join(outDir, 'refused') }),
+    ).rejects.toThrow('click target would submit or navigate');
+  }
 });

@@ -1161,6 +1161,55 @@ assert_viol "q_bad_motion_enum_fails" 1 "[Q]" "$FM_OPUS"'
 |---|---------------|-----------|--------|---------------------|
 | 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=zoom` |
 '
+
+# The gate rejects what parseVrCell rejects, so CI never finds a bad cell first.
+assert_viol "q_motion_hover_needs_hover" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=hover` |
+'
+
+assert_viol "q_motion_click_needs_click" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=click` |
+'
+
+assert_viol "q_click_needs_motion_click" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; click=.x-tip` |
+'
+
+assert_viol "q_click_with_motion_load_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=load; click=.x-tip` |
+'
+
+assert_viol "q_empty_closeup_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; closeup=` |
+'
+
+assert_viol "q_empty_click_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=click; click=` |
+'
+
+assert_viol "q_motion_click_with_click_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=click; click=.x-tip` |
+'
+
+assert_viol "q_motion_hover_with_hover_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=hover; hover=.x-tip` |
+'
 fi
 [ "$TCP_ONLY" != gateQ ] || h_done
 

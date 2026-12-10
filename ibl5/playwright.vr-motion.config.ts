@@ -10,6 +10,8 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: /vr-motion-fixture\.check\.ts$/,
+  // Playwright empties outputDir at start, so keep it off the other runs' test-results/.
+  outputDir: './test-results/vr-motion',
   workers: 1,
   retries: 0,
   timeout: 120_000,

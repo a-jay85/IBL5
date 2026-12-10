@@ -378,8 +378,9 @@ jobs:
       # Records a delayed-font fixture page twice and composes the side-by-side video
       # with the apt ffmpeg inside $PW_IMAGE, so an image bump that drops /usr/bin/ffmpeg
       # or its hstack/overlay/libx264 fails here, loudly, on the amd64 runner.
+      # The job checks out the PR head, so a branch older than the config skips this.
       - name: VR motion fixture check (ffmpeg in the Playwright image)
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && hashFiles('ibl5/playwright.vr-motion.config.ts') != ''
         run: |
           docker run --rm \
             --user "$(id -u):$(id -g)" \

@@ -819,6 +819,22 @@ while IFS= read -r row; do
                     if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*hover=[[:space:]`]*(;|$)' <<< "$_vr"; then
                         _vrbad="empty hover= (give a CSS selector)"
                     fi
+                    # Mirrors parseVrCell in ibl5/tests/e2e/vr-manual-rows.ts, which rejects these.
+                    for _vrkey in closeup click; do
+                        if [ -z "$_vrbad" ] && grep -qE "(^|;)[[:space:]]*${_vrkey}=[[:space:]\`]*(;|\$)" <<< "$_vr"; then
+                            _vrbad="empty ${_vrkey}= (give a CSS selector)"
+                        fi
+                    done
+                    for _vrkey in hover click; do
+                        if [ -z "$_vrbad" ] && grep -qE "(^|;)[[:space:]]*motion=${_vrkey}[[:space:]\`]*(;|\$)" <<< "$_vr" \
+                            && ! grep -qE "(^|;)[[:space:]]*${_vrkey}=" <<< "$_vr"; then
+                            _vrbad="motion=${_vrkey} needs ${_vrkey}=<selector>"
+                        fi
+                    done
+                    if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*click=' <<< "$_vr" \
+                        && ! grep -qE '(^|;)[[:space:]]*motion=click([[:space:];`]|$)' <<< "$_vr"; then
+                        _vrbad="click= needs motion=click"
+                    fi
                     [ -z "$_vrbad" ] || viol "[Q] malformed vr: cell — ${_vrbad}: ${row}"
                     # Motion: a row about something that moves or loads over time
                     # needs a recording, not a still.

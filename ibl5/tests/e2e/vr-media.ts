@@ -173,7 +173,6 @@ export function finalizeMedia(
 }
 
 const TILE_BAND = { before: '#b91c1c', after: '#15803d' } as const;
-const UNSAFE_CLICK_TARGET = 'button[type=submit], input[type=submit], a[href]:not([href^="#"])';
 const FIRST_FRAME_TIMEOUT_MS = 2000;
 
 // `text` is always a TILE_TEXT value, never cell text, so it needs no escaping.
@@ -244,12 +243,19 @@ export async function recordMotion(
       await page.goto(o.url);
       await page.locator(o.anchor).first().waitFor({ state: 'visible' });
       await page.mouse.move(0, 0);
+      // eslint-disable-next-line playwright/no-wait-for-timeout -- lets a hover-out fade settle; no page state marks its end
       await page.waitForTimeout(500);
       if (o.kind === 'click') {
         const unsafe = await page
           .locator(target)
           .first()
-          .evaluate((el, selector) => el.matches(selector), UNSAFE_CLICK_TARGET);
+          .evaluate((el) => {
+            // closest(), so an icon inside a link or button counts too.
+            if (el.closest('a[href]:not([href^="#"])') !== null) return true;
+            const control = el.closest<HTMLButtonElement | HTMLInputElement>('button, input');
+            // .type resolves a <button> with no type attribute to 'submit'.
+            return control !== null && control.form !== null && ['submit', 'image'].includes(control.type);
+          });
         if (unsafe) throw new Error('click target would submit or navigate');
         // A popup click must never POST into the shared seeded DB.
         await page.route('**/*', (route) =>
@@ -301,6 +307,7 @@ export async function recordMotion(
     if (o.kind === 'load') await page.goto(o.url, { waitUntil: 'commit' });
     else if (o.kind === 'hover') await page.locator(target).first().hover();
     else await page.locator(target).first().click();
+    // eslint-disable-next-line playwright/no-wait-for-timeout -- the recording window itself, not a page-state wait
     await page.waitForTimeout(windowMs);
     await cdp.send('Page.stopScreencast');
     if (frameError !== undefined) throw frameError;

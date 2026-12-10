@@ -114,7 +114,7 @@ Use `motion=load|hover|click` for a change that moves or loads over time. It pos
 - `hover` and `click` record 3 s.
 - `motion=hover` needs `hover=`.
 - `motion=click` needs `click=<selector>`. A `click=` without `motion=click` is rejected.
-- A `click` recording aborts non-GET requests. It refuses submit buttons and navigating links.
+- A `click` recording aborts non-GET requests. It refuses navigating links and any form button that submits, including one with no `type`.
 
 A failed or one-sided close-up or video shows as a `failed` or `no comparison` line on the row.
 

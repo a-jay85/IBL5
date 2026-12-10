@@ -795,6 +795,8 @@ from importlib.machinery import SourceFileLoader
 loader = SourceFileLoader("gadget", sys.argv[1])
 spec = importlib.util.spec_from_loader("gadget", loader)
 g = importlib.util.module_from_spec(spec)
+# @dataclass looks the module up in sys.modules, so register it before running it.
+sys.modules["gadget"] = g
 loader.exec_module(g)
 base = "pass=40 fail=0 pending=1 real-failures: none | owner-gates: "
 print(g.card_is_ui_diff({"ci": base + "human-signoff (pending)"}),

@@ -311,7 +311,8 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
 // propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
-// then sim.PostGamePass and sim.HomeGatePass last, matching the first 10 draws JSB takes after the final play.
+// then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
+// the final play.
 func replayGame(b bundle.Bundle, g bundle.Game, values []int) (out gameOut, err error) {
 	rep, err := rng.NewReplay(values)
 	if err != nil {
@@ -342,6 +343,8 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int) (out gameOut, err 
 	sim.PostGamePass(rep)
 	// The home team's ticket, box, club and parking sales come next.
 	sim.HomeGatePass(rep)
+	// Then JSB rolls every player's confidence.
+	sim.ConfidencePass(rep)
 	gr := res.Games[0]
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
 }

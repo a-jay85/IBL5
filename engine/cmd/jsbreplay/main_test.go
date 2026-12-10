@@ -226,20 +226,26 @@ func replayFixtureGame(t *testing.T, values []int) gameOut {
 	return out
 }
 
+// tailPassDraws is the number of draws the three passes after the final play
+// take.
+const tailPassDraws = sim.PostGamePassDraws + sim.HomeGatePassDraws + sim.ConfidencePassDraws
+
 // tailPassCaller names the function that must take draw i of a game's n draws:
-// the post-game pass takes six and the home-gate pass the last four. It is ""
-// for a draw before both passes.
+// the post-game pass takes six, then the home-gate pass four, then the
+// confidence pass the last 128. It is "" for a draw before all three.
 func tailPassCaller(i, n int) string {
 	switch {
-	case i >= n-sim.HomeGatePassDraws:
+	case i >= n-sim.ConfidencePassDraws:
+		return "sim.randInt"
+	case i >= n-sim.ConfidencePassDraws-sim.HomeGatePassDraws:
 		return "sim.homeGateFactor"
-	case i >= n-sim.HomeGatePassDraws-sim.PostGamePassDraws:
+	case i >= n-tailPassDraws:
 		return "sim.postGameTeamAmount"
 	}
 	return ""
 }
 
-func TestReplayGameEndsWithPostGameAndHomeGatePasses(t *testing.T) {
+func TestReplayGameEndsWithTheTailPasses(t *testing.T) {
 	values := withStartPass(rawValues(11, 200000))
 	out := replayFixtureGame(t, values)
 	if out.Exhausted != nil {
@@ -248,6 +254,8 @@ func TestReplayGameEndsWithPostGameAndHomeGatePasses(t *testing.T) {
 	for i, d := range out.Draws {
 		want := tailPassCaller(i, len(out.Draws))
 		if want == "" {
+			// The game itself calls sim.randInt too, so only the other two
+			// names prove a pass ran early.
 			if d.Caller == "sim.postGameTeamAmount" || d.Caller == "sim.homeGateFactor" {
 				t.Fatalf("draw %d of %d belongs to a tail pass: %+v", i, len(out.Draws), d)
 			}
@@ -268,7 +276,9 @@ func TestReplayGameExhaustsInsideTailPasses(t *testing.T) {
 		t.Fatalf("a list of exactly the game's %d draws exhausted the game", n)
 	}
 
-	for missing := 1; missing <= sim.HomeGatePassDraws+sim.PostGamePassDraws; missing++ {
+	// The first and last draw of each pass, counted from the end.
+	const conf, gate = sim.ConfidencePassDraws, sim.ConfidencePassDraws + sim.HomeGatePassDraws
+	for _, missing := range []int{1, conf, conf + 1, gate, gate + 1, tailPassDraws} {
 		short := replayFixtureGame(t, values[:n-missing])
 		if short.Exhausted == nil || short.Result != nil {
 			t.Fatalf("%d values short: want an exhausted game, got %+v", missing, short.Exhausted)

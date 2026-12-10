@@ -427,14 +427,16 @@ func scaledDraw(u, scale float64) float64 {
 }
 
 // bucket3Weight: halfCourt adds the raw signed hca (both live callers set it), then e90 = mq*0.25 + e88,
-// redrawn U[0, 0.03) when e90 is not positive (asm 4e1e47-4e1e69).
+// redrawn U[0, 0.03) when e90 is not positive (asm 4e1e47-4e1e69). The redraw
+// comes from FUN_005c6100 and reads r.Raw(), so a replay logs api "raw" under
+// the wrapper label the JSB draw log uses.
 func bucket3Weight(e88, mq, hcaRaw float64, halfCourt bool, r *rng.RNG) float64 {
 	if halfCourt {
 		e88 += hcaRaw
 	}
 	e90 := mq*d90MakeShareQuarter + e88 // _DAT_00669f58
 	if e90 <= 0 {                       // _DAT_00669f00 = 0.0
-		return scaledDraw(r.Float64(), andOneBucketFloor) // floor redraw: U[0, andOneBucketFloor)
+		return scaledDraw(float64(r.Raw())*(1.0/(rng.RawMax+1)), andOneBucketFloor) // floor redraw: U[0, andOneBucketFloor)
 	}
 	return e90
 }
@@ -509,7 +511,8 @@ func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64,
 }
 
 // foulBucketWeightDefQ is foulBucketWeight with defQ supplied by the caller,
-// so it holds the FUN_004e3860 foul-bucket body and its floor redraw. The live
+// so it holds the foul-bucket body (asm 4e3860) and its floor redraw (asm
+// 4e1e7e), which comes from FUN_005c6100 and reads r.Raw(). The live
 // outcome step passes liveDefMatchupQuality's value. The steps run in
 // JSB's order, pinned bit-for-bit to capture pl-0011
 // (TestTracePinnedPl0011Weights):
@@ -538,7 +541,7 @@ func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq, tov48 fl
 	tovScale := float64(tov48*defQualityCapTeamMult) * branchBTeamScale
 	w -= float64((mq * d90MakeShareQuarter / tovScale) * w)
 	if w <= 0 {
-		return r.Float64() * foulFloor
+		return scaledDraw(float64(r.Raw())*(1.0/(rng.RawMax+1)), foulFloor)
 	}
 	return w
 }

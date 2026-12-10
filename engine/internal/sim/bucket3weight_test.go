@@ -77,7 +77,7 @@ func TestBucket3Clamp_OneSided(t *testing.T) {
 func TestBucket3Weight_FloorRedraw(t *testing.T) {
 	r, twin := rng.New(1988), rng.New(1988)
 	got := bucket3Weight(0.1, -0.4, 0, false, r)
-	want := twin.Float64() * andOneBucketFloor
+	want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * andOneBucketFloor
 	if got != want || got < 0 || got >= andOneBucketFloor {
 		t.Errorf("e90 == 0 redraw = %.17g, want %.17g in [0, 0.03)", got, want)
 	}
@@ -203,10 +203,10 @@ func TestAndOneAndFoulWeights_DrawOrder(t *testing.T) {
 	r, twin := rng.New(1988), rng.New(1988)
 	andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, def, staticBucket3League, 0, -1e4, 0, 1000, true, r)
 	twin.Raw()
-	if want := twin.Float64() * andOneBucketFloor; andOneW != want {
+	if want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * andOneBucketFloor; andOneW != want {
 		t.Errorf("andOneW = %.17g, want second draw ×0.03 = %.17g", andOneW, want)
 	}
-	if want := twin.Float64() * foulFloor; foulW != want {
+	if want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * foulFloor; foulW != want {
 		t.Errorf("foulW = %.17g, want third draw ×0.6 = %.17g", foulW, want)
 	}
 	if a, b := r.Float64(), twin.Float64(); a != b {

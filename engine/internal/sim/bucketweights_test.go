@@ -686,7 +686,7 @@ func TestFoulBucketWeight_UnscaledReturns(t *testing.T) {
 	}
 	r, twin := rng.New(5), rng.New(5)
 	got := foulBucketWeight(loOff[0], loOff, weakDef, 0, 0, r)
-	if w := twin.Float64() * foulFloor; got != w || got < 0 || got >= foulFloor {
+	if w := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * foulFloor; got != w || got < 0 || got >= foulFloor {
 		t.Errorf("w <= 0 redraw = %.17g, want one draw ×0.6 = %.17g in [0, 0.6)", got, w)
 	}
 	if a, b := r.Float64(), twin.Float64(); a != b {

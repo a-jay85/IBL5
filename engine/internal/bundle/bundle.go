@@ -250,11 +250,14 @@ type Player struct {
 	DCPFDepth       int `json:"dc_pf_depth"`
 	DCCDepth        int `json:"dc_c_depth"`
 	DCCanPlayInGame int `json:"dc_can_play_in_game"`
-	DCOf            int `json:"dc_of"`
-	DCDf            int `json:"dc_df"`
-	DCOi            int `json:"dc_oi"`
-	DCDi            int `json:"dc_di"`
-	DCBh            int `json:"dc_bh"`
+	// InjuryGames is JSB's +0x138, the team games an injured player still has to
+	// miss. Above 0 the substitution sweep passes over the player.
+	InjuryGames int `json:"injury_games,omitempty"`
+	DCOf        int `json:"dc_of"`
+	DCDf        int `json:"dc_df"`
+	DCOi        int `json:"dc_oi"`
+	DCDi        int `json:"dc_di"`
+	DCBh        int `json:"dc_bh"`
 }
 
 // Game is one scheduled matchup to simulate.

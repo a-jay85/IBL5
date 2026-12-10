@@ -796,6 +796,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		DCPFDepth:       p.PFDepth,
 		DCCDepth:        p.CDepth,
 		DCCanPlayInGame: p.CanPlayInGame,
+		InjuryGames:     p.InjuryGames,
 		// DCMinutes from the .plb (keyed by Ordinal; missing/nil -> 0). DCOf/Df/
 		// Oi/Di/Bh stay 0 — dead fields the engine never reads (see ToBundle doc).
 		DCMinutes: minutes[p.Ordinal],

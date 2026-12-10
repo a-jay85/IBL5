@@ -85,6 +85,9 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 			t.playerByPID[p.PID] = p
 			t.energy[p.PID] = float64(p.Stamina)
 			t.minutes[p.PID] = 0
+			if p.InjuryGames > 0 {
+				t.injured[p.PID] = true
+			}
 		}
 	}
 

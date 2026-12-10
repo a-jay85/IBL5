@@ -40,7 +40,9 @@ func itoaPad(v, w int) string {
 // Row #5: ReadPlr parses fixed-width CRLF records into the expected players and
 // slices identity + ratings at the transcribed offsets.
 func TestReadPlr_ParsesFields(t *testing.T) {
-	r1 := newPlrRecord(1, 2421, 1, 32, "Magic Johnson", "PG", 86, 6, 8)
+	hurt := []byte(newPlrRecord(1, 2421, 1, 32, "Magic Johnson", "PG", 86, 6, 8))
+	plrField(hurt, 140, itoaPad(12, 4)) // injury games left
+	r1 := string(hurt)
 	r2 := newPlrRecord(2, 5259, 2, 38, "Dwyane Wade", "SG", 73, 7, 7)
 	data := r1 + "\r\n" + r2 + "\r\n"
 
@@ -60,6 +62,9 @@ func TestReadPlr_ParsesFields(t *testing.T) {
 	}
 	if p.CanPlayInGame != 1 {
 		t.Errorf("CanPlayInGame = %d, want 1", p.CanPlayInGame)
+	}
+	if p.InjuryGames != 12 || players[1].InjuryGames != 0 {
+		t.Errorf("InjuryGames = %d/%d, want 12/0", p.InjuryGames, players[1].InjuryGames)
 	}
 	if players[1].PID != 5259 || players[1].Name != "Dwyane Wade" {
 		t.Errorf("player1 = %+v", players[1])

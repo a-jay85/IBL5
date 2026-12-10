@@ -224,3 +224,24 @@ func TestRankedRotation_PerSlotOrdering(t *testing.T) {
 		}
 	}
 }
+
+// A player who comes in hurt gives up his slot to the next healthy one, and
+// starts only when nobody else can. He is marked hurt so the sweep keeps him
+// off the floor.
+func TestSelectStarters_HurtPlayerSitsOut(t *testing.T) {
+	players := []bundle.Player{
+		{PID: 1, TeamID: 7, DCSGDepth: 1, DCCanPlayInGame: 1, InjuryGames: 2},
+		{PID: 2, TeamID: 7, DCSGDepth: 2, DCCanPlayInGame: 1},
+	}
+	got := selectStarters(players, 7)
+	if len(got) != 1 || got[0].PID != 2 {
+		t.Fatalf("starters = %+v, want only PID 2", got)
+	}
+	if got := selectStarters(players[:1], 7); len(got) != 1 || got[0].PID != 1 {
+		t.Fatalf("with no healthy player, starters = %+v, want PID 1", got)
+	}
+	team := newTeamState(players, 7, true)
+	if !team.injured[1] || team.injured[2] {
+		t.Errorf("injured = %v, want only PID 1", team.injured)
+	}
+}

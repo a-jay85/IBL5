@@ -1101,6 +1101,7 @@ port_sandbox() {
     write_stub claude <<'STUB'
 #!/bin/sh
 echo "claude called" >> "$JSB_STUB_DIR/calls.log"
+echo "cache5m=${FORCE_PROMPT_CACHING_5M:-}" >> "$JSB_STUB_DIR/calls.log"
 [ -e "$JSB_STUB_DIR/fix/claude-nocommit" ] && exit 0
 echo ported > engine/pinned_test.go
 git add -A
@@ -1153,6 +1154,7 @@ case_port_local_commits_and_stops() {
     h_eq "result status ok" ok "$(jq -r .status "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json")"
     h_eq "result pre is the start HEAD" "$pre" "$(jq -r .pre "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json")"
     h_eq "HEAD advanced by one commit" 1 "$(git -C "$S/wt" rev-list --count "$pre"..HEAD)"
+    h_contains "the session uses the 5-minute prompt cache" "$(slurp "$S/calls.log")" cache5m=1
     h_not_contains "no post-plan-now call" "$(slurp "$S/calls.log")" post-plan-now
     h_not_contains "no push call" "$(slurp "$S/calls.log")" push
     h_absent "lock released" "$S/wt/.git/jsb-parity-port.lock"

@@ -807,7 +807,7 @@ run_triage "$FIX" --stuck
 assert_status "stuck_fix_first exit 0" 0 "$ST"
 # stuck_fix_first_real_red_and_signoff
 assert_match  "stuck_fix_first_real_red_and_signoff full row" \
-    '^#192  https://github.com/a-jay85/IBL5-test/pull/192  chore: fixture #192  fix-first \(Tests and Analysis\), red checks: Tests and Analysis \(failure\); human-signoff check failing; post-plan armed it; auto-merge was turned off after$' "$OUT"
+    '^#192  https://github.com/a-jay85/IBL5-test/pull/192  chore: fixture #192  fix-first \(Tests and Analysis\); red checks: Tests and Analysis \(failure\); human-signoff check failing; post-plan armed it; auto-merge was turned off after$' "$OUT"
 # stuck_signoff_only_no_fix_first
 assert_match  "stuck_signoff_only_no_fix_first row listed" '^#193  https://.*human-signoff check failing' "$OUT"
 assert_absent "stuck_signoff_only_no_fix_first no token"   '^#193  .*fix-first' "$OUT"
@@ -823,7 +823,7 @@ held_pr 195 BLOCKED fixture-me false true | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --stuck
 assert_status "stuck_fix_first_armed exit 0" 0 "$ST"
 assert_match  "stuck_fix_first_armed row" \
-    '^#195  https://.*fix-first \(Tests and Analysis\), .*human-signoff' "$OUT"
+    '^#195  https://.*fix-first \(Tests and Analysis\); .*human-signoff' "$OUT"
 
 # S-E10: an armed PR with an open review thread.
 FIX="$(mktemp -d -p "$TMP")"
@@ -1527,5 +1527,134 @@ k_fixture 357
 kf_checks 357 "Tests and Analysis=success=7021"
 run_triage "$FIX" --card 357
 assert_match  "card_failing_tests_none" '^failing-tests: none$' "$OUT"
+
+# card_failing_tests_step_preamble_skipped: a real --log-failed log opens with the
+# step's echoed script (ANSI cyan), shell:, env: and env lines, then apt noise.
+# The card keeps the failure lines and drops the preamble.
+k_fixture 358
+kf_checks 358 "Shell harness=failure=7031"
+{
+    p=$'Shell harness\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s^[[36;1msudo apt-get install -y zsh^[[0m\n' "$p"   # the text form real gh logs carry
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  IBL5_TEST_MARIADB_IMAGE: mariadb:10.11\n' "$p"
+    printf '%s  HARNESS_SELECTED:  ALL \n' "$p"
+    for i in 1 2 3 4 5 6; do printf '%sGet:%d https://packages.example/x InRelease\n' "$p" "$i"; done
+    printf "%sE: Package 'zsh' has no installation candidate\n" "$p"
+    printf '%s##[error]Process completed with exit code 100.\n' "$p"
+} > "$FIX/runlog-7031.txt"
+run_triage "$FIX" --card 358
+assert_match  "card_failing_tests_step_preamble_skipped failure lines" "^failing-tests: Shell harness: E: Package 'zsh' has no installation candidate$" "$OUT"
+assert_absent "card_failing_tests_step_preamble_skipped no env line" 'HARNESS_SELECTED' "$OUT"
+assert_absent "card_failing_tests_step_preamble_skipped no shell line" 'shell: /usr/bin/bash' "$OUT"
+
+# card_failing_tests_preamble_no_hits: no failure-named line and no exit line -> the
+# first lines after the preamble. Run once with the cyan code as text, once as the byte.
+k_fixture 359
+kf_checks 359 "Job P=failure=7032"
+for cyan in '^[[36;1m' $'\e[36;1m'; do
+    {
+        p=$'Job P\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+        printf '%s%sexit 1\n' "$p" "$cyan"
+        printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+        printf '%senv:\n' "$p"
+        printf '%s  MEMO_WRITE: false\n' "$p"
+        printf '%sstep said no\n' "$p"
+    } > "$FIX/runlog-7032.txt"
+    run_triage "$FIX" --card 359
+    assert_match  "card_failing_tests_preamble_no_hits first line kept ($(od -An -c <<< "${cyan:0:1}" | tr -d ' \n'))" '^failing-tests: Job P: step said no$' "$OUT"
+done
+
+# card_failing_tests_lines_before_exit: no failure-named line, so the card shows the
+# lines that lead up to the runner's exit line, with a count of the earlier ones.
+k_fixture 364
+kf_checks 364 "Meta checks=failure=7061"
+{
+    p=$'Meta checks\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s^[[36;1mbin/check-x^[[0m\n' "$p"
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  BASE_SHA: abc\n' "$p"
+    for i in 1 2 3 4 5 6; do printf '%sline%d\n' "$p" "$i"; done
+    printf '%s##[error]Process completed with exit code 1.\n' "$p"
+    printf '%sPost job cleanup.\n' "$p"
+} > "$FIX/runlog-7061.txt"
+run_triage "$FIX" --card 364
+assert_match  "card_failing_tests_lines_before_exit tail" '^failing-tests: Meta checks: \(\+2 earlier\) ;; Meta checks: line3 ;; Meta checks: line4 ;; Meta checks: line5 ;; Meta checks: line6 ;; Meta checks: ##\[error\]Process completed with exit code 1\.$' "$OUT"
+assert_absent "card_failing_tests_lines_before_exit no cleanup" 'Post job cleanup' "$OUT"
+
+# card_failing_tests_status_check_no_slot: a commit status with no job link takes no
+# fetch slot, so the 3 Actions jobs after it are all fetched.
+k_fixture 360
+kf_checks 360 "All checks settled=failure=0" "Job A=failure=7041" "Job B=failure=7042" "Job C=failure=7043"
+for j in 7041 7042 7043; do printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: boom%s\n' "$j" > "$FIX/runlog-$j.txt"; done
+run_triage "$FIX" --card 360
+assert_match  "card_failing_tests_status_check_no_slot status entry" 'All checks settled: no job log \(status check\)' "$OUT"
+assert_match  "card_failing_tests_status_check_no_slot 3rd fetched" 'Job C: FAIL: boom7043' "$OUT"
+assert_absent "card_failing_tests_status_check_no_slot no cap"      'not fetched' "$OUT"
+
+# card_failing_tests_separator_rules: the real report puts *** rules between failed
+# tests; they are not test names.
+k_fixture 361
+kf_checks 361 "Visual Regression=failure=0"
+sep_body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Visual Regression — 2 failed (151 total)\n#### Failed Tests\n**smoke/vr.spec.ts > a** — Timeout\n\n***\n\n**smoke/vr.spec.ts > b** — Timeout\n\n***\n\n***\n')"
+jq -n --arg b "$sep_body" '[{author_association: "CONTRIBUTOR", user: {login: "github-actions[bot]"}, body: $b}]' > "$FIX/comments-361.json"
+run_triage "$FIX" --card 361
+assert_match  "card_failing_tests_separator_rules names only" '^failing-tests: Visual Regression: smoke/vr\.spec\.ts > a ;; Visual Regression: smoke/vr\.spec\.ts > b$' "$OUT"
+
+# card_failing_tests_e2e_section_all_passed: E2E Tests is red only because visual
+# regression failed; the report exists but lists no Functional E2E failures.
+k_fixture 362
+kf_checks 362 "E2E Tests=failure=0" "Visual Regression=failure=0"
+kf_report 362 "github-actions[bot]"
+run_triage "$FIX" --card 362
+assert_match  "card_failing_tests_e2e_section_all_passed entry" 'E2E Tests: no failed tests listed under Functional E2E in the e2e report' "$OUT"
+assert_absent "card_failing_tests_e2e_section_all_passed not no-report" 'E2E Tests: no report' "$OUT"
+
+# card_failing_tests_color_codes_stripped: a red FAIL line counts as a failure, and the
+# card shows it with no color codes in either form.
+k_fixture 365
+kf_checks 365 "Job R=failure=7071"
+{
+    p=$'Job R\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%sstarting\n' "$p"
+    printf '%s\e[31;1mFAIL\e[0m Foo::testBar\n' "$p"
+    printf '%s^[[31;1mFAIL^[[0m Foo::testBaz\n' "$p"
+    printf '%s##[error]Process completed with exit code 1.\n' "$p"
+} > "$FIX/runlog-7071.txt"
+run_triage "$FIX" --card 365
+assert_match  "card_failing_tests_color_codes_stripped" '^failing-tests: Job R: FAIL Foo::testBar ;; Job R: FAIL Foo::testBaz$' "$OUT"
+
+# card_failing_tests_separator_escaped: an entry holding the " ;; " separator cannot
+# split into two entries.
+k_fixture 366
+kf_checks 366 "Job S=failure=7081"
+printf 'x\ty\t2026-11-08T00:00:00.0000000Z E: cmd a ;; cmd b failed\n' > "$FIX/runlog-7081.txt"
+run_triage "$FIX" --card 366
+assert_match  "card_failing_tests_separator_escaped" '^failing-tests: Job S: E: cmd a ; cmd b failed$' "$OUT"
+
+# card_failing_tests_shards_no_names_once: three red E2E shards with no report print
+# one entry.
+k_fixture 367
+kf_checks 367 "E2E Tests=failure=0" "E2E Tests (1/2)=failure=0" "E2E Tests (2/2)=failure=0"
+run_triage "$FIX" --card 367
+assert_match  "card_failing_tests_shards_no_names_once" '^failing-tests: E2E Tests: no report$' "$OUT"
+
+# card_failing_tests_report_not_found: a section the report could not read says so.
+k_fixture 368
+kf_checks 368 "Visual Regression=failure=0"
+nf_body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Visual Regression — Report not found\n')"
+jq -n --arg b "$nf_body" '[{author_association: "CONTRIBUTOR", user: {login: "github-actions[bot]"}, body: $b}]' > "$FIX/comments-368.json"
+run_triage "$FIX" --card 368
+assert_match  "card_failing_tests_report_not_found" '^failing-tests: Visual Regression: no report \(report not found\)$' "$OUT"
+
+# card_failing_tests_e2e_memo_check_fetched: E2E Memo Check has no report section,
+# so its job log is fetched like any other job.
+k_fixture 363
+kf_checks 363 "E2E Memo Check=failure=7051"
+printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: memo stale\n' > "$FIX/runlog-7051.txt"
+run_triage "$FIX" --card 363
+assert_match  "card_failing_tests_e2e_memo_check_fetched" '^failing-tests: E2E Memo Check: FAIL: memo stale$' "$OUT"
 
 h_done

@@ -325,22 +325,29 @@ card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
 card_failing_tests() {
     if [ -z "$real" ]; then echo "failing-tests: none"; return 0; fi
     local -a entries=()
-    local reports="" fetched=0 shown="" st job link rt rn run job_id log line kept total
+    local reports="" have_report=0 fetched=0 shown="" st job link rt rn run job_id log line kept total
+    local -a lines=() hits=() pick=()
+    local in_env exit_at start
+    if jq -e -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
+            | select(.user.login == $author)
+            | select((.body // "") | contains("<!-- e2e-report")) ] | length > 0' \
+            >/dev/null 2>&1 <<< "$comments"; then have_report=1; fi
     # shellcheck disable=SC2016  # awk program, not shell
     reports="$(jq -r -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
             | select(.user.login == $author)
             | select((.body // "") | contains("<!-- e2e-report")) ] | reverse
             | .[].body' <<< "$comments" 2>/dev/null \
         | awk -v max="$CARD_REPORT_NAMES_MAX" '
-/^### / { t = $0; sub(/^### /, "", t); sub(/ — .*/, "", t); seen_t = (t in done); done[t] = 1; n = 0; inside = 0; next }
+/^### / { t = $0; sub(/^### /, "", t); sub(/ — .*/, "", t); seen_t = (t in done); done[t] = 1; n = 0; inside = 0
+          if (!seen_t && $0 ~ / — Report not found/) print t "\tno report (report not found)"; next }
 /^#### Failed Tests/ { inside = 1; next }
 /^##/ { inside = 0; next }
-inside && !seen_t && /^\*\*/ { n++; if (n <= max) { s = $0; sub(/^\*\*/, "", s); sub(/\*\*.*/, "", s); print t "\t" s } cnt[t] = n }
+inside && !seen_t && /^\*\*[^*]/ { n++; if (n <= max) { s = $0; sub(/^\*\*/, "", s); sub(/\*\*.*/, "", s); print t "\t" s } cnt[t] = n }
 END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')" || reports=""
     for job in "${red_jobs[@]}"; do
         link="${job#*$'\t'}"
         job="${job%%$'\t'*}"
-        if [[ "$job" =~ ^(E2E|Visual\ Regression) ]]; then
+        if [[ "$job" =~ ^(E2E\ Tests|Visual\ Regression) ]]; then
             # The report titles its sections "Visual Regression" and "Functional E2E",
             # while the checks are named "Visual Regression" and "E2E Tests (i/n)".
             # Shards share one report section, so its names print once.
@@ -351,42 +358,90 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
                 [ "$rt" = "$st" ] || continue
                 entries+=("$job: $rn"); kept=1
             done <<< "$reports"
-            if [ "$kept" = 0 ]; then entries+=("$job: no report"); else shown="$shown|$st|"; fi
+            shown="$shown|$st|"
+            if [ "$kept" = 1 ]; then
+                :
+            elif [ "$have_report" = 1 ]; then
+                entries+=("$job: no failed tests listed under $st in the e2e report")
+            else
+                entries+=("$job: no report")
+            fi
             continue
         fi
+        # A commit status (such as "All checks settled") has no Actions job log.
+        # It takes no fetch slot.
+        if ! [[ "$link" =~ /actions/runs/([0-9]+)/job/([0-9]+) ]]; then
+            entries+=("$job: no job log (status check)")
+            continue
+        fi
+        run="${BASH_REMATCH[1]}"
+        job_id="${BASH_REMATCH[2]}"
         if [ "$fetched" -ge "$CARD_FAIL_JOBS_MAX" ]; then
             entries+=("$job: not fetched (job cap $CARD_FAIL_JOBS_MAX)")
             continue
         fi
         fetched=$((fetched + 1))
-        if [[ "$link" =~ /actions/runs/([0-9]+)/job/([0-9]+) ]]; then
-            run="${BASH_REMATCH[1]}"
-            job_id="${BASH_REMATCH[2]}"
-            log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>/dev/null \
-                | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
-        else
-            log=""
-        fi
+        log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>/dev/null \
+            | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
         if [ -z "$log" ]; then
             entries+=("$job: log unavailable (fetch failed)")
             continue
         fi
-        kept=0
-        total="$(grep -c '[^[:space:]]' <<< "$log" || true)"
+        # Drop the step preamble GitHub echoes before each run step: the script in
+        # ANSI cyan, then `shell:`, `env:` and the indented env lines. Prefer lines
+        # that name a failure. The runner's own `Process completed with exit code`
+        # line names none. With no failure line, show the lines that lead up to
+        # that exit line, which is where a step prints its error. With no exit
+        # line either, show the first remaining lines.
+        lines=(); hits=(); in_env=0; exit_at=-1
         while IFS= read -r line; do
-            [[ "$line" =~ [^[:space:]] ]] || continue
-            if [ "$kept" -ge "$CARD_FAIL_LINES_MAX" ]; then break; fi
-            kept=$((kept + 1))
             # Drop the `job<TAB>step<TAB>timestamp` prefix --log-failed puts on each line.
             if [[ "$line" =~ ^[^$'\t']*$'\t'[^$'\t']*$'\t'([0-9T:.Z-]+\ )?(.*)$ ]]; then line="${BASH_REMATCH[2]}"; fi
             line="${line//$'\t'/ }"
-            entries+=("$job: ${line:0:200}")
+            [[ "$line" =~ [^[:space:]] ]] || continue
+            if [ "$in_env" = 1 ] && [[ "$line" =~ ^\ \ [A-Za-z_][A-Za-z0-9_]*: ]]; then continue; fi
+            in_env=0
+            # gh prints the cyan code as the escape byte or as the text `^[[36;1m`.
+            if [[ "$line" == $'\e[36;1m'* ]] || [[ "$line" == '^[[36;1m'* ]] \
+                || [[ "$line" == "shell: "* ]]; then continue; fi
+            if [ "$line" = "env:" ]; then in_env=1; continue; fi
+            # Strip the other color codes, in either form, so `\e[31mFAIL` reads as FAIL.
+            while [[ "$line" =~ (\^\[|$'\e')\[[0-9\;]*m ]]; do
+                line="${line/"${BASH_REMATCH[0]}"/}"
+            done
+            [[ "$line" =~ [^[:space:]] ]] || continue
+            lines+=("$line")
+            if [[ "$line" == "##[error]Process completed with exit code"* ]]; then
+                [ "$exit_at" -ge 0 ] || exit_at=$(( ${#lines[@]} - 1 ))
+                continue
+            fi
+            if [[ "$line" =~ (^|[^[:alpha:]])(FAIL|FAILED|ERROR|Error|error)([^[:alpha:]]|$) ]] || [[ "$line" == "E: "* ]]; then
+                hits+=("$line")
+            fi
         done <<< "$log"
+        start=0
+        if [ "${#hits[@]}" -gt 0 ]; then
+            pick=("${hits[@]}")
+        elif [ "$exit_at" -ge 0 ]; then
+            start=$(( exit_at + 1 - CARD_FAIL_LINES_MAX ))
+            [ "$start" -ge 0 ] || start=0
+            pick=("${lines[@]:start:exit_at + 1 - start}")
+        else
+            pick=("${lines[@]}")
+        fi
+        if [ "$start" -gt 0 ]; then entries+=("$job: (+$start earlier)"); fi
+        total="${#pick[@]}"
+        kept=0
+        for line in "${pick[@]}"; do
+            if [ "$kept" -ge "$CARD_FAIL_LINES_MAX" ]; then break; fi
+            kept=$((kept + 1))
+            entries+=("$job: ${line:0:200}")
+        done
         if [ "$total" -gt "$kept" ]; then entries+=("$job: (+$((total - kept)) more)"); fi
     done
     if [ "${#entries[@]}" -eq 0 ]; then echo "failing-tests: none"; return 0; fi
     local out="" e
-    for e in "${entries[@]}"; do out="${out:+$out ;; }$e"; done
+    for e in "${entries[@]}"; do out="${out:+$out ;; }${e// ;; / ; }"; done
     echo "failing-tests: $out"
 }
 
@@ -1012,7 +1067,9 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             red="${red:+$red, }$rn"
         done <<< "$ctx_states"
         if [ -n "$red" ] && [[ "$reasons" == *human-signoff* ]]; then
-            reasons="fix-first ($red)${reasons:+, $reasons}"
+            # Its own reason line, so hp_format_line joins it with "; " and the
+            # gadget reads it apart from the reason after it.
+            reasons="fix-first ($red)"$'\n'"$reasons"
         fi
         # Unarmed rows always list; an armed row lists only with a blocker.
         if [ -z "$am_armed" ] || [ -n "${reasons//[$'\n']/}" ]; then

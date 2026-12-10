@@ -487,7 +487,8 @@ def is_hidden(row) -> bool:
 
 
 def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
-    """Refusals that need the live card. Only the recommendation is refused."""
+    """Refusals that need the live card: a merge pick on a PR with real failures, and
+    screenshot descriptions that are missing or name a screenshot the card lacks."""
     if "recommend" in entry:
         picked = entry["options"][entry["recommend"]["option"] - 1]
         real = card_real_failures(card)

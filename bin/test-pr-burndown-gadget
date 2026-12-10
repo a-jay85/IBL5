@@ -129,7 +129,7 @@ cat > "$FIX/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
 #4243  https://github.com/a-jay85/IBL5/pull/4243  feat(db): drop a column  (2) Code review found likely bugs;unresolved-finding:100;(18) This change is hard to undo: see notes;body-hold;golden-changed;unresolved-findings-cap
 #4260  https://github.com/a-jay85/IBL5/pull/4260  chore(held): keep 3f9e2b1 for review  (7) The plan says a person must review and merge this PR.
-#4261  https://github.com/a-jay85/IBL5/pull/4261  fix(held): red check and a sign-off wait  fix-first (PHPUnit), human-signoff
+#4261  https://github.com/a-jay85/IBL5/pull/4261  fix(held): red check and a sign-off wait  fix-first (PHPUnit); human-signoff check failing
 HELD
 
 # call_entry <pr> <title> <call> [extra-members]: a full owner_call=true entry.
@@ -686,7 +686,8 @@ case_held_row_fix_first_renders() {
     local card
     need_main || return 1
     card="$(line_of card 4261)" || return 1
-    has 'fix-first (PHPUnit)' "$card" "4261 card"
+    has 'fix-first (PHPUnit)' "$card" "4261 card" || return 1
+    lacks 'fix-first (PHPUnit), ' "$card" "4261 card"
 }
 
 case_judgment_rejects_unknown_key() {

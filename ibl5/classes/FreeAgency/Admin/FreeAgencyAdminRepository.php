@@ -92,6 +92,7 @@ class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgen
         int $offer5,
         int $offer6
     ): int {
+        // 800 matches the roster ordinal WaiversRepository::signPlayerFromWaivers() gives a claimed player.
         return $this->execute(
             "UPDATE `ibl_plr`
              SET cy = 0,
@@ -103,6 +104,7 @@ class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgen
                  salary_yr6 = ?,
                  cyt = ?,
                  teamid = ?,
+                 ordinal = CASE WHEN ordinal > " . \League\JsbConstants::WAIVERS_ORDINAL . " THEN 800 ELSE ordinal END,
                  dc_teamid = NULL,
                  fa_signing_flag = 1
              WHERE pid = ?

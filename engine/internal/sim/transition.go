@@ -99,7 +99,7 @@ func transitionNet(defender onCourt) float64 {
 // runTransitionPossession resolves a fired fast break (Stage 4).
 // bh is the player the opening roll picked, so this routine draws no handler.
 // The contesting transition defender supplies the 5.0−TD net. The outcome routes through the
-// standard four-bucket selector with no putback or shot-clock flag — a code-7 fast break runs the
+// standard four-bucket selector — a code-7 fast break runs the
 // same selector as the half-court path, per the adjudication proof in
 // jsb-native/re-artifacts/jsb-J24-transition-3pt-ADJUDICATION-20260723.md. A defensive
 // rebound or steal ending the break re-arms the fast-break flag (returned as the
@@ -119,21 +119,28 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		def := matched
 
 		net := transitionNet(def)
-		// The transition path does not run the usage-dominance shift yet, so it
-		// passes phase4 = 0 (the half-court path feeds it through usageAdjustFor).
-		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, 0)
+		// The usage-dominance shift runs on a fast break too, off the flag table
+		// the last half-court handler pick left (the pl-0032 tap logs its Phase 4
+		// in the matchup quality). Its rating shift has no effect here, because
+		// transitionNet reads no handler rating.
+		phase4, _ := gs.usageAdjustFor(bh, offense, defense)
+		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
 		// applies to fast-break FGA — not only the half-court loop.
-		// OriginTransition: the ADR-0053 MakePutback arm is OriginOffReb-scoped, so a
-		// fast-break shot (and any rebound continuation within the break, which the
-		// transition path also tags OriginTransition) keeps its live make-value.
+		// JSB gives a shot after an offensive rebound the putback make value on a
+		// fast break too (the pl-0032 tap logs d60 × 4/3 there), so trip > 0 asks
+		// for the OriginOffReb form. The shot event keeps the OriginTransition tag.
+		makeOrigin := result.OriginTransition
+		if trip > 0 {
+			makeOrigin = result.OriginOffReb
+		}
 		defBlkSum := gs.defBlockSum(defense.players)
 		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
 			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
 			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
 			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
-		}, result.OriginTransition)
+		}, makeOrigin)
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2
 		// (above) feeds shotAttempt on the 2pt path ONLY; it does not double as the
@@ -157,11 +164,15 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			foulWeight:     foulW,
 			turnoverWeight: tovW,
 		}
+		// After an offensive rebound JSB sets the selector's putback flag on a
+		// fast break too, so a 3pt or turnover pick rolls again (the pl-0011
+		// tap logs the flag as 1 there).
+		putback := trip > 0 && !gs.freeze.UnfaithfulPutback3pt
 		if gs.outcomeDiag != nil {
-			gs.outcomeDiag.Add(twoPtW, threePtW, tovW, in.foulWeight, threePtW > 0 /*eligible3pt*/, true /*transition*/, bh.RealLifeMIN == 0)
+			gs.outcomeDiag.Add(twoPtW, threePtW, tovW, in.foulWeight, threePtW > 0 && !putback /*eligible3pt*/, true /*transition*/, bh.RealLifeMIN == 0)
 		}
 
-		tpath := selectOutcome(in, false, false, false, false, gs.rng)
+		tpath := selectOutcome(in, putback, false, false, false, gs.rng)
 		if tpath == outcomeOverride {
 			tpath = outcome2pt // code 5 (JSB's injury event) is not ported; play a 2pt attempt
 		}

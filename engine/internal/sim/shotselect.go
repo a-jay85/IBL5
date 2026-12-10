@@ -4,7 +4,8 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 
 // shotTypeWeights is the per-slot matchup tax/bonus table (00_MASTER_REFERENCE
 // "Shot Type Selection"), indexed [slot-1] → {OO_wt, DO_wt, PO_wt}. The offense
-// subtracts its own slot's weight and adds the defender's slot weight per
+// subtracts the weight of its own roster position (shotTypeOffenseSlot) and
+// adds the weight of the defender's lineup slot per
 // category, so an aligned matchup cancels and a mismatch skews attempts toward
 // the defender's weak play type. These control which play type is *attempted*,
 // not how good its net advantage is.
@@ -16,11 +17,32 @@ var shotTypeWeights = [5][3]int{
 	slotC - 1:  {4, 4, 8},
 }
 
+// shotTypeOffenseSlot is the weight row the handler reads: JSB matches his
+// roster position text against SG, SF, PF and C and falls back to PG, so a
+// guard playing out of position keeps his guard weights. A player with no
+// position text (a hand-built fixture) reads his lineup slot.
+func shotTypeOffenseSlot(handler onCourt) int {
+	switch handler.Pos {
+	case "":
+		return handler.slot
+	case "SG":
+		return slotSG
+	case "SF":
+		return slotSF
+	case "PF":
+		return slotPF
+	case "C":
+		return slotC
+	default:
+		return slotPG
+	}
+}
+
 // adjustedShotWeights returns the floored adjusted OO/DO/PO weights for a
 // handler defended by the given defender. Each adjusted rating is floored at 1
 // so every play type keeps a positive selection probability (no NaN/zero-sum).
 func adjustedShotWeights(handler, defender onCourt) (oo, do, po float64) {
-	off := shotTypeWeights[handler.slot-1]
+	off := shotTypeWeights[shotTypeOffenseSlot(handler)-1]
 	def := shotTypeWeights[defender.slot-1]
 	adj := func(rating, offW, defW int) float64 {
 		v := rating - offW + defW

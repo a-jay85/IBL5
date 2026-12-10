@@ -71,7 +71,8 @@ func TestFirstPossessionOfEachPeriodMatchesTipParity(t *testing.T) {
 	b := richBundle()
 	g := b.Schedule[0]
 	homeTips, visitorTips, otGames := 0, 0, 0
-	for seed := uint64(1); seed <= 200; seed++ {
+	// At least 200 seeds, then on until one game reaches overtime.
+	for seed := uint64(1); seed <= 200 || (otGames == 0 && seed <= 2000); seed++ {
 		gr, _, _, _ := simGame(b, g, rng.New(seed))
 		first := map[int]int{}
 		last := 0
@@ -118,8 +119,8 @@ func TestFirstPossessionOfEachPeriodMatchesTipParity(t *testing.T) {
 	if homeTips == 0 || visitorTips == 0 {
 		t.Fatalf("tip winners not both exercised: home %d, visitor %d", homeTips, visitorTips)
 	}
-	t.Logf("overtime games in seeds 1-200: %d", otGames)
+	t.Logf("overtime games: %d", otGames)
 	if otGames == 0 {
-		t.Fatal("no overtime game in seeds 1-200")
+		t.Fatal("no overtime game in seeds 1-2000")
 	}
 }
